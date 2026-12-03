@@ -54,6 +54,7 @@ import logging
 from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.admin.me import me_router
@@ -62,7 +63,7 @@ from pydantic import BaseModel, ConfigDict
 logger = logging.getLogger(__name__)
 
 #: The 403 of a PUT from an agent. An agent never sets its own switch.
-AGENT_REFUSED = "Only the member sets this switch, in Metorite."
+AGENT_REFUSED = branded("Only the member sets this switch, in Metorite.")
 
 #: The switch over EVERY spelling of the address (EA-6i fix round 1). A row
 #: keys on the spelling of the session that wrote it (``Ravi.K@acme.com``),

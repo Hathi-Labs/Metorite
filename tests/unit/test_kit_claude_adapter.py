@@ -128,3 +128,32 @@ def test_the_cli_converts_a_replay(tmp_path):
         input=src.read_text(encoding="utf-8"), capture_output=True, text=True, check=True).stdout
     rows = [json.loads(ln) for ln in out.splitlines()]
     assert rows[0]["scenario"] == "single" and len(rows) > 5
+
+
+def answer(tool_use_id, content):
+    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": content}
+    return json.dumps({"type": "user", "message": {"content": [block]}})
+
+
+def _status_events(content):
+    lines = [use(100, m("set_task_status"), task_id="t1", status_id="u-1"),
+             answer("tu_100", content),
+             use(110, m("get_task_context"), task_id="t1"),
+             answer("tu_110", json.dumps({"task": {"title": "secret"}}))]
+    return run(lines)[1]
+
+
+def test_a_status_result_is_recorded_with_id_and_name_only():
+    body = json.dumps({"id": "t1", "version": 3, "status": {"id": "u-1", "name": "Review", "x": 1}})
+    ev = _status_events([{"type": "text", "text": body}])
+    assert ev[0]["result"] == {"status": {"id": "u-1", "name": "Review"}}
+    assert "result" not in ev[1]
+
+
+def test_an_untrusted_text_name_is_unwrapped():
+    body = json.dumps({"status": {"id": "u-1", "name": {"untrusted_text": "Done"}}})
+    assert _status_events(body)[0]["result"]["status"]["name"] == "Done"
+
+
+def test_a_result_that_does_not_parse_records_nothing():
+    assert "result" not in _status_events("not json")[0]

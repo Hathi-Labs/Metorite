@@ -24,6 +24,25 @@ WS-43t2 (the session store, migration 228) is built and dark
 (2026-10-08). D86 paused it and D92 restarted it. Every other slice is
 spec only.**
 
+**Task 3850 gates the load-time install of declared deps (built 2026-11-29,
+§7.9).** Only an agent in the platform `apps/agents` tree installs them. Any
+other agent repo that declares deps does not load, and that includes each
+GitHub repo. A skill repo that declares deps is skipped, and its agent loads
+without it. The loader still imports the `agents.py` of a tenant repo in the
+gateway. Only the root `metorite` run gets the self-heal install (tasks
+3848 and 3856), and the install takes wheels only (task 4375).
+
+**Task 4375 is built (2026-11-30, §7.9).** The self-heal install takes
+wheels only, so no `setup.py` runs on the host. The load-time install reads
+the dep files of the first-party source, not of the copy that the gate read.
+A run that withholds the shell tools also loses a platform host shell tool
+under another name. The pack count does not hold an own shell tool.
+
+**Task 4619 is built (2026-11-30, §7.9).** A covered run also loses an own
+tool that wraps a host shell callable under any name. A covered tenant run
+gets no host `install_dependency`. A fault of the record of the host
+callables logs a line, and the test of identity still refuses.
+
 **WS-43h (app-builder on the MAF harness, task 2280) is built and dark
 (2026-11-08).** With `app_builder:<org>` in `MAF_CODING_SCOPE`, the factory
 builds a MAF harness agent on the one factory of `code_task`. Every other
@@ -31,6 +50,28 @@ org keeps the Copilot agent until WS-43j. The block of WS-43h records what is
 true. On 2026-11-08 the owner told the team in chat to finish the removal,
 because Metorite will not use the Copilot SDK. Task 2464 is built
 (2026-11-09): the T2 build refuses an import of a file outside the app dir.
+
+**Task 3848 is built (2026-11-21).** The D85 tool half now reaches two
+more host paths (§7.9). A run that withholds the shell tools does not get the
+dependency self-heal. An agent's own tool with a shell tool name leaves that
+run too.
+
+**Task 3856 is built (2026-11-22).** A covered run does not get the host
+dependency self-heal (§7.9). The text of WS-43e no longer says that a
+personal agent reaches the MAF path.
+
+**WS-43g1 (task 4009) merged, and it is dark** (`d2bffe963`, PR 2887,
+2026-11-27). It holds the egress proxy, the grant and the host firewall
+script. The owner answered on task 4009 (answer `b5dbe733`, 2026-11-27):
+"Approve the merge. Build one network per run in WS-43g2." WS-43g2a (task 4070)
+merged dark (`a95d58d09`, PR 2924). WS-43g2b
+(task 4092) is built dark on branch `mt-dba5cb25-ws43g2b` (§11, WS-43g2).
+
+**Amended 2026-11-27 (tasks 4070 and 4092).** The WS-43g2 spec. §7.3 gets
+the network of each run, the door wait and the channel of the live tool.
+§7.4, F9 of §10 and the WS-43g block of §11 follow. SBX-3a owns
+`sandbox_approval_timeout_seconds`, and SBX-3b owns the `timeout_s`
+parameter of `request_confirmation`. Both merged, and WS-43g2b uses both.
 
 **H-232 (WS-29, task 616) is built (2026-11-05).** The gate of the
 root agent also compares the member's org with the run's org (§15.4).
@@ -298,8 +339,8 @@ address, the Docker bridge addresses included.
 
 ### 4.7 Other facts
 
-- `request_confirmation` waits a fixed 3600 s (`ask_tools.py:393`). It has no
-  timeout parameter.
+- `request_confirmation` waits 3600 s by default. SBX-3b added the `timeout_s`
+  parameter (`ask_tools.py:3033`, `card_wait_s` at `ask_tools.py:2800`).
 - A dynamic agent's clone carried the GitHub token in its remote URL
   until H-363 (2026-10-20). Now the URL holds no token.
   `acb_common/git_credentials.py` gives the credential to one gateway git
@@ -511,8 +552,9 @@ broker for a container and for an exec, and never calls `docker` itself.
 `acb_common/settings.py`. Its value is a comma list of `<target>:<org>`
 entries. A target is `code_task`, `app_builder`, `mutation`, `metorite` or
 `projects` (D86, §16.3). WS-43x1 adds the target `email` for email-assistant
-(§16.4). The code holds `code_task`, `app_builder` and `projects` today
-(`MAF_CODING_TARGETS`, `sandbox_broker.py:100`).
+(§16.4). The code holds `code_task`, `app_builder`, `projects`, `compute`
+(SBX-18) and `tools` today (`MAF_CODING_TARGETS`, `sandbox_broker.py:135`).
+SBX-4a adds `tools` inert: `acquire()` refuses it until `build_tool` (SBX-4b).
 
 An org is one organization id, or `*` for every organization. The targets
 `mutation` and `metorite` take `*` only, because they change platform code and
@@ -745,26 +787,104 @@ coding tasks need no network. WS43-E4 showed that the model then says the
 task failed, and does not fake a result.
 
 **The door is one tool, and a person opens it.** `request_network_access`
-(WS-43g) runs these steps:
+(WS-43g2b, task 4092) runs these steps:
 
-1. Read `sandbox_egress_enabled`. If it is off, answer "network access is off
-   on this platform" and stop.
-2. Call `decide()` with a network request that names each host, so the
-   permission log records it.
-3. Call `request_confirmation` with the reason, each host by name, and
-   `non_interactive_default="deny"`.
-4. On a refusal, or with no person to ask, answer "not approved" and stop.
-5. On approval, call `broker.grant_egress()`.
+1. Read `sandbox_egress_enabled` through `sandbox_broker.egress_enabled`. If
+   it is off, answer "network access is off on this platform" and stop.
+2. Do these checks before any card. Each failure gives a refusal text, and
+   no card shows.
+   - `_code_task_binding` reads the run binding. The run must be a
+     `code_task` run, and `MAF_CODING_SCOPE` must name `code_task` for the
+     org of the run.
+   - The run must have a member (`artifact_context()["member"]`). A run with
+     no member gets a refusal, because no one can approve.
+   - The tool calls `check_grant_hosts` ONCE. A host off the allowlist, a
+     door name with no upstream, or a list with no host gets a refusal. The
+     tool keeps the normalized tuple that the call gives.
+   - The tool calls `decide()` with the reason and each host of the tuple,
+     for the audit line, as `_audit_decision` does.
+3. Call `request_confirmation` with the reason and the tuple,
+   `non_interactive_default="deny"`, `fenced=True`,
+   `responder=<the member of the run>` and
+   `timeout_s=sandbox_approval_timeout_seconds`. The member comes from the
+   run binding and never from input (WS-63 PZ-32), as
+   `sandbox_held.py:174` does.
+4. On a decline, a timeout, an answer of another member, or no channel,
+   answer "not approved" and stop.
+5. On approval, get the handle with `broker.acquire()`. Call
+   `broker.grant_egress(handle, reason, hosts)` with the SAME tuple that the
+   card showed, then `broker.release(handle)`. A `SandboxError` gives a
+   refusal text, and the network stays off.
 
 A run with no chat, such as a workflow or a background job, can never open the
-network. `request_confirmation` (`ask_tools.py:345`) already fails closed
-there.
+network. `request_confirmation` (`ask_tools.py:3033`) fails closed there. A
+run with no person present (AUTO-7a) and a run inside `refuse_cards` get a
+denial before any card. Its no-channel path (`ask_tools.py:3532`) answers
+"not approved" when `non_interactive_default` is `"deny"`.
 
-**The card timeout.** `request_confirmation` waits a fixed 3600 s today
-(§4.7). WS-43g adds a `timeout_s` parameter with a default of 3600, and
-replaces the fixed value at `ask_tools.py:393`. `request_network_access` then
-passes `sandbox_approval_timeout_seconds` (default 300). After that time, the
-card counts as a refusal.
+**The channel of the live tool (WS-43g2b, task 4092).**
+
+- Only the `code_task` MAF session holds `request_network_access`
+  (`sandbox_tools.py:1242`, in `code_task_session_parts`).
+- The claim: `code_task` runs inside the tool call of a chat turn, through
+  `_maf_code_task` (`code_tools.py:407`). `code_session.py` runs the agent
+  under `asyncio.wait_for` (lines 167 and 499). That makes a task, and a
+  task copies the context variables of the turn. So the tool reads the
+  emitter and the relay thread of the turn (`resolve_relay_thread_id()`,
+  `executor.py:2880`), and the card reaches the member of that chat.
+- Done-when 14 proves this path. If the card does not reach the chat, the
+  tool fails closed through the no-channel path. The slice then stops for a
+  spec change, and it does not build a second channel.
+- The card wait (up to 300 s) counts against the session limit,
+  `CODE_SESSION_TIMEOUT_SECONDS = 600.0` (`code_session.py:45`).
+- A `code_task` with no chat, such as a workflow or a background job, has no
+  channel. The tool answers "not approved", and the container stays on
+  `--network none`.
+- app-builder does not get the tool in WS-43g2b.
+- A `no_egress` run never reaches the tool. `code_task` is an `open_world`
+  tool (`tool_annotations.py:98`), so H-236 takes it from that run (§16.3).
+
+**The card timeout.** SBX-3b (task 4084, `agent_sandbox.md` §12.5 done-when
+22) merged. `request_confirmation` takes a `timeout_s` parameter, and it waits
+`wait_user_future(_fut, _wait_s)` (`ask_tools.py:3399`). The default stays
+3600 s (`card_wait_s`, `ask_tools.py:2800`).
+
+- `request_network_access` passes `sandbox_approval_timeout_seconds`
+  (default 300) as `timeout_s`. SBX-3a (task 3802, `agent_sandbox.md` §12.5
+  decision 6) owns that setting.
+- The setting has three readers: `gateway.sandbox_batch.batch_wait_s`,
+  `sandbox_broker.door_read_timeout` and `request_network_access`. The
+  comment in `settings.py` names only the first.
+- After that time, the card counts as a refusal.
+
+**The card text (WS-43g2b).** The hosts and the reason come from the model,
+so the card treats each one as untrusted text.
+
+- `check_grant_hosts` runs before the card, so the card names only hosts of
+  the allowlist. A tuple that `check_grant_hosts` refuses opens no card.
+- The card shows only the normalized tuple, and `grant_egress` gets the same
+  tuple.
+- The card shows each host whole, one line for each host, in the card
+  context. `request_confirmation` cuts the detail at 500 characters and the
+  context at 4,000. If the card text is longer than a limit, the tool refuses
+  before the card. So no card shows a part of the hosts that a grant opens
+  (review P2-1).
+- An allowlist entry with a leading dot, such as `.example.com`, matches each
+  name under it. The card line of that entry says so: «.example.com» and
+  every name under it.
+- The tool refuses before the card on the `docker-remote` backend, because
+  `grant_egress` refuses there.
+- One run has one open network card at a time. A second call of the tool
+  while a card of the same run is open gets a refusal. A second grant would
+  remove the network of the first (WS-43g2a). The first answer would then
+  say that hosts are open when they are not.
+- The `permission.decision` log line names each host of the tuple.
+- The tool fences the reason and each host with
+  `acb_common.tool_refusals.data`, and it passes `fenced=True`.
+- An answer counts only when it comes from the member of the run, on the card
+  of its own request id. The tool passes a fresh request id, so no late
+  approval of an older card opens a grant. An answer of another member is a
+  refusal, and it opens no grant.
 
 **The grant.**
 
@@ -773,19 +893,71 @@ card counts as a refusal.
 - The approver is the member bound to the run (`artifact_context()["member"]`),
   because only that member's chat shows the card.
 - The expiry is the end of the run or 30 minutes, whichever comes first.
-- The broker RECREATES the container on the organization's own `--internal`
-  network, `mtr-egress-` plus a hash of the organization. A change of network
-  mode is not a `docker restart`. The new container gets every mount of §7.1
-  rule 5 again, the empty read-only cover on `/workspace/.git` included.
+- The broker RECREATES the container on the `--internal` network of that
+  one grant ("The network of each run", below). A change of network mode is
+  not a `docker restart`. The new container gets every mount of §7.1 rule 5
+  again, the empty read-only cover on `/workspace/.git` included.
 - The workspace stays, because it is a bind mount. `/tmp` is cleared. WS43-E5
   measured the recreate at 1.27 s.
 - `HTTP_PROXY` and `HTTPS_PROXY` in the container point at the proxy and carry
   the grant token.
-- Two organizations never share an egress network. So one tenant's container
-  cannot reach another tenant's container.
+- The broker writes these settings to a file of mode 0600 in a folder of mode
+  0700, and passes it with `docker run --env-file`. It removes the file when
+  the run starts. So the token never shows in a process list.
+- Two runs never share an egress network, in one org or across orgs. So the
+  container of one run cannot reach the container of another run.
 - At the run's end, `revoke_egress()` removes the grant and recreates the
   container on `--network none`, with every mount of §7.1 rule 5 again. An
   expired grant does the same at the next exec.
+
+**The network of each run (WS-43g2a, task 4070).** The owner answered on
+task 4009 (answer `b5dbe733`, 2026-11-27): "Approve the merge. Build one network per run in WS-43g2."
+WS-43g1 made one network for each organization. WS-43g2a replaces it.
+
+- Each grant gets its own network. Its name is `mtr-egress-` and a digest of
+  the org, the container name and the grant key. The grant key is the
+  SHA-256 of the token (`EgressGrant.key`), so the name holds no token.
+- The network has three labels: `metorite.egress=1`, `metorite.org=<org>`
+  and `metorite.egress.run=<run>`.
+- `_ensure_egress_network` refuses a found network that is not `--internal`,
+  or whose org label or run label differs. Then no grant opens.
+- The bridge name is `mtr-eg-` and 8 hex digits of the same digest. That is
+  15 characters, the Linux limit of an interface name (`IFNAMSIZ` less the
+  end byte). `host_firewall.sh` still matches `mtr-eg-+`.
+- If two live grants get the same 8 hex digits, `network create` fails. Then
+  the grant fails closed, and the container stays on `--network none`.
+- A revoke disconnects the proxy from the network of that grant, and removes
+  that network. It does this on each revoke, and it does not look at the
+  other grants of the org.
+- A fresh proxy joins the network of each live grant again. `_ensure_proxy`
+  reads `g.network` of each grant already (`sandbox_broker.py:3948`).
+- `sweep()` and `_sweep_egress` keep the filter `label=metorite.egress=1`.
+  They do not change.
+- `egress_network_name(org)` (`sandbox_broker.py:1311`) changes its
+  signature. It takes the org, the container name and the grant key.
+  `grant_egress` mints the token before it names the network, and
+  `EgressGrant.network` comes from the new name. `egress_bridge_name`
+  changes the same way.
+- `_release_network(org)` (`sandbox_broker.py:3960`) takes the network of
+  the grant in place of the org. Both callers change: `_revoke_locked`
+  (line 4077, under `revoke_egress`) and the failure path of `grant_egress`
+  after a failed recreate (line 4046).
+- `_check_run_inputs` (`sandbox_broker.py:1458`) compares `egress.network`
+  with the network name of the org today. WS-43g2a compares it with the
+  network of the grant, and keeps the org check.
+
+**The address pools.** Each egress network takes one subnet from the default
+address pools of Docker.
+
+- The default pools give about 31 bridge networks on the box. The compose
+  networks on the box use the same pools.
+- The live egress networks are never more than the live granted containers.
+  That is `sandbox_max_total` (default 4), plus the `tools` containers of
+  SBX-4a.
+- If `network create` fails because no pool is free, the grant refuses with
+  `SandboxUnavailable`. The container stays on `--network none`.
+- A change of `default-address-pools` on the box is an owner act, in the
+  class of WS43-G1.
 
 **The host firewall.** An `--internal` network still gives the host an
 address on its bridge, and the gateway listens on every host address (§4.5).
@@ -793,17 +965,34 @@ So the host needs a rule that drops every packet from a sandbox bridge to a
 host address. WS-43g writes the rule as
 `apps/services/orchestrator/sandbox/host_firewall.sh`, with a test. To install
 it on the box is WS43-G1. Until the rule is on the box, `sandbox_egress_enabled`
-stays off there.
+stays off there. `host_firewall.sh --check` also refuses a Docker daemon that
+CVE-2024-29018 affects. Before 26.0.0, 25.0.5 and 23.0.11, the embedded DNS
+of an `--internal` network sends outside names out. The 24.x line has no fix.
 
 **The proxy.**
 
 - One container, `mtr-egress-proxy`, from the pinned image. It runs
   `apps/services/orchestrator/sandbox/egress_proxy.py`, as uid 65534, with
   `--read-only`, `--cap-drop ALL`, 128 MiB and 64 pids (the spike's flags).
-- It is on the default bridge and on each organization's egress network. It
-  holds no credential.
+- It is on the default bridge and on the egress network of each live grant.
+  It holds no credential.
 - It reads the grants from a file that only the broker writes. The file lies
   outside every sandbox mount, and the proxy mounts it read-only.
+- It runs with `net.ipv4.ip_forward=0` and `net.ipv6.conf.all.forwarding=0`,
+  so it never routes a packet between its networks.
+- Its limits (review round 1, 2026-11-26):
+  - The whole request head must arrive in 10 s (`HEAD_DEADLINE_S`).
+  - One peer address holds at most 4 connections that have not passed the
+    token check (`MAX_PREAUTH_PER_PEER`). The proxy checks this before it
+    takes a slot of `MAX_CLIENTS`. A fifth gets 503 and one log line.
+  - One grant token holds at most 8 requests at a time (`MAX_PER_GRANT`).
+    The proxy holds at most 32 in all (`MAX_CLIENTS`).
+  - A tunnel closes after 300 s with no byte (`TUNNEL_IDLE_S`).
+  - A tunnel closes after 1800 s in any case (`TUNNEL_MAX_S`). That is the
+    longest grant.
+- It refuses a request head with a control byte other than tab, a C1 byte
+  (`0x80` to `0x9f`), or a CR outside a CRLF. So one header line cannot
+  hide a second header.
 
 **What the proxy refuses:**
 
@@ -815,7 +1004,8 @@ stays off there.
 3. A port other than 80 and 443.
 4. A host with any resolved address for which Python's `ipaddress` gives
    `is_global == False`. The proxy also refuses `64:ff9b::/96` (NAT64),
-   `2002::/16` (6to4) and the IPv4-mapped forms. Each of them carries an
+   `2002::/16` (6to4), the IPv4-mapped forms, the IPv4-compatible
+   `::/96` and the IPv4-translated `::ffff:0:0:0/96`. Each of them carries an
    IPv4 address inside.
 5. A second DNS answer. The proxy resolves once, checks the addresses, and
    connects to the address it checked. A DNS rebind cannot change the target.
@@ -834,6 +1024,55 @@ method field reads `CONNECT`.
 `pypi.org,files.pythonhosted.org`. These two exact hosts serve `pip install`.
 `upload.pypi.org` is not on the list. The production list reaches third
 parties, so the owner sets it (WS43-G4).
+
+**The door forward (WS-43g1, task 4009).** The door client of
+`agent_sandbox.md` §12.3 calls `http://metorite-api.sandbox`. The proxy
+forwards that one name to the gateway.
+
+- The door name is a host on the grant's list, like any other host. Rules 1,
+  2 and 3 apply to it.
+- The proxy forwards a plain HTTP request for the exact name
+  `metorite-api.sandbox`, on port 80, to the address in
+  `sandbox_egress_door_upstream`. That value is an IP address and a port.
+- The proxy does no DNS lookup for the door. So rules 4 and 5 do not apply to
+  it. Only the broker sets its private address, and no request can name one.
+- The proxy refuses the door when the setting is empty or holds a name, for a
+  `CONNECT`, and for a request with no `X-Sandbox-Capability` header.
+- The proxy adds no header and holds no key. It removes
+  `Proxy-Authorization` and the hop-by-hop headers. It sets
+  `Connection: close`, so each connection carries one request.
+
+**The door wait (WS-43g2a, task 4070).** A held batch of `agent_sandbox.md`
+§12.5 keeps the door request open until the member answers the card. The
+proxy reads with `FORWARD_TIMEOUT_S = 60.0` (`egress_proxy.py:110`), so it
+cuts that wait today.
+
+- The proxy is a separate script in its own container. It cannot read the
+  settings.
+- `build_proxy_argv` passes `--door-read-timeout <seconds>`. The value is
+  `sandbox_approval_timeout_seconds` plus 30.
+- The proxy uses that value only for the upstream read of `DOOR_HOST`.
+  `FORWARD_TIMEOUT_S` stays 60 for every other host.
+- The proxy refuses to start when the value is less than 90. So a setting
+  less than 60 stops the proxy, and every grant fails closed.
+- `_ensure_proxy` reads the argv of the running proxy. If its value is not
+  the value of the setting, the broker removes the proxy and starts a fresh
+  one. The fresh proxy joins the network of each live grant again. The
+  restart cuts each open connection of the old proxy.
+- WS-43g2a reads the setting with
+  `getattr(settings, "sandbox_approval_timeout_seconds", 300)`. So WS-43g2a
+  does not wait for SBX-3a, and it does not add the setting. SBX-3a (task
+  3802) adds it with the same default.
+
+**The settings.** Each default keeps egress off.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `sandbox_egress_enabled` | `False` | Off: the broker refuses each grant, and makes no proxy and no egress network |
+| `sandbox_egress_allow_hosts` | `pypi.org,files.pythonhosted.org` | The hosts that a grant may name. A grant names an entry exactly |
+| `sandbox_egress_door_upstream` | empty | The IP address and port of the door upstream. Empty refuses the door |
+| `sandbox_egress_grant_ttl_seconds` | 1800 | The longest life of a grant. The run's end revokes it first |
+| `sandbox_approval_timeout_seconds` | 300 | The wait of a card. Owned by SBX-3a (task 3802). The network card waits this long, and the door read of the proxy waits this plus 30 s |
 
 ### 7.4 The tools
 
@@ -888,8 +1127,17 @@ T2.
   front matter, and scripts under `<name>/scripts/`. Spike T2a and T2b proved
   the format.
 
-**`request_network_access(reason, hosts)`.** §7.3. WS-43d ships a stub that
-answers "network access is off on this platform". WS-43g makes it live.
+**`request_network_access(reason, hosts)`.** §7.3. WS-43d shipped a stub that
+answered "network access is off on this platform". WS-43g2b (task 4092)
+makes it live, behind `sandbox_egress_enabled`. With the flag off, it still
+gives that answer.
+
+- Only the `code_task` MAF session holds it (`sandbox_tools.py:1242`).
+- The card reaches the member because `code_task` runs inside the tool call
+  of the chat turn, through `_maf_code_task`. §7.3, "The channel of the live
+  tool", gives the path.
+- A `code_task` with no chat fails closed. app-builder does not get the
+  tool in WS-43g2b. A `no_egress` run never reaches it.
 
 ### 7.5 Host safety around a mounted dir
 
@@ -1210,17 +1458,120 @@ owner kept delegation (§16.3).
   which no tenant run reaches.
 - The Copilot CLI's file tools on task-manager and app-builder. They run no
   command, and the write and read checks above contain them.
-- The executor's dependency self-heal calls `install_dependency` directly
-  when a tool import fails (`executor.py`, `executor.tool_dep_selfheal`). The
-  model does not choose that package. Its error text no longer tells an
-  agent without the tool to call it.
+- The loader installs the declared deps of a first-party source only (task
+  3850). The owner decided on 2026-11-22: "Count only the platform
+  apps/agents tree as first party. Refuse GitHub repos with deps until SBX."
+  `loader.first_party_source` is the one test. A `local_path` is first party
+  when its resolved path is a directory strictly inside the platform
+  `apps/agents`. A GitHub repo is never first party, also one of
+  `github_org`. Any other source that declares deps raises
+  `AgentDepsRefused`, and startup logs and skips it. A first-party copy whose
+  dep files changed installs nothing and still loads. Fence:
+  `tests/unit/test_agent_deps_first_party.py`.
 - The risk block of the addendum names every annotated tool, so it still
   names `code_task` and `run_script`. That list classifies risk, and it does
   not describe the coding skill.
 - The skills catalog (`GET /integrations/skills`) resolves a scope with no
   withheld names, so it still shows the coding family for apis-config.
-- A tool that an agent ships itself under one of these names. The seam
-  controls injected tools only, and no in-repo agent ships one.
+
+**Two more host paths (task 3848 on 2026-11-21, task 3856 on 2026-11-22).**
+
+- **The dependency self-heal.** When a tool import fails, the executor
+  installed the missing module on the host for every run. Now it asks
+  `executor._run_may_install_dependency`. That function reads the
+  `shell_tools_withheld` binding and the bound `agent_name`. It lets the
+  executor install only when the binding is an explicit `False` and
+  `_d85_leaves_alone` is true for the name. Only the root `metorite` agent
+  passes. A run in scope installs nothing, a personal one too (D129).
+- **A covered run (task 3856).** A cover (D130) binds `False`, but it
+  installs nothing on the host either. Its `install_dependency` must go to
+  the broker, and WS-43f builds that route. A frame with no binding, no
+  agent name, or a fault of the reader installs nothing too. The executor
+  logs `executor.tool_dep_selfheal_refused`, and the tool result tells the
+  model to ask an admin. The error text reads the same function.
+- **An agent's own tool with a shell tool name.** `_drop_withheld` filters
+  the injected tools only. `_tool_injection._drop_own_shell_tools` now takes
+  a withheld name out of each slot of `_tool_pool_slots`, whatever its
+  identity, and logs `executor.own_shell_tool_refused`. The slots are
+  `default_options["tools"]`, `tools`, `_tools` and the legacy Copilot
+  `_default_options["tools"]`. A list changes in place. A tuple, which a
+  `GitHubCopilotAgent` keeps and sends to its session, is bound again. A
+  slot that cannot change fails the run. One case stays: a
+  `run_command` that is the platform's own callable, because the broker
+  runs it (app-builder's harness, §7.8). An agent's own `run_command` goes.
+- `list_integrations` names `run_script` or `code_task` only to a run that
+  holds one (`write_artifact.run_holds_tool`). Its description names neither.
+
+**Task 4375 (2026-11-30) closes four gaps that the reviews of tasks 3850 and
+3856 found.**
+
+- **Wheels only for the self-heal.** `dep_tools.install_dependency` builds its
+  uv command with `only_binary=True`, so it carries `--only-binary :all:`. An
+  sdist runs its `setup.py` when uv builds it, and a wheel only unpacks. No
+  first-party agent declares a dep that needs a source build.
+- **The install reads what the gate read.** The gate compares the dep files
+  of the working copy with the first-party source. No lock holds the copy
+  after that. So `_install_agent_deps` reads the dep files of the source
+  (`dep_dir`). A write to the copy after the gate does not reach uv. The
+  source is read-only to the gateway only on the production unit, where BH-2
+  sets `ProtectSystem=strict`. The BH-2 rollback drop-in
+  (`acb-gateway-90-bh2-off.conf`) sets `ProtectSystem=no`, and a dev box has
+  no unit. There, the gateway can write the source too (task 4619).
+- **A renamed host shell tool.** `_tool_injection._own_shell_refusal` also
+  refuses an own tool of any name whose callable is a platform host shell
+  callable (`egress._platform_owned`). So `tool(install_dependency,
+  name="add_pkg")` leaves a withheld run. The test records the three host
+  callables first. So it also sees them on the first run of a process.
+- **The pack count.** `_pack_base_names` applies the same refusal to the own
+  pools, so an own `run_script` takes no place in the base count.
+
+What these do not reach, and who owns it:
+
+- MCP tools and the tools of a context provider are in no slot of
+  `_tool_pool_slots`.
+- A repo's stdio MCP server runs as a process on the host. SBX owns it.
+- The loader imports the `agents.py` of a tenant repo in the gateway. SBX
+  owns it.
+- The identity test does not see an own tool that wraps a host shell
+  callable in one of these shapes. The test of the name still applies, and SBX
+  closes each of them:
+  - a new function that calls the host callable
+  - a callable object, which is a class with `__call__`
+  - a Copilot SDK tool, which keeps its callable in `.handler`
+  - a `functools.partial` inside another wrapper (the test sees a bare
+    partial through `.func`)
+  - a repo that loads its own copy of `acb_skills.code_tools` by file path
+
+**Task 4619 (2026-11-30) closes three more gaps.**
+
+- **A covered run.** A cover empties `_withheld_shell_tools`, and the broker
+  takes a shell tool by its name only. So an own `tool(run_script,
+  name="runner")` stayed in a covered run and ran on the host. Now the
+  identity test of `_own_shell_refusal` holds for each run that
+  `_d85_leaves_alone` does not leave alone, a covered run too. The broker's
+  own `run_command` is no host callable, so it stays. The platform injects
+  its `run_script` and `code_task` after the drop, so they stay too.
+- **No host install in a covered run.** `_host_install_withheld` withholds
+  the injected `install_dependency` from each run but the root `metorite`
+  run. That is the rule of `executor._run_may_install_dependency`. The scope,
+  the skill bodies and the pack count read the same answer
+  (`_injection_withheld_shell`). The `shell_tools_withheld` binding does not
+  change.
+- **A fault of the record.** A fault in `_register_host_shell_callables`, or
+  an `acb_skills.egress` that does not import, logs
+  `executor.host_shell_record_failed` once in a process. Then the test
+  imports each host callable on its own, and compares each own tool with
+  the callables that load. For a callable that does not load, it refuses
+  each own tool with that name. A process that cannot import a callable
+  cannot give it to a repo, so the other own tools stay, `crm_*` too. The
+  platform tools come after the drop, so they stay.
+
+⚠️ **What a covered run still runs on the host.** Task 4619 does not move
+the injected `run_script` to the broker. It does not move `code_task` on
+the Copilot path either, which is a run with no `code_task` engine scope,
+app-builder for example. In a covered run, both still run ON THE HOST.
+WS-43f done-when 1 must route them to the broker before
+`lifts_shell_block` becomes true for any target.
 
 **Fence.** WS43-F23, `tests/unit/test_shared_agent_shell_tools.py`.
 
@@ -1762,7 +2113,7 @@ a full disk. The reaper stops idle containers.
 | WS43-F6 | `tests/unit/test_run_command_tool.py` | `run_command` skips `decide()`, shows up in `_collect_injectable_platform_tools()` or in the output of `_inject_agent_tools` for an agent with no `tool_scope`, or leaves `SHELL_TOOLS` |
 | WS43-F7 | `tests/unit/test_maf_code_session.py` | The scope switch fails, a broker failure falls back to Copilot or to the host, the report uses `response.text`, the empty-answer retry goes, or a write or delete skips the blob store |
 | WS43-F8 | `tests/unit/test_maf_harness_contract.py` | An `agent-framework-core` upgrade renames a file tool or a `create_harness_agent` parameter that WS-43 uses, or the session drops `disable_file_memory=True` or `allow_concurrent_invocation=False` |
-| WS43-F9 | `tests/unit/test_sandbox_network_grant.py` | A run with no chat opens the network, a refusal opens it, an approval does not move the container to its own organization's network, the run's end leaves a grant, or a sandbox reaches the bridge gateway address on port 8080. Or the empty read-only cover on `/workspace/.git` is missing after a grant or after a revoke |
+| WS43-F9 | `tests/unit/test_sandbox_network_grant.py` | A run with no chat opens the network, a refusal opens it, an approval does not move the container to the network of its own grant, the run's end leaves a grant, or a sandbox reaches the bridge gateway address on port 8080. Or the empty read-only cover on `/workspace/.git` is missing after a grant or after a revoke. WS-43g2a: two runs share an egress network, in one org or across orgs. A revoke removes the network of another run. A grant opens with no free address pool. The proxy argv lacks the door read timeout |
 | WS43-F10 | `tests/unit/test_coding_sandbox_image.py` | The base image loses its digest, a requirement loses its hash, Node loses its version pin or SHA-256, or the broker accepts a mutable tag |
 | WS43-F25 | `tests/unit/test_coding_sandbox_packages.py` | §7.2, the packages. `requirements.in`, the lock and `_SANDBOX_MODULES` name different packages. The lock pins a browser engine, a GPU or ML-scale library, or a package that needs a binary the image does not hold. The sandbox section names a library that is not in the list. An eval script, or a script or `python` block of a prebuilt agent skill, imports a package that the image does not hold. Its `sandbox_docker` half fails when a listed module does not import, or the image cannot make a PNG, `.docx`, `.pptx`, `.xlsx` and PDF as uid 1000 with no network |
 | WS43-F11 | `tests/unit/test_coding_eval_checkers.py` | An eval checker passes a wrong output or fails a right one |
@@ -1777,7 +2128,7 @@ a full disk. The reaper stops idle containers.
 | WS43-F20 | `tests/unit/test_native_session_persistence.py` | §15.9. A case of §15.9 fails: the two-turn probe, org A's session for org B, agent X's session for agent Y in the same org and thread, one thread's session for another, a duplicated history, a stale session after a regenerate, an agent switch, an edited or deleted message or a new clearance, stored system context or memory, a session left after the chat is deleted, a session for a run with no thread or a delegated run, or the flag OFF that changes today's behaviour |
 | WS43-F21 | `tests/unit/test_projects_sandbox_tools.py` | §16.3. The projects-assistant factory gives the sandbox tools to an organization that the scope does not name, attaches them to a shared agent object, or gives back `code_task`, `run_script` or `install_dependency` when `covers()` is true. WS-43u: the system text of a covered run lacks the sandbox section, or a run without `run_command` reads it |
 | WS43-F22 | `tests/unit/test_run_data_hygiene.py` | §16.3. A run-data dir lies under the tenant dir, shows in the container of another thread, outlives its run, reaches the blob store, `agent-data/` or `skills/`, or survives the startup sweep. Or a member of the same organization, with another session or another thread, can list or read the sandbox output folder of a thread, through the workspace routes or from that thread's container |
-| WS43-F23 | `tests/unit/test_shared_agent_shell_tools.py` | §7.9, D85. A shared agent gets a `SHELL_TOOLS` member with no cover, or a shell tool goes from a personal agent. A cover in one organization reaches another, or a run with no org gets a cover. The addendum or the skill bodies name a withheld tool, or the no-match fallback restores one. An executor call site passes no `agent_config`. The Copilot permission handler approves a shell request of a shared agent in any mode, with any factory handler, or under a cover, or refuses one of a personal agent. A frame with no flag allows the shell, or an artifact-context site binds no `shell_tools_withheld` or `host_shell_refused`. A sub-agent takes its parent's answer. Tier 2 drops `--deny-tool shell`. A CLI write or read outside the workspace is approved. A Metorite session loads file hooks. The task-manager probe refuses a `my_tasks_*` tool |
+| WS43-F23 | `tests/unit/test_shared_agent_shell_tools.py` | §7.9, D85. A shared or personal agent gets a `SHELL_TOOLS` member with no cover (D129), or a shell tool goes from the root `metorite` agent. A cover in one organization reaches another, or a run with no org gets a cover. The addendum or the skill bodies name a withheld tool, or the no-match fallback restores one. An executor call site passes no `agent_config`. The Copilot permission handler approves a shell request of a shared or personal agent in any mode, with any factory handler, or under a cover. A frame with no flag allows the shell, or an artifact-context site binds no `shell_tools_withheld` or `host_shell_refused`. A sub-agent takes its parent's answer. Tier 2 drops `--deny-tool shell`. A CLI write or read outside the workspace is approved. A Metorite session loads file hooks. The task-manager probe refuses a `my_tasks_*` tool. A withheld run installs a missing module, or an unbound frame lets it. A covered run installs a module on the host (task 3856). A withheld run keeps an own tool named like a shell tool, or app-builder loses the broker's `run_command`. A covered tenant run keeps an own host shell callable under any name, or gets the host `install_dependency` (task 4619). A fault of the record of the host callables fails open |
 | WS43-F24 | `tests/unit/test_delegation_no_egress.py` | §16.3, H-236. A run that a covered run delegates to, at any depth, gets an egress tool in its request or runs one, on the MAF path or the Copilot path. A child, its payload or a bad value clears `no_egress`. A health probe clears it. The delegation of an uncovered parent changes at all. A real egress tool loses `open_world`, or a new one joins with no review. A run site binds no `no_egress`, or a run boundary passes no answer to the injection. The follow-up: a tool of another repo that borrows a delegation name stays or runs, the control trusts a foreign wrapper of a platform tool, or a chain tool loses its trust. A module outside `acb_skills` and `orchestrator` registers a platform callable. The unmount save has its own fence, `workbench/control_plane/src/lib/chatMemorySave.test.ts` |
 | WS43-F26 | `tests/unit/test_data_engine.py` | §7.10, WS-43y1. On the host Python, the engine misses a header, total or type rule on its fixture. It accepts a second statement, or a query that reads a file, attaches, copies, installs, loads or sets. A cap fails to set `truncated`, or a zip or XML bomb reaches the parse. The DuckDB pin of the host lock and the image lock differ. Its `sandbox_docker` half runs each verb in the image as uid 1000, with no network |
 | WS43-F27 | `tests/unit/test_data_tools.py` | §7.10, WS-43y2. A tool runs with no cover, puts text from the model in the command, stages bytes outside the run-data dir, or reads an attachment of another member. A dataset id of another thread resolves. An answer lacks a field of the envelope or its token markers, or passes 16,000 characters. A dataset outlives its lifetime or its chat, or a restart deletes one inside its lifetime |
@@ -1821,7 +2172,7 @@ until its PR merges.
 | WS-43d | `run_command`, the file store, the safe opener, skills. ▶ Projects track step 1 (D86). Built, dark, merged in PR #603 | WS-43c, D85 (PR #598) for `covers()` | AGENT-SAFE |
 | WS-43e | `code_task` on a MAF harness session, and no host git. Built 2026-10-08, dark, in review | WS-43d | AGENT-SAFE |
 | WS-43f | `run_script` and `install_dependency` in the broker | WS-43e | AGENT-SAFE |
-| WS-43g | Egress proxy, the approved grant, the host firewall script | WS-43c, WS-43d | AGENT-SAFE. The flip and the firewall install are owner acts |
+| WS-43g | Egress proxy, the approved grant, the host firewall script. WS-43g1 merged dark (`d2bffe963`). WS-43g2a merged dark (task 4070, `a95d58d09`, PR 2924). WS-43g2b is spec only | WS-43c, WS-43d. WS-43g2b also needs SBX-3a and SBX-3b | AGENT-SAFE. The flip and the firewall install are owner acts |
 | WS-43h | app-builder on the MAF harness. Built 2026-11-08, dark (task 2280) | WS-43d, WS-43e | AGENT-SAFE |
 | WS-43i | Parity eval through the broker | WS-43f, WS-43h | AGENT-SAFE on a local stack. The flips are owner acts |
 | WS-43j | Retire the Copilot `code_task` path | WS-43i, 14 days on production | **OWNER-GATE** to merge (WS43-G7). ⏸ Parked by D86 |
@@ -1849,6 +2200,10 @@ until its PR merges.
 | WS-43y4a | 📝 The provenance check | WS-43x1 | AGENT-SAFE |
 | WS-43y4b | 📝 The light eval of the Email track | WS-43y4a | AGENT-SAFE on a local stack |
 | WS-43x2 | 📝 Email track step 2: the owner flip | WS-43w, WS-43x1, WS-43y1b, WS-43y4b, EM-T13, and an owner answer to WS43-Q7 | **OWNER-GATE** (WS43-G2, WS43-G3) |
+
+**Rung (R10).** This table has no rung column. WS-43g2a and WS-43g2b are on
+rung 6b of `agent_sandbox.md` §0c, on the path of SBX-4b1. The step engine
+of SBX-4b1 waits for WS-43g2a (`agent_sandbox.md` §12.4 decision 3).
 
 ### WS-43a — Eval harness and the first sweep 🔲
 
@@ -2533,12 +2888,13 @@ gave GO-NARROWED. These facts change or add to the text above:
   flags of `apps/durability.py` go to WS-43h, because its scope names both.
   Middleware 2 (the Gemini 3 thought signature) waits on a WS-43a finding,
   and it belongs in the Router adapter.
-- **Who reaches the MAF path.** D85 withholds `code_task` from a shared agent
-  until `covers()` is true, and `covers()` stays false for this target until
-  WS-43f. So today the MAF path reaches a personal agent only. A run with no
-  store key, such as the root `metorite` agent, gets the clear error of
-  done-when 3. The session also refuses a tenant dir (`o:<org>`) by itself.
-  The `code_task` container mounts its dir whole and read-write, and a tenant
+- **Who reaches the MAF path.** D85 withholds `code_task` from every agent
+  but the root `metorite` agent, until `covers()` is true for it. D129 (task
+  808) put a personal agent in scope too. `covers()` stays false for this
+  target until WS-43f. So today only the root agent holds `code_task`. Its
+  run has no store key, so it gets the clear error of done-when 3. The
+  session also refuses a tenant dir (`o:<org>`) by itself.
+  The `code_task` container mounts its dir whole and read-write. A tenant
   dir holds every thread's files and every member's skills. WS-43f must give
   this target the thread and skill covers of `projects` before it lifts that
   refusal.
@@ -2572,9 +2928,10 @@ gave GO-NARROWED. These facts change or add to the text above:
   between them.
 - **A carry-over for WS-43f.** The sweep after a command does not skip a
   name that starts with a dot. So a container can write
-  `agent-data/skills/<name>/.metorite-author`, and the sweep mirrors it. A
-  personal agent has one member, so no harm follows today. Before WS-43f
-  covers a shared agent, the sweep must refuse that marker (review P2-4).
+  `agent-data/skills/<name>/.metorite-author`, and the sweep mirrors it. D85
+  and D129 withhold `code_task` from every agent but the root agent, and the
+  root run stops at done-when 3. So no harm follows today. Before WS-43f
+  covers an agent, the sweep must refuse that marker (review P2-4).
 - **The `code_task` docstring is not changed.** It says that the session can
   edit and commit a built-in skill. That is true only on the Copilot path.
   The MAF path has no clone and no host commit.
@@ -2587,9 +2944,13 @@ gave GO-NARROWED. These facts change or add to the text above:
 **Done when:**
 
 1. For an agent that `covers()` names, `run_script` runs its script through
-   `broker.exec()`, with no credential and no network.
+   `broker.exec()`, with no credential and no network. Its `code_task` takes
+   the MAF path in the broker. It never takes the Copilot path on the host
+   (task 4619).
 2. For the same agent, `install_dependency` installs into the thread's
    `.local` in the container, and the gateway's interpreter does not change.
+   `_host_install_withheld` gives a covered run the broker's
+   `install_dependency` (task 4619).
 3. An agent that declares an integration is not covered, and its
    `run_script` stays on the host (§7.7).
 4. `covers()` returns `True` only when the four conditions of §7.7 hold, and
@@ -2613,15 +2974,15 @@ uv run python -m evals.coding_engine.run --engine maf --tier tier-balanced --tas
 
 **Gate.** AGENT-SAFE. It ships dark.
 
-### WS-43g — Egress: the proxy, the approved grant and the host firewall 🔲
+### WS-43g — Egress: the proxy, the approved grant and the host firewall 🔲 · ✅ **WS-43g1 merged 2026-11-27, dark (`d2bffe963`, PR 2887, task 4009)** · 🔨 **WS-43g2a merged 2026-11-27, dark (`a95d58d09`, PR 2924, task 4070)** · 🔨 **WS-43g2b built 2026-11-27, dark (task 4092, branch `mt-dba5cb25-ws43g2b`), not merged**
 
 **Scope.**
 
 - `sandbox/egress_proxy.py` and `sandbox/host_firewall.sh`.
-- `broker.grant_egress()`, `broker.revoke_egress()`, the per-organization
-  networks and the grants file.
-- The `timeout_s` parameter of `request_confirmation`, and the live
-  `request_network_access`.
+- `broker.grant_egress()`, `broker.revoke_egress()`, the network of each
+  run and the grants file.
+- The live `request_network_access` and its card. It uses the `timeout_s`
+  parameter that SBX-3b (task 4084) adds to `request_confirmation`.
 - The egress settings, and fences WS43-F5 and WS43-F9.
 
 **Done when:**
@@ -2631,22 +2992,214 @@ uv run python -m evals.coding_engine.run --engine maf --tier tier-balanced --tas
    and the approver.
 3. With `sandbox_egress_enabled` off, the tool answers "off", and no proxy
    container or egress network exists.
+   `test_run_command_tool.py::test_the_live_tool_with_egress_off_answers_off`
+   replaces `test_request_network_access_says_the_network_is_off` (line 203).
 4. A run with no chat channel is refused, and its container stays on
    `--network none`.
-5. An approval moves the container to its own organization's network, and
-   pip installs a package through the proxy. A refusal changes nothing.
+   `test_run_command_tool.py::test_the_live_tool_with_no_chat_answers_not_approved`.
+5. An approval moves the container to the network of its own grant. A
+   refusal changes nothing.
+   `test_sandbox_network_grant.py::test_a_grant_recreates_the_container_on_its_own_run_network`,
+   `test_run_command_tool.py::test_an_approval_opens_the_grant_with_the_card_hosts`
+   and `test_run_command_tool.py::test_a_refusal_changes_nothing`.
+   An answer of another member is a refusal, and it opens no grant:
+   `test_run_command_tool.py::test_an_answer_of_another_member_opens_no_grant`.
+   The pip half (pip installs a package through the proxy) moved to WS-43g3,
+   because it needs Docker with outbound network.
 6. The card names each host, and it times out after
    `sandbox_approval_timeout_seconds`.
+   `test_run_command_tool.py::test_the_card_names_each_host`,
+   `::test_the_card_times_out_after_the_setting` and
+   `::test_the_card_fences_the_reason_and_names_only_allowed_hosts`.
 7. At the run's end, `revoke_egress()` leaves no grant, and the container is
    back on `--network none`.
+   `test_sandbox_network_grant.py::test_the_runs_end_leaves_no_grant`.
+   - The card half: a grant that an approved card opened ends with the run.
+     `test_run_command_tool.py::test_a_grant_from_an_approved_card_ends_with_the_run`
+     proves it on the egress fake Docker of WS43-F9.
 8. With the firewall script applied in CI, a sandbox cannot connect to the
    bridge gateway address on port 8080.
+9. The proxy forwards only the exact name `metorite-api.sandbox`, to the
+   address in `sandbox_egress_door_upstream`. It does no DNS lookup for it,
+   and it adds no header. With the setting empty, it refuses that name.
+10. Two runs of one org get two networks. Neither container can connect to
+    the other.
+    `test_sandbox_network_grant.py::test_two_runs_of_one_org_get_two_networks`
+    and `::test_docker_two_runs_of_one_org_cannot_reach_each_other`
+    (`sandbox_docker`).
+11. A revoke removes only the network of its own run. Another run of the
+    org keeps its grant and its network.
+    `test_sandbox_network_grant.py::test_a_revoke_removes_only_its_own_runs_network`.
+12. With no free address pool, the grant refuses with `SandboxUnavailable`,
+    and the container stays on `--network none`.
+    `test_sandbox_network_grant.py::test_no_free_address_pool_refuses_the_grant`.
+    A collision of two bridge names fails closed the same way.
+    `test_sandbox_network_grant.py::test_a_bridge_name_collision_fails_closed`.
+13. The door read waits `sandbox_approval_timeout_seconds` plus 30 s. Every
+    other host keeps the read of 60 s. The proxy refuses a value less than
+    90, and the broker restarts a proxy whose value is not the setting.
+    - `test_sandbox_egress_proxy.py::test_the_door_read_waits_the_approval_wait_plus_30`
+    - `test_sandbox_egress_proxy.py::test_other_hosts_keep_the_60_second_read`
+    - `test_sandbox_egress_proxy.py::test_a_door_read_timeout_under_90_refuses_to_start`
+    - `test_sandbox_network_grant.py::test_the_proxy_argv_carries_the_door_read_timeout`
+    - `test_sandbox_network_grant.py::test_a_changed_door_read_timeout_restarts_the_proxy`
+14. A `code_task` in a chat turn raises the network card through the
+    emitter of that turn. A `no_egress` run never reaches the tool.
+    `test_maf_code_session.py::test_code_task_in_a_chat_turn_raises_the_network_card`
+    (a fake emitter) and
+    `test_delegation_no_egress.py::test_a_no_egress_run_never_reaches_request_network_access`.
+
+**WS-43g1, the first slice (task 4009).** The audit of 2026-11-26 narrowed
+WS-43g to an agent-safe first slice. It ships dark.
+
+- In:
+  - `sandbox/egress_proxy.py`, with the five rules of §7.3, the door forward
+    and one JSON log line per request.
+  - The proxy container. It runs as uid 65534, with `--cap-drop ALL` and no
+    `-p`.
+  - A per-organization `--internal` network, and the grants file under
+    `sandbox_state_dir`.
+  - `grant_egress()` and `revoke_egress()`. Each recreates the container
+    through `mount_list`. The run's end revokes. `sweep()` removes the proxy
+    and the networks.
+  - The four settings of §7.3. Each default keeps egress off.
+  - `sandbox/host_firewall.sh`, written and tested. Nothing applies it.
+  - `grant_egress()` refuses on `docker-remote`.
+- Out:
+  - WS-43g2: the network of each run, the live `request_network_access`
+    and the approval card (done-when 4 to 6, and 10 to 14).
+  - WS-43g3: the firewall script applied in CI (done-when 8).
+  - The proxy baked into the image, and egress on `docker-remote`. Owner: SBX-15b2 for the `tools` target (`agent_sandbox.md` §12.10).
+  - Each flag flip and each act on a box.
+- Fences: WS43-F5 and WS43-F9 are new. WS43-F2 gains the egress flags.
+- Done-when 1, 2, 3 and 9 hold for WS-43g1. Done-when 7 holds for the grant
+  and the network. WS-43g2b holds its card half.
+
+**The owner answer (closed 2026-11-27).** Task 4009, answer `b5dbe733`,
+2026-11-27: "Approve the merge. Build one network per run in WS-43g2." Review round
+1 (2026-11-26) found that two members of one org shared one egress bridge.
+So the container of one member could reach the container of the other.
+
+- Option 1, a network for each run, is the answer. WS-43g2a builds it.
+- The owner did not choose option 2, an iptables rule on `mtr-eg-+` that
+  allows only the traffic between a sandbox and the proxy. No slice builds
+  it.
+- WS-43g1 merged with one network for each organization.
+  `sandbox_egress_enabled` is off by default, and no flip comes before
+  WS-43g2a merges.
+
+**Status, 2026-11-27.** WS-43g1 merged, and it is dark (`d2bffe963`, PR 2887,
+task 4009). WS-43g2a merged dark (`a95d58d09`, PR 2924,
+task 4070). Its tests for done-when 10 to 13 and the network
+half of 5 pass. `sandbox_egress_enabled` stays off.
+
+WS-43g2b is built dark (task 4092, branch `mt-dba5cb25-ws43g2b`), and it is
+not merged. WS-43g3 is not built.
+
+**WS-43g2, the second slice (tasks 4070 and 4092).** HIGH. Two PRs. Each
+ships dark behind `sandbox_egress_enabled`. The rung is 6b of
+`agent_sandbox.md` §0c, on the path of SBX-4b1 (R10).
+
+**WS-43g2a (task 4070): the network of each run and the door read
+timeout.** The broker and the proxy only. No card, and no change to a tool.
+
+- In:
+  - The network of each grant (§7.3, "The network of each run"): the name,
+    the three labels, the check in `_ensure_egress_network`, the bridge
+    name and the closed failure on a collision.
+  - A revoke removes the network of its own grant, on each revoke.
+  - `_check_run_inputs` checks the network of the grant.
+  - The refusal when no address pool is free (§7.3, "The address pools").
+  - `--door-read-timeout` in `build_proxy_argv` and in `egress_proxy.py`,
+    and the restart of a proxy whose value is not the setting (§7.3, "The
+    door wait").
+- Out:
+  - The live tool and the card. WS-43g2b holds them.
+  - The setting `sandbox_approval_timeout_seconds`. SBX-3a owns it.
+    WS-43g2a reads it with `getattr` and a default of 300.
+  - A change of `default-address-pools` on a box. That is an owner act.
+  - The firewall script in CI. WS-43g3 holds it.
+- Files (re-verify at dispatch):
+  - `apps/services/orchestrator/orchestrator/sandbox_broker.py`:
+    `egress_network_name` (line 1311), `egress_bridge_name` (line 1316),
+    `EgressGrant`, `build_proxy_argv` (line 1409), `_check_run_inputs`
+    (line 1444), `_ensure_egress_network` (line 3896), `_ensure_proxy` (line
+    3924), `_release_network`, `grant_egress` (line 3998) and
+    `_revoke_locked`.
+  - `apps/services/orchestrator/sandbox/egress_proxy.py`: `main` (line
+    925) and the upstream read of the door in `_forward` (line 843).
+  - Tests: `tests/unit/test_sandbox_network_grant.py` and
+    `tests/unit/test_sandbox_egress_proxy.py`.
+- Done when: the network half of 5, and 10 to 13.
+- Depends on: WS-43g1 (merged). It does not wait for SBX-3a.
+
+**The tests that change in WS-43g2a** (`test_sandbox_network_grant.py`):
+
+- `test_a_grant_recreates_the_container_on_its_own_org_network` (line 216)
+  becomes `test_a_grant_recreates_the_container_on_its_own_run_network`. It
+  checks the name and the three labels.
+- `test_a_second_grant_reuses_the_proxy_and_the_network` (line 299) becomes
+  `test_a_second_grant_reuses_the_proxy_and_makes_its_own_network`.
+- `test_two_orgs_never_share_an_egress_network` (line 312) stays. It also
+  checks one network for each grant.
+- `test_a_network_of_another_org_or_not_internal_is_refused` (line 327) also
+  refuses a found network with another run label.
+- `test_a_fresh_proxy_joins_the_network_of_every_live_grant` (line 841)
+  checks one join for each grant, with two grants of one org.
+
+**WS-43g2b (task 4092): the live tool and the card.** 🔨 Built dark,
+2026-11-27, on branch `mt-dba5cb25-ws43g2b`. Not merged.
+
+- In:
+  - The live `request_network_access` of §7.3, steps 1 to 5, in
+    `sandbox_tools.py` (line 534). It replaces the stub.
+  - The checks before the card (§7.3 step 2): `_code_task_binding`, the
+    member of the run, ONE call of `check_grant_hosts`, and `decide()`.
+  - The card names each host of the normalized tuple, fenced with
+    `tool_refusals.data`. It passes `fenced=True`, `responder=<the member
+    of the run>` and `timeout_s=sandbox_approval_timeout_seconds`.
+  - `broker.acquire()`, then `grant_egress()` with the same tuple, then
+    `broker.release()`.
+  - The channel of §7.3: only the `code_task` session holds the tool.
+- Out:
+  - The `timeout_s` parameter (SBX-3b) and the setting (SBX-3a).
+  - The tool for app-builder.
+  - Each flag flip.
+  - WS-43g3, and the pip test through the proxy in Docker.
+- Files (re-verify at dispatch):
+  - `packages/acb_skills/acb_skills/sandbox_tools.py`:
+    `request_network_access` (line 534) and `code_task_session_parts` (line
+    1211).
+  - `apps/services/orchestrator/orchestrator/code_session.py` (line 237),
+    if the session text changes.
+  - Tests: `tests/unit/test_run_command_tool.py`,
+    `tests/unit/test_maf_code_session.py` and
+    `tests/unit/test_delegation_no_egress.py`.
+- Done when: 3 (the live tool with egress off), 4, the refusal of 5, 6, the
+  card half of 7 and 14. The answer of another member is a refusal (5).
+- The open-card marker of a run clears on each way out of the card, a raise
+  and a cancel too.
+  `test_run_command_tool.py::test_the_open_card_marker_clears_on_an_error_and_a_cancel`.
+- Depends on: WS-43g2a (merged), SBX-3a (task 3802, merged) for the setting,
+  and SBX-3b (task 4084, merged `be49e45e9`) for `timeout_s`.
+
+**WS-43g3: the firewall in CI, and the half that needs Docker with outbound
+network.** Not built.
+
+- The firewall script applied in CI (done-when 8).
+- The pip half of 5: pip installs a package through the proxy. It is a
+  `sandbox_docker` test with outbound network. SBX-4b1 proves pip through
+  the proxy against a stub index (`agent_sandbox.md` §12.4 done-when 9).
+  WS-43g3 keeps the path to the real PyPI.
 
 **Verification.**
 
 ```bash
 uv run pytest tests/unit/test_sandbox_egress_proxy.py \
-  tests/unit/test_sandbox_network_grant.py -q -rs
+  tests/unit/test_sandbox_network_grant.py \
+  tests/unit/test_run_command_tool.py tests/unit/test_maf_code_session.py \
+  tests/unit/test_confirmation_rows.py \
+  tests/unit/test_delegation_no_egress.py -q -rs
 uv run pytest tests/unit/test_sandbox_egress_proxy.py \
   tests/unit/test_sandbox_network_grant.py -q -rs -m sandbox_docker
 ```
@@ -4574,7 +5127,7 @@ An agent refuses each of these by name:
 
 | # | Act |
 |---|---|
-| WS43-G1 | Change Docker access on the box, such as adding the gateway user to the `docker` group. Or install the host firewall rule of §7.3. The broker's own unit is `box_hardening.md` BH-3 (WS-49) |
+| WS43-G1 | Change Docker access on the box, such as adding the gateway user to the `docker` group. Or install the host firewall rule of §7.3. Before egress turns on, `host_firewall.sh --check` must pass on the box. It checks the rule and a Docker daemon of 26.0.0 or later, 25.0.5 or later in 25.x, or 23.0.11 or later in 23.x (CVE-2024-29018). The broker's own unit is `box_hardening.md` BH-3 (WS-49) |
 | WS43-G2 | Build or load the sandbox image on the box, or write the deploy step under `deploy/` |
 | WS43-G3 | Set `MAF_CODING_SCOPE` on production, for any organization. First, the owner confirms that the caps of §7.1 rule 8 fit the box's memory |
 | WS43-G4 | Set `SANDBOX_EGRESS_ENABLED` on production, or set the production allowlist |
@@ -5111,6 +5664,19 @@ in the structured branch of WS-43t1, and before each save of WS-43t2.
 **The compaction.** Before each save, MAF's `TokenBudgetComposedStrategy`
 runs with the cap, over two strategies in this order:
 `ToolResultCompactionStrategy`, then `SlidingWindowStrategy`.
+
+**A cut fold keeps each frame whole** (task 3849). The store uses
+`FramedToolResultCompactionStrategy`, a subclass of
+`ToolResultCompactionStrategy`. MAF cuts a fold at 4,096 characters. When that
+cut leaves an untrusted block open, `acb_skills.untrusted.close_cut_blocks`
+writes its END line inside the cap, or cuts back to the last point that fits
+(task 4423). It
+drops a split marker only when it is a part of a marker of a label of
+`untrusted.FRAME_LABELS`. Each other cut fold with no open block stays MAF's
+fold, byte for byte. A fold that it changes never ends in `<`. Each load
+also sends each cut fold of the stored session through the same close
+(`repair_stored_folds`, task 4423). So a fold that a save before task 3849
+stored gives no open block. Fence: `test_fold_keeps_frames_whole.py`.
 
 **A byte backstop.** If `session_json` is still larger than
 `maf_session_max_bytes` (default 2 MiB) after the compaction, the store
@@ -6043,7 +6609,7 @@ The order is: CA-1 first. Then CA-2 and CA-3. Then the rest, as each
 - **Risk.** HIGH (code execution). The sandbox stays the boundary (D130).
   Blocked by CA-1.
 
-#### CA-4 (task 1032) — Network: egress proxy, web fetch, web search, package install. This is WS-43g.
+#### CA-4 (task 1032, live task 4009) — Network: egress proxy, web fetch, web search, package install. This is WS-43g.
 
 **Since D148, the web service has its own owner.** `web_research.md` owns the fetch guard, the readers and the search providers. CA-4 owns the coding session's egress proxy and its profiles, and its `web_fetch` and `web_search` call that one service.
 
@@ -6264,7 +6830,8 @@ acceptance, fence and risk tier. The risk follows the item.
      control. It runs under the member's own access (D130 rule 1).
   2. Each surface picks a profile. `code` has a repo workspace.
      `tool_builder` (SBX) writes one tool, smoke-tests it and stores it only
-     after a good run. `app_builder` serves the App Workshop. `agent_builder`
+     after a good run. (D245.8) A Studio build of the same session writes the
+     module into the draft of a package after the good run. `app_builder` serves the App Workshop. `agent_builder`
      serves the Agent Workshop and writes an agent's manifest and skills.
      Self-mutation uses a profile too. A profile only narrows tools and paths.
      It never adds a loop.

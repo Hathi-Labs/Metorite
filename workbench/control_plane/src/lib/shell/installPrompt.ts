@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * Install-to-home-screen, the rules without the screen.
  *
@@ -72,12 +74,12 @@ export function rememberDismissal(store: Pick<Storage, "setItem"> | undefined, n
 /** The words, in one place, so a test can read them. */
 export const COPY = {
   android: {
-    title: "Install Metorite",
+    title: `Install ${productName()}`,
     description: "Open it from your home screen, full screen, with no browser bar.",
     action: "Install",
   },
   ios: {
-    title: "Add Metorite to your Home Screen",
+    title: `Add ${productName()} to your Home Screen`,
     description: "Tap the Share button, then Add to Home Screen.",
   },
 } as const;

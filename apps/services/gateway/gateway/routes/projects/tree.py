@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -92,12 +92,14 @@ from gateway.routes.projects.core import (
     validate_grant_subject,
     validate_icon_slot,
     validate_lifecycle_settings,
+    validate_work_style,
     wire,
 )
 from gateway.routes.projects.cycles import detach_moved_tasks
 from gateway.routes.projects.due_day import overdue_sql
 from gateway.routes.projects.notifications import project_audience
 from gateway.routes.projects.tasks import _narrow_agent_body
+from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.updates import latest_update, updates_allowed
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -147,6 +149,8 @@ _TRACKED_PROJECT_FIELDS: tuple[str, ...] = (
     # is the same "who did that" question, and the icon is how people find
     # the space in a long sidebar.
     "icon", "icon_slot",
+    # WS-39 SP-3a. "Who turned on sprints here" is the same question.
+    "work_style",
 )
 
 
@@ -254,6 +258,68 @@ async def attach_levels(db: Any, nodes: list[dict[str, Any]]) -> None:
         )
 
 
+#: Task 3852 (``project_management_app.md`` §14.9 rule 4). The parents in
+#: ``:parent_ids`` that the caller may see, by the ONE predicate
+#: ``Visibility.project_clause``. Not a second visibility rule.
+_VISIBLE_PARENTS_SQL = (
+    "SELECT id FROM pm_projects"
+    " WHERE id = ANY(CAST(:parent_ids AS uuid[])) AND {clause}"
+)
+
+
+async def visible_parent_ids(
+    db: Any, vis: Any, parent_ids: Iterable[Any],
+) -> set[str]:
+    """The ids in *parent_ids* that the caller may see. One read, or none."""
+    wanted = sorted({str(p) for p in parent_ids if p})
+    if not wanted:
+        return set()
+    rows = (await db.execute(
+        text(_VISIBLE_PARENTS_SQL.format(clause=vis.project_clause())),
+        {"parent_ids": wanted, **vis.params},
+    )).fetchall()
+    return {str(r.id) for r in rows}
+
+
+async def attach_parent_hidden(
+    db: Any, vis: Any, nodes: list[dict[str, Any]],
+    *, known: Iterable[str] = (),
+) -> None:
+    """Stamp ``parent_hidden`` on each node (task 3852, slice 1).
+
+    True when the node has a parent that the caller may not see. A node that
+    draws at the top because its parent is hidden is not a root, and the
+    clients read this flag to know it. Slice 2 (task 3885) then sends a null
+    ``parent_project_id`` for such a node, so the flag is the one fact left.
+
+    ⚠️ "Not in the drawn set" is NOT "hidden". ``_visible_projects`` leaves
+    out the personal rows, so a team node under the member's OWN personal
+    root draws at the top with a parent that the member sees (migration
+    297). Only ``Visibility.project_clause`` decides. *known* holds ids that
+    that clause already returned in this request, so their children need no
+    read. One read for the rest, and none when nothing is left.
+    """
+    seen = {str(k) for k in known}
+    parents = {
+        str(n["parent_project_id"]) for n in nodes
+        if n.get("parent_project_id")
+    }
+    seen |= await visible_parent_ids(db, vis, parents - seen)
+    for node in nodes:
+        parent = node.get("parent_project_id")
+        node["parent_hidden"] = bool(parent) and str(parent) not in seen
+
+
+#: Task 3852. The words of the 403 when a member moves a node to the top
+#: level, and the node has a parent that the member cannot see. They never
+#: name the parent (§14.9 rule 4).
+HIDDEN_PARENT_MOVE_REFUSED = (
+    "You cannot see the space above this project, so it cannot move to the "
+    "top level from here. Move it into a team space you can see first, then "
+    "move it to the top level."
+)
+
+
 #: WS-64 OP-10, fix round 1. A share lock on each node of the ancestor
 #: chain of ``:pid``, itself included. The CTE finds the ids, and the outer
 #: select locks them, because Postgres refuses ``FOR SHARE`` in a recursive
@@ -294,6 +360,45 @@ async def _lock_ancestor_chain(db, node_id: str) -> None:
     possible against some other writer, and ``_tree_race_as_409`` answers it.
     """
     await db.execute(text(_LOCK_ANCESTORS_SQL), {"pid": node_id})
+
+
+async def hold_ancestor_chain(db: Any, node_id: str) -> None:
+    """Hold a share lock on *node_id* and every node above it, LATE.
+
+    The lock of :func:`_lock_ancestor_chain`, for a long writer that must not
+    hold it for its whole transaction. The apply of a template (task 2454)
+    takes it at the END of its fill, after its last task insert. Then it reads
+    the root and the status owner again.
+
+    * A move, a status-set switch or a rename above the new project that
+      committed during the fill shows in that read. The apply answers 409.
+    * A write of a node of the chain that starts after the lock waits for
+      the commit. Then it sees the new tasks: a status-set switch remaps them.
+
+    Before the lock, the fill holds no lock on the chain. Its inserts hold
+    only a key share lock on the space, through their foreign keys. So a
+    rename of the parent waits only for the end of the fill, never for the
+    whole fill.
+    """
+    await db.execute(text(_LOCK_ANCESTORS_SQL), {"pid": node_id})
+
+
+async def check_new_child(db: Any, parent_row: Any, kind: str) -> None:
+    """The archived check and the grammar check of :func:`create_node_in`,
+    with no lock.
+
+    A caller that spends something before the create calls it first, so a
+    refused create spends nothing. The apply of a template reserves its task
+    numbers first (task 2454). ``create_node_in`` runs both checks again
+    after its lock, so a pass here only means "not refused yet".
+    """
+    assert_not_archived(parent_row, then="Create it in")
+    assert_node_grammar(
+        kind=kind,
+        parent_kind=node_kind(getattr(parent_row, "kind", None)),
+        parent_generation=await _project_generation(db, str(parent_row.id)),
+        subtree_depth=1 if kind == "project" else 0,
+    )
 
 
 #: The words of the 409 when the database refuses a tree write for a race.
@@ -422,13 +527,18 @@ class DeleteResponse(BaseModel):
 # ── Reads ───────────────────────────────────────────────────────────────────
 
 async def _visible_projects(
-    db: Any, user: UserContext, vis: Any = None,
+    db: Any, user: UserContext, vis: Any = None, *, team: TeamScope | None = None,
 ) -> list[Any]:
     # ⚠️ `vis` is passed in by a caller that already resolved it. Resolving it
     # a second time costs two more round trips for a caller without
     # `data:org:read`, on the read every Projects page opens with.
     if vis is None:
         vis = await resolve_visibility(db, user)
+    # WS-39 T-1. A team scope is ANDed beside the visibility clause, so it
+    # narrows the list to the projects of one team and opens nothing (§14.9
+    # rule 5). With no team the statement does not change.
+    team_sql = f"AND {team.project_clause('id')} " if team is not None else ""
+    params = {**vis.params, **team.params} if team is not None else vis.params
     # Personal projects are excluded from every TEAM read (147/§3.11). They are
     # ordinary projects the grant model already scopes to one person, so this is
     # not a security filter — it is that "My tasks" does not belong in a
@@ -438,10 +548,11 @@ async def _visible_projects(
         text(
             f"SELECT * FROM pm_projects "
             f"WHERE {vis.project_clause()} AND personal_owner IS NULL "
+            f"{team_sql}"
             # The id breaks a tie of the name: the chat pages this list.
             f"ORDER BY position NULLS LAST, name, id"
         ),
-        vis.params,
+        params,
     )).fetchall()
 
 
@@ -517,7 +628,11 @@ async def grantable_project_ids(user: UserContext) -> frozenset[str]:
 
 
 @router.get("/tree")
-async def get_tree(user: UserContext = Depends(get_current_user)) -> dict:
+async def get_tree(
+    user: UserContext = Depends(get_current_user),
+    # WS-39 T-1. A team slug or `all` (`team_scope.py`). Dark behind TEAMS_ORGS.
+    team: str | None = None,
+) -> dict:
     """The caller's forest, nested.
 
     Built in Python from the flat visible set rather than by a recursive read:
@@ -530,10 +645,15 @@ async def get_tree(user: UserContext = Depends(get_current_user)) -> dict:
     with the same counts. ``rows`` does not change (R6), so an old client
     sees no change. Each personal node carries ``personal: true``, and
     ``can_write_grants`` false with the words of the 403 (OP-6b).
+
+    WS-39 T-1. ``team`` narrows ``rows`` to the projects of one team of the
+    caller. A node whose parent is outside the team is a root, as above.
+    ``personal`` does not change, because the member's own tree is no team.
     """
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        rows = await _visible_projects(db, user, vis)
+        scope = await resolve_team_scope(db, user, vis, team)
+        rows = await _visible_projects(db, user, vis, team=scope)
         counts = await _open_and_done(db, vis)
         nodes = {str(r.id): {**row_to_dict(r, ProjectModel), "children": []} for r in rows}
         own = await _own_personal_projects(db, vis)
@@ -563,6 +683,11 @@ async def get_tree(user: UserContext = Depends(get_current_user)) -> dict:
             await attach_can_write_grants(db, user, node)
         # WS-64 OP-11 (audit P1-4) — the level of each node, additive (R6).
         await attach_levels(db, [*nodes.values(), *personal.values()])
+        # Task 3852 — `parent_hidden`, additive (R6). The team rows came from
+        # `vis.project_clause`, so a child of one of them needs no read.
+        await attach_parent_hidden(
+            db, vis, [*nodes.values(), *personal.values()], known=nodes,
+        )
 
     roots = _nest(nodes)
     _attach_progress(roots, counts)
@@ -692,10 +817,25 @@ def _attach_progress(
 
 
 @router.get("/nodes")
-async def list_nodes(user: UserContext = Depends(get_current_user)) -> dict:
+async def list_nodes(
+    user: UserContext = Depends(get_current_user),
+    # WS-39 T-1. The team scope of `GET /projects/tree`, on the flat list.
+    team: str | None = None,
+) -> dict:
     async with _tenant_session() as db:
-        rows = await _visible_projects(db, user)
-    return {"rows": [row_to_dict(r, ProjectModel) for r in rows], "total": len(rows)}
+        vis = await resolve_visibility(db, user)
+        scope = (
+            None if team is None
+            else await resolve_team_scope(db, user, vis, team)
+        )
+        rows = await _visible_projects(db, user, vis, team=scope)
+        result = [row_to_dict(r, ProjectModel) for r in rows]
+        # Task 3852 — `parent_hidden`, additive (R6). A team scope only
+        # narrows the rows, so each id here is still one the member sees.
+        await attach_parent_hidden(
+            db, vis, result, known=(str(r.id) for r in rows),
+        )
+    return {"rows": result, "total": len(rows)}
 
 
 @router.get("/nodes/{project_id}")
@@ -721,6 +861,9 @@ async def get_node(
         await attach_can_write_grants(db, user, result)
         # WS-64 OP-10 — the chat refuses before its convert card where this is false.
         await attach_can_convert(db, user, [result])
+        # Task 3852 — the chat and the edge tell a root from a node under a
+        # hidden parent with this flag. Additive (R6).
+        await attach_parent_hidden(db, vis, [result])
         return result
 
 
@@ -1126,6 +1269,8 @@ async def create_node(
         row = await create_node_in(db, user, vis, values, kind)
         project_id = str(row.id)
         result = row_to_dict(row, ProjectModel)
+        # Task 3852 — every node echo carries the flag. Additive (R6).
+        await attach_parent_hidden(db, vis, [result])
 
     await emit("pm.project.created", {"project_id": project_id, "name": values["name"]})
     return result
@@ -1156,6 +1301,9 @@ def check_node_values(user: UserContext, values: dict[str, Any]) -> str:
     validate_choice(values.get("kind"), NODE_KINDS, "node kind")
     validate_icon_slot(values.get("icon_slot"))
     validate_lifecycle_settings(values)
+    # WS-39 SP-3a. A new node may name its style. With none, the column
+    # DEFAULT gives `flow`.
+    validate_work_style(values)
     _refuse_lifecycle_on_child(values, values.get("parent_project_id"))
     values["name"] = name
     values["created_by"] = actor(user)
@@ -1283,6 +1431,9 @@ async def create_node_in(
 
 
 @router.patch("/nodes/{project_id}")
+# WS-39 SP-3a: the style picker writes here. A deadlock or a lock timeout of
+# the UPDATE answers 409 and writes nothing, as the other tree writes do.
+@_tree_race_as_409
 async def patch_node(
     project_id: str, payload: ProjectIn,
     user: UserContext = Depends(get_current_user),
@@ -1308,6 +1459,9 @@ async def patch_node(
     validate_choice(values.get("source"), PROJECT_SOURCES, "source")
     validate_icon_slot(values.get("icon_slot"))
     validate_lifecycle_settings(values)
+    # WS-39 SP-3a. The work style of this node only: no inheritance, and a
+    # change deletes nothing (§13.1 rule 2). It writes the one column.
+    validate_work_style(values)
     # Re-parenting is a MOVE, with its own cycle check and root re-stamping.
     # Accepting it here as an ordinary field would skip both.
     if "parent_project_id" in values:
@@ -1351,7 +1505,10 @@ async def patch_node(
                 assert_run_state_allowed(level)
             _refuse_identity_off_a_space(values, level)
         if not values:
-            return row_to_dict(before, ProjectModel)
+            unchanged = row_to_dict(before, ProjectModel)
+            # Task 3852 — every node echo carries the flag. Additive (R6).
+            await attach_parent_hidden(db, vis, [unchanged])
+            return unchanged
         after = await update_row(db, "pm_projects", project_id, values)
         changes = diff_changes(before, after, _TRACKED_PROJECT_FIELDS)
         if changes:
@@ -1364,6 +1521,8 @@ async def patch_node(
                 changes=changes,
             )
         result = row_to_dict(after, ProjectModel)
+        # Task 3852 — every node echo carries the flag. Additive (R6).
+        await attach_parent_hidden(db, vis, [result])
 
     await emit("pm.project.updated", {"project_id": project_id})
     return result
@@ -1423,6 +1582,21 @@ async def move_node(
         vis = await resolve_visibility(db, user)
         moved = await load_visible_project(db, vis, project_id)
         new_parent = payload.parent_project_id
+        # Task 3852 (§14.9 rule 4). A node whose parent the member cannot see
+        # draws at the top, but it is not a root. A move to the top level
+        # would pull it out of that parent, a change that the member cannot
+        # see the effect of. So it is refused, before the authority check, so
+        # a member who is not the lead gets these words too. A move into a
+        # project that the member CAN see, and a top-level move of a node
+        # whose parent the member sees, go on.
+        current_parent = getattr(moved, "parent_project_id", None)
+        if not new_parent and current_parent is not None and (
+            str(current_parent)
+            not in await visible_parent_ids(db, vis, [current_parent])
+        ):
+            raise HTTPException(
+                status_code=403, detail=HIDDEN_PARENT_MOVE_REFUSED,
+            )
         if new_parent:
             # The 404 for a destination the caller cannot see. Its kind is
             # read after the lock, below.
@@ -1553,6 +1727,8 @@ async def move_node(
         )
         result = row_to_dict(row, ProjectModel)
         result["statuses_remapped"] = remapped
+        # Task 3852 — every node echo carries the flag. Additive (R6).
+        await attach_parent_hidden(db, vis, [result])
 
     await emit("pm.project.moved", {"project_id": project_id})
     return result
@@ -1675,6 +1851,8 @@ async def convert_node(
         result = row_to_dict(after, ProjectModel)
         await attach_can_delete(db, user, [result], kind="project")
         await attach_can_convert(db, user, [result])
+        # Task 3852 — every node echo carries the flag. Additive (R6).
+        await attach_parent_hidden(db, vis, [result])
 
     await emit("pm.project.updated", {"project_id": project_id})
     return result

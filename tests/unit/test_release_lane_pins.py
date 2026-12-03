@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -96,14 +97,31 @@ class TestThePureLaneRule:
 
 class TestTheReleaseSettlesTheLane:
     def test_the_release_route_calls_the_settle_step_inside_its_transaction(self) -> None:
+        """The route calls ``_release_locked`` inside its ``_tenant_session()``
+        block, and ``_release_locked`` calls ``_settle_task_lane``. So the settle
+        step runs in the transaction of the route. SW-62 item 4 factored the
+        body out, so the one release write is shared with the session release."""
         tree = ast.parse((_ROOT / "apps/services/gateway/gateway/routes/projects/agent_runs.py")
                          .read_text(encoding="utf-8"))
-        route = next(n for n in ast.walk(tree)
-                     if isinstance(n, ast.AsyncFunctionDef) and n.name == "release_agent_run")
-        calls = {c.func.id for c in ast.walk(route)
-                 if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
-        assert "_settle_task_lane" in calls
-        assert "apply_status_transition" not in calls  # only the one helper moves it
+
+        def fn(name: str) -> ast.AsyncFunctionDef:
+            return next(n for n in ast.walk(tree)
+                        if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+
+        def names(node: ast.AST) -> set[str]:
+            return {c.func.id for c in ast.walk(node)
+                    if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+
+        route, locked = fn("release_agent_run"), fn("_release_locked")
+        # The route calls the shared write inside its transaction block.
+        blocks = [w for w in ast.walk(route) if isinstance(w, ast.AsyncWith)
+                  and "_tenant_session" in names(w)]
+        assert blocks and any("_release_locked" in names(w) for w in blocks)
+        # The shared write settles the lane, with the one session it was given.
+        assert "_settle_task_lane" in names(locked)
+        assert "_tenant_session" not in names(locked)
+        # Only the one helper moves the task.
+        assert "apply_status_transition" not in names(route) | names(locked)
 
     def test_the_settle_step_never_names_the_backlog_stage_for_a_started_task(self) -> None:
         source = (_ROOT / "apps/services/gateway/gateway/routes/projects/agent_runs.py"
@@ -208,6 +226,28 @@ class TestTheInstructionsSayWhatEachStageMeans:
                          "call record_outside_decision at once."):
             assert flat.index(sentence) + len(sentence) <= at, sentence
         assert flat.endswith(prompts.IMAGE_RULE)
+
+    @pytest.mark.parametrize("answer", [False, True])
+    def test_the_host_rule_follows_the_lane_rule_and_moves_no_kept_sentence(
+            self, monkeypatch, answer) -> None:
+        """Task 4594 (MCP-HOST). The host rule sits right after the lane rule.
+        Each safety sentence and the lane rule still end before the cut."""
+        monkeypatch.setattr(agent_oauth, "runs_enabled", lambda: True)
+        monkeypatch.setattr(agent_oauth, "answer_change_enabled", lambda: answer)
+        monkeypatch.setattr(mcp.prompts, "offered", lambda held: True)
+        flat = self._flat(mcp.instructions(("projects:read", "projects:write")))
+        lane = self._flat(prompts.LANE_RULE)
+        host = self._flat(prompts.HOST_RULE)
+        # One space joins the two rules. With the answer-change flag off (the
+        # default) the host rule ENDS before the cut. With it on, Claude Code
+        # cuts the host rule, and the hook and the tool text carry it.
+        assert flat.index(host) == flat.index(lane) + len(lane) + 1
+        assert flat.index(lane) + len(lane) < self.CUT
+        if not answer:
+            assert flat.index(host) + len(host) < self.CUT
+        assert len(host) <= 110
+        assert all(w in host for w in ("agent_label", "host", "host_kind", "model"))
+        assert not re.search(r"[A-Za-z]:\\|/home/|\.claude|\.mjs", host)
 
     def test_with_runs_off_the_full_rule_follows_the_pr_rule_under_the_cut(
             self, monkeypatch) -> None:

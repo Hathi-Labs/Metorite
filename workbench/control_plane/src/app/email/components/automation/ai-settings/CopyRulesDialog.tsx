@@ -21,6 +21,7 @@ import {
   type CopyReport,
 } from "../../../lib/mailboxSettings";
 import type { AutomationRule, EmailAccount } from "../../../lib/types";
+import { productName } from "@/lib/brand";
 
 type Source = Pick<EmailAccount, "id" | "emailAddress" | "displayLabel" | "provider">;
 
@@ -146,7 +147,7 @@ export function CopyRulesDialog({
             />
             {readFailed && (
               <p role="alert" className="text-xs text-destructive">
-                Metorite could not read the rules of {source?.label}. Try again.
+                {productName()} could not read the rules of {source?.label}. Try again.
               </p>
             )}
             {!preview && !readFailed && <p className="text-xs text-muted-foreground">Reading the rules…</p>}
@@ -162,7 +163,7 @@ export function CopyRulesDialog({
                 )}
                 {preview.leftOut.length > 0 && (
                   <div className="space-y-0.5 text-xs text-muted-foreground">
-                    <p className="font-medium text-foreground">Metorite will not copy</p>
+                    <p className="font-medium text-foreground">{productName()} will not copy</p>
                     {preview.leftOut.map((r) => (
                       <p key={r.name}>
                         {r.name}. {r.why}

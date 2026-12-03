@@ -32,7 +32,9 @@
 
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
+import ExportMenu from "@/components/ExportMenu";
 import Button from "@/components/ui/Button";
+import type { ExportFormat } from "@/lib/export";
 import { Input } from "@/components/ui/Input";
 import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 import { Checkbox } from "@/components/ui/Checkbox";
@@ -56,6 +58,7 @@ import {
   viewDivergence,
 } from "../lib/grouping";
 import { type ViewMode, honoursGroupBy, honoursLanes } from "../lib/commands";
+import { exportNote, ISSUES_FILTER_LABEL, ISSUES_FILTER_TITLE } from "../lib/githubRepo";
 import {
   DEFAULT_SHOWN,
   FIELD_KEYS,
@@ -226,7 +229,7 @@ export interface Props {
    * chosen: an Export button anywhere else would look like it exported the
    * project rather than the view.
    */
-  onExport: () => Promise<void>;
+  onExport: (format: ExportFormat) => Promise<void>;
   /**
    * WS-55 EA-12c — the "Waiting on me" filter: tasks whose agent waits for
    * the viewer. Absent while the agent-run routes are off, and then the bar
@@ -257,6 +260,13 @@ export interface Props {
    */
   holdFocus?: HoldFocus | null;
   onHoldFocus?: (next: HoldFocus | null) => void;
+  /**
+   * SF-7a (task 4380) — the Issues filter: the tasks that came from the GitHub
+   * repository that links to this project. Page state, never a saved-view key.
+   * Absent without a link, and off the list and the board.
+   */
+  fromIssues?: boolean;
+  onFromIssues?: (next: boolean) => void;
 }
 
 export function FilterBar({
@@ -295,6 +305,8 @@ export function FilterBar({
   onAgentWork,
   holdFocus = null,
   onHoldFocus,
+  fromIssues = false,
+  onFromIssues,
 }: Props) {
   const subGroupBy = lanes.subGroupBy;
 
@@ -329,8 +341,7 @@ export function FilterBar({
   const [pickingFields, setPickingFields] = useState(false);
   // WS-27ae — the export is a round trip that can REFUSE (a filter wider than
   // the server's row cap answers 422 rather than handing back a partial file),
-  // so the button has to be able to say "working" and cannot be a link.
-  const [exporting, setExporting] = useState(false);
+  // so `ExportMenu` says "working" while it runs, and it is never a link.
 
   useEffect(() => setDraft(filters.q), [filters.q]);
 
@@ -548,6 +559,19 @@ export function FilterBar({
             Waiting on me
           </Button>
         ) : null}
+        {onFromIssues ? (
+          <Button
+            variant={fromIssues ? "primary" : "secondary"}
+            size="sm"
+            icon="CircleDot"
+            aria-pressed={fromIssues}
+            title={ISSUES_FILTER_TITLE}
+            data-issues-filter=""
+            onClick={() => onFromIssues(!fromIssues)}
+          >
+            {ISSUES_FILTER_LABEL}
+          </Button>
+        ) : null}
         {onAgentWork ? (
           <Button
             variant={agentWork ? "primary" : "secondary"}
@@ -612,7 +636,7 @@ export function FilterBar({
           {/* The same shape the tag chips beside it use: the label, then how
               many. It is what turns the chip from a control into a fact. */}
           {typeof archivedCount === "number" && archivedCount > 0 ? (
-            <span className="ml-1 opacity-70">{archivedCount}</span>
+            <span className={filters.archived ? "ml-1" : "ml-1 opacity-70"}>{archivedCount}</span>
           ) : null}
         </Button>
 
@@ -747,23 +771,14 @@ export function FilterBar({
         {/* WS-27ae — what you export is what you are looking at: these
             filters, those columns. The house `Button`, never an `<a download>`
             dressed as one: this is a fetch whose refusal has to be shown. */}
-        <Button
+        {/* Task 4139: the same export as Excel or CSV, from one menu. */}
+        <ExportMenu
           variant="secondary"
           size="sm"
-          icon="Download"
-          disabled={exporting}
-          title="Export these filters and columns as a CSV"
-          onClick={async () => {
-            setExporting(true);
-            try {
-              await onExport();
-            } finally {
-              setExporting(false);
-            }
-          }}
-        >
-          {exporting ? "Exporting…" : "Export"}
-        </Button>
+          onExport={onExport}
+          what="these filters and columns"
+          note={exportNote(Boolean(onFromIssues) && fromIssues)}
+        />
 
         {isFiltered(filters) ? (
           <Button
@@ -806,7 +821,7 @@ export function FilterBar({
                   }`}
                 >
                   {tag.name}
-                  <span className="ml-1 opacity-70">{tag.task_count ?? 0}</span>
+                  <span className={on ? "ml-1" : "ml-1 opacity-70"}>{tag.task_count ?? 0}</span>
                 </button>
               );
             })}

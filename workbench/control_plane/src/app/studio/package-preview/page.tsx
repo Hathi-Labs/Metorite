@@ -38,14 +38,16 @@ import StudioDetail from "@/components/studio/StudioDetail";
 import StudioForm from "@/components/studio/StudioForm";
 import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
+import InstallConsent from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { tableBlock } from "@/lib/studio/blocks";
 import { noListLine } from "@/lib/studio/packageLibrary";
 import { StudioDataContext } from "@/lib/studio/dataContext";
-import { type Row, moreLine, sourceKey } from "@/lib/studio/dataDoor";
+import { type Row, moreLine, rowsMeta, sourceKey } from "@/lib/studio/dataDoor";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { relationTargets } from "@/lib/studio/relationPick";
 import {
   VIEWER_NO_OBJECT, detailFields, fieldSpecs, formFields, missingObjectNote, noBoardReason, objectBoardBlock, pickObject,
   previewControls, previewHref, recordTitle, tableFields,
@@ -98,6 +100,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
   const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
+  const targets = useMemo(() => relationTargets(detail.data?.objects ?? [], controls.actions), [detail.data?.objects, controls.actions]);
   // One page holds at most 100 records, the most that the store gives. The Table and the Board read it.
   const list = useMemo(() => ({ action: `object:${object?.name ?? "none"}.list`, args: { limit: PAGE_LIMIT } }), [object?.name]);
   const canUpdate = !!object && verbMap(controls.actions)[`object:${object.name}.update`] !== undefined;
@@ -146,6 +149,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
     return (
       <Shell title={detail.data.name} actions={ownerBar}>
         {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
+        {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
         <EmptyState icon="PackageOpen" message={controls.owner
           ? "This app has no object yet. Ask Mira to add one, then publish it." : VIEWER_NO_OBJECT} />
       </Shell>
@@ -154,6 +158,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
 
   const all = rows.data ?? [];
   const record = all.find((r) => r.id === picked) ?? all[0];
+  const names = rowsMeta(rows.data)?.names;
   const note = missingObjectNote(detail.data.objects, objectName);
   const objectPicks = detail.data.objects.map((o) => ({ value: o.name, label: o.label ?? o.name }));
   const title = detail.data.name;
@@ -169,6 +174,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
     }>
       {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
       <PackageLifetimeBar pkg={pkg} />
+      {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {!canList ? (
         <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>
       ) : (
@@ -211,7 +217,8 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
         <div className={controls.owner ? "grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2" : "grid grid-cols-1 gap-3 sm:gap-4"}>
           {controls.owner ? (
             <section aria-label="Form" className={PANEL}>
-              <StudioForm fields={formFields(fields, computed)} door={door} action={`object:${object.name}.create`}
+              <StudioForm fields={formFields(fields, computed)} door={door} action={`object:${object.name}.create`} targets={targets}
+                declared={detail.data?.objectNames}
                 title={`New ${object.label ?? object.name}`} submitLabel="Add record" savedMessage="Record added" />
             </section>
           ) : null}
@@ -220,18 +227,19 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">Detail</h2>
               <SelectButton label="Record" value={record ? String(record.id) : ""} widthClass="w-48"
-                options={all.map((r) => ({ value: String(r.id), label: recordTitle(fields, r) }))}
+                options={all.map((r) => ({ value: String(r.id), label: recordTitle(fields, r, names) }))}
                 onChange={(v) => { setPicked(v); setEditing(false); }} />
             </div>
             {record ? (
               <div className="space-y-3">
                 {editing && controls.owner ? (
                   <StudioForm key={String(record.id)} fields={formFields(fields, computed)} door={door}
-                    action={`object:${object.name}.update`} initial={record} extraArgs={{ id: record.id }}
+                    action={`object:${object.name}.update`} initial={record} names={names} targets={targets} extraArgs={{ id: record.id }}
+                    declared={detail.data?.objectNames}
                     title="Edit record" submitLabel="Save changes" savedMessage="Changes saved"
                     onSaved={() => setEditing(false)} />
                 ) : (
-                  <StudioDetail fields={detailFields(fields)} record={record} />
+                  <StudioDetail fields={detailFields(fields)} record={record} names={names} />
                 )}
                 {controls.owner ? (
                   <div className="flex flex-wrap items-center gap-2">
@@ -240,7 +248,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
                       {editing ? "Stop editing" : "Edit in form"}
                     </Button>
                     <DeleteRecordButton door={door} object={object.name} id={String(record.id)}
-                      title={recordTitle(fields, record)} onDeleted={() => { setPicked(""); setEditing(false); }} />
+                      title={recordTitle(fields, record, names)} onDeleted={() => { setPicked(""); setEditing(false); }} />
                   </div>
                 ) : null}
               </div>

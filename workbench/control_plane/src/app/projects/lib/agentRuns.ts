@@ -38,6 +38,7 @@ import type { AttachmentRow } from "./api";
 import { attachmentImageUrl } from "./inlineUploads";
 import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
+import type { RunRole } from "./agentMap";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -206,6 +207,8 @@ export interface AgentRun {
   agent_host?: string | null;
   agent_host_kind?: string | null;
   agent_model?: string | null;
+  /** SW-59a. The role that the session declared, or null. Display data only. */
+  role?: RunRole | null;
   /** EA-14a. The display name of the run's member, for "Held by <name>". */
   member_name?: string | null;
   /**
@@ -251,6 +254,17 @@ export interface AgentRun {
    */
   waiting?: AgentWaiting | null;
   /**
+   * Task 1045c. The open strand of the run (`stranded` of the runs wire,
+   * SW-10a), else null. The sweep nudged the member and no word came since.
+   */
+  stranded?: AgentStranded | null;
+  /**
+   * LIMIT-1c (§3.12.20). The run waits on the Claude limit of its machine.
+   * The key is there only while the gateway flag holds the organization. Read
+   * it through `pausedLimitOf`.
+   */
+  paused_limit?: PausedLimit | null;
+  /**
    * SW-32 (task 1049). The checklist that the agent keeps on its run, or
    * null. Each `set_run_plan` call replaces the whole list. The text of a
    * step is the agent's own: draw it as text and nothing else.
@@ -294,6 +308,73 @@ export function planSummary(plan?: AgentPlanStep[] | null): AgentPlanSummary | n
   };
 }
 
+/** `stranded` of the runs wire (`_stranded_out` in the gateway). */
+export interface AgentStranded {
+  reason?: string | null;
+  nudged_at?: string | null;
+  recovered_at?: string | null;
+  /** Seconds since the last activity, when the gateway measured it. */
+  idle_s?: number | null;
+  /**
+   * Client only. The time of the last word, in ms since the epoch.
+   * `stampStrands` sets it once, when the reply arrives.
+   */
+  last_word_ms?: number | null;
+}
+
+/** The facts of a strand that a task row or the panel draws. */
+export type AgentStrandFacts = Pick<AgentStranded, "nudged_at" | "idle_s" | "last_word_ms">;
+
+/** The keys that carry a strand: the runs wire, and the task row (1045d). */
+const STRAND_KEYS: ReadonlySet<string> = new Set(["stranded", "agent_stranded"]);
+
+/**
+ * Task 1045c. `idle_s` is true only at the moment of the read. So fix the time
+ * of the last word when the reply arrives: `arrivedMs` minus `idle_s`. This
+ * walks a reply and writes `last_word_ms` on each strand, in place. The one
+ * request seam (`call` in `api.ts`) runs it, so a cached row keeps its time.
+ */
+export function stampStrands(body: unknown, arrivedMs: number): void {
+  if (Array.isArray(body)) {
+    for (const item of body) stampStrands(item, arrivedMs);
+    return;
+  }
+  if (!body || typeof body !== "object") return;
+  for (const [key, value] of Object.entries(body)) {
+    if (STRAND_KEYS.has(key) && value && typeof value === "object") {
+      const strand = value as AgentStranded;
+      if (typeof strand.idle_s === "number" && Number.isFinite(strand.idle_s)) {
+        strand.last_word_ms = arrivedMs - strand.idle_s * 1000;
+      }
+    } else {
+      stampStrands(value, arrivedMs);
+    }
+  }
+}
+
+/**
+ * Task 1045c. "No word since 14:31" for a stranded run. The time is the last
+ * word (`last_word_ms`, from `stampStrands`), else the time of the nudge. It
+ * never reads the clock, so the line does not move as the row ages. Local
+ * time, HH:MM. Null for no strand.
+ */
+export function strandedLine(
+  stranded: AgentStrandFacts | null | undefined,
+): string | null {
+  if (!stranded) return null;
+  let at: number | null = null;
+  if (typeof stranded.last_word_ms === "number" && Number.isFinite(stranded.last_word_ms)) {
+    at = stranded.last_word_ms;
+  } else if (stranded.nudged_at) {
+    const t = Date.parse(stranded.nudged_at);
+    at = Number.isNaN(t) ? null : t;
+  }
+  if (at === null) return "No word for a while";
+  const d = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `No word since ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 /**
  * What a `waiting` run waits on (the CHECK of the gateway migration). Each is
  * work that is not the agent's own. While its own sub-agents work, the run is
@@ -307,6 +388,44 @@ export interface AgentWaiting {
   /** ISO time when the wait ends. */
   until?: string | null;
   note?: string | null;
+}
+
+/* ── The Claude limit of a machine (LIMIT-1c) ────────────────────────────── */
+
+/**
+ * LIMIT-1c (task 4704, `agent_coordination.md` §3.12.20). Why a run waits on
+ * the Claude capacity of its machine: `paused_limit` of the runs wire and of a
+ * map session node. The server sends the key only while
+ * `AGENT_LIMIT_ALERTS_ORGS` holds the organization. Display data only.
+ */
+export type PausedLimit = "usage_limit" | "credits_out";
+
+/** The words of a paused run, the same on every surface. */
+export const PAUSED_LIMIT_TEXT = "Paused: limit";
+
+const PAUSED_LIMIT_TITLES: Readonly<Record<PausedLimit, string>> = {
+  usage_limit: "The Claude subscription of this machine reached its limit.",
+  credits_out: "The API credits of this machine ran out.",
+};
+
+/** The checked word of the wire. A missing key, `null` and any other value read `null`. */
+export function pausedLimitOf(value: unknown): PausedLimit | null {
+  return value === "usage_limit" || value === "credits_out" ? value : null;
+}
+
+/**
+ * The run after a fresh detail. A fresh run with no `paused_limit` key drops
+ * the held one, so an old chip does not stay.
+ */
+export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
+  const next = { ...held, ...fresh };
+  if (!("paused_limit" in fresh)) delete next.paused_limit;
+  return next;
+}
+
+/** The tip of the chip: which of the two limits holds the run. */
+export function pausedLimitTitle(limit: PausedLimit): string {
+  return PAUSED_LIMIT_TITLES[limit];
 }
 
 /** The words for each `on`, for "waiting on CI". */
@@ -606,6 +725,8 @@ export interface AgentPillFacts {
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
+  /** Task 1045c. `agent_stranded` of the row: the open strand of the run. */
+  stranded?: AgentStrandFacts | null;
   /** SW-32. The plan of the run, as `agent_plan` of the row. */
   plan?: AgentPlanSummary | null;
   /** The clock for the minutes of a wait. Tests pass it. */
@@ -1298,6 +1419,12 @@ export const AGENT_LANES: readonly { key: string; label: string }[] = [
   { key: "none", label: "No agent" },
 ];
 
+/**
+ * AMR-4: the word of an ended state that the Agents view draws. It is not a
+ * lane of `AGENT_LANES`, so the "Agent work" board gets no new column.
+ */
+export const AGENT_ENDED_WORDS: Record<string, string> = { completed: "Done" };
+
 /** The lane key of a task row: its state, or `none`. An unknown state is `none`. */
 export function agentLaneKey(state?: string | null): string {
   return state && AGENT_LANES.some((lane) => lane.key === state) ? state : "none";
@@ -1491,6 +1618,10 @@ export function archiveWaitingText(
  * line, or nothing. Only the run's member sees either, because no other
  * member may withdraw. The held line shows only when a reply box shows too,
  * since it says "Reply below".
+ *
+ * SW-120: the live answer may be the answer of the person that the question
+ * named (AP-16 ``for``). It is not the member's answer, so the member sees
+ * neither the button nor "has your answer".
  */
 export function withdrawShown(
   run: AgentRun,
@@ -1499,6 +1630,9 @@ export function withdrawShown(
   canReply: boolean,
 ): boolean {
   if (!answer || !run.answer || !isMember) return false;
+  const by = answer.actor?.trim().toLowerCase();
+  const member = run.member_email?.trim().toLowerCase();
+  if (by && member && by !== member) return false;
   return run.answer.changeable || canReply;
 }
 

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The machine health reporter (MCAP-1, task 4489, agent_coordination.md
+  §3.12.19). A launchd user agent on macOS that runs each minute. It sends the
+  numbers of this machine to Metorite through the MCP tool report_box_health.
+
+  The script finds its own env file and reads the token from it, so this agent
+  names no token, no token file and no secret. The script refuses an env file
+  whose mode is wider than 600. The script writes its lines to
+  ~/Library/Logs/Metorite/machine-health.log (the log-file option), which it
+  cuts at 1 MB and keeps one old copy. launchd sends stdout and stderr to
+  machine-health-crash.log, which only a crash fills.
+
+  launchd runs /usr/bin/python3. Each step below names that same Python, so
+  psutil goes into the Python that the agent runs. A Python from python.org,
+  Homebrew, pyenv or uv can come first on PATH, and it is another Python.
+
+  Install (MCAP-5, an owner act; MCAP-1 never runs it). An XML comment cannot
+  hold two hyphens in a row. So these steps use PIP_USER=1 for the user
+  option of pip, and -n for the dry run.
+    1. Copy scripts/machine_health_report.py to
+       ~/.local/lib/metorite/machine_health_report.py.
+    2. Install psutil for your user. Without it, the report holds no memory,
+       no CPU use and no sessions:
+         PIP_USER=1 /usr/bin/python3 -m pip install psutil
+    3. Run `/usr/bin/python3 machine_health_report.py -h` to see the env file. Make the
+       folder and the empty file under umask 077, in a subshell:
+         (umask 077 && mkdir -p <the folder> && touch <the file>)
+       Never write the file first and chmod it later. Then fill it with an
+       editor. Set MACHINE_LABEL to the name of this machine on the Agents
+       map, for example "VJ MacBook".
+    4. Check the report once, and send nothing:
+         /usr/bin/python3 "$HOME/.local/lib/metorite/machine_health_report.py" -n
+       The output must hold mem_total_mb, cpu_pct and sessions. If one is
+       missing, psutil is not installed: do step 2 again.
+    5. launchd does not read a tilde, so put your home folder in place of
+       METORITE_HOME, and make the log folder:
+         mkdir -p ~/Library/Logs/Metorite
+         sed "s#METORITE_HOME#$HOME#g" com.metorite.machine-health.plist \
+           > ~/Library/LaunchAgents/com.metorite.machine-health.plist
+         launchctl load ~/Library/LaunchAgents/com.metorite.machine-health.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.metorite.machine-health</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>umask 077; exec /usr/bin/python3 "$HOME/.local/lib/metorite/machine_health_report.py" --log-file "$HOME/Library/Logs/Metorite/machine-health.log"</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>METORITE_HOME/Library/Logs/Metorite/machine-health-crash.log</string>
+  <key>StandardErrorPath</key>
+  <string>METORITE_HOME/Library/Logs/Metorite/machine-health-crash.log</string>
+</dict>
+</plist>

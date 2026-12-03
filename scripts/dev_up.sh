@@ -13,6 +13,7 @@
 #   bash scripts/dev_up.sh --refresh-flags  retired with the staging box (D144). Exits 2, unless DEV_UP_FLAGS_HOST names a host.
 #   DEV_UP_ORGS_ON="GUIDE_ORGS" bash scripts/dev_up.sh   a per-org dark switch on, for a preview
 #   DEV_UP_TOOL_PACKS="studio" bash scripts/dev_up.sh    chat tool packs on, for every org of the stack
+#   DEV_UP_TOOL_BUILD=1 bash scripts/dev_up.sh            the build_tool demo, for the demo org only
 #
 #   bash scripts/dev_up.sh --data prod --as <email>   production's copy (LD-8b)
 #     --data demo|prod  the data of the stack. demo is the default. A switch needs --reset.
@@ -196,6 +197,63 @@ tool_packs_env() {
   printf '%s\n' "TOOL_PACKS=$packs" "TOOL_PACKS_ORGS=*"
 }
 
+# tool_build_env (SBX-4b2, agent_sandbox.md §12.4 decision 16): the settings
+# of the rung 6b demo, for the seeded demo org of THIS stack only. Off by
+# default, and then it prints nothing. DEV_UP_TOOL_BUILD=1 turns it on. The
+# org is the 'default' org that the ladder makes and the demo seed fills.
+# DEV_UP_DEMO_ORG_ID names it for --print-env, where no database runs.
+# DEV_UP_DOOR_UPSTREAM is the <ip>:<port> where the egress proxy reaches the
+# gateway. Its default is the docker bridge address and the gateway port.
+# With --data prod there is no seeded org, so the start refuses
+# (check_tool_build). SBX-20b (agent_sandbox.md §12.8 decision 9) adds
+# USER_TOOL_INLINE_ORGS, the inline build, for the same org only.
+# Fence: tests/unit/test_dev_up.py.
+#   DEV_UP_TOOL_BUILD=1 bash scripts/dev_up.sh
+demo_org_id() {
+  local org="${DEV_UP_DEMO_ORG_ID:-}"
+  if [ -z "$org" ]; then
+    org="$(dk exec -i "$NAME-pg" psql -X -q -U acb -d acb_dev -tA \
+      -c "SELECT id FROM organization WHERE slug = 'default'" < /dev/null 2>/dev/null | tr -d '\r ')" || org=""
+  fi
+  [[ "$org" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+  printf '%s' "$org"
+}
+
+door_upstream() {
+  local up="${DEV_UP_DOOR_UPSTREAM:-}" ip
+  if [ -z "$up" ]; then
+    ip="$(dk network inspect -f '{{(index .IPAM.Config 0).Gateway}}' bridge 2>/dev/null | tr -d '\r ')" || ip=""
+    up="${ip:-172.17.0.1}:$GW_PORT"
+  fi
+  [[ "$up" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || return 1
+  printf '%s' "$up"
+}
+
+check_tool_build() {
+  [ "${DEV_UP_TOOL_BUILD:-}" = 1 ] || return 0
+  [ "$DATA" = demo ] || fail "DEV_UP_TOOL_BUILD needs the demo data. --data prod has no seeded demo org."
+}
+
+tool_build_env() {
+  [ "${DEV_UP_TOOL_BUILD:-}" = 1 ] || return 0
+  [ "$DATA" = demo ] || fail "DEV_UP_TOOL_BUILD needs the demo data. --data prod has no seeded demo org."
+  local org up
+  org="$(demo_org_id)" || fail "DEV_UP_TOOL_BUILD found no seeded demo org. Start the stack once, then start it again."
+  up="$(door_upstream)" || fail "DEV_UP_DOOR_UPSTREAM must be <ip>:<port>."
+  printf '%s\n' \
+    "MAF_CODING_SCOPE=tools:$org" \
+    "SANDBOX_DOOR_ORGS=$org" \
+    "SANDBOX_EGRESS_ENABLED=true" \
+    "SANDBOX_EGRESS_DOOR_UPSTREAM=$up" \
+    "USER_TOOL_FIND_ENABLED=true" \
+    "TOOL_SEARCH_ORGS=$org" \
+    "SEAMLESS_TOOLS_ORGS=$org" \
+    "USER_TOOL_INLINE_ORGS=$org"
+  if [ -z "${DEV_UP_TOOL_PACKS:-}" ]; then
+    printf '%s\n' "TOOL_PACKS=*" "TOOL_PACKS_ORGS=$org"
+  fi
+}
+
 gateway_env() {
   base_env
   flag_env root
@@ -211,6 +269,7 @@ gateway_env() {
     "GATEWAY_URL=http://127.0.0.1:$GW_PORT"
   tool_packs_env
   studio_key_env
+  tool_build_env
 }
 
 # DEV_SIGNED_IN_EMAIL: the member that src/lib/gateway.ts signs in as when the
@@ -491,7 +550,12 @@ need_tools() {
 launch() {
   local name="$1" dir="$2" envfn="$3"; shift 3
   local -a envs
-  mapfile -t envs < <("$envfn")
+  local out
+  # A fail inside the env function (DEV_UP_TOOL_BUILD with no demo org) ends
+  # its subshell only. The status stops the start here, so no process starts
+  # without the settings that the operator asked for.
+  out="$("$envfn")" || fail "the environment of $name did not build, so $name did not start."
+  mapfile -t envs <<< "$out"
   if [ "$WIN" = 1 ]; then
     ( cd "$dir" && exec env -i "${envs[@]}" "$@" ) > "$STATE_DIR/$name.log" 2>&1 &
   else
@@ -502,22 +566,68 @@ launch() {
   printf '%s %s\n' "$pid" "$winpid" > "$STATE_DIR/$name.pid"
 }
 
+# build_screen_runtime <web dir>: STU-L1a (task 4785). The stack starts
+# `next dev` direct, so the `predev` step of package.json never runs. When the
+# web app gets NEXT_PUBLIC_STUDIO_CODE_SCREENS=1, this builds the custom screen
+# runtime once first, in about 30 s. A failure only warns: the preview page then
+# says that the runtime is missing. Fence: tests/unit/test_dev_up.py.
+build_screen_runtime() {
+  local dir="$1" out
+  local -a envs
+  out="$(web_env)" || return 0
+  grep -qx 'NEXT_PUBLIC_STUDIO_CODE_SCREENS=1' <<< "$out" || return 0
+  mapfile -t envs <<< "$out"
+  say "  building the custom screen runtime (NEXT_PUBLIC_STUDIO_CODE_SCREENS is on, about 30 s)"
+  ( cd "$dir" && env -i "${envs[@]}" npm run build:screen ) > "$STATE_DIR/screen.log" 2>&1 \
+    || { tail -20 "$STATE_DIR/screen.log" >&2; say "  ! the screen runtime did not build. Log: $STATE_DIR/screen.log"; }
+}
+
+# ours_pid <pid>: true when the cwd of <pid> is inside this worktree ($REPO).
+# LANE-LIFE-2 (task 4630): a pid file can be stale, and the pid can now name a
+# process of another worktree. A port can have a listener of another tree too.
+# lane_release.sh runs --down with no person watching, so a pid or a listener
+# whose cwd is elsewhere, or cannot be read, is "not ours" and stays. Windows
+# has no /proc cwd, so the check passes there, as before.
+ours_pid() {
+  local cwd
+  [ "$WIN" = 1 ] && return 0
+  cwd="$(readlink "${DEV_UP_PROC:-/proc}/$1/cwd" 2>/dev/null)" || return 1
+  local root
+  for root in "$REPO" "$(cd "$REPO" 2>/dev/null && pwd -P)"; do
+    [ -n "$root" ] || continue
+    if [ "$cwd" = "$root" ] || [ "${cwd#"$root"/}" != "$cwd" ]; then return 0; fi
+  done
+  return 1
+}
+
+# pid_cwd <pid>: the cwd of <pid> for a log line ("unreadable" when it cannot
+# be read). A deleted worktree reads as "<path> (deleted)", and that is not ours.
+pid_cwd() { readlink "${DEV_UP_PROC:-/proc}/$1/cwd" 2>/dev/null || echo unreadable; }
+
 # stop_one <name> <port>: end the process tree, then whatever still listens on
 # the port. uvicorn --reload runs a parent and a worker, and a kill of the
-# wrapper does not always reach both, so the port is the final test.
+# wrapper does not always reach both, so the port is the final test. Each
+# signal goes only to a process of this worktree (ours_pid).
 stop_one() {
   local name="$1" port="$2" pid="" winpid="" lp i
   if [ -f "$STATE_DIR/$name.pid" ]; then
     read -r pid winpid < "$STATE_DIR/$name.pid" || true
     if [ "$WIN" = 1 ]; then
       [ -n "$winpid" ] && taskkill //F //T //PID "$winpid" >/dev/null 2>&1 || true
-    else
-      [ -n "$pid" ] && { kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; }
+    elif [ -n "$pid" ] && ours_pid "$pid"; then
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    elif [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      say "  $name: pid $pid is not ours, left (cwd $(pid_cwd "$pid"))"
     fi
   fi
   for i in 1 2 3 4 5 6 7 8 9 10; do
     lp="$(listener_pid "$port")"
     [ -z "$lp" ] && break
+    if ! ours_pid "$lp"; then
+      say "  $name: the listener $lp on port $port is not ours, left (cwd $(pid_cwd "$lp"))"
+      rm -f "$STATE_DIR/$name.pid"
+      return 0
+    fi
     if [ "$WIN" = 1 ]; then taskkill //F //T //PID "$lp" >/dev/null 2>&1 || true
     else kill -TERM "$lp" 2>/dev/null || true
     fi
@@ -542,6 +652,30 @@ wait_http() {
 
 pg_sql() { dk exec -i "$NAME-pg" psql -X -q -v ON_ERROR_STOP=1 -U acb -d acb_dev "$@"; }
 
+# BOX-RES (task 4235): the limits of the home box. METORITE_BOX_LIMITS=1 turns
+# them on anywhere, 0 turns them off, and auto (the default) means the box.
+box_limits() {
+  case "${METORITE_BOX_LIMITS:-auto}" in
+    1) return 0 ;;
+    0) return 1 ;;
+    *) [ "$(hostname 2>/dev/null)" = metorite-home ] ;;
+  esac
+}
+
+# At most DEV_UP_MAX_STACKS (2) dev stacks run on the box at once. A stack
+# that exists already starts again. Only a NEW stack waits for a free place.
+box_stack_cap() {
+  box_limits || return 0
+  local max="${DEV_UP_MAX_STACKS:-2}" others
+  others="$(dk ps --filter label=metorite.dev_up --format '{{.Names}}' 2>/dev/null \
+    | grep -- '-pg$' | grep -vx -- "$NAME-pg" || true)"
+  if [ -n "$others" ] && [ "$(printf '%s\n' "$others" | wc -l)" -ge "$max" ]; then
+    fail "$max dev stacks run on this box already, and the box keeps RAM for tests (BOX-RES):
+$(printf '%s\n' "$others" | sed 's/^/           /')
+         Wait for one to stop (bash scripts/dev_up.sh --down in its worktree), or set DEV_UP_MAX_STACKS."
+  fi
+}
+
 start_containers() {
   local mount_root="$REPO" image
   local -a pg_args=()
@@ -551,6 +685,18 @@ start_containers() {
   # failed that way on 2026-10-31, and the copy keeps the largest mailboxes.
   # The flag goes AFTER the image: before it, -c is docker's --cpu-shares.
   if [ "$DATA" = prod ]; then pg_args=(-c maintenance_work_mem=256MB); fi
+  # BOX-RES (task 4235): on the home box the data lives in RAM and no commit
+  # waits on the disk, which is a VHDX on a hard drive. These are test data,
+  # so a container restart lays them down again (build_database starts from
+  # an empty database). It applies to a NEW container. Move an old one with
+  # --down, then start again. DEV_UP_PG_TMPFS=0 keeps the data on disk.
+  local -a ram=()
+  if box_limits && [ "${DEV_UP_PG_TMPFS:-1}" != 0 ]; then
+    local size="${DEV_UP_PG_TMPFS_SIZE:-2g}"
+    [ "$DATA" = prod ] && size="${DEV_UP_PG_TMPFS_SIZE:-6g}"
+    ram=(--tmpfs "/var/lib/postgresql/data:size=$size")
+    pg_args+=(-c fsync=off -c synchronous_commit=off -c full_page_writes=off)
+  fi
   # A container of the other mode holds the other data. Never build on it.
   image="$(dk inspect -f '{{.Config.Image}}' "$NAME-pg" 2>/dev/null || true)"
   if [ -n "$image" ] && [ "$image" != "$PG_IMAGE" ]; then
@@ -561,7 +707,8 @@ start_containers() {
     if dk inspect "$NAME-pg" >/dev/null 2>&1; then
       dk start "$NAME-pg" >/dev/null
     else
-      dk run -d --name "$NAME-pg" --label "metorite.dev_up=$REPO" \
+      box_stack_cap
+      dk run -d --name "$NAME-pg" --label "metorite.dev_up=$REPO" "${ram[@]}" \
         -e POSTGRES_USER=acb -e POSTGRES_PASSWORD=acb -e POSTGRES_DB=acb_dev \
         -v "$mount_root/infra:/app/infra:ro" -v "$mount_root/scripts:/app/scripts:ro" \
         -p "127.0.0.1:$DB_PORT:5432" "$PG_IMAGE" "${pg_args[@]}" >/dev/null
@@ -696,6 +843,7 @@ cmd_up() {
   local had_state=0
   load_state && had_state=1
   set_mode
+  check_tool_build
   if [ "$DATA" = prod ]; then
     check_as_format
     pick_copy
@@ -763,6 +911,7 @@ cmd_up() {
       ( cd "$web_dir" && npm ci --no-audit --no-fund --loglevel=error ) > "$STATE_DIR/npm.log" 2>&1 \
         || { tail -20 "$STATE_DIR/npm.log" >&2; fail "npm ci failed. Log: $STATE_DIR/npm.log"; }
     fi
+    build_screen_runtime "$web_dir"
     say "  starting the web app"
     launch web "$web_dir" web_env node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p "$WEB_PORT"
     wait_http "http://127.0.0.1:$WEB_PORT/api/health" 240 \
@@ -864,6 +1013,7 @@ cmd_logs() {
 cmd_print_env() {
   load_state 2>/dev/null || { SLOT=0; ports_for 0; TOKEN=dev-preview; NAME=metorite-dev-preview; }
   set_mode
+  check_tool_build
   if [ "$DATA" = prod ]; then
     [ -n "$AS" ] || AS="$(val AS)"
     [ -n "$AS" ] || fail "--data prod needs --as <email>, the member to sign in as"
@@ -945,6 +1095,6 @@ case "${CMD:-up}" in
   --logs|logs)      cmd_logs "${LOGS_WHICH:-gateway}" ;;
   --print-env)      cmd_print_env ;;
   --refresh-flags)  cmd_refresh_flags ;;
-  -h|--help|help)   sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help)   sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) fail "unknown option '$CMD'. Try --help." ;;
 esac

@@ -1,0 +1,916 @@
+"""AROH-2 (task 4239): the deploy files of the Aroh test stack on Google Cloud.
+
+``deploy/gcp/`` stands up the VM ``aroh-app-test``: the gateway, the app and
+the operator console on Cloud SQL. These fences hold the rules of the Aroh
+epic (task 4236) and the parity with ``deploy/hostinger/``:
+
+1. Metorite's own deploy never reads ``deploy/gcp/``.
+2. The env templates hold every name of ``root_env_names.txt`` and of
+   ``customer_console.env.example``, every outbound switch of the staging box
+   set OFF, and no secret value.
+3. Each placeholder names a secret that ``infra.sh secrets`` makes, or a value
+   that ``render_env.sh`` computes.
+4. The Caddy api host strips the same identity headers as production.
+5. Each resource is ``aroh-*`` with ``app=aroh`` in ``asia-south1``, the web
+   rule opens 80 and 443 only, and no script gives a role or makes a key.
+6. The units: the Hostinger files unchanged, GCP drop-ins after them, Redis
+   only, and the metadata guard before the gateway.
+7. ``infra.sh plan`` calls no ``gcloud``, and a non-aroh name stops it.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+GCP = ROOT / "deploy" / "gcp"
+HOSTINGER = ROOT / "deploy" / "hostinger"
+ENV = GCP / "env"
+TEMPLATES = sorted(ENV.glob("*.template"))
+PLACEHOLDER = re.compile(r"\{\{(secret\??|var):([A-Za-z0-9_-]+)\}\}")
+NAME_LINE = re.compile(r"^\s*#?\s*([A-Z_][A-Z0-9_]*)=(.*)$")
+
+
+def _read(p: Path) -> str:
+    return p.read_text(encoding="utf-8")
+
+
+def _names(text: str, *, commented: bool) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if not commented and line.lstrip().startswith("#"):
+            continue
+        m = NAME_LINE.match(line)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def _all_template_names() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for t in TEMPLATES:
+        out.update(_names(_read(t), commented=True))
+    return out
+
+
+# ── 1. Metorite's deploy never reads deploy/gcp/ ─────────────────────────────
+
+
+def test_metorite_deploy_never_reads_deploy_gcp():
+    readers = [
+        *sorted((ROOT / ".github" / "workflows").glob("*.yml")),
+        ROOT / "scripts" / "vps_apply.sh",
+        ROOT / "scripts" / "vps_pull.sh",
+        *sorted(p for p in HOSTINGER.rglob("*") if p.is_file()),
+    ]
+    hits = [str(p.relative_to(ROOT)) for p in readers if p.exists() and "deploy/gcp" in _read(p)]
+    assert not hits, f"a Metorite deploy file names deploy/gcp/: {hits}"
+
+
+# ── 2. The env templates ─────────────────────────────────────────────────────
+
+
+def test_templates_exist():
+    assert {t.name for t in TEMPLATES} == {
+        "app.env.template",
+        "customer_console.env.template",
+        "workbench.env.local.template",
+        "operator_console.env.local.template",
+    }
+
+
+def test_every_root_env_name_is_in_a_template():
+    wanted = [
+        ln.strip()
+        for ln in _read(HOSTINGER / "root_env_names.txt").splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+    have = _all_template_names()
+    missing = [n for n in wanted if n not in have]
+    assert not missing, f"root_env_names.txt names missing from deploy/gcp/env: {missing}"
+
+
+def test_every_console_example_name_is_in_the_console_template():
+    wanted = _names(_read(HOSTINGER / "customer_console.env.example"), commented=True)
+    have = _names(_read(ENV / "customer_console.env.template"), commented=True)
+    missing = sorted(set(wanted) - set(have))
+    assert not missing, f"customer_console.env.example names missing: {missing}"
+
+
+def _staging_off_lists() -> list[dict[str, str]]:
+    text = _read(HOSTINGER / "bootstrap_staging.sh")
+    blocks = re.findall(r"for off in (.*?); do", text, flags=re.S)
+    assert len(blocks) == 2, "bootstrap_staging.sh has two OFF lists (app and workbench)"
+    out = []
+    for b in blocks:
+        pairs = re.findall(r"([A-Z_]+)=(\S+)", b.replace("\\\n", " "))
+        out.append(dict(pairs))
+    return out
+
+
+def test_every_staging_off_switch_is_off_here():
+    app_off, wb_off = _staging_off_lists()
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    wb = _names(_read(ENV / "workbench.env.local.template"), commented=False)
+    bad = [f"{k}={app.get(k)}" for k, v in app_off.items() if app.get(k) != v]
+    bad += [f"{k}={wb.get(k)}" for k, v in wb_off.items() if wb.get(k) != v]
+    assert not bad, f"an outbound switch is not OFF as on staging: {bad}"
+
+
+SECRETISH = re.compile(r"(TOKEN|SECRET|PASSWORD|_KEY$|MASTER_KEY|ANON_KEY|_PW$)")
+
+
+def test_no_secret_value_in_a_template():
+    bad = []
+    for t in TEMPLATES:
+        for name, value in _names(_read(t), commented=True).items():
+            rest = PLACEHOLDER.sub("", value).strip()
+            if SECRETISH.search(name) and rest:
+                bad.append(f"{t.name}: {name}")
+            # A placeholder holds a colon, so swap each one for a plain token first.
+            m = re.search(r"://[^:/@]+:([^@]*)@", PLACEHOLDER.sub("PH", value))
+            if m and m.group(1) != "PH":
+                bad.append(f"{t.name}: {name} has a literal password in its URL")
+    assert not bad, f"a template holds a secret value: {bad}"
+
+
+def test_app_database_url_is_the_app_role_and_not_the_owner():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert app["DATABASE_URL"].startswith("postgresql+psycopg://{{var:SQL_APP_ROLE}}:")
+    assert app["PGUSER"] == "{{var:SQL_OWNER}}"
+    # asyncpg refuses an sslrootcert= URL parameter (acb_common.db).
+    assert "sslrootcert" not in app["DATABASE_URL"]
+    assert app["PGSSLROOTCERT"] == "/etc/aroh/sql-server-ca.pem"
+    assert app["ACB_ENV"] != "dev", "dev serves Swagger and skips the secret checks"
+
+
+# ── 3. Each placeholder resolves ─────────────────────────────────────────────
+
+
+def _infra_secret_ids() -> set[str]:
+    block = re.search(r"SECRETS=\((.*?)\n\)", _read(GCP / "infra.sh"), flags=re.S)
+    assert block
+    return set(re.findall(r'"([a-z0-9-]+):(?:gen|sqlca|operator)"', block.group(1)))
+
+
+def _render_vars() -> set[str]:
+    block = re.search(r"declare -A var=\((.*?)\n\)", _read(GCP / "render_env.sh"), flags=re.S)
+    assert block
+    return set(re.findall(r"\[([A-Z_]+)\]=", block.group(1)))
+
+
+def test_every_placeholder_resolves():
+    secrets, vars_ = _infra_secret_ids(), _render_vars()
+    bad = []
+    for t in TEMPLATES:
+        body = "\n".join(ln for ln in _read(t).splitlines() if not ln.lstrip().startswith("#"))
+        for kind, arg in PLACEHOLDER.findall(body):
+            if kind.startswith("secret") and arg not in secrets:
+                bad.append(f"{t.name}: {{{{{kind}:{arg}}}}} is not in infra.sh SECRETS")
+            if kind == "var" and arg not in vars_:
+                bad.append(f"{t.name}: {{{{var:{arg}}}}} is not in render_env.sh")
+    assert not bad, bad
+    assert "sql-server-ca" in secrets
+
+
+def test_render_writes_each_env_file_as_acb_in_place():
+    text = _read(GCP / "render_env.sh")
+    # acb writes it: a symlink in acb's tree then reaches only acb's own files.
+    assert "as_acb sh -c 'umask 077; cat > \"$1\" && chmod 0600 \"$1\"' sh \"$target\" < \"$out\"" in text
+    assert not re.search(r'\bmv\b[^\n]*"\$target"', text), "a rename onto an env file breaks the gateway sandbox"
+    assert 'chown acb:acb "$target"' not in text
+
+
+def test_no_bearer_token_on_a_command_line():
+    for p in sorted(GCP.glob("*.sh")):
+        assert not re.search(r'-H "Authorization', _read(p)), p.name
+    assert "curl -sS -K -" in _read(GCP / "render_env.sh")
+
+
+def test_render_reads_secrets_as_root_only():
+    text = _read(GCP / "render_env.sh")
+    assert "require_aroh_vm" in text
+    assert "secretmanager.googleapis.com" in text
+    # No value goes to a log.
+    assert not re.search(r"(echo|printf|note|say)[^\n]*\$\{?cache\[", text)
+
+
+# ── 4. Caddy ─────────────────────────────────────────────────────────────────
+
+
+def _stripped_headers(text: str) -> set[str]:
+    return set(re.findall(r"header_up\s+-(X-[A-Za-z-]+)", text))
+
+
+def test_caddy_api_host_strips_the_production_identity_headers():
+    prod = _stripped_headers(_read(HOSTINGER / "caddy" / "Caddyfile"))
+    gcp = _read(GCP / "caddy" / "Caddyfile.template")
+    assert prod, "the production Caddyfile strips identity headers"
+    assert _stripped_headers(gcp) == prod
+    assert "@internal path /internal/*" in gcp and "respond @internal 404" in gcp
+    for host in ("api.{{BASE}}", "app.{{BASE}}", "operator.{{BASE}}"):
+        assert host in gcp
+    assert "metorite.com" not in gcp
+    assert re.search(r"^\s*email\s", gcp, flags=re.M) is None, "no ACME email: it would mail a person"
+
+
+# ── 5. The resources and the epic's fences ───────────────────────────────────
+
+
+def _gcp_env() -> dict[str, str]:
+    return _names(_read(GCP / "gcp.conf"), commented=False)
+
+
+def test_every_resource_is_aroh_in_asia_south1():
+    env = _gcp_env()
+    for key in ("AROH_SUBNET", "AROH_VM", "AROH_FW_WEB", "AROH_FW_IAP_SSH", "AROH_SQL_INSTANCE",
+                "AROH_NETWORK", "AROH_SECRET_PREFIX"):
+        assert env[key].startswith("aroh-"), key
+    assert env["AROH_VM_SA_NAME"].startswith("sa-aroh-")
+    assert "app=aroh" in env["AROH_LABELS"].split(",")
+    assert env["AROH_REGION"] == "asia-south1"
+    assert env["AROH_ZONE"].startswith("asia-south1-")
+    assert env["AROH_NETWORK"] == "aroh-vpc"
+    # docs/gcp_aroh.md §3: the test box has its own range. aroh-prod is for
+    # production only (AROH-7, task 4257).
+    assert env["AROH_SUBNET"] == "aroh-test" and env["AROH_SUBNET_RANGE"] == "10.40.48.0/20"
+    assert "`10.40.48.0/20` | `aroh-test`" in _read(ROOT / "docs" / "gcp_aroh.md")
+
+
+def test_the_psc_endpoint_must_target_this_instance():
+    text = _read(GCP / "infra.sh")
+    assert "pscServiceAttachmentLink" in text
+    assert '"${target#*projects/}" != "${att#*projects/}"' in text
+    # The range is a setting: 10.41. on test, 10.44. on production (AROH-7).
+    assert 'case "$ip" in "$AROH_SQL_ADDRESS_PREFIX"*) printf' in text
+    assert 'AROH_SQL_ADDRESS_PREFIX="${AROH_SQL_ADDRESS_PREFIX:-10.41.}"' in text
+
+
+def test_dbuser_keeps_the_password_off_the_command_line():
+    text = _read(GCP / "infra.sh")
+    body = text[text.index("dbuser() {"):text.index("status() {")]
+    assert "--password" not in body
+    assert 'curl -sS -K "$tmp/curl.cfg"' in body and '--data @"$tmp/user.json"' in body
+    assert "umask 077" in body
+
+
+def test_the_web_rule_opens_80_and_443_only():
+    text = _read(GCP / "infra.sh")
+    # Join each command across its "\\" line breaks, then check every
+    # firewall-rules create that is not a DENY: it must name --action=ALLOW
+    # and open 80 and 443, or IAP 22, and nothing more.
+    joined = re.sub(r"\\\n\s*", " ", text)
+    creates = [ln for ln in joined.splitlines() if "firewall-rules create" in ln]
+    assert len(creates) >= 3
+    allows = []
+    for c in creates:
+        assert "--allow=" not in c, c
+        if "--action=DENY" in c:
+            continue
+        assert "--action=ALLOW" in c, c
+        allows += re.findall(r"--rules=(\S+)", c)
+    assert "tcp:80,tcp:443" in allows
+    assert set(allows) <= {"tcp:80,tcp:443", "tcp:22"}, "an ALLOW rule opens more than 80, 443 and IAP 22"
+    # SSH only from the IAP range, and only on request.
+    assert re.search(r"--rules=tcp:22 --source-ranges=\"\$AROH_IAP_RANGE\"", text)
+    assert _gcp_env()["AROH_IAP_RANGE"] == "35.235.240.0/20"
+
+
+FORBIDDEN = [
+    r"add-iam-policy-binding",
+    r"set-iam-policy",
+    r"service-accounts keys create",
+    r"\bkeys create\b",
+    r"gcloud sql instances (create|patch|delete)",
+    r"gcloud dns",
+    r"\bssh\b.*187\.127\.172\.200",
+    r"supabase\.co",
+]
+
+
+@pytest.mark.parametrize("path", sorted(p for p in GCP.rglob("*") if p.is_file() and p.suffix != ".md"), ids=lambda p: p.name)
+def test_no_script_gives_a_role_or_touches_production(path: Path):
+    text = _read(path)
+    for pat in FORBIDDEN:
+        assert not re.search(pat, text), f"{path.name} matches {pat}"
+
+
+def test_startup_and_lib_refuse_a_machine_that_is_not_an_aroh_vm():
+    for f in ("startup.sh", "lib.sh"):
+        assert 'case "$name" in aroh-*)' in _read(GCP / f), f
+
+
+def test_the_vm_holds_no_sudo_for_acb():
+    boot = _read(GCP / "bootstrap.sh")
+    assert "rm -f /etc/sudoers.d/acb /etc/sudoers.d/acb-aroh" in boot
+    assert "sudo|admin|wheel|docker|lxd|google-sudoers) fail" in boot
+    for p in sorted(GCP.rglob("*")):
+        if p.is_file():
+            t = _read(p)
+            assert "NOPASSWD" not in t, p.name
+            assert not re.search(r"(usermod|gpasswd|adduser)\b[^\n]*\b(sudo|docker|admin|wheel|lxd)\b", t), p.name
+
+
+def test_root_runs_code_from_the_root_clone_only():
+    lib = _read(GCP / "lib.sh")
+    assert "SRC=/usr/local/lib/aroh/src" in lib
+    assert 'GCP_DIR="$SRC/deploy/gcp"' in lib and 'HOSTINGER_DIR="$SRC/deploy/hostinger"' in lib
+    assert "run the root scripts from $SRC" in lib
+    start = _read(GCP / "startup.sh")
+    for f in ("bootstrap.sh", "render_env.sh", "deploy.sh"):
+        assert f'bash "$src/deploy/gcp/{f}"' in start
+        assert f'bash "$app/deploy/gcp/{f}"' not in start
+    assert 'git -C "$SRC" archive "$sha"' in _read(GCP / "deploy.sh")
+
+
+def test_the_app_role_statement_works_for_a_non_superuser_owner():
+    db = _read(GCP / "db_init.sh")
+    alter = [ln for ln in db.splitlines() if ln.startswith("ALTER ROLE")]
+    assert len(alter) == 1
+    # Only a superuser may name these, and the Cloud SQL owner is not one.
+    # REPLICATION too: PG 16 refuses that clause from an owner without it.
+    for attr in ("SUPERUSER", "BYPASSRLS", "REPLICATION"):
+        assert attr not in alter[0], attr
+    assert ":'app_pw_scram'" in alter[0], "a SCRAM verifier, so no plain password reaches the server log"
+    assert "SELECT rolsuper OR rolbypassrls OR rolreplication FROM pg_roles" in db
+
+
+def test_the_console_dsn_reaches_psql_without_its_password():
+    db = _read(GCP / "db_init.sh")
+    assert "s#^([^:]+://[^:@/]+):[^@]*@#\\1@#" in db
+    assert 'fail "the Console DSN still holds the password"' in db
+
+
+def test_the_workbench_counts_as_up_on_its_fail_closed_503():
+    deploy = _read(GCP / "deploy.sh")
+    assert "wait_up acb-workbench http://127.0.0.1:3001/ 90" in deploy
+    assert "wait_ready acb-workbench" not in deploy, "curl -f fails on the 503 of an app with no sign-in provider"
+
+
+def test_the_boot_disk_gets_the_labels():
+    text = _read(GCP / "infra.sh")
+    assert 'gcloud compute disks add-labels "$AROH_VM"' in text and '--labels="$AROH_LABELS"' in text
+
+
+def test_the_seed_check_fails_closed():
+    deploy = _read(GCP / "deploy.sh")
+    assert 'count="$(seeded_count)" || fail' in deploy
+    assert "[[ \"$count\" =~ ^[0-9]+$ ]] || fail" in deploy
+
+
+def test_the_seed_check_names_the_seed_slug_and_project():
+    seed = _read(ROOT / "scripts" / "demo_seed" / "seed_demo.py")
+    slug = re.search(r'^ORG2_SLUG = "([^"]+)"', seed, flags=re.M)
+    project = re.search(r'^ORG2_PROJECT = "([^"]+)"', seed, flags=re.M)
+    assert slug and project
+    deploy = _read(GCP / "deploy.sh")
+    # A changed slug would make the count 0 at each boot, and the seed would run again.
+    assert f"WHERE slug = '{slug.group(1)}'" in deploy
+    assert f"WHERE name = '{project.group(1)}'" in deploy
+
+
+def test_the_workbench_wait_refuses_a_server_error():
+    deploy = _read(GCP / "deploy.sh")
+    assert "[234][0-9][0-9]|503)" in deploy
+
+
+def test_the_seed_check_binds_the_tenant():
+    deploy = _read(GCP / "deploy.sh")
+    assert "SELECT set_config('app.tenant_id', id::text, false) FROM organization WHERE slug = 'northwind-demo';" in deploy
+    assert "env -i" not in deploy, "env -i puts each value on a command line"
+
+
+# ── 6. The units ─────────────────────────────────────────────────────────────
+
+
+def test_bootstrap_installs_the_hostinger_units_unchanged():
+    boot = _read(GCP / "bootstrap.sh")
+    assert 'install -m 0644 "$HOSTINGER_DIR/$u" "/etc/systemd/system/$u"' in boot
+    units = re.search(r"UNITS=\(([^)]*)\)", boot)
+    assert units
+    for u in units.group(1).split():
+        assert (HOSTINGER / u).is_file(), u
+
+
+def test_each_gcp_dropin_sorts_after_the_hostinger_ones():
+    dropins = sorted((GCP / "units").glob("*.service.d/*.conf"))
+    assert dropins
+    for d in dropins:
+        assert d.name.startswith("60-aroh-"), d.name
+        assert (HOSTINGER / d.parent.name.removesuffix(".d")).is_file(), d.parent.name
+
+
+def test_compose_starts_redis_only_and_keeps_the_bh6_shape():
+    text = _read(GCP / "units" / "acb.service.d" / "60-aroh-redis-only.conf")
+    starts = [ln for ln in text.splitlines() if ln.startswith("ExecStart=") and ln != "ExecStart="]
+    assert len(starts) == 1
+    line = starts[0]
+    assert line.endswith(" up -d --remove-orphans redis")
+    assert "--profile core" in line and "/usr/bin/env -i " in line
+    assert "--env-file /etc/acb/root.env" in line and "-p acb" in line
+    assert "EnvironmentFile" not in text
+
+
+def test_the_metadata_guard_runs_before_the_gateway():
+    text = _read(GCP / "units" / "aroh-metadata-guard.service")
+    assert "-d 169.254.169.254/32 -m owner --uid-owner acb -j REJECT" in text
+    assert "RequiredBy=acb-gateway.service" in text
+    assert re.search(r"^Before=.*acb-gateway\.service", text, flags=re.M)
+
+
+def test_the_seed_keeps_its_local_only_guard():
+    seed = _read(ROOT / "scripts" / "demo_seed" / "seed_demo.py")
+    assert 'if host not in ("127.0.0.1", "localhost"):' in seed
+    deploy = _read(GCP / "deploy.sh")
+    assert "socat \"TCP-LISTEN:$fwd_port,bind=127.0.0.1" in deploy
+    assert 'kill "$fwd_pid"' in deploy
+
+
+# ── 7. infra.sh behaves ──────────────────────────────────────────────────────
+
+
+def _fake_gcloud(tmp_path: Path) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    g = bin_dir / "gcloud"
+    g.write_text("#!/bin/sh\necho CALLED >> \"$(dirname \"$0\")/calls\"\nexit 1\n", encoding="utf-8")
+    g.chmod(g.stat().st_mode | stat.S_IEXEC)
+    return bin_dir
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_plan_calls_no_gcloud(tmp_path: Path):
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert not (bin_dir / "calls").exists(), "plan ran gcloud"
+    assert "instances create aroh-app-test" in r.stdout
+    out = r.stdout.replace("\\,", ",")  # printf %q escapes a comma
+    assert "--labels=app=aroh,env=test" in out
+    assert "--rules=tcp:80,tcp:443" in out
+    assert "tcp:22" not in r.stdout, "SSH is off unless --with-iap-ssh"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_name_that_is_not_aroh_stops_infra(tmp_path: Path):
+    shutil.copy(GCP / "infra.sh", tmp_path / "infra.sh")
+    env_text = _read(GCP / "gcp.conf").replace("AROH_VM=aroh-app-test", "AROH_VM=metorite-app")
+    (tmp_path / "gcp.conf").write_text(env_text, encoding="utf-8")
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(tmp_path / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0
+    assert "does not start with aroh-" in r.stderr
+
+
+@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="needs shellcheck")
+def test_shellcheck_is_clean():
+    scripts = sorted(str(p) for p in GCP.glob("*.sh"))
+    r = subprocess.run(["shellcheck", "-x", *scripts], capture_output=True, text=True,
+                       encoding="utf-8", cwd=ROOT, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+# ── infra.sh against a stub gcloud and curl (AROH-2b) ─────────────────────────
+# No test here reaches Google: the stubs come first on PATH, and the gcloud
+# config and the default credentials point at an empty directory.
+
+_GCLOUD_STUB = r"""#!/bin/bash
+a="$*"
+case "$a" in
+  "config get-value account"*) echo stub@example.com ;;
+  "sql instances list"*) exit 0 ;;
+  *"ipAddresses.filter(type=PRIVATE)"*) printf '%s\n' "${FAKE_PRIVATE:-}" ;;
+  *"pscServiceAttachmentLink"*) printf '%s\n' "${FAKE_ATT:-}" ;;
+  *"ipv4Enabled"*) echo False ;;
+  "compute forwarding-rules describe"*) [ -n "${FAKE_FR:-}" ] || exit 1; printf '%b\n' "$FAKE_FR" ;;
+  "compute instances describe"*) exit 0 ;;
+  "secrets versions access"*) printf 'deadbeefpw' ;;
+  "auth print-access-token"*) echo tok123 ;;
+  "sql users list"*) printf '%b' "${FAKE_USERS:-}" ;;
+  "sql operations wait"*) exit "${FAKE_WAIT_RC:-0}" ;;
+  *"value(status)"*) echo "${FAKE_OP_STATUS:-DONE}" ;;
+  *"error.errors[0].code"*) echo "${FAKE_OP_ERR:-}" ;;
+  *) exit 0 ;;
+esac
+"""
+
+_CURL_STUB = r"""#!/bin/bash
+out=""
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+if [ "${FAKE_CODE:-200}" = 200 ]; then echo '{"name": "op-123"}' > "$out"; else echo '{"error": {"message": "denied"}}' > "$out"; fi
+printf '%s' "${FAKE_CODE:-200}"
+"""
+
+ATT = "projects/tenant-1/regions/asia-south1/serviceAttachments/a-sql"
+OTHER = "projects/tenant-1/regions/asia-south1/serviceAttachments/other"
+URL = "https://www.googleapis.com/compute/v1/"
+
+
+def _stub_env(tmp_path: Path, **fake: str) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in (("gcloud", _GCLOUD_STUB), ("curl", _CURL_STUB)):
+        p = bin_dir / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    empty = tmp_path / "gcloud-config"
+    empty.mkdir(exist_ok=True)
+    tmpdir = tmp_path / "t"
+    tmpdir.mkdir(exist_ok=True)
+    return {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "CLOUDSDK_CONFIG": str(empty),
+        "GOOGLE_APPLICATION_CREDENTIALS": str(empty / "none.json"),
+        "TMPDIR": str(tmpdir),
+        **fake,
+    }
+
+
+def _infra(tmp_path: Path, cmd: str, **fake: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(GCP / "infra.sh"), cmd], capture_output=True, text=True,
+                          encoding="utf-8", env=_stub_env(tmp_path, **fake), timeout=60)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("fake", "found"),
+    [
+        ({"FAKE_PRIVATE": "10.41.3.4"}, True),
+        ({"FAKE_PRIVATE": "34.1.2.3"}, False),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.41.0.10\\t{URL}{ATT}\\tACCEPTED\\taroh-vpc"}, True),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.41.0.10\\t{URL}{OTHER}\\tACCEPTED\\taroh-vpc"}, False),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.41.0.10\\t{URL}{ATT}\\tPENDING\\taroh-vpc"}, False),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.41.0.10\\t{URL}{ATT}\\tACCEPTED\\tdefault"}, False),
+        ({"FAKE_ATT": ATT, "FAKE_FR": f"10.9.0.10\\t{URL}{ATT}\\tACCEPTED\\taroh-vpc"}, False),
+        ({"FAKE_ATT": "", "FAKE_FR": f"10.41.0.10\\t{URL}{ATT}\\tACCEPTED\\taroh-vpc"}, False),
+        ({"FAKE_ATT": ATT}, False),
+    ],
+    ids=["psa", "psa-public", "psc", "psc-other-instance", "psc-pending", "psc-other-vpc",
+         "psc-outside-10.41", "psc-no-attachment", "psc-no-endpoint"],
+)
+def test_vm_finds_only_the_private_address_of_this_instance(tmp_path: Path, fake: dict, found: bool):
+    r = _infra(tmp_path, "vm", **fake)
+    if found:
+        assert r.returncode == 0, r.stderr
+        assert "exists, kept" in r.stdout
+    else:
+        assert r.returncode != 0
+        assert "has no private address yet" in r.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_dbuser_waits_for_the_operation_and_leaves_no_file(tmp_path: Path):
+    r = _infra(tmp_path, "dbuser", FAKE_USERS="postgres\\nacb\\n")
+    assert r.returncode == 0, r.stderr
+    assert "operation op-123 DONE" in r.stdout
+    assert not any((tmp_path / "t").iterdir()), "dbuser left a file behind"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    "fake",
+    [{"FAKE_CODE": "403"}, {"FAKE_CODE": "000"}, {"FAKE_WAIT_RC": "1"},
+     {"FAKE_OP_ERR": "INVALID_PASSWORD"}, {"FAKE_OP_STATUS": "RUNNING"}, {"FAKE_USERS": "postgres\\n"}],
+    ids=["http-403", "no-connection", "wait-failed", "op-error", "op-not-done", "user-missing-after"],
+)
+def test_dbuser_fails_closed_and_leaves_no_secret_on_disk(tmp_path: Path, fake: dict):
+    r = _infra(tmp_path, "dbuser", **fake)
+    assert r.returncode != 0
+    assert not any((tmp_path / "t").iterdir()), "an error path left the token or the password on disk"
+    assert "deadbeefpw" not in r.stdout + r.stderr and "tok123" not in r.stdout + r.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_dbuser_refuses_a_password_that_the_vm_would_refuse(tmp_path: Path):
+    stub = _GCLOUD_STUB.replace("printf 'deadbeefpw'", "printf 'dead/beef'")
+    env = _stub_env(tmp_path, FAKE_USERS="acb\\n")
+    (tmp_path / "bin" / "gcloud").write_text(stub, encoding="utf-8")
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "dbuser"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0
+    assert "holds a character that render_env.sh refuses" in r.stderr
+    assert "dead/beef" not in r.stdout + r.stderr
+    assert not any((tmp_path / "t").iterdir())
+
+
+def test_dbuser_calls_the_users_api_only():
+    text = _read(GCP / "infra.sh")
+    body = text[text.index("dbuser() {"):text.index("status() {")]
+    assert 'api="https://sqladmin.googleapis.com/v1/projects/$AROH_PROJECT/instances/$AROH_SQL_INSTANCE/users"' in body
+    assert 'case "$url" in "$api"|"$api?name=$AROH_SQL_OWNER") ;; *) fail' in body
+    assert body.count("curl ") == 1
+
+
+def test_the_deny_rule_closes_every_other_aroh_range():
+    import ipaddress
+    env = _gcp_env()
+    deny = [ipaddress.ip_network(r) for r in env["AROH_INTERNAL_DENY_RANGES"].split(",")]
+    own = ipaddress.ip_network(env["AROH_SUBNET_RANGE"])
+    aroh = ipaddress.ip_network("10.40.0.0/13")
+    # Disjoint, inside aroh, never the box's own subnet, and together with it
+    # exactly 10.40.0.0/13.
+    for i, a in enumerate(deny):
+        assert a.subnet_of(aroh) and not a.overlaps(own), a
+        for b in deny[i + 1:]:
+            assert not a.overlaps(b), (a, b)
+    assert sum(n.num_addresses for n in deny) + own.num_addresses == aroh.num_addresses
+    text = _read(GCP / "infra.sh")
+    assert '--action=DENY --priority=900' in text and '--rules=all --source-ranges="$AROH_INTERNAL_DENY_RANGES"' in text
+
+
+# ── AROH-2c (task 4424): the brand of the Aroh stack ─────────────────────────
+
+
+def test_the_brand_is_one_setting_in_gcp_conf():
+    env = _gcp_env()
+    assert env["AROH_BRAND"] == "aroh"
+    # One setting: no template or script writes the value itself.
+    for p in sorted(GCP.rglob("*")):
+        if p.is_file() and p.name not in ("gcp.conf", "gcp.prod.conf") and p.suffix != ".md":
+            assert not re.search(r"BRAND=['\"]?aroh\b", _read(p)), p.name
+
+
+@pytest.mark.parametrize("template", TEMPLATES, ids=lambda p: p.name)
+def test_every_service_env_sets_the_brand(template: Path):
+    names = _names(_read(template), commented=False)
+    assert names.get("BRAND") == "{{var:BRAND}}", template.name
+
+
+def test_the_render_and_the_builds_carry_the_brand():
+    render = _read(GCP / "render_env.sh")
+    assert '[BRAND]="$AROH_BRAND"' in render
+    assert "BRAND=%s" in render, "stack.conf carries the brand to deploy.sh"
+    deploy = _read(GCP / "deploy.sh")
+    stack_line = next(ln for ln in deploy.splitlines() if ln.startswith('export_names "$AROH_ETC/stack.conf"'))
+    assert "BRAND" in stack_line.split() and "SEED" in stack_line.split()
+    builds = [ln for ln in deploy.splitlines() if "npm run build" in ln]
+    assert builds and all("BRAND='$BRAND'" in ln for ln in builds)
+    # A change of brand builds again.
+    assert '= "$sha $BRAND" ]' in deploy
+    for app in ("workbench/control_plane", "workbench/operator_console"):
+        assert f'build_next "$APP/{app}"' in deploy
+        cfg = next((ROOT / app).glob("next.config.*"))
+        assert "NEXT_PUBLIC_BRAND: process.env.BRAND" in _read(cfg), cfg
+
+
+def test_metorite_deploy_sets_no_brand():
+    for p in sorted(HOSTINGER.rglob("*")):
+        if p.is_file():
+            assert not re.search(r"^\s*(export\s+)?BRAND=", _read(p), flags=re.M), p
+    assert not re.search(r"\bBRAND=", _read(ROOT / "scripts" / "vps_apply.sh"))
+
+
+def test_the_app_env_sets_the_tenancy_switches_of_production():
+    """EXTERNAL_POSTGRES.md §3.1: both before the RLS policies. Production
+    sets both in scripts/dev_up/prod_flags.env, and the Aroh stack must too."""
+    prod = _names(_read(ROOT / "scripts" / "dev_up" / "prod_flags.env").replace("root:", ""), commented=False)
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    for name in ("IDENTITY_CUTOVER", "ACB_GRAPH_TENANT_BIND"):
+        assert prod.get(name) == "true", name
+        assert app.get(name) == "true", name
+    # The same section of the doc keeps these two off.
+    assert app["EMAIL_SYNC_ENABLED"] == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
+
+
+# ── AROH-7 (task 4257): the production stack in the project aroh-prod ────────
+
+
+def _prod_env() -> dict[str, str]:
+    return _names(_read(GCP / "gcp.prod.conf"), commented=False)
+
+
+def test_the_prod_settings_keep_the_epic_fences():
+    import ipaddress
+    env = _prod_env()
+    assert env["AROH_PROJECT"] == "aroh-prod", "production lives in its own project"
+    for key in ("AROH_SUBNET", "AROH_VM", "AROH_FW_WEB", "AROH_FW_IAP_SSH", "AROH_SQL_INSTANCE",
+                "AROH_SQL_PSC_ENDPOINT", "AROH_NETWORK", "AROH_SECRET_PREFIX", "AROH_FW_DENY_INTERNAL",
+                "AROH_STATIC_IP_NAME", "AROH_DEPLOYMENT_LABEL"):
+        assert env[key].startswith("aroh-"), key
+    assert env["AROH_VM_SA_NAME"] == "sa-aroh-prod"
+    assert set(env["AROH_LABELS"].split(",")) == {"app=aroh", "env=prod"}
+    assert env["AROH_REGION"] == "asia-south1" and env["AROH_ZONE"].startswith("asia-south1-")
+    assert env["AROH_NETWORK"] == "aroh-prod-vpc", "never the default network"
+    assert env["AROH_BRAND"] == "aroh" and env["AROH_BASE_HOST"] == "aroh.si"
+    # The subnet sits in the Aroh block, apart from every test range, and the
+    # deny rule covers the rest of the block exactly.
+    aroh = ipaddress.ip_network("10.40.0.0/13")
+    own = ipaddress.ip_network(env["AROH_SUBNET_RANGE"])
+    assert own.subnet_of(aroh)
+    for test_range in ("10.40.0.0/20", "10.40.32.0/20", "10.40.48.0/20", "10.41.0.0/16"):
+        assert not own.overlaps(ipaddress.ip_network(test_range)), test_range
+    deny = [ipaddress.ip_network(r) for r in env["AROH_INTERNAL_DENY_RANGES"].split(",")]
+    for i, a in enumerate(deny):
+        assert a.subnet_of(aroh) and not a.overlaps(own), a
+        for b in deny[i + 1:]:
+            assert not a.overlaps(b), (a, b)
+    assert sum(n.num_addresses for n in deny) + own.num_addresses == aroh.num_addresses
+    # The PSC endpoint is a private address of the production subnet.
+    psc = ipaddress.ip_address(env["AROH_SQL_PSC_ADDRESS"])
+    assert psc in own and env["AROH_SQL_PSC_ADDRESS"].startswith(env["AROH_SQL_ADDRESS_PREFIX"])
+
+
+def test_prod_seeds_nothing_and_names_no_admin():
+    """Ishaan, answer 145bd028: no demo seed on production. The admin is not
+    decided, so the settings name no person (task 4257, 2026-12-02)."""
+    env = _prod_env()
+    assert env["AROH_SEED"] == "none"
+    assert "AROH_DEMO_EMAIL" not in env
+    assert "@" not in _read(GCP / "gcp.prod.conf").split("# Fence:")[1]
+    render = _read(GCP / "render_env.sh")
+    # The dev_up.sh default applies to the demo seed only.
+    assert 'if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi' in render
+    deploy = _read(GCP / "deploy.sh")
+    seed_block = deploy[deploy.index("# ── 8. The demo seed"):deploy.index("# ── 9. The evidence")]
+    first_if = seed_block.index('if [ "$SEED" = none ]; then')
+    assert first_if < seed_block.index("count=\"$(seeded_count)\""), "the switch comes before any seed step"
+    assert first_if < seed_block.index("uv run python scripts/demo_seed/seed_demo.py")
+
+
+def test_the_deploy_prints_the_probe_line():
+    deploy = _read(GCP / "deploy.sh")
+    assert "AROH-DEPLOYED sha=" in deploy and "AROH-PROBE sha=" in deploy
+    # The ladder's own org `default` is counted apart (130_org_access_control.sql).
+    assert "slug <> 'default'" in deploy and "default_org=$p_def" in deploy
+    assert "VALUES ('default'," in _read(ROOT / "infra" / "postgres" / "130_org_access_control.sql")
+    assert "pg_stat_ssl WHERE pid = pg_backend_pid()" in deploy
+    assert 'fail "AROH-PROBE: the database session is not encrypted"' in deploy
+
+
+def test_aroh_conf_takes_only_the_two_settings_files():
+    text = _read(GCP / "infra.sh")
+    assert 'case "$conf" in gcp.conf|gcp.prod.conf) ;; *) fail' in text
+
+
+def test_configure_never_starts_or_resets_the_vm():
+    text = _read(GCP / "infra.sh")
+    body = text[text.index("configure() {"):text.index("psc() {")]
+    calls = [ln.strip() for ln in body.splitlines() if ln.strip().startswith("gcloud ")]
+    assert calls, "configure calls gcloud"
+    for ln in calls:
+        assert " instances start " not in ln and " instances reset " not in ln, ln
+    assert "add-access-config" in body and 'status" != RESERVED' in body
+
+
+def _infra_prod(tmp_path: Path, cmd: str, **fake: str) -> subprocess.CompletedProcess[str]:
+    env = _stub_env(tmp_path, **fake)
+    env["AROH_CONF"] = "gcp.prod.conf"
+    return subprocess.run(["bash", str(GCP / "infra.sh"), cmd], capture_output=True, text=True,
+                          encoding="utf-8", env=env, timeout=60)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_prod_plan_calls_no_gcloud_and_targets_aroh_prod(tmp_path: Path):
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": "gcp.prod.conf"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert not (bin_dir / "calls").exists(), "plan ran gcloud"
+    out = r.stdout.replace("\\,", ",")
+    assert "--project=aroh-prod" in out and "metorite-513907" not in out
+    assert "aroh-seed=none" in out and "aroh-base-host=aroh.si" in out
+    assert "aroh-deployment-label=aroh-prod" in out and "aroh-demo-email" not in out
+    assert "aroh-ref=main" not in out, "production never gets a branch name as aroh-ref"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_another_settings_file_stops_infra(tmp_path: Path):
+    env = _stub_env(tmp_path)
+    env["AROH_CONF"] = "../../etc/passwd"
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "AROH_CONF must be" in r.stderr
+
+
+PROD_ATT = "projects/tenant-9/regions/asia-south1/serviceAttachments/a-prod"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("fr", "found"),
+    [
+        (f"10.44.0.10\\t{URL}{PROD_ATT}\\tACCEPTED\\taroh-prod-vpc", True),
+        (f"10.41.0.10\\t{URL}{PROD_ATT}\\tACCEPTED\\taroh-prod-vpc", False),
+        (f"10.44.0.10\\t{URL}{PROD_ATT}\\tACCEPTED\\taroh-vpc", False),
+    ],
+    ids=["prod-range", "test-range-refused", "test-vpc-refused"],
+)
+def test_prod_vm_finds_only_its_own_psc_address(tmp_path: Path, fr: str, found: bool):
+    r = _infra_prod(tmp_path, "vm", FAKE_ATT=PROD_ATT, FAKE_FR=fr)
+    if found:
+        assert r.returncode == 0, r.stderr
+        assert "exists, kept" in r.stdout
+    else:
+        assert r.returncode != 0
+        assert "has no private address yet" in r.stderr
+
+
+def test_the_seed_fails_closed_outside_the_test_project():
+    lib = _read(GCP / "lib.sh")
+    body = lib[lib.index("seed_mode() {"):lib.index("deployment_label() {")]
+    assert 'm="$(md_key instance/attributes/aroh-seed)" || exit 1' in body
+    assert 'project="$(md_key project/project-id)" || exit 1' in body
+    assert 'l="$(md_key instance/attributes/aroh-deployment-label)" || exit 1' in lib
+    assert "AROH_DEMO_PROJECT=metorite-513907" in lib
+    assert _gcp_env()["AROH_PROJECT"] == "metorite-513907", "the demo project is the test project"
+    md_key = lib[lib.index("md_key() {"):lib.index("AROH_DEMO_PROJECT=")]
+    # 404 is "not set"; every other answer is retried, then stops the boot.
+    assert "200) cat" in md_key and "404) rm" in md_key and "fail " in md_key
+    render = _read(GCP / "render_env.sh")
+    assert 'demo_email="$(md_key instance/attributes/aroh-demo-email)"' in render
+
+
+def test_render_checks_each_value_before_the_var_table():
+    render = _read(GCP / "render_env.sh")
+    table = render[render.index("\ndeclare -A var=("):render.index(")\n\n# render TEMPLATE")]
+    assert "$(" not in table, "a fail inside $(...) of declare -A does not stop the script"
+    assert 'sql_ip="$(sql_host)"' in render and 'label="$(deployment_label)"' in render
+
+
+def test_the_vm_side_settings_match_in_both_files():
+    """render_env.sh on the VM reads gcp.conf, never gcp.prod.conf."""
+    test, prod = _gcp_env(), _prod_env()
+    for key in ("AROH_BRAND", "AROH_SQL_OWNER", "AROH_SQL_APP_ROLE", "AROH_SQL_TENANT_DB", "AROH_SQL_CONSOLE_DB"):
+        assert test[key] == prod[key], key
+
+
+_GCLOUD_LOG_STUB = r"""#!/bin/bash
+echo "$*" >> "$(dirname "$0")/gcloud.log"
+case "$*" in
+  "config get-value account"*) echo stub@example.com ;;
+  *) exit 0 ;;
+esac
+"""
+
+_GIT_STUB = r"""#!/bin/bash
+[ "$1" = ls-remote ] || exit 2
+case "$3" in refs/heads/main) printf '%s\trefs/heads/main\n' "${FAKE_SHA}" ;; *) exit 0 ;; esac
+"""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("conf", "pinned"), [("gcp.prod.conf", True), ("gcp.conf", False)])
+def test_production_redeploy_writes_a_sha_never_a_branch(tmp_path: Path, conf: str, pinned: bool):
+    env = _stub_env(tmp_path)
+    bin_dir = tmp_path / "bin"
+    for name, body in (("gcloud", _GCLOUD_LOG_STUB), ("git", _GIT_STUB)):
+        f = bin_dir / name
+        f.write_text(body, encoding="utf-8")
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    sha = "a" * 40
+    env.update({"AROH_CONF": conf, "FAKE_SHA": sha})
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "redeploy", "main"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    log = (bin_dir / "gcloud.log").read_text(encoding="utf-8")
+    meta = next(ln for ln in log.splitlines() if "add-metadata" in ln)
+    assert (f"aroh-ref={sha}" in meta) is pinned
+    assert ("aroh-ref=main" in meta) is (not pinned)
+    if pinned:
+        assert "--project=aroh-prod" in meta
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_production_refuses_a_branch_that_does_not_exist(tmp_path: Path):
+    env = _stub_env(tmp_path)
+    bin_dir = tmp_path / "bin"
+    for name, body in (("gcloud", _GCLOUD_LOG_STUB), ("git", _GIT_STUB)):
+        f = bin_dir / name
+        f.write_text(body, encoding="utf-8")
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    env.update({"AROH_CONF": "gcp.prod.conf", "FAKE_SHA": "a" * 40})
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "redeploy", "no-such-branch"], capture_output=True,
+                       text=True, encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "is not in" in r.stderr
+    assert not (bin_dir / "gcloud.log").exists() or "add-metadata" not in (bin_dir / "gcloud.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
+def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf: str):
+    """Every setting comes from the conf file. An exported AROH_DEMO_EMAIL must
+    not become production's EXECUTIVE_EMAILS (verifier finding F1, task 4257)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_DEMO_EMAIL": "someone@example.com", "AROH_SEED": "none", "AROH_SQL_ADDRESS_PREFIX": "10.99.",
+           "AROH_BASE_HOST": "evil.example", "AROH_PROJECT": "other-project"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "someone@example.com" not in r.stdout and "evil.example" not in r.stdout
+    assert "other-project" not in r.stdout
+    if conf == "gcp.conf":
+        assert "aroh-seed" not in r.stdout

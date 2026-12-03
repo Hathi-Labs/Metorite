@@ -398,6 +398,29 @@ def test_gate_a_flag_only_diff_selects_the_tests_that_name_the_flag(tmp_path: Pa
     assert "tests/unit/test_unrelated.py" not in out["files"]
 
 
+_REGISTRY = "packages/acb_common/acb_common/flag_registry.py"
+_REGISTRY_BASE = "class FlagRegistry:\n    old_orgs: str = ''\n    model_config = 1\n"
+
+
+def test_gate_a_flag_only_diff_of_the_flag_registry_selects_the_tests_that_name_it(
+    tmp_path: Path,
+) -> None:
+    """PR 2380 moved every `*_orgs` field to flag_registry.py. A new flag there is a
+    flag-only diff, as it was in settings.py (CIV-33c-1), so it does not go FULL."""
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _REGISTRY_BASE)
+    _write(root, "tests/unit/test_flag_registry.py", "import acb_common.flag_registry\n")
+    case = _added(_REGISTRY, _REGISTRY_BASE, 2, "    # a comment", '    new_thing_orgs: str = ""')
+    out = _gate_flag(root, [_REGISTRY], case)
+    assert out["full"] is False, out["reasons"]
+    assert "tests/unit/test_flag_reader.py" in out["files"]  # names NEW_THING_ORGS
+    assert "tests/unit/test_flag_registry.py" in out["files"]  # the registry fence, by name
+    assert "tests/unit/test_unrelated.py" not in out["files"]
+    # A changed default of a flag that exists is not a new flag: FULL as before.
+    changed = _added(_REGISTRY, _REGISTRY_BASE, 2, '    old_orgs: str = "x"')
+    assert _gate_flag(root, [_REGISTRY], changed)["full"] is True
+
+
 def test_gate_an_env_guard_name_added_is_a_flag_only_diff(tmp_path: Path) -> None:
     root = _flag_repo(tmp_path)
     case = _added(_GUARD, _GUARD_BASE, 2, '    "NEW_THING_ORGS",')
@@ -903,6 +926,13 @@ _SITE_NOT_A_SEAM = {
     # It reads the binding in its SQL (`current_setting`) and binds none. Its R8
     # suite imports it, and the import rules select that suite.
     _AC_REAL + "goal_store.py": "reads the binding, binds none",
+    # It reads the binding in its purge clause and names `tenant_session(` in a
+    # docstring. It opens no connection: the caller's session binds the tenant.
+    # Its R8 suite imports it.
+    _AC_REAL + "member_actions.py": "reads the binding, binds none",
+    # It reads the binding in its read SQL and names `tenant_session(` in a
+    # docstring. Its Redis keys go through the tenant wrapper. It binds nothing.
+    _AC_REAL + "member_habits.py": "reads the binding, binds none",
 }
 # A seam that holds no site of the pattern. Each one says why it is a seam.
 _SEAM_WITHOUT_SITE = {
@@ -1676,3 +1706,41 @@ def test_the_sql_glob_files_of_the_real_tree_are_no_longer_scanners() -> None:
     # CIV-33d moved the CRM route scan into test_crm_mirror_readonly_scan.py.
     for must in ("tests/unit/test_data_engine.py", "tests/unit/test_crm_mirror_readonly_scan.py"):
         assert must in scanners, must
+
+
+# CIV-34 (task 4885). A non-Python change selects the scanners of its file type.
+def test_a_non_python_change_selects_the_scanners_that_read_its_suffix(tmp_path: Path) -> None:
+    root = _gate_repo(tmp_path)
+    _write(root, "workbench/control_plane/e2e/x.spec.ts", "process.env.X\n")
+    _write(root, "scripts/run.sh", "echo\n")
+    _write(root, "docs/note.md", "text\n")
+    _write(root, "tests/unit/test_ts_walk.py", 'for r, d, f in os.walk(W):\n    f.endswith((".ts", ".tsx"))\n')
+    _write(root, "tests/unit/test_ts_glob.py", 'W.rglob("**/*.spec.ts")\n')
+    _write(root, "tests/unit/test_sh_walk.py", 'for r, d, f in os.walk(S):\n    f.endswith(".sh")\n')
+    _write(root, "tests/unit/test_ts_named.py", 'read("src/auth.ts")\n')  # names a file, scans nothing
+    ts = "workbench/control_plane/e2e/x.spec.ts"
+    for out in (sel.gate([ts], root)["files"], sel.select([ts], root)[0]):
+        assert "tests/unit/test_ts_walk.py" in out
+        assert "tests/unit/test_ts_glob.py" in out
+        assert "tests/unit/test_sh_walk.py" not in out
+        assert "tests/unit/test_ts_named.py" not in out
+    sh = sel.gate(["scripts/run.sh"], root)["files"]
+    assert "tests/unit/test_sh_walk.py" in sh
+    assert "tests/unit/test_ts_walk.py" not in sh
+    docs = sel.gate(["docs/note.md"], root)["files"]
+    assert not [f for f in docs if "_walk" in f or "_glob" in f]
+
+
+def test_a_tsx_literal_is_not_a_ts_literal() -> None:
+    assert sel.suffix_scanning_tests(["a/b.ts"], {"t": 'os.walk(W)\nx.endswith(".tsx")\n'}) == set()
+    assert sel.suffix_scanning_tests(["a/b.tsx"], {"t": 'os.walk(W)\nx.endswith(".tsx")\n'}) == {"t"}
+    assert sel.suffix_scanning_tests(["a/b.sql"], {"t": 'D.glob("*.sql")\n'}) == set()
+
+
+def test_the_real_e2e_spec_change_selects_the_env_fence() -> None:
+    """The KIT_FRAME_SHOTS red of main (PR 3409): a spec-only diff skipped it."""
+    spec = "workbench/control_plane/e2e/studio-kit-frame.spec.ts"
+    fence = "tests/unit/test_integrations_env_hardening.py"
+    assert (_ROOT / spec).exists() and (_ROOT / fence).exists()
+    assert fence in sel.gate([spec])["files"]
+    assert fence in sel.select([spec])[0]

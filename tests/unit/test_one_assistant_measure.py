@@ -45,7 +45,9 @@ from evals.routing.harness import ORCHESTRATOR, ReplyModel, RoutingHarness, text
 
 @pytest.fixture(scope="module")
 def scripted() -> tuple[list[dict[str, Any]], list[str]]:
-    return run.run_scripted()
+    # RSA-2: the arm ``pack_retired`` has its own fence
+    # (``test_specialists_retired.py``), so this one keeps its two arms.
+    return run.run_scripted(arms=tuple(a for a in run.ALL_ARMS if a != run.RETIRED_ARM))
 
 
 # ── the scripted run ─────────────────────────────────────────────────────────

@@ -18,6 +18,16 @@ dependencies = [
     # decision rather than a convenience (customer_console.md §6 CP-9 §9.4).
     # Same pin as `packages/acb_auth`, which took httpx for CP-2b's client.
     "httpx>=0.27",
+    # AROH-4: litellm signs a Vertex call with Application Default Credentials
+    # through google-auth, and its token refresh uses the requests transport.
+    # Used only while CUSTOMER_CONSOLE_VERTEX_PROJECT is set.
+    "google-auth[requests]>=2.40",
+    # AROH-5 (task 4242): the Google ID token source of operator sign-in.
+    # The operator_signin header forbids a hand-rolled JWT verifier, so
+    # PyJWT checks the signature. Same pin as the gateway, and already in
+    # uv.lock, so this adds an edge and no new package. The floor is 2.10.1
+    # because operator_google passes a list of issuers.
+    "pyjwt[crypto]>=2.10.1",
 ]
 
 [build-system]

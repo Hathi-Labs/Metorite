@@ -86,6 +86,7 @@ export default function ModuleRecordSheet({
   onTab,
   onClose,
   onOpenLink,
+  onSaved,
 }: {
   module: string;
   id: string;
@@ -95,6 +96,11 @@ export default function ModuleRecordSheet({
   onClose: () => void;
   /** A lookup link: a known record, or another generic record. */
   onOpenLink: (link: ModuleLink) => void;
+  /**
+   * A save was kept. The module list behind the card reads again, so its rows
+   * agree with the saved record and with the view counts (CRM-UI-3).
+   */
+  onSaved: () => void;
 }) {
   // A 404 is an answer ("not in the mirror"), so it becomes data. Any other
   // failure stays an error, and the sheet offers a retry.
@@ -124,6 +130,7 @@ export default function ModuleRecordSheet({
       const next = await api.patchModuleRecord(module, id, body);
       setSaved({ base: res.data, page: next });
       res.refresh();
+      onSaved();
       return true;
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err);

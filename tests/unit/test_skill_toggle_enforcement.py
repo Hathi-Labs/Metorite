@@ -39,9 +39,12 @@ ALL_STATIC_FAMILY_TOOLS = set(sf.injected_tool_names())
 #: D85 and D129: every agent but the root dev agent loses the shell tools,
 #: a personal one too. These tests pin the S2 rules over the WHOLE floor, so
 #: the fixture below gives the fake agent its shell tools back, as a sandbox
-#: cover does (D130). The block itself is ``test_shared_agent_shell_tools.py``.
+#: cover does (D130). A cover keeps the host ``install_dependency`` from a
+#: tenant run (task 4619), so the fixture gives that back too. The block itself
+#: is ``test_shared_agent_shell_tools.py``.
 _PERSONAL = {"sharing": {"instancing": "personal"}}
 _REAL_WITHHELD_SHELL_TOOLS = ti._withheld_shell_tools
+_REAL_HOST_INSTALL_WITHHELD = ti._host_install_withheld
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +56,13 @@ def _whole_floor(monkeypatch):
         return _REAL_WITHHELD_SHELL_TOOLS(agent_name, agent_config)
 
     monkeypatch.setattr(ti, "_withheld_shell_tools", _withheld)
+
+    def _install(agent_name, agent_config):
+        if agent_name == "fake-maf":
+            return frozenset()
+        return _REAL_HOST_INSTALL_WITHHELD(agent_name, agent_config)
+
+    monkeypatch.setattr(ti, "_host_install_withheld", _install)
 
 
 # ── _resolve_injected_scope: the intersection rule ─────────────────────────

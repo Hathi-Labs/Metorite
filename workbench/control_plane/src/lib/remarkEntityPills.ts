@@ -20,6 +20,13 @@
  *   (owner report, 2026-10-13). `taskRefs.ts` holds the rules of what counts
  *   as one. `ChatTaskRef.tsx` draws it as the same task pill, or as the plain
  *   text when no visible task has that number.
+ * - With `{ taskRefs: true, wordForm }`, the `171` of `task 171` is a node
+ *   too (task 1595, `taskRefs.ts` rule 8), and so are the forms of rule 9 for
+ *   a task the reply used. `task 171 «Title»` is ONE node that carries the
+ *   title. A «name» that is a person, a status, a tag or a project is no
+ *   title, and keeps its own pill. `TaskWordRef` draws the node. Only the
+ *   chat reply sets `wordForm`, and only a mode with names reads it. A `#171`
+ *   is read as it is without the option.
  * - With `{ names: false, taskRefs: true }`, ONLY the bare `#171`s change
  *   (WS-57 TR-5). The task card's description and comments use it: a «mark»
  *   and an email there are the member's own words, and stay as written.
@@ -36,8 +43,14 @@
  * mode of an answer that draws no pills (`MarkdownBody` `fences`).
  */
 
+import { nameKey, resolveEntity, type EntityIndex } from "@/lib/entityIndex";
 import { FENCE_SOURCE, QUOTE_SOURCE } from "@/lib/fencedText";
-import { findTaskRefs, splitTaskRefs } from "@/lib/taskRefs";
+import {
+  findTaskRefs,
+  findUsedWordRefs,
+  splitTaskRefs,
+  type TaskRefMatch,
+} from "@/lib/taskRefs";
 
 /** The smallest shape of an mdast node this plugin reads and writes. */
 export interface MdNode {
@@ -62,6 +75,20 @@ export const TASK_REF_ATTR = "data-task-ref";
 /** The words right after a bare reference, so the pill can see that the
  *  answer already wrote the title there (review round 1). */
 export const TASK_REF_AFTER_ATTR = "data-task-ref-after";
+/** The word form `task 171` (task 1595): its digits, and the «title» written
+ *  right after them, when there is one. */
+export const TASK_WORD_ATTR = "data-task-word";
+export const TASK_WORD_TITLE_ATTR = "data-task-word-title";
+/** Set when a colon stood between the digits and the «title». */
+export const TASK_WORD_COLON_ATTR = "data-task-word-colon";
+
+/** What the plugin reads to find the word form. */
+export interface WordFormOptions {
+  /** The tasks the reply used, and the names its tools printed. */
+  used: EntityIndex;
+  /** The index the answer's «name» pills resolve against, when it has one. */
+  names?: EntityIndex;
+}
 
 const EMAIL_SOURCE = String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`;
 
@@ -107,6 +134,138 @@ function taskRefNode(ref: string, after: string): MdNode {
       hChildren: [{ type: "text", value: ref }],
     },
   };
+}
+
+/** A «title» that a word-form number took, and the colon before it. */
+interface Titled {
+  ref: TaskRefMatch;
+  title: string;
+  colon: boolean;
+}
+
+function taskWordNode(number: string, after: string, titled?: Titled): MdNode {
+  const props: Record<string, string> = {
+    [TASK_WORD_ATTR]: number,
+    [TASK_REF_AFTER_ATTR]: after.slice(0, 200),
+  };
+  if (titled) props[TASK_WORD_TITLE_ATTR] = titled.title;
+  if (titled?.colon) props[TASK_WORD_COLON_ATTR] = "1";
+  const words = titled ? `${number}${titled.colon ? ":" : ""} ${titled.title}` : number;
+  return {
+    // The type of a `#171`, so the punctuation glue reads both alike.
+    type: "taskRef",
+    data: { hName: "span", hProperties: props, hChildren: [{ type: "text", value: words }] },
+  };
+}
+
+/** How far past a text run the word-form guards read. */
+const AHEAD = 200;
+
+/** The nodes whose words sit on the line of the text around them. */
+const PHRASING = new Set([
+  "text", "inlineCode", "strong", "emphasis", "delete", "link", "linkReference",
+  "image", "imageReference", "footnoteReference", "html", "break",
+]);
+
+/**
+ * The words these sibling nodes draw, up to the first block. The word-form
+ * guards read them, so `task 1: **#7**` is read as `task 1: #7`.
+ */
+function wordsAhead(nodes: MdNode[]): string {
+  let out = "";
+  for (const n of nodes) {
+    if (!PHRASING.has(n.type) || out.length >= AHEAD) break;
+    if (n.type === "break") out += "\n";
+    else if (n.type === "text" || n.type === "inlineCode") out += n.value ?? "";
+    else if (n.type !== "html") out += wordsAhead(n.children ?? []);
+  }
+  return out;
+}
+
+/**
+ * True when a «name» is something else than a task's title: a person, an
+ * agent, a status, a tag or a project. A name that any task carries is a
+ * title, and so is a name that nothing resolves.
+ */
+function namesAnother(name: string, words: WordFormOptions): boolean {
+  const indexes = words.names ? [words.used, words.names] : [words.used];
+  const key = nameKey(name);
+  if (indexes.some((i) => i.tasks.some((t) => nameKey(t.title) === key))) return false;
+  return indexes.some((i) => {
+    const hit = resolveEntity(i, name);
+    return hit.kind === "unknown" ? hit.ambiguous : hit.kind !== "task";
+  });
+}
+
+/**
+ * The word-form references of one text run, and the one that takes `title`,
+ * the «name» that follows the run. The finders read the whole run, so their
+ * guards see the words around a number.
+ *
+ * `ahead` is what the block draws after the run: a «name», a `#7`, bold words.
+ * A number counts only when the finders accept it with those words after it,
+ * too. They can refuse a number of the run, and they never add one.
+ *
+ * - Rule 8 candidates. A «title» right after one is its title (owner, F2).
+ * - Rule 9 numbers, for a used task only. A «title» after one, with or
+ *   without a colon, joins it when it is that task's title. Any other title
+ *   leaves the words as written, so nothing asks the lookup.
+ */
+function wordRefsOf(
+  text: string, words: WordFormOptions, ahead: string, title?: string,
+): { refs: TaskRefMatch[]; titled?: Titled } {
+  const used = (r: TaskRefMatch) => words.used.tasks.filter((t) => t.number === `#${r.number}`);
+  const find = (s: string) => ({
+    rule8: findTaskRefs(s, { wordForm: true }).filter((r) => s[r.start] !== "#"),
+    rule9: findUsedWordRefs(s),
+  });
+  const alone = find(text);
+  // The whole line decides which rule holds a number: `**task 1**: done` is
+  // the colon form of rule 9.
+  const whole = ahead ? find(text + ahead) : alone;
+  const inRun = new Set([...alone.rule8, ...alone.rule9].map((r) => `${r.start}:${r.end}`));
+  const own = (r: TaskRefMatch) => inRun.has(`${r.start}:${r.end}`);
+  const extra = whole.rule9.filter((r) => own(r) && used(r).length > 0);
+  const rule8 = whole.rule8.filter(own);
+  const refs = [...rule8, ...extra].sort((a, b) => a.start - b.start);
+  const tail = refs[refs.length - 1];
+  if (title === undefined || !tail) return { refs };
+  const usedOnly = extra.includes(tail);
+  const gap = text.slice(tail.end);
+  const colon = usedOnly && /^\s*:\s*$/.test(gap);
+  if (!(colon || /^\s*$/.test(gap)) || namesAnother(title, words)) return { refs };
+  const agrees = used(tail).some((t) => nameKey(t.title) === nameKey(title));
+  if (usedOnly && !agrees) return { refs: refs.slice(0, -1) };
+  return { refs, titled: { ref: tail, title, colon } };
+}
+
+/**
+ * Split the words between two `#171`s at each word-form number. `from` is
+ * where `words` starts in its run.
+ */
+function splitWordRefs(
+  words: string, from: number, refs: TaskRefMatch[], titled?: Titled,
+): MdNode[] {
+  const inside = refs.filter((r) => r.start >= from && r.end <= from + words.length);
+  const out: MdNode[] = [];
+  let last = 0;
+  inside.forEach((r, k) => {
+    const start = r.start - from;
+    const end = r.end - from;
+    if (start > last) out.push({ type: "text", value: words.slice(last, start) });
+    const digits = words.slice(start, end);
+    if (r === titled?.ref) {
+      // The «title» joins the node, and the gap before it goes.
+      out.push(taskWordNode(digits, "", titled));
+      last = words.length;
+      return;
+    }
+    const next = inside[k + 1];
+    out.push(taskWordNode(digits, words.slice(end, next ? next.start - from : words.length)));
+    last = end;
+  });
+  if (last < words.length) out.push({ type: "text", value: words.slice(last) });
+  return out;
 }
 
 /** remark-gfm links `a@b.io` as `mailto:a@b.io`. Undo that, for the pill. */
@@ -161,44 +320,60 @@ function normalise(children: MdNode[], emails: boolean): MdNode[] {
 }
 
 /** Split one text value into text and pill nodes. With `refs`, a bare
- *  `#171` in the plain runs becomes a `taskRef` node too. */
-export function splitText(value: string, emails = true, refs = false): MdNode[] {
+ *  `#171` in the plain runs becomes a `taskRef` node too. With `words` as
+ *  well, so does the `171` of `task 171` (the chat reply, task 1595). */
+export function splitText(
+  value: string, emails = true, refs = false, words?: WordFormOptions, ahead = "",
+): MdNode[] {
   const out: MdNode[] = [];
   let last = 0;
   // A stray guillemet — an unclosed mark, an empty pair — never shows. A
   // padded quotation (`« oui »`) is kept as written (`fencedText.ts` rule 3).
-  const text = (v: string, keep = false) => {
+  // `title` is the «name» that follows this run. True when a `task 171` at
+  // the end of the run took it, so no name pill draws beside it.
+  // `end` is where the run stops in `value`.
+  const text = (v: string, end: number, keep = false, title?: string): boolean => {
     const clean = keep ? v : v.replace(/[«»]/g, "");
-    if (!clean) return;
+    if (!clean) return false;
     if (!refs || keep) {
       out.push({ type: "text", value: clean });
-      return;
+      return false;
     }
     const parts = splitTaskRefs(clean);
+    const found = words
+      ? wordRefsOf(clean, words, (value.slice(end) + ahead).slice(0, AHEAD), title)
+      : { refs: [] as TaskRefMatch[] };
+    let at = 0;
     parts.forEach((part, k) => {
       const next = parts[k + 1];
-      out.push(
-        part.kind === "ref"
-          ? taskRefNode(part.ref, next?.kind === "text" ? next.text : "")
-          : { type: "text", value: part.text },
-      );
+      if (part.kind === "ref") {
+        out.push(taskRefNode(part.ref, next?.kind === "text" ? next.text : ""));
+        at += part.ref.length;
+        return;
+      }
+      out.push(...splitWordRefs(part.text, at, found.refs, found.titled));
+      at += part.text.length;
     });
+    return found.titled !== undefined;
   };
   for (const m of value.matchAll(emails ? PILL : FENCE_ONLY)) {
     const start = m.index ?? 0;
-    if (start > last) text(value.slice(last, start));
+    // A «name» with no `#n` can be the title of a `task 171` before it.
+    const title = m[1] === undefined && !m[2] ? m[3]?.trim() || undefined : undefined;
+    const taken = start > last && text(value.slice(last, start), start, false, title);
     last = start + m[0].length;
     if (m[1] !== undefined) {
-      text(m[1], true);
+      text(m[1], last, true);
     } else if (m[3] !== undefined) {
       const name = m[3].trim();
+      if (taken) continue;
       if (name) out.push(pillNode(name, m[2]));
-      else if (m[2]) text(`${m[2]} `);
+      else if (m[2]) text(`${m[2]} `, last);
     } else {
       out.push(pillNode(m[4]));
     }
   }
-  if (last < value.length) text(value.slice(last));
+  if (last < value.length) text(value.slice(last), value.length);
   // Merge the runs the scan split, so the punctuation glue sees one text.
   const merged: MdNode[] = [];
   for (const n of out) {
@@ -319,12 +494,15 @@ export function splitRefsOnly(value: string, source?: Source, start?: number, en
 
 function walk(
   node: MdNode, insideLink: boolean, emails: boolean, refs: boolean, names: boolean,
-  source?: Source,
+  words: WordFormOptions | undefined, source?: Source, ahead = "",
 ): void {
   if (!node.children || SKIP.has(node.type)) return;
   const kids = insideLink || !names ? node.children : normalise(node.children, emails);
   const next: MdNode[] = [];
-  for (const child of kids) {
+  // What the block draws after this node, when it is words on a line.
+  const rest = PHRASING.has(node.type) ? ahead : "";
+  for (const [k, child] of kids.entries()) {
+    const after = words ? (wordsAhead(kids.slice(k + 1)) + rest).slice(0, AHEAD) : "";
     if (child.type === "text") {
       if (!names) {
         // The task card's text: its words stay as written, «marks» too.
@@ -340,11 +518,11 @@ function walk(
         // No pill inside a link (a control inside a control), and no marks.
         next.push({ ...child, value: (child.value ?? "").replace(/[«»]/g, "") });
       } else {
-        next.push(...splitText(child.value ?? "", emails, refs));
+        next.push(...splitText(child.value ?? "", emails, refs, words, after));
       }
       continue;
     }
-    walk(child, insideLink || child.type === "link", emails, refs, names, source);
+    walk(child, insideLink || child.type === "link", emails, refs, names, words, source, after);
     next.push(child);
   }
   node.children = next;
@@ -353,11 +531,14 @@ function walk(
 /** The plugin's options. `emails: false` marks only the fenced names.
  *  `taskRefs: true` marks each bare `#171` as well. `names: false` marks no
  *  fenced name and no email, and changes no word: only the `#171`s, for the
- *  task card (WS-57 TR-5). */
+ *  task card (WS-57 TR-5). `wordForm: true` with `taskRefs` marks the `171`
+ *  of `task 171` too. Only the chat reply sets it (task 1595), and the
+ *  `names: false` mode never reads it. */
 export interface EntityPillOptions {
   emails?: boolean;
   taskRefs?: boolean;
   names?: boolean;
+  wordForm?: WordFormOptions;
 }
 
 /** The plugin. `remarkPlugins={[remarkGfm, remarkEntityPills]}`. */
@@ -365,6 +546,7 @@ export default function remarkEntityPills(options?: EntityPillOptions) {
   const emails = options?.emails !== false;
   const refs = options?.taskRefs === true;
   const names = options?.names !== false;
+  const words = options?.wordForm;
   // The source is read in the card's mode only, so the chat's output does
   // not change (`markdownChatGolden.test.ts`).
   return (tree: MdNode, file?: { value?: unknown }) => {
@@ -372,7 +554,7 @@ export default function remarkEntityPills(options?: EntityPillOptions) {
     const source = text === undefined
       ? undefined
       : { text, refs: new Set(findTaskRefs(text).map((r) => r.start)) };
-    walk(tree, false, emails, refs, names, source);
+    walk(tree, false, emails, refs, names, words, source);
   };
 }
 

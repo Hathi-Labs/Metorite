@@ -77,10 +77,6 @@ import {
   shouldStayOpen,
   type InviteOutcome,
 } from "./lib/inviteSeat";
-import {
-  assignBody,
-  interpretSeatAction,
-} from "@/app/settings/billing/lib/manage";
 import SeatsTab from "./SeatsTab";
 import { orgTabFromSearch } from "./lib/orgTab";
 import type {
@@ -155,6 +151,19 @@ const PURGE_LABELS: Record<string, string> = {
   reminders: "private reminder",
   // WS-BRIEF BR-4: a brief or close-out of the member, with its claims.
   brief_runs: "daily brief",
+  // WS-MDC CC-5a: the member's focus sessions, with their minutes.
+  focus_sessions: "focus session",
+  // SW-77a: the last health report of a box that the member connected.
+  box_health: "machine health report",
+  member_actions: "act record",
+  // Each label is a singular noun that takes a plain "s". The fence
+  // `test_every_purge_count_has_a_label` holds the gateway's keys to this map.
+  goal_records: "personal goal",
+  calendar_entries: "calendar event",
+  calendar_attendances: "event attendance",
+  private_app_installs: "private app install",
+  shared_app_installs: "shared app install",
+  shared_private_app_installs: "privately shared app install",
   // WS-STU F1: the member's own AI Studio skills, with their versions.
   studio_skills: "AI Studio skill",
   // WS-63 PZ-9: the member's settings row, with the assistant profile.
@@ -174,6 +183,21 @@ const PURGE_LABELS: Record<string, string> = {
   agent_run_strands: "stranded agent run record",
   // WS-39 SP-1: the member's review minutes in a started cycle's capacity snapshot, kept.
   cycle_capacity: "cycle capacity record",
+  // The keys that came to the purge before its fence held them to this map.
+  chat_card_rows: "approved chat card record",
+  chat_join_rows: "chat join record",
+  failure_event_rows: "tool failure record",
+  studio_skill_runs: "AI Studio skill run",
+  studio_private_views: "private AI Studio saved view",
+  connection_asks: "connection request",
+  chat_topics: "private chat topic",
+  chat_pending_asks: "chat card question",
+  studio_shared_views: "shared AI Studio saved view",
+  studio_shared_skills: "shared AI Studio skill",
+  // SBX-1a, SBX-4b1 and SBX-2: the member's tool gaps, tool runs and sandbox tokens.
+  tool_gaps: "tool gap",
+  user_tool_runs: "tool run",
+  sandbox_capabilities: "sandbox run token",
 };
 
 function purgeLabel(key: string, n: number): string {
@@ -1320,19 +1344,11 @@ function RequestRow({
 }
 
 /**
- * Invite a member — and, by default, seat them (D49 · `launch_surface.md` §6.3).
+ * Invite a member (`launch_surface.md` §6.3).
  *
- * "Assign a seat now" is ticked by default because seating a colleague as you
- * invite them is the normal onboarding order, and the alternative default makes
- * every invite a two-step job an admin has to remember the second half of.
- *
- * ⚠️ **The invite is never rolled back by a failed assign.** Two systems, two
- * transactions, no way to span them — and a member who exists without a seat is
- * precisely the *Unassigned* state the Seats tab is built to fix. Unwinding a
- * membership because billing was briefly unreachable would throw away the
- * durable half of the work to tidy the transient half. `lib/inviteSeat.ts` owns
- * the four outcomes and the sentence for each; this component only drives the
- * two requests.
+ * The invite assigns no seat (task 4255). The one plan it assigned was `core`,
+ * and membership itself holds the Core seat, so the Console refuses that assign
+ * with 400 (`customer_console/main.py` `assign_seat_admin`).
  */
 function InviteDialog({
   roles,
@@ -1346,7 +1362,6 @@ function InviteDialog({
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState("member");
-  const [seatToo, setSeatToo] = useState(true);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<InviteOutcome | null>(null);
 
@@ -1381,32 +1396,9 @@ function InviteDialog({
       };
       const emailChannel = inviteBody.email_channel ?? "disabled";
 
-      // The member now EXISTS. Everything below can fail without changing that.
-      let seat = null;
-      if (seatToo) {
-        try {
-          // `core` is the one sellable plan under D49; the Seats tab reads the
-          // slug from the seat grid that `/api/org/seats` returns (CP-2h slice
-          // 1 — it read the org-key `GET /me/seats` until 2026-08-24) for the
-          // same reason, and both would follow a second plan if one returned.
-          const r = await fetch("/api/billing/seats/assign", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(assignBody(target, "core")),
-          });
-          seat = interpretSeatAction(r.status, await r.json().catch(() => null));
-        } catch {
-          seat = {
-            kind: "error" as const,
-            message: "Could not reach seat management.",
-          };
-        }
-      }
-
-      const result = afterInvite(seat, emailChannel);
+      const result = afterInvite(emailChannel);
       setOutcome(result);
-      // Refresh the roster whatever happened, so the new member appears even
-      // when the seat half did not land.
+      // Refresh the roster, so the new member appears.
       if (memberExists(result)) await onDone();
       if (!shouldStayOpen(result)) onClose();
     } catch (e) {
@@ -1479,24 +1471,7 @@ function InviteDialog({
           {assignable.find((r) => r.slug === role)?.description ?? ""}
         </p>
 
-        <label className="mb-4 flex items-start gap-2 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={seatToo}
-            onChange={(e) => setSeatToo(e.target.checked)}
-            className="mt-0.5 accent-primary"
-          />
-          <span>
-            <span className="font-medium text-foreground">
-              Assign a seat now
-            </span>
-            <br />
-            Uses one paid seat. Without it they join as{" "}
-            <em>unassigned</em> and can be seated later from Seat assignments.
-          </span>
-        </label>
-
-        {/* One message slot, three meanings — the copy names which
+        {/* One message slot — the copy names the outcome
             (`lib/inviteSeat.ts`). A member that EXISTS is never reported in a
             way that reads as a failed invite, or an admin re-sends it. */}
         {outcome && (

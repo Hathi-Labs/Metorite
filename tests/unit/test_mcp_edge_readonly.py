@@ -28,6 +28,7 @@ is on: the writes flag, the runs flag and the door of Knowledge.
 """
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 from typing import Any
@@ -83,8 +84,16 @@ def _is_write(tool: tools.Tool) -> bool:
             or tool.app_scope == "write")
 
 
-#: Every write tool of the edge, in the order of ``tools/list``.
-WRITE_TOOLS = [t.name for t in tools.TOOLS.values() if _is_write(t)]
+#: Every write tool of the edge, in the order of ``tools/list``. SW-77a: a box
+#: tool (``report_box_health``) is not in the walk. No sign-in gives its scope,
+#: so check 8 never asks for it, and :class:`TestTheRunnerScope` holds it.
+WRITE_TOOLS = [t.name for t in tools.TOOLS.values() if _is_write(t) and not t.box]
+
+#: SW-77a. The box tools, whose scope is ``box:runner``.
+BOX_TOOLS = [t.name for t in tools.TOOLS.values() if t.box]
+
+#: SW-77a. A box token with the runner scope alone.
+RUNNER = "runner-token"
 
 
 def _arguments(name: str) -> dict[str, Any]:
@@ -111,6 +120,17 @@ def open_edge(armed, monkeypatch):  # noqa: F811 — a fixture
     # EA-5: `get_company_context` shows only for an organization of
     # `agent_resources_orgs`.
     monkeypatch.setattr(settings, "agent_resources_orgs", "*")
+    # SW-77a: `report_box_health` shows only for an organization of
+    # `agent_box_health_orgs`.
+    monkeypatch.setattr(settings, "agent_box_health_orgs", "*")
+    # SW-108b-1: `dispatch_task` shows only for an organization of
+    # `agent_dispatch_record_orgs`.
+    monkeypatch.setattr(settings, "agent_dispatch_record_orgs", "*")
+    monkeypatch.setattr(settings, "agent_box_tokens_enabled", True)
+    runner = (agent_oauth.BOX_RUNNER,)
+    armed.store.tokens[RUNNER] = dataclasses.replace(
+        _lookup(scope=" ".join(runner), scopes=runner),
+        credential=agent_oauth.BOX_CREDENTIAL)
     armed.store.tokens[FULL] = _lookup(scope=" ".join(FULL_SCOPES), scopes=FULL_SCOPES)
     armed.store.tokens[READ] = _lookup(scope=" ".join(READ_SCOPES), scopes=READ_SCOPES)
     return armed
@@ -145,7 +165,9 @@ class TestTheWalk:
 
     def test_the_walk_covers_every_write_route(self):
         walked = set().union(*(_writes_of(tools.TOOLS[n]) for n in WRITE_TOOLS))
-        assert walked == set(MCP_WRITE_ROUTES), (
+        boxed = set().union(*(_writes_of(tools.TOOLS[n]) for n in BOX_TOOLS))
+        assert boxed == set(agent_oauth.BOX_WRITE_ROUTES)
+        assert walked | boxed == set(MCP_WRITE_ROUTES), (
             "a pair of MCP_WRITE_ROUTES has no write tool in the walk")
         assert "app_write" in WRITE_TOOLS
 
@@ -270,3 +292,39 @@ class TestTheRule:
                 narrowed = agent_oauth.read_only(held)
                 assert narrowed <= set(held)
                 assert not any(agent_oauth.covered_by(s) for s in narrowed)
+
+
+class TestTheRunnerScope:
+    """SW-77a (Q18). ``agent_oauth.read_only`` drops ``box:runner``, so the
+    read-only door never lists or runs ``report_box_health``. A tool error
+    answers the call, and no request reaches the gateway. Mutation: put
+    ``box:runner`` in ``READ_SCOPES``, and these tests fail."""
+
+    def test_read_only_drops_the_runner_scope(self):
+        assert agent_oauth.read_only({agent_oauth.BOX_RUNNER}) == frozenset()
+        assert agent_oauth.BOX_RUNNER not in agent_oauth.READ_SCOPES
+
+    async def test_the_runner_lists_its_tool_on_the_normal_path_only(self, open_edge):
+        assert await _names(NORMAL, token=RUNNER) == BOX_TOOLS
+        for token in (FULL, READ):
+            assert not set(await _names(READONLY, token=token)) & set(BOX_TOOLS), token
+
+    async def test_a_runner_token_gets_nothing_on_the_readonly_door(self, open_edge):
+        """Narrowed, a runner's scopes would be empty, and the box gate would
+        then list the tools for any live token. The door refuses it first
+        (review of 789c00085f)."""
+        listed = await _post(READONLY, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, token=RUNNER)
+        called = await _post(READONLY, _call("whoami", {}), token=RUNNER)
+        assert listed.status_code == 403 and called.status_code == 403
+        assert "box_runner_only" in listed.text
+        assert open_edge.gateway.requests == []
+
+    @pytest.mark.parametrize("token", [FULL])
+    async def test_the_readonly_path_never_runs_the_box_tool(self, open_edge, token):
+        for name in BOX_TOOLS:
+            r = await _post(READONLY, _call(name, {"sessions": 1}), token=token)
+            assert r.status_code == 200, r.text
+            result = r.json()["result"]
+            assert result["isError"] is True
+            assert result["content"][0]["text"] == tools.TEXT_BOX_ONLY
+        assert open_edge.gateway.requests == []

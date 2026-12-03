@@ -1,0 +1,124 @@
+/**
+ * The brand layer (AROH-3, Metorite task 4240, epic 4236).
+ *
+ * One setting, `BRAND`, picks the words that a customer sees: the product
+ * name, the legal name, the description and the mail sender name. The values
+ * are `metorite` (the default) and `aroh`. An empty or unknown value reads as
+ * Metorite, so a typo never rebrands Metorite.
+ *
+ * `next.config.ts` copies `BRAND` into `NEXT_PUBLIC_BRAND` at `next build`,
+ * the same way `DEPLOY_ENV` works (`lib/deploy/deployEnv.ts`). A change needs
+ * a rebuild. Client components read the value too, so it is a public name. It
+ * is not a secret.
+ *
+ * ⚠️ The table below is a COPY. The master is
+ * `packages/acb_common/acb_common/brand.py`. Keep the JSON between the two
+ * markers equal to it. Fence: `tests/unit/test_brand_layer.py`, and
+ * `src/lib/brand.test.ts` for the default.
+ *
+ * ⚠️ Brand layer only. Do not rename an identifier. Do not add a colour here.
+ */
+
+export type BrandKey = "metorite" | "aroh";
+
+export type Brand = {
+  key: BrandKey;
+  product_name: string;
+  legal_name: string;
+  description: string;
+  console_name: string;
+  mail_from_name: string;
+  /** The host where members sign in, or "" while the brand has no domain. */
+  app_host: string;
+  /** The host of the MCP server, or "" while the brand has no server. */
+  mcp_host: string;
+};
+
+// BRANDS-TABLE-START
+const BRANDS: Record<BrandKey, Brand> = {
+  "metorite": {
+    "key": "metorite",
+    "product_name": "Metorite",
+    "legal_name": "Hathi Labs",
+    "description": "Metorite, the AI company operating system.",
+    "console_name": "Metorite Operator Console",
+    "mail_from_name": "Metorite",
+    "app_host": "app.metorite.com",
+    "mcp_host": "mcp.metorite.com"
+  },
+  "aroh": {
+    "key": "aroh",
+    "product_name": "Aroh",
+    "legal_name": "Dewin",
+    "description": "Aroh, the AI company operating system.",
+    "console_name": "Aroh Operator Console",
+    "mail_from_name": "Aroh",
+    "app_host": "app.aroh.si",
+    "mcp_host": "mcp.aroh.si"
+  }
+};
+// BRANDS-TABLE-END
+
+export const DEFAULT_BRAND: BrandKey = "metorite";
+
+/** Read `raw` as a brand key. Anything that is not a known key is Metorite. */
+export function brandKey(raw: string | undefined | null): BrandKey {
+  return (raw ?? "").trim().toLowerCase() === "aroh" ? "aroh" : DEFAULT_BRAND;
+}
+
+/** The brand for the raw setting `raw`. */
+export function brandFor(raw: string | undefined | null): Brand {
+  return BRANDS[brandKey(raw)];
+}
+
+/**
+ * The attribute on <html> that names the brand (AROH-3d, task 4568). The
+ * brand block of `globals.css` keys off it to set the brand's accent.
+ */
+export const BRAND_ATTRIBUTE = "data-brand";
+
+/**
+ * The <html> attributes of brand `b`. The default brand gets none, so the
+ * markup of a Metorite page does not change. Another brand gets
+ * `data-brand="<key>"`. Fences: `src/lib/brand.test.ts`, and
+ * `brandLayer.test.ts` in the control plane.
+ */
+export function brandAttributes(b: Brand = brand()): Record<string, string> {
+  return b.key === DEFAULT_BRAND ? {} : { [BRAND_ATTRIBUTE]: b.key };
+}
+
+/**
+ * The brand of this build. `process.env.NEXT_PUBLIC_BRAND` must be spelled
+ * whole here: Next inlines only a literal `process.env.NEXT_PUBLIC_*` read.
+ */
+export function brand(): Brand {
+  return brandFor(process.env.NEXT_PUBLIC_BRAND);
+}
+
+/**
+ * Where members sign in, as a staff screen names it: the host when the brand
+ * has one ("app.metorite.com"), or "the Aroh app" while it has none.
+ */
+export function signInPlace(): string {
+  const b = brand();
+  return b.app_host || `the ${b.product_name} app`;
+}
+
+/**
+ * The MCP address of brand `b` (AROH-3e, task 4808): `https://<mcp_host>/mcp`,
+ * or "" while the brand has no MCP host. Metorite gives
+ * "https://mcp.metorite.com/mcp". The master is `mcp_url()` in `brand.py`.
+ */
+export function mcpUrl(b: Brand = brand()): string {
+  return b.mcp_host ? `https://${b.mcp_host}/mcp` : "";
+}
+
+/** The server name in the MCP config of a client: the brand key. */
+export function mcpServerName(b: Brand = brand()): string {
+  return b.key;
+}
+
+/** The product name of this build: "Metorite" by default. */
+export function productName(): string {
+  return brand().product_name;
+}

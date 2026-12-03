@@ -39,6 +39,7 @@
 import { getSessionState, setSessionState, type ChatMessage } from "@/lib/chatStore";
 import { nanoid } from "@/lib/chatStream";
 import { getQueue, saveQueue } from "@/lib/sessions";
+import { productName } from "@/lib/brand";
 
 /**
  * The words an older build queued for this session, taken out of storage
@@ -207,7 +208,7 @@ export async function sendSteer(args: {
     });
   } catch {
     dropBubble(threadId, bubble.id);
-    return { kind: "refused", notice: "The message did not reach Metorite. It is back in the box." };
+    return { kind: "refused", notice: `The message did not reach ${productName()}. It is back in the box.` };
   }
 
   if (res.status === 202) {

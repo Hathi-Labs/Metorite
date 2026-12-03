@@ -82,6 +82,10 @@ class TermOut(BaseModel):
     held: bool = False
     #: The question of an open term, as ``/crm/questions/ask`` gives a card.
     ask: dict[str, Any] | None = None
+    #: Task 4343: True when nothing decides and no card exists, because the id
+    #: of this word belongs to the question of another word. The chat asks in
+    #: its reply. Absent otherwise.
+    other_word: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 def _module_of(entity: str) -> str:
@@ -157,11 +161,16 @@ async def resolve_term(
         evidence = await _evidence(db, org, src)
         cands = terms.candidates(src.fields, src.fills, word, evidence)
         rules = await _rule_bodies(db, org, member)
-        mine, others = term_pickers(inputs, qid, member)
-        pick = terms.decide(cands, answer=inputs.term_answers.get(qid), rules=rules,
+        # Task 4343: one question id holds many words ("fee" and "fee %"),
+        # so an answer and a pick decide only the word of the question.
+        stored = inputs.terms.get(qid)
+        other_word = stored is not None and not terms.same_term(stored.get("word"), word)
+        mine, others = (None, []) if other_word else term_pickers(inputs, qid, member)
+        answer = None if other_word else inputs.term_answers.get(qid)
+        pick = terms.decide(cands, answer=answer, rules=rules,
                             term=word, mine=mine, others=others)
         ask: dict[str, Any] | None = None
-        if pick.by is None and len(cands) >= 2 and questions_allowed(org):
+        if pick.by is None and len(cands) >= 2 and questions_allowed(org) and not other_word:
             asked = inputs.terms.get(qid) or {"module": module, "word": word}
             if qid not in inputs.terms:
                 await runs.lock_cursor(db, org, qs.QUESTIONS_ROW)
@@ -177,6 +186,8 @@ async def resolve_term(
                                  admin=user.has_permission(ADMIN_PERMISSION),
                                  held=False, steer=steer).model_dump()
     held = bool(ask) and member and qid in await held_ids(org, member, [qid])
+    # With no answer, no rule and no card, the chat still asks first.
+    unsure = bool(other_word and pick.by is None and len(cands) >= 2)
     entry = next((e for e in inputs.entries if e.module == module), None)
     labels = {c.key: c.label for c in cands}
     return TermOut(
@@ -185,7 +196,7 @@ async def resolve_term(
         by=pick.by, field=pick.field, field_label=labels.get(pick.field or ""), why=pick.why,
         candidates=[TermChoiceModel(key=c.key, label=c.label, fill=c.fill,
                                     evidence=qs.evidence_labels(c.evidence)) for c in cands],
-        held=bool(held), ask=ask,
+        held=bool(held), ask=ask, other_word=unsure,
     )
 
 

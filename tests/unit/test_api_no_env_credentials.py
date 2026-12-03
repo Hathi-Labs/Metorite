@@ -10,7 +10,8 @@ API connection, at any rung (IN-D7).
 The API modules are each file of ``gateway/connections/api/``, each route
 file whose name starts with ``integrations_api``, and the call routes of API-3
 (``routes/api_connections.py``). A new API module under one of those names
-joins the scan with no change here. API-3 also bans ``import os`` and a bare
+joins the scan with no change here. API-10b adds each ``connections/api_*.py``
+file (the egress seam and the org read). API-3 also bans ``import os`` and a bare
 ``environ`` or ``getenv`` name.
 
 Mutation: add ``import os`` and ``os.environ.get("X")`` to
@@ -32,6 +33,8 @@ _GATEWAY = _REPO / "apps" / "services" / "gateway" / "gateway"
 
 def _api_modules() -> list[Path]:
     found = sorted((_GATEWAY / "connections" / "api").glob("*.py"))
+    # API-10b: the I/O modules of an API call sit beside the pure package.
+    found += sorted((_GATEWAY / "connections").glob("api_*.py"))
     found += sorted((_GATEWAY / "routes").glob("integrations_api*.py"))
     found += sorted((_GATEWAY / "routes").glob("api_connections*.py"))
     return found
@@ -73,12 +76,26 @@ def _offences(source: str) -> list[str]:
 def test_the_scan_sees_the_api_modules() -> None:
     names = {p.name for p in _api_modules()}
     assert {"template.py", "zoho_books.py", "connect.py", "call.py", "__init__.py",
-            "integrations_api_connect.py", "api_connections.py"} <= names, names
+            "integrations_api_connect.py", "api_connections.py",
+            "api_egress.py", "api_org_read.py", "api_org_templates.py",
+            "api_discovery.py", "api_discovery_ai.py", "api_document.py",
+            "api_document_child.py",
+            "api_org_rules.py"} <= names, names
+
+
+#: The modules that may ``import os`` and still read no environment. Task
+#: 4900: the draft child calls ``os.nice(10)``, as each confined child of the
+#: platform does. Each env read stays banned there, and
+#: ``test_api_discovery_draft.py::test_r3_4_the_child_module_reads_no_environment``
+#: holds its only ``os`` use to ``nice``.
+_MAY_IMPORT_OS: frozenset[str] = frozenset({"api_document_child.py"})
 
 
 @pytest.mark.parametrize("path", _api_modules(), ids=lambda p: p.name)
 def test_no_api_module_reads_the_environment(path: Path) -> None:
     hits = _offences(path.read_text(encoding="utf-8"))
+    if path.name in _MAY_IMPORT_OS:
+        hits = [h for h in hits if h != "import os"]
     assert hits == [], f"{path.relative_to(_REPO)}: {hits}"
 
 

@@ -69,7 +69,9 @@ class _Db:
     async def execute(self, stmt, params=None):
         sql, params = str(stmt), dict(params or {})
         self.statements.append((sql, params))
-        rows = [self.action] if "FROM action_item" in sql else []
+        # Task 4778: the approve write is conditional, with RETURNING.
+        rows = ([self.action] if "FROM action_item" in sql or "RETURNING" in sql
+                else [])
         return SimpleNamespace(fetchone=lambda: rows[0] if rows else None,
                                fetchall=lambda: list(rows))
 
@@ -165,7 +167,8 @@ async def test_approve_records_the_task_in_dispatch_ref(
     assert "dispatch_ref=:tid" in sql
     assert "resulting_task_id" not in sql, (
         "resulting_task_id FKs the legacy task table and refuses a pm id")
-    assert params == {"tid": "task-1", "id": "a-1"}
+    # Task 4829: the write never takes a held repeat.
+    assert params == {"tid": "task-1", "id": "a-1", **actions.HELD_PARAMS}
 
 
 async def test_approve_twice_returns_the_same_task(monkeypatch, source) -> None:
@@ -216,7 +219,7 @@ async def test_task_dispatch_never_writes_resulting_task_id(
     _install(monkeypatch, dispatch, db)
     marks: list[dict] = []
 
-    async def _mark(action_id, *, ref, task_id, error):
+    async def _mark(action_id, *, ref, task_id, error, **_kw):
         marks.append({"ref": ref, "task_id": task_id, "error": error})
 
     async def _audit(*a, **k):
@@ -240,3 +243,36 @@ def test_the_action_list_reads_the_task_ref() -> None:
     from gateway.routes.notes import summaries
 
     assert "task_ref(r)" in inspect.getsource(summaries)
+
+
+# ── Task 4778: a dispatch claim is never a result ──────────────────────────────
+
+
+def test_a_claim_is_not_a_task_ref() -> None:
+    claim = f"{actions.CLAIM_PREFIX}0f0e"
+    assert actions.is_claim(claim) and not actions.is_claim("task-3")
+    assert not actions.is_claim(None)
+    assert actions.task_ref(_action(dispatch_ref=claim)) is None
+
+
+async def test_approve_refuses_an_item_that_a_dispatch_holds(
+    monkeypatch, source,
+) -> None:
+    from fastapi import HTTPException
+
+    db = _Db(_action(dispatch_ref=f"{actions.CLAIM_PREFIX}0f0e"))
+    _install(monkeypatch, actions, db)
+    with pytest.raises(HTTPException) as exc:
+        await actions.approve_action("a-1", user=_user())
+    assert exc.value.status_code == 409
+    assert not source.captures and not db.updates()
+
+
+async def test_reject_closes_an_item_that_a_dispatch_holds(
+    monkeypatch, source,
+) -> None:
+    """The way out of ``UNSURE_EMAIL``: the member closes the item."""
+    db = _Db(_action(kind="email", dispatch_ref=f"{actions.CLAIM_PREFIX}0f0e"))
+    _install(monkeypatch, actions, db)
+    out = await actions.reject_action("a-1", user=_user())
+    assert out.status == "rejected"

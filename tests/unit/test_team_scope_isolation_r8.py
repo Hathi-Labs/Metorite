@@ -97,7 +97,8 @@ follow-up work for this fence.
 * The team chip and the team scope of the shell (T-2, T-4). They are not
   built. Rule 3 and rule 5 ("a scope never grants") wait for
   ``src/lib/shell/teamScope.test.ts``.
-* The read model of the teams of a member (T-1, task 2532). It is not built.
+* The read model of the teams of a member (T-1, task 2532), and its ``team``
+  value. Its own fence is ``tests/unit/test_teams_read_model_r8.py``.
 * ``GET /projects/needs-attention``. Its rows need agent runs or a parked
   blocker, and this world seeds neither.
 * The analytics and the reports (``/projects/analytics/*``). They read
@@ -168,6 +169,8 @@ from typing import Any
 
 import httpx
 import pytest
+
+from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
@@ -334,8 +337,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

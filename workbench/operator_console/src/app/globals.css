@@ -130,6 +130,38 @@
   color-scheme: light;
 }
 
+/* BRAND-LAYER-START ── The accent of a brand that is not the default ──────
+   AROH-3d (task 4568). `layout.tsx` renders `data-brand` on <html> only for
+   a brand that is not Metorite (`brandAttributes()` in lib/brand.ts). A
+   Metorite page has no such attribute, so these blocks never match it.
+
+   A brand changes the accent and nothing else. The glow, the focus ring and
+   `--brand-grad` read the accent tokens, so they follow. `--accent-2` takes
+   the accent too, so the gradient is one flat tint: a brand adds no second
+   hue. Each soft and line value is the accent at the alpha of the Metorite
+   block above.
+
+   Specificity: `:root[data-brand="aroh"]` (0,2,0) ties the light block and
+   comes after it. The light block below (0,3,0) wins in light mode.
+
+   The values are the Aroh tokens (AROH-3e, task 4689), the same as the
+   control plane's brand block. A brand colour
+   may appear only between the two markers. Fence: the control plane's
+   src/lib/brandLayer.test.ts. */
+:root[data-brand="aroh"] {
+  --accent: #19b036;
+  --accent-soft: rgba(25, 176, 54, 0.13);
+  --accent-line: rgba(25, 176, 54, 0.35);
+  --accent-2: #19b036;
+}
+:root[data-brand="aroh"][data-theme="light"] {
+  --accent: #1f6e4b;
+  --accent-soft: rgba(31, 110, 75, 0.09);
+  --accent-line: rgba(31, 110, 75, 0.3);
+  --accent-2: #1f6e4b;
+}
+/* BRAND-LAYER-END */
+
 /* The search field's WebKit cancel button is drawn by the browser, so it needs
    the inversion removed on a light ground or it becomes invisible. */
 :root[data-theme="light"] .toolbar .search::-webkit-search-cancel-button {
@@ -239,6 +271,13 @@ a:hover {
   font-size: 15px;
   font-weight: 800;
   box-shadow: 0 4px 14px -4px var(--accent-line);
+}
+/* AROH-3e (task 4689): the Aroh figure takes the accent (Living Leaf in dark,
+   Evergreen in light), on no tile. The mark is never black (Ishaan, 2026-12-02). */
+.brand .mark.figure {
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
 }
 .brand .brandname span {
   display: block;

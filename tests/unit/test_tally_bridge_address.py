@@ -14,7 +14,6 @@ import asyncio
 import json
 import socket
 import sys
-import time
 from pathlib import Path
 
 import httpx
@@ -76,10 +75,41 @@ class _UpReader:
         return ElementTree.fromstring("<ENVELOPE><COLLECTION/></ENVELOPE>")
 
 
+#: A hang guard only. The tests that use it assert an event, and this bound
+#: only stops a hang.
+HANG_GUARD_S = 30.0
+
+
 class _HungReader:
+    """A Tally that never answers. It records the end of its wait: the call
+    deadline cancels it, or the hang guard ends it."""
+
+    def __init__(self) -> None:
+        self.ends: list[str] = []
+
     async def is_up(self) -> bool:
-        await asyncio.sleep(3600)
-        return True
+        try:
+            await asyncio.sleep(HANG_GUARD_S)
+        except asyncio.CancelledError:
+            self.ends.append("cancelled")
+            raise
+        self.ends.append("hang guard")
+        raise AssertionError("no deadline stopped the call to a hung Tally")
+
+
+class _SpyReader:
+    """A Tally that records each call. It reads as closed."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def is_up(self) -> bool:
+        self.calls.append("is_up")
+        return False
+
+    async def post(self, envelope: bytes):
+        self.calls.append("post")
+        raise AssertionError("tools/list sent a request to Tally")
 
 
 def _client(reader, settings: Settings | None = None, **kw) -> TestClient:
@@ -168,12 +198,14 @@ def test_a_browser_origin_is_refused():
 
 
 def test_tools_list_with_tally_closed_is_fast():
-    with _client(_closed_tally()) as c:
-        start = time.monotonic()
+    """An event, not a budget: tools/list never asks Tally, so a closed or
+    slow Tally cannot slow it. Mutation: make the server read ``is_up``
+    before it lists the tools, and the spy sees the call."""
+    tally = _SpyReader()
+    with _client(tally) as c:
         r = c.post("/mcp", json=_rpc("tools/list"), headers=_auth())
-        took = time.monotonic() - start
     assert r.status_code == 200
-    assert took < 2.0
+    assert tally.calls == []
     tools = r.json()["result"]["tools"]
     assert [t["name"] for t in tools] == [
         "status",
@@ -219,30 +251,32 @@ def test_status_with_tally_up():
 
 
 def test_status_with_tally_closed_is_a_plain_error():
+    """A closed port refuses at once. The sentence is the down sentence, and
+    not the timeout sentence that the call deadline gives, so the call did not
+    wait for the deadline. The client's own timeout of 2 s stops a hang."""
     with _client(_closed_tally()) as c:
-        start = time.monotonic()
         r = c.post(
             "/mcp", json=_rpc("tools/call", {"name": "status", "arguments": {}}), headers=_auth()
         )
-        took = time.monotonic() - start
     result = r.json()["result"]
     assert result["isError"] is True
     assert result["content"][0]["text"] == "TallyPrime is not running on the office machine."
-    assert took < 25
 
 
 def test_status_with_tally_hung_stops_at_the_deadline():
+    """An event, not a budget: the call deadline cancels the wait on a hung
+    Tally. Mutation: drop the ``wait_for`` of ``guarded``, and the hang guard
+    ends the wait with no timeout sentence."""
     settings = Settings(tally_timeout_s=0.5, call_deadline_s=0.5)
-    with _client(_HungReader(), settings) as c:
-        start = time.monotonic()
+    tally = _HungReader()
+    with _client(tally, settings) as c:
         r = c.post(
             "/mcp", json=_rpc("tools/call", {"name": "status", "arguments": {}}), headers=_auth()
         )
-        took = time.monotonic() - start
     result = r.json()["result"]
     assert result["isError"] is True
     assert "did not answer in 0.5 seconds" in result["content"][0]["text"]
-    assert took < 5
+    assert tally.ends == ["cancelled"]
 
 
 # --- /health ------------------------------------------------------------------
@@ -263,14 +297,24 @@ def test_health_says_up():
 # --- The reader -----------------------------------------------------------------
 
 
-def test_reader_reads_a_200_as_up_and_a_500_as_down():
-    def handler(status: int):
-        return httpx.MockTransport(lambda _req: httpx.Response(status, text="x"))
+# The body of recorded R01 (TallyPrime 7.1, 2026-12-02): a GET on port 9000.
+RUNNING = "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
 
-    up = TallyClient("http://127.0.0.1:9000", 1, transport=handler(200))
-    down = TallyClient("http://127.0.0.1:9000", 1, transport=handler(500))
-    assert asyncio.run(up.is_up()) is True
-    assert asyncio.run(down.is_up()) is False
+
+@pytest.mark.parametrize(
+    ("status", "text", "up"),
+    [
+        (200, RUNNING, True),
+        (200, "<RESPONSE>Tally.ERP 9 Server is Running</RESPONSE>", True),
+        (500, RUNNING, False),
+        # Another program on the port that answers 200 is not TallyPrime.
+        (200, "x", False),
+        (200, "<html>Welcome</html>", False),
+    ],
+)
+def test_reader_reads_only_the_tally_answer_as_up(status, text, up):
+    t = httpx.MockTransport(lambda _req: httpx.Response(status, text=text))
+    assert asyncio.run(TallyClient("http://127.0.0.1:9000", 1, transport=t).is_up()) is up
 
 
 # --- Settings (security rule 1) and tokens (rule 2) --------------------------------

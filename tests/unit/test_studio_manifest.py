@@ -18,6 +18,7 @@ from acb_common.studio_manifest import (
     BLOCKS,
     FIELD_TYPES,
     LAYOUTS,
+    NAV_ICONS,
     PRESET_REGIONS,
     REGION_NAMES,
     SOURCE_NOT_A_READ,
@@ -433,6 +434,41 @@ def test_data_subtree_may_hold_a_reserved_word():
     assert validate_manifest(d) == []
 
 
+# --- STU-F10b-2a: a set binds a create or an update only (decision 4) ---------
+
+
+@pytest.mark.parametrize("verb", ["delete", "get", "list", "aggregate"])
+def test_a_set_on_a_verb_that_is_no_create_or_update_is_an_error(verb):
+    d = copy.deepcopy(EXAMPLE)
+    d["actions"][0]["uses"] = f"object:visit.{verb}"
+    err = one(d, "$.actions[0].set", contains=f"`{verb}`")
+    assert "create or an update" in err.message
+    # The error adds no field, so the TypeScript twin stays equal.
+    assert set(ManifestError.model_fields) == {"path", "message"}
+
+
+def test_an_empty_set_on_a_delete_sets_nothing_and_passes():
+    d = copy.deepcopy(EXAMPLE)
+    d["actions"].append({"id": "remove", "uses": "object:visit.delete", "set": {}})
+    assert validate_manifest(d) == []
+
+
+def test_a_set_on_an_update_still_passes():
+    assert EXAMPLE["actions"][0]["uses"] == "object:visit.update"
+    assert validate_manifest(EXAMPLE) == []
+
+
+def test_each_shipped_set_action_is_a_create_or_an_update():
+    root = Path(__file__).resolve().parents[2] / "packages/acb_common/acb_common/studio_templates"
+    found = {}
+    for f in sorted(root.glob("*.json")):
+        for a in json.loads(f.read_text(encoding="utf-8")).get("actions", []):
+            if a.get("set"):
+                found[a["id"]] = a["uses"].rsplit(".", 1)[-1]
+    assert {"close_visit", "mark_delivered", "finish_survey"} <= set(found)
+    assert set(found.values()) <= {"create", "update"}, found
+
+
 def test_every_error_is_short():
     d = copy.deepcopy(EXAMPLE)
     d["views"][0]["block"] = "carousel"
@@ -697,6 +733,42 @@ def test_with_no_catalog_a_source_of_another_kind_is_checked_at_publish():
     assert validate_manifest(_sourced("integration:whatsapp.send_template")) == []
 
 
+# STU-J2b-3c: `action_class` is the one rule of the class of a `uses`.
+_CLASS_CASES = [
+    ("object:visit.list", {}, "A"),
+    ("object:visit.create", {}, "B"),
+    ("object:visit.delete", {"object:visit.delete": "A"}, "C"),  # the catalog never wins
+    ("integration:whatsapp.send_template", {"integration:whatsapp.send_template": "B"}, "B"),
+    ("crm.list_accounts", {"crm.list_accounts": "A"}, "A"),
+    ("mcp:tally.post_voucher", {"mcp:tally.post_voucher": "C"}, "C"),
+    ("mcp:tally.post_voucher", {"mcp:tally.post_voucher": "X"}, "X"),
+    ("mcp:tally.post_voucher", {}, None),  # the catalog does not hold it
+    ("logic:post_stock", {"logic:post_stock": ""}, None),  # an empty class is no class
+    ("logic:post_stock", {"logic:post_stock": "Z"}, None),  # not a class letter
+    ("not a uses", {"not a uses": "A"}, None),  # outside the A2 grammar
+    (None, {}, None),
+]
+
+
+@pytest.mark.parametrize("uses,catalog,want", _CLASS_CASES)
+def test_action_class_reads_the_object_op_and_else_the_catalog(uses, catalog, want):
+    """Mutation: read the catalog first for an object op, or keep a class
+    that is not a letter of CLASSES -> red."""
+    from acb_common.studio_manifest import action_class
+
+    assert action_class(uses, catalog) == want
+
+
+@pytest.mark.parametrize("uses,catalog,want", [c for c in _CLASS_CASES
+                                               if isinstance(c[0], str) and c[0] != "not a uses"])
+def test_action_class_agrees_with_the_view_source_check(uses, catalog, want):
+    """`_check_view_source` keeps its own shape of the rule. With a catalog, a
+    view source is refused exactly when `action_class` gives B or C."""
+    refused = any(e.message.startswith(SOURCE_NOT_A_READ)
+                  for e in validate_manifest(_sourced(uses), catalog={**CATALOG, **catalog}))
+    assert refused == (want in ("B", "C")), (uses, catalog, want)
+
+
 @pytest.mark.parametrize(
     "path,value",
     [
@@ -926,19 +998,22 @@ def test_the_object_caps_of_c1_hold():
 
 
 def test_a_package_with_more_hot_fields_than_an_org_holds_is_refused():
-    """C1 fix round 1: an org holds 24 hot fields in all, so a package with 28
-    installs on no org. Each object holds 7, below the cap of an object."""
+    """C1 fix round 1: a package with more hot fields than the budget of an
+    org installs on no org. Each object holds one below the cap of an object.
+    C10c raised the caps to 16 and 96, so 7 objects of 15 make 105 hot fields."""
     from acb_common import studio_fields
 
+    each = studio_fields.MAX_HOT_PER_OBJECT - 1
+    count = studio_fields.MAX_HOT_PER_ORG // each + 1
     d = copy.deepcopy(EXAMPLE)
     d.update(actions=[], views=[], workflows=[], skill=None, shell=None)
     d["objects"] = [
         {"name": f"o{i}", "fields": [{"key": f"n{j}", "type": "number", "hot": True}
-                                     for j in range(7)]}
-        for i in range(4)
+                                     for j in range(each)]}
+        for i in range(count)
     ]
     one(d, "$.objects", contains=f"at most {studio_fields.MAX_HOT_PER_ORG} hot fields")
-    d["objects"] = d["objects"][:3]  # 21 hot fields
+    d["objects"] = d["objects"][:-1]  # 90 hot fields, inside the budget
     assert validate_manifest(d) == []
 
 
@@ -1043,11 +1118,11 @@ def test_page_cols_default_to_two():
 
 def test_page_with_tabs_and_cells_is_refused():
     tabs = [{"id": "plan", "title": "Plan", "cells": [{"view": "board"}]}]
-    one(_with_pages(_page(tabs=tabs)), "$.pages[0]", contains="tabs or cells")
+    one(_with_pages(_page(tabs=tabs)), "$.pages[0]", contains="only one")
 
 
 def test_page_with_neither_tabs_nor_cells_is_refused():
-    one(_with_pages({"id": "main"}), "$.pages[0]", contains="needs tabs or cells")
+    one(_with_pages({"id": "main"}), "$.pages[0]", contains="needs tabs, cells or sections")
     one(_with_pages({"id": "main", "cells": [], "tabs": []}), "$.pages[0]", contains="needs")
 
 
@@ -1201,6 +1276,92 @@ def test_a_tab_title_is_not_empty_or_blank(title):
     tab = {"id": "plan", "title": title, "cells": [{"view": "board"}]}
     d = _with_pages({"id": "main", "tabs": [tab]})
     assert _at(d, "$.pages[0].tabs[0].title"), validate_manifest(d)
+
+
+# --- the extension fields of `contributes.fields` (PKG-14a-2) ----------------
+
+from acb_common.studio_manifest import HOST_RECORD_KINDS, MAX_HOST_FIELDS  # noqa: E402
+
+_WARRANTY = {"record": "task", "key": "warranty_end", "type": "date", "label": "Warranty end"}
+
+
+def _fields(*entries: dict) -> dict:
+    return doc(contributes={"fields": [copy.deepcopy(e) for e in entries]})
+
+
+def test_an_extension_field_on_each_host_record_kind_is_valid() -> None:
+    entries = [{**_WARRANTY, "record": kind} for kind in HOST_RECORD_KINDS]
+    entries.append({"record": "crm.deal", "key": "tier", "type": "select",
+                    "options": ["Gold", "Silver"], "many": False})
+    assert validate_manifest(_fields(*entries)) == []
+
+
+@pytest.mark.parametrize("record", ["crm.leads", "Task", "project", "", None, 3, ["task"]])
+def test_an_unknown_record_kind_is_refused(record) -> None:
+    one(_fields({**_WARRANTY, "record": record}), "$.contributes.fields[0].record",
+        contains="record kind")
+
+
+def test_an_entry_with_no_record_kind_is_refused() -> None:
+    entry = {k: v for k, v in _WARRANTY.items() if k != "record"}
+    one(_fields(entry), "$.contributes.fields[0].record", contains="record kind")
+
+
+@pytest.mark.parametrize("key", ["Warranty", "1st", "a-b", "x" * 49, "", None])
+def test_a_bad_field_key_is_refused(key) -> None:
+    one(_fields({**_WARRANTY, "key": key}), "$.contributes.fields[0].key", contains="field key")
+
+
+@pytest.mark.parametrize("kind", ["relation", "file", "autonumber"])
+def test_a_refused_type_is_refused(kind) -> None:
+    errs = validate_manifest(_fields({**_WARRANTY, "type": kind}))
+    assert any(e.path == "$.contributes.fields[0].type" and "cannot have the type" in e.message
+               for e in errs), errs
+
+
+def test_an_unknown_type_is_refused() -> None:
+    one(_fields({**_WARRANTY, "type": "warranty"}), "$.contributes.fields[0].type",
+        contains="unknown")
+
+
+@pytest.mark.parametrize("part", ["required", "hot", "to"])
+def test_a_refused_part_is_refused_also_when_false(part) -> None:
+    value = "visit" if part == "to" else False
+    errs = validate_manifest(_fields({**_WARRANTY, part: value}))
+    assert any(e.path == f"$.contributes.fields[0].{part}" and "cannot set" in e.message
+               for e in errs), errs
+
+
+def test_an_unknown_key_of_an_entry_is_refused() -> None:
+    one(_fields({**_WARRANTY, "feature": "studio"}), "$.contributes.fields[0].feature",
+        contains="not a key")
+
+
+def test_a_duplicate_in_one_manifest_is_refused_and_two_kinds_may_share_a_key() -> None:
+    one(_fields(_WARRANTY, _WARRANTY), "$.contributes.fields[1].key", contains="twice")
+    assert validate_manifest(_fields(_WARRANTY, {**_WARRANTY, "record": "crm.deal"})) == []
+
+
+def test_more_than_the_cap_is_refused() -> None:
+    entries = [{**_WARRANTY, "key": f"f{i}"} for i in range(MAX_HOST_FIELDS + 1)]
+    one(_fields(*entries), "$.contributes.fields", contains=str(MAX_HOST_FIELDS))
+    assert validate_manifest(_fields(*entries[:MAX_HOST_FIELDS])) == []
+
+
+def test_a_long_label_and_bad_options_are_refused() -> None:
+    one(_fields({**_WARRANTY, "label": "x" * 121}), "$.contributes.fields[0].label",
+        contains="label")
+    one(_fields({**_WARRANTY, "type": "select"}), "$.contributes.fields[0].options",
+        contains="option")
+
+
+def test_every_extension_field_error_is_one_short_sentence() -> None:
+    bad = {"record": "crm.x", "key": "Bad", "type": "relation", "hot": True, "x": 1}
+    errs = validate_manifest(_fields(bad, bad))
+    assert errs
+    for e in errs:
+        assert e.path.startswith("$.contributes.fields"), e
+        assert words(e.message) <= 25, e.message
 
 
 def test_a_package_cannot_extend_itself():
@@ -1628,6 +1789,20 @@ def test_every_first_party_template_still_validates():
         assert validate_manifest(json.loads(f.read_text(encoding="utf-8"))) == [], f.name
 
 
+def test_a_null_scopes_saves_but_reads_as_a_wrong_shape():
+    """I9b-1 review. The draft save accepts ``scopes: null`` (an optional field), so
+    the reader of a stored manifest must not read it as "no scope asked" (met by any
+    row): it reads None, the wrong shape, which is never met. An absent key is ``()``."""
+    from acb_common.studio_manifest import connection_scopes
+
+    item = {"name": "zoho", "as": "org", "scopes": None}
+    assert validate_manifest(_with_connections([item])) == []
+    assert connection_scopes(item) is None
+    assert connection_scopes({"name": "zoho", "as": "org"}) == ()
+    assert connection_scopes("zoho") == ()
+    assert connection_scopes({"name": "zoho", "scopes": []}) == ()
+
+
 # --- record, the tabs of the record page (STU-AF5b) ---
 
 
@@ -1714,6 +1889,16 @@ def test_each_first_preset_validates_with_its_regions():
     assert validate_manifest(_ly(full)) == []
 
 
+def test_app_home_needs_no_region_and_takes_its_three():
+    assert validate_manifest(_ly(_lp("app_home"))) == []
+    full = _lp("app_home", kpis=["n_open"], worklist=["all_visits"], recent=["all_visits"])
+    assert validate_manifest(_ly(full)) == []
+    one(_ly(_lp("app_home", kpis=["all_visits"])), "$.pages[0].regions.kpis[0]", contains="stat")
+    one(_ly(_lp("app_home", main=["all_visits"])), "$.pages[0].regions.main", contains="no region")
+    five = _lp("app_home", kpis=["n_open"] * 5)
+    one(_ly(five), "$.pages[0].regions.kpis", contains="at most 4")
+
+
 def test_the_enum_is_closed_to_a_preset_whose_block_is_not_built():
     errs = validate_manifest(_ly(_lp("calendar", main=["week"])))
     assert errs and errs[0].path.startswith("$.pages[0]")
@@ -1776,3 +1961,278 @@ def test_the_region_table_matches_the_validator_and_the_names():
     assert {r for t in PRESET_REGIONS.values() for r in t} <= set(REGION_NAMES)
     schema = Manifest.model_json_schema()
     assert schema["$defs"]["PageDef"]["properties"]["layout"]["anyOf"][0]["enum"] == list(LAYOUTS)
+
+
+# ── The icon of a stat view (STU-LOOK-2, studio_layouts.md section 11.4) ──────────────────────
+
+
+def _stat_doc(**patch) -> dict:
+    d = doc()
+    d["views"] = [*d["views"], {"id": "n_open", "block": "stat", "source": {"object": "visit"}, **patch}]
+    return d
+
+
+def test_a_stat_view_may_carry_an_icon_of_the_list():
+    assert validate_manifest(_stat_doc(icon="Truck")) == []
+    assert validate_manifest(_stat_doc()) == []
+
+
+def test_an_icon_on_another_block_is_refused_in_one_sentence():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "all_v", "block": "table", "source": {"object": "visit"}, "icon": "Truck"}]
+    one(d, f"$.views[{len(d['views']) - 1}].icon", contains="stat view")
+
+
+def test_a_target_sits_on_a_stat_view_and_is_a_positive_number():
+    assert validate_manifest(_stat_doc(target=40)) == []
+    assert validate_manifest(_stat_doc(target=12.5)) == []
+    assert validate_manifest(_stat_doc(target=None)) == []
+    for bad in (0, -3, "40", True, 1e15):
+        errs = validate_manifest(_stat_doc(target=bad))
+        assert errs and errs[0].path.endswith(".target"), (bad, errs)
+
+
+def test_a_target_on_another_block_is_refused_in_one_sentence():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "all_v", "block": "table", "source": {"object": "visit"}, "target": 10}]
+    one(d, f"$.views[{len(d['views']) - 1}].target", contains="stat view")
+
+
+def test_an_icon_outside_the_list_is_refused():
+    errs = validate_manifest(_stat_doc(icon="NotAnIcon"))
+    assert errs and errs[0].path.endswith(".icon") and "icon list" in errs[0].message
+
+
+def test_the_icon_of_a_view_and_of_a_rail_row_share_one_list():
+    schema = Manifest.model_json_schema()
+    view = schema["$defs"]["ViewDef"]["properties"]["icon"]["anyOf"][0]["enum"]
+    row = schema["$defs"]["NavRow"]["properties"]["icon"]["anyOf"][0]["enum"]
+    assert view == row and view == list(NAV_ICONS)
+
+
+# -- STU-AF7: the header and the sections of a page ---------------------------------------
+
+
+def _psec(sid: str = "open", title: str = "Open", n: int = 1, view: str = "board") -> dict:
+    return {"id": sid, "title": title, "cells": [{"view": view}] * n}
+
+
+def _sections_page(*secs: dict, **patch) -> dict:
+    return {"id": "main", "sections": list(secs), **patch}
+
+
+def test_a_page_with_sections_and_a_header_is_valid():
+    head = {"text": "The visits of this week.", "count": {"object": "visit", "label": "visits"}}
+    d = _with_pages(_sections_page(_psec(), _psec("done", "Done"), header=head, cols=3))
+    assert validate_manifest(d) == []
+    page = Manifest.model_validate(d).pages[0]
+    assert page.header.count.object == "visit"
+    assert [s.id for s in page.sections] == ["open", "done"]
+
+
+def test_header_and_sections_are_optional_and_old_pages_are_unchanged():
+    page = Manifest.model_validate(_with_pages(_page())).pages[0]
+    assert page.header is None
+    assert page.sections == []
+    assert validate_manifest(_with_pages(_page())) == []
+    # A header alone is valid on a page that has cells.
+    assert validate_manifest(_with_pages(_page(header={"text": "Hello."}))) == []
+
+
+#: A manifest with one page, and no `header` or `sections`. A literal, so no shared fixture moves a pin.
+_NO_HEADER: dict = {
+    "studio": 1,
+    "id": "plain",
+    "name": "Plain",
+    "purpose": "Show one note.",
+    "views": [{"id": "note", "block": "markdown"}],
+    "pages": [{"id": "main", "cells": [{"view": "note"}]}],
+}
+#: The hash of `_NO_HEADER` as the store keeps it.
+_NO_HEADER_HASH = "606e95e7f90fb60b8182e4cb147c0e7c5e790e1b554627e67bc4ac193be6ee39"
+#: The hash of the parsed page of `_NO_HEADER`, with each default of `PageDef` and `CellDef` filled in.
+_NO_HEADER_PAGE_HASH = "6e3df06fe5cbbd773fee2edf04c563de5d07458b6fe638b1ea545f17b7ef3f0b"
+
+
+def test_the_manifest_hash_does_not_change_without_the_new_keys():
+    """STU-AF7b. Both values are pinned. The first fails when the hash adds a key or changes its
+    text form. The second fails when a default of a page or a cell changes, and when a page gets a
+    new key. Change a pin only for a change that you want."""
+    from acb_common.studio_manifest import manifest_hash
+
+    assert validate_manifest(_NO_HEADER) == []
+    assert manifest_hash(_NO_HEADER) == _NO_HEADER_HASH
+    page = Manifest.model_validate(_NO_HEADER).pages[0]
+    assert manifest_hash(page.model_dump(mode="json")) == _NO_HEADER_PAGE_HASH
+
+
+def test_a_page_holds_one_of_tabs_cells_or_sections():
+    one(_with_pages(_sections_page(_psec(), cells=[{"view": "board"}])), "$.pages[0]", contains="only one")
+    tabs = [{"id": "plan", "title": "Plan", "cells": [{"view": "board"}]}]
+    one(_with_pages(_sections_page(_psec(), tabs=tabs)), "$.pages[0]", contains="only one")
+    one(_with_pages({"id": "main", "sections": []}), "$.pages[0]", contains="needs tabs, cells or sections")
+
+
+def test_a_page_with_a_layout_has_no_sections_but_may_have_a_header():
+    d = _ly({**_lp("board", main=["board"]), "sections": [_psec()]})
+    one(d, "$.pages[0].sections", contains="no sections")
+    assert validate_manifest(_ly({**_lp("board", main=["board"]), "header": {"text": "Hi."}})) == []
+
+
+def test_section_cap_is_six():
+    secs = [_psec(f"s{i}", "S") for i in range(7)]
+    assert validate_manifest(_with_pages(_sections_page(*secs[:6]))) == []
+    one(_with_pages(_sections_page(*secs)), "$.pages[0].sections", contains="at most 6")
+
+
+def test_cell_cap_is_six_for_a_section_and_twelve_for_all_sections():
+    assert validate_manifest(_with_pages(_sections_page(_psec(n=6)))) == []
+    one(_with_pages(_sections_page(_psec(n=7))), "$.pages[0].sections[0].cells", contains="at most 6")
+    two = _sections_page(_psec("a", "A", 6), _psec("b", "B", 6))
+    assert validate_manifest(_with_pages(two)) == []
+    three = _sections_page(_psec("a", "A", 6), _psec("b", "B", 6), _psec("c", "C", 1))
+    one(_with_pages(three), "$.pages[0].sections", contains="at most 12 cells")
+
+
+def test_a_section_needs_a_cell_and_a_known_view_and_a_fitting_span():
+    assert _at(_with_pages(_sections_page(_psec(n=0))), "$.pages[0].sections[0].cells")
+    one(_with_pages(_sections_page(_psec(view="ghost"))), "$.pages[0].sections[0].cells[0].view", contains="ghost")
+    wide = {"id": "a", "title": "A", "cells": [{"view": "board", "span": 3}]}
+    one(_with_pages(_sections_page(wide, cols=2)), "$.pages[0].sections[0].cells[0].span", contains="at most 2")
+
+
+def test_section_ids_are_dashed_and_unique():
+    one(_with_pages(_sections_page(_psec("a"), _psec("a", "B"))), "$.pages[0].sections[1]", contains="used twice")
+    assert _at(_with_pages(_sections_page(_psec("Bad Id"))), "$.pages[0].sections[0].id")
+
+
+@pytest.mark.parametrize("n,ok", [(60, True), (61, False)])
+def test_section_title_cap_is_sixty(n, ok):
+    d = _with_pages(_sections_page(_psec(title="x" * n)))
+    assert (validate_manifest(d) == []) is ok
+    if not ok:
+        assert _at(d, "$.pages[0].sections[0].title")
+
+
+@pytest.mark.parametrize("n,ok", [(160, True), (161, False)])
+def test_header_text_cap_is_one_hundred_sixty(n, ok):
+    d = _with_pages(_page(header={"text": "x" * n}))
+    assert (validate_manifest(d) == []) is ok
+    if not ok:
+        assert _at(d, "$.pages[0].header.text")
+
+
+@pytest.mark.parametrize("n,ok", [(40, True), (41, False)])
+def test_count_label_cap_is_forty(n, ok):
+    d = _with_pages(_page(header={"text": "Hi.", "count": {"object": "visit", "label": "x" * n}}))
+    assert (validate_manifest(d) == []) is ok
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "a\x00b", "a\nb", "a\tb", "a\x1bb", "a\x85b"])
+def test_header_text_and_titles_refuse_blank_and_control_characters(bad):
+    assert _at(_with_pages(_page(header={"text": bad})), "$.pages[0].header.text")
+    assert _at(_with_pages(_sections_page(_psec(title=bad))), "$.pages[0].sections[0].title")
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "a\x00b", "a\nb", "a\tb", "a\x1bb", "a\x7fb", "a\x85b"])
+def test_a_count_label_refuses_blank_and_control_characters(bad):
+    count = {"object": "visit", "label": bad}
+    d = _with_pages(_page(header={"text": "Hi.", "count": count}))
+    one(d, "$.pages[0].header.count.label", contains="blank" if not bad.strip() else "control character")
+
+
+@pytest.mark.parametrize("good", ["visits", "open visits", "visites r\u00e9gl\u00e9es", None])
+def test_a_count_label_takes_plain_text_or_nothing(good):
+    count = {"object": "visit", "label": good}
+    assert validate_manifest(_with_pages(_page(header={"text": "Hi.", "count": count}))) == []
+
+
+def test_a_header_count_with_no_list_action_stays_valid():
+    """STU-AF7b. A2 gives no refusal here: publish and rollback run A2 on stored manifests.
+    The browser warns the author (`draftProblems.test.ts`)."""
+    d = _with_pages(_page(header={"text": "Hi.", "count": {"object": "visit"}}))
+    assert not [a for a in d["actions"] if a["uses"] == "object:visit.list"]
+    assert validate_manifest(d) == []
+
+
+def test_a_header_count_names_a_declared_object():
+    d = _with_pages(_page(header={"text": "Hi.", "count": {"object": "ghost"}}))
+    one(d, "$.pages[0].header.count.object", contains="ghost")
+
+
+def test_header_sections_and_count_refuse_an_unknown_key():
+    assert _at(_with_pages(_page(header={"text": "Hi.", "color": "x"})), "$.pages[0].header.color")
+    assert _at(
+        _with_pages(_page(header={"text": "Hi.", "count": {"object": "visit", "x": 1}})),
+        "$.pages[0].header.count.x",
+    )
+    assert _at(_with_pages(_sections_page({**_psec(), "open": False})), "$.pages[0].sections[0].open")
+    assert _at(_with_pages(_page(header={"text": "Hi.", "style": "big"})), "$.pages[0].header.style")
+
+
+def test_every_af7_error_is_one_short_sentence():
+    structure = _sections_page(_psec("a", "x" * 70, 7), header={"text": "x" * 170})
+    meaning = _sections_page(
+        _psec("a", "A", 6), _psec("a", "B", 6, view="ghost"),
+        header={"text": "Hi.", "count": {"object": "ghost"}}, cells=[{"view": "board"}],
+    )
+    errs = validate_manifest(_with_pages(structure)) + validate_manifest(_with_pages(meaning))
+    assert len(errs) >= 6
+    for e in errs:
+        assert words(e.message) <= 25, e.message
+
+
+def test_schema_carries_the_af7_caps():
+    defs = Manifest.model_json_schema()["$defs"]
+    assert defs["PageDef"]["properties"]["sections"]["maxItems"] == 6
+    assert defs["SectionDef"]["properties"]["cells"]["maxItems"] == 6
+    assert defs["SectionDef"]["properties"]["title"]["maxLength"] == 60
+    assert defs["HeaderDef"]["properties"]["text"]["maxLength"] == 160
+    assert defs["HeaderCount"]["properties"]["label"]["anyOf"][0]["maxLength"] == 40
+
+
+def test_caps_count_code_points_not_utf16_units():
+    emoji = "\U0001F600"
+    ok = _with_pages(_sections_page(_psec(title="x" * 59 + emoji)))
+    assert validate_manifest(ok) == []
+    assert _at(_with_pages(_sections_page(_psec(title="x" * 60 + emoji))), "$.pages[0].sections[0].title")
+    assert validate_manifest(_with_pages(_page(header={"text": "x" * 159 + emoji}))) == []
+    assert _at(_with_pages(_page(header={"text": "x" * 160 + emoji})), "$.pages[0].header.text")
+    label = {"object": "visit", "label": "x" * 39 + emoji}
+    assert validate_manifest(_with_pages(_page(header={"text": "Hi.", "count": label}))) == []
+
+
+def test_a_rail_count_reads_the_cells_of_the_sections():
+    d = _with_pages(_sections_page(_psec()))
+    d["nav"] = [{"title": "Main", "rows": [{"page": "main", "count": True}]}]
+    assert validate_manifest(d) == []
+
+
+# --- OPM-1c repair round 1: no row rule on an object with a writer ----------------
+
+
+def _written(**options: object) -> dict:
+    return {"studio": 1, "id": "stock", "name": "Stock", "purpose": "Track stock.",
+            "roles": ["clerk"],
+            "objects": [{"name": "ledger", "fields": [{"key": "item", "type": "text"}],
+                         **options}],
+            "actions": [{"id": "find", "uses": "object:ledger.list"},
+                        {"id": "post", "uses": "logic:ops_post_stock"}]}
+
+
+def test_an_object_with_a_writer_takes_no_row_or_field_filter() -> None:
+    """A row filter (``where``) or a field filter (``hide``) on an object with a
+    writer could hide data from the module, which reads as the caller. So
+    ``validate_manifest`` refuses it. A grant that reads all rows stays allowed
+    (repair round 2: the OPM-1a fixture ``slip`` holds one)."""
+    fields = [{"key": "item", "type": "text"}, {"key": "owner", "type": "person", "hot": True}]
+    read_all = [{"role": "clerk", "read": "all"}]
+    assert validate_manifest(_written(writer="ops_post_stock")) == []
+    assert validate_manifest(_written(writer="ops_post_stock", access=read_all)) == []
+    for access in ([{"role": "clerk", "read": {"where": "owner = $me"}}],
+                   [{"role": "clerk", "read": "all", "hide": ["item"]}]):
+        assert validate_manifest(_written(fields=fields, access=access)) == [], access
+        errs = validate_manifest(_written(fields=fields, writer="ops_post_stock",
+                                          access=access))
+        assert [e.path for e in errs] == ["$.objects[0].access[0]"], errs
+        assert "ops_post_stock" in errs[0].message and "slip" not in errs[0].message

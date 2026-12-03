@@ -7,6 +7,7 @@
  */
 import { exactWhen } from "@/lib/reminderClock";
 import { refusalWords, UNREACHABLE_WORDS } from "@/lib/shell/reminderOpen";
+import { productName } from "@/lib/brand";
 
 export type ReminderKind = "action" | "notice";
 
@@ -33,7 +34,7 @@ const BASE = REMINDERS_BASE;
 export type WriteResult = { ok: true; id?: string; already?: boolean; fireAt?: string } | { ok: false; words: string };
 
 /** The words of a create or a move that the server refused for no named reason. */
-const SAVE_FAILED_WORDS = "Metorite could not save the reminder. Try again.";
+const SAVE_FAILED_WORDS = `${productName()} could not save the reminder. Try again.`;
 
 async function write(
   url: string,

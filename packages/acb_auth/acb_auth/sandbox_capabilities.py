@@ -12,8 +12,8 @@ header value, with the organization, the member, the run, the thread, the
 phase, the version and the scopes of one step.
 
 **The one store.** This module is the ONE writer and the ONE reader of the
-table: :func:`mint`, :func:`revoke`, :func:`revoke_step`, :func:`sweep` and
-:func:`lookup`. The table is RLS-EXEMPT, because the door reads a row before
+table: :func:`mint`, :func:`revoke`, :func:`revoke_step`, :func:`sweep`,
+:func:`lookup`, the mark in :func:`count_refusal` and :func:`refusal_marked`. The table is RLS-EXEMPT, because the door reads a row before
 it knows the tenant. So each act opens the one UNBOUND session of
 ``agent_tokens`` and binds no tenant. :func:`lookup` returns the row's
 organization, and the door binds it after its checks.
@@ -30,13 +30,39 @@ call. The gateway middleware ``SandboxDoorLimits`` opens one for each request
 (:func:`open_door_call`). The door fills it at its last step
 (:func:`admit`). The middleware then caps the answer and writes the log line.
 
+**The refusal count (SBX-4b1, decision 9 of §12.4).** A tool can catch a
+``DoorError`` and still exit 0, so the smoke test needs a count that the code
+cannot hide. :func:`lookup` notes the hash, the org and the life of a live row
+on the open record. :func:`log_door_call` marks the record as refused for
+one of :data:`COUNTED_REFUSALS`. The middleware then calls
+:func:`count_refusal` before it forwards the status of the refusal.
+:func:`door_counts` reads the call count and the refusal count of one token.
+
+**The mark of a lost count (SBX-5b1, decision 10 of §12.6).** When the
+Redis INCR of a refusal fails, :func:`count_refusal` sets
+``refusal_count_lost`` on the row (migration 536). :func:`refusal_marked`
+reads the mark of the rows of one run, revoked rows included.
+
+**The writes (SBX-3a, §12.5 decisions 4 and 6).** :func:`mint` takes a write
+scope of :data:`SANDBOX_WRITE_SCOPES` in the ``run`` phase only, and only with
+an app id and a version. A write reaches a route only through the batch route
+of the gateway (``gateway/sandbox_batch.py``). After the member approves a
+row, the gateway issues one ticket for it (:func:`issue_ticket`), and the
+sibling of branch 0 takes it once (:func:`take_ticket`). The ticket lives in
+tenant Redis for :data:`TICKET_TTL_S` seconds. It binds the token hash, the
+method, the path, the query, the SHA-256 of the body, the stamp and the held
+id of one row.
+
 **No secret in a log.** No line of this module holds the token, its hash, a
 header value or a query value. Fence: ``tests/unit/test_sandbox_door_log_lines.py``.
 """
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
+import hashlib
+import json
 import re
 import secrets
 import uuid
@@ -45,7 +71,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from acb_common import app_manifests, get_logger, get_settings
+from acb_common import app_manifests, get_logger, get_settings, tenant_redis
 
 from acb_auth import agent_tokens
 
@@ -63,6 +89,13 @@ PHASES: tuple[str, ...] = ("build", "smoke", "run")
 #: The read scopes that a capability may hold (decision 7).
 SANDBOX_READ_SCOPES: frozenset[str] = app_manifests.SANDBOX_READ_SCOPES
 
+#: The write scopes that a capability of the ``run`` phase may hold (SBX-3a,
+#: §12.5 decision 6).
+SANDBOX_WRITE_SCOPES: frozenset[str] = app_manifests.SANDBOX_WRITE_SCOPES
+
+#: The one phase whose capability may hold a write scope (§12.5 decision 6).
+WRITE_PHASE = "run"
+
 #: The shape of the header value: the prefix and 43 URL-safe characters.
 TOKEN_PATTERN = re.compile(r"msbx_[A-Za-z0-9_-]{43}")
 
@@ -74,6 +107,10 @@ CALLS_NAMESPACE = "sandbox_door_calls"
 
 #: The counter lives this long past the end of its capability.
 CALLS_GRACE_S = 60
+
+#: The tenant Redis namespace of the refusal counter (§12.4 decision 9). It
+#: has the life of the call counter.
+REFUSALS_NAMESPACE = "sandbox_door_refusals"
 
 #: The largest page that a query may ask for (decision 9).
 PAGE_CAP = 100
@@ -96,6 +133,26 @@ BAD_QUERY = "sandbox_bad_query"
 PAGE_CAP_CODE = "sandbox_page_cap"
 CALL_CAP_CODE = "sandbox_call_cap"
 TOO_LARGE = "sandbox_response_too_large"
+
+#: The fixed codes of the writes (SBX-3a, §12.5 decisions 4 and 6).
+BAD_BATCH = "sandbox_bad_batch"
+BATCH_CAP = "sandbox_batch_cap"
+WRITE_REFUSED = "sandbox_write_refused"
+APPROVAL_TIMEOUT = "sandbox_approval_timeout"
+NOT_RUN = "sandbox_not_run"
+TICKET = "sandbox_ticket"
+
+#: The tenant Redis namespace of a ticket, and its life in seconds (§12.5
+#: decision 4).
+TICKET_NAMESPACE = "sandbox_ticket"
+TICKET_TTL_S = 30
+
+#: The shape of a ticket: 32 lower-case hex digits.
+TICKET_PATTERN = re.compile(r"[0-9a-f]{32}")
+
+#: The refusals that the refusal counter counts (§12.4 decision 9). A 422 of
+#: the query and a 401 are not on it.
+COUNTED_REFUSALS: frozenset[str] = frozenset({READ_ONLY, ROUTE_EXCLUDED, ROUTE_UNKNOWN, SCOPE})
 
 
 # ── The rows ────────────────────────────────────────────────────────────────
@@ -173,6 +230,36 @@ UPDATE sandbox_capabilities
 RETURNING thread_id
 """
 
+#: The mark of a lost refusal count (§12.6 decision 10). It is keyed on the
+#: hash and the org of the row that :func:`lookup` read. It does not filter
+#: on the revoke or the expiry: a refusal of a live row is the fact, and the
+#: row can end in the same second.
+_MARK_SQL = """
+UPDATE sandbox_capabilities
+   SET refusal_count_lost = true
+ WHERE token_sha256 = :hash
+   AND organization_id = CAST(:org AS uuid)
+"""
+
+#: The longest wait of the mark write, in milliseconds and in seconds. The
+#: wait happens only after a Redis fault (§12.6 decision 10).
+MARK_TIMEOUT_MS = 2000
+_MARK_TIMEOUT_S = MARK_TIMEOUT_MS / 1000
+
+_MARK_LIMIT_SQL = f"SET LOCAL statement_timeout = '{MARK_TIMEOUT_MS}ms'"
+
+#: The reader of the mark: is ANY row of one run of one org marked? It reads
+#: revoked and expired rows too, because the run ends each capability before
+#: the persist reads the mark. The sweep deletes a row 1 day after its end.
+_MARKED_SQL = """
+SELECT EXISTS (
+    SELECT 1 FROM sandbox_capabilities
+     WHERE organization_id = CAST(:org AS uuid)
+       AND run_id = :run_id
+       AND refusal_count_lost
+)
+"""
+
 _SWEEP_SQL = """
 DELETE FROM sandbox_capabilities
  WHERE expires_at < now() - interval '1 day'
@@ -209,16 +296,26 @@ async def mint(*, org: str, member: str, run_id: str, thread_id: str,
 
     Raises ``ValueError`` before any SQL for a ``ttl_s`` below 1 or above
     :data:`MAX_TTL_S`, a phase outside :data:`PHASES`, a read scope outside
-    :data:`SANDBOX_READ_SCOPES`, any write scope (SBX-2 opens none), an
-    ``org`` that is not a UUID, and an empty member, run or thread.
+    :data:`SANDBOX_READ_SCOPES`, an ``org`` that is not a UUID, and an empty
+    member, run or thread. SBX-3a (§12.5 decision 6): it also raises for a
+    write scope outside :data:`SANDBOX_WRITE_SCOPES`, a write scope in a
+    phase other than ``run``, and a write scope with no ``app_id`` or no
+    ``version``.
 
     ⚠️ R5e: *org* and *member* come from the run binding, never from tool
     input or a request. The database clock sets ``created_at`` and
     ``expires_at`` in the INSERT, so the CHECK of migration 503 holds when the
     two clocks differ.
     """
+    from acb_common.settings import RUN_AGENT  # type: ignore[import-untyped]
     from sqlalchemy import text
 
+    # H-444 gap 4: a sandbox calls the gateway with its capability (branch 00),
+    # not with the run's `X-Run-Agent`. So the run gate would not see it, and
+    # the sandbox would read with the member's reach. A dispatched run mints
+    # no capability.
+    if RUN_AGENT.get():
+        raise ValueError("a dispatched agent run mints no sandbox capability")
     if isinstance(ttl_s, bool) or not isinstance(ttl_s, int) or not 1 <= ttl_s <= MAX_TTL_S:
         raise ValueError(f"ttl_s must be 1 to {MAX_TTL_S} seconds")
     if phase not in PHASES:
@@ -227,8 +324,12 @@ async def mint(*, org: str, member: str, run_id: str, thread_id: str,
     if any(scope not in SANDBOX_READ_SCOPES for scope in reads):
         raise ValueError("a read scope is not a scope of the sandbox door")
     writes = tuple(dict.fromkeys(write_scopes))
-    if writes:
-        raise ValueError("SBX-2 opens no write scope")
+    if any(scope not in SANDBOX_WRITE_SCOPES for scope in writes):
+        raise ValueError("a write scope is not a scope of the sandbox door")
+    if writes and phase != WRITE_PHASE:
+        raise ValueError("a write scope is for the run phase only")
+    if writes and (app_id is None or version is None):
+        raise ValueError("a write scope needs the app_id and the version")
     org_id = _canonical_uuid(org)
     if org_id is None:
         raise ValueError("org is not a UUID")
@@ -339,7 +440,7 @@ async def lookup(raw: str) -> Capability | None:
     row = await agent_tokens._run(_work)
     if row is None:
         return None
-    return Capability(
+    capability = Capability(
         token_sha256=row.token_sha256,
         organization_id=str(row.organization_id),
         member_email=(row.member_email or "").strip().lower(),
@@ -353,6 +454,86 @@ async def lookup(raw: str) -> Capability | None:
         expires_at=row.expires_at,
         seconds_left=int(row.seconds_left),
     )
+    _note_lookup(capability)
+    return capability
+
+
+# ── The ticket of one approved write (SBX-3a, §12.5 decision 4) ─────────────
+
+
+def ticket_well_formed(raw: object) -> bool:
+    """True when *raw* has the shape of an ``X-Sandbox-Ticket`` value."""
+    return isinstance(raw, str) and TICKET_PATTERN.fullmatch(raw) is not None
+
+
+def _query_text(query: bytes | str) -> str:
+    """The raw query as text. A query that is not ASCII reads as one that no
+    ticket holds."""
+    if isinstance(query, bytes):
+        return query.decode("ascii", errors="replace")
+    return str(query)
+
+
+async def issue_ticket(*, org: str, token_sha256: str, method: str, path: str,
+                       query: bytes | str, body: bytes, stamp: str, held_id: str) -> str:
+    """Write one ticket for one approved row, and give its value.
+
+    The batch handler of the gateway calls it after the member approved the
+    row, once for each row. ``SET NX`` with a life of :data:`TICKET_TTL_S`
+    seconds, in the tenant Redis wrapper bound to *org*, the org of the
+    capability row. The record holds the SHA-256 of the body, never the
+    body. A fault raises, and the row does not run.
+    """
+    ticket = secrets.token_hex(16)
+    record = json.dumps({
+        "token_sha256": token_sha256, "method": method, "path": path,
+        "query": _query_text(query), "body_sha256": hashlib.sha256(body).hexdigest(),
+        "stamp": stamp, "held": held_id,
+    })
+    client = tenant_redis.get_tenant_redis()
+    with tenant_redis.organization_scope(org):
+        done = await client.set(tenant_redis.key(TICKET_NAMESPACE, ticket), record,
+                                nx=True, ex=TICKET_TTL_S)
+    if not done:
+        raise RuntimeError("the ticket was not written")
+    return ticket
+
+
+async def take_ticket(capability: Capability, ticket: str, *, method: str, path: object,
+                      query: bytes | str, body: bytes | None) -> str | None:
+    """Take one ticket once (``GETDEL``), and give its stamp, or ``None``.
+
+    It reads in the tenant Redis wrapper bound to the org of the capability
+    row, so a ticket of another org is a miss. ``None`` for a miss, a second
+    use, a ticket of another capability, and a ticket of another method,
+    path, query or body. A body that the door could not read (``None``) never
+    matches. A fault of the store raises, and the door answers 503.
+    """
+    client = tenant_redis.get_tenant_redis()
+    with tenant_redis.organization_scope(capability.organization_id):
+        raw = await client.getdel(tenant_redis.key(TICKET_NAMESPACE, ticket))
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    if not isinstance(raw, str) or not raw or body is None:
+        return None
+    try:
+        record = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(record, dict):
+        return None
+    wire = {
+        "token_sha256": capability.token_sha256, "method": method, "path": path,
+        "query": _query_text(query), "body_sha256": hashlib.sha256(body).hexdigest(),
+    }
+    for name, value in wire.items():
+        held = record.get(name)
+        if not isinstance(held, str) or not isinstance(value, str):
+            return None
+        if not secrets.compare_digest(held.encode("utf-8"), value.encode("utf-8")):
+            return None
+    stamp = record.get("stamp")
+    return stamp if isinstance(stamp, str) else ""
 
 
 # ── The flag (decision 4) ───────────────────────────────────────────────────
@@ -414,6 +595,17 @@ class DoorCall:
     method: str = ""
     template: str = ""
     call_n: int = 0
+    #: The hash of the live row that :func:`lookup` read (§12.4 decision 9).
+    #: It keys the refusal counter only. It is never logged.
+    token_sha256: str = field(default="", repr=False)
+    #: The org of that row. The refusal counter binds it.
+    token_org: str = ""
+    #: The whole seconds to the end of that row.
+    token_seconds_left: int = 0
+    #: True when the door refused the call for a code of COUNTED_REFUSALS.
+    refused: bool = False
+    #: True when :func:`count_refusal` ran for this record.
+    refusal_counted: bool = False
 
 
 _DOOR_CALL: contextvars.ContextVar[DoorCall | None] = contextvars.ContextVar(
@@ -458,13 +650,142 @@ def current_door_call() -> DoorCall | None:
     return _DOOR_CALL.get()
 
 
+def _note_lookup(capability: Capability) -> None:
+    """Note the hash, the org and the life of a live row on the open record
+    (§12.4 decision 9). With no record open, it does nothing."""
+    holder = _DOOR_CALL.get()
+    if holder is None:
+        return
+    holder.token_sha256 = capability.token_sha256
+    holder.token_org = capability.organization_id
+    holder.token_seconds_left = capability.seconds_left
+
+
+async def count_refusal(holder: DoorCall) -> None:
+    """Add 1 to the refusal counter of the token of a refused call (§12.4
+    decision 9). The middleware calls it before it forwards the status.
+
+    The key is the token hash under :data:`REFUSALS_NAMESPACE`, in the tenant
+    Redis wrapper bound to the ROW's org. Its life is the life of the call
+    counter. It runs once for each record, and only for a record that
+    :func:`log_door_call` marked. A Redis failure loses this one count and
+    logs the class of the error only.
+
+    **The mark (SBX-5b1, §12.6 decision 10).** After a Redis failure, it sets
+    ``refusal_count_lost`` on the row of the token (:func:`_mark_lost_count`).
+    :func:`refusal_marked` reads that mark, so a lost count never reads as 0.
+    It never raises: the middleware calls it inside ``send``, and a raise
+    there turns the 403 of the refusal into a 500."""
+    if not holder.refused or holder.refusal_counted or not holder.token_sha256:
+        return
+    holder.refusal_counted = True
+    try:
+        client = tenant_redis.get_tenant_redis()
+        with tenant_redis.organization_scope(holder.token_org):
+            counter = tenant_redis.key(REFUSALS_NAMESPACE, holder.token_sha256)
+            pipe = client.pipeline(transaction=True)
+            pipe.incr(counter)
+            pipe.expire(counter, max(holder.token_seconds_left, 1) + CALLS_GRACE_S)
+            await pipe.execute()
+    except Exception as exc:
+        _log.warning("sandbox.door_refusal_count_failed", error=type(exc).__name__)
+        await _mark_lost_count(holder, type(exc).__name__)
+
+
+async def _mark_lost_count(holder: DoorCall, count_error: str) -> None:
+    """Set ``refusal_count_lost`` on the row of the token of *holder*.
+
+    The write uses the one UNBOUND session of ``agent_tokens``, as
+    :func:`revoke` does, because the table is RLS-exempt and the middleware
+    has no tenant session. It is keyed on the hash and the org that
+    :func:`lookup` noted on the record, never on a value of the request.
+    The statement has a limit of :data:`MARK_TIMEOUT_MS`, and the whole call
+    has the same limit. It catches every exception. A failed mark writes the
+    line ``sandbox.door_refusal_mark_failed`` with the org and the two error
+    classes. The line holds no token, no hash and no error text."""
+    from sqlalchemy import text
+
+    async def _work(session: Any) -> None:
+        await session.execute(text(_MARK_LIMIT_SQL))
+        await session.execute(text(_MARK_SQL), {
+            "hash": holder.token_sha256, "org": holder.token_org})
+
+    try:
+        await asyncio.wait_for(agent_tokens._run(_work), timeout=_MARK_TIMEOUT_S)
+    except Exception as exc:
+        _log.warning("sandbox.door_refusal_mark_failed", org=holder.token_org or None,
+                     error=count_error, mark_error=type(exc).__name__)
+
+
+async def refusal_marked(org: str, run_id: str) -> bool:
+    """True when a capability of the run *run_id* of *org* carries the mark of
+    a lost refusal count (§12.6 decision 10).
+
+    It reads every row of the run: the live, the revoked and the expired
+    ones. A persist calls it after the run ends each capability. The read
+    uses the one UNBOUND session of ``agent_tokens``, and the org is in the
+    WHERE. A read error raises, and the caller refuses the persist on it.
+
+    ⚠️ R5e: *org* and *run_id* come from the run binding, never from tool
+    input or a request. Raises ``ValueError`` for an *org* that is not a
+    UUID and for an empty *run_id*, before any SQL."""
+    from sqlalchemy import text
+
+    org_id = _canonical_uuid(org)
+    if org_id is None:
+        raise ValueError("org is not a UUID")
+    run = (run_id or "").strip() if isinstance(run_id, str) else ""
+    if not run:
+        raise ValueError("run_id is required")
+
+    async def _work(session: Any) -> Any:
+        return (await session.execute(text(_MARKED_SQL), {
+            "org": org_id, "run_id": run})).scalar()
+
+    return bool(await agent_tokens._run(_work))
+
+
+@dataclass(frozen=True, slots=True)
+class DoorCounts:
+    """The counts of one token: its admitted calls and its refusals."""
+
+    calls: int
+    refusals: int
+
+
+async def door_counts(org: str, token_sha256: str) -> DoorCounts:
+    """The call count and the refusal count of one token (§12.4 decision 9).
+
+    It reads the two keys in the tenant Redis wrapper of *org*. A missing key
+    counts 0. A read error raises, and the step engine fails the round on
+    it. *org* comes from the run binding, never from tool input (R5e)."""
+    org_id = _canonical_uuid(org)
+    if org_id is None:
+        raise ValueError("org is not a UUID")
+    if not isinstance(token_sha256, str) or not token_sha256:
+        raise ValueError("token_sha256 is required")
+    client = tenant_redis.get_tenant_redis()
+    with tenant_redis.organization_scope(org_id):
+        keys = [tenant_redis.key(CALLS_NAMESPACE, token_sha256),
+                tenant_redis.key(REFUSALS_NAMESPACE, token_sha256)]
+        calls, refusals = await client.mget(keys)
+    return DoorCounts(calls=int(calls or 0), refusals=int(refusals or 0))
+
+
 def log_door_call(*, status: int, code: str, method: str, template: str | None,
                   org: str = "", run_id: str = "", phase: str = "",
                   call_n: int | None = None, size: int = 0, warn: bool = False) -> None:
     """The line ``sandbox.door.call`` (decision 13). The door writes it for
     each refusal, and the middleware for each admitted call. A refusal
     before the lookup has no org and no run. No token, hash, header value,
-    query value or answer text."""
+    query value or answer text.
+
+    A refusal for a code of :data:`COUNTED_REFUSALS` marks the open record
+    as refused, when :func:`lookup` noted a row on it (§12.4 decision 9)."""
+    if code in COUNTED_REFUSALS:
+        holder = _DOOR_CALL.get()
+        if holder is not None and holder.token_sha256:
+            holder.refused = True
     log = _log.warning if warn else _log.info
     log("sandbox.door.call", org=org or None, run=run_id or None, phase=phase or None,
         method=method, template=template, status=status, code=code, call_n=call_n,
@@ -473,28 +794,48 @@ def log_door_call(*, status: int, code: str, method: str, template: str | None,
 
 __all__ = [
     "ANSWER_CAP_BYTES",
+    "APPROVAL_TIMEOUT",
+    "BAD_BATCH",
+    "BATCH_CAP",
     "CALLS_NAMESPACE",
     "CALL_CAP",
+    "COUNTED_REFUSALS",
+    "MARK_TIMEOUT_MS",
     "MAX_TTL_S",
+    "NOT_RUN",
     "PAGE_CAP",
     "PAGE_KEYS",
     "PHASES",
+    "REFUSALS_NAMESPACE",
     "SANDBOX_READ_SCOPES",
+    "SANDBOX_WRITE_SCOPES",
+    "TICKET",
+    "TICKET_NAMESPACE",
+    "TICKET_TTL_S",
     "TOKEN_PREFIX",
+    "WRITE_PHASE",
+    "WRITE_REFUSED",
     "Capability",
     "DoorCall",
+    "DoorCounts",
     "Minted",
     "admit",
     "close_door_call",
+    "count_refusal",
     "current_door_call",
+    "door_counts",
     "door_orgs",
+    "issue_ticket",
     "log_door_call",
     "lookup",
     "mint",
     "open_door_call",
     "page_within_cap",
+    "refusal_marked",
     "revoke",
     "revoke_step",
     "sweep",
+    "take_ticket",
+    "ticket_well_formed",
     "well_formed",
 ]

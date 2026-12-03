@@ -9,11 +9,16 @@ done-when 1, 2 (the R8 half), 3, 8 and 9.
   gets 401, and a spy on the session factory and on ``tenant_redis`` records
   no call.
 * Done-when 8 and the rules of ``mint``: each bad argument raises
-  ``ValueError`` before any SQL. SBX-2 refuses every write scope.
+  ``ValueError`` before any SQL. SBX-3a (§12.5 decision 6, done-when 4):
+  a write scope only in the ``run`` phase, only of the door, and only with
+  an app id and a version.
 * Done-when 9: the 601st call of one capability gets 429 with
   ``Retry-After``, and a Redis outage gets 503.
-* The source scan: no module outside ``tests/`` calls ``mint``. SBX-4 names
-  its one caller here.
+* The source scan: no module outside ``tests/`` calls ``mint``, except the
+  step engine of SBX-4b1, its one caller.
+* SBX-5b1 (§12.6 decision 10): a fault in the mark write, a raise or a
+  wait past 2 s, keeps the 403 of the refusal. The mark UPDATE is keyed on
+  the hash and the org of the row, after a statement limit.
 
 **R8 (a real database, as a NOBYPASSRLS role, on a phase-4-promoted catalog
 of its own).** The real ``mint``, ``lookup``, ``revoke``, ``revoke_step``
@@ -26,6 +31,12 @@ and ``sweep``, and the real CRM and Projects routers behind the real door.
   ``revoke_step``, and after its row moves back by 15 minutes and 1 second.
 * Done-when 8: a direct INSERT of a smoke row with a write scope fails on
   the CHECK.
+* SBX-4b1 done-when 19 (``agent_sandbox.md`` §12.4): the step engine revokes
+  the capability of each smoke round, after a pass and after a failure.
+* SBX-5b done-when 18, the mark only, and 19 (§12.6 decision 10, SBX-5b1):
+  a refusal whose Redis count fails marks the row, ``refusal_marked`` reads
+  the mark of the run with revoked rows included, and the mark migration
+  runs twice with no change.
 
 The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass. Run::
 
@@ -49,6 +60,7 @@ from fastapi.testclient import TestClient
 
 from tests.unit import _branch_zero_tripwire as tripwire
 from tests.unit import _sandbox_door_kit as kit
+from tests.unit.r8_roles import alter_role
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -156,6 +168,54 @@ def test_mint_raises_before_any_sql(monkeypatch, over):
     assert ran == []
 
 
+_APP = "99999999-9999-4999-8999-999999999999"
+
+
+@pytest.mark.parametrize("over", [
+    # SBX-3a (§12.5 decision 6): a write scope in the smoke phase,
+    {"phase": "smoke", "write_scopes": ("crm:write",), "app_id": _APP, "version": 1},
+    # in the build phase,
+    {"phase": "build", "write_scopes": ("projects:write",), "app_id": _APP, "version": 1},
+    # a write scope that is not a scope of the door,
+    {"phase": "run", "write_scopes": ("knowledge:write",), "app_id": _APP, "version": 1},
+    {"phase": "run", "write_scopes": ("crm:read",), "app_id": _APP, "version": 1},
+    # and a write scope with no app_id or no version.
+    {"phase": "run", "write_scopes": ("crm:write",), "version": 1},
+    {"phase": "run", "write_scopes": ("crm:write",), "app_id": _APP},
+])
+def test_mint_refuses_a_bad_write_scope(monkeypatch, over):
+    """Done-when 4. Each bad write scope raises ``ValueError`` before any SQL."""
+    ran: list[object] = []
+
+    async def spy(work):
+        ran.append(work)
+        raise AssertionError("mint reached SQL")
+
+    monkeypatch.setattr(agent_tokens, "_run", spy)
+    with pytest.raises(ValueError):
+        asyncio.run(sandbox_capabilities.mint(**_good(**over)))
+    assert ran == []
+
+
+def test_mint_takes_a_write_scope_in_the_run_phase_with_an_app(monkeypatch):
+    seen: dict[str, Any] = {}
+
+    class _Session:
+        async def execute(self, statement, params):
+            seen.update(params)
+            return SimpleNamespace(one=lambda: SimpleNamespace(
+                created_at="c", expires_at="e"))
+
+    async def run(work):
+        return await work(_Session())
+
+    monkeypatch.setattr(agent_tokens, "_run", run)
+    asyncio.run(sandbox_capabilities.mint(**_good(
+        write_scopes=("crm:write", "projects:write"), app_id=_APP, version=2)))
+    assert seen["write_scopes"] == ["crm:write", "projects:write"]
+    assert seen["phase"] == "run" and seen["version"] == 2
+
+
 def test_the_token_has_its_shape_and_only_its_hash_is_bound(monkeypatch):
     seen: dict[str, Any] = {}
 
@@ -237,9 +297,11 @@ def test_a_redis_client_that_cannot_be_built_is_503(monkeypatch, armed_tripwire)
 
 # ── R5e: only tests mint until SBX-4 ───────────────────────────────────────
 
-#: The modules outside ``tests/`` that may call ``mint``. SBX-4 adds the broker
-#: step, its ONE caller.
-_MINT_CALLERS: frozenset[str] = frozenset()
+#: The modules outside ``tests/`` that may call ``mint``. SBX-4b1 adds the
+#: step engine, its ONE caller (``agent_sandbox.md`` §12.4 decision 4).
+_MINT_CALLERS: frozenset[str] = frozenset({
+    "packages/acb_skills/acb_skills/user_tool_build.py",
+})
 
 
 def _calls_mint(tree: ast.AST) -> bool:
@@ -315,6 +377,140 @@ def test_the_mint_scan_turns_red(tmp_path):
         "from acb_auth import sandbox_capabilities as sc\nsc.lookup\n", encoding="utf-8")
     assert _mint_callers(tmp_path) == {
         f"apps/x/caller{n}.py" for n in ("", "2", "3", "4", "5", "6")}
+
+
+# ── SBX-5b1: a fault in the mark write keeps the 403 (§12.6 decision 10) ───
+
+
+class _MarkSession:
+    """A session of the mark write. It records each statement, and raises
+    *fault* at the UPDATE."""
+
+    def __init__(self, fault: BaseException | None) -> None:
+        self.fault = fault
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
+        self.calls.append((" ".join(str(stmt).split()), dict(params or {})))
+        if self.fault is not None and "refusal_count_lost" in str(stmt):
+            raise self.fault
+        return None
+
+
+def _marking_door(monkeypatch, armed_tripwire, run: Any) -> tuple[Any, Any]:
+    """The kit door with Redis down, a lookup that notes the row on the open
+    record (as the real ``lookup`` does), and *run* as ``agent_tokens._run``."""
+    import structlog
+
+    door = kit.make_app(monkeypatch, tripwire=armed_tripwire)
+    state = kit.arm_door(monkeypatch)
+    row = state.row
+
+    async def lookup(raw: str) -> Any:
+        if raw != kit.RAW:
+            return None
+        sandbox_capabilities._note_lookup(row)
+        return row
+
+    monkeypatch.setattr(sandbox_capabilities, "lookup", lookup)
+    monkeypatch.setattr(agent_tokens, "_run", run)
+    # A fresh logger proxy, so capture_logs sees the line in a full batch.
+    monkeypatch.setattr(sandbox_capabilities, "_log", structlog.get_logger("acb_auth.sandbox"))
+    state.redis.down = True
+    return door, state
+
+
+def _mark_lines(logs: list[dict]) -> list[dict]:
+    return [line for line in logs if line.get("event") == "sandbox.door_refusal_mark_failed"]
+
+
+@pytest.mark.parametrize("fault", ["raise", "hang"])
+def test_a_fault_in_the_mark_write_keeps_the_403(monkeypatch, armed_tripwire, fault):
+    """SBX-5b1 (§12.6 decision 10). The INCR fails, and then the mark UPDATE
+    fails too: it raises, or it waits past the limit. The refusal still
+    answers 403 with its code, and one line names the two error classes and
+    no error text. Mutation: drop the ``except`` of ``_mark_lost_count``, or
+    its ``wait_for``, and the answer is a 500 or the call hangs -> red."""
+    import structlog
+
+    sessions: list[_MarkSession] = []
+
+    async def run(work: Any) -> Any:
+        if fault == "hang":
+            await asyncio.sleep(30)
+        session = _MarkSession(RuntimeError("secret text of the fault"))
+        sessions.append(session)
+        return await work(session)
+
+    door, _state = _marking_door(monkeypatch, armed_tripwire, run)
+    monkeypatch.setattr(sandbox_capabilities, "_MARK_TIMEOUT_S", 0.2)
+    with structlog.testing.capture_logs() as logs, TestClient(door.app) as client:
+        answer = client.post("/crm/leads", headers=kit.headers())
+    assert answer.status_code == 403
+    assert answer.json() == {"detail": sandbox_capabilities.READ_ONLY}
+    lines = _mark_lines(logs)
+    assert len(lines) == 1, logs
+    expected = "TimeoutError" if fault == "hang" else "RuntimeError"
+    assert (lines[0]["error"], lines[0]["mark_error"]) == ("ConnectionError", expected)
+    assert lines[0]["org"] == kit.ORG_A
+    assert "secret text" not in repr(logs)
+    assert sandbox_capabilities.MARK_TIMEOUT_MS == 2000
+
+
+def test_the_mark_write_is_keyed_on_the_row_and_has_a_limit(monkeypatch, armed_tripwire):
+    """SBX-5b1 (§12.6 decision 10). The mark is one UPDATE keyed on the hash
+    and the org of the row that the lookup noted, after a statement limit of
+    2 s, in the unbound session of ``agent_tokens``. A good write logs no
+    mark line. Mutation: key the UPDATE on the hash only, or drop the
+    limit -> red."""
+    import structlog
+
+    sessions: list[_MarkSession] = []
+
+    async def run(work: Any) -> Any:
+        session = _MarkSession(None)
+        sessions.append(session)
+        return await work(session)
+
+    door, state = _marking_door(monkeypatch, armed_tripwire, run)
+    with structlog.testing.capture_logs() as logs, TestClient(door.app) as client:
+        answer = client.post("/crm/leads", headers=kit.headers())
+    assert answer.status_code == 403
+    assert len(sessions) == 1
+    [(limit, _), (update, params)] = sessions[0].calls
+    assert limit == "SET LOCAL statement_timeout = '2000ms'"
+    assert update == ("UPDATE sandbox_capabilities SET refusal_count_lost = true "
+                      "WHERE token_sha256 = :hash AND organization_id = CAST(:org AS uuid)")
+    assert params == {"hash": state.row.token_sha256, "org": kit.ORG_A}
+    assert _mark_lines(logs) == []
+
+
+def test_a_counted_refusal_writes_no_mark(monkeypatch, armed_tripwire):
+    """With Redis up, the INCR counts the refusal, and no mark is written."""
+    calls: list[Any] = []
+
+    async def run(work: Any) -> Any:
+        calls.append(work)
+        raise AssertionError("the mark was written")
+
+    door, state = _marking_door(monkeypatch, armed_tripwire, run)
+    state.redis.down = False
+    with TestClient(door.app) as client:
+        answer = client.post("/crm/leads", headers=kit.headers())
+    assert answer.status_code == 403
+    assert calls == []
+    assert sum(state.redis.counts.values()) == 1
+
+
+@pytest.mark.parametrize(("org", "run_id"), [
+    ("not-a-uuid", "run-1"), (kit.ORG_A, ""), (kit.ORG_A, "  "), (kit.ORG_A, None)])
+def test_refusal_marked_refuses_bad_arguments_before_any_sql(monkeypatch, org, run_id):
+    async def run(work: Any) -> Any:
+        raise AssertionError("SQL ran")
+
+    monkeypatch.setattr(agent_tokens, "_run", run)
+    with pytest.raises(ValueError):
+        asyncio.run(sandbox_capabilities.refusal_marked(org, run_id))
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -412,9 +608,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -746,3 +941,196 @@ class TestDoneWhen8TheChecks:
         minted = await _mint(door.world, run_id="run-grant")
         found = await _scoped(door.world, lambda: sandbox_capabilities.lookup(minted.token))
         assert found is not None
+
+
+@_DB_GATE
+async def test_the_smoke_round_revokes_its_capability(door, monkeypatch, tmp_path):
+    """SBX-4b1 done-when 19 (§12.4 decisions 4 and 7), R8. The real ``mint``,
+    ``lookup`` and ``revoke_step`` of the step engine on a real database. The
+    token is live while the smoke command runs, and dead at the end of its
+    own round, before the next round mints: a pass, an exit 1 and a sandbox
+    fault. Mutation: skip ``revoke_step`` at the end of a round, so only the
+    end of the build revokes -> red."""
+    from acb_skills import user_tool_build as ute
+    from orchestrator import sandbox_broker as sb
+
+    from tests.unit._sandbox_broker_fakes import bound_run, configure_env
+    from tests.unit.test_user_tool_build import FakeBroker, package_files, write_package
+
+    env = configure_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(env["settings"], "maf_coding_scope", "tools:*")
+    monkeypatch.setattr(env["settings"], "sandbox_egress_enabled", True)
+    monkeypatch.setattr(env["settings"], "sandbox_egress_door_upstream", "10.0.0.5:8080")
+    world = door.world
+    tokens: list[str] = []
+    live: list[bool] = []
+    modes = iter(["pass", "exit", "fault"])
+
+    async def go() -> list[Any]:
+        with bound_run(world.org_a, member=M, thread=str(uuid.uuid4())):
+            broker = FakeBroker(sb.read_tool_binding().tool_data)
+            monkeypatch.setattr(ute, "_broker", lambda: broker)
+            mode = {"now": "pass"}
+
+            async def run(command: str, env_file: Any) -> Any:
+                if command != ute.SMOKE_COMMAND:
+                    return None
+                token = env_file["METORITE_API_TOKEN"]
+                tokens.append(token)
+                live.append(await sandbox_capabilities.lookup(token) is not None)
+                (broker.tool_data / "outputs" / "result.json").write_text(
+                    '{"pages": 2}', encoding="utf-8")
+                if mode["now"] == "exit":
+                    return sb.ExecResult(1, "", 0, False, 0.1)
+                if mode["now"] == "fault":
+                    raise sb.SandboxUnavailable("the container is gone")
+                return None
+
+            broker.on_exec = run
+            results = []
+            between: list[Any] = []
+            async with ute.start_build({"crm:read"}) as build:
+                write_package(broker.tool_data / "pkg", package_files(lock=""))
+                for name in modes:
+                    mode["now"] = name
+                    results.append(await build.run_smoke())
+                    # Before the next round mints: this round's token is dead.
+                    between.append(await sandbox_capabilities.lookup(tokens[-1]))
+            assert between == [None, None, None], (
+                "a smoke capability lived into the next round")
+            return [results, [await sandbox_capabilities.lookup(t) for t in tokens]]
+
+    results, after = await _scoped(world, go)
+    assert [r.outcome for r in results] == ["succeeded", "failed", "failed"]
+    assert len(tokens) == 3 and live == [True, True, True]
+    assert after == [None, None, None], "a smoke capability outlived its round"
+
+
+# ── SBX-5b1: the mark of a lost refusal count (§12.6 decision 10) ──────────
+
+
+async def _post(door, token: str, path: str) -> httpx.Response:
+    async def go() -> httpx.Response:
+        transport = httpx.ASGITransport(app=_gateway(door.armed))
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            return await client.post(path, headers={"X-Sandbox-Capability": token}, json={})
+
+    return await _scoped(door.world, go)
+
+
+def _mark_of(world, token: str) -> Any:
+    from sqlalchemy import text
+
+    with world.admin.connect() as c:
+        return c.execute(text(
+            "SELECT refusal_count_lost FROM sandbox_capabilities WHERE token_sha256 = :h"),
+            {"h": agent_tokens.hash_token(token)}).scalar()
+
+
+_MARK_MIGRATION = next(
+    p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+    if "COMMENT ON COLUMN sandbox_capabilities.refusal_count_lost IS"
+    in p.read_text(encoding="utf-8"))
+
+
+@_DB_GATE
+class TestTheMarkOfALostRefusalCount:
+    async def test_a_lost_refusal_count_marks_the_capability(self, door):
+        """SBX-5b done-when 18, the mark only (SBX-5b1, §12.6 decision 10).
+        The real door refuses a write of a read-only capability while the
+        Redis INCR fails. The answer stays 403, and the row of the token
+        carries ``refusal_count_lost``. ``refusal_marked`` reads it for the
+        run, also after a revoke. A refusal that Redis counted marks
+        nothing, and the mark of one org never shows in another. Mutation:
+        skip ``_mark_lost_count`` in the ``except`` of ``count_refusal``, or
+        add ``revoked_at IS NULL`` to the reader -> red.
+
+        SBX-5b3 (task 4294), the half where persist refuses: the gates of a
+        persist (``user_tool_build._persist_refusal``) refuse the marked run
+        on the real database, pass the run whose refusal Redis counted, and
+        refuse when the counts cannot be read. Mutation: skip the mark in
+        ``_persist_refusal`` -> red."""
+        w = door.world
+        marked = await _mint(w, run_id="run-mark")
+        sibling = await _mint(w, run_id="run-mark", phase="smoke")
+        counted = await _mint(w, run_id="run-counted")
+        assert _mark_of(w, marked.token) is False, "a new row reads false"
+
+        door.redis.down = True
+        answer = await _post(door, marked.token, "/crm/leads")
+        assert answer.status_code == 403, answer.text
+        assert answer.json() == {"detail": sandbox_capabilities.READ_ONLY}
+        assert _mark_of(w, marked.token) is True
+        assert _mark_of(w, sibling.token) is False, "the mark is on the token's row only"
+
+        door.redis.down = False
+        assert (await _post(door, counted.token, "/crm/leads")).status_code == 403
+        assert _mark_of(w, counted.token) is False, "a counted refusal marks nothing"
+
+        async def read(org: str, run: str) -> bool:
+            return await _scoped(w, lambda: sandbox_capabilities.refusal_marked(org, run))
+
+        assert await read(w.org_a, "run-mark") is True
+        assert await read(w.org_a, "run-counted") is False
+        assert await read(w.org_b, "run-mark") is False, "the org is in the WHERE"
+        digest = agent_tokens.hash_token(marked.token)
+        assert await _scoped(w, lambda: sandbox_capabilities.revoke(digest)) is True
+        assert await read(w.org_a, "run-mark") is True, "a revoked row keeps its mark"
+
+        from acb_skills import user_tool_build as ute
+
+        def build_of(run: str, token: str) -> Any:
+            digest = agent_tokens.hash_token(token)
+            return SimpleNamespace(org=w.org_a, run_id=run, member=M, smoke_token=digest,
+                                   run_token=digest)
+
+        async def gate(run: str, token: str) -> Any:
+            return await _scoped(w, lambda: ute._persist_refusal(build_of(run, token), M))
+
+        assert await gate("run-mark", marked.token) == ute.DOOR_MARKED
+        assert await gate("run-counted", counted.token) is None
+        door.redis.down = True
+        assert await gate("run-counted", counted.token) == ute.DOOR_COUNTS_UNREADABLE
+        door.redis.down = False
+
+    def test_the_mark_migration_runs_twice(self, world):
+        """SBX-5b done-when 19 (§12.6 decision 10). The column is boolean,
+        NOT NULL, with the default false, and an old row reads false. A
+        second and a third run of the file change neither the catalog nor a
+        row. Mutation: drop ``IF NOT EXISTS`` -> the second run raises."""
+        from sqlalchemy import text
+
+        from tests.unit._tenant_ladder import _exec_file
+
+        eng = world.admin
+        old = "2" * 64
+        with eng.begin() as c:
+            c.execute(text(
+                "INSERT INTO sandbox_capabilities (token_sha256, organization_id,"
+                " member_email, run_id, thread_id, phase, expires_at)"
+                " VALUES (:h, CAST(:o AS uuid), :m, 'run-migr', 't', 'run',"
+                " now() + interval '5 minutes')"), {"h": old, "o": world.org_a, "m": M})
+
+        def shape() -> Any:
+            with eng.connect() as c:
+                cols = [tuple(r) for r in c.execute(text(
+                    "SELECT data_type, is_nullable, column_default FROM"
+                    " information_schema.columns WHERE table_name = 'sandbox_capabilities'"
+                    " AND column_name = 'refusal_count_lost'"))]
+                count = c.execute(text("SELECT count(*) FROM sandbox_capabilities")).scalar()
+                mine = c.execute(text(
+                    "SELECT refusal_count_lost FROM sandbox_capabilities"
+                    " WHERE token_sha256 = :h"), {"h": old}).scalar()
+                rls = tuple(c.execute(text(
+                    "SELECT relrowsecurity, relforcerowsecurity FROM pg_class"
+                    " WHERE oid = 'sandbox_capabilities'::regclass")).one())
+            return cols, count, mine, rls
+
+        before = shape()
+        assert before[0] == [("boolean", "NO", "false")]
+        assert before[2] is False, "an old row reads false"
+        assert before[3] == (False, False), "the table stays RLS-exempt"
+        for _ in range(2):
+            with eng.begin() as c:
+                _exec_file(c, str(_MARK_MIGRATION))
+            assert shape() == before

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import re
@@ -36,16 +37,22 @@ from .base import (
     InlineRead,
     ProviderAttachmentFailed,
     ProviderMailTooLarge,
+    ProviderSignInUnchecked,
     RefreshingBearer,
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
     guard_client,
     normalize_content_id,
+    probe_answer,
     received_key,
+    refresh_for_sign_in,
+    sign_in_fault,
 )
 
 GRAPH_API_BASE = "https://graph.microsoft.com/v1.0"
+#: The provider name in the text of a sign-in check that got no answer.
+_SIGN_IN_NAME = "Microsoft"
 
 logger = logging.getLogger(__name__)
 
@@ -821,7 +828,10 @@ class OutlookProvider(BaseEmailProvider):
         # No Authorization header here. RefreshingBearer sets the current
         # token on each request, and refreshes once on a 401 (EM-T4c).
         if self._http is None:
-            await self.authenticate()
+            # A check that got no answer does not stop the client (task
+            # 4211). Its calls raise their own errors, as before.
+            with contextlib.suppress(ProviderSignInUnchecked):
+                await self.authenticate()
             self._http = _guard_client(httpx.AsyncClient(
                 base_url=GRAPH_API_BASE,
                 headers={"Content-Type": "application/json"},
@@ -944,11 +954,16 @@ class OutlookProvider(BaseEmailProvider):
             self._creds_dirty = True
 
     async def authenticate(self) -> bool:
-        """Validate the access token."""
+        """Validate the access token.
+
+        False only when Microsoft refused the sign-in: no refresh token, a
+        400 or a 401 of the token endpoint, or a 401 or a 403 of ``/me``. A
+        timeout, a network error, a 5xx or a 429 raises
+        ``ProviderSignInUnchecked`` (task 4211), because it proves nothing."""
         if not self._access_token:
-            if self._refresh_token:
-                await self._refresh_access_token()
-            else:
+            if not self._refresh_token:
+                return False
+            if not await refresh_for_sign_in(self, _SIGN_IN_NAME):
                 return False
 
         try:
@@ -957,16 +972,15 @@ class OutlookProvider(BaseEmailProvider):
                 timeout=10.0,
             ) as client:
                 resp = await client.get(f"{GRAPH_API_BASE}/me")
-                # A token that a refresh on this instance made, and that
-                # still gets a 401, gets no second refresh (EM-T4c). A sync
-                # calls this twice, once itself and once in _get_client.
-                if (resp.status_code == 401 and self._refresh_token
-                        and not self._creds_dirty):
-                    await self._refresh_access_token()
-                    return True
-                return resp.is_success
-        except Exception:
-            return False
+        except httpx.HTTPError as exc:
+            raise sign_in_fault(_SIGN_IN_NAME, "profile check", exc) from None
+        # A token that a refresh on this instance made, and that still gets
+        # a 401, gets no second refresh (EM-T4c). A sync calls this twice,
+        # once itself and once in _get_client.
+        if (resp.status_code == 401 and self._refresh_token
+                and not self._creds_dirty):
+            return await refresh_for_sign_in(self, _SIGN_IN_NAME)
+        return probe_answer(_SIGN_IN_NAME, "profile check", resp)
 
     @staticmethod
     def _folder_from_graph(folder: dict[str, Any]) -> EmailFolder:

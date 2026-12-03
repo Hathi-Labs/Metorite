@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -143,6 +144,7 @@ def test_find_ledgers_answers_amounts_with_a_side():
     body = _ok(_call(FakeReader(), ONE, "find_ledgers", {"query": "alpha"}))
     assert body == {
         "company": "Alpha Co",
+        "balance_on": date.today().isoformat(),
         "row_count": 1,
         "truncated": False,
         "ledgers": [
@@ -230,3 +232,41 @@ def test_the_tools_list_stays_small():
         )
     )
     assert size < 5000, size  # brief rule 8: about 6 KB for all 9 tools
+
+
+# --- TLR-6: the ledger list -------------------------------------------------------------
+
+
+def test_find_ledgers_asks_with_the_period_and_reads_the_list_once():
+    reader = FakeReader()
+    server = build_read_server(reader, ONE)
+    for query in ("alpha", "cash", "beta"):
+        result = asyncio.run(
+            server._mcp_server.request_handlers[_CallToolRequest](
+                _req("find_ledgers", {"query": query})
+            )
+        ).root
+        assert result.isError is not True
+    # R03 sent 1.79 MB on each call. Now one read serves the calls that follow.
+    assert len(reader.sent) == 1
+    req = SafeET.fromstring(reader.sent[0])
+    assert req.findtext("HEADER/ID") == "BridgeLedgersToDate"
+    sv = req.find("BODY/DESC/STATICVARIABLES")
+    today = date.today()
+    start = date(today.year if today.month >= 4 else today.year - 1, 4, 1)
+    assert sv.findtext("SVFROMDATE") == start.strftime("%Y%m%d")
+    assert sv.findtext("SVTODATE") == today.strftime("%Y%m%d")
+
+
+def test_an_empty_closing_balance_is_not_given_not_zero():
+    class EmptyClosing(FakeReader):
+        async def post(self, envelope: bytes):
+            self.sent.append(envelope)
+            return parse_answer(
+                b"<ENVELOPE><COLLECTION><LEDGER NAME='Alpha Traders'><NAME>Alpha Traders</NAME>"
+                b"<PARENT>Sundry Debtors</PARENT><CLOSINGBALANCE></CLOSINGBALANCE></LEDGER>"
+                b"</COLLECTION></ENVELOPE>"
+            )
+
+    body = _ok(_call(EmptyClosing(), ONE, "find_ledgers", {"query": "alpha"}))
+    assert body["ledgers"][0]["closing"] is None

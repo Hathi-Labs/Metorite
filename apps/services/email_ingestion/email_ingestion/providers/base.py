@@ -60,6 +60,79 @@ class ProviderDidNotAnswer(Exception):
         super().__init__(self.detail)
 
 
+class ProviderSignInUnchecked(Exception):
+    """The provider did not answer the sign-in check (task 4211).
+
+    A timeout, a network error, a 5xx or a 429 at the token endpoint or at
+    the probe of ``authenticate``. Such a check proves nothing, so
+    ``authenticate`` raises this and does not give False. False means that
+    the provider refused the sign-in.
+
+    The text names the provider, the step and the fault. It holds no URL
+    and no token, so ``auth_failure.is_auth_failure`` does not match it. The
+    sync loop then keeps its exponential backoff and starts no sign-in wait.
+    The gateway answers 503 (``main._provider_sign_in_unchecked``)."""
+
+    def __init__(self, provider: str, step: str, fault: str) -> None:
+        self.provider = provider
+        self.step = step
+        self.fault = fault
+        self.detail = (f"{provider} did not answer the sign-in check at the "
+                       f"{step} ({fault}). The sync tries again.")
+        super().__init__(self.detail)
+
+
+class ProviderSignInThrottled(ProviderSignInUnchecked, ProviderRateLimited):
+    """A 429 of the sign-in check (task 4211).
+
+    It is a ``ProviderRateLimited``, so the scheduler takes it as a delay
+    (``_raised_limit_is_soft``) and the gateway as a throttle. ``response``
+    is the 429, for its ``Retry-After``."""
+
+    def __init__(self, provider: str, step: str,
+                 response: httpx.Response | None = None) -> None:
+        super().__init__(provider, step, "HTTP 429")
+        self.response = response
+
+
+#: The statuses of a probe of the mail API that refuse the access token. The
+#: token endpoint refuses with a 400 or a 401 (``_refresh_refused``).
+PROBE_REFUSED = frozenset({401, 403})
+
+
+def sign_in_fault(provider: str, step: str, exc: BaseException) -> ProviderSignInUnchecked:
+    """The error that ``authenticate`` raises for *exc*, a fault of *step*.
+
+    *exc* is an ``httpx.HTTPError`` that is no refusal. A 429 gives
+    :class:`ProviderSignInThrottled`. Another status gives ``HTTP <n>``. A
+    transport error gives its class and its text. The text never holds the
+    URL, because ``str`` of an ``HTTPStatusError`` names the token endpoint,
+    and the sign-in classifier matches that endpoint."""
+    response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
+    if response is not None:
+        if response.status_code == 429:
+            return ProviderSignInThrottled(provider, step, response)
+        return ProviderSignInUnchecked(provider, step, f"HTTP {response.status_code}")
+    detail = str(exc).strip()
+    fault = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    return ProviderSignInUnchecked(provider, step, fault[:200])
+
+
+def probe_answer(provider: str, step: str, response: httpx.Response) -> bool:
+    """The answer of ``authenticate`` for the probe *response* (task 4211).
+
+    True for a 2xx, and False for a refusal (:data:`PROBE_REFUSED`). Any
+    other status raises :func:`sign_in_fault`, because it proves nothing
+    about the sign-in."""
+    if response.is_success:
+        return True
+    if response.status_code in PROBE_REFUSED:
+        return False
+    raise sign_in_fault(provider, step, httpx.HTTPStatusError(
+        f"HTTP {response.status_code}", request=response.request,
+        response=response))
+
+
 #: A gateway fault of a mail API. A read that gets one is tried again. A write
 #: that gets one is not, because the write may have landed (HRD-20).
 GATEWAY_FAULTS = frozenset({502, 503, 504})
@@ -192,6 +265,23 @@ def _refresh_refused(exc: BaseException) -> bool:
                 and exc.request.url.path.endswith("/token"))
     return (isinstance(exc, ValueError)
             and not isinstance(exc, json.JSONDecodeError))
+
+
+async def refresh_for_sign_in(provider: _RefreshableProvider, name: str) -> bool:
+    """The refresh of ``authenticate`` (task 4211).
+
+    True when the token endpoint gave a new token. False when it refused the
+    refresh with a 400 or a 401 (:func:`_refresh_refused`). A timeout, a
+    network error, a 5xx or a 429 raises :func:`sign_in_fault`, with no URL
+    in its text. A ``ValueError`` (no refresh token, or no app credentials)
+    goes up as it is, so its own text names the cause."""
+    try:
+        await provider._refresh_access_token()
+    except httpx.HTTPError as exc:
+        if _refresh_refused(exc):
+            return False
+        raise sign_in_fault(name, "token endpoint", exc) from None
+    return True
 
 
 class RefreshingBearer(httpx.Auth):
@@ -668,6 +758,13 @@ class BaseEmailProvider(ABC):
     #: because some test fakes do not subclass this class.
     forwards_natively: bool = False
 
+    #: True when :meth:`trash_message` takes the stored Message-ID of the
+    #: mail as ``message_id=`` and refuses a mail with another one (task
+    #: 4095, ``email_app_master_plan.md`` §18.13.3). Only IMAP does, because
+    #: an IMAP UID can name another mail after a change of UIDVALIDITY. Call
+    #: the trash through :func:`trash_checked`, which reads this flag.
+    TRASH_CHECKS_MESSAGE_ID: bool = False
+
     def __init__(self, credentials: dict[str, Any]):
         self.credentials = credentials
 
@@ -859,6 +956,7 @@ class BaseEmailProvider(ABC):
     async def bulk_apply(
         self, provider_message_ids: list[str], action: str,
         failed_out: list[str] | None = None,
+        *, message_ids: dict[str, str | None] | None = None,
     ) -> dict[str, str]:
         """Apply one of :attr:`BULK_ACTIONS` to many messages.
 
@@ -877,6 +975,10 @@ class BaseEmailProvider(ABC):
         The default walks the per-message API one call at a time — correct
         everywhere, slow at volume. Providers with a native batch endpoint
         override this (see :class:`GmailProvider`).
+
+        ``message_ids`` maps each provider id to the stored Message-ID of its
+        row (task 4095). A trash passes it through :func:`trash_checked`, so
+        an IMAP id with no entry fails and lands in ``failed_out``.
         """
         rekeys: dict[str, str] = {}
         for pmid in provider_message_ids:
@@ -885,7 +987,8 @@ class BaseEmailProvider(ABC):
                 if action == "archive":
                     new_id = await self.move_to_folder(pmid, "archive")
                 elif action == "trash":
-                    new_id = await self.trash_message(pmid)
+                    new_id = await trash_checked(
+                        self, pmid, (message_ids or {}).get(pmid))
                 elif action in ("read", "unread"):
                     await self.apply_flags(pmid, is_read=action == "read")
                 elif action in ("star", "unstar"):
@@ -1201,6 +1304,30 @@ class BaseEmailProvider(ABC):
         shows the alt text, as before.
         """
         return InlineRead()
+
+
+def trash_checks_message_id(provider: Any) -> bool:
+    """True when the trash of ``provider`` checks the stored Message-ID.
+
+    Task 4095 (§18.13.3). It reads :attr:`BaseEmailProvider.TRASH_CHECKS_MESSAGE_ID`
+    and asks for ``True`` itself, because an attribute of a ``MagicMock`` fake
+    is a mock and not ``True``."""
+    return getattr(provider, "TRASH_CHECKS_MESSAGE_ID", False) is True
+
+
+async def trash_checked(
+    provider: Any, provider_message_id: str, message_id: str | None,
+) -> str | None:
+    """Trash one mail, with its stored Message-ID when the provider checks it.
+
+    Task 4095 (§18.13.3). Each caller that has the row of the mail calls the
+    trash through this function. IMAP gets ``message_id=``, and it raises,
+    and moves nothing, when the mail at the UID has another Message-ID or
+    when ``message_id`` is empty. Gmail and Outlook get the call as before,
+    so their signature and each test fake stay as they are."""
+    if trash_checks_message_id(provider):
+        return await provider.trash_message(provider_message_id, message_id=message_id)
+    return await provider.trash_message(provider_message_id)
 
 
 def local_folder_after_move(provider: Any, name: str) -> str | None:

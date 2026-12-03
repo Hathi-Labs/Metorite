@@ -11,6 +11,13 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``POST /oauth/token`` and ``POST /oauth/revoke`` — :mod:`agent_edge.token_endpoint`.
 * ``POST /mcp`` — the MCP endpoint (EA-3b-1), :mod:`agent_edge.mcp`.
 * ``POST /mcp/readonly`` — the same endpoint with the read scopes only (SW-34b).
+* ``POST /connectors/pair/start`` and ``POST /connectors/pair/poll`` — the
+  pairing of a local connector (WS-LNK LNK-2), :mod:`agent_edge.connector_pairing`.
+  Each answers 404 while ``LINK_CONNECTOR_ORGS`` is empty, behind the gate below.
+* ``POST /connectors/link/poll``, ``/connectors/link/reply`` and
+  ``/connectors/link/revoke`` — the link door of a local connector (WS-LNK
+  LNK-3a), :mod:`agent_edge.connector_link`. Each takes the link credential
+  as a bearer, and each answers 404 while ``LINK_CONNECTOR_ORGS`` is empty.
 
 ⚠️ **The flag.** While ``agent_access_enabled`` is false, EVERY request
 answers 404 and does nothing else: every path, every method, ``OPTIONS`` and
@@ -28,14 +35,17 @@ block. Run it locally with ``uvicorn agent_edge.app:app``.
 """
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from acb_auth import agent_oauth
+from acb_auth.secret_check import check_startup_secrets
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from agent_edge import mcp, metadata, token_endpoint
+from agent_edge import connector_link, connector_pairing, mcp, metadata, token_endpoint
 
 #: The discovery documents may be cached for a short time.
 _METADATA_HEADERS = {"Cache-Control": "public, max-age=300"}
@@ -79,6 +89,17 @@ def _resource_metadata_paths() -> list[str]:
     return [base, f"{base}{path}"] if path else [base]
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Check the secrets of the edge at start (task 574, WS-2d, BO-8).
+
+    Shadow (the default) logs each empty or public secret by name. Enforce
+    refuses the start. Fence: tests/unit/test_secret_startup_check.py.
+    """
+    check_startup_secrets("agent_edge")
+    yield
+
+
 def create_app() -> FastAPI:
     """Build the edge app. The routes read Settings on each request."""
     app = FastAPI(
@@ -86,6 +107,7 @@ def create_app() -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     app.add_middleware(EdgeGate)
 
@@ -115,6 +137,17 @@ def create_app() -> FastAPI:
     # the read scopes. Fence: tests/unit/test_mcp_edge_readonly.py.
     app.add_api_route(mcp.readonly_path(), mcp.readonly_endpoint,
                       methods=mcp.ROUTE_METHODS)
+    # WS-LNK LNK-2: the pairing of a local connector (integrations_console.md
+    # §3.8.4). No bearer: the program has no credential yet. Fence:
+    # tests/unit/test_connector_pairing.py.
+    app.add_api_route(connector_pairing.START_PATH, connector_pairing.start, methods=["POST"])
+    app.add_api_route(connector_pairing.POLL_PATH, connector_pairing.poll, methods=["POST"])
+    # WS-LNK LNK-3a: the link door (integrations_console.md §3.8.5, D1). The
+    # bearer is the link credential of the pairing. Fences:
+    # tests/unit/test_connector_link_door.py, test_connector_link_r8.py.
+    app.add_api_route(connector_link.POLL_PATH, connector_link.poll, methods=["POST"])
+    app.add_api_route(connector_link.REPLY_PATH, connector_link.reply, methods=["POST"])
+    app.add_api_route(connector_link.REVOKE_PATH, connector_link.revoke, methods=["POST"])
     return app
 
 

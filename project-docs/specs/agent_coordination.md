@@ -2,17 +2,66 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 474 and 724.
 
-**Status: ACTIVE (SW-0, 2026-10-30). SW-68a (the plan order of `my_work`) is built, 2026-11-08. The rest of SW-68 is open. The replan of 2026-11-09 (task 2518) sets the queue order, the lane scope and pull start (SW-100, new). It parks SW-17, SW-20, SW-22, SW-69, SW-74, SW-75, SW-89, SW-90 and SW-92. SW-43a (withdraw an answer) is built and dark, 2026-11-05. SW-43b (change an answer) is built and dark, 2026-11-11. SW-43c (the chat tools and the agent text) is built, 2026-11-11, and the flag can go on. SW-32 (a plan on each run) is built, dark behind the runs flag, 2026-11-11, branch `mt-f4ce39a1-run-plan`, task 1049. It is not merged yet. SW-16a (the link tools) is built, 2026-11-08. SW-16b (the write fence) is open.**
+**Status: ACTIVE (SW-0, 2026-10-30). SW-68a (the plan order of `my_work`) is built, 2026-11-08. The rest of SW-68 is open. The replan of 2026-11-09 (task 2518) sets the queue order, the lane scope and pull start (SW-100, new). It parks SW-17, SW-20, SW-22, SW-69, SW-74, SW-75, SW-89, SW-90 and SW-92. SW-43a (withdraw an answer) is built and dark, 2026-11-05. SW-43b (change an answer) is built and dark, 2026-11-11. SW-43c (the chat tools and the agent text) is built, 2026-11-11, and the flag can go on. SW-32 (a plan on each run) is built, dark behind the runs flag, 2026-11-11, branch `mt-f4ce39a1-run-plan`, task 1049. It is not merged yet. SW-16a (the link tools) is built, 2026-11-08. SW-25 (affects notes) is built, 2026-11-11, branch `mt-bedc23fc-affects-notes`, task 859. It is not merged yet. SW-16b (the write fence) is open.**
+
+**CIV-14g (the watcher hand-off of the answer rule, §5.8) is built, not merged, 2026-11-07.**
 
 **SW-34b (the read-only door `/mcp/readonly`) is built, 2026-11-07.**
+
+**SW-31c (the chat tools of agent guidance, task 1531) is built and dark in the `settings` pack, 2026-12-01, not merged.**
+
+**SW-115 (kinds of lines and the topology record, task 4154) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-29 (PR 3039). Migration 531. `topology` and `to` on `dispatch_task` are a later row, and `set_run_plan` already sets the topology.**
+
+**SW-108b-1 (the dispatch record, task 4152) is merged and dark behind `AGENT_DISPATCH_RECORD_ORGS` (and `AGENT_MAP_ORGS`), 2026-11-30 (PR 3200, `7b64e7cb0b`). `AGENT_MAP_ORGS` is `*` on production, so a flag of its own keeps the slice dark. Migration 559 adds `pm_agent_dispatches`. The route `POST /projects/agent-runs/{run_id}/dispatches` and the edge tool `dispatch_task` write a row. SW-108b-2 (task 4579, the claim reads the record) is merged and dark behind the same two flags, 2026-12-01 (PR 3235, `1c924ff2b1`). It adds no migration. SW-108c point 3 (the prompt text) is built in SW-108c-3 (task 4643), 2026-12-01, not merged.**
+
+**SW-119 (the read of the SW-71 system stages, task 4226) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-28 (PR 2997, `12b4ebe259`). It adds no migration and no store.** **SW-72 (the release record, task 4251): the first half is built and dark, 2026-11-29, not merged. migration 538. The route `POST /releases` stores the record, `POST /releases/last` gives the base of the next one, and `work_stage.release_records` reads it. The owner half (the key on GitHub and on the box) is open. `done_on = live` and the 36 h row wait for a later slice.**
 
 **SW-27a (the project sequences: migration 477 and the reserve route) is merged, 2026-11-22 (`14972af16`). SW-27b (the MCP tool `reserve_number`, task 3893) is merged, 2026-11-24 (`eca634ead`). SW-27c2 (a merge marks the numbers used, task 3894) is merged, 2026-11-25 (`c61dc98d6`). SW-27c1 (`mark_number`, task 3938) is built and dark, 2026-11-25. SW-27c3 and SW-27d are open.**
 
 **SW-23 (a task carries a Check) is built and dark, 2026-11-11.**
 
+**SW-18a is built and dark, 2026-11-11 (task 349). It holds the review setting, the redirect of an agent's done, and Approve. On 2026-11-27 it moved onto the policy store of SW-94, with the keys `review_required` and `review_reviewer` (owner, 2026-11-26).**
+
+**SW-18a merged on 2026-11-30 as `e43b41b69a` (PR 2094), with migration 553. SW-18b (Request changes) is built and dark, 2026-11-30, on branch `sw18b-mt-466ee700`, not merged. It adds no migration. A repair of its row on 2026-11-30 closes the gaps of an audit that said NO-GO. The owner decided its wake rule on 2026-11-30: option A (task 349, answer f5d51cda). SW-18c (the chat tool, the card and the bell of the reviewer) is open.**
+
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
+**AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, §3.12.8) is merged, 2026-11-28 (PR 2971), with its owner preview open, and SW-107c P8 amends it.**
+
+**SW-62 item 4 (task 4137, the release of a session on the Agents map) is built and dark behind `AGENT_BULK_RELEASE_ORGS`, 2026-11-28, on branch `sw62-mt-1ac1acca`. The owner preview is open. Items 1 to 3 and 5 of SW-62 are open.**
+**AMR-9 (task 4227, the delivery rail and the baton) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr9-mt-605b1df1-baton-rail`. The visual review and the owner preview are open.**
+
+**AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
+
+**AMR-5c (task 4162, the calm map, §3.12.8) is built, 2026-11-30, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr5c-mt-afb3e1ad-calm-map`. A working card of the map takes a still border, and says "Working" in its first line. Item 2, one trunk for idle lanes, is not built. The captures and the owner preview are open. AMR-21b (task 4744) is built, 2026-12-01, client only: one toolbar row with the Machines button, and a scroll and a marker for a Machines pick under List.**
+
+**AMR-18 (task 4301, one suggestion chip) is built, 2026-11-30, dark behind `AGENT_LENSES_ORGS`, on branch `mt-71929bb6-amr18`. It needs SF-12 (PR 3104) first. The map read gives `advice` to an admin, and the strip draws one chip. The visual review and the owner preview are open.**
+
+**AMR-7 (task 4208, the whole Agents map, §3.12.13) is built, 2026-11-28, dark behind `AGENT_LENSES_ORGS`, on branch `amr7-mt-552c08fb-whole-map`. The read, the whole tree, the machine level, the folds, the scale group and the phone outline are in. The visual review and the owner preview are open.**
+
+**AMR-6 (task 4205, the downstream work, §3.12.14) is built, 2026-11-29, dark behind `AGENT_LENSES_ORGS`, on branch `amr6-mt-d6cabb83-downstream`. The tree read gives the job rows, and the map, the dock, the foot and the phone outline draw them. The fixes of metorite-78 and P2 are in: plain kind names, the release stages, queued apart from running, and a foot that does not clip. The verifier fixes F1 to F3 are in: a job that only `session=` holds reads "Open", never "Running". The owner preview is open.**
+
+**AMR-11 (task 4229, the work path in the details dock, §3.12.15) is built, 2026-11-29, dark behind `AGENT_LENSES_ORGS`, on branch `amr11-mt-ec971ed1-work-path`. It stacks on AMR-6. The dock draws one path of the picked task. `session=` gives the task of each handoff line. The visual review and the owner preview are open.**
+
+**AMR-8 (task 4209, teams on the Agents map, §3.12.16) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr8-mt-1f1eb3fa-team-frames`. It stacks on AMR-11. It reads the SW-115 record and line kinds, and it adds no write. The visual review and the owner preview are open.**
+
+**AMR-12 (task 4292, the arrows of the Agents map, §3.12.17) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr12-mt-01cc94bc-arrows`. It stacks on AMR-8. The visual review and the owner preview are open.**
+
+**AMR-20c (task 4418, the machine count is the distinct named hosts, §3.12.13 rule 3) is built, 2026-11-30. It is client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20c-mt-352cdf88-host-count`. It amends §3.12.13 rules 3 and 5 and §3.12.18 by delegated decision (metorite-78). The captures and the owner preview are open.**
+
+**AMR-20d (task 4597, the machine level by default again, §3.12.18) is built, 2026-11-30. The owner reversed the default of AMR-20. It is client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20d-mt-80b4fe78-machine-level`. It stacks on AMR-21 and AMR-20c. Each agent now stands under the machine of its own host (owner, §3.12.13 rule 2), and the owner preview is open.**
+
+**AMR-20 (task 4374, no machine level by default, §3.12.18) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20-mt-1690dcb3-no-machine-level`. It stacks on AMR-12 and task 4341. It amends §3.12.13 rules 2, 4, 5 and 10 by delegated decision (metorite-78). The machine state on the chip waits for SW-77b (task 4289) and SW-110 (task 3631). The captures and the owner preview are open.**
+
+**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-1 (task 4489) is built and dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-11-30: migration 572, the capacity fields and the reporter. MCAP-3 (task 4490) is built, dark behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2, MCAP-4 and MCAP-5 are not built.**
+
+**AMR-21 (task 4379, one of each in the project toolbar, §3.12.22) is built, 2026-11-30, client only, on branch `amr21-mt-58816337-one-of-each`, on top of AMR-20. Under All, the desktop map gets "Map | List", dark behind `AGENT_LENSES_ORGS`, and the lens button keeps HDR-Q1. It amends §3.12.13 rule 10 by delegated decision (metorite-78). The captures and the owner preview are open.**
+
+**SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
+
 **SW-104 (the machine and the model on each run) is built, 2026-11-21 (task 3625). migration 470.**
+
+**MCP-HOST (a run with no host takes the place of its session, and `ask_on_task` sends it) is built, 2026-11-30 (task 4594). No migration. Owner directive.**
 
 **SW-106 (the map shows the machine and the model) is built and dark, 2026-11-22 (task 3627). The visual review and the owner preview are open.**
 
@@ -20,9 +69,17 @@
 
 **SW-107b (the index that serves the delete of a dispatcher run) is built, 2026-11-23 (task 3860). migration 498.**
 
+**SW-59a (a run declares its role: the backend, task 4135) is built, 2026-11-28. migration 528. `claim_task` and `start_agent_run` take `role`, and the runs wire and the map node give it. **SW-59b (the role chip on the map and the "Verified by" line, task 4135) is built, not merged, 2026-11-30.**
+
 **SW-39 (child runs) is built, 2026-11-22 (task 3799). migration 475.**
 
 **SW-114 (the edge tool `report_subagent`) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-22 (task 3797), with no migration. The edge lists the tool for every org, and the tool answers not found where the flag is off. The hooks of the plugin are not built.**
+
+**Brief 315078ad planned the program view on 2026-11-28 (§3.12.12).** The rows SW-117 (task 4224), SW-118 (task 4225) and SW-119 (task 4226) are new. **SW-117 (a wait names its holder, migration 527) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** **SW-118 (a handoff names its taker, no migration) is built and dark behind `AGENT_MAP_ORGS`, 2026-11-28.** **SW-119 is merged, 2026-11-28 (PR 2997).**
+
+**Task 4206 planned the data side of AMR-6 and AMR-8 on 2026-11-28 (§3.12.11).** **SW-116 (jobs as child runs, migration 519) is built and dark, 2026-11-28.** Jobs are child runs (SW-116), lines get kinds and teams get a topology record (SW-115, no longer later), and SW-114c reports sub-agents from every machine. **SW-114c (the session fallback of `report_subagent`, task 4212) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-29 (PR 3049, f7554d94f3), with no migration. The live check on a laptop with OAuth is open.** **SW-116b (the lanes report their jobs, task 4223) is built, not merged, 2026-11-29. The release job is deferred.**
+
+**ORCH-0 (task 4145) amended the map on 2026-11-28 (§3.12.10).** It names the four causes of "No orchestrator", the orchestrator rule, the dispatch record, the node lifetime and the topologies. The rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115 are new (tasks 4151 to 4154, 4136), and SW-59 is amended (task 4135). **SW-59a, SW-114b and SW-115 are built. SW-107c (the node lifetime, task 4151) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-30 (PR 3159), with no migration. SW-107d (task 4511) is merged (PR 3160), and SW-108c (task 4153) is merged (PR 3163). SW-108b is split: SW-108b-1 (task 4152) is merged and dark, 2026-11-30 (PR 3200). SW-108b-2 (task 4579) is merged and dark (PR 3235).**
 
 **SW-110 (task 3631): the half for child runs is built and dark behind `AGENT_MAP_ORGS`, 2026-11-23, with no migration. The machine heartbeat card is not built, because it waits on SW-77 (task 1923).**
 
@@ -32,7 +89,7 @@
 
 **P9 (§3.10, §5.10, D183) was planned on 2026-11-06.** **Only the code part of SW-44 (item 4) is built, and it is dark (2026-11-07). SW-63 is built. SW-53 (GitHub per organization) is built and dark, 2026-11-07. Its backfill is not built.**
 
-**1045a (the `waiting` state, migration 403) is built, 2026-11-06. It also carries SW-4 item 2. The owner's change of 2026-11-07 is built: own sub-agents keep a run working, and `agent` is a wait on another agent. 1045b (linked events count as life, migration 421) is built, 2026-11-12. 1045c is open.**
+**1045a (the `waiting` state, migration 403) is built, 2026-11-06. It also carries SW-4 item 2. The owner's change of 2026-11-07 is built: own sub-agents keep a run working, and `agent` is a wait on another agent. 1045b (linked events count as life, migration 421) is built, 2026-11-12. 1045c is built in the client, 2026-11-12: the look, the line and Release in the run panel. 1045d (PR 2746) sends `agent_stranded` on each task row, so the board card shows the strand.**
 
 This spec gates every SW slice (D135.4). The decisions are **D140** in `work_plan.md` §3.
 
@@ -193,10 +250,10 @@ A quiet run keeps its task until the lease ends. An orchestrator can wait 20 to 
 | The sweep finds no live path | `needs_agent` `stranded` | Built, dark (SW-10a) |
 | A member presses Resume | `needs_agent` `answered` | Built (SW-11a) |
 | The last open blocker closes | `needs_agent` `queued`, with the reason "blockers resolved" | SW-15 |
-| A reviewer requests changes | `needs_agent` `queued` | SW-18 |
+| A reviewer requests changes | `needs_agent` `answered`: a member prompt on the open run of the task, else on its newest run that an agent wrote on (decided 2026-11-30, task 349) | SW-18b |
 | A person delegates a task, or writes `@agent` | a `created` run on that agent | SW-30a |
 
-**Each wake is idempotent.** A wake keys on a fingerprint, so a status flap or a second gateway process wakes once. SW-10a keys on `(run, reason)`. SW-15 keys on `(task, the set of closed blockers)`.
+**Each wake is idempotent.** A wake keys on a fingerprint, so a status flap or a second gateway process wakes once. SW-10a keys on `(run, reason)`. SW-15 keys on `(task, the set of closed blockers)`. SW-18b keys on the wait for review: one conditional clear of `pm_tasks.agent_review_requested_at` matches once, so a wait wakes the agent once.
 
 **Push is later (SW-17).** It delivers the same `needs_agent` run to a host that the member registered. A delivered wake never proves that work started. The lease is the proof.
 
@@ -248,6 +305,10 @@ The delegate (SW-29a) stores this reference. It names the member and the stamp, 
 | A delegate never widens what an agent can see | SW-29a: an R8 test that a delegate on a task the agent's member cannot see gives the agent nothing |
 | The session key comes only from the signed header | Built: `test_mcp_edge_signing.py` |
 | Guidance never overrides the server's rules | SW-31: a prompt fence in `test_mcp_edge_prompts.py` |
+
+**Amendment, 2026-11-26 (owner directive "land before build", `engineering_practice.md` §7b.2, task 4041).** One module may read `agent_label` for a decision: `gateway/routes/projects/claim_gate.py`. It may refuse an agent's own new claim while that label holds an old open PR. It never opens, grants or shows anything. A lane that changes its label escapes it, so it guides agents that cooperate, and it is not a security control. The label still reaches no authorization check. Fence: `tests/unit/test_agent_label_fence.py` names this one module as the allowed decision reader.
+
+**Amendment, 2026-12-01 (LIMIT-1b, task 4703, §3.12.20).** LIMIT-1b adds one more read that names the label after a `WHERE`: the one SQL match of a paused run in `gateway/routes/projects/limit_pause.py`. It fills the display field `paused_limit`. It picks the task of a limit bell. It skips the `agent_quiet` nudge of a paused run. It grants nothing, opens nothing and shows no row that the viewer could not see. A lane that changes its label only loses the mark. Fence: `tests/unit/test_agent_label_fence.py` names this one statement, word for word.
 
 ### 3.8 Metorite and Linear, side by side
 
@@ -338,7 +399,7 @@ SW-18 names the project lead as a last-resort reviewer.
 **Already planned.**
 
 - **D-EA-14 and EA-18** (`external_agent_access.md` §12.8, tasks 1788 and 1806 to 1808, 1832). One list of the questions that wait on a person. The task creator, the assignees, the run's member and the roles owner, admin and manager see and answer. Each answer names its author. Task 1806 is built, dark and not merged on 2026-11-06. It holds `person_may_answer_sql` and `may_answer_run`, behind `AGENT_QUESTIONS_ORGS`.
-- **The Waiting spec** (PR 1772, accepted on 2026-11-06). It owns the list at `/waiting`. It also owns the **addressee ladder** of §4.5 (AP-15, task 1875). The ladder runs: the run's member, the assignees and watchers, the project lead (with the `authority.py` walk), and last the holders of `data:org:read`. The ladder stores no addressee column. An owned wait opens to its circle after 24 hours (AP-Q9). AP-16 (task 1876, AP-Q10, open) lets an agent name one person of the circle. AP-14 (forward) got "not now".
+- **The Waiting spec** (PR 1772, accepted on 2026-11-06). It owns the list at `/waiting`. It also owns the **addressee ladder** of §4.5 (AP-15, task 1875). The ladder runs: the run's member, the assignees and watchers, the project lead (with the `authority.py` walk), and last the holders of `data:org:read`. The ladder stores no addressee column. An owned wait opens to its circle after 24 hours (AP-Q9). AP-16 (task 4346, spec task 1876, D239) adds `for` to `ask_on_task`. With it, an agent names one person of the circle, or an owner, admin or manager. AP-14 (forward) got "not now".
 - **Task 1750 (CIV-14k, PR 1741).** The first "Waiting for you" list. AP-2 moves it.
 - **SW-43 (§3.9).** Withdraw (SW-43a, built dark). Change and `confirm: true` (SW-43b, task 1801, built dark). The chat tool (SW-43c, task 1802, built).
 - **SW-18.** A named reviewer, or the project lead, accepts agent work.
@@ -348,7 +409,7 @@ SW-18 names the project lead as a last-resort reviewer.
 
 - **Gap 1: the answer set has no lead.** D-EA-14 lists the creator, the assignees, the run's member and three roles. A lead who is none of these cannot answer a question on their own app. SW-46 adds the lead to `person_may_answer_sql`, the one text. It adds no second flag. `AGENT_QUESTIONS_ORGS` gates it.
 - **Gap 2: a preview or a review goes to the run's member first.** A contributor's agent asks "Approve this preview?", and the contributor answers their own question. The owner wants the lead. `ask_on_task` takes `purpose`: `question` (the default), `preview` or `review`. For `preview` and `review`, the ladder of AP-15 starts at the nearest lead instead of the run's member. If the lead is the run's own member, the ladder goes on to the next. The ladder stays a read-time rule, with no stored column.
-- **Invariant.** The ladder drops each person who is outside the answer set or cannot open the task. So an addressee always answers with 200. V5 of the Waiting spec says "only the addressee answers". D-EA-14 sets a wider group. The wider group decides who may answer. The ladder decides who is told first.
+- **Invariant.** The ladder drops each person who is outside the answer set or cannot open the task. So an addressee always answers with 200. V5 of the Waiting spec says "only the addressee answers". D-EA-14 sets a wider group. The wider group decides who may answer. The ladder decides who is told first. **Amended by D239 (2026-11-29):** the person that the agent names in `for` joins the answer set for that question (`asked_you`). So step 0 of the ladder is never dropped, and the named person answers with 200.
 - **The answer returns to the asker.** The run stays in the asking member's queue, and the answer wakes that member's box through task 1731. The `my_work` row of the answered run carries `answered_by`.
 - **The answerer may withdraw or change.** The window rule of §3.9 says "written by the run's own member". SW-46 widens it to "written by the person who answered".
 - **A costly option asks twice.** An option that stops machines, ends sessions, deletes data or restarts a box carries `confirm: true` (SW-43b). The text goes in the `work_on_task` steps or the SW-56 block. The server instructions are over budget (task 1803).
@@ -459,7 +520,7 @@ SW-34a adds resources. SW-31 adds guidance. SW-30b and WS-56 plan cloud agents. 
 **New.**
 
 - **Both stay mandatory for every contributor.** The enforcement is in GitHub (SW-57), because a local hook binds one tool only.
-- **A run role (SW-59).** A run may declare `implementer`, `verifier` or `reviewer`. The task shows "Verified by <run>". A self-declared role is evidence for a reviewer and never a gate. This part is advisory (R7).
+- **A run role (SW-59).** A run may declare `implementer`, `verifier` or `reviewer`. **Amended 2026-11-28:** the set is `orchestrator`, `builder`, `verifier`, `reviewer` and `merger` (§3.12.10). The task shows "Verified by <run>". A self-declared role is evidence for a reviewer and never a gate. This part is advisory (R7).
 
 #### 3.10.11 The board of 2026-11-06 (task 1900)
 
@@ -639,7 +700,7 @@ The runner is a small program that the member installs on the member's own box. 
 
 A policy is a row. It holds the scope (organization, project, lane, member or box), a risk tier or `any`, a key from a fixed list, a value, the author and a version. Each save adds a row, as guidance does (SW-31). Two functions resolve it: `policy_for(task, key)` for a task key, and `policy_for_actor` for an actor key (SW-94). `policy_for` reads the nearest project first, then each parent, then the organization, then the shipped default. A tier row wins over an `any` row at the same level.
 
-The first keys: `stages_required`, `brief_required`, `claim_scope_mode`, `review_cap`, `park_max_minutes`, `overnight_allowed`, `done_on`, `question_auto_after_minutes`, `lane_mode`, `pr_open_to_review`, `release_cutoff`, `review_required` (SW-18), `required_checks` (SW-54), `budget_mode`, `budget_minutes_day`, `budget_writes_day`, `loop_guard_repeats` and `agents_paused`. A key outside the list gets 422. The writer rules are in SW-94: an admin writes any key, and a member writes `agents_paused` for self. A row has a scope kind: organization, project, lane, member or box. A task key resolves project, then each parent, then organization, then the default. An actor key (`agents_paused`, the lane and day budgets) resolves box, then member, then lane, then organization, then the default. The edge reads the actor form at token lookup, where no task exists. Each key accepts some kinds only. A key on the auth path needs `admin:settings:manage`, except as SW-94 says. A policy does not grant. It only sets how strict a warning or a refusal is (rule 5). The environment flags stay as the default of the organization. Where a flag has ordered modes, the flag is the ceiling. A policy may choose a mode at or below the flag and never above it. The stage list, the tier names and the release cut-off are policy defaults. The product holds no HathiLabs constant (D186.2).
+The first keys: `stages_required`, `brief_required`, `claim_scope_mode`, `review_cap`, `park_max_minutes`, `overnight_allowed`, `done_on`, `question_auto_after_minutes`, `lane_mode`, `pr_open_to_review`, `release_cutoff`, `review_required` (SW-18), `required_checks` (SW-54), `budget_mode`, `budget_minutes_day`, `budget_writes_day`, `loop_guard_repeats` and `agents_paused`. SW-18a added `review_reviewer` (2026-11-27): the default reviewer of agent work, an email or null, of the value kind `member_or_null`. `review_required` and `review_reviewer` take no risk tier until SW-91 adds `pm_tasks.risk_tier`. A key outside the list gets 422. The writer rules are in SW-94: an admin writes any key, and a member writes `agents_paused` for self. A row has a scope kind: organization, project, lane, member or box. A task key resolves project, then each parent, then organization, then the default. An actor key (`agents_paused`, the lane and day budgets) resolves box, then member, then lane, then organization, then the default. The edge reads the actor form at token lookup, where no task exists. Each key accepts some kinds only. A key on the auth path needs `admin:settings:manage`, except as SW-94 says. A policy does not grant. It only sets how strict a warning or a refusal is (rule 5). The environment flags stay as the default of the organization. Where a flag has ordered modes, the flag is the ceiling. A policy may choose a mode at or below the flag and never above it. The stage list, the tier names and the release cut-off are policy defaults. The product holds no HathiLabs constant (D186.2).
 
 #### 3.11.6 Learning (section F of the brief)
 
@@ -735,7 +796,7 @@ Read on 2026-11-17, from the code and from the 50 newest open runs of HathiLabs 
 | The model | No | Nothing stores it. AGA-9 leaves the model out of a built-in agent's run on purpose (`agent_summary.py`) | A field and a writer |
 | Who dispatched whom | No | A hand-off between two sessions happens outside Metorite. The run lines say only "at the orchestrator's ask" | A field. The HathiLabs orchestrator held no run on 2026-11-17, so it has no node |
 | A sub-agent | No | SW-39 (task 1065) plans child runs with `parent_run_id` (§3.11.9). A board search on 2026-11-17 did not find task 1065, so read its state before SW-110 starts. **2026-11-19:** SW-39 is task 3799, with its row in §5.12 | SW-39 |
-| The health of a machine | No | SW-77 (task 1923, in progress) plans the heartbeat of a box | SW-77 |
+| The health of a machine | No | SW-77a (task 1923) writes the heartbeat of a box, built and dark behind `AGENT_BOX_HEALTH_ORGS`. SW-77b (task 4289) reads it, built and dark behind the same flag | SW-77a, SW-77b |
 
 #### 3.12.2 What the map shows
 
@@ -763,7 +824,7 @@ The connection name of a box token wins over `host`, and the map marks that mach
 
 The gateway keeps it only when the run is in the caller's organization, is not the run itself, and makes no loop within 5 steps. A bad value never fails the claim. The result drops the value and carries a `warning`.
 
-**The orchestrator's rule (SW-108).** An orchestrator holds a run on a coordination task of its own, and posts `waiting` before each quiet stretch. Each hand-off names its run id. The lane sends that id as `dispatched_by`, and keeps it in its note header. So a lane that restarts finds its dispatcher. An orchestrator with no run has no node, and its lanes show as roots under their people.
+**The orchestrator's rule (SW-108).** An orchestrator holds a run on a coordination task of its own, and posts `waiting` before each quiet stretch. Each hand-off names its run id. The lane sends that id as `dispatched_by`, and keeps it in its note header. So a lane that restarts finds its dispatcher. An orchestrator with no run has no node, and its lanes show as roots under their people. **Amended 2026-11-28 (§3.12.10):** the orchestrator keeps its run open while one lane runs, and records each hand-off with `dispatch_task` (SW-108b). Its node stays while one of its lanes is open (SW-107c).
 
 **A line outlives a run.** A line joins the dispatcher's session node, not its run. So a new run of the same orchestrator keeps the lines of its earlier runs. The lease rule stays (§3.1). If the lease of a coordination task ends, the orchestrator's next claim takes the task back, and the map keeps its node.
 
@@ -834,13 +895,13 @@ of agent graph view as well, in addition to the timeline, list, board, etc.
 1. **One map, two scopes.** The Agents view of a project draws the map of SW-103 from the read of SW-102. The read takes an optional `project_id`. With it, the scope is the runs on the visible tasks of that project and its sub-projects. The read uses the subtree and visibility text of `GET /projects/{project_id}/agent-summary` (`_SUMMARY_SQL`). A project that the viewer cannot see answers 404. Without `project_id`, the read is the fleet map of Agents at work.
 2. **A seventh canvas.** The canvases of Projects are Overview, Board, List, Table, Calendar and Timeline (`VIEW_MODES` in `lib/commands.ts`). SW-112 adds `agents`, with the key sequence `v a`, which is free on 2026-11-19. It is a canvas, not a saved view type. The check on `pm_views.view_type` allows `list` and `board` only (`146_projects.sql`), so the slice needs no migration. The canvas has no group-by and no lanes, and My Tasks shows no Agents tab.
 3. **The tab shows only where agents work.** The Agents tab shows when the scope has an agent run that the viewer can see, at any age. The Overview hides its agent panels by the same rule (`overviewShown` in `lib/overviewLive.ts`, RA-3). With the flag off, the tab draws nothing, as the lens does today.
-4. **A line that leaves the project.** An orchestrator often holds its run on a task of another project. The viewer may see that run (§3.12.4 rule 1). Then its session shows at the left edge, with the mark "Outside this project". Its tasks do not show. When the viewer cannot see that run, the line drops, and nothing names the run.
+4. **A line that leaves the project.** An orchestrator often holds its run on a task of another project. The viewer may see that run (§3.12.4 rule 1). Then its session shows in the orchestrator column, with the mark "Outside this project". The bullet "The orchestrator outside the project" of §3.12.8 holds the rule (G8, AMR-5b). Its tasks do not show. When the viewer cannot see that run, the line drops, and nothing names the run.
 5. **The kind of machine.** SW-104 takes a third optional input, `host_kind`, with one of three values:
    - `computer`: the PC or laptop of a person.
    - `server`: a VPS or a box, such as metorite-home.
    - `cloud`: a hosted agent sandbox, such as Claude Code on the web.
 
-   The kind is reported display data under the rules of §3.12.4. A box token sets `server` and the mark "checked". The map draws the machine as a badge on the session node: the icon of the kind, then the name. "Group by machine" groups by the kind, then by the name.
+   The kind is reported display data under the rules of §3.12.4. A box token sets `server` and the mark "checked". The map draws the machine as a badge on the session node: the icon of the kind, then the name. "Group by machine" groups by the kind, then by the name. AMR-20c: the Agents map with `AGENT_LENSES_ORGS` on groups by the name only (§3.12.13 rule 3).
 6. **The name of a machine.** The agent sends a short name that its member chooses, such as "VJ laptop". The plugin sends the host name of the OS only when the member set no name. The map shows no network address (§3.12.4 rule 5).
 7. **The canvas acts on nothing, and the run panel holds every act.** A click on a session node opens its run panel (`AgentRunPanel.tsx`). The panel holds three ways in:
    - **Open session.** The `external_link` of the run, with its host. With Remote Control on, the link of a Claude Code session is `https://claude.ai/code/<session id>`. The Remote Control docs show a session in the Claude apps of the account that runs it, and name no way in for another account. So for any other viewer, the panel says "Opens for the Claude account of <member>".
@@ -872,6 +933,930 @@ of agent graph view as well, in addition to the timeline, list, board, etc.
 - **A link that another person opens.** The Remote Control docs name no way for another account to open a local session. A cloud session of a Team or Enterprise plan with Team visibility opens for teammates. For a local session, the steer of SW-64 is the way in for another person.
 - **The model of a sub-agent.** The hook input has no model. A child run reads "Not reported" unless its agent definition names a model.
 - **The tasks of SW-64 and SW-86.** A board search on 2026-11-19 did not find tasks 1910 and 1931. Read task 3378 before rung M5 starts, and file new tasks if the slices are gone.
+
+#### 3.12.8 The map and the phone view (AMR-1 to AMR-3 and AMR-5)
+
+The owner approved two mockups on 2026-11-26: a new Agents view, and a simpler phone view. The new view replaces the map of SW-103 on the Agents canvas of a project. The lens of Agents at work keeps that map. The flag `AGENT_LENSES_ORGS` keeps the new view dark.
+
+**Owner, 2026-11-27 (task 4097).** The view had too many options. The owner asked for one map of everyone's work, with a few filters and the same data.
+
+This replaces some rules of 2026-11-26. They are the Board, Graph and List switch, the state chips and the Waits-on toggle. They are also the overview tiles, the levels and the breadcrumb. It also replaces the scale mockup `scale.html`. Do not bring them back.
+
+- **One view.** The Agents canvas draws one map. The question that it answers: how the work splits across people, their agents and their subagents, and what needs the member.
+- **One toolbar, one row.** People (Everyone, Me, then each person), one switch (Active or All) and Find. "Needs you N" with a step back and next sits at the right, and only when a question waits. It holds no other control. In a narrow column, as with the dock open, the switch and "Needs you" hide their words. Each control keeps its word as its accessible name.
+- **Active or All.** Active shows Needs you, Failed, Working and Waiting. It is the default. All adds Idle and Done. "Done" is the word of the ended state `completed`. Its look is the key `lens_done` of `statusAccent.ts`. So a `completed` run keeps its gray chip on every other surface. The test `AgentRepairs.test.ts` holds that rule.
+- **Four columns.** Left to right: the scope, the person, the orchestrator and the agent (a session). The subagents of one open agent add a column. The columns never move.
+- **The counts.** The scope node reads "Everyone" or the person. It counts the agents, the active ones, the ones that need the member and the subagents. Each level shows its own counts.
+- **One chevron.** Each node that holds others folds and unfolds in place. There are no levels. A click on a node opens the details dock.
+- **The start rule.** A person with active work starts open. A person with none starts folded, as a card with the counts and one square for each agent. Under Active, the idle and done agents of an open person fold into one node, "N idle or done". A click opens it.
+- **The lines (G1).** A dispatch line always draws, between people too. It ends on what stands for a hidden agent: a state node, the "idle or done" node, a folded orchestrator or a person card. A plain line joins the scope, a person and an orchestrator to what each holds. The map draws no wait line and no "waits on" column.
+- **A wait (G1).** It is a fact of the card: "Needs you", or "Waiting · CI · 25 min". The details dock keeps the full wait.
+- **The card (G2).** Line 1 holds the name and the age. Line 2 holds the task, or the latest line, and the machine. The foot holds the wait fact and the subagent count. The card keeps the look of `agentCardLook` and `statusAccent`, and adds no colour. The next three bullets amend it (AMR-5c).
+- **The border of a working card (AMR-5c, task 4162, metorite-78).** No map card draws the travelling spectrum of the `live` edge. A working agent or orchestrator takes a still 2 px border, `AGENT_WORKING_BORDER` of `statusAccent.ts`. The legend draws the same border.
+  - **Why.** Hundreds of moving borders are noise, the orange phase read as Needs you, and a member may ask for reduced motion.
+  - **Where it holds.** The map only (`mapEdge` in `lib/agentLenses.ts`). The board card and the phone card keep the spectrum. The idle glow does not change.
+- **A state reads without colour (AMR-5c).** A member accent can look like the warning tone or the failed tone, so a border colour is never the only sign.
+  - **Line 1.** A working card says "Working" in line 1 (`HeadAge`). An agent card says "Working · 5m ago". The narrow orchestrator card has no room for both, so "Working" stands there in place of the age, and its tip holds the age. The name cuts first, and the word never cuts. The foot does not change: Needs you, Failed and Waiting keep their fact, and the role chip stays whole.
+  - **Under 60 % zoom.** A card that needs you or failed shows its state icon large, in the text colour (`ZoomCue`). A working card shows no such icon.
+- **Light mode (AMR-5c).** The map keeps the theme of the app. Each token of its canvas inherits from `<html>`, so the member accent and the look hold (`TOKEN_FLOW_THROUGH` of `canvasLook.ts`).
+- **The person card (AMR-5c).** A person card gives its count line the full width, so 3 and 4 digits show.
+- **A question of another member (EA3-50).** That session reads "Waiting for" and the member's name. It counts as waiting.
+- **The layout.** A pure function places the nodes (`lib/agentGraph.ts`). `@xyflow/react` pans and zooms.
+- **A stable map (G4).** The viewer comes first, then the people by Needs you, Failed and active counts. Inside a person, the orchestrators come by urgency, then by start. The read holds no start of a session. So the view takes the start of the listed run when it first sees a session, and keeps that value until the page loads again. The order changes only when an agent changes its state group. A node moves in 200 ms, and not at all with reduced motion. After the first view, a refresh never moves the viewport. The map centres each request for a card once, also after it mounts again (AMR-5c).
+- **Remembered filters (G5).** People and Active or All stay for each member in `localStorage`, inside try and catch (`lib/agentMapPrefs.ts`). An empty store gives the defaults.
+- **The empty state (G6).** Under Active with no active agent, the view reads "No agent works now." and offers "Show all N".
+- **Find.** The map draws the matches, whatever the switch and the folds, with their orchestrator as context. A person with no match does not draw.
+- **The controls.** Fit, zoom out, zoom in and one "Legend" button. The button opens the states and the dispatch line. The legend starts shut, and Escape closes it.
+- **Details.** A click opens a dock at the right. A narrow window uses the shared `Modal`.
+- **The acts.** The view only reads (rule 7 of §3.12.7). The details show the run panel (`AgentRunPanel`) of one task. That panel has no Steer control before SW-86, so a member writes to an agent in its reply box.
+- **Started directly (G7).** The group of the sessions that no orchestrator handed work to reads "Started directly". Its tip reads "Sessions that a person started, not an orchestrator." On the map, those agents hang from their person, and no node or label names the group. A phone has no hover, so the phone shows the tip as a line of the group row (AMR-5c).
+- **The first-map measure (AMR-5c).** `agents-view:first-map` measures only an answer that draws a map. A view that shows words instead sets no measure, also when a later view draws that answer.
+- **The phone, 760 pixels and under.** It shows the counts, then the questions that wait on the member, then the people. The oldest question comes first. AMR-5 does not change it.
+- **One level for each screen.** On a phone, a person opens their orchestrators. An orchestrator opens its sessions. A session opens in a bottom sheet.
+- **One answer path.** The phone uses the list of agent questions (`QuestionsView`). The map does not draw on a phone.
+- **The orchestrator outside the project (G8, AMR-5b, task 4111).** An orchestrator often holds its run on a task of another project. In the Agents view of a project, the summary read then adds the node of that orchestrator as a context node. These rules bind it:
+  - **The read.** The read resolves each dispatcher of a listed session through the `seen` text with no project filter. A context node shows only when the summary of everyone lists that node. A dispatcher that the viewer cannot see adds no node, and its line drops.
+  - **The row.** It holds `id`, `name`, `person`, `context: true` and `context_project`, and no other key. `context_project` is `{"name": ...}` or null.
+  - **The project name (amended 2026-11-28, review P2-1).** It names the project of the newest current run of the node outside the project in scope and its sub-projects. The viewer must be able to see that project (`visible_project_paths`), else the next such run names it. With no such run, it is null, for example for a member who sees the run only as its assignee. A project in scope is never named. No project id, task or run id leaves. An archived project acts as on the map of everyone.
+  - **The cap.** The cap of the lines counts only the lines whose dispatcher run passes the `seen` text. So a hidden dispatcher never sets `truncated`, and never pushes a visible line out (review P2-2).
+  - **The details close.** When a fold, the People choice or the switch takes the card off the map, its details close, as the details of a session do.
+  - **No total.** The client keeps a context row out of `sessions`. So no count, People, "Needs you N", Find or phone view holds it. On a phone, those lanes still read "Started directly".
+  - **The place.** It draws in the orchestrator column, only while a lane that it dispatched draws. It counts in the bound of 40 cards, and a drawn lane brings it, as a lane brings its orchestrator.
+  - **Under a person.** When its person is on the map, open and in the People choice, it draws under that person. The lanes of that person that it dispatched, with no orchestrator of their own, hang from it.
+  - **After the people.** Else it draws after the people, with a plain line from the scope. It brings no person card. The lanes of other people keep the dispatch line from it.
+  - **No chevron.** A context node does not fold. This is the one exception to "One chevron".
+  - **The card.** It reads the name and where the orchestrator works now: "Now in <project>" when the read names that project, else "Now outside this project". It never names this project (metorite-78, 2026-11-28). A click opens the details with the same facts. The details never read `session=` for it.
+
+#### 3.12.9 The Agents view at scale (AMR-4 and AMR-5)
+
+The owner asked on 2026-11-26 that the view of §3.12.8 stays usable with hundreds of sessions. **Owner, 2026-11-27 (task 4097):** the overview tiles, the levels and the toolbar rule of 2026-11-26 are gone. The map folds in place. The flag `AGENT_LENSES_ORGS` keeps these rules dark too. Where this section and §3.12.8 differ, this section wins.
+
+- **The bound.** The canvas draws at most 40 agent cards, the orchestrators included. The pure function `planMap` (`lib/agentScale.ts`) holds this rule.
+- **Group by group.** Inside one state, a person's cards fill one group after the other, so an orchestrator keeps its agents on the canvas.
+- **Urgency wins (G3).** While the cap has room, a Needs you or Failed agent never folds. The rest fold in this order: Done, Idle, Waiting, Working. Inside one state, the people with the most agents fold first. A person with no card left draws as their folded card.
+- **The click.** The person that the member opened last takes the room first, after each urgent agent. When the urgent agents leave no room, a click on a state node still takes the slots that it needs, at most 12. So each agent stays reachable. A click that opens a person takes the same room for that person. No slot stays empty. A folded orchestrator ranks by the most urgent agent that it holds, and joins that state node.
+- **The state nodes.** A person whose agents do not all fit draws one node for each state of the rest, "+N working". A click draws the next agents of that state, and walks on to the next ones. So the member reaches every agent by clicks.
+- **The selection.** The selected agent always draws. A fold that holds it closes the details.
+- **Six states.** Needs you, Failed, Working, Waiting, Idle and Done.
+- **Subagents are a count.** A card shows the short form, an icon with "7 · 2 working" and the failed count beside its icon. So the task or the question keeps most of the line. The accessible name and the tip say "7 subagents · 2 working · 1 failed". The details say it in full. One agent at a time opens its subagents on the map, as at most 8 rows and then "+N more". The details list each one by state, with the done ones folded. A stopped or released subagent reads Idle.
+- **Ways to the work.** "Needs you N" walks the questions that wait on the member, the oldest first. Each step opens the way to the agent, centres the card and opens the details. Find reaches the names of the subagents.
+- **Zoom.** Under 60 % zoom, a card shows its name only. A card that needs you or failed also shows its state icon large (§3.12.8, AMR-5c).
+- **The speed.** The first map of 500 sessions draws under 1 second after the map answers.
+- **The phone.** The first screen shows four counts: needs you, failed, working and waiting. It shows one question card, with a step back and a step forward. Then it shows the people with their squares. A person shows orchestrators as rows. An orchestrator shows its sessions by state, 10 cards and then "Show more". Idle and Done are rows that open. The answer keeps the one path of `QuestionsView`.
+- **Long lists.** A list of more than 50 rows draws only the rows on screen (`lib/windowedList.ts`). This holds for the session and task lists of the details, the subagent list and the cards of a phone level. The row heights are rem, and the sums use the applied root font size, so each density works. No library.
+- **Two more reads.** Both are query values of the map read, and both act only for an org that `AGENT_LENSES_ORGS` holds. For any other org the gateway does not read them. A bad value answers the one 404 of the map.
+- **`detail=summary`.** It lists at most 1000 session nodes, each with ONE lead run. That is the run that asks, then the run that waits, then the newest open run. With no open run, it is the newest ended run. `children` is empty. Each session holds `subagents`: `total`, `working`, `failed`, `done` and at most 40 distinct `names`. Each session holds `tasks`: the `number` and the `title` of at most 20 tasks of its runs, the lead task first. The title is one line of untrusted text. The find box reads them.
+- **Failed and Done on the summary.** A node with no open run reads `failed` or `done` when its newest ended run is `failed` or `completed`. That run ended in the last 24 hours (`MAP_ENDED_WINDOW_S`). A newest run that stopped, or ended in another way, lists no node. A node with an open run keeps the state rule of the map.
+- **The counted subagents.** They are the children of the open runs and of the runs that ended in the window, for the listed nodes.
+- **`session=<node id>`.** It gives the runs of one node, at most 300, with the quiet ones. It gives its children too, at most 200, open and ended. Each child has its state. A node that the caller may not see gives the empty map, as an unknown id does. The view reads it only when a session opens, and again with each new map.
+- **Visibility.** Both reads go through the ONE `seen` text of the map (D12), in the scope of `project_id`. A context node of §3.12.8 comes through the same `seen` text with no project filter, so it adds no second rule of reach. No answer holds a session key or an address. The org comes from the session (R5). The edge tool `get_agent_map` sends neither value.
+
+#### 3.12.10 Orchestration done right: the four causes of "No orchestrator", and the topologies (ORCH-0, task 4145, 2026-11-28)
+
+**The ask.** On 2026-11-28 the owner asked for a correct specification of the orchestrator, in the MCP and in the kit. The "No orchestrator" problem must go away. The map must show each topology of agent orchestration. This section is the answer. It amends §3.12.3, SW-59, SW-107 and SW-108, and it adds the rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115 (§5.12). Where this section and an earlier part of §3.12 differ, this section wins.
+
+**The four causes, and the evidence.** metorite-78 found them on 2026-11-27 and 2026-11-28, on origin/main and in the owner's browser. Task 4145 checked causes 2 and 3 again on 2026-11-28.
+
+| # | Cause | Evidence | The fix |
+|---|---|---|---|
+| 1 | **Scope drop.** The Agents view of a project keeps a line only when both runs are in the scope (`TestTheLines` `test_the_scope_keeps_a_line_only_when_both_runs_are_in_it`) | The orchestrator's coordination task is in another project than the lane's task | Task 4111, by lane-amr5 after AMR-5. This section does not change it |
+| 2 | **Only the worker writes the link.** `dispatched_by` is an input of the worker's own claim. A lane that does not send it has no line | The production map of 2026-11-28 06:25 UTC: 71 sessions and 7 lines. All 7 lines start at one session, metorite-78. The other person has 18 sessions. One of them is named "ishaan-orchestrator", and it starts no line. So those lanes have an orchestrator, and the map does not show it | SW-108b (the dispatch record) and SW-108c (the rule in the kit and in `lane-rules.md`) |
+| 3 | **Node lifetime.** The plain map lists a session node only with an open run (`_MAP_CTE`, `live`). The summary of AMR-4 also lists a node whose newest run is `completed` or `failed` and ended in the last 24 hours (`_MAP_SUMMARY_SQL`). A line needs both nodes | A probe on a real database (dev_db, 2026-11-28, scratch test of task 4145). An orchestrator run is released, and its lane is open with `dispatched_by` set. The plain map and the summary both show no orchestrator node and no line. With the run `completed`, only the summary keeps the node and the line. With the run open, both show them | SW-107c (a dispatcher node stays while one of its lanes is open) |
+| 4 | **Old unlinked runs.** Open runs from sessions that ended days ago have no line. They fill the "No orchestrator" group | 44 sessions of the production map read quiet, with all runs quiet | Task 4137 (SW-62 item 4, the bulk release) |
+
+**The orchestrator rule (amends SW-108).**
+
+1. **One coordination run.** An orchestrator holds one run on a coordination task of its own. It keeps that run open while one of its lanes runs.
+2. **Name the run in each hand-off.** Each hand-off names that run id. The lane sends it as `dispatched_by` on each claim and each start, and keeps it in its note header.
+3. **Record the dispatch.** Before the hand-off, the orchestrator calls `dispatch_task` (SW-108b) for each task that it gives out. So the link exists when a lane forgets `dispatched_by`.
+4. **Park, do not end.** Before a quiet stretch, the orchestrator posts `waiting` on `agent` (1045a). It does not finish its run while a lane runs.
+5. **A role.** The orchestrator sends `role: orchestrator` on its claim. A lane sends its own role (SW-59).
+
+**The dispatch record (SW-108b).** A new edge tool `dispatch_task` takes `run_id` (the orchestrator's open run), `task_id` and an optional `agent_label` of the lane. The gateway writes one row in a new table `pm_agent_dispatches`. The row holds the organization, the task, the dispatcher run, the label and the time. The table has `organization_id` and FORCE RLS (R5).
+
+- **The claim reads it.** A `claim_task` or a `start_agent_run` reads the newest open dispatch row of the task. The row must be less than 24 hours old. When it names a label, the label must equal the caller's `agent_label`. When a row matches, the gateway writes its run as `dispatched_by_run_id` and marks the row used.
+- **The order of the two sources.** A row whose `agent_label` equals the caller's label comes first. The worker's `dispatched_by` comes next. A row with no label applies only when the worker sends no `dispatched_by`. So a row with no label never replaces a link that the worker sent. When a labelled row and the worker's value differ, the row wins, and the result carries a `warning`. The warning names no run id, because the caller may not see the dispatcher run (§3.12.4 rule 1). This is the safe reading of task 4145.
+- **The checks of SW-107 stay.** The dispatcher run must be in the caller's organization. It cannot be the run itself, and it must make no loop within 5 steps. A bad row never fails the claim.
+- **It grants nothing.** A dispatch row gives no hold, no claim right and no visibility. A member who sees a task can write a row that draws a wrong line. That is false display data only, and the timeline of the dispatcher run records the call. It is display data, as `dispatched_by_run_id` is (§3.12.4 rule 2). An orchestrator may write a dispatch row for the task of another member, because it dispatches the lanes of other people (rung M3).
+- **The other way.** Q20 recommended no new table, and said "look again if orchestrators skip the rule". Cause 2 shows that orchestrators skip it. The owner confirmed the table on 2026-11-30 (Q23).
+
+**Node lifetime (SW-107c).** A dispatcher's session node stays on the map while one run that it dispatched is open and visible to the viewer. This holds when the dispatcher's own run is released, stopped or completed.
+
+- The node reads its state from its newest run, and shows the end time.
+- The rule holds for the plain map and for the summary of AMR-4.
+- The node needs the dispatcher run in `seen` (D12, §3.12.4 rule 1). A viewer who cannot see that run gets no node and no line. The lane then stays a root under its person.
+- The read takes one step, as `_MAP_LINES_SQL` does. It never walks the chain.
+
+**The topologies (amends §3.12.2).** Task 4138 writes the catalog in `orchestration_playbook.md` §6e, with when each one wins and what it costs. The default stays one agent first. This table says only how each topology shows on the map.
+
+A role is the chip of SW-59. A sub-agent is a child run of SW-39, written by the hooks of SW-114b. A kind of line beyond "dispatched by" is SW-115.
+
+**Amended 2026-11-28.** SW-115 is no longer later work, and §3.12.11 gives the rule of each kind.
+
+| Topology | The sessions and the runs | The roles | Sub-agents | The lines today | The lines with SW-115 |
+|---|---|---|---|---|---|
+| **Pipeline** (build, then verify, then review) | One lane session | `builder` on the lane run | The verifier and the reviewer, under the lane run | None | Each child reads `verifies` or `reviews` (a child is not a line, §3.12.11) |
+| **Router** | One router session, and one session for each target | `orchestrator` on the router | None | One line from the router to each target | `hands off to` |
+| **Fan-out** (parallel slices, then a join) | One orchestrator, and N lane sessions | `orchestrator`, then `builder` on each lane | The verifier of each lane | One line to each lane | `hands off to`, and one `merges` line from the merger |
+| **Orchestrator and workers** | One orchestrator, and lanes that it starts as it learns | `orchestrator`, then `builder`, `verifier`, `reviewer` or `merger` | Each lane's own | One line to each lane | The kind of each line follows the lane's role |
+| **Creator and critic** | One creator session, and one critic, which can be a sub-agent | `builder` and `reviewer` | The critic, when it is a sub-agent | One line when the critic is a session | `reviews`, from the critic to the creator |
+| **Hierarchical** | One orchestrator, its sub-orchestrators, and their lanes | `orchestrator` on each level | Each lane's own | A tree of lines. SW-109 draws at most 4 depths, one session column for each | The kinds of each level |
+| **Swarm** (peers that hand work to each other) | N peer sessions, and no single orchestrator | Each peer's own | Each peer's own | One line for each hand-off, from peer to peer | `hands off to` |
+| **Debate** | Two or more sessions on the same question, and one judge | `reviewer` on each side, `orchestrator` on the judge | None | One line from the judge to each side | `reviews` |
+
+**The kit (`packages/acb_playbook`).** SW-108c and the rows of tasks 4136 and 4138 change the kit.
+
+- `kit/team-setup.md` gets the orchestrator rule above, the call of `dispatch_task`, and `role` on each claim (SW-108c, SW-59).
+- `kit/hooks-example.md` gets the two hooks of SW-114b.
+- A new pattern page `patterns/topologies` (task 4138) gets the catalog and the pick rule. The prompt `choose_topology` reads it.
+- `lane-rules.md` of this repository says the same as the kit. No HathiLabs rule enters the product text (D186.2).
+
+**The ladder (D211).** The owner's demo: "every lane has its orchestrator on the map, also after the orchestrator's run ends". The order is 4136 (sub-agents show), 4131 (context reaches agents), 4135 (roles), SW-107c and SW-108b, 4138 (the catalog), then 4137 (the bulk release). Task 4111 runs beside it in lane-amr5.
+
+**What this section could not settle.**
+
+- **A dispatch to a lane that has no name.** A row with no `agent_label` matches the first claim of the task by any session. A wrong match is possible when two sessions race for one task. The claim lock already lets only one of them win.
+- **The age limit of a dispatch row.** 24 hours follows `MAP_ENDED_WINDOW_S`. A longer hand-off needs a new row.
+- **An orchestrator that never holds a run.** It has no node, also with SW-108b, because a dispatch row names a run. The kit tells it to hold one.
+- **A lane of another person.** With Q7 of SW-108b-2, a claim uses a row only when the caller can see the run of the orchestrator. A lane of another person who cannot see that run gets no link from a row. So rung M3 works for the lanes of other people only through the worker's own `dispatched_by`.
+- **Old rows.** Nothing prunes old rows yet. That is a later row.
+
+#### 3.12.11 Downstream activity and teams: the data side of AMR-6 and AMR-8 (task 4206, 2026-11-28)
+
+**The ask.** The owner wants to see the downstream work of each agent on the map (AMR-6, task 4205, 2026-11-28). That work is its sub-agents and its jobs. A sub-agent can be an adversarial reviewer. A job can be a GitHub Actions run, local CI, the merge queue or a release.
+
+The owner also wants to see each team as a group, labelled with its topology (AMR-8, task 4209). The lane lane-amr5 builds the UI of both, and this section is its data. It amends SW-115 and adds SW-116 and SW-114c. Where it differs from §3.12.10, this section wins.
+
+**One store: the child run.** A sub-agent is already a child run of SW-39, written by `report_subagent` (SW-114). An external job is a child run too. So AMR-6 needs no new table. A child run holds no task, no lease and no session key, and it shows only under its parent (§3.12.4 rule 1).
+
+| What | The row | Who writes it |
+|---|---|---|
+| A sub-agent | `kind = 'child'`, `job_kind` NULL, the label is the agent type | `report_subagent`, from the hooks of SW-114b and SW-114c |
+| An external job | `kind = 'child'`, `job_kind` set, the label is the job name, the link is `external_link` | `report_job` (SW-116), from the kit and lane hooks |
+| The wait of a run | `waiting_on` and `waiting_until` of the run (1045a) | `post_agent_activity` with `waiting`, as today |
+
+**The job (SW-116).**
+
+- **The kinds.** `github_action`, `ci_local`, `merge_queue`, `release` and `review`. A new nullable column `job_kind` holds the kind, with a CHECK of these five. A CHECK `job_kind IS NULL OR kind = 'child'` keeps it off a plain run. A sub-agent keeps NULL. The `kind` CHECK of migration 475 does not change.
+- **The states and their order.** A job reports `queued`, `running`, `passed` or `failed`, in that order. The row keeps the run statuses: `queued` is `created`, `running` is `in_progress`, `passed` is `completed`, and `failed` is `failed`. `passed` and `failed` are final, and they set `ended_at`.
+- **No step back.** A report moves the row only forward. A report of a lower state, or any report after the end, changes nothing and answers the row as it is.
+- **A parent that ends first.** `_end_children` gives each open child the terminal status of its parent, and that status does not say how a job ended. So `_end_children` gives an open job the status `abandoned` instead. The read shows `abandoned` as `unknown`. A sub-agent keeps the rule of SW-39.
+- **One row for each job.** The key is `job:<parent id>:<job id>`, in `idempotency_key`, as `child_key` does for a sub-agent. `job_id` matches `^[A-Za-z0-9._:-]+$` and holds at most 64 characters, as `CHILD_AGENT_ID_PATTERN` and `CHILD_AGENT_ID_MAX` do. A bad id gets 422 at the schema.
+- **The link.** `external_link`, which must be https (migration 267). The link may name another host, because a release or a box CI page is not on GitHub. The gateway refuses a link with a user name or a password, and it drops the query and the fragment. The UI opens a link with `rel="noopener noreferrer"`. The link is display data.
+- **Two caps.** A run holds at most 20 open sub-agents and 20 open jobs. `_OPEN_CHILDREN_SQL` and the sub-agent counts of the map (`_MAP_CHILD_COUNTS_SQL`) read only `job_kind IS NULL`. The job counts read only `job_kind IS NOT NULL`.
+- **The write cap.** Each report is one write of the connection's write cap (`AGENT_WRITE_CAP` in `AGENT_WRITE_WINDOW_S`). A lane reports a job at each change of state, never on each poll.
+- **It grants nothing.** A job is display data (R7). No authorization check, visibility seam, run slot or merge gate reads it. The merge gate reads GitHub, never a job row.
+- **The review record (WS-SF SF-10).** A final report of a `review` job may carry `verdict`, `round` and `pr`. `software_factory.md` §5.3 owns the rules.
+
+**Who reports a job (SW-116 items 2 and 3).** The lane hooks call `report_job` at each step that they already run: `gh pr checks` through `scripts/gh_checks.sh` (`github_action`), `scripts/ci_local.sh` (`ci_local`), `scripts/hand_over.sh` (`merge_queue`), and the release watcher (`release`). A sub-agent of type `diff-reviewer` reads as a sub-agent, not a job. A server reader of the GitHub checks of each open run's pull request is a later slice. It needs a GitHub credential on the server, so it is OWNER-GATE, and it has no row yet.
+
+**The production release on the map.** A release is not the work of one lane. The release watcher reports it under its own run, on the coordination task of the release. AMR-6 draws that run in the strip above the map. This section adds no org-wide store for it.
+
+**Teams and their topology (amends SW-115).**
+
+- **The record comes first.** `set_run_plan` takes an optional `topology` on the caller's own open run. `topology` and `to` on `dispatch_task` are a later row, and `set_run_plan` already sets the topology. The values are the eight of §3.12.10: `pipeline`, `router`, `fan_out`, `orchestrator_workers`, `creator_critic`, `hierarchical`, `swarm` and `debate`.
+- **The column.** A new nullable column `pm_agent_runs.topology` holds it, with a CHECK of the eight and a CHECK `topology IS NULL OR kind = 'run'`. A later call with a value replaces it. A call with no `topology` leaves it as it is.
+- **Inference is the fallback.** With no record, the map infers the topology from the roles of SW-59 and the lines below, and marks it "inferred".
+- **The kind of each line.** The map read gives each line a `kind`, from the role of the newest run of the node at the end of the line. `builder` gives `hands off to`, `verifier` gives `verifies`, `reviewer` gives `reviews` and `merger` gives `merges`. `orchestrator`, and a run with no role, keep `dispatched by`. Each pair of nodes keeps ONE line: the `DISTINCT` stays on `from` and `to`. A peer of a swarm sends the role `builder`, so its line reads `hands off to`.
+- **The kind of a child.** A child is not a line. Each child in `children` gets `kind` from its agent type. A type that holds `verif` reads `verifies`, and a type that holds `review` reads `reviews`. A job reads its `job_kind`.
+- **A team.** The team of a dispatcher is the dispatcher, the runs that it dispatched, and their children. The map read gives `team` on each session node. It is the node id of its dispatcher only when the read lists that node for the viewer. Otherwise it is the node's own id. So `team` never names a node that the viewer cannot see. The read takes one step, as the lines do.
+- **It grants nothing.** The topology and the line kind are display data (D140.2, §3.12.4 rule 2).
+
+**The order (metorite-78, 2026-11-28 11:26 UTC).** 4136 (SW-114b), then 4206 (SW-116), then 4135 (SW-59), then 4154 (SW-115), then 4138, with 4131 in its place. SW-114c (task 4212) makes the sub-agents show from a laptop too.
+
+#### 3.12.12 The program view (brief 315078ad, 2026-11-28)
+
+**The ask.** The owner wants the map to show who holds each piece of work now (2026-11-28 15:15 UTC). The holder can be CI, a review, another agent, an orchestrator or a person. Handoffs must show on the canvas. A program manager must see from this one screen how a project moves.
+
+The orchestrator metorite-78 wrote the binding brief as comment 315078ad on the map epic. This section copies its rules. Where it differs from §3.12.9 to §3.12.11, this section wins.
+
+**The five questions.** The map answers each one in five seconds:
+
+1. Is the project moving? What merged, what was released, and what comes next.
+2. Where is each piece of work, and who holds it now?
+3. What is stuck, and why?
+4. What waits on a person, on whom, and for how long?
+5. Can the system keep going? Agents alive, machines healthy, quota, and a green main.
+
+**The layout.** The map reads from left to right as the delivery path. A program strip sits at the top. Then come the people, the machines, the orchestrators and the agents, with sub-agents and jobs under each agent. A delivery rail sits at the right: Review, CI, Merge queue, Release and Live. A People station sits beside the rail.
+
+**The rules.**
+
+- **Rule 1: the baton line (replaces G1).** Each card draws at most one line, to whatever holds its work now. That holder can be another agent card ("handed to", "waits on"), a station of the rail, or the People station. A child of the card holds no line, because its row shows under the card. A finished baton leaves no line. Lines to one station join into one trunk with a count.
+- **Rule 2: The delivery rail.** A fixed column at the right, in delivery order. Each station shows its count, its oldest item and its state, such as "CI · 4 · 1 failed". A click on a station filters the map to the cards that it holds.
+- **Rule 3: The People station.** One row for each person who holds a question or an approval, with the count and the oldest age. A click opens the questions, and the member answers there.
+- **Rule 4: Stuck colours.** A baton past `waiting_until` turns amber. A failed job turns red. A person wait turns amber after 4 hours and red after 24 hours. A conflict or a red main shows red on the rail.
+- **Rule 5: Ended sessions leave the canvas.** A session that is ended, or quiet for 24 hours, folds into one pill: "Ended (41) · Idle work (12)". Idle work is the IDLE-6 view (task 4221).
+- **Rule 6: The work path.** A click on a card shows the path of its task in the details dock. The steps are Claimed, Built, Verified, Reviewed, PR, CI, Merge queue, Merged, Released and Live. Each step has a time and a link, and the handoffs show in it.
+- **Rule 7: The program strip.** It extends the scale strip of AMR-7 with four groups. They are the flow of today, the work now, the health of the system and the rung of the plan. WS-ORD owns the plan, so the map adds no second plan.
+- **Rule 8: Visibility (D12).** A line, a row or a step never names a person, project or task that the viewer cannot see. A hidden holder reads "another agent" or "a person".
+
+**Three new facts, and no new store.**
+
+- **SW-117, the wait target.** `post_agent_activity` `waiting` takes an optional `ref`. Its kind is one of `run`, `job`, `member` and `question`. With no ref, the baton goes to the station of `waiting_on`, with no name.
+- **SW-118, the handoff target.** The handoff note of SW-24 takes an optional `to`: a `run_id`, a lane label of the same member or a `member`. `release_task` and `finish_agent_run` write it. `topology` and `to` on `dispatch_task` are a later row, and `set_run_plan` already sets the topology. The map draws "handed to" from the giver to the taker for 24 hours (`MAP_ENDED_WINDOW_S`).
+- **SW-119, where the work is.** A read, not a write. One function derives the stage of each task. It reads the open run and its children, the references, the task status and the release record of SW-72.
+
+**The order (metorite-78, 2026-11-28 16:00 UTC, owner: "build and deploy this asap").** SW-117, then SW-118, then SW-119, before 4135, 4154 and 4138. Each slice merges alone. The lane lane-amr5 builds the UI: AMR-9 (the baton and the rail, task 4227), AMR-10 (the strip and the fold) and AMR-11 (the work path).
+
+#### 3.12.13 The whole map (AMR-7, task 4208, 2026-11-28)
+
+**The ask.** On 2026-11-28 the owner asked for a fully open map under All. It shows every agent, sub-agent and orchestrator, the people who run them, and their machines. The member can fold any part of it. On `main`, a deeper click takes the other branches off the map.
+
+Where this section and §3.12.8 or §3.12.9 differ, this section wins under All. *Amended by AMR-23 (task 4782, owner, 2026-12-01).* Active draws this same map with the live agents only, so this section wins under Active too. The state boxes of §3.12.8 and §3.12.9 ("N idle or done") no longer draw on the desktop. The phone keeps its level view under Active.
+
+**The causes on `main`.** The People choice re-roots the map (`options.person` in `layoutGraph`). The sub-agent rows load for one agent at a time (`OpenSubs`, `session=`, `SUB_ROWS_MAX` = 8). `CARDS_MAX` = 40 folds the other cards. No machine level exists.
+
+**The rules.**
+
+1. **All opens the whole tree.** Under All, the canvas draws each level open: scope, person, orchestrator, agent and sub-agent. The machine level draws only with "Group by machine" (rule 2, amended by AMR-20). *Amended by the owner, 2026-11-30 (AMR-20d, task 4597).* The switch is on by default. So the machine level draws by default. An idle or done agent draws too, at 60 % opacity. *Amended by AMR-23.* Active draws the same map with the live agents only (needs you, failed, working and waiting). It reads the tree too. The "Ended" pill shows under All only, because Active draws no ended agent.
+2. **The machine level.** *Amended by the owner, 2026-11-30 (AMR-20d, task 4597). This reverses the default of AMR-20.* By default the tree has the machine level: person, machine, orchestrator, agent and sub-agent. The owner wants the machine card on the map. Then a member sees which agents run on which machine. With "Group by machine" off, the tree has no machine level, as AMR-20 drew it. The host chip on each card names the machine in both (§3.12.18).
+   - **Group by machine** (SW-106) stays. AMR-20d: it is on by default, and the choice stays for each account (§3.12.18 rule 5). With it on, the machine level stands between the person and the orchestrator, as before. It shows the host name and a kind icon: computer, server or cloud. Both come from `host` and `host_kind` of the session. A session with no host goes under "Machine not named". The level reuses THE machine grouping (`groupMachines` in `lib/agentMap.ts`). AMR-20c: here one machine is one host name (rule 3).
+   - **Each agent stands under the machine of its own host.** *Owner amendment, 2026-11-30 (task 4597).* Before it, a lane hung from its orchestrator, under the machine of the orchestrator. The verifier found the fault. One orchestrator ran on Ingenuity, and six of its lanes ran on other hosts. The node "Ingenuity, 7 agents" then stood beside the Ingenuity card with 2 agents. So the map put agents under machines that they do not run on. Now the tree is person, machine, then the agents of that host (`hostUnits` in `lib/agentTree.ts`).
+     - Inside one machine node, an orchestrator of that host holds its lanes of the same host.
+     - A lane on another host stands under the machine node of that host. A lane whose orchestrator has no host does the same. Its dispatch line still joins it to its orchestrator, or to the member that dispatched it.
+     - A lane with no host stands under the one "Machine not named" node of its person.
+     - A lane with no orchestrator stands on its own machine, as before. Sub-agents stay under their agent.
+     - **The truth.** The agents of a machine node are the agents of the machine card of that name for that person. Over the people, the nodes of one name add up to the Health fact of that name and to the strip.
+     - **Team frames (AMR-8).** A team draws its frame only when all its members stand under one machine node (`unitFramed`). Else it draws no frame. So a frame never holds a card of another machine, and never claims a member that it does not hold.
+     - **The head of a team with no frame** shows the topology chip of the frame on its card, also at Fit. The chip has its own line under the name, with "2 elsewhere" after it. So it never covers the sub-agent button, the wait fact or the role chip. The chip may shrink (`HEAD_TEAM_CHIP_CLASS`): a long name ends with "…", and its title holds the whole words.
+     - **Its card is taller.** A head with lanes on other machines is 118 tall (`GRAPH_H.orchSpread`), not 96. The pure layout knows the height, so the fences of no overlap still hold.
+     - **The words.** The tip and the spoken label say "Team Pipeline: 4 agents · 1 verifier, 2 on other machines". The title of "2 elsewhere" says "2 on other machines". The dock shows the fact "Team": "Pipeline · 4 agents · 1 verifier · 2 here · 2 on other machines" (`teamSpread` in `lib/agentTree.ts`). "Here" counts the head, so the parts add up to the team. The lines and the role chips stay.
+     - **The head speaks for its whole team.** A folded head says "1 folded here" on its rollup line. The chip and the count elsewhere stand on the spread line only, so the topology shows once. Its chevron folds only its lanes on this machine, and its label says so.
+     - **The line rule.** With the machine level, each dispatch line and each line of a topology joins two DRAWN agent cards only. A folded orchestrator card stands for its lanes. A folded machine, person or root draws no line for the agents that it hides. So no line reads as a machine that dispatches a machine, and no line passes a card. A context card draws only while a lane of it draws a card. The fence folds each machine alone, with Shift, to the machine level and with Collapse all, on five rig fleets (`agentTree.test.ts`).
+     - **A machine pick.** A machine node or its card lights the node and the agent cards of that person on that machine. The rest of the map dims.
+     - **Rows and rings.** With the machine level, a team of the row or the ring layout starts in the agent column. So the gap left of the agents stays free for the lines between machines.
+     - With "Group by machine" off, the tree of AMR-20 does not change: a lane hangs from its orchestrator wherever it runs.
+     - **Known, not repaired.** A large fleet across machines has many lines between machine blocks, and they cross each other (verify round 2: 167 line crossings on 52 agents). With the switch off, the cards do not change, but the route repair changes the routes of 7 lines of the rig "teams" fleet. On a 390 px phone, a long lane name and its "of <orchestrator>" words are both cut. The lines from a head with open sub-agent rows to its sub-agents can cross a lane card, also with the switch off. A baton line can cross the sub-agent rows.
+3. **The scale group.** The strip of AMR-10 gets one more group. It comes first in both forms of the line. These are the wrap row at `md` and wider, and the `ScrollStrip` under `md`. An example: "3 people · 4 machines · 9 orchestrators · 72 agents · 31 subagents · 14 working now". It is not a second strip. A level number opens the map down to that level and folds what is under it. "Working now" narrows the map to the working agents, and a second click clears it. The phone has no scale group.
+   - **The machine count.** *Amended by AMR-20c (task 4418), a delegated decision of metorite-78, 2026-11-30.* It counts the distinct named hosts of the sessions that the map shows. A lane on another host counts, also when "Group by machine" draws no node for it. Until this change, it counted one machine node for each person and machine. So the strip read "1 machine" while its Health line named four.
+     - **One helper.** `namedMachines` in `lib/agentTree.ts` gives the hosts, and `machineCount` counts them. The strip, its Health line, the person card with its rollup, the phone outline row and the details dock use it.
+     - **One name, one machine.** The host name decides, trimmed and in any case (`hostNameKey`). So one name has one count, one Health fact, one node and one machine card. THE machine grouping takes this rule as `BY_HOST_NAME`.
+     - **The kind** chooses only the icon and the tip (`namePlace`). A known kind wins over no kind. The kind of a checked session wins over a reported one. With two kinds of one source, the order computer, server, cloud decides.
+     - **The verified mark.** A machine reads "checked" only when every session of that name on the map is checked. Else it reads "reported". So an agent that only reports a name never stands under "checked". The node and the machine card read the same set. The Health line shows no source. Each session keeps its own source.
+     - **The old map** of SW-106, with `AGENT_LENSES_ORGS` off, does not change. It groups by the kind, the name and the source (§3.12.7 rule 5).
+     - **No machine named.** A session with no host name is on no machine, also when it reports a kind. The count leaves it out. The tip then reads "4 machines, and agents with no machine named". With no named host, the strip reads "0 machines" with the same tip.
+     - **The sessions that the map shows** are the sessions of the tree (`wholeTree`). The People choice narrows them. A station, "working now" and a topology count narrow them too. An orchestrator stays while one of its lanes shows. A chevron fold and Find remove no session.
+     - **The ended fold.** With the "Ended (N)" pill folded, an ended session does not count. With the pill open, it counts. The selected session always counts. A session that the caps of the read left out does not count, and the number reads "N+".
+     - **Two people on one host.** The strip counts the host once, and each of their rollups counts it once. So the strip can be less than the sum of the person rollups.
+     - **The click.** A click on "N machines" opens the map to the machine level (`openToLevel`). AMR-20d: the level shows by default, so the click only folds the map to it. When the member turned the switch off, the click turns it on and keeps that choice, as the switch does. The grouping does not change. A node stands for one person and one machine. AMR-20d: each agent puts its person on the machine of its own host (rule 2). So each named host of a person has one node. A shared host or "Machine not named" can give more nodes than the count. Each lane card names its own machine.
+   - **The "+" marks.** A count reads "N+" only when the read left out what it counts. The session counts take "+" when `truncated_counts.sessions` is above 0. The sub-agent count takes "+" when `truncated_counts.subagents` is above 0. The Now counts of the strip follow the same rule.
+4. **Expand in place, never re-root.** A click on a node selects it and opens the details dock. It never changes the scope. "Only this person" stays the People choice. AMR-20: the host chip of a card opens the card of its machine (§3.12.18). *Owner amendment, 2026-11-30 (AMR-20d, task 4597).* A machine node opens the MACHINE card of its person in the dock, not the person. A machine row of the desktop List does the same. The card counts the agents of the node (`machineNodeSelection` and `machineCardSessions` in `components/AgentDetails.tsx`). A card for "Machine not named" shows the hint of §3.12.18 rule 9. The chevron still folds. On the phone, a tap on a machine row still folds it.
+5. **The chevrons.** *Amended by AMR-20 (task 4374), a delegated decision of metorite-78 under the owner delegation of 2026-11-27. Amended by the owner, 2026-11-30 (AMR-20d).* The root, a person, a machine, an orchestrator and an agent with sub-agents each have one. A machine has one only with "Group by machine", which is on by default. A folded node keeps its place and shows its rollup. For a person: "1 needs you · 2 machines · 12 agents · 20 subagents · 3 working". The person rollup keeps "2 machines" with the switch off: it counts the machines of the person. AMR-20c: these are the distinct named hosts of the sessions of the person (rule 3).
+   - **The details dock** (AMR-20c). "Machines" of a person or of the root names the machines of the sessions of that node that the map shows, with `namedMachines`. When some of them name no machine, the line ends with "and agents with no machine named". With none named it reads "Machine not named". With no session on the map it reads "None". Under Active it reads each session of the person or of the root.
+   - *Amended by the delegated decision of metorite-78, 2026-11-30.* The person rollup counts machines by rule 3: "Machine not named" is not a machine. Its tip names the rest, for example "3 machines, and agents with no machine named". One helper gives both counts (`machineCount`). AMR-20c: the helper reads the sessions, so a lane of an orchestrator on another host counts. "Needs you" comes first, in the warning tone, so no cut hides it. A machine and an orchestrator leave out the machines. An agent says "20 subagents · 3 working · 1 failed". A part whose count is 0 is left out, except the agents. Under 60 % zoom, a folded node still shows its rollup, in a large type. So the rollup reads at the zoom of Fit. There, "needs you" takes its own line, and the other parts clamp to the lines that the card holds. The title holds the full text. The phone outline shows the same parts. The other branches stay. Shift and a click on a chevron folds or opens the whole branch. "Collapse all" folds each person and keeps the root open. "Expand all" opens every node. Both sit beside Active or All, under All only. The folds stay for each member in `localStorage`, under a key of their own (`readTreeFolds` in `lib/agentMapPrefs.ts`). The key holds the member and the scope (the project). So one project never erases the folds of another. Each write drops the folds of nodes that are gone, and past 2,000 the newest folds stay. A fold, "Collapse all" or a level of the scale group that hides the selected session closes its details.
+6. **One read for the whole tree.** `GET /projects/agents/overview?shape=map&detail=tree` is the summary of §3.12.9, and the sub-agent rows of each listed session. Each row has the keys of `MAP_CHILD_KEYS`: the name, the state, the model and the age. AMR-6 adds the job rows (§3.12.14).
+   - **The caps.** At most 50 sub-agent rows for one session (`MAP_TREE_SUBAGENTS_MAX`) and 2,000 nodes in all (`MAP_TREE_NODES_MAX`). The sessions keep the cap of the summary and come first. The rows of the first sessions in the order of the summary come next. `truncated_counts` holds `sessions` and `subagents`: how many of each the caps left out.
+   - **Visibility.** The read is the ONE summary read with one more statement (`_MAP_TREE_CHILDREN_SQL`). It reads `cur`, so the ONE `seen` text (`_SEEN_RUNS_SQL`, `{only}`, `_reach_sql`, `task_visibility_clause`). It has the same flag (`AGENT_LENSES_ORGS`) and the same `project_id` scope, with the AMR-5b context rows. A context row holds no sub-agent. It adds no visibility rule and no connection site.
+   - **One read for each refresh.** Under All, the page reads only `detail=tree`, because the tree holds the whole summary. Under Active, it reads only the summary. A pick of the switch tells the page (`refreshMap`, `mapDetail`). The first read waits until the access read settles, so a kept All never reads the summary first.
+   - **A failed tree.** When the tree read fails, the page makes ONE summary read in its place (`runMapRefresh`). The map draws it with the switch and the note "The whole tree did not load." and "Read again". Each sub-agent note then says the rows did not load. A tick reads the summary only. "Read again", a new choice and a new project try the tree again. Only a fresh load falls back. When a tick fails while a good tree is on screen, the tree stays, and the next tick reads the tree again. The kept choice stays All: the summary stands in, so the member is never trapped. The error view keeps the switch too.
+   - **A new choice.** A new choice of Active or All starts a new read. Until it lands, the last map of the same project stays, with the switch and a small "Loading…" cue. A map of another project never draws.
+   - **The rows that do not draw.** An answer that is not a tree means the rows did not load, and each note says so. A session that the caps cut to no row reads "+N more".
+   - **Fence.** `tests/unit/test_agent_map_r8.py` (`TestTheWholeTree`) and `tests/unit/test_agent_label_fence.py`.
+7. **No bound of 40 cards on the whole map.** Under 60 % zoom, the cards show their names only (`NAMES_ONLY_BELOW`). Only the nodes on screen draw (`onlyRenderVisibleElements`). A minimap shows where the view is. It docks at the bottom left, beside the bar of Fit and Legend, so it never covers the rail. The minimap starts hidden. A button on that bar shows or hides it, and the choice stays for each member (`readMinimap`). With the minimap on, Fit leaves its height free at the bottom. Past 1,500 nodes with all ended sessions open (`WHOLE_NODES_MAX`), done sessions stay folded in the "Ended (N)" pill of AMR-10. The scale group then says "Done folded: over 1,500 nodes".
+8. **Waits.** AMR-9 replaced G1. The whole map keeps the baton lines, the delivery rail and the People station of AMR-9. Each card keeps one baton. A card can have its sub-agent rows open. Then its baton to a station or a People row starts at the right edge of its last row. So no baton crosses the sub-agent column. The rail stands clear of that column, with room for the trunk nodes. It draws no "You" or "A person" wait node. A waiting card keeps its chip.
+9. **Find.** Find opens the path to each match, and dims each node off that path. It removes no node. Fit centres on the matches.
+10. **The phone.** The phone keeps Active or All. Under All, it draws the whole map as an outline list (`components/AgentsOutline.tsx`).
+    - The levels and the chevrons are those of the canvas: person, machine, orchestrator, agent and sub-agent. AMR-20: the machine row shows only with "Group by machine". *Amended by the owner, 2026-11-30 (AMR-20d).* The outline has the same switch at its top. It is on by default, and it reads the one kept choice of the account. A "Machine not named" row shows the hint of §3.12.18 rule 9 as text, because a phone has no hover. The rows come from `outlineRows` in `lib/agentTree.ts`.
+    - AMR-20d: each row stands under the machine of its own host (rule 2). A lane under another machine than its orchestrator reads "of <orchestrator>" (`laneOfWords` in `components/AgentsOutline.tsx`). The desktop List shows the same rows.
+    - The folds are the one `TreeFolds` with `toggleFold`, so a fold on the canvas holds on the phone too. Shift and a tap folds the whole branch. "Collapse all" and "Expand all" sit at the top.
+    - A tap on a person or a machine folds it. A tap on an orchestrator, an agent or a sub-agent row opens the agent in the bottom sheet.
+    - Find opens the path to each match and dims the rest.
+    - An orchestrator's own sub-agents are a count on its row. Its sheet lists them.
+    - The ended fold stays folded on the phone, because the phone has no "Ended (N)" pill.
+    - Under Active, the level view of §3.12.9 does not change.
+    - *Amended by AMR-21 (task 4379), a delegated decision of metorite-78.* The desktop draws the same outline under All when the member picks List (§3.12.22). The phone keeps the outline only, and it shows no "Map | List" switch.
+11. **One pure layout function.** `layoutGraph` places the whole map too, with no layout library (§3.12.4 rule 6). `lib/agentTree.ts` holds the tree, the folds, the rollups, the counts and the find path.
+
+**The ended fold.** The "Ended (N)" pill of AMR-10 applies on the whole map too, and it starts folded. So a done session draws only when the member opens the pill. An idle session of the last 24 hours draws at once.
+
+**The data gaps.**
+
+- Sub-agents draw only when the hooks call `report_subagent` (task 4136).
+- Machines draw only when the claims send `host` and `host_kind` (SW-105). Until then most sessions go under "Machine not named".
+- A sub-agent row has no role. The child run has no role column before SW-59, and the kind of a child waits for SW-115.
+
+#### 3.12.14 Downstream activity on the map (AMR-6, task 4205, 2026-11-29)
+
+**The ask.** The owner wants to see the downstream work of each agent: its sub-agents, an adversarial review, GitHub Actions and the release to production (2026-11-28). §3.12.11 holds the data. This section holds the view. Where it differs from §3.12.13, this section wins.
+
+**The rules.**
+
+1. **The children of a card.** On the whole map, each agent card unfolds to its children: its sub-agents and its jobs. The most urgent come first, in the order of the lens states, then the newest. At most 8 rows show (`DOWN_ROWS_MAX`), then one "+N more" row. "+N" also counts the sub-agents that the caps of the read did not send. The rows stand in the sub-agent column of AMR-7, under the one `u:<id>` fold.
+   - **A sub-agent row** shows its state square, its name and its state. Its title adds the model and the age. A sub-agent has no role field on `main`, so the row shows no role chip.
+   - **A job row** shows its state square, the icon of its kind, its title, its state and a link. The kinds are `github_action`, `ci_local`, `merge_queue`, `review` and `release`. A job has one of five states: queued, running, passed, failed and unknown. A read that is not the tree adds a sixth, open (rule 6). Each state maps to a lens state, so a job row adds no colour.
+   - **The title of a job** (`jobTitle` in `lib/agentDownstream.ts`) is the plain word of its kind: "GitHub Actions", "Local CI", "Merge queue", "Release" or "Review". The own name of the job follows when it has one that is not the kind again: "GitHub Actions · pr-check". A view never draws a raw kind such as `github_action`. The map row, the dock and the phone line use the one title.
+2. **The link.** A job link draws only when it is http or https (`safeLink` in `lib/agentDownstream.ts`). A link with a user name or a password does not draw. It opens in a new tab with `rel="noopener noreferrer"`. A click on the link never opens the row.
+3. **Waits.** A waiting card keeps its wait chip (`cardFact`) and its one AMR-9 baton. With the rows open, the baton starts at the right edge of the last row.
+4. **The foot.** The foot of each card says its children: "2 subagents · 1 working · 1 job running · 1 queued · 1 failed" (`downWords`). A queued job never counts as running. A card whose jobs all ended says "3 jobs". Under Active, the foot reads the SW-116 job counts of the summary, and only the sub-agents unfold.
+   - **Open, not running.** The counts of the summary hold no queued count. When the job rows hold each open job of the counts, the rows split them into running and queued. Else the foot says "2 jobs open", so it never claims too much (`jobTally`).
+   - **The short form.** The chip of the foot shows the job icon and the bare count of the open jobs, with no word. The job count never shrinks, and the sub-agent words cut first. The title of the chip holds the full words.
+5. **The release.** The Flow group of the AMR-10 strip gains the fact "Release". It shows the stage of the newest job of the kind `release` in the tree read. The words are "Release running", "Release queued", "Release failed" and "Release done 21:30". The time is the UTC time of the end of the job. A job that its parent ended first tells no stage, so it does not count. With no such job, and under Active, it reads "Release —". The tree read folds a job that ended more than 1 hour ago (rule 7). So "Release done 21:30" shows for at most 1 hour after the release ends, and then the strip reads "Release —". SW-72 (task 4251) reads the newest release from its release record, outside the fold. The lane wiring that reports the release job is task 4223. The map adds no second strip.
+6. **The dock.** The details of the selected agent list every sub-agent and every job, the folded ones too, from the `session=` read. `session=` says `working` for each open job, and a job that has not started is open too. So the dock reads each open job of `session=` as "Open" (`jobStateOf`). It counts the job as open, never as running. Only a tree row says "Running" or "Queued". An open job of `session=` takes the state of its tree row when the tree holds it (`reconcileJobs`). Then the dock and the map row agree. Under Active, the job stays "Open", and the header says "1 job open". A job that the caps of the tree left out does the same. An ended state of `session=` wins, because it is newer.
+7. **A finished job folds after 1 hour.** A passed, failed or unknown job that ended more than 1 hour ago has no row on the map. A job that is open does not fold. The dock still lists it, and the counts still count it.
+8. **The phone.** The AMR-7 outline gives one line for each child, at most 8, then "+N more". A job line shows its square, its kind icon, its title and its state. A tap opens the sheet, which lists each child and each link.
+
+**The read.** `detail=tree` gives the job rows in `children`, from the same statement as the sub-agent rows (`_MAP_TREE_CHILDREN_SQL`).
+- **Visibility.** A job row is reachable only through a run of `cur`, so through the ONE `seen` text. The read adds no visibility rule and no connection site. A context row of AMR-5b gets no job row.
+- **The fields.** Each row has the keys of `MAP_CHILD_KEYS`. A job adds `job_kind` and `link`, which SW-116 already gives.
+- **The caps.** A job counts in the 50 rows of one session and in the 2,000 nodes. `truncated_counts` gains `jobs`: the job rows that the caps left out.
+- **The fold.** The read gives no row for a job that ended more than `MAP_TREE_JOB_FOLD_S` seconds (1 hour) ago.
+- **The state.** An open job that has not started reads `queued` in the tree read. The plain map and `session=` keep `working`.
+- `detail=summary`, `get_agent_map` and the plain map do not change.
+
+#### 3.12.15 The work path in the details dock (AMR-11, task 4229, 2026-11-29)
+
+**The ask.** Rule 6 of §3.12.12. A click on a card shows the path of its task in the details dock, from the claim to Live. Each step has its time and its link. The handoffs show in the path.
+
+**The rules.**
+
+1. **One path.** The dock draws one path of the picked task, under the task rows. It holds up to ten steps: Claimed, Built, Verified, Reviewed, PR, CI, Merge queue, Merged, Released and Live. After a merge with no queue job, the Merge queue step is left out (rule 2). `workPath` in `lib/agentWorkPath.ts` builds it, and `AgentWorkPath` draws it. Each step shows its time (UTC, as the program strip) and its link when the read gives one.
+2. **What each step reads.** No new store. Claimed reads the run and the session, with the SW-59a role of the session. Built, Verified, Reviewed, CI, Merged, Released and Live read the SW-119 stage of the same name. PR reads the link of the `build` stage, and its number comes from that link. Merge queue reads the `merge` stage before the merge. After the merge, only a `merge_queue` job of `session=` gives the step. The step is done only when that job passed. A failed job draws in the tone `failed`, and any other state draws as not done. So the path never claims a queue that no record shows.
+3. **A claim.** An agent record of a stage is a claim (§3.11.7). The step reads done, with the word of the stage: "claimed" or "claimed failed". The map read gives `record` on each stage: the id of the child run that decides the claim, which `work_stage._claim` picks. The step names the model of that row, or the name of that job. A sub-agent has no SW-59a role, so the step names no role. The client has no classifier of its own.
+4. **The current step.** The `stage` of the run marks one step as current, and only that one. `audit` and `preview` read "not tracked yet", so they are not on the path.
+5. **A stuck step.** A failed stage and a failed claim take the AMR-9 tone `failed`. A run of the task that waits on a person makes the current step `late` after 4 hours and `stuck` after 24 hours. The tones come from `statusAccent.ts` through `agentBaton.ts`.
+6. **No data.** A step with no record reads dim, with no time. A stage that reads "no release record" or "not tracked yet" reads so too. Released and Live read so until SW-72 (task 4251). The path never makes up a time.
+7. **A handoff.** Each SW-118 line of the task stands inline: "Handed from lane-a to lane-b". It stands after the last step whose time is not later than the line. The limit: `_MAP_HANDOFFS_SQL` reads only the newest note of each task (`DISTINCT ON (a.task_id)`), in the last 24 hours. So the path shows at most one handoff, the newest one of the last 24 hours. An older handoff does not show.
+8. **Visibility.** A name comes only from a row of `session=`, through the ONE `seen` text. A stage reads every run of the task. So a reviewer under a run that the viewer cannot see gives the stage and no row, and the step reads "Reviewed" with no name. A giver or a taker that the map does not hold reads "another agent", and a person taker with no address reads "a person". The path adds no visibility rule.
+   - **The record.** `attach_map_stages` keeps a `record` id only when that child is a row of `children` in the same answer, which `seen` gave. Every other id reads null. So a hidden record names no one and leaks no id. A newest hidden reviewer gives no record, and an older visible reviewer does not take its place.
+9. **Text and links.** Each name draws as text. A link draws only when `safeLink` keeps it (http or https), in a new tab with `rel="noopener noreferrer"`.
+10. **The phone.** The dock and the phone sheet share one body. Under `md` the path is a vertical list. From `md` it is one row that wraps, with an arrow between two items.
+
+**The read.** `session=` adds `task_id` to each handoff line (`MAP_SESSION_HANDOFF_KEYS`). The statement groups the lines by task too (`_HANDOFF_BY_TASK`), so each task of a note gives its own line. The giver run is in `seen`, so the viewer sees that task already. The plain map, the summary and the edge keep `MAP_HANDOFF_KEYS`.
+
+**The record of a claim.** The map read gives each stage the key `record` (`MAP_STAGE_ITEM_KEYS`), with the rule of item 8. `get_task` and the MCP tool keep `STAGE_ITEM_KEYS`.
+
+#### 3.12.16 Teams on the Agents map (AMR-8, task 4209, 2026-11-29)
+
+**The ask.** The owner wants to see each kind of agent orchestration on the map (2026-11-28). A reviewer agent works with the developer agent. The map must show how the agents, the sub-agents and the peers group and work together.
+
+§3.12.10 holds the topologies, and §3.12.11 holds the data. This section holds the view. Where it differs from §3.12.13, this section wins.
+
+**The rules.**
+
+1. **A team.** A team is an orchestrator or a judge, its lanes of the same person, and their verifiers and reviewers. It is the group of `buildLensModel`, so the map adds no second grouping. A lane of another person stays under that person. Its line still joins the two. A session with no lane is a team of one when it holds a record. A sub-agent that verifies or reviews makes one too. `teamOf` in `lib/agentTeams.ts` holds the rule.
+2. **The frame.** On the whole map, the cards of a team draw inside ONE rounded frame, behind the cards and the lines. The frame has a chip with the topology name and a count, such as "4 agents · 2 reviewers". The reviewers are the lanes of the role `reviewer` and the sub-agents of the kind `reviews`. The verifiers count the same way. A frame is no node. It holds no line and counts in no bound, and only its chip and its chevron take a press. `layoutGraph` places it (`Graph.frames`).
+3. **The record first.** The chip reads the SW-115 record of the head (`topology` on the session node). With no record, `inferTopology` infers it from the SW-59a roles and the lines, and the chip says "Pipeline (inferred)". The rules, in order: a lane that leads lanes makes Hierarchical when it is an orchestrator, and else Swarm. An orchestrator with two or more lanes that all review makes Debate. A merger and two or more builders make Fan-out. A verifier lane makes Pipeline. One builder and one reviewer make Creator and critic. A builder and a reviewer make Pipeline. Any other team is Orchestrator and workers. A Router reads only from a record.
+   - **No filter changes a team.** The inference reads the whole group, before the station filter, "working now", a topology count and the ended fold. A filter changes only which cards draw.
+4. **The places inside a frame** (`Team.layout`):
+   - Orchestrator and workers, Router, Fan-out and Creator and critic: the head left, the lanes in a column. Fan-out puts the merger last. Creator and critic stand side by side.
+   - Pipeline: the head above, then a row of builder, verifier, reviewer and merger, from left to right. Each line leaves the head from its own point and ends at the top centre of its card.
+   - A row holds at most 3 cards on a line (`ROW_MAX`). More cards wrap to the next line, so the rail stays in its column.
+   - Debate: the sides in a row, with the judge above and centred.
+   - Swarm of three or more: the peers on a ring, the head at the top. `ringSpots` grows the ring until no two cards overlap.
+   - Hierarchical: the column, with a nested frame around each sub-orchestrator under the head and its lanes. A deeper sub-orchestrator stays in the block of its parent.
+   - In a row or a ring, the child rows of a card stand under the card. A ring can be wider than the sub-agent column. Then the rail stands right of it.
+   - The gap between the orchestrator column and the agent column is 94 px on the whole map, so a label fits between two cards.
+5. **The lines.** A line between two cards says its SW-115 kind: "hands off to", "verifies", "reviews" or "merges". A line of the kind `dispatched_by` has no label. In a frame, a lane that another member dispatched draws only the line of that member. The head draws no second line to it.
+   - **The label stands in a free spot** (`placeLabels`). AMR-12 (§3.12.17) changes the first spots. A routed line puts its label on its last run, just behind the head. Then it tries beside that run, clear of the head. Then the gap left of the card, then above or under the card. A spot on a card, a row, a frame head, a head or another label is not free. A line with no free spot draws no label.
+   - **One label for each kind and side** (AMR-12). The lines of one kind into one side of one card draw ONE label with a count, such as "reviews ×4". A label goes on no run of another line when a free spot exists.
+   - A line between two cards of one column goes from the bottom to the top when that route is clear (AMR-12). Else it runs from the left edge to the left edge, through the gap at their left. So it and its label stay clear of the sub-agent rows.
+6. **Roll up a team.** The chevron of the frame is the AMR-7 fold of the orchestrator. It rolls the team into the orchestrator card. That card keeps the place of the frame and says "Pipeline · 3 agents · working". A member that needs the viewer adds "1 needs you". The folds are the one `TreeFolds`. A team of one and a nested frame have no chevron.
+   - **The focus follows the fold.** A fold moves the chevron from the frame to the card, and an unfold moves it back. When a chevron had the focus, the focus moves to the chevron that holds the fold now (`foldHolder`).
+   - **The rollup fits.** The rolled-up card says its rollup on a line of its own, and its title holds the whole text. Under 60 % zoom it takes two large lines (`ROLLUP_FIT.team`), and "(inferred)" stays in the title.
+   - The frame chevron is a tab stop just before its head card. In the minimap, a frame is an outline only.
+7. **Filter by topology.** The scale group of AMR-7 adds a count for each topology, such as "2 pipelines · 1 fan-out" (`topologyFacts`). Its tip says how many the map inferred. A click narrows the map to the teams of that topology, and a second click clears it. The counts read the tree before the filters, so each count stays while a filter is on. A nested sub-team counts no team of its own. No second strip.
+8. **Display only.** The record, the inference and the line kind grant nothing and change no access (D140.2, §3.12.4 rule 2).
+9. **The phone.** In the AMR-7 outline, a team is one level. Its orchestrator row, or the row of a team of one, shows its topology chip. Its lanes follow the order of the frame.
+10. **Active.** The bounded map of Active draws no frame and no line label. It does not change.
+
+**The write.** SW-115 built it. `set_run_plan` (the edge tool and `PUT /projects/agent-runs/{id}/plan`) takes an optional `topology` on the caller's own open run, with the eight values. `tests/unit/test_mcp_edge_run_plan.py` and `test_agent_map_r8.py` fence it. AMR-8 adds no write, no read and no migration. `topology` and `to` on `dispatch_task` are a later row, and `set_run_plan` already sets the topology.
+
+**The data gaps.** A team draws as its kind only when its lanes send `role` (SW-59a, task 4135) and its head records a topology (task 4138). Until then most teams read "Orchestrator and workers (inferred)". A sub-agent gives its kind only on the tree read, so a team of one shows only under All.
+
+#### 3.12.17 The arrows of the Agents map (AMR-12, task 4292, 2026-11-29)
+
+**The ask.** Step 1 measured the arrows of the whole map (task 4292). The head grew with the stroke, so it was 4.4 px at rest and 9.7 px on a lit trunk. A line in one column entered the right edge of its target and crossed a card. Six lines into one card ended at one point. metorite-78 set the design. Where it differs from §3.12.16, this section wins.
+
+**The rules.** `lib/agentLines.ts` holds each rule as a pure function.
+
+1. **One head size.** The head is in flow units (`markerUnits="userSpaceOnUse"`), so the stroke never changes it. The glyph is 14.4 flow units across, about 7 px at the fit zoom of 0.5. It is the same at rest, lit and on a trunk. Lit changes only the stroke and the colour. The head takes the colour of its stroke (`arrowHead`). React Flow makes one marker for each colour, and each has the same size. The old map (`AgentMapView`) uses the same head.
+2. **The trunk.** A baton into a trunk draws no head. The trunk line into the station keeps one head. The trunk stands `TRUNK_GAP` (24) left of the station, so the head has a gap to the count chip. The rail moves to 1568 to keep that room.
+3. **The sides of a line.** On the whole map, `layoutGraph` routes each line between two agent cards. The route has right angles and round turns (offset 24, radius 8). Where the target stands sets the sides (`bearingOf`, `sidesOf`). To the right: right edge to left edge. To the left: left edge to left edge, under the cards. In the same column: bottom to top, or top to bottom when the target is above. A line of a row leaves the bottom of the head. A line to the rail keeps the line of React Flow.
+   - **A tree line** into a card of a team keeps the curve of React Flow. When that curve passes closer than `CLEAR` to another card of the team, the line gets a route too (review D5). A tree line into a stacked column keeps its curve. A route there would change every tree line of the column.
+4. **No crossing, lanes and clearance.** A route crosses no card that it does not join, when a clear route exists. `routeLine` tries one turn first. Then it tries a detour round the cards near the line, and each channel moved by one to three lanes.
+   - **Lanes** (review D2). The lines route one by one, the short ones first. No run lies closer than `LANE` (8) beside a run of another line. Lines that join may share their runs. `closeRuns` is the check.
+   - **Clearance** (review D2). No run comes closer than `CLEAR` (10) to an agent card that the line does not join. The rows of a ring stand 20 units apart, so 10 is the most that fits. Only the first and the last run touch the two cards of the line. `nearBoxes` is the check.
+   - When a line still has a fault, the lines with a fault route first, up to three more times. The try with the fewest faults wins.
+   - The band under the head of a row is 64 units (`ROW_GAP`), so each line that leaves the head has its own lane. A line in one column with no clear route goes left edge to left edge, through the gap. `layoutGraph` computes each route, and the view draws those points. So the test and the screen agree.
+5. **The ends.** Each side of a card has ONE list of slots (review D1). The list holds the lines that leave the side and the lines that enter it. The slots spread from 20 to 80 % of that side. They take the order of the card at the other end. So a line never leaves from the point where a head ends, and the lines do not cross. When the heads would overlap there, the lines of one kind join just before the card. They enter as one line with one head. Six heads of 14.4 units cannot fit in 60 % of a card 82 units tall.
+6. **The labels** (review D3). The lines of one kind into one SIDE of a card draw ONE label with a count. Lines on three sides draw three labels, such as "reviews ×4" at the left and "reviews" at the top. The counts add up to the lines. Joined lines put the label just before the join, or beside the one shared run. Lines with their own ends put it on their runs behind the heads. A label never covers a head (§3.12.16 rule 5).
+7. **The handles (task 4340).** Each node declares its size and its handles (`flowNodeFrame`, `nodeHandles`). React Flow then never drops them when the list of nodes changes. So a line always has its two ends, and Fit counts every node, also the ones off screen.
+
+8. **One routing for every line (AMR-23, task 4782, owner, 2026-12-01).** `routeCards` routes every line of the map.
+   - **Every kind.** A tree line, a dispatch line, a baton, a trunk line and a line to a sub-agent row all route. No line keeps the curve of React Flow.
+   - **The head.** Every line ends in the one head, a tree line too. A baton into a trunk node draws none.
+   - **The end.** A line enters the LEFT side of its card, level, with the head outside the card. A lone end stands on the middle of that side. Ends that share a card spread from 20 to 80 % (rule 5), never at a corner.
+   - **The exception.** A line between two cards of one column enters the top. So does a line of a row or a ring of a team.
+   - **The start.** A line from the root, a person or a machine leaves the right side of that card. The tree lines that leave one node are one bus, so they may share a run.
+   - **No crossing.** A route through a card weighs more than any count of runs beside other lines. A route that runs out of the cards it saw routes again with every box of the map.
+   - **Room.** The gap after the person card is 48, so these lines have room to turn.
+   - **Fences.** `lib/agentActiveMap.test.ts` and `lib/agentLines.test.ts`.
+
+**Not in this slice.** The old map of SW-106 keeps its lines.
+
+#### 3.12.18 No machine level by default (AMR-20, task 4374, 2026-11-29)
+
+**Amended by the owner, 2026-11-30 (AMR-20d, task 4597).** The owner reversed the default, to keep the machine card on the map. Then a member sees which agents run on which machine. The map shows the machine level by default again. Rules 1, 2, 5, 6 and 8 change, and rule 9 is new. The host chip, the machine card, the one count and the routes of AMR-20 and AMR-20c stay, and so does the heading.
+
+**Amended by the owner, 2026-11-30, a second time (task 4597).** Each agent stands under the machine of its own host, not of its orchestrator (§3.12.13 rule 2). A machine node opens its machine card (§3.12.13 rule 4).
+
+**The ask.** The owner asked on 2026-11-29: the device card "Ingenuity" is a card of its own, and each card already names its machine. Can the map skip the device card and show the agents under each person? metorite-78 decided yes, under the owner delegation of 2026-11-27. This section amends §3.12.13 rules 2, 4, 5 and 10.
+
+**Why.** A line of the tree says who started whom, and a machine starts nothing. With the machine level, an orchestrator on Ingenuity held its lanes on metorite-home under the Ingenuity card. So the tree said a false thing. Each card already shows its host chip, so the machine card said the same thing twice and took a whole column of width.
+
+**The rules.**
+
+1. **The default tree.** *Amended by the owner (AMR-20d).* Person, machine, orchestrator, agent and sub-agent. Each agent stands under the machine of its own host (§3.12.13 rule 2). With "Group by machine" off: person, orchestrator, agent and sub-agent, and an agent with no orchestrator hangs from its person. `wholeTree` takes `byMachine`, and the tree has no machine level when it is absent. The view passes the choice of the member, on by default (`DEFAULT_BY_MACHINE` in `lib/agentMapLayout.ts`). `branchesOf` gives the levels under a person. `layoutGraph` stays the one pure layout function.
+2. **The columns.** *Amended by the owner (AMR-20d).* The default draws `TREE_X_BY_MACHINE`. With no machine level, the orchestrator takes the column of the machine. Each column to its right moves left by the same step (`TREE_X`). The gaps stay. The gap before the agents is 94, and the gap before the sub-agents is 32. The rail keeps the room of the trunk nodes. "Group by machine" keeps the columns of AMR-7 (`TREE_X_BY_MACHINE`). The AMR-12 routes and clearances are relative to the cards, so they do not change.
+   - **A lane with no orchestrator** stays in the agent column. Its line from the person takes a route when it would pass behind a card (review P2-2).
+   - **A tree line that crosses a node.** A tree line can start at the root, a person or a machine. When its curve crosses a node that it does not join, `layoutGraph` routes it with `routeLine`. The line from the root to a context card is one example.
+   - **A dispatch line from a context card** always takes a route, clear of every card.
+   - **The fence** draws each tree line and each dispatch line as the view does. It finds no crossing with the machine level, the default, and with "Group by machine" off (`agentTree.test.ts`). AMR-20d adds the fleets of the verify rig. They hold lanes on other hosts, a lane with no host under a named orchestrator, teams across hosts and 52 agents. A route that runs out of the box of its two cards routes again, with the cards that it passes.
+3. **The host chip is the machine.** Each map card shows the kind icon and the host (`machineChip` in `lib/agentTree.ts`). A card with no host shows "Machine not named". The chip key is the key of the host name (`hostNameKey`, AMR-20c). Each chip keeps its own capitals, kind icon and source. On the map, the chip is a button. Its click opens the machine card in the details dock, and never the card under it. No card lights while the dock shows a machine.
+   - **The chip keeps its whole text** while the row has room (review P2-1). It takes the width of its text, up to 75 % of the row, and the work line beside it gives way first.
+4. **The machine card.** It shows what the map read gives. These are the host, the kind and the source. AMR-20c: one card holds each session of one host name. It reads "checked" only when all of them are checked (§3.12.13 rule 3). It also shows the count of agents on the machine and its live sessions. Its Health row reads "Not reported".
+5. **Group by machine.** *Amended by the owner (AMR-20d).* A switch beside "Collapse all" and "Expand all", under All only, ON by default. With it on, the map draws the machine level of AMR-7. The choice stays for each account in `localStorage`, under the scope `<email>|<orgId>`. `readByMachine` and `writeByMachine` in `lib/agentMapLayout.ts` keep it, as Map or List is kept (§3.12.20). With no kept choice it is on. A kept OFF wins. A sign-out clears it (`clearMapLayouts`). The canvas, the List and the phone outline read the one choice. Until AMR-20d, the view kept no choice of it. A machine fold stays in the kept folds, so it holds when the switch goes off and on again (`treeFoldIds`).
+6. **"N machines".** *Amended by the owner (AMR-20d).* A click on the machine count opens the map to the machine level (`openToLevel`). Each machine folds, and the levels above it open. With the switch on, the default, the click only folds. With the switch off, the click turns it on. The account keeps that choice.
+7. **The counts.** *Amended by AMR-20c (task 4418), a delegated decision of metorite-78, 2026-11-30.* The person rollup and the machine count of the strip use the one rule of §3.12.13 rule 3 (`machineCount`). The phone outline row says the same.
+   - **The Health line, in each view.** A machine with no live session has no fact (AMR-10). The line names at most four machines (`MACHINES_MAX`), the most live first, then by name. One host name has one fact.
+   - **Under All** the machines are those of the sessions of "N machines". "+N" stands for each counted machine that the line does not name: the quiet ones, and the live ones after the fourth. So the named machines and "+N" add up to the count. The tip of "+N" lists the hidden names.
+   - **No live machine.** When no counted machine is live, the one fact reads "+4 quiet", with the same tip.
+   - **Agents with no machine named** read "Machine not named 2 live", as on the cards and the group node. Under All the fact comes after "+N". It counts in neither the four nor the count, and it shows only with a live session.
+   - **Under Active** the strip has no machine count. The line reads the live sessions of the People choice, as in AMR-10. The agents with no machine named stand among the machines there, in the place that "Not reported" had. The phone line under Active reads the same. The Now group and the orchestrator fact read the People choice under both.
+   - **A long machine name in the Health line** is cut to 24 letters and "…" (`stripMachineName`). Its tip holds the whole name, and the fact never wraps. The Health line stays short, because it names at most four machines.
+8. **The phone.** *Amended by the owner (AMR-20d).* The outline has the machine row by default. The same switch sits at the top of the outline, beside the total, with the same kept choice.
+9. **"Machine not named" says how to fix it** (AMR-20d). A run with no host goes under one "Machine not named" node for its person. The node, its machine card and its outline row show one hint (`noMachineHint` in `lib/agentTree.ts`). The hint reads: "These agents sent no machine name." Then: "To fix it, each agent sends its machine name as host when it calls claim_task." For one agent it reads: "This agent sent no machine name." Then: "To fix it, the agent sends its machine name as host when it calls claim_task." Each machine node is 84 tall (`GRAPH_H.machine`), and its name wraps to two lines. So "Machine not named" and a long host such as "metorite-home" read whole at Fit. The MCP takes `host` on `claim_task` and `start_agent_run` today. The schemas are `_CLAIM_INPUT` in `agent_edge/tools.py` and `ClaimIn` in the gateway. The node has it as its tip and at the end of its spoken label. The host chip of a card with no host has it in its tip. The machine card in the dock and the outline row show it as text. So a phone shows it with no hover. The server fix is task 4594 (MCP-HOST), built elsewhere.
+
+**What waits.**
+
+- **The machine state on the chip.** The map read gives no heartbeat, quota or disk field for a machine. SW-77a writes the machine record, and its read `GET /agent-machines` is SW-77b (task 4289). That read is built and dark (PR 3099), and the map does not call it yet. So the chip shows no warning tone yet. When MCAP-2 lands, the chip shows offline, near its quota or low on disk in the warning tone of `statusAccent.ts`.
+- **The heartbeat card.** The machine card of SW-110 (task 3631) is not built. AMR-20 draws a small machine card from the map read in its place. SW-110 replaces its Health row with memory, load, sessions and the time of the last report. §3.12.19 (MCAP-2) plans the hover card and the Machines panel that read this record.
+
+**AMR-20c and the Machines panel (MCAP-3, §3.12.19).** The two use the same fold of a name: a trim and a lower case (`hostNameKey` and `hostLabelMatches`). Both write "Machine not named" (`NO_MACHINE_WORD`). Two counts stay different on purpose, and an open question waits for metorite-78:
+
+- "Machines (N)" of the panel counts machine records, one for each connection. The strip counts the distinct host names of the sessions on the map. So two members with one host name give 2 rows in the panel and "1 machine" on the strip.
+- A row of the panel lights the agents of its member on its label (`sessionsOfMachine`). The machine card of the dock holds each session of the name, of every member (`machineSessions`).
+
+**Fence.** `lib/agentTree.test.ts` (`AMR-20: no machine level with Group by machine off`), `lib/agentMapLayout.test.ts` (AMR-20d, the kept choice), `components/AgentLensesLayout.test.ts`, `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` (`the host chip is the machine`) and `components/AgentLenses.test.ts`. AMR-20c: `lib/agentTree.test.ts` and `components/AgentLenses.test.ts` (the `AMR-20c` blocks).
+
+#### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
+
+**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-2, MCAP-4 and MCAP-5 wait for a build.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
+
+**The ask.** The owner wrote in chat on 2026-11-30, at about 09:30 UTC:
+
+> "On the agent graph, it might be useful to also show all the machines on which the swarm of agents is running, so that we get some understanding of how much capacity is available in those machines in terms of RAM or CPU usage. This doesn't need to be within the graph itself, but possibly some sort of sidebar that we can activate, where we can see all the hardware machines that are running all the agents across the different people and see its capacity. Ensure it fits nicely into the existing UI/UX system for the agent graph. Possibly, we can hover over the pill that shows the hardware on which the agent is running in the agent graph, and it pops out how much CPU and RAM is used on that particular machine. And then we have some sort of sidebar view that shows all of the various machines and their capacity. ... Primarily, I'm thinking from a perspective of knowing which hardware has excess capacity so that I can have the orchestrator run more agents on that particular hardware."
+
+He then asked to plan the build, and to put all tasks on Metorite. The answer to "where is there room?" is one number for each machine: **room for N more agents**.
+
+**Why, and the gaps.**
+
+1. **No machine reports yet.** SW-77a and SW-77b are on main, and both are dark behind `AGENT_BOX_HEALTH_ORGS`. No box sends a report. The runner of SW-78 is not built.
+2. **The record cannot show "% used".** It holds `mem_free_mb` and `load_1m`. It holds no total RAM, no CPU count, no CPU percent and no disk busy figure.
+3. **The account quota often limits the lanes before the hardware does.** The box hit its weekly limit on 2026-11-15 and on 2026-11-28. So the number must name the limit that binds.
+4. **The map shows only a name.** The host chip of AMR-20 (`MachineChip`) shows the kind icon and the host label. Its code says that it has no machine state, and that the state waits for SW-77b.
+
+**The rules.**
+
+1. **One channel (SW-77).** The reporter calls the MCP tool `report_box_health` and nothing else. The read stays in `box_health.py` (`GET /agent-machines`, and the MCP tool `list_agent_machines`). The slices add no second table, route or file.
+2. **Numbers only.** A report holds numbers, closed words and one label. It holds no process list, no command line, no file name and no user name.
+3. **Display data.** The map treats each value as untrusted display data of the box. A value that the box does not know is null. The map shows "Not reported" for it, and never zero.
+4. **The match of a run to a machine.** A run carries `agent_host`, the label that a session sends when it claims (for example "VJ PC" or "metorite-home"). The map matches a run to a machine record of the same organization and the same member. The two labels must be equal after a trim and a case fold. ONE TS function in `lib/agentTree.ts` does the match (`trim().toLowerCase()` on both sides), with a unit test. This match is display data. It grants no access, and it changes no visibility. A run with no match shows the chip as today, with no machine state.
+5. **Visibility is the rule of SW-77b.** A member sees the machines of the member's own connections. A holder of `data:org:read` sees all machines of the organization. The flag `AGENT_BOX_HEALTH_ORGS` gates every part. With the flag off, the read answers 404. The Machines button does not show, and the chip has no hover card.
+6. **The advisor stays an advisor (D237.5).** "Room for N" starts nothing and moves nothing.
+
+**MCAP-1: the capacity fields and the reporter (task 4489, HIGH).**
+
+**Files.** The migration, `box_health.py`, `agent_oauth.py` and `apps/services/agent_edge/agent_edge/tools.py`, plus the reporter and its install helpers. `capacity_advice.py` does not change in MCAP-1. MCAP-4 owns it, and MCAP-4 gives its `Machine` input the new fields. The edge file holds the input schema of `report_box_health` and `_MACHINE_SCHEMA` with `machine()`. Those pin their keys, so a new field drops without a change there.
+
+One expand-only migration (R6) adds nullable columns to `agent_box_health`. The CHECKs on the live table use `NOT VALID` and then `VALIDATE`, or a guarded add. The builder takes the migration number at build time, and the merge check re-checks it (R1). This spec picks no number. The columns and their bounds:
+
+| Column | Type and bound | Meaning |
+|---|---|---|
+| `mem_total_mb` | int, 0 to `BOX_MB_MAX` | Total RAM |
+| `mem_free_min_15m_mb` | int, 0 to `BOX_MB_MAX` | The lowest free RAM in the last 15 minutes |
+| `cpu_count` | int, 1 to 1024 | Logical CPUs |
+| `cpu_pct` | real, 0 to 100 | The mean CPU use over 1 minute |
+| `cpu_pct_peak_15m` | real, 0 to 100 | The highest `cpu_pct` in the last 15 minutes |
+| `disk_total_mb` | int, 0 to `BOX_MB_MAX` | Total disk of the main volume |
+| `disk_busy_pct` | real, 0 to 100 | The busiest disk over 1 minute, best effort |
+| `os` | closed list: `linux`, `windows`, `macos` | The operating system |
+| `host_label` | text, at most 60 characters, no control character and no format character | The display label of the machine |
+| `reporter_version` | text, at most 20 characters, no control character and no format character | The version of the script |
+
+`report_box_health` accepts the new fields with these bounds. The old fields and their bounds do not change. `GET /agent-machines` and `list_agent_machines` return the new fields.
+
+MCAP-4 adds two optional fields to the read contract: `room_for` (int or null) and `room_limit` (one of `ram`, `cpu`, `disk`, `quota`, `offline` or `not_reported`). MCAP-4 adds them to the gateway read AND to the edge schema (`_MACHINE_SCHEMA` and `machine()`), because the edge pins its keys. Until MCAP-4 lands, the read does not hold them. The `account_note` stays out of the read, as SW-77b says.
+
+A field that the OS cannot give is sent as null, and the server accepts null for each new field. The pydantic model, the closed lists and the control-character rule live in `box_health.py` and `agent_oauth.py`, as the bounds of SW-77a do.
+
+**The reporter.** One Python script: `scripts/machine_health_report.py`.
+
+- **Collect.** It uses `psutil`. On Linux it falls back to `/proc` if `psutil` is not installed. A pure function `collect()` returns the dict that the script sends, so a test can read it.
+- **The env file.** On Linux and macOS it is `~/.config/metorite/machine-health.env`. On Windows it is `%APPDATA%\Metorite\machine-health.env`. It holds `METORITE_MCP_URL`, `METORITE_BOX_TOKEN` and `MACHINE_LABEL`.
+- **Token rule 1.** On POSIX, the script refuses to run when the file mode is wider than 600. It never runs a chmod in silence. A unit test proves it.
+- **Token rule 2.** On Windows, the file lives under `%APPDATA%\Metorite` with an ACL that names only the user. A unit test with a mocked path checks this.
+- **Token rule 3.** No log line, exception text or `--debug` output holds the token. A test with `caplog` and `capsys` proves it.
+- **Token rule 4 (transport).** The script POSTs a JSON-RPC `tools/call` of `report_box_health` to `METORITE_MCP_URL`, with a bearer header and a timeout of 10 seconds. It never retries more than once a minute.
+- **The peaks.** It keeps a 15-minute ring buffer in memory, or in a small state file, for `mem_free_min_15m_mb` and `cpu_pct_peak_15m`.
+- **What leaves the machine.** Only the numbers, the closed words and the label. The script sends no process list, no command line, no file name and no user name.
+- **The install helpers.** MCAP-1 writes three text files. They are a systemd user unit and timer, a Windows scheduled task, and a launchd plist. The Windows task is XML or a `schtasks` command that runs every minute. A unit test proves that they hold no token, no path to a token value and no `--token` argument. MCAP-1 never runs them. MCAP-5 runs them, because an install on a live machine is an owner act. The helpers prompt for `MACHINE_LABEL`.
+- **The label.** `host_label` comes from `MACHINE_LABEL` in the env file. If it is absent, the reporter uses the system host name only when that name holds no `\`, `/` or `@`. Otherwise it uses the closed OS word (`linux`, `windows` or `macos`). The match of rule 4 reads it.
+- **The one-channel rule.** The reporter and its helpers never name `agent_box_health`. The fence `test_one_channel_writes_the_machine_record` scans `scripts/` too, and the MCAP-1 PR adds the new migration to its allowed set, which the test finds by content.
+- **The hostile fixture.** A test of `collect()` gets a hostile process list and a path. It proves that only numbers and closed words come out.
+
+**MCAP-1 as built (task 4489, 2026-11-30, fix round the same day).** The build differs from the text above, or adds to it, in these points.
+
+The record and the read:
+
+- The migration is 572, booked on the box ledger. The branch took 551, then 558, then 561, then 567, and other merges took each number first (R1).
+- The three percent columns are `NUMERIC(5, 2)`, not `REAL`. A `REAL` column reads 12.3 back as 12.300000190734863. `load_1m` is `NUMERIC` too.
+- `host_label` and `reporter_version` hold 1 or more characters. An empty label cannot match a run, because `agent_host` holds 1 to 60 characters.
+- The label and the version refuse a format character (Unicode Cf) and a control character (Cc). A bidi override such as U+202E, or a zero-width character, could make one label look like another on the map. `agent_oauth.box_text_refused` holds the rule for the route and the edge run. The edge schema pattern holds the part of the rule in the Basic Multilingual Plane. The CHECK `agent_box_health_labels` holds the whole rule too, NUL aside, which a text value cannot hold. Each source file writes these characters as escapes, never raw, so no bidi character hides in the code (Trojan Source).
+- MCAP-1 adds no `room_for` and no `room_limit`. MCAP-4 adds them to the gateway read and to the edge schema.
+- `capacity_advice.py` does not change. MCAP-4 owns it.
+
+The reporter:
+
+- It tries at most once in each minute of the clock, also after a failure. A gap of 60 seconds would skip a report when the timer starts a little early.
+- `sessions` counts the processes named `claude` or `claude.exe`. The Claude desktop app does not count: a process under its install folder, a macOS process named `Claude` and an Electron child stay out. An Electron child has an argument that starts with `--type=`. The same text inside a prompt does not make a session a child. The names, paths and command lines stay on the machine. With no process list, `sessions` is null, never zero (rule 3).
+- Without `psutil`, Windows and macOS send no memory, no CPU use and no sessions. One WARNING line then names the install command. Linux reads `/proc` and needs no `psutil`.
+- It adds `--dry-run` (`-n`), which prints the report and sends nothing. It adds `--log-file`, for the Windows task, because `pyw.exe` has no console.
+- The URL must be `https`, or `http` to `localhost`, `127.0.0.1` or `::1`. A local URL uses no proxy, so an `http_proxy` never reads the bearer. An `https` URL keeps the proxy of the system, which sees only a TLS tunnel.
+- It refuses each redirect, and it keeps the TLS checks of the default context.
+- The reporter redacts an error answer of the server first, and then cuts it to 200 characters. So a token that crosses the cut leaves no piece.
+- A watchdog ends the whole run after 45 seconds, DNS included.
+- It reads the env file as UTF-8, with or without a BOM. A UTF-16 file gets the line "Save machine-health.env as UTF-8."
+- The state file has mode 600 in a folder of mode 700. It goes in with a unique temp name and an atomic replace.
+- The Windows ACL check refuses an ACL that names SYSTEM or the administrators. MCAP-5 runs `icacls "%APPDATA%\Metorite" /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:(OI)(CI)F"` before it writes the env file.
+
+The install helpers:
+
+- They are static files, so they cannot prompt. Each header holds the step that sets `MACHINE_LABEL`, and MCAP-5 does the step.
+- The headers of the Windows task and the launchd plist install `psutil`. They then run the dry run once and check that `mem_total_mb`, `cpu_pct` and `sessions` show. An XML comment cannot hold two hyphens in a row, so those steps use `PIP_USER=1` and `-n`.
+- The Windows task has a time trigger that repeats each minute, and it is not hidden. Its principal holds the placeholder `METORITE_CURRENT_USER`, and the register step replaces it with the domain and the name of the user. The task passes `--log-file`.
+- The systemd unit sets `UMask=0077`. Its header makes the env file under `umask 077`, never with a write and then a chmod.
+- The launchd plist passes `--log-file "$HOME/Library/Logs/Metorite/machine-health.log"`, so the script cuts its log at 1 MB. The agent sends stdout and stderr to `machine-health-crash.log`, which only a crash fills. A plist value cannot use a tilde, so the install step replaces the placeholder `METORITE_HOME`.
+- The launchd agent runs `/usr/bin/python3`. The install step, the dry-run step and the WARNING text of the reporter name that same Python. A `python3` first on PATH (python.org, Homebrew, pyenv or uv) is another Python, and psutil would go into it.
+
+**MCAP-2: the hover card on the host chip (task 4398, AMR-20b).**
+
+The task folds in SW-110b (task 3933). It reuses the hook `useAgentMachines` of MCAP-3. The chip is `MachineChip` in `AgentSessionCard.tsx`.
+
+1. **The open.** A hover or a keyboard focus on the chip opens a hover card. On a phone, a tap opens it. The card uses `AnchoredPanel` (`components/ui/AnchoredPanel.tsx`). `OverflowTip` uses the same anchor. The hide rules are the same: leave, press, scroll and Escape. A click on the chip still opens the machine card in the details dock (AMR-20 rule 3). The card adds no second popover component.
+2. **The rows.**
+   - CPU percent, with the peak in 15 minutes.
+   - RAM used of total, with the percent.
+   - Disk busy.
+   - Quota (`quota_state`).
+   - Agents (`sessions`).
+   - The last report ("1 min ago"), or "Offline since" and the time. The word `offline` is the rule of SW-77b: no report for 3 minutes.
+   - "Room for N more agents", with the limit in words, for example "(limited by RAM)".
+3. **A missing field** reads "Not reported".
+4. **The tone.** The chip takes the warning tone of `statusAccent.ts` in four cases. The machine is offline. The quota is near or out. The disk is busy at 80 percent or more. Free RAM is under the reserve of MCAP-4. The rule lives in ONE place: `machineTone()` in `lib/agentTree.ts`. MCAP-3 builds it, and the bars reuse its thresholds. It adds no new colour.
+5. **The dock.** The Health row of the machine card in the details dock (§3.12.15) shows the same rows. It no longer reads "Not reported".
+
+**MCAP-3: the Machines panel (task 4490).**
+
+1. **The button.** A button "Machines (n)" sits in the header of the Agents map, beside "Group by machine" in `AgentLenses.tsx`. It opens a side panel. The panel uses the details dock (`Modal` with `placement="end"`, as `AgentMapView` opens it). It adds no new shell seam, because the shell is one seam (D87 to D89). Under the title it reads: "Your machines. An admin sees every machine in the organization." So a member does not read an empty panel as "no machines". The slice also updates the stale comment of `MachineChip` in `AgentSessionCard.tsx`.
+
+   **The read path.** One Next.js proxy route, `src/app/api/agent-machines/route.ts`. It follows `src/app/api/projects/[...path]/route.ts` (`requireIdentity`, `gatewayHeaders`, `gatewayFetch`). One hook, `src/app/projects/lib/useAgentMachines.ts`, calls it. A 404 means the flag is off. It hides the Machines button and the chip card with no error. Any other failure shows the calm failure line of the map.
+2. **One row for each machine.** The row shows the label, the owner (the member name) and three thin bars (CPU, RAM, disk busy). It also shows a quota chip, the agent count and "room for N".
+3. **The order.** Rows sort by room for N, most first, then by label. Offline machines go to the end. They read muted, with "offline 12 min".
+4. **A row click** lights the agents of that machine on the canvas. The row sets the existing machine selection of the dock (`machineSelection` in `AgentDetails.tsx`). The selection uses `machineSessions` (`lib/agentTree.ts`) to find the agents. `selectionNodeId` today lights no node for a machine (AMR-20 review P3). MCAP-3 changes it to light the nodes of those agents, and only while the Machines panel shows that machine. The change is small and has a test.
+5. **The phone.** The panel is a bottom sheet. This is the phone pattern of the map: the bottom sheet of the shared `Modal`.
+6. **The tones.** A bar takes the warning tone at 70 percent or more, and the critical tone at 90 percent or more. The warning tone is `bg-warning` and `text-warning` (`accentForHue("amber")` in `src/lib/statusAccent.ts`). The critical tone is `bg-destructive` and `text-destructive` (`accentForHue("red")`). The slice adds no colour. It reuses the thresholds of `machineTone()`.
+7. **Room for N.** The row shows `room_for` and `room_limit` from the read. It copies no formula. While the fields are absent, the row reads "Not reported". These rows sort after the rows with a number, then by label.
+8. **SW-81.** MCAP-3 replaces the Machines tab of SW-81. The SW-81 row carries a pointer to this section.
+
+**MCAP-4: room for N (task 4491).**
+
+One pure function in `packages/acb_common/acb_common/capacity_advice.py`. It does no I/O and reads no clock. It takes one machine record and returns N and the limit that binds.
+
+MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with the edge schema in `tools.py`). The read returns `room_for` and `room_limit` from this one function, computed on the server, once. No client code copies the formula. N is the smallest of these:
+
+| Limit | Formula | Reason word |
+|---|---|---|
+| RAM | `floor(((mem_free_min_15m_mb, else mem_free_mb) - reserve) / lane_mb)` | `ram` |
+| CPU | `floor(cpu_count * 0.8 - load_1m)`, one core for each lane | `cpu` |
+| Disk | 0 when `disk_busy_pct` is 80 or more | `disk` |
+| Quota | 0 when `quota_state` is `near_limit` or `limited` | `quota` |
+| Offline | 0 when the machine is offline | `offline` |
+
+- **`lane_mb`** is 2048. It is the lane that builds and runs unit tests. It is an **ESTIMATE** (`docs/dev_capacity.md` §3).
+- **The reserve** is the larger of 2048 MB and 10 percent of `mem_total_mb`.
+- **One core for each lane** is an **ESTIMATE**. A later measure replaces both estimates, and each estimate is one named constant.
+- **A null input.** A limit with a null input does not count. If no limit has an input, N is null and the reason is `not_reported`.
+- **Offline.** The value of an offline machine is unknown. N is 0, and the reason is `offline`.
+- **N is never below 0.**
+- **SF-12.** Rule 4 of `software_factory.md` §6.2 is "Ready work waits, and a machine is idle". It names the machine with the largest N in the AMR-18 chip (task 4301, PR 3114). The advisor still starts nothing (D237.5). The `Machine` input of the module gains the new fields. The old rule keeps its meaning.
+- **The quota words.** The code uses `near_limit` and `limited` (`BOX_QUOTA_STATES`). The words "near" and "out" in this section mean those two values.
+
+**MCAP-5: the rollout (task 4492, OWNER-GATE).**
+
+1. The owner mints a `box:runner` token for metorite-home and for VJ PC. SW-77a makes this an owner act.
+2. The owner flips `AGENT_BOX_HEALTH_ORGS` for the Hathi Labs organization (`enforcement-flip`). The flag reloads with no restart (`docs/flag_reload.md`).
+3. An agent installs the reporter on each machine. It proves one row for each machine, and it proves "offline" after 3 minutes with the timer stopped.
+4. The machines of Ishaan come after his OK.
+
+**Demo (task 4493, D211).** The owner opens the Agents map on production, hovers the VJ PC chip, opens Machines, and sees which machine has room.
+
+**Non-goals.**
+
+- No automatic start or move of agents (D237.5).
+- No process data and no data for each process.
+- No second channel beside SW-77.
+- No history chart beyond the 15-minute peak.
+
+**The slices.**
+
+| Slice | Task | Tier | Gate | Rung | Demo | Depends on | Done when | Fence |
+|---|---|---|---|---|---|---|---|---|
+| MCAP-1 | 4489 | HIGH | AGENT-SAFE, dark | M4 | 4493 | SW-77a, SW-77b | The ten columns exist. The write accepts them and null. The read returns them. The reporter sends numbers only | `tests/unit/test_agent_box_health_r8.py` (extended), `tests/unit/test_machine_health_report.py` (new) |
+| MCAP-3 | 4490 | STANDARD UI | AGENT-SAFE, D145 preview | M4 | 4493 | MCAP-1 | The panel lists the machines in order. A row click lights its agents. The phone shows a bottom sheet | vitest in `AgentLenses.test.ts` and `agentTree.test.ts`, visual review |
+| MCAP-2 | 4398 | STANDARD UI | AGENT-SAFE, D145 preview | M4 | 4493 | MCAP-3 | The hover card shows the rows. A missing field reads "Not reported". The chip tone follows the rule | vitest in `AgentMapNodes.test.ts`, visual review |
+| MCAP-4 | 4491 | STANDARD | AGENT-SAFE | M4 | 4493 | MCAP-1 | N and the reason are right for each limit. The read returns `room_for` and `room_limit` | `tests/unit/test_capacity_advice.py` (extended), `test_agent_box_health_r8.py` |
+| MCAP-5 | 4492 | LOW | OWNER-GATE | M4 | 4493 | MCAP-1 | One row for each machine on production, and "offline" after 3 minutes | The evidence in a task comment |
+| Demo | 4493 | LOW | AGENT-SAFE | M4 | 4493 | MCAP-2, MCAP-3, MCAP-4, MCAP-5 | The demo above | The owner |
+
+MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` and `room_limit` to the gateway read and to the edge schema. MCAP-3 and MCAP-2 never run in two lanes at once, because they share `AgentLenses.tsx`, `AgentDetails.tsx`, `AgentSessionCard.tsx` and `agentTree.ts`. MCAP-3 goes first. MCAP-4 lands after MCAP-1, because it reads the capacity fields of MCAP-1 and adds two keys to the same read.
+
+**Fences.**
+
+- **MCAP-1.** R8 tests in `tests/unit/test_agent_box_health_r8.py`: the bounds, the own-organization rule, the round trip of the new fields, and null. A unit test of `collect()` shows that no process name and no path leave the machine. The edge tests `test_agent_box_health_r8.py::test_the_edge_refuses_the_same_values_first` and `::test_the_edge_keeps_each_value_in_its_shape` cover the edge schema. The one-channel fence is `test_one_channel_writes_the_machine_record`. The migration test finds its file by content (R1).
+- **MCAP-2 and MCAP-3.** Vitest, and a visual review at 1440, 1024 and 390 pixels, in dark and in light, with compact density and a changed accent.
+- **MCAP-4.** A pure unit test of each limit and of the reason.
+
+**Verify commands.**
+
+- **MCAP-1.** Run `bash scripts/dev_db.sh` first, because the R8 tests skip without a database. Then run `uv run pytest tests/unit/test_agent_box_health_r8.py tests/unit/test_machine_health_report.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_tenant_coverage.py tests/unit/test_agent_box_token_store.py tests/unit/test_mcp_edge_readonly.py -q`. Then run `ruff check`, `ruff format --check` and `mypy` on the touched modules, and `uv run python scripts/affected_tests.py --run`.
+- **MCAP-4.** `uv run pytest tests/unit/test_capacity_advice.py tests/unit/test_agent_box_health_r8.py -q`.
+- **MCAP-2 and MCAP-3.** `cd workbench/control_plane && npx tsc --noEmit`. Then run the named vitest files and `npx vitest run src/app/projects`. Then do the visual review.
+
+**The rung.** Rung M4, the rung of SW-77 and SW-110, with the demo above (D211). Build MCAP-1 first, then MCAP-3 and MCAP-4, then MCAP-2.
+
+**What waits.** The runner of SW-78 will send the same report later. The reporter of MCAP-1 then goes away, and the record does not change.
+
+#### 3.12.20 A machine that ran out of Claude capacity (LIMIT-1, task 4680, 2026-12-01)
+
+**Status: LIMIT-1a and LIMIT-1b are MERGED and dark (2026-12-01, migration 580), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1c is BUILT and waits for its merge. No machine runs the new keeper or reporter yet.** MCAP-1 (PR 3192, task 4489) is merged. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
+
+**The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
+
+> "when we hit session limits, on any of the agents or any of the boxes online, is it possible to have Metorite's agent graph show up an error or something like that (which will intimate me and give me clarity about which VPS or which PC has run out of API credits or run out of coding subscription)? So that I can then look into it and fix it."
+
+**The rules.**
+
+1. **One channel (SW-77).** The state travels in the body of `report_box_health`. No new tool, table, route or write path.
+2. **Two kinds.** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
+3. **No secret leaves the machine.** The state holds the kind, the times, the lane names and a masked account such as `a***@example.com`. It holds no raw address, no token and no error text.
+4. **A paused run is derived.** A read computes it from the machine record. The owner brief asks for the stranded reason `usage_limit` or `credits_out`, and the wire field `paused_limit` carries that reason. It is never a row in `pm_agent_run_strands`, which keeps its one writer and its two reasons. So a recovery clears it at the next report.
+5. **The match** is rule 4 of §3.12.19. The organization and the member are the same. `agent_host` equals `host_label` after a trim and a case fold. The `agent_label` equals one of the lanes of the limit after the same trim and fold. Only open runs (`in_progress`, `awaiting`) match.
+   - One SQL helper holds the server match: `limit_pause.limit_match_sql`. The runs wire, the map, the sweep and the bell all use it. The TS match of MCAP rule 4 stays the host-chip match, and it never reads lanes. A shared list of label pairs in both tests holds the same trim and fold.
+   - The two names come from one place. A session notice sends `METORITE_HOST` of `~/.config/metorite/machine.env` as `host`. The reporter uses the same value when `MACHINE_LABEL` is absent. `scripts/home_server/lanes/lane-rules.md` tells a lane to send that `host` and its lane name as `agent_label`.
+6. **A stale state shows nothing.** The paused match and the machine read show a limit only when `limits_at` is at most 30 minutes old. An absent `limits` field means unknown. It changes nothing and it sends no bell.
+7. **Display only.** No gate, holder rule, lease, visibility helper or session key reads the paused state. The one exception is the sweep skip of rule 8. A viewer who sees a run of a member learns that the member's machine hit a limit.
+8. **One bell, never two.** The sweep of SW-10a skips the `agent_quiet` miss of a paused run. So it sends no `agent_quiet` bell for that run. An `answer_unread` miss of that run still goes. The skip holds only while the limit is young. A lane that dies at a limit reports the same limit for ever. Decision of 2026-12-01 (VERIFY FAIL F1):
+   - The start of a limit is the earliest of the `since` of the box, the `seen_at` of the server and now. The server writes `seen_at` when it first stores a kind, and it keeps it while the kind stays. So a bad or future `since` cannot stretch the skip.
+   - With `resets_at`, the sweep skips the run while now is before the later of `resets_at` + 2 hours and the start + 24 hours. With no `resets_at`, it skips the run while now is before the start + 24 hours.
+   - The skip never goes past the start + 8 days. After that, the normal `agent_quiet` path runs.
+   - The `paused_limit` display does not change.
+9. **Dark.** `AGENT_LIMIT_ALERTS_ORGS` (default empty) gates the limit state, the paused field, the sweep skip and the notification. `AGENT_BOX_HEALTH_ORGS` still gates the whole route. The flag goes in `flag_registry.py` with the flag fences.
+
+**LIMIT-1a: detect (task 4702, box side).**
+
+- `scripts/home_server/lane_keeper.py` names a new cause `credits`. It reads an API error record whose text says that the credit balance is too low, or that the account reached its API usage limits. The check runs before the `usage` check.
+- A `credits` lane gets no wake for 60 minutes after its last transcript write. An account change still wakes it, as it wakes a `usage` lane.
+- A throttle of the server (`apiErrorIsTransient`, or its text) is a `network` stop and never a limit.
+- With no listed lane the keeper writes no state file, so the pause of the keeper never reads as a recovery.
+- A pure function `limit_of(tail)` reads the last assistant record of a transcript tail. A limit error there gives the kind, the time and the reset time. A later user record does not clear it. A later good assistant record clears it. So a wake alone is never a recovery.
+- Each pass writes `~/lanes/limit-state.json` with an atomic replace. The shape is `{"version": 1, "updated_at", "limits": [{"kind", "since", "resets_at", "account_masked", "lanes"}]}`. An empty `limits` list means no limit.
+- `since` and `account_masked` keep the values of the pass that opened the kind. So an account switch does not rename an open incident.
+- Only the lanes of `keeper-lanes.txt` count. A lane that leaves the list leaves the file.
+- The slice also adds the local patch of this box to the repository (task 4578). The patch holds `KEEPER_LANE_PREFIXES` (default `lane-,gcp-`), the live-process rank and `--disallowedTools EnterWorktree`. Without it, an install from the repository drops the `gcp-` lanes.
+- The slice installs nothing on a machine.
+
+**LIMIT-1b: report (task 4703, a write path and tenancy). Starts on MCAP-1 and merges after it.**
+
+- `scripts/machine_health_report.py` reads the state file (`MACHINE_LIMIT_STATE`, default `~/lanes/limit-state.json`). It adds `limits` to the report. A file that is absent, damaged or older than 30 minutes adds no field. An open limit also sets `quota_state` to `limited`, which MCAP-4 reads. The limit flag does not mask `quota_state`, because it is a true MCAP value. The script sends the lane names, so "What leaves the machine" of MCAP-1 adds them. The host label is `MACHINE_LABEL`, else `METORITE_HOST` of `machine.env`, else the MCAP-1 fallback.
+- The edge schema of `report_box_health` and `BoxHealthIn` take `limits`, with these bounds. Any other key or value gets 422.
+  - At most 2 items, each with a distinct kind.
+  - At most 32 lanes of at most 40 characters. Each lane follows the character rule of `host_label`.
+  - `since` and `resets_at` are times, and `resets_at` can be null.
+  - `account_masked` is one character, then `***@`, then a domain, or null.
+- One expand-only migration (R6) adds three nullable columns to `agent_box_health`. The builder takes the number at build time (R1).
+  - `limits` (JSONB).
+  - `limits_at` (timestamptz).
+  - `limits_notified` (JSONB): a map from each kind that sent a bell to its `since`.
+- A report with `limits` stores it and sets `limits_at`. A report without it keeps all three. While the flag does not hold the org, each write sets the three columns to NULL.
+- The slice changes `scripts/home_server/lanes/lane-rules.md`, so a lane sends the notice `host` and its lane name as `agent_label`.
+- The slice changes `tests/unit/test_agent_label_fence.py` so that it accepts the one match statement.
+- The runs wire, the map session node and `GET /agent-machines` carry the state. A run reads `paused_limit` (`usage_limit`, `credits_out` or null). A machine reads `limits`. With the flag off, each field is absent or null. The MCP read `list_agent_machines` returns `limits` too.
+- **The write order.** The write inserts the row with `ON CONFLICT DO NOTHING`, locks it with `SELECT ... FOR UPDATE`, compares, and then updates. So two first reports cannot both send a bell. The write and the bell are one transaction.
+- **One bell for each incident.** An incident is a kind with its `since`. An open kind is due when `limits_notified` does not hold the same `since` for it. The recipients are the member of the box and the admins from `gateway.provider_alerts.recipients(org)`. That helper opens its own sessions, so the route calls it before the write that locks the row. The route calls it only when a bell may be due. The actor is `agent:box-health`, so no recipient drops out as the actor. The bell uses `notifications.notify` and the kind `nudge`. The text names the machine and the masked account.
+- **The task of the bell.** The matched open runs go newest first. Each recipient gets the bell on the first of these tasks that the recipient can see. A recipient who can see none gets no bell, and the log holds the count. The kind and its `since` go into `limits_notified` only when at least one recipient got it. So a later report sends a bell that found no run.
+- **The recovery.** A kind in `limits_notified` that a new `limits` list lacks sends one "back" bell to the same recipients, and leaves `limits_notified`. Its task comes from the newest run of the old lanes, open or ended in the last 24 hours.
+
+**LIMIT-1b as built (task 4703, 2026-12-01).** The build adds these points to the text above.
+
+- The migration is 580, booked on the box ledger. MCAP-1 took 572, and main then passed 573 with 575. Its CHECK `agent_box_health_limits` holds an array of at most 2 items and an object.
+- `agent_oauth.limit_alerts_allowed` is the one reader of the flag. Only the gateway reads it.
+- The wire fields for LIMIT-1c:
+  - A run of the runs wire reads `paused_limit`: `usage_limit`, `credits_out` or null. The key is there only while the flag holds the org.
+  - A session node of the map (`shape=map`) reads `paused_limit` with the same words. It is the word of the newest open run of the node, the run that gives the machine. The key comes after the keys of `MAP_SESSION_KEYS`, only while the flag holds the org. The summary (`detail=summary`), the tree (`detail=tree`) and the session read (`session=`) carry the same key. A node with no open run reads null.
+  - A machine of `GET /agent-machines` reads `limits` only while the flag holds the org: null, or a list of `{kind, since, resets_at, account_masked, lanes}`. A time is an ISO time in UTC. A list older than 30 minutes reads null. With the flag off, the key is absent. `list_agent_machines` gives the same list, with the masked account and each lane as untrusted text, and omits the key in the same way.
+- When both kinds match one run, `credits_out` wins.
+- The match refuses an empty name on each side, as `hostLabelMatches` does. `tests/fixtures/agent_label_pairs.json` holds the shared pairs. The Python R8 test reads them. The TS test of `hostLabelMatches` does not read them yet, so LIMIT-1c adds that half.
+- The write runs the upsert of MCAP-1 first. The upsert locks the row, and `SELECT ... FOR UPDATE` then states the lock and reads the row again. A read before the upsert would send two bells (mutation N3 of the R8 test).
+- A fault of `provider_alerts.recipients` sends no bell and keeps `limits_notified`, so a later report tries again.
+- The route reads `limits_notified` with no lock to decide if it needs the recipients. A parallel report can change it after that read. So a write with no recipients keeps each kind in `limits_notified`, also a kind that leaves. The key `held_lanes` of `limits_notified` keeps the lanes of such a kind. A later report then sends its "back" bell to the tasks of those lanes.
+- Each stored item also holds `seen_at`, the server time of rule 8. The machine read and `list_agent_machines` never show it.
+- A lane name with `@` gets 422 at the route and at the edge, and the reporter drops it (`agent_oauth.BOX_LIMIT_LANE_REFUSED`).
+- The route asks for the recipients only when a bell may be due (`box_health.bells_due`). That is a kind that is new, gone or has a new `since`, or a kind that waits on its "back" bell. The read has no lock, and the locked write still decides each bell. A repeat report asks zero times (review P2 a).
+- Some times near the edge of the calendar have no UTC time, such as `0001-01-01T00:00:00+01:00`. Such a time gets 422 at the route and a tool error at the edge (`agent_oauth.box_limit_time`). The reporter drops its item, or the file for `updated_at`. A state file that nests too deep for the parser adds no field. The report still goes (review P2 c).
+- The session notice of `.claude/hooks/machine-notice.mjs` cuts a control character out of `METORITE_HOST`. The reporter reads the name the same way, so the two names are equal.
+
+**LIMIT-1c: show (task 4704, UI).**
+
+- The Machines panel row (`MachinesPanel.tsx`) and the machine node of the map (`AgentMapView.tsx`) show a red badge. It reads "Claude limit reached, resets 09:30" or "API credits out". It names the masked account. With no reset time it reads "Claude limit reached". The reset time shows in the local time of the viewer.
+- A paused run shows "Paused: limit" on its session card (`AgentSessionCard.tsx`) and on its map node. Each colour comes from `statusAccent.ts`.
+- With no field from the server, the surface shows no badge and no chip.
+
+**LIMIT-1c as built (task 4704, 2026-12-01).** The build adds these points to the text above.
+
+- `MachineLimit.tsx` draws the badge for the panel and for both maps. On a node card the words wrap, so the reset time is never cut.
+- The chip also shows in the outline, the phone cards, the details, the node sheet and the run panel. A card with the chip shows no role chip, so its foot fits.
+- A machine node takes the limits of the records that match a session on its own host (`sessionsOfMachine`). With "Group by machine" on the whole map, a lane on another host hangs under its orchestrator. The limit of that host then shows in the Machines panel and on the paused lane only.
+- The machine read repeats each 60 seconds while the tab shows. It repeats only after a read with a `limits` key on a row, or while a map answer holds the `paused_limit` key. A failed read drops each limit.
+- The SW-103 map reads the machines only when a session has the `paused_limit` key. With the flag off, the page sends no extra request.
+- **Accepted.** Two members with one host label share one node of the SW-103 map, and its badge can name both accounts.
+- The summary, tree and session reads of the map send `paused_limit` (the LIMIT-1b fix of 2026-12-01), so the lens map shows the chip too.
+
+**Done when.** On a local stack on aroh-dev-1, a test lane with a fixture usage error shows the badge and the "Paused: limit" run within 10 minutes. The owner gets exactly one notification. A recovery clears the badge and the chip, and sends one "back".
+
+**The slices.**
+
+| Slice | Task | Tier | Gate | Rung | Demo | Depends on | Done when | Fence |
+|---|---|---|---|---|---|---|---|---|
+| LIMIT-1a | 4702 | STANDARD | AGENT-SAFE | M4 | LIMIT-D | none | The state file shows both kinds, keeps `since`, clears on a good reply, and never holds a raw address | `tests/unit/test_lane_keeper.py` |
+| LIMIT-1b | 4703 | HIGH | AGENT-SAFE, dark | M4 | LIMIT-D | LIMIT-1a, MCAP-1 | The bounds refuse bad input. The paused field is right for two organizations and two members. One bell for each incident, also on the owner's own box and under two concurrent first reports | `tests/unit/test_agent_limit_alerts_r8.py` (new, R8), `test_agent_box_health_r8.py`, `test_machine_health_report.py`, `test_agent_run_sweep_r8.py` |
+| LIMIT-1c | 4704 | STANDARD UI | AGENT-SAFE, dark | M4 | LIMIT-D | LIMIT-1b wire | The badge and the chip show the words above, and nothing shows with no field | `MachinesPanel.test.ts`, `AgentMapNodes.test.ts`, captures at 1440 light and dark and on a phone |
+| LIMIT-D | 4712, with MCAP-5 | LOW | OWNER-GATE | M4 | itself | 1a, 1b, 1c, MCAP-5 | The owner sees the badge on production | The evidence in a task comment |
+
+**Verify commands.**
+
+- **LIMIT-1a.** `uv run pytest tests/unit/test_lane_keeper.py -q`, then `ruff check` and `ruff format --check` on the two files.
+- **LIMIT-1b.** Run `bash scripts/dev_db.sh` first, because the R8 tests skip without a database. Then run `uv run pytest tests/unit/test_agent_limit_alerts_r8.py tests/unit/test_agent_box_health_r8.py tests/unit/test_machine_health_report.py tests/unit/test_agent_run_sweep_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_tenant_coverage.py -q`.
+- **LIMIT-1c.** `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects`, then the visual review.
+
+**Production (owner acts).** The owner mints a `box:runner` token for each machine, installs the keeper and the reporter timer (MCAP-5, task 4492), and flips `AGENT_BOX_HEALTH_ORGS` and `AGENT_LIMIT_ALERTS_ORGS`.
+
+**Non-goals.** An interactive session of a PC (a follow-up: a Claude Code Stop hook). A Claude Hub alarm (HUB-2, task 4587). A switch of accounts. A message outside Metorite.
+
+#### 3.12.21 The Idle work view (IDLE-6, task 4221, 2026-11-30)
+
+**Status.** The owner accepted the seven decisions on 2026-12-01 (task 4221,
+answer 7e7947a7), and IDLE-6b is its own slice. IDLE-6b, the sender, is
+BUILT (task 4496). It sends nothing until the owner mints a `box:runner`
+token for the box. IDLE-6c, the half of the pill, is BUILT (task 4497).
+
+IDLE-6d, the My Day card, is BUILT (task 4498, 2026-12-02). It is dark
+behind `AGENT_BOX_HEALTH_ORGS` and `MY_DAY_PROVIDERS`. The gateway sums M
+from the read `list_agent_machines` (`box_health.idle_would`). The card opens
+Projects, because no link opens the Agents map directly.
+
+**What it is.** The owner sees how much idle work the machines hold, without
+a second store. The view adds two things:
+- The half "Idle work (M)" of the toolbar pill on the Agents map, beside
+  "Ended (N)" (§3.12.12, AMR-10).
+- One My Day card, "Idle work", in the "Needs you" group.
+
+**The data.** The machine record of SW-77 (§5.11) is the one channel. The
+column `idle_counts` of `agent_box_health` (migration 539) holds a pair
+`{did, would}` for each key of `BOX_IDLE_KEYS` in `acb_auth/agent_oauth.py`:
+S1 to S7 and UNKNOWN. The read `GET /agent-machines` (`list_agent_machines`,
+SW-77b) returns it. On `main` today, nothing sends the counts, so each row
+reads `idle_counts: {}`. IDLE-6b adds the sender.
+
+**The decisions (recommended).**
+1. **M** is the sum of `would` over S1 to S7 and UNKNOWN. It reads only
+   the rows that are not `offline`. `did` is work that is already done, so it
+   does not count. The lines RESCUE, LBB-3 and REAPER of `scripts/idle_work.py`
+   have no key, and they do not count.
+2. **Who sees it.** The read decides. A member sees the counts of the boxes
+   of their own connections. A holder of `data:org:read` sees every box of
+   the organization. The view adds no second rule.
+3. **No count, no half.** The read can answer 404 (the flag is off), or be
+   empty, or hold only offline rows. Then the pill draws no "Idle work" half,
+   and My Day draws no card. The view never shows "0".
+4. **A click.** The item detail stays in the report on the box (the IDLE-6
+   row of §7b.11.6 of `engineering_practice.md`). So the half of the pill is
+   not a button. The card has one act: it opens the Agents map.
+5. **The flag.** No new flag. The pill needs `AGENT_LENSES_ORGS` and the read
+   on (`AGENT_BOX_HEALTH_ORGS`). The card needs the source in
+   `MY_DAY_PROVIDERS` and `box_health_allowed(org)`. Each slice merges on
+   green, and the owner preview gates the flip (D218).
+6. **The PC.** A person's PC has no box token, so it sends no record. Its
+   idle work stays in its own report. That is a non-goal of IDLE-6.
+7. **The card kind** is `idle_work`. Its reach class is `brief`, so it never
+   interrupts. `agent_questions` interrupts, because a person must answer it.
+   Idle work waits for a person and needs no answer now.
+
+**Non-goals.** No list of items in the UI. No second table, read or route.
+No count from a machine with no box token. No change to the fold rule of
+AMR-10.
+
+**The slices.**
+
+| Slice | What | Tier | Gate | Rung | Done when |
+|---|---|---|---|---|---|
+| IDLE-6a (task 4221) | This section, the status line of §7b.11 of `engineering_practice.md`, and the board rows | docs | AGENT-SAFE | M4 | metorite-78 approves the PR |
+| IDLE-6b (task 4496) | The sender. `scripts/home_server/box_health.sh` counts the lines of the report of `scripts/idle_work.py` for each state, as `would` or `did` (column 4 of the report). It calls the MCP tool `report_box_health` through the `/mcp` edge with its own box token. That token holds `box:runner` alone, because a mint with any other scope gets 422. It lives in its own file, read as `scripts/metorite_box_headers.sh` reads the token file of `scripts/box_connect.sh`. The slice changes the header of `box_health.sh`, which says today that it reads only | HIGH (box token, deploy path) | AGENT-SAFE to build. The mint of a `box:runner` token on a live box is an owner act (SW-77a) | M4 | A test maps each state of the report to its key of `BOX_IDLE_KEYS`, and RESCUE, LBB-3 and REAPER lines to no key. A test sends the record to a fake edge and reads the bearer from the file. The one-channel structural test of SW-77a stays green. No token reaches a log, the TSV or a file of the repo |
+| IDLE-6c (task 4497) | The half "Idle work (M)" of the pill. A proxy route `src/app/api/agent-machines/route.ts` beside `api/agent-access`, a typed read hook in `src/app/projects/lib/agentMachines.ts`, the sum in `lib/agentScale.ts`, and the half beside `endedPillText` in `AgentLenses.tsx` | STANDARD, client only | AGENT-SAFE. The flip is `enforcement-flip` after the owner preview | M4 | A vitest holds each case: M from the rows that are not offline, no half on a 404, on an empty read and on an all-offline read, and never "0". The visual review at four widths |
+| IDLE-6d (task 4498) | The My Day card. A gated provider and the kind `idle_work` in `routes/shell/feed.py`, as `agent_questions` is. One row in `feed_rank.BASE` (`routes/shell/feed_rank.py`), below `agent_questions`. One row in `gateway/reach/classes.py`, class `brief`. The label in `FEED_KIND_LABELS` of `src/lib/shell/feed.ts`, and its place in `src/lib/chatPlacement.ts`. `prefs.MAX_KINDS` goes from 32 to 33 | STANDARD, shared seam | AGENT-SAFE. The flip is `enforcement-flip` after the owner preview | M4 | With `MY_DAY_PROVIDERS` holding `idle_work` and the org in `AGENT_BOX_HEALTH_ORGS`, a reader with M > 0 gets one card. With the flag off, the source is `SourceAbsent`. `MAX_KINDS` is 33. The golden fixture is byte-equal for an org without the source. An R8 test with two orgs shows no count of org B. The class is `brief` |
+
+IDLE-6c and IDLE-6d wait for IDLE-6b, because without the sender a demo on
+production shows nothing. They can show locally with a seeded
+`agent_box_health` row through `scripts/dev_up.sh`.
+
+**Verify with.**
+
+```
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run \
+  src/app/projects/components/AgentLenses.test.ts src/app/projects/lib/agentScale.test.ts \
+  src/lib/shell/feed.test.ts
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -p no:cacheprovider tests/unit/test_shell_feed.py \
+  tests/unit/test_feed_fold_fingerprint.py tests/unit/test_feed_agent_questions.py \
+  tests/unit/test_my_day_prefs.py tests/unit/test_feed_rank.py tests/unit/test_reach_plan.py \
+  tests/unit/test_agent_box_health_r8.py tests/unit/test_idle_work.py tests/unit/test_heavy_sh.py
+```
+
+#### 3.12.22 One of each in the project toolbar (AMR-21, task 4379, 2026-11-30)
+
+**The ask.** The owner wrote this question on 2026-11-29, with two captures. The words are as the owner wrote them:
+
+```text
+Needs attention shows up twice. You can also remove the other agents option view right? since the agent graph anyway shows agents at work and can be viewed as a list as well? though currently I cant see the rolluppable list view we made earlier in the agents graph view.
+```
+
+The owner asked a question, and gave no order. metorite-78 decided the details, under the owner delegation of 2026-11-27. This section amends §3.12.13 rule 10.
+
+**The rules.**
+
+1. **One Needs attention.** HDR-1 (PR 3090) made the toolbar tab the one door (`data-attention-toggle`). It carries the count, and the page presses it while the lens is open. The project header draws no count chip. The phone has one door too: the count above the board (`data-attention-open`). AMR-21 adds the tests of the phone.
+2. **One Agents.** Since HDR-1, this is true wherever the Agents tab shows. There, the lens button of Agents at work leaves the toolbar (HDR-Q1). AMR-21 changes nothing in that rule. Where the Agents tab does not show, the button stays. So a member of an organization with `AGENTS_VIEW_ORGS` and without `AGENT_MAP_ORGS` keeps an agents view.
+3. **Map | List.** Under All, the desktop toolbar has a second switch beside Active and All. It is the shared `ModeSwitch`. Map draws the canvas. List draws the whole map as the outline (`AgentsOutline`).
+4. **List is under All only.** The outline draws the tree of All, and Active draws a summary that has no outline. So under Active the switch does not show, and the summary map draws. The kept choice comes back when the member picks All again.
+5. **One toolbar row.** The switch adds no row. AMR-21b (task 4744) keeps the row to one row with the Machines button on (`AGENT_BOX_HEALTH_ORGS`). This holds at 1920, 1600, 1440 and 1024, with or without the question pager. It holds with the dock or the Machines panel open too.
+    - **"Group by machine" in the toolbar.** The switch sits in the row only from 80 rem of toolbar, where its label shows. Below 80 rem it sits in the "View options" menu as a checked item (`AgentToolbarMore.tsx`, the shared `ContextMenu`). A bare toggle with no label would say nothing. The menu item is on by default (AMR-20d) and changes the one kept choice of the account (`pickByMachine`).
+    - **"Collapse all" and "Expand all".** They sit in the row from 56 rem, as icons with a title and an aria-label. Below 56 rem they sit in the same menu too. So the menu button shows below 80 rem. It holds only the switch from 56 to 80 rem, and all three below 56 rem.
+    - **People.** The select keeps 7 rem below 46 rem, so "Everyone" shows whole.
+    - Map and List, the folds, "Machines" and "Needs you" show their icons only below 80 rem. The other words hide below 46 rem. People and the row buttons take less room there.
+    - Find takes the room that is left, and never less than 3 rem (it was 4 rem before the review of AMR-21b). Each control that can show its icon alone has a tip. The cue "Loading…" takes room only while a new choice loads.
+    - Not covered: the pill "Ended (N)" and the pager together at 1024, and at 1440 with the panel open. The pager with the panel open at 1280.
+6. **The same tree.** List takes THE tree of the canvas (`wholeTree`) and its folds (`TreeFolds`). Find, "Group by machine", the scale group, the station filter and the ended pill apply to it too. A fold that hides the open session closes its details.
+7. **The same details.** A click on a row opens the same details dock as a click on its node. A person row opens the person, as on the canvas (§3.12.13 rule 4). AMR-20d: a machine row opens its machine card. The chevron folds. The outline selects the row of the open node. The host chip of a card (§3.12.18) stays on the canvas.
+8. **The row in view.** On the desktop List, a jump and a new Find scroll their row to the middle of the list. A jump is the `focus` of the canvas: "Waits on people", a link of the dock or "Needs you". The Agents view keeps what scrolled, so each jump scrolls once only while the view lives. No jump comes back after Map and back, Active and All, a cleared Find, or a fold and an unfold. A Find scrolls again only when its text changes. A plain click and the refresh of each 30 s move nothing.
+9. **The toolbar holds the tools.** Under List, the outline draws no Find, "Collapse all", "Expand all" or "Group by machine" of its own. Fit, zoom, the legend and the minimap belong to the canvas, so they do not show.
+10. **A sensible width.** The rows of the desktop list are at most 48 rem wide (`max-w-3xl`). The scroll area stays full width.
+11. **Kept for each account.** The choice stays in `localStorage` under `cc-agents-map-layout:<email>|<orgId>`, the member scope of `chatScope` (`lib/agentMapLayout.ts`). The shell keys its own copies by the same scope. A sign-out clears the key. Map is the default.
+12. **The phone.** The phone keeps the outline under All and its own tools, and it shows no "Map | List" switch. A tap on a person or a machine folds it (§3.12.13 rule 10). The phone outline keeps its behaviour. Its rows only get the one focus ring of the product.
+
+**What the lens of Agents at work shows, and where the Agents map shows it.** The lens reads `GET /projects/agents/overview`, one row for each agent of three sources: built-in, org and outside. The map reads the same route with `shape=map`. Its cards come only from the runs of outside agents (`pm_agent_runs`). A built-in or an org agent runs in `agent_run`, so it gets no card.
+
+HDR-1 hides the lens button wherever the map is on. There, the state and the recent runs (AGA-9) of a built-in or an org agent have no screen in Projects.
+
+| The lens shows | The Agents map |
+|---|---|
+| A row for each built-in or org agent | No card. No screen in Projects where the map is on |
+| A row for each outside agent: the name | A card for each session, with its name |
+| The label, such as "shared by Metorite" | Not shown |
+| The job of the agent | Not shown. The card shows the task of its run |
+| The state: working, idle or waiting on a person | The state of the session on the card, and Active or All. Outside agents only |
+| The last error, with its next step | The Failed state on the card, and the run panel of the task in the details dock. The next step is not shown |
+| The last run: when, and its outcome | "Last event" in the details dock, and the state of the run. Outside agents only |
+| The count of runs | "Quiet runs" and the task list in the details dock. No total of runs |
+| "Recent runs" (AGA-9): the last 40 runs, with outcome, start, run time, task and error | The task list of a session in the details dock. No run time and no outcome list. None for a built-in or an org agent |
+| The SW-103 map (the Map side of the lens) | The Agents canvas draws SW-103 when `AGENT_LENSES_ORGS` is off |
+| Every agent of the organization | Only the sessions of the project subtree |
+
+**What waits.** Each gap of the table is not in this slice. These are the built-in and org agents, the label, the job, the next step of an error, and a run time and outcome list. A later slice decides where each gap goes.
+
+**A known gap.** The phone list does not scroll to a Find match, because its Find box sits inside the scroll area.
+
+**With the Machines panel (MCAP-3, §3.12.19).** The "Machines (N)" button follows rule 5. Below 80 rem it shows its icon and its count. Its name and tip keep the word. Under List, a machine row of the panel selects the rows of its agents, as it lights their cards on the canvas. The List does not dim the other rows.
+
+AMR-21b (task 4744) sets three limits for a pick under List.
+
+- **Scroll.** The List scrolls to the first selected row, with `block: "nearest"`. It uses no motion when the member asks for less motion.
+- **Folded branch.** A selected agent inside a folded branch does not open its branch, and the saved folds stay as they are. The folded row that holds the agent takes the marker of a selected row. Its count reads "N selected" before the rollup.
+- **One selection.** A row click under List with the panel open selects that row only. The panel keeps its pressed row. One set of rows shows as selected at a time.
+
+**Open question for metorite-78.** Must the lens button go where the Agents tab does not show, too? Today HDR-Q1 keeps it there, and it is then the only agents view of that member. AMR-21 does not decide it.
+
+**Fence.** `components/AgentLensesLayout.test.ts`, `lib/agentMapLayout.test.ts`, the AMR-21 tests in `components/compactChrome.test.ts`, and the toolbar test of `components/AgentLenses.test.ts`.
 
 ### 3.13 What other apps do: agent-autoloop (SW-0d, task 2506)
 
@@ -1161,6 +2146,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 - **Scope.** A run with `stranded` set draws in the warning tone with "no word since 14:31". It offers Release to a person who may end the run. The data comes from the `stranded` field of the run wire.
 - **Done when.** A vitest maps a stranded run to its look in light and dark. `visual-review` passes.
 - **Fence.** `agentCardLook.test.ts`.
+- **Status.** Built in the client, 2026-11-12. `agentCardLook` maps a strand to the warning edge. `strandedLine` writes the line. The run panel shows it on its own row, with the existing Release at the end. 1045d (PR 2746) sends the task row field `agent_stranded`. Captures at 1440 px and 390 px exist, dark and light, with compact (2026-11-27). The `visual-review` verdict is open.
 - **Risk.** STANDARD. **Gate.** AGENT-SAFE. **Depends on.** 1045a. Real data needs SW-10b.
 
 #### 1054 · A verb for the nudge in the Projects bell
@@ -1233,7 +2219,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 
 #### SW-31 · Agent guidance
 
-- **Status.** **SW-31a and SW-31b are built, dark**, behind `AGENT_GUIDANCE_ORGS`. SW-31a is the backend and the MCP return. SW-31b is the Settings → Agents screen at `/settings/agents`. It waits for the D145 owner preview before the merge. The chat tool is SW-31c (task 1531).
+- **Status.** **SW-31a and SW-31b are built, dark**, behind `AGENT_GUIDANCE_ORGS`. SW-31a is the backend and the MCP return. SW-31b is the Settings → Agents screen at `/settings/agents`. It waits for the D145 owner preview before the merge. **SW-31c (task 1531, the chat tools) is built, dark, 2026-12-01, not merged.**
 - **Split.** SW-31a: items 1, 3, 4 and 5 below, the routes `/agent-guidance`, and the flag. SW-31b: item 2, the Settings → Agents screen at the new route `/settings/agents`.
 - **Gate for SW-31b.** D145 owner preview. It is a new route and a new screen, so the owner approves the preview before the merge.
 - **Scope.**
@@ -1259,6 +2245,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
   - **Dark.** A 404 with the detail "Not Found" draws "Agent guidance is not turned on for this organization". A hidden project gets its own words.
   - **The BFF.** `api/agent-guidance/route.ts` (POST) and `api/agent-guidance/history/route.ts` (GET) forward through `proxyToGateway`. The POST answers 422 for a `project_id` that is not a project id or null. The pure decisions are in `guidance.ts`, and `guidance.test.ts` holds them.
   - **Parity.** `chat_parity.py` holds the save and the history read as P-8 debt, and SW-31c pays it. The settings ceiling went from 26 to 28.
+- **As built (SW-31c).** The tools are in `acb_skills/guidance_tools.py`, in the dark pack `settings` of PAR-5. The brief named `projects-bulk`, but two more tools there break the cap of 110 tools in a measured turn. `agent_guidance` reads the blocks nearest first, for a task or for a project, or the versions of one scope. `set_agent_guidance` shows one card that names the scope and shows the whole text. A held chat drops it. Fence: `tests/unit/test_guidance_chat_tools.py`.
 
 #### SW-32 · A plan on each run
 
@@ -1379,6 +2366,12 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 
 #### SW-25 · Affects notes between tasks
 
+**Status: BUILT 2026-11-11, not merged (branch `mt-bedc23fc-affects-notes`, task 859).** Fix round 1 landed on 2026-11-12. Migration 554 widens the CHECK and adds `note` and `note_read_at`. The gateway takes `note` on `POST /projects/tasks/{id}/links`. A note holds 500 characters. `affects` needs one, and `blocks` and `duplicates` refuse one.
+
+`GET /projects/affects-notes` lists the unread notes on the tasks that the signed session holds. It lists a note only when the caller sees both tasks. The edge sends no task id, because the gateway finds the held tasks from the session. `my_work` lists a note as the reason `note_from_task`, with a `notes` field. A failed read puts `notes_failed` in the answer.
+
+The note stays until the session that holds the task reads it with `get_task_context` (a read with `mark_read=true`). The read of another agent marks nothing, and so does the read of a person. A person on the target task gets the bell, as a comment gives it (the kind `comment`, so no new bell kind). The panel lists "Affected by" and "Affects". The feature has no flag.
+
 - **Scope.** As task 859. The link type `affects`, with a short note (widen the CHECK of `pm_task_links`, expand only). `add_task_link` takes `affects` and `relates_to` with a `note`. `my_work` gains the reason `note_from_task`, once per note. A person holder gets the bell. The task panel lists "Affects" and "Affected by".
 - **Done when.** Agent A links its task to task B as `affects`. Agent B sees the note on its next `my_work`, once. R8: a link to a task that the caller cannot see is refused, and the answer never shows that the task exists.
 - **Fence.** A new R8 suite for the link and the visibility.
@@ -1437,10 +2430,157 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 
 #### SW-18 · A person accepts agent work before it is done
 
-- **Scope.** As task 349. A project setting "Agent work needs review", default off, with an optional default reviewer. When it is on, an agent's move to done lands in the review lane, and the task records the reviewer. Approve moves it to done and closes the run. Request changes needs a comment, and it queues the agent. Only the named reviewer or a project lead decides.
-- **Done when.** With the setting on, `set_task_status(done)` from an agent lands in review. Approve marks it done. Request changes queues the agent.
-- **Fence.** R8 route tests, and an edge test for the redirected status.
-- **Risk.** HIGH (a write authority rule). **Gate.** AGENT-SAFE.
+- **Scope.** As task 349. A project setting "Agent work needs review", default off, with an optional default reviewer. With the setting on, an agent's move to done lands in the review lane, and the task records the reviewer. A person approves it, or asks for changes. On the approve route, only the named reviewer or a project lead decides. A person who can write the task also decides by a move by hand (SW-18a, "Who decides").
+- **Split.** SW-18a builds the setting, the redirect and Approve. SW-18b builds Request changes. SW-18c builds the chat tool, its card and the bell of the reviewer.
+- **Risk.** HIGH (a write authority rule, a migration). **Gate.** AGENT-SAFE to build dark. OWNER-GATE `enforcement-flip` to turn on.
+
+#### SW-18a · The setting, the redirect and Approve
+
+- **Status.** Built (task 349), dark, 2026-11-11. Reworked onto the policy store of SW-94, 2026-11-27. Review fix round done, 2026-11-30: a tier row of a review key gets 422, and the note of no review lane reaches the agent. Second fix round, 2026-11-30: the review lane takes the word-start rule of RA-3. A wait starts only on a task that is still in the review lane. Merged, 2026-11-30, as `e43b41b69a` (PR 2094), with migration 553 (`553_pm_agent_review.sql`). Two gates keep it dark: `AGENT_REVIEW_ENABLED`, default off, and `AGENT_POLICY_ORGS`, which does not name the org by default.
+- **Storage (owner, 2026-11-26, answer ccb7f5ed).** The policy store of SW-94, not project columns. The owner chose columns on 2026-11-11, then chose the store on 2026-11-26. Two keys of the SW-94 `REGISTRY` hold the setting. `review_required` (bool, default false) says that agent work needs review. `review_reviewer` (kind `member_or_null`, default null) names the default reviewer as an email in lower case, and null means a lead. Both keys are task keys, and neither takes a risk tier yet. `pm_tasks` has no `risk_tier`, so `policy_for` reads only `any` rows of a task. So the store refuses a tier row of either key (422). SW-91 turns the tiers on when it adds the column. A lead of the project or of an ancestor writes a project row, and an org admin writes any row (`POST /agent-policies`). Migration `553_pm_agent_review.sql` (408 at build, then 512), expand only, adds only the state of a wait: `pm_tasks.agent_reviewer` and `pm_tasks.agent_review_requested_at`. It adds no column to `pm_projects`.
+- **Who is an agent.** A signed outside agent: a request whose `UserContext.agent` is set. A person, and the chat that acts for a person, are never redirected.
+- **The review lane.** The first status of category `in_progress` in the task's own status set, in lane order, with a word of its name that starts with "review". Case does not count. "In review", "Code review" and "Needs review" match. "Preview" does not. It is the word-start rule of RA-3 (`analytics_waiting.review_lane_sql`), and `core.pick_lane` of `release_task` holds the same rule. The MCP routine already uses this convention (`agent_edge/prompts.py`). With no such status the setting does nothing. The agent's done goes to done, and the answer says why.
+- **Which setting counts.** `agent_policies.policy_for(db, task, "review_required")`, the one reader. It reads the task's project, then each parent, then the organization, then the default, on the one tree walk of SW-31a. So a parent's row reaches a child project, and an org row reaches every project. A nearer row wins, so a project row can turn it off below a parent that turns it on. While `AGENT_POLICY_ORGS` does not name the org, the store reads no row and gives false.
+- **The default reviewer.** `policy_for(db, task, "review_reviewer")`. The store checks only the shape of the email. The redirect records the reviewer only when that member can open the task's project. Otherwise it records no reviewer, and a lead decides.
+- **A cancelled task.** The gateway redirects an agent's move of a cancelled task to done into review too. A done task stays done, so a repeated done never opens it again.
+- **The redirect.** It runs in the gateway, at each door that a signed agent can reach to set a status:
+  1. `PATCH /projects/tasks/{id}`, which serves `set_task_status`, `update_task` and `update_tasks`.
+  2. `POST /projects/tasks/{id}/check-result`. A pass of an agent then answers `not_closed: waiting_review`.
+  3. `POST /projects/tasks/move` and its preview. A move of work OUT of a project where `review_required` holds is a person's act. A signed agent gets 403 for it, for the named tasks and for each carried subtask. It also gets 403 for a task that waits for review. And it gets 403 for a landing in done where `review_required` holds.
+- **The wait.** The redirect starts the wait and records the default reviewer. The write matches only a task that is still in the review lane with no wait. So an approve that commits while an agent's second done runs leaves the task done with no wait, and the answer then holds no `agent_review`. A second done keeps the first wait. Any other status move ends the wait in `core.apply_status_transition`, the one seam of a move. So Mark done, the bulk edit and a workflow end it too, and a person who moves the task by hand decides. A move of the task to a project with another status set does not end the wait. The next status move does. This gap is known and stays open while the flag is off.
+- **Approve.** `POST /projects/tasks/{id}/agent-review` with `{decision: "approve"}` and an optional `If-Match`. The named reviewer, or a lead of the project or of an ancestor, may approve (`authority.may_approve_agent_work`). Every other caller of this route gets 403, and so does a signed agent or a run with no person present. The 403 guards the approve route only. A task of another tenant, or a hidden task, gets 404. A task of an archived project gets 409, as for the PATCH (ARC-2b, since 2026-11-27). The approve clears the wait, moves the task to the first done lane, and closes the open agent run in one transaction. A second approve gets 409 `not_waiting` and changes nothing.
+- **Who decides.** The approve route lets only the named reviewer or a lead decide. The code also lets any person who can write the task end the wait. That person moves the task by hand, for example by a PATCH of the status to done, and `core.apply_status_transition` clears the wait. So that person decides, also when that person is not the reviewer or a lead. An agent can end a wait without a person in two ways only: a move to another open lane, or `release_task`. Neither gives done, and the gateway redirects the next done of the agent again.
+- **Open choice of the owner (not built).** The owner must read "Who decides" before the `enforcement-flip` that names an org in `AGENT_POLICY_ORGS`. A later slice may make the PATCH refuse the done of a person who is not the reviewer or a lead on a waiting task. The owner has not chosen this, and SW-18a does not build it.
+- **The setting route.** None of its own. `POST /agent-policies` (SW-94) is the one writer of both keys. The rework of 2026-11-27 removed the route `PUT /projects/nodes/{id}/agent-review` of the first build.
+- **The answer to the agent.** When the rule runs, the PATCH answer and the Check answer hold `agent_review` with an outcome: `review_requested` or `no_review_lane`. `set_task_status` and `report_check` return it as `review`, with a fixed note of the edge (`REVIEW_OUTCOME_TEXTS`, fix round, 2026-11-27 and 2026-11-30). No text of the gateway passes. So the agent learns why a done did not land in done, or why the review did nothing. The note of `no_review_lane` tells the agent to tell the member, so that a lead adds a review status.
+- **Off the MCP edge.** The approve is not in `MCP_ROUTES`, and `POST /agent-policies` refuses a signed agent. The Projects door table (`app_manifests/projects.py`) holds the approve as class C with no op. The edge texts of `set_task_status` and `report_check` name the review only while the flag is on.
+- **Done when.** With the setting on, `set_task_status(done)` from an agent lands in review. The reviewer or a lead approves, and the task is done and its run closed.
+- **Non-goals.**
+  - Request changes. SW-18b builds it. It wakes the agent through `needs_agent` `answered` (§3.4).
+  - A bell or a mail to the reviewer.
+  - A screen. The Settings tab "Policies" (SW-31b) is a later slice, so a lead sets the keys through `POST /agent-policies`.
+  - A review chain with more than one stage.
+  - The agreement of a merge and a review (SW-55, task 1888). A merge through GitHub keeps its rule of GH-7.
+- **Anchors** (read on 2026-11-11, again on 2026-11-27). `gateway/routes/projects/agent_review.py` (new, the approve, `redirect_for`, `needs_review` and `reviewer_for`). `gateway/routes/agent_policies.py` `REGISTRY` and `policy_for`. `tasks.py` `patch_task`. `checks.py` `report_check`. `move.py` `move_tasks`. `authority.py` `may_approve_agent_work`. `agent_runs.py` `close_reviewed_run` and the event `review_close`. `acb_auth/agent_oauth.py` `agent_review_enabled`.
+- **Fence.** `tests/unit/test_pm_agent_review_r8.py` (R8) and `tests/unit/test_mcp_edge_coverage.py`.
+- **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_task_check_r8.py tests/unit/test_mcp_edge_coverage.py`.
+- **Risk.** HIGH. **Gate.** AGENT-SAFE dark. OWNER-GATE `enforcement-flip` to turn on.
+
+#### SW-18b · Request changes
+
+- **Status.** Built and dark, 2026-11-30, on branch `sw18b-mt-466ee700`, not merged. It adds no migration, no table and no column. The flags `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark. An Opus audit said NO-GO on the first row, and this row closes its gaps G1 to G8. The owner decided the wake rule (G1) on 2026-11-30 at 19:50 UTC: option A, a reply to the agent's run (task 349, answer f5d51cda). The reviewer bell and the chat card stay in SW-18c (task 4581).
+- **Metorite task.** 349, the task of SW-18.
+- **Rung and demo (G8, §6d of `orchestration_playbook.md`).** Agent review has two rungs. Rung 1 holds SW-18a (merged) and SW-18b. Rung 2 holds SW-18c. The demo is task 4582, `Agent review · Rung 1 demo · an agent's done waits for a person, who approves it or sends it back`, with the tag `Demo`. The demo script:
+  1. On the pilot org, `AGENT_REVIEW_ENABLED` is on and `AGENT_POLICY_ORGS` names the org. `agent_runs_enabled` (`acb_auth.agent_oauth.runs_enabled`) is on for the gateway and the edge. A lead sets `review_required` on one project.
+  2. An agent sets a task to done. The task lands in "In review".
+  3. The reviewer sends `request_changes` with a comment. No screen and no chat tool exist, so the reviewer calls the route. Rule 2 of §6d allows this manual step.
+  4. The next `my_work` of the agent offers the run as `run_answered`. The agent reads the comment, does the work and sets done again. The task lands in "In review" again.
+  5. The reviewer approves, and the task is done.
+
+  The demo needs the `enforcement-flip`, so it waits on the open item "Who decides" below. Rung 2, in one line: the reviewer approves or asks for changes from the chat (SW-18c).
+- **Scope.** The decision `request_changes` on `POST /projects/tasks/{id}/agent-review`, the route of SW-18a. The same two gates keep it dark: `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS`. It adds no migration, no table and no column.
+- **The body (G4).** `AgentReviewIn` takes `decision`, which is `approve` or `request_changes`, and `comment`. It keeps `extra="forbid"`.
+  - `comment` is a string. The model removes each NUL character and trims the text, as `agent_runs._clean_body` does. Then the text holds 1 to 4,000 characters.
+  - A `request_changes` with no comment, a blank comment or a longer comment gets 422.
+  - An `approve` with a `comment` gets 422.
+  - The model holds these rules, so the 422 comes before any read.
+- **Where the comment is stored (G4).** Nowhere new.
+  - With a wake: the `prompt` row of the run in `pm_agent_run_activities`. Its `content.body` is the fixed line `CHANGES_PROMPT`, one blank line, then the comment. Its `content.review_changes` is true. `_write_activity` also writes the timeline comment of that row, with `quiet=True`, so no bell goes out.
+  - With no wake: one task comment through `core.record_activity`, with `activity_type="comment"`.
+  - Always: one system line `CHANGES_BODY` on the task, with `meta` `{agent_review: "changes_requested", agent_run_id, woken, wake_skipped}`. The move also writes its `status_change` line.
+  - `CHANGES_PROMPT` reads: "A reviewer asked for changes before this task is done. Make them, then set the task to done again. The reviewer wrote:". The agent reads the whole body as `untrusted_text`, as each member prompt.
+- **Who decides (G5).** The same rule as approve: `authority.assert_may_approve_agent_work`. The named reviewer, or a lead of the project or of an ancestor, decides. Every other caller of this route gets 403. A signed agent and a run with no person present get 403 before any read (`_refuse_agent_or_absent_person`).
+- **The order of the checks.**
+  1. The flag (404), the body (422) and a person (403).
+  2. The visibility (404), an archived project (409, ARC-2b) and `If-Match` when sent (412).
+  3. A wait (409 `not_waiting`) and the authority (403).
+  4. A closed task (409 `task_closed`), the work lane (409 `no_work_lane`) and the run (G1 and G2). Then the writes.
+
+  Approve makes the checks of steps 1 to 3 in the same order.
+- **A closed task.** The route uses the predicate of `filters.task_closed_sql`: the task is archived (`archived_at IS NOT NULL`), or its status category is `done` or `cancelled`. Such a task gets 409 `task_closed`, and nothing changes. So the move of request changes never leaves a closing category.
+  - An archived task can hold a wait, because `archive_task_in` sets only `archived_at`. An approved archive request (`approve_task_archive`) archives the task too. The reviewer restores the task from the archive. The restore clears `archived_at`, and `merged_into_task_id` for a merged task, but it does not touch the wait. So the wait stays. Then the reviewer asks again.
+  - A task in a `done` or `cancelled` lane can hold a wait after a move across projects (SW-18a, "The wait"). Approve handles it: it moves only a task whose category is not closing. Request changes does not send this work back. The reviewer approves, or moves the task to another status by hand and writes a task comment for the agent. A status move ends the wait. A move to a project with another status set keeps the wait.
+- **The target lane (G3).** The route reads the task's own status set (`core.status_owner_id`). It keeps each status of category `in_progress` whose name fails the review rule of RA-3 (`analytics_waiting.review_lane_sql`). Of those, it takes the first in lane order (`core.status_order_sql`). So the task leaves the review lane for a work lane, and never for a second review lane.
+  - A set with no such lane gets 409 `no_work_lane`, and nothing changes. The wait stays.
+  - The route does not fall back to a To Do lane. A later `claim_task` moves a To Do task into the first `in_progress` lane, and on such a set that is the review lane.
+- **The run that wakes (G1, option A, DECIDED 2026-11-30, task 349, answer f5d51cda).** The comment is a member `prompt` on one run. The run reads `needs_agent` `answered`: its status is `in_progress` and `last_activity_at > last_agent_activity_at` (`filters.AGENT_RUN_ANSWER_WAITS_SQL`). The rule that finds the run uses columns that exist (migration 267), so it needs no migration:
+  1. The open run of the task, when one exists, whoever started it. The index `pm_agent_runs_one_open_per_task` allows one open run that is not a child, so the open run is unique.
+  2. Else the newest run of the task that an agent wrote on: `last_agent_activity_at IS NOT NULL`, ordered by `created_at DESC, id DESC`.
+  3. Else no run.
+
+  The SQL names `r.task_id = :tid AND r.task_id IS NOT NULL`. So it never finds a child run or an app run, and the fence `test_every_pm_agent_runs_query_names_its_subject` passes. The rule does not read `started_by`. A member who queues work for an agent (EA-12d) writes the member's email into `started_by`, and the agent then does the work on that run. A rule on `started_by LIKE 'mcp:%'` misses that run.
+- **The edge cases (G2).** The route reads the run state on the LOCKED run. The rows of the table are in order of precedence, and the first row that matches wins. The status rows that never take a member prompt (`_MOVES["member_prompt"]` takes only `awaiting`, `in_progress` and `completed`) come before the question rows. So each state has an answer, and each 409 names a next step.
+
+  The question rows follow `_answer` exactly. Call Q the newest elicitation of the run that no prompt answers (`_newest_open_question`).
+  - Q is a plain question. A member prompt sets `in_reply_to` to Q, in each of the three statuses, so the comment would answer it.
+  - Q is an archive request (`archive_request_of`), the run is `awaiting`, and the request has not expired (`_request_expired`). `_answer` itself refuses a member prompt with 409.
+  - Q is an archive request on a run that does not wait, or Q has expired. A member prompt answers nothing (`_answer` sets Q to none), so the wake is safe.
+
+  | State of the run of G1 | What the route does | `wake_skipped` or code | What the reviewer does next |
+  |---|---|---|---|
+  | Any state, while `agent_runs_enabled` is off | It moves the task. It reads and writes no run | `runs_off` | Nothing. The comment is on the task |
+  | G1 finds no run: the task has no open run, and no run that an agent wrote on. An open run that no agent wrote on is the run of G1, so a row below matches it | It moves the task and wakes nothing | `no_run` | Nothing. An agent that claims the task reads the comment |
+  | Any status, with a revoked or expired connection (`filters.connection_gone_sql`) | It moves the task and wakes nothing. The run does not change. `my_work` offers the run to no session: `_my_runs` keeps only runs of the caller's own live connection, and a dead connection makes no call. `get_agent_run` can still read it. Resume refuses the same case (`RESUME_CONNECTION_GONE`) | `connection_gone` | Nothing. An open run holds the task no longer (`holder_free`), so the next claim takes it over. A run that has ended holds nothing, so the next claim starts a new run |
+  | `created` | 409, and nothing changes. The status machine refuses a prompt on a run that no agent picked up | `run_queued` | Wait until the run changes status, then ask again. Do not release the run first (see below the table) |
+  | `stopping` | 409, and nothing changes. The status machine refuses a prompt | `run_stopping` | Wait until the run changes status, then ask again. Do not release the run first (see below the table) |
+  | `released`, `abandoned`, `failed` or `stopped` | It moves the task and wakes nothing. The status machine refuses a prompt on these statuses | `run_ended` | Nothing. An agent that claims the task reads the comment |
+  | `awaiting`, `in_progress` or `completed`, and Q is a plain question | 409, and nothing changes. The comment never answers a question | `question_open` | Answer Q on the run (`POST /projects/agent-runs/{id}/activities`). On an `awaiting` run, the rule of D-EA-14 (`may_answer_run`) can refuse the reviewer. Then a member that it names answers. Then ask again |
+  | `awaiting`, Q is an archive request, and it has not expired | 409, and nothing changes. `_answer` refuses a prompt here | `archive_pending` | Ask the member of the run to decline the request, or wait until it expires. Then ask again. If the member approves it, the task is archived, and the next request gets 409 `task_closed` (see "A closed task") |
+  | `completed`, and no row above matches | It wakes the run. The prompt opens the run again (`completed` to `in_progress`) | null | Nothing |
+  | `in_progress` (also `working`, `waiting` or `stale`), and no row above matches | It wakes the run. The run stays `in_progress`, and its wait clears | null | Nothing |
+  | `awaiting`, Q is an archive request that has expired | It wakes the run. The prompt answers nothing, and the run moves to `in_progress` | null | Nothing |
+
+  An `awaiting` run always holds an open elicitation, so one of the last rows matches it.
+
+  **A release can end the review.** A release of a run calls `_settle_task_lane` (`agent_runs.py` line 4891). A person's release and the agent's `release_task` both do. That function can move the task out of the review lane. The move ends the wait in `core.apply_status_transition`, so a later request gets 409 `not_waiting`.
+
+  So for `run_queued` and `run_stopping`, the reviewer has two next steps. First, the reviewer waits until the run changes status, then asks again. If the run does not change, the reviewer ends the review by hand. The reviewer approves, or moves the task by hand and writes a task comment for the agent.
+
+  A race: another run opens on the task after the read. `_write_activity` calls `_clear_for_reopen` (`agent_runs.py` line 2864) before the reopen. It finds the new run, and it raises 409 `task_held` while that run keeps its lease. A run whose lease ended, or whose connection is gone, it takes over, as a claim does. When two reopens pass that check at once, `_move_run` catches the unique index in a savepoint and raises 409 `task_held` too. Each 409 rolls back the whole transaction, and the wait stays.
+- **The writes, in one transaction.** The lock order of approve: the run first, then the task row.
+  1. Lock the run of the rule (`_lock_run`), when the runs flag is on and a run exists. Check its state (G2).
+  2. Clear the wait with the conditional UPDATE `_CLAIM_SQL` of approve. No match gives 409 `not_waiting`.
+  3. Move the task to the work lane through `core.apply_status_transition`, with no `closer`. The check `task_closed` holds the task out of a closing category, and the work lane is `in_progress`. So the move crosses no closing category, and it ends or opens no run.
+  4. On a wake: `_write_activity(kind="prompt", quiet=True, extra={"review_changes": True})` on the locked run. It runs `_clear_for_reopen` and clears the label on a reopen.
+  5. Write the system line, and the task comment when there is no wake.
+  6. After the commit: `pm.task.updated` and `pm.task.status_changed`. No `pm.task.comment_added`, because the comment is a note to the agent, as Resume does.
+- **The answer (G6).** 200 with `{task_id, changes_requested: true, status_id, version, run_id, woken, wake_skipped}`. `run_id` is the run of the rule, or null. `woken` is true when the prompt was written. `wake_skipped` is one code of G2, or null on a wake. Each 409 of SW-18b has the detail `{error, message}`: the code, and the next step of the reviewer. The 409 `not_waiting` keeps the plain code of approve.
+- **Idempotency and `If-Match` (G6).** A second request finds no wait: 409 `not_waiting`, and nothing changes. An approve after a request also gets 409 `not_waiting`. The run lock and the conditional clear make two requests at the same time give one 200 and one 409. The prompt takes no idempotency key, because the clear of the wait is its guard. `If-Match`, when sent, works as on approve: a stale version gets 412.
+- **What keeps `claim_task` from refusing the woken run (G6).**
+  - A `completed` run has no session key, because `_move_run` cleared it at the terminal move, and the reopen clears its label. So `my_work` of each session of its connection lists it as `run_answered` (`_this_session`). `claim_task` reaches `_gate_task`, which finds it with `_OPEN_RUN_SQL` and adopts it (`_ADOPT_SQL`).
+  - An `in_progress` run keeps its session key, as for each person's prompt (SW-7). The session that holds it reads the prompt. A sibling session gets it once the lease ends. The route does not clear the key. Resume clears it only after a recovery record proves the session quiet past its lease.
+  - The task is in a lane of category `in_progress`. So the claim moves no status, and its lane checks refuse nothing.
+  - The prompt renews the lease. Another connection or another member gets 409 `task_held` for the lease, as for each held task. The checks of SW-45 and LBB-2 still run on each claim.
+- **Option B (rejected by the owner's answer f5d51cda).** A member start (EA-12d) of a new `created` run with the comment as its first prompt, so the agent reads `needs_agent` `queued`. It is rejected because a member start names one of the caller's own connections, and the reviewer is often not the member of the run.
+- **Who decides (open item, it gates the flip).** Any person who can write the task can still end a wait by a move by hand (SW-18a, "Who decides"). That move wakes no agent. SW-18b does not change this rule. The owner reads it before the `enforcement-flip` that names an org in `AGENT_POLICY_ORGS`.
+- **Non-goals (G7).**
+  - The bell of the reviewer, and the chat tool and its card. SW-18c builds them.
+  - A screen.
+  - A review chain with more than one stage.
+  - A change to the edge texts of `set_task_status` and `report_check`.
+- **Files.** `gateway/routes/projects/agent_review.py` (the body, the decision, `CHANGES_PROMPT`, `CHANGES_BODY` and the work lane). `gateway/routes/projects/agent_runs.py` (one read of the rule beside `lock_open_task_run`, and one wake function that calls `_write_activity`). `skill_projects/manifest.py` (`comment` in `FIELD_EXEMPT` for the route, with `_AGENT_REVIEW_REASON`, and the PLANNED and reason texts name SW-18c). This spec.
+- **Anchors** (read on 2026-11-30). `agent_review.py` `AgentReviewIn` (line 519), `_CLAIM_SQL` (531) and `decide_agent_review` (553). `agent_runs.py` `_MOVES["member_prompt"]` (785), `_newest_open_question` (1594), `_answer` (1625) and its archive test (1655). Also in `agent_runs.py`: `approve_task_archive` (6301), `_clear_for_reopen` (2864), `_NEEDS_AGENT_REASON_SQL` (1198), `_gate_task` (2815), `_OPEN_RUN_SQL` (3098), `lock_open_task_run` (6051) and `resume_agent_run` (5347). `core.py` `apply_status_transition` (4134). `authority.py` `may_approve_agent_work` (562). `agent_edge/tools.py` `_this_session` (6488) and the waiting list of `my_work` (6715). `manifest.py` the route (262) and `FIELD_EXEMPT` (1852).
+- **Fence (R7).**
+  - `tests/unit/test_pm_agent_review_r8.py` (R8, NOBYPASSRLS) gains one case for each row of G2. It also gains the 422 cases of G4, the 403 cases of G5 and `no_work_lane`. It gains a second request and an approve after a request (409 `not_waiting`), and a stale `If-Match` (412). One case proves that a new session of the connection claims a woken `completed` run with no 409. One case proves that the next done of the agent lands in review again. One case holds a `completed` run with an open plain question: the answer is 409 `question_open`, no prompt row exists, and the question stays open. One case holds an `in_progress` run whose open elicitation is an archive request: the route wakes it, and the request stays unanswered. One case holds an `awaiting` run with a live archive request (409 `archive_pending`), and one with an expired request (a wake). One case holds a cross-project task in a done lane with a wait, and one holds an archived task with a wait. Each answer is 409 `task_closed`. One case proves that a release that moves the task ends the wait, so the next request gets 409 `not_waiting`.
+  - `tests/unit/test_mcp_edge_context.py` needs no new case. `test_a_closed_terminal_run_reopened_by_a_member_shows_to_a_sibling` already proves that a reopened run with no key lists as `run_answered` in a sibling session. The R8 case of the wake proves the gateway half: a woken run that was `completed` reads `needs_agent` `answered` with `session_key` null.
+  - `tests/unit/test_mcp_edge_coverage.py` keeps the route off `MCP_ROUTES`. `tests/unit/test_projects_field_parity.py` holds the new field.
+- **Done when.**
+  1. Turn on both review flags and `agent_runs_enabled`. Then a `request_changes` with a comment on a waiting task that is not closed, and whose status set has a work lane (G3), answers 200. The 200 holds in each G2 row that wakes the run or moves the task. The task is then in the work lane of G3, and the wait is clear. Each G2 row that answers 409 changes nothing. A set with no work lane answers 409 `no_work_lane`, and it changes nothing too.
+  2. With `agent_runs_enabled` on, a run that G2 wakes reads `needs_agent` `answered`. Its newest prompt holds `CHANGES_PROMPT` and the comment.
+  3. With `agent_runs_enabled` on, a woken run that was `completed` has no session key. A new session of its connection gets it from `my_work` as `run_answered`. Its `claim_task` answers 200 when the checks of SW-45 and LBB-2 pass. A woken `in_progress` run keeps its key, as the claim rules above say.
+  4. The next done of the agent lands in the review lane, with a new wait.
+  5. Each row of G2 gives its answer. Each 409 leaves the wait, the lane and the run as they were.
+  6. A second request, or an approve after it, answers 409 `not_waiting`.
+  7. The verify command passes with a database, so no R8 case skips.
+- **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_mcp_edge_context.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_field_parity.py`.
+- **Risk.** HIGH (a write authority rule, and a write on an agent run). **Gate.** AGENT-SAFE dark. OWNER-GATE `enforcement-flip` to turn on. **Depends on.** SW-18a.
+
+#### SW-18c · The reviewer in the chat
+
+- **Status.** Open, 2026-11-30. Task 4581.
+- **Scope.** A chat tool `approve_agent_work` with one card for approve and for request changes, on the route of SW-18a and SW-18b. One bell to the reviewer when a wait starts.
+- **Rung.** Rung 2 of Agent review.
+- **Risk.** HIGH (a write authority rule). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18b.
 
 #### SW-36 · Agent-drafted project updates
 
@@ -1517,18 +2657,28 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 - **One session for one wake.** A wake is a run id plus its `last_activity_at`. An attempt file with `O_CREAT | O_EXCL` per wake means a second tick starts nothing. A new answer changes the stamp, so it is a new wake. A wake that no session took up is tried again after 2 hours, at most 3 times.
 - **Each session is a transient unit.** The watcher runs as a `oneshot` unit, and systemd kills what stays in its cgroup. So each session starts with `systemd-run --user --collect --unit=answer-<slug>`. The live count is the number of running `answer-*` units, and the cap is 2. It starts nothing when less than 5000 MB is free (lane rule 11). A sweep removes a `wt-answer-*` worktree that holds no change and no commit, after 24 hours, and only when no session runs.
 - **The credential (decided by the owner, 2026-11-06, task 1731).** The watcher has its own read-only token: a box token (D-EA-5, `external_agent_access.md` §10.9) with the scope `projects:read` only. The owner makes it in Integrations, AI agents once EA-19c and EA-19d merge. The owner drops it in `~/.config/metorite/watcher.env` (mode 0600) through the secrets drop (`docs/secrets_drop.md`). The script reads it from the environment and never prints it, and no child gets it. A session that the watcher starts uses the login of its own lane. The default session command allows the Metorite tools only (`--allowedTools mcp__metorite__*`), and `WATCHER_CLAUDE_CMD` overrides it.
+- **The command needs `-p` (task 4050).** `WATCHER_CLAUDE_CMD` must hold `-p`. The watcher puts the prompt right after `-p`, because `--allowedTools` takes each word after it. A command with no `-p` fails before the watcher makes a worktree.
 - **A known gap: other clients.** `list_agent_runs` lists the runs of every client of the member. The watcher cannot tell a run of the owner's PC from a run of the box, so the 2-minute quiet window is its only guard. A session that cannot claim the run (another connection holds it) ends with `release_task`.
-- **OPEN, the answer rule (owner, task 1731).** The platform says a session acts on an answer only when `yours` is true and it asked the question itself. A fresh session did not ask. So the session the watcher starts reads the run and, under today's rule, must not act on the answer. The question is on the task.
+- **DECIDED, the answer rule (owner, option A, task 1731, 2026-11-07).** A session that the watcher started may act on an answer when three things are true. The answer is the newest person prompt on the run, and its `member` is the member of the run. The run is the one that the first prompt of the session names. No later activity withdrew the answer. A restart, erase or stop answer still needs a session that asked it itself. CIV-14g builds this exception.
 - **Status.** BUILT 2026-11-06, dark, not merged (Metorite task 1731). `answer_watcher.sh install` copies the script and the units and enables nothing. `enable` refuses a token file that is not mode 0600. Enabling the timer is OWNER-GATE (`deploy`). Two Opus readers reviewed the first draft. They found the oneshot kill, the lost `stale` answers, a second answer that never started, a lock cap that did not cap, and the answer rule above. The text and the code now fix all but the last.
 - **Fence.** `uv run pytest tests/unit/test_answer_watcher.py`, with a fake `list_agent_runs`, a fake starter and a fake live count. It covers one start for one wake, a new answer, a `stale` run, the skips, the live cap, the vet, the retries, a failed read, the transient unit, the token never in a child, and the sweep.
 - **Risk.** HIGH (it starts sessions with credentials). **Gate.** AGENT-SAFE to build. OWNER-GATE to enable the timer (`deploy`) and to mint the token.
+
+#### CIV-14g · The answer rule names the watcher hand-off (Metorite task 2197)
+
+- **Scope.** The edge text of the answer rule names one exception, `prompts.WATCHER_EXCEPTION`. It shows in `ANSWER_BODY_ON` and `ANSWER_BODY_OFF`, so `my_work`, `list_agent_runs` and `work_on_task` carry it. Each short pointer of the instructions names "a watcher hand-off". The watcher prompt starts with the fixed text `ANSWER WATCHER HAND-OFF for run`, then the run id. It holds ids only.
+- **The exception is narrow.** It holds only for the run that the first prompt names. It holds only for the newest person prompt, when its member is the member of the run and no later activity withdrew it. It never allows a restart, an erase or a stop.
+- **The cut.** Claude Code cuts the instructions at 4096 characters. With sessions off, the cut left 3 characters, so the off pointer is shorter now. The last kept sentence ends at 4093 (off) and 4091 (on).
+- **Status.** BUILT 2026-11-07, not merged (Metorite task 2197). It changes text only.
+- **Fence.** `tests/unit/test_mcp_edge_prompts.py` `TestTheAnswerRule`: the watcher tests and the cut test. `tests/unit/test_answer_watcher.py`: the prompt starts with the marker, and the marker of the watcher equals the marker of the edge.
+- **Risk.** HIGH (the answer rule, MCP-G4). **Gate.** AGENT-SAFE. Enabling the watcher timer stays OWNER-GATE (`deploy`).
 
 ### 5.9 P8 — deferred, the owner decides
 
 | Slice | What | Waits on | Gate |
 |---|---|---|---|
 | SW-20 | Cost for each agent, task and request. A self-reported `usage` first | H-42, the rate card. Parked 2026-11-09 (Later epic, task 2543) | OWNER-GATE |
-| SW-21 | Goals linked to projects, given to agents as context | A product-shape call. Q4 of §8 | OWNER-GATE |
+| SW-21 | Goals linked to projects, given to agents as context | The link half is decided by D204.4 and built by WM-5 (task 984, BUILT 2026-11-11, not merged). The agent-context half is a product-shape call, Q4 of §8 | OWNER-GATE for the agent context |
 | SW-22 | A watchdog: a verifier agent for a finished subtree | P3 live, then SW-10, SW-15 and SW-16. Parked 2026-11-09 (Later epic, task 2543) | OWNER-GATE |
 
 ### 5.10 P9 — many people, each with their own agents
@@ -1599,6 +2749,7 @@ They keep their own gates.
 - **Done when.** R8: the lead of the app gets 200 on Release and Resume. A member who is not the run's member and not the lead gets 403. A lead of another app gets 403. `can_act` on Needs attention agrees with the route.
 - **Fence.** `test_agent_runs_r8.py`, `test_agent_run_exclusive.py` and `test_needs_attention_r8.py`.
 - **Risk.** HIGH (a write authority rule). **Gate.** AGENT-SAFE. **Depends on.** SW-44. Q5 and Q9.
+- **Built.** 2026-11-07, dark (branch `mt-23faedbe-sw48-lead-release-resume`). `authority.LED_SUBTREE_SQL` is the public walk, and `person_may_end_sql` embeds it behind `:lead_runs`. The flag `APP_LEAD_RUNS_ORGS` is empty by default, so the rule stays as it was. `RELEASE_ADMIN_PERMISSION` did not change, and the lead does not answer. The seam fence `test_app_ownership_seam.py` of SW-45 holds the embed, and it refuses a copy of the walk in `agent_runs.py` and `needs_attention.py`. The flip is an `enforcement-flip`.
 
 #### SW-49 · Review capacity
 
@@ -1697,11 +2848,12 @@ They keep their own gates.
 
 #### SW-59 · A run declares its role
 
-- **Metorite task.** 1891.
-- **Scope.** Migration, expand only: `pm_agent_runs.role TEXT NULL`, with a CHECK of `implementer`, `verifier` and `reviewer`, added as `NOT VALID` and then `VALIDATE` (R6). `claim_task` and `start_agent_run` take an optional `role`. The task shows "Verified by <run>" when a verifier run of another run id finished on the head of the task's pull request. The role is display data.
-- **Done when.** Two runs with two roles show two chips. The role reaches no authorization check.
-- **Fence.** The structural test of §3.7 (extended), an edge schema test and a vitest for the chip. The chip is advisory (R7).
-- **Risk.** HIGH (a migration). **Gate.** AGENT-SAFE. D145 owner preview for the chip. **Depends on.** SW-7b, GH-5 (the head of the pull request) and SW-53.
+- **Metorite task.** 4135. The row named task 1891, and a board search of 2026-11-28 did not find it.
+- **Scope.** **Amended 2026-11-28 (task 4135, §3.12.10).** Migration, expand only: `pm_agent_runs.role TEXT NULL`. A CHECK holds `orchestrator`, `builder`, `verifier`, `reviewer` and `merger`. The migration adds it as `NOT VALID`, and then validates it (R6). `claim_task` and `start_agent_run` take an optional `role`. A later claim replaces it. The map draws a role chip on each session node, from its newest run. The run panel shows "Verified by <session>" when a run with the role `verifier` of another session ran on the same task. The head of the pull request (GH-5) is a later step. The role is display data. The kit and `lane-rules.md` send it.
+- **Done when.** A claim with `role: verifier` shows the chip on the map. A claim with no role works as today. A bad role gets 422 at the schema. Two runs with two roles show two chips. The role reaches no authorization check. R8 on a real database for the migration.
+- **Fence.** `tests/unit/test_agent_label_fence.py` (extended to `role`), an edge schema test in `tests/unit/test_mcp_edge_coverage.py`, and a vitest for the chip. The chip is advisory (R7).
+- **Risk.** HIGH (a migration). **Gate.** AGENT-SAFE. D145 owner preview for the chip. **Depends on.** SW-7b. The "Verified by" line of a pull request head waits on GH-5 and SW-53.
+- **Built: SW-59a, the backend (task 4135), 2026-11-28.** Migration 528 adds the column and its CHECK `pm_agent_runs_role_check`. The claim and the start take `role` in the body, as they take `host_kind`. The runs wire, the `my_work` rows and each session node of the map give it, from the newest run. A Resume and a reopen clear it with the label. R8: `tests/unit/test_agent_run_role_r8.py`. **Built: SW-59b, the client (task 4135), 2026-11-30, not merged.** The map card draws a neutral `Badge` with the role word in its foot, and no chip for no role (`RoleChip` in `AgentSessionCard.tsx`). The run panel draws "Verified by <client (label)>" from the newest run with the role `verifier`, open or ended (`lib/runRole.ts`, vitest `runRole.test.ts`). **Gap for the backend:** a reopen clears the role of the run it reopens (`_clear_run_label`), so after a reload the wire holds no verifier. The panel keeps the line only while it stays open on the task. A later change must keep the role of an ended run on a reopen, or write the verifier to the stage `verify` (SW-119).
 
 #### SW-60 · A CI wait is handed to Metorite
 
@@ -1727,11 +2879,11 @@ They keep their own gates.
 - **Done when.** Hook tests with transcript fixtures: a claim with no disposition blocks once and then passes. A claim with a release passes. A claim with a 409 passes. A session with no claim passes. An interactive session passes. The message holds the four names.
 - **Fence.** `node .claude/hooks/stop-children.test.mjs` (the test file of the hook, extended). `test_mcp_edge_context.py` holds the protocol line of SW-56. A hook that cannot read the transcript passes and logs, so it never traps a session.
 - **Risk.** STANDARD. **Gate.** AGENT-SAFE to build. OWNER-GATE `guard-write` for the entry in `.claude/settings.json`. The dated grant opens it until 2026-11-30. **Depends on.** PR 1763 (task 1828), SW-56.
-- **As built (2026-11-25).** `.claude/hooks/stop-disposition.mjs` holds the check. `stop-children.mjs` calls it, so the Stop entry that exists needs no edit, and no `guard-write` is used. The background marker is `CLAUDE_JOB_DIR`. A `waiting` post counts as a park on `ci`, or with `wake_on` (SW-66). The SW-56 block already carries the question line (protocol version 3), so the server is unchanged. Fence: `node .claude/hooks/stop-disposition.test.mjs`, run in pr-check.
+- **As built (2026-11-25).** `.claude/hooks/stop-disposition.mjs` holds the check. `stop-children.mjs` calls it, so the Stop entry that exists needs no edit, and no `guard-write` is used. The background marker is `CLAUDE_JOB_DIR`. A `waiting` post counts as a park on `ci`, or with `wake_on` (SW-66). Task 4515 (2026-11-30): a `waiting` post on `agent`, `review` or `deploy` with `until_minutes` from 1 to 120 is a park too. It covers a wait on the session's own sub-agent, a merger lane or the release freeze. A wait on a `member` is not a park, because a person gets a question. The SW-56 block already carries the question line (protocol version 3), so the server is unchanged. Fence: `node .claude/hooks/stop-disposition.test.mjs`, run in pr-check.
 
 #### SW-62 · The first sweep writes one digest, and the owner can release the runs of ended sessions
 
-- **Metorite task.** 1904.
+- **Metorite task.** 1904. **Amended 2026-11-28 (§3.12.10, cause 4):** task 4137 builds item 4 first, as one act on a session node of the map. "Release all runs of this session" releases each run of that session with the standard handoff, and asks first when a run waits on a person. It reuses the release route. It adds no second release path.
 - **Scope.**
   1. A sweep pass may find more than 5 new strands in one organization. Then it writes one digest. The store is `pm_agent_run_strands`, with a new kind `digest` (migration, expand only: widen the CHECK as `NOT VALID`, then `VALIDATE`). Needs attention reads it as one row, "N runs have no live session". The row lists the runs and groups epic holds. The pass sends no single nudge.
   2. The second miss rolls up too. One lease later the sweep updates the digest and writes no row for each run.
@@ -1742,6 +2894,7 @@ They keep their own gates.
 - **Done when.** R8: 36 candidate runs give 1 row and 0 nudges in the first pass. The bulk act releases the eligible runs only. A working run is never released. A second pass writes nothing.
 - **Fence.** `test_agent_run_sweep_r8.py`, `test_needs_attention_r8.py`, `test_projects_chat_coverage.py`. A named mutation: a release of a working run turns the suite red.
 - **Risk.** HIGH (a migration, a write on many runs, the sweep). **Gate.** AGENT-SAFE dark. The click on production is the owner's. D145 owner preview for the row. **Depends on.** SW-10a, SW-48. SW-10b waits for it.
+- **As built, item 4 (task 4137, 2026-11-28).** The act is `POST /projects/agents/sessions/{node_id}/release`, on one session node of the map, and not the route `release-ended` of item 4. `agent_summary.session_open_runs` resolves the node through the ONE `seen` text. Each run goes through `agent_runs._release_locked`, the write of the release route, with a fixed handoff note. The lane rule reads the references only, so a task goes to To Do when work started, else to the lane that the claim left. The note sends no bell. The end rule of item 6 decides each run. A run that the caller may not end, and a working run, are skipped. A run in `awaiting` needs `confirm`, or the route answers 409 with the count. A live run parked on a pending wait is working, and `confirm` does not release it. The answer is `{released, skipped, waiting}`. A signed agent gets 403. The flag is `AGENT_BULK_RELEASE_ORGS`. The `session=` read carries `can_release`. It is true when the flag is on and the end rule lets the caller end one open run of the node (`agent_runs.may_end_any`). The dock of a session offers "Release all runs" when `can_release` is true and no open run works. A release that ends no run shows no success toast. The route is class X in the Projects manifest until item 5. Fence: `test_agent_bulk_release_r8.py`.
 
 #### SW-63 · A claim on an epic warns
 
@@ -1827,11 +2980,19 @@ They keep their own gates.
 
 #### SW-72 · The live check closes the task
 
-- **Metorite task.** 1918.
-- **Scope.** The table `pm_release_events`. The route `POST /releases` is public and signed with HMAC over the raw body. The body names the organization. That id only selects the secret, and the HMAC proves it. The lookup follows GH-E5 (a `SECURITY DEFINER` function), and the route joins `PUBLIC_ROUTES` with `test_default_deny_auth.py`. The body holds the deployed commit, the merged pull request numbers and the live version line. Where the secret is stored is fixed at dispatch, by the pattern of GH-1. The route marks `release` and `live` on each task whose merged reference is in the list. With `done_on = live` it moves the task to Done, closes the run, and writes the evidence. "Merged, not live" shows after 36 hours, only for an organization with `done_on = live`. A person may set `live` with evidence in the app where no release step exists. A `release` or `live` that an MCP caller reports is a claim, like `verify`. It never passes the stage and never fires `done_on = live`. Only the signed record or a person in the app does. This repository's `deploy.yml` gets the last step.
-- **Done when.** R8: a signed record for a merged task passes `live` and, in `live` mode, closes it once. A bad signature gets 401 and writes nothing. A replay writes nothing. A record for another organization's pull request touches no task. An MCP `report_stage` of `live` reads `claimed` and closes nothing. A task merged 37 hours ago with no record shows the row in `live` mode and not in `merge` mode.
-- **Fence.** `test_release_events_r8.py` (new), `test_default_deny_auth.py`, `test_needs_attention_r8.py`, `test_github_merge_r8.py` (GH-6 unchanged in `merge` mode).
-- **Risk.** HIGH (webhook ingress, a status write, the deploy path). **Gate.** AGENT-SAFE dark. The edit of `.github/workflows/deploy.yml` is HIGH tier, because it is the deploy path. Adding the repository secret is an owner act. **Depends on.** SW-71, GH-6. Q14.
+- **Metorite task.** 4251.
+- **Scope of this slice (built 2026-11-29, dark).** The table `pm_release_events`, migration 538. The route `POST /releases` is public. It is in `PUBLIC_ROUTES`, and `test_default_deny_auth.py` holds it. The route checks an HMAC over the raw body, in the header `X-Metorite-Signature: sha256=<hex>`. It uses `signature_ok` of `routes/github/webhook.py` and adds no second verifier. The body holds the repository, the release commit, the served commit, the applied commit, the base commit, the merged pull request refs, the version line and the run URL.
+- **The secret store (the pattern of GH-1).** Two box settings hold it: `RELEASE_RECORD_SECRET` and `RELEASE_RECORD_ORG`. They go in the app env file through the entry `app-env` of `deploy/secrets/manifest.json`. In v1 each box serves one organization. The organization comes only from the box setting. A body `organization_id` that is not that organization gets 401. The secret for each organization of GH-E5 (a `SECURITY DEFINER` lookup) moves to a later slice.
+- **The route only stores.** It runs one `INSERT ... ON CONFLICT DO UPDATE` in `tenant_session(RELEASE_RECORD_ORG)`. The key is `(organization_id, repository, served_sha)`. A second post of one served commit merges. `pr_refs` becomes the union, with no duplicate and at most 500. `released_at` and `live_at` keep the earliest value. Such a post gets 200 `{"merged": true}`. A pure replay changes nothing and gets 200 `{"duplicate": true}`. So a short list never blocks a later, correct post. The route writes no task status, no stage and no comment. `work_stage.release_records` derives `release` and `live` when a task is read. No stage store exists. A record passes the two stages only for a task whose MERGED pull request reference is in `pr_refs`. Each entry of `pr_refs` is the key `pm_task_refs.ref`, `owner/repo#N` in lower case.
+- **The order of checks.** The stream cap of 64 KiB (413). No secret or no organization on the box (404, and no other check). The signature (401). The body organization (401). The schema (422). Then the insert.
+- **The base of the window.** `POST /releases/last` is public and in `PUBLIC_ROUTES` too. It runs the same checks with the same `signature_ok`. The signed body holds the organization, the repository, the served commit and the time `at`. A probe more than 5 minutes from now gets 401. The route reads in `tenant_session(RELEASE_RECORD_ORG)`. It answers the `served_sha` of the newest stored record of the repository, other than the served commit, or null. The base is the last release that GOT a record. A release can store no record: a red job, a time-out, three 5xx answers, or no key yet. Its pull requests are then in the next stored record.
+- **The workflow job.** `deploy.yml` gets the job `release-record`. It needs `deploy`, `pull-delivery` and `release-commit`, has `continue-on-error: true` and a timeout of 5 minutes. No job needs it, so it never turns a release red. The job runs `scripts/post_release_record.sh`. The script posts only when `/version` `sha` and `applied_sha` both contain the release commit. It takes the pull request numbers from the first-parent subjects of `<base>..served_sha`. The base is the answer of `POST /releases/last`. Without a usable base, the window is the last 72 hours. No answer, no stored record, the served commit itself and a commit that is not an ancestor are not usable. A range is never empty, so the script never posts `[]` for a re-run. The script signs with python3 and reads the key from the environment, never from an argv. The key is `secrets.METORITE_RELEASE_KEY`, and the organization is `vars.METORITE_RELEASE_ORG`.
+- **Files.** `infra/postgres/538_pm_release_events.sql` and the tenant phases in `infra/postgres/generated/`. `gateway/routes/releases.py`, `gateway/main.py` and `gateway/routes/projects/work_stage.py` (`release_records`). `acb_common/settings.py`, `acb_auth/secret_check.py` and `deploy/secrets/manifest.json`. `.github/workflows/deploy.yml` and `scripts/post_release_record.sh`.
+- **Non-goals of this slice.** `done_on = live` and the move to Done that it fires. The row "Merged, not live" after 36 hours. A person who sets `live` in the app. A `report_stage` of `release` or `live`. Each goes to a later slice.
+- **Done when, this half (built).** R8: a signed record whose `pr_refs` holds the merged ref of a task makes `release` and `live` read passed. The run URL is the link. A missing, malformed or wrong signature gets 401 and writes no row. A body organization that is not the box organization gets 401. The same body twice writes one row. A second post for one served commit adds its new refs by union, under the cap of 500. The read of the last record answers only the newest record of the box organization. It gets 401 when it is not signed, and 404 when the box is dark. A task of another organization with the same ref stays pending, and a session of that organization reads no record (FORCE RLS). No secret on the box gets 404. A body over the cap gets 413. A bad commit or ref shape gets 422. A ref that is not merged stays pending. The workflow fence holds the `needs`, the `if` and `continue-on-error` of the job.
+- **Done when, the owner half (open).** The owner sets the key on GitHub and on the box. The next release slot then writes one row. SW-119 then shows `release` and `live` as passed for the tasks of that release.
+- **Fence.** `test_release_events_r8.py`, `test_deploy_release_record.py`, `test_work_stage.py`, `test_default_deny_auth.py`, `test_tenant_coverage.py`, `test_secrets_drop.py`, `test_secret_startup_check.py`.
+- **Risk.** HIGH (public ingress, a migration, the deploy path). **Gate.** AGENT-SAFE dark. The read stays dark behind `AGENT_MAP_ORGS`. The route answers 404 until the box has the key. The key on GitHub and on the box is an owner act. **Depends on.** GH-6 (the merged reference) and SW-119 (the read). Q14 binds the later slice of `done_on`.
 
 #### SW-73 · A production act record
 
@@ -1867,13 +3028,43 @@ They keep their own gates.
 - **Fence.** `test_github_webhook_r8.py` (new cases).
 - **Risk.** HIGH (a status write). **Gate.** AGENT-SAFE dark. **Depends on.** SW-53, GH-4, SW-94.
 
-#### SW-77 · The box heartbeat and the machine record
+#### SW-77a · The box heartbeat: the write of the machine record
 
-- **Metorite task.** 1923.
-- **Scope.** The table `agent_box_health`: connection, time, free memory, load, sessions, sign-in state, account state, CI lane busy, lease counts. The MCP tool `report_box_health`, for a box token only. It joins `MCP_WRITE_ROUTES`, with a named scope in the scope list of `external_agent_access.md` §10.9. SW-77 defines the scope `box:runner` for a box token. It covers `report_box_health`, `list_agent_queue` and the start of a run, and nothing else. It is added to the scope list of `external_agent_access.md` §10.9 with a one-line pointer. A box token authenticates at the edge (`agent_edge/bearer.py`), so there is no gateway REST route for it. The values are untrusted display data. A heartbeat older than 3 minutes reads "offline". Account state is best effort.
-- **Done when.** R8: a box token writes a heartbeat. An OAuth connection gets 403. A member reads only the boxes of the member's organization that the member may see. A revoked token writes nothing.
-- **Fence.** `test_agent_box_health_r8.py` (new), `test_mcp_edge_coverage.py`, `test_tenant_coverage.py`.
-- **Risk.** HIGH (a tenant table, token auth). **Gate.** AGENT-SAFE dark. **Depends on.** EA-19.
+**Built and dark (2026-11-29, migration 539), behind `AGENT_BOX_HEALTH_ORGS`.** The write is on main. The read and "offline" are SW-77b.
+
+- **Metorite task.** 1923. **Rung.** M4 (demo task 3622), R10.
+- **One channel.** SW-77 is the one channel that carries the health of a box to the app. No second channel, table or file read carries it. The fence is a structural test: the name `agent_box_health` appears in one writer module and in the migration only.
+- **Scope.** One expand-only migration adds the table `agent_box_health`, tenant-scoped with ENABLE and FORCE ROW LEVEL SECURITY. It holds one row for each box: the key is `(organization_id, connection_id)`, with a foreign key to `agent_connection` ON DELETE CASCADE. A report upserts that row. The fields and their ranges:
+  - `member_email`, copied from the connection row, and `reported_at`, the server time;
+  - `mem_free_mb` and `disk_free_mb`, integers from 0 to 10,000,000;
+  - `load_1m`, a number from 0 to 1,000, and `sessions`, an integer from 0 to 1,000;
+  - `sign_in_state`, `account_state` and `quota_state`, each from a closed list; account state is best effort;
+  - `account_note`, at most 200 characters with no control character;
+  - `ci_lane_busy`, a boolean, and `leases`, a JSON object of non-negative integers;
+  - `idle_counts`, a JSON object with the keys `S1` to `S7` and `UNKNOWN` only, each holding `did` and `would` as non-negative integers. These are counts only: no item detail leaves the box (`scripts/idle_work.py` keeps the detail).
+- **Write.** The MCP tool `report_box_health`, for a box token with the scope `box:runner` only. It joins `MCP_WRITE_ROUTES`. Every MCP tool is a gateway route behind the edge, so there is no route that a box calls outside `/mcp`. SW-77a defines `box:runner` in the ONE `agent_oauth.effective_scopes`: only the box mint grants it, it stands alone on its token (Q18), and `/authorize`, the consent page, `/oauth/token` and `read_only` never grant it. SW-77a lets it cover `report_box_health` only, and nothing else, with a one-line pointer in `external_agent_access.md` §10.9. A runner token gets 403 `box_runner_only` on every other route, and on `/mcp/readonly`. `list_agent_queue` joins the scope with SW-68, and the start of a run joins it with SW-78 release 2. Each one adds its pair to `BOX_WRITE_ROUTES` in its own slice. The `organization_id` and `connection_id` come from the token row, never from the body. The values are untrusted display data.
+- **Flag.** `AGENT_BOX_HEALTH_ORGS`, default off. With the flag off, the tool is not listed and its route answers 404.
+- **Done when.**
+  1. R8: a box token with `box:runner` writes one row, and a second report updates the same row.
+  2. R8: an OAuth connection gets 403 `box_only`, and so does a box token without `box:runner`.
+  3. R8: a revoked or expired token gets 401 and writes nothing, and with the flag off nothing is written.
+  4. R8 (R5): a token of org A writes only an org A row, and org B's tenant reads 0 rows. A body `organization_id` or `connection_id` changes nothing.
+  5. A mint of `box:runner` with another scope gets 422 `box_runner_alone`.
+  6. An out-of-range number, a value outside a closed list, a control character, an unknown `idle_counts` key or a non-integer leaf gets 422.
+  7. The migration is expand only (R6), and its test finds the file by content (R1).
+  8. The one-channel structural test passes.
+- **Fence.** `test_agent_box_health_r8.py` (new), `test_mcp_edge_coverage.py`, `test_tenant_coverage.py`, `test_agent_box_token_store.py`, `test_mcp_edge_readonly.py`. Named red-first mutations: drop the credential check, drop the FORCE RLS line, and let `box:runner` through `parse_scope`.
+- **Risk.** HIGH (a tenant table, token auth). **Gate.** AGENT-SAFE dark. Minting `box:runner` on a live box is an owner act, and the flag flip is `enforcement-flip`. **Depends on.** EA-19.
+
+#### SW-77b · The machine record read and "offline"
+
+**Built and dark (2026-11-29, no migration), behind `AGENT_BOX_HEALTH_ORGS`.** The read `GET /agent-machines` and the MCP tool `list_agent_machines` are in the one module of the record, `box_health.py`. The read leaves out `account_note`, because no reader of SW-77b needs the free text of a box.
+
+- **Metorite task.** 4289. **Rung.** M4.
+- **Scope.** The read `GET /agent-machines` (`list_agent_machines` on the MCP) returns the `agent_box_health` rows of the caller's organization. A member sees the boxes of the member's own connections, and a holder of `data:org:read` sees every box of the organization. A row whose `reported_at` is older than 3 minutes reads `offline: true`. SW-110b (the machine card), SW-81 (the Quota and Disk fields of the Health strip) and IDLE-6 (the "Idle work (M)" pill) read it.
+- **Done when.** R8: own boxes only, the holder of `data:org:read` sees all, org B's boxes never show, and a test with a fixed clock cuts "offline" at 3 minutes.
+- **Fence.** `test_agent_box_health_r8.py`, `test_tenant_coverage.py`.
+- **Risk.** HIGH (visibility). **Gate.** AGENT-SAFE dark behind `AGENT_BOX_HEALTH_ORGS`. **Depends on.** SW-77a.
 
 #### SW-78 · The runner
 
@@ -1901,6 +3092,8 @@ They keep their own gates.
 - **Risk.** STANDARD. **Gate.** AGENT-SAFE. **Depends on.** SW-78, CIV-16.
 
 #### SW-81 · The Machines tab
+
+**Replaced by MCAP-3 (task 4490, §3.12.19), 2026-11-30.** The Machines panel on the Agents map takes the place of this tab. The Recover button (SW-79) moves there when SW-79 lands.
 
 - **Metorite task.** 1926.
 - **Scope.** A Machines tab beside Fleet in the Agents panel (SW-51). One card for each box: memory, load, sessions, sign-in, account state, CI lane, leases, and the runs it holds. The Recover button (SW-79). A link to Integrations, AI agents for revoke.
@@ -2017,8 +3210,8 @@ They keep their own gates.
 - **Risk.** HIGH (a tenant table, a write authority rule). **Gate.** AGENT-SAFE dark. D145 owner preview for the tab. Build it first in step 3 of §5.0b. **Depends on.** SW-31b.
 - **As built (SW-94).** These notes record the build of the backend.
   - **Table.** Migration 404 (`infra/postgres/404_pm_agent_policies.sql`) adds `pm_agent_policies`. The builder took the number at build time, and premerge checks it again (R1). A row holds `scope_kind`, `project_id`, `scope_ref`, `tier`, `key`, a JSONB `value`, `version`, `written_by` and `written_at`. `project_id` is set for the kind `project` only, with cascade. `scope_ref` holds a lane id, a member's email or a box id. `tier` is `any`, `LOW`, `STANDARD` or `HIGH`. The lane and box tables are later slices, so `scope_ref` has no foreign key. A SQL NULL value clears a scope, and then the next level applies. The trigger `pm_agent_policies_guard` refuses each UPDATE. The table is tenant-scoped with FORCE RLS, and the generated phases carry it.
-  - **Keys.** `agent_policies.REGISTRY` holds the 18 keys of §3.11.5. Each key names its form (task or actor), its scope kinds, its value type, its default, its auth-path mark and whether it takes a tier. A task key takes the kinds organization and project. An actor key takes the kinds organization and lane, and `agents_paused` also takes member and box. An actor key takes no tier. `loop_guard_repeats` is an actor key, beside the day budgets of SW-95.
-  - **Readers.** `policy_for(db, task, key)` walks the tree through `agent_guidance.project_chains`, the walk of SW-31a. The module adds no walk of its own. `policy_for_actor(db, org, member, box, lane, key)` reads box, member, lane, then org. While the flag is off, each reader gives the default under the master flag. No caller reads a policy yet.
+  - **Keys.** `agent_policies.REGISTRY` holds the 18 keys of §3.11.5, and SW-18a added `review_reviewer` (19 keys). Each key names its form (task or actor), its scope kinds, its value type, its default, its auth-path mark and whether it takes a tier. A task key takes the kinds organization and project. An actor key takes the kinds organization and lane, and `agents_paused` also takes member and box. An actor key takes no tier. `loop_guard_repeats` is an actor key, beside the day budgets of SW-95.
+  - **Readers.** `policy_for(db, task, key)` walks the tree through `agent_guidance.project_chains`, the walk of SW-31a. The module adds no walk of its own. `policy_for_actor(db, org, member, box, lane, key)` reads box, member, lane, then org. While the flag is off, each reader gives the default under the master flag. SW-18a is the first caller (2026-11-27): `projects/agent_review.py` reads `review_required` and `review_reviewer`.
   - **The master flag.** A mode key names the `Settings` field of its master flag, a map from organization to mode (`org=mode` pairs, or `*=mode`). The flags `AGENT_CLAIM_SCOPE_MODES`, `AGENT_LANE_MODES` and `AGENT_BUDGET_MODES` are not `Settings` fields yet. Each reads as `off` until its slice (SW-46, SW-67, SW-95) adds it. `question_auto_after_minutes` gives its default while `AGENT_AUTO_ANSWER_ORGS` does not name the org.
   - **Route.** `POST /agent-policies` in `gateway/routes/agent_policies.py`, not under `/projects`. The router checks the flag first, then `feature:projects`. The lead floor is `authority.guidance_write_refusal`, the write floor of guidance and of a grant. So a holder of `projects:settings:write` also writes a key off the auth path for a project. No read route is built. The tab of SW-31b adds it.
   - **Copy.** SW-18, SW-49 and SW-54 had not merged, so no stored value was copied.
@@ -2135,7 +3328,7 @@ They keep their own gates.
 
 - **Metorite task.** 3625.
 - **Scope.** Two nullable columns on `pm_agent_runs`: `agent_host` and `agent_model`. Each has a length CHECK, added NOT VALID and then validated. The inputs `host` and `model` on `claim_task` and `start_agent_run`, cleaned as `agent_label` is. `get_agent_run`, `list_agent_runs`, the `my_work` rows and the map read give them as `untrusted_text`. The connection name of a box token wins over `host` (SW-50). **Amended 2026-11-19 (§3.12.7 rule 5):** a third optional input, `host_kind`, takes `computer`, `server` or `cloud`. A nullable column `agent_host_kind` holds it, with a CHECK in the same migration. A box token sets `server`.
-- **Done when.** R8: a claim with both values stores them, and a later claim replaces them. A control character gets 422 at the schema. A run with no value reads null.
+- **Done when.** R8: a claim with both values stores them, and a later claim replaces them. A control character gets 422 at the schema. A run with no value reads null. One exception (MCP-HOST, owner 2026-11-30): a new run takes the host and the kind of the newest run of the same connection within 12 hours. It takes the model only from the same session.
 - **Fence.** `tests/unit/test_agent_run_place_model_r8.py` (new), `tests/unit/test_agent_label_fence.py` (extended), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (a migration). **Gate.** AGENT-SAFE. **Depends on.** Q19. The map read needs SW-102.
 - **Built (task 3625), 2026-11-21.** Migration 470 adds the three columns. The map read is not built, because SW-102 is not on main. No box token wire exists yet (SW-50), so the claim and the start read the name of the box connection when they write.
@@ -2143,11 +3336,23 @@ They keep their own gates.
 #### SW-105 · The agent sends its name, machine and model
 
 - **Metorite task.** 3626.
-- **Scope.** The protocol block of SW-56, the `work_on_task` steps and `orchestration_playbook.md` ask each session to send `agent_label`, `host` and `model` on each claim and each start. In this repository, `.claude/commands/next-ticket.md` and the lane prompts of `docs/home_box.md` say the same. The plugin of SW-82 fills them when it ships. **Amended 2026-11-19 (§3.12.7 rule 10):** the session also sends `host_kind`, and an `external_link` built from `CLAUDE_CODE_BRIDGE_SESSION_ID` while Remote Control is on. The `SessionStart` hook of the plugin gives the values to the agent as context. The session-start hook of this repository can do the same first.
+- **Scope.** The protocol block of SW-56, the `work_on_task` steps and `orchestration_playbook.md` ask each session to send `agent_label`, `host` and `model` on each claim and each start. In this repository, `.claude/commands/next-ticket.md` and the lane prompts of `docs/home_box.md` say the same. The plugin of SW-82 fills them when it ships. **Amended 2026-11-19 (§3.12.7 rule 10):** the session also sends `host_kind`, and an `external_link` built from `CLAUDE_CODE_BRIDGE_SESSION_ID` while Remote Control is on. The `SessionStart` hook of the plugin gives the values to the agent as context. The hook `.claude/hooks/machine-notice.mjs` of this repository does the same first (task 4594, MCP-HOST). It reads `~/.config/metorite/machine.env` and names the machine and its kind.
 - **Done when.** A new session on the PC and one on metorite-home each show a machine and a model on the map.
-- **Fence.** `tests/unit/test_mcp_edge_prompts.py` for the protocol line. The text in this repository is advisory (R7).
+- **Fence.** `tests/unit/test_mcp_edge_prompts.py` for the protocol line. The text in this repository is advisory (R7). `.claude/hooks/machine-notice.test.mjs` tests the hook.
 - **Risk.** LOW. **Gate.** AGENT-SAFE. **Depends on.** SW-104.
 - **Built (task 3626), 2026-11-21.** Line 1 of the protocol block asks for `agent_label`, `host`, `host_kind` and `model` (protocol version 3, and the sixth line stays free). The claim step of `work_on_task` and of the queued-work message says the same. The text in this repository (`next-ticket.md`, `home_box.md`, `lane-rules.md`, the playbook) asks for it. The `SessionStart` hook of this repository does not give the values yet.
+
+
+#### MCP-HOST · A run with no host takes the place of its session
+
+- **Metorite task.** 4594. Owner directive, 2026-11-30. It amends the decision of task 1803 that the instructions name no `agent_label`.
+- **Scope.** Three parts. (1) The `SessionStart` hook `.claude/hooks/machine-notice.mjs` names the machine and tells the agent to send `host`, `host_kind`, `agent_label` and `model`. (2) The server instructions get `prompts.HOST_RULE` right after `prompts.LANE_RULE`, and before the routine. It holds no repository path. It ends before character 4096 with the answer-change flag off. With that flag on, Claude Code cuts it, and the hook and the claim tool text carry the rule. (3) `ask_on_task` takes `agent_label`, `host`, `host_kind` and `model`, never `role`, and sends them to the start of its run.
+- **The rule.** A new run of an agent that sent no host takes the host, the host kind and the model of another run. The label is never inherited, because `claim_gate.py` reads it (LBB-2). Display data only: no gate, no holder rule and no session key reads it.
+- **The order.** (1) The body. (2) The box name (`_box_place`). (3) The host and the kind of the newest other run of the same organization, member, stamp and connection. That run is at most 12 hours old, in any status. The stamp cannot tell two machines apart, so a connection is usually one machine. (4) A null model fills only from a run of the same non-null session key, because one box token serves many lanes. A terminal move clears the key, so a finished run gives no model. A child takes the host and the kind only. A value that a reopen cleared stays cleared, because the read takes other runs only.
+- **Done when.** R8: a start with no place in session S inherits from the claim of session S. A finished run still gives its host. A different connection, member or organization does not inherit. The label stays null. A body host wins. A child takes the host only.
+- **Fence.** `tests/unit/test_agent_run_place_model_r8.py` (`TestTheSessionInherit`), `tests/unit/test_agent_label_fence.py`, `tests/unit/test_mcp_edge_prompts.py` (`HOST_TAIL`), `tests/unit/test_release_lane_pins.py`, `tests/unit/test_mcp_edge_agent_runs.py` (`TestTheHostOfAnAsk`).
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE. **Depends on.** SW-104, SW-105.
+- **Built (task 4594), 2026-11-30.** Code: `_session_place` in `gateway/routes/projects/agent_runs.py`. No migration. The index `pm_agent_runs_member` serves the read.
 
 #### SW-106 · The map shows the machine and the model
 
@@ -2168,6 +3373,7 @@ They keep their own gates.
 - **Risk.** HIGH (a migration, and a reference from one run to another). **Gate.** AGENT-SAFE. **Depends on.** SW-102, Q20.
 - **Built (task 3628), 2026-11-21.** Migration 472 adds the column and its key. The claim, the start, the runs wire and the `my_work` rows carry the value. The value leaves as an id, not as untrusted text, because the column is a uuid that the gateway checked.
 - **The map line (built, 2026-11-21).** The map read gives `lines`, each with `from` and `to`, two session nodes. A line shows only when the viewer can see both runs through `seen`, and both nodes are on the map. A line joins session nodes, so an ended dispatcher run keeps its line while its session has a node. The read takes one step and never walks the chain. Fence: `tests/unit/test_agent_map_r8.py` (`TestTheLines`).
+- **Amended 2026-11-28 (§3.12.10).** SW-108b adds a second source of the value, the dispatch record, which comes first. SW-107c keeps the dispatcher's node while one of its lanes is open.
 - **Two concurrent claims can make a loop.** Each claim passes the loop check, and neither sees the other's write. A lock would be costly for display data. So each reader that walks the dispatchers, such as SW-109, must stop after 5 steps.
 - **The cost of the delete (SW-107b, task 3860).** Without an index, each delete of a run makes Postgres scan `pm_agent_runs` to set the lines of that run to NULL. An organization delete makes one scan for each run.
 - **Decision (owner, 2026-11-23).** A plain partial index in a migration, with a `lock_timeout`, and one narrow exemption in the label fence. Not `CREATE INDEX CONCURRENTLY`.
@@ -2181,6 +3387,7 @@ They keep their own gates.
 - **Fence.** Advisory (R7). The fence of `orchestration_playbook.md` §4 keeps HathiLabs rules out of the product text.
 - **Risk.** LOW. **Gate.** AGENT-SAFE. **Depends on.** SW-107.
 - **Built (task 3629), 2026-11-22.** The step `DISPATCH_RULE` of `work_on_task` (runs flag on only), a paragraph of `orchestration_playbook.md` §6b, `next-ticket.md` and the note rule of `docs/home_box.md`. This slice does not change `lane-rules.md`, the lane rules of the owner's fleet. Q20 is decided. So the row builds before the map shows the lines (SW-109).
+- **Amended 2026-11-28 (§3.12.10).** Production showed that orchestrators skip the rule (cause 2). The rule now has five points. SW-108c puts them in the kit and in `lane-rules.md`, and SW-108b records the hand-off on the server.
 
 #### SW-109 · The map draws who dispatched whom
 
@@ -2200,7 +3407,7 @@ They keep their own gates.
 - **Risk.** STANDARD UI. **Gate.** AGENT-SAFE. D145 owner preview. **Depends on.** SW-39 (task 3799), SW-114, SW-77 (task 1923).
 - **Built and dark, 2026-11-23: the half for child runs.** The map read gives `children`, the open child runs of the runs that it lists. Each child has its name, its state, its own model or null, and its age. A child shows only under a listed run of `live`, so the `seen` text decides the parent. The answer gives no machine, connection, session key or address of a child. `count` counts the parent runs only. The cap is 200 children, with `truncated`.
 - **The edge and the view.** The edge tool `get_agent_map` gives the same list, and it gives each name and model as `untrusted_text`. On the map, a session with children has a "Show N sub-agents" button. Open, the children of a session fill a grid right of its task column. Each column holds 8 rows at most. The children of one task sit together, oldest first. A line joins each child to its task. The canvas fits the view again when a session opens or closes. The phone outline lists the children under their task. The slice adds no migration and no flag. `AGENT_MAP_ORGS` keeps it dark.
-- **Not built.** The machine heartbeat card and the "offline" state of a machine wait on SW-77 (task 1923). The visual review at four widths and the owner preview are open. Nobody saw the children of a real lane on the map, because the hooks of SW-114 are not built.
+- **Not built.** The machine heartbeat card and the "offline" state of a machine wait on SW-77 (task 1923). The visual review at four widths and the owner preview are open. Nobody saw the children of a real lane on the map, because the hooks of SW-114 are not built. The machine part grows in §3.12.19 (MCAP-2, task 4398).
 
 #### SW-111 · Metorite's own agents on the map (Later)
 
@@ -2216,7 +3423,7 @@ They keep their own gates.
 - **Done when.** A project with runs in two sub-projects shows the sessions of both. The view of one sub-project shows only its own. A project with no visible run shows no Agents tab. A session that waits on the viewer sorts first. `visual-review` passes at four widths, in light mode, at compact density and under a changed accent.
 - **Fence.** `lib/agentMap.test.ts` (from SW-103), `lib/commands.test.ts`, `components/ViewTabs.test.ts`, `src/lib/theme/conformance.test.ts` and `tests/unit/test_chat_parity.py`.
 - **Risk.** STANDARD UI. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. D145 owner preview, because the view is new. **Depends on.** SW-103, and SW-102 with `project_id`.
-- **Built and dark, 2026-11-21.** The Agents tab is the seventh canvas, with the key sequence `v a`. It draws the map of SW-103 for the selected project through `project_id`. The tab and the palette command drop out while the map read answers 404, 401 or 403. A failed read keeps the tab and shows a message with a "Read again" button. A saved view cannot hold `agents`, because `pm_views.view_type` allows `list` and `board` only. Rule 3 ("a project with no visible run shows no tab") and rule 4 ("Outside this project") are NOT built. An empty map shows the empty state instead, and the owner decides. This slice is stacked on SW-103 and needs that slice first. The visual review and the owner preview are open.
+- **Built and dark, 2026-11-21.** The Agents tab is the seventh canvas, with the key sequence `v a`. It draws the map of SW-103 for the selected project through `project_id`. The tab and the palette command drop out while the map read answers 404, 401 or 403. A failed read keeps the tab and shows a message with a "Read again" button. A saved view cannot hold `agents`, because `pm_views.view_type` allows `list` and `board` only. Rule 3 ("a project with no visible run shows no tab") is NOT built. The summary read of AMR-5b builds rule 4 ("Outside this project"). The plain map of SW-102 and `get_agent_map` do not build it, and that is a known gap. An empty map shows the empty state instead, and the owner decides. This slice is stacked on SW-103 and needs that slice first. The visual review and the owner preview are open.
 
 #### SW-113 · The map in the MCP
 
@@ -2226,6 +3433,241 @@ They keep their own gates.
 - **Fence.** `tests/unit/test_mcp_edge_coverage.py`, `tests/unit/test_agent_map_r8.py` (from SW-102, extended) and `tests/unit/test_mcp_edge_prompts.py`.
 - **Risk.** HIGH (visibility across the organization, as SW-102). **Gate.** AGENT-SAFE, dark. **Depends on.** SW-102.
 - **Built and dark, 2026-11-21.** The tool sends `shape=map` to the overview route under the session of the member. The pair `GET /projects/agents/overview` joins `MCP_ROUTES`, and the route is the one route of SW-102. The edge does not read `AGENT_MAP_ORGS`. The gateway gives one 404 for a flag that is off and for a hidden project, so the tool gives one text for both (`tools.TEXT_MAP_NOT_FOUND`). With the runs flag off, the tool gives the empty map, as the read of the UI does. A line keeps `from` and `to` only, each a node id, and the edge drops every other key. The cut at 300 lines sets `truncated` too. The tip `prompts.MAP_RULE` is held back: no prompt shows it yet. The edge does not read `AGENT_MAP_ORGS`, so it cannot show the tip only where the map works. **The slice that flips `AGENT_MAP_ORGS` adds the tip to the work step of `work_on_task`**, and changes `TestTheMapTip`.
+
+#### AMR-1 · The Graph lens of the Agents view
+
+⚠️ **Replaced in part by AMR-5 (owner, 2026-11-27).** The four columns and the wait nodes are gone. The flag and the fields of the read stay.
+
+- **Metorite task.** 4020. Epic 321.
+- **Scope.** §3.12.8 for the Graph and the details. The flag `AGENT_LENSES_ORGS`, its shell field `agent_lenses`, and `waiting_on` and `waiting_until` on each run of the map read and of `get_agent_map`.
+- **Done when.** With the flag on, the canvas shows the four columns, and each line comes from a field of the read. With the flag off, the canvas is the map of SW-103. A waiting run gives its wait, and every other run gives two nulls.
+- **Fence.** `lib/agentLenses.test.ts`, `lib/agentGraph.test.ts`, `components/AgentLenses.test.ts`, `tests/unit/test_agent_map_r8.py` and `tests/unit/test_auth_me_shell.py`.
+- **Risk.** STANDARD UI, with a change to the read. **Gate.** AGENT-SAFE, dark. D145 owner preview before the flip. **Depends on.** SW-112, SW-107.
+
+#### AMR-2 · The Board and List lenses, and the toolbar
+
+⚠️ **Replaced by AMR-5 (owner, 2026-11-27).** The code and the tests of this row are gone. Do not build it again.
+
+- **Metorite task.** 4021. Epic 321.
+- **Scope.** The toolbar of §3.12.8, and the Board and List lenses over the same model. The words and the icons of a state come from `AGENT_STATES` and the board lanes.
+- **Done when.** Each lens shows the same sessions under the same filters.
+- **Fence.** `lib/agentLenses.test.ts` and `components/AgentLenses.test.ts`.
+- **Risk.** STANDARD UI. **Gate.** AGENT-SAFE, dark. **Depends on.** AMR-1.
+
+#### AMR-3 · The phone view of the Agents view
+
+- **Metorite task.** 4022. Epic 321.
+- **Scope.** The phone view of §3.12.8.
+- **Done when.** At 390 pixels, no graph draws. A question that waits on the member takes an answer on its card. A session opens in the bottom sheet.
+- **Fence.** `components/AgentLenses.test.ts`.
+- **Risk.** STANDARD UI. **Gate.** AGENT-SAFE, dark. **Depends on.** AMR-1.
+
+#### AMR-4 · The Agents view at scale
+
+⚠️ **Replaced in part by AMR-5 (owner, 2026-11-27).** The overview tiles and the levels are gone. The two reads, the subagent counts, the phone levels and the windowed lists stay.
+
+- **Metorite task.** 4023. Epic 321.
+- **Scope.** §3.12.9. It holds the overview tiles, the bound, the subagent counts, the question pager, the phone levels, the windowed lists and the two reads.
+- **Done when.** A fleet of 500 sessions and 2000 subagents draws at most 40 session cards on a canvas, plus the orchestrator card. R8: the summary holds no child row, and one session reads its own rows only, under the reach of the map. With the flag off, the map answers as before. The first overview draws under 1 second after the map answers.
+- **Fence.** `tests/unit/test_agent_map_r8.py`, `tests/unit/test_agent_label_fence.py`, `lib/agentScale.test.ts`, `components/AgentScale.test.ts` and `components/AgentRepairs.test.ts`.
+- **Risk.** STANDARD UI, with a change to a shared read. **Gate.** AGENT-SAFE, dark. D145 owner preview before the flip. **Depends on.** AMR-1 to AMR-3, SW-39.
+- **Built and dark, 2026-11-26.** The repairs after the verifier and the review are in, 2026-11-26.
+
+#### AMR-5 · One simple Agents map
+
+- **Metorite task.** 4097. Epic 321.
+- **Owner, 2026-11-27.** One map of everyone's work, with a few filters, and no view switch.
+- **Scope.** §3.12.8 and §3.12.9. It deletes the Board, the List, the overview tiles, the breadcrumb, the Waits-on toggle and the wait lines, in commits of their own.
+- **Decisions.** G1 to G6 of task 4097 (metorite-78, 2026-11-27, delegated by the owner). §3.12.8 and §3.12.9 hold them.
+- **Done when.** 64 sessions of two people draw one map. It holds the scope, both people and the 4 active agents. It also holds one "43 idle or done" node, and the second person folded. With All, and with 500 working sessions, the map draws at most 40 agent cards, and clicks reach every agent. People narrows the map to one person. The toolbar holds People, Active or All, Find, and "Needs you N" when a question waits. The phone view does not change.
+- **Fence.** `lib/agentGraph.test.ts`, `lib/agentScale.test.ts`, `lib/agentMapPrefs.test.ts`, `components/AgentLenses.test.ts` and `components/AgentMapNodes.test.ts`.
+- **Risk.** STANDARD UI on a live screen. **Gate.** AGENT-SAFE. D145 owner preview before the merge. `AGENT_LENSES_ORGS` is on for one org, so the next release shows it there. **Depends on.** AMR-1, AMR-3, AMR-4.
+- **Built, 2026-11-27,** on branch `amr5-mt-e85b25cc-one-agents-map`.
+
+#### AMR-5b · The orchestrator outside the project
+
+- **Metorite task.** 4111. Epic 321. Rung M3 (demo task 3621).
+- **Scope.** The bullet "The orchestrator outside the project" of §3.12.8 (G8), for the summary read with a `project_id` only. The read adds the context node and its lines. The client keeps it out of `sessions`, and the map draws it in the orchestrator column.
+- **Non-goals.** The plain map of SW-102, `get_agent_map`, `session=` and the phone view do not change.
+- **Done when.** R8: an orchestrator run in project B and lane runs in project A give the context node and the lines in the read of A. A viewer who cannot see B gets no node and no line, and the answer names nothing of B. A viewer who sees the run but not its project gets the node with no project. The totals of the project do not change. The map test draws the context orchestrator with its mark. The lane does the visual review.
+- **Fence.** `tests/unit/test_agent_map_r8.py` (`TestTheOrchestratorOutside`) and `lib/agentOutside.test.ts`. `MAP_CONTEXT_KEYS` fixes the keys of a context row.
+- **Risk.** HIGH (a visibility read). **Gate.** AGENT-SAFE. `AGENT_LENSES_ORGS` is on for one org, so the next release shows it there. D145 owner preview before the merge. **Depends on.** AMR-5.
+- **Built, 2026-11-28.** The read runs at most four more statements, and only in the scope of a project. Step 1 finds the dispatcher runs that the lines of the scope do not resolve. Step 2 runs only when step 1 finds one, and the cap counts what step 2 resolves. Step 3 runs only when step 2 finds a node that is not listed. Step 4 reads the projects of the context nodes that step 3 keeps. A lane that a context node dispatched is still in no orchestrator group, so the phone view and the details of the lane do not name it.
+
+#### AMR-5c · The calm map
+
+- **Metorite task.** 4162. Epic 321. Decision: metorite-78.
+- **Scope.** The border, the state, the light mode, the person card, the first-map measure and the phone tip bullets of §3.12.8. It also centres each request for a card once.
+- **Non-goals.** No read, no write and no migration. The board card, the phone card, the idle glow and the baton trunks of the rail do not change. The map gets no node or label for "Started directly".
+- **Done when.** Vitest pins the still border on the agent card, the orchestrator card and the legend. It pins "Working" in line 1 of a working card, and the large icon under 60 % zoom. tsc, eslint and the projects vitest pass.
+- **Fence.** `components/AgentCalm.test.ts`.
+- **Risk.** STANDARD (UI and the layout). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-5, AMR-7, AMR-12.
+- **Built, 2026-11-30.** Each bullet is built, client only. `lib/agentGraph.ts` is the same as on main.
+- **Item 2 (one trunk for idle lanes) is not built.** Three tries failed review. A trunk lost the labels of some lines, or it was absent in most busy maps. One state change added or removed it, and the clean layout cost about 2 times as much at 500 sessions. Item 2 waits on a design decision of metorite-78.
+- **Open.** A line between two lanes of some team maps still loops. The foot of an orchestrator that waits on nothing stays empty, as on main.
+
+#### AMR-9 · The delivery rail and the baton
+
+- **Metorite task.** 4227. Epic c3dd6993 (the orchestrator brief, comment 315078ad, rules 1 to 4 and 8).
+- **Scope.** The project Agents map says, for each agent card, who holds its work now. A fixed column at the right of the canvas holds the delivery rail, in delivery order: Review, CI, Merge queue, Release and Live. Each station shows its count, the age of its oldest wait and its state. The People station under the rail has one row for each person who holds a question or an approval. Each card draws at most one baton line to its holder.
+- **Non-goals.** No server change and no new read. "Agents at work" (AGA-8) does not change. The phone view gets a compact list of the stations and the People rows, with no line.
+- **The data of today.** The summary read gives each run `waiting_on`, `waiting_until`, `state`, `age` and `last_at`. `review` goes to Review, `ci` to CI and `deploy` to Release. `member`, and a run that waits for an answer, go to the People row of the person of the session. `agent` goes to the card of the dispatcher, or to the AMR-5b context card. With no dispatcher on the map, the card reads "Waits on another agent" and draws no line. A working sub-agent holds the work of a card with no wait, and it draws no line. Merge queue and Live have no data today. They draw their name and a muted "—", with no count. A 0 would claim that nothing waits.
+- **The one holder function.** `stationOf` in `lib/agentBaton.ts` is the one place where a wait becomes a station. SW-117, SW-118 and SW-119 add the data of Merge queue and Live. They extend that function behind a feature check of the read, and add no second path.
+- **The baton rule.** `batonRun` in `lib/agentLenses.ts` takes one run for each card, the most urgent first. The order is a wait past its `waiting_until`, a person, the delivery order and another agent. A tie takes the oldest wait. The card words (`cardFact`, `sessionLine`, the details) and the baton line read this one pick. The age of a wait comes from the run's `last_at`, because a later activity clears a wait. `age` is the fallback.
+- **Stuck colours.** The server sends a wait only while its time holds. A wait whose time passed reads `stale`, with no `waiting_on`, and a stale run draws no baton. So amber "past due" lasts only until the next read: the clock passes `waiting_until` of a `waiting` run. A lasting past-due line waits for SW-117. A person wait is amber after 4 hours and red after 24 hours, and both read "late". A session with a failed job (SW-116 `jobs.failed`) draws its baton red, and only that reads "failed". The tones come from `statusAccent.ts` (`agentLineStroke`, `agentStateChip`, `agentMarkFill`).
+- **Another agent.** `waitedAgent` gives the end of an agent wait: a dispatcher that the map draws, else the context card. With no such end, the card reads "Waits on another agent" and draws no line. A dispatcher outside the People choice has no end. When the end is the card's own dispatcher, the map draws no second line. The line from the dispatcher into the card takes the baton style instead: dashed, in the tone of the baton. Any other agent card gets its own baton line.
+- **The lines.** Two or more lines to one station or one People row join in one trunk node. A station counts every session in scope that it holds, folded or not. The trunk chip counts only the lines that the map draws, and its label says "N lines drawn". The dispatch lines do not change. The rail rows have fixed places, so a new read moves no station. Stations are not cards, and the bound of 40 cards does not count them.
+- **The station filter.** A click on a station narrows the map to the cards it holds. A second click, Escape or the toolbar chip clears it. A read that empties the station, or a change of the People choice, ends it, and it does not come back by itself. It composes with the find, the People choice, the folds and the selection. A click on a People row goes to the "Needs you" stop of that person, else to the oldest wait.
+- **Visibility.** A holder that the read does not name reads "another agent" or "a person". The map names no person, project or task that the read did not give.
+- **Fence.** `lib/agentBaton.test.ts`.
+- **Risk.** STANDARD (client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-5b.
+- **Built, 2026-11-28.** The rail is a column of graph nodes at x 1240. It stands right of the sub-agent column and the trunk room. So an open sub-agent column does not move it. When the box narrows and cuts the rail, the view fits the width again. A station and a People row show their count at every zoom.
+
+#### AMR-10 · The program strip and the ended fold
+
+- **Metorite task.** 4228. Epic c3dd6993 (the orchestrator brief, rules 5 and 7).
+- **Scope.** Two parts of the project Agents map, built on the data of today.
+  - **The ended fold.** A session that ended, or that has been quiet for more than 24 hours, leaves the canvas. One pill in the toolbar, "Ended (N)", folds them all. A click on the pill shows them, and a second click folds them again.
+  - **The program strip.** One strip above the map, in four groups: Now, Health, Flow today and Plan. The phone view gets the same groups as a compact list, under the four counts.
+- **Non-goals.** No server change, no new read and no migration. "Agents at work" (AGA-8), the baton, the rail and the People behaviour of AMR-9 do not change.
+- **The fold rule.** `isEnded` in `lib/agentScale.ts` is the one rule. A session folds when its state is Done, or when it is Idle and its `last_at` is older than 24 hours. The constant `ENDED_AFTER_MS` mirrors `MAP_ENDED_WINDOW_S` of the summary read. A Failed session keeps its card, because it needs a person (decision G3), and the read drops it after 24 hours. An Idle session with no time keeps its card.
+- **The fold and the switch.** Active already folds Idle and Done into the "idle or done" node of each person. But that node opens into full cards, and All draws every state as a card. So the fold applies under both. Folded, an ended session draws no card and counts in no "idle or done" node. Open, it draws a card under Active and under All. The find, the station filter and the selection ignore the fold, as they ignore the other folds. The pill counts the ended sessions of the People choice, outside the bound of 40 cards. With none, the toolbar draws no pill.
+- **Idle work.** The "Idle work (M)" half of the pill is the view of IDLE-6 (task 4221, §3.12.21). The read of the machine record exists (SW-77b). The sender (IDLE-6b) and the half of the pill (IDLE-6c) are built. The My Day card (IDLE-6d) is not.
+- **The data of today, by group.** A fact that no read gives draws its label and a muted "—", never a 0. A group with no fact draws its label and one "—".
+  - **Flow today.** "—". Merged and released wait for the release record of SW-72 (task 4251). The next release has no row: the release slots are a rule of one organization, so a read must give them.
+  - **Now.** Working counts the sessions in Working. On CI and Waits on people read the AMR-9 `batonBoard`, the one count of the rail. Waits on people adds the age of the oldest wait, after a comma: "Waits on people 2, oldest 30 h". Merge queue reads "—" until SW-117, SW-118 and SW-119 fill the station through `stationOf`. The read can be `truncated`, and then it holds only the first sessions. So each count reads "N+", and 0 reads "0+": a session past the cut can hold the count.
+  - **Health.** `isLive` in `lib/agentProgram.ts` judges a session by its own state from the read (`ownState`). SW-109 maps a quiet orchestrator with a live lane to Waiting, and the strip ignores that map. A session in `waiting` or `waiting_on_person` is live at every age, because the read never marks a wait quiet (`quiet` in `agent_summary.py`). A session in `working` is live when its `last_at` is at most 2 hours old (`MAP_QUIET_AFTER_S`). The strip names each machine with at least one live session, at most four, then "+N". A machine with no live session is left out. AMR-20c: one host name is one machine, "Not reported" reads "Machine not named", and "+N" has a tip. Under All, "+N" covers each counted machine that the line does not name (§3.12.18 rule 7). The orchestrator is a session that dispatched a lane and has no dispatcher on the map. It reads "live" when one orchestrator is live. When each is quiet, it reads "quiet" and the age of the newest event, in the warning tone. With no orchestrator on the map, it reads "—". Main green or red has no row yet, and reads "—". Quota and Disk wait for the machine record of SW-77a (task 1923), which carries `quota_state` and `disk_free_mb`, and its read SW-77b (task 4289).
+  - **Plan.** "—". The Order view of WS-ORD (ORD-1 to ORD-5, epic task 4068) and a read of the current rung do not exist yet. The strip adds no second plan.
+- **One strip.** The strip is one row that wraps on a desktop and scrolls under 768 px. At `md` and wider it is a flex row that wraps to a second line, so no fact hides behind an arrow. Under `md` it is the shared `ScrollStrip`, so an edge with facts behind it fades and gets an arrow. The map line and the phone list use one order: Now, Health, Flow today and Plan. The first question of a PM is what moves now. Both draw every group and every fact, and a "—" fact reads dim in its place, with no tail. A dot stands between two facts. Each dot ends the span of its fact, so a wrapped line never starts with a dot. With no ready read, no strip draws.
+- **The numbers that filter.** A click on On CI sets the AMR-9 station filter, and a second click clears it. A click on Waits on people goes to the People row of the oldest wait, as a click on that row does. Every other number is plain text. On the phone, every number is plain text.
+- **The one place.** The header of `lib/agentProgram.ts` names the task or the read that fills each "—".
+- **Fence.** `lib/agentProgram.test.ts`, and the AMR-10 block of `components/AgentLenses.test.ts`.
+- **Risk.** STANDARD (client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-9.
+
+#### AMR-18 · One suggestion chip
+
+- **Metorite task.** 4301. Epic 321.
+- **Scope.** The program strip of AMR-10 shows at most one suggestion of the capacity advisor (`software_factory.md` §6.2). The map read gives it, and the strip draws it as one chip.
+  - **(a) The data path.** No new route. The map read (`shape=map`) gains the field `advice`, only for `detail=summary` and `detail=tree`, and only with a `project_id`. `_map_shape` in `agent_summary.py` makes one call to `attach_capacity_advice` in the new module `gateway/routes/projects/capacity_advice_map.py`, as `work_stage.attach_map_stages` does. The attach reads only `runs[*].waiting_ref` and `viewer` of the answer. It sends no new statement, except the project name through `load_visible_project`, and only for an admin. It counts, for each member, the listed runs whose `waiting_ref.kind` is `member` and whose target is not null. That count is `person_waits`. It passes `person_waits` only when `viewer` is `admin` (D12, because `_wait_ref_out` hides a member address from every other viewer). For every other viewer, the answer holds `advice: null`. The machines, the ready count, the constraint and the first reviews are `None`, so only rule 3 (`route_approvals`) can fire. The org comes from the session (R5). The module never names the table of the machine record. `advice` is not in `MAP_KEYS`, so the plain map does not change. `MAP_ADVICE_KEYS` is `kind`, `subject_kind`, `subject`, `subject_label`, `reason`, `action`, `numbers` and `tone`.
+  - **(b) The tone.** `ADVICE_WARN_KINDS` in the new module holds `quota_blocked`. Those kinds read `warn`, and every other kind reads `neutral`. The client never decides a tone.
+  - **(c) The chip.** At most one chip, in `AgentProgramStrip`, after the groups, in the wrap row and in the `ScrollStrip`. It is not on a card. It is a text `Button` (`variant="text"`, `size="none"`). Its label is `advice.action`, cut to one line, and its `title` is `advice.reason`. The `warn` tone draws `text-warning`, and `neutral` draws `text-foreground`. On the phone (`AgentsPhone`), the chip is one row under the group list. No raw colour, no import from `lucide-react`, and no palette or bell of its own.
+  - **(d) The popover.** A click opens a panel on the `InfoTip` pattern: `AnchoredPanel`, `outsideClick.shouldDismiss` and `PREVENT_OUTSIDE_CLICK`. It holds the action, the reason, the numbers as label and value pairs, and one ghost Dismiss button. It holds no start, assign or dispatch control.
+  - **(e) The dismiss.** `lib/agentMapPrefs.ts` keeps it in `localStorage`, under `adviceDismissKey(email, projectId)`, which is `metorite.agents-map-advice:<email>:<projectId>`. The key holds the value `${kind}:${subject}` of the last dismiss. A new kind or a new subject draws again. A blocked store keeps the dismiss for the page only, and it does not throw.
+  - **The parser.** `lib/agentMap.ts` parses `advice`. A bad or absent `advice` parses to null.
+- **Non-goals.** No new route, store, migration or flag. No start, stop or assign action (D-PC-13, D237.5). Rules 1, 2, 4 and 5 wait for AMR-15, SW-77b and SF-10.
+- **Done when.** R8: five waits on one member give one advice to an admin, on the summary read and on the tree read. A member or a lead gets `advice: null`. Under the floor, `advice` is null. With no `project_id`, the answer has no `advice` key. The plain map keys do not change. Another tenant sees no advice. Vitest: one chip draws in the map line and on the phone, the reason is the title, the popover holds no start, assign or dispatch control, and only `warn` draws `text-warning`. A dismiss holds after a reload, a new kind or subject draws again, and a blocked store does not throw.
+- **Fence.** `tests/unit/test_capacity_advice_map_r8.py`, `components/AgentProgramStrip.test.ts`, `lib/agentMapPrefs.test.ts` and `lib/agentMap.test.ts`. These stay green: `src/lib/theme/conformance.test.ts`, `src/lib/nav.test.ts`, `src/lib/typeScale.test.ts`, `lib/agentProgram.test.ts`, the AMR-10 block of `components/AgentLenses.test.ts`, `components/agentMapRead.test.ts`, `tests/unit/test_agent_map_r8.py`, `tests/unit/test_agent_box_health_r8.py` and `tests/unit/test_capacity_advice.py`.
+- **Risk.** STANDARD (UI), with HIGH care on the shared map read. **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** SF-12 and AMR-10.
+- **Built, 2026-11-30.** Decisions (a) to (e) are built. Only rule 3 can fire, because the other sources are `None`.
+
+#### AMR-7 · The whole map
+
+- **Metorite task.** 4208. Epic 321.
+- **Scope.** §3.12.13. Under All, the canvas draws the whole tree: the person, the machine, the orchestrator, the agent and the sub-agent. One new read, `detail=tree`, on the visibility seam of the summary.
+- **Non-goals.** No migration. "Agents at work" (AGA-8) does not change. Active keeps the summary view. The baton, the rail and the People station of AMR-9 do not change.
+- **Done when.** R8: `detail=tree` gives each viewer the sessions of the summary and only the sub-agents of the runs that the viewer sees. The project scope holds, the caps set `truncated_counts`, and no hidden project name leaks. The map test draws the machine level, folds in place, folds a whole branch with Shift, and keeps every branch on a click.
+- **Fence.** `tests/unit/test_agent_map_r8.py` (`TestTheWholeTree`), `tests/unit/test_agent_label_fence.py`, `lib/agentTree.test.ts`, `components/agentMapRead.test.ts`, the AMR-7 and phone outline blocks of `components/AgentLenses.test.ts` and `components/AgentMapNodes.test.ts`, `lib/agentMapPrefs.test.ts` and `lib/agentMap.test.ts`.
+- **Risk.** STANDARD (UI, and one read on an existing visibility seam). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-10.
+- **Built, 2026-11-28.** Items 1 to 11 of §3.12.13 are built. The phone outline (item 10) came in a second commit.
+
+#### AMR-6 · Downstream activity on the map
+
+- **Metorite task.** 4205. Epic 321.
+- **Scope.** §3.12.14. The tree read gives the job rows of SW-116. The whole map draws the children of each card, the foot summary, the release fact, the dock list and the phone lines.
+- **Non-goals.** No migration and no new read. `detail=summary`, `get_agent_map` and "Agents at work" (AGA-8) do not change. A role chip on a sub-agent waits for a role field (SW-59 and SW-115).
+- **Done when.** R8: a viewer gets only the jobs of the runs they see, and the project scope holds. A job counts in the caps and in `truncated_counts.jobs`. A job that ended over 1 hour ago has no row, and a context row has no job. Vitest: the order, the cap of 8 and "+N more", the 1-hour fold and the foot summary. Vitest also covers each kind and state, a link that is only http or https, and names that draw as text.
+- **Fence.** `tests/unit/test_agent_map_r8.py` (`TestTheJobsOnTheTree`, and T4 of `TestTheWholeTree`), `tests/unit/test_agent_label_fence.py`, `lib/agentDownstream.test.ts` and `components/AgentJobs.test.ts`.
+- **Risk.** STANDARD (UI), with HIGH care on the read, which is on the visibility seam. **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-7, SW-116.
+- **Built, 2026-11-29.** Items 1 to 8 of §3.12.14 are built. The release fact reads "—" until task 4223 reports a release job.
+
+#### AMR-11 · The work path in the details dock
+
+- **Metorite task.** 4229. Epic c3dd6993 (the orchestrator brief, rule 6).
+- **Scope.** §3.12.15. The details dock draws one path of the picked task, from Claimed to Live, with each SW-118 handoff inline. `session=` gives the task of each handoff line.
+- **Non-goals.** No migration and no new store. The map, the rail, the strip and "Agents at work" (AGA-8) do not change. A commit of a merge, and a time for Released and Live, wait for SW-72 (task 4251).
+- **Done when.** A seeded task with every step shows the full path. A task with a hidden reviewer shows "Reviewed" with no name. R8: `session=` gives the task of each line, a hidden giver gives no line, the hidden reviewer gives the stage and no row, and the project scope holds. The record of a hidden newest reviewer names no one and leaks no id. The dock names a visible newest verifier.
+- **Fence.** `lib/agentWorkPath.test.ts`, `components/AgentWorkPath.test.ts`, `tests/unit/test_agent_map_r8.py` (`TestTheWorkPath`) and `tests/unit/test_agent_run_handoff_to_r8.py` (`TestTheTaskOfALine`).
+- **Risk.** STANDARD (UI), with HIGH care on the read, which is on the visibility seam. **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-6, SW-118, SW-119.
+- **Built, 2026-11-29.** Items 1 to 10 of §3.12.15 are built.
+
+#### AMR-8 · Teams on the Agents map
+
+- **Metorite task.** 4209. Epic 321.
+- **Scope.** §3.12.16. On the whole map, each team draws inside one frame with its topology chip and its count. The topology sets the places inside the frame. The lines say their SW-115 kind, and the orchestrator fold rolls the team up. The scale group counts and filters the topologies. The phone outline shows the chip.
+- **Non-goals.** No migration, no new read and no new write: SW-115 built the record and the line kinds. The bounded map of Active and "Agents at work" (AGA-8) do not change. A nested frame inside a nested frame waits.
+- **Done when.** Vitest covers the frame of each topology, the inference and the "(inferred)" chip. It also covers a rolled-up team that keeps its place and the line kinds. It covers the topology counts and filters too. tsc, eslint and the projects vitest pass.
+- **Fence.** `lib/agentTeams.test.ts` and `components/AgentTeamFrame.test.ts`. The write: `tests/unit/test_mcp_edge_run_plan.py` and `tests/unit/test_agent_map_r8.py` (SW-115).
+- **Risk.** STANDARD (UI, the one pure layout function). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-7, AMR-11, SW-115.
+- **Built, 2026-11-29.** Items 1 to 10 of §3.12.16 are built, client only.
+- **Review fixes, 2026-11-29.** The labels stand in free spots, and a filter changes no team and hides no count. The focus follows the fold, and a row wraps at 3 cards. The lines of a row leave the head from their own points, and the rollup fits.
+
+#### AMR-12 · The arrows of the Agents map
+
+- **Metorite task.** 4292. Epic 321.
+- **Scope.** §3.12.17. One head size at rest, lit and on a trunk. The sides of a line come from where its target stands, and no route crosses a card that it does not join. The ends into one card spread from 20 to 80 %, with one label for each kind. Each node declares its handles (task 4340).
+- **Non-goals.** No read, no write and no migration. The bounded map of Active keeps its lines. The baton lines to the rail do not change.
+- **Done when.** Vitest pins the marker units, the head at rest, lit and on a trunk, and the sides for each place of the target. It pins the no-crossing check and the spread of the ends too. It also pins the "×6" label and the declared handles. tsc, eslint and the projects vitest pass.
+- **Fence.** `lib/agentLines.test.ts`, and the AMR-8 label tests in `lib/agentTeams.test.ts`.
+- **Risk.** STANDARD (UI, the pure function of the layout). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-8.
+- **Built, 2026-11-29.** Rules 1 to 7 of §3.12.17 are built, client only.
+
+#### AMR-20 · No machine level by default
+
+- **Metorite task.** 4374. Epic 321. Decision: metorite-78, under the owner delegation of 2026-11-27.
+- **Scope.** §3.12.18. The whole map and the phone outline draw no machine level by default. The host chip on each card is the machine, and its click opens the machine card in the dock. "Group by machine" stays, off by default, and "N machines" turns it on.
+- **Non-goals.** No read, no write and no migration. The bounded map of Active and the old map (`AgentMapView`) do not change. The machine state on the chip waits for SW-77b (task 4289). The heartbeat card waits for SW-110 (task 3631).
+- **Done when.** Vitest pins the default tree with no machine node and the switch that draws the machine level. It pins "N machines" with the switch on and the lanes of an orchestrator on another machine. It pins "Machine not named" on the chip, the chip click that opens the machine card, and the outline with no machine row. The AMR-12 routing tests pass. tsc, eslint and the projects vitest pass.
+- **Fence.** `lib/agentTree.test.ts`, `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` and `components/AgentLenses.test.ts`.
+- **Risk.** STANDARD (UI, the one pure layout function). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-7, AMR-12.
+- **Built, 2026-11-29.** Rules 1 to 8 of §3.12.18 are built, client only.
+- **Review fixes, 2026-11-30.** The chip keeps "Machine not named" whole. A tree line that crosses a node gets a route, and so does a dispatch line from a context card. No card lights for a machine.
+- **Decisions of metorite-78, 2026-11-30.** The person rollup counts no "Machine not named" group, as the strip. The Health line cuts a long machine name, with the whole name in its tip.
+
+#### AMR-20c · The machine count is the distinct named hosts
+
+- **Metorite task.** 4418. Epic 321. Decision: metorite-78, 2026-11-30, option a.
+- **Scope.** §3.12.13 rules 3 and 5, and §3.12.18 rules 3, 4 and 7. One host name is one machine. One helper counts the distinct named hosts for the strip, the person rollup, the person card, the phone outline row and the details dock. Under All, the Health line takes its machines from the same sessions.
+- **Non-goals.** No read, no write and no migration. The old map of SW-106 does not change. A click on "N machines" does not change.
+- **Done when.** Vitest pins each named host once for an orchestrator whose lanes run on other hosts. It pins "N machines" equal to the named machines and "+N" of the Health line, with a long name. It pins a host of two people once in the strip and once in each rollup. It pins one machine for one name with two kinds or two sources, under All, under Active and on the phone line. It pins the count of agents with no machine named, and the tip with zero named hosts. tsc, eslint and the projects vitest pass.
+- **Fence.** `lib/agentTree.test.ts` and `components/AgentLenses.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20.
+- **Built, 2026-11-30.** The rules are built, client only.
+- **Review fixes, 2026-11-30.** One name is one machine. The Health line shows no "0 live", and "+N" lists its names. The details dock reads the helper. A merged machine reads "checked" only when every session of the name is checked.
+- **Open.** A click on "N machines" can draw fewer machine nodes than the count (metorite-78 decides). Two long names with the same first 24 letters read the same in the Health line (AMR-20). Chips keep their own capitals.
+
+#### AMR-21 · One of each in the project toolbar
+
+- **Metorite task.** 4379. Epic 321. Decision: metorite-78, under the owner delegation of 2026-11-27.
+- **Scope.** §3.12.22. The tests of one Needs attention door on the phone, and "Map | List" on the desktop map under All.
+- **Non-goals.** No read, no write and no migration. The lens button of AGA-8 keeps the rule of HDR-Q1. The gaps of the table in §3.12.22 are not in this slice.
+- **Done when.** Vitest pins one attention door on the phone, and the lens button only where the Agents tab does not show. It pins the outline under List and the canvas under Map, the toolbar words that hide, the row details, the scroll and the width. It pins the choice through the account key, with no leak to another account. The phone shows the outline and no switch. tsc, eslint and the projects vitest pass.
+- **Fence.** `components/AgentLensesLayout.test.ts`, `lib/agentMapLayout.test.ts` and `components/compactChrome.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. List is dark behind `AGENT_LENSES_ORGS`. The lens button keeps the rule of HDR-Q1. D145 owner preview. **Depends on.** AMR-20.
+- **Built, 2026-11-30.** Rules 1 to 12 of §3.12.22 are built, client only.
+- **Verifier fixes, 2026-11-30.** The switch adds no row to the toolbar (rule 5 names the widths). The lens button keeps the rule of HDR-Q1. The list scrolls a jump and a Find into view. A person or a machine row opens its details. The rows have a sensible width. The table of §3.12.22 names the built-in and org agents.
+- **Verifier fixes, round 2, 2026-11-30.** The outline of the phone scrolls nothing. A jump scrolls once only while the view lives. Map and List keep their icons below 80 rem, and each icon control has a tip.
+- **AMR-21b (task 4744), built 2026-12-01, client only, no flag.** It closes three gaps that the screen check of PR 3137 found after MCAP-3 merged. First, the toolbar keeps one row with the Machines button on (rule 5). Second, a Machines pick under List scrolls to its first row. A folded parent that holds it takes a marker. The spec marks and does not unfold, because unfolding would change the saved folds. Third, one selection at a time under List. Fence: `AgentToolbarMore.test.ts`, `AgentsOutlinePick.test.ts`, and `AgentLensesLayout.test.ts`.
+
+#### AMR-20d · The machine level by default again
+
+- **Metorite task.** 4597. Epic 321. Decision: the owner, 2026-11-30. It reverses the default of AMR-20.
+- **Scope.** §3.12.13 rules 1, 2, 3, 5 and 10, and §3.12.18 rules 1, 2, 5, 6, 8 and 9. "Group by machine" is on by default on the canvas, the List and the phone outline. The choice stays for each account, as Map or List does, and a sign-out clears it. "Machine not named" says how to fix it. Owner amendment, 2026-11-30: each agent stands under the machine of its own host (§3.12.13 rule 2). A machine node opens its machine card (§3.12.13 rule 4).
+- **Non-goals.** No read, no write and no migration. The old map of SW-106 (`AgentMapView`) keeps its switch off. The server fix of a missing host is task 4594 (MCP-HOST).
+- **Done when.** Vitest pins the switch on by default under All, and the machine rows of the List and of the phone outline. It pins the kept OFF that wins. It pins the key for each account and its clear on sign-out. It pins the hint on the node, the chip, the machine card and the outline row. The line fences pass with the machine level. tsc, eslint and the vitest of the changed files and their neighbours pass.
+- **Done when, the amendment.** On each fleet of the verify rig, each machine node holds the agents of its own host only. Its count equals the machine card of that name for that person, and the sum over the people equals the strip and the Health line. This test fails on commit `04ec25b78c`. No line crosses a card with the machine level. A team frame holds the cards of one machine only, and every member that it claims. A lane apart reads "of <orchestrator>" on the List and the phone outline. A machine node and a machine row open the machine card.
+- **Fence.** `lib/agentMapLayout.test.ts`, `components/AgentLensesLayout.test.ts`, `components/AgentLenses.test.ts`, `components/AgentMapNodes.test.ts` and `lib/agentTree.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20c, AMR-21.
+- **Built, 2026-11-30.** The rules are built, client only. The amendment for each agent's own host is built too, client only. Verify round 2 added five repairs. A team with no frame shows its chip, and a folded machine draws no line. The head says its spread, a machine pick lights its agents, and each machine name wraps.
+
+#### AMR-23 · Active is the whole map with the live agents
+
+- **Metorite task.** 4782. Decision: the owner, 2026-12-01 ("Yes, Active uses the All layout"). The owner also asked for one routing of every arrow.
+- **Scope.** §3.12.13 rule 1, §3.12.17 rule 8, and the Active parts of §3.12.8 and §3.12.9. Active draws the map of All with the live agents only. It reads the tree (`mapDetail(lenses)` has one argument). It holds Map and List, the folds, "Group by machine" and the scale group. The "Ended" pill is of All. The state boxes are gone from the desktop. The phone keeps its levels. All lines use one routing.
+- **Non-goals.** No read change on the server, no flag, no migration. No change to the phone view.
+- **Done when.** Vitest runs on a fleet of 20 agents on 3 machines. It runs under Active and under All, with "Group by machine" on and off. It pins that every line is routed and enters the left side. A lone end stands on the middle. Shared ends stay between 20 and 80 %. No two heads are closer than one head, and no head stands under a card. No route crosses a card. Each line of the root starts on the root card. Each line into the stage column enters from the left, level. The source of every line is the right parent (person, machine of its own host, or orchestrator). Render captures at 1440 and 1280, light and dark, compact and with a changed accent, show no crossed bundle.
+- **Fence.** `lib/agentActiveMap.test.ts`, `lib/agentLines.test.ts`, `components/AgentLenses.test.ts`, `components/AgentLensesLayout.test.ts`, `components/agentMapRead.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20d, AMR-21.
+- **Built, 2026-12-01.** Built, client only. The owner preview is open.
 
 #### SW-39 · Child runs
 
@@ -2262,6 +3704,284 @@ They keep their own gates.
   - Each sub-agent costs two writes of the write cap of the connection, 120 in 10 minutes. The parent's own writes share that cap, so a lane with many sub-agents can hit it. Only the open children have a cap of 20. The total children of a run have no cap.
   - A `start_agent_run` whose key is `child:<parent>:<agent_id>` gets 409 when it tries again. That key space is the member's own.
   - A start with the `agent_id` of a stopped child answers the ended child, 200 with `created` false. If Claude Code uses an `agent_id` again when it resumes a sub-agent, the map shows that sub-agent as ended. Check this when the hooks are built.
+- **Amended 2026-11-28 (§3.12.10).** SW-114b (task 4136) builds the hooks in this repository and in the kit. They do not wait for the plugin of SW-82.
+
+#### SW-114b · Our lanes and the kit send sub-agents to the map
+
+- **Metorite task.** 4136.
+- **Scope.** §3.12.10. One hook script, `.claude/hooks/subagent-report.mjs`, tracked (D29). It reads the input of `SubagentStart` and `SubagentStop`. It calls `report_subagent` for the open run of the session. The label is the `agent_type`, for example `ws-verifier` or `diff-reviewer`. A failed report logs one line and never blocks the agent. The two hook entries go in `.claude/settings.json`, which needs the `guard-write` grant (until 2026-11-30). `kit/hooks-example.md` and `kit/team-setup.md` of `acb_playbook` give a customer the same hooks. This row replaces the hooks half of SW-114 that waited on the plugin of SW-82.
+- **Done when.** A lane that dispatches a verifier shows it under its run on the map, and its stop ends it. A hook with no run, no token or a failed call exits 0.
+- **Fence.** `node --test .claude/hooks/subagent-report.test.mjs` (new), in pr-check. The kit text is advisory (R7).
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE. `guard-write` for the settings entry. **Depends on.** SW-114 (built). At dispatch, check the hook path of §3.12.7 ("The way a hook calls Metorite") on a real Claude Code.
+
+#### SW-107c · A dispatcher node stays while its lanes run
+
+- **Metorite task.** 4151.
+- **Scope.** §3.12.10, "Node lifetime". Backend only, in `agent_summary.py`. It adds no migration, no route, no key of `MAP_SESSION_KEYS`, no change to the SQL of a line, no edge change and no client change. Add no second `seen` text.
+  - **P1, the keep rule.** A kept node is the session node (`_NODE_SQL`) of a run D. Four conditions hold. D is in `seen` in the scope of the read. An open lane run L names D in `dispatched_by_run_id`. The node of L is listed after the cap. The node of D has no open run, and the existing rule does not list it. On the summary, that rule is the `HAVING` of AMR-4. Open means a status of `AGENT_RUN_OPEN_STATUSES`, and a quiet open lane counts. D can have any ended status, at any age, also past `MAP_ENDED_WINDOW_S`. The rule takes one step, so a kept node never keeps another node.
+  - **P2, the read.** The ids come from `dispatched_by_run_id` of the open runs of the listed nodes. The keep read (`_MAP_KEEP_SQL`) reads those runs through the ONE `seen` text, with `{only}` set to `_THESE_RUNS`, as `_MAP_DISPATCHERS_SQL` does. It never scans or hashes the ended runs of the org. Each read adds at most one statement.
+  - **P3, the facts.** They come from the newest named run D, by `COALESCE(ended_at, last_activity_at) DESC, id DESC`: the person, the name, the client, the machine, the model, the role and the topology. `last_at` is the end of that run. `run_count` and `quiet_count` are 0, and `quiet_last_at` is null. The node adds nothing to `count` or `total_runs`. It counts as one session of its person in `people`.
+  - **P4, the state.** The rule of `_summary_state` for a node with no open run: `failed` when the newest named run failed, else `done`. It adds no state word, because the client drops a word that it does not know.
+  - **P5, order and caps.** The kept nodes come after every node with an open run: the failed ones first, then the done ones, the newest end first. They count against `MAP_SESSIONS_MAX` (the plain map) and `MAP_SUMMARY_SESSIONS_MAX` (the summary and the tree). On the tree they also count in the room of `MAP_TREE_NODES_MAX`. A kept node that does not fit sets `truncated`, and on the tree it counts in `truncated_counts.sessions`.
+  - **P6, the lines.** The kept nodes join `:nodes` of `_MAP_LINES_SQL` and `_MAP_SUMMARY_LINES_SQL`. A line keeps the kind of the lane at `to` (SW-115), and `_teams` names the kept node as the team of its lane. A kept node has no run row, no task, no sub-agent and no job, and the tree gives it no child row.
+  - **P7, `session=`.** The same keep rule in the scope of `project_id`, so the id stays the same opaque id. The answer has one session row by P3 and P4. `runs` holds the runs of the node in `cur` and the named runs D, each once, in `_CUR_RUN_ORDER`, at most `MAP_RUNS_MAX`. `children` is as before, `lines` is empty and `count` is 0. `can_release` follows the existing rule, so it is false with no open run. A node that fails the rule, or that the viewer cannot see, gives the empty map.
+  - **P8, AMR-5b.** In the summary of a project, step 2 resolves a dispatcher run outside the scope through the wide `seen`. When step 3 does not list its node, and an open listed lane names the run, step 3 still makes its context row (`MAP_CONTEXT_KEYS`). `_MAP_DISPATCHERS_SQL` also gives `agent_label` and the person for it, and `context_project` can be null. A ref of an ended lane keeps the rule of AMR-5b. The plain map of a project gets no context row (cause 1, task 4111).
+  - **P9, the edge.** `get_agent_map` reads the plain map. It needs no change, because no key is new.
+- **Done when.** R8, in a real database:
+  1. An orchestrator run D ends as released, stopped, or completed 2 days ago. One open lane names that run as its dispatcher. The plain map, the summary and the tree list the node of D in the state `done`, with `run_count` 0. Its `last_at` is the end of the run. Each read gives the line from that node to the lane, with the kind of the lane. The `team` of the lane is that node.
+  2. The same with D `failed`: the state is `failed`.
+  3. With D `in_progress`, the read is as before, with no second node.
+  4. The lane ends. The plain map lists no node of D. The summary lists it only by the rule of AMR-4. A released D gives no node.
+  5. A viewer who cannot see the task of D gets no node, no line and no context row. The lane stays a root, and `truncated` does not change.
+  6. Org B sees nothing of org A.
+  7. `session=<node of D>` gives the P7 answer. A viewer who cannot see D gets the empty map.
+  8. D is released and outside the project. The lane is open and inside it. The summary of the project gives one context row and one line. A hidden D gives neither.
+  9. With `MAP_SESSIONS_MAX` set low, a kept node that does not fit sets `truncated`. It never displaces a node that has an open run.
+  10. Through the edge, `agent_map()` keeps the node with the state `done`.
+  11. A statement test proves that the keep read selects its runs by id, never by a scan of ended runs.
+- **Fence.** `tests/unit/test_agent_map_r8.py` (the class `TestTheDispatcherStays`). The probe of task 4145 (`released`, `completed`, `in_progress`) is its first case.
+- **Risk.** HIGH (a visibility read across the organization, as SW-102). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-107, AMR-4.
+- **Rung.** The owner demo of §3.12.10: "every lane has its orchestrator on the map, also after the orchestrator's run ends". The data is this row. SW-107d keeps the node on the canvas.
+- **As built (task 4151), 2026-11-30.** `_MAP_SESSIONS_SQL` and `_MAP_SUMMARY_SQL` give `refs` for each listed node. The keep read is `_MAP_KEEP_SQL` with `_keep_only`. `_kept_nodes` applies the rule. In the summary of a project, a node that step 3 of AMR-5b lists stays a context row. The keep rule does not take it, because the context row names the project where the node works now. The scoped plain map has no step 3, so it keeps such a node. `session=` runs the summary read and the keep read only when the summary does not list the node. That path has two more statements, and it does not apply the context rule of AMR-5b. The amended AMR-5b case is `test_a_dispatcher_that_the_map_of_everyone_does_not_list`. No migration.
+
+#### SW-107d · A dispatcher node with an open lane does not fold
+
+- **Metorite task.** 4511.
+- **Scope.** §3.12.10, "Node lifetime", the client half. A `done` or `failed` session that is the `from` of a line to a lane not in `ENDED_LANE` does not fold. The fold test is `isEnded` in `workbench/control_plane/src/app/projects/lib/agentScale.ts` (about line 94). `ENDED_LANE` is in `agentMap.ts`. It adds no read and no key.
+- **Done when.** A kept node of SW-107c stays on the canvas while its lane runs. It folds when the lane ends.
+- **Fence.** `agentScale.test.ts`, and a visual review.
+- **Risk.** STANDARD (client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** SW-107c.
+- **Rung.** The owner demo: "every lane has its orchestrator on the map".
+
+#### SW-108b · The dispatch record
+
+The owner decided Q23 on 2026-11-30: build the table. The audit of 2026-11-30 split the row in two. SW-108b-1 adds the table, its route and the edge tool. SW-108b-2 lets the claim read the table.
+
+#### SW-108b-1 · The table, the route and `dispatch_task`
+
+- **Metorite task.** 4152. **Rung.** The owner demo: "every lane has its orchestrator on the map".
+- **P1, the scope.** The migration 559, one route, one edge tool and their fences. It does not change `claim_task`, `start_agent_run`, the map read or any prompt text. It adds no read route of the table. It adds no `topology` and no `to` input.
+- **P2, the migration** `infra/postgres/559_pm_agent_dispatches.sql`, in the shape of 557:
+  - `SET lock_timeout = '5s'`, then `BEGIN`.
+  - The columns: `id` (UUID, primary key), `organization_id` (NOT NULL, `REFERENCES organization (id) ON DELETE CASCADE`, then the tenant DEFAULT), `task_id` (NOT NULL, to `pm_tasks`, CASCADE), `dispatcher_run_id` (NOT NULL, to `pm_agent_runs`, CASCADE), `agent_label` (TEXT NULL, CHECK `pm_agent_dispatches_agent_label_len` of 1 to 40), `created_by` (TEXT NOT NULL), `created_at` and `used_by_run_id` (NULL, to `pm_agent_runs`, CASCADE, never SET NULL). No `member_email` column.
+  - The CHECK `pm_agent_dispatches_not_self`: `used_by_run_id` is NULL or differs from `dispatcher_run_id`.
+  - Four indexes: `pm_agent_dispatches_open` on `(organization_id, task_id)` where `used_by_run_id IS NULL`, `pm_agent_dispatches_task`, `pm_agent_dispatches_dispatcher` and `pm_agent_dispatches_used_by` (partial). No index names `agent_label`.
+  - The RLS block of 557: ENABLE, FORCE and the policy `pm_agent_dispatches_tenant_isolation`, with USING and WITH CHECK.
+  - Three same-org triggers in the shape of 516, one for each key, each with `pm_same_org_ref`.
+  - A COMMENT ON TABLE, and no GRANT. The generated phases 01 to 04 carry the table.
+- **P3, the tenant fences.** `test_tenancy_boundary.py` names the table. `test_tenant_coverage.py` adds `test_the_dispatch_record_is_tenant_scoped`. `test_pm_fk_same_org_r8.py` adds three probes, the three keys in `LATER_ATTACHMENTS` and `used_by_run_id` in `NULLABLE`.
+- **P4, the route** `POST /projects/agent-runs/{run_id}/dispatches`, 201, in `agent_runs.py`. The body `DispatchIn` forbids other keys. It takes `task_id` (a uuid) and an optional `agent_label` (at most `AGENT_LABEL_INPUT_MAX`). The checks, in this order:
+  1. `AGENT_DISPATCH_RECORD_ORGS` or `AGENT_MAP_ORGS` is off for the org: 404 before any read.
+  2. A person: 403 "Only the agent of a run records a dispatch."
+  3. The write scope and the client stamp.
+  4. `clean_agent_label` cleans the label.
+  5. A run that the caller cannot see: 404.
+  6. The lock. A run that is not a task run: 404.
+  7. A run of another member, client, connection or session: 403 `dispatch_run_not_own`.
+  8. A run that ended or that is `stopping`: 409 `dispatch_run_not_open`.
+  9. A hidden task, an unknown task or a task of another org: 404.
+  10. The INSERT. The DEFAULT sets the org, and `created_by` is the actor in lower case.
+  11. One `action` activity `dispatch_task` with no parameters. It holds no task id and no label (§3.12.12 rule 8). It ends a wait, as the plan write does.
+
+  The answer is `{"dispatch": {id, task_id, run_id, agent_label, created_at}}`.
+- **P5, the edge tool** `dispatch_task` in `tools.py`, in the shape of `report_job`. It needs `projects:write`, has the hints of a write and shows on the runs flag. It needs `run_id` and `task_id`, and `agent_label` is optional. The output is `dispatch`: the ids as ids, the label as untrusted text. Each coded 403 and 409 has a fixed text, and each 404 has one text. A hermetic test `test_mcp_edge_dispatch_task.py`.
+- **P6, the allowlist and the manifests.** The pair is in `MCP_WRITE_ROUTES`. It is class X in both manifests, `"mcp-door"` in `test_projects_chat_x_pin.py`, and in `CLASS_X_WRITES` of `test_mcp_edge_coverage.py`.
+- **P7, the label fence.** `test_agent_label_fence.py` `TestTheDispatchRecordGrantsNothing`: only `agent_runs.py` names the table, no visibility, auth or run-slot seam names it, no index names the label, and the INSERT is the one write. This slice has no WHERE on the label.
+- **P8, the brand.** A refusal text that names the product goes through `branded(...)`.
+- **Done when (R8, `TestTheDispatchRecord` of `test_agent_run_dispatch_r8.py`).** A1: the columns, FORCE RLS and the policy, under the role that is not privileged. A2: an agent dispatches from its own open run, and one row and one action activity exist. A3: a run of another session is 403. A4: a run of another member is 403, and a hidden run is 404. A5: a run that ended is 409. A6: a hidden task or a task of org B is 404. A7: a person is 403. A8: with either flag off, 404. A5b: a `stopping` run is 409. A9: org B counts no row of org A. A10: a raw insert that names a row of org B is 23503. A11: a delete of a named row deletes the row. A12: the gateway cleans the label, and a blank label stores NULL. No case writes a row on a refusal.
+- **Fence.** `test_agent_run_dispatch_r8.py`, `test_pm_fk_same_org_r8.py`, `test_tenant_coverage.py`, `test_tenancy_boundary.py`, `test_mcp_edge_coverage.py`, `test_mcp_edge_dispatch_task.py`, `test_projects_chat_x_pin.py`, `test_agent_label_fence.py`.
+- **Risk.** HIGH (a migration, a new tenant table). **Gate.** AGENT-SAFE, dark behind `AGENT_DISPATCH_RECORD_ORGS` (and `AGENT_MAP_ORGS`). **Depends on.** SW-107, Q23 (decided).
+- **As built (task 4152), 2026-11-30.** Migration 559, the route, the edge tool and the fences, as P1 to P8 say. The two codes are `agent_oauth.RUN_DISPATCH_NOT_OWN` and `RUN_DISPATCH_NOT_OPEN`. No refusal text names the product. Review fix: the new org flag `AGENT_DISPATCH_RECORD_ORGS` (default off, one reader `agent_oauth.dispatch_record_allowed`) gates the route and the edge tool, because `AGENT_MAP_ORGS` is `*` on production. The tool description promises no map line until SW-108b-2. A `stopping` run is 409. `import_discard.TASK_TABLES_IGNORED` names the table. Merged as PR 3200 (`7b64e7cb0b`).
+
+#### SW-108b-2 · The claim reads the dispatch record
+
+- **Metorite task.** 4579. **Rung.** The owner demo: "every lane has its orchestrator on the map".
+- **Q1.** One helper, `resolve_run_dispatcher(db, user, vis, task_id, run_id, sent)`, in `agent_runs.py`. It replaces the three calls of `set_run_dispatcher` (`tasks.py` and two in `agent_runs.py`). Each call keeps its place: after the run opens, and before `lock_task`. Only an agent caller uses it, and a member start does not change.
+- **Q2.** The claim pick reads the same flags as the write: `AGENT_DISPATCH_RECORD_ORGS` through `agent_oauth.dispatch_record_allowed`, and `AGENT_MAP_ORGS`. When a flag is off or `run_id` is None, the helper returns `await set_run_dispatcher(db, run_id, sent)`.
+- **Q3.** The caller's label is the run's `agent_label` after the claim writes its own label.
+- **Q4.** `_DISPATCH_PICK_SQL`: `SELECT d.id, d.dispatcher_run_id FROM pm_agent_dispatches d WHERE d.organization_id = CAST(:org AS uuid) AND d.task_id = CAST(:tid AS uuid) AND d.used_by_run_id IS NULL AND d.created_at > now() - make_interval(secs => :window) AND d.agent_label IS NOT DISTINCT FROM CAST(:label AS text) ORDER BY d.created_at DESC, d.id DESC LIMIT 1 FOR UPDATE`. `:window` is `MAP_ENDED_WINDOW_S`.
+- **Q5.** The order of the sources:
+  1. When the caller has a label, take the labelled pick. It wins when `run_seen_by` is true and `set_run_dispatcher(row.d)` returns None. Then mark the row used. Return `replaced` when the worker sent a different id, else None.
+  2. Else, when the worker sent `dispatched_by`, return `set_run_dispatcher(sent)`.
+  3. Else, take the unlabelled pick with the same tests, and mark the row used.
+
+  A row that fails a test stays unused and makes no warning.
+- **Q6.** The mark: `UPDATE pm_agent_dispatches SET used_by_run_id = CAST(:rid AS uuid) WHERE id = CAST(:id AS uuid) AND used_by_run_id IS NULL`.
+- **Q7.** Add `run_seen_by(db, user, vis, run_id)` to `agent_summary.py`. It is `SELECT EXISTS` over `_SEEN_RUNS_SQL`, with the one sight rule. Do not copy it.
+- **Q8.** Add `replaced` to `DISPATCH_DROPS` (branded) and to the edge `DISPATCH_TEXTS`, with no run id.
+- **Q9.** In the label fence, add `(agent_runs.py, "_DISPATCH_PICK_SQL")` as a named display exemption, with the predicate pinned word for word.
+- **Q10.** Add no claim or start input. Add one sentence to the edge `dispatched_by` description. The prompt text of SW-108c point 3 is a LOW row after this slice.
+- **Done when.** R8: a dispatch, then a claim with no `dispatched_by`, links the run and marks the row used. A second claim of the task does not take the used row. A row with a label skips a session with another label. A claim with a `dispatched_by` that differs from a labelled row gets the row's run and a `warning` with no run id. A row with no label does not replace a `dispatched_by` that the worker sent. A row whose dispatcher run the caller cannot see links no run and leaks no id.
+- **Fence.** `tests/unit/test_agent_run_dispatch_r8.py`, `tests/unit/test_agent_label_fence.py`, `tests/unit/test_mcp_edge_claim.py`.
+- **Risk.** HIGH (a read of a tenant table on the claim path). **Gate.** AGENT-SAFE, dark behind `AGENT_DISPATCH_RECORD_ORGS` (and `AGENT_MAP_ORGS`). **Depends on.** SW-108b-1.
+- **As built (task 4579), 2026-11-30.** No migration. `agent_runs.resolve_run_dispatcher` replaces the three calls of `set_run_dispatcher`, at the same places. `_take_dispatch` runs `_DISPATCH_PICK_SQL` with no lock, then `_DISPATCHER_SHARE_SQL` (KEY SHARE NOWAIT on the dispatcher run), then `_DISPATCH_LOCK_SQL` (the record by id, `FOR UPDATE`), then `agent_summary.run_seen_by`, then `set_run_dispatcher`, then `_DISPATCH_MARK_SQL`. The lock order is the own run, the dispatcher run, the record, then the task row. A delete of the dispatcher run takes the run before the record (the CASCADE), so the two do not deadlock (review P2). The claim never waits on the dispatcher run (`NOWAIT`, delta review). A held dispatcher run means no record for that claim. A savepoint maps 40P01 and 55P03 to no record, so a lock race gives the SW-107 result and never a 500. One predicate `_dispatch_record_on` holds the two flags for the route and the claim. The code `replaced` is in `DISPATCH_DROPS` and in the edge `DISPATCH_TEXTS`. The edge `dispatched_by` description has one more sentence. The R8 fence is `TestTheClaimTakesTheRecord`. The two claims of a race meet at the gate, so the loser never reads a record. A forced pick proves the second test of `used_by_run_id`. Q4 said `FOR UPDATE` on the pick. The review fix moved that lock to `_DISPATCH_LOCK_SQL`, and the label predicate stays word for word. Not merged. The next row is SW-108c point 3, a LOW row for the prompt text.
+
+#### SW-108c · The orchestrator rule in the kit and the lane rules
+
+- **Metorite task.** 4153.
+- **Scope.** §3.12.10, "The orchestrator rule" and "The kit". `kit/team-setup.md` of `acb_playbook`, `scripts/home_server/lanes/lane-rules.md`, `.claude/commands/next-ticket.md` and the `DISPATCH_RULE` step of `work_on_task` say the five points. `dispatch_task` entered the text in SW-108c-3, after SW-108b was built.
+- **Done when.** The four texts say the same five points.
+- **Fence.** Advisory (R7). The fence of `orchestration_playbook.md` §4 keeps HathiLabs rules out of the product text.
+- **Risk.** LOW. **Gate.** AGENT-SAFE. **Depends on.** SW-108.
+- **As built (task 4153), 2026-11-30.** The four texts say points 1, 2, 4 and 5: `kit/team-setup.md` (version 9), `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Point 3 (`dispatch_task`) is not in them. It waits for SW-108b. The owner decided Q23 on 2026-11-30, so SW-108b no longer waits. Point 3 is a LOW row after SW-108b-2. SW-108b-2 is built (task 4579, 2026-11-30), so point 3 is the next LOW row. The fence is `test_mcp_edge_prompts.py` `TestTheDispatchRule`.
+- **As built (SW-108c-3, task 4643), 2026-12-01.** Point 3 is in the four texts: `kit/team-setup.md` (version 11), `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Each says that the orchestrator calls `dispatch_task` before the hand-off, with the `agent_label` of the lane. Each says that the claim takes the link from the record. Each says that the tool works only where the organization turned on dispatch records, and that the lane still needs `dispatched_by` where it is off. The product texts hold no organization rule (D186.2). The `dispatch_task` description in `tools.py` now says that the claim takes the link from the record. SW-108c is done. Fences: `TestTheDispatchRule` and `test_the_description_names_the_rule`.
+
+#### SW-115 · Kinds of lines, and the topology record
+
+- **Metorite task.** 4154.
+- **Scope.** **Amended 2026-11-28 (§3.12.11, AMR-8 task 4209 needs it). It is no longer later work.** Migration, expand only: `pm_agent_runs.topology TEXT NULL`, with a CHECK of the eight values of §3.12.11, added NOT VALID and then validated. A CHECK keeps `topology` on a plain run. `set_run_plan` and `dispatch_task` take an optional `topology` on the caller's own open run, and a call with no value keeps it. The plain map and the summary give `kind` on each line and on each child, by the rules of §3.12.11. They give `team` on each session node too. The read takes one step. Add no second route.
+- **Done when.** R8: a `set_run_plan` with `topology: pipeline` stores it, and a later call replaces it. A bad value gets 422. A topology on a run of another member or another client gets 403, as the plan write does. A run of another session on the same connection may write it, because the plan write does not read the session. A line to a run with the role `verifier` reads `verifies`. A line to a run with no role, or with `orchestrator`, reads `dispatched by`. A node with a builder run and a later verifier run gives one line, with the kind of the newest run. Each session node carries its `team`, and a node whose dispatcher the viewer cannot see carries its own id. Org B sees nothing of org A.
+- **Fence.** `tests/unit/test_agent_map_r8.py` (a new class `TestTheLineKinds`), `tests/unit/test_agent_label_fence.py` (extended to `topology`), `tests/unit/test_mcp_edge_coverage.py`.
+- **Risk.** HIGH (a migration, and a visibility read of the map). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-59 (the roles), SW-107. `topology` and `to` on `dispatch_task` are a later row, and `set_run_plan` already sets the topology.
+- **As built (task 4154), 2026-11-29.** Migration 531 adds `topology` with its two CHECKs. `set_run_plan` takes `topology` (`agent_runs.RUN_TOPOLOGIES`) in the same write as the plan, through the checks of the plan. A run of another member or client gets 403, and a run of another organization gets 404. A run of another session of the same connection passes, as the plan write does. `dispatch_task` does not exist yet, so it takes no topology. The wire words of a kind are `agent_summary.MAP_LINE_KINDS`: `dispatched_by`, `hands_off_to`, `verifies`, `reviews` and `merges`. The edge holds a pinned copy. A line reads the role of the node at `to`, which is the role of its newest run. A sub-agent of another type reads `dispatched_by`. `team` is the node at `from` of the newest line into the node, from the lines of the answer. So it never names a node that the answer does not list. `topology` is that of the newest run of the node that holds one. A context row of AMR-5b gives neither key. Fences: `tests/unit/test_agent_map_r8.py` (`TestTheLineKinds`), `tests/unit/test_agent_label_fence.py` (`TestTheTopologyGrantsNothing`), `tests/unit/test_mcp_edge_run_plan.py`.
+
+#### SW-119 · The system stages of SW-71, read (as built)
+
+- **Metorite task.** 4226. Brief 315078ad, "SW-119: where the work is".
+- **What it is.** SW-119 is the read half of SW-71: the system stages, computed when the task is read. It has no store. It does not write `pm_task_stages` and it adds no `report_stage`. Both stay in SW-71.
+- **As built, 2026-11-28, branch `sw119-stage`.** A read with no migration. The pure function `work_stage.work_stage` in `routes/projects/work_stage.py` gives the nine SW-71 stages in order, each with a state, a time, a link and a fixed detail. `stage` is the first stage that is not `passed`, `waived` or `na`, after the furthest `passed` stage. So a merged task reads `release`. A `pending` stage with no record behind the furthest passed stage reads the detail "skipped", so a reader can warn "merged without a verifier". `waiting_on_person` is a flag beside the stage, with the in-app link of the task.
+- **Where it shows.** The map read (`shape=map`, with `detail=summary` and `session=`) gives the fields on each run. `GET /projects/tasks/{id}` gives them on the task. The MCP tool `get_task` gives them as `work_stage`.
+- **What each stage reads.** Only a GitHub record or the SW-72 record passes a stage. `build` passes on a pull request reference that is not closed. `ci` reads the GitHub checks state of the reference (`checks_state`, migration 282). `merge` passes only on a merged reference.
+- **Claims (§3.11.7).** An agent record never passes or fails a stage. These records are claims: a verifier or reviewer sub-agent, a `review` job, and a CI job with no GitHub state. Each reads `pending` with the detail "claimed", "claimed failed" or "running". A `merge_queue` job reads `pending` "in queue".
+- **Not read yet.** `audit` and `preview` read `na` with the detail "not tracked yet". `audit` needs `report_stage`, and `preview` needs a question with a `purpose`. `release` and `live` read the release record of SW-72 (task 4251) through `work_stage.release_records`. The MCP map tool drops the fields (`AGENT_MAP_RUN_KEYS`). That is a follow-up.
+- **Fence.** `tests/unit/test_work_stage.py` (the table), `tests/unit/test_work_stage_r8.py` (R8), `tests/unit/test_agent_label_fence.py` (the new reader), `tests/unit/test_mcp_edge_protocol.py`.
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. The map read and `get_task` both read that flag through `agent_summary.agent_map_allowed`. With the org off, `get_task` gives no stage and sends no query. **Depends on.** SW-116, and SW-72 (task 4251) for `release` and `live`.
+- **Folded, 2026-11-29.** PR 2983 and PR 2997 have merged. The planned SW-119 row in §5 now uses the built names.
+
+#### SW-116 · Agents report their external jobs
+
+- **Metorite task.** 4206.
+- **Scope.** §3.12.11, "The job". Migration, expand only: `pm_agent_runs.job_kind TEXT NULL`, with a CHECK of `github_action`, `ci_local`, `merge_queue`, `release` and `review`, added NOT VALID and then validated. A gateway route sits beside the children route of SW-114. An edge tool `report_job` takes `run_id`, `job_id`, `kind`, `name`, `state` and an optional `link`. It writes or moves one child run with the key `job:<parent id>:<job id>`, forward only. A CHECK keeps `job_kind` on a child. `_OPEN_CHILDREN_SQL` and `_MAP_CHILD_COUNTS_SQL` read only `job_kind IS NULL`, and the job counts read `job_kind IS NOT NULL`. The map read of SW-110 and the summary give `job_kind` and `link` on each child. `CHILD_COLUMNS` is the one column list. The lane hooks: `scripts/ci_local.sh`, `scripts/hand_over.sh` and a `gh pr checks` wrapper call it with the session's run, as the hook of SW-114b does. The kit text says the same.
+- **Done when.** R8: a `running` report writes one child with `job_kind` set and status `in_progress`. A second report with `passed` moves the same row to `completed` with `ended_at`. A report after the end changes nothing. A `queued` after `running` changes nothing too. A job open when its parent ends takes `abandoned` and reads `unknown`. A run of another connection gets 403. The 21st open job gets 429, and 20 open jobs do not block a sub-agent. A `job_id` over 64 characters or of another shape gets 422. A link that is not https, or that holds a user name, gets 422. The gateway drops a query. Org B sees nothing of org A. A lane that starts pr-check shows a running job under its run. The job then turns passed or failed, with its link.
+- **Fence.** `tests/unit/test_agent_child_runs_r8.py` (extended), `tests/unit/test_agent_map_r8.py`, `tests/unit/test_mcp_edge_coverage.py`, `tests/unit/test_agent_label_fence.py` (extended to `job_kind`), and a `node --test` or pytest file for each lane hook.
+- **Risk.** HIGH (a migration). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. The server reader of GitHub checks is OWNER-GATE and has no row yet. **Depends on.** SW-114, SW-114b.
+- **Built and dark (task 4206), 2026-11-28.** Migration 519 adds `job_kind` and its two CHECKs. The route is `POST /projects/agent-runs/{run_id}/jobs`, and the edge tool is `report_job`. The map read gives `job_kind` and `link` on each child, and the summary gives `jobs`. The parser of the map UI drops a job, so the sub-agent list never shows it before AMR-6. `scripts/report_job.mjs` takes `--run`. Fence: `tests/unit/test_agent_run_jobs_r8.py`.
+- **The lane wiring is built (task 4223, SW-116b), 2026-11-29, not merged.** A lane sets `METORITE_RUN_ID` on each call when it claims a task (`lane-rules.md` rule 8, `next-ticket.md`). `report_job.mjs` reads it when no `--run` comes. With no run id, it skips with no output. `scripts/report_job_lib.sh` is the one bash call: it prints nothing, returns 0, and stops after 8 seconds. `scripts/ci_local.sh` reports `ci_local:<sha>` queued, running, then passed or failed. `scripts/gh_checks.sh` wraps `gh pr checks` and reports `gh:<PR>:<head sha>` running, then passed or failed, with the link of the pr-check run. `scripts/hand_over.sh` reports `merge_queue:<PR>:<n>` queued. The lane field of the queue line carries ` run=<run id> job=<job id>`, so the line keeps its 7 fields. The merge bot ends the job on its DONE or BACK line, and `--wait` and `--status` end it too. The kit text (`kit/hooks-example` v3, `kit/team-setup` v8) says the same. **Deferred: the release job (item 5).** The release watcher `scripts/home_server/nightly_release.sh` holds no run of its own today, and this section gives no task for one. A release job waits for a release run, so this slice invents none. **Deferred too:** `lane_handover.sh`, when a lane calls it with no `hand_over.sh`, carries no run. Fences: `scripts/report_job.test.mjs`, `tests/unit/test_report_job_wrappers.py`, `tests/unit/test_hand_over.py` and `tests/unit/test_merge_bot.py` (extended).
+
+#### SW-114c · Sub-agents from every machine
+
+- **Metorite task.** 4212.
+- **Scope.** The hook of SW-114b needs a bearer, so an OAuth session skips it. `report_subagent` takes `run_id` as optional. With no `run_id`, the gateway takes the newest open run of the caller's MCP session (the SW-7 key of the signed `X-Agent-Session`). With no key or no open run, it answers the one not-found. It never guesses across the sessions of one connection. **Condition (metorite-78, 2026-11-28 14:06 UTC).** The fallback takes only a run of the same member, connection and MCP session. Otherwise it writes nothing. A test pins each refusal. EA-3c-5 (`external_agent_access.md` §12.5a) must keep an equal binding when it drops `Mcp-Session-Id`. An `mcp_tool` hook entry on `SubagentStart` and `SubagentStop` calls it with `${agent_id}` and `${agent_type}`.
+- **Done when.** A laptop session with OAuth dispatches a verifier, and the verifier shows under its run on the map. R8: a call with no `run_id` and no session key gets the not-found, and two sessions of one connection each get their own run.
+- **Fence.** `tests/unit/test_agent_child_runs_r8.py` (extended), `tests/unit/test_mcp_edge_coverage.py`.
+- **Risk.** HIGH (the run seam). **Gate.** AGENT-SAFE. At dispatch, check on a real Claude Code that an `mcp_tool` hook calls through the session's own connection, and check the production value of `agent_mcp_sessions_enabled`. **Depends on.** SW-114b, SW-7.
+- **As built (task 4212), 2026-11-29.** No migration, dark behind `AGENT_MAP_ORGS`. The route stays `POST /projects/agent-runs/{run_id}/children`. With no `run_id`, the edge sends the path word `session` (`agent_oauth.CHILD_RUN_PATH_PATTERN`, on this one pair). `agent_runs._SESSION_RUN_SQL` picks the newest open task run of the member, the connection and the key of the signed `X-Agent-Session`. A run with no key never matches. The pick then takes the lock and the checks of a run id (`_parent_for_child`), and the lock re-checks the key and the connection. Each miss is the 404 of `CHILD_PARENT_REFUSED`. `.claude/settings.json` adds an `mcp_tool` hook on server `metorite` beside the command hook of SW-114b. On a box both hooks run, and the two can name two open runs of one session. The review of this slice (P2-1, P2-2, P1-1, P1-2) makes one child of each sub-agent in each session. The command hook sends no MCP session key. So the session of a write by run id is the key of the named run, never of the caller (`_child_session`). Each child write of a session takes a lock of the session (`_SESSION_LOCK_SQL`) before the lock of a parent. The write then checks that the locked run still carries the key. `_SESSION_CHILD_SQL` finds the open child of an `agent_id` under ANY open run of the same member, connection and key. A start by the word, or by the id of a run of that session, answers that child and writes nothing. The parent of that child takes the lock and the checks of a start first. A stop ends the open child under its own run first: the named run, or the pick of the word. Only when that run has none does it end the open child under another run of the session. So a newer run never hides a child, and each of two stops ends its own child. No match crosses two sessions or two connections. A run with no key keeps the rules of a run id. Each sub-agent costs four writes of the connection's cap of 120 in 10 minutes. Fences: `test_agent_child_runs_r8.py` (`TestTheSessionRun`, `TestTheSessionTwins`), `test_mcp_edge_report_subagent.py` (`TestTheSessionRun`), `subagent-report.test.mjs`. Open: the live check of "Done when" on a laptop with OAuth.
+
+#### SW-117 · A wait names what it waits on
+
+- **Metorite task.** 4224.
+- **Scope.** §3.12.12. Migration, expand only: two nullable columns on `pm_agent_runs`. `waiting_ref_kind` takes `run`, `job`, `member` or `question`. `waiting_ref_target` holds the run id, the child job id, the member address or the activity id of the question, at most 254 characters. A CHECK makes both NULL or both set. `post_agent_activity` `waiting` takes an optional `ref` with exactly one of `run_id`, `job`, `member` and `question`. The gateway checks the target when it writes:
+  - A `run_id` is a run of the same organization, and not the run itself.
+  - A `job` is an open child job of SW-116 under the same run.
+  - A `member` is a member who can see the task.
+  - A `question` is an open question on the task.
+
+  A bad target gets 422, and the wait stays as it was. The ref clears each time the wait clears (`waiting_on` set to NULL). The map read gives `waiting_ref` on each run: the kind, and the target only when the viewer may see it (D12). Otherwise it gives the kind with no target.
+- **Done when.** R8: a wait with each kind of ref stores it, and the next activity that ends the wait clears it. Each bad target gets 422: a run of another organization, the run itself, a job of another run, a hidden member and a closed question. A viewer who cannot see the target run gets the kind with no target. The project scope of the map holds.
+- **Fence.** `tests/unit/test_agent_run_wait_ref_r8.py` (new), `tests/unit/test_agent_label_fence.py` (extended: the ref grants nothing), `tests/unit/test_mcp_edge_coverage.py`.
+- **Risk.** HIGH (a migration, and a visibility read of the map). **Gate.** AGENT-SAFE. The map read is dark behind `AGENT_MAP_ORGS`. **Depends on.** 1045a, SW-116.
+- **As built (task 4224), 2026-11-28.** Migration 527, dark behind `AGENT_MAP_ORGS` for the map read. `agent_runs.wait_ref_of` checks the holder before any write, and `_move_run` writes it in the same assignment as the wait. A `job` takes the row id or the `job_id`, and the gateway stores the row id. A `member` must pass `notifications.deliverable`. A `question` is open by `_OPEN_ELICITATIONS_SQL`. The map shows a member address only to that member and to an admin. A run target shows only when `seen` holds it, so a project scope hides a target outside it. A put-back of a closed task restores the wait with no holder. With one open run on each task, the only open question beside a waiting run is one that an ended run left unanswered.
+
+#### SW-118 · A handoff names who takes the work
+
+- **Metorite task.** 4225.
+- **Scope.** §3.12.12. No new store and no migration. The handoff note of SW-24 takes an optional `to` with exactly one of `run_id`, `lane` and `member`. The taker rides on the `response` of the note, as `content.handoff.to`. `release_task` and `finish_agent_run` take it. `topology` and `to` on `dispatch_task` are a later row, and `set_run_plan` already sets the topology. The gateway checks the taker before any write:
+  - A `run_id` is a task run of the same organization, and not the giver's run.
+  - A `lane` is a session label of the same member. The write checks only its shape, by the rules of `agent_label`.
+  - A `member` is a member who can see the task (`notifications.deliverable`).
+
+  A bad taker gets 422, and the release or the finish does not happen. The map read gives a `handed to` line from the giver's session node to the taker's node for 24 hours (`MAP_ENDED_WINDOW_S`). The viewer must see both runs. A `lane` resolves to the newest session node of that label of the SAME member, not of the whole organization. A `member` resolves to the People station. `lane-rules.md` and the kit ask for `to` on each handoff.
+- **Done when.** R8: a release with `to` set to a run draws the line for 24 hours and not after. A `to` that names a hidden run draws no line and no name. A `to` of another organization gets 422, and the gateway writes nothing. A lane resolves to the newest node of that member. A member address shows only to that member and to an admin. The project scope holds. `finish_agent_run` works the same.
+- **Fence.** `tests/unit/test_agent_run_handoff_to_r8.py` (new), `tests/unit/test_agent_label_fence.py` (`TestTheHandoffTakerGrantsNothing`).
+- **Risk.** HIGH (a visibility read). **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-24, SW-117.
+- **As built (task 4225), 2026-11-28.** No migration. `agent_runs.handoff_to_of` checks the taker after the replay check and before any write. Its run and member checks are the helpers of SW-117 (`_other_task_run`, `_member_who_sees`). Each refusal is 422 `handoff_to_refused` with its kind. The map gives a new list, `handoffs` (`MAP_HANDOFF_KEYS`: `kind`, `from`, `to`, `taker`, `person`, `at`), in the plain map, the summary and `session=`. `lines` keeps the contract of SW-107. The map reads the newest note of each task. A member taker shows its address only to that member and to an admin. Each other reader reads "a person". The comment of the note says "another agent" or "a person", never the taker. The run read gives a member taker with a null target. An end of a line can be a node that `sessions` does not list, such as an ended session. A lane matches its label in any case, and the note keeps the label as written. A note with only `to` has no text, so the note read of `get_task_context` skips it and keeps the newest note with text.
+
+#### SW-119 · Where the work is
+
+- **Metorite task.** 4226. Merged, 2026-11-28 (PR 2997, `12b4ebe259`). The row "SW-119 · The system stages of SW-71, read (as built)" holds the detail.
+- **Scope.** §3.12.12. A read with no migration. One pure function, `work_stage.work_stage` in `routes/projects/work_stage.py`, derives the stages of a task. It reads the open run and its children, the references, the task status and the release record of SW-72. The stages are the nine of SW-71, in order: `audit`, `build`, `verify`, `review`, `preview`, `ci`, `merge`, `release` and `live`. The map read gives `stage` on each run, and `get_task` gives it on the task. The function owns the order. No second list exists.
+- **Done when.** A unit test for each stage and each tie. R8: the map read and `get_task` give the same stage for one task.
+- **Fence.** `tests/unit/test_work_stage.py`, `tests/unit/test_work_stage_r8.py`.
+- **Risk.** STANDARD. **Gate.** AGENT-SAFE, dark behind `AGENT_MAP_ORGS`. **Depends on.** SW-116, and SW-72 for `release` and `live`.
+
+### 5.13 Summary signals that drift from the truth (FMEA, task 4823)
+
+**The failure.** On 2026-12-01, Vijay answered a question that an agent had addressed to him (`for`, task 4346). The run field `answer` still named an older answer by the run's member. The box watcher keyed on that field, so it skipped Vijay's answer. A supervisor agent also told its member that "12 lanes wait on Vijay". The board had no open question. The supervisor read session states and old lane messages, and no read could prove it wrong.
+
+**The shape.** A reader acts on a SUMMARY signal: a derived field, a state word, a count or a cached message. The summary drifts from the TRUTH: the activity rows, the PR or the task. This section lists the failure modes of that shape in the run and question read path. It names one fix for each root cause and one fence for the family.
+
+**Source.** An Opus survey of `origin/main` at `4cfb17f96`. The supervisor checked four rows against the code. The task 4823 timeline holds the full survey, with a file and a line for each row.
+
+#### 5.13.1 Root causes
+
+| Id | Root cause | How it drifts |
+|---|---|---|
+| RC-A | One concept, many texts | Ten places decide "who answers" or "who waits". Task 4346 added the addressee. It updated four places and left six. |
+| RC-B | Loss at the edge | The gateway puts a field on the run. The edge leaves it out, so no agent or script can read it. |
+| RC-C | One word, two meanings | `stale` means "five minutes quiet" in the state, and a script reads it as "past the lease". `author: person` covers server lines. |
+| RC-D | A story read as the truth | A thought line, a lane's last message or a supervisor's report stays after the facts change. |
+| RC-E | Tool text that differs from the server | A tool description promises a behaviour that the SQL does not keep. |
+
+#### 5.13.2 The failure modes
+
+S is severity, O is occurrence and D is detection, each from 1 to 10. O is 8 or more for a mode seen live or shown in code. D is 10 when no test fences the mode. RPN is S × O × D.
+
+| # | Failure mode | Effect | Cause | Detection today | S | O | D | RPN | Fix |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `answer` ignores the addressee's answer (`live_answer_sql`, filters.py) | A watcher skips the answer. A lane waits on a gate that is open. | RC-A | None. No test reads `live_answer_sql`. | 8 | 9 | 10 | 720 | SW-120 |
+| 2 | No read shows what waits on a named person | A supervisor guesses, and the owner gets a false report | RC-D | None | 8 | 9 | 10 | 720 | SW-122 |
+| 3 | A fleet reads session state "blocked" and lane messages as waits | False "waits on the owner". Idle lanes hold no work. | RC-D | None | 8 | 9 | 10 | 720 | Box tooling (§5.13.5) |
+| 4 | The answer rule and the watcher vet act only on a prompt of the run's member | An addressee's answer never moves the work. It contradicts the `ask_on_task` text. | RC-A, RC-E | Lane rules only | 8 | 8 | 10 | 640 | SW-121 |
+| 5 | The edge drops `for`, `needs_agent`, `holder_free`, `can_answer` and `content.system` | No reader can check whom a question waits on, why a run is listed, or the lease | RC-B | None | 6 | 9 | 10 | 540 | SW-123 |
+| 6 | The bell audience differs from the answer set. With the flag off, the addressee gets no bell. | A watcher gets a bell and then a 403. An admin may answer and gets no bell (the rule since SW-126, owner answer `cfb5e3b5`). | RC-A, RC-E | Partial (`test_agent_questions_r8.py`) | 6 | 7 | 10 | 420 | SW-126 |
+| 7 | Two reads of "waiting on whom" disagree (analytics waiting names the member, the roll-up names the addressee) | Two panels give two answers | RC-A | None | 5 | 8 | 10 | 400 | SW-121 |
+| 8 | The run's member may answer a question addressed to the owner | A member's click passes as an owner gate | RC-A | Lane rules only | 9 | 7 | 6 | 378 | SW-121, after Q24 |
+| 9 | Server lines reach the agent as `author: person` by the member. The hover note shows server text as the agent's. | An agent may treat a server line as a member prompt | RC-C | None | 7 | 6 | 9 | 378 | SW-123 |
+| 10 | `idle_work.py` S5 reads `state == stale` as "past its lease" | In apply mode, it releases a live task after five quiet minutes | RC-C | None | 8 | 4 | 10 | 320 | SW-124 |
+| 11 | `get_agent_run` returns the OLDEST 200 activities when `after` is absent | A one-page reader misses the newest answer | RC-E | None | 7 | 5 | 8 | 280 | SW-125 |
+| 12 | `run_answered` fires on any person activity. The `my_work` text says "a member answered a question". | An agent treats a chat line or a review wake as an answer | RC-C, RC-E | Partial (sweep R8 tests) | 5 | 6 | 9 | 270 | SW-124 |
+| 13 | The stuck sweep reads the newest thought by regex and ignores `waiting` | A run that waits correctly is flagged as stuck | RC-D | None | 5 | 6 | 9 | 270 | SW-124 |
+| 14 | A finished run reopens. A new prompt binds to a question from before the finish. | An old question takes an answer that its asker never sees | RC-A | None | 7 | 3 | 10 | 210 | SW-127 |
+| 15 | Only the run's member may withdraw or replace an answer | An addressee cannot take back a wrong click | RC-A | None | 4 | 4 | 10 | 160 | SW-121 |
+
+#### 5.13.3 The fix for the family
+
+1. **One answerer text (RC-A).** One SQL helper decides who answered a question: the run's member, or the addressee of that question. Every read that names an answer or a wait calls it: `live_answer_sql`, withdraw and replace, analytics waiting, Waiting on me, the bell, the answer rule and the watcher vet. Q24 sets whether the member may still answer an addressed question.
+2. **No silent loss at the edge (RC-B).** The edge passes each gateway field of a run and an activity, or names it in a `DROPPED` list with a reason.
+3. **One word, one meaning (RC-C).** A reader of the lease reads `holder_free`, never `state`. A server line carries `author: system`. A time band never changes the meaning of a field that a script keys on.
+4. **Structure over stories (RC-D).** A reader of a wait reads `waiting` and `open_question.for`, never a thought line. A supervisor reports a wait only from `list_agent_runs waiting_on` and the PR state.
+5. **A test for each promise (RC-E).** Each tool text that promises a behaviour has a test that pins it.
+
+#### 5.13.4 The fence for the family (R7)
+
+- **The actor-by-read matrix.** `tests/unit/test_signal_matrix_r8.py` (new, SW-128). The actors are the member, the addressee, another viewer, an admin and a server line. The reads are `answer`, `state`, `needs_agent`, For me, Waiting on me, the bell, analytics waiting, the roll-up and the watcher vet. Each cell holds its expected value. A cell that is wrong today is `xfail(strict=True)` and names its slice. A fix that does not flip its cell fails the run. The next new actor gets a new row, so it cannot drift in silence.
+- **The edge projection fence.** `tests/unit/test_edge_projection_fence.py` (new, SW-123). It compares the keys of the gateway run and activity with the edge output and the `DROPPED` list.
+- **The one-text check.** `tests/unit/test_answerer_one_text.py` (new, SW-121). It fails when answer or question SQL compares `member_email` inline and does not call the answerer helper.
+
+#### 5.13.5 Box tooling (not product)
+
+- The box answer watcher reads the newest person prompt from the activities. It does not read the run field `answer`. Its wake note names the `member` of that prompt.
+- A lane note may say "waits on Vijay" only after it checks the PR or the task, and after an `ask_on_task` with `for`.
+- The supervisor reports a wait only from the board and the PR state. "Blocked" in `claude agents` means only that the turn ended.
+
+#### 5.13.6 The slices
+
+Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. SW-121 waits for Q24.
+
+- **SW-128 · The actor-by-read matrix.** **Done when.** The matrix runs on a real database (R8). Each cell is pass or strict xfail with a slice id. **Fence.** `tests/unit/test_signal_matrix_r8.py`. **Risk.** STANDARD. **Gate.** AGENT-SAFE.
+- **SW-120 · The addressee's answer is the run's answer (task 4819).** `live_answer_sql` counts a prompt by the addressee of the question in `in_reply_to`. `_activity_out` and the edge question carry `for`. It changes reads only. No agent acts on the addressee's answer before SW-121. **Fence.** Matrix cells `answer × addressee`. **Risk.** STANDARD. **Depends on.** SW-128.
+- **SW-121 · One answerer text.** It adds the helper of §5.13.3 item 1. It moves the reads of FM 4, 7, 8 and 15 onto the helper, and it applies Q24. **Fence.** `tests/unit/test_answerer_one_text.py` and the matrix. **Risk.** HIGH: it changes which prompt may steer an agent. **Gate.** OWNER: Q24 (task 4821). **Depends on.** SW-120.
+- **SW-122 · `list_agent_runs waiting_on` (task 4820).** The same rule as For me, from one SQL text. It never widens visibility (R5). **Fence.** An R8 test: For me of P equals `waiting_on=P`. **Risk.** STANDARD. **Depends on.** SW-120. **Status.** Built, 2026-12-02, branch `sw122-waiting-on`, not merged yet. The one text is `agent_runs.waits_on_sql`. With `AGENT_QUESTIONS_ORGS` off for the org, `waiting_on` answers 404, as For me does. Fence: `tests/unit/test_waiting_on_r8.py`.
+- **SW-123 · The edge projection fence.** The edge passes `for`, `needs_agent`, `holder_free` and `can_answer`. A server line gets `author: system`. The hover note leaves out server lines. **Fence.** `tests/unit/test_edge_projection_fence.py`. **Risk.** STANDARD.
+- **SW-124 · One word, one meaning.** `idle_work.py` S5 reads `holder_free`. `stuck_runs_sweep.py` reads `waiting`. The texts of `get_agent_run` (answered, then stale) and `my_work` (`run_answered`) match the SQL. **Fence.** Unit tests on S5 and on the sweep. A test pins each text. **Risk.** STANDARD.
+- **SW-125 · The newest activities first.** `get_agent_run` takes `order: newest`. Without it, the output is unchanged. **Fence.** An R8 test on a run with more than 200 activities. **Risk.** STANDARD.
+- **SW-126 · The bell audience comes from the answer set.** The bell, For me and the `ask_on_task` text read one audience text. The text names the flag. **Fence.** A matrix row for the bell. **Risk.** STANDARD.
+  - **Owner ruling (2026-12-02, answers `7d33be22` and `cfb5e3b5`).** A role holder gets no bell unless named in `for`. `external_agent_access.md` §12.8 records it.
+- **SW-127 · A reopened run binds no old question.** A prompt on a run that reopened after a finish binds no question from before the finish. **Fence.** An R8 test. **Risk.** STANDARD.
+
+#### 5.13.7 Owner question
+
+- **Q24 (task 4821).** May the run's member answer a question that an agent addressed to another person, such as an owner gate? The recommendation is no: only the addressee answers. SW-121 waits for this answer.
 
 ---
 
@@ -2408,7 +4128,9 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-12 to SW-14, SW-13b | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_context.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-15 | `uv run pytest -q -p no:cacheprovider tests/unit/test_blocker_wake_r8.py` (new) |
 | SW-16a, SW-16b, SW-25 | `uv run pytest -q -p no:cacheprovider tests/unit/test_task_links_mcp_r8.py tests/unit/test_mcp_edge_coverage.py` |
-| SW-18 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_review_r8.py` (new) |
+| SW-18a | `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_task_check_r8.py tests/unit/test_mcp_edge_coverage.py` |
+| SW-18b | `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_mcp_edge_context.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_field_parity.py` |
+| SW-18c | `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_agent_writes.py` |
 | SW-19a, SW-19c | `node .claude/hooks/session-handoff.test.mjs`, and the test of the PR hook (new) |
 | SW-19, SW-19b | `uv run pytest -q -p no:cacheprovider tests/unit/test_handoff_queue.py` |
 | SW-23 | `uv run pytest -q -p no:cacheprovider tests/unit/test_task_check_r8.py` (new) `tests/unit/test_mcp_edge_coverage.py` |
@@ -2444,7 +4166,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-59 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, and the vitest of the chip (new) |
 | SW-60 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_runs_r8.py tests/unit/test_agent_run_sweep_r8.py`, the webhook test (new), and the watcher test in `scripts/home_server/` (new) |
 | SW-61 | `node .claude/hooks/stop-children.test.mjs` (extended), and `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_context.py` |
-| SW-62 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_projects_chat_coverage.py` |
+| SW-62 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_projects_chat_coverage.py tests/unit/test_agent_bulk_release_r8.py` |
 | SW-63 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_claim.py tests/unit/test_agent_run_exclusive.py` |
 
 ### 7.1 Verify commands for P10
@@ -2458,12 +4180,12 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-69 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_path_claims_r8.py tests/unit/test_conflict_radar_r8.py` (new files first) |
 | SW-70 | `uv run pytest -q -p no:cacheprovider tests/unit/test_task_brief_r8.py tests/unit/test_mcp_edge_context.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
 | SW-71 | `uv run pytest -q -p no:cacheprovider tests/unit/test_task_stages_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
-| SW-72 | `uv run pytest -q -p no:cacheprovider tests/unit/test_release_events_r8.py tests/unit/test_default_deny_auth.py tests/unit/test_needs_attention_r8.py tests/unit/test_github_merge_r8.py` (new file first) |
+| SW-72 | `uv run pytest -q -p no:cacheprovider -rs tests/unit/test_release_events_r8.py tests/unit/test_default_deny_auth.py tests/unit/test_needs_attention_r8.py tests/unit/test_github_merge_r8.py tests/unit/test_deploy_release_record.py tests/unit/test_work_stage.py tests/unit/test_tenant_coverage.py tests/unit/test_secrets_drop.py tests/unit/test_secret_startup_check.py` |
 | SW-73 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_agent_runs.py tests/unit/test_mcp_edge_coverage.py` |
 | SW-74 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_questions_r8.py tests/unit/test_waiting_seam_r8.py` |
 | SW-75 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_auto_answer_r8.py` (new) |
 | SW-76 | `uv run pytest -q -p no:cacheprovider tests/unit/test_github_webhook_r8.py` |
-| SW-77 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_box_health_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
+| SW-77a, SW-77b | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_box_health_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_box_token_store.py tests/unit/test_agent_box_token_routes.py tests/unit/test_mcp_edge_readonly.py tests/unit/test_tenant_request_binding.py` on the R8 database (new file first), then `uv run ruff check` and `uv run mypy` on the changed files |
 | SW-78, SW-79, SW-80, SW-85 | The runner tests in `scripts/home_server/` (new), and `uv run pytest -q -p no:cacheprovider tests/unit/test_runner_no_secret.py tests/unit/test_mcp_edge_coverage.py` (new file first) |
 | SW-81, SW-86, SW-87, SW-88 | `npx vitest run` on the new component tests, and `uv run pytest -q -p no:cacheprovider tests/unit/test_projects_agent_focus_r8.py tests/unit/test_projects_ui_actions.py tests/unit/test_agent_runs_r8.py` |
 | SW-82, SW-83 | The node hook tests of the plugin (new), and `uv run pytest -q -p no:cacheprovider tests/unit/test_plugin_commands_match_prompts.py tests/unit/test_playbook_org_neutral.py` (new file first) |
@@ -2499,9 +4221,39 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-111 | Its row, after Q21 |
 | SW-101b | The command of SW-101 |
 | SW-112 | `npx vitest run src/app/projects/lib/agentMap.test.ts src/app/projects/lib/commands.test.ts src/app/projects/components/ViewTabs.test.ts src/lib/theme/conformance.test.ts` in `workbench/control_plane`, then `uv run pytest -q -p no:cacheprovider tests/unit/test_chat_parity.py`, then `visual-review` |
+| AMR-1 to AMR-3 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_auth_me_shell.py tests/unit/test_auth_me_shell_r8.py`, `npx vitest run src/app/projects src/lib/shell/shellPrefs.test.ts src/lib/theme` in `workbench/control_plane`, then `visual-review` |
+| AMR-5 | `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
+| AMR-5b | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, `npx tsc --noEmit` and `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
+| AMR-5c | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map under All with idle lanes and working cards |
+| AMR-9 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-10 | `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-18 | `uv run pytest -q -p no:cacheprovider tests/unit/test_capacity_advice_map_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_capacity_advice.py` on a real database, `uv run ruff check` and `uv run mypy` on `capacity_advice_map.py`, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/theme/conformance.test.ts src/lib/nav.test.ts src/lib/typeScale.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-7 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-6 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-11 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_run_handoff_to_r8.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-8 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_run_plan.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
+| AMR-12 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then `visual-review` of the five cases of step 1 |
+| AMR-20 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map with "Group by machine" off and on, and of the machine card |
+| AMR-20c | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects`, `npx vitest run src/lib/shell src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the strip, a person rollup and the details dock with lanes on four hosts |
+| AMR-21 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib` and eslint on the changed files in `workbench/control_plane`, then captures of the toolbar at 1440 and 1024, the map under List and under Map, and the phone outline |
+| AMR-20d | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/sessions.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map and the List with the machine level by default, a "Machine not named" node with its tip, and the phone outline |
+| AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
 | SW-114 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py`, and `node --test` on the hook tests |
+| SW-114b | `node --test .claude/hooks/subagent-report.test.mjs` |
+| SW-107c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py` |
+| SW-107d | `npx vitest run src/app/projects/lib/agentScale.test.ts` in `workbench/control_plane`, then `visual-review` |
+| SW-108b-1 | `timeout 1200 uv run pytest -q -p no:cacheprovider -rs tests/unit/test_agent_run_dispatch_r8.py tests/unit/test_pm_fk_same_org_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py`, then `timeout 900 uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_dispatch_task.py tests/unit/test_projects_chat_x_pin.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_agent_label_fence.py tests/unit/test_brand_backend.py tests/unit/test_admin_member_purge.py`, then `timeout 600 uv run ruff check apps/services/gateway apps/services/agent_edge apps/skills/skill-projects packages/acb_auth tests/unit`. An R8 skip is not a pass |
+| SW-108b-2 | `uv run pytest -q -p no:cacheprovider -rs tests/unit/test_agent_run_dispatch_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_claim.py` |
+| SW-108c | None. The text is advisory (R7) |
+| SW-59 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py`, and the vitest of the chip |
+| SW-115 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py` |
+| SW-116 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_label_fence.py`, and the tests of the lane hooks: `uv run pytest -q -p no:cacheprovider tests/unit/test_report_job_script.py tests/unit/test_report_job_wrappers.py tests/unit/test_hand_over.py tests/unit/test_merge_bot.py` |
+| SW-114c | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_report_subagent.py`, and `node --test .claude/hooks/subagent-report.test.mjs` |
+| SW-117 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_wait_ref_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_coverage.py` |
+| SW-118 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_handoff_to_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py` |
+| SW-119 | `uv run pytest -q -p no:cacheprovider tests/unit/test_work_stage.py tests/unit/test_work_stage_r8.py` |
 
 ---
 
@@ -2544,7 +4296,8 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
 | Q19 | May an agent report the name of its own machine and its model? The map shows such a machine as "reported", because no box token proves it. Since 2026-11-19, the same question covers the kind of machine: computer, server or cloud (§3.12.7 rule 5) | **Yes.** On 2026-11-17, the 50 newest open runs of HathiLabs all carried one client stamp, and none of them named its machine. Without a report, no session on the map has a machine. The value grants nothing | SW-104, SW-105, SW-106 |
-| Q20 | Must an orchestrator hold a run on a coordination task to show on the map? | **Yes, for now.** It needs no new table. The other way is a session record that the edge writes on each MCP call. That way needs a new table, and a write on the edge's one database connection. Look again if orchestrators skip the rule | SW-107, SW-108, SW-109 |
+| Q20 | Must an orchestrator hold a run on a coordination task to show on the map? | **Yes, for now.** It needs no new table. The other way is a session record that the edge writes on each MCP call. That way needs a new table, and a write on the edge's one database connection. Look again if orchestrators skip the rule. **2026-11-28:** they skip it (§3.12.10, cause 2). Q23 asks the next step | SW-107, SW-108, SW-109 |
+| Q23 | May the orchestrator write a dispatch record that the lane's claim inherits (SW-108b)? It is a new tenant table, `pm_agent_dispatches` | **Yes.** On 2026-11-28 the map had 71 sessions and 7 lines, all from one orchestrator. A session named "ishaan-orchestrator" started no line. The side that knows the link writes the record. It is display data, and it grants nothing. The other way is to keep the worker's input only, and teach it harder. Decided 2026-11-30 (owner, answer 5b8a3281 on task 4152): yes, build the table. | SW-108b |
 | Q21 | Do Metorite's own agents, such as chat sub-agents and Studio and workflow agents, join the map? | **Later, after rung M3.** Their machine reads "Metorite", and their model reads "Metorite AI", never a model or tier name | SW-111 |
 | Q22 | Who may steer a run from the map? SW-64 allows the member of the run and the app lead. May an owner or an admin of the organization also steer any run that they can see? (§3.12.7 rule 8) | **Yes.** The notice names the sender. The agent follows a steer from its member, the app lead, an owner or an admin, and takes any other steer as information. Cursor keeps a teammate read only until an admin turns on team follow-ups (Appendix C) | Rung M5 (SW-64, SW-86) |
 
@@ -2691,4 +4444,41 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-09.** Replan (task 2518). It sets the queue order of SW-68, the lane scope of SW-67 and the pull start of SW-100 (new). It parks nine slices (Later epic, task 2543). SW-51 takes the member view of agents (WS-AGA).
 - **2026-11-17.** The orchestration map for task 3617. It adds §3.12, §5.12, §7.2, Q19 to Q21 (§8.2), one row in §3.7 and item 6 of SW-51. The board holds the slices SW-102 to SW-111 (tasks 3623 to 3632) and the demo tasks 3619 to 3622. It adds no code.
 - **2026-11-19.** The Agents view on each project, for task 3794. It adds §3.12.7, Q22 and Appendix C. It adds the rows SW-101b, SW-112, SW-113, SW-39 and SW-114, with the tasks 3794 to 3797 and 3799. Rung M5 has the demo task 3798. It widens SW-102, SW-104 and SW-105. It adds no code.
+- **2026-11-26.** The lenses and the phone view of the Agents view, from the owner's mockup. It adds §3.12.8 and the rows AMR-1 to AMR-3.
+- **2026-11-27, one map.** The owner's ask of that day. It rewrites §3.12.8 and §3.12.9, and adds the row AMR-5.
+- **2026-11-28, the orchestrator outside the project.** Task 4111, decision G8. It adds one bullet to §3.12.8 and one sentence to §3.12.9, points §3.12.7 rule 4 to them, and adds the row AMR-5b.
+- **2026-11-30, the calm map.** Task 4162. It adds the border, state, light mode and measure bullets to §3.12.8, the row AMR-5c and its verify row. The slice is built, client only, and dark.
+- **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
+- **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
+- **2026-12-01, summary signals that drift (FMEA).** Task 4823. It adds §5.13: 15 failure modes, five root causes, three family fences, the rows SW-120 to SW-128 and Q24. It adds no code.
+- **2026-11-29, one suggestion chip.** Task 4301. It adds the row AMR-18 and its verify row. The map read gives the advice of SF-12, and the strip draws one chip.
+- **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
+- **2026-11-29, downstream activity.** Task 4205. It adds §3.12.14, the row AMR-6 and its verify row. The slice is built and dark. The tree read gives the job rows, inside the one `seen` text and the caps.
+- **2026-11-29, the work path.** Task 4229. It adds §3.12.15, the row AMR-11 and its verify row. The slice is built and dark. `session=` gives the task of each handoff line.
+- **2026-12-01, the foot of an agent card.** Task 4781 (AMR-22), an owner report. The sub-agent count never sits on a pill. The wait pill keeps its width. The role chip cuts, and under 3.5rem it does not show. The count drops its "N working" words beside a wait pill, with a failure beside jobs, and on the narrow orchestrator card with a failure or a job. Its numbers do not change, and its title keeps the words. Built, client only.
+- **2026-12-01, the person card of the map.** Task 4781 (AMR-22), a second owner report. The folded person card was cut. Its squares are one row that never wraps, with "+N" for the rest. The foot says the machines and the sub-agents only, and its title says all. The card heights hold the worst case at compact density. Built, client only.
+- **2026-11-29, the arrows of the map.** Task 4292. It adds §3.12.17, the row AMR-12 and its verify row, and it changes the label rules of §3.12.16 rule 5. The slice is built, client only, and dark.
+- **2026-11-29, no machine level by default.** Task 4374, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.18, the row AMR-20 and its verify row. It amends §3.12.13 rules 1 to 5 and rule 10. The slice is built, client only, and dark.
+- **2026-11-30, the machine count.** Task 4418, a delegated decision of metorite-78. It adds the row AMR-20c and its verify row. It amends §3.12.13 rules 3 and 5 and §3.12.18 rules 3, 4 and 7: the count is the distinct named hosts. One name is one machine. The slice is built, client only, and dark.
+- **2026-11-30, the machine level by default again.** Task 4597, an amendment by the owner. It reverses the default of AMR-20. It adds the row AMR-20d and its verify row. It amends §3.12.13 rules 1, 2, 3, 5 and 10 and §3.12.18 rules 1, 2, 5, 6 and 8, and adds rule 9. The slice is built, client only, and dark.
+- **2026-12-01, Active is the whole map, and one routing.** Task 4782 (AMR-23), an owner report and decision. Active draws the map of All with the live agents only. One routing draws every line, and each line enters the left side of its card. It amends §3.12.8, §3.12.9, §3.12.13 rule 1 and §3.12.17 (rule 8), and adds the row AMR-23. Built, client only.
+- **2026-11-30, each agent under its own host.** Task 4597, a second amendment by the owner. The verifier found that a lane stood under the machine of its orchestrator. It amends §3.12.13 rules 2, 3 and 4, §3.12.18 rules 1 and 9, §3.12.20 rule 7 and the AMR-20d row. Built, client only, and dark.
+- **2026-11-30, one of each in the project toolbar.** Task 4379, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.22, the row AMR-21 and its verify row. It amends §3.12.13 rule 10. The slice is built, client only, and List is dark. The lens button keeps the rule of HDR-Q1.
+- **2026-12-01, AMR-21b (task 4744).** The Agents toolbar keeps one row with the Machines button on (rule 5 of §3.12.22). A Machines pick under List scrolls and marks a folded parent. Client only, no flag.
+- **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.
+- **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
+- **2026-11-29.** Task 4223 builds SW-116b: the lane scripts report their jobs, and the kit text says the same. The release job is deferred.
+- **2026-11-28, night.** Task 4225 builds SW-118, a handoff names its taker, with no migration. It corrects the row: a lane resolves for the same member only, and `dispatch_task` takes `to` later, with SW-108b.
+- **2026-11-28, evening.** The program view, from brief 315078ad. It adds §3.12.12, the rows SW-117 to SW-119 and their verify rows, and the binding condition of SW-114c. Task 4224 builds SW-117 in the same change.
+- **2026-11-28, afternoon.** The data side of AMR-6 and AMR-8, for task 4206. It adds §3.12.11, the rows SW-116 and SW-114c, and their verify rows. It amends SW-115, which is no longer later work. It adds no code.
+- **2026-11-28.** ORCH-0 for task 4145. It adds §3.12.10, the rows SW-107c, SW-108b, SW-108c, SW-114b and SW-115, Q23 and their verify rows. It amends §3.10.10, §3.12.3, SW-59, SW-62, SW-107, SW-108, SW-114 and Q20. It adds no code.
 - **2026-11-21.** The agent-autoloop research for task 2506 (SW-0d). It adds §3.13, a hop limit in SW-95, retry in SW-78 and the row SW-38. It adds no code.
+- **2026-11-28, night.** SW-119 for task 4226. It adds the row "SW-119 · The system stages of SW-71, read (as built)" and one status line. It adds the read `work_stage.py`.
+- **2026-11-29.** SW-72 for task 4251, the first half. It rewrites the row SW-72: the box holds the key, the route only stores, and the read derives the stages. It folds the planned SW-119 row into the built names and repairs its verify row. It adds migration 538, the route `POST /releases`, the read `release_records` and the workflow job `release-record`.
+- **2026-11-30.** SW-107c for task 4151. It rewrites the row SW-107c with the pins P1 to P9 and eleven R8 cases. It adds the row SW-107d (task 4511) and its verify row. It amends AMR-5b by P8, and it repairs the status lines of AMR-5b and ORCH-0. It adds the keep read in `agent_summary.py` and no migration.
+- **2026-11-30, late.** SW-18b for task 349, after an audit that said NO-GO. It rewrites the row SW-18b with the wake rule, the edge cases, the work lane, the body, the answer, the fences and the rung. It adds the row SW-18c and the verify rows. It records that SW-18a merged with migration 553. It adds no code.
+- **2026-11-30.** SW-108c for task 4153. It puts points 1, 2, 4 and 5 of the orchestrator rule in the kit, `lane-rules.md`, `next-ticket.md` and `DISPATCH_RULE`. Point 3 waits for SW-108b.
+- **2026-11-30.** SW-108b-1 for task 4152. The owner decided Q23: build the table. The audit split SW-108b into SW-108b-1 (task 4152) and SW-108b-2 (task 4579). SW-108b-1 adds migration 559 (`pm_agent_dispatches`), the route `POST /projects/agent-runs/{run_id}/dispatches`, the edge tool `dispatch_task` and their fences. It repairs the status lines of SW-115, SW-107c, SW-107d and SW-108c, which merged.
+- **2026-11-30.** SW-108b-1 review fix for task 4152. A new org flag `AGENT_DISPATCH_RECORD_ORGS` (default off) gates the route and `dispatch_task`, because `AGENT_MAP_ORGS` is `*` on production. A `stopping` run is 409. SW-108b-2 reads the same flag.
+- **2026-12-01.** SW-108c-3 for task 4643. It puts point 3 of the orchestrator rule (`dispatch_task`) in the four texts of SW-108c and corrects the `dispatch_task` description. SW-108c is done. It adds no code path and no flag.
+- **2026-11-30.** SW-108b-2 for task 4579. The claim and the start take the dispatcher from an open dispatch record, behind the same two flags. It adds the code `replaced` and the label exemption of `_DISPATCH_PICK_SQL`. It adds no migration and no input. SW-108c point 3 is the next LOW row.

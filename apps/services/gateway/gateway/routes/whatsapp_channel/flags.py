@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §5.1 and §7.
 
-This module is the ONE reader of the eight settings below. The webhook branch
+This module is the ONE reader of the nine settings below. The webhook branch
 of WAC-2 and the run of WAC-3 ask it, and never read the settings themselves.
 
 * ``WHATSAPP_ASSISTANT_ENABLED`` — the kill switch, default OFF.
@@ -27,6 +27,10 @@ of WAC-2 and the run of WAC-3 ask it, and never read the settings themselves.
   default OFF. It works only with ``WHATSAPP_ASSISTANT_NATIVE_UI`` on, and
   only for an org of ``WHATSAPP_ASSISTANT_WRITES_ORGS`` (comma list, empty
   allows none, no ``*``).
+* ``WHATSAPP_FORWARD_GUARD_ORGS`` — the orgs where a forwarded message runs
+  as the words of another person (WS-WB WB-45, ``whatsapp_bots.md`` §14.3).
+  Comma list, empty allows none, ``*`` allows every org. The flip is the
+  owner's.
 
 The organization always comes from the caller, who takes it from
 ``current_tenant()``. It never comes from request input (R5, R11).
@@ -78,6 +82,21 @@ def writes_enabled(organization_id: str | None) -> bool:
         return False
     orgs = _parse_orgs(str(get_settings().whatsapp_assistant_writes_orgs or ""))
     return str(organization_id).strip().lower() in orgs
+
+
+def forward_guard_on(organization_id: str | None) -> bool:
+    """True when a forwarded turn in *organization_id* runs guarded (WB-45).
+
+    ``WHATSAPP_FORWARD_GUARD_ORGS``, default empty. The run of a forwarded
+    turn then frames the text as data, holds no write and binds
+    ``no_egress``. It reads the settings on each call, so a SIGHUP reload
+    applies a change. No org, or an org off the list, reads as off. The org
+    comes from the link row.
+    """
+    if not organization_id:
+        return False
+    orgs = _parse_orgs(str(get_settings().whatsapp_forward_guard_orgs or ""))
+    return "*" in orgs or str(organization_id).strip().lower() in orgs
 
 
 @functools.lru_cache(maxsize=16)

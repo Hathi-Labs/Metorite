@@ -12,6 +12,7 @@
  * "a row with a UUID id" turns red: the live preview showed a bad relative link.
  * Mutation 3 (STU-D23a-2): add `CELL_EDIT_FLOOR` to the edit button always. "keeps the classes
  * of the button byte for byte without the floor view" turns red.
+ * Mutation 4 (STU-LY-6b): ignore `sortable: false` in `DataGrid`. "a queue list has no header sort" turns red.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -23,7 +24,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import GenerativeUINode, { BoundStatus } from "@/components/GenerativeUINode";
-import { CELL_EDIT_FLOOR } from "@/components/genUITemplates";
+import { CELL_EDIT_FLOOR, DataGrid } from "@/components/genUITemplates";
 import StudioTable, { updateOf } from "@/components/studio/StudioTable";
 import { clearAll, put } from "@/lib/dataCache";
 import { FloorContext } from "@/lib/floorContext";
@@ -166,5 +167,20 @@ describe("the edit button in the floor view (STU-D23a-2)", () => {
     expect(usual).not.toContain(CELL_EDIT_FLOOR.trim());
     expect(usual.split(USUAL).length - 1).toBe(usual.match(/data-cell-edit/g)?.length);
     expect(inFloor(false)).toBe(usual);
+  });
+});
+
+describe("the header sort of a grid (STU-LY-6b)", () => {
+  const grid = { columns: ["Title", "Qty"], rows: [{ id: "a", cells: ["A", 2] }, { id: "b", cells: ["B", 1] }] };
+  const heads = (data: Record<string, unknown>) =>
+    renderToStaticMarkup(createElement(DataGrid, { data, layout: "table" })).match(/<th [^>]*>/g) ?? [];
+  it("sorts by a header by default", () => {
+    expect(heads(grid).length).toBe(2);
+    expect(heads(grid).every((h) => h.includes("cursor:pointer"))).toBe(true);
+  });
+  it("a queue list has no header sort, so its order is the order of its read", () => {
+    const h = heads({ ...grid, sortable: false });
+    expect(h.length).toBe(heads(grid).length);
+    expect(h.some((x) => x.includes("cursor:pointer"))).toBe(false);
   });
 });

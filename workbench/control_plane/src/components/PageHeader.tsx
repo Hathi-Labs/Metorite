@@ -26,7 +26,9 @@
  * **Three parts, and only the title is required:**
  *
  * - `title` — what this surface is. One line, truncated rather than wrapped,
- *   because a heading that reflows moves everything under it.
+ *   because a heading that reflows moves everything under it. `wrapTitle`
+ *   wraps it instead, for a title that a reader must see whole (the name of
+ *   an app that waits for an approval).
  * - `subtitle` — what it is FOR. Optional, and bounded by `max-w-prose`,
  *   since the reason for a surface is prose and prose has a measure.
  * - `actions` — the controls that act on the whole surface. Right-aligned,
@@ -48,6 +50,8 @@ export interface PageHeaderProps {
   meta?: ReactNode;
   /** Extra classes on the outer element. Never a `max-w-` or a text size. */
   className?: string;
+  /** Wrap a long title, and do not cut it. For a title that the reader must see whole. */
+  wrapTitle?: boolean;
 }
 
 export function PageHeader({
@@ -56,6 +60,7 @@ export function PageHeader({
   actions,
   meta,
   className = "",
+  wrapTitle = false,
 }: PageHeaderProps) {
   return (
     <header
@@ -65,7 +70,7 @@ export function PageHeader({
     >
       <div className="min-w-0">
         <div className="flex items-baseline gap-2">
-          <h2 className={`truncate ${HEADING_TITLE}`}>{title}</h2>
+          <h2 className={`${wrapTitle ? "min-w-0 break-words [overflow-wrap:anywhere]" : "truncate"} ${HEADING_TITLE}`}>{title}</h2>
           {meta ? (
             <span className="shrink-0 text-xs text-muted-foreground">{meta}</span>
           ) : null}

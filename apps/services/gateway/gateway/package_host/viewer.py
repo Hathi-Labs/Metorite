@@ -37,8 +37,17 @@ of its objects, through the declarations of the installed version.
 and the viewer is ``user.email``, never request input. The read folds the
 address to lower case. A viewer with no ``@`` reads nothing.
 
+**The skill of an install for the chat (WS-STU F10b-3).** :func:`app_skills`
+gives the skill of the installed version of each app that a member sees and
+does not own, for ``orchestrator._tool_injection``. It reads through
+:func:`gateway.package_host.resolve.visible_installs` too, so it keeps the
+widest install of each app. It keeps only an approved org install
+(``resolve.org_install_approved``), skips the owner (``resolve.owns``) and an
+install with no version, and caps the list at ``MAX_APP_SKILLS``.
+
 Fences: ``tests/unit/test_studio_package_viewer.py`` (no database) and
 ``tests/unit/test_studio_package_viewer_r8.py`` (a real database, two orgs).
+F10b-3: ``tests/unit/test_package_skill_packs_r8.py``.
 """
 
 from __future__ import annotations
@@ -48,10 +57,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from acb_common import get_logger
+from acb_common.studio_manifest import manifest_hash
 from acb_common.studio_rules import ConstraintError, Rule, parse_rules, stored_rules
 
 from gateway.package_host import resolve
 from gateway.studio.objects_store import Record, StudioObject
+from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill
+
+_log = get_logger(__name__)
 
 #: The access of a member who reads an app through an install.
 VIEWER = "viewer"
@@ -104,6 +118,17 @@ class InstalledApp:
             return frozenset()
         return frozenset(f["key"] for f in fields
                          if isinstance(f, Mapping) and isinstance(f.get("key"), str))
+
+    def field_types(self, object_name: str) -> dict[str, str]:
+        """The type of each field that the installed version declares for
+        *object_name*, by key. A viewer takes the type from here, never from
+        the draft row, so a draft that retypes a field changes nothing."""
+        entry = self._objects().get(object_name)
+        fields = entry.get("fields") if entry is not None else None
+        if not isinstance(fields, list):
+            return {}
+        return {f["key"]: str(f.get("type")) for f in fields
+                if isinstance(f, Mapping) and isinstance(f.get("key"), str)}
 
     def _rules(self, object_name: str) -> tuple[Rule, ...]:
         """The rules that the installed version declares for *object_name*,
@@ -164,6 +189,15 @@ def installed(rows: list[resolve.InstallRow], app_id: str) -> InstalledApp | Non
     return None
 
 
+def version_app(app_id: str, version: int, manifest: Any) -> InstalledApp | None:
+    """The app *app_id* at *version* with its stored *manifest*, read as a
+    viewer of that version reads it, or None for a manifest that is not a JSON
+    object. WS-STU D13c builds a PDF through it, so the PDF is at most as wide
+    as a viewer of the live version."""
+    found = _manifest(manifest)
+    return None if found is None else InstalledApp(id=app_id, version=version, manifest=found)
+
+
 async def installed_app(db: Any, *, viewer: str, app_id: str) -> InstalledApp | None:
     """The installed version of *app_id* that *viewer* sees, or None.
 
@@ -176,3 +210,72 @@ async def installed_app(db: Any, *, viewer: str, app_id: str) -> InstalledApp | 
     if "@" not in member:
         return None
     return installed(await resolve.visible_installs(db, viewer=member), app_id)
+
+
+def _skill_objects(manifest: Mapping[str, Any]) -> list[Any]:
+    """Each object of *manifest* as ``[name, [key, ...]]``, in the order of
+    the manifest: the shape of ``packages_store.list_app_skills``. A value
+    keeps its JSON type, so ``skill_packs.build_app`` checks each shape and
+    refuses a bad one, as for the owner."""
+    found = manifest.get("objects")
+    out: list[Any] = []
+    for obj in found if isinstance(found, list) else []:
+        entry = obj if isinstance(obj, Mapping) else {}
+        fields = entry.get("fields")
+        keys = [f.get("key") if isinstance(f, Mapping) else None
+                for f in (fields if isinstance(fields, list) else [])]
+        out.append([entry.get("name"), keys])
+    return out
+
+
+def skill_rows(rows: list[resolve.InstallRow], viewer: str, *,
+               limit: int = MAX_APP_SKILLS) -> list[AppSkill]:
+    """The skill of each install of *rows* that an install viewer may load in
+    chat (WS-STU F10b-3). Pure, and in the order of *rows*.
+
+    *rows* come from ``resolve.visible_installs``, so each app gives its
+    widest install, in ``resolve.order_key`` order. A row gives an entry only
+    when all of these hold:
+
+    * It has a version, so a draft never gives a skill.
+    * *viewer* does not own the app (``resolve.owns``). The owner keeps the
+      F10b-1 path, so one app never gives two packs.
+    * It is an org install of an approved version
+      (``resolve.org_install_approved``, the one test). A group install, a
+      share by name and an ``auto`` or a ``pending`` version give none.
+    * Its manifest is a JSON object with a ``skill`` object.
+
+    At most *limit* entries. A longer list logs one line with the counts.
+    Each entry has ``viewer=True``."""
+    out: list[AppSkill] = []
+    for row in rows:
+        if row.version is None or resolve.owns(row, viewer):
+            continue
+        if not resolve.org_install_approved(row.scope_kind, row.review_status):
+            continue
+        manifest = _manifest(row.manifest)
+        skill = manifest.get("skill") if manifest is not None else None
+        if manifest is None or not isinstance(skill, Mapping):
+            continue
+        name = manifest.get("name")
+        out.append(AppSkill(
+            package_id=row.app_id, name=name if isinstance(name, str) else "",
+            version=row.version, content_hash=manifest_hash(manifest), skill=dict(skill),
+            objects=_skill_objects(manifest), viewer=True))
+    if len(out) > limit:
+        _log.info("studio.app_skill.viewer_capped", found=len(out), kept=limit)
+        out = out[:limit]
+    return out
+
+
+async def app_skills(db: Any, *, viewer: str) -> list[AppSkill]:
+    """The skill of the installed version of each app that *viewer* sees and
+    does not own, for the chat (WS-STU F10b-3, :func:`skill_rows`).
+
+    *db* is the tenant session of the turn, and the caller opens a SAVEPOINT.
+    *viewer* is the verified member of the run, never request input. A viewer
+    that is not an address reads nothing and runs no statement."""
+    member = (viewer or "").strip().lower()
+    if "@" not in member:
+        return []
+    return skill_rows(await resolve.visible_installs(db, viewer=member), member)

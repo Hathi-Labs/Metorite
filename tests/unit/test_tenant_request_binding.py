@@ -202,6 +202,10 @@ def test_the_dependency_takes_no_host_derived_input_at_all(identity):
     """
     import inspect
 
+    # H-444 gap 5 (task 4696) added the parameter `x_run_agent`, and gap 4
+    # (task 4692) added `x_run_task`. Task 4842 removed both again: branches
+    # 1a and 1b read `X-Run-Agent` and `X-Run-Task` from the request, and the
+    # scan allows those reads (`_RUN_HEADERS`).
     params = set(inspect.signature(deps.get_current_user).parameters)
     assert params == {"x_user_email", "x_user_role", "authorization", "request"}
     for banned in ("host", "x_forwarded_host", "origin", "referer"):
@@ -268,23 +272,37 @@ _ALLOWED_CHAINS = frozenset({
 _SCOPE_KEYS = frozenset({"route", "app", "path", "query_string", "acb.agent_signed_body"})
 #: The four signed headers, the two that tell branch 0 to refuse a body on a
 #: GET, the nonce of a write (EA-6a, EA3-28), the signed MCP session key
-#: (SW-7, spec §12.5), and the signed approval of a door write with the ONE
-#: ``If-Match`` that the digest of its call reads (MCP-P1b-2, AD-6, AD-17).
+#: (SW-7, spec §12.5), the signed approval of a door write with the ONE
+#: ``If-Match`` that the digest of its call reads (MCP-P1b-2, AD-6, AD-17),
+#: and the signed batch key of a bulk call (MCP-G28a, D209).
 #: ``If-Match`` is not signed. The digest binds it: another value is another
 #: digest, so the spend refuses it.
 _HEADERS = frozenset({
     "x-agent-connection", "x-agent-timestamp", "x-agent-signature", "x-actor-via",
     "content-length", "transfer-encoding", "x-agent-nonce", "x-agent-session",
-    "x-agent-approval", "if-match",
+    "x-agent-approval", "if-match", "x-agent-batch",
 })
 #: SBX-2 (agent_sandbox.md §12.2): the sibling's own headers. The capability,
 #: and the names that it reads only to refuse a second credential. Only the
 #: functions of :data:`_SANDBOX_FUNCTIONS` may name them, so the scan still
-#: refuses such a read in ``_agent_user``.
+#: refuses such a read in ``_agent_user``. SBX-3a (agent_sandbox.md §12.5
+#: decision 4) adds ``x-sandbox-ticket``, the one-use ticket of an approved
+#: write. The sibling reads the body of that write only through the hand-off
+#: to ``_signed_body`` (:data:`_BODY_READER`), the one body reader.
 _SANDBOX_HEADERS = frozenset({
     "x-sandbox-capability", "authorization", "x-user-email", "x-user-role",
+    "x-sandbox-ticket",
 })
 _SANDBOX_FUNCTIONS = frozenset({"_is_sandbox_request", "_sandbox_user"})
+#: H-444 gap 5 (task 4842): the headers of a dispatched run, by the name of
+#: the constant in ``acb_common.settings``, and the header each one spells.
+#: Only :data:`_RUN_HEADER_READER` may read one, only as
+#: ``request.headers.getlist(<CONSTANT>)``, and only in the body of a top-level
+#: ``if bearer_ok ...`` that comes after branch 0 (branch 1a, and 1b of gap 4).
+#: See :meth:`_InvertedScan.run_header`. Branch 0 cannot read one.
+_RUN_HEADERS: dict[str, str] = {"RUN_AGENT_HEADER": "x-run-agent",
+                                 "RUN_TASK_HEADER": "x-run-task"}
+_RUN_HEADER_READER = "get_current_user"
 #: EA-6a (EA3-28): the ONE function that may read the body, and only as
 #: ``await request.body()`` with no argument. It hashes the body of a write
 #: for the signature. The runtime tripwire refuses the read on a GET.
@@ -851,9 +869,41 @@ class _InvertedScan:
             if (self.name == "_one_header" and isinstance(given, ast.Name)
                     and given.id in set(_params(self.fn)) - {"request"}):
                 return  # `one_header_name` and `run` check this parameter
+            if self.run_header(call, key, given):
+                return
             self.literal(given, self.headers, "header")
         else:
             self.literal(given, _SCOPE_KEYS, "scope key")
+
+    def run_header(self, call, key, given) -> bool:
+        """H-444 (task 4842). True only for ``request.headers.getlist(<NAME>)``
+        in :data:`_RUN_HEADER_READER`, where ``<NAME>`` is a constant of
+        :data:`_RUN_HEADERS`, with one argument, in the BODY of a top-level
+        ``if bearer_ok`` or ``if bearer_ok and ...`` that comes after the
+        statement of branch 0 (the one that names ``_agent_user``)."""
+        import ast
+
+        if not (self.name == _RUN_HEADER_READER and key == ("headers", "getlist")
+                and isinstance(given, ast.Name) and given.id in _RUN_HEADERS
+                and call.args == [given] and not call.keywords):
+            return False
+        body = self.fn.body
+        branch_zero = [i for i, stmt in enumerate(body)
+                       if any(isinstance(n, ast.Name) and n.id == "_agent_user"
+                              for n in ast.walk(stmt))]
+        top = call
+        while top is not None and not any(top is stmt for stmt in body):
+            top = self.parents.get(top)
+        if top is None or not branch_zero or not isinstance(top, ast.If):
+            return False
+        index = next(i for i, stmt in enumerate(body) if stmt is top)
+        test = top.test
+        bearer = ((isinstance(test, ast.Name) and test.id == "bearer_ok")
+                  or (isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And)
+                      and isinstance(test.values[0], ast.Name)
+                      and test.values[0].id == "bearer_ok"))
+        in_body = any(n is call for stmt in top.body for n in ast.walk(stmt))
+        return bearer and in_body and index > max(branch_zero)
 
     def literal(self, node, allowed: frozenset[str], what: str) -> None:
         text = _fold(node)
@@ -901,6 +951,27 @@ def test_branch_zero_reads_no_host_derived_input():
     assert _scan(_sources()) == []
 
 
+def test_each_run_header_constant_spells_its_header():
+    """Task 4842. Each constant of :data:`_RUN_HEADERS` is a module global of
+    ``deps`` that spells its header. No run header names a host, starts with
+    ``X-Agent-`` (which sends a request to branch 0), or is a branch-0 header.
+    The real code reads each one exactly twice: once in branch 1a, and once
+    in branch 1b for its refusal (gap 4)."""
+    import ast
+
+    for name, header in _RUN_HEADERS.items():
+        value = vars(deps)[name]
+        assert isinstance(value, str) and value.lower() == header, name
+        assert header not in _HOST_NAMES | _HEADERS | _SANDBOX_HEADERS, name
+        assert not header.startswith("x-agent-"), name
+    tree = ast.parse(_sources()[_RUN_HEADER_READER])
+    reads = [n.args[0].id for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "getlist" and n.args
+             and isinstance(n.args[0], ast.Name) and n.args[0].id in _RUN_HEADERS]
+    assert sorted(reads) == sorted([*_RUN_HEADERS, *_RUN_HEADERS])
+
+
 def test_both_modules_never_evaluate_annotations():
     """Rule 1c skips annotations. That is safe only while both modules start
     with ``from __future__ import annotations``."""
@@ -941,6 +1012,27 @@ def test_the_body_is_read_once_and_in_one_function():
                     and isinstance(node.value, ast.Name) and node.value.id == "request"):
                 found.append(name)
     assert found == [_BODY_READER]
+
+
+#: The scanned functions that may hand the request to :data:`_BODY_READER`.
+#: Branch 0 hashes the body of a signed write. SBX-3a (agent_sandbox.md §12.5
+#: decision 4): of the sandbox functions, only ``_sandbox_user`` may, for the
+#: body hash of a ticket.
+_BODY_READER_CALLERS = frozenset({"_agent_user", "_sandbox_user"})
+
+
+def test_only_branch_0_and_the_sandbox_sibling_hand_the_body_to_the_reader():
+    """SBX-3a. The body read of the sibling goes through ``_signed_body``,
+    and no other scanned function calls it."""
+    import ast
+
+    callers = set()
+    for name, source in _sources().items():
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == _BODY_READER:
+                callers.add(name)
+    assert callers == _BODY_READER_CALLERS
+    assert _BODY_READER_CALLERS - {"_agent_user"} <= _SANDBOX_FUNCTIONS
 
 
 def test_the_kept_body_key_is_the_one_constant():
@@ -1212,6 +1304,28 @@ def test_the_runtime_identity_check_turns_red(monkeypatch):
 #: 3.12 ``29b8aaad…a9a2`` and 3.13 ``187571d8…21f7``. This pin needs
 #: the diff-reviewer review and the independent verification.
 #:
+#: MCP-G28a (2026-11-11, external_agent_access.md §9.2, D209, task 2541):
+#: step 2 reads the optional signed ``X-Agent-Batch`` once and in its shape,
+#: on a write only, and the canonical string ends with ``batch:<key>`` only
+#: when it is present (the pattern of SW-7). `_claim_call` passes the key to
+#: `_claim_write` for a write of ``MCP_WRITE_ROUTES``, never for a door write.
+#: `_claim_write` has two counters: the call counter (``agent_writes``) counts
+#: 1 for a write with no key and 1 for each 50 rows of one key, and the row
+#: counter (``agent_write_rows``) counts 1 for each write. The new helper
+#: `_count_write` holds the one count, and the digest covers it. The scan and
+#: the tripwire allow the one new header. The pins before it were 3.12
+#: ``f5c27b8e…cdf515c`` and 3.13 ``bbc92971…3815e8cb``. This pin needs the
+#: diff-reviewer review and the independent verification.
+#:
+#: MCP-G28a fix round 1 (2026-11-11, Opus review): a failure of the store
+#: between the ``INCR`` of the batch key and the charge of the call that the
+#: row was due now drops the key before the 503. The new helper
+#: `_drop_unpaid_batch` binds the ROW's organization again and deletes the
+#: key, best effort, and the digest covers it. Nothing new is read from the
+#: request: the scan and the tripwire are as in MCP-G28a. The pins of the
+#: first build were 3.12 ``170d9537…0b68b039`` and 3.13 ``ee79fd33…b9518580``.
+#: This pin needs the diff-reviewer review and the independent verification.
+#:
 #: MCP-P1b-2 (2026-11-11, external_agent_access.md §19.5 and AD-6, task 1722):
 #: step 2 reads the optional signed ``X-Agent-Approval`` once and in the shape
 #: of a lower-case request id, on a write only. The canonical string gains the
@@ -1276,8 +1390,113 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # fall-through. The independent verification (Opus) of e4a27a373 passed
     # each code item of §12.2, with 4 of 4 mutants caught. The pins did not
     # change after either one (lane-sbx, 2026-11-26).
-    (3, 12): "01b17a9f6a3a6b89bc60773370aa7e90bf42217e574c9f94ccd229530cf06a71",
-    (3, 13): "46de0ff1199ee3c585a1db0423081ec454ac57944d166e6a3a5af28990246f7a",
+    # SBX-3a (2026-11-27, agent_sandbox.md §12.5 decision 4, task 3802): the
+    # writes of the sandbox door. Step 2 of `_sandbox_user` takes at most one
+    # `X-Sandbox-Ticket` in its shape beside the capability, and a GET with a
+    # ticket is 401. Step 4b reads the body through `_signed_body`, the one
+    # body reader, and takes the ticket once in the new helper
+    # `_take_sandbox_ticket` (GETDEL in the ROW's org, 403 `sandbox_ticket`, a
+    # store fault 503). `_sandbox_gate` admits the batch pair with no steps 6
+    # to 8, and with a ticket it checks `SANDBOX_WRITE_ROUTES` and the write
+    # scope. The scope carries `write_scopes`, and `stamp` only from the
+    # ticket. `x-sandbox-ticket` joins `_SANDBOX_HEADERS` and the tripwire's
+    # list. The pins before it were 3.12 ``01b17a9f…0cf06a71`` and 3.13
+    # ``46de0ff1…90246f7a``. CPython 3.12.16 and 3.13.18 gave the new pins.
+    # Reviewed: the Opus diff-reviewer APPROVE of 8f89b8ca57 ("Digest
+    # 82bea7a4... (py3.12) of deps.py (branch 0) approved by this review"),
+    # held at 44d12c5cb0. Verified (external_agent_access.md §10.1): the
+    # independent Opus ws-verifier PASS of 44d12c5cb0. Task 3802, 2026-11-27.
+    # MCP-G28a after the merge with main (2026-11-28, task 2541, D209): the
+    # batch key of MCP-G28a beside the approval of MCP-P1b-2, the signed body
+    # of CIV-14b and the sandbox sibling of SBX-2 and SBX-3a. Step 2 reads
+    # ``X-Agent-Batch`` after ``X-Agent-Approval``, and the canonical string
+    # orders the optional lines session, approval, batch. `_verify_signed_request`
+    # gives six values, and `_claim_call` takes the batch key keyword-only.
+    # The helpers `_count_write` and `_drop_unpaid_batch` join the digest. The
+    # pins of main before the merge were 3.12 ``82bea7a4…b4b467be`` and 3.13
+    # ``f781ee5f…caca75904``. The pins of the PR before the merge were 3.12
+    # ``1d1039e8…ccceacfdac`` and 3.13 ``6adc5684…24884e97d``. This test's own
+    # function gave the new pins. This pin needs the diff-reviewer review and
+    # the independent verification.
+    # SW-77a (2026-11-29, task 1923, agent_coordination.md SW-77a):
+    # `_claim_call` reads the pair against `agent_oauth.BOX_WRITE_ROUTES`. A
+    # box pair needs a connection of credential `box` whose row holds the box
+    # scope, else the coded 403 of the new helper `_box_only` (`box_only`).
+    # Then the nonce and the cap of `_claim_write` with that scope. A row that
+    # holds a box scope reaches no other pair (403 `box_runner_only`). The
+    # pair is the matched template, and the credential and the scopes come
+    # from the connection row, never from the request. The pins before it were
+    # 3.12 ``dacf7efb…3d976135c`` and 3.13 ``91fe1694…f6da26f1``. This test's
+    # own function gave the new pins under CPython 3.12 and 3.13. This pin
+    # needs the diff-reviewer review and the independent verification.
+    # EA-3c-5 (2026-11-29, task 4159): agent_signing gains the helper
+    # `mint_mcp_session_for` (a GIVEN key, the HMAC of `mint_mcp_session`),
+    # and `mint_mcp_session` calls it, so its output is the same. Branch 0
+    # does not change. The pins before it were 3.12 d793cd5f…3bf1ae31 and
+    # 3.13 dd7c026a…62614941. The Opus diff-reviewer (round 2) approved the
+    # change, and the ws-verifier checked the slice. Both digests come from
+    # the steps of this test under CPython 3.12.16 and 3.13.18.
+    # H-444 gap 5 (2026-12-01, task 4696, D-PM-9): `get_current_user` takes
+    # the header `X-Run-Agent` as the `Header` parameter `x_run_agent`, not
+    # from `request`. Only branch 1a uses it, after the bearer checked, and
+    # it sets `UserContext.run_agent` through `_with_run_agent`. Branch 0 and
+    # the sandbox sibling do not change, and they never read the parameter.
+    # The pins before it were 3.12 ``2a6509e1…f59d61701`` and 3.13
+    # ``db128e76…47ce6f06e``. CPython 3.12.16 and 3.13.18 gave the new pins
+    # with this test's own function. This pin needs the diff-reviewer review
+    # and the independent verification.
+    # H-444 gap 5, pr-check fix (2026-12-01, task 4696): the `x_run_agent`
+    # parameter takes `include_in_schema=False`. The header is internal, so
+    # the OpenAPI schema of each route stays as it was (fence: o22 of
+    # test_mcp_oauth_own_client). The behaviour does not change. The pins
+    # before it were 3.12 ``6931b02b…a9a1e50b39f1b`` and 3.13
+    # ``bbc8c616…bc682c54be7e4b0b1f``. CPython 3.12 and 3.13 gave the new pins
+    # with this test's own function.
+    # H-444 gap 4 (2026-12-01, task 4692): `get_current_user` also takes the
+    # header `X-Run-Task` as the `Header` parameter `x_run_task`, with
+    # `include_in_schema=False` as `x_run_agent` has. Only branch 1a passes it
+    # to `_with_run_agent`. Branch 0 and the sandbox sibling do not change.
+    # The pins cover both headers. The pins before it were the gap 5 fix's,
+    # 3.12 ``4174edbf…1edfb4353`` and 3.13 ``3753e501…3fabb3583``. CPython
+    # 3.12.16 and 3.13.18 gave the new pins with this test's own function.
+    # This pin needs the diff-reviewer review and the independent
+    # verification.
+    # H-444 gap 4, fix round 3 (2026-12-01, task 4692): branch 1b of
+    # `get_current_user` refuses a call with `X-Run-Agent` or `X-Run-Task`
+    # and no member. It returns nobody, so a run cannot reach the gateway as
+    # the service principal. Branch 0 and the sandbox sibling do not change.
+    # The pins before it were 3.12 ``e008f2a1…1e2f081`` and 3.13
+    # ``58db6950…02ab68a9``. CPython 3.12.16 and 3.13.18 gave the new pins
+    # with this test's own function. This pin needs the diff-reviewer review
+    # and the independent verification.
+    # H-444 gaps 5 and 4, build time (2026-12-01, task 4842): neither
+    # `x_run_agent` nor `x_run_task` is a parameter of `get_current_user` now.
+    # FastAPI analysed each one again in each route's dependency tree, and
+    # each fresh app build got slower. Branch 1a reads
+    # `request.headers.getlist(RUN_AGENT_HEADER)` and `(RUN_TASK_HEADER)`
+    # after the bearer checked. Branch 1b reads both for its refusal. The scan
+    # allows these reads only in a bearer branch after branch 0
+    # (`_RUN_HEADERS`, B83 to B92). The tripwire takes the headers only
+    # through `getlist`, and only outside branch 0, its trigger and the
+    # sandbox sibling (`RUN_HEADERS`). Branch 0 and the sandbox sibling do not
+    # change. The pins before it were 3.12 ``565e1544…7ab35a4e`` and 3.13
+    # ``6837478f…5e28ff2a33``. The gap 5 fix alone pinned 3.12
+    # ``1a76e7d4…5d5aedd3`` and 3.13 ``84bfb6d7…a0573b967``. CPython 3.12.16
+    # and 3.13.18 gave the new pins with this test's own function. This pin
+    # needs the diff-reviewer review and the independent verification.
+    # Task 4842, fix round 1 (2026-12-01): the tripwire fails closed. A run
+    # header passes only through `getlist`, and only while `_RUN_WINDOW` is
+    # open. Its default is shut. Only the agent trigger opens it, when it
+    # answers "not branch 0" inside `current_user_override`, and the override
+    # shuts it again. So an executor thread, branch 0, the triggers and the
+    # sandbox sibling all trip. The window holds `x-run-task` too, for
+    # branches 1a and 1b of gap 4. `get_current_user` does not change in its
+    # AST. The pins before it were 3.12 ``5b5a44dc…faad8307`` and 3.13
+    # ``a5a2d7f4…a0cf493``. CPython 3.12.16 and 3.13.18 gave the new pins
+    # with this test's own function. This pin needs the diff-reviewer review
+    # and the independent verification.
+    (3, 12): "82d896f96f09f2ea81bd91a440a378662415b58d183cf1062a2b635b3efcb295",
+    (3, 13): "20751d13ec1658257f59e243eda429327eb608f6df8b8a452e7f5d70bfb5e368",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
@@ -1293,10 +1512,16 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
 #: SBX-2 adds the four helpers of the sandbox sibling: the refusal, the
 #: capability read, the gate of steps 5 to 8 and the call cap. None of them
 #: sees the request.
+#: MCP-G28a adds ``_count_write``, the one count of a counter of the write
+#: cap, and its fix round 1 adds ``_drop_unpaid_batch``, the best-effort
+#: delete of a batch key whose row did not pay its call.
+#: SW-77a adds ``_box_only``, the coded 403 of a box pair, and of another pair
+#: from a runner connection, that ``_claim_call`` raises.
 _BRANCH_ZERO_HELPERS = ("_read_connection", "_claim_write", "_claim_call", "_door_gate",
                         "_claim_door_read", "_audit_door", "_approval_of",
                         "_spend_approval", "_refuse_sandbox", "_read_capability",
-                        "_claim_sandbox_call", "_sandbox_gate")
+                        "_claim_sandbox_call", "_sandbox_gate", "_take_sandbox_ticket",
+                        "_count_write", "_drop_unpaid_batch", "_box_only")
 
 
 def _branch_zero_digest() -> str:
@@ -1368,6 +1593,11 @@ _A_VERIFY = "    connection_header = _one_header(request, agent_signing.HEADER_C
 _A_DEF = "async def _agent_user(request: Request) -> UserContext:\n"
 _A_KEYS = "    settings = get_settings()\n    forbidden = _platform_secrets()\n"
 _PEER_CLIENT = "def _peer(request):\n    return request.client\n"
+_A_BRANCH0 = "    if request is not None and _is_agent_request(request):\n"
+_A_BEARER = "    bearer_ok = False\n"
+_A_1A = "        _bind_session_member(email or x_user_email)\n"
+_A_1B = "    if bearer_ok:\n"
+_RUN_READ = "_h = request.headers.getlist(RUN_AGENT_HEADER)"
 _BYPASSES: dict[str, tuple[str, str, list[str], dict[str, str]]] = {
     "B01 request.headers['host']": ("_agent_user", _A_AGENT, ["_h = request.headers['host']"], {}),
     "B02 request.url.hostname": ("_agent_user", _A_AGENT, ["_h = request.url.hostname"], {}),
@@ -1543,6 +1773,28 @@ _BYPASSES: dict[str, tuple[str, str, list[str], dict[str, str]]] = {
         "_agent_user", _A_AGENT, ["_h = 'authorization' in request.headers"], {}),
     "B82 branch 0 reads x-user-email": (
         "_agent_user", _A_AGENT, ["_h = request.headers.get('x-user-email')"], {}),
+    # ── task 4842: the run header stays a read of the bearer branch only ──
+    "B83 branch 0 reads X-Run-Agent": ("_agent_user", _A_AGENT, [_RUN_READ], {}),
+    "B84 X-Run-Agent before the bearer check": ("get_current_user", _A_BEARER, [_RUN_READ], {}),
+    "B85 an if bearer_ok before branch 0": (
+        "get_current_user", _A_BRANCH0, ["if bearer_ok and x_user_email:", "    " + _RUN_READ],
+        {}),
+    "B86 X-Run-Agent in the test of the if": (
+        "get_current_user", _A_1B,
+        ["if bearer_ok and request.headers.getlist(RUN_AGENT_HEADER):", "    pass"], {}),
+    "B87 X-Run-Agent in the else of the if": (
+        "get_current_user", _A_1B, ["if bearer_ok:", "    pass", "else:", "    " + _RUN_READ],
+        {}),
+    "B88 branch 1a reads X-Run-Agent with get": (
+        "get_current_user", _A_1A, ["_h = request.headers.get(RUN_AGENT_HEADER)"], {}),
+    "B89 branch 1a reads X-Run-Agent through _one_header": (
+        "get_current_user", _A_1A, ["_h = _one_header(request, RUN_AGENT_HEADER)"], {}),
+    "B90 branch 1a reads a host header": (
+        "get_current_user", _A_1A, ["_h = request.headers.getlist('host')"], {}),
+    "B91 branch 1a reads another constant": (
+        "get_current_user", _A_1A, ["_h = request.headers.getlist(RUN_AGENT_PATTERN)"], {}),
+    "B92 branch 0 reads X-Run-Task": (
+        "_agent_user", _A_AGENT, ["_h = request.headers.getlist(RUN_TASK_HEADER)"], {}),
 }
 
 
@@ -1576,8 +1828,9 @@ def test_the_scan_turns_red_for_each_bypass(label):
 
 def test_the_bypass_list_has_the_count_the_spec_names():
     """79 until EA-6a, which added B76 to B80 for the body read. SBX-2 adds
-    B81 and B82: a header of the sandbox sibling read in branch 0."""
-    assert len(_BYPASSES) == 86
+    B81 and B82: a header of the sandbox sibling read in branch 0. Task 4842
+    adds B83 to B92: a read of a run header outside the bearer branch."""
+    assert len(_BYPASSES) == 96
 
 
 # ── The runtime tripwire ─────────────────────────────────────────────────────
@@ -1641,6 +1894,13 @@ _TRIPWIRE_MUTANTS: dict[str, tuple[str, str, list[str]]] = {
          "    _fr.APIRoute.matches(_Fake(), request.scope)",
          "except Exception:",
          "    pass"]),
+    # ── task 4842: the run header is a read of branch 1a, never of branch 0 ──
+    "branch 0 reads X-Run-Agent": (
+        "_agent_user", _A_AGENT, ["_h = request.headers.getlist(RUN_AGENT_HEADER)"]),
+    "branch 0 reads X-Run-Agent with get": (
+        "_agent_user", _A_AGENT, ["_h = request.headers.get(RUN_AGENT_HEADER)"]),
+    "branch 0 reads X-Run-Task": (
+        "_agent_user", _A_AGENT, ["_h = request.headers.getlist(RUN_TASK_HEADER)"]),
     # ── EA-6a: a GET never reads its body, even when the error is caught ──
     "a GET reads the body, error caught": (
         "_agent_user", _A_AGENT,
@@ -1736,6 +1996,191 @@ def test_a_swallowed_violation_still_fails_the_teardown(monkeypatch):
     assert answer.status_code == 200, "the mutant swallowed the error"
     with pytest.raises(AssertionError, match=r"request.url"):
         tripwire.assert_clean()
+
+
+# ── task 4842: the run window of the tripwire fails closed ──────────────────
+
+_RUN_CALL = {"Authorization": "Bearer tok", "X-User-Email": "priya@fracktal.in",
+             "X-Run-Agent": "planner"}
+_EXECUTOR_READ = [
+    "import asyncio",
+    "_h = await asyncio.get_running_loop().run_in_executor(",
+    "    None, request.headers.getlist, RUN_AGENT_HEADER)",
+]
+
+
+def _run_app(monkeypatch):
+    """A one-route app that answers the run agent of its caller. The bearer
+    is ``tok``, and identity and access resolve with no database."""
+    from acb_auth.permissions import build_access
+    from fastapi import Depends, FastAPI
+
+    async def access(email, legacy_role=None, record_request=False):
+        return build_access([], [], is_active=True)
+
+    async def identity(email):
+        return ("22222222-2222-2222-2222-222222222222", ORG)
+
+    monkeypatch.setattr(deps, "resolve_access", access)
+    monkeypatch.setattr(deps, "resolve_identity", identity)
+    monkeypatch.setattr(deps, "_get_internal_token", lambda: "tok")
+    app = FastAPI()
+
+    @app.get("/whoami")
+    async def whoami(user=Depends(deps.get_current_user)):
+        return {"email": user.email, "run_agent": user.run_agent}
+
+    return app
+
+
+def test_the_run_window_lets_branch_1a_read_the_run_header(monkeypatch, tripwire_armed):
+    """The real branch 1a reads ``X-Run-Agent`` under the tripwire, with no
+    violation. The window is shut again after the call."""
+    from fastapi.testclient import TestClient
+
+    app = _run_app(monkeypatch)
+    armed = tripwire_armed.arm(monkeypatch, deps)
+    app.dependency_overrides[deps.get_current_user] = (
+        tripwire_armed.current_user_override(armed))
+    with TestClient(app) as client:
+        answer = client.get("/whoami", headers=_RUN_CALL)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["run_agent"] == "planner"
+    assert "x-run-agent" in armed.header_reads
+
+
+def test_the_override_shuts_the_run_window_in_its_own_context(monkeypatch):
+    """The override shuts the window again when ``get_current_user`` returns.
+    One task runs the override, reads the window, and then reads the run
+    header as branch 0 would, so every step sees the SAME context. With the
+    reset in the override gone, the window stays open and this turns red."""
+    import asyncio
+
+    from starlette.requests import Request
+
+    from tests.unit import _branch_zero_tripwire as tripwire
+
+    _run_app(monkeypatch)  # the bearer, the identity and the access
+    armed = tripwire.arm(monkeypatch, deps)
+    override = tripwire.current_user_override(armed)
+    headers = [(k.lower().encode(), v.encode()) for k, v in _RUN_CALL.items()]
+    real = Request({"type": "http", "method": "GET", "path": "/whoami",
+                    "query_string": b"", "headers": headers})
+
+    async def one_task():
+        user = await override(x_user_email=_RUN_CALL["X-User-Email"], x_user_role=None,
+                              authorization=_RUN_CALL["Authorization"], request=real)
+        window = tripwire._RUN_WINDOW.get()
+        try:
+            tripwire.wrap(real).headers.getlist("X-Run-Agent")
+            tripped = False
+        except tripwire.TripwireError:
+            tripped = True
+        return user.run_agent, window, tripped
+
+    try:
+        run_agent, window, tripped = asyncio.run(one_task())
+    finally:
+        found = list(tripwire.VIOLATIONS)
+        tripwire.VIOLATIONS.clear()
+    assert run_agent == "planner"
+    assert window is False
+    assert tripped, "a read after the override returned did not trip"
+    assert found == ["the header 'X-Run-Agent' (type str)"]
+
+
+def test_an_executor_thread_never_inherits_the_run_window():
+    """The window fails closed. With the window open here, an executor
+    thread, which does not copy the context, still trips on the read."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from starlette.requests import Request
+
+    from tests.unit import _branch_zero_tripwire as tripwire
+
+    real = Request({"type": "http", "method": "GET", "path": "/x", "query_string": b"",
+                    "headers": [(b"x-run-agent", b"planner")]})
+    wrapped = tripwire.wrap(real)
+    assert tripwire._RUN_WINDOW.get() is False
+    token = tripwire._RUN_WINDOW.set(True)
+    try:
+        assert wrapped.headers.getlist("X-Run-Agent") == ["planner"]
+        with ThreadPoolExecutor(1) as pool, pytest.raises(tripwire.TripwireError):
+            pool.submit(wrapped.headers.getlist, "X-Run-Agent").result()
+        with pytest.raises(tripwire.TripwireError):
+            wrapped.headers.get("X-Run-Agent")
+    finally:
+        tripwire._RUN_WINDOW.reset(token)
+        tripwire.VIOLATIONS.clear()
+
+
+#: Each case: the function it goes into, the anchor, the inserted lines, and
+#: the headers of the call. Each must trip. Each one kills a tripwire mutant:
+#: (a) ``get`` takes the run headers, (b) the sandbox sibling or its trigger
+#: may read them, (c) the agent trigger opens the window before it answers,
+#: (d) the window is open by default, so an executor thread can read them.
+_RUN_WINDOW_MUTANTS: dict[str, tuple[str, str, list[str], dict[str, str]]] = {
+    "(a) branch 1a reads the run header with get": (
+        "get_current_user", _A_1A, ["_h = request.headers.get(RUN_AGENT_HEADER)"], _RUN_CALL),
+    "(b) the sandbox sibling reads the run header": (
+        "_sandbox_user", "    method = request.method.upper()\n", [_RUN_READ],
+        {"X-Sandbox-Capability": "cap", "X-Run-Agent": "planner"}),
+    "(b) the sandbox trigger reads the run header": (
+        "_is_sandbox_request",
+        "    for name in request.headers:  # noqa: SIM110 - the scan reads this loop shape\n",
+        [_RUN_READ], _RUN_CALL),
+    "(c) the agent trigger reads the run header": (
+        "_is_agent_request", _A_TRIGGER, [_RUN_READ], _RUN_CALL),
+    "(d) branch 0 reads the run header in an executor thread": (
+        "_agent_user", _A_AGENT, _EXECUTOR_READ, {"signed": "yes"}),
+    "(d) branch 1a reads the run header in an executor thread": (
+        "get_current_user", _A_1A, _EXECUTOR_READ, _RUN_CALL),
+    # Gap 4: the task header of the run, by the same window.
+    "(a) branch 1a reads X-Run-Task with get": (
+        "get_current_user", _A_1A, ["_h = request.headers.get(RUN_TASK_HEADER)"],
+        {**_RUN_CALL, "X-Run-Task": "55555555-5555-5555-5555-555555555555"}),
+    "(d) branch 1b reads X-Run-Task in an executor thread": (
+        "get_current_user", _A_1B,
+        ["import asyncio",
+         "_h = await asyncio.get_running_loop().run_in_executor(",
+         "    None, request.headers.getlist, RUN_TASK_HEADER)"],
+        {"Authorization": "Bearer tok", "X-Run-Task": "55555555-5555-5555-5555-555555555555"}),
+}
+
+
+@pytest.mark.parametrize("label", sorted(_RUN_WINDOW_MUTANTS))
+def test_the_run_window_catches_each_read_outside_it(monkeypatch, label):
+    """Task 4842, R7 for the tripwire itself. Each read of a run header
+    outside the open window, or by a method other than ``getlist``, trips."""
+    from fastapi.testclient import TestClient
+
+    from tests.unit import _branch_zero_tripwire as tripwire
+
+    target, anchor, lines, headers = _RUN_WINDOW_MUTANTS[label]
+    path = "/whoami"
+    if "signed" in headers:  # a real branch-0 call, with the run header too
+        app, _ = _signed_app(monkeypatch, row_org=ORG, member_org=ORG)
+        path, headers = _TASK, {**_signed_headers(ORG), "X-Run-Agent": "planner"}
+    else:
+        app = _run_app(monkeypatch)
+    route_dependency = deps.get_current_user  # the key the route holds
+    mutant = _mutant(target, anchor, lines)
+    if target == "_agent_user":
+        armed = tripwire.arm(monkeypatch, deps, agent_user=mutant)
+    else:
+        monkeypatch.setattr(deps, target, mutant)
+        armed = tripwire.arm(monkeypatch, deps)
+    app.dependency_overrides[route_dependency] = tripwire.current_user_override(armed)
+    raised: BaseException | None = None
+    try:
+        with TestClient(app) as client:
+            client.get(path, headers=headers)
+    except BaseException as exc:  # the point: nothing swallows it
+        raised = exc
+    found = list(tripwire.VIOLATIONS)
+    tripwire.VIOLATIONS.clear()
+    assert any("x-run-agent" in f.lower() or "x-run-task" in f.lower() for f in found), (
+        label, found, raised)
 
 
 def test_the_tripwire_error_is_not_an_exception():

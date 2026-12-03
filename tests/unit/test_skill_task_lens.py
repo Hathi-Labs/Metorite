@@ -259,8 +259,9 @@ CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
     ("my_tasks_suggest_title", {"item_id": TID}, [("POST", f"/tasks/items/{TID}/suggest-title")]),
     ("my_tasks_enrich", {"item_id": TID}, [("POST", f"/tasks/items/{TID}/enrich")]),
     # P-1b (task 3922): the draft of a task from a mail, three ways. The write
-    # shows a card first, and a run with no card channel sends nothing. Its
-    # three routes are checked in test_my_tasks_p1b_tools.py.
+    # reads the source mail for its card (task 3973), then shows the card. A run
+    # with no card channel writes nothing. Its three routes are checked in
+    # test_my_tasks_p1b_tools.py.
     ("my_tasks_draft_from_mail", {"account_id": PID, "email_id": CID},
      [("POST", "/tasks/capture/from-email/preview")]),
     ("my_tasks_draft_from_mail", {"account_id": PID, "email_id": CID, "ai": True},
@@ -269,7 +270,13 @@ CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
                                   "reply_body": "I will send the deck by Friday."},
      [("POST", "/tasks/capture/from-reply/detect")]),
     ("my_tasks_capture_from_mail", {"account_id": PID, "email_id": CID,
-                                    "title": "Send the deck"}, []),
+                                    "title": "Send the deck"},
+     [("POST", "/tasks/capture/from-email/preview")]),
+    # Task 4015: the reply card reads the sent mail of the thread first. This
+    # recorder answers no mail, so no card shows and no write goes.
+    ("my_tasks_capture_from_mail", {"account_id": PID, "thread_id": "t-1",
+                                    "title": "Send the deck"},
+     [("POST", "/tasks/capture/from-reply/preview")]),
     # P-1c (task 3923): the list read comes first. This recorder answers no
     # connection, so no card shows and no write goes. The writes and the cards
     # are fenced in test_my_tasks_p1c_tools.py.
@@ -284,6 +291,8 @@ CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
     ("my_tasks_get_calendar_settings", {}, [("GET", "/tasks/settings")]),
     ("my_tasks_update_calendar_settings", {"day_start_hour": 8, "confirmed": True},
      [("GET", "/tasks/settings"), ("PUT", "/tasks/settings")]),
+    ("my_tasks_get_day_state", {"date": "2026-11-08"}, [("GET", "/tasks/calendar/day-state")]),
+    ("my_tasks_rollover_log", {}, [("GET", "/tasks/calendar/rollover/log")]),
     ("my_tasks_list_day_rules", {}, [("GET", "/tasks/settings")]),
     ("my_tasks_add_day_rule",
      {"days": [0, 1], "start_hour": 8, "end_hour": 11, "confirmed": True,
@@ -452,12 +461,16 @@ def test_every_path_the_skill_calls_is_served_with_that_method():
 #: it reads and why that table survives the retirement.
 STORE_NEUTRAL: dict[str, str] = {
     "/tasks/calendar/day-state": "calendar_day_state — the member's day, not a task (D53.6)",
+    "/tasks/calendar/rollover/log": "calendar_rollover_log — the member's roll-over history, no task store (CAL-6a, task 1680)",
     "/tasks/people": "people — slice 1 of the rename (2026-09-21)",
     "/tasks/settings": "user_settings — the calendar fields of the member, no task (CAL-2, task 1676)",
     "/tasks/calendar/connections": "the member's calendar connections, no task (P-1a, task 3112)",
     "/tasks/capture/from-email/enhance": (
         "email_messages and people only. It drafts a task and reads or writes none "
         "(P-1b, task 3922)"),
+    "/tasks/capture/from-reply/preview": (
+        "email_accounts and email_messages only. It reads the sent mail that the "
+        "reply card shows, and reads or writes no task (task 4015)"),
 }
 
 SEAMS = ("item_source(", "agent_source(")

@@ -1,0 +1,292 @@
+"use client";
+
+/**
+ * The Machines panel of the Agents map (MCAP-3, task 4490,
+ * `agent_coordination.md` §3.12.19).
+ *
+ * One row for each machine that reports: the label, the owner, three thin bars
+ * (CPU, RAM used, disk busy), the quota chip, the agent count and "Room for N".
+ * A row click picks the machine, and the map lights its agents.
+ *
+ * LIMIT-1c (task 4704): a row of a machine that ran out of Claude capacity
+ * shows a red badge under its owner (`MachineLimitBadges`).
+ *
+ * The panel is the shared `Modal`, as the details dock of the map is: a side
+ * panel on a wide screen and the bottom sheet on a phone. It adds no shell seam
+ * (D87 to D89).
+ *
+ * ⚠️ Every figure is untrusted display data of the box. A figure that the box
+ * does not report reads "Not reported", and a bar with no figure draws no fill.
+ * The tone of a bar comes from `machineTone` (`lib/agentTree.ts`), the one rule.
+ */
+import Button from "@/components/ui/Button";
+import Badge from "@/components/ui/Badge";
+import Modal from "@/components/ui/Modal";
+import ProgressBar from "@/components/ui/ProgressBar";
+import { Skeleton } from "@/components/ui/Skeleton";
+
+import {
+  type AgentMachine,
+  MACHINES_COPY,
+  MACHINES_EMPTY,
+  MACHINES_READ_FAILED,
+  MACHINES_TITLE,
+  MACHINE_NOT_REPORTED,
+  machineName,
+  offlineWords,
+  quotaChip,
+  ramUsedPct,
+  roomWords,
+  sortMachines,
+} from "../lib/agentMachines";
+import { machineTone } from "../lib/agentTree";
+import type { MachinesRead } from "../lib/useAgentMachines";
+import { MachineLimitBadges } from "./MachineLimit";
+
+/**
+ * One line for one figure: the label, the shared `ProgressBar` (bar only), and
+ * the value in the tone of `machineTone`. The bar sits on its own label's line.
+ */
+function MachineBar({
+  label,
+  pct,
+  muted,
+}: {
+  label: string;
+  pct: number | null;
+  muted?: boolean;
+}) {
+  const tone = machineTone(pct);
+  const value =
+    pct === null ? null : Math.max(0, Math.min(100, Math.round(pct)));
+  const valueTone =
+    value === null
+      ? ""
+      : tone === "warning"
+        ? "text-warning"
+        : tone === "critical"
+          ? "text-destructive"
+          : "";
+  return (
+    <span
+      className={`flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground ${muted ? "opacity-50" : ""}`}
+      data-machine-bar={label}
+      data-machine-tone={value === null ? "none" : tone}
+    >
+      <span className="w-16 shrink-0 whitespace-nowrap">{label}</span>
+      <span className="min-w-0 flex-1">
+        <ProgressBar
+          percent={pct}
+          label={label}
+          size="sm"
+          caption={false}
+          tone={
+            tone === "ok"
+              ? "neutral"
+              : tone === "warning"
+                ? "warning"
+                : "critical"
+          }
+        />
+      </span>
+      <span
+        className={`w-20 shrink-0 whitespace-nowrap text-right ${valueTone}`}
+      >
+        {value === null ? MACHINE_NOT_REPORTED : `${value}%`}
+      </span>
+    </span>
+  );
+}
+
+function MachineRow({
+  machine,
+  picked,
+  nowMs,
+  ownerName,
+  onPick,
+}: {
+  machine: AgentMachine;
+  picked: boolean;
+  nowMs: number;
+  ownerName: string;
+  onPick: () => void;
+}) {
+  const quota = quotaChip(machine.quota_state);
+  const off = machine.offline;
+  return (
+    <li>
+      <Button
+        variant="ghost"
+        size="none"
+        selected={picked}
+        aria-pressed={picked}
+        data-machine-row={machine.connection_id}
+        data-machine-offline={off ? "" : undefined}
+        layout="flex w-full flex-col items-stretch gap-2 rounded-lg p-2 text-left"
+        onClick={onPick}
+      >
+        <span
+          className={`flex min-w-0 flex-col gap-0.5 ${off ? "opacity-60" : ""}`}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
+              {machineName(machine)}
+            </span>
+            {off ? (
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {offlineWords(machine, nowMs)}
+              </span>
+            ) : (
+              <Badge tone={quota.warn ? "warning" : "neutral"} size="sm">
+                {quota.text}
+              </Badge>
+            )}
+          </span>
+          <span className="truncate text-xs text-muted-foreground">
+            {ownerName}
+          </span>
+        </span>
+        {/* LIMIT-1c: outside the dim of an offline row, so the alarm stays clear. */}
+        <MachineLimitBadges limits={machine.limits} nowMs={nowMs} />
+        <span className={`flex flex-col gap-2 ${off ? "opacity-60" : ""}`}>
+          <MachineBar label="CPU" pct={machine.cpu_pct ?? null} muted={off} />
+          <MachineBar label="RAM" pct={ramUsedPct(machine)} muted={off} />
+          <MachineBar
+            label="Disk busy"
+            pct={machine.disk_busy_pct ?? null}
+            muted={off}
+          />
+        </span>
+        <span
+          className={`flex items-center justify-between gap-2 text-xs text-muted-foreground ${off ? "opacity-60" : ""}`}
+        >
+          <span data-machine-agents="">
+            {machine.sessions === null
+              ? MACHINE_NOT_REPORTED
+              : `${machine.sessions} ${machine.sessions === 1 ? "agent" : "agents"}`}
+          </span>
+          <span data-machine-room="" className="text-foreground">
+            {roomWords(machine)}
+          </span>
+        </span>
+      </Button>
+    </li>
+  );
+}
+
+export interface MachinesPanelProps {
+  open: boolean;
+  onClose: () => void;
+  read: MachinesRead;
+  phone: boolean;
+  nowMs: number;
+  nameOf: (email: string) => string;
+  /** The `connection_id` of the picked machine. */
+  pickedId: string | null;
+  onPick: (machine: AgentMachine) => void;
+  onRetry: () => void;
+}
+
+/** The rows, or the words of the loading, the failure and the empty state. The panel puts it in the `Modal`. */
+export function MachinesBody({
+  read,
+  nowMs,
+  nameOf,
+  pickedId,
+  onPick,
+  onRetry,
+}: Omit<MachinesPanelProps, "open" | "onClose" | "phone">) {
+  const rows = read.kind === "ready" ? sortMachines(read.data.machines) : [];
+  return (
+    <div data-machines-panel="" className="min-h-0 flex-1 overflow-y-auto p-3">
+      {read.kind === "loading" ? (
+        <div className="flex flex-col gap-2" aria-busy="true">
+          <Skeleton className="h-20 w-full" />
+          <Skeleton className="h-20 w-full" />
+        </div>
+      ) : read.kind === "error" ? (
+        <div role="alert" className="flex flex-col items-start gap-2">
+          <p className="text-sm text-foreground">{MACHINES_READ_FAILED}</p>
+          <Button size="sm" variant="ghost" onClick={onRetry}>
+            Read again
+          </Button>
+        </div>
+      ) : rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{MACHINES_EMPTY}</p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {rows.map((m) => (
+            <MachineRow
+              key={m.connection_id}
+              machine={m}
+              picked={pickedId === m.connection_id}
+              nowMs={nowMs}
+              ownerName={nameOf(m.member_email)}
+              onPick={() => onPick(m)}
+            />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function MachinesPanel({
+  open,
+  onClose,
+  phone,
+  ...body
+}: MachinesPanelProps) {
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={MACHINES_TITLE}
+      description={MACHINES_COPY}
+      placement={phone ? "sheet" : "end"}
+      size="md"
+    >
+      <MachinesBody {...body} />
+    </Modal>
+  );
+}
+
+/**
+ * The panel in the details dock of the map, on a screen wide enough for the
+ * dock. It is not modal, so the canvas stays clear and the agents of a picked
+ * machine show lit. It takes the place of the details while it is open.
+ */
+export function MachinesAside({
+  onClose,
+  ...body
+}: Omit<MachinesPanelProps, "open" | "phone">) {
+  return (
+    <aside
+      aria-label="Machines"
+      data-agent-dock="machines"
+      className="flex min-h-0 w-[22rem] shrink-0 flex-col border-l border-border"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.defaultPrevented) onClose();
+      }}
+    >
+      <div className="flex min-h-10 items-center gap-2 border-b border-border py-1 pl-3 pr-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-sm font-semibold text-foreground">
+            {MACHINES_TITLE}
+          </h3>
+          <p className="text-xs text-muted-foreground">{MACHINES_COPY}</p>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          icon="X"
+          aria-label="Close the machines"
+          onClick={onClose}
+        />
+      </div>
+      <MachinesBody {...body} />
+    </aside>
+  );
+}
+
+export default MachinesPanel;

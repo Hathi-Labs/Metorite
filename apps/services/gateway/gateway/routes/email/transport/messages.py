@@ -7,17 +7,25 @@ import functools
 import json
 import time
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
-from acb_common import db_busy
+from acb_common import db_busy, member_actions
 from acb_common.tenant_redis import get_tenant_redis, key, organization_scope
 from acb_common.tool_refusals import strip_id_label
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
 from email_ingestion.body_backfill import _html_to_text
-from email_ingestion.providers.base import local_folder_after_move
+from email_ingestion.providers.base import (
+    canonical_folder,
+    local_folder_after_move,
+    trash_checked,
+    trash_checks_message_id,
+)
 from fastapi import Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
+from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
@@ -42,6 +50,7 @@ from gateway.routes.email.core import (
     _row_to_message,
     _savepoint,
     _tenant_session,
+    _stored_message_id_before_trash,
     _truncate_body,
     folder_scope,
     router,
@@ -203,6 +212,46 @@ async def message_facets(
         }
 
 
+#: EMR-1 (task 4678): the member sent a message in the thread of ``em`` after
+#: ``em``. It reads the index ``idx_email_messages_thread``.
+_ANSWERED_LATER_SQL = (
+    "EXISTS (SELECT 1 FROM email_messages sm"
+    " WHERE sm.account_id = em.account_id AND sm.thread_id = em.thread_id"
+    " AND LOWER(sm.folder) = 'sent' AND sm.received_at > em.received_at)")
+
+
+async def _reply_states(
+    db: Any, convs: list[tuple[str, str]],
+) -> dict[tuple[str, str], str]:
+    """The stored Reply Zero status of each ``(account_id, thread_id)``.
+
+    The pairs come from rows that the mailbox predicate already let through,
+    so the read names no mailbox that the member cannot read."""
+    if not convs:
+        return {}
+    rows = (await db.execute(text(
+        "SELECT ts.account_id, ts.thread_id, ts.status"
+        " FROM email_thread_status ts"
+        " JOIN unnest(CAST(:aids AS uuid[]), CAST(:tids AS text[]))"
+        "   AS p(aid, tid) ON ts.account_id = p.aid AND ts.thread_id = p.tid"
+    ), {"aids": [a for a, _ in convs], "tids": [t for _, t in convs]})).fetchall()
+    return {(str(r.account_id), r.thread_id): r.status for r in rows}
+
+
+def _answered_after(last_sent: Any, m: Any) -> bool:
+    """True when the member sent a message in the thread after ``m``. A sent
+    message is never answered by itself."""
+    if last_sent is None or (m.folder or "").lower() == "sent":
+        return False
+    received = getattr(m, "received_at", None)
+    if not received:
+        return False
+    try:
+        return last_sent > datetime.fromisoformat(received)
+    except (TypeError, ValueError):
+        return False
+
+
 @router.get("/messages")
 async def list_messages(
     account_id: str | None = Query(None),
@@ -227,6 +276,9 @@ async def list_messages(
     sender_category: str | None = Query(None),  # email_senders category
     sort: str = Query("newest"),                # newest | oldest | importance
     collapse: bool = Query(False),              # one row per conversation
+    # EMR-1 (task 4678): leave out a mail that the member answered later in
+    # its thread. Only the chat's "urgent" list sends it.
+    unanswered: bool = Query(False),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     user: UserContext = Depends(get_current_user),
@@ -368,6 +420,11 @@ async def list_messages(
                 "AND LOWER(se.email) = LOWER(em.from_address->>'email') "
                 "AND LOWER(se.category) = LOWER(:sender_category))")
             params["sender_category"] = sender_category
+        if unanswered and not thread_id:
+            # EMR-1: a later message of the member in the same thread is a
+            # FACT. The stored thread status is a classification, and it can
+            # read AWAITING before any reply, so the filter does not use it.
+            where_clauses.append(f"NOT {_ANSWERED_LATER_SQL}")
 
         where_sql = " AND ".join(where_clauses)
         # Collapse to one row per conversation for the mailbox browse, but never
@@ -465,11 +522,17 @@ async def list_messages(
         # mailboxes share never adds their counts together (EM-T8d, MB-12).
         thread_ids = list({m.thread_id for m in messages if m.thread_id})
         thread_counts: dict[tuple[str, str], int] = {}
+        last_sent: dict[tuple[str, str], Any] = {}
+        reply_states: dict[tuple[str, str], str] = {}
         if thread_ids:
             cnt_params: dict[str, Any] = {
                 "tids": thread_ids, "user_id": user.email or "anonymous"}
+            # EMR-1: the same read gives the newest sent message of each
+            # thread, so a row can say that the member answered after it.
             cnt_sql = (
-                "SELECT em.account_id, em.thread_id, COUNT(*) AS c "
+                "SELECT em.account_id, em.thread_id, COUNT(*) AS c, "
+                "MAX(CASE WHEN LOWER(em.folder) = 'sent' "
+                "THEN em.received_at END) AS last_sent "
                 "FROM email_messages em "
                 "JOIN email_accounts ea ON em.account_id = ea.id "
                 "WHERE " + mailbox_predicate("ea", uid="user_id", level="read")
@@ -480,8 +543,12 @@ async def list_messages(
                 cnt_params["account_id"] = account_id
             cnt_sql += " GROUP BY em.account_id, em.thread_id"
             cnt_res = await db.execute(text(cnt_sql), cnt_params)
-            thread_counts = {
-                (str(r.account_id), r.thread_id): r.c for r in cnt_res.fetchall()}
+            for r in cnt_res.fetchall():
+                thread_counts[(str(r.account_id), r.thread_id)] = r.c
+                last_sent[(str(r.account_id), r.thread_id)] = r.last_sent
+            reply_states = await _reply_states(
+                db, [(str(m.account_id), m.thread_id)
+                     for m in messages if m.thread_id])
 
         # "Also in" (EM-T8g-3 item 1, D-EM-22): the paired mailboxes that hold
         # a copy of each row. One read serves the page, never one per row.
@@ -494,6 +561,12 @@ async def list_messages(
             d["thread_count"] = thread_counts.get(
                 (str(m.account_id), m.thread_id), 1)
             d["also_in"] = also_in.get(str(m.id), [])
+            # EMR-1: the Reply Zero status of the thread (NEEDS_REPLY,
+            # AWAITING, DONE, FYI or None), and whether the member sent a
+            # message in the thread after this one.
+            conv = (str(m.account_id), m.thread_id)
+            d["reply_status"] = reply_states.get(conv)
+            d["answered_later"] = _answered_after(last_sent.get(conv), m)
             emails_out.append(d)
 
         _done = time.monotonic()
@@ -846,6 +919,24 @@ def summary_ids(raw: list[str] | None) -> list[str]:
     return out
 
 
+def _summary_extra(row: Any) -> dict[str, Any]:
+    """The mailbox, the folder, the To addresses and the snippet of one
+    summaries row (task 3977). A row without a column gives an empty value."""
+    to = getattr(row, "to_addresses", None)
+    if isinstance(to, str):
+        try:
+            to = json.loads(to or "[]")
+        except ValueError:
+            to = []
+    account = getattr(row, "account_id", None)
+    return {
+        "account_id": str(account) if account else None,
+        "folder": getattr(row, "folder", None),
+        "to_addresses": to if isinstance(to, list) else [],
+        "snippet": getattr(row, "snippet", None) or "",
+    }
+
+
 @router.post("/messages/summaries")
 async def message_summaries(
     req: MessageSummariesRequest,
@@ -866,7 +957,8 @@ async def message_summaries(
         rows = (await db.execute(
             text(
                 """SELECT em.id, em.thread_id, em.subject, em.from_address,
-                          em.received_at, em.is_read, em.has_attachments
+                          em.received_at, em.is_read, em.has_attachments,
+                          em.account_id, em.folder, em.to_addresses, em.snippet
                    FROM email_messages em
                    JOIN email_accounts ea ON em.account_id = ea.id
                    WHERE """
@@ -888,6 +980,9 @@ async def message_summaries(
                 "received_at": r.received_at.isoformat() if r.received_at else None,
                 "is_read": r.is_read,
                 "has_attachments": r.has_attachments,
+                # Task 3977 (§18.13): the chat trash tells a draft from a
+                # mail, and matches drafts, with no read of each message.
+                **_summary_extra(r),
             }
         # Preserve caller order (and drop ids the user doesn't own).
         summaries = [by_id[i] for i in ids if i in by_id]
@@ -1148,15 +1243,17 @@ async def update_message(
         # Verify ownership
         result = await db.execute(
             text(
-                """SELECT em.id FROM email_messages em
+                """SELECT em.id, em.account_id FROM email_messages em
                    JOIN email_accounts ea ON em.account_id = ea.id
                    WHERE em.id = :id AND """
                 + mailbox_predicate("ea", uid="user_id", level="send")
             ),
             {"id": message_id, "user_id": user.email or "anonymous"},
         )
-        if not result.fetchone():
+        owned = result.fetchone()
+        if not owned:
             raise HTTPException(status_code=404, detail="Message not found")
+        acted_mailbox = str(getattr(owned, "account_id", "") or "") or None
 
         # A move asks the provider for its folder BEFORE any write, so a
         # refused move answers 400 and writes nothing (EM-G3b item 8).
@@ -1210,6 +1307,27 @@ async def update_message(
                 ),
                 {"id": message_id, "cats": cats},
             )
+
+        # WS-PZ MM-1: the member's own moves, in the act record. An archive and
+        # each added label are acts. A label name is a short word, never mail
+        # text. Dark behind MEMBER_ACTIONS_ORGS, and never a failure of the
+        # update (acb_common.member_actions.record_act).
+        # The test reads the NAME the member sent. The stored folder of a Gmail
+        # move to a user label is also "archive" (O-GM-1), so it cannot tell.
+        acted_features: dict[str, Any] | None = None
+        if (target is not None and canonical_folder(target) == "archive") or updates.add_labels:
+            acted_features = await act_features.of_message(db, member_actions.org_of(user), message_id)
+        if target is not None and canonical_folder(target) == "archive":
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act="archive", via="app", item_kind="email",
+                item_id=message_id, mailbox_id=acted_mailbox, features=acted_features)
+        for name in (updates.add_labels or [])[:5]:
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act="label", via="app", item_kind="email",
+                item_id=message_id, mailbox_id=acted_mailbox,
+                features={**(acted_features or {}), "triage_label": name})
 
         # The provider for the push. The build makes no network call. A failed
         # build keeps the push best-effort, as a failed push does.
@@ -1330,6 +1448,12 @@ async def snooze_message(
             f"""UPDATE email_messages SET snoozed_until = :until, updated_at = now()
                 WHERE account_id = :acc AND {scope}"""
         ), params)
+        if until is not None:  # WS-PZ MM-1: a snooze is an act, an un-snooze is not
+            await member_actions.record_act(
+                db, org=member_actions.org_of(user), member=user.email or "",
+                app="email", act="snooze", via="app", item_kind="email",
+                item_id=message_id, mailbox_id=str(row.account_id),
+                features=await act_features.of_message(db, member_actions.org_of(user), message_id))
         return {
             "ok": True,
             "message_id": message_id,
@@ -1339,13 +1463,32 @@ async def snooze_message(
         }
 
 
+#: The values of ``provider`` in the answer of ``DELETE ...?report=true``
+#: (task 3977, ``email_app_master_plan.md`` §18.13).
+TRASH_CONFIRMED = "confirmed"
+TRASH_NOT_CONFIRMED = "not_confirmed"
+
+
 @router.delete("/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_message(
     message_id: str,
     user: UserContext = Depends(get_current_user),
+    report: bool = False,
 ):
-    """Move email to trash (locally and on the provider)."""
+    """Move email to trash (locally and on the provider).
+
+    The answer is 204 with no body, as before. Task 3977 (§18.13): with
+    ``?report=true`` the answer is 200 and says what the provider did.
+    ``provider`` is ``confirmed`` only when the provider accepted the trash.
+    It is ``not_confirmed`` when no provider loads, when it does not
+    authenticate, or when its trash raises. The local row then reads Trash,
+    and the next sync can bring the message back. ``reason`` is one fixed
+    word, and never the text of an error."""
     async with _tenant_session() as db:
+        # Task 4100 (review P2): read the stored Message-ID BEFORE the UPDATE
+        # below writes ``trash``, so the folder gate of the read still sees a
+        # Drafts or Sent row. It is used only for an IMAP trash.
+        pre_mid = await _stored_message_id_before_trash(db, message_id)
         result = await db.execute(
             text(
                 """UPDATE email_messages SET folder = 'trash', updated_at = now()
@@ -1364,26 +1507,32 @@ async def delete_message(
         # The provider for the push. The build makes no network call.
         built: tuple[Any, str, str, Any] | None = None
         push_error: Exception | None = None
+        stored_mid: str | None = None  # task 4095: the IMAP trash checks it
         try:
             built = await _provider_for_message(
                 db, message_id, user.email or "anonymous"
             )
+            stored_mid = pre_mid if trash_checks_message_id(built[0]) else None
         except Exception as exc:  # noqa: BLE001
             push_error = exc
 
     # ── Two-way sync: trash on the provider too (best-effort) ──
     # The local trash committed with the block above, BEFORE the push
     # (2026-10-28). No session is open across the provider call.
+    confirmed = False
+    reason = "no_provider" if built is None else "not_authenticated"
+    discarded = False
     if built is not None:
         provider, provider_msg_id, account_id, store = built
         new_pid = None
-        discarded = False
         try:
             if await provider.authenticate():
-                new_pid = await provider.trash_message(provider_msg_id)
+                new_pid = await trash_checked(provider, provider_msg_id, stored_mid)
+                confirmed = True
                 discarded = provider_msg_id in getattr(provider, "discarded_drafts", ())
         except Exception as exc:  # noqa: BLE001
             push_error = exc
+            reason = "provider_error"
         rekeyed = bool(new_pid) and new_pid != provider_msg_id
         if discarded or rekeyed or provider.credentials_dirty():
             try:
@@ -1409,6 +1558,16 @@ async def delete_message(
             "delete_message.provider_sync_failed",
             message_id=message_id, error=str(push_error)[:200],
         )
+    if not report:
+        return None
+    # A failure AFTER the provider accepted (the local re-key or the saved
+    # tokens) does not undo the trash, so it stays confirmed.
+    return JSONResponse({
+        "id": message_id,
+        "provider": TRASH_CONFIRMED if confirmed else TRASH_NOT_CONFIRMED,
+        "reason": "" if confirmed else reason,
+        "discarded": discarded,
+    })
 
 
 @router.get("/messages/{message_id}/full-body")

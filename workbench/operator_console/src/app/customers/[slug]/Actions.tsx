@@ -26,6 +26,7 @@ import {
   type MemberRemoveMode,
 } from "@/lib/memberRemove";
 import { renameBlocked } from "@/lib/orgRename";
+import { productName } from "@/lib/brand";
 
 // The management ACTIONS for one customer. Every action POSTs to a server-side
 // `/api/operator/*` BFF route that holds the operator token; NOTHING here holds
@@ -1083,7 +1084,7 @@ function LifecyclePanel({ slug, status }: { slug: string; status: string }) {
     <form className="panel" onSubmit={(e) => e.preventDefault()}>
       <h2 style={{ marginTop: 0 }}>Account access</h2>
       <p className="muted">
-        Whether this customer can use Metorite. Suspending (for example, for
+        Whether this customer can use {productName()}. Suspending (for example, for
         non-payment) locks AI and seat changes, and sign-in keeps working so
         they can still pay. Their data is kept either way, and resuming
         restores access at once.

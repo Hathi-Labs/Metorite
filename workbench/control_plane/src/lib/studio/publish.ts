@@ -20,6 +20,8 @@ export const PUBLISH_BUSY = "Studio is busy with another change. Nothing was pub
 export const PUBLISH_UNKNOWN =
   "The publish got no answer. It may have worked. Press Reload to check the live version before you press Publish again.";
 export const PUBLISH_FAILED = "Studio could not publish. Nothing was published. Press Publish again, or check the Problems panel.";
+/** 409 `sandbox_tool_publish_refused` (agent_sandbox.md §12.6 decision 12): a stored tool gets a new version from a build only. */
+export const PUBLISH_TOOL_REFUSED = "Nothing was published. To change this tool, ask the assistant in the chat to build it again.";
 export const LIVE_READ_FAILED = "The live version did not load, so the page cannot list what changes. Close this box, then press Publish again.";
 export const HONEST_LINE =
   "Each new record type becomes a table in your organization. No member can remove a published record type or field yet.";
@@ -78,6 +80,7 @@ export async function publishDraft(
   const body: unknown = await res.json().catch(() => ({}));
   const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
   if (res.status === 409) {
+    if (detail.code === "sandbox_tool_publish_refused") return { kind: "failed", message: PUBLISH_TOOL_REFUSED };
     if (detail.code === "objects_out_of_sync") {
       const problems = syncProblems(body);
       return { kind: "problems", problems, message: `The records of the live app do not fit this draft. Nothing was published. ${problems.length === 1 ? "The problem is" : "The problems are"} in the Problems panel.` };

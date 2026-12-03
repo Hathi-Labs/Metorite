@@ -43,7 +43,8 @@ the loader does not offer it.
 
 P-5b-1 (task 3114) added the dark pack ``people`` of four tools, with no
 surface and another owner. Task 3963 added the pack ``notes`` of six tools,
-with the same owner. :func:`_allowed` leaves each out, as it leaves out
+with the same owner, and task 3970 added the pack ``agent-registry`` of seven
+tools, with the same owner. :func:`_allowed` leaves each out, as it leaves out
 ``org-admin``, so no row of the golden file changed.
 
 P-1b (task 3922) added the pack ``mail-tasks`` of two tools. It follows
@@ -54,6 +55,41 @@ other field of a row changed.
 P-1c (task 3923) added the dark pack ``calendar-connections`` of one tool,
 with no surface and the owner ``org-admin``. :func:`_allowed` leaves it out
 for the same reason, so no row of the golden file changed.
+
+CAL-6a (task 1680) added the pack ``calendar-day-state`` of two reads. It
+follows ``projects``, as ``mail-tasks`` does, so :func:`_allowed` holds it.
+Each row whose loader offer held ``mail-tasks`` gained ``calendar-day-state``
+after it in ``offered``, in BOTH columns. No other field of a row changed.
+
+PAR-11 part a (task 4012) added the dark pack ``chat-threads`` of three tools,
+with no surface and the owner ``org-admin``. :func:`_allowed` leaves it out
+for the same reason, so no row of the golden file changed.
+
+STU-J2b-3a (task 3090) added the dark pack ``studio-approvals`` of four tools,
+with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
+leaves it out for the same reason, and no row of the golden file changed.
+
+WS-STU G16a (task 4787) added the dark pack ``studio-code`` of two tools, with
+no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
+leaves it out for the same reason, and no row of the golden file changed.
+
+STU-AF10b-3 (task 3292) added the dark pack ``studio-views`` of one tool, with
+no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
+leaves it out for the same reason, and no row of the golden file changed.
+
+AP-10a (task 4371) added the pack ``projects-waiting`` of two tools. It follows
+``projects``, so :func:`_allowed` holds it. It has only its own narrow words,
+and no case of the matrix says them, so no case loads it. Each row whose
+loader offer held ``mail-tasks`` gained ``projects-waiting`` in ``offered``, in
+BOTH columns (19 rows). No other field of a row changed.
+
+AGA-11 (task 2125) added ``agents_list`` and ``agent_recent_runs`` to
+``projects-authority``, so the pack holds 14 tools. In two rows the room left
+after the sticky plan and reports packs no longer holds it, so the loader offer
+of those rows lost ``projects-authority``. The rows are
+``projects_plan_and_reports_sticky_the_follower_named|held=off`` and
+``projects_plan_and_reports_sticky_with_email|held=off``, in BOTH columns. No
+other field of a row changed.
 
 The sticky state of a chat from before the split has its own tests at the end.
 
@@ -228,10 +264,22 @@ def _allowed(workflows: bool) -> frozenset[str]:
     surface, owner ``org-admin``) is out for the same reason. The dark
     ``studio-apps`` (PAR-9, task 3950, six tools, no surface) is out for the same
     reason. ``calendar-connections`` (P-1c, task 3923, one tool, no surface, owner
-    ``org-admin``) is out for the same reason."""
+    ``org-admin``) is out for the same reason. The dark ``chat-threads`` (PAR-11
+    part a, task 4012, three tools, no surface, owner ``org-admin``) is out for the
+    same reason. So are the dark ``notes`` (task 3963) and ``chat-files`` (PAR-11c,
+    task 4014) of that owner. The dark ``studio-approvals`` (STU-J2b-3a, task 3090, four tools,
+    no surface, not in FOLLOWS) is out for the same reason. The dark
+    ``studio-views`` (STU-AF10b-3, task 3292, one tool, no surface, not in
+    FOLLOWS) is out for the same reason. The dark ``settings`` pack (PAR-5, task
+    3108, no surface) is out for the same reason. The dark ``studio-code`` (WS-STU
+    G16a, task 4787, two tools, no surface, not in FOLLOWS) is out for the same
+    reason."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           "people", "studio-apps", "calendar-connections",
-                                          "notes"}
+                                          "notes", "chat-threads", "chat-files",
+                                          "studio-approvals", "studio-views", "studio-code",
+                                          "agent-registry",
+                                          "settings"}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}

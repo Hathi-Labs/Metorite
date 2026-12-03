@@ -16,6 +16,7 @@ Spec: ``project-docs/specs/project_management_app.md`` §3.11-§3.12, §6.1 ·
     PATCH /projects/tasks/{task_id}/personal     → set MY overlay on a task
     GET   /projects/my/contexts                  → the contexts I actually use
     GET   /projects/my/today                     → my date and my zone (WS-46 P7)
+    GET   /projects/my/today?with_tasks=true     → …and my Today set (WS-MDC CC-2)
 
 **There is no sync here, and that is the whole point.** A task assigned to a
 member is not copied into their inbox — it *is* the row in their inbox. So
@@ -41,7 +42,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
+from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
@@ -76,12 +79,15 @@ from gateway.routes.projects.core import (
     resolve_visibility,
     router,
     row_to_dict,
+    run_reach,
+    run_visibility,
     status_order_sql,
     status_owner_id,
     task_visibility_clause,
     touch_task,
     transient_as_409,
     update_row,
+    vis_reach,
 )
 from gateway.routes.projects.due_day import (
     date_only,
@@ -190,6 +196,13 @@ class PersonalIn(BaseModel):
     #: WhatsApp) is the owner-gated one, and is still unbuilt. Accepted on a
     #: PATCH as well, so a client can clear it.
     last_nudged_at: str | None = None
+
+    # ── Today's focus (migration 507, WS-MDC CC-2) ──────────────────────────
+    #: My mark "today's focus": my today as ``YYYY-MM-DD``, or null to clear.
+    #: Any other date is a 422. A mark past my cap is a 409
+    #: ``focus_cap_reached`` (:func:`mark_focus`, ``today_rule``). Only the
+    #: single PATCH takes a mark. The bulk route refuses one.
+    focus_on: str | None = None
 
 
 class CaptureIn(BaseModel):
@@ -620,8 +633,14 @@ async def ensure_personal_child(db: Any, email: str, name: str) -> Any:
 
 @router.get("/my/project")
 async def get_my_project(user: UserContext = Depends(get_current_user)) -> dict:
-    """My personal project, or 404 if I have never captured anything."""
+    """My personal project, or 404 if I have never captured anything.
+
+    H-444 gap 4: a dispatched run reads no personal project of its member,
+    so a run gets the 404.
+    """
     email = actor(user).lower()
+    if getattr(user, "run_agent", None):
+        raise HTTPException(status_code=404, detail="No personal project yet")
     async with _tenant_session() as db:
         row = await _load_personal_project(db, email)
         if row is None:
@@ -856,8 +875,16 @@ async def capture_batch(
 
 async def _upsert_personal(
     db: Any, task_id: str, email: str, values: dict[str, Any],
+    *, focus: today_rule.FocusGuard | None = None,
 ) -> Any:
-    """Write MY overlay row for a task. Never anybody else's."""
+    """Write MY overlay row for a task. Never anybody else's.
+
+    *focus* is the guard of a today's-focus mark (WS-MDC CC-2). Only
+    :func:`mark_focus` passes it. The value of ``focus_on`` is then
+    ``today_rule.focus_room_sql`` (``focus.sql``), so this ONE statement
+    counts the marks of the day and writes the mark. A full day writes NULL,
+    and the caller answers 409.
+    """
     # D77's fence at the ONE writer. Every overlay write in the gateway —
     # the PATCH, bulk, organize, the planner, the AI seam — comes through
     # here, so a retired column cannot be written by a path the 422 in
@@ -868,6 +895,18 @@ async def _upsert_personal(
             f"pm_task_personal: {retired} retired by D77/D78 — "
             + " ".join(RETIRED_OVERLAY_KEYS[k] for k in retired)
         )
+    # CC-2's fence at the same writer: a mark is written under the cap only.
+    # A clear (NULL) needs no guard.
+    if values.get("focus_on") is not None and focus is None:
+        raise ValueError(
+            "pm_task_personal: a today's-focus mark is written only through "
+            "personal.mark_focus, under the cap (today_rule.focus_room_sql)."
+        )
+    placeholders = {c: _placeholder(c) for c in values}
+    binds = {"task_id": task_id, "member_email": email, **_bindable(values)}
+    if focus is not None:
+        placeholders["focus_on"] = focus.sql
+        binds.update(focus.binds)
     columns = ["task_id", "member_email", *values]
     assignments = ", ".join(f"{c} = EXCLUDED.{c}" for c in values)
     # `pm_task_personal` has a COMPOSITE key, so the shared `update_row` helper
@@ -887,13 +926,91 @@ async def _upsert_personal(
         text(
             f"INSERT INTO pm_task_personal ({', '.join(columns)}) "
             f"VALUES (CAST(:task_id AS uuid), :member_email, "
-            f"{', '.join(_placeholder(c) for c in values)}) "
+            f"{', '.join(placeholders[c] for c in values)}) "
             f"ON CONFLICT (task_id, member_email) DO UPDATE "
             f"SET {assignments}, updated_at = now() "
             f"RETURNING *"
         ),
-        {"task_id": task_id, "member_email": email, **_bindable(values)},
+        binds,
     )).fetchone()
+
+
+async def check_focus_on(db: Any, email: str, values: dict[str, Any]) -> date | None:
+    """The member's mark of a PATCH, checked: the date of today, or ``None``.
+
+    ⚠️ **Dark by org** (fix round 1, item 4). While ``TODAY_RULE_ORGS`` leaves
+    the session's org out, a mark AND a clear answer 403 ``today_focus_off``,
+    and nothing changes. This is the one check of the flag on a write, and
+    the chat's ``focus`` reaches it through the same PATCH.
+
+    ``focus_on`` takes the member's own today (``YYYY-MM-DD`` in the stored
+    zone) or null. Any other value is a 422, so a mark of another day never
+    lands. Absent from *values* reads as ``None``, and so does a clear.
+    """
+    if "focus_on" not in values:
+        return None
+    if not today_rule.today_rule_allowed(current_tenant()):
+        raise HTTPException(
+            status_code=403,
+            detail={"error": today_rule.FOCUS_OFF, "message": today_rule.FOCUS_OFF_MESSAGE},
+        )
+    if values["focus_on"] is None:
+        return None
+    raw = str(values["focus_on"]).strip()
+    today = local_date(await stored_zone(db, email), today_rule.clock())
+    try:
+        day = date.fromisoformat(raw) if len(raw) == 10 else None
+    except ValueError:
+        day = None
+    if day != today:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"focus_on is your today ({today.isoformat()}) or null. A mark of "
+                "today's focus holds for one day, so another date is refused."
+            ),
+        )
+    return day
+
+
+async def mark_focus(
+    db: Any, vis: Visibility, task_id: str, email: str, day: date,
+) -> None:
+    """Mark *task_id* as one of the member's focus tasks for *day*, under the cap.
+
+    WS-MDC CC-2 (D-MD-3). It takes the transaction lock of the org, the
+    member and the day first (``today_rule.FOCUS_LOCK_SQL``), so two marks of
+    one day never count at the same time. Then ONE statement counts the other
+    marks, plus the One Thing with no mark, and writes the mark when the
+    count is under the cap. The count reads only open tasks that the member
+    can see (``today_rule.focus_count_sql``). A mark that the task holds
+    already is kept. A full day answers 409 ``focus_cap_reached``, and the
+    transaction rolls back. The member is the session's, and the cap is the
+    member's own.
+    """
+    org = str(vis.organization_id or "")
+    await db.execute(
+        text(today_rule.FOCUS_LOCK_SQL),
+        {"key": today_rule.focus_lock_key(org, email, day)},
+    )
+    cap = await today_rule.focus_cap_of(db, email)
+    guard = today_rule.FocusGuard(vis=vis, task_id=task_id, day=day, cap=cap)
+    row = await _upsert_personal(db, task_id, email, {"focus_on": day}, focus=guard)
+    if row is None or getattr(row, "focus_on", None) != day:
+        count = await today_rule.focus_count(db, vis, day)
+        held = f"{cap} task" if cap == 1 else f"{cap} tasks"
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": today_rule.FOCUS_CAP_REACHED,
+                "message": (
+                    f"Today's focus holds {held}, and it is full. Unmark one "
+                    "first, then mark this task."
+                ),
+                "focus_cap": cap,
+                "focus_count": count,
+            },
+        )
 
 
 def _as_utc(value: Any) -> Any:
@@ -1067,6 +1184,13 @@ async def set_personal(
         # in exchange for the API telling the truth about whose fault it is.
         await _reject_impossible_block(db, task_id, email, values)
         await _reject_waiting_without_since(db, task_id, email, values)
+        # WS-MDC CC-2: a mark of today's focus, under the cap, BEFORE any
+        # write that emits an event. A refused mark (409) rolls the whole
+        # PATCH back. A clear (null) rides with the other values.
+        day = await check_focus_on(db, email, values)
+        if day is not None:
+            values.pop("focus_on")
+            await mark_focus(db, vis, task_id, email, day)
 
         # Triage is recorded even when nothing changed: "when did I last look at
         # this" is the Weekly Review's question, and a no-op PATCH is still a
@@ -1141,6 +1265,8 @@ def _personal_to_dict(row: Any) -> dict[str, Any]:
         # collecting a real value that no caller could read — the Weekly
         # Review's "when did I last look at this" had no way to ask.
         "clarified_at": _iso(row, "clarified_at"),
+        # WS-MDC CC-2 (507): my mark of today's focus, a date or None.
+        "focus_on": _iso(row, "focus_on"),
     }
 
 
@@ -1188,6 +1314,10 @@ def _apply_overlay(task: dict[str, Any], row: Any) -> None:
     # and it read as a plain bool before 188. Kept that way rather than widened
     # in passing — a wire-shape change is not a free rider on a column add.
     task["is_two_minute"] = bool(getattr(row, "p_is_two_minute", False))
+    # WS-MDC CC-2 (507): my mark of today's focus, a date or None. The chat's
+    # card reads it as the value before a change.
+    focus = getattr(row, "p_focus_on", None)
+    task["focus_on"] = focus.isoformat() if focus is not None else None
     # D78 — the matrix inputs are SHARED facts on the task, not the overlay.
     # `important` keeps its tri-state: NULL `importance` means nobody judged
     # the task, and the triage nudge looks for that. `importance` stays on
@@ -1331,6 +1461,7 @@ _CLOSED_LITERAL = ", ".join(f"'{c}'" for c in sorted(CLOSING_CATEGORIES))
 
 async def attach_my_parents(
     db: Any, binds: dict[str, Any], items: list[dict[str, Any]],
+    vis: Visibility | None = None,
 ) -> list[dict[str, Any]]:
     """D-PM-38 — "↳ Parent" on each My Tasks row, under the member's grants.
 
@@ -1340,12 +1471,15 @@ async def attach_my_parents(
     parent the member cannot see comes back as ``{hidden: True}``, with no
     title.
     """
-    vis = Visibility(
-        unrestricted=False,
-        email=str(binds.get("vis_email") or ""),
-        groups=tuple(binds.get("vis_groups") or ()),
-        organization_id=binds.get("vis_org"),
-    )
+    # H-444 gap 4: *vis* is `core.run_visibility` of a dispatched run. A
+    # parent out of the run's reach then comes back hidden, with no title.
+    if vis is None:
+        vis = Visibility(
+            unrestricted=False,
+            email=str(binds.get("vis_email") or ""),
+            groups=tuple(binds.get("vis_groups") or ()),
+            organization_id=binds.get("vis_org"),
+        )
     return await attach_parent_context(db, vis, items)
 
 
@@ -1393,6 +1527,7 @@ SELECT t.*,
        p.expected_by        AS p_expected_by,
        p.last_nudged_at     AS p_last_nudged_at,
        p.clarified_at       AS p_clarified_at,
+       p.focus_on           AS p_focus_on,
        s.name               AS workflow_stage,
        -- The lane's own colour, so My Tasks draws a custom-coloured lane in
        -- the colour its Projects board draws it (AGENTS.md rule 5).
@@ -1607,9 +1742,11 @@ async def stored_due(db: Any, email: str, value: Any) -> Any:
 
 
 @router.get("/my/today")
-async def my_today(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+async def my_today(
+    user: UserContext = Depends(get_current_user), with_tasks: bool = False,
+) -> dict[str, Any]:
     """My own date, and my zone (WS-46 P7, `projects_agent_parity.md` §8.1
-    item 4).
+    item 4). With ``with_tasks=true``, also my Today set (WS-MDC CC-2).
 
     The browser knows the member's zone, and a chat tool does not. Before this
     read, a weekly rule with no day took today's weekday in UTC, which is the
@@ -1629,21 +1766,43 @@ async def my_today(user: UserContext = Depends(get_current_user)) -> dict[str, A
     (``shell.state._hour``, 7 when none is saved). The reminder tools read it
     for "tomorrow morning". The zone keeps its own read above, so this field
     changes no zone answer.
+
+    ``with_tasks=true`` (WS-MDC CC-2, `my_day_command_centre.md` §9.2) adds
+    the Today set of the one predicate, ``today_rule.today_answer``: ``rows``
+    (each task with its block and ``why``), ``total``, ``to_fit`` (the set
+    minus the tasks with a block today), ``focus_cap`` and ``focus_count``.
+    The set reads the same zone and the same date as ``today``. With no
+    ``with_tasks`` the answer is the five keys above, and the read runs no
+    extra statement, so the chat's clock read costs nothing more.
+
+    With ``TODAY_RULE_ORGS`` on for the session's org, the answer adds
+    ``today_rule: true``, as ``GET /projects/my/summary`` does. The chat reads
+    it before the card of a focus mark (``writes._focus_day``). With the flag
+    off, the key is absent.
     """
     # Imported here: `shell.state` reaches the projects routes through the feed.
     from gateway.routes.shell.state import DEFAULT_DAY_START, _hour
 
     email = actor(user).lower()
+    at = today_rule.clock()
+    extra: dict[str, Any] = {}
     async with _tenant_session() as db:
         stored = await stored_zone(db, email)
         _day_zone, hour = await member_day(db, user)
+        if with_tasks:
+            vis = await resolve_visibility(db, user)
+            extra = await today_rule.today_answer(
+                db, user, vis, today_rule.window_of(stored, at),
+            )
     zone = zone_name(stored)
     return {
-        "today": local_date(zone, datetime.now(UTC)).isoformat(),
+        "today": local_date(zone, at).isoformat(),
         "timezone": zone,
         "stored": stored is not None,
         "valid": stored is None or zone == str(stored),
         "day_start_hour": _hour(hour, DEFAULT_DAY_START, 23),
+        **({"today_rule": True} if today_rule.today_rule_allowed(current_tenant()) else {}),
+        **extra,
     }
 
 
@@ -1728,7 +1887,7 @@ async def my_inbox(
     if untriaged:
         clauses.append(UNTRIAGED_CLAUSE)
 
-    sql = _MY_TASKS_SQL + ("".join(f" AND {c}" for c in clauses)) + _INBOX_ORDER
+    sql = _MY_TASKS_SQL + ("".join(f" AND {c}" for c in clauses))
     items: list[dict[str, Any]] = []
     async with _tenant_session() as db:
         if needs_today:
@@ -1739,7 +1898,12 @@ async def my_inbox(
         params = await my_tasks_binds(
             db, email, archived=include_archived, **extra,
         )
-        rows = (await db.execute(text(sql), params)).fetchall()
+        # H-444 gap 4: a dispatched run sees only the rows of its own reach.
+        run_vis = await run_visibility(db, user)
+        reach, reach_binds = vis_reach(run_vis)
+        rows = (await db.execute(
+            text(sql + reach + _INBOX_ORDER), {**params, **reach_binds},
+        )).fetchall()
         for row in rows:
             task, effective = _project_task(row)
             if not include_done and effective in ("DONE", "TRASH"):
@@ -1751,7 +1915,7 @@ async def my_inbox(
         # so this is one extra query for the page rather than N for the rows —
         # and paying it for rows the filters just dropped is waste.
         await attach_assignees(db, items)
-        await attach_my_parents(db, params, items)
+        await attach_my_parents(db, params, items, vis=run_vis)
         if untriaged:
             await _attach_assigned_by(db, email, items)
 
@@ -2262,22 +2426,34 @@ async def my_led_projects(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        rows = await led_projects_for(db, email)
+        # H-444 gap 4: a dispatched run sees only the projects and the rows
+        # of its own reach.
+        rows = await led_projects_for(db, email, vis=await run_visibility(db, user))
     return {"rows": rows, "total": len(rows)}
 
 
 async def led_projects_for(
-    db: Any, email: str, org: Any | None = None,
+    db: Any, email: str, org: Any | None = None, *,
+    vis: Visibility | None = None,
 ) -> list[dict[str, Any]]:
     """The route's body, on a session — so the live check (R8) can ask the
     question from another tenant's side by overriding ``org``, the way
-    ``live_ws39_s6a.py`` overrides ``vis_org``."""
+    ``live_ws39_s6a.py`` overrides ``vis_org``.
+
+    *vis* is ``core.run_visibility`` of the caller (H-444 gap 4). For a
+    dispatched run, each project and each task row must be in the run's
+    reach. ``None`` changes nothing."""
     who = (email or "").strip().lower()
     org = org if org is not None else await resolve_organization_id(db, who)
     # A member the directory does not know has no tenant. Bound through as
     # NULL, the way `my_tasks_binds` binds it: `= CAST(NULL AS uuid)` matches
     # nothing and the answer is an empty list, not a 500 on `CAST('None')`.
     org_bind = str(org) if org is not None else None
+    reach_project, reach_task, reach_binds = "", "", {}
+    if vis is not None:
+        reach_project = f"   AND {vis.project_clause('id')} "
+        reach_task = f" AND {task_visibility_clause(vis)}"
+        reach_binds = {**vis.params, "vis_org": org_bind}
     rows = (await db.execute(
         text(
             "SELECT * FROM pm_projects "
@@ -2285,9 +2461,10 @@ async def led_projects_for(
             "   AND lower(lead) = :who "
             "   AND personal_owner IS NULL "
             "   AND archived_at IS NULL "
+            + reach_project +
             " ORDER BY lower(name)"
         ),
-        {"vis_org": org_bind, "who": who},
+        {**reach_binds, "vis_org": org_bind, "who": who},
     )).fetchall()
     if not rows:
         return []
@@ -2301,10 +2478,12 @@ async def led_projects_for(
     # My own open work on those projects, in the inbox's shape. One query
     # over the one fragment, narrowed to the led ids so Postgres does the
     # narrowing rather than the loop below.
-    sql = _MY_TASKS_SQL + " AND t.project_id = ANY(CAST(:led_ids AS uuid[]))"
+    sql = (_MY_TASKS_SQL + " AND t.project_id = ANY(CAST(:led_ids AS uuid[]))"
+           + reach_task)
     mine: list[dict[str, Any]] = []
     params = {
         **await my_tasks_binds(db, who, archived=False, led_ids=list(led)),
+        **reach_binds,
         "vis_org": org_bind,
     }
     for task_row in (await db.execute(text(sql), params)).fetchall():
@@ -2313,7 +2492,7 @@ async def led_projects_for(
             continue
         mine.append(task)
     await attach_assignees(db, mine)
-    await attach_my_parents(db, params, mine)
+    await attach_my_parents(db, params, mine, vis=vis)
     for task in mine:
         led[str(task["project_id"])]["my_tasks"].append(task)
     return list(led.values())
@@ -2423,7 +2602,10 @@ async def my_task(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        return await _read_my_task(db, email, task_id)
+        # H-444 gap 4: a dispatched run reads only a task of its own reach.
+        return await _read_my_task(
+            db, email, task_id, run_vis=await run_visibility(db, user),
+        )
 
 
 #: The lanes of one status set, in board order. A constant, so the live test
@@ -2465,7 +2647,9 @@ async def my_task_lanes(
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        task = await _read_my_task(db, email, task_id)
+        task = await _read_my_task(
+            db, email, task_id, run_vis=await run_visibility(db, user),
+        )
         owner = await status_owner_id(db, str(task["project_id"]))
         rows = (await db.execute(
             text(MY_TASK_LANES_SQL), {"root": owner},
@@ -2481,21 +2665,28 @@ async def my_task_lanes(
     return {"rows": lanes, "total": len(lanes)}
 
 
-async def _read_my_task(db: Any, email: str, task_id: str) -> dict[str, Any]:
+async def _read_my_task(
+    db: Any, email: str, task_id: str, run_vis: Visibility | None = None,
+) -> dict[str, Any]:
     """One task in ``/my/inbox``'s shape, or 404 — the read every personal
     write answers with (WS-39 S6a: batch and organize read back through here,
-    for the reason ``my_task``'s docstring gives)."""
-    sql = _MY_TASKS_SQL + " AND t.id = CAST(:tid AS uuid)"
+    for the reason ``my_task``'s docstring gives).
+
+    *run_vis* is ``core.run_visibility`` of the caller (H-444 gap 4). For a
+    dispatched run it holds the task, and its parent's title, to the run's
+    reach. For anyone else it is ``None``."""
+    reach = vis_reach(run_vis)
+    sql = _MY_TASKS_SQL + " AND t.id = CAST(:tid AS uuid)" + reach[0]
     # Reachable when archived: the client reads a task back after archiving
     # it, and a 404 there would look like the task was destroyed rather than
     # filed.
     binds = await my_tasks_binds(db, email, archived=True, tid=task_id)
-    row = (await db.execute(text(sql), binds)).fetchone()
+    row = (await db.execute(text(sql), {**binds, **reach[1]})).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="No such task")
     task, _ = _project_task(row)
     await attach_assignees(db, [task])
-    await attach_my_parents(db, binds, [task])
+    await attach_my_parents(db, binds, [task], vis=run_vis)
     return task
 
 
@@ -2628,17 +2819,25 @@ async def my_calendar(
         # calendar that could answer it would draw archived tasks over live
         # ones in the same hour.
         params = await my_tasks_binds(db, email, archived=False, **window)
-        rows = (await db.execute(text(sql), params)).fetchall()
+        # H-444 gap 4: a dispatched run sees only the rows of its own reach.
+        run_vis = await run_visibility(db, user)
+        reach, reach_binds = vis_reach(run_vis)
+        rows = (await db.execute(
+            text(sql + reach), {**params, **reach_binds},
+        )).fetchall()
         for row in rows:
             task, effective = _project_task(row)
             if not include_done and effective in ("DONE", "TRASH"):
                 continue
             items.append(task)
         await attach_assignees(db, items)
-        await attach_my_parents(db, params, items)
+        await attach_my_parents(db, params, items, vis=run_vis)
         # CE-4: the entries, in the same session. The flag is read first, so
         # with it off nothing else here runs.
-        if with_entries and events_enabled() and _may_read_entries(user):
+        # H-444 gap 4: a dispatched run reads no calendar entry. The entries
+        # are the member's own, and no entry is in the reach of a task.
+        if (with_entries and events_enabled() and _may_read_entries(user)
+                and not getattr(user, "run_agent", None)):
             entries = await read_my_entries(db, email, window["start"], window["end"])
 
     items.sort(key=calendar_key)
@@ -2659,7 +2858,8 @@ async def my_contexts(user: UserContext = Depends(get_current_user)) -> dict:
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
-        rows = await member_contexts(db, email)
+        # H-444 gap 4: a dispatched run counts only the rows of its reach.
+        rows = await member_contexts(db, email, reach=await run_reach(db, user))
         return {
             "rows": [
                 {"context": r.context, "total": int(r.total)} for r in rows
@@ -2668,12 +2868,17 @@ async def my_contexts(user: UserContext = Depends(get_current_user)) -> dict:
         }
 
 
-async def member_contexts(db: Any, email: str) -> list[Any]:
+async def member_contexts(
+    db: Any, email: str, reach: tuple[str, dict[str, Any]] = ("", {}),
+) -> list[Any]:
     """The contexts one member uses, from their overlay rows, with counts.
 
     Shared by `GET /projects/my/contexts` and the AI seam's pm arm
     (`routes/projects/item_lens.py`). One query, so the prompts and the
     picker agree about which contexts exist.
+
+    *reach* is ``core.run_reach`` of the caller (H-444 gap 4). It is empty
+    for anyone but a dispatched run.
     """
     return (await db.execute(
         text(
@@ -2682,9 +2887,10 @@ async def member_contexts(db: Any, email: str) -> list[Any]:
             "JOIN pm_tasks t ON t.id = p.task_id "
             "WHERE lower(p.member_email) = :who AND p.context IS NOT NULL "
             "  AND t.archived_at IS NULL "
-            "GROUP BY p.context ORDER BY count(*) DESC, p.context"
+            + (f"{reach[0]} " if reach[0] else "")
+            + "GROUP BY p.context ORDER BY count(*) DESC, p.context"
         ),
-        {"who": email},
+        {**reach[1], "who": email},
     )).fetchall()
 
 
@@ -3403,6 +3609,9 @@ async def list_my_areas(
     is all done should read as empty.
     """
     email = actor(user).lower()
+    # H-444 gap 4: a dispatched run reads no personal project of its member.
+    if getattr(user, "run_agent", None):
+        return {"rows": [], "total": 0}
     async with _tenant_session() as db:
         root = await _load_personal_project(db, email)
         if root is None:

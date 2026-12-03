@@ -77,6 +77,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "author": { label: "Author", kind: "person" },
   "assignees_add": { label: "Assign", kind: "person", many: true },
   "assignees_remove": { label: "Unassign", kind: "person", many: true },
+  // WS-CRM CRM-M2h (task 3955): one answer of a batch of best guesses.
+  "best guess N": { label: "Best guess", plural: "Best guesses" },
   "body": { label: "Text" },
   // `file_tasks` (2026-10-18): a task the batch leaves out, and why.
   // `link_tasks_batch` (2026-10-19): a link the batch leaves out, and why.
@@ -132,6 +134,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "filters": { label: "Filters" },
   "first due": { label: "First due" },
   "flexible": { label: "Flexible", kind: "flag" },
+  // WS-MDC CC-2: the member's mark of today's focus, a date or cleared.
+  "focus_on": { label: "Today's focus", kind: "date" },
   // WS-64 OP-10: the folder that `convert_folder_to_project` turns into a project.
   "folder": { label: "Folder" },
   "from": { label: "From", kind: "task" },
@@ -141,9 +145,14 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // WS-39 LP-1a: the health of a project update, in words ("At risk").
   "health": { label: "Health", kind: "words" },
   "icon": { label: "Icon" },
+  // WS-SF SF-5b: what Approve and Reject do on the card of a triage verdict.
+  "if you approve": { label: "If you approve" },
+  "if you reject": { label: "If you reject" },
   "icon_slot": { label: "Icon colour" },
   "impact": { label: "Impact" },
   "important": { label: "Important", kind: "flag" },
+  // WS-CRM P-3e (task 3955): the answer in use that a change replaces.
+  "in use now": { label: "In use now" },
   "into": { label: "Into", kind: "tag" },
   "is_default": { label: "Default", kind: "flag" },
   "is_epic": { label: "Epic", kind: "flag" },
@@ -169,6 +178,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "name": { label: "Name" },
   // SP-8a: a check that a save adds to, or removes from, an epic contract.
   "new check N": { label: "New check", plural: "New checks" },
+  // WS-CRM P-3e (task 3955): the answer that a change of an answer in use writes.
+  "new answer": { label: "New answer" },
   "next copy": { label: "Next copy" },
   "next_action": { label: "Next action" },
   "no longer the default": { label: "No longer the default" },
@@ -188,7 +199,15 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "parent_project_id": { label: "Parent project" },
   "parent_task_id": { label: "Parent task" },
   "place": { label: "Place" },
+  // WS-CRM CRM-M2i (task 3953): an item of the mapping plan that is not a
+  // field rule, such as the module that plays a slot, on an approve or a restore.
+  "plan item N": { label: "Plan item", plural: "Plan items" },
+  // The field rules of the same cards, one row each. The key is "rule N" and
+  // never "field N": `cardKey` reads `field <Name>` as a custom field.
+  "rule N": { label: "Rule", plural: "Rules" },
   "people on the list now": { label: "On the list now" },
+  // WS-CRM CRM-M2h (task 3955): the picks of members that an admin answer removes.
+  "picks that go": { label: "Picks that go" },
   "person": { label: "Person" },
   // WS-CRM CRM-M3a: the card of `crm_create_pipeline`.
   "pipeline": { label: "Pipeline" },
@@ -201,9 +220,13 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "reopens": { label: "Reopens" },
   "repeat day": { label: "Repeat day" },
   "repeats": { label: "Repeats" },
+  // WS-SF SF-5b: the short reason of a triage verdict.
+  "reason": { label: "Reason" },
   "recipient": { label: "Recipient" },
   "removed check N": { label: "Removed check", plural: "Removed checks" },
   "report": { label: "Report" },
+  // WS-SF SF-7a: the GitHub repository of a project, as owner/name.
+  "repository": { label: "Repository" },
   "required": { label: "Required", kind: "flag" },
   // SP-8a: the review depth of an epic, which the lead sets.
   "risk tier": { label: "Risk tier", kind: "words" },
@@ -262,6 +285,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "unfinished": { label: "Unfinished tasks" },
   "until": { label: "Until", kind: "date" },
   "updated_at": { label: "Updated", kind: "date" },
+  // WS-SF SF-5b: the word of a triage verdict.
+  "verdict": { label: "Verdict", kind: "words" },
   "view": { label: "View" },
   "view_type": { label: "View type", kind: "words" },
   "visible to": { label: "Visible to" },
@@ -269,10 +294,14 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "waiting_on": { label: "Waiting on" },
   // WS-66 RM-3: the time of a reminder, as the member reads it.
   "when": { label: "When" },
+  // WS-CRM CRM-M2h (task 3955): what an answer of a CRM question changes.
+  "what changes": { label: "What changes" },
   // `file_tasks`: a subtask that moves with its parent's row, not on its own.
   "with parent N": { label: "With parent", plural: "With parent" },
   // SP-8a: the track that owns an epic.
   "workstream": { label: "Workstream" },
+  // WS-CRM P-3e (task 3955): the member's own pick that a clear removes.
+  "your pick": { label: "Your pick" },
 };
 
 /**

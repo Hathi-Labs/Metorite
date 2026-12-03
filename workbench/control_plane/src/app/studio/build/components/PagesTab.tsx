@@ -10,10 +10,14 @@
  * "Unsaved changes". A delete asks first. A closed Layout shows the tabs and cells as one read-only
  * line. An open Layout edits them (`CellsEditor`, AF-8b-3b).
  *
- * Every act calls one function of `frameEdit.ts` through `applyFrame`. This file edits nothing
+ * Each page card also edits the `header` of the page: one sentence and an optional count (task 4365).
+ * A blank text is refused with one sentence, and Remove header deletes the header with its count.
+ * A refused field is marked invalid and points at its sentence, as in the sections editor (STU-AF7f).
+ *
+ * Every act calls one function of `frameEdit.ts` or `pagesTabModel.ts` through `applyFrame`. This file edits nothing
  * by itself, so a bad request sends nothing. It never calls the network. The toolbar of the page saves.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import Button from "@/components/ui/Button";
@@ -24,8 +28,11 @@ import {
   removeSection, renamePage, renameSection, setPageCols, setRowIcon, setRowLabel,
 } from "@/lib/studio/frameEdit";
 import { NAV_ICONS } from "@/lib/studio/manifest";
+import { PAGE_CAPS } from "@/lib/studio/pageModel";
 import {
-  CAP_NOTE, MATERIALIZE_NOTE, PAGES_TAB_LINE, applyFrame, colsOptions, layoutView, pagesView, railView, viewChoices,
+  CAP_NOTE, COUNT_NO_OBJECT, MATERIALIZE_NOTE, PAGES_TAB_LINE, applyFrame, colsOptions, countLabelWhy, countListNote,
+  headerTextWhy, headerView, layoutView, pagesView, railView, removeHeader, removeHeaderCount, setCountLabel,
+  setHeaderCount, setHeaderText, viewChoices,
 } from "@/lib/studio/pagesTabModel";
 import { removeTab } from "@/lib/studio/tabEdit";
 import CellsEditor from "./CellsEditor";
@@ -46,6 +53,59 @@ export interface PagesTabProps {
 type Ask = { kind: "page"; id: string } | { kind: "section"; index: number } | { kind: "tab"; page: string; tab: string } | null;
 
 const cardClass = "flex flex-col gap-2 rounded-xl border border-border bg-card px-3 py-2";
+
+/** The header of one page: the text, Remove header, and the count with its label (task 4365). */
+function HeaderEditor({ manifest, pageId, locked, act }: {
+  manifest: unknown; pageId: string; locked: boolean; act: (fn: (m: unknown) => unknown) => boolean;
+}) {
+  const h = headerView(manifest, pageId);
+  // One message for each field, under its field. It goes when the member types again.
+  const [why, setWhy] = useState<{ field: "text" | "label"; say: string } | null>(null);
+  const commit = (field: "text" | "label", check: string | null, fn: (m: unknown) => unknown) => {
+    setWhy(check === null ? null : { field, say: check });
+    if (check === null) act(fn);
+  };
+  const clear = () => setWhy(null);
+  const whyId = `${useId()}-why`;
+  const refusal = (field: "text" | "label") => why?.field === field
+    ? <p id={whyId} role="alert" className="text-xs text-destructive">{why.say}</p> : null;
+  const invalidOf = (field: "text" | "label") => (why?.field === field ? whyId : undefined);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <CommitInput className="min-w-0 flex-1 basis-48" label={`Header of the ${pageId} page`} value={h.text} maxChars={PAGE_CAPS.headerText}
+          invalid={invalidOf("text")} placeholder="Add a header, such as Open orders this week" disabled={locked} onEdit={clear}
+          onCommit={(t) => commit("text", headerTextWhy(t), (m) => setHeaderText(m, pageId, t))} />
+        {h.has ? (
+          <Button size="sm" variant="ghost" icon="X" aria-label={`Remove header of the ${pageId} page`} disabled={locked}
+            onClick={() => { clear(); act((m) => removeHeader(m, pageId)); }}>
+            Remove header
+          </Button>
+        ) : null}
+      </div>
+      {refusal("text")}
+      {h.has ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <SelectButton label={`Count of the ${pageId} page`} value={h.count?.object ?? ""} widthClass="w-40" prompt="No count"
+            disabled={locked || h.objects.length === 0} options={h.objects}
+            onChange={(v) => act((m) => setHeaderCount(m, pageId, v))} />
+          {h.count ? (
+            <>
+              <CommitInput className="w-40" label={`Label of the count of the ${pageId} page`} value={h.count.label} maxChars={PAGE_CAPS.countLabel}
+                invalid={invalidOf("label")} placeholder="Label, such as orders" disabled={locked} onEdit={clear}
+                onCommit={(t) => commit("label", countLabelWhy(t), (m) => setCountLabel(m, pageId, t))} />
+              <Button size="icon-sm" variant="ghost" icon="X" aria-label={`Remove the count of the ${pageId} page`} disabled={locked}
+                onClick={() => act((m) => removeHeaderCount(m, pageId))} />
+            </>
+          ) : null}
+          {h.objects.length === 0 ? <span className="text-xs text-muted-foreground">{COUNT_NO_OBJECT}</span> : null}
+        </div>
+      ) : null}
+      {h.count && !h.countShows ? <p className="text-xs text-muted-foreground">{countListNote(h.count.object)}</p> : null}
+      {refusal("label")}
+    </div>
+  );
+}
 
 export default function PagesTab({ manifest, onChange, locked, focusPage = null }: PagesTabProps) {
   const pages = pagesView(manifest);
@@ -118,7 +178,8 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
                 <span className="shrink-0 text-xs text-muted-foreground">{p.id}</span>
               </div>
               <div className="flex flex-nowrap items-center gap-2">
-                <SelectButton label={`Columns of the ${p.id} page`} value={String(p.cols)} widthClass="w-20" disabled={locked}
+                <SelectButton label={`Columns of the ${p.id} page`} value={String(p.cols)} widthClass="w-20"
+                  disabled={locked || p.colsWhy !== null} describedBy={p.colsWhy ? `pages-tab-${p.id}-cols-why` : undefined}
                   options={colsOptions(p.floor)} onChange={(v) => act((m) => setPageCols(m, p.id, Number(v)))} />
                 <Button size="icon-sm" variant="ghost" icon="ChevronUp" aria-label={`Move the ${p.id} page up`}
                   disabled={locked || i === 0} onClick={() => act((m) => movePage(m, p.id, -1))} />
@@ -128,6 +189,8 @@ export default function PagesTab({ manifest, onChange, locked, focusPage = null 
                   onClick={() => setAsk({ kind: "page", id: p.id })} />
               </div>
             </div>
+            {p.colsWhy ? <p id={`pages-tab-${p.id}-cols-why`} className="text-xs text-muted-foreground">{p.colsWhy}</p> : null}
+            <HeaderEditor manifest={manifest} pageId={p.id} locked={locked} act={act} />
             {p.parts.length && !open.has(p.id) ? <p className="break-words text-xs text-muted-foreground">{p.parts.join(" · ")}</p> : null}
             <CellsEditor page={{ ...layoutView(manifest, p.id, choices), id: p.id, title: p.title }} views={choices} manifest={manifest} act={act}
               locked={locked} open={open.has(p.id)} onToggle={() => toggleOpen(p.id)}

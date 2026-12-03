@@ -1,0 +1,17 @@
+{
+ "base": "23cf489746",
+ "turns": {
+  "plain": {
+   "system_sha256": "544313d4cc773e4cffe969c9474fab50278706ce29217e196cd1cc159fcb24f2",
+   "tools_sha256": "d729b1596a7abbe1c72757407d33af6f7fe8d593f08bb203fa34f4264c2301e0"
+  },
+  "projects_pack": {
+   "system_sha256": "06faf7cb7dd3266226043f02986629e67b1e0943b025cd4d2281ce02b56ea32f",
+   "tools_sha256": "887f3dbfceba14b3de1cf6f6c1b8578016b27940d3d073d67f9bc9539469fadf"
+  },
+  "studio_surface": {
+   "system_sha256": "4a99d7ec64d258bdf89a78449c675f9ff9bd4eea659b02308ddc57b7562b87f0",
+   "tools_sha256": "cb8737268e8fa699b4459454a7899f37b682996a0800bbab0802d7fb5d6601a1"
+  }
+ }
+}

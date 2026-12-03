@@ -51,6 +51,7 @@ from typing import Any
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth.roles import AgentScope
 from acb_common import app_manifests, get_logger
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException, Path
 from gateway import app_requests
 from gateway.db import current_tenant, tenant_session
@@ -197,7 +198,7 @@ def _fields_of(route: Any, door: app_manifests.DoorOp) -> dict[str, tuple[Any, F
     if any(h.alias.lower() == "if-match" for h in _nested(dependant, "header_params")):
         fields[app_manifests.VERSION_ARG] = (str | None, Field(
             None, max_length=40,
-            description="The version that you read. Metorite sends it as If-Match."))
+            description=branded("The version that you read. Metorite sends it as If-Match.")))
     for param in dependant.body_params:
         kind = param.field_info.annotation
         if isinstance(kind, type) and issubclass(kind, BaseModel):
@@ -267,7 +268,7 @@ async def describe_app(
             available, code = False, agent_oauth.REQUESTS_OFF_CODE
         ops.append({
             "op": door.name,
-            "title": door.route.title,
+            "title": branded(door.route.title),
             "class": door.route.cls,
             "kind": door.kind,
             "asks": door.asks,

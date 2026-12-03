@@ -24,7 +24,10 @@ import pytest
 from fastapi import HTTPException
 from gateway.routes.workflows import publish, service
 
-USER = SimpleNamespace(email="ops@fracktal.works")
+#: A publisher with no org. Since STU-J3c-2 the disable and enable routes
+#: check the right in the body, so the caller carries it.
+USER = SimpleNamespace(email="ops@fracktal.works", organization_id=None,
+                       has_permission=lambda p: p == "workflows:publish")
 
 
 class _ScriptedDb:

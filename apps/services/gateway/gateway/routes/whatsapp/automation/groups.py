@@ -223,17 +223,26 @@ async def summarize_stale_groups(account_id: str) -> int:
         await db.close()
 
 
-async def _summarize_stale_groups(db: Any, account_id: str) -> int:
-    """The pass itself, on the caller's session. See :func:`summarize_stale_groups`."""
-    rows = (await db.execute(
-        text("""SELECT c.id FROM wa_chats c
+#: The stale groups of one MEMBER account. The join leaves out an org number
+#: (WS-WB WB-1a, ``whatsapp_bots.md`` §6.2), so its groups get no model call
+#: as an owner it does not have. Always on, with no flag. Fence:
+#: tests/unit/test_wa_event_pipeline_r8.py.
+STALE_GROUPS_SQL = """SELECT c.id FROM wa_chats c
+                JOIN wa_accounts a
+                  ON a.id = c.account_id AND a.owner_kind = 'member'
                 LEFT JOIN wa_group_summaries s
                   ON s.account_id = c.account_id AND s.chat_id = c.id
                 WHERE c.account_id = :aid AND c.kind = 'group'
                   AND (s.covered_through IS NULL
                        OR c.last_message_at > s.covered_through)
                 ORDER BY c.last_message_at DESC NULLS LAST
-                LIMIT :lim"""),
+                LIMIT :lim"""
+
+
+async def _summarize_stale_groups(db: Any, account_id: str) -> int:
+    """The pass itself, on the caller's session. See :func:`summarize_stale_groups`."""
+    rows = (await db.execute(
+        text(STALE_GROUPS_SQL),
         {"aid": account_id, "lim": _MAX_GROUPS_PER_PASS},
     )).fetchall()
     n = 0

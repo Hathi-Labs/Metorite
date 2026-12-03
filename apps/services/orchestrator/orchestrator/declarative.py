@@ -49,10 +49,21 @@ __all__ = [
     "skill_module_name",
 ]
 
-DEFAULT_INSTRUCTIONS = (
-    "You are a Metorite agent. Use the provided tools to answer the "
-    "user's request accurately, and cite a source URL whenever one is available."
-)
+
+def _default_instructions() -> str:
+    # AROH-3 (task 4240): the agent names the product of this deployment's
+    # brand. With no `BRAND` setting it reads exactly as it did before.
+    from acb_common.brand import current_brand
+
+    name = current_brand().product_name
+    article = "an" if name[:1].lower() in "aeiou" else "a"
+    return (
+        f"You are {article} {name} agent. Use the provided tools to answer the "
+        "user's request accurately, and cite a source URL whenever one is available."
+    )
+
+
+DEFAULT_INSTRUCTIONS = _default_instructions()
 
 
 def skill_module_name(repo: str) -> str:
@@ -138,6 +149,26 @@ def resolve_skill_tools(
     return tools
 
 
+#: The agent folders of our own repo (``apps/agents``). AROH-3d (task 4272):
+#: only an instructions file below it goes through the brand.
+_OWN_AGENTS_DIR = Path(__file__).resolve().parents[4] / "apps" / "agents"
+
+
+def _branded_if_own(path: Path, text: str) -> str:
+    """*text* with the product name of the brand, when *path* is a file of
+    our own agent folders. Any other folder, such as the clone of a tenant's
+    agent repo, holds the tenant's words, so its text stays as it is."""
+    try:
+        own = path.resolve().is_relative_to(_OWN_AGENTS_DIR)
+    except OSError:
+        own = False
+    if not own:
+        return text
+    from acb_common.brand import branded
+
+    return branded(text)
+
+
 def load_instructions(agent_dir: Path | str | None) -> str:
     """Read ``instructions.md`` from the agent directory.
 
@@ -152,7 +183,7 @@ def load_instructions(agent_dir: Path | str | None) -> str:
         if path.is_file():
             text = path.read_text(encoding="utf-8", errors="replace").strip()
             if text:
-                return text
+                return _branded_if_own(path, text)
     except Exception as exc:
         _log.warning("declarative.instructions_read_failed", path=str(path), error=str(exc)[:200])
     return DEFAULT_INSTRUCTIONS

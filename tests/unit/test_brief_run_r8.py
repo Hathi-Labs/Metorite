@@ -45,6 +45,9 @@ Without the database every test here SKIPS. A skip is not a pass.
 * M10 (BR-2c-1). ``run._gather``: drop the step that moves ``ready`` to
   ``delivered``. ``test_r8_with_the_in_app_surface_on_the_run_delivers``
   goes red.
+* M11 (BR-2c). ``planner.member_zone``: answer ``org_zone`` for each member.
+  ``test_r8_two_members_in_two_zones_each_see_their_brief_at_their_own_0730``
+  goes red.
 """
 
 from __future__ import annotations
@@ -63,6 +66,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
+from gateway import my_day_loop
 from gateway.brief import flags, planner, store
 from gateway.brief import run as brief_run
 from gateway.jobs import queue, unattended, worker
@@ -88,6 +92,9 @@ CARA = f"cara.{TAG}@br2a.test"
 LIKE = f"%.{TAG}@br2a.test"
 
 KOLKATA = ZoneInfo("Asia/Kolkata")
+NEW_YORK = ZoneInfo("America/New_York")
+#: The real day read. The ``world`` fixture puts a fake in its place.
+REAL_READ_DAY = my_day_loop._read_day
 DAY = state.Day(KOLKATA, 9, 18)
 #: The planner's tick: Tuesday 10 March 2099, 07:10 in Asia/Kolkata.
 T0 = datetime(2099, 3, 10, 1, 40, tzinfo=UTC)
@@ -204,7 +211,6 @@ def world(promoted, monkeypatch):  # noqa: F811
     async def no_model_with_brief_compose_off(*a: Any, **k: Any) -> Any:
         raise AssertionError("with BRIEF_COMPOSE off the run calls no model and sends nothing")
 
-    from gateway import my_day_loop
     from gateway.routes.shell import feed
 
     monkeypatch.setattr(loop, "resolve", resolve)
@@ -261,11 +267,13 @@ def _runs(world: Any, member: str | None = None) -> list[Any]:
             {"t": LIKE, "m": member}).fetchall())
 
 
-def _claims(world: Any, run_id: str) -> list[Any]:
+def _claims(world: Any, run_id: str, *, numbers: bool = False) -> list[Any]:
+    """The line claims of a run. The ``numbers`` section (BR-4c) is left out
+    unless *numbers* is True: ``test_brief_numbers_r8.py`` reads it."""
     with world.p.admin_engine.connect() as c:
-        return list(c.execute(text(
+        return [r for r in c.execute(text(
             "SELECT * FROM brief_claims WHERE run_id = CAST(:r AS uuid) ORDER BY position"),
-            {"r": run_id}).fetchall())
+            {"r": run_id}).fetchall() if numbers or r.section != "numbers"]
 
 
 def _ledger(world: Any, member: str | None = None) -> list[Any]:
@@ -615,8 +623,8 @@ def test_r8_a_card_with_an_unknown_prefix_is_skipped(world) -> None:
     assert ana.state == "ready"
     got = _claims(world, str(ana.id))
     assert "nobody" not in {c.source_app for c in got} and len(got) == 2
-    # The lead counts every item of the feed, and the skip hides none.
-    assert ana.lead.endswith("3 things need you.")
+    # BR-4f: the lead counts the line claims, so the skipped card is not in it.
+    assert ana.lead.endswith("2 things need you.")
 
 
 @pytest.mark.parametrize("ledger", ["off", "on"])
@@ -901,3 +909,119 @@ def test_r8_the_prune_hook_deletes_a_run_of_91_days_and_keeps_one_of_89(world) -
 
     assert _go(world, go) == (today - timedelta(days=89),)
     assert brief_run.prune in worker.prune_hooks
+
+
+# ── Two time zones, end to end (BR-2c, task 585) ────────────────────────────
+
+
+def test_r8_two_members_in_two_zones_each_see_their_brief_at_their_own_0730(
+        world, monkeypatch) -> None:
+    """The done-when of BR-2c. ANA is in Asia/Kolkata and BEN is in
+    America/New_York, in one org whose default zone is Kolkata. Only the
+    worker's ticks run, one each 5 minutes on a fake clock. No test code
+    enqueues a job, and no route starts a run. The day read is the real one,
+    so the stored zone of each member sets their slot and their date."""
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common.db import bind_tenant, release_tenant
+    from fastapi import HTTPException
+    from gateway.routes import brief_today
+
+    def user_of(email: str) -> Any:
+        return UserContext(email=email, role=UserRole.EMPLOYEE,
+                           organization_id=world.p.org_a,
+                           access=build_access(["feature:chat", "feature:tasks"],
+                                               roles=["member"]))
+
+    async def resolve(org: str, member: str) -> Any:
+        return user_of(member)
+
+    monkeypatch.setattr(loop, "resolve", resolve)
+    monkeypatch.setattr(my_day_loop, "_read_day", REAL_READ_DAY)
+    monkeypatch.setattr(flags, "get_settings", lambda: SimpleNamespace(
+        brief_enabled=True, brief_orgs=world.p.org_a, brief_in_app=True))
+    monkeypatch.setattr(brief_today, "_now", lambda: world.now)
+    with world.p.admin_engine.begin() as c:
+        for email, zone in ((ANA, KOLKATA), (BEN, NEW_YORK)):
+            c.execute(text(
+                "INSERT INTO user_settings (user_id, organization_id, timezone) "
+                "VALUES (:u, CAST(:org AS uuid), :z)"),
+                {"u": email, "org": world.p.org_a, "z": zone.key})
+    world.cards[ANA] = [card("email:acc:t1", facts={"who": "Priya"})]
+    world.cards[BEN] = [card("email:acc:t2", facts={"who": "Marco"})]
+
+    def get_today(email: str, at: datetime) -> Any:
+        """``GET /brief/today`` of *email* at *at*: the body, or the status."""
+        world.now = at
+
+        async def go() -> Any:
+            token = bind_tenant(world.p.org_a)
+            try:
+                return await brief_today.get_today(kind="brief", user=user_of(email))
+            except HTTPException as exc:
+                return exc.status_code
+            finally:
+                release_tenant(token)
+
+        return _go(world, go)
+
+    def _lines(body: dict[str, Any]) -> list[str]:
+        """The line claims. The ``numbers`` section (BR-4c) is left out."""
+        return [c["text"] for c in body["claims"] if c["section"] != "numbers"]
+
+    ana_0730 = datetime(2099, 3, 10, 7, 30, tzinfo=KOLKATA).astimezone(UTC)
+    ben_0730 = datetime(2099, 3, 10, 7, 30, tzinfo=NEW_YORK).astimezone(UTC)
+    assert ana_0730 == datetime(2099, 3, 10, 2, 0, tzinfo=UTC)
+    assert ben_0730 == datetime(2099, 3, 10, 11, 30, tzinfo=UTC)
+    assert ana_0730.astimezone(NEW_YORK).date() == date(2099, 3, 9)
+
+    # From 05:30 in Kolkata to 08:00 in New York.
+    first_job: dict[str, datetime] = {}
+    first_run: dict[str, datetime] = {}
+    seen: dict[tuple[str, datetime], Any] = {}
+    at = datetime(2099, 3, 10, 0, 0, tzinfo=UTC)
+    while at <= datetime(2099, 3, 10, 12, 0, tzinfo=UTC):
+        _tick(world, world.p.org_a, at)
+        for job in _jobs(world, planner.RUN_KIND):
+            first_job.setdefault(job.payload["member"], at)
+        for run in _runs(world):
+            first_run.setdefault(run.member_email, at)
+        if at in (ana_0730 - timedelta(minutes=5), ana_0730, ben_0730):
+            for email in (ANA, BEN):
+                seen[email, at] = get_today(email, at)
+        at += timedelta(minutes=5)
+
+    # The planner queues a job 15 minutes ahead (a new bucket inside the
+    # 30-minute horizon). The run starts 5 minutes before the member's own
+    # 07:30, and not before.
+    assert first_job == {ANA: ana_0730 - timedelta(minutes=15),
+                         BEN: ben_0730 - timedelta(minutes=15)}
+    assert first_run == {ANA: ana_0730 - planner.LEAD, BEN: ben_0730 - planner.LEAD}
+
+    # One run job and one run for each member, over the whole sweep.
+    jobs = _jobs(world, planner.RUN_KIND)
+    assert [(j.payload["member"], j.payload["local_date"], j.state) for j in jobs] == [
+        (ANA, "2099-03-10", "done"), (BEN, "2099-03-10", "done")]
+    assert [(r.member_email, r.local_date, r.state, r.slot_at, r.error)
+            for r in _runs(world)] == [
+        (ANA, D, "delivered", ana_0730, None), (BEN, D, "delivered", ben_0730, None)]
+    assert world.reads["snapshot"] == 2
+
+    # Before the slot, the route serves nothing.
+    early = ana_0730 - timedelta(minutes=5)
+    assert (seen[ANA, early], seen[BEN, early]) == (404, 404)
+    # At ANA's 07:30, ANA reads the brief of her date. BEN has none.
+    ana = seen[ANA, ana_0730]
+    assert isinstance(ana, dict), ana
+    assert (ana["local_date"], ana["state"]) == ("2099-03-10", "delivered")
+    assert _lines(ana) == [plan.line(world.cards[ANA][0], ana_0730)] and ana["lead"]
+    assert seen[BEN, ana_0730] == 404
+    # At BEN's 07:30, BEN reads his own brief.
+    ben = seen[BEN, ben_0730]
+    assert isinstance(ben, dict), ben
+    assert (ben["local_date"], ben["state"]) == ("2099-03-10", "delivered")
+    assert _lines(ben) == [plan.line(world.cards[BEN][0], ben_0730)] and ben["lead"]
+    # Then ANA still reads her own brief, though BEN's run is the newest one of
+    # the org. Without the member filter of the read, she would get his line.
+    later = seen[ANA, ben_0730]
+    assert isinstance(later, dict), later
+    assert _lines(later) == [plan.line(world.cards[ANA][0], ana_0730)]

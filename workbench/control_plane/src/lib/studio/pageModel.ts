@@ -8,10 +8,15 @@
  * (STU-D11b) draws the page that `buildPage` returns.
  */
 
+import { codePointLength } from "./codePoints";
 import { LAYOUTS, PRESET_REGIONS, type LayoutName, type PageDef, type ViewDef } from "./manifest";
 
 /** The caps of A2. `pageModel.test.ts` holds them equal to the `maxItems` of the schema file. */
-export const PAGE_CAPS = { pages: 8, tabsPerPage: 8, cellsPerList: 12, maxCols: 4 } as const;
+export const PAGE_CAPS = {
+  pages: 8, tabsPerPage: 8, cellsPerList: 12, maxCols: 4,
+  // STU-AF7: the header and the sections of a page.
+  sectionsPerPage: 6, cellsPerSection: 6, headerText: 160, sectionTitle: 60, countLabel: 40,
+} as const;
 
 const DEFAULT_COLS = 2;
 const DASHED = /^[a-z][a-z0-9_-]{0,47}$/;
@@ -29,14 +34,31 @@ export interface TabModel {
   cells: CellModel[];
 }
 
+/** The header of a page (STU-AF7): one sentence and an optional count of the records of one object. */
+export interface HeaderModel {
+  text: string;
+  count: { object: string; label: string | null } | null;
+}
+
+/** A titled group of cells that folds (STU-AF7). The id keys the folded state of a viewer. */
+export interface SectionModel {
+  id: string;
+  title: string;
+  cells: CellModel[];
+}
+
 export interface PageModel {
   id: string;
   title: string | null;
+  /** `null` draws no `PageHeader` (STU-AF7). */
+  header: HeaderModel | null;
   cols: number;
   /** Empty when the page has no tabs. */
   tabs: TabModel[];
-  /** The cells of a page with no tabs. Empty when the page has tabs. */
+  /** The cells of a page with no tabs and no sections. */
   cells: CellModel[];
+  /** The sections of a page that has them (STU-AF7). Then `tabs` and `cells` are empty. */
+  sections: SectionModel[];
   /** The view that opens when a record is selected, or `null`. */
   side: string | null;
   /** The preset of the page (STU-LY-0), or `null` for a page of cells and tabs. */
@@ -71,6 +93,25 @@ function dashed(v: unknown): v is string {
   return typeof v === "string" && DASHED.test(v);
 }
 
+/** Text for a person: not blank, no control character, and within the cap. */
+function plain(v: unknown, max: number): v is string {
+  // Count code points, as A2 does: a character outside the BMP is one, not two.
+  return typeof v === "string" && v.trim() !== "" && codePointLength(v) <= max && !/[\u0000-\u001f\u007f-\u009f]/.test(v);
+}
+
+const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;
+
+/** Read the header of a page (STU-AF7). A header that A2 refuses is dropped, and so is a bad count. */
+function readHeader(v: unknown): HeaderModel | null {
+  const h = obj(v);
+  if (!h || !plain(h.text, PAGE_CAPS.headerText)) return null;
+  const c = obj(h.count);
+  const count = c && typeof c.object === "string" && OBJECT_NAME.test(c.object)
+    ? { object: c.object, label: plain(c.label, PAGE_CAPS.countLabel) ? c.label : null }
+    : null;
+  return { text: h.text, count };
+}
+
 function readCols(v: unknown): number {
   return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= PAGE_CAPS.maxCols ? v : DEFAULT_COLS;
 }
@@ -96,9 +137,28 @@ function readCells(
   return out;
 }
 
+/** Read the sections (STU-AF7). A bad one, a repeated id, one with no cell and any past the cap are dropped. */
+function readSections(
+  v: unknown, cols: number, views: ReadonlySet<string> | null, wide: ReadonlySet<string> | null,
+): SectionModel[] {
+  if (!Array.isArray(v)) return [];
+  const out: SectionModel[] = [];
+  const seen = new Set<string>();
+  for (const raw of v) {
+    const x = obj(raw);
+    if (!x || !dashed(x.id) || seen.has(x.id) || !plain(x.title, PAGE_CAPS.sectionTitle)) continue;
+    const cells = readCells(x.cells, cols, views, wide).slice(0, PAGE_CAPS.cellsPerSection);
+    if (cells.length === 0) continue;
+    seen.add(x.id);
+    out.push({ id: x.id, title: x.title, cells });
+    if (out.length >= PAGE_CAPS.sectionsPerPage) break;
+  }
+  return out;
+}
+
 /**
- * Read one page. Returns `null` when the page has no usable id, when it has both tabs and
- * cells, or when it has neither (A2 refuses each). `views`, when given, is the set of
+ * Read one page. Returns `null` when the page has no usable id, or when it has more than one of
+ * tabs, cells and sections, or none of them (A2 refuses each). `views`, when given, is the set of
  * declared view ids, and a cell of another view is dropped.
  */
 export function readPage(
@@ -108,8 +168,10 @@ export function readPage(
   if (!d || !dashed(d.id)) return null;
   const hasTabs = Array.isArray(d.tabs) && d.tabs.length > 0;
   const hasCells = Array.isArray(d.cells) && d.cells.length > 0;
+  const hasSections = Array.isArray(d.sections) && d.sections.length > 0;
   if (d.layout !== undefined && d.layout !== null) return readLayoutPage(d, views);
-  if (hasTabs === hasCells) return null;
+  // A page holds tabs, cells or sections, and one only (A2 refuses the rest).
+  if (Number(hasTabs) + Number(hasCells) + Number(hasSections) !== 1) return null;
   const cols = readCols(d.cols);
   const tabs: TabModel[] = [];
   if (Array.isArray(d.tabs)) {
@@ -127,9 +189,11 @@ export function readPage(
   return {
     id: d.id,
     title: typeof d.title === "string" ? d.title : null,
+    header: readHeader(d.header),
     cols,
     tabs,
-    cells: hasTabs ? [] : readCells(d.cells, cols, views, wide),
+    cells: hasCells ? readCells(d.cells, cols, views, wide) : [],
+    sections: hasSections ? readSections(d.sections, cols, views, wide) : [],
     side: sideView,
     layout: null,
     regions: {},
@@ -144,7 +208,8 @@ export function readPage(
 function readLayoutPage(d: Record<string, unknown>, views: ReadonlySet<string> | null): PageModel | null {
   const layout = (LAYOUTS as readonly unknown[]).includes(d.layout) ? (d.layout as LayoutName) : null;
   if (!layout) return null;
-  const hasGrid = (Array.isArray(d.tabs) && d.tabs.length > 0) || (Array.isArray(d.cells) && d.cells.length > 0);
+  const hasGrid = (Array.isArray(d.tabs) && d.tabs.length > 0) || (Array.isArray(d.cells) && d.cells.length > 0)
+    || (Array.isArray(d.sections) && d.sections.length > 0);
   if (hasGrid || obj(d.side)) return null;
   const rules = PRESET_REGIONS[layout];
   const raw = obj(d.regions) ?? {};
@@ -158,9 +223,12 @@ function readLayoutPage(d: Record<string, unknown>, views: ReadonlySet<string> |
   return {
     id: d.id as string,
     title: typeof d.title === "string" ? d.title : null,
+    // A2 allows a header on a page with a preset too (STU-AF7).
+    header: readHeader(d.header),
     cols: readCols(d.cols),
     tabs: [],
     cells: [],
+    sections: [],
     side: null,
     layout,
     regions,
@@ -178,8 +246,10 @@ export function defaultPage(views: readonly Pick<ViewDef, "id">[] = []): PageMod
   return {
     id: "default",
     title: null,
+    header: null,
     cols: 1,
     tabs: [],
+    sections: [],
     cells: views
       .filter((v) => dashed(v.id))
       .map((v) => ({ view: v.id, span: 1 })),
@@ -241,11 +311,11 @@ export function defaultPages(manifest: {
   const pages: PageModel[] = [];
   for (const [name, ids] of byObject) {
     const label = manifest.objects?.find((o) => o.name === name)?.label;
-    pages.push({ id: name, title: label || name, cols: 1, tabs: [], cells: cells(ids), side: null, layout: null, regions: {} });
+    pages.push({ id: name, title: label || name, header: null, cols: 1, tabs: [], cells: cells(ids), sections: [], side: null, layout: null, regions: {} });
   }
   if (board.length > 0) {
     // An object that is named "dashboard" keeps its own page, and the dashboard takes the next id.
-    pages.push({ id: byObject.has("dashboard") ? "dashboard-2" : "dashboard", title: "Dashboard", cols: 2, tabs: [], cells: cells(board), side: null, layout: null, regions: {} });
+    pages.push({ id: byObject.has("dashboard") ? "dashboard-2" : "dashboard", title: "Dashboard", header: null, cols: 2, tabs: [], cells: cells(board), sections: [], side: null, layout: null, regions: {} });
   }
   return pages.slice(0, PAGE_CAPS.pages);
 }
@@ -280,6 +350,9 @@ export function buildPage(
   // parts that read the cells of a page (the New buttons, the list bar) work on it with no second path.
   const cells = page.layout
     ? regionViews(page).map((view) => ({ view, span: 1 }))
-    : active === null ? page.cells : (page.tabs.find((t) => t.id === active)?.cells ?? []);
+    : active === null
+      // A page of sections (STU-AF7) gives its cells in the order of its sections.
+      ? (page.sections.length > 0 ? page.sections.flatMap((x) => x.cells) : page.cells)
+      : (page.tabs.find((t) => t.id === active)?.cells ?? []);
   return { page, tab: active, cells, pages: all };
 }

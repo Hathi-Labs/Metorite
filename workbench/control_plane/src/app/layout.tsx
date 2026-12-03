@@ -31,6 +31,7 @@ const inter = Inter({
 import AppShell from "@/components/AppShell";
 import StagingBand from "@/components/StagingBand";
 import { deployTitle } from "@/lib/deploy/deployEnv";
+import { brand, brandAttributes } from "@/lib/brand";
 import Providers from "@/components/Providers";
 import { UndoProvider } from "@/components/UndoProvider";
 import { ToastProvider } from "@/components/ui/Toast";
@@ -40,12 +41,13 @@ import { themeBootScript } from "@/lib/theme/boot";
 
 export const metadata: Metadata = {
   // WS-38 S-7: "[Staging] Metorite" on the staging box, unchanged elsewhere.
-  title: deployTitle("Metorite"),
-  applicationName: "Metorite",
-  description: "Metorite, the AI company operating system.",
+  // AROH-3: every name here comes from the brand (`lib/brand.ts`).
+  title: deployTitle(brand().product_name),
+  applicationName: brand().product_name,
+  description: brand().description,
   // iPhone reads these, not the manifest, to open from the home screen as an
   // app. `apple-icon.png` (a file beside this one) is its icon.
-  appleWebApp: { capable: true, title: "Metorite", statusBarStyle: "black-translucent" },
+  appleWebApp: { capable: true, title: brand().product_name, statusBarStyle: "black-translucent" },
   formatDetection: { telephone: false },
   // The tab and home-screen icons are files beside this one (`favicon.ico`,
   // `icon.svg`, `apple-icon.png`) and `manifest.ts`. `brand/make_icons.py`
@@ -81,6 +83,9 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${fontVariables} h-full antialiased`}
       {...lookAttributes}
+      // AROH-3d: `data-brand` only for a brand that is not Metorite, so a
+      // Metorite page renders the same <html> as before (`lib/brand.ts`).
+      {...brandAttributes()}
     >
       <body className="h-full bg-background text-foreground antialiased">
         {/* Applies the stored density and accent before anything paints, so

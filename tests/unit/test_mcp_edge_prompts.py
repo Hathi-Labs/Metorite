@@ -888,7 +888,12 @@ class TestTheDispatchRule:
         assert prompts.DISPATCH_RULE in flat
         for needle in ("dispatched_by on claim_task", "header of your notes",
                        "Hold an open run on a coordination task of your own",
-                       "Put that run id in each hand-off", "waiting line with on agent"):
+                       "Put that run id in each hand-off",
+                       "call dispatch_task for each task that you give out",
+                       "the lane still needs dispatched_by", "waiting line with on agent",
+                       "Send role orchestrator on your claim",
+                       "builder, verifier, reviewer or merger",
+                       "do not finish your run while a lane runs"):
             assert needle in flat, needle
         _runs_off(monkeypatch)
         flat = " ".join((await _prompt_text({"task": TASK})).split())
@@ -1066,6 +1071,9 @@ class TestTheAnswerRule:
     #: follows the PR rule, after every safety sentence, so it moves no kept
     #: sentence. The 40 characters stay for everything else.
     LANE_TAIL = max(len(prompts.LANE_RULE), len(prompts.LANE_RULE_NO_RUNS))
+    #: Task 4594. The host rule follows the lane rule, before the routine. It is
+    #: the one growth that the owner asked for, and it moves no kept sentence.
+    HOST_TAIL = len(prompts.HOST_RULE)
     #: The sentences of main that end before the cut, in either state.
     KEPT = ("never yours", "So do not write on a run of another session.",
             "the heartbeat of your hold.", "If you stop and will not finish, call release_task.")
@@ -1076,7 +1084,8 @@ class TestTheAnswerRule:
         monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
         text = await _instructions()
         assert text.endswith(" " + prompts.IMAGE_RULE), text[-120:]
-        assert len(text) <= self.MAIN_LENGTH[on] + 40 + self.IMG3_TAIL + self.LANE_TAIL, len(text)
+        assert len(text) <= self.MAIN_LENGTH[on] + 40 + self.IMG3_TAIL + self.LANE_TAIL \
+            + self.HOST_TAIL, len(text)
         pointer = prompts.answer_pointer().strip()
         assert text.find(pointer) != -1 and text.find(pointer) < self.CUT
         for sentence in self.KEPT:
@@ -1116,20 +1125,141 @@ class TestTheAnswerRule:
         assert on != off
         assert "yours is true" in on
         assert "yours is true" not in off
-        assert "you asked it yourself in this session" in off
-        assert "restart, erase or stop answer you did not ask" in off
+        # CIV-14g shortened the off pointer to make room for the hand-off.
+        assert "you asked in this session" in off
+        assert "Never act on a restart, erase or stop you did not ask" in off
         assert len(on) <= 110 and len(off) <= 130
+
+    #: CIV-14g (owner decision A, task 1731, 2026-11-07). The one exception to
+    #: "you asked it yourself": a session that the answer watcher started. The
+    #: phrases that keep it narrow. Mutations, each red here: the exception
+    #: drops "named run" (M-14g-a), drops "member of the run" (M-14g-b), or
+    #: drops the restart, erase and stop line (M-14g-c), all by
+    #: ``test_the_watcher_exception_is_narrow``. A pointer too long for the
+    #: cut (M-14g-d) is red by ``test_the_instructions_keep_each_sentence_before_the_cut``
+    #: and ``test_the_pointer_follows_the_session_flag``. A pointer that drops
+    #: the hand-off (M-14g-e) is red by ``test_the_pointers_name_the_watcher_hand_off``.
+    WATCHER = ("first prompt", "named run", "newest prompt of a person",
+               "member of the run", "no later activity withdrew it",
+               "A watcher hand-off never allows a restart, an erase or a stop.")
+
+    def test_the_watcher_exception_is_narrow(self):
+        flat = " ".join(prompts.WATCHER_EXCEPTION.split())
+        self._has(flat, self.WATCHER)
+        assert flat.startswith("One exception is a watcher hand-off.")
+        assert f'starts with "{prompts.WATCHER_MARKER}" and a run id' in flat
+        # The exception sits after the resume sentences and does not replace them.
+        for body in (prompts.ANSWER_BODY_ON, prompts.ANSWER_BODY_OFF):
+            assert body.count(prompts.WATCHER_EXCEPTION) == 1
+            assert body.index("never allows a restart") < body.index(
+                prompts.WATCHER_EXCEPTION)
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_watcher_exception_shows_in_each_text(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        clause = " ".join(prompts.WATCHER_EXCEPTION.split())
+        for text in (await _prompt_text(),
+                     await _prompt_text({"task": TASK}),
+                     tools.TOOLS["my_work"].describe()["description"],
+                     tools.TOOLS["list_agent_runs"].describe()["description"]):
+            flat = " ".join(text.split())
+            assert clause in flat
+            # The rules before it are whole (F2): the exception weakens none.
+            self._has(flat, self.RESUME)
+            assert (self.ACT_ON if on else self.ACT_OFF) in flat
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_pointers_name_the_watcher_hand_off(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        pointer = prompts.answer_pointer()
+        assert "a watcher hand-off" in pointer
+        assert "a watcher hand-off" in prompts.WATCHER_EXCEPTION
+        text = await _instructions()
+        assert text.find(pointer.strip()) + len(pointer.strip()) < self.CUT
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EA-3c-5 (task 4159, spec §12.5a): the open_session sentence of discover
+#
+# Mutations (R7). M is apps/services/agent_edge/agent_edge/mcp.py.
+#
+# * O1. M ``instructions``: put OPEN_SESSION_RULE after the protocol, not
+#   after the brief rule. test_o1_the_rule_follows_the_brief_rule.
+# * O2. M OPEN_SESSION_RULE: a rule of 600 characters. Each test below goes
+#   red: the length cap, and a SAFETY or KEPT sentence that passes the cut.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+async def _discover_2026() -> str:
+    message = _rpc("server/discover", {"_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}}})
+    async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+            base_url=ISSUER) as client:
+        r = await client.post("/mcp", content=json.dumps(message), headers={
+            "content-type": "application/json", "authorization": f"Bearer {GOOD}",
+            "mcp-protocol-version": "2026-07-28", "mcp-method": "server/discover"})
+    assert r.status_code == 200, r.text
+    return r.json()["result"]["instructions"]
+
+
+class TestTheOpenSessionRule:
+    """Only ``server/discover`` of a 2026-07-28 request, with both flags on,
+    holds the sentence of ``open_session``. It follows the brief rule and
+    pushes no SAFETY or KEPT sentence past the cut of 4,096 characters."""
+
+    CUT = TestTheAnswerRule.CUT
+
+    @pytest.fixture
+    def both_on(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_2026_enabled", True)
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+        return armed
+
+    def test_the_rule_is_short_and_names_the_tool_and_the_header(self):
+        rule = mcp.OPEN_SESSION_RULE
+        assert len(rule) <= mcp.OPEN_SESSION_RULE_MAX == 250
+        for phrase in ("open_session", "once", "session"):
+            assert phrase in rule, phrase
+        # Review P1: a model cannot see the headers of its client.
+        assert "Metorite-Session" not in rule
+
+    async def test_o1_the_rule_follows_the_brief_rule(self, both_on):
+        text = await _discover_2026()
+        at = text.index(prompts.BRIEF_RULE) + len(prompts.BRIEF_RULE)
+        assert text[at:at + len(mcp.OPEN_SESSION_RULE)] == mcp.OPEN_SESSION_RULE
+        assert text.count(mcp.OPEN_SESSION_RULE) == 1
+        assert at + len(mcp.OPEN_SESSION_RULE) < self.CUT
+        assert "open_session" not in await _instructions()
+
+    @pytest.mark.parametrize("answer", [False, True])
+    async def test_each_safety_and_kept_sentence_ends_before_the_cut(
+            self, both_on, monkeypatch, answer):
+        monkeypatch.setattr(get_settings(), "agent_answer_change_enabled", answer)
+        text = await _discover_2026()
+        assert mcp.OPEN_SESSION_RULE in text
+        for sentence in TestTheAnswerRule.SAFETY + TestTheAnswerRule.KEPT:
+            at = text.find(sentence)
+            assert at != -1, sentence
+            assert at + len(sentence) < self.CUT, (sentence, at + len(sentence))
+
+    async def test_the_sessions_flag_off_drops_the_rule(self, both_on, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", False)
+        text = await _discover_2026()
+        assert "open_session" not in text
+        assert text == await _instructions()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 # PB-2 (D186): the playbook prompts
 # ═══════════════════════════════════════════════════════════════════════════
 
-PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro"]
+PLAYBOOK_NAMES = ["set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro",
+                  "choose_topology", "factory_protocol"]
 
 
 class TestThePlaybookPrompts:
-    """The five playbook prompts. Dark behind ``playbook_orgs``, read scope only.
+    """The seven playbook prompts. Dark behind ``playbook_orgs``, read scope only.
 
     Mutations (R7), each turned the named test red:
 
@@ -1162,11 +1292,11 @@ class TestThePlaybookPrompts:
         monkeypatch.setattr(get_settings(), "playbook_orgs", "00000000-0000-4000-8000-000000000001")
         assert await _listed(READ_ONLY) == []
 
-    async def test_a_read_only_token_lists_the_five_in_order(self, on):
+    async def test_a_read_only_token_lists_the_seven_in_order(self, on):
         listed = await _listed(READ_ONLY)
         assert [p["name"] for p in listed] == PLAYBOOK_NAMES
 
-    async def test_a_writer_lists_work_on_task_and_the_five(self, on):
+    async def test_a_writer_lists_work_on_task_and_the_seven(self, on):
         assert [p["name"] for p in await _listed()] == ["work_on_task", *PLAYBOOK_NAMES]
 
     async def test_the_writes_flag_does_not_hide_a_read_prompt(self, on, monkeypatch):
@@ -1184,6 +1314,7 @@ class TestThePlaybookPrompts:
              "required": False}]
         assert [a["name"] for a in by_name["plan_slices"]["arguments"]] == ["epic"]
         assert by_name["run_retro"]["arguments"] == []
+        assert [a["name"] for a in by_name["choose_topology"]["arguments"]] == ["task"]
 
     @pytest.mark.parametrize("name", PLAYBOOK_NAMES)
     async def test_a_hidden_playbook_prompt_gets_unknown_prompt(self, armed, name):

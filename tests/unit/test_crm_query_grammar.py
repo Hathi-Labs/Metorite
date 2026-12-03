@@ -83,6 +83,10 @@ _SCOPE = FieldScope(
 _ZONE = "Asia/Kolkata"
 
 
+#: The prefix of each module WHERE. MIR-1b (``crm_connectors.md`` §4.7) adds
+#: the clause that leaves out each Salesforce row, right after the module.
+_MODULE_PREFIX = " WHERE module = :agf_module AND ext_source IS DISTINCT FROM 'salesforce' AND "
+
 def _leaf(key: str, op: str, value: Any) -> dict[str, Any]:
     return {"field": key, "op": op, "value": value}
 
@@ -245,8 +249,8 @@ def test_in_compiles_to_or_of_the_eq_clauses() -> None:
     where = query_sql(_SCOPE, nodes, zone=_ZONE)
     assert " OR " in where.sql
     assert where.sql.startswith("((") and where.sql.endswith("))")
-    assert where.params["agf_qv0_0"] == ["paid"]
-    assert where.params["agf_qv0_1"] == ["sent"]
+    assert where.params["agf_qv0_0"] == ["Paid", "paid"]
+    assert where.params["agf_qv0_1"] == ["Sent", "sent"]
 
 
 # ── 3. The lowering table equals the old parameters ──────────────────────────
@@ -290,7 +294,7 @@ def test_a_lowered_pair_compiles_to_the_clause_of_the_old_parameter(name: str, v
     leaf = lower_pair(name, value)
     assert leaf == QueryLeaf(key, LOWERED[end], value, lowered=True)
     old = module_where(_SCOPE, "Invoices", [(name, value)], zone=_ZONE)
-    prefix = " WHERE module = :agf_module AND "
+    prefix = _MODULE_PREFIX
     assert old.sql.startswith(prefix)
     old_params = {k: v for k, v in old.params.items() if k not in ("agf_module",)}
     new = query_sql(_SCOPE, ((leaf,),), zone=_ZONE)
@@ -521,7 +525,7 @@ def test_a_range_leaf_on_a_text_number_builds_the_strict_clause_of_the_old_range
     """B: the query leaf and ``field.<key>.from``/``.to`` build the SAME
     clause, with the ONE strict pattern of CRM-Q34-11 bound."""
     old = module_where(_TN_SCOPE, "Bills", [(f"Ref_Amount{end}", "10")], zone=_ZONE)
-    prefix = " WHERE module = :agf_module AND "
+    prefix = _MODULE_PREFIX
     new = query_sql(_TN_SCOPE, ((QueryLeaf("Ref_Amount", op, 10),),), zone=_ZONE)
     sql, params = _normal(new.sql, new.params)
     assert sql == old.sql[len(prefix):]
@@ -543,7 +547,7 @@ def test_an_eq_leaf_on_a_text_number_stays_the_text_filter_of_the_old_eq() -> No
     ``=`` changes no total, and no ``eq`` admits a text field."""
     old = module_where(_TN_SCOPE, "Bills", [("Ref_Amount", "12")], zone=_ZONE)
     new = query_sql(_TN_SCOPE, ((QueryLeaf("Ref_Amount", "eq", 12),),), zone=_ZONE)
-    assert _normal(new.sql, new.params)[0] == old.sql[len(" WHERE module = :agf_module AND "):]
+    assert _normal(new.sql, new.params)[0] == old.sql[len(_MODULE_PREFIX):]
     assert field_sql.TEXT_NUMBER_PARAM not in new.params
 
 
@@ -706,7 +710,7 @@ def test_a_native_datetime_eq_is_the_day_in_the_crm_zone() -> None:
 def test_a_lowered_datetime_eq_keeps_its_old_clause() -> None:
     old = module_where(_SCOPE, "Invoices", [("Paid_On", "2026-11-01")], zone=_ZONE)
     new = query_sql(_SCOPE, ((lower_pair("Paid_On", "2026-11-01"),),), zone=_ZONE)
-    assert _normal(new.sql, new.params)[0] == old.sql[len(" WHERE module = :agf_module AND "):]
+    assert _normal(new.sql, new.params)[0] == old.sql[len(_MODULE_PREFIX):]
     assert "left(" in new.sql
 
 

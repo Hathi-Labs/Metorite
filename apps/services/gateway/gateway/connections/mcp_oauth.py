@@ -23,6 +23,13 @@ route, opens no database session and reads no request.
   ``tests/unit/test_mcp_oauth_contract.py`` pins the names.
 * **No secret out.** A token, a code, a verifier and a client secret never
   reach a log line or an :class:`OAuthFailed`. A failure carries a short code.
+* **The admin's own client** (IN-8e, §3.6.12). For a server that refuses
+  registration, such as Salesforce, the admin gives the org's own client.
+  :func:`parse_client_ask` reads the body of the start, and
+  :func:`own_client` picks the client by the table of the secret cases and
+  the reuse rule. Its kind is ``customer``. :func:`own_client_allowed` is the
+  ONE reader of ``MCP_OAUTH_OWN_CLIENT_ORGS``. A refresh and a revoke do not
+  read it, so a ``customer`` row keeps working with the flag off.
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from acb_auth.agent_oauth import s256
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from mcp.client.auth import OAuthFlowError
 from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
@@ -70,12 +78,14 @@ REDIRECT_PATH = "/api/integrations/mcp/oauth/callback"
 #: The public path of the CIMD document, on the workbench origin.
 CLIENT_METADATA_PATH = "/oauth/mcp-client.json"
 #: The name that a consent screen shows.
-CLIENT_NAME = "Metorite"
+CLIENT_NAME = branded("Metorite")
 
 #: The registration kinds that ``provider_meta.registration`` holds.
 REG_PRE_REGISTERED = "pre_registered"
 REG_CIMD = "cimd"
 REG_DCR = "dcr"
+#: IN-8e: the client that the admin of the org made at the provider.
+REG_CUSTOMER = "customer"
 
 #: The token endpoint auth methods that this client can use.
 AUTH_NONE = "none"
@@ -100,6 +110,20 @@ _CODE_CHARS = 40
 def oauth_enabled() -> bool:
     """``MCP_OAUTH_ENABLED``, default off. The ONE reader of the flag."""
     return getattr(get_settings(), "mcp_oauth_enabled", False) is True
+
+
+def own_client_allowed(organization_id: str | None) -> bool:
+    """``MCP_OAUTH_OWN_CLIENT_ORGS`` holds the org, or ``*`` (IN-8e).
+
+    The ONE reader of the flag. ``MCP_OAUTH_ENABLED`` must be on too. Default
+    OFF. The org comes from the session, never from the request (R5). The
+    reader runs on each call, so a SIGHUP reload applies a change."""
+    org = str(organization_id or "").strip().lower()
+    if not org or not oauth_enabled():
+        return False
+    raw = str(getattr(get_settings(), "mcp_oauth_own_client_orgs", "") or "")
+    listed = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return "*" in listed or org in listed
 
 
 class OAuthFailed(Exception):
@@ -357,7 +381,8 @@ async def discover(server_url: str) -> Plan:
 
 @dataclass(frozen=True)
 class Client:
-    """The client of one consent. ``secret`` is a DCR secret, or empty."""
+    """The client of one consent. ``secret`` is a DCR secret, the secret of
+    the org's own client (IN-8e), or empty."""
 
     client_id: str
     kind: str
@@ -439,6 +464,155 @@ async def register(plan: Plan) -> Client:
     raise OAuthFailed("no_registration")
 
 
+# ── The admin's own client (IN-8e, §3.6.12) ─────────────────────────────────
+
+#: The most bytes of the body of the start. A longer body is ``bad_client``.
+MAX_CLIENT_BODY = 4096
+#: The most characters of a client id and of a client secret.
+_CLIENT_VALUE_CHARS = 512
+_CLIENT_KEYS = frozenset({"client_id", "client_secret", "token_host"})
+
+
+@dataclass(frozen=True)
+class ClientAsk:
+    """The body of the start: the org's own client. ``secret`` may be empty."""
+
+    client_id: str
+    token_host: str
+    secret: str = field(default="", repr=False)
+
+
+@dataclass(frozen=True)
+class StoredClient:
+    """The ``customer`` client of a row, from its sealed blob, and the four
+    values that the reuse rule compares."""
+
+    client_id: str
+    issuer: str
+    authorization_endpoint: str
+    token_endpoint: str
+    resource: str
+    secret: str = field(default="", repr=False)
+
+
+def _printable(value: str, low: int) -> bool:
+    """*value* is *low* to 512 printable ASCII characters with no space."""
+    return (low <= len(value) <= _CLIENT_VALUE_CHARS
+            and all(0x21 <= ord(ch) <= 0x7E for ch in value))
+
+
+def parse_client_ask(raw: bytes) -> ClientAsk | None:
+    """The body of the start, or ``None`` when it names no client.
+
+    An empty body, ``{}`` and a body with no ``client_id`` and no secret name
+    no client. Any other fault is :class:`OAuthFailed` ``bad_client``: more
+    than :data:`MAX_CLIENT_BODY` bytes, not JSON, not an object, another key,
+    a value that is not a string, a bad value, or a secret with no client id.
+    The failure never carries the body."""
+    if not raw:
+        return None
+    if len(raw) > MAX_CLIENT_BODY:
+        raise OAuthFailed("bad_client")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise OAuthFailed("bad_client") from None
+    if (not isinstance(data, dict) or set(data) - _CLIENT_KEYS
+            or not all(isinstance(v, str) for v in data.values())):
+        raise OAuthFailed("bad_client")
+    client_id = data.get("client_id")
+    secret = data.get("client_secret", "")
+    if client_id is None:
+        if secret:
+            raise OAuthFailed("bad_client")
+        return None
+    if not _printable(client_id, 1) or not _printable(secret, 0):
+        raise OAuthFailed("bad_client")
+    return ClientAsk(client_id=client_id, token_host=data.get("token_host", "").strip().lower(),
+                     secret=secret)
+
+
+def stored_client(credential: SourceCredential | None) -> StoredClient | None:
+    """The ``customer`` client of a row, or ``None``. It reads the sealed
+    blob, never the plain ``provider_meta`` column."""
+    if credential is None:
+        return None
+    meta: Mapping[str, str] = credential.provider_meta
+    if meta.get("registration") != REG_CUSTOMER or not meta.get("client_id"):
+        return None
+    return StoredClient(
+        client_id=meta["client_id"], issuer=meta.get("issuer", ""),
+        authorization_endpoint=meta.get("authorization_endpoint", ""),
+        token_endpoint=meta.get("token_endpoint", ""), resource=meta.get("resource", ""),
+        secret=credential.client_secret)
+
+
+def token_host(plan: Plan) -> str:
+    """The host that gets a client secret: the host of the token endpoint."""
+    return _host(plan.token_endpoint).lower()
+
+
+def revocation_for(plan: Plan, client: Client) -> str | None:
+    """The revoke endpoint that a consent of *client* may keep (IN-8e, O27).
+
+    A ``customer`` client sends its secret and the refresh token to the
+    revoke endpoint. The admin confirmed only the host of the token endpoint
+    (``token_host``), so a revoke endpoint on another host is dropped, and a
+    ``customer`` row then revokes nothing."""
+    endpoint = plan.revocation_endpoint
+    if client.kind == REG_CUSTOMER and endpoint and _host(endpoint).lower() != token_host(plan):
+        return None
+    return endpoint
+
+
+def _secret_auth(plan: Plan) -> str:
+    offered = set(plan.token_auth_methods)
+    if AUTH_POST in offered:
+        return AUTH_POST
+    if AUTH_BASIC in offered:
+        return AUTH_BASIC
+    return AUTH_POST
+
+
+def _no_secret(plan: Plan, client_id: str) -> Client:
+    """A client with no secret. Only a server that sends ``iss`` (RFC 9207)
+    takes one, because the shared redirect URI has no other defence against
+    a mix-up of two auth servers."""
+    if not plan.iss_required:
+        raise OAuthFailed("client_secret_required")
+    return Client(client_id=client_id, kind=REG_CUSTOMER, token_auth=AUTH_NONE)
+
+
+def _use_stored(plan: Plan, stored: StoredClient) -> Client:
+    """The reuse rule: four equal values, or ``client_changed``. So a changed
+    row URL or changed metadata cannot take the stored secret."""
+    if (plan.issuer != stored.issuer
+            or plan.authorization_endpoint != stored.authorization_endpoint
+            or plan.token_endpoint != stored.token_endpoint
+            or plan.resource != stored.resource):
+        raise OAuthFailed("client_changed")
+    if stored.secret:
+        return Client(client_id=stored.client_id, kind=REG_CUSTOMER,
+                      token_auth=_secret_auth(plan), secret=stored.secret)
+    return _no_secret(plan, stored.client_id)
+
+
+def own_client(plan: Plan, ask: ClientAsk | None, stored: StoredClient | None) -> Client | None:
+    """The client of the secret cases (§3.6.12), or ``None`` for the order of
+    IN-8a (§3.6.3). The caller reads the body and the row only for an org on
+    ``MCP_OAUTH_OWN_CLIENT_ORGS``."""
+    if ask is None:
+        return None if stored is None else _use_stored(plan, stored)
+    if ask.token_host != token_host(plan):
+        raise OAuthFailed("client_changed")
+    if ask.secret:
+        return Client(client_id=ask.client_id, kind=REG_CUSTOMER,
+                      token_auth=_secret_auth(plan), secret=ask.secret)
+    if stored is not None and stored.client_id == ask.client_id:
+        return _use_stored(plan, stored)
+    return _no_secret(plan, ask.client_id)
+
+
 # ── PKCE and the consent URL (§3.6.4, start steps 5 and 8) ──────────────────
 
 
@@ -486,6 +660,8 @@ class Pending:
     scope: str | None
     verifier: str = field(repr=False)
     client_secret: str = field(default="", repr=False)
+    #: IN-8e: the reuse rule of a ``customer`` client compares it.
+    authorization_endpoint: str = ""
 
 
 def _client_auth(
@@ -515,6 +691,8 @@ def public_meta(pending: Pending) -> dict[str, str]:
     }
     if pending.revocation_endpoint:
         meta["revocation_endpoint"] = pending.revocation_endpoint
+    if pending.authorization_endpoint:
+        meta["authorization_endpoint"] = pending.authorization_endpoint
     return meta
 
 
@@ -659,6 +837,11 @@ async def revoke(credential: SourceCredential) -> str:
     endpoint = meta.get("revocation_endpoint")
     if not endpoint or not credential.refresh_token:
         return "skipped"
+    # IN-8e (O27): a customer row sends its secret only to the host of its
+    # token endpoint, also for a row stored before this check.
+    if (meta.get("registration") == REG_CUSTOMER
+            and _host(endpoint).lower() != _host(meta.get("token_endpoint", "")).lower()):
+        return "skipped"
     form = {"token": credential.refresh_token, "token_type_hint": "refresh_token"}
     headers = {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -676,12 +859,16 @@ async def revoke(credential: SourceCredential) -> str:
 
 __all__ = [
     "CLIENT_METADATA_PATH",
+    "MAX_CLIENT_BODY",
     "REDIRECT_PATH",
+    "REG_CUSTOMER",
     "STATE_PURPOSE",
     "Client",
+    "ClientAsk",
     "OAuthFailed",
     "Pending",
     "Plan",
+    "StoredClient",
     "client_metadata_document",
     "client_metadata_url",
     "consent_url",
@@ -690,10 +877,16 @@ __all__ = [
     "issuers_match",
     "new_verifier",
     "oauth_enabled",
+    "own_client",
+    "own_client_allowed",
+    "parse_client_ask",
     "public_meta",
     "redirect_uri",
     "refresh",
     "register",
+    "revocation_for",
     "revoke",
     "safe_code",
+    "stored_client",
+    "token_host",
 ]

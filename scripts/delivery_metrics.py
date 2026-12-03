@@ -23,6 +23,9 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from batch_verdict import verdict as batch_verdict  # scripts/batch_verdict.py
+
 REPO = "Hathi-Labs/Metorite"
 PR_WORKFLOW = "pr-check.yml"
 # deploy.yml triggers on `push` to branch `main`: that run is the batch.
@@ -141,12 +144,38 @@ def _queue_wait(jobs, now=None):
     return {"jobs": len(waits), **_stats(waits, 60.0), "max_min": round(max(waits) / 60, 2)}
 
 
+# CIV-30b: the verdict of a batch run is its unit batch JOB, not the run. A
+# run is red when only `mark-green` failed. `collect` reads the jobs of each
+# batch run and puts the verdict in the key UNIT_BATCH: `success`, `failure`
+# or None. None is not green and not red (fail closed).
+UNIT_BATCH = "unit_batch"
+
+
+def _batch_red(run):
+    return run.get(UNIT_BATCH) == "failure"
+
+
+def _batch_green(run):
+    return run.get(UNIT_BATCH) == "success"
+
+
+def _with_verdicts(gh, runs, errors):
+    """Put the unit batch verdict on each run. A failed jobs read gives None."""
+    jobs = _jobs(gh, runs, errors)
+    for r in runs:
+        r[UNIT_BATCH] = batch_verdict(jobs[r["id"]]) if r["id"] in jobs else None
+    return runs
+
+
 def _batch_main(runs):
     if not runs:
-        return {"runs": 0, "median_min": None, "p90_min": None, "red_rate": None}
-    red = sum(1 for r in runs if r["conclusion"] in RED)
+        return {"runs": 0, "median_min": None, "p90_min": None, "red_rate": None,
+                "no_verdict": 0}
+    judged = [r for r in runs if r.get(UNIT_BATCH) in ("success", "failure")]
+    red = sum(1 for r in judged if _batch_red(r))
     return {"runs": len(runs), **_stats([_run_minutes(r) for r in runs]),
-            "red_rate": round(red / len(runs), 4)}
+            "red_rate": round(red / len(judged), 4) if judged else None,
+            "no_verdict": len(runs) - len(judged)}
 
 
 def _selection_misses(gh, batch_runs, pr_runs):
@@ -158,7 +187,7 @@ def _selection_misses(gh, batch_runs, pr_runs):
     Green PR run + red batch = a miss. A batch with no PR or no PR run in the
     window is "unmatched": it is not counted as a miss.
     """
-    red = [r for r in batch_runs if r["conclusion"] in RED]
+    red = [r for r in batch_runs if _batch_red(r)]
     by_sha = {}
     for r in sorted(pr_runs, key=lambda r: r["run_started_at"]):
         by_sha[r["head_sha"]] = r  # newest wins
@@ -208,22 +237,23 @@ def _merged_prs(gh, start, trunc=None):
 
 
 def _red_main_minutes_per_day(batch, start, now, days):
-    """Red stretches: from a red run's completion to the next green run's
+    """Red stretches: from a red batch's completion to the next green batch's
     completion, clipped to the window. A run before the window is not read, so
     a stretch that began earlier counts only from the first run inside it.
 
-    Only a green run ends a stretch. A cancelled or skipped run says nothing
-    about main, so it is ignored. With no batch run at all the number is no
-    data, not a zero (verifier, 2026-11-12)."""
+    Red and green are the unit batch verdict, not the run (CIV-30b). Only a
+    green batch ends a stretch. A run with no verdict (cancelled, skipped, or
+    no suite job) says nothing about main, so it is ignored. With no batch
+    run at all the number is no data, not a zero (verifier, 2026-11-12)."""
     if not batch:
         raise ValueError("no batch run on main in the window")
     red_since, total = None, 0.0
     for r in sorted(batch, key=lambda r: r["updated_at"]):
         done = _t(r["updated_at"])
-        if r["conclusion"] in RED:
+        if _batch_red(r):
             if red_since is None:
                 red_since = done
-        elif r["conclusion"] == "success" and red_since is not None:
+        elif _batch_green(r) and red_since is not None:
             total += (min(done, now) - max(red_since, start)).total_seconds() / 60
             red_since = None
     if red_since is not None:
@@ -254,7 +284,8 @@ def _slowest(path):
     return [{"file": f, "seconds": round(s, 2)} for f, s in top]
 
 
-def _old_prs(gh, now):
+def _open_prs(gh, now):
+    """Open, non-draft PRs with their age in days. One paging loop serves both keys."""
     out, page = [], 1
     while page <= 5:
         batch = gh(f"repos/{REPO}/pulls?state=open&per_page=100&page={page}")
@@ -262,10 +293,25 @@ def _old_prs(gh, now):
             break
         for p in batch:
             age = (now - _t(p["created_at"])).total_seconds() / 86400
-            if age > 2:
-                out.append({"number": p["number"], "title": p["title"], "age_days": round(age, 2)})
+            out.append({"number": p["number"], "title": p["title"], "age": age,
+                        "draft": bool(p.get("draft"))})
         page += 1
+    return out
+
+
+def _old_prs(gh, now):
+    out = [{"number": p["number"], "title": p["title"], "age_days": round(p["age"], 2)}
+           for p in _open_prs(gh, now) if p["age"] > 2]
     return sorted(out, key=lambda p: -p["age_days"])
+
+
+def _built_not_live(gh, now):
+    prs = [p for p in _open_prs(gh, now) if not p["draft"]]
+    over = [{"number": p["number"], "title": p["title"], "age_days": round(p["age"], 2)}
+            for p in prs if p["age"] > 1]
+    over.sort(key=lambda p: -p["age_days"])
+    oldest = round(max((p["age"] for p in prs), default=0.0), 2)
+    return {"open_prs": len(prs), "over_24h": over, "oldest_days": oldest}
 
 
 def collect(gh, days=7, max_runs=200, now=None, durations=None):
@@ -308,6 +354,7 @@ def collect(gh, days=7, max_runs=200, now=None, durations=None):
     batch = None
     try:
         batch = _finished(_fetch_runs(gh, BATCH_WORKFLOW, "&event=push&branch=main", since, max_runs, trunc=trunc))
+        batch = _with_verdicts(gh, batch, errors)
     except Exception as e:
         errors.append(f"batch_main: {e}")
     if batch is not None:
@@ -317,6 +364,7 @@ def collect(gh, days=7, max_runs=200, now=None, durations=None):
 
     guard("slowest_tests", lambda: _slowest(durations or DURATIONS))
     guard("open_prs_older_than_2d", lambda: _old_prs(gh, now))
+    guard("built_not_live", lambda: _built_not_live(gh, now))
     if batch is not None and pr_runs is not None:
         guard("selection_misses", lambda: _selection_misses(gh, batch, pr_runs))
     else:

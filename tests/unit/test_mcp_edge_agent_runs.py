@@ -225,6 +225,38 @@ class TestTheLongPoll:
         assert poll == [(tools.RUN_ROUTE, 17.0, [("wait_s", "7"), ("after", "3")])]
         assert all(t is None for name, t, _ in seen if name != tools.RUN_ROUTE)
 
+    async def test_order_newest_reaches_the_gateway_and_oldest_sends_nothing(
+            self, runs_on, monkeypatch):
+        """SW-125 (FM 11). ``order: newest`` adds ``order=newest`` to the
+        query. ``oldest`` and no order send the query of before."""
+        seen: list[list] = []
+        real = tools.gateway_get
+
+        async def spy(key, lookup, template, *, path_params=None, query=(),
+                      timeout_s=None, session=None):
+            if template == tools.RUN_ROUTE:
+                seen.append(list(query))
+            return await real(key, lookup, template, path_params=path_params,
+                              query=query, timeout_s=timeout_s, session=session)
+
+        monkeypatch.setattr(tools, "gateway_get", spy)
+        for order in ("newest", "oldest", None):
+            args = {"run_id": RUN, "after": 3}
+            if order is not None:
+                args["order"] = order
+            _structured(await _tool("get_agent_run", args))
+        assert seen == [
+            [("wait_s", "0"), ("after", "3"), ("order", "newest")],
+            [("wait_s", "0"), ("after", "3")],
+            [("wait_s", "0"), ("after", "3")],
+        ]
+
+    async def test_an_unknown_order_is_an_input_error(self, runs_on):
+        result = await _tool("get_agent_run", {"run_id": RUN, "order": "sideways"})
+        assert result["isError"] is True, result
+        assert "order" in _text(result)
+        assert runs_on.gateway.requests == []
+
     async def test_a_wait_over_20_is_an_input_error(self, runs_on):
         result = await _tool("get_agent_run", {"run_id": RUN, "wait_seconds": 21})
         assert _text(result) == "The input 'wait_seconds' must be at most 20."
@@ -291,6 +323,97 @@ class TestTheLinkOfAnAsk:
                 "external_link": bad})
             assert refused["isError"] is True
         assert len(runs_on.gateway.requests) == before
+
+
+class TestTheHostOfAnAsk:
+    """Task 4594 (MCP-HOST). ``ask_on_task`` sends ``agent_label``, ``host``,
+    ``host_kind`` and ``model`` to the start of the run, and never ``role``."""
+
+    async def test_the_place_goes_to_the_start_and_role_does_not(self, runs_on):
+        await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Which?", "idempotency_key": "k-host",
+            "agent_label": "lane-A", "host": "VJ laptop", "host_kind": "computer",
+            "model": "Sonnet 5.5"})
+        starts = [r for r in runs_on.gateway.writes() if r.path.endswith("/agent-runs")]
+        sent = json.loads(starts[0].body)
+        assert {k: sent[k] for k in ("agent_label", "host", "host_kind", "model")} == {
+            "agent_label": "lane-A", "host": "VJ laptop", "host_kind": "computer",
+            "model": "Sonnet 5.5"}
+        assert "role" not in sent
+        refused = await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Which?", "idempotency_key": "k-role",
+            "role": "builder"})
+        assert refused["isError"] is True
+
+
+class TestTheForOfAnAsk:
+    """AP-16 (``waiting_on_me.md`` §4.5, D239). ``ask_on_task`` takes ``for``,
+    the person that the question is for. The edge sends it with the question
+    only, and with no ``for`` the body of the question is as it was.
+
+    Mutations (R7), each red here: drop ``ASK_FOR_INPUT`` from the names that
+    ``_ask_on_task`` copies (``test_for_goes_with_the_question_only``). Drop
+    the code from ``ACTIVITY_TEXTS`` (``test_a_refused_for_gets_its_own_text``).
+    """
+
+    def _answers(self, fake: Any, status: int = 201, body: Any = None) -> None:
+        fake.gateway.answers[("POST", f"/projects/tasks/{TASK}/agent-runs")] = (
+            201, {"run": _run_row()})
+        fake.gateway.answers[("POST", f"/projects/agent-runs/{RUN}/activities")] = (
+            status, body if body is not None else {
+                "activity": {**_ACTIVITY_ROW, "type": "elicitation",
+                             "content": {"body": "Merge it?", "for": "owner@x.test"}},
+                "created": True, "run": _run_row(status="awaiting", state="awaiting")})
+
+    async def test_for_goes_with_the_question_only(self, runs_on):
+        self._answers(runs_on)
+        result = await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Merge it?", "idempotency_key": "k-for",
+            "for": "Owner@x.test"})
+        assert result["isError"] is False, result
+        start, question = runs_on.gateway.writes()
+        assert "for" not in json.loads(start.body)
+        assert json.loads(question.body) == {
+            "type": "elicitation", "body": "Merge it?", "idempotency_key": "k-for",
+            "for": "Owner@x.test"}
+
+    async def test_with_no_for_the_question_is_as_it_was(self, runs_on):
+        self._answers(runs_on)
+        result = await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Merge it?", "idempotency_key": "k-none"})
+        assert result["isError"] is False, result
+        _start, question = runs_on.gateway.writes()
+        assert json.loads(question.body) == {
+            "type": "elicitation", "body": "Merge it?", "idempotency_key": "k-none"}
+
+    async def test_a_refused_for_gets_its_own_text(self, runs_on):
+        """The gateway wrote no question, so the call releases the run that it
+        started (CIV-14b fix round 2). The text of the gateway never leaves."""
+        self._answers(runs_on, 422, {"detail": {
+            "error": "ask_for_refused", "message": "secret member list"}})
+        result = await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Merge it?", "idempotency_key": "k-bad",
+            "for": "nobody@x.test"})
+        assert _text(result) == tools.TEXT_ASK_FOR_REFUSED
+        assert "secret" not in _text(result)
+        assert any(r.path == f"/projects/agent-runs/{RUN}/release"
+                   for r in runs_on.gateway.writes())
+
+    async def test_a_short_for_is_refused_before_any_request(self, runs_on):
+        result = await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Merge it?", "idempotency_key": "k-short",
+            "for": "ab"})
+        assert result["isError"] is True
+        assert runs_on.gateway.requests == []
+
+    def test_the_description_says_when_to_set_for(self):
+        text = " ".join(tools.TOOLS["ask_on_task"].describe()["description"].split())
+        assert ("When the decision belongs to another person, such as the owner for a"
+                " merge approval, a flip or money, or a reviewer for a review, set for"
+                " to that person's email.") in text
+        schema = tools.ASK_ON_TASK.input_schema
+        assert "for" in schema["properties"] and "for" not in schema["required"]
+        assert tools.ACTIVITY_TEXTS["ask_for_refused"] == tools.TEXT_ASK_FOR_REFUSED
 
 
 class TestTheDescriptions:

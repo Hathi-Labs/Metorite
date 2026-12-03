@@ -78,13 +78,14 @@ async def run_workflow(
                     text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
                 )
             ).fetchall()
-            from gateway.routes.workflows.catalog import known_agent_names
+            from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
 
             try:
                 serialized = compile_graph(
                     parse_jsonb(row.graph, {"nodes": [], "edges": []}),
                     known_modules={str(m.id) for m in ready_modules},
                     known_agents=known_agent_names(),
+                    retired_agents=retired_agent_names(),
                 )
             except GraphValidationError as exc:
                 raise HTTPException(
@@ -151,6 +152,9 @@ async def run_workflow(
             variables=variables,
             started_by=_uid(user),
             organization_id=org,
+            # STU-J3c-1: a Test of the draft is never stopped by a disable, so
+            # an author can test a fix of a disabled workflow before the enable.
+            test_run=body.draft,
         )
     except RunRejected as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc

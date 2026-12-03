@@ -58,3 +58,49 @@ carries purple, and the accent keeps these values:
 On the landing page, the CSS rule `.logo-mark path` sets the header comet to
 black. A `prefers-color-scheme: dark` rule sets it to white. So one inline mark
 serves both themes.
+
+## Another brand: the brand layer slots (AROH-3d, task 4568)
+
+A build with `BRAND=aroh` keeps the Metorite files above. It swaps three
+things through three slots. Each slot leaves a Metorite build unchanged.
+
+| Slot | Where the brand puts it | What reads it |
+|---|---|---|
+| Logo and mark | The masters go in this folder, as `aroh-logo.svg` (for light surfaces) and `aroh-logo-dark.svg` (for dark surfaces). | `components/ProductMark.tsx` draws the mark of the build. Every surface that shows our mark goes through it. |
+| Tab and home-screen icons | `workbench/control_plane/public/brand/<key>/`, with the Metorite names: `favicon.ico`, `icon.svg`, `apple-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` and the four `favicon-needs` and `favicon-reply` dot icons. | `next.config.ts` adds a `beforeFiles` rewrite from the Metorite path to each brand file that exists at build time. `src/lib/brandIcons.ts` holds the list. |
+| Accent | The brand block between the `BRAND-LAYER-START` and `BRAND-LAYER-END` markers of each `globals.css` (the control plane and the operator console). | `layout.tsx` sets `data-brand` on `<html>` only for a brand that is not Metorite. |
+
+Rules for the slots:
+
+- A brand changes the accent and nothing else. It adds no surface colour, no
+  gradient and no font.
+- A brand colour appears only in the brand blocks.
+  `workbench/control_plane/src/lib/brandLayer.test.ts` fails on any other copy.
+- A member's accent still wins over the brand accent.
+- A missing brand icon file is not an error. The Metorite file serves in its
+  place.
+- A change to the icon files or to `BRAND` needs a new `next build`.
+
+## The Aroh files (AROH-3e, task 4689)
+
+The source is the repo `Dewin-Solutions/aroh-web` at `cbb796d`. Its
+`brand/figure/aroh-figure-solid.svg` is the mark, and its
+`brand/palette/tokens.json` holds the colours.
+
+| File | Use |
+|---|---|
+| `aroh-logo.svg` | The figure, in Evergreen (`#1f6e4b`), for **light** surfaces. The mark is never black or near-black (Ishaan, 2026-12-02). |
+| `aroh-logo-dark.svg` | The same path in white, for **dark** surfaces. |
+| `aroh-logo.png` | The raster master (830×1200), rendered from `aroh-logo.svg`. `make_icons.py aroh` reads its alpha. |
+
+- In the app, `components/ArohMark.tsx` draws the figure. `ProductMark`
+  picks it under `BRAND=aroh`. The figure is portrait, so its viewBox pads it
+  to a square.
+- `uv run --with pillow python brand/make_icons.py aroh` writes the ten icon
+  files into `workbench/control_plane/public/brand/aroh/`. Each raster icon is
+  a white figure on an Evergreen (`#1f6e4b`) tile, so it reads on a light and
+  a dark tab strip. The three SVG icons follow the colour mode.
+- The accent in the brand blocks is Living Leaf `#19b036` in dark mode and
+  Evergreen `#1f6e4b` in light mode.
+- The operator console draws the figure in its text colour in place of the
+  letter tile (`operator_console/src/app/ProductMark.tsx`).

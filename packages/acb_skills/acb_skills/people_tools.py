@@ -1,8 +1,9 @@
-"""The chat tools of the ``people`` pack (P-5b-1, Metorite task 3114).
+"""The chat tools of the ``people`` pack (P-5b-1, task 3114. P-5b-5, task 3946).
 
 Spec: ``project-docs/specs/chat_parity.md`` section 6.4 (the P-5b slices) and
 ``project-docs/specs/people_center_app.md`` sections 6.5 and 6.8. Four reads
-let a member do from the chat what the People app and the Reach preview show:
+and one send let a member do from the chat what the People app and the Reach
+section of My Profile do:
 
 * :func:`people_directory` reads the directory (``GET /people/``), with the
   filters of the page.
@@ -11,6 +12,8 @@ let a member do from the chat what the People app and the Reach preview show:
   (``GET /people/me/work``) or of one person (``GET /people/{id}/work``).
 * :func:`reach_preview` reads what Reach would send the member now
   (``GET /reach/status``, then ``GET /reach/preview``).
+* :func:`reach_send_brief` sends the member's own brief to the member's own
+  WhatsApp now (``POST /reach/brief``), after one card each time (OD7 A).
 
 **The server decides each tier (D-PC-10).** Each tool calls the gateway over
 HTTP as the member of the run: the internal bearer and ``X-User-Email`` from
@@ -42,6 +45,41 @@ other stored key stays. No tool sends ``email``, ``status``,
 ``manager_id`` or ``employee_id`` (D-PC-2): the body holds only the keys of
 :data:`SELF_PROFILE_FIELDS`.
 
+**The company work schedule (P-5b-4, task 3945).** :func:`set_work_schedule`
+is not a self write. It edits the work schedule of the company
+(``PUT /people/schedule``), which is the org policy and not the record of a
+person. It reads ``GET /auth/me`` first, so a member without
+``admin:members:manage`` gets plain words and no card. It then asks the route
+for a ``dry_run``, and ONE card shows the impact that the server computed: who
+moves, and the hours of the week before and after. Only ``approved`` sends,
+and it sends ONE request. The tool reads the schedule and the impact again
+after the answer, and it sends nothing when one of them moved while the card
+was open. It refuses a field that the route does not know, a value that the
+route would repair, and a text that the card cannot show. ``changes={}`` reads
+the schedule of now, and it writes nothing.
+
+**One send (P-5b-5, Metorite task 3946, owner answer OD7 A).** No tool sends
+``email``. The one send is :func:`reach_send_brief`:
+
+* It takes no argument, so it names no person and no text. The member is the
+  VERIFIED member of the run (``home_tools._member``), never the memory id.
+  A shared room, a run with no verified member, and a run with no card
+  channel get plain words, and no request goes out.
+* It reads ``GET /reach/status`` first. Reach off, or no WhatsApp link, gives
+  plain words and no card. ``GET /reach/preview`` then gives ``window_open``,
+  so the card says if the brief goes as free text or as the paid template.
+* Each call shows ONE card. Only ``approved`` sends ``POST /reach/brief``,
+  with no body, once. A timeout or a lost connection after the request says
+  that the brief may have gone, and the tool never tries again.
+* A card that said free text reads ``GET /reach/preview`` again after
+  ``approved`` and before the POST. A window that closed while the card
+  waited, or a read that fails, sends nothing: the send would now be the paid
+  template that the card did not show. A card that said the paid template
+  does not read again, because an open window only makes the send cheaper.
+* Each answer that sends nothing says so in words (:func:`_not_sent`).
+* It says ``open_world=True`` and is NOT on ``egress.HELD_CARD_WRITE_TOOLS``.
+  So a chat that read outside mail holds it off (``egress.is_held_chat_off``).
+
 **Text of other people is data.** A name, a title, a note and the text of a
 Reach brief are the text of other people. Each result puts that text in ONE
 ``UntrustedFrame`` block, and each value is one line. The brief of Reach can
@@ -69,11 +107,13 @@ from datetime import date
 from typing import Any, Literal
 
 import httpx
+from acb_common.brand import branded
 from acb_common.card_body import CardWontFit, card_body, one_line
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.hidden_text import body_hidden_problem, hidden_problem, strip_hidden
+from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import annotate
 
 __all__ = [
@@ -85,9 +125,11 @@ __all__ = [
     "people_me",
     "people_work",
     "reach_preview",
+    "reach_send_brief",
     "remove_my_absence",
     "set_my_credentials",
     "set_my_skills",
+    "set_work_schedule",
     "update_my_profile",
 ]
 
@@ -105,9 +147,19 @@ MY_ROW_PATH = "/people/me"
 MY_SKILLS_PATH = "/people/me/skills"
 MY_CREDENTIALS_PATH = "/people/me/credentials"
 MY_ABSENCES_PATH = "/people/me/absences"
+#: The work schedule of the company: read and replace (``schedule.py``).
+SCHEDULE_PATH = "/people/schedule"
+#: The read of the member's own resolved rights (``routes/admin/me.py``).
+AUTH_ME_PATH = "/auth/me"
+#: The right of ``PUT /people/schedule`` (``PEOPLE_WRITE_PERMISSION``).
+MANAGE_RIGHT = "admin:members:manage"
 #: The two reads of Reach (``gateway/reach/routes.py``).
 REACH_STATUS_PATH = "/reach/status"
 REACH_PREVIEW_PATH = "/reach/preview"
+#: The one send of Reach: the member's own brief, now (P-5b-5).
+REACH_BRIEF_PATH = "/reach/brief"
+#: The wait of the one send. The route reads My Day and then calls WhatsApp.
+SEND_TIMEOUT_S = 30.0
 
 #: The rows of one page, by default and at most.
 DEFAULT_ROWS = 25
@@ -124,6 +176,18 @@ MAX_DEPTH = 4
 MAX_FILTER_CHARS = 200
 #: The longest reason of a route that a result passes on.
 MAX_DETAIL_CHARS = 300
+#: The fields of the company work schedule (``gateway.work_schedule``
+#: ``DEFAULT_POLICY``). The route drops each other key with no word, so the tool
+#: refuses it. Fence: ``test_the_schedule_keys_are_the_keys_of_the_route``.
+SCHEDULE_KEYS = ("working_days", "hours_per_day", "start", "end", "week_start",
+                 "default_timezone", "shifts", "holidays")
+#: The fields that a change replaces as a whole list, and the card names each
+#: entry that the change adds or removes.
+SCHEDULE_LISTS = ("shifts", "holidays")
+#: The longest JSON of one change.
+MAX_CHANGE_CHARS = 3000
+#: The most people that the card names as an example. The route gives ten.
+MAX_CARD_EXAMPLES = 10
 
 # ── The self writes (P-5b-2, task 3943) ─────────────────────────────────────
 
@@ -255,8 +319,94 @@ _W_CARD_NOTE = "Your own People record. The email address never changes here."
 _W_PRIVATE = ("Phone, emergency contact and birthday are private. Only you and an admin with "
               "the right admin:members:manage see them.")
 
+# ── The words of the send (P-5b-5) ──────────────────────────────────────────
+
+_NO_VERIFIED = ("This run has no verified member, so the brief cannot go to WhatsApp. "
+                "Nothing was sent.")
+_SEND_NO_CARD = (branded("This chat cannot show a card, so your brief was not sent. Use Send my "
+                 "brief now in My Profile, or ask here in the Metorite web app."))
+_NOT_LINKED = ("Your WhatsApp is not linked yet, so nothing was sent. Link it in My "
+               "Profile, then ask again.")
+_DAY_UNREAD = (branded("Metorite could not read your day in full, so nothing was sent. Ask again "
+               "in a minute."))
+_SEND_UNREACHED = ("The Reach route could not be reached, so your brief was not sent. Ask "
+                   "again later.")
+_MAY_HAVE_GONE = ("The send did not answer in time, so your brief may have gone. Check "
+                  "WhatsApp before you ask again.")
+_NOT_SENT_ACT = "Your brief was not sent."
+_WONT_FIT_SEND = "The card of the send does not fit, so your brief was not sent."
+_WINDOW_CLOSED = ("Your WhatsApp window closed while the card waited, so the send now needs "
+                  "the paid template. Nothing was sent. Ask again to see the new card.")
+_WINDOW_UNREAD = (branded("Metorite could not read your WhatsApp window again after the card, so "
+                  "nothing was sent. Ask again to see a new card."))
+#: The words that already say that the brief did not go.
+_SAYS_UNSENT = ("nothing was sent", "was not sent")
+_UNSENT = "Nothing was sent."
+
+#: The card of the send. The text says where the brief goes, and how.
+SEND_CARD_TITLE = "Send your brief to your WhatsApp now?"
+SEND_CARD_DETAIL = "Reach sends your brief of today to your own WhatsApp."
+SEND_CARD_NOTE = "Reach sends your brief of today to your own WhatsApp, and to no other person."
+SEND_CARD_TO = "To: your own WhatsApp, the number that is linked in My Profile."
+SEND_CARD_OPEN = "As: free text. Your WhatsApp window is open."
+SEND_CARD_CLOSED = ("As: the paid WhatsApp brief template, because your 24-hour window is "
+                    "closed. If no template is set, nothing goes.")
+SEND_CARD_ONCE = branded("Metorite writes the brief when it sends. It sends once, and never again by itself.")
+
+#: The words of each ``{state, reason}`` of ``POST /reach/brief``
+#: (``gateway/reach/routes.py`` ``result_body``, ``gateway/reach/whatsapp.py``
+#: ``deliver``). A pair that is not here gets :data:`_SEND_UNKNOWN`.
+SEND_RESULTS: dict[tuple[str, str | None], str] = {
+    ("sent", None): "Sent. Check your WhatsApp.",
+    ("skipped", "nothing_to_say"): "Nothing needs you right now, so Reach sent nothing.",
+    ("skipped", "already_sent"): ("Reach already sent your brief this minute. Check your "
+                                  "WhatsApp."),
+    ("skipped", "read_incomplete"): _DAY_UNREAD,
+    ("skipped", "window_closed"): (branded("Your WhatsApp window is closed, and no brief template is "
+                                   "set, so nothing was sent. Send any message to Metorite on "
+                                   "WhatsApp, then ask again.")),
+    ("skipped", "no_link"): _NOT_LINKED,
+    ("skipped", "channel_off"): ("The WhatsApp channel is off for your organization, so "
+                                 "nothing was sent."),
+    ("skipped", "no_credentials"): (branded("The WhatsApp channel of Metorite is not set up, so "
+                                    "nothing was sent.")),
+    ("failed", "read_failed"): ("Reach could not read your WhatsApp link, so nothing was "
+                                "sent. Ask again later."),
+    ("failed", "send_retry"): ("WhatsApp did not take the message, so nothing was sent. Ask "
+                               "again in a few minutes."),
+    ("failed", "send_refused"): ("WhatsApp refused the message, so nothing was sent. An admin "
+                                 "of your organization can check the WhatsApp channel."),
+    ("failed", "send_unsure"): ("WhatsApp did not answer in time, so your brief may have gone. "
+                                "Check WhatsApp before you ask again."),
+}
+_SEND_UNKNOWN = ("Reach gave an answer that this tool cannot read, so your brief may have "
+                 "gone. Check WhatsApp before you ask again.")
+
 
 # ── The gateway, as the member (the idiom of ``org_admin_tools``) ───────────
+
+
+_BAD_CHANGES = ("changes is an object with the fields of the work schedule to change. "
+                "The fields are: {keys}. Nothing was saved.")
+_BAD_CHANGE_TEXT = ("A text in changes holds « or », a new line or a run of spaces, and the "
+                    "card cannot show it as it is sent. Nothing was saved.")
+_NOT_AS_SENT = ("The server would not store {key} as you sent it. It would store {stored}. "
+                "Nothing was saved. Send the value in the form that the server stores.")
+_SCHEDULE_MOVED = ("The work schedule changed while the card waited. Nothing was saved. "
+                   "Ask again.")
+_SCHEDULE_MAYBE = ("The change of the work schedule may have been saved. Read the work "
+                   "schedule again before you try again.")
+_NO_MANAGE = ("You do not hold the right to change the work schedule of your organization "
+              "(admin:members:manage), so no card shows and nothing was saved. Ask an admin "
+              "who holds that right.")
+_RIGHTS_UNREAD = "Your rights could not be read, so nothing was saved. Try again."
+_SCHEDULE_UNREAD = "The work schedule could not be read, so nothing was saved. Try again."
+_SAME_SCHEDULE = "The work schedule is as you ask already. Nothing was saved."
+_SCHEDULE_CHANGED = ("The impact of this change moved while the card waited. Nothing was "
+                     "saved. Ask again, to see the new impact.")
+_SCHEDULE_NOTE = ("Approve to replace the work schedule of the whole company. Every "
+                  "contracted hours figure and load bar moves at once. Reject to leave the "
+                  "schedule as it is.")
 
 
 def _gateway_url() -> str:
@@ -294,21 +444,53 @@ def _headers() -> dict[str, str]:
     user = _current_user_email()
     if not user:
         raise _Refused(_NO_MEMBER)
-    if "@" not in user:
+    if run_member_address(user) is None:
         raise _Refused(_SHARED_ROOM)
     return {**internal_auth_headers(), "X-User-Email": user}
 
 
-async def _get(path: str, params: dict[str, Any] | None = None) -> _Reply:
+def _as_member(member: str) -> dict[str, str]:
+    """The bearer and *member*, the verified member of the run, and nothing else."""
+    return {**internal_auth_headers(), "X-User-Email": member}
+
+
+async def _get(path: str, params: dict[str, Any] | None = None, *,
+               member: str | None = None) -> _Reply:
     """One GET as the member. Raise :class:`_Refused` with a sentence when the
-    member is missing or the network fails."""
-    headers = _headers()
+    member is missing or the network fails. *member* is the verified member of
+    the run, for the send. None reads the member of the run binding."""
+    headers = _headers() if member is None else _as_member(member)
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.request(
                 "GET", f"{_gateway_url()}{path}", headers=headers, params=params or None)
     except httpx.HTTPError as exc:
         raise _Refused(_UNREACHED.format(kind=type(exc).__name__)) from None
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    return _Reply(resp.status_code, data)
+
+
+class _MayHaveGone(Exception):
+    """The send left, and no answer came back. The brief may have gone."""
+
+
+async def _post(path: str, member: str) -> _Reply:
+    """ONE POST as *member*, with no body. Never a second try.
+
+    A connection that never opened raises :class:`_Refused`: the request did
+    not leave, so nothing went. Any other fault of the request, a timeout too,
+    raises :class:`_MayHaveGone`, because the server may have sent."""
+    headers = _as_member(member)
+    try:
+        async with httpx.AsyncClient(timeout=SEND_TIMEOUT_S) as client:
+            resp = await client.request("POST", f"{_gateway_url()}{path}", headers=headers)
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        raise _Refused(_SEND_UNREACHED) from None
+    except httpx.HTTPError:
+        raise _MayHaveGone from None
     try:
         data = resp.json()
     except Exception:
@@ -574,6 +756,196 @@ async def reach_preview() -> dict[str, Any]:
     }
 
 
+# ── The send of the brief (P-5b-5, task 3946, OD7 A) ────────────────────────
+
+
+def _run_member() -> str:
+    """The verified member of this run, or ``""``. The one rule is
+    ``home_tools._member``: ``member_verified`` is ``"1"``, the member holds
+    an address, and the member of the artifact context is the same. Never the
+    memory id, which a shared room binds to ``room:<thread>``."""
+    from acb_skills.home_tools import _member
+
+    return _member()
+
+
+def _sender() -> tuple[str, str | None]:
+    """``(member, None)`` for the send, or ``("", the refusal)``. A shared
+    room and a run with no verified member get their own sentence.
+
+    A shared room binds the memory id ``room:<thread>``, and the thread id is
+    the client's chosen chat id, so ``room:team@x`` is a real id. The one test
+    is ``memory_tools.run_member_address`` (task 4017). An empty memory id
+    falls to the verified member, as before."""
+    memory = _current_user_email()
+    if memory and run_member_address(memory) is None:
+        return "", _SHARED_ROOM
+    member = _run_member()
+    if not member:
+        return "", _NO_VERIFIED
+    return member, None
+
+
+def _say_unsent(message: str) -> str:
+    """*message*, with "Nothing was sent." added when it does not say so yet.
+    A read of a People route says "Nothing was read", which is not enough
+    for a send (task 3946, verifier)."""
+    if any(words in message.lower() for words in _SAYS_UNSENT):
+        return message
+    return f"{message} {_UNSENT}" if message else _UNSENT
+
+
+def _not_sent(message: str, **extra: Any) -> dict[str, Any]:
+    """The answer of a send that sent nothing. Its words always say so."""
+    return _refusal(_say_unsent(message), sent=False, **extra)
+
+
+def _fail_unsent(reply: _Reply) -> dict[str, Any]:
+    """:func:`_fail` for the send: the same words, then "Nothing was sent."."""
+    said = _fail(reply)
+    return _not_sent(str(said.get("error") or ""),
+                     **{k: v for k, v in said.items() if k not in ("ok", "error")})
+
+
+async def _send_window(member: str) -> tuple[bool, dict[str, Any] | None]:
+    """``(window_open, None)`` when the send may show its card, or
+    ``(False, the answer)`` when it may not. It reads ``GET /reach/status``
+    first: Reach off, or no link, stops here with no preview read. Then
+    ``GET /reach/preview`` gives ``window_open``, which the status lacks.
+    Raise :class:`_Refused` when the network fails."""
+    status = await _get(REACH_STATUS_PATH, member=member)
+    state = status.data if isinstance(status.data, dict) else None
+    if status.status == 404 or (status.ok and state is not None
+                                and state.get("available") is not True):
+        return False, _not_sent(_REACH_OFF)
+    if not status.ok:
+        return False, _fail_unsent(status)
+    if state is None:
+        return False, _not_sent(_SHAPE)
+    if state.get("linked") is not True:
+        return False, _not_sent(_NOT_LINKED)
+    preview = await _get(REACH_PREVIEW_PATH, member=member)
+    if preview.status == 404:
+        return False, _not_sent(_REACH_OFF)
+    if preview.status == 503:
+        return False, _not_sent(_DAY_UNREAD, status=503)
+    if not preview.ok:
+        return False, _fail_unsent(preview)
+    data = preview.data if isinstance(preview.data, dict) else None
+    if data is None or not isinstance(data.get("window_open"), bool):
+        return False, _not_sent(_SHAPE)
+    if data.get("linked") is not True:
+        return False, _not_sent(_NOT_LINKED)
+    return data["window_open"], None
+
+
+async def _window_moved(member: str) -> dict[str, Any] | None:
+    """The answer when a free-text card no longer holds, or None when the POST
+    may go. It reads ``GET /reach/preview`` again, after ``approved``.
+
+    ``gateway/reach/whatsapp.py`` ``deliver`` reads the window again when it
+    sends. A card can wait up to an hour, so a window that closed in that time
+    makes the send the paid template, which the card did not show. A window
+    that is closed now, or a read that fails, sends nothing (reviewer P2)."""
+    try:
+        reply = await _get(REACH_PREVIEW_PATH, member=member)
+    except _Refused:
+        return _not_sent(_WINDOW_UNREAD)
+    data = reply.data if reply.ok and isinstance(reply.data, dict) else None
+    if data is None or not isinstance(data.get("window_open"), bool):
+        return _not_sent(_WINDOW_UNREAD)
+    if data["window_open"] is not True:
+        return _not_sent(_WINDOW_CLOSED)
+    return None
+
+
+def _send_card(window_open: bool) -> str:
+    """The text of the card. Raise :class:`_Refused` when it does not fit."""
+    rows = [("to", SEND_CARD_TO),
+            ("as", SEND_CARD_OPEN if window_open else SEND_CARD_CLOSED),
+            ("once", SEND_CARD_ONCE)]
+    try:
+        return str(card_body(SEND_CARD_NOTE, rows))
+    except CardWontFit:
+        raise _Refused(_WONT_FIT_SEND) from None
+
+
+async def _decide_send(context: str, member: str) -> str:
+    """Show ONE card, bound to *member*, and wait. The decision is
+    ``approved``, ``revised`` (the member wrote in the chat), ``stopped`` or
+    ``no_card``. The shape of ``org_admin_tools._decide``."""
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        SEND_CARD_TITLE, SEND_CARD_DETAIL, context, non_interactive_default="deny",
+        close_on_steer=True, responder=member, fenced=True)
+    if answer is True:
+        return "approved"
+    if answer is ask_tools.REVISED:
+        return "revised"
+    if not ask_tools.confirmation_channel_open():
+        return "no_card"
+    return "stopped"
+
+
+def _send_result(reply: _Reply) -> dict[str, Any]:
+    """The answer of ``POST /reach/brief`` in one plain sentence."""
+    if reply.status == 404:
+        return _not_sent(_REACH_OFF, status=404)
+    if reply.status >= 500:
+        return _refusal(_MAY_HAVE_GONE, sent=None, status=reply.status)
+    if not reply.ok:
+        return _fail_unsent(reply)
+    data = reply.data if isinstance(reply.data, dict) else {}
+    state, reason = data.get("state"), data.get("reason")
+    if not isinstance(state, str) or not (reason is None or isinstance(reason, str)):
+        return _refusal(_SEND_UNKNOWN, sent=None)
+    said = SEND_RESULTS.get((state, reason))
+    if said is None:
+        return _refusal(_SEND_UNKNOWN, sent=None, state=_line(state, 40),
+                        reason=_line(reason, 40) if reason else None)
+    if state == "sent":
+        return {"ok": True, "sent": True, "state": state, "reason": None, "answer": said}
+    gone = None if (state, reason) == ("failed", "send_unsure") else False
+    return {"ok": state == "skipped" and reason in ("nothing_to_say", "already_sent"),
+            "sent": gone, "state": state, "reason": reason, "answer": said}
+
+
+@annotate(read_only=False, destructive=False, idempotent=False, open_world=True)
+async def reach_send_brief() -> dict[str, Any]:
+    """Send your own brief of today to your own WhatsApp now. It shows one card first, each time, and names no person and no text."""
+    from acb_skills import ask_tools
+
+    member, refusal = _sender()
+    if refusal is not None:
+        return _not_sent(refusal)
+    if not ask_tools.confirmation_channel_open():
+        return _not_sent(_SEND_NO_CARD, decision="no_card")
+    try:
+        window, stop = await _send_window(member)
+        if stop is not None:
+            return stop
+        context = _send_card(window)
+    except _Refused as exc:
+        return _not_sent(str(exc))
+    decision = await _decide_send(context, member)
+    if decision == "no_card":
+        return _not_sent(_SEND_NO_CARD, decision=decision)
+    if decision != "approved":
+        return _not_sent(ask_tools.card_not_done_text(_NOT_SENT_ACT), decision=decision)
+    if window:
+        moved = await _window_moved(member)
+        if moved is not None:
+            return {**moved, "decision": decision}
+    try:
+        reply = await _post(REACH_BRIEF_PATH, member)
+    except _Refused as exc:
+        return _not_sent(str(exc), decision=decision)
+    except _MayHaveGone:
+        return _refusal(_MAY_HAVE_GONE, sent=None, decision=decision)
+    return {**_send_result(reply), "decision": decision}
+
+
 # ── The self writes (P-5b-2, task 3943, owner answer OD1 B) ─────────────────
 
 
@@ -598,7 +970,7 @@ def _member_headers() -> dict[str, str]:
     user = _current_user_email()
     if not user:
         raise _Refused(_W_NO_MEMBER)
-    if "@" not in user:
+    if run_member_address(user) is None:
         raise _Refused(_W_SHARED)
     return {**internal_auth_headers(), "X-User-Email": user}
 
@@ -1287,9 +1659,198 @@ async def remove_my_absence(absence_id: str) -> dict[str, Any]:
             "note": "The absence is removed."}
 
 
+# ── The work schedule of the company (P-5b-4, task 3945) ────────────────────
+
+
+def _texts(value: Any) -> list[str]:
+    """Each string of *value*, keys too, at any depth."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [t for k, v in value.items() for t in (*_texts(k), *_texts(v))]
+    if isinstance(value, list):
+        return [t for v in value for t in _texts(v)]
+    return []
+
+
+def _change_text_problem(wanted: dict[str, Any]) -> str | None:
+    """The refusal of a text that the card cannot show as it is sent."""
+    problem = body_hidden_problem(wanted)
+    if problem is not None:
+        return f"{problem} Nothing was saved."
+    if any("«" in t or "»" in t or one_line(t) != t for t in _texts(wanted)):
+        return _BAD_CHANGE_TEXT
+    return None
+
+
+def _changes_arg(raw: Any) -> dict[str, Any] | None:
+    """The change as an object of known fields (:data:`SCHEDULE_KEYS`), or
+    None. An empty object asks for the schedule of now. A JSON text of an
+    object is read too."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, dict) or any(k not in SCHEDULE_KEYS for k in raw):
+        return None
+    if len(json.dumps(raw, ensure_ascii=False, default=str)) > MAX_CHANGE_CHARS:
+        return None
+    return raw
+
+
+async def _dry_run(policy: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``(the policy as the route reads it, its impact)``. It writes nothing."""
+    reply = await _send("PUT", SCHEDULE_PATH, {"policy": policy, "dry_run": True})
+    if not reply.ok:
+        raise _RouteRefused(_write_fail(reply))
+    data = reply.data if isinstance(reply.data, dict) else {}
+    read, impact = data.get("policy"), data.get("impact")
+    if not isinstance(read, dict) or not isinstance(impact, dict) \
+            or not all(type(impact.get(k)) is int for k in ("changed", "unchanged")):
+        raise _Refused(_W_SHAPE)
+    return read, impact
+
+
+def _not_as_sent(wanted: dict[str, Any], read: dict[str, Any]) -> str | None:
+    """The refusal when the route reads a field of the change as another value:
+    it drops or repairs a value with no word (``normalise_policy``). The days
+    of the week come back sorted, each once, and that is the same value."""
+    for key, value in wanted.items():
+        sent = value
+        if key == "working_days" and isinstance(value, list) \
+                and all(type(d) is int for d in value):
+            sent = sorted(set(value))
+        if read.get(key) != sent:
+            return _NOT_AS_SENT.format(key=key, stored=_old(read.get(key)))
+    return None
+
+
+def _field_rows(key: str, old: Any, new: Any) -> list[tuple[str, str]]:
+    """The card rows of one field that moves. A list shows each entry that the
+    change removes or adds, never cut: a card that cannot hold them all does
+    not show, and nothing is sent."""
+    if key in SCHEDULE_LISTS and isinstance(old, list) and isinstance(new, list):
+        gone = [v for v in old if v not in new]
+        added = [v for v in new if v not in old]
+        rows = [(f"{key}-count", f"{key}: {len(old)} now, {len(new)} after.")]
+        rows += [(f"{key}-gone{i}", f"{key} REMOVED: {_shown(v)}") for i, v in enumerate(gone)]
+        rows += [(f"{key}-added{i}", f"{key} added: {_shown(v)}") for i, v in enumerate(added)]
+        return rows
+    return [(key, f"{_line(key, 48)}: {_old(old)} to {_shown(new)}")]
+
+
+async def _schedule_moved(now: dict[str, Any], asked: dict[str, Any],
+                          policy: dict[str, Any], impact: dict[str, Any]) -> str | None:
+    """The refusal when the schedule, or the impact of the change, moved while
+    the card waited, else None. The route replaces the whole policy, so a write
+    over a change of another admin would undo it."""
+    latest = await _send("GET", SCHEDULE_PATH)
+    if not latest.ok or not isinstance(latest.data, dict) or latest.data.get("policy") != now:
+        return _SCHEDULE_MOVED
+    again, again_impact = await _dry_run(asked)
+    if _impact_snap(again, again_impact) != _impact_snap(policy, impact):
+        return _SCHEDULE_CHANGED
+    return None
+
+
+def _hours(value: Any) -> str:
+    return f"{value:g}" if type(value) in (int, float) else "unknown"
+
+
+def _impact_snap(policy: dict[str, Any], impact: dict[str, Any]) -> str:
+    """What the card must still match when the member answers."""
+    return json.dumps([policy, impact], sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _schedule_rows(now: dict[str, Any], policy: dict[str, Any],
+                   impact: dict[str, Any]) -> list[tuple[str, str]]:
+    """The rows of the card: each field that moves, then the impact."""
+    rows: list[tuple[str, str]] = [
+        row for key in sorted(set(now) | set(policy)) if now.get(key) != policy.get(key)
+        for row in _field_rows(key, now.get(key), policy.get(key))]
+    rows.append(("week", f"Company week: {_hours(impact.get('hours_before'))} hours "
+                         f"to {_hours(impact.get('hours_after'))} hours."))
+    rows.append(("moves", f"People whose hours change: {impact.get('changed')}. People with "
+                          f"no change: {impact.get('unchanged')}."))
+    examples = impact.get("examples")
+    shown = paged(examples if isinstance(examples, list) else [], 0, MAX_CARD_EXAMPLES,
+                  default=MAX_CARD_EXAMPLES, maximum=MAX_CARD_EXAMPLES, noun="examples")
+    for i, ex in enumerate(shown.items):
+        if isinstance(ex, dict):
+            rows.append((f"example{i}",
+                         f"Example: {_shown(_line(ex.get('name') or 'unnamed', 60))} "
+                         f"{_hours(ex.get('before'))} hours to {_hours(ex.get('after'))} hours"))
+    return rows
+
+
+@annotate(read_only=False, idempotent=False, open_world=False)
+async def set_work_schedule(changes: dict[str, Any]) -> dict[str, Any]:
+    """Change the work schedule of your company, after one card that shows who it moves. It needs the admin right to manage members. The fields are working_days (1 Monday to 7 Sunday), hours_per_day, start and end (HH:MM), week_start (1 to 7), default_timezone, shifts and holidays (YYYY-MM-DD). Send only the fields to change. working_days, shifts and holidays REPLACE the whole list: send changes={} first to read the schedule of now, then send the full list."""
+    wanted = _changes_arg(changes)
+    if wanted is None:
+        return _refusal(_BAD_CHANGES.format(keys=", ".join(SCHEDULE_KEYS)))
+    problem = _change_text_problem(wanted)
+    if problem is not None:
+        return _refusal(problem)
+    try:
+        me = await _send("GET", AUTH_ME_PATH)
+        caps = me.data.get("capabilities") if isinstance(me.data, dict) else None
+        if not me.ok or not isinstance(caps, list):
+            return _refusal(_RIGHTS_UNREAD)
+        if MANAGE_RIGHT not in caps:
+            return _refusal(_NO_MANAGE, status=403)
+        current = await _send("GET", SCHEDULE_PATH)
+        if not current.ok:
+            return _write_fail(current)
+        now = current.data.get("policy") if isinstance(current.data, dict) else None
+        if not isinstance(now, dict):
+            return _refusal(_SCHEDULE_UNREAD)
+        if not wanted:
+            block, frame = _block("WORK SCHEDULE", now)
+            return {"ok": True, "schedule": block,
+                    "note": frame.note("The block holds the work schedule of now.")
+                    + " Nothing changed."}
+        # The route replaces the whole policy, so the change goes onto the
+        # policy of now. A field that the member leaves out stays as it is.
+        asked = {**now, **wanted}
+        policy, impact = await _dry_run(asked)
+        problem = _not_as_sent(wanted, policy)
+        if problem is not None:
+            return _refusal(problem)
+        if policy == now:
+            return {"ok": True, "note": _SAME_SCHEDULE}
+        decision = await _decide(
+            "Change the work schedule of the company?", "work schedule", _SCHEDULE_NOTE,
+            _schedule_rows(now, policy, impact))
+        if decision != "approved":
+            return _not_saved(decision)
+        moved = await _schedule_moved(now, asked, policy, impact)
+        if moved is not None:
+            return _refusal(moved, decision=decision)
+        try:
+            sent = await _send("PUT", SCHEDULE_PATH, {"policy": policy, "dry_run": False},
+                               act="change of the work schedule")
+        except _Refused:
+            return _refusal(_SCHEDULE_MAYBE, decision=decision)
+    except _Refused as exc:
+        return _answer(exc)
+    if not sent.ok:
+        return _write_fail(sent, decision=decision)
+    data = sent.data if isinstance(sent.data, dict) else {}
+    saved = data.get("saved") is True
+    return {"ok": saved, "decision": decision, "policy": policy,
+            "people_changed": impact.get("changed"),
+            "hours_before": impact.get("hours_before"),
+            "hours_after": impact.get("hours_after"),
+            "note": ("The work schedule changed." if saved
+                     else "The route saved nothing. Read the schedule again.")}
+
+
 #: The five self writes of P-5b-2 (task 3943).
 PEOPLE_WRITE_TOOLS = (update_my_profile, set_my_skills, set_my_credentials, add_my_absence,
                       remove_my_absence)
 
 #: Each tool of the ``people`` pack, in the order of its skill family.
-PEOPLE_TOOLS = (people_directory, people_me, people_work, reach_preview, *PEOPLE_WRITE_TOOLS)
+PEOPLE_TOOLS = (people_directory, people_me, people_work, reach_preview, *PEOPLE_WRITE_TOOLS,
+                set_work_schedule, reach_send_brief)

@@ -34,6 +34,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
+from acb_common.brand import branded
 from sqlalchemy import text
 
 from whatsapp_ingestion.providers.base import (
@@ -59,7 +60,7 @@ _VOICE_KINDS = frozenset({"voice", "audio"})
 _AUDIO_MIME_PREFIX = "audio/"
 
 #: The fixed text of a declined history import (Meta code 2593109, P11).
-HISTORY_DECLINED_ERROR = (
+HISTORY_DECLINED_ERROR = branded(
     "History sharing is off in the WhatsApp Business app, so Metorite cannot "
     "import older chats. Turn it on in the app, then disconnect this number "
     "and connect it again.")

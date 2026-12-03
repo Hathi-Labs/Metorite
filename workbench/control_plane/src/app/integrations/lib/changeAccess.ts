@@ -26,6 +26,7 @@ import {
 } from "@/lib/accessTree";
 
 import { AgentsError, agentHost, type AgentConnection } from "./agents";
+import { productName } from "@/lib/brand";
 
 export const OFFLINE_ACCESS = "offline_access";
 
@@ -315,9 +316,9 @@ export function saveFailure(status: number, error: string | null): string {
   if (status === 422 && error === "project_not_seen") {
     return "You no longer see a project you picked. Pick again, then save.";
   }
-  if (status === 422) return "Metorite did not accept this change. Check the permissions and projects, then save again.";
-  if (status === 403) return "Metorite refused the change. Reload the page and try again.";
-  if (status === 411 || status === 413) return "The change did not reach Metorite. Reload the page and try again.";
+  if (status === 422) return `${productName()} did not accept this change. Check the permissions and projects, then save again.`;
+  if (status === 403) return `${productName()} refused the change. Reload the page and try again.`;
+  if (status === 411 || status === 413) return `The change did not reach ${productName()}. Reload the page and try again.`;
   return `The change was not saved (${status}). Try again.`;
 }
 

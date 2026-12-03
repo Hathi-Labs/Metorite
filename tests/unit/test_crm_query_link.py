@@ -121,6 +121,90 @@ def test_a_near_fit_takes_a_plural_by_the_hit_rule() -> None:
     assert link_field(fields, "deposit held") == hint("Deposits_Held", step="near", money=True)
 
 
+@pytest.mark.parametrize("word", ["fees", "FEES", "annual fees"])
+def test_a_plural_word_suggests_the_singular_field_and_never_links(word: str) -> None:
+    fields = [F("Fee", "Annual Fee", "currency")]
+    assert link_field(fields, word) == hint("Fee", step="near", money=True)
+
+
+def test_a_short_word_that_ends_in_s_keeps_its_letter() -> None:
+    # "gas" is no plural of "ga": a word of the floor length takes no cut.
+    assert link_field([F("Gate", "Ga", "text")], "gas") == Link()
+
+
+def test_the_term_step_drops_a_field_that_includes_gst() -> None:
+    # SEM-2b: the evidence reaches the candidates, as `decide` reads them.
+    fields = [F("Fee_Net", "Fee", "currency"), F("Fee_Gross", "Fee", "currency")]
+    answers = _answers("Invoices", "fee", "Fee_Gross")
+    evidence = {"Fee_Gross": ("includes_gst",)}
+    without = link_field(fields, "fee", module="Invoices", answers=answers)
+    assert (without.step, without.keys) == ("term", ("Fee_Gross",))
+    dropped = link_field(fields, "fee", module="Invoices", answers=answers, evidence=evidence)
+    assert dropped.step != "term"
+
+
+@pytest.mark.parametrize("word", [
+    "region !", "region !=", "-region", "region-", "region*", "region~", "region <",
+    "region >", "^region", "region =", "region ≠",
+])
+def test_an_operator_never_folds_away(word: str) -> None:
+    assert link_field([F("Circle", "Region", "text")], word).linked is False
+
+
+@pytest.mark.parametrize("word", ["total ip infra", "total-ip-infra", "Total (IP Infra)"])
+def test_a_label_with_a_plus_or_brackets_still_links(word: str) -> None:
+    got = link_field([F("Total_IP_Infra", "Total (IP + Infra)", "currency")], word)
+    assert got.linked and got.keys == ("Total_IP_Infra",)
+
+
+@pytest.mark.parametrize("word", [
+    "Commission 1.2%", "commission 1,2%", "commission 1/2%", "commission 1:2%",
+    "commission 1 2%", "commission 1-2%",
+])
+def test_a_separator_between_two_digits_never_folds_away(word: str) -> None:
+    assert link_field([F("Comm_12", "Commission 12%", "currency")], word).linked is False
+
+
+@pytest.mark.parametrize(("label", "word"), [
+    ("Phase 2.1 Amount", "phase 2.1 amount"),
+    ("Slab 1 5", "slab_1_5"),
+    ("Commission 12%", "commission 12%"),
+])
+def test_a_label_with_the_same_numbers_still_links(label: str, word: str) -> None:
+    assert link_field([F("Fee", label, "currency")], word).linked is True
+
+
+@pytest.mark.parametrize(("label", "word"), [
+    ("Rate 5", "rate .5"),
+    ("Rate 5", "rate ,5"),
+    ("Rate 2%", "rate -2%"),
+    ("Discount 5%", "discount -5%"),
+    ("Discount 5%", "discount \u22125%"),
+    ("Rate 5", "rate (-5)"),
+])
+def test_a_point_or_a_sign_before_a_number_never_folds_away(label: str, word: str) -> None:
+    assert link_field([F("Rate", label, "currency")], word).linked is False
+
+
+def test_a_dash_after_a_letter_is_no_sign() -> None:
+    assert link_field([F("P", "Phase-2 Amount", "currency")], "phase 2 amount").linked
+
+
+@pytest.mark.parametrize(("asked", "word"), [
+    ("gst %", "gst"), ("gst 18%", "gst 18"), ("slab .5", "slab 5"), ("slab -5", "slab 5"),
+    ("slab 1.5", "slab 1-5"), (None, "gst"),
+])
+def test_an_answer_decides_only_the_word_of_its_question(asked: str | None, word: str) -> None:
+    assert not terms.same_term(asked, word)
+
+
+@pytest.mark.parametrize(("asked", "word"), [
+    ("IP billing", "ip billing"), ("ipf billing", "IPF  Billing"), ("gst %", "GST %"),
+])
+def test_the_asked_word_in_another_case_is_the_same_term(asked: str, word: str) -> None:
+    assert terms.same_term(asked, word)
+
+
 def test_a_near_fit_needs_every_word_of_the_word() -> None:
     # Stricter than terms.candidates: no general word drops, so "deal amount"
     # never suggests a text field that holds "deal" only.

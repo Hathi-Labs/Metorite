@@ -50,6 +50,7 @@ from acb_common.db import bind_tenant, clear_tenant
 from fastapi import FastAPI
 from sqlalchemy import create_engine, text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` and ``app_engine`` are fixtures used by name, so the import is
@@ -87,6 +88,7 @@ def _migration() -> Path:
         p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
         if "FUNCTION public.whatsapp_member_link_for_code"
         in p.read_text(encoding="utf-8")
+        and not definer_mig.is_definer_migration(p)
     ]
     assert len(hits) == 1, f"expected one WAC-2 migration, found {hits}"
     return hits[0]
@@ -269,6 +271,9 @@ def _replay(admin_engine) -> None:
         with c.connection.dbapi_connection.cursor() as cur:
             cur.execute(_migration().read_text(encoding="utf-8"))
         c.connection.dbapi_connection.commit()
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(admin_engine)
 
 
 def test_a_second_run_of_the_migration_changes_nothing(granted) -> None:

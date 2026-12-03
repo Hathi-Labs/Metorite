@@ -365,12 +365,12 @@ authority: the route still checks the member's own access.
 | Agent runs | `waiting_agent_requests` (BUILT, OP-6e). The other `PLANNED` tools wait for EA-12e | The chat lists the waiting requests and links each to its task card. It answers none (D-OP-13, OP-6e) |
 | Stays X | view state, positions, delta, raw bytes, `/projects/nodes`, `/search/refs`, `/vocabulary` | These are client plumbing or a second door to a read the chat has. There is no act to give |
 | Stays X | the import wizard, the Calendar planner routes | The import needs the review grid. The Calendar app owns the planner. Both have a door in their own app |
-| Stays X | the six `/my/...` doors of My Tasks (project, batch capture, organize, checklist, purge, lanes), `GET /vocabulary/{kind}/{id}/impact`, `POST /tasks/{id}/agent-delete`, `POST /nodes/{id}/sequences/{name}/reserve` and `POST /reservations/{id}/mark` | The chat gives the same acts through `create_personal_task`, `update_task`, `add_subtasks` and `delete_task`. The impact count belongs to the admin screen. The agent-delete door is for an outside agent (EA3-51, pinned by `test_mcp_edge_coverage.py`). So is the reserve door (SW-27a): an agent reserves a number, and SW-27b gives it the MCP tool. So is the mark door (SW-27c1): the agent of the run marks its number |
+| Stays X | the six `/my/...` doors of My Tasks (project, batch capture, organize, checklist, purge, lanes), `GET /vocabulary/{kind}/{id}/impact`, `POST /tasks/{id}/agent-delete`, `POST /nodes/{id}/sequences/{name}/reserve` and `POST /reservations/{id}/mark` | The chat gives the same acts through `create_personal_task`, `update_task`, `add_subtasks` and `delete_task`. The impact count belongs to the admin screen. The agent-delete door is for an outside agent (EA3-51, pinned by `test_mcp_edge_coverage.py`). So is the reserve door (SW-27a): an agent reserves a number, and SW-27b gives it the MCP tool. So is the mark door (SW-27c1): the agent of the run marks its number. The release of a session of the Agents map (`POST /agents/sessions/{id}/release`, SW-62 item 4) is a member act in the map dock. SW-62 item 5 gives the chat its tool. The stage times read (`GET /analytics/stage-times`, SF-9) feeds the flow figures of the Agents map only (`software_factory.md` §5.2) |
 
 `tests/unit/test_projects_chat_x_pin.py` pins the whole list. It names the 29
 routes that stay class X. OP-11 added `GET /projects/my/summary` to the
 plumbing group, because `my_work` and `list_tasks` read the same tasks. Its
-list of pending OP-6 routes is empty since OP-6d. A second list names a route whose chat tool a later slice builds. PJP-6a (2026-11-08) put `GET /projects/plan/analysis`, the read route of the one plan engine, on it. SP-12 gave that route the chat tool `get_plan` and moved it to class A, so the second list is empty again.
+list of pending OP-6 routes is empty since OP-6d. A second list names a route whose chat tool a later slice builds. PJP-6a (2026-11-08) put `GET /projects/plan/analysis`, the read route of the one plan engine, on it. SP-12 gave that route the chat tool `get_plan` and moved it to class A, so the second list was empty again. Since PKG-14a (2026-11-08) the second list holds `GET` and `PUT` on `/projects/tasks/{task_id}/package-fields`. These routes are the door of the package extension values (`package_host.md` §8.3). PKG-14b gives them a chat tool. Since SF-4d the second list also holds `GET /projects/intake/verdicts` (`software_factory.md` §3.4.1). SF-5b gives it a chat tool.
 
 ---
 
@@ -1707,6 +1707,87 @@ MW-1, MW-2 and MW-3 touch different files, so they can run at once. MW-4 touches
 Each fence is advisory until its slice builds.
 
 **The brainstorm, by its owners.** The chat that changes the calendar is CE-7b (`calendar_events_reminders.md`). A capture with a time is CC-1, task 1968 (`my_day_command_centre.md`). A drag from a list onto the day is CC-6, task 1974. Chat parity for the day is CC-10, task 1978. This section adds no slice for them.
+
+## 9e. The project header: the title, one plain line, and About (2026-11-27)
+
+**Status: HDR-1 is built on branch hdr1-header-mt-0e18ffaf (task 4072). HDR-2 is not built. ORD-0 (task 4069) wrote this section.** PR 2915 dropped it, and ORD-0b (task 4161) landed it on 2026-11-28. HDR-1 is rung 1 of the ladder in `project_management_app.md` §13.9.5.
+
+### 9e.1 The owner's ask
+
+```text
+You can also plan on fixing the description or the title of the project in the
+project view. It just looks a little weird. It should just display the title of
+the project with a small description underneath. Right now, it is just a
+hodgepodge of text on the top. Think of a really good UX and UI to display this.
+```
+
+The capture showed the header of Metorite Application with the compact chrome on. The first line read "▍## Start here: the project map (2026-11-11, by the gratification ladder) Metorite is one platform with one task store. Each app below is ...", then "36 need attention", "Needs attention 36" and "Agents".
+
+### 9e.2 What the code does on 2026-11-28
+
+The lines are those of `src/app/projects/page.tsx` at main c750d72b5.
+
+- **The title loses its room.** `page.tsx` (lines 6538 to 6551) puts the title (`h2`) and the description (`p`) in one flex line. Both truncate. A long description takes the line, and the title shrinks to one character. That is the "▍" in the capture.
+- **The description is raw Markdown.** `subtitle` (line 5049) is the stored `description`, joined with the aggregate note. One line of plain text shows the heading marks and runs the paragraphs together. The description of a big project is an agent brief of some kilobytes, and agents read it through `get_project`. So the fix is in the display, and the stored field does not change.
+- **The attention count shows twice.** The SW-11a badge (line 6561) reads "36 need attention". The lens button in `headerTools` (line 5095) reads "Needs attention 36".
+- **Two doors are named Agents.** The lens button in `headerTools` (line 5123) opens Agents at work. The Agents tab (SW-112) opens the map of the project.
+
+### 9e.3 The design
+
+```text
+┌──────────────────────────────────────────────────────────────────────────┐
+│ Metorite ›  Metorite Application                ⚠ 36 need attention  ⋯ │
+│ Metorite is one platform with one task store. More · 12 sub-projects     │
+│ Overview  Board  List  Table  Calendar  Timeline  Agents  + View         │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+The sketch shows the layout. Its counts are examples.
+
+1. **The title has its own line.** The title is the first thing in the header, in the subhead size. It never shares its width with the description. It truncates only at the edge of the line, and its tooltip holds the full name.
+2. **The place comes before the title.** The muted name of the parent and "›" come before the title. The parent of a project is its space, and the parent of a sub-project is its project. A click on the parent opens it.
+3. **One plain line under the title.** The summary line shows one line, made from the description by `projectSummary`:
+   - It skips headings, tables, lists, code and quotes.
+   - It takes the first paragraph that is left, and drops a bold label at its start, such as "**What this app is.**".
+   - It removes the Markdown marks.
+   - It keeps the first sentence. Under 40 characters, it adds the next sentence.
+   - It keeps at most 160 characters. A longer line stops at the end of a word, with "…".
+   - When no paragraph is left, the line is the text of the first heading, with its marks removed and the same cut. "More" shows when anything else follows. An empty description gives no line.
+4. **More opens About.** When the description holds more than the line, "More" ends the line. It opens **About this project**: a popover on a desktop and a sheet on a phone. About draws the whole description with `MarkdownBody`.
+5. **The facts follow the line.** "12 sub-projects" replaces "Includes 12 subprojects" at the end of the summary line, after a dot.
+6. **No description, no second line.** The header then shows the title only. HDR-2 adds "Add a description" for a member who may edit the project.
+7. **One attention control.** The badge and the lens button become one button, "36 need attention". It is pressed while the lens is open, and it hides when the count is 0.
+8. **The phone.** On a real phone (below 768 px, `isMobile`) the page draws the compact `AppTopBar` and no header. The title in that bar opens About as a sheet. In a narrow desktop pane (below 640 px), the summary line hides. A tap on the title opens About.
+9. **The one look.** The title, the line and About take their colours and sizes from `globals.css` and the tokens of `DESIGN_SYSTEM.md`. They add no colour of their own.
+
+**The real descriptions are the test.** The rule must give a useful line for the two long briefs on the board:
+
+| Project | The line that `projectSummary` gives |
+|---|---|
+| Metorite Application | "Metorite is one platform with one task store." |
+| Projects/Tasks App | "The Projects and Tasks app: spaces, projects, tasks, the board canvases, planning (cycles, epics, Goals), templates, and the same acts in chat and over the MCP." (160 characters, so it fits) |
+
+### 9e.4 The slices
+
+| Slice | Task | Scope | Done when | Risk |
+|---|---|---|---|---|
+| **HDR-1** | 4072 | **Built** (branch hdr1-header-mt-0e18ffaf). Rules 1 to 5 and 7 to 9, and HDR-Q1 (§9e.5). `lib/projectSummary.ts` is new, with its test | Metorite Application shows its full title and the line of the table above. More opens the whole description. The attention count shows once. The header shows no Agents button while the Agents tab shows. `visual-review` passes at four widths, in light mode, at compact density and under a changed accent. The owner sees the captures on the task before the merge (D145), because the owner asked for this look | STANDARD UI |
+| **HDR-2** | 4073 | Rule 6. Edit in About for a member who may edit the project, through the existing project update route | A member who may edit sees "Add a description" and Edit. A member who only reads sees neither. No new route | STANDARD UI |
+
+HDR-2 depends on HDR-1. The demo of HDR-1 is task 4074.
+
+### 9e.5 The owner's decision
+
+| # | Question | Decision |
+|---|---|---|
+| HDR-Q1 | The header has an Agents button (the lens Agents at work) beside the Agents tab (the map). Must the button leave the header while the Agents tab shows? | **Yes. Decided by the owner on 2026-11-28, in Claude Code chat ("go ahead with your recommendations").** One name opens one place. HDR-1 builds it, because HDR-1 already changes `headerTools`. Where the Agents tab does not show, the button stays. AMR-21 (task 4379, 2026-11-30) keeps this rule. Whether the button goes where the tab does not show is an open question for metorite-78 (`agent_coordination.md` §3.12.22) |
+
+### 9e.6 Fences
+
+- HDR-1: `src/app/projects/lib/projectSummary.test.ts` (new). It holds the two real descriptions above, a description that is only a heading, an empty one, and a long first sentence. `src/app/projects/components/compactChrome.test.ts` (extended): the title and the line sit on two lines, one attention control shows, and no Agents button shows while the Agents tab shows. `src/lib/theme/conformance.test.ts`.
+- HDR-2: a vitest of who sees Edit. `tests/unit/test_chat_parity.py` stays green, because no route is new.
+
+Each fence is advisory until its slice builds (R7).
 
 ## 10. Verification
 

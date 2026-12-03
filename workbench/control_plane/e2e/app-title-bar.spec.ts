@@ -173,6 +173,7 @@ const PAGES: Array<[string, string]> = [
   ["Calendar", "/calendar"],
   ["My Profile", "/people/me"],
   ["My Email", "/email"],
+  // Preview since 2026-11-30 (D241.14, QW-4). The page still routes.
   ["My WhatsApp", "/whatsapp"],
   // Live since 2026-10-13 (D99, NS-6 slice 6c).
   ["Artifacts", "/artifacts"],

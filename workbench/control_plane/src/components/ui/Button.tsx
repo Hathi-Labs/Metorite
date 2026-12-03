@@ -139,7 +139,9 @@ const GLASS_CAPSULE = "glass:[--button-radius:9999px]";
  * are emitted after `disabled:opacity-50` with the same specificity, so they
  * must exclude a disabled button themselves (GL-2 review).
  */
-const GLASS_PRIMARY_HOVER = "glass:not-disabled:hover:opacity-100 glass:not-disabled:hover:brightness-110";
+// Task 4788: the hover darkens the FILL only. A filter or an opacity also dims
+// the ink, and white ink then drops under 4.5 : 1.
+const GLASS_PRIMARY_HOVER = "glass:not-disabled:hover:opacity-100 glass:not-disabled:hover:bg-primary-hover";
 /** A filled glass variant swaps its fill on `selected`, so each state has its own set. */
 const GLASS_VARIANTS: Record<ButtonVariant, string> = {
   primary: GLASS_PRIMARY_HOVER,

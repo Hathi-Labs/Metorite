@@ -60,7 +60,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
-from acb_common.paging import page_line, paged
+from acb_common.paging import page_line, paged, prefix_limit, prefix_page
 from acb_common.priority import (
     CELL_FLAGS,
     IMPORTANT_AT,
@@ -752,9 +752,13 @@ async def my_tasks_list(view: str = "inbox", query: str = "",
 def _is_team_space(row: dict) -> bool:
     """A root of kind project that is not personal: the gateway's rule
     (`core.is_team_space`), read from the node row's own parent id. A project
-    whose parent the member cannot see still carries that parent id."""
+    whose parent the member cannot see carries that parent id, and the flag
+    ``parent_hidden`` too (task 3852). Slice 2 (task 3885) drops the id, so
+    the flag is then the one fact."""
     # A row without the key is not judged here. The gateway still refuses the write.
     if "parent_project_id" not in row or row.get("parent_project_id"):
+        return False
+    if row.get("parent_hidden") is True:
         return False
     if row.get("personal"):
         return False
@@ -988,7 +992,9 @@ async def my_tasks_enrich(item_id: str) -> str:
 # write (`egress.HELD_CARD_WRITE_TOOLS`, `card_write=True`). In a held chat it
 # refuses only the AI path, because that card cannot show the fields, and a
 # cut card. The reply path labels the thread "Task" at the mail provider too,
-# so the tool says `open_world=True`. The tools are in their own pack,
+# so the tool says `open_world=True`. The reply card reads the sent mail of the
+# thread (`/from-reply/preview`) and shows its stored subject and recipients,
+# never a value of the model (task 4015). The tools are in their own pack,
 # `mail-tasks`. The write joins the kind `task.create` (`tool_packs._KIND_TOOLS`). No tool takes an org or a member:
 # the run binding gives the member (R5), and the gateway checks that the
 # mailbox is the member's own. Fence: tests/unit/test_my_tasks_p1b_tools.py.
@@ -999,6 +1005,8 @@ _CAPTURE_EMAIL_ENHANCE = "/tasks/capture/from-email/enhance"
 _CAPTURE_EMAIL_CREATE = "/tasks/capture/from-email/create"
 _CAPTURE_REPLY_DETECT = "/tasks/capture/from-reply/detect"
 _CAPTURE_REPLY_CREATE = "/tasks/capture/from-reply/create"
+#: Task 4015. The read of the reply card: the sent mail that the write acts on.
+_CAPTURE_REPLY_PREVIEW = "/tasks/capture/from-reply/preview"
 
 #: `capture_email._CAPTURE_DISPOSITIONS`. The fence holds the two sets equal.
 MAIL_DISPOSITIONS = ("INBOX", "NEXT", "WAITING", "CALENDAR", "SOMEDAY")
@@ -1089,8 +1097,8 @@ def _task_ref(task: Any, head: str) -> list[str]:
 
 
 def _similar_lines(similar: Any) -> list[str]:
-    """The similar tasks. The route sends at most four (`_SIMILAR_MAX`), so no
-    row is cut here."""
+    """The similar tasks. The route sends at most four of each reason
+    (`similar.MINE_MAX`, SF-2b), so no row is cut here."""
     rows = [s for s in (similar or []) if isinstance(s, dict)]
     return [line for s in rows
             for line in _task_ref(s, f"Similar task ({_mail_text(s.get('reason'), 20)})")]
@@ -1305,6 +1313,21 @@ NO_ASSIGNEE = (
     "This tool keeps no assignee, so nothing changed. Make the task without "
     "assignee_name, then assign it with the Projects task tools."
 )
+#: Task 3973. No mail tool gives the model this id, and the route matches it in
+#: the whole mailbox. So a value could only link the task to another mail.
+NO_REPLY_ID = (
+    "This tool takes no reply_to_message_id, so nothing changed. Call it once "
+    "more without that value."
+)
+#: Task 4015. The reply path keeps the subject of the stored sent mail, and a
+#: mail keeps its own subject. So a value could only show on a card and never
+#: land, and a held chat could name another thread with it. The parameter
+#: stays because ``egress.HELD_CARD_WRITE_TOOLS`` pins it, and the tool
+#: refuses each value that is not blank.
+NO_REPLY_SUBJECT = (
+    "This tool takes no reply_subject, so nothing changed. The task keeps the "
+    "subject of the stored mail. Call it once more without that value."
+)
 #: The card line of the AI path: who the task belongs to after the write.
 _MAIL_AI_OWNER_LINE = (
     "owner: the task stays yours. This tool keeps no assignee. A WAITING task "
@@ -1312,10 +1335,15 @@ _MAIL_AI_OWNER_LINE = (
 )
 
 
-async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]]) -> str | None:
+async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]],
+                     mail: dict[str, str] | None = None) -> str | None:
     """Show ONE card and wait. None when the member approved. Else the words
-    of the tool: the card did not fit, a held chat got a cut card, or the card
-    did nothing (HRD-7).
+    of the tool: the source mail gave no true row (:func:`_source_row`), the
+    card did not fit, a held chat got a cut card, or the card did nothing
+    (HRD-7).
+
+    *mail* is the ids of the mail that the write sends. With them, the first
+    row names that mail (task 3973).
 
     The first line is the mailbox line of RX-1. The card binds the run's own
     member (PZ-32), never an input. A held chat keeps this card (D169). A run
@@ -1329,6 +1357,11 @@ async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]]) -> st
     except ImportError:
         return ("This card needs the Projects skill, and it is not installed. "
                 "Nothing changed.")
+    if mail:
+        source = await _source_row(mail)
+        if isinstance(source, str):
+            return source
+        rows = [source, *rows]
     try:
         context = str(card_body(mailbox_line(_MAIL_PLACE), rows))
     except CardWontFit as exc:
@@ -1343,17 +1376,154 @@ async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]]) -> st
     return ask_tools.card_not_done_text("No task was made.")
 
 
-#: The subject that the reply path stores on the task's origin. The card shows
-#: the same text, so one cap serves both.
-MAIL_REPLY_SUBJECT_MAX = 120
+#: Task 3973. The cap of a thread id. An IMAP thread id is the Message-ID of a
+#: mail, and one header line holds at most 998 characters (RFC 5322). Gmail and
+#: Outlook ids are shorter, and the column is `text`. A longer id is refused,
+#: never cut.
+MAIL_THREAD_ID_MAX = 998
+#: The answer for a thread id that the card cannot show byte for byte.
+MAIL_BAD_THREAD = (
+    "thread_id holds no text, extra space or a character that a card cannot show. "
+    "Pass the exact id from the mail tools. Nothing changed."
+)
+#: The cap of the sender name and of the subject of the source mail on the card.
+MAIL_SOURCE_MAX = 120
+#: The longest legal sender address (RFC 5321). A longer one is refused, never
+#: cut, because a cut can hide the domain.
+MAIL_ADDRESS_MAX = 254
+#: The answer for a sender address that a card cannot show as it is. It does
+#: not repeat the address.
+MAIL_BAD_ADDRESS = (
+    "The sender address of this mail cannot be shown truly on a card, so nothing "
+    "changed. The member can add the task in the app."
+)
+#: The answer when the read of the source mail fails. No card shows.
+MAIL_NO_SOURCE = (
+    "I could not read that mail, so no card showed. Check account_id and "
+    "email_id with the mail tools. Nothing changed."
+)
 
 
-def _reply_row(thread_id: str, subject: str) -> tuple[str, str]:
-    """The card row of the reply path: the thread that gets the label, and the
-    subject that the task's origin keeps (D169: the card shows the change)."""
+def _card_text(value: str) -> str:
+    """*value* as a card can show it: one line, with no guillemet and no
+    invisible character. It is never cut."""
+    return _stranger_text(_same_text(value), len(value))
+
+
+def _true_address(address: str) -> bool:
+    """True when a card can show *address* as it is. A card never shows a
+    changed or a cut address as the real one (task 3973)."""
+    return (_card_text(address) == address
+            and address.isprintable()
+            and not any(ch.isspace() for ch in address)
+            and len(address) <= MAIL_ADDRESS_MAX
+            and address.count("@") <= 1)
+
+
+async def _source_row(mail: dict[str, str]) -> tuple[str, str] | str:
+    """The card row of the source mail (D169, task 3973): the sender name, the
+    sender address and the subject that the gateway gives for *mail*, the ids
+    that the write sends. A name that equals the address shows once. A string
+    is a refusal: the read failed, or the address cannot show as it is. The
+    values go to the card only and into no answer, so this read marks no
+    chat."""
     from acb_common.card_body import one_line
 
-    return ("thread", one_line(f"thread: {_data(thread_id)}, subject: {_data(subject or '(none)')}"))
+    try:
+        p = await _request("POST", _CAPTURE_EMAIL_PREVIEW, json=mail)
+    except (_GatewayError, httpx.HTTPError, ValueError):
+        return MAIL_NO_SOURCE
+    got = [p.get(k) for k in ("from_name", "subject")] if isinstance(p, dict) else [None]
+    if not all(isinstance(v, str) for v in got):
+        return MAIL_NO_SOURCE
+    name, subject = (_card_text(v) for v in got)
+    raw = p.get("from_email")
+    address = raw if isinstance(raw, str) else ""
+    if address and not _true_address(address):
+        return MAIL_BAD_ADDRESS
+    # "(no address)" has no fence, so a sender cannot write it as a value.
+    shown = _data(address) if address else "(no address)"
+    who = shown if address and name.casefold() == address.casefold() else (
+        f"{_data(_mail_text(name, MAIL_SOURCE_MAX) or '(unknown)')}, address {shown}")
+    return ("source", one_line(
+        f"source mail: from {who}, "
+        f"subject: {_data(_mail_text(subject, MAIL_SOURCE_MAX) or '(none)')}"))
+
+
+#: Task 4015. The answer when the read of the thread fails or is odd. No card
+#: shows.
+MAIL_NO_THREAD = (
+    "I could not read that thread in your mailbox, so no card showed. Check "
+    "account_id and thread_id with the mail tools. Nothing changed."
+)
+#: The answer for a thread that holds no mail that the member sent.
+MAIL_NO_SENT = (
+    "That thread holds no mail that you sent, so no card showed. A reply that "
+    "you sent just now shows after the next sync of the mailbox. Nothing changed."
+)
+#: The answer for a recipient address that a card cannot show as it is. It
+#: does not repeat the address.
+MAIL_BAD_RECIPIENT = (
+    "An address that your reply went to cannot be shown truly on a card, so "
+    "nothing changed. The member can add the task in the app."
+)
+#: The answer when the thread resolves to another sent mail after the card
+#: (the 409 of `/from-reply/create`).
+MAIL_THREAD_CHANGED = (
+    "The thread changed after the card showed, so no task was made. Call the "
+    "tool again for a new card."
+)
+#: The recipient addresses that the reply card names. The row gives the count
+#: of the rest, so it hides none.
+MAIL_RECIPIENTS_SHOWN = 3
+
+
+def _recipients_text(shown: list[str], total: int) -> str:
+    """The recipients part of the reply row: the count of all *total*
+    addresses, the *shown* ones, and the count of the rest."""
+    if not total:
+        return "to no address"
+    rest = total - len(shown)
+    noun = "address" if total == 1 else "addresses"
+    return (f"to {total} {noun}: {', '.join(_data(a) for a in shown)}"
+            + (f" and {rest} more" if rest > 0 else ""))
+
+
+async def _reply_rows(ids: dict[str, str], thread_id: str) -> tuple[str, list[tuple[str, str]]] | str:
+    """``(sent_email_id, rows)``: the card rows of the reply path (D169, task
+    4015). The gateway reads the sent mail of the thread that the write hangs
+    the task on, in the member's own mailbox, for the SAME ids that the write
+    sends. The rows show the thread, and the stored subject and recipient
+    addresses of that mail. No value comes from the model. A string is a
+    refusal: the read failed or is odd, the thread holds no sent mail, or an
+    address cannot show as it is. The values go to the card only and into no
+    answer, so this read marks no chat."""
+    from acb_common.card_body import one_line
+
+    try:
+        p = await _request("POST", _CAPTURE_REPLY_PREVIEW,
+                           json={**ids, "thread_id": thread_id})
+    except (_GatewayError, httpx.HTTPError, ValueError):
+        return MAIL_NO_THREAD
+    if not isinstance(p, dict):
+        return MAIL_NO_THREAD
+    sent_id, subject, to = p.get("email_id"), p.get("subject"), p.get("recipients")
+    if not (isinstance(sent_id, str) and isinstance(subject, str)
+            and isinstance(to, list) and all(isinstance(a, str) for a in to)):
+        return MAIL_NO_THREAD
+    if not sent_id:
+        return MAIL_NO_SENT
+    if _uuid_refusal(sent_id, "email_id"):
+        return MAIL_NO_THREAD
+    first = to[:MAIL_RECIPIENTS_SHOWN]
+    if not all(a and _true_address(a) for a in first):
+        return MAIL_BAD_RECIPIENT
+    title = _data(_mail_text(_card_text(subject), MAIL_SOURCE_MAX) or "(none)")
+    return sent_id, [
+        ("thread", one_line(f"thread: {_data(thread_id)}")),
+        ("sent", one_line(f"your sent mail: subject {title}, "
+                          f"{_recipients_text(first, len(to))}")),
+    ]
 
 
 async def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1393,6 +1563,52 @@ async def _made(p: dict[str, Any], asked: dict[str, Any] | None = None) -> str:
                               "\n".join(_drift_lines(asked, p)))
 
 
+async def _capture_reply(
+    ids: dict[str, str], draft: dict[str, Any], thread_id: str,
+) -> str:
+    """The reply path of ``my_tasks_capture_from_mail``: one read, one card,
+    then one write. A thread id that the card cannot show as it came is
+    refused, so the card, the write and the stored id hold the same bytes (task
+    3973). The read and the write take the same ``ids`` and ``thread_id``. The
+    write sends no subject, so the route keeps the subject of the stored mail,
+    and it sends the id of the mail that the card showed (task 4015)."""
+    if not thread_id.isprintable() or _card_text(thread_id) != thread_id:
+        return MAIL_BAD_THREAD
+    if len(thread_id) > MAIL_THREAD_ID_MAX:
+        return (f"thread_id holds at most {MAIL_THREAD_ID_MAX} characters. "
+                "Nothing changed.")
+    read = await _reply_rows(ids, thread_id)
+    if isinstance(read, str):
+        return read
+    sent_id, rows = read
+    stop = await _mail_card("Make a task from your reply?", _data(draft["title"]),
+                            [*_card_rows(draft, reply=True), *rows,
+                             ("label", MAIL_LABEL_LINE)])
+    if stop:
+        return stop
+    try:
+        p = await _post(_CAPTURE_REPLY_CREATE, {
+            **ids, "thread_id": thread_id, "subject": "",
+            "reply_to_message_id": None, "draft": draft, "expect_email_id": sent_id})
+    except _GatewayError as exc:
+        if exc.status == 409:
+            return MAIL_THREAD_CHANGED
+        raise
+    return await _made(p, draft)
+
+
+def _kept_out(assignee_name: str, reply_to_message_id: str, reply_subject: str) -> str | None:
+    """The refusal of the first pinned parameter that holds a value, or None.
+    The route keeps none of the three from this tool, so a value could only
+    show on a card and never land."""
+    for value, refusal in ((assignee_name, NO_ASSIGNEE),
+                           (reply_to_message_id, NO_REPLY_ID),
+                           (reply_subject, NO_REPLY_SUBJECT)):
+        if value.strip():
+            return refusal
+    return None
+
+
 #: `open_world=True`: the reply path labels the thread at the mail provider.
 #: `card_write=True`: a held chat keeps it behind its card
 #: (`egress.HELD_CARD_WRITE_TOOLS`, D169).
@@ -1415,7 +1631,9 @@ async def my_tasks_capture_from_mail(
     keeps no assignee.
 
     For a reply that the member sent, pass account_id, thread_id and a title.
-    The thread then gets the label Task, at the mail provider too.
+    The card shows the subject and the recipients of the member's sent mail in
+    that thread, and the task keeps that subject. The thread then gets the
+    label Task, at the mail provider too.
 
     Args:
         account_id: The id of the member's mailbox (from the mail tools).
@@ -1433,8 +1651,9 @@ async def my_tasks_capture_from_mail(
         energy: high, medium or low (NEXT or CALENDAR only).
         time_estimate_mins: The estimate in minutes, 0 for none (NEXT or CALENDAR only).
         steps: The steps of the task, one a line (NEXT or CALENDAR only).
-        reply_subject: The subject of the reply (a reply only).
-        reply_to_message_id: The provider id of the mail that the reply answers.
+        reply_subject: Leave it empty. This tool refuses a value: the task
+            keeps the subject of the stored mail.
+        reply_to_message_id: Leave it empty. This tool refuses a value.
     """
     refusal = _uuid_refusal(account_id, "account_id")
     if refusal:
@@ -1446,8 +1665,9 @@ async def my_tasks_capture_from_mail(
         refusal = _uuid_refusal(email_id, "email_id")
         if refusal:
             return refusal
-    if assignee_name.strip():
-        return NO_ASSIGNEE
+    refusal = _kept_out(assignee_name, reply_to_message_id, reply_subject)
+    if refusal:
+        return refusal
     ids = {"account_id": account_id.strip()}
     if email_id.strip() and not title.strip():
         given = [name for name, value in (
@@ -1462,15 +1682,16 @@ async def my_tasks_capture_from_mail(
 
         if await chat_is_held():
             return MAIL_HELD_AI
+        mail = {**ids, "email_id": email_id.strip()}
         stop = await _mail_card(
             "Make a task from this mail with AI?",
             "The AI reads the mail and picks every field.",
             [("how", "fields: the AI picks the title, the disposition, the dates "
                      "and the steps from the mail."),
-             ("owner", _MAIL_AI_OWNER_LINE)])
+             ("owner", _MAIL_AI_OWNER_LINE)], mail)
         if stop:
             return stop
-        p = await _post(_CAPTURE_EMAIL, {**ids, "email_id": email_id.strip()})
+        p = await _post(_CAPTURE_EMAIL, mail)
         return await _made(p)
     if not title.strip():
         return "Pass the title of the task. Nothing changed."
@@ -1480,25 +1701,14 @@ async def my_tasks_capture_from_mail(
     if refusal or draft is None:
         return refusal or "Nothing changed."
     if email_id.strip():
+        mail = {**ids, "email_id": email_id.strip()}
         stop = await _mail_card("Make a task from this mail?", _data(draft["title"]),
-                                _card_rows(draft))
+                                _card_rows(draft), mail)
         if stop:
             return stop
-        p = await _post(_CAPTURE_EMAIL_CREATE,
-                        {**ids, "email_id": email_id.strip(), "draft": draft})
+        p = await _post(_CAPTURE_EMAIL_CREATE, {**mail, "draft": draft})
         return await _made(p, draft)
-    # One line, cut with "…" (`_stranger_text`), and no guillemet, so the card
-    # and the write carry the same subject.
-    subject = _mail_text(_same_text(reply_subject), MAIL_REPLY_SUBJECT_MAX)
-    stop = await _mail_card("Make a task from your reply?", _data(draft["title"]),
-                            [*_card_rows(draft, reply=True), _reply_row(thread_id.strip(), subject),
-                             ("label", MAIL_LABEL_LINE)])
-    if stop:
-        return stop
-    p = await _post(_CAPTURE_REPLY_CREATE, {
-        **ids, "thread_id": thread_id.strip(), "subject": subject,
-        "reply_to_message_id": reply_to_message_id.strip() or None, "draft": draft})
-    return await _made(p, draft)
+    return await _capture_reply(ids, draft, thread_id)
 
 
 @_annotate_risk(idempotent=True, open_world=False)
@@ -3352,6 +3562,77 @@ def _fmt_digest(d: dict[str, Any]) -> str:
         lines.append(
             f"Heads up: tasks run ~{op:+d}% vs estimate — plans are padded.")
     return "\n".join(lines)
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def my_tasks_get_day_state(date: str = "") -> str:
+    """Read what the member saved for one day: the ★ One Thing and the tasks
+    that were seeded for it (the tasks carried over from the day before). Use
+    it for "what is my One Thing?" or "my day state" (read-only).
+
+    Args:
+        date: LOCAL day YYYY-MM-DD; empty = today.
+    """
+    day = date.strip() or datetime.now(UTC).astimezone().strftime("%Y-%m-%d")
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return f"{date!r} is not a day. Use YYYY-MM-DD."
+    d = await _request("GET", "/tasks/calendar/day-state", params={"day": day})
+    d = d or {}
+    lines = [f"Day state for {d.get('day') or day}:"]
+    one = str(d.get("one_thing_id") or "")
+    if one:
+        title = ""
+        try:
+            title = str((await _my_task(one) or {}).get("title") or "")
+        except Exception:  # the title is a courtesy: the id stays
+            title = ""
+        lines.append(f"★ One Thing: {_data(title) if title else 'a task that is not readable now'} · id={one}")
+    else:
+        lines.append("★ One Thing: not set.")
+    seeds = [str(x) for x in (d.get("seed_ids") or []) if x]
+    if not seeds:
+        lines.append("Seeded tasks: none.")
+        return "\n".join(lines)
+    page = paged(seeds, 0, _DIGEST_BLOCKS, default=_DIGEST_BLOCKS, noun="seeded tasks")
+    lines.append(f"Seeded tasks ({len(seeds)}):")
+    lines.extend(f"• id={sid}" for sid in page.items)
+    if page.line:
+        lines.append(f"{len(seeds) - len(page.items)} more seeded task(s) exist.")
+    return "\n".join(lines)
+
+
+_ROLLOVER_LOG_CAP = 100  # the route's own largest LIMIT
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def my_tasks_rollover_log(offset: int = 0, limit: int = 20) -> str:
+    """Read the roll-over log: which tasks the automatic roll-over moved from
+    one day to another, newest first, and when. Use it for "what did I roll
+    over?" (read-only).
+
+    Args:
+        offset: Where the page starts. 0 is the newest entry.
+        limit: Entries per page, 20 by default and 100 at most.
+    """
+    start, size, ask = prefix_limit(offset, limit, default=20, cap=_ROLLOVER_LOG_CAP)
+    rows = await _request("GET", "/tasks/calendar/rollover/log", params={"limit": ask})
+    rows = list(rows or [])
+    if not rows:
+        return "The roll-over log is empty. Nothing was rolled over."
+    page = prefix_page(rows, start, size, cap=_ROLLOVER_LOG_CAP, asked=ask,
+                       noun="roll-over entries")
+    if not page.items:
+        return page.line or "Nothing at that place in the roll-over log."
+    out = ["Roll-over log, newest first:"]
+    for r in page.items:
+        when = str(r.get("at") or "")[:16].replace("T", " ")
+        out.append(f"• {_data(r.get('title') or '?')}: {r.get('rolled_from') or '?'} "
+                   f"→ {r.get('rolled_to') or '?'}" + (f" (at {when})" if when else ""))
+    if page.line:
+        out.append(page.line)
+    return "\n".join(out)
 
 
 @_annotate_risk(idempotent=True, open_world=False)

@@ -37,10 +37,11 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_common.brand import branded
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 INSTRUCTIONS = (
-    _INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+    branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8"))
     if _INSTRUCTIONS_FILE.exists()
     else "You are the Projects assistant. Answer questions about projects and "
     "tasks with the provided tools, and cite the task number and title."
@@ -235,12 +236,20 @@ _MAIL_TASKS_NAMES: tuple[str, ...] = (
     "my_tasks_capture_from_mail",
     "my_tasks_draft_from_mail",
 )
+#: CAL-6a (task 1680): the two reads of the ``calendar-day-state`` pack, built the
+#: same way. In calendar-day they pushed the core pack out of a turn where it fit
+#: on main (owner, 2026-11-28). Fence: ``tests/unit/test_day_state_reads.py``.
+_CALENDAR_DAY_STATE_NAMES: tuple[str, ...] = (
+    "my_tasks_get_day_state",
+    "my_tasks_rollover_log",
+)
 _CALENDAR_DAY_TOOLS: list[Any] = []
 try:
     import skill_my_tasks
 
     _CALENDAR_DAY_TOOLS = [getattr(skill_my_tasks, name)
-                           for name in (*_CALENDAR_DAY_NAMES, *_MAIL_TASKS_NAMES)]
+                           for name in (*_CALENDAR_DAY_NAMES, *_MAIL_TASKS_NAMES,
+                                        *_CALENDAR_DAY_STATE_NAMES)]
 except ImportError:
     # skill-my-tasks is not installed: the pack is then empty, not broken.
     pass

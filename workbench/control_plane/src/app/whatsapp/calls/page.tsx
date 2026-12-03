@@ -28,6 +28,7 @@ import { callRecordingUrl } from "../lib/types";
 import type { WaAccount, WaCall, WaCallDiagnostics } from "../lib/types";
 import { prepareCallAudio, readAudioLog } from "../lib/callAudio";
 import type { CallAudioState, PreparedCallAudio } from "../lib/callAudio";
+import { productName } from "@/lib/brand";
 
 /** Phases where the call is still going — drives polling and the hangup button. */
 const LIVE_PHASES = new Set([
@@ -68,7 +69,7 @@ function explainError(raw: string): string {
   const e = raw.toLowerCase();
   if (e.includes("gateway unreachable")) {
     return (
-      "Couldn't reach the Metorite gateway (the request timed out or was " +
+      `Couldn't reach the ${productName()} gateway (the request timed out or was ` +
       "refused). The call may not have been placed. Check the gateway is up — " +
       "`systemctl status acb-gateway` — and watch `journalctl -u acb-gateway -f` " +
       "while retrying."

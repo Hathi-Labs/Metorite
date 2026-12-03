@@ -48,6 +48,25 @@ auto-disable policy starts counting failures from (``service.py``).
 The scans and the hook door read ``t.enabled AND w.status = 'published'``, and
 they run only for an org on ``WORKFLOW_UNATTENDED_ORGS`` (``unattended.py``).
 So the route answers ``live: true`` only when all three hold.
+
+**The stop rights (STU-J3c-2, ``ai_studio_rows/J3c.md`` decision 6).**
+``/disable`` and ``/enable`` check the right in the body, not in a route
+dependency, because the check needs the workflow row. :func:`_stop_gate`
+runs before the session. A holder of ``workflows:publish`` passes, with the
+org on ``WORKFLOW_STOP_ORGS`` or off it. With the org off the flag, each
+other caller gets the 403 of ``require_permission``, as before. With the org
+on the flag, :func:`_check_stop_right` reads the locked row first. Then the
+owner of the workflow (``owner_email``) and a holder of ``studio:publish``
+pass too, and each other member gets 403. A workflow of another org is 404.
+
+With the org on the flag, each real move writes one ``app_audit`` row in the
+transaction of the move (``record_app_audit_in``): ``kind='action'``,
+``detail.op`` ``workflow.disable`` or ``workflow.enable``, ``detail.subject``
+``workflow``, and ``app_id`` the workflow id. A disable of a disabled
+workflow and an enable of a live one write no row. A failed insert rolls
+the move back. The auto-disable of ``service.py`` writes no row. Fences:
+``tests/unit/test_workflows_lifecycle_rls_r8.py`` section 10 and
+``tests/unit/test_workflows_author_gate.py``.
 """
 
 from __future__ import annotations
@@ -60,7 +79,8 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_permission
 from fastapi import Depends, HTTPException
-from gateway.routes.workflows import unattended
+from gateway.routes.apps._common import record_app_audit_in
+from gateway.routes.workflows import stop_flag, unattended
 from gateway.routes.workflows.core import (
     _log,
     _tenant_session,
@@ -81,6 +101,17 @@ from sqlalchemy import text
 #: The authority to make a workflow live (spec Q3). Named once so the route
 #: gate and the catalog's capability probe can never drift apart.
 PUBLISH_PERMISSION = "workflows:publish"
+
+#: The ``detail.op`` of the audit row of each stop move (STU-J3c-2).
+DISABLE_OP = "workflow.disable"
+ENABLE_OP = "workflow.enable"
+
+#: The 403 of a member with the org on the flag who is not the owner and holds
+#: none of the two rights.
+STOP_REFUSAL = (
+    "Only the owner of this workflow, or a member who may publish workflows "
+    "or Studio work, can pause it or turn it on."
+)
 
 #: The trigger kinds that have a state. A scan or the hook door reads the
 #: ``enabled`` flag of each one. A ``manual`` or an ``api`` trigger starts a
@@ -108,7 +139,7 @@ async def publish_workflow(
                 text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
             )
         ).fetchall()
-        from gateway.routes.workflows.catalog import known_agent_names
+        from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
 
         try:
             from gateway.routes.workflows.tools import (
@@ -116,12 +147,15 @@ async def publish_workflow(
                 tool_arg_schemas,
             )
 
+            # WFC-5: a retired assistant gets `retired_agent`, so no version
+            # that names one is published.
             serialized = compile_graph(
                 graph,
                 known_modules={str(m.id) for m in ready_modules},
                 known_agents=known_agent_names(),
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
+                retired_agents=retired_agent_names(),
             )
         except GraphValidationError as exc:
             raise HTTPException(
@@ -238,7 +272,7 @@ async def rollback_workflow(
 
     warnings: list[dict[str, Any]] = []
     try:
-        from gateway.routes.workflows.catalog import known_agent_names
+        from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
         from gateway.routes.workflows.engine.graph import validate_graph
         from gateway.routes.workflows.tools import (
                 destructive_action_names,
@@ -253,6 +287,7 @@ async def rollback_workflow(
                 known_agents=known_agent_names(),
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
+                retired_agents=retired_agent_names(),
             )
         ]
     except Exception:  # warnings are advisory — never fail a rollback over them
@@ -266,7 +301,83 @@ async def rollback_workflow(
     }
 
 
-@router.post("/{workflow_id}/disable", dependencies=[require_permission(PUBLISH_PERMISSION)])
+# ── The stop rights (STU-J3c-2) ──────────────────────────────────────────────
+
+#: The workflow row, locked until the commit. A second stop move waits, then
+#: reads the status that the first move wrote, so one real move writes one
+#: audit row.
+_LOCK_SQL = "SELECT * FROM workflows WHERE id = :id FOR UPDATE"
+
+
+def _stop_gate(user: UserContext) -> bool:
+    """The check of ``/disable`` and ``/enable`` before the session.
+
+    Answers True when the org is on ``WORKFLOW_STOP_ORGS``: then the route
+    reads the row, calls :func:`_check_stop_right`, and writes the audit row.
+    With the org off the flag, a caller without ``workflows:publish`` gets the
+    401 or the 403 of ``require_permission``, as before J3c-2. The org comes
+    from the session, never from request input (R5).
+    """
+    if not user.email:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    stop_on = stop_flag.stop_on(user.organization_id)
+    if not stop_on and not user.has_permission(PUBLISH_PERMISSION):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Forbidden: missing permission(s) {[PUBLISH_PERMISSION]}.",
+        )
+    return stop_on
+
+
+def _is_owner(row: Any, user: UserContext) -> bool:
+    """True when the caller is ``owner_email`` of the workflow. The compare
+    ignores case and outer spaces, as ``crud._is_author`` does."""
+    return str(row.owner_email or "").strip().lower() == str(user.email or "").strip().lower()
+
+
+def _stop_right() -> str:
+    """The Studio right that also stops a workflow, with the org on the flag.
+
+    It is ``routes/studio/packages.SHARE_RIGHT``, the one name of
+    ``studio:publish``, so no file of ``routes/workflows`` names a Studio
+    right by hand (``test_workflows_author_gate.py``). The import is late,
+    because the Studio routes import this package.
+    """
+    from gateway.routes.studio.packages import SHARE_RIGHT
+
+    return SHARE_RIGHT
+
+
+def _check_stop_right(user: UserContext, row: Any) -> None:
+    """403 unless the caller is the owner of *row* or holds one of the two rights.
+
+    The route calls it only with the org on the flag, after the locked read.
+    So a workflow of another org answers 404 first.
+    """
+    if (user.has_permission(PUBLISH_PERMISSION) or user.has_permission(_stop_right())
+            or _is_owner(row, user)):
+        return
+    raise HTTPException(status_code=403, detail=STOP_REFUSAL)
+
+
+async def _lock_workflow_or_404(db: Any, workflow_id: str) -> Any:
+    row = (await db.execute(text(_LOCK_SQL), {"id": workflow_id})).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return row
+
+
+async def _audit_stop(db: Any, user: UserContext, workflow_id: str, op: str,
+                      version: Any) -> None:
+    """The audit row of one stop move, in the transaction of the move. It
+    raises on a failure, so the move rolls back."""
+    await record_app_audit_in(
+        db, app_id=str(workflow_id), user_email=_uid(user), kind="action",
+        detail={"op": op, "subject": "workflow"},
+        app_version=int(version) if version else None)
+
+
+@router.post("/{workflow_id}/disable")
 async def disable_workflow(
     workflow_id: str,
     user: UserContext = Depends(get_current_user),
@@ -276,9 +387,15 @@ async def disable_workflow(
     The reason is recorded the same way the auto-disable policy records its
     own, so the gallery answers "why is this off?" identically whether a human
     or the platform switched it off.
+
+    The right is checked in the body (STU-J3c-2): :func:`_stop_gate`, then
+    :func:`_check_stop_right` with the org on ``WORKFLOW_STOP_ORGS``.
     """
+    stop_on = _stop_gate(user)
     async with _tenant_session() as db:
-        await load_workflow_or_404(db, workflow_id)
+        row = await _lock_workflow_or_404(db, workflow_id)
+        if stop_on:
+            _check_stop_right(user, row)
         reason = f"Disabled by {_uid(user)}"
         await db.execute(
             text(
@@ -289,10 +406,14 @@ async def disable_workflow(
             ),
             {"id": workflow_id, "reason": reason},
         )
+        # A disable of a disabled workflow writes its reason again, as
+        # before J3c-2. It moves nothing, so it writes no audit row.
+        if stop_on and row.status != "disabled":
+            await _audit_stop(db, user, workflow_id, DISABLE_OP, row.latest_version)
     return {"workflow_id": workflow_id, "status": "disabled", "disabled_reason": reason}
 
 
-@router.post("/{workflow_id}/enable", dependencies=[require_permission(PUBLISH_PERMISSION)])
+@router.post("/{workflow_id}/enable")
 async def enable_workflow(
     workflow_id: str,
     user: UserContext = Depends(get_current_user),
@@ -309,10 +430,14 @@ async def enable_workflow(
     that tripped the policy are still the newest rows in ``workflow_runs``, so
     without a fresh window the very next failure would re-disable immediately.
     It carries the same authority as publish because it arms the automation
-    just as surely.
+    just as surely. With the org on ``WORKFLOW_STOP_ORGS``, the owner and a
+    holder of ``studio:publish`` may enable too (STU-J3c-2, decision 6E).
     """
+    stop_on = _stop_gate(user)
     async with _tenant_session() as db:
-        row = await load_workflow_or_404(db, workflow_id)
+        row = await _lock_workflow_or_404(db, workflow_id)
+        if stop_on:
+            _check_stop_right(user, row)
         if not row.latest_version:
             raise HTTPException(
                 status_code=409,
@@ -334,6 +459,8 @@ async def enable_workflow(
             ),
             {"id": workflow_id},
         )
+        if stop_on:
+            await _audit_stop(db, user, workflow_id, ENABLE_OP, row.latest_version)
     _log.info("workflows.re_enabled", workflow_id=workflow_id, by=_uid(user))
     return {
         "workflow_id": workflow_id,

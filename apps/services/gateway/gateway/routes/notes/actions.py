@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
@@ -30,11 +31,94 @@ from gateway.routes.notes.core import (
 from pydantic import BaseModel
 from sqlalchemy import text
 
+#: The answer when a dispatch holds the item (task 4778).
+CLAIM_BUSY = branded(
+    "Metorite is working on this item in another tab or run. "
+    "Refresh the page in a minute."
+)
+
 
 class ApproveResponse(BaseModel):
     action_id: str
     status: str
     resulting_task_id: str | None = None
+
+
+#: The text that a member reads on a HELD email item (task 4829). A
+#: regenerate holds a new email item when an email of the meeting acted
+#: already and Metorite cannot prove that the item goes to another person:
+#: the same address, the same recipient as written, an unknown recipient,
+#: or an act whose address is unknown or changed since. The claim never
+#: takes a held row, and approve refuses it. So no path acts on it.
+DUPLICATE_ITEM = branded(
+    "This meeting already has a sent or drafted email, and Metorite cannot "
+    "prove that this item goes to another person. So no click sends this "
+    "item. Look in the Sent and Drafts folders of your mailbox. If this "
+    "email is new, send it from your mailbox. Then close this item with the "
+    "reject (X) button."
+)
+
+#: The machine marker of a held row (review round 2 of task 4829). The
+#: regenerate writes ``HELD_TOKEN + DUPLICATE_ITEM`` into ``dispatch_error``.
+#: Each gate tests the token, never the text, so a change of the text or of
+#: the brand never frees a held row. Do not change this string: rows in the
+#: database carry it. It holds no ``%`` and no ``_``, so it is safe in LIKE.
+#: Fence: ``tests/unit/test_notes_dispatch.py``.
+HELD_TOKEN = "[held:duplicate] "
+
+#: What the regenerate writes into ``dispatch_error`` of a held row.
+HELD_MARKER = HELD_TOKEN + DUPLICATE_ITEM
+
+#: The exact text that the first build of the hold (5aa5937dd) wrote, with no
+#: token. A row that carries it is held too. Do not change it.
+_HELD_LEGACY_TEXT = (
+    "This meeting already has a sent or drafted email to this person, or "
+    "the address is not an attendee of the meeting. So no click sends this "
+    "item. Look in the Sent and Drafts folders of your mailbox. If this "
+    "email is new, send it from your mailbox. Then close this item with the "
+    "reject (X) button."
+)
+
+#: The SQL test of a held row. Bind ``HELD_PARAMS`` with it.
+HELD_SQL = (
+    "(dispatch_error IS NOT NULL AND (dispatch_error LIKE :held_like "
+    "OR dispatch_error = :held_old))"
+)
+HELD_PARAMS = {"held_like": HELD_TOKEN + "%", "held_old": _HELD_LEGACY_TEXT}
+
+
+def is_held(error: str | None) -> bool:
+    """True when ``dispatch_error`` marks a held row (task 4829)."""
+    return bool(error) and (
+        str(error).startswith(HELD_TOKEN) or error == _HELD_LEGACY_TEXT
+    )
+
+
+def shown_error(error: str | None) -> str | None:
+    """``dispatch_error`` as the member reads it: a held row shows
+    ``DUPLICATE_ITEM``, with no token."""
+    return DUPLICATE_ITEM if is_held(error) else error
+
+
+#: The prefix of a dispatch claim in ``action_item.dispatch_ref`` (task 4778).
+#: ``dispatch._claim`` writes ``claim:<uuid>`` before any outside act, so a
+#: second tab, a retry or a racing approve-all cannot act on the item again.
+#: A claim is NOT a result. It never means "sent", "drafted" or "task made".
+CLAIM_PREFIX = "claim:"
+
+
+#: A claim older than this is stale (task 4778). ``dispatch`` re-exports it.
+#: A stale claim of a task or a document is taken again on a click. A stale
+#: email claim never acts again, and reject may close it.
+CLAIM_STALE_SECONDS = 600
+
+#: The answer of reject on an email that was sent (task 4778 review round 1).
+REJECT_SENT = "This email was sent already, so it cannot be rejected."
+
+
+def is_claim(ref: str | None) -> bool:
+    """True when ``ref`` is a dispatch claim, not the ref of a result."""
+    return bool(ref) and str(ref).startswith(CLAIM_PREFIX)
 
 
 def task_ref(action) -> str | None:
@@ -43,11 +127,14 @@ def task_ref(action) -> str | None:
     ``dispatch_ref`` for a task captured since WS-39 S8c, and
     ``resulting_task_id`` for one written before it. Only a TASK's ref is a
     task id: an email's ref is ``sent:…`` and a document's is ``artifact:…``.
+    A dispatch claim (``claim:…``, task 4778) is not a task id either.
     """
     if getattr(action, "resulting_task_id", None):
         return str(action.resulting_task_id)
     kind = getattr(action, "kind", None) or "task"
     ref = getattr(action, "dispatch_ref", None)
+    if is_claim(ref):
+        return None
     return str(ref) if kind == "task" and ref else None
 
 
@@ -102,7 +189,7 @@ async def _load_action(db, action_id: str, owner_email: str | None):
             text(
                 "SELECT a.id, a.meeting_id, a.description, a.confidence, "
                 "a.status, a.due_hint, a.segment_ids, a.resulting_task_id, "
-                "a.kind, a.dispatch_ref "
+                "a.kind, a.dispatch_ref, a.dispatch_error "
                 "FROM action_item a JOIN meeting m ON m.id = a.meeting_id "
                 f"WHERE a.id = :id AND {OWNED_MEETING_PREDICATE}"
             ),
@@ -135,16 +222,34 @@ async def approve_action(
                 action_id=action_id, status=action.status,
                 resulting_task_id=done,
             )
+        if is_claim(action.dispatch_ref):
+            # Task 4778: a dispatch holds the item. Do not write over its
+            # claim, because the dispatch can then not record its result.
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
+        # Task 4829: a HELD repeat (the marker that a regenerate wrote) acts
+        # on nothing. The chat tool ``notes_approve_action`` calls this route.
+        if is_held(action.dispatch_error):
+            raise HTTPException(status_code=409, detail=DUPLICATE_ITEM)
         task_id = await _create_task_from_action(db, user.email or "anonymous", action)
         # `dispatch_ref`, never `resulting_task_id`: that column's foreign key
         # names the legacy `task` table and refuses a `pm_tasks` id.
-        await db.execute(
-            text(
-                "UPDATE action_item SET status='created', dispatch_ref=:tid, "
-                "dispatched_at=now(), dispatch_error=NULL WHERE id=:id"
-            ),
-            {"tid": task_id, "id": action_id},
-        )
+        # Task 4778: the write is conditional. A dispatch that claimed the
+        # item after the read above keeps its claim, and this route answers
+        # 409. The raise rolls back the task of this transaction.
+        marked = (
+            await db.execute(
+                text(
+                    "UPDATE action_item SET status='created', dispatch_ref=:tid, "
+                    "dispatched_at=now(), dispatch_error=NULL WHERE id=:id "
+                    "AND (dispatch_ref IS NULL OR dispatch_ref = :tid) "
+                    f"AND NOT {HELD_SQL} "
+                    "RETURNING id"
+                ),
+                {"tid": task_id, "id": action_id, **HELD_PARAMS},
+            )
+        ).fetchone()
+        if marked is None:
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
         await db.execute(
             text(
                 "INSERT INTO audit_event (actor, action, target, payload) VALUES "
@@ -173,10 +278,31 @@ async def reject_action(
             raise HTTPException(
                 status_code=409, detail="already created as a task; cannot reject"
             )
-        await db.execute(
-            text("UPDATE action_item SET status='rejected' WHERE id=:id"),
-            {"id": action_id},
-        )
+        if str(action.dispatch_ref or "").startswith("sent:"):
+            raise HTTPException(status_code=409, detail=REJECT_SENT)
+        # Task 4778 review round 1: one conditional write. A LIVE claim (a
+        # dispatch in flight) refuses with 409, as approve does. An UNSURE
+        # claim (`dispatch_error` set) or a dead one (older than
+        # CLAIM_STALE_SECONDS) may close: UNSURE_EMAIL tells the member to.
+        # A sent email never turns rejected.
+        done = (
+            await db.execute(
+                text(
+                    "UPDATE action_item SET status='rejected' WHERE id=:id "
+                    "AND (dispatch_ref IS NULL "
+                    "OR (dispatch_ref NOT LIKE :claim_like "
+                    "AND dispatch_ref NOT LIKE 'sent:%') "
+                    "OR (dispatch_ref LIKE :claim_like "
+                    "AND (dispatch_error IS NOT NULL OR dispatched_at < now() "
+                    "- CAST(:stale AS integer) * interval '1 second'))) "
+                    "RETURNING dispatch_ref"
+                ),
+                {"id": action_id, "claim_like": f"{CLAIM_PREFIX}%",
+                 "stale": CLAIM_STALE_SECONDS},
+            )
+        ).fetchone()
+        if done is None:
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
     return ApproveResponse(action_id=action_id, status="rejected")
 
 
@@ -220,15 +346,17 @@ async def approve_all(
                     notes_dispatch._ACTION_COLS
                     + "WHERE meeting_id=:mid AND status='draft' "
                     "AND resulting_task_id IS NULL AND dispatch_ref IS NULL "
+                    f"AND NOT {HELD_SQL} "
                     "AND confidence >= :min"
                 ),
-                {"mid": meeting_id, "min": body.min_confidence},
+                {"mid": meeting_id, "min": body.min_confidence,
+                 **HELD_PARAMS},
             )
         ).fetchall()
     created: list[str] = []
     for action in rows:
         ref, error = await notes_dispatch._dispatch(
-            action, meeting, user.email or "anonymous"
+            action, meeting, user.email or "anonymous", bound=True
         )
         if error is None and ref is not None:
             created.append(str(action.id))

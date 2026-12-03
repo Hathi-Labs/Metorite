@@ -190,19 +190,46 @@ def test_parent_shadow_keeps_the_old_answer_and_logs_keys_only(monkeypatch):
     assert log.fields("decide.shadow")[1]["agree"] is False
 
 
+#: A hang guard only. The test that uses it asserts an order, and this bound
+#: only stops a hang.
+HANG_GUARD_S = 30.0
+
+
 def test_parent_shadow_does_not_wait_for_decide(monkeypatch):
-    _fake(monkeypatch, {"parent": ch("c1")}, delay=0.3)
+    """An order, not a budget: the shadow ``decide`` holds on a gate that the
+    test opens only after the old answer came back. Mutation: drop
+    ``detach=True`` from ``parent_step``. The step then waits for the shadow
+    until ``SHADOW_BOUND_S`` cancels it, and this test fails."""
+    fake = _fake(monkeypatch, {"parent": ch("c1")})
     _mode(monkeypatch, pd.PARENT_STEP, "shadow")
+    state: list[str] = []
 
     async def _go():
-        started = time.perf_counter()
-        out = await _parent(Old(_PARENT))
-        took = time.perf_counter() - started
-        await asyncio.gather(*list(df._BACKGROUND))
-        return out, took
+        gate = asyncio.Event()
 
-    out, took = asyncio.run(_go())
-    assert out == _PARENT and took < 0.2
+        async def held(*a, **kw):
+            state.append("asked")
+            try:
+                await gate.wait()
+            except asyncio.CancelledError:
+                state.append("cancelled")
+                raise
+            state.append("answered")
+            return await fake(*a, **kw)
+
+        monkeypatch.setattr(acb_llm, "decide", held)
+        out = await asyncio.wait_for(_parent(Old(_PARENT)), HANG_GUARD_S)
+        seen = list(state)
+        gate.set()
+        await asyncio.gather(*list(df._BACKGROUND))
+        return out, seen
+
+    out, seen = asyncio.run(_go())
+    assert out == _PARENT
+    # The shadow may not have started yet, but it has not ended: the old
+    # answer came back while decide was still held.
+    assert seen in ([], ["asked"]), f"the old answer waited for the shadow: {seen}"
+    assert state == ["asked", "answered"] and len(fake.calls) == 1
 
 
 def test_parent_on_uses_decide_with_no_llm(monkeypatch):
@@ -657,6 +684,7 @@ def test_the_capture_wrapper_in_capture_email_is_off_by_default(monkeypatch):
 def test_detect_commitment_reads_the_contexts_only_in_the_old_call(monkeypatch):
     from contextlib import asynccontextmanager
 
+    from gateway.routes.projects import similar
     from gateway.routes.tasks import ai, people, settings
     from gateway.routes.tasks import capture_email as ce
 
@@ -692,7 +720,7 @@ def test_detect_commitment_reads_the_contexts_only_in_the_old_call(monkeypatch):
     monkeypatch.setattr(ce, "_find_existing_commitment", _none)
     monkeypatch.setattr(ce, "_account_owner", _owner)
     monkeypatch.setattr(ce, "_llm_detect_commitment", _llm)
-    monkeypatch.setattr(ce, "_find_similar_tasks", _similar)
+    monkeypatch.setattr(similar, "find_my_similar_tasks", _similar)
     monkeypatch.setattr(ai, "_user_contexts", _contexts)
     monkeypatch.setattr(people, "fetch_people_for_clarify", _people)
     monkeypatch.setattr(settings, "task_models", _models)

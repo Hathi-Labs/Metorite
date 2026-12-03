@@ -31,7 +31,6 @@ import base64
 import io
 import os
 import sys
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -255,15 +254,15 @@ def sleeping_child(monkeypatch):
 
 
 async def test_the_parent_stops_a_child_past_its_time_bound(sleeping_child):
-    began = time.monotonic()
     with pytest.raises(si.SignatureImageError) as caught:
         await si.encode(_png(10, 10), "logo")
-    took = time.monotonic() - began
     assert caught.value.status == 503
     assert "took longer than" in str(caught.value) and "seconds" in str(caught.value)
-    assert took < 10, f"the bound did not stop the child ({took:.1f} s)"
     [proc] = sleeping_child
     assert proc.returncode is not None, "the child still runs after the refusal"
+    # The event, not a clock: the child sleeps 30 s and then exits 0. A
+    # non-zero code says the parent stopped it, and did not wait it out.
+    assert proc.returncode != 0, "the parent waited for the child to end"
 
 
 async def test_the_route_answers_a_slow_child_with_a_plain_sentence(

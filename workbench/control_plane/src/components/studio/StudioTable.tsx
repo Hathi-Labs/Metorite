@@ -20,7 +20,7 @@ import { DataGrid, type GridEdit } from "@/components/genUITemplates";
 import { cellEditor } from "@/components/studio/StudioCellEditors";
 import { parseFields } from "@/lib/studio/blocks";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
-import { gridData } from "@/lib/studio/dataDoor";
+import { gridData, rowsMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { cellId, computedKeys, createEditor, type EditState } from "@/lib/studio/inlineEdit";
 
@@ -89,7 +89,8 @@ export default function StudioTable({ data, rows, door, source }: StudioTablePro
     };
   }, [editor, fields, st.editing, st.pending, byId]);
 
-  const grid = useMemo(() => gridData(data, shownRows), [data, shownRows]);
+  // `shownRows` is a new list, so the names of the linked records come from the read rows.
+  const grid = useMemo(() => gridData(data, shownRows, rowsMeta(rows)?.names), [data, shownRows, rows]);
 
   return (
     <div className="space-y-2">

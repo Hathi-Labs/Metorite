@@ -40,7 +40,12 @@ and a PDF) was built 2026-10-16. §14.10.9 B3 (`crm_report` and
 `render_report` make a kept report by code) was built 2026-10-16. §24.9.1 (a
 card of questions says why Submit is off) was built 2026-10-17, on a
 branch. §26 (a plan row with no owner is an unassigned task, and one card
-approves many tasks) was built 2026-10-17, on a branch.** §10 says which
+approves many tasks) was built 2026-10-17, on a branch. §20.9 (a reply
+never draws above its prompt, task 4146) was built 2026-11-28, on a
+branch. §21.19 (a member of one org cannot control a live run of another
+org, task 4831) was built 2026-12-01, on a branch. §21.19 "The read door"
+(a member of one org cannot replay the stream of a run of another org, task
+4838) was built 2026-12-01, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -206,7 +211,7 @@ loses the description again.
 | "Note to self: renew the domain" | `create_personal_task` | `POST /projects/my/tasks` | Archive. Nobody else sees it |
 | "File this as Someday for me" | `set_my_overlay` | `PATCH /projects/tasks/{id}/personal` | Per-member overlay, mine |
 | "Capture this into intake for Ops" | `capture_intake` | `POST /projects/intake` | Decline it. No project named means the member's own personal project, or a refusal |
-| "Accept the vendor task" | `triage_intake` | `POST /projects/intake/{id}/accept`, `decline`, `duplicate`, `snooze` | Decline and duplicate archive, and the card says so. `unarchive_task` restores |
+| "Accept the vendor task" | `triage_intake` | `POST /projects/intake/{id}/accept`, `decline`, `duplicate`, `snooze`, `undo-duplicate` | Decline and duplicate archive, and the card says so. `unarchive_task` restores a decline. `undo_duplicate` puts a duplicate back in the queue |
 | "Save this as a view called Mine" | `save_view` | `POST /projects/nodes/{id}/views`, `PATCH /projects/views/{id}` | Rename back. Delete is guarded |
 | "Clear my notifications" | `mark_notifications_read` | `POST /projects/notifications/read` | The bell refills |
 
@@ -802,6 +807,7 @@ Each slice is one pull request. Each one is useful alone.
 | **S14 · No forged agent rows** — ✅ **BUILT 2026-09-28** | The server mints the agent row of a run when the run starts · no client inserts an agent row or a system row · an empty minted row stays hidden · a creator owns only a room with no rows, and migration 221 backfills every creator's owner row (§20) | AGENT-SAFE. D-PM-39 decided by the owner 2026-09-28 |
 | **S15 · Chat is saved on production** — ✅ **BUILT 2026-09-29** | A JSON body to the gateway names its content type, so a save gets no 422 · each chat, room, fold, mint, run-trace and blob write binds the tenant · `_load_room` binds it too, so no member owns a room that they cannot see · an empty server answer keeps the browser cache · an R8 suite, a smoke check and an alarm (§21) | AGENT-SAFE. A live defect, audited by the diagnosis of 2026-09-29 |
 | **H-229 · Chat attachments** — ✅ **BUILT 2026-10-04** | `read_attachment` reads the text of a `.docx`, PDF, `.txt`, `.md` or `.csv` file attached in this chat, by pure parsing · an upload to a shared agent lands in its thread's own folder · an older flat upload reads only in the thread that the blob history names (§22) | AGENT-SAFE. Restores the flow that D85 stopped |
+| **CIV-SMOKE-TURN · The smoke runs a real turn** — ✅ **BUILT 2026-11-27, dark** (task 4061) | The release smoke runs one short model turn with tools on, in the smoke org. The stream ends with `done`, the saved answer has text, and no gateway line of the turn holds a Traceback (red with `LOG_FORMAT=json` only, and a warning today). `SMOKE_CHAT_TURN` and `SMOKE_CHAT_TURN_CAP_USD` in the box `.env`, both unset. Two cap guards: the smoke's own count of turns, and the metered spend. `deploy/smoke_chat.sh --turn-only` (§21.10) | HIGH: the deploy path. The owner sets the cap before the switch goes on |
 | **Flip** | `NEXT_PUBLIC_PROJECTS_CHAT` on the box | `enforcement-flip`, granted until 2026-11-30 (`.claude/OWNER_GRANTS.md`, PR #487) |
 | **Delete** | `delete_project`, `delete_task` from class X to C | Blocked on WS-40 |
 
@@ -3659,10 +3665,10 @@ later slice give these rows a server writer.
 - The run member can still write any content in her own reply until the
   seal. A per-run token for the translator is a later slice.
 - No server writer exists for a LiteLLM reply or a compaction summary yet.
-- The first checkpoint takes its timestamp from the clock of the Next
+- ~~The first checkpoint takes its timestamp from the clock of the Next
   server, and the prompt takes the browser clock. A browser clock that runs
   more than the time to the first checkpoint fast can still sort the reply
-  before its prompt. That was also true before S14.
+  before its prompt.~~ Task 4146 closed this on 2026-11-28 (§20.9).
 - Two members can start their first runs at the same instant on a session
   with no `primary` agent. Each run can then insert a `primary` row. The
   reviewer accepted this (round 2, P3).
@@ -3690,6 +3696,53 @@ uv run mypy $G/routes/chat.py $G/chat_fold.py $G/routes/agent.py
 ```
 
 The `-rs` output must show no R8 skip.
+
+### 20.9 A reply never draws above its prompt (task 4146)
+
+**Owner report, 2026-11-28.** On production, a reply drew ABOVE the prompt
+that it answers. The saved rows were in the right order. The browser
+flipped them.
+
+**The cause on the client.** The history load on open replaced the thread
+with a snapshot that it read before the gateway saved the prompt. It kept
+only the live reply, so the prompt left the screen. The recovery poll then
+appended the prompt after the reply. The re-attach appended its rows too,
+and it chose them by a mix of browser and server clocks.
+
+**The client rule.** `src/lib/chatOrder.ts` is the one merge of server rows
+into a chat. The poll, the re-attach and the history load call it.
+
+1. The server's order wins for each row that the server returned. A new
+   row goes after its nearest server predecessor in the list, else before
+   its nearest server successor.
+2. No merge compares a timestamp or an id.
+3. A local row that the server does not know keeps its place. The history
+   load keeps the turn in flight and each row that has not reached the
+   server yet.
+4. The content of a row only grows, as the poll did before.
+
+**The server rule.** The saved order must not depend on the browser's
+clock.
+
+1. `prompt_to_save` keeps the browser's stamp only when it is not after
+   the server's clock.
+2. The mint stamps the reply one millisecond after its prompt at least
+   (`_mint_stamp`). Two rows of one millisecond then never let a random id
+   decide.
+3. `save_messages` caps each client stamp at the server's clock. Without
+   this cap, the browser's save of a reply kept a fast stamp, and the next
+   prompt sorted above that reply.
+4. A new prompt, a steer and a minted reply sort after every row of their
+   chat (`_newest_stamp`, `_prompt_after`). This covers a slow browser
+   clock, and a row that code from before this fix saved with a fast
+   stamp. The read shares the mint's time budget, and a failed read keeps
+   the stamps of items 1 and 2.
+
+**Not done.** When the run route's save of the prompt fails, the browser
+saves the turn later. That stamp has the cap of item 3, and no floor.
+
+**Fences.** `workbench/control_plane/src/lib/chatOrder.test.ts` and
+`tests/unit/test_chat_prompt_saved_at_start.py` (R8).
 
 ## 21. Chat is saved on production (S15)
 
@@ -3984,10 +4037,10 @@ Then it runs `scripts/smoke_chat_persist.py`.
 
 - Exit 1 (a step failed) and exit 2 (the environment is wrong) make the run
   red at once, with no retry. An ssh blip retries, 3 tries in total.
-- The script has a time bound of 935 s, and its header gives the sum. The
-  job gives one ssh 990 s. A session that goes past that is a timeout, with
+- The script has a time bound of 1175 s, and its header gives the sum. The
+  job gives one ssh 1230 s. A session that goes past that is a timeout, with
   its own message and no retry, and the job gives a warning. The job
-  timeout is 60 min.
+  timeout is 72 min.
 - Only a smoke that ran and failed is red. When ssh cannot reach the box for
   the whole connect budget, or drops on all 3 tries, the job gives a
   warning and stays green. That keeps the H-142 contract for the pull path:
@@ -4023,6 +4076,58 @@ Then it runs `scripts/smoke_chat_persist.py`.
   delete, and no database access. A failed sweep prints `WARN 0` and does
   not fail the smoke.
 - The fence is `tests/unit/test_deploy_smoke_wiring.py`.
+
+**The smoke can run one real model turn (CIV-SMOKE-TURN, task 4061, built
+2026-11-27, dark).** On 2026-11-26, 25 flags went on, and no real turn tested
+them for hours. So the persist run can also run one short turn of the
+orchestrator, with its tools on, in the smoke session. The module is
+`scripts/smoke_chat_turn.py`, and its lines start with `T`.
+
+- The operator sets `SMOKE_CHAT_TURN=1` and `SMOKE_CHAT_TURN_CAP_USD` in
+  `/opt/acb/app/.env`. The script reads both on each run, so a change needs no
+  restart. Both are unset, so the turn is off. The owner has not set the cap.
+- On with no cap is `REFUSED`, exit 2, and the smoke writes nothing.
+- T1 has two guards, and either one skips the turn. A skip prints a
+  `WARNING T1` line, the smoke stays green, and `deploy.yml` shows a
+  `Model turn skipped` warning.
+- The count guard does not need Redis. The smoke keeps its own count of this
+  UTC month's turns in `/var/lib/acb/smoke-chat-turn.json`. It writes the
+  count + 1 before the turn, so a crash still counts the turn. It skips when
+  the count times `SMOKE_CHAT_TURN_EST_USD` (default 0.25) is at or over the
+  cap. A corrupt file, a file it cannot write, or a lock that another smoke
+  holds skips the turn.
+- The metering guard reads the smoke org's cost rollup of this UTC month
+  through `GET /api/observability/cost`. The rollup is in Redis, and a model
+  with no price writes no cost, so it is a second guard and not the cap. An
+  empty rollup is unknown. Zeros with no calls are also unknown after a
+  counted turn of this month.
+- T2 needs the `done` event, and T3 needs an assistant row with text. Each
+  failure is exit 1, with no PASS line.
+- T4 reads `journalctl -u acb-gateway -o json` from the turn start to now. A
+  Traceback on a line with the thread id of this turn is red. That works
+  with `LOG_FORMAT=json`, where the executor binds `thread_id` to each line
+  of the run. Any other Traceback, or a log that acb cannot read, is a
+  `WARNING T4` line. Another tenant can own that line. T4 prints the count
+  and the times of the hits only, and never the log text.
+- Before the flip, the owner runs `journalctl -u acb-gateway -n 1` as acb.
+  If acb cannot read it, add acb to the `systemd-journal` group. Without
+  that, T4 cannot check the log.
+- T4 can be red only with `LOG_FORMAT=json` in the gateway environment.
+  The box used the console format on 2026-11-27. Then a Traceback spans
+  many journal lines, its line holds no thread id, and T4 only warns.
+- After the first turn, the owner checks that the cost rollup of the smoke
+  org shows `calls > 0`. A model with no price writes no calls. Then each
+  later turn of the month skips with a warning.
+- The cap needs about 7 turns a day times `SMOKE_CHAT_TURN_EST_USD` (0.25)
+  for a month, which is about 53 USD. A lower cap stops the turn early in
+  the month, with a warning on each deploy.
+- A retry of the smoke after an ssh drop can run up to 3 turns in one
+  release. The count guard counts each one.
+- The turn takes at most 227 s of `SMOKE_TURN_S` (240 s).
+- `bash deploy/smoke_chat.sh --turn-only` runs the turn alone. A later
+  `flag_flip.sh` calls it after a flip.
+- The fence is `tests/unit/test_smoke_chat_turn.py`, with the wiring in
+  `tests/unit/test_deploy_smoke_wiring.py`.
 
 **The alarm stays manual.** `alarm_chat_persist.sh` counts write failures in
 the last 10 minutes of the gateway journal. After a deploy, that window holds
@@ -5014,6 +5119,195 @@ the 23 cases failed. The R8 fold case logged the exact error of the incident.
 Fix round 1 added 14 cases. On the code of the first round, 12 of them failed,
 and the other 2 are cases that must stay refused. The file now has 37 cases.
 
+### 21.19 A live run of another org is not yours (task 4831)
+
+**The defect.** `rooms._unsaved_thread` gives a thread with no
+`chat_session` row to the caller. §21.11 refuses a SAVED thread of another
+org. But a run can be live on a thread with no row anywhere, for example an
+automation run.
+
+The run keys of `stream_relay` (`cc:active`, `cc:runowner`, `cc:runactor`,
+the stream) carry no tenant. So a member of org B could control such a run
+of org A, if the member knew its thread id. The member could stop it, steer
+it, answer its question, edit over it, or start a run that superseded it.
+The 409 of `_refuse_if_another_run_is_active` and of an edit also named the
+member of org A.
+
+**The rule.** "No row is yours" holds only in two cases. The thread has no
+live run, or the run record of the live run names the caller's org.
+
+1. `run_liveness.run_control_verdict(thread_id, organization_id)` reads the
+   org of a live run from its run record (`cc:instance-runs:{owner}`).
+   `start_detached` writes the `"org"` of that record from the session.
+   Nothing refreshes `cc:runowner` on a long run, so a record can be
+   missing. Then the run is the caller's only when the caller's own
+   live-run index (`cc:<org>:liveruns`) lists the thread. The answer is
+   `idle`, `own`, `foreign` or `unknown`. It adds no store.
+2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
+   only for a room with `unknown_session` and no `resolve_failed`. A saved
+   room keeps the room check of §21.11.
+3. The guard answers 404 "Session not found" for `foreign`. That is the
+   answer of a session of another tenant. It answers 503 for `unknown` (Redis did not
+   answer) on a thread with no row, at every door. This fails closed, and
+   it has a cost. During a Redis outage, a member's first message in a new
+   chat gets 503. `/agent/run` on a new thread gets 503 too. Before this
+   change, the stream door fell back to the direct stream. The member can
+   send again when Redis is back.
+4. Five doors call it after their room check and before they act:
+   - the cancel route (`POST /agent/run/{thread_id}/cancel`),
+   - the stream door (`POST /agent/run/stream`), before the mint and the
+     turn route,
+   - `_guard_run_thread` (`POST /agent/run`, `POST /agent/run/async`),
+   - `POST /agent/respond-input`,
+   - the edit route (`POST /chat/sessions/{id}/supersede`).
+5. `stream_relay.cancel_run(thread_id, organization_id=...)` checks the org
+   again, and does not touch a `foreign` run. The cancel route and
+   `chat_supersede.settle_active_run` give it the session's org.
+   `settle_active_run` asks the verdict first. A `foreign` run refuses the
+   edit at once with a 409 that names nobody, and no cancel or wait runs.
+   `cancel_run` does
+   not refuse `unknown`. The guard refuses `unknown` first for a thread
+   with no row. The database names the members of a saved room. So when
+   Redis is down, a Stop there still cancels the local task. A call that gives
+   no org runs no check, as before. This holds only for the default
+   `_ORG_UNCHECKED`, and since task 4348 that call writes no Stop mark. An
+   explicit `None` runs the check, and a live run then reads `foreign`. Item 7
+   holds the full rule.
+6. The org always comes from `UserContext.organization_id` (R5).
+7. The Stop mark uses the same org (task 4348 slice 2a,
+   `saas_multitenancy.md` MT-1e). `cancel_run` writes the mark as
+   `cc:<org>:steer-stopped:<thread>`. One argument has two jobs. Every value
+   except the default `_ORG_UNCHECKED` runs the check of item 5, and `None`
+   runs it too. The mark and the terminal give-back take the org only
+   when it is a string. The default and `None` write no mark, and `steer`
+   logs `steer.no_org`. A `foreign` run gets no mark, no cancel and no
+   terminal event. Each gateway caller gives the session's org. The callers
+   are the cancel route, the edit (`settle_active_run`) and a bare "stop"
+   (`_apply_turn_decision`, ABORT). Fence:
+   `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
+
+**Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
+It runs the real room check as the app role. The hermetic fence is
+`tests/unit/test_run_control_tenant.py`. Before the fix, the R8 case of the
+cancel route failed. Org B stopped the live run of org A.
+
+Before fix round 1, the R8 case of the edit route failed. With no `cc:runactor`, the
+edit stopped the run of org A. With a `cc:runactor`, the 409 named the
+member of org A.
+
+**The read door (task 4838).**
+
+The reconnect route is `GET /agent/run/{thread_id}/reconnect`. It
+replayed the stream of a thread with no row to any caller. So a member of
+org B with the thread id read the transcript of an org A run. That was true
+during the run and for one hour after it. After the run, no run record and no
+live-run entry is left. So `run_control_verdict` answers `idle`.
+
+1. The drain task of `start_detached` marks the stream with its org. It
+   writes the mark while the run streams, and again as it ends. The key is
+   `cc:<org>:runstream:<thread>`, through the tenant-prefix wrapper. The
+   org is the server-side org of the run. The value is the id (ms) of the
+   head entry of the stream. The mark lives 60 seconds longer than the
+   stream, and a parked stream lives 24 hours. The end write comes before
+   `mark_inactive`.
+2. A drain marks only the head that it marked first. It marks only while
+   it still holds the thread (`stream_relay._StreamOrgMark`). A start puts
+   a new token in `_RUN_TOKENS` before it cancels the last run. So a
+   drain that outlives a reset never marks the stream of the next run. This
+   is true also while the start waits for the last run to stop.
+   The cost: a trim of `STREAM_MAXLEN` (50000 events) also moves the head.
+   A run that long keeps its first mark. After it ends, its stream fails
+   closed on a thread with no row.
+3. `run_liveness.stream_read_check` asks `run_control_verdict` first. A
+   live run decides as it does for a control. With no live run, the mark
+   decides. The caller's org must have marked the stream. The mark must
+   name the head entry that the stream holds now. So a mark never covers a
+   newer run that reset the stream. No stream answers `idle`. The check
+   also gives the head that its verdict covers. For a live run, it runs
+   the verdict again after it reads the head. A run of another org that
+   took the thread in between gives `foreign`. A run that ended in between
+   leaves the mark to decide.
+4. `gateway/rooms.py` `refuse_stream_of_another_org` is the read door's
+   form of the ONE guard. It shares the room test and the answer of
+   `refuse_run_of_another_org`: 404 "Session not found" for `foreign`, 503
+   for `unknown`. The reconnect route calls it after its room check. The
+   call comes before the response starts, so no event leaves.
+5. The replay holds to the verdict of the check (`_StreamBinding` in
+   `routes/agent.py`). For `idle` it reads no stream and sends only the end
+   frame. A run that starts after the check is not covered by it. For
+   `own`, the replay reads the stream head again after each read. When the
+   head is another run's, it stops with the end frame and sends no event
+   of that run. The check can give no head, for a live run with no entry
+   yet. Then the replay takes the first head that it reads. It takes it
+   only when the check gives `own` with that head again.
+6. The replay accepts a moved head only when it moved to an entry that
+   this reader has read. That is a trim behind the reader. The `since` of
+   the request never counts. A reset inside the same millisecond as the
+   last entry read is not seen. Task 4348 slice 2b closes it.
+   The cost: a trim before the first read moves the head past the head
+   that the check saw. On a live run of more than 50000 events, an own
+   reconnect can then get the end frame early. This fails closed.
+7. A stream with no mark of the caller's org fails closed (404), for a
+   member of every org. The cost at the deploy: a stream of a run that
+   ended before the deploy has no mark. A reconnect to such a stream on a
+   thread with no row answers 404. This lasts up to one hour after the
+   deploy, or 24 hours after a park. A thread with a row is not touched.
+   The fold of a chat run writes the row, so most chats keep their replay.
+8. `run_liveness.interrupt_run` marks the stream of a dead run. It uses
+   the org of the run record, while the run is still marked active. A dead
+   run with no record that names an org leaves an unmarked stream. Its
+   reconnect on a thread with no row answers 404.
+
+A thread whose row is in another org gets the room answer of §21.11 before
+the guard runs. That answer is 403 "Not your conversation". The race of item
+5 is real for a thread with no row at the check. An automation run, and a
+run before its first fold, are such threads.
+
+**Fence (R7), the read door.** The R8 cases are in
+`tests/unit/test_run_control_tenant_r8.py`. Org B gets 404 and no event,
+during the run and after it. Org A still replays. A thread with no stream
+answers as before. A stream with no mark fails closed.
+
+The R8 cases of item 5 are there too. A reconnect that passed on `idle`
+reads no later run. An own reconnect stops when a run of another org
+resets the stream, before it and during the live tail.
+
+Before the fix, the R8 cases of org B failed in both windows. The three
+cases of item 5 failed on the code of the first round. With the guard
+made a no-op, six cases fail.
+
+The hermetic cases of `tests/unit/test_run_control_tenant.py` fence the
+verdict: own, foreign, no mark, a mark of an older head, and unknown. They
+also fence the binding of items 5 and 6, the second verdict of item 3, and
+the marks of items 2 and 8.
+
+**The other read doors (task 4838).** These read the stream or the run
+state of a thread, and none leaks another org's run:
+
+- The repeat of a send (`_send_once_answer`) replays only when the
+  send-once key of the caller's org and member names the run that the
+  stream holds.
+- `GET /chat/active-sessions` and its step read the caller's own
+  `cc:<org>:liveruns`.
+- The room stream (`routes/rooms.py`) reads `cc:<org>:room:<thread>` of the
+  session's org.
+- `GET /agent/run/{run_id}/status` reads `audit_event` under RLS.
+
+**Not in this slice.**
+
+- Task 4348 slice 2b moves the relay keys (`cc:stream`, `cc:active`,
+  `cc:runactor` and the rest) under the tenant prefix. Then the org mark of
+  task 4838 can go.
+- `/copilot/chat` (`gateway/main.py`) has no room check, so the guard has
+  no room to read. It starts `run_detached` on a thread id from the
+  request. With no Redis, the start-time guard of `start_detached` fails
+  open, and the start cancels a local task of the same thread.
+- A race in `start_detached`. It calls `mark_active` before
+  `register_live_run` and `record_instance_run`. In that short window a
+  live run has no record and no index entry, so the verdict is `foreign`.
+  A Stop of the member's own run then answers `cancelled: false`, or 404
+  on a thread with no row. This slice does not change the order.
+
 ## 22. Chat attachments, read on the platform (H-229)
 
 **Status: BUILT 2026-10-04.** HANDOFF H-229. D85 (`maf_coding_engine.md`
@@ -5870,6 +6164,11 @@ Every element of an assistant turn is one of four kinds.
    it. Answering the element removes the bar. The bar reuses the "1 of N"
    confirmation queue and adds no state of its own.
 
+   **Amended 2026-11-27 (§24.11, D234).** With `WAITING_DOCK_ORGS` on, the bar
+   becomes the dock. The element draws in the dock above the message box until
+   the member answers or declines it, and the thread keeps one line at its old
+   place. With the flag off, this rule holds as written.
+
    ~~**Exception: a reply card and a draft pin above the composer** (owner
    report, 2026-10-22).~~ **Withdrawn by the owner, 2026-10-23.** On a
    phone the pinned card covered the chat, and a declined question stayed
@@ -6221,6 +6520,12 @@ Fences: `tests/unit/test_question_decline.py`, `declineAnswer.test.ts`,
 the thread and scrolls with it. Only a one-line status may sit outside the
 thread.
 
+**Amended 2026-11-27 (§24.11, D234).** With `WAITING_DOCK_ORGS` on, this
+answer holds for every card that does NOT wait. A card that waits on the
+member draws in the dock above the message box. The rules C1, C2, C3, C6 and
+C8 and the pin test below change as each dated note says. With the flag off,
+they hold as written.
+
 **The report.** The owner wrote an email reply over chat on a phone. Three
 things went wrong:
 
@@ -6232,7 +6537,8 @@ things went wrong:
   waited on the question for minutes.
 
 **The test for a pin.** An element may sit outside the thread only when all
-three of these are true:
+three of these are true. *Amended 2026-11-27 (§24.11):* the dock is the one
+exception to this test, and only for a card that waits on the member.
 
 1. It is one line on a phone.
 2. It tells the state of the run, or it points to an element in the thread.
@@ -6246,16 +6552,22 @@ pass. A card fails the first test, so it goes in the thread.
 - **C1 — The box area holds the member's own input.** The form under the
   thread holds the box, its controls, the status row, the ask bar and one
   notice. It draws no card. The Todos panel opens folded on a phone, and its
-  one line names the step that runs now.
+  one line names the step that runs now. *Amended 2026-11-27 (§24.11):* with
+  the dock on, the dock is the one card in this area.
 - **C2 — A card that waits draws at the foot of the live turn.** It draws
   after the last message of the thread, so a steer that the member sent
   sits above it. When it is out of view, the ask bar names it, and a press
-  scrolls to it. This is the only pin.
+  scrolls to it. This is the only pin. *Amended 2026-11-27 (§24.11):* with the
+  dock on, a waiting card draws in the dock and not in the thread, the thread
+  keeps the line "Waiting for you: N items, below", and the ask bar never
+  names a card of the dock. It still names a generative-UI ask until WD-2.
 - **C3 — A card holds no scroll box.** The thread is the one thing that
   scrolls. A long body uses `components/ui/ShowMore.tsx`. It shows the
   first part with a fade, and "Show all" opens the rest in place. Two boxes
   may scroll: the working trail, which follows its own tail, and the raw
-  text of an error. A wide table may scroll sideways.
+  text of an error. A wide table may scroll sideways. *Amended 2026-11-27
+  (§24.11):* the body of the active item in the dock may also scroll, when it
+  is over the height cap.
 - **C4 — One live copy.** A revision replaces the card. The newest draft
   draws in full, and an older draft draws as one line that says a newer
   draft replaced it (`lib/pinnedDraft.ts`).
@@ -6266,19 +6578,26 @@ pass. A card fails the first test, so it goes in the thread.
   The caption under the box says "Answers the question above". Otherwise a
   typed message steers the run. A message typed while an approval waits
   steers it, so the member can ask for a change in words
-  (`lib/typedAnswer.ts`).
+  (`lib/typedAnswer.ts`). *Amended 2026-11-27 (§24.11):* with the dock on,
+  typed text follows WD-D4 from slice WD-3. This fast path stays first, and
+  typed text never approves a card.
 - **C7 — A card that sends shows all that it sends.** Each recipient and the
   whole text are in the thread, with no box that hides the end. This
   carries the §21 rule of the email plan ("a send card never shows less
-  than it sends") to the screen.
+  than it sends") to the screen. *Amended 2026-11-27 (§24.11):* in the dock,
+  the whole text is in the card, which may scroll in the dock.
 - **C8 — The thread follows its foot only when the member is there.** A
   reader near the foot stays at the foot when a card grows
   (`stickToBottom.ts`). A reader who scrolled up keeps the place, and the
-  ask bar tells them that a card waits.
+  ask bar tells them that a card waits. *Amended 2026-11-27 (§24.11):* with the
+  dock on, the dock is outside the scroll, so it stays in view in both cases.
+  The ask bar still names a generative-UI ask until WD-2.
 
 **How to check a new card.** Open it at 390 × 844 with the keyboard up.
 The member must see the card and at least two lines of the thread above it.
 The member must reach every control of the card with no inner scroll.
+*Amended 2026-11-27 (§24.11):* in the dock, the body of the active item may
+scroll over the height cap.
 
 **What this change built.**
 
@@ -6297,6 +6616,218 @@ on a scroll box in a file that draws a card, and on a card in the form.
 C2 and C4. C5, C7 and C8 keep their fences in §24.6 and §24.9.
 
 The check at 390 × 844 is advisory, so review holds it.
+
+### 24.11 The waiting dock (owner, 2026-11-27)
+
+**Withdrawn by the owner, 2026-11-28 05:40 UTC (answer 5c1ff833, task 4087):** "Close the dock; keep the AskPin, and make it easier to see". PR 2922 is closed. WD-1 to WD-3 do not build. Task 4130 makes the AskPin stronger. §24.10 binds again.
+
+**Status.** SPECIFIED 2026-11-27 (task 4088, D234), verified against code on
+2026-11-27 at `79e0e12278`. Epic: task 4087. Each slice ships dark behind
+`WAITING_DOCK_ORGS`. With the flag off, §24.2 and §24.10 hold as written, and
+the chat behaves as before. The three slices are **AGENT-SAFE** to build. The
+flip of `WAITING_DOCK_ORGS` on a box is **OWNER-GATE** (`enforcement-flip`).
+
+**The problem, in the owner's words (2026-11-27).**
+
+```text
+"People are missing out on the AGUI input cards that show up because they, by mistake, scroll up. Whenever an AGUI card needs an input, ... have it persistent in the chat ... a way in which they cannot navigate away from the AGUI interface. And if new AGUI cards show up, they should be stacked on the same card ... And in case the user opts to message into the message box instead of clicking on the AGUI, depending on the input text ... decide whether a particular AGUI input is answered, not answered, or needs a change."
+```
+
+The owner saw the mockup
+`workbench/control_plane/ux-shots/agui-dock/index.html` (the dock against an
+overlay, the phone with the keyboard up and down, the side rail and the full
+chat). The owner said, in chat with metorite-78:
+
+```text
+"I like the dock. go ahead with your recommendations for everything else. Ensure you take care of the cases in which we want the keyboard minimized or maximized. Basically, take care of the keyboard activation where needed. So that when there's an MCQ or whatever, there's the maximum amount of space that can be utilized, but when text input is needed, then only the keyboard shows up. Figure it out."
+```
+
+#### The decisions
+
+- **WD-D1, the dock.** Every element that NEEDS THE MEMBER draws in a dock
+  directly above the message box, outside the scrolling thread. The thread
+  scrolls behind it. In the thread, the place of the card keeps one line,
+  "Waiting for you: N items, below". That line is not a card. This reverses
+  the owner's own rule of 2026-10-23 for waiting elements only. It amends
+  §24.2 rule 1 and §24.10 (C1, C2, C6, C8 and the pin test). The owner made
+  both rules, so this is no re-litigation.
+- **WD-D2, always visible, may fold.** An item leaves the dock only when the
+  member answers, declines or discards it. The member may fold the dock to one
+  row: the tab row, the title of the active item and its primary action. The
+  dock never scrolls away, and it has no close control that drops an item
+  unanswered.
+- **WD-D3, one card with tabs for all that waits.** Approvals (the
+  `ConfirmationQueue`, D173), `ask_questions` and `ask_user` cards, and the
+  generative-UI asks (`formCard`, `optionPicker`, `planCard`, and any spec
+  with a `request_id`) are tabs of ONE card. The count, the kind icon, the dot
+  on an unopened tab and the auto-advance stay as `lib/cardTabs.ts` has them.
+  This widens the scope of D173 from approvals to every waiting element.
+- **WD-D4, typed text.** Typed text may ANSWER a question, picker or form,
+  leave it OPEN, or CHANGE it. Typed text may CHANGE an approval card or leave
+  it OPEN, and it NEVER approves it. The click is the consent (D168.1 and
+  D173.5, one consent per card). A card can hold outside text (a held chat), so a model
+  that reads "approved" from text would be a new injection path. Code enforces
+  this, not a prompt.
+- **WD-D5, the keyboard.** A picks-only item gets the whole space with the
+  keyboard down. The keyboard comes up only for text. Rules K1 to K7 below.
+
+#### The three failures of 2026-10-23 must not come back
+
+- **F1:** on a phone the pinned card took most of the screen, and the chat
+  behind it did not scroll. The dock has a height cap. At 390 x 844 with the
+  keyboard up, the member sees the dock and at least two lines of the thread
+  (the §24.10 check), and the thread still scrolls.
+- **F2:** a declined question stayed stuck above the box. An answered or
+  declined item leaves the dock at once and leaves a one-line note in the
+  thread (C5).
+- **F3:** a typed answer went as a steer, so the run waited for minutes. WD-D4
+  and slice WD-3 fix it.
+
+#### Size, C3 and C7 in the dock
+
+- Height cap: 50% of the chat height on a desktop, and 60% of the visual
+  viewport on a phone with the keyboard down. With the keyboard up, the dock
+  folds to one row, except when a field in the card has the focus (K3).
+- Over the cap, the body of the active item scrolls inside the dock. That is
+  the one amendment to C3. An Expand control opens the item at full height.
+- C7 still holds: the member can reach every recipient and the whole text of a
+  send card in the card.
+
+#### Keyboard rules
+
+K1 to K7 bind the phone. The desktop follows K1, K6 and the a11y line.
+
+- **K1** The arrival of a card never moves the focus while the member types
+  (the box holds text, or a key went down in the last 3 s). Otherwise, on a
+  phone, the arrival of a picks-only item blurs the message box, so the
+  keyboard drops and the dock unfolds.
+- **K2** Picks-only items (Approve, Send, Discard, an option picker with no
+  free text, yes or no, a date): the keyboard stays down, and the dock unfolds
+  to its cap.
+- **K3** A text item opens the keyboard only on the member's own tap (a tab,
+  "Other", a field, "Edit"). iOS opens a keyboard only inside a user gesture,
+  so there is no auto-focus on arrival. On that tap, focus the field in the
+  card, fold the rest of the dock, and keep the field and the item's buttons
+  above the keyboard (`visualViewport`).
+- **K4** A question that takes free text uses the message box as its field on a
+  phone. The placeholder reads "Type your answer…", and the caption reads
+  "Answers: <question>". The card on a phone has no second text field. A
+  desktop may keep the inline "Other" field.
+- **K5** Each field opens the right keyboard: `inputmode`, or `type` for
+  numbers, email, phone and web addresses. A date opens the native date picker
+  and no text keyboard. `enterkeyhint` is "next" between form fields and
+  "done" or "send" on the last one.
+- **K6** After an answer, a picks-only answer never opens the keyboard. When
+  the last item leaves, the dock goes. The focus goes back to the message box
+  on a desktop only, and on a phone the keyboard stays down.
+- **K7** With the keyboard up and no field of the card in focus (the member
+  types in the message box), the dock folds to one row. The caption under the
+  box says what the text will do (WD-D4).
+- **A11y:** one polite live region says "N items wait for you" when the count
+  goes up. The arrival never steals the focus. Every control of the dock is a
+  native button or field.
+
+#### Rules of the audit (2026-11-27)
+
+The spec audit found gaps. These rules close them with the safest reading.
+Where a rule here differs
+from the text above or from the slice table, this rule wins.
+
+1. **The pin and the generative-UI ask.** In WD-1 an ask from a form, a picker
+   or a plan stays in the message bubble. `AskPin` still draws for it. `AskPin`
+   never draws for an item of the dock. The thread line counts dock items only.
+2. **The folded row never consents.** Its main button only opens the card.
+   For an approval it never approves, rejects or sends. This keeps D168.1 and
+   C7: the member sees the whole card before the consent.
+3. **The tabs.** The order is the approvals (queue order), then the
+   `ask_questions` card, then the `ask_user` card. One card is one tab, also a
+   card with several questions. A question tab has a question icon and the
+   label "Question: <title>", cut. When every tab is an approval, the count
+   keeps "N to approve". Else it reads "N waiting". The auto-advance and the
+   unseen dot work across the kinds, as in `ConfirmationQueue`. A redraft slot
+   (§18.11) stays in the dock and is not counted.
+4. **When an item leaves.** The member answers, declines or discards it. It also
+   leaves when today's state removes it: the run ends, another tab answers it,
+   it times out, or a redraft replaces it. An answered question card keeps its
+   folded one-line form at its thread place until the run ends.
+5. **The caps.** Desktop: 50% of the chat height. Phone with the keyboard down:
+   60% of the visual viewport. Phone with the keyboard up and a card field in
+   focus: at most the visual viewport minus the composer and two thread lines.
+   Expand opens up to the chat column minus the composer and two thread lines,
+   and never covers the composer. The cap counts the dock only. "Phone" and
+   "keyboard up" use the signals that the chat already has.
+6. **Picks-only.** An approval of any kind is picks-only, because its fields
+   are optional edits. A question card is picks-only when every question has
+   options. The blur of an idle message box in K1 is the one exception to "the
+   arrival never steals the focus".
+7. **WD-1 captions.** WD-1 keeps `ANSWER_CAPTION` and `STEER_CAPTION` as today.
+   The new text of K7 and WD-D4 comes with WD-3. The inline "Other" field stays
+   on a phone until WD-2 builds K4.
+8. **Two folds.** The dock fold is a second fold beside `RollupCard`, which
+   never folds a card that waits. The dock card does not use the fold of
+   `RollupCard`.
+
+#### Done when (WD-1)
+
+- A card that waits draws in the dock, and it stays in view after any scroll.
+- Approvals, `ask_questions` and `ask_user` that wait together show as one card
+  with tabs.
+- The fold, the caps, the thread line, K1, K2, K3, K6, K7 and the live region
+  work, as in the rules above.
+- With the flag off, the chat draws as today, and the old assertions of the
+  changed tests hold.
+- The captures show 390 x 844 with the keyboard up (the dock and two thread
+  lines) and down, the 420 px rail, the full chat, light and dark, compact
+  density and a changed accent.
+- **Demo, rung 1:** with the flag on for Hathi Labs, ask Mira to draft an email
+  and ask one question. Scroll up. One card with two tabs stays above the box,
+  and the phone keyboard stays down for Send.
+
+**Verify with:** `cd workbench/control_plane && npx tsc --noEmit && npx vitest
+run`, and
+`uv run pytest tests/unit/test_auth_me_shell.py tests/unit/test_flag_reload.py`
+and `uv run python scripts/affected_tests.py --run`.
+
+**Demos of the later rungs.** These belong to their own slices:
+
+- **Demo, rung 2:** one turn with a form, a picker and an approval shows one
+  card with three tabs.
+- **Demo, rung 3:** type "use the Website project, and make the email shorter"
+  with an approval and a question waiting. The question is answered, the email
+  card redrafts, and nothing is sent.
+
+**Edit paths (WD-1):** `components/AgentChat.tsx`,
+`components/ConfirmationQueue.tsx`, `components/ui/CardTabs.tsx`,
+`lib/cardTabs.ts`, `lib/askPin.ts`, new `lib/waitingDock.ts` and
+`components/WaitingDock.tsx`, `lib/shell/shellPrefs.ts`, `flag_registry.py`,
+`routes/admin/me.py`, `docs/flag_reload.md`, `.env.example` and, if a fence
+asks, `env_guard.py`, `ElicitationCard.tsx` and `ConfirmationCard.tsx`.
+The two new test files also hold the audit rules (rule 2 first), K3, K7, the
+live region and the thread line. The 390 x 844 check is advisory.
+
+#### Out of scope
+
+No overlay. No approval from typed text. No change to what a card sends or to
+the respond-input protocol. Cards outside the chat (My Day, the Approvals
+page) keep their place.
+
+#### The flag
+
+`WAITING_DOCK_ORGS` is a per-org list (ids with a comma between them, or `*`).
+Empty is off, the default, and a SIGHUP reload applies a change
+(`docs/flag_reload.md`). The field is `waiting_dock_orgs` in
+`flag_registry.py`, at its sorted place before `waiting_orgs`.
+`GET /auth/me/shell` serves it as `waiting_dock`, a read-only fact of the
+server, and the organization comes from the session. With the flag off, the
+chat draws and behaves as before this section.
+
+#### Slices
+
+| Slice | Task | What it builds | Fence (R7) |
+|---|---|---|---|
+| **WD-1** (rung 1, STANDARD UI, dark) | 4089 | The dock for today's approvals and question cards as tabs of one card, the fold, the height caps, the thread line, K1 to K3, K6, K7 and the a11y line. Under the flag, `AskPin` never draws for an item of the dock. Every surface that draws `AgentChat` gets it. The flag and the shell key. | `src/lib/waitingDock.test.ts` (the dock draws only while an item waits, the fold, the cap math, K1, K2 and K6) and `src/components/waitingDock.test.ts` (the markup). Under the flag, `chatCardScroll.test.ts` C1 and C3, `pinnedDraft.test.ts` ("no card pins above the composer") and `askPin.test.ts` change: the dock is the one card path in the form, its body is the one new scroll box, and `AskPin` draws no dock item (it still draws a generative-UI ask until WD-2). Each keeps its old assertions for the flag-off path. `tests/unit/test_auth_me_shell.py` and `tests/unit/test_flag_reload.py` hold the key and the reload. |
+| **WD-2** (rung 2, STANDARD UI, dark) | 4090 | Each generative-UI ask draws as a tab and not in the bubble. A non-blocking ask waits until the member answers or declines it. K4 and K5. | `src/lib/waitingDock.test.ts` and `src/lib/askPin.test.ts`: each ask kind becomes a tab, a non-blocking ask survives a new message, and the K4 and K5 attributes. |
+| **WD-3** (rung 3, HIGH, dark) | 4091 | The fast path of C6 stays first. Else, while an item waits, one cheap call on the decide tier reads the text against the waiting items and returns `answers`, `change` or `open` for each, with a confidence. The card shows "Answered from your message" with Undo for 10 s. Low confidence asks one chip. The code drops an `answers` or approve result for an approval. In a room, only the member that a card waits on can answer or change it with text (the room rule of `orchestrator/pending_ask.py`). The model reads titles, kinds, options and field names, not outside body text. | `src/lib/typedAnswer.test.ts` (the fast path), `tests/unit/test_waiting_dock_typed_read.py` (a mutation of the approval guard turns it red, the room rule, each result kind and Undo), and a fixed eval of at least 30 typed replies with an eval spend under USD 0.50. The build names any file that differs. |
 
 ## 25. The fixed prefix of each request (2026-10-09)
 
@@ -7144,6 +7675,12 @@ first live run (task 2265).
 **VOX-7 status.** BUILT 2026-11-09 on branch `mt-ae7b5305-wave`. It waits for
 its pull request.
 
+**VLANG status.** VLANG-1 to VLANG-3 (tasks 4553 to 4555, epic 4548) BUILT
+2026-11-30 on branch `vlang-mt-ecbb1321`. No flag hides the row or the tool key:
+it is live for every member when the branch ships. The default `auto` leaves
+every vendor call as on main. They wait for their pull request
+(see "VLANG, the voice input language" below).
+
 Epic: Metorite task 2240. The owner decided the four calls of §31.6 on
 2026-11-08. No migration.
 VOX-3 takes over IMG-4 (§30.4, task 1598).
@@ -7613,6 +8150,81 @@ migration, no flag and no new route. BUILT 2026-11-09 on branch
   - `voiceDictation.test.ts` tests the label of the Stop button.
   - `src/lib/theme/conformance.test.ts` holds the colour rules.
 
+**VOX-8 (task 2505). The mic hears the languages the member speaks.** HIGH,
+because it changes the metered door. Design: `personalization.md` §5.3a.
+Needs PZ-52 for the list. **DEFERRED by the owner on 2026-11-09.** It opens
+only when Sarvam, now first on `tier-stt`, shows a wrong-language guess.
+
+- **Why:** the owner said on 2026-11-09: "just because our preference is
+  English doesn't mean that it should not understand Hindi as input."
+- **Files:** `chat_transcribe.py`, `acb_auth/console_resolve.py`
+  (`transcribe_on_console`), and in the Console `main.py`
+  (`audio_transcriptions`), `router.py`, `stt_sarvam.py` and
+  `stt_assemblyai.py`.
+- **Do:**
+  - The gateway loads `style.languages` of the proven member on the server. It
+    sends them as the form field `language_hints`: lowercase base tags
+    joined by commas, at most 6 and 64 characters. It never reads a language
+    from the request (R5).
+  - The door accepts the optional field `language_hints`. It drops a tag that
+    is not well formed. It ignores a field that is too long or too big. It
+    never answers 4xx because of it.
+  - Sarvam sends no `language_code`, so the vendor detects the language.
+  - AssemblyAI: a model id that names languages wins. Otherwise it sends the
+    supported tags as `language_codes`, `en` first when present. It sends
+    nothing when fewer than two tags are supported.
+  - The usage row is the same with or without a hint. Billing reads the
+    seconds of the WAV, as in VOX-6.
+- **Done when:** a clip on `tier-stt` with the list `en,hi,kn` makes the
+  AssemblyAI request carry `language_codes: ["en","hi"]` and the Sarvam
+  request carry no `language_code`. A client field `language_hints` on the
+  gateway route changes nothing.
+- **Fence (R7):** `tests/unit/test_customer_console_stt_language_hints.py`
+  (R8) pins both request bodies, the drop of `kn` and of a bad tag, the model
+  id that wins, and equal usage rows. `tests/unit/test_chat_transcribe_hints.py`
+  pins that the gateway reads the profile and ignores the client.
+
+**VLANG (tasks 4553 to 4555, epic 4548). The voice input language.** STANDARD.
+The owner said on 2026-11-30 that one account spoke Hindi, and the mic did not
+detect it. No hint went to the speech service, and nothing logged the language.
+This is not VOX-8: VOX-8 reads the answer languages of the profile, and it
+stays deferred. VLANG adds its own member preference.
+
+- **VLANG-1, the preference.** `apps.chat.voice_language` in
+  `APP_PREFERENCES`. A closed list: `auto` (default), `en-IN`, `hi-IN`,
+  `hinglish`, `ta-IN`, `te-IN`, `bn-IN`, `mr-IN`, `kn-IN`, `ml-IN`, `gu-IN`
+  and `pa-IN`. The PUT answers 422 for any other value. Settings, Assistant,
+  "How the assistant answers", has the row "Voice input language". The chat
+  sets it with `profile_set` (key `voice_language`, value
+  `{"language": "hi-IN"}`). A chat write may set this one key of `apps`. It
+  may not set `summaries` or `brief`. The chat write records its own
+  `last_change` with the prior value, so "undo that" restores the old voice
+  language and leaves an earlier change alone. The key is additive, so an old
+  client works (R6).
+- **VLANG-2, the hint.** `chat_transcribe.py` reads the preference from the
+  member's own profile, and sends it as the form field `language`. A client
+  field changes nothing (R11). The Console door ignores a value off the list.
+  Sarvam: `auto` keeps the model id mode with no `language_code`, `hi-IN`
+  sends `language_code=hi-IN` with `mode=transcribe`, `hinglish` sends
+  `language_code=hi-IN` with `mode=translit`, `en-IN` sends
+  `language_code=en-IN` with the model id mode, and every Indic code sends
+  `language_code=<code>` with `mode=transcribe` (a `translit` id would give
+  Roman letters). AssemblyAI: `config.language_codes` for `en`, `hi` and
+  `mr`, and no change for the other codes and for `hinglish`. litellm:
+  `language` (`hi`), and none for `hinglish`. Only Sarvam has a Roman-script
+  mode. A production try on 2026-11-09 showed `hi,en` and Whisper `hi` write
+  English speech in Devanagari. No binding row changes.
+- **VLANG-3, the log.** The gateway logs one line for each clip:
+  `chat.transcribe.clip lang_hint lang_detected vendor seconds`. It holds no
+  transcript. A request that carries `language` gets the extra answer keys
+  `language` (the detected code) and `vendor` (the credential prefix). A
+  request with no `language` field gets `{"text": ...}` as before. The Console
+  also logs `console.transcribe.language`. No migration.
+- **Fence (R7):** `tests/unit/test_voice_language.py`,
+  `tests/unit/test_chat_transcribe.py` (the VLANG cases),
+  `tests/unit/test_profile_write_tools.py` (`TestVoiceLanguage`) and
+  `tests/unit/test_assistant_profile_r8.py`.
+
 ### 31.6 Owner calls
 
 **The owner accepted all four recommendations on 2026-11-08 at 08:42 UTC**, on
@@ -7632,7 +8244,7 @@ Deepgram, OpenAI or Groq on `tier-stt`. VOX-2 follows, for Sarvam. VOX-3 goes
 in parallel with VOX-1, because the two touch different code. VOX-5 follows
 VOX-3.
 VOX-6 follows VOX-2, because it copies the same handler pattern. It serves
-the chat mic (VOX-1) and the operator Try box (VOX-4).
+the chat mic (VOX-1) and the operator Try box (VOX-4). VOX-8 follows PZ-52 (`personalization.md` §5.3a), because it reads the list that PZ-52 stores.
 
 ### 31.8 What §31 does not do
 
@@ -7660,6 +8272,9 @@ its tier and its flag turns on.
 VOX-4 adds the two operator tries, `POST /catalog/transcribe/try` and
 `POST /catalog/vision/try`. They follow CP-13b: the platform key only, one
 audit row, and no usage row (§31.5 VOX-4, `customer_console.md` §6A.14).
+Task 2428 closed the two vendor-text items of its re-verify. The scrub now
+removes a form-encoded key and a base64 key. A short key no longer breaks an
+unrelated word. `customer_console.md` §6A.14 names the forms.
 
 VOX-5 adds `evals/image_need/`. Its 12 cases go through the real one-assistant
 run. `--scripted` runs in CI, and `--live` is a manual run with a budget of
@@ -7716,7 +8331,6 @@ The code is the fact. The build differs from §31.5 in these places.
 - Before either flag turns on, one live clip and one live image analysis on
   production, each with its `usage_event` row.
 - The first live run of VOX-5 (task 2265). It costs about USD 0.25.
-- Two small fixes to the vendor text of the VOX-4 tries (task 2428).
 
 ## 32. Editable approval cards (task 2493)
 

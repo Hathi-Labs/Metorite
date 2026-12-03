@@ -1326,7 +1326,9 @@ async def redeem_code_on_console(
 # join `access._ORG_OWNER_SQL` uses (via the public `access.org_owner_of` seam) —
 # no second owner grammar — and every read + the marker write go through
 # `get_session_factory`, the unbound idiom this module already uses ("the tenant
-# is the ANSWER"): no new engine site (R5(b)), no tenant/identity from request
+# is the ANSWER"), except the owner read inside `org_owner_of`, which binds the
+# org it found (`tenant_session(org)`, task 4174: `user_role` and `app_user` are
+# FORCE-RLS'd): no new engine site (R5(b)), no tenant/identity from request
 # input (R11 — the sweep takes nothing from a caller, it re-drives what the tenant
 # plane already persisted).
 #
@@ -2887,6 +2889,10 @@ async def transcribe_on_console(
     member_proven: bool = False,
     agent: str | None = None,
     module_slug: str | None = None,
+    #: VLANG-2 (task 4554): the member's own voice language, read on the
+    #: server from their profile (``auto``, ``hi-IN``, ``hinglish`` and so
+    #: on). None sends no field, and the door answers as before.
+    language: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Ask the Console's ``POST /v1/audio/transcriptions`` door for one transcript.
 
@@ -2896,6 +2902,9 @@ async def transcribe_on_console(
     provider reads the format from it), and the form field
     ``model=tier-stt``. It never sends ``stream``: the door answers 400 to a
     truthy one. No ``run_id`` travels, because a gateway route is not a run.
+    With *language* the form also holds ``language``, and the answer then holds
+    ``language`` (the code that the speech service detected) and ``vendor``
+    (the id of the service that served), each only when known (VLANG-3).
 
     Returns the Console's ``(status_code, body)`` for EVERY answer, a 5xx
     included. ⚠️ **This is the one difference from the chat client.** The
@@ -2946,7 +2955,10 @@ async def transcribe_on_console(
             response = await client.post(
                 f"{base}/v1/audio/transcriptions",
                 headers=headers,
-                data={"model": TRANSCRIBE_TIER},
+                data=(
+                    {"model": TRANSCRIBE_TIER, "language": language}
+                    if language else {"model": TRANSCRIBE_TIER}
+                ),
                 files={"file": (filename, audio, content_type)},
             )
     except Exception as exc:

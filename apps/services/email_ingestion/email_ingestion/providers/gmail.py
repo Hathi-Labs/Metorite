@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import mimetypes
@@ -21,8 +22,6 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timezone
 from email import encoders, message_from_bytes
 from email import policy as mail_policy
-from email.errors import HeaderParseError
-from email.header import decode_header, make_header
 from email.message import Message
 from email.mime.base import MIMEBase
 from email.mime.message import MIMEMessage
@@ -34,6 +33,7 @@ from urllib.parse import unquote
 
 import httpx
 
+from ..addresses import NO_SENDER, parse_address_list, parse_sender
 from ..persist import MAX_BODY_HTML_BYTES, MAX_BODY_TEXT_BYTES
 from .app_credentials import OAuthApp, token_fields
 from .base import (
@@ -47,16 +47,24 @@ from .base import (
     InlineRead,
     ProviderMailTooLarge,
     ProviderRateLimited,
+    ProviderSignInThrottled,
+    ProviderSignInUnchecked,
     RefreshingBearer,
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
     guard_client,
     normalize_content_id,
+    probe_answer,
     received_key,
+    refresh_for_sign_in,
+    sign_in_fault,
 )
 
 logger = logging.getLogger(__name__)
+
+#: The provider name in the text of a sign-in check that got no answer.
+_SIGN_IN_NAME = "Gmail"
 
 # Gmail system label IDs → canonical folder keys (D-EM-33). A message can carry
 # several labels, and the first match in this order wins. A message with none of
@@ -254,35 +262,6 @@ def _gmail_message_id(headers: dict[str, str]) -> str | None:
     ``headers`` has lower-case keys (``_parse_headers``).
     """
     return headers.get("message-id", "").strip() or None
-
-
-def _decode_display_name(name: str) -> str:
-    """Decode the RFC 2047 encoded words of one display name.
-
-    A name that does not decode stays as it came.
-    """
-    if "=?" not in name:
-        return name
-    try:
-        return str(make_header(decode_header(name)))
-    except (LookupError, ValueError, HeaderParseError):
-        return name
-
-
-def _split_addresses(header: str) -> list[tuple[str, str]]:
-    """The ``(name, address)`` pairs of one raw address header.
-
-    ``getaddresses`` runs with ``strict=False``. Since the fix of
-    CVE-2023-27043 the strict parser refuses a whole header for one defect,
-    so ``a@x.org, b@x.org,`` gave no address at all. The lenient parser keeps
-    each real address. It also splits on ``;`` and keeps a quoted ``;``
-    inside its name. A Python with no ``strict`` keyword parses leniently
-    already (EM-G2 review round 1, P3b).
-    """
-    try:
-        return getaddresses([header], strict=False)
-    except TypeError:  # a Python from before the CVE-2023-27043 fix
-        return getaddresses([header])
 
 
 def _parse_list_unsubscribe(header: str) -> str | None:
@@ -1378,7 +1357,10 @@ class GmailProvider(BaseEmailProvider):
         # (EM-T4c). It also waits out a rate limit (EM-G4a), so each Gmail
         # call through this client gets one rule.
         if self._http is None:
-            await self.authenticate()
+            # A check that got no answer does not stop the client (task
+            # 4211). Its calls raise their own errors, as before.
+            with contextlib.suppress(ProviderSignInUnchecked):
+                await self.authenticate()
             self._http = guard_client(httpx.AsyncClient(
                 base_url=GMAIL_API_BASE,
                 headers={"Content-Type": "application/json"},
@@ -1459,11 +1441,17 @@ class GmailProvider(BaseEmailProvider):
             self._creds_dirty = True
 
     async def authenticate(self) -> bool:
-        """Validate and refresh token if needed."""
+        """Validate and refresh token if needed.
+
+        False only when Google refused the sign-in: no refresh token, a 400
+        or a 401 of the token endpoint, or a 401 or a 403 of the profile
+        read. A 403 with a rate-limit reason is a throttle and no refusal. A
+        timeout, a network error, a 5xx or a 429 raises
+        ``ProviderSignInUnchecked`` (task 4211), because it proves nothing."""
         if not self._access_token:
-            if self._refresh_token:
-                await self._refresh_access_token()
-            else:
+            if not self._refresh_token:
+                return False
+            if not await refresh_for_sign_in(self, _SIGN_IN_NAME):
                 return False
 
         # Test the token with a lightweight API call
@@ -1473,16 +1461,17 @@ class GmailProvider(BaseEmailProvider):
                 timeout=10.0,
             ) as client:
                 resp = await client.get(f"{GMAIL_API_BASE}/users/me/profile")
-                # A token that a refresh on this instance made, and that
-                # still gets a 401, gets no second refresh (EM-T4c). A sync
-                # calls this twice, once itself and once in _get_client.
-                if (resp.status_code == 401 and self._refresh_token
-                        and not self._creds_dirty):
-                    await self._refresh_access_token()
-                    return True
-                return resp.is_success
-        except Exception:
-            return False
+        except httpx.HTTPError as exc:
+            raise sign_in_fault(_SIGN_IN_NAME, "profile check", exc) from None
+        # A token that a refresh on this instance made, and that still gets
+        # a 401, gets no second refresh (EM-T4c). A sync calls this twice,
+        # once itself and once in _get_client.
+        if (resp.status_code == 401 and self._refresh_token
+                and not self._creds_dirty):
+            return await refresh_for_sign_in(self, _SIGN_IN_NAME)
+        if await _is_rate_limit(resp):
+            raise ProviderSignInThrottled(_SIGN_IN_NAME, "profile check", resp)
+        return probe_answer(_SIGN_IN_NAME, "profile check", resp)
 
     async def list_folders(self) -> list[EmailFolder]:
         client = await self._get_client()
@@ -2158,6 +2147,7 @@ class GmailProvider(BaseEmailProvider):
     async def bulk_apply(
         self, provider_message_ids: list[str], action: str,
         failed_out: list[str] | None = None,
+        *, message_ids: dict[str, str | None] | None = None,
     ) -> dict[str, str]:
         """Collapse a bulk label action into batchModify calls of 1000.
 
@@ -2177,7 +2167,7 @@ class GmailProvider(BaseEmailProvider):
         ops = self._BULK_LABEL_OPS.get(action)
         if ops is None:
             return await super().bulk_apply(
-                provider_message_ids, action, failed_out)
+                provider_message_ids, action, failed_out, message_ids=message_ids)
         add, remove = ops
         client = await self._get_client()
         for i in range(0, len(provider_message_ids), self._BATCH_MODIFY_MAX):
@@ -3464,7 +3454,9 @@ class GmailProvider(BaseEmailProvider):
             folder=_gmail_folder_from_labels(label_ids),
             internet_message_id=_gmail_message_id(headers),
             labels=label_ids,
-            from_address=self._parse_from(headers.get("from", "")),
+            from_address=self._parse_from([
+                str(h.get("value", "")) for h in payload.get("headers") or []
+                if str(h.get("name", "")).lower() == "from"]),
             to_addresses=self._parse_address_list(headers.get("to", "")),
             cc_addresses=self._parse_address_list(headers.get("cc", "")),
             bcc_addresses=self._parse_address_list(headers.get("bcc", "")),
@@ -3514,53 +3506,25 @@ class GmailProvider(BaseEmailProvider):
         return result
 
     @staticmethod
-    def _extract_email(header: str) -> str:
-        """Extract email address from a header like 'Name <email>'."""
-        if "<" in header and ">" in header:
-            return header.split("<")[1].split(">")[0].strip()
-        return header.strip()
-
-    @staticmethod
     def _parse_address_list(header: str) -> list[EmailAddress]:
         """Each address of one address header (WS-17 EM-G2 item 6, GM-4).
 
-        ``_split_addresses`` splits the RAW header, so a quoted comma, as in
-        ``"Doe, John" <j@x.com>``, stays inside its name. The encoded words of
-        each name decode AFTER the split, because a decoded name can hold a
-        comma with no quotes.
-
-        An entry with no ``@`` is left out. A comma outside quotes, as in
-        ``Doe, John <j@x.com>``, splits off the fragment ``Doe``, and a
-        fragment must never become a recipient (review round 1, P2).
+        ``addresses.parse_address_list`` splits the RAW header, so a quoted
+        comma, as in ``"Doe, John" <j@x.com>``, stays inside its name. The
+        encoded words of each name decode AFTER the split, because a decoded
+        name can hold a comma with no quotes. A fragment with no address,
+        such as ``Doe`` of ``Doe, John <j@x.com>``, is left out (review
+        round 1, P2).
         """
-        if not header:
-            return []
-        addresses: list[EmailAddress] = []
-        for name, email in _split_addresses(header):
-            email = email.strip()
-            if "@" in email:
-                addresses.append(EmailAddress(
-                    name=_decode_display_name(name.strip()), email=email))
-        return addresses
+        return parse_address_list(header)
 
-    @classmethod
-    def _parse_from(cls, header: str) -> EmailAddress:
-        """The sender: the first address of ``From``.
+    @staticmethod
+    def _parse_from(values: str | list[str]) -> EmailAddress:
+        """The sender: the one address of ``From`` (task 4016).
 
-        A comma outside quotes, as in ``Doe, John <j@x.com>``, makes the
-        first entry the fragment ``Doe``, with no ``@`` (review round 1, P2).
-        Then the old reading holds: the address is the text inside the angle
-        brackets, and the name is the text before them. A header with no
-        angle brackets keeps its text as the address, so the sender never
-        goes blank.
+        *values* is the value of each ``From`` header. ``Doe, John <j@x.com>``
+        gives the name ``Doe, John`` at ``j@x.com`` (review round 1, P2). A
+        header that is malformed or ambiguous gives an empty address, never
+        the text of the display name or a guessed address.
         """
-        pairs = _split_addresses(header) if header else []
-        name, email = pairs[0] if pairs else ("", "")
-        if "@" in email:
-            return EmailAddress(
-                name=_decode_display_name(name.strip()), email=email.strip())
-        if "<" in header and ">" in header:
-            before = header.split("<", 1)[0].strip().strip('"').strip()
-            return EmailAddress(name=_decode_display_name(before),
-                                email=cls._extract_email(header))
-        return EmailAddress(name="", email=header.strip())
+        return parse_sender(values) or NO_SENDER

@@ -1,0 +1,309 @@
+/**
+ * The machine record on the Agents map (MCAP-3, task 4490,
+ * `agent_coordination.md` §3.12.19).
+ *
+ * `GET /agent-machines` (SW-77b) is the read. Each value is untrusted display
+ * data of the box. A value that the box does not know is `null` or absent, and
+ * the map says "Not reported" for it. It never says zero.
+ *
+ * ⚠️ The map copies no formula. "Room for N" and its limit come from the
+ * server (MCAP-4). While they are absent, the row says "Not reported".
+ *
+ * LIMIT-1c (task 4704, §3.12.20): `limits` holds the Claude capacity that the
+ * machine ran out of. The server sends the key only while the flag holds the
+ * organization, as a list or as `null`. No key and `null` both draw no badge.
+ */
+import { type StatusAccent, accentForHue } from "@/lib/statusAccent";
+
+import { ageWords } from "./agentBaton";
+import type { LensSession } from "./agentLenses";
+import { NO_MACHINE_WORD, type MachineTone, sessionsOfMachine } from "./agentTree";
+
+/** SW-77b: the words of the quota of an account. */
+export type QuotaState = "ok" | "near_limit" | "limited" | "unknown";
+
+/** MCAP-4: the limit that binds "room for N". */
+export type RoomLimit = "ram" | "cpu" | "disk" | "quota" | "offline" | "not_reported";
+
+/** LIMIT-1b: the two kinds of a Claude limit. */
+export type LimitKind = "subscription" | "api_credits";
+
+/** LIMIT-1b: one open limit of a machine. The account comes masked from the box. */
+export interface MachineLimit {
+  kind: LimitKind;
+  since: string | null;
+  resets_at: string | null;
+  account_masked: string | null;
+  lanes: string[];
+}
+
+/**
+ * One row of the read. The MCAP-1 fields and the MCAP-4 fields are optional:
+ * an old server sends none of them.
+ */
+export interface AgentMachine {
+  connection_id: string;
+  member_email: string;
+  reported_at: string;
+  offline: boolean;
+  mem_free_mb: number | null;
+  disk_free_mb: number | null;
+  load_1m: number | null;
+  sessions: number | null;
+  sign_in_state: string | null;
+  account_state: string | null;
+  quota_state: QuotaState | null;
+  ci_lane_busy: number | null;
+  leases: Record<string, number>;
+  idle_counts: Record<string, unknown>;
+  // MCAP-1 (frozen contract).
+  mem_total_mb?: number | null;
+  mem_free_min_15m_mb?: number | null;
+  cpu_count?: number | null;
+  cpu_pct?: number | null;
+  cpu_pct_peak_15m?: number | null;
+  disk_total_mb?: number | null;
+  disk_busy_pct?: number | null;
+  os?: "linux" | "windows" | "macos" | null;
+  host_label?: string | null;
+  reporter_version?: string | null;
+  // MCAP-4.
+  room_for?: number | null;
+  room_limit?: RoomLimit | null;
+  // LIMIT-1b. Absent: the flag is off. `null`: none to show. An empty list: no limit.
+  limits?: MachineLimit[] | null;
+}
+
+export interface AgentMachines {
+  machines: AgentMachine[];
+  offline_after_s: number;
+  truncated: boolean;
+}
+
+const QUOTA_STATES: readonly string[] = ["ok", "near_limit", "limited", "unknown"];
+const ROOM_LIMITS: readonly string[] = ["ram", "cpu", "disk", "quota", "offline", "not_reported"];
+const OS_WORDS: readonly string[] = ["linux", "windows", "macos"];
+
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+
+/** The order of the badges: empty API credits first, as the server ranks them. */
+const LIMIT_KINDS: readonly LimitKind[] = ["api_credits", "subscription"];
+
+/** The limits of one row: the known kinds, one of each. No list reads `null`. */
+function parseLimits(raw: unknown): MachineLimit[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: MachineLimit[] = [];
+  for (const kind of LIMIT_KINDS) {
+    const r = raw.find((item): item is Record<string, unknown> => typeof item === "object" && item !== null && item.kind === kind);
+    if (!r) continue;
+    const resets = str(r.resets_at);
+    out.push({
+      kind,
+      since: str(r.since),
+      resets_at: resets !== null && !Number.isNaN(Date.parse(resets)) ? resets : null,
+      account_masked: str(r.account_masked),
+      lanes: Array.isArray(r.lanes) ? r.lanes.filter((lane): lane is string => typeof lane === "string" && lane !== "") : [],
+    });
+  }
+  return out;
+}
+
+function parseMachine(raw: unknown): AgentMachine | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.connection_id);
+  const member = str(r.member_email);
+  if (!id || !member) return null;
+  const quota = str(r.quota_state);
+  const limit = str(r.room_limit);
+  const os = str(r.os);
+  const leases: Record<string, number> = {};
+  if (typeof r.leases === "object" && r.leases !== null) {
+    for (const [k, v] of Object.entries(r.leases)) {
+      const n = num(v);
+      if (n !== null) leases[k] = n;
+    }
+  }
+  return {
+    connection_id: id,
+    member_email: member,
+    reported_at: str(r.reported_at) ?? "",
+    offline: r.offline === true,
+    mem_free_mb: num(r.mem_free_mb),
+    disk_free_mb: num(r.disk_free_mb),
+    load_1m: num(r.load_1m),
+    sessions: num(r.sessions),
+    sign_in_state: str(r.sign_in_state),
+    account_state: str(r.account_state),
+    quota_state: quota && QUOTA_STATES.includes(quota) ? (quota as QuotaState) : null,
+    ci_lane_busy: num(r.ci_lane_busy),
+    leases,
+    idle_counts: typeof r.idle_counts === "object" && r.idle_counts !== null ? (r.idle_counts as Record<string, unknown>) : {},
+    mem_total_mb: num(r.mem_total_mb),
+    mem_free_min_15m_mb: num(r.mem_free_min_15m_mb),
+    cpu_count: num(r.cpu_count),
+    cpu_pct: num(r.cpu_pct),
+    cpu_pct_peak_15m: num(r.cpu_pct_peak_15m),
+    disk_total_mb: num(r.disk_total_mb),
+    disk_busy_pct: num(r.disk_busy_pct),
+    os: os && OS_WORDS.includes(os) ? (os as AgentMachine["os"]) : null,
+    host_label: str(r.host_label),
+    reporter_version: str(r.reporter_version),
+    room_for: num(r.room_for),
+    room_limit: limit && ROOM_LIMITS.includes(limit) ? (limit as RoomLimit) : null,
+    // The key stays distinct: the reread of the hook starts only when it is there.
+    ...("limits" in r ? { limits: parseLimits(r.limits) } : {}),
+  };
+}
+
+/** The answer of `GET /agent-machines`, or `null` when it holds no list. */
+export function parseAgentMachines(raw: unknown): AgentMachines | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.machines)) return null;
+  const machines = r.machines.map(parseMachine).filter((m): m is AgentMachine => m !== null);
+  return { machines, offline_after_s: num(r.offline_after_s) ?? 180, truncated: r.truncated === true };
+}
+
+/* ── The words ───────────────────────────────────────────────────────────── */
+
+export const MACHINES_BUTTON = "Machines";
+export const MACHINES_TITLE = "Machines";
+export const MACHINES_COPY = "Your machines. An admin sees every machine in the organization.";
+export const MACHINES_EMPTY = "No machine reports yet.";
+export const MACHINES_READ_FAILED = "The machines could not be read. Try again in a moment.";
+export const MACHINE_NOT_REPORTED = "Not reported";
+
+/** "Machines (3)": the words of the button. Without a count, a failed read says only "Machines". */
+export function machinesButtonText(count: number | null): string {
+  return count === null ? MACHINES_BUTTON : `${MACHINES_BUTTON} (${count})`;
+}
+
+/** The words of one machine: its label, else "Machine not named". */
+export function machineName(m: Pick<AgentMachine, "host_label">): string {
+  return m.host_label ?? NO_MACHINE_WORD;
+}
+
+/** RAM used, in percent, or `null` when the box reports no total or no free figure. */
+export function ramUsedPct(m: Pick<AgentMachine, "mem_total_mb" | "mem_free_mb">): number | null {
+  const total = m.mem_total_mb;
+  if (total === null || total === undefined || total <= 0 || m.mem_free_mb === null) return null;
+  const used = ((total - m.mem_free_mb) / total) * 100;
+  return Math.min(100, Math.max(0, used));
+}
+
+/** Seconds since the last report, or `null` when no report time reads. */
+export function reportAgeS(m: Pick<AgentMachine, "reported_at">, nowMs: number): number | null {
+  const at = Date.parse(m.reported_at);
+  return Number.isNaN(at) ? null : Math.max(0, Math.round((nowMs - at) / 1000));
+}
+
+/** "Offline 12 min", or "Offline" when no report time reads. */
+export function offlineWords(m: Pick<AgentMachine, "reported_at">, nowMs: number): string {
+  const age = reportAgeS(m, nowMs);
+  return age === null ? "Offline" : `Offline ${ageWords(age)}`;
+}
+
+/** The words of the quota chip, and whether it takes the warning tone. */
+export function quotaChip(state: QuotaState | null): { text: string; warn: boolean } {
+  if (state === "near_limit") return { text: "Quota near limit", warn: true };
+  if (state === "limited") return { text: "Quota reached", warn: true };
+  if (state === "ok") return { text: "Quota ok", warn: false };
+  return { text: "Quota not reported", warn: false };
+}
+
+/**
+ * "Room for 3" or "Not reported". The server decides N (MCAP-4). The map
+ * copies no formula. ⚠️ The limit word of `room_limit` ("limited by RAM") waits
+ * for decision B3 of §3.12.19, so the row does not draw it yet.
+ */
+export function roomWords(m: Pick<AgentMachine, "room_for">): string {
+  return m.room_for === null || m.room_for === undefined ? MACHINE_NOT_REPORTED : `Room for ${m.room_for}`;
+}
+
+/**
+ * The order of the panel. A machine with `room_for` comes first, most room
+ * first, then by label. Then the machines that report no room, by label.
+ * Offline machines come last, by label.
+ */
+export function sortMachines(machines: readonly AgentMachine[]): AgentMachine[] {
+  const rank = (m: AgentMachine): number => (m.offline ? 2 : m.room_for === null || m.room_for === undefined ? 1 : 0);
+  return [...machines].sort((a, b) => {
+    const by = rank(a) - rank(b);
+    if (by !== 0) return by;
+    if (rank(a) === 0 && a.room_for !== b.room_for) return (b.room_for ?? 0) - (a.room_for ?? 0);
+    const label = machineName(a).localeCompare(machineName(b), undefined, { sensitivity: "base" });
+    return label !== 0 ? label : a.connection_id.localeCompare(b.connection_id);
+  });
+}
+
+/* ── The Claude limit (LIMIT-1c) ─────────────────────────────────────────── */
+
+export const LIMIT_REACHED_TEXT = "Claude limit reached";
+export const CREDITS_OUT_TEXT = "API credits out";
+
+/**
+ * "09:30": the reset time on the clock of the viewer. A reset of another day
+ * names the day too ("3 Dec 09:30"), so a weekly limit never reads as today.
+ * *timeZone* is for a test. The page leaves it out.
+ */
+export function resetClock(iso: string | null, nowMs: number, timeZone?: string): string | null {
+  const at = Date.parse(iso ?? "");
+  if (Number.isNaN(at)) return null;
+  const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone }).format(at);
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
+  return day.format(at) === day.format(nowMs) ? clock : `${day.format(at)} ${clock}`;
+}
+
+/** The words of the badge of one limit. */
+export function limitWords(limit: Pick<MachineLimit, "kind" | "resets_at">, nowMs: number, timeZone?: string): string {
+  if (limit.kind === "api_credits") return CREDITS_OUT_TEXT;
+  const resets = resetClock(limit.resets_at, nowMs, timeZone);
+  return resets === null ? LIMIT_REACHED_TEXT : `${LIMIT_REACHED_TEXT}, resets ${resets}`;
+}
+
+/** The words and the account, for a screen reader and a tip. */
+export function limitSpoken(limit: Pick<MachineLimit, "kind" | "resets_at" | "account_masked">, nowMs: number): string {
+  const words = limitWords(limit, nowMs);
+  return limit.account_masked ? `${words}, account ${limit.account_masked}` : words;
+}
+
+/** The later of two reset times. One unknown time makes the answer unknown. */
+function laterReset(a: string | null, b: string | null): string | null {
+  if (a === null || b === null) return null;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+/**
+ * The limits of a machine node of the map: those of each record that holds a
+ * session of the node, by THE match (`sessionsOfMachine`). One badge for each
+ * kind, so a node holds at most two. Two accounts share the badge of a kind,
+ * which then names both and the later reset time.
+ */
+export function limitsOfSessions(
+  machines: readonly AgentMachine[],
+  sessions: readonly Pick<LensSession, "person" | "host">[],
+): MachineLimit[] {
+  const found = machines.filter((m) => m.limits?.length && sessionsOfMachine(sessions, m).length > 0).flatMap((m) => m.limits ?? []);
+  return LIMIT_KINDS.flatMap((kind): MachineLimit[] => {
+    const own = found.filter((l) => l.kind === kind);
+    if (own.length === 0) return [];
+    const accounts = [...new Set(own.flatMap((l) => (l.account_masked ? [l.account_masked] : [])))].sort();
+    return [
+      {
+        ...own[0],
+        resets_at: own.map((l) => l.resets_at).reduce(laterReset),
+        account_masked: accounts.length > 0 ? accounts.join(", ") : null,
+        lanes: [...new Set(own.flatMap((l) => l.lanes))],
+      },
+    ];
+  });
+}
+
+/** The classes of a tone. "ok" has no accent: the bar uses the primary fill. */
+export function toneAccent(tone: MachineTone): StatusAccent | null {
+  if (tone === "critical") return accentForHue("red");
+  if (tone === "warning") return accentForHue("amber");
+  return null;
+}

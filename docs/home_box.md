@@ -184,9 +184,16 @@ Its fence is `tests/unit/test_lane_keeper.py`.
 | `~/lanes/keeper-lanes.txt` | The only lanes that may wake, one name per line. Empty file: nothing wakes. |
 | `~/lanes/start/<lane>.txt` | The start note of a listed lane that has no session. With no file, the keeper starts nothing. |
 | `~/lanes/keeper.log` | Each wake and each skip, with its reason. |
-| `~/lanes/keeper-state.json` | The time of the last wake of each lane. |
+| `~/lanes/keeper-state.json` | The time of the last wake of each lane, the network backoff step, and the open stops. |
+| `~/lanes/lane-stops.tsv` | One row for each stop of a fault cause. See "Stop causes" below. |
+| `~/lanes/limit-state.json` | The open Claude limits of the listed lanes. See "Limit state" below. |
 
 - To pause all waking, empty `keeper-lanes.txt`. Do not stop the timer.
+- A session counts as a lane only when its name starts with a prefix of
+  `KEEPER_LANE_PREFIXES` (default `lane-,gcp-`). A session with a live
+  process beats a stopped session of the same name.
+- Each start and each resume of the keeper passes
+  `--disallowedTools EnterWorktree`.
 - The keeper never wakes `lane-chat` or `lane-bill`, because those lanes
   wait on the owner.
 - ⚠️ **The timer runs an installed copy, not the checkout:**
@@ -198,10 +205,55 @@ Its fence is `tests/unit/test_lane_keeper.py`.
     git show origin/main:scripts/home_server/lane_keeper.py > ~/.local/lib/metorite/lane_keeper.py'
   ```
 
-- ⚠️ **The keeper passes no `--model` and no `--permission-mode`** when it
-  starts or resumes a lane (task 2466, gap 7). Until that is fixed, start
-  each lane yourself (§3.3). Use the keeper only to wake lanes that already
-  run with those flags.
+- ⚠️ **A start from a queue row passes `--model` and `--permission-mode auto`**
+  (LANE-LIFE-3, §3.11.6). A wake, and a start from a start note, still pass
+  neither (task 2466, gap 7). Start such a lane yourself (§3.3). Use the
+  keeper only to wake lanes that already run with those flags.
+
+#### Stop causes (CIV-LIVE)
+
+The keeper reads the end of the transcript of each lane and names why its last
+turn ended (task 4060). The keeper log shows the cause on each wake and skip
+line.
+
+| Cause | What the keeper sees | What the keeper does |
+|---|---|---|
+| `network` | An API error record of a lost connection, a 5xx status or a short server throttle | Wakes it at the first keeper pass after 2, 5, 15, then 30 minutes. The timer runs every 10 minutes. A good turn sets the wait back to 2 minutes. |
+| `credits` | An API error record: the credit balance is too low, or the account reached its API usage limits | No wake for 60 minutes after the last transcript write. |
+| `usage` | An API error record of a usage limit | No wake until the reset time plus 2 minutes. With no reset time, it waits 60 minutes. |
+| `signout` | A `/login` error of Claude, or a sign-in error of a Metorite tool in the last turn | No wake. One NOTE line goes to `~/lanes/merge-queue.log`, and it names the kind. For a Claude account, see §5.1: run `hub-add-accounts`, then start fresh lanes. For the Metorite MCP, see §5.2 and §5.3. |
+| `memory` | No end record, and the session has no process | The normal rules |
+| `normal` | Any other end | The normal rules |
+
+- The network wait takes the place of the 10-minute age and the 30-minute cap.
+- An account change wakes a `usage` lane and a `credits` lane. It never wakes
+  a `signout` lane.
+- `lane-orch` keeps its event wake (§3.10). It gets no wake on a sign-out,
+  and no wake before the end of a `usage` or `credits` wait.
+- If the keeper cannot read the tail of a lane, it logs the error and uses
+  `normal` for that lane.
+- `~/lanes/lane-stops.tsv` has one row for each stop of a fault cause:
+  `<start>`, `<end or ->`, `<lane>` and `<cause>`, split by tabs. The times are
+  ISO UTC. A row opens when the keeper first sees the stop. It closes when the
+  lane runs again, or when the lane leaves the list. The keeper removes a
+  closed row after 30 days.
+- The weekly review (CIV-10) shows the hours by cause for each lane. To see
+  the table now, run
+  `python3 ~/.local/lib/metorite/lane_keeper.py --time-lost --days 7`.
+
+#### Limit state (LIMIT-1a)
+
+Each keeper pass writes `~/lanes/limit-state.json` (task 4702). An empty
+`limits` list means no limit. Each item holds these fields:
+
+- `kind`: `subscription` (a usage limit) or `api_credits`.
+- `since` and `account_masked`: the values of the pass that opened the kind.
+- `resets_at`: the latest known reset, or null.
+- `lanes`: the listed lanes that hold the limit.
+
+Only a later good answer of the model clears a lane. A wake with no answer
+clears nothing. A lane that leaves `keeper-lanes.txt` leaves the file. The
+file holds no raw address and no error text.
 
 ### 3.8 The merge lane and its queue
 
@@ -212,8 +264,8 @@ merges it. The other lanes keep building. Its role is in
 | File on the box | What it holds |
 |---|---|
 | `~/lanes/merge-bot-queue.tsv` | One line for each hand-over: pull request, task, worktree, lane, head SHA, tier, note. Tabs between the fields, under a `#` header line. Only `lane_handover.sh` writes it. A hand-over by PR number writes `-` as the worktree. |
-| `~/lanes/merge-bot.log` | One line for each result: `DONE <pull request> <sha>`, `RESOLVED <pull request> <rules>` or `BACK <pull request> <reason>`. Only the merge bot writes it. The bot also posts each BACK reason on the pull request as a comment. |
-| `~/lanes/merge-queue.tsv`, `~/lanes/merge-queue.log` | History of the lane-merge session, with HOLD, RED and NOTE lines that people wrote. Nothing reads them now. |
+| `~/lanes/merge-bot.log` | One line for each result: `DONE <pull request> <sha>`, `RESOLVED <pull request> <rules>`, `RENUMBERED <pull request> <old>-><new>[, ...]` or `BACK <pull request> <reason>`. Only the merge bot writes it. The bot also posts each BACK reason on the pull request as a comment. |
+| `~/lanes/merge-queue.tsv`, `~/lanes/merge-queue.log` | History of the lane-merge session, with HOLD, RED and NOTE lines that people wrote. The merger lane reads `merge-queue.tsv`: it is the HIGH queue, with one `REQUEUE<TAB>pr<TAB>task<TAB>lane<TAB>note` line for each PR (`engineering_practice.md` §7b.5). |
 
 A lane hands over a pull request only after three steps. The verifier passed,
 the review of its risk tier passed, and the owner approved its preview when
@@ -331,6 +383,14 @@ It never uses force, and `rerere` stays off.
 The log then gets `RESOLVED <pull request> <rules>`, and the next pass waits
 for the new pr-check. The lane pulls its branch after a `RESOLVED` line.
 
+**Migration numbers** (CIV-RN, `ci_velocity.md` §8.10). lane-merge runs
+`~/lanes/merge-bot-src/scripts/home_server/merge_bot.sh --renumber <pull request> <sha>`
+before premerge. A migration at or below main's highest gets the next number
+of the ledger, and each later migration of the PR moves above it. The bot
+pushes the move with no force, and the log gets
+`RENUMBERED <pull request> <old>-><new>[, ...][ check by hand: <file>:<line>, ...]`.
+The lane pulls its branch after a `RENUMBERED` line.
+
 The log gets `BACK <pull request> conflict: ...` in these cases:
 
 - A file fits no rule, or the conflict is in a HIGH, workflow or schema path.
@@ -438,6 +498,457 @@ the cause, and run the check again. Then delete the folder.
    `bash scripts/worktree.sh remove <slug>`. Before you remove one, push any
    commit that is on no remote.
 
+### 3.10 The orchestrator lane and its watch (CIV-ORCH)
+
+The orchestrator watch ran on the owner's PC, and it stopped when the PC shut
+down. Now the box runs it (task 4058). Two parts do the work:
+
+- `metorite-orch-watch.timer` runs `scripts/home_server/orch_watch.py` every
+  5 minutes. One pass writes one line to `~/lanes/orch-events.log` for each
+  new event. An event is an idle lane, a silent lane-merge, or a new queue
+  line. A queue line is `BACK`, `HOLD` or `RED` in `~/lanes/merge-queue.log`,
+  or `BACK` or `RED` in `~/lanes/merge-bot.log`. The header of the script
+  holds the rules. It uses no model and reads no credential, so the memory
+  floor of lane rule 11 does not apply.
+- The lane keeper (§3.7) wakes `lane-orch` when the log has lines after the
+  cursor `~/.local/state/metorite/orch_events.cursor`. It wakes it one time
+  for each new batch. Only events wake lane-orch. The plain 30-minute wake
+  leaves it out. Its role is `scripts/home_server/lanes/lane-orch.md`.
+
+| File on the box | What it does |
+|---|---|
+| `~/lanes/orch-events.log` | One `EVENT` line for each new event. |
+| `~/lanes/orch_resting.txt` | Lanes that rest on purpose. Each line starts with a lane name or a session id. The watch skips them. |
+| `~/.local/state/metorite/orch_watch.json` | The conditions that the watch reported, so it does not repeat one. |
+| `~/.local/state/metorite/orch_watch.pos` | The place in `merge-queue.log`. |
+| `~/.local/state/metorite/orch_watch_bot.pos` | The place in `merge-bot.log`. |
+| `~/.local/state/metorite/orch_events.cursor` | The count of event lines that lane-orch handled. |
+
+The timer ships DISABLED. After the merge, the owner or lane-devx does these
+steps on the box:
+
+1. Run `bash scripts/home_server/orch_watch.sh install`. It fetches
+   `origin/main` and takes each file from there with `git show`, never from
+   the working tree. It copies `orch_watch.py`, `lane_keeper.py` and
+   `secret_shapes.py` to `~/.local/lib/metorite`, and the units to
+   `~/.config/systemd/user`. It enables nothing. `secret_shapes.py` is the one
+   credential list (task 1272). The watch scrubs each detail with it.
+2. Run `bash scripts/home_server/orch_watch.sh enable`. This is OWNER-GATE
+   `deploy`.
+3. Write the start note `~/lanes/start/lane-orch.txt` from `lane-orch.md` and
+   `lane-rules.md` (§3.2).
+4. Add `lane-orch` to `~/lanes/keeper-lanes.txt`.
+5. Stop the PC loop `~/lanes/orch_watch.sh` on the PC, so that two watches do
+   not run.
+
+To stop the watch, run `bash scripts/home_server/orch_watch.sh disable`.
+
+### 3.11 A lane's life: states, release, next task (LANE-LIFE, task 4589)
+
+**Status: LANE-LIFE-1 to LANE-LIFE-4 are BUILT. LANE-LIFE-5 is BUILT (code).**
+Its install on `aroh-dev-1` waits on open decision 8 and on the `deploy` gate.
+LANE-LIFE-5 (task 4633) makes the files machine-neutral (§3.11.8). LANE-LIFE-4 (task 4632) adds the dead-lane recovery
+of §3.11.7, the `dead` event of `orch_watch.py` and the `dead` step of
+`lane-orch.md`. LANE-LIFE-3 (task 4631) adds `queue.sh add`, the take
+of a row, the gated stop of a free session, and `--model` plus
+`--permission-mode` in `_start`. The keeper acts only when `KEEPER_LIFE_MODE`
+is `on`. `dry` logs each act, and `off` changes nothing.
+
+LANE-LIFE-2 (task 4630) adds `lane_release.sh`, the
+`metorite-lane` file of `worktree.sh new`, the `scratch_starter` label of
+`dev_db.sh` and `recheck_lane_process` of `reaper.py`. The release acts
+only when `KEEPER_LIFE_MODE` is `on`, and that flip is an `enforcement-flip`
+(§3.11.9). An unset mode runs `dry`, and `off` refuses with exit 2.
+
+The owner asked for this design on 2026-11-30. A lane that ends its work gives back its resources, so
+other work can use them or start on the same lane. A lane that is stuck
+or waits starts again, so its work merges. No lane stays stuck.
+
+**Evidence (2026-11-30, about 20:45 UTC, on the box).**
+
+- `free -m` showed 271 MB free and 4509 MB available. lane-fo-bk,
+  lane-fo-mkt, lane-fo-rec and lane-orch were idle, and each held about
+  0.5 GB.
+- The keeper woke lane-fo-bk and lane-fo-mkt at 20:40 UTC with the reason
+  `done`. Both lanes had written FREE, so each wake found no work.
+- `claude agents --json` listed 37 sessions. 23 had the state `blocked`, and
+  21 of them had no process. Nobody can tell a dead row from a waiting row.
+- Each session has the cwd `/home/dev/Metorite`. So the cwd does not name the
+  worktree of a lane.
+- `git worktree list` in `~/Metorite` showed 336 worktrees.
+- The scratch sets `-s1`, `-s4` and the default set ran for 2 days. They have
+  no label, so nothing can say which lane started them.
+
+#### 3.11.1 What it extends (no parallel system)
+
+LANE-LIFE adds no new loop and no new MCP client. It joins pieces that exist.
+
+| Piece | What it does today | What LANE-LIFE adds to it |
+|---|---|---|
+| `lane_keeper.py` (§3.7) | One pass every 10 minutes. `stop_cause` reads the tail of a transcript. `_wake` resumes a lane, and `_start` starts one from `~/lanes/start/<lane>.txt` | The classifier, the write of `state.tsv`, the take of a queue row, and the stop of a free session |
+| `orch_watch.py` (§3.10) | Its idle rule: a `bash -c` child of an ended session means `waiting` | The classifier uses the same rule, from one shared function |
+| `stop-disposition.mjs` | A `waiting` post on `ci`, or on `agent`, `review` or `deploy` with `until_minutes` 1 to 120, is a park (task 4515) | The classifier reads the same post, and its until time is the deadline |
+| `idle_work.py` (IDLE-0, `engineering_practice.md` §7b.11) | Wrappers on `answer_watcher.py`, the one MCP client of the box (task 1731), with the box token: `metorite_open_runs`, `metorite_release`, `metorite_comment`. `Stopper.trees_block` maps a run to a worktree | `lane_release.sh` and the dead-lane recovery call these functions |
+| `reaper.py` (CIV-14j, CIV-16) | The merged-worktree test, the stack test, `stop_process`, which checks the pid start time | `lane_release.sh` calls them for the paths of one lane only |
+| `scripts/worktree.sh remove` | Refuses a worktree with uncommitted or untracked work (LD-6) | Each removal goes through it, never with `--force` |
+| `dev_up.sh --down`, `dev_db.sh --down` | Remove a dev stack, or one scratch set | `lane_release.sh` calls them |
+| `answer_watcher.py` (task 4062) | An answer on a run of a box lane goes to `orch-events.log`, and lane-orch resumes the lane | No change. It restarts a lane that LANE-LIFE stopped while it waited on a member. Task 4411: a run in `answer_unread` with no activity for 2 hours has no live session. The watcher then appends one `NOTE answer-watcher FOR metorite-78` line to `merge-queue.log`. It keeps the answer ids in `notified-answers.txt` in its state directory, so each answer gives one NOTE. It posts on no run |
+
+IDLE-0 rule 4 says that `idle_work.py` never stops a lane on
+`keeper-lanes.txt`. LANE-LIFE is the keeper's own path for those lanes. So the
+two never act on one session. IDLE-0 rule 2 (no act on a session with a
+transcript record in the last hour) and rule 7 (`~/.claude/idle-keep.txt`)
+bind LANE-LIFE too (§3.11.4).
+
+#### 3.11.2 How a lane and its resources are found
+
+| Resource | How it maps to a lane today | Gap, and the smallest fix |
+|---|---|---|
+| The lane | The session name `lane-<x>` (`-n` and `--remote-control`), a line of `keeper-lanes.txt`, and `agent_label` plus `host` on each claim (lane rule 1). `CLAUDE_JOB_DIR` only marks a background session. It does not name the lane | None |
+| A worktree | Indirect. An open run of the lane names a task, and a branch that carries `mt-<8 hex>` names that task (`Stopper.trees_block`). `merge-bot-queue.tsv` has a worktree and a lane column | A worktree of a task that the lane released, or a branch with no `mt-` id, has no owner. **Fix:** `worktree.sh new` writes the lane name to `$(git rev-parse --git-path metorite-lane)`. That file is in the private git folder of the worktree, so `git status` stays clean. The name comes from `METORITE_LANE`, or from the session name of `CLAUDE_CODE_SESSION_ID`. On 2026-11-30 that variable in the env of lane-devx equalled the `sessionId` of its `claude agents --json` row, whose `name` is `lane-devx`. With no name, it writes no file |
+| A dev stack | The containers `metorite-dev-<worktree>-pg` and `-redis` carry the label `metorite.dev_up=<worktree path>` (`dev_up.sh`) | None. The stack follows its worktree |
+| A scratch set | `metorite-scratch-console-s<n>` and `-tenant-s<n>` (`dev_db.sh`). No label and no owner. `start_one` reuses a running set ("reusing"), so several worktrees can share one set | A label at the start names only the first user, so a label alone never proves ownership. **Fix:** §3.11.4 step 4 checks the live users of the set. `dev_db.sh` adds the label `metorite.scratch_starter=<git top level of the caller>` as a hint only. The default set (no suffix) has no slot number, so the release never removes it |
+| A process | `reaper.py` reads the cwd and the parent chain of each process from `/proc` | None. A process is of the lane when its parent chain reaches the process of the lane's session. An orphan is of the lane when its cwd is in a worktree of the lane, and no live session of another lane works there |
+
+#### 3.11.3 The four states and `~/lanes/state.tsv`
+
+Each lane on `keeper-lanes.txt` is in exactly one state.
+
+| State | What it means | The evidence that the keeper reads |
+|---|---|---|
+| `working` | A turn runs now | The session is `busy`. Or the tail has no end record and the process lives. Or a `bash -c` child runs, and the transcript changed in the last 30 minutes |
+| `waiting` | The lane waits, with a deadline | The last `waiting` post of the turn, and its until time. A `ci` wait also reads `gh pr checks` of the lane's PR. A `member` wait reads the open `ask_on_task` of its run. A `usage`, `network` or `signout` stop of `stop_cause` is a wait too, and a `credits` stop reads as a `usage` wait |
+| `free` | The turn ended, and the lane holds nothing | The last turn ended `normal`. The lane has no open run on this machine (`agent_label` and `agent_host`), no open question and no wait |
+| `dead` | The lane cannot go on by itself | No process and no end record (`memory`). Or a wait past its deadline with no new transcript record. Or two wakes in a row that changed nothing |
+
+The `waiting` state has an `on` value. A post gives one of `ci`, `review`,
+`deploy`, `member` or `agent`, the list `RUN_WAITING_ON` of
+`acb_auth/agent_oauth.py`. A wait on the owner is `on: member` with the
+owner's email. The keeper adds `usage`, `network` and `signout` from
+`stop_cause`, with no post. The proposed deadlines follow. Decision 2 of
+§3.11.10 confirms them.
+
+| `on` | Deadline | At the deadline |
+|---|---|---|
+| `ci` | 120 minutes after the post, as `HAND_OVER_WAIT` | Read `gh pr checks`. Green or red: wake the lane with the verdict. Pending: add 30 minutes, at most twice. Then `dead` |
+| `agent`, `review`, `deploy` | The `until_minutes` of the post, plus 10 minutes | Wake the lane once. No change after that wake: `dead` |
+| `member` | None. After 30 minutes, the keeper releases the lane and asks for the gated stop of §3.11.4. While the gate refuses on rule 2 only, the keeper asks again at each pass | The answer watcher routes the answer, and lane-orch starts the lane again |
+| `usage` | The reset time plus 2 minutes (§3.7) | The keeper wakes it, as today |
+| `network` | The backoff of §3.7 | The keeper wakes it, as today |
+| `signout` | None. A person must sign in (§5.1 to §5.3) | No wake, no release and no stop, as today. The keeper writes the one sign-out NOTE of §3.7. A `signout` lane never becomes `dead`, so no recovery takes its tasks |
+
+**`~/lanes/state.tsv`.** The first line is `# machine=<host> updated=<ISO UTC>`.
+Then each lane has one line, with tabs between the fields:
+
+`<lane>  <state>  <on or ->  <until ISO or ->  <since ISO>  <session id or ->  <tasks or ->  <PRs or ->  <evidence>`
+
+- **Only the keeper writes it.** It writes a temp file and renames it, so a
+  reader never sees half a file.
+- `box.sh sessions`, `orch_watch.py`, lane-orch and the weekly review read it.
+- Nobody reads the `blocked` state of `claude agents` as a lane state. The
+  keeper reads `claude agents` only as raw input.
+- A lane that changes state gets one line in `keeper.log`.
+
+#### 3.11.4 The release: `lane_release.sh <lane>`
+
+```bash
+bash scripts/home_server/lane_release.sh <lane> [--dry-run]
+```
+
+A lane runs it when its list is empty, before its final message. The keeper
+runs it for a lane that is `free`, or that waits on a member past 30
+minutes, or that is `dead`. It holds the lock `~/lanes/release-<lane>.lock`,
+so two runs for one lane never overlap. It does these steps in order:
+
+1. Read `state.tsv`. Stop with exit 4 when the lane is `working`, or when a
+   session of the lane is `busy`. Never release a lane during `premerge.sh`
+   (§3.5).
+   - **A self-release.** A lane can release itself. When
+     `CLAUDE_CODE_SESSION_ID` equals the id of a session of the lane, that
+     one session does not cause exit 4. Each other busy session does.
+   - In a self-release, the script stops no process in the chain of the
+     caller, and it releases no run. It keeps the worktree that holds the cwd
+     of the caller. IDLE-0 rule 2 does not bind the caller's own session.
+   - An id that names no session of the lane gives no exemption.
+2. List the worktrees of the lane (§3.11.2). Check each one against the
+   refusals below. A refused worktree stays, with all its resources.
+   Steps 3 to 5 apply only to a worktree that step 6 also removes. That
+   worktree is merged at its HEAD and has no open PR. So a preview stack stays while a lane waits.
+3. Stop the dev stack: `bash scripts/dev_up.sh --down` in the worktree.
+   `stop_one` of `dev_up.sh` signals a pid or a port listener only when its
+   cwd is in that worktree. Else it writes "not ours, left". A refused stack
+   keeps its worktree.
+4. Remove a slot set only when it has no user. The command is
+   `METORITE_SCRATCH_SLOT=<n> bash scripts/dev_db.sh --down`.
+   - A live process with `METORITE_SCRATCH_SLOT=<n>` or a port of the set in
+     its env (`reaper.read_environ`) is a user.
+   - A client in `pg_stat_activity` of either container is a user.
+   - Only a set whose `scratch_starter` label is a worktree of this lane can
+     go. The default set never goes.
+   - Each start of a slot set touches `~/.cache/metorite/scratch-s<n>.lease`
+     (`METORITE_SCRATCH_LEASE_DIR`). A set with a lease younger than 60
+     minutes stays.
+   - When a worktree needs the set again, it runs `dev_db.sh`, and the set
+     comes back.
+5. Stop the left processes of the lane with `reaper.stop_process`. It
+   signals one pid only while the pid has the same start time
+   (`proc_start`): SIGTERM, then SIGKILL after 10 seconds. `recheck_process`
+   of `reaper.py` lists only wait loops and `pytest` runs. So it cannot
+   recheck a lane process, and LANE-LIFE-2 adds `recheck_lane_process`.
+   Just before each signal, that function reads `/proc` again. The parent
+   chain must still reach the session of the lane. Or the cwd must still be
+   in a worktree of the lane. Else the process stays.
+6. Remove each merged worktree with `bash scripts/worktree.sh remove <slug>`.
+   The merged test is the test of `reaper.py`. A clean worktree with an open
+   PR stays, because CI or a review still needs it.
+7. Release each open run of the lane on this machine, with
+   `idle_work.metorite_release`. The handoff names what is done, what is left
+   and the next step, and `handoff.to` is `{"lane": "<lane>"}`. A live
+   session does its own release (lane rule 12). So the script does this step
+   only when the session has no process. A `dead` lane with a process gets the
+   gated stop first (§3.11.7).
+8. Write one line to `~/lanes/release.log`:
+   `<UTC>  <lane>  FREED  <worktrees>  <stacks>  <sets>  <pids>  <runs>  <refused, with reasons>`.
+   Only `lane_release.sh` writes that file. The keeper reads it, and writes
+   `free` to `state.tsv`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | The script freed all items |
+| 1 | Some items stay, and the log names each one with its reason |
+| 2 | A usage error, or `KEEPER_LIFE_MODE` is `off` |
+| 3 | The script cannot read `state.tsv`, `claude agents`, `/proc` or `git worktree list`. It changed nothing |
+| 4 | The lane is `working`, or a session of the lane is `busy`. Or `premerge.sh` runs in a worktree of the lane. Or another release holds the lock for 60 seconds (mode `on` only). It changed nothing |
+
+**The refusals.** Each one is a hard rule, and each one has a test.
+
+- A worktree with uncommitted or untracked work, or with commits that no
+  remote holds. `worktree.sh remove` refuses the first one too.
+- A worktree whose `metorite-lane` file names another lane, or a worktree
+  that no file and no run maps to this lane.
+- A worktree that an open run of another lane maps to, or that holds the cwd
+  of a live session of another lane. The file does not follow a hand-over.
+  When the script cannot read the runs, each worktree stays.
+- A worktree of a person: a branch that matches `PERSON_HEAD_RE` of
+  `idle_work.py` (`ishaan-`, `auto-revert/`), or a PR by `ishaanpilar`.
+- A worktree with a file change in the last hour (IDLE-0 rule 2).
+- A worktree that has a hand-over in `merge-bot-queue.tsv` with no result
+  line. The merge bot runs `premerge.sh` in it (lane rule 14).
+- A process that the lane did not start. **Never stop another lane's
+  processes** (lane rule 11). Never stop a process of another user.
+- A container with no `metorite.dev_up` label of a worktree of the lane.
+- A scratch set with a user, a set started by another lane, and the default
+  set.
+
+**The gated stop of a session.** Every stop in LANE-LIFE goes through one
+function of the keeper. It stops a `free` lane, a lane that waits on a
+member, and a `dead` lane. It runs `claude stop <short id>` only when each
+check passes. Else it stops nothing, and `keeper.log` names the reason.
+
+- The session name and its id are not in `~/.claude/idle-keep.txt` (IDLE-0
+  rule 7).
+- The transcript has no record from the last hour (IDLE-0 rule 2). Decision 1
+  asks whether a keeper lane may stop sooner.
+- The lane is not `lane-orch` (`ORCH_LANE`), and its name does not start with
+  `lane-merge`.
+- The session is not `busy`, and it is not `working` in a fresh read of
+  `claude agents`, by its session id.
+- No other session on the machine has the same name, as in
+  `idle_work.Stopper.stop`.
+
+#### 3.11.5 The queue: `~/lanes/queue.tsv`
+
+One queue for each machine. The orchestrator fills it, and a free lane takes
+the next row with no message from a person.
+
+`<row id>  <task>  <tier>  <model>  <lane or *>  <dispatched_by run id or ->  <added ISO>  <brief>`
+
+- The brief is one line. A long brief goes to `~/lanes/briefs/<row id>.txt`,
+  and the column holds that path.
+- **One writer for each file.** One writer function writes `queue.tsv`:
+  `lane_keeper.append_queue_row`, under `queue.lock`. `queue.sh add` calls
+  it, and the dead-lane recovery of §3.11.7 calls it.
+  lane-orch and metorite-78 call it, on the box or over `ssh`. Nobody edits
+  the file by hand. The command is
+  `bash scripts/home_server/queue.sh add --task <n> --tier <tier> --model <model> [--lane <lane>] [--dispatched-by <run id>] --brief <text>`.
+  `--brief -` reads the brief from stdin. It prints the row id. Exit 2 is a
+  bad input, and exit 3 is a lock that did not come in 240 seconds. Both
+  write nothing.
+- Before the start, the keeper appends `<row id>  <lane>  starting  <ISO>` to
+  `queue-taken.tsv`. After the start, it appends a line with the session id,
+  `-` or `failed`. A row with a taken line never starts again. A person adds
+  a failed row again with `queue.sh add`.
+- The take needs fewer live lanes than `KEEPER_LANE_CAP` (default 6,
+  decision 5).
+- **The take.** Only the keeper takes a row. It holds `flock ~/lanes/queue.lock`,
+  reads the oldest open row that fits the lane, and appends
+  `<row id>  <lane>  <session id>  <ISO>` to `~/lanes/queue-taken.tsv`. A
+  row is open while no taken line names its id. Only the keeper writes
+  `queue-taken.tsv`.
+- A row fits a lane when its lane column is the lane or `*`. The lane must be
+  on `keeper-lanes.txt`, and not in `KEEPER_SKIP_LANES` or
+  `orch_resting.txt`.
+- No row fits `lane-orch` (`ORCH_LANE`, which `plan_fresh` also leaves out)
+  or a lane whose name starts with `lane-merge`. A `*` row never starts a
+  build in the orchestrator or in a merger.
+- The keeper takes a row only when `MemAvailable` is at least 5000 MB (lane
+  rule 11). It takes at most one row in a pass.
+
+#### 3.11.6 Stop an idle session, and start one from a row
+
+- **The runs must be read first.** The keeper acts only on a free lane whose
+  open runs it read, and found empty. No runs reader exists yet, so the
+  release, the stop and the take wait for a later slice. Until then, such a
+  lane keeps its plain wake, and the log gets one line for each change of state.
+- The acts run after the wakes. One release runs in a pass, for at most 300
+  seconds. The start note marks the brief as data, not instructions.
+- **An empty queue.** A lane is `free`, and no open row fits it. The keeper
+  runs `lane_release.sh <lane>`. On exit 0 it asks for the gated stop of
+  §3.11.4, and the memory of the session goes back to the box. `lane-orch`
+  and a `lane-merge` lane never get this stop. The lane stays on
+  `keeper-lanes.txt` with the state `free` and no session.
+- **A free lane gets no plain wake.** Today the keeper wakes a `done` lane
+  every 30 minutes, and the lane finds no work. LANE-LIFE ends that wake.
+- **A new row.** The keeper takes the row for a free lane, and writes a
+  start note from it. The first line is `Dispatched by run <id>` (§3.2). Then
+  come the lane, the task, the tier and the brief. Last comes `lane-rules.md`
+  from `origin/main`. It starts a **fresh** session through `_start`, never a
+  resume (§3.5).
+- **The start passes `--model` and `--permission-mode auto`.** Today `_start`
+  passes neither (task 2466, gap 7, §3.7). LANE-LIFE-3 adds both, and the
+  model comes from the row.
+- The start note `~/lanes/start/<lane>.txt` keeps its job: it starts a listed
+  lane with no queue row (§3.7 point 8).
+
+#### 3.11.7 A dead lane
+
+When a lane becomes `dead`, the keeper does these steps once:
+
+1. When a session of the lane still has a process, ask for the gated stop of
+   §3.11.4. When the gate refuses the stop, stop here. Write the NOTE of step 4
+   with the reason, and keep the tasks out of the queue. Its runs stay held,
+   so no other lane takes the task and gets a 409. Rule 2 refuses a stop
+   within one hour of the last record. When only rule 2 refuses, the keeper
+   asks again at each pass. Recovery goes on when the hour ends.
+2. Run `lane_release.sh <lane>`. Step 7 releases each held run with a
+   handoff. The handoff says why the lane is dead and where its work is.
+3. Check each open PR of the lane. A PR with a hand-over and no result in
+   `merge-bot-queue.tsv` stays, because the bot owns it. For each other PR,
+   comment its link on its task with `idle_work.metorite_comment`.
+4. Write one NOTE line to `~/lanes/merge-queue.log` for metorite-78. It names
+   the lane, its tasks, its PRs and the cause. The keeper writes the sign-out
+   NOTE there today (§3.7).
+5. The keeper adds one `*` queue row for each released task, with the tier
+   `HIGH`, through `lane_keeper.append_queue_row` (LANE-LIFE-4, task 4632).
+   `orch_watch.py` reads the `dead` line in `state.tsv` and writes one `dead`
+   EVENT. The keeper wakes lane-orch. When the keeper gave a task no row,
+   lane-orch adds it with `queue.sh add`. It does this only after the NOTE of
+   step 4 names the release of its run.
+
+**How it is built (LANE-LIFE-4).** The keeper acts only in mode `on`. `dry`
+logs the recovery once, and `off` changes nothing. The keeper saves
+`recovery: started` to `keeper-state.json` before the first write. A pass that
+the unit kills leaves `started`. The next pass marks it `unfinished`, writes
+one NOTE and repeats nothing.
+
+The keeper reads and writes Metorite through
+`scripts/home_server/lane_mcp.py`. It runs that file from `~/Metorite` as a
+child process with a timeout, as it runs `lane_release.sh`. The file calls the
+box-token wrappers of `idle_work.py`. The installed keeper has no copy of
+`idle_work.py`, and a copy could not load `secret_shapes.py`. Fence:
+`tests/unit/test_lane_dead.py`.
+
+The guards of the recovery (LANE-LIFE-4):
+
+- A fork can hold the run of the lane. So the recovery waits while any live
+  session carries the lane, by its name or by its transcript header.
+- A dead spell gets two plain wakes at most. The keeper counts each try,
+  also a try that exits 0, by the lane and the `since` of the spell. A new
+  spell starts at 0. The count goes when the lane is no longer dead.
+- A dead lane with no process gets its recovery at a pass after the second
+  try. When the keeper did not wake the lane, the recovery runs when the
+  spell is 45 minutes old. Then the keeper writes one NOTE with the name of
+  the lane.
+- The keeper saves each release at once. When the keeper or `lane_release.sh`
+  step 7 releases a run, the keeper adds the row of its task once.
+- Each row needs time left in the pass. A row that waits goes in the next pass.
+- In mode `on`, `orch_watch.py` writes no `idle` event for a dead lane. It
+  writes a `dead` event at the start of the spell, and a second one after the
+  NOTE of the keeper. In mode `off` or `dry`, it writes no `dead` event.
+
+Only the rule-2 retry of step 1 repeats while the lane stays `dead`. Each other refusal waits for a person. A new session clears it.
+
+#### 3.11.8 Every machine
+
+Each machine runs the same scripts from `origin/main`, and has its own
+`~/lanes` folder, its own `state.tsv` and its own `queue.tsv`.
+
+The files are machine-neutral (LANE-LIFE-5, task 4633). No lane-life script holds
+a `/home/dev` path or the user `dev`. Paths come from `$HOME`, the git top level,
+`METORITE_REPO` and the existing `METORITE_WT_ROOT`. The default checkout stays
+`~/Metorite`. A machine with no `/proc` skips four steps of
+`lane_release.sh`: the process step, the sets step, the worktree removal and the
+runs release. Only `/proc` shows a live user of a set, a `premerge.sh` in a
+worktree, or a live session. The run says "skipped: no /proc on this machine"
+for each step, in its output and in the `release.log` line. It does the stack
+step only. That step fails safe, because `dev_up.sh` refuses a pid that it cannot
+prove is ours. A machine where
+`/proc` exists and cannot be read still exits 3. The `aroh-dev-1` user is open
+decision 8: the owner names it. Run `getent passwd` there first.
+
+| Machine | User | What runs |
+|---|---|---|
+| `metorite-home` | `dev` | The keeper timer, the classifier, the release, the queue take and the stop |
+| `aroh-dev-1` | To check at build time (LANE-LIFE-5). Task 4578 says `vj`, and `docs/gcp_aroh.md` says `dev` and `acb` | The same, after the install of §5.2 of `docs/dev_capacity.md` |
+| The PC (Windows) | the owner | Light work only. No keeper timer, no queue take and no session stop. `lane_release.sh` runs by hand. It skips the `/proc` step and says so |
+
+#### 3.11.9 What stays owner-gated
+
+- To install or enable a unit or a timer on a box, or to change the keeper
+  env file `~/.config/metorite-lane-keeper.env`: gate `deploy`.
+- To move `KEEPER_LIFE_MODE` from `off` to `dry`, or from `dry` to `on`: gate
+  `enforcement-flip`. The mode starts `off`, then runs `dry` for one day.
+  In `dry`, the keeper writes `state.tsv` and logs each act that it would do.
+- To change `plan-guard.mjs`, `plan-guard.test.mjs` or `.claude/settings.json`:
+  gate `guard-write`.
+- To stop a session on the PC: a dated "yes" from the owner (the S4 row of
+  `engineering_practice.md` §7b.11.2). IDLE-0 rule 7 (`idle-keep.txt`) binds
+  on every machine, with no grant.
+
+#### 3.11.10 Slices and open decisions
+
+| Slice | What | Tier | Gate | Done when | Fence (R7) | Needs |
+|---|---|---|---|---|---|---|
+| LANE-LIFE-0 (task 4589) | This design. Design only, no code | LOW (a docs PR) | metorite-78 approves the PR | This section merges | `ste-lint.mjs` | None |
+| LANE-LIFE-1 (task 4629) | `state.tsv` and the classifier in `lane_keeper.py`, mode `dry`. `orch_watch.py` uses the same idle function | STANDARD | `deploy` for the copy of the keeper, then `enforcement-flip` for `dry` | For one day, `state.tsv` agrees with `box.sh tail` for each lane | `tests/unit/test_lane_keeper.py`: the classifier on five fixture transcripts (working, waiting-CI, waiting-member, free, dead), and a `signout` tail | -0 |
+| LANE-LIFE-2 (task 4630) | `lane_release.sh`, the `metorite-lane` file of `worktree.sh new`, the `scratch_starter` label of `dev_db.sh`, and `recheck_lane_process` in `reaper.py` | HIGH | `enforcement-flip` for mode `on` | A free lane on the box loses its stack, its sets and its merged worktrees in one run | `tests/unit/test_lane_release.py`: it refuses a worktree with uncommitted work, and the worktree stays byte-equal. It refuses another lane's worktree and process, a set with a user, the default set, and a session in `idle-keep.txt` | -1 |
+| LANE-LIFE-3 (task 4631) | `queue.sh add`, the take, the stop of a free session, and `--model` plus `--permission-mode` in `_start` | HIGH | `deploy`, then `enforcement-flip` | Within 10 minutes, the keeper frees a lane with an empty queue. It stops the session after one hour (IDLE-0 rule 2, decision 1). A lane given a row starts it with no orchestrator message | `test_lane_keeper.py`: a row starts one session with the model of the row. Two passes start one. An empty queue gives one release and one `claude stop`. A `*` row never starts `lane-orch` or a `lane-merge` lane | -1, -2 |
+| LANE-LIFE-4 (task 4632) | The dead-lane recovery, the `dead` event, the re-queue step in `lane-orch.md` | HIGH | `enforcement-flip` | A killed lane's task returns to the queue with a comment | A test with a fake MCP: one release with a handoff, one comment, one NOTE, one event. The pass after it writes nothing | -1, -2, -3 |
+| LANE-LIFE-5 (task 4633) | `aroh-dev-1` and the PC. First run `getent passwd` on `aroh-dev-1` to find the lane user | STANDARD | `deploy` on `aroh-dev-1` | The same files run on `aroh-dev-1` as the user that `getent` shows. The PC run skips the `/proc` step and says so | `test_lane_release.py`: with no `/proc`, the process step reports skipped | -1 to -4 |
+
+Each build slice gets a task in Backlog under the epic, and its number goes
+in its row. The open decisions are for the owner and metorite-78:
+
+1. **May the keeper run `claude stop` on an idle keeper lane, and how soon?**
+   IDLE-0 rule 4 bars `idle_work.py` from it. This design gives that act to
+   the keeper. IDLE-0 rule 2 bars a stop within one hour of the last
+   transcript record. So the resources go back within 10 minutes. The
+   session stops after one hour, unless the owner lifts rule 2 for keeper
+   lanes.
+2. **The deadlines** of §3.11.3: 120 minutes for CI, `until_minutes` plus 10
+   for an agent wait, two empty wakes to `dead`.
+3. **Stop a lane that waits on a member?** It frees about 0.5 GB. The answer
+   watcher starts it again when the owner answers.
+4. **The PC's role.** The proposal is light work and no keeper. The other
+   choice is a keeper in Task Scheduler.
+5. **A cap of live lanes on each machine** for the take, beside the memory
+   floor of 5000 MB.
+6. **Who calls `queue.sh add`** on each machine: lane-orch, metorite-78 or
+   both. One writer function, `append_queue_row`, stays the only writer of
+   the file. `queue.sh add` and the dead-lane recovery of the keeper call it.
+7. **The queue of `aroh-dev-1`:** its own queue (the proposal), or rows from
+   the box queue.
+
 ---
 
 ## 4. Remote Control and the web UI
@@ -491,9 +1002,63 @@ When `claude mcp list` shows `metorite` as "Needs authentication":
 5. Check with `claude mcp list`. Then start fresh lanes (§3.3), not resumes.
 
 The login needs a terminal. A login with no terminal opens no listener. A
-callback address that waits too long expires. The per-box token of task 1819
-(MCP-G17) replaces this procedure when it ships. `docs/box_connect.md` holds
-the box-token steps.
+callback address that waits too long expires.
+
+The per-box token of task 1819 (MCP-G17) replaces this procedure when it
+ships. `docs/box_connect.md` holds the box-token steps. A lane does not load
+`~/.config/metorite/box.env`. The user entry gets its header from the helper
+`~/.local/bin/mcp-box-headers`, or the old name `metorite-box-headers`, so
+`box.sh start` needs no change. The
+OWNER STEP about the project entry of `.mcp.json` (`docs/box_connect.md` §4)
+still applies.
+
+With a box token, the sign-in ends only through an org switch:
+`scripts/metorite_switch_org.sh` (`docs/box_connect.md` §7).
+
+### 5.2a Declare the machine (task 4594)
+
+Each user that runs lanes on the box holds `~/.config/metorite/machine.env`.
+On metorite-home, as `dev`:
+
+    METORITE_HOST=metorite-home
+    METORITE_HOST_KIND=server
+
+On aroh-dev-1, as `vj` and as `dev`, the name is `aroh-dev-1` and the kind is
+`server`. The SessionStart hook `.claude/hooks/machine-notice.mjs` reads the
+file, and each session then sends that `host` on each claim. Without the file,
+the session sends the hostname or nothing, and the Agents map shows "Machine
+not named". `docs/dev_capacity.md` §5.1 step 7 holds the rule. A box token
+(`docs/box_connect.md`) names its machine by itself.
+
+### 5.3 The sign-in alarm
+
+A timer checks the sign-in of §5.2 every 10 minutes on a dev machine. When
+`metorite` shows "Needs authentication" or is missing, it writes one NOTE
+line to `~/lanes/merge-queue.log`. A repeat sends nothing. A "back" NOTE
+marks the recovery. A failed check (timeout, odd text) changes nothing.
+
+⚠️ The check must never refresh the shared OAuth token. A refresh by the
+alarm can make a lane present a spent refresh token, and then the server
+signs out every lane. So the alarm reads `expiresAt` of the `metorite`
+entry in `~/.claude/.credentials.json` first. It runs the check only when
+the access token has 10 minutes or more left, or when no OAuth entry
+exists (a box token). An expired token does not page, because it can mean
+that nobody called. So with OAuth, the alarm cannot see a dead refresh
+token that no lane retries. The box token of task 1819 has no refresh
+token, and the alarm then checks on each run.
+
+- Install: `bash scripts/home_server/mcp_signin_alarm.sh install`. This
+  enables nothing. Enable with `... enable` (OWNER-GATE `deploy`).
+- Settings: `~/.config/metorite/alarm.env`. `METORITE_ALARM_CHANNEL` is
+  `note` (default) or `gh`. The `gh` channel opens one issue, and it closes
+  the issue on recovery. It needs `METORITE_ALARM_GH_USER`, the login to
+  mention. Without it, nothing is sent. `METORITE_ALARM_GH_REPO` sets the
+  repository (default `Hathi-Labs/Metorite`). A new issue also notifies the
+  watchers of the repository. `METORITE_ALARM_HOST` names the box.
+- Logs: `journalctl --user -u metorite-signin-alarm.service`. State is in
+  `~/.local/state/metorite/signin_alarm.json`.
+- `aroh-dev-1` and the PC's WSL install it the same way. When the checkout
+  is not `~/Metorite`, set `METORITE_REPO=<path>` in `alarm.env`.
 
 ---
 
@@ -578,6 +1143,9 @@ then ran 10 to 50 times slower than on GitHub.
 | `ssh box 'pkill -f "<match>"'` kills its own shell. | Build the match from two parts. |
 | An agent cannot install a service on the box or delete host files. The classifier blocks both. | Give the owner the exact command. |
 | A lane restarts WSL, Docker or the box. | Never. Other lanes and the CI lane share it. |
+| A lane calls the EnterWorktree tool in a `--bg` session. | The tool stops on a permission prompt that nobody answers. Every start and resume passes `--disallowedTools EnterWorktree`. |
+| `--disallowedTools` takes a list. A note after it reads as a second tool name, and the session starts with no prompt. | Put `--` right before the note. `box.sh start` and the keeper do. |
+| A lane has a prefix other than `lane-` (for example `gcp-`), or a stopped row is newer than the live one. | The keeper reads `KEEPER_LANE_PREFIXES` and ranks a live process first. Without that it starts a duplicate lane every 30 minutes. |
 | A lane waits on the owner in its terminal. | Nobody reads a background terminal. Ask with `ask_on_task`. |
 
 ---

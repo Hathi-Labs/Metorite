@@ -131,6 +131,10 @@ def _env(tmp, wt, remote_home, home=None, **extra):
         "HAND_OVER_LANE",
         "HANDOVER_QUEUE",
         "HANDOVER_REPO",
+        # SW-116b: a test that is not about the job report runs with no run.
+        "METORITE_RUN_ID",
+        "REPORT_JOB_CMD",
+        "REPORT_JOB",
     ):
         if k not in extra:
             env.pop(k, None)
@@ -246,6 +250,33 @@ def test_the_lane_field_can_be_named(box):
     r = _run(tmp, wt, remote_home, "77", "3229", "LOW", "n", HAND_OVER_LANE="lane-ci")
     assert r.returncode == 0, r.stderr
     assert _queue(remote_home)[0][3] == "lane-ci"
+
+
+def test_lbb2_the_last_line_is_the_landing_queued_call(box):
+    """LBB-2 (the claim gate). After a hand-over, the last line of stdout says
+    how to mark the PR queued. The box takes a task number, so the line tells
+    the lane to find the task_id with search_tasks. LBB-2b (section 7b.8): the
+    line holds no ``<...>`` placeholder, and it holds the real PR URL. A
+    refusal prints no call."""
+    tmp, wt, remote_home = box
+    r = _run(tmp, wt, remote_home, "77", "3229", "LOW", "n")
+    assert r.returncode == 0, r.stderr
+    last = r.stdout.strip().splitlines()[-1]
+    assert last == (
+        "NEXT: Fill in the task id: call search_tasks with 3229, then call"
+        " add_task_reference with that task_id, the url"
+        " https://github.com/Hathi-Labs/Metorite/pull/77 and landing queued.")
+    assert "<" not in last and ">" not in last
+    assert "search_tasks with 3229" in last
+    assert "https://github.com/Hathi-Labs/Metorite/pull/77 " in last
+    r = _run(tmp, wt, remote_home, "78", "3230", "LOW", "n",
+             HAND_OVER_REPO_URL="https://github.com/o/r")
+    assert r.returncode == 0, r.stderr
+    last = r.stdout.strip().splitlines()[-1]
+    assert "<" not in last and ">" not in last
+    assert "search_tasks with 3230" in last and "https://github.com/o/r/pull/78 " in last
+    refused = _run(tmp, wt, remote_home, "79", "3229", "LOW", "n", FAKE_BODY="no verify line")
+    assert refused.returncode == 1 and "add_task_reference" not in refused.stdout
 
 
 def test_fix1_a_lost_ssh_says_the_result_is_unknown(box):
@@ -445,3 +476,91 @@ def test_fix2_the_unit_names_the_one_bot_checkout_and_the_doc_moves_it():
         "systemctl --user start metorite-merge-bot.timer",
     ):
         assert step in doc, step
+
+
+# ── SW-116b (task 4223): the merge_queue job of a hand-over ─────────────────
+
+RUN = "6a0c6c1e-6f8e-4a51-9a52-2f3b1b2e9d10"
+
+
+def _reporter(tmp, code=0, sleep=0):
+    """A fake report_job command. It logs its arguments, prints noise, and exits <code>."""
+    fake = tmp / "bin" / "fake_report.sh"
+    _script(
+        fake,
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{(tmp / "reports").as_posix()}"\n'
+        f"sleep {sleep}\necho noise; echo noise >&2\nexit {code}\n",
+    )
+    return {"REPORT_JOB_CMD": f"bash {fake.as_posix()}", "METORITE_RUN_ID": RUN}
+
+
+def _reports(tmp):
+    p = tmp / "reports"
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def test_sw116b_a_hand_over_reports_the_job_queued_and_carries_the_run(box):
+    tmp, wt, remote_home = box
+    r = _run(tmp, wt, remote_home, "77", "3229", "LOW", "n", HAND_OVER_LANE="lane-ci", **_reporter(tmp))
+    assert r.returncode == 0, r.stderr
+    (row,) = _queue(remote_home)
+    assert len(row) == 7  # the queue line keeps its 7 fields
+    assert row[3] == f"lane-ci run={RUN} job=merge_queue:77:1"
+    assert _reports(tmp) == [
+        "merge_queue merge_queue:77:1 queued merge queue https://github.com/Hathi-Labs/Metorite/pull/77"
+    ]
+    assert "noise" not in r.stdout + r.stderr
+
+
+def test_sw116b_with_no_run_the_lane_field_and_the_reports_stay_as_before(box):
+    tmp, wt, remote_home = box
+    extra = _reporter(tmp)
+    extra["METORITE_RUN_ID"] = "newest"  # not a run id: never a guess
+    r = _run(tmp, wt, remote_home, "77", "3229", "LOW", "n", HAND_OVER_LANE="lane-ci", **extra)
+    assert r.returncode == 0, r.stderr
+    assert _queue(remote_home)[0][3] == "lane-ci"
+    assert _reports(tmp) == []
+
+
+def test_sw116b_the_new_line_keeps_its_shape_for_every_reader(box):
+    # The run rides in the lane field, so each reader of 7 fields still counts the line.
+    tmp, wt, remote_home = box
+    r = _run(tmp, wt, remote_home, "77", "3229", "LOW", "n", **_reporter(tmp))
+    assert r.returncode == 0, r.stderr
+    q = remote_home / "lanes" / "merge-bot-queue.tsv"
+    line = q.read_text(encoding="utf-8").splitlines()[-1]
+    words = line.split("\t")[3].split()
+    assert words[1:] == [f"run={RUN}", "job=merge_queue:77:1"]
+    # The count of valid hand-overs (the read of --status) still sees it.
+    s = _run(tmp, wt, remote_home, "--status", "77")
+    assert s.returncode == 5 and "hand-over 1 of PR 77" in s.stdout
+
+
+def test_sw116b_the_wait_ends_the_job(box):
+    tmp, wt, remote_home = box
+    _box_lines(remote_home, queue=[77], log=["BACK 77 red: Lint"])
+    r = _run(tmp, wt, remote_home, "--wait", "77", HAND_OVER_WAIT="0", **_reporter(tmp))
+    assert r.returncode == 1 and r.stdout.strip() == "BACK 77 red: Lint"
+    _box_lines(remote_home, queue=[77], log=["DONE 77 abc123"])
+    (tmp / "pc_home" / ".cache" / "metorite-hand-over").mkdir(parents=True, exist_ok=True)
+    (tmp / "pc_home" / ".cache" / "metorite-hand-over" / "pr-77").write_text("2\n", encoding="utf-8")
+    r = _run(tmp, wt, remote_home, "--status", "77", **_reporter(tmp))
+    assert r.returncode == 0 and r.stdout.strip() == "DONE 77 abc123"
+    assert _reports(tmp) == [
+        "merge_queue merge_queue:77:1 failed merge queue",
+        "merge_queue merge_queue:77:2 passed merge queue",
+    ]
+
+
+def test_sw116b_a_failed_or_slow_report_never_changes_the_result(box):
+    tmp, wt, remote_home = box
+    extra = _reporter(tmp, code=1, sleep=5) | {"REPORT_JOB_TIMEOUT": "1"}
+    r = _run(tmp, wt, remote_home, "77", "3229", "LOW", "n", **extra)
+    assert r.returncode == 0, r.stderr
+    assert "this is hand-over 1 of PR 77" in r.stdout and "noise" not in r.stdout + r.stderr
+    assert r.stdout.strip().splitlines()[-1].startswith("NEXT: ")
+    _box_lines(remote_home, log=["DONE 77 abc123"])
+    r = _run(tmp, wt, remote_home, "--wait", "77", HAND_OVER_WAIT="0", **extra)
+    assert r.returncode == 0 and r.stdout.strip() == "DONE 77 abc123"
+    assert len(_reports(tmp)) == 2

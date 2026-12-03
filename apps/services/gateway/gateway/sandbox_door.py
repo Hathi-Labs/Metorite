@@ -6,10 +6,20 @@ Spec: ``project-docs/specs/agent_sandbox.md`` §12.2 decisions 8, 9 and 13.
 call for each HTTP request (``sandbox_capabilities.open_door_call``). The
 sandbox sibling of branch 0 (``acb_auth.deps._sandbox_user``) fills it at its
 last step. A request that the sibling did not admit passes through byte for
-byte. For an admitted call, the middleware buffers the answer up to
+byte, with one step before its status. When the sibling refused a live
+capability for a code of ``COUNTED_REFUSALS``, the middleware adds 1 to the
+refusal counter of the token BEFORE it forwards ``http.response.start``
+(``sandbox_capabilities.count_refusal``, §12.4 decision 9). So the count
+exists before the client reads the status. For an admitted call, the middleware buffers the answer up to
 :data:`~acb_auth.sandbox_capabilities.ANSWER_CAP_BYTES` (4 MB). A larger
 answer becomes the 422 ``sandbox_response_too_large``, and no byte of it
 leaves. After the answer it writes the line ``sandbox.door.call``.
+
+**The 5xx count (SBX-5b3, §12.6 decision 20).** When the answer to a call
+with a noted capability row is a 5xx, or the app raises, the middleware adds
+1 to the 5xx count of the token (``sandbox_door_faults.count_fault``) BEFORE
+it forwards ``http.response.start``. It counts once for each request. A
+persist of a user tool refuses a run with a count above 0.
 
 It holds no token, no hash and no answer text. It reads no header.
 Fence: ``tests/unit/test_sandbox_door_identity.py`` and
@@ -20,7 +30,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from acb_auth import sandbox_capabilities
+from acb_auth import sandbox_capabilities, sandbox_door_faults
 
 
 def _too_large() -> tuple[dict[str, Any], bytes]:
@@ -36,6 +46,16 @@ def _too_large() -> tuple[dict[str, Any], bytes]:
     return start, body
 
 
+async def _count_fault(state: dict[str, Any], holder: sandbox_capabilities.DoorCall,
+                       status: int) -> None:
+    """Add 1 to the 5xx count of the token, once for each request, and only
+    for a 5xx (§12.6 decision 20)."""
+    if state["fault"] or not sandbox_door_faults.is_fault(status):
+        return
+    state["fault"] = True
+    await sandbox_door_faults.count_fault(holder)
+
+
 class SandboxDoorLimits:
     """The 4 MB cap and the log line of each admitted sandbox call."""
 
@@ -48,10 +68,13 @@ class SandboxDoorLimits:
             return
         holder, token = sandbox_capabilities.open_door_call()
         state: dict[str, Any] = {"start": None, "chunks": [], "size": 0, "over": False,
-                                 "sent": False, "status": 0}
+                                 "sent": False, "status": 0, "fault": False}
 
         async def capped_send(message: Any) -> None:
             if not holder.admitted:
+                if message.get("type") == "http.response.start":
+                    await sandbox_capabilities.count_refusal(holder)
+                    await _count_fault(state, holder, int(message.get("status", 0)))
                 await send(message)
                 return
             kind = message.get("type")
@@ -78,6 +101,7 @@ class SandboxDoorLimits:
                 await send(start)
                 await send({"type": "http.response.body", "body": body, "more_body": False})
                 return
+            await _count_fault(state, holder, state["status"])
             await send(state["start"])
             await send({"type": "http.response.body", "body": b"".join(state["chunks"]),
                         "more_body": False})
@@ -87,6 +111,8 @@ class SandboxDoorLimits:
         except Exception:
             if holder.admitted:
                 self._log(holder, 500, "error", 0)
+            # The server answers 500 for this raise, so it counts as a 5xx.
+            await _count_fault(state, holder, 500)
             raise
         else:
             if holder.admitted:
@@ -94,6 +120,9 @@ class SandboxDoorLimits:
                 size = 0 if state["over"] else state["size"]
                 self._log(holder, state["status"], code, size)
         finally:
+            # A refusal whose answer never started still counts (no-op when
+            # the count ran, or when the call was not refused).
+            await sandbox_capabilities.count_refusal(holder)
             sandbox_capabilities.close_door_call(token)
 
     @staticmethod

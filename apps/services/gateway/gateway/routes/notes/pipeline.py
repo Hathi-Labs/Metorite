@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from gateway.routes.notes.core import _get_db, _log, media_dir
+from acb_common.db import bind_tenant, current_tenant, release_tenant
+from gateway.routes.notes.core import _log, _tenant_session, media_dir
+from gateway.routes.notes.live import job_meeting_org
 from sqlalchemy import text
 
 
@@ -36,14 +38,18 @@ async def run_transcription(
     mailbox: the authority for that send is who asked, and this is the only
     thread of it that survives into the background task. No default —
     forgetting it must be a ``TypeError``, not an anonymous send.
+
+    Task 4778: the job binds the tenant of the meeting at its entry, through
+    ``live.job_meeting_org``, and every session below is ``_tenant_session()``.
+    A meeting that does not resolve, or an ambient tenant of another org,
+    writes nothing. No block commits by itself: a commit ends ``SET LOCAL``.
     """
+    org = await job_meeting_org(meeting_id, "transcription")
+    if org is None:
+        return
+    token = bind_tenant(org)
     try:
-        # H4: background job — `run_transcription` runs as a spawned asyncio
-        # task (upload/complete/retranscribe handlers and the meeting-bot
-        # ingest all `_spawn` it) with no ambient tenant. Every `_get_db`
-        # block in this function stays unbound until H4 derives the tenant
-        # from the meeting row / threads it through the task arguments.
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             rec = (
                 await db.execute(
                     text("SELECT * FROM meeting_recording WHERE id = :id"),
@@ -63,7 +69,6 @@ async def run_transcription(
                 text("UPDATE summary_run SET started_at = now() WHERE id = :id"),
                 {"id": run_id},
             )
-            await db.commit()
 
         path = media_dir() / rec.artifact_path
         audio_bytes = Path(path).read_bytes()
@@ -71,7 +76,11 @@ async def run_transcription(
         # Bias transcription toward the owner's org vocabulary (glossary).
         from gateway.routes.notes.glossary import glossary_prompt
 
-        prompt = await glossary_prompt(owner.owner_email if owner else "")
+        # Task 4276: the terms of the meeting's own organization, which this
+        # job bound at its entry (task 4778).
+        prompt = await glossary_prompt(
+            owner.owner_email if owner else "", current_tenant(),
+        )
 
         from acb_stt import (
             AudioInput,
@@ -92,7 +101,7 @@ async def run_transcription(
         # rather than failing the run.
         result = await maybe_local_diarize(audio_bytes, rec.mime, result)
 
-        async with await _get_db() as db:
+        async with _tenant_session() as db:
             # Replace this recording's segments (re-transcription safe).
             await db.execute(
                 text("DELETE FROM transcript_segment WHERE recording_id = :rid"),
@@ -174,7 +183,6 @@ async def run_transcription(
                 text("UPDATE summary_run SET finished_at = now() WHERE id = :id"),
                 {"id": run_id},
             )
-            await db.commit()
         _log.info(
             "notes.transcription_done",
             meeting_id=meeting_id, run_id=run_id,
@@ -239,7 +247,7 @@ async def run_transcription(
         except Exception as exc2:
             _log.warning("notes.live_teardown_failed", error=str(exc2)[:200])
         try:
-            async with await _get_db() as db:
+            async with _tenant_session() as db:
                 await _set_run(db, run_id, status="failed", error=str(exc)[:2000])
                 await db.execute(
                     text(
@@ -251,6 +259,7 @@ async def run_transcription(
                     text("UPDATE meeting SET status = 'failed' WHERE id = :id"),
                     {"id": meeting_id},
                 )
-                await db.commit()
         except Exception as exc2:  # DB down — nothing left to record to
             _log.error("notes.transcription_failure_unrecorded", error=str(exc2))
+    finally:
+        release_tenant(token)

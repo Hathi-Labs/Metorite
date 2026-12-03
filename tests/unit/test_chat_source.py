@@ -162,7 +162,8 @@ def test_an_open_chat_key_is_a_known_app(w, chats, recency, chat_orgs) -> None: 
     assert "chat" in {h["app"] for h in answer["hits"]} and chats.calls
     with pytest.raises(HTTPException) as e:
         _route("Snowflake printer", member(*ALL, "chat"), apps="ledger")
-    assert e.value.detail.endswith(f"One of: {', '.join(sources.REGISTRY)}.")
+    searched = [k for k, s in sources.REGISTRY.items() if s.searched]
+    assert e.value.detail.endswith(f"One of: {', '.join(searched)}.")
 
 
 @pytest.mark.parametrize("recency_on", [False, True])

@@ -11,10 +11,11 @@
 // and does not carry a second copy.
 
 import { isChunkLoadError } from "@/lib/shell/chunkReload";
+import { productName } from "@/lib/brand";
 
 export const BOUNDARY_COPY = {
   failed: "Something went wrong on this page. Reload to get the newest version.",
-  updated: "Metorite was just updated. Reload to get the newest version.",
+  updated: `${productName()} was just updated. Reload to get the newest version.`,
   button: "Reload",
 } as const;
 

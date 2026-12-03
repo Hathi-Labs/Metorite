@@ -100,6 +100,11 @@ OTHER_ORG = str(uuid.uuid4())
 ANA = "ana@example.test"
 
 READ, RUN, AUTHOR, LIVE, MODULE, HOOK = "read", "run", "author", "live", "module", "hook"
+#: The stop routes (STU-J3c-2). They check ``workflows:publish`` in the body,
+#: because the owner may stop a workflow too with the org on
+#: ``WORKFLOW_STOP_ORGS``. With the org off, the body check refuses as a live
+#: route does (``test_a_studio_deny_keeps_the_live_routes_of_a_publisher``).
+STOP = "stop"
 
 #: Every route of the Workflows router, as ``(method, path template)``, and its
 #: class. ⚠️ A route that you add fails
@@ -133,8 +138,8 @@ EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     # Studio right (owner rule 2). J2 owns a private tier.
     ("POST", "/workflows/{workflow_id}/publish"): LIVE,
     ("POST", "/workflows/{workflow_id}/versions/{version}/rollback"): LIVE,
-    ("POST", "/workflows/{workflow_id}/disable"): LIVE,
-    ("POST", "/workflows/{workflow_id}/enable"): LIVE,
+    ("POST", "/workflows/{workflow_id}/disable"): STOP,
+    ("POST", "/workflows/{workflow_id}/enable"): STOP,
     # STB-6c: arm or disarm one trigger. The owner decision of 2026-11-13 puts
     # it in the live class: `workflows:publish` and no Studio right.
     ("POST", "/workflows/{workflow_id}/triggers/{kind}/state"): LIVE,
@@ -159,6 +164,7 @@ GATES: dict[str, list[str]] = {
     RUN: ["feature:workflows"],
     AUTHOR: ["feature:workflows", "feature:studio"],
     LIVE: ["feature:workflows", "workflows:publish"],
+    STOP: ["feature:workflows"],
     MODULE: ["feature:workflows"],
     HOOK: [],
 }
@@ -351,7 +357,7 @@ def test_a_studio_deny_keeps_reads_published_runs_and_modules(
     assert _passed(r), (method, path, r.status_code, r.text)
 
 
-@pytest.mark.parametrize("method,path", _routes_of(LIVE))
+@pytest.mark.parametrize("method,path", _routes_of(LIVE) + _routes_of(STOP))
 def test_a_studio_deny_keeps_the_live_routes_of_a_publisher(
     monkeypatch: pytest.MonkeyPatch, reached: list[str], method: str, path: str,
 ) -> None:
@@ -362,6 +368,24 @@ def test_a_studio_deny_keeps_the_live_routes_of_a_publisher(
     assert _passed(_call(publisher, method, path)), (method, path)
     r = _call(_client(["feature:*"], STUDIO_DENY), method, path)
     assert _refused(r, "workflows:publish"), (method, path, r.status_code, r.text)
+
+
+@pytest.mark.parametrize("method,path", _routes_of(STOP))
+def test_with_the_stop_flag_off_a_stop_needs_workflows_publish(
+    monkeypatch: pytest.MonkeyPatch, reached: list[str], method: str, path: str,
+) -> None:
+    """STU-J3c-2. With the org off ``WORKFLOW_STOP_ORGS`` (the shipped
+    default), a member with ``feature:workflows`` and no ``workflows:publish``
+    gets 403 on ``/disable`` and ``/enable``, before any session. A publisher
+    gets past the gate to the session. Mutation: invert the condition of
+    ``publish._stop_gate`` -> red."""
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "", raising=False)
+    r = _call(_client(["feature:workflows"]), method, path)
+    assert _refused(r, "workflows:publish"), (method, path, r.status_code, r.text)
+    assert reached == [], "the gate runs before the session"
+    r = _call(_client(["feature:workflows", "workflows:publish"]), method, path)
+    assert r.status_code == 418, (method, path, r.status_code, r.text)
+    assert reached == ["gateway.routes.workflows.publish"]
 
 
 @pytest.mark.parametrize("grants", [["feature:*"], ["*"],
@@ -574,7 +598,7 @@ def test_the_flag_has_one_reader() -> None:
                 readers.append(path.relative_to(_ROOT).as_posix())
     assert sorted(readers) == [
         "apps/services/gateway/gateway/routes/workflows/core.py",
-        "packages/acb_common/acb_common/settings.py",
+        "packages/acb_common/acb_common/flag_registry.py",
     ], readers
 
 

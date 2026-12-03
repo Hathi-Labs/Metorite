@@ -167,6 +167,8 @@ The guard picks the reader by the content type.
 - **One module.** `acb_skills/web_search_providers.py` holds the list. `web_tools.web_search` gains `source` (`web`, `papers`, `wiki`). Another value means `web`.
 - **Order.** A web call asks SearXNG, SerpAPI and ddgs in that order. It stops when the merged hits fill `max_results`. A fault or an empty answer passes to the next provider. `papers` asks OpenAlex and arXiv together. `wiki` asks Wikipedia.
 - **Ready.** SearXNG needs `SEARXNG_URL` and a `200` from `/healthz`. SerpAPI needs its key. A provider that faults, or fails its check, is skipped for `HEALTH_TTL_S` (300 s). A success clears the mark.
+- **ddgs takes turns (task 4810, 2026-12-01).** The ddgs calls of one process run one at a time, 0.5 s apart, and a refusal gets one retry after 1.5 s. A refusal that stays marks ddgs for 45 s only. `ddgs` 9.16 gives a refused status and an empty search the same text, so that text twice is an empty answer and marks nothing.
+- **Compressed answers (task 4810).** The size-capped read drops `Content-Encoding` after it decodes the body. Before, each gzip answer raised `DecodingError`.
 - **Stamp and merge.** A hit shows `Provider:` and `Date:`. The date is the one the source states. With none, it reads `retrieved <day>`. Two hits merge when their URLs match after the host is lower-cased, `www.`, the fragment, the default port, `utm_*` and the trailing slash are removed. The first provider keeps the hit and the others join `also`.
 - **Safety.** `SEARXNG_URL` is an operator value (`env_guard` prefix `SEARXNG_`). Each answer has a 2 MB cap. arXiv XML with a DTD is refused. Hit text is one plain line with a cap.
 - **Left for later.** Hit text has no `UntrustedFrame` mark yet. SearXNG itself is WEB-5.

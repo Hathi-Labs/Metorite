@@ -2,8 +2,22 @@
 
 **Status: ACTIVE. Built: BR-2a-1, BR-2c-1, BR-2c-2, BR-4b, BR-2d, BR-7a,
 BR-5 slices 1, 2a, 2b-1 and 2b-2, BR-2a-2 slice 1, BR-2b-1, BR-7b-1 and
-BR-7b-2 (dark), 2026-10-29 to 2026-11-07.** Verified against code on
+BR-7b-2, BR-4c, BR-4e and BR-4f (dark), 2026-10-29 to 2026-12-01.** Verified against code on
 2026-11-07, on a branch from `495c2f29c`.
+
+**BR-4e BUILT (`3641285ae`):** the claim-row test
+`test_brief_claims_r8.py`. **BR-4f BUILT 2026-12-01, dark** (Metorite 4817)
+under `BRIEF_ENABLED`: the template lead counts the line claims of the run
+(`run._stored_lead`), so its number equals the lines that the member reads.
+**BR-4d (Metorite 4252) waits for the answer of Vijay:** does the lead keep
+its number?
+
+**BR-4c BUILT 2026-11-27, dark** behind `BRIEF_ENABLED`, `BRIEF_ORGS` and
+(for the card) `NEXT_PUBLIC_BRIEF_CARD` (Metorite #588): the section
+`numbers` of the brief, with its three counts (§4.3). `gather.number_claims`
+counts the cards of the snapshot, with no SQL against the table of an app.
+No migration: the CHECK of `brief_claims` already holds the section, and
+`source_kind` takes `count`. No new flag.
 
 **BR-5 slices 2b-1 and 2b-2 BUILT 2026-11-06, dark** behind
 `BRIEF_EXCEPTIONS` (OFF). Migration 350 adds `rule_id`, `feedback` and
@@ -293,8 +307,34 @@ BR-1b builds.
   `plan.line`. Every card makes one claim, with its `signal_id`, `href` and
   fingerprint. At most 7 lines, as `BRIEF_LINES`.
 - **The numbers section** adds at most 3 counts: threads that wait for a
-  reply, tasks due today and promises due (`needs_reply_count`,
-  `promise_tasks`). Each count stores its ids.
+  reply, tasks due today and promises due. Each count stores its ids. BR-4c
+  builds it, with these rules:
+  - **The source is the snapshot.** The counts read the open cards that the
+    lines read, so the brief makes no second read of an app. The kinds are
+    `needs_reply`, `due_today` and `promise_due`, in that order. A card
+    counts when the kind is its main kind or a folded kind, because a
+    promise folds into the card of its task.
+  - **The claim.** `source_kind` is `count`, `value` is the count and
+    `value_path` is `count`. `source_ids` holds the counted ids, at most 50.
+  - **The one link of a count.** A count above 1 opens ONE record: the
+    first counted card in the feed's order (`plan.first_card`). Its id is
+    `source_id` and the first of `source_ids`, and its link is `href`. No
+    list page of exactly these records exists, and code invents no link.
+  - **A floor.** The feed cuts each source. When it cut the source of a
+    kind (`Snapshot.capped`), the line says "At least", and the value is
+    the number of cards.
+  - **A count that a cut hides.** When the read of a source is cut and holds
+    no card of a kind, that count is not shown. The case: 15 or more older
+    overdue tasks hide the due-today count.
+  - **No source, no claim.** A card with no known prefix or no in-app link
+    is not counted. A count of no card makes no claim.
+  - **A count is not a line.** The counts follow the lines, and only when
+    the run has a line. So a run with counts only is `empty`, as before.
+    A count adds nothing to the lead's number, to the 4 claims of the
+    phrase step, or to the chat's pills and its "more" note. `GET
+    /brief/today` returns each count, so the My Day card draws it as a link
+    row, and the chat tool `home_read` lists it. The phrase step gets no
+    count (§4.4).
 - **The close-out** reads `handled_run` for `done`, the open cards of today
   for `moved`, and BR-7b's executed acts for `acted`. BR-2b-1 builds `done`
   and `moved` only. The rules of BR-2b-1:
@@ -329,8 +369,13 @@ BR-1b builds.
 
 ### 4.4 Phrase: one model call, bound to sources
 
-- **When.** `BRIEF_COMPOSE` is on, and the run has 4 claims or more. Else the
-  lead is `plan.brief_lead`, from the counts.
+- **When.** `BRIEF_COMPOSE` is on, and the run has 4 claims or more. A count
+  of the `numbers` section is not one of the 4. Else the template lead counts
+  the line claims of the run (`run._stored_lead`: the date title and
+  `plan.brief_lead` over those lines, with no "more" count).
+- **No count claim.** The model gets no claim of the `numbers` section. It
+  does not read one, and it cannot cite one. The check reads numbers only, so
+  a sentence could drop the "At least" of a count.
 - **The input.** The claims as a numbered list `[c1] … [cN]`, with their
   values. The member's block from `render_block`. The house voice from
   `voice_prompt("summary", json=True)`.
@@ -371,7 +416,8 @@ words.
 1. **My Day.** A standalone card of the brief reads today's run through
    `GET /brief/today`. It is a component of its own, not a kind of the MD-7
    feed. BR-2c-2 built it (`BriefCard.tsx`, flag `NEXT_PUBLIC_BRIEF_CARD`). This spec owns its data.
-2. **The chat's first turn.** BUILT in BR-2c-1. With `BRIEF_IN_APP` on,
+2. **The chat's first turn.** BUILT in BR-2c-1. It draws the lines as
+   pills, and no count of the `numbers` section (§4.3). With `BRIEF_IN_APP` on,
    `POST /chat/sessions/{id}/brief` reads the stored run through the read
    of item 3. When the run is `ready` or `delivered`, the chat reads no
    feed. Its stamp and its row id are the run's `local_date`, so one run
@@ -708,6 +754,7 @@ and the at-most-once rule needs AUTO-2's `UNATTENDED_LEDGER`.
 | 12 | BR-7b-1 (Metorite 2171): the reader of acts. It reads the allow-listed `audit_event` rows and the `reach_outbox` rows in state `sent`. **BUILT 2026-11-07, dark** (no caller until row 13): `acb_audit/read.py` (`acts`, the allow-list) and `reach/outbox.py` (`sent_rows`). The door call and the reviewer push store `payload.policy`. **HIGH tier**, no migration (§8.3). The read-only production check of §8.3 is still open | 7 | none | AGENT-SAFE to build |
 | 13 | BR-7b-2 (Metorite 2172): the `acted` section of the close-out, built on row 12. **BUILT 2026-11-07, dark** (`gather.acted_claims`, `run._acted_reads`). A read that fails raises `ActedIncomplete`, and the queue retries. **STANDARD tier** | 12 | `BRIEF_CLOSEOUT` | AGENT-SAFE. The production flip: `enforcement-flip` |
 | 14 | BR-7b-3: the findings of §8.4, one task for each. The first is Metorite 2173 (the cross-tenant write of `triage/email.py`). The other tasks come in the same session as the owner's answer to Q9 | none | none | AGENT-SAFE |
+| 15 | BR-4f (Metorite 4817): the template lead counts the line claims of the run (`run._stored_lead`), in both the gather and the repair path. Rung 2 | 2 | none (dark under `BRIEF_ENABLED`) | AGENT-SAFE |
 
 The BR-1b detached mode is the part of BR-1b (#642) that slice 2 needs, and
 it can ship before the rest of BR-1b. BR-1b-a built it, dark, on
@@ -726,7 +773,7 @@ Each item is a "done when". Each fence runs red first, then green.
 | 2 | On a fake clock, a member in `Asia/Kolkata` gets one run at 07:30 local, and none on a day off. Two planner ticks and a restart in a run give one row and one ledger entry. A timeout of the handler gives the slot back, and the retry gathers once. A planner outage under 2 hours loses no brief, and an older slot leaves a `slot_missed` row. Each line equals `plan.line` of its card, with its `signal_id` and `href`. With `BRIEF_COMPOSE` off, the run calls no model | `test_brief_run.py`, `test_brief_run_r8.py` |
 | 3 | The check refuses a sentence that cites no claim, and a sentence with a number that no cited claim holds. A `delivered` run with a line that has no claim row fails the R8 test | `test_brief_claim_fence.py` |
 | 4 | With 4 claims, one call goes out with `source="brief"`. A refused answer, a model error or a balance refusal keeps the template lead, and the run still delivers. A retry after `phrasing` makes no second call. The call carries `client_ref` equal to the stored `model_request_id`, and that value is not empty | `test_brief_phrase.py`, `test_brief_phrase_r8.py` |
-| 5 | The chat's first turn and the My Day card show the stored lines, and a diff against `plan.brief_parts` of the same cards is empty. On the My Day card, each claim href opens as an ordinary in-app link (`inAppLink`). The chat pills stay text, because a link chip needs a tool event, and a stored row has none. `GET /brief/today` answers 404 for a run of another member. With `BRIEF_IN_APP` off, both surfaces answer as before, byte for byte. BR-2c-1 holds the chat and the route | `test_chat_brief_turn_r8.py`, `test_brief_today_r8.py`, `test_brief_today.py` |
+| 5 | The chat's first turn and the My Day card show the stored lines, and the lines equal the line claims. A stored turn has no "more" note. On the My Day card, each claim href opens as an ordinary in-app link (`inAppLink`). The chat pills stay text, because a link chip needs a tool event, and a stored row has none. `GET /brief/today` answers 404 for a run of another member. With `BRIEF_IN_APP` off, both surfaces answer as before, byte for byte. BR-2c-1 holds the chat and the route. Two members in two time zones each read their brief at 07:30 local, and only the worker ticks start the runs (`test_r8_two_members_in_two_zones_each_see_their_brief_at_their_own_0730`) | `test_chat_brief_turn_r8.py`, `test_brief_today_r8.py`, `test_brief_today.py`, `test_brief_run_r8.py` |
 | 6 | A run that is not ready at `slot_at + 3 min` delivers the template brief. `brief.slo_missed` logs once when a fake week falls under 99%. The health route answers the lag percentiles | `test_brief_monitor.py` |
 | 7a | **BUILT (BR-2b-1).** On a fake clock, a member in `Asia/Kolkata` gets one close-out run at 18:30 local, and none on a day off. Two ticks give one row and one ledger entry. A task closed today gives one `done` claim with `source_id` `tasks:<id>`. An open card gives one `moved` claim with the text of `plan.line`. A day with neither gives `empty`. With `BRIEF_COMPOSE` on and 4 claims or more, the close-out makes no model call. With `BRIEF_CLOSEOUT` off, no close-out is planned. A payload with no `kind` runs as a `brief`. A Handled read that is not ok retries. `GET /brief/today?kind=closeout` serves the run to its member only | `test_brief_closeout.py`, `test_brief_closeout_r8.py` |
 
@@ -738,8 +785,10 @@ Each item is a "done when". Each fence runs red first, then green.
 | 12 | An interrupt writes a `reach_signal_log` row with the `rule_id`. A rating of `useful` or `not_useful` stores `feedback` and `feedback_at` on that row only. A second rating replaces the first. A rating by member A never changes a row of member B or of another tenant. A rating mutes no rule | `test_reach_exceptions_feedback_r8.py` (a real database, two tenants). **BUILT 2026-11-06**, migration 350 |
 | 13 | With the `notify_me` source of Q8 on, a `block_soon` card carries `notify_me` and rule 3 fires. With it off, rule 3 matches nothing | `test_reach_exceptions.py`. **BUILT 2026-11-06** (Q8 "One setting", `block_notify`). `test_my_day_prefs_r8.py` runs the read on a real database |
 | 14 | The Settings screen lists the four rules in words. A switch mutes or unmutes one rule, and the route of slice 2a stores it | `test_reach_rule_mutes_route.py`, and the D145 preview |
+| 4c | **BUILT 2026-11-27 (BR-4c).** A run with 3 waiting threads writes one claim with `value` 3, `source_kind` `count` and 3 source ids, in the org of the run. A count with no usable card is skipped. `GET /brief/today` returns the count to the member of the run and to no other member. With the flags off, no run exists | `test_brief_numbers.py`, `test_brief_numbers_r8.py` |
 | 15 | **BUILT.** BR-7b-1 done when: a fake day with 3 sent rows and 2 allow-listed audit acts gives 5 acted claims, each with source, policy and href. An act of org B never appears for org A. An audit row that is not an act never appears. R8 uses the `promoted` fixture | `test_audit_acts_read_r8.py`, `test_brief_acted_r8.py` (a real database, two tenants) |
 | 16 | **BUILT.** BR-7b-2 done when: a fake day with 3 sent rows and 2 allow-listed audit acts gives a close-out with 5 acted claims, each with source, policy and href. An act of org B never appears for org A. An audit row that is not an act never appears. A day with no act gives `empty` for the section | `test_brief_acted.py`, `test_brief_acted_r8.py` |
+| 17 | **BUILT (BR-4f).** A brief run whose shown cards include one with no in-app href stores a template lead whose number equals its line claim rows. A run with 9 claimable brief items stores "7 things need you." and its stored chat turn has no "more" note. With the brief flags off, no run exists, and the Reach body, template parameters, preview and the flags-off chat turn are byte for byte as before | `test_brief_claims_r8.py`, `test_brief_numbers.py` |
 
 All fences are under `tests/unit/`.
 

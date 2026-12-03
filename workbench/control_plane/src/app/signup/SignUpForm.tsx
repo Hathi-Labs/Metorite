@@ -12,6 +12,9 @@ import { Input, Select } from "@/components/ui/Input";
 import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
+import { productName } from "@/lib/brand";
+import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /**
  * India's GST-registered states and union territories, keyed by the two-letter
@@ -130,7 +133,7 @@ function Stepper({ email }: { email: string | null }) {
   const steps: { label: string; sub: string | null; state: "done" | "current" | "next" }[] = [
     { label: "Verify your email", sub: email, state: "done" },
     { label: "Your company", sub: null, state: "current" },
-    { label: "Start using Metorite", sub: null, state: "next" },
+    { label: `Start using ${productName()}`, sub: null, state: "next" },
   ];
   return (
     <ol className="mb-6 flex items-start justify-center gap-0">
@@ -291,6 +294,278 @@ export default function SignUpForm({
     }
   }
 
+  // The card's content after its heading, shared by the classic page and the
+  // design refresh (AROH-8, task 4947). The markup is the classic card's.
+  const body = (
+    <>
+      {/* 🔴 WHICH ADDRESS OWNS IT, inside the card, before the form.
+          Measured 2026-09-26: the owner was signed in with the address that
+          already owns Hathi Labs LLP, meant to create a second organization
+          with another one, and had no control here to change it. The fix of
+          that day was a small ghost link ABOVE the card, between the stepper
+          and the form, and people still missed it (owner, 2026-10-09). The
+          eye goes to the card and the form, so the address and the way to
+          change it are now there, as a question the member answers before
+          they type a company name. Sign out and land back on this page. */}
+      {session?.user?.email && (
+        // Stacked, not side by side: on a phone a row squeezed the address
+        // to "v.." (measured 2026-10-09). The button takes the full width,
+        // so nobody reads past it.
+        <div
+          data-testid="signup-address"
+          className="mt-5 flex flex-col gap-3 rounded-md border border-primary/30 bg-primary/5 px-4 py-3"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <Icon name="UserRound" size={18} className="shrink-0 text-primary" />
+            <div className="min-w-0">
+              <div className="text-xs text-muted-foreground">Owner of the new organization</div>
+              <div className="truncate text-sm font-medium text-foreground">{session.user.email}</div>
+            </div>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="RefreshCw"
+            onClick={signOutForAnotherEmail}
+            className="w-full justify-center"
+          >
+            {/* The label in full ink: the variant's own muted text read as
+                disabled next to the address (measured 2026-10-09). */}
+            <span className="font-medium text-foreground">Not you? Use a different email</span>
+          </Button>
+        </div>
+      )}
+      {/* D51 / WS-35 — the fork made explicit at the door. This page CREATES
+          an organization; a person whose company already uses Metorite must
+          not end up here thinking it is how you join one. */}
+      {/* AROH-8 (task 4947): the refresh keeps this warning one step back,
+          on the no-organization page, so the form stays short. */}
+      {!DESIGN_REFRESH && (
+        <div className="mt-4 rounded-md border border-border bg-secondary px-4 py-3 text-sm text-muted-foreground">
+          Does your company already use {productName()}? Don&apos;t create a
+          duplicate — ask your organization&apos;s admin to invite your email
+          address, then simply sign in.
+        </div>
+      )}
+
+      {error && (
+        <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+          {error}
+          {/* The mistake and its way out in one place: the member who used
+              the address of an organization they already have changes it
+              here, with no hunt for the control above. */}
+          {wrongAddress && (
+            <div className="mt-3">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="RefreshCw"
+                onClick={signOutForAnotherEmail}
+              >
+                <span className="font-medium text-foreground">Use a different email</span>
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {needsSignIn ? (
+        <div className="mt-6 flex flex-col gap-2">
+          <p className="text-center text-sm text-muted-foreground">
+            Sign in with your work account to create an organization.
+          </p>
+          {providers.length === 0 ? (
+            <p className="text-center text-sm text-muted-foreground">
+              No sign-in provider is configured for this deployment.
+            </p>
+          ) : (
+            providers.map((p) => (
+              <Button
+                key={p.id}
+                size="lg"
+                className="w-full"
+                loading={providerPending === p.id}
+                disabled={providerPending !== null}
+                onClick={() => {
+                  setProviderPending(p.id);
+                  signIn(p.id, { callbackUrl: "/signup" });
+                }}
+              >
+                {p.label}
+              </Button>
+            ))
+          )}
+        </div>
+      ) : (
+        <form className="mt-6 flex flex-col gap-4" onSubmit={onSubmit}>
+          <label className="flex flex-col gap-1 text-left">
+            <span className="text-xs font-medium text-muted-foreground">
+              Organization name
+            </span>
+            <Input
+              inputSize="lg"
+              value={displayName}
+              onChange={(e) => {
+                setDisplayName(e.target.value);
+                if (!slugTouched) setSlug(suggestSlug(e.target.value));
+              }}
+              placeholder="Acme Inc"
+              autoComplete="organization"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1 text-left">
+            <span className="text-xs font-medium text-muted-foreground">
+              Workspace address
+            </span>
+            <Input
+              inputSize="lg"
+              icon="Globe"
+              value={slug}
+              onChange={(e) => {
+                setSlug(e.target.value);
+                // Typing marks the field hand-edited; emptying it un-marks,
+                // so the suggestion resumes rather than leaving a hole.
+                setSlugTouched(e.target.value !== "");
+              }}
+              placeholder="acme"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+            {trimmedSlug !== "" && !slugShapeOk && (
+              <span className="text-xs text-destructive">
+                Lowercase letters, numbers and hyphens only — no leading or
+                trailing hyphen, up to 63 characters.
+              </span>
+            )}
+            {trimmedSlug !== "" && slugShapeOk && slugReserved && (
+              // A reserved label is well-formed, so the shape message above
+              // would be a lie. Two causes, two sentences — the same split
+              // the route makes between `InvalidSlug` and `ReservedSlug`.
+              <span className="text-xs text-destructive">
+                That address is reserved. Please choose a different one.
+              </span>
+            )}
+            {(trimmedSlug === "" || slugOk) && (
+              // The standing explanation, not an error: this field used to
+              // sit silent until you typed something invalid, and a single
+              // typed letter is valid — so nothing ever told the founder
+              // what an "address" is (owner feedback, 2026-08-24).
+              <span className="text-xs text-muted-foreground">
+                {DESIGN_REFRESH ? (
+                  // AROH-8 (task 4947): the refresh keeps one short line.
+                  <>Your permanent ID, such as <span className="font-medium">acme</span>.</>
+                ) : (
+                  <>
+                    Your organization&apos;s short, permanent ID on {productName()} —
+                    filled in from your company name, e.g.{" "}
+                    <span className="font-medium">acme</span> for Acme Inc.
+                  </>
+                )}
+              </span>
+            )}
+          </label>
+
+          <label className="flex flex-col gap-1 text-left">
+            <span className="text-xs font-medium text-muted-foreground">
+              Registered state
+            </span>
+            <Select
+              inputSize="lg"
+              value={state}
+              onChange={(e) => setState(e.target.value)}
+              required
+            >
+              <option value="" disabled>
+                Select a state…
+              </option>
+              {REGISTERED_STATES.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-left">
+            <span className="text-xs font-medium text-muted-foreground">
+              How many people will use {productName()}?
+            </span>
+            <Input
+              inputSize="lg"
+              type="number"
+              min={1}
+              max={MAX_TEAM_SIZE}
+              value={teamSize}
+              onChange={(e) => setTeamSize(e.target.value)}
+              autoComplete="off"
+            />
+            {teamSize.trim() !== "" && !teamSizeOk ? (
+              <span className="text-xs text-destructive">
+                Enter a whole number between 1 and {MAX_TEAM_SIZE}.
+              </span>
+            ) : (
+              // The standing explanation. It has to say that inviting people
+              // LATER is fine, or the founder reads the field as a permanent
+              // commitment and picks a number to be safe.
+              <span className="text-xs text-muted-foreground">
+                {DESIGN_REFRESH
+                  ? "You can change this later."
+                  : "Sets how many seats your workspace starts with, you included. You can change this later from Settings."}
+              </span>
+            )}
+          </label>
+
+          <label className="flex flex-col gap-1 text-left">
+            <span className="text-xs font-medium text-muted-foreground">
+              GSTIN <span className="opacity-70">(optional)</span>
+            </span>
+            <Input
+              inputSize="lg"
+              value={gstin}
+              onChange={(e) => setGstin(e.target.value)}
+              placeholder="27AAPFU0939F1ZV"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+            {trimmedGstin !== "" && !gstinOk && (
+              <span className="text-xs text-destructive">
+                That GSTIN does not look valid.
+              </span>
+            )}
+          </label>
+
+          <Button
+            type="submit"
+            size="lg"
+            className="w-full"
+            loading={pending}
+            disabled={!canSubmit}
+          >
+            Create new organization
+          </Button>
+          <p className="text-center text-xs text-muted-foreground">
+            Next: you land in your new workspace, ready to invite your team.
+          </p>
+        </form>
+      )}
+    </>
+  );
+
+  if (DESIGN_REFRESH) {
+    return (
+      <OnboardingFrame
+        full
+        heading="Create your organization"
+        lead="You will be its owner."
+      >
+        <div className="[&>*:first-child]:mt-0">{body}</div>
+      </OnboardingFrame>
+    );
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-10">
       <div className="w-full max-w-md">
@@ -300,249 +575,9 @@ export default function SignUpForm({
           Create a new organization
         </h1>
         <p className="mt-2 text-center text-sm text-muted-foreground">
-          A brand-new workspace on Metorite, with you as its owner.
+          A brand-new workspace on {productName()}, with you as its owner.
         </p>
-        {/* 🔴 WHICH ADDRESS OWNS IT, inside the card, before the form.
-            Measured 2026-09-26: the owner was signed in with the address that
-            already owns Hathi Labs LLP, meant to create a second organization
-            with another one, and had no control here to change it. The fix of
-            that day was a small ghost link ABOVE the card, between the stepper
-            and the form, and people still missed it (owner, 2026-10-09). The
-            eye goes to the card and the form, so the address and the way to
-            change it are now there, as a question the member answers before
-            they type a company name. Sign out and land back on this page. */}
-        {session?.user?.email && (
-          // Stacked, not side by side: on a phone a row squeezed the address
-          // to "v.." (measured 2026-10-09). The button takes the full width,
-          // so nobody reads past it.
-          <div
-            data-testid="signup-address"
-            className="mt-5 flex flex-col gap-3 rounded-md border border-primary/30 bg-primary/5 px-4 py-3"
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <Icon name="UserRound" size={18} className="shrink-0 text-primary" />
-              <div className="min-w-0">
-                <div className="text-xs text-muted-foreground">Owner of the new organization</div>
-                <div className="truncate text-sm font-medium text-foreground">{session.user.email}</div>
-              </div>
-            </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="RefreshCw"
-              onClick={signOutForAnotherEmail}
-              className="w-full justify-center"
-            >
-              {/* The label in full ink: the variant's own muted text read as
-                  disabled next to the address (measured 2026-10-09). */}
-              <span className="font-medium text-foreground">Not you? Use a different email</span>
-            </Button>
-          </div>
-        )}
-        {/* D51 / WS-35 — the fork made explicit at the door. This page CREATES
-            an organization; a person whose company already uses Metorite must
-            not end up here thinking it is how you join one. */}
-        <div className="mt-4 rounded-md border border-border bg-secondary px-4 py-3 text-sm text-muted-foreground">
-          Does your company already use Metorite? Don&apos;t create a
-          duplicate — ask your organization&apos;s admin to invite your email
-          address, then simply sign in.
-        </div>
-
-        {error && (
-          <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
-            {error}
-            {/* The mistake and its way out in one place: the member who used
-                the address of an organization they already have changes it
-                here, with no hunt for the control above. */}
-            {wrongAddress && (
-              <div className="mt-3">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="RefreshCw"
-                  onClick={signOutForAnotherEmail}
-                >
-                  <span className="font-medium text-foreground">Use a different email</span>
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {needsSignIn ? (
-          <div className="mt-6 flex flex-col gap-2">
-            <p className="text-center text-sm text-muted-foreground">
-              Sign in with your work account to create an organization.
-            </p>
-            {providers.length === 0 ? (
-              <p className="text-center text-sm text-muted-foreground">
-                No sign-in provider is configured for this deployment.
-              </p>
-            ) : (
-              providers.map((p) => (
-                <Button
-                  key={p.id}
-                  size="lg"
-                  className="w-full"
-                  loading={providerPending === p.id}
-                  disabled={providerPending !== null}
-                  onClick={() => {
-                    setProviderPending(p.id);
-                    signIn(p.id, { callbackUrl: "/signup" });
-                  }}
-                >
-                  {p.label}
-                </Button>
-              ))
-            )}
-          </div>
-        ) : (
-          <form className="mt-6 flex flex-col gap-4" onSubmit={onSubmit}>
-            <label className="flex flex-col gap-1 text-left">
-              <span className="text-xs font-medium text-muted-foreground">
-                Organization name
-              </span>
-              <Input
-                inputSize="lg"
-                value={displayName}
-                onChange={(e) => {
-                  setDisplayName(e.target.value);
-                  if (!slugTouched) setSlug(suggestSlug(e.target.value));
-                }}
-                placeholder="Acme Inc"
-                autoComplete="organization"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1 text-left">
-              <span className="text-xs font-medium text-muted-foreground">
-                Workspace address
-              </span>
-              <Input
-                inputSize="lg"
-                icon="Globe"
-                value={slug}
-                onChange={(e) => {
-                  setSlug(e.target.value);
-                  // Typing marks the field hand-edited; emptying it un-marks,
-                  // so the suggestion resumes rather than leaving a hole.
-                  setSlugTouched(e.target.value !== "");
-                }}
-                placeholder="acme"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-              />
-              {trimmedSlug !== "" && !slugShapeOk && (
-                <span className="text-xs text-destructive">
-                  Lowercase letters, numbers and hyphens only — no leading or
-                  trailing hyphen, up to 63 characters.
-                </span>
-              )}
-              {trimmedSlug !== "" && slugShapeOk && slugReserved && (
-                // A reserved label is well-formed, so the shape message above
-                // would be a lie. Two causes, two sentences — the same split
-                // the route makes between `InvalidSlug` and `ReservedSlug`.
-                <span className="text-xs text-destructive">
-                  That address is reserved. Please choose a different one.
-                </span>
-              )}
-              {(trimmedSlug === "" || slugOk) && (
-                // The standing explanation, not an error: this field used to
-                // sit silent until you typed something invalid, and a single
-                // typed letter is valid — so nothing ever told the founder
-                // what an "address" is (owner feedback, 2026-08-24).
-                <span className="text-xs text-muted-foreground">
-                  Your organization&apos;s short, permanent ID on Metorite —
-                  filled in from your company name, e.g.{" "}
-                  <span className="font-medium">acme</span> for Acme Inc.
-                </span>
-              )}
-            </label>
-
-            <label className="flex flex-col gap-1 text-left">
-              <span className="text-xs font-medium text-muted-foreground">
-                Registered state
-              </span>
-              <Select
-                inputSize="lg"
-                value={state}
-                onChange={(e) => setState(e.target.value)}
-                required
-              >
-                <option value="" disabled>
-                  Select a state…
-                </option>
-                {REGISTERED_STATES.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.name}
-                  </option>
-                ))}
-              </Select>
-            </label>
-
-            <label className="flex flex-col gap-1 text-left">
-              <span className="text-xs font-medium text-muted-foreground">
-                How many people will use Metorite?
-              </span>
-              <Input
-                inputSize="lg"
-                type="number"
-                min={1}
-                max={MAX_TEAM_SIZE}
-                value={teamSize}
-                onChange={(e) => setTeamSize(e.target.value)}
-                autoComplete="off"
-              />
-              {teamSize.trim() !== "" && !teamSizeOk ? (
-                <span className="text-xs text-destructive">
-                  Enter a whole number between 1 and {MAX_TEAM_SIZE}.
-                </span>
-              ) : (
-                // The standing explanation. It has to say that inviting people
-                // LATER is fine, or the founder reads the field as a permanent
-                // commitment and picks a number to be safe.
-                <span className="text-xs text-muted-foreground">
-                  Sets how many seats your workspace starts with, you included.
-                  You can change this later from Settings.
-                </span>
-              )}
-            </label>
-
-            <label className="flex flex-col gap-1 text-left">
-              <span className="text-xs font-medium text-muted-foreground">
-                GSTIN <span className="opacity-70">(optional)</span>
-              </span>
-              <Input
-                inputSize="lg"
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value)}
-                placeholder="27AAPFU0939F1ZV"
-                autoCapitalize="characters"
-                autoCorrect="off"
-                spellCheck={false}
-              />
-              {trimmedGstin !== "" && !gstinOk && (
-                <span className="text-xs text-destructive">
-                  That GSTIN does not look valid.
-                </span>
-              )}
-            </label>
-
-            <Button
-              type="submit"
-              size="lg"
-              className="w-full"
-              loading={pending}
-              disabled={!canSubmit}
-            >
-              Create new organization
-            </Button>
-            <p className="text-center text-xs text-muted-foreground">
-              Next: you land in your new workspace, ready to invite your team.
-            </p>
-          </form>
-        )}
+        {body}
         </div>
       </div>
     </div>

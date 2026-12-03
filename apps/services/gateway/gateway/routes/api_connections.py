@@ -45,14 +45,31 @@ that it does not name.
     status, the time and the size. Never an argument value, a header or a
     token.
 
+⚠️ **One egress seam (API-10b).** Steps 5 to 9 and the counter of the daily
+budget run in ``gateway/connections/api_egress.py``. This route only turns its
+:class:`~gateway.connections.api_egress.Refused` into the same
+``HTTPException`` as before (:func:`_http`). The background org read
+(``connections/api_org_read.py``) calls the same functions, so no second copy
+of the guard, the host check, the secret forms or the scrub exists.
+
 **The gateway total.** ``read`` with ``total`` reads the pages of a list op
 with a total mark, up to ``MAX_TOTAL_PAGES``. Each page after the first
 spends one call of the limiter and the budget. A limit stops the loop, and the
 answer says ``incomplete`` with no ``total`` (§2.3a, decision d).
 
+**The chat tools (API-4, §2.4).** :func:`find_for`, :func:`describe_for` and
+:func:`read_for` hold the body of each route. The route calls them with the
+session user, and the chat tools of ``orchestrator/api_tools.py`` call them in
+process with a :class:`ChatCaller`: the org and the verified member of the run
+binding, and the folded permission check of the run. So one code path serves
+both, with the same grant, the same 404, the same limits and the same
+``api.call`` line. :func:`chat_connections` lists the connections that a chat
+caller may use, with the same row read, status rule and grant.
+
 Fences: ``tests/unit/test_api_call_egress.py``,
 ``tests/unit/test_api_call_limits.py``,
-``tests/unit/test_api_connections_r8.py`` (R8) and
+``tests/unit/test_api_connections_r8.py`` (R8),
+``tests/unit/test_api_chat_tools.py`` and
 ``tests/unit/test_api_no_env_credentials.py``.
 """
 
@@ -61,37 +78,24 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeAlias
 
-import httpx
 from acb_auth import UserContext, get_current_user
 from acb_auth.permissions import integration_use_permission
 from acb_common import get_logger, tenant_redis
-from acb_common.app_manifests.base import ARG_KEY_PATTERN, BadCall
-from acb_skills.hidden_text import strip_hidden
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from gateway import outbound_guard
 from gateway.connections import api as api_templates
-from gateway.connections import mcp_tools, shared_token, store
+from gateway.connections import api_egress, api_org_templates, mcp_tools, store
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
     MAX_TOTAL_PAGES,
     TEMPLATE_ID_PATTERN,
     Operation,
     Template,
-    build,
 )
-from gateway.crm_sources.base import (
-    NeedsReconnect,
-    SourceCredential,
-    SourceError,
-    UntrustedHost,
-)
-from gateway.crm_sources.zoho import auth
 from gateway.db import tenant_session
-from gateway.routes.crm import connection as crm_connection
 from gateway.routes.integrations_api_connect import (
     MANAGE_PERMISSION,
     OWNING_APP,
@@ -103,9 +107,10 @@ _log = get_logger("gateway.api_connections")
 
 #: The namespace of the limiter counters of an API call. The Studio live read
 #: keeps ``mcp_tools.LIVE_NAMESPACE``, so the two never share a counter.
-API_NAMESPACE = "api-call"
-#: The namespace of the daily budget of each connection.
-BUDGET_NAMESPACE = "api-budget"
+API_NAMESPACE = api_egress.API_NAMESPACE
+#: The namespace of the daily budget of each connection (one value, in the
+#: shared egress seam).
+BUDGET_NAMESPACE = api_egress.BUDGET_NAMESPACE
 
 #: The refusal of every call of the write route (D-API-4). It is a constant:
 #: no setting, flag or column opens writes in API-3.
@@ -117,10 +122,9 @@ NOT_FOUND = "Not Found"
 #: The most ops that one find answers.
 MAX_FIND = 20
 #: The most argument keys of one call.
-MAX_ARGS = 32
+MAX_ARGS = api_egress.MAX_ARGS
 
 _TEMPLATE_ID = re.compile(TEMPLATE_ID_PATTERN)
-_ARG_KEY = re.compile(ARG_KEY_PATTERN)
 _WORD = re.compile(r"[a-z0-9]+")
 
 #: The values of ``provider_meta.grant`` that the gateway knows. Each one, and
@@ -159,11 +163,6 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-async def _https(method: str, url: str, headers: dict[str, str]) -> outbound_guard.Answer:
-    """One request to a template host: https on 443 only, through the guard."""
-    return await outbound_guard.request_https(method, url, headers=headers)
-
-
 # ── Refusals ────────────────────────────────────────────────────────────────
 
 
@@ -184,6 +183,25 @@ def _limited(retry_after: int, code: str) -> HTTPException:
 
 
 @dataclass(frozen=True)
+class ChatCaller:
+    """The caller of a chat tool (API-4, §2.4): the org and the verified
+    member of the run binding, and the folded permission check of the run.
+
+    It has the three fields of a ``UserContext`` that :func:`_resolve` and
+    :func:`_granted` read, so the route and the chat take one code path. The
+    chat tools build it from the run binding only, never from an argument.
+    """
+
+    organization_id: str
+    email: str
+    has_permission: Callable[[str], bool] = field(repr=False)
+
+
+#: The caller of a route or of a chat tool.
+Caller: TypeAlias = "UserContext | ChatCaller"
+
+
+@dataclass(frozen=True)
 class _Found:
     org: str
     member: str
@@ -191,36 +209,74 @@ class _Found:
     row: store.Connection
 
 
-def _granted(user: UserContext, name: str, row: store.Connection) -> bool:
-    """The grant of §2.3a, decision a."""
-    if not user.has_permission(integration_use_permission(f"api-{name}")):
-        return False
+#: The statuses of a row that :func:`_resolve` serves. Each other status is
+#: the one 404.
+SERVED_STATUSES: tuple[str, ...] = (store.STATUS_CONNECTED, store.STATUS_NEEDS_RECONNECT)
+
+
+async def read_row(db: Any, org: str, name: str) -> store.Connection | None:
+    """The org-scope row of the connection *name* in *org*, or ``None``.
+
+    The one read of :func:`_resolve`. The self view of ACC-3
+    (``routes/admin/my_integrations.py``) calls it too.
+    """
+    return await store.get(db, org, f"api:{name}", OWNING_APP)
+
+
+def served(row: store.Connection | None) -> bool:
+    """True when *row* exists and its status is one that the routes serve."""
+    return row is not None and row.status in SERVED_STATUSES
+
+
+def needs_manage(row: store.Connection) -> bool:
+    """True when the grant mark of *row* asks for ``integrations:manage``.
+
+    ``grant = admin`` asks for it, and so does each value that is not in
+    :data:`_GRANTS` (D-API-3).
+    """
     grant = row.provider_meta.get(connect.META_GRANT)
-    needs_manage = grant == connect.GRANT_ADMIN or grant not in _GRANTS
-    return not needs_manage or user.has_permission(MANAGE_PERMISSION)
+    return grant == connect.GRANT_ADMIN or grant not in _GRANTS
 
 
-async def _resolve(user: UserContext, name: str) -> _Found:
+def granted(has: Callable[[str], bool], name: str, row: store.Connection) -> bool:
+    """THE grant of §2.3a, decision a, over one permission check *has*.
+
+    *has* is ``user.has_permission`` here. The self view of ACC-3 calls it with
+    the same check, and with the fresh narrowed access. No other code repeats
+    the grant.
+    """
+    if not has(integration_use_permission(f"api-{name}")):
+        return False
+    return not needs_manage(row) or has(MANAGE_PERMISSION)
+
+
+def _granted(user: Caller, name: str, row: store.Connection) -> bool:
+    """The grant of §2.3a, decision a, for the caller."""
+    return granted(user.has_permission, name, row)
+
+
+async def _resolve(user: Caller, name: str) -> _Found:
     """The connection *name* of the caller's org, or the one 404.
 
     ⚠️ ONE code path for every refusal. A name of the right shape always
     reads the row in the caller's tenant session, also when the template is
     unknown or the grant is missing. So the time and the text do not tell a
     member which connections exist.
+
+    API-8a (§2.14): the template comes from ``api_org_templates.load`` in
+    the same tenant session. A T1 id answers the T1 object, and an org id
+    loads only while ``API_DISCOVERY_ORGS`` holds the org.
     """
     org = str(user.organization_id or "")
     member = (user.email or "").strip().lower()
     shaped = bool(org and member and isinstance(name, str) and _TEMPLATE_ID.fullmatch(name))
     row: store.Connection | None = None
+    template: Template | None = None
     if shaped:
         async with tenant_session(org) as db:
-            row = await store.get(db, org, f"api:{name}", OWNING_APP)
-    template = api_templates.template(name)
-    if (
-        template is None or row is None
-        or row.status not in (store.STATUS_CONNECTED, store.STATUS_NEEDS_RECONNECT)
-        or not _granted(user, name, row)
-    ):
+            row = await read_row(db, org, name)
+            template = await api_org_templates.load(db, org, name)
+    if template is None or row is None or not served(row) or not _granted(user, name, row):
         raise _not_found()
     if row.provider_meta.get(connect.META_OPS_HASH) != connect.ops_hash(template):
         # §2.2: a changed template asks the admin again. No op is approved.
@@ -237,6 +293,16 @@ def _visible_op(template: Template, name: str) -> Operation | None:
 # ── Step 4: the limiter and the daily budget ────────────────────────────────
 
 
+def _http(refused: api_egress.Refused) -> HTTPException:
+    """The ``HTTPException`` of one refusal of the shared egress seam. It is
+    the same answer that the route gave before API-10b."""
+    if refused.code == api_egress.NOT_FOUND:
+        return _not_found()
+    if refused.retry_after is not None:
+        return _limited(refused.retry_after, refused.code)
+    return _refused(refused.status, refused.code, **refused.extra)
+
+
 async def _spend_limiter(found: _Found) -> None:
     try:
         await mcp_tools._spend(found.org, found.member, namespace=API_NAMESPACE)
@@ -247,27 +313,14 @@ async def _spend_limiter(found: _Found) -> None:
 
 
 async def _spend_day(found: _Found) -> None:
-    """One call of the connection's daily budget, in ONE MULTI block.
-
-    The INCR and an EXPIREAT at the end of the UTC day run together, so no
-    key lives without an end and no second command races the first.
-    """
-    day, ends_at, left = call.utc_day(_utcnow())
-    cap = call.daily_budget(found.template)
+    """One call of the connection's daily budget (``api_egress.spend_day``)."""
     try:
-        with tenant_redis.organization_scope(found.org):
-            client = _redis()
-            key = client.key(BUDGET_NAMESPACE, str(found.row.id), day)
-            pipe = client.pipeline(transaction=True)
-            pipe.incr(key)
-            pipe.expireat(key, ends_at)
-            result = await pipe.execute()
-        count = int(result[0])
-    except Exception as exc:  # the class only: fail closed
-        _log.warning("api.budget_unavailable", error=type(exc).__name__)
-        raise _refused(503, "budget_unavailable") from None
-    if count > cap:
-        raise _limited(left, "daily_budget")
+        await api_egress.spend_day(
+            found.org, _redis, _utcnow(), namespace=BUDGET_NAMESPACE,
+            counter=str(found.row.id), cap=call.daily_budget(found.template),
+            code="daily_budget")
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
 
 
 async def _spend(found: _Found) -> None:
@@ -275,127 +328,44 @@ async def _spend(found: _Found) -> None:
     await _spend_day(found)
 
 
-# ── Steps 5 to 9: one request ───────────────────────────────────────────────
+# ── Steps 5 to 9: the shared egress seam (API-10b) ──────────────────────────
 
 
 def _check_args(found: _Found, op: Operation, args: dict[str, Any]) -> None:
-    """Step 5. The ONE builder refuses a key outside the row, a key that the
-    gateway sets, and a value outside its shape. The error names the key
-    only when it has the shape of a key."""
-    if len(args) > MAX_ARGS:
-        raise _refused(422, "bad_argument", why="too_many")
+    """Step 5, through ``api_egress.check_args``."""
     try:
-        build(found.template, op.name, args)
-    except BadCall as exc:
-        named = exc.name if _ARG_KEY.fullmatch(str(exc.name)) else None
-        raise _refused(422, "bad_argument", argument=named, why=exc.why) from None
+        api_egress.check_args(found.template, op, args)
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
 
 
-def _refresher(template: Template) -> Callable[[SourceCredential], Awaitable[SourceCredential]]:
-    """The refresh of the template's client (§2.3a, decision i)."""
-    if template.sign_in.client == "zoho":
-        async def _zoho(credential: SourceCredential) -> SourceCredential:
-            return await auth.refresh(crm_connection.zoho_oauth_config(), credential)
-        return _zoho
-    raise _refused(503, "sign_in_unsupported")
-
-
-@dataclass(frozen=True)
-class _Ready:
-    found: _Found
-    op: Operation
-    host: str
-    token: str
-    context: dict[str, str]
-    forms: tuple[str, ...]
-
-
-async def _ready(found: _Found, op: Operation) -> _Ready:
-    """Steps 6 and 7: a fresh credential, and the checked host."""
-    row_id = found.row.id
+async def _ready(found: _Found, op: Operation) -> api_egress.Ready:
+    """Steps 6 and 7, through ``api_egress.ready``."""
     try:
-        credential = await shared_token.fresh_credential(
-            found.org, provider=found.template.provider, owning_app=OWNING_APP,
-            refresh=_refresher(found.template), needs_refresh=auth.needs_refresh,
-            now=auth.utcnow, accept=lambda row: row.id == row_id,
-        )
-    except NeedsReconnect:
-        raise _refused(409, "needs_reconnect") from None
-    except SourceError:
-        raise _refused(503, "refresh_failed") from None
-    if credential is None:
-        raise _not_found()
-    forms = call.secret_forms(
-        (credential.access_token, credential.refresh_token, credential.client_secret),
-        scheme=found.template.sign_in.scheme)
-    # §2.3a: each secret is plain and at least call.MIN_SECRET long, so the
-    # remover never takes a short value. An empty refresh token or client
-    # secret is absent, and passes.
-    if not call.token_is_plain(credential.access_token) or not all(
-            not value or call.token_is_plain(value)
-            for value in (credential.refresh_token, credential.client_secret)):
-        raise _refused(503, "credential_unusable")
-    domain = (credential.provider_meta.get(auth.META_API_DOMAIN)
-              or found.row.provider_meta.get(auth.META_API_DOMAIN))
-    try:
-        host = call.check_host(found.template, domain, api_templates.CLIENT_HOSTS)
-        context = call.context_values(found.template, found.row.provider_meta)
-    except UntrustedHost:
-        raise _refused(502, "untrusted_host") from None
-    except call.AnswerRefused as exc:
-        raise _refused(409, exc.code) from None
-    return _Ready(found=found, op=op, host=host, token=credential.access_token,
-                  context=context, forms=forms)
+        return await api_egress.ready(found.org, found.template, found.row, op)
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
 
 
 def _too_large(op: Operation) -> HTTPException:
-    page = op.paging.size_key if op.paging is not None else None
-    return _refused(422, "answer_too_large", page_argument=page)
+    return _http(api_egress.too_large(op))
 
 
-@dataclass
-class _Record:
-    """The facts of the one ``api.call`` line. No value of the caller."""
-
-    status: int = 0
-    upstream: int | None = None
-    size: int = 0
+#: The facts of the one ``api.call`` line. No value of the caller.
+_Record = api_egress.Record
 
 
-async def _fetch(ready: _Ready, args: dict[str, Any], record: _Record, *,
+async def _fetch(ready: api_egress.Ready, args: dict[str, Any], record: _Record, *,
                  exact: bool = False) -> Any:
-    """Steps 7 to 9 for one request. Returns the cleaned JSON."""
-    op, template = ready.op, ready.found.template
+    """Steps 7 to 9 for one request, through ``api_egress.fetch``."""
     try:
-        url = connect.call_url(ready.host, template, op.name, args, ready.context)
-    except BadCall as exc:
-        raise _refused(422, "bad_argument", why=exc.why) from None
-    headers = connect.auth_headers(template, ready.token)
-    try:
-        answer = await _https(op.method, url, headers)
-    except outbound_guard.OutboundRefused as exc:
-        raise _refused(502, "refused", reason=call.clean_text(exc.reason, ready.forms, strip_hidden)) from None
-    except httpx.HTTPError as exc:
-        raise _refused(502, "transport_error", kind=type(exc).__name__) from None
-    record.upstream = answer.status_code
-    record.size += len(answer.body)
-    if answer.cut:
-        raise _too_large(op)
-    if not answer.is_success:
-        raise _refused(502, "upstream_error", status=answer.status_code,
-                       message=call.error_message(answer.body, ready.forms, strip_hidden))
-    try:
-        data = call.clean(call.parse(answer.body, exact=exact),
-                          secret_fields=op.secret_fields, forms=ready.forms,
-                          strip=strip_hidden)
-    except call.AnswerRefused as exc:
-        raise _refused(502, exc.code) from None
-    if call.size_of(data) > op.answer_cap:
-        raise _too_large(op)
-    return data
+        return await api_egress.fetch(ready, args, record, exact=exact)
+    except api_egress.Refused as exc:
+        raise _http(exc) from None
 
 
-async def _total(ready: _Ready, args: dict[str, Any], record: _Record) -> dict[str, Any]:
+async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
+                 record: _Record) -> dict[str, Any]:
     """The gateway total (§2.3a, decision d). Page 1 has spent already."""
     op = ready.op
     if op.total is None or op.paging is None:
@@ -407,7 +377,7 @@ async def _total(ready: _Ready, args: dict[str, Any], record: _Record) -> dict[s
     for page in range(1, pages + 1):
         if page > 1:
             try:
-                await _spend(ready.found)
+                await _spend(found)
             except HTTPException as exc:
                 if exc.status_code != 429:
                     raise
@@ -457,7 +427,7 @@ def _known_op(found: _Found | None, op: str) -> str | None:
     return op if found is not None and found.template.op(op) is not None else None
 
 
-# ── Routes ──────────────────────────────────────────────────────────────────
+# ── The body of a route ─────────────────────────────────────────────────────
 
 
 async def _body(request: Request) -> CallIn:
@@ -481,13 +451,11 @@ def _words(text: str) -> set[str]:
     return set(_WORD.findall(text.lower().replace("_", " ")))
 
 
-@router.get("/{name}/ops")
-async def find_operations(
-    name: str,
-    user: Annotated[UserContext, Depends(get_current_user)],
-    q: str = Query(default="", max_length=200),
-) -> dict[str, Any]:
-    """The approved ops of the connection that match the words of *q*."""
+# ── The shared bodies of the routes and the chat tools (API-4) ─────────────
+
+
+async def find_for(user: Caller, name: str, q: str) -> dict[str, Any]:
+    """The body of the find route, for a route user or a chat caller."""
     found = await _resolve(user, name)
     await _spend_limiter(found)
     wanted = _words(q)
@@ -508,12 +476,8 @@ async def find_operations(
     }
 
 
-@router.get("/{name}/ops/{op}")
-async def describe_operation(
-    name: str, op: str,
-    user: Annotated[UserContext, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """The arguments of one approved op, with their shapes."""
+async def describe_for(user: Caller, name: str, op: str) -> dict[str, Any]:
+    """The body of the describe route, for a route user or a chat caller."""
     found = await _resolve(user, name)
     await _spend_limiter(found)
     row = _visible_op(found.template, op)
@@ -536,20 +500,22 @@ async def describe_operation(
     }
 
 
-@router.post("/{name}/read")
-async def read_operation(
-    name: str,
-    request: Request,
-    user: Annotated[UserContext, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """Run one class A op (§2.3). With ``total``, the gateway total."""
+async def read_for(user: Caller, name: str,
+                   body_of: Callable[[], Awaitable[CallIn]]) -> dict[str, Any]:
+    """The body of the read route (§2.3), for a route user or a chat caller.
+
+    *body_of* gives the body AFTER the grant and the row, so a dark or
+    refused name is the one 404 for any body. The route reads the request
+    (:func:`_body`), and a chat tool checks its own arguments
+    (:func:`chat_body`). With ``total``, the gateway total. ONE ``api.call``
+    line in each case."""
     started = time.monotonic()
     record = _Record()
     found: _Found | None = None
     op_name = ""
     try:
         found = await _resolve(user, name)
-        body = await _body(request)
+        body = await body_of()
         op_name = body.op
         # A hidden op (class B or C while writes are off) is the same 404 as
         # an unknown op, so a member cannot list the write ops.
@@ -568,7 +534,7 @@ async def read_operation(
         ready = await _ready(found, op)
         if body.total:
             out = {"connection": found.template.id, "op": op.name,
-                   **await _total(ready, dict(body.args), record)}
+                   **await _total(found, ready, dict(body.args), record)}
         else:
             data = await _fetch(ready, args, record)
             out = {"connection": found.template.id, "op": op.name,
@@ -583,6 +549,114 @@ async def read_operation(
         raise
     finally:
         _log_call(found, _known_op(found, op_name), record, started)
+
+
+def chat_body(op: object, args: object, total: object) -> Callable[[], Awaitable[CallIn]]:
+    """The body of a chat read, checked by the model of the route.
+
+    A value of the wrong type is the same 422 ``bad_body`` as the route
+    gives, and the error names no input."""
+
+    async def _of() -> CallIn:
+        try:
+            return CallIn.model_validate({"op": op, "args": {} if args is None else args,
+                                          "total": total})
+        except ValidationError as exc:
+            errors = [{"loc": list(e.get("loc", ())), "type": e.get("type")}
+                      for e in exc.errors(include_url=False, include_input=False)]
+            raise _refused(422, "bad_body", errors=errors[:10]) from None
+
+    return _of
+
+
+@dataclass(frozen=True)
+class ChatConnection:
+    """One connection that a chat caller may use (API-4, §2.4).
+
+    ``usable`` is False for a row whose ops changed or that needs a
+    reconnect. Such a row gets no tool and one fixed brief line. ``ops`` are
+    the op names that the model may see (class A while writes are off).
+    ``first_party`` is True for a T1 template (``api.is_first_party``). It
+    holds no host, no client id and no credential."""
+
+    name: str
+    label: str
+    summary: str
+    ops: tuple[str, ...]
+    usable: bool
+    first_party: bool
+
+
+async def chat_connections(user: Caller) -> list[ChatConnection]:
+    """The connections of the caller's org that the caller may use, in name
+    order. The same row read, status rule and grant as :func:`_resolve`.
+
+    It reads the row of each template id in ONE tenant session of the
+    caller's org. A row that is not served, and a name that the grant
+    refuses, give nothing, so a member never learns of them.
+
+    API-8a (§2.14): the names are the T1 ids and the ids of the org
+    templates (``api_org_templates.org_ids``), and each template comes from
+    ``api_org_templates.load``, in the same session. An org template is
+    never first party, so its text is framed."""
+    org = str(user.organization_id or "")
+    member = (user.email or "").strip().lower()
+    if not org or not member:
+        return []
+    rows: dict[str, store.Connection | None] = {}
+    templates: dict[str, Template | None] = {}
+    async with tenant_session(org) as db:
+        names = sorted(set(api_templates.TEMPLATES) | set(await api_org_templates.org_ids(db, org)))
+        for name in names:
+            rows[name] = await read_row(db, org, name)
+            templates[name] = await api_org_templates.load(db, org, name)
+    out: list[ChatConnection] = []
+    for name in names:
+        template = templates[name]
+        row = rows[name]
+        if template is None or row is None or not served(row) or not _granted(user, name, row):
+            continue
+        usable = (row.status == store.STATUS_CONNECTED
+                  and row.provider_meta.get(connect.META_OPS_HASH) == connect.ops_hash(template))
+        out.append(ChatConnection(
+            name=name, label=template.label, summary=template.summary,
+            ops=tuple(op.name for op in template.operations
+                      if _visible_op(template, op.name) is not None),
+            usable=usable, first_party=api_templates.is_first_party(template),
+        ))
+    return out
+
+
+# ── Routes ──────────────────────────────────────────────────────────────────
+
+
+@router.get("/{name}/ops")
+async def find_operations(
+    name: str,
+    user: Annotated[UserContext, Depends(get_current_user)],
+    q: str = Query(default="", max_length=200),
+) -> dict[str, Any]:
+    """The approved ops of the connection that match the words of *q*."""
+    return await find_for(user, name, q)
+
+
+@router.get("/{name}/ops/{op}")
+async def describe_operation(
+    name: str, op: str,
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """The arguments of one approved op, with their shapes."""
+    return await describe_for(user, name, op)
+
+
+@router.post("/{name}/read")
+async def read_operation(
+    name: str,
+    request: Request,
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Run one class A op (§2.3). With ``total``, the gateway total."""
+    return await read_for(user, name, lambda: _body(request))
 
 
 @router.post("/{name}/write")
@@ -623,4 +697,16 @@ async def write_operation(
         _log_call(found, _known_op(found, op_name), record, started)
 
 
-__all__ = ["API_NAMESPACE", "BUDGET_NAMESPACE", "WRITES_OFF", "router"]
+__all__ = [
+    "API_NAMESPACE",
+    "BUDGET_NAMESPACE",
+    "WRITES_OFF",
+    "ChatCaller",
+    "ChatConnection",
+    "chat_body",
+    "chat_connections",
+    "describe_for",
+    "find_for",
+    "read_for",
+    "router",
+]

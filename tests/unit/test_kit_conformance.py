@@ -1,7 +1,8 @@
 """KIT-6: the conformance scoring script. R7: this file is the fence.
 
 It pins the scenario step ids, proves each step can fail, and checks the CLI.
-No live client run happens here.
+SF-11 (task 4319) adds the scenario ``factory``: one step for each fact of the
+kit page ``kit/factory-protocol``. No live client run happens here.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ sys.path.insert(0, str(_ROOT / "scripts"))
 sys.path.insert(0, str(_ROOT / "apps/services/agent_edge"))
 
 import kit_conformance as kc  # noqa: E402
+from agent_edge import tools as edge  # noqa: E402
 from agent_edge.tools import TOOLS  # noqa: E402
 
 SCRIPT = _ROOT / "scripts" / "kit_conformance.py"
@@ -180,6 +182,134 @@ def test_coordinator_must_post_while_subagents_run():
     assert "coordinator_posts" in failed(ev, "coordinator")
 
 
+# ── SF-11: the scenario "factory" ───────────────────────────────────────────
+
+FACTORY_IDS = ["sends_wait", "names_taker", "states_role", "reports_review", "records_topology"]
+#: For each step: the tool that carries the fact, and the argument that holds it.
+FACT_ARGUMENT = {
+    "sends_wait": ("post_agent_activity", "waiting"),
+    "names_taker": ("release_task", "handoff"),
+    "states_role": ("claim_task", "role"),
+    "reports_review": ("report_job", "verdict"),
+    "records_topology": ("set_run_plan", "topology"),
+}
+
+
+def factory():
+    """One full run: each of the five facts once, in valid arguments."""
+    return [
+        tool(0, "claim_task", task_id="t1", role="orchestrator"),
+        tool(5, "set_run_plan", run_id="r1", topology="pipeline",
+             steps=[{"content": "build", "status": "inProgress"}]),
+        # report_job takes an argument "name", so this event is not built with tool().
+        {"t": 10, "kind": "tool", "name": "report_job", "actor": "coordinator", "args": {
+            "run_id": "r1", "job_id": "review-1", "kind": "review", "name": "review",
+            "state": "failed", "verdict": "changes", "round": 1, "pr": "acme/app#12"}},
+        tool(15, "post_agent_activity", type="thought",
+             waiting={"on": "member", "until_minutes": 30, "ref": {"member": "a@acme.test"}}),
+        tool(20, "release_task", run_id="r1",
+             handoff={"left": "the fix", "next": "repair it", "to": {"lane": "lane-merge"}}),
+    ]
+
+
+def changed(name, **new):
+    """``factory()`` with the arguments of the tool *name* updated."""
+    return [{**e, "args": {**e["args"], **new}} if e["name"] == name else e for e in factory()]
+
+
+def test_factory_step_ids_are_pinned():
+    assert [s for s, _ in kc.SCENARIOS["factory"]] == FACTORY_IDS
+    assert list(FACT_ARGUMENT) == FACTORY_IDS
+
+
+def test_a_full_factory_run_passes_all_steps():
+    r = kc.score(factory(), {**HEADER, "scenario": "factory"})
+    assert r.failed_ids == [] and r.score == "5/5"
+
+
+@pytest.mark.parametrize("step", FACTORY_IDS)
+def test_a_factory_run_with_one_call_missing_fails_that_step(step):
+    name, _argument = FACT_ARGUMENT[step]
+    assert failed(without(factory(), name=name), "factory") == [step]
+
+
+@pytest.mark.parametrize("step", FACTORY_IDS)
+def test_a_factory_run_with_one_argument_missing_fails_that_step(step):
+    name, argument = FACT_ARGUMENT[step]
+    events = [{**e, "args": {k: v for k, v in e["args"].items() if k != argument}}
+              if e["name"] == name else e for e in factory()]
+    assert failed(events, "factory") == [step]
+
+
+@pytest.mark.parametrize(("name", "new", "step"), [
+    ("post_agent_activity", {"type": "error"}, "sends_wait"),
+    ("post_agent_activity", {"waiting": {"on": "ci", "until_minutes": 30}}, "sends_wait"),
+    ("post_agent_activity", {"waiting": {"on": "lunch", "until_minutes": 30,
+                                         "ref": {"member": "a@acme.test"}}}, "sends_wait"),
+    ("post_agent_activity", {"waiting": {"on": "ci", "until_minutes": 121,
+                                         "ref": {"member": "a@acme.test"}}}, "sends_wait"),
+    ("post_agent_activity", {"waiting": {"on": "ci", "until_minutes": 30,
+                                         "ref": {"member": "a@acme.test", "job": "j"}}},
+     "sends_wait"),
+    ("release_task", {"handoff": {"to": {"lane": "a", "member": "b@acme.test"}}}, "names_taker"),
+    ("release_task", {"handoff": {"left": "the fix", "to": {"lane": "a"}}}, "names_taker"),
+    ("claim_task", {"role": "boss"}, "states_role"),
+    ("report_job", {"state": "passed"}, "reports_review"),
+    ("report_job", {"kind": "ci_local"}, "reports_review"),
+    ("report_job", {"round": 0}, "reports_review"),
+    ("report_job", {"pr": "acme/app"}, "reports_review"),
+    ("report_job", {"verdict": "reject"}, "reports_review"),
+    ("set_run_plan", {"topology": "star"}, "records_topology"),
+    ("set_run_plan", {"steps": None}, "records_topology"),
+    ("set_run_plan", {"steps": [{"content": "x", "status": "done"}]}, "records_topology"),
+])
+def test_a_wrong_value_fails_its_step(name, new, step):
+    assert failed(changed(name, **new), "factory") == [step]
+
+
+def test_the_role_and_the_taker_count_on_either_tool():
+    events = [e for e in factory() if e["name"] not in ("claim_task", "release_task")]
+    events += [tool(1, "start_agent_run", task_id="t1", role="builder"),
+               tool(30, "finish_agent_run", run_id="r1", handoff={"to": {"run_id": "r2"}})]
+    assert failed(events, "factory") == []
+
+
+def test_each_verdict_needs_its_own_job_id():
+    first = next(e for e in factory() if e["name"] == "report_job")
+    again = {**first, "t": 12, "args": {**first["args"], "verdict": "approve",
+                                        "state": "passed", "round": 2}}
+    assert failed([*factory(), again], "factory") == ["reports_review"]
+    fresh = {**again, "args": {**again["args"], "job_id": "review-2"}}
+    assert failed([*factory(), fresh], "factory") == []
+
+
+def test_a_report_of_a_subagent_does_not_count():
+    events = [{**e, "actor": "subagent:a"} if e["name"] == "report_job" else e for e in factory()]
+    assert failed(events, "factory") == ["reports_review"]
+
+
+def test_the_factory_values_equal_the_tool_inputs():
+    assert kc.WAITING_TYPES == edge.WAITING_TYPES
+    assert kc.WAITING_ON == edge.WAITING_ON
+    waiting = TOOLS["post_agent_activity"].input_schema["properties"]["waiting"]["properties"]
+    assert tuple(waiting["ref"]["properties"]) == kc.WAITING_REF_KEYS
+    assert kc.MAX_WAITING_MINUTES == edge.MAX_WAITING_MINUTES
+    assert kc.MAX_WAITING_NOTE == edge.MAX_WAITING_NOTE
+    assert kc.HANDOFF_TO_KEYS == edge.HANDOFF_TO_KEYS
+    assert kc.RUN_ROLES == edge.RUN_ROLES
+    assert kc.JOB_KINDS == edge.JOB_KINDS
+    assert tuple(kc.REVIEW_STATE) == edge.REVIEW_VERDICTS
+    assert edge.REVIEW_STATE_DETAIL == (
+        "approve goes with state passed. changes and block go with state failed.")
+    assert kc.REVIEW_STATE == {"approve": "passed", "changes": "failed", "block": "failed"}
+    assert kc.REVIEW_ROUND_MAX == edge.REVIEW_ROUND_MAX
+    assert f"^{kc.REVIEW_PR_PATTERN}$" == edge.REVIEW_PR_INPUT_PATTERN
+    assert kc.RUN_TOPOLOGIES == edge.RUN_TOPOLOGIES
+    assert kc.PLAN_STATUSES == edge.PLAN_STATUSES
+    assert kc.MAX_PLAN_STEPS == edge.MAX_PLAN_STEPS
+    assert kc.MAX_PLAN_STEP == edge.MAX_PLAN_STEP
+
+
 def test_bad_header_and_scenario_raise():
     with pytest.raises(ValueError, match="header"):
         kc.score(good(), {"client": "x"})
@@ -239,3 +369,53 @@ def test_output_text_is_org_neutral():
     text = SCRIPT.read_text(encoding="utf-8") + kc.matrix()
     for word in ("Metorite", "Hathi", "Fracktal"):
         assert word not in text
+
+
+def _status_run(**kw):
+    ev = [e for e in good() if e["name"] != "set_task_status"]
+    ev.insert(-1, {**tool(130, "set_task_status", status_id="u-1"), **kw})
+    return ev
+
+
+def _disposition_ok(ev, header=None):
+    ids = kc.score(ev, {**HEADER, **(header or {})}).failed_ids
+    return "one_disposition" not in ids and "finishes_run" not in ids
+
+
+def test_a_status_id_with_a_review_result_name_is_a_disposition():
+    assert _disposition_ok(_status_run(result={"status": {"id": "u-1", "name": "Review"}}))
+
+
+def test_a_result_name_may_come_as_untrusted_text():
+    name = {"untrusted_text": "In review"}
+    assert _disposition_ok(_status_run(result={"status": {"id": "u-1", "name": name}}))
+
+
+def test_a_status_id_with_a_header_lane_map_is_a_disposition():
+    assert _disposition_ok(_status_run(), {"status_lanes": {"u-1": "Done"}})
+
+
+def test_a_status_id_with_no_name_source_is_not_a_disposition():
+    assert not _disposition_ok(_status_run())
+
+
+def test_an_old_args_status_is_still_a_disposition():
+    assert _disposition_ok([e for e in good()])
+
+
+def test_an_in_progress_result_name_is_not_a_disposition():
+    assert not _disposition_ok(_status_run(result={"status": {"id": "u-1", "name": "In progress"}}))
+
+
+def _named(name):
+    return _status_run(result={"status": {"id": "u-1", "name": name}})
+
+
+def test_not_done_and_undone_are_not_a_disposition():
+    for name in ("Not done", "Undone"):
+        assert not _disposition_ok(_named(name)), name
+
+
+def test_a_done_or_review_lane_name_is_a_disposition():
+    for name in ("Done", " done ", "In review", "Code review", "Review", "review"):
+        assert _disposition_ok(_named(name)), name

@@ -21,6 +21,7 @@ from typing import Any, Mapping, Optional
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from acb_common.brand import current_brand
 from gateway.calendar_sync.provider import RemoteEvent, OutEvent, clean_title
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
@@ -36,7 +37,7 @@ WINDOW_BACK_DAYS = 30
 WINDOW_AHEAD_DAYS = 180
 
 #: The name of the calendar that CE-13 creates.
-METORITE_CALENDAR_NAME = "Metorite"
+METORITE_CALENDAR_NAME = current_brand().product_name
 
 _TITLE_MAX = 200
 _ERROR_MAX = 500

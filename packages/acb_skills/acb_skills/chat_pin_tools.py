@@ -54,9 +54,11 @@ from urllib.parse import quote
 
 import httpx
 from acb_common import get_logger
-
+from acb_common.brand import branded
 from acb_common.settings import internal_auth_headers
+
 from acb_skills.company_search_tools import _gateway_url
+from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
 
 _log = get_logger("acb_skills.chat_pin_tools")
@@ -75,12 +77,12 @@ UNPINNED = ('Unpinned this chat. Your chat list shows the change after you reloa
 
 #: The refusals that send no request.
 NOT_A_CHOICE = "Nothing changed. Say whether to pin this chat or to unpin it."
-NO_MEMBER = ("Nothing changed. Metorite could not confirm who asked in this chat. "
-             "Use Pin on the chat's row in your chat list.")
-NO_CHAT = ("Nothing changed. This run has no chat to pin. Open the chat in the "
-           "Metorite web app and use Pin on its row.")
-ON_WHATSAPP = ("Nothing changed. A pin belongs to your chat list in the Metorite web "
-               "app. Open the chat there and use Pin on its row.")
+NO_MEMBER = (branded("Nothing changed. Metorite could not confirm who asked in this chat. "
+             "Use Pin on the chat's row in your chat list."))
+NO_CHAT = (branded("Nothing changed. This run has no chat to pin. Open the chat in the "
+           "Metorite web app and use Pin on its row."))
+ON_WHATSAPP = (branded("Nothing changed. A pin belongs to your chat list in the Metorite web "
+               "app. Open the chat there and use Pin on its row."))
 
 #: The answers of a request that the route refused or did not answer.
 NOT_FOUND = ("Nothing changed. Pin is off for your organization, or this chat is not "
@@ -89,8 +91,8 @@ ARCHIVED = ("This chat is archived. Restore it from your archived chats, then pi
             "it.")
 FORBIDDEN = ("Nothing changed. Your account cannot pin a chat here. It needs its own "
              "address and the chat feature. Ask your admin.")
-NO_IDENTITY = ("Nothing changed. Metorite could not confirm your account. Try again "
-               "in a minute.")
+NO_IDENTITY = (branded("Nothing changed. Metorite could not confirm your account. Try again "
+               "in a minute."))
 NO_ANSWER = ("Nothing changed. The chat list did not answer. Try again, or use Pin "
              "on the chat's row.")
 
@@ -122,7 +124,7 @@ def _member() -> str:
         bound = str(artifact_context().get("member") or "").strip()
     except Exception:
         return ""
-    if not user or "@" not in user or user.lower() != bound.lower():
+    if not user or run_member_address(user) is None or user.lower() != bound.lower():
         return ""
     return user
 
@@ -188,12 +190,13 @@ def _transport() -> httpx.AsyncBaseTransport | None:
     return None
 
 
-async def _send(method: str, path: str, member: str) -> tuple[int, Any]:
-    """Send ONE request of the route as *member*, with no body.
+async def _send(method: str, path: str, member: str, body: Any = None) -> tuple[int, Any]:
+    """Send ONE request of the route as *member*. A pin sends no *body*.
 
     The headers are the internal bearer, ``X-User-Email`` and the content
-    type, and nothing else. Returns the status and the JSON body. A fault of
-    the request gives status 0. Never raises."""
+    type, and nothing else. *body* is the JSON body of a chat list write of
+    ``chat_thread_tools`` (PAR-11), and None sends no body. Returns the status
+    and the JSON body. A fault of the request gives status 0. Never raises."""
     headers = {
         **internal_auth_headers(),
         "X-User-Email": member,
@@ -202,7 +205,7 @@ async def _send(method: str, path: str, member: str) -> tuple[int, Any]:
     try:
         async with httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                                      timeout=TIMEOUT_S) as client:
-            resp = await client.request(method, path, headers=headers)
+            resp = await client.request(method, path, headers=headers, json=body)
     except Exception as exc:
         _log.warning("chat_pin_tool.request_failed", error=type(exc).__name__)
         return 0, None

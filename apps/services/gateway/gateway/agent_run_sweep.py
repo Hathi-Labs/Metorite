@@ -84,6 +84,7 @@ from gateway.routes.projects.filters import (
     run_life_at_sql,
     stranded_clause,
 )
+from gateway.routes.projects.limit_pause import paused_limit_sql
 from gateway.routes.projects.notifications import excerpt_of, notify
 
 _log = get_logger("gateway.projects.agent_run_sweep")
@@ -165,10 +166,20 @@ _CLEAR_SQL = (
 )
 
 
-def _stranded_sql() -> str:
+def _stranded_sql(skip_paused: bool = False) -> str:
     """Step 3. The stranded runs of the bound org, the oldest first, each
     with its reason and the open strand of that reason, if any. Built when a
     tick runs, because :func:`filters.stranded_clause` reads the lease then.
+
+    LIMIT-1b (§3.12.20 rule 8): with *skip_paused*, a run that reads paused
+    (``limit_pause.paused_limit_sql``) and whose reason is ``agent_quiet`` is
+    left out, so it gets no ``agent_quiet`` nudge. Its machine waits on a
+    Claude limit, and the limit bell already told the member. The sweep
+    writes no ``agent_quiet`` strand for it. Rule 8 names ``agent_quiet``
+    only, so an ``answer_unread`` strand of a paused run is still written
+    (review P2 b). The skip
+    holds only while the limit is young (``limit_pause.YOUNG_SQL``). After
+    that, the normal ``agent_quiet`` path runs again.
 
     A run whose open strand is already a recovery record is left out (fix
     round). It stays ``in_progress`` and stranded until a person acts, so
@@ -192,7 +203,9 @@ def _stranded_sql() -> str:
         f" WHERE {stranded_clause()}"
         "   AND r.task_id IS NOT NULL"
         "   AND (s.id IS NULL OR s.recovered_at IS NULL)"
-        f" ORDER BY {_LIFE}, r.id"
+        + (f"   AND ({STRAND_REASON_SQL} <> 'agent_quiet'"
+           f"        OR {paused_limit_sql('r', young=True)} IS NULL)" if skip_paused else "")
+        + f" ORDER BY {_LIFE}, r.id"
         " LIMIT :n"
     )
 
@@ -349,7 +362,9 @@ async def run_org(org: str, result: TickResult) -> None:
     2. Close each run whose task is closed (done, cancelled or archived)
        and whose lease ended. The task is never touched (H-409 item 1).
     3. Clear each open strand that no longer fits its run.
-    4. The first or the second miss of each stranded run.
+    4. The first or the second miss of each stranded run. LIMIT-1b: while
+       ``AGENT_LIMIT_ALERTS_ORGS`` holds the org, the ``agent_quiet`` miss
+       of a paused run is skipped.
     """
     async with tenant_session(org) as db:
 
@@ -370,7 +385,8 @@ async def run_org(org: str, result: TickResult) -> None:
         await _each(db, await agent_runs.closed_task_runs(db, limit=MAX_PER_ORG),
                     close_closed_task, result)
         result.cleared += len((await db.execute(text(_CLEAR_SQL))).fetchall())
-        rows = (await db.execute(text(_stranded_sql()), {
+        skip = agent_oauth.limit_alerts_allowed(org)
+        rows = (await db.execute(text(_stranded_sql(skip)), {
             "n": MAX_PER_ORG, "window": agent_run_lease_s(),
         })).fetchall()
         await _each(db, list(rows), one, result)

@@ -18,6 +18,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
 import { type ReachView, fetchReachPreview, reachView, sendBriefNow, sendResult } from "../lib/reach";
+import { productName } from "@/lib/brand";
 
 export function ReachSection() {
   const [view, setView] = useState<ReachView>({ kind: "hidden" });
@@ -49,10 +50,10 @@ export function ReachSection() {
     <section className="rounded-xl border border-border p-3">
       <div className="flex items-center gap-2 text-xs font-medium text-foreground">
         <Icon name="Bell" className="h-4 w-4" />
-        Messages Metorite starts
+        Messages {productName()} starts
       </div>
       <p className="mt-1 text-[11px] text-muted-foreground">
-        Metorite sends you a brief at the start of your working day, and a
+        {productName()} sends you a brief at the start of your working day, and a
         few short messages a day when something needs you now. Nothing is
         sent outside your working hours.
       </p>
@@ -67,7 +68,7 @@ export function ReachSection() {
       </div>
       {view.held && (
         <p className="mt-2 text-[11px] text-muted-foreground">
-          These wait until your next message to Metorite on WhatsApp, then go
+          These wait until your next message to {productName()} on WhatsApp, then go
           out together.
         </p>
       )}

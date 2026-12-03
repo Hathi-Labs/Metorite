@@ -1,0 +1,1774 @@
+"""WS-MCP SW-18a — a person accepts agent work before it is done (task 349).
+
+Spec: ``project-docs/specs/agent_coordination.md`` SW-18a.
+
+The setting "Agent work needs review" is the policy key ``review_required``
+of the SW-94 store (default false), and the default reviewer is the key
+``review_reviewer`` (owner, 2026-11-26). ``POST /agent-policies`` writes them,
+and ``agent_policies.policy_for`` reads them: the project, each parent, the
+org, then the default. With the setting on, a SIGNED agent's move to done
+lands in the review lane of the task's own status set: the first
+``in_progress`` status with a word of its name that starts with "review"
+(the RA-3 rule: "Preview" does not count). With no such lane the move
+goes to done, with a note. A person's move is never redirected. The named
+reviewer, or a lead of the project or of an ancestor, approves: the task
+moves to done and the open agent run closes. Everybody else gets 403. Dark
+behind ``agent_review_enabled`` and ``AGENT_POLICY_ORGS``.
+
+Two halves.
+
+**Database-free (always runs).** The records, the migration text, the policy
+key, the CI skip guard and the edge texts of the flag.
+
+**R8 (a real database, as a NON-privileged NOBYPASSRLS role).** The edge and
+the person both call the REAL gateway app.
+
+Run::
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_pm_agent_review_r8.py -v -rs
+
+**The mutations (R7).** ``G`` is ``apps/services/gateway/gateway/routes/projects``.
+
+* R1. ``G/agent_review.py``: ``redirect_for`` ignores ``user.agent``. ``test_a_person_done_is_never_redirected``.
+* R2. ``G/agent_review.py``: ``redirect_for`` ignores the setting. ``test_an_agent_done_is_unchanged_with_the_setting_off``.
+* R3. ``G/agent_review.py``: ``review_lane_of_set`` ignores the name. ``test_with_no_review_lane_the_done_stays_with_a_note``.
+* R4. ``G/authority.py``: ``may_approve_agent_work`` returns True. ``test_a_member_who_is_not_the_reviewer_gets_403``.
+* R5. ``G/agent_review.py``: ``_CLAIM_SQL`` drops the wait guard. ``test_a_second_approve_changes_nothing``.
+* R6. ``G/agent_review.py``: the approve skips ``close_reviewed_run``. ``test_the_reviewer_approves_and_the_run_closes``.
+* R7. ``G/tasks.py``: the PATCH skips ``redirect_for``. ``test_an_agent_done_lands_in_review``.
+* R8. ``G/checks.py``: the pass skips ``redirect_for``. ``test_a_passed_check_of_an_agent_lands_in_review``.
+* R9. ``G/move.py``: no ``refuse_agent_move``. ``test_an_agent_move_does_not_skip_the_review``.
+* R10. ``G/agent_review.py``: ``settle_after_move`` keeps the wait. ``test_a_person_move_ends_the_wait``.
+* R11. ``G/agent_review.py``: ``redirect_for`` reads no current category. ``test_a_done_task_never_opens_again_into_review``.
+* R12. ``G/agent_review.py``: ``redirect_for`` skips a cancelled task. ``test_an_agent_done_of_a_cancelled_task_lands_in_review``.
+* R13. ``G/move.py``: ``_plan`` skips ``refuse_agent_move_out``. ``test_an_agent_moves_no_work_into_a_new_child_project`` and ``test_a_carried_subtask_keeps_the_review``.
+* R14. ``G/core.py``: ``apply_status_transition`` keeps the wait. ``test_mark_done_by_a_person_ends_the_wait``.
+* R15. ``G/agent_review.py``: ``needs_review`` reads ``policy_for`` with the
+  key ``review_cap`` or returns False. ``test_a_project_row_turns_review_on``.
+* R16. ``apps/services/gateway/gateway/routes/agent_policies.py``: ``policy_for``
+  reads the project only (``levels`` without the org).
+  ``test_an_org_row_turns_it_on_for_every_project``.
+* R17. ``G/agent_review.py``: ``needs_review`` passes the task's project
+  alone, with no walk. ``test_a_parent_row_reaches_a_child_project``.
+* R18. ``G/agent_review.py``: ``reviewer_for`` skips ``_reviewer_sees``.
+  ``test_a_reviewer_who_cannot_open_the_project_is_dropped``.
+* R19. ``G/agent_review.py``: ``needs_review`` ignores *project_id*.
+  ``test_an_agent_move_does_not_skip_the_review`` (the landing in done).
+* R20. ``G/agent_review.py``: ``_review_lane_sql`` matches "review" as a
+  substring (``strpos``). ``test_a_preview_lane_is_not_the_review_lane`` and
+  ``test_a_board_with_only_a_preview_lane_has_no_review_lane``.
+* R21. ``G/agent_review.py``: ``_REQUEST_SQL`` drops the lane guard.
+  ``test_an_approve_first_leaves_no_wait_on_a_done_task``.
+* R22. ``G/agent_review.py``: ``attach_review_outcome`` ignores the status of
+  the answer. ``test_the_answer_claims_no_wait_for_a_task_out_of_the_lane``.
+
+**SW-18b, Request changes** (``agent_coordination.md`` SW-18b). The same
+route takes ``request_changes`` with a comment. It clears the wait, moves the
+task to the work lane, and wakes the run of G1 with one member prompt. The
+cases below the SW-18b banner hold one case for each row of G2.
+
+* B1. ``G/agent_review.py``: ``decide_agent_review`` skips
+  ``assert_may_approve_agent_work``. ``test_only_the_reviewer_or_a_lead_asks_for_changes``.
+* B2. ``G/agent_runs.py``: ``review_wake_skip`` drops the plain question
+  row, so the comment answers it.
+  ``test_the_comment_never_answers_an_open_question``.
+* B3. ``G/agent_review.py``: ``_request_changes_in`` skips the G2 rule and
+  wakes no run. ``test_a_completed_run_wakes_and_reads_answered``.
+* B4. ``G/agent_review.py``: ``_work_lane_sql`` drops ``NOT`` of the review
+  rule. ``test_the_work_lane_is_never_a_review_lane``.
+* B5. ``G/agent_review.py``: ``_request_changes_in`` skips ``_task_closed``.
+  ``test_a_closed_task_with_a_wait_gets_409``.
+* B6. ``G/agent_runs.py``: ``lock_review_run`` loads the run with
+  ``_load_run`` and takes no lock.
+  ``test_a_question_that_commits_while_the_request_waits_refuses``.
+* B7. ``G/agent_review.py``: ``_request_changes_in`` drops the second
+  ``_task_closed`` check after the claim.
+  ``test_an_archive_that_commits_while_the_claim_waits_refuses``.
+* B8. ``G/agent_runs.py``: ``_REVIEW_RUN_SQL`` drops the open run from its
+  ``ORDER BY``. ``test_the_open_run_wins_over_a_newer_ended_run``.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.unit.r8_roles import alter_role
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("skill_projects", reason="skill-projects not installed")
+
+from acb_auth import agent_oauth
+from acb_common import get_settings
+from agent_edge import tools
+from skill_projects import manifest as m
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit import test_mcp_edge_task_writes as t
+from tests.unit import test_mcp_edge_writes as w
+
+_DB_GATE = w._DB_GATE
+live_app = t.live_app
+live = t.live
+redis_fake = t.redis_fake
+_mcp = t._mcp
+_send = t._send
+
+_ROOT = Path(__file__).resolve().parents[2]
+APPROVE = "/projects/tasks/{task_id}/agent-review"
+#: The route of the first build. The rework of 2026-11-27 removed it.
+OLD_SETTING = "/projects/nodes/{project_id}/agent-review"
+POLICIES = "/agent-policies"
+MEMBER = w.MEMBER
+REVIEWER = "reviewer@mcpwrites.test"
+LEAD = "lead@mcpwrites.test"
+OTHER = "other@mcpwrites.test"
+ADMIN = "admin@mcpwrites.test"
+STRANGER = "stranger@mcpwrites.test"
+_APP_ROLE = "acb_app_agentreview"
+_APP_PW = "agentreview_scratch_pw"
+
+
+@pytest.fixture
+def review_on(monkeypatch, world):
+    """Both gates on: the review flag, and the policy store for this org only."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_review_enabled", True)
+    monkeypatch.setattr(settings, "agent_policy_orgs", world.org)
+
+
+def _migration() -> str:
+    """The migration of SW-18a, found by CONTENT, never by number (R1)."""
+    for path in sorted((_ROOT / "infra" / "postgres").glob("*.sql")):
+        body = path.read_text(encoding="utf-8")
+        if "ADD COLUMN IF NOT EXISTS agent_review_requested_at" in body:
+            return body
+    raise AssertionError("no migration adds pm_tasks.agent_review_requested_at")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Database-free
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class TestTheRecords:
+    def test_the_approve_is_a_persons_act_off_the_edge(self):
+        rows = {(r.method, r.path): r for r in m.MANIFEST}
+        assert rows[("POST", APPROVE)].cls == "C"
+        assert rows[("POST", APPROVE)].tool == "approve_agent_work"
+        assert "approve_agent_work" in m.PLANNED
+        assert ("POST", APPROVE) not in agent_oauth.MCP_ROUTES
+        assert ("POST", APPROVE) not in agent_oauth.MCP_WRITE_ROUTES
+
+    def test_the_setting_route_is_gone(self):
+        """Owner, 2026-11-26: the policy store holds the setting. No route of
+        the Projects router writes it, and no chat tool is planned for it."""
+        from gateway.routes.projects import agent_review
+
+        assert ("PUT", OLD_SETTING) not in {(r.method, r.path) for r in m.MANIFEST}
+        assert "set_agent_review" not in m.PLANNED
+        assert not hasattr(agent_review, "set_agent_review")
+        from gateway.routes.projects import authority
+        assert not hasattr(authority, "assert_may_set_agent_review")
+
+    def test_the_setting_is_read_from_the_policy_store(self):
+        """The one reader (``policy_for``) and the one walk: no SQL of
+        ``agent_review.py`` names a project column of the setting."""
+        import inspect
+
+        from gateway.routes.projects import agent_review
+
+        src = inspect.getsource(agent_review)
+        assert "agent_work_needs_review" not in src
+        assert "agent_review_default_reviewer" not in src
+        assert "WITH RECURSIVE" not in src.upper() and "parent_project_id" not in src
+        assert "from gateway.routes.agent_policies import policy_for" in src
+        assert agent_review.REVIEW_KEY == "review_required"
+        assert agent_review.REVIEWER_KEY == "review_reviewer"
+
+    def test_the_store_imports_first_with_no_cycle(self):
+        """``agent_policies`` imports the projects package, which imports
+        ``agent_review`` through ``tasks.py``. So ``agent_review`` imports the
+        store inside the read. A module import makes a cycle, and this fresh
+        interpreter then fails."""
+        import subprocess
+        import sys
+
+        done = subprocess.run(
+            [sys.executable, "-c", "import gateway.routes.agent_policies"],
+            capture_output=True, text=True, timeout=300, cwd=_ROOT, check=False)
+        assert done.returncode == 0, done.stderr[-2000:]
+
+    def test_the_reviewer_key_takes_an_email_or_null(self):
+        from gateway.routes import agent_policies as ap
+
+        spec = ap.REGISTRY["review_reviewer"]
+        assert (spec.form, spec.kind, spec.default, spec.tiers) == (
+            "task", "member_or_null", None, False)
+        assert set(spec.scopes) == {"organization", "project"}
+        # A lead writes it for the lead's own project, as the PUT of the first
+        # build let a lead do. So it is not on the auth path.
+        assert not spec.auth_path and not spec.admin_only
+        assert ap.REGISTRY["review_required"].tiers is spec.tiers
+        assert ap.check_value(spec, " Reviewer@MCPWrites.TEST ") == REVIEWER
+        assert ap.check_value(spec, None) is None
+        for bad in ("", "  ", "no-at-sign", 5, True, ["a@b.c"], "a@b.c\x00"):
+            with pytest.raises(ValueError):
+                ap.check_value(spec, bad)
+
+    def test_the_review_word_and_codes(self):
+        import inspect
+
+        from gateway.routes.projects import agent_review, checks
+
+        # The review lane takes the one word-start rule of RA-3, not a word
+        # of its own (SW-18a fix round 2).
+        assert not hasattr(agent_review, "REVIEW_WORD")
+        src = inspect.getsource(agent_review)
+        assert "from gateway.routes.projects.analytics_waiting import review_lane_sql" in src
+        assert "strpos(" not in src
+        assert checks.WAITING_REVIEW in tools.CHECK_NOT_CLOSED
+        assert agent_review.OUTCOME_REVIEW_REQUESTED == "review_requested"
+        assert agent_review.OUTCOME_NO_REVIEW_LANE == "no_review_lane"
+        # The edge maps each code to its own text (``tools.review_note``).
+        assert set(tools.REVIEW_OUTCOME_TEXTS) == {
+            agent_review.OUTCOME_REVIEW_REQUESTED, agent_review.OUTCOME_NO_REVIEW_LANE}
+
+    def test_the_migration_is_expand_only(self):
+        body = _migration()
+        for column in ("agent_reviewer", "agent_review_requested_at"):
+            assert f"ALTER TABLE pm_tasks ADD COLUMN IF NOT EXISTS {column}" in body, column
+        assert "SET lock_timeout" in body
+        sql = body.split("-- ===")[-1]
+        assert "DROP " not in sql.upper()
+        # Owner, 2026-11-26: the setting is in the policy store, so the file
+        # adds no project column and no project CHECK.
+        assert "pm_projects" not in sql
+        assert "agent_work_needs_review" not in sql
+        assert sql.count("NOT VALID") == 1 and sql.count("VALIDATE CONSTRAINT") == 1
+
+    def test_this_suite_is_named_in_the_ci_skip_guard(self):
+        """An R8 suite that CI does not list skips in silence when the database
+        gate is disarmed. Both workflows read the ``r8`` lists of
+        ``tests/fences.json``, and the suite asks the shared reader
+        (``tests/unit/_r8_lists.py``) and never reads a workflow."""
+        assert "tests/unit/test_pm_agent_review_r8.py" in r8_lists.must_run()
+
+
+class TestTheAnswer:
+    def test_the_answer_claims_no_wait_for_a_task_out_of_the_lane(self):
+        """A person's approve can commit while an agent's PATCH runs. The
+        answer then shows the task out of the review lane, and it must not
+        say that the task waits."""
+        from gateway.routes.projects import agent_review
+
+        lane = SimpleNamespace(id="11111111-1111-1111-1111-111111111111")
+        redirect = agent_review.Redirect(lane=lane, reviewer=REVIEWER)
+        waits = {"status_id": lane.id}
+        agent_review.attach_review_outcome(waits, redirect)
+        assert waits["agent_review"]["outcome"] == "review_requested"
+        left = {"status_id": "22222222-2222-2222-2222-222222222222"}
+        agent_review.attach_review_outcome(left, redirect)
+        assert "agent_review" not in left
+        # With no review lane the note says so, whatever the status.
+        none = {"status_id": left["status_id"]}
+        agent_review.attach_review_outcome(none, agent_review.Redirect(lane=None, reviewer=None))
+        assert none["agent_review"]["outcome"] == "no_review_lane"
+        quiet: dict[str, Any] = {"status_id": lane.id}
+        agent_review.attach_review_outcome(quiet, None)
+        assert "agent_review" not in quiet
+
+
+class TestTheEdgeTexts:
+    def test_the_flag_fills_the_review_sentences(self, monkeypatch):
+        settings = get_settings()
+        monkeypatch.setattr(settings, "agent_access_writes_enabled", True)
+        monkeypatch.setattr(settings, "agent_task_checks_enabled", True)
+        monkeypatch.setattr(settings, "agent_review_enabled", False)
+        status_off = tools.TOOLS["set_task_status"].describe()["description"]
+        check_off = tools.TOOLS["report_check"].describe()["description"]
+        for described in (status_off, check_off):
+            assert "review" not in described and "[[" not in described
+        monkeypatch.setattr(settings, "agent_review_enabled", True)
+        status_on = tools.TOOLS["set_task_status"].describe()["description"]
+        check_on = tools.TOOLS["report_check"].describe()["description"]
+        assert "lands in its in progress status whose name says review" in status_on
+        assert "the move goes to done" in status_on
+        assert "waiting_review" in check_on
+        assert "the result also holds review" in check_on
+        assert "[[" not in status_on and "[[" not in check_on
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# R8: the real gateway app
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _grant(seeder: Any, project: str, who: str) -> None:
+    seeder.one("INSERT INTO pm_project_grants (project_id, subject, created_by,"
+               " organization_id) VALUES (CAST(:p AS uuid), :s, :a, CAST(:o AS uuid))"
+               " RETURNING project_id", p=project, s=who, a=w.OWNER, o=seeder.org)
+
+
+def _policy(key: str, scope_kind: str, scope_id: str | None, value: Any, *,
+            clear: bool = False) -> dict[str, Any]:
+    """The body of one save of ``POST /agent-policies``, tier ``any``."""
+    body: dict[str, Any] = {"key": key, "scope_kind": scope_kind, "scope_id": scope_id,
+                            "tier": "any", "value": value}
+    if clear:
+        body["clear"] = True
+    return body
+
+
+async def _save(world, email: str, body: dict[str, Any], *, expect: int = 201
+                ) -> httpx.Response:
+    """One save through the real route, as the person *email*."""
+    sent = await _person(world, email, "POST", POLICIES, body=body)
+    assert sent.status_code == expect, (body, sent.text)
+    return sent
+
+
+@pytest.fixture
+async def seeded(live, review_on):
+    """The project rows of the four projects of :func:`world`, saved once
+    through ``POST /agent-policies`` by the lead (a lead of an ancestor).
+    "Off" gets no row, so it reads the default, false."""
+    if not getattr(live, "policies_saved", False):
+        for project, reviewer in ((live.team, REVIEWER), (live.plain, REVIEWER),
+                                  (live.open, None), (live.preview, None),
+                                  (live.preview_only, None)):
+            await _save(live, LEAD, _policy("review_required", "project", project, True))
+            if reviewer is not None:
+                await _save(live, LEAD, _policy("review_reviewer", "project", project, reviewer))
+        live.policies_saved = True
+    return live
+
+
+@pytest.fixture(scope="module")
+def world():
+    """A private promoted catalog: two tenants. The first has the agent's
+    member, a reviewer, a lead, a member with no say and an org admin, and
+    four projects. The policy rows come from :func:`seeded`. The app role is
+    NOSUPERUSER NOBYPASSRLS, so FORCE RLS binds each request."""
+    if not w._URL:
+        pytest.skip("TENANT_LADDER_DATABASE_URL unset")
+    admin_url = make_url(w._URL)
+    dedicated = f"{admin_url.database}_agentreview"
+    w._clone_promoted_database(admin_url, dedicated)
+    ded_admin_url = admin_url.set(database=dedicated)
+    eng = create_engine(ded_admin_url, future=True)
+    with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
+        c.execute(text(
+            f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
+            f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
+        c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
+        c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
+        c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
+                       f"IN SCHEMA public TO {_APP_ROLE}"))
+        c.execute(text(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {_APP_ROLE}"))
+    org, other_org = str(uuid.uuid4()), str(uuid.uuid4())
+    with eng.begin() as c:
+        for oid, slug in ((org, "agentreview"), (other_org, "agentreview-b")):
+            c.execute(text("INSERT INTO organization (id, slug, display_name) "
+                           "VALUES (:id, :s, :s)"), {"id": oid, "s": slug})
+    a = w._Seeder(eng, org)
+    a.number = 100_000
+    for who in (MEMBER, REVIEWER, LEAD, OTHER):
+        a.member(who, ["feature:projects"])
+    a.member(ADMIN, ["feature:projects", "admin:settings:manage"])
+    names = ("Team", "Plain", "Off", "Open", "Preview", "Preview only")
+    projects = {name: a.project(name, in_space=True) for name in names}
+    for project in projects.values():
+        space = a.root(project)
+        for who in (REVIEWER, LEAD, OTHER):
+            _grant(a, space, who)
+        a.one("UPDATE pm_projects SET lead = :l WHERE id = CAST(:p AS uuid) RETURNING id",
+              l=LEAD, p=space)
+    team, plain, off, open_, preview, preview_only = (projects[n] for n in names)
+    s = SimpleNamespace(
+        todo=a.status(team, "To do", "todo", 0),
+        doing=a.status(team, "Doing", "in_progress", 1),
+        review=a.status(team, "In Review", "in_progress", 2),
+        done=a.status(team, "Done", "done", 3),
+        cancelled=a.status(team, "Dropped", "cancelled", 4),
+        p_todo=a.status(plain, "To do", "todo", 0),
+        p_doing=a.status(plain, "Doing", "in_progress", 1),
+        p_done=a.status(plain, "Done", "done", 3),
+        o_doing=a.status(off, "Doing", "in_progress", 1),
+        o_review=a.status(off, "Code review", "in_progress", 2),
+        o_done=a.status(off, "Done", "done", 3),
+        n_doing=a.status(open_, "Doing", "in_progress", 1),
+        n_review=a.status(open_, "Needs review", "in_progress", 2),
+        n_done=a.status(open_, "Done", "done", 3),
+        # RA-3: "Preview" and "In preview" come first and are not review lanes.
+        v_doing=a.status(preview, "Doing", "in_progress", 1),
+        v_preview=a.status(preview, "Preview", "in_progress", 2),
+        v_in_preview=a.status(preview, "In preview", "in_progress", 3),
+        v_review=a.status(preview, "In review", "in_progress", 4),
+        v_done=a.status(preview, "Done", "done", 5),
+        q_doing=a.status(preview_only, "Doing", "in_progress", 1),
+        q_preview=a.status(preview_only, "Preview", "in_progress", 2),
+        q_done=a.status(preview_only, "Done", "done", 3),
+    )
+    b = w._Seeder(eng, other_org)
+    b.number = 200_000
+    b_project = b.project("Elsewhere")
+    b_status = b.status(b_project, "Doing", "in_progress", 1)
+    b.status(b_project, "Done", "done", 3)
+    b_task = b.task(b_project, b_status, "sw18a another tenant")
+    b.one("UPDATE pm_tasks SET agent_review_requested_at = now(), agent_reviewer = :r"
+          " WHERE id = CAST(:t AS uuid) RETURNING id", r=REVIEWER, t=b_task)
+    world_ = SimpleNamespace(admin=eng, org=org, seeder=a, team=team, plain=plain, off=off,
+                             open=open_, preview=preview, preview_only=preview_only,
+                             s=s, c={}, tok={}, task=a.task, b_task=b_task)
+    for name, scopes in (("write", w.WRITE_SCOPES), ("read", ("projects:read",))):
+        world_.c[name], world_.tok[name] = a.connection(scopes=scopes)
+    world_.app_dsn = admin_url.set(
+        database=dedicated, username=_APP_ROLE, password=_APP_PW,
+    ).render_as_string(hide_password=False)
+    yield world_
+
+    eng.dispose()
+    w._drop_database(admin_url, dedicated)
+
+
+async def _person(world, email: str, method: str, path: str, *,
+                  body: dict[str, Any] | None = None,
+                  headers: dict[str, str] | None = None) -> httpx.Response:
+    """One request to the gateway app as the member *email*, through the
+    internal bearer: a person, never a signed agent."""
+    from gateway.main import app as gateway_app
+
+    raw = json.dumps(body).encode() if body is not None else b""
+    sent = {**(headers or {}), "Authorization": f"Bearer {t.INTERNAL}", "X-User-Email": email}
+    if body is not None:
+        sent["Content-Type"] = "application/json"
+
+    async def go() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                     base_url="http://gateway.test") as client:
+            return await client.request(method, path, headers=sent, content=raw)
+    return await t._in_scope(world, go)
+
+
+def _row(world, task: str) -> Any:
+    return t._row(world, task)
+
+
+def _version(world, task: str) -> str:
+    return _row(world, task).updated_at.isoformat()
+
+
+async def _agent_done(world, task: str, status: str) -> dict[str, Any]:
+    result = await _mcp(world, "write", "set_task_status", {
+        "task_id": task, "status_id": status, "expected_version": _version(world, task)})
+    assert result["isError"] is False, result
+    return result["structuredContent"]
+
+
+async def _approve(world, email: str, task: str) -> httpx.Response:
+    return await _person(world, email, "POST", APPROVE.format(task_id=task),
+                         body={"decision": "approve"})
+
+
+def _status_changes(world, task: str) -> int:
+    with world.admin.begin() as c:
+        return int(c.execute(text(
+            "SELECT count(*) FROM pm_activities WHERE task_id = CAST(:t AS uuid)"
+            " AND type = 'status_change'"), {"t": task}).scalar() or 0)
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestTheRedirectOnARealDatabase:
+    pytestmark = _DB_GATE
+
+    async def test_an_agent_done_lands_in_review(self, live):
+        task = live.task(live.team, live.s.doing, "sw18a agent done")
+        got = await _agent_done(live, task, live.s.done)
+        assert got["status"]["id"] == live.s.review
+        assert got["status"]["name"] == {"untrusted_text": "In Review"}
+        # The tool says why the done landed in review (SW-18a fix round 1).
+        assert got["review"] == {"outcome": "review_requested",
+                                 "note": tools.REVIEW_OUTCOME_TEXTS["review_requested"]}
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.review and row.completed_at is None
+        assert row.agent_reviewer == REVIEWER and row.agent_review_requested_at is not None
+        assert got["version"] == row.updated_at.isoformat()
+        # The gateway answer of the same PATCH names the outcome.
+        again = await _send(live, "PATCH", f"/projects/tasks/{task}",
+                            body={"status_id": live.s.done},
+                            headers={"If-Match": _version(live, task)})
+        assert again.status_code == 200, again.text
+        body = again.json()
+        assert body["status_id"] == live.s.review
+        assert body["agent_review"]["outcome"] == "review_requested"
+        assert body["agent_review"]["reviewer"] == REVIEWER
+        # A second done keeps the first wait.
+        assert _row(live, task).agent_review_requested_at == row.agent_review_requested_at
+
+    async def test_an_agent_done_of_a_cancelled_task_lands_in_review(self, live):
+        """P1-a: a person's Cancel is not undone by an agent's done that skips
+        the review."""
+        task = live.task(live.team, live.s.cancelled, "sw18a cancelled")
+        got = await _agent_done(live, task, live.s.done)
+        assert got["status"]["id"] == live.s.review
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.review and row.completed_at is None
+        assert row.agent_reviewer == REVIEWER and row.agent_review_requested_at is not None
+
+    async def test_a_done_task_never_opens_again_into_review(self, live):
+        task = live.task(live.team, live.s.done, "sw18a done already")
+        sent = await _send(live, "PATCH", f"/projects/tasks/{task}",
+                           body={"status_id": live.s.done})
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["status_id"] == live.s.done and "agent_review" not in sent.json()
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.done and row.agent_review_requested_at is None
+
+    async def test_an_agent_done_is_unchanged_with_the_setting_off(self, live):
+        task = live.task(live.off, live.s.o_doing, "sw18a setting off")
+        got = await _agent_done(live, task, live.s.o_done)
+        assert got["status"]["id"] == live.s.o_done and "review" not in got
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.o_done and row.completed_at is not None
+        assert row.agent_review_requested_at is None
+        other = live.task(live.off, live.s.o_doing, "sw18a setting off again")
+        sent = await _send(live, "PATCH", f"/projects/tasks/{other}",
+                           body={"status_id": live.s.o_done})
+        assert sent.status_code == 200 and "agent_review" not in sent.json()
+
+    async def test_an_agent_done_is_unchanged_with_the_flag_off(self, live, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_review_enabled", False)
+        task = live.task(live.team, live.s.doing, "sw18a flag off")
+        got = await _agent_done(live, task, live.s.done)
+        assert got["status"]["id"] == live.s.done
+        assert _row(live, task).agent_review_requested_at is None
+        approve = await _approve(live, REVIEWER, task)
+        assert approve.status_code == 404, approve.text
+
+    async def test_with_the_store_off_the_setting_reads_false(self, live, monkeypatch):
+        """``AGENT_POLICY_ORGS`` does not name the org: ``policy_for`` reads no
+        row and gives the default, so an agent's done goes to done although
+        the project row says true. The store's route answers 404 too."""
+        monkeypatch.setattr(get_settings(), "agent_policy_orgs", "")
+        task = live.task(live.team, live.s.doing, "sw18a store off")
+        got = await _agent_done(live, task, live.s.done)
+        assert got["status"]["id"] == live.s.done
+        row = _row(live, task)
+        assert row.completed_at is not None and row.agent_review_requested_at is None
+        other = live.task(live.team, live.s.doing, "sw18a store off again")
+        sent = await _send(live, "PATCH", f"/projects/tasks/{other}",
+                           body={"status_id": live.s.done})
+        assert sent.status_code == 200 and "agent_review" not in sent.json()
+        saved = await _person(live, LEAD, "POST", POLICIES,
+                              body=_policy("review_required", "project", live.team, False))
+        assert saved.status_code == 404, saved.text
+
+    async def test_with_no_review_lane_the_done_stays_with_a_note(self, live):
+        through_mcp = live.task(live.plain, live.s.p_doing, "sw18a no lane mcp")
+        got = await _agent_done(live, through_mcp, live.s.p_done)
+        assert got["status"]["id"] == live.s.p_done
+        assert got["review"]["outcome"] == "no_review_lane"
+        assert "So the task moved to done" in got["review"]["note"]
+        task = live.task(live.plain, live.s.p_doing, "sw18a no lane")
+        sent = await _send(live, "PATCH", f"/projects/tasks/{task}",
+                           body={"status_id": live.s.p_done},
+                           headers={"If-Match": _version(live, task)})
+        assert sent.status_code == 200, sent.text
+        body = sent.json()
+        assert body["status_id"] == live.s.p_done
+        assert body["agent_review"]["outcome"] == "no_review_lane"
+        assert "no in progress status whose name says review" in body["agent_review"]["note"]
+        row = _row(live, task)
+        assert row.completed_at is not None and row.agent_review_requested_at is None
+
+    async def test_a_preview_lane_is_not_the_review_lane(self, live):
+        """RA-3: the review lane is a word that starts with "review", not a
+        substring. "Preview" and "In preview" come first in lane order, and
+        the done still lands in "In review"."""
+        task = live.task(live.preview, live.s.v_doing, "sw18a preview first")
+        got = await _agent_done(live, task, live.s.v_done)
+        assert got["status"]["id"] == live.s.v_review
+        assert got["review"]["outcome"] == "review_requested"
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.v_review and row.completed_at is None
+        assert row.agent_review_requested_at is not None
+
+    async def test_a_board_with_only_a_preview_lane_has_no_review_lane(self, live):
+        task = live.task(live.preview_only, live.s.q_doing, "sw18a preview only")
+        got = await _agent_done(live, task, live.s.q_done)
+        assert got["status"]["id"] == live.s.q_done
+        assert got["review"]["outcome"] == "no_review_lane"
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.q_done and row.completed_at is not None
+        assert row.agent_review_requested_at is None
+
+    async def test_an_approve_first_leaves_no_wait_on_a_done_task(self, live):
+        """P2-3 of the review, the race made exact. An agent's second done
+        read the task in the review lane with a wait. A person's approve then
+        committed: no wait, and the task is done. The late wait write must
+        match nothing, write no system line, and the answer must claim no
+        wait. Without the lane guard, READ COMMITTED lets the write match."""
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.db import tenant_session
+        from gateway.routes.projects import agent_review
+
+        task = live.task(live.team, live.s.done, "sw18a approve first")
+        # The row as the PATCH read it, before the approve.
+        stale = SimpleNamespace(id=task, status_id=live.s.review)
+        redirect = agent_review.Redirect(lane=SimpleNamespace(id=live.s.review),
+                                         reviewer=REVIEWER)
+        agent = SimpleNamespace(email=MEMBER, agent=object())
+
+        async def go() -> tuple[bool, Any]:
+            token = bind_tenant(live.org)
+            try:
+                async with tenant_session() as db:
+                    wrote = await agent_review.record_request(db, agent, task, redirect)
+                    row = await agent_review.settle_review(
+                        db, agent, task, stale, redirect, None, stale)
+                    return wrote, row
+            finally:
+                release_tenant(token)
+        wrote, row = await t._in_scope(live, go)
+        assert wrote is False
+        assert str(row.status_id) == live.s.done
+        answer: dict[str, Any] = {"status_id": str(row.status_id)}
+        agent_review.attach_review_outcome(answer, redirect)
+        assert "agent_review" not in answer
+        after = _row(live, task)
+        assert str(after.status_id) == live.s.done
+        assert after.agent_reviewer is None and after.agent_review_requested_at is None
+        with live.admin.begin() as c:
+            lines = c.execute(text(
+                "SELECT count(*) FROM pm_activities WHERE task_id = CAST(:t AS uuid)"
+                " AND type = 'system'"), {"t": task}).scalar()
+        assert lines == 0
+
+    async def test_a_person_done_is_never_redirected(self, live):
+        task = live.task(live.team, live.s.doing, "sw18a person done")
+        sent = await _person(live, MEMBER, "PATCH", f"/projects/tasks/{task}",
+                             body={"status_id": live.s.done})
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["status_id"] == live.s.done and "agent_review" not in sent.json()
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.done and row.agent_review_requested_at is None
+
+    async def test_a_passed_check_of_an_agent_lands_in_review(self, live, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_task_checks_enabled", True)
+        task = live.task(live.team, live.s.doing, "sw18a check")
+        live.seeder.one("UPDATE pm_tasks SET check_text = 'gh pr view 9'"
+                        " WHERE id = CAST(:t AS uuid) RETURNING id", t=task)
+        result = await _mcp(live, "write", "report_check", {
+            "task_id": task, "result": "passed", "evidence": "state MERGED",
+            "expected_version": _version(live, task)})
+        assert result["isError"] is False, result
+        got = result["structuredContent"]
+        assert (got["closed"], got["not_closed"]) == (False, "waiting_review")
+        assert got["review"] == {"outcome": "review_requested",
+                                 "note": tools.REVIEW_OUTCOME_TEXTS["review_requested"]}
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.review and row.agent_reviewer == REVIEWER
+        assert row.check_last_result == "passed"
+
+    async def test_a_passed_check_with_no_review_lane_closes_with_a_note(
+            self, live, monkeypatch):
+        """P2 of the review: the note of no review lane reaches the agent that
+        reported the Check, as it does for ``set_task_status``."""
+        monkeypatch.setattr(get_settings(), "agent_task_checks_enabled", True)
+        task = live.task(live.plain, live.s.p_doing, "sw18a check no lane")
+        live.seeder.one("UPDATE pm_tasks SET check_text = 'gh pr view 9'"
+                        " WHERE id = CAST(:t AS uuid) RETURNING id", t=task)
+        result = await _mcp(live, "write", "report_check", {
+            "task_id": task, "result": "passed", "evidence": "state MERGED",
+            "expected_version": _version(live, task)})
+        assert result["isError"] is False, result
+        got = result["structuredContent"]
+        assert (got["closed"], got["not_closed"]) == (True, None)
+        assert got["review"] == {"outcome": "no_review_lane",
+                                 "note": tools.REVIEW_OUTCOME_TEXTS["no_review_lane"]}
+        assert "a lead adds a review status" in got["review"]["note"]
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.p_done and row.completed_at is not None
+        assert row.agent_review_requested_at is None
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestTheApproveOnARealDatabase:
+    pytestmark = _DB_GATE
+
+    async def test_a_member_who_is_not_the_reviewer_gets_403(self, live):
+        task = live.task(live.team, live.s.doing, "sw18a not yours")
+        await _agent_done(live, task, live.s.done)
+        before = _row(live, task)
+        refused = await _approve(live, OTHER, task)
+        assert refused.status_code == 403, refused.text
+        # The agent's own member is not the reviewer either.
+        assert (await _approve(live, MEMBER, task)).status_code == 403
+        # A signed agent never approves: the pair is off the edge.
+        signed = await _send(live, "POST", APPROVE.format(task_id=task),
+                             body={"decision": "approve"})
+        assert signed.status_code in (401, 403), signed.text
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.review
+        assert row.agent_review_requested_at == before.agent_review_requested_at
+
+    async def test_the_reviewer_approves_and_the_run_closes(self, live, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_runs_enabled", True)
+        task = live.task(live.team, live.s.todo, "sw18a approve")
+        claimed = await _mcp(live, "write", "claim_task", {
+            "task_id": task, "expected_version": _version(live, task)})
+        assert claimed["isError"] is False, claimed
+        run_id = claimed["structuredContent"]["agent_run_id"]
+        await _agent_done(live, task, live.s.done)
+        approved = await _approve(live, REVIEWER, task)
+        assert approved.status_code == 200, approved.text
+        body = approved.json()
+        assert (body["approved"], body["status_id"], body["closed_run_id"]) == (
+            True, live.s.done, run_id)
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.done and row.completed_at is not None
+        assert row.agent_reviewer is None and row.agent_review_requested_at is None
+        with live.admin.begin() as c:
+            run = c.execute(text("SELECT status, ended_at FROM pm_agent_runs"
+                                 " WHERE id = CAST(:r AS uuid)"), {"r": run_id}).one()
+            line = c.execute(text(
+                "SELECT content FROM pm_agent_run_activities WHERE run_id = CAST(:r AS uuid)"
+                " ORDER BY seq DESC LIMIT 1"), {"r": run_id}).scalar()
+        assert run.status == "completed" and run.ended_at is not None
+        assert line["server_close"] == "review" and line["system"] is True
+
+    async def test_a_lead_of_an_ancestor_approves_a_task_with_no_reviewer(self, live):
+        task = live.task(live.open, live.s.n_doing, "sw18a lead")
+        got = await _agent_done(live, task, live.s.n_done)
+        assert got["status"]["id"] == live.s.n_review
+        row = _row(live, task)
+        assert row.agent_reviewer is None and row.agent_review_requested_at is not None
+        # No reviewer is named, so the reviewer of another project has no say.
+        assert (await _approve(live, REVIEWER, task)).status_code == 403
+        approved = await _approve(live, LEAD, task)
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["closed_run_id"] is None
+        assert str(_row(live, task).status_id) == live.s.n_done
+
+    async def test_a_second_approve_changes_nothing(self, live):
+        task = live.task(live.team, live.s.doing, "sw18a twice")
+        await _agent_done(live, task, live.s.done)
+        first = await _approve(live, REVIEWER, task)
+        assert first.status_code == 200, first.text
+        moves = _status_changes(live, task)
+        version = _version(live, task)
+        second = await _approve(live, REVIEWER, task)
+        assert second.status_code == 409 and second.json()["detail"] == "not_waiting"
+        assert _status_changes(live, task) == moves and _version(live, task) == version
+
+    async def test_a_task_of_another_tenant_reads_as_a_task_that_does_not_exist(self, live):
+        refused = await _approve(live, REVIEWER, live.b_task)
+        assert refused.status_code == 404, refused.text
+        with live.admin.begin() as c:
+            still = c.execute(text("SELECT agent_review_requested_at FROM pm_tasks"
+                                   " WHERE id = CAST(:t AS uuid)"), {"t": live.b_task}).scalar()
+        assert still is not None
+
+    async def test_a_person_move_ends_the_wait(self, live):
+        task = live.task(live.team, live.s.doing, "sw18a person move")
+        await _agent_done(live, task, live.s.done)
+        sent = await _person(live, MEMBER, "PATCH", f"/projects/tasks/{task}",
+                             body={"status_id": live.s.doing})
+        assert sent.status_code == 200, sent.text
+        row = _row(live, task)
+        assert row.agent_review_requested_at is None and row.agent_reviewer is None
+        refused = await _approve(live, REVIEWER, task)
+        assert refused.status_code == 409 and refused.json()["detail"] == "not_waiting"
+
+    async def test_an_agent_move_does_not_skip_the_review(self, live):
+        """The member made both tasks, so the move rule of D-OP-14 passes and
+        the review rule is the one that refuses."""
+        async def made(title: str) -> str:
+            result = await _mcp(live, "write", "create_task",
+                                {"project_id": live.team, "title": title})
+            assert result["isError"] is False, result
+            return result["structuredContent"]["task"]["id"]
+
+        waiting = await made("sw18a move waiting")
+        await _agent_done(live, waiting, live.s.done)
+        moved = await _send(live, "POST", "/projects/tasks/move", body={
+            "task_ids": [waiting], "destination_project_id": live.off, "accepted_drops": []})
+        assert moved.status_code == 403, moved.text
+        assert moved.json()["detail"]["error"] == "review_waiting"
+        fresh = await made("sw18a move out")
+        out = await _send(live, "POST", "/projects/tasks/move", body={
+            "task_ids": [fresh], "destination_project_id": live.off, "accepted_drops": [],
+            "status_map": {live.s.todo: live.s.o_done}})
+        assert out.status_code == 403, out.text
+        assert out.json()["detail"]["error"] == "review_project"
+        assert str(_row(live, fresh).project_id) == live.team
+        assert str(_row(live, waiting).project_id) == live.team
+        # Into a reviewed project from one with the setting off: no landing in done.
+        made_off = await _mcp(live, "write", "create_task",
+                              {"project_id": live.off, "title": "sw18a move in"})
+        assert made_off["isError"] is False, made_off
+        incoming = made_off["structuredContent"]["task"]["id"]
+        landed = await _send(live, "POST", "/projects/tasks/move", body={
+            "task_ids": [incoming], "destination_project_id": live.team, "accepted_drops": [],
+            "status_map": {live.s.o_doing: live.s.done}})
+        assert landed.status_code == 403, landed.text
+        assert landed.json()["detail"]["error"] == "review_needed"
+        assert str(_row(live, incoming).project_id) == live.off
+
+    async def test_an_agent_moves_no_work_into_a_new_child_project(self, live):
+        """Gap (a): an agent makes a child project and moves its own task
+        there. A row on the child can turn the policy off, so the move out of
+        the reviewed project is a person's act, in the preview and in the
+        apply."""
+        child = await _send(live, "POST", "/projects/nodes", body={
+            "name": "sw18a child", "parent_project_id": live.team})
+        assert child.status_code in (200, 201), child.text
+        child_id = child.json()["id"]
+        made = await _mcp(live, "write", "create_task",
+                          {"project_id": live.team, "title": "sw18a to the child"})
+        assert made["isError"] is False, made
+        task = made["structuredContent"]["task"]["id"]
+        body = {"task_ids": [task], "destination_project_id": child_id, "accepted_drops": []}
+        preview = await _send(live, "POST", "/projects/tasks/move/preview", body=body)
+        assert preview.status_code == 403, preview.text
+        assert preview.json()["detail"]["error"] == "review_project"
+        moved = await _send(live, "POST", "/projects/tasks/move", body=body)
+        assert moved.status_code == 403, moved.text
+        assert moved.json()["detail"]["error"] == "review_project"
+        assert str(_row(live, task).project_id) == live.team
+
+    async def test_a_carried_subtask_keeps_the_review(self, live):
+        """Gap (b): the parent sits in a project with the setting off, and its
+        subtask in a reviewed project. A move that carries the subtask out is
+        refused, for a wait and for the project alike."""
+        seeder = live.seeder
+        off2 = seeder.project("sw18a off two", in_space=True)
+        for who in (REVIEWER, LEAD, OTHER):
+            _grant(seeder, seeder.root(off2), who)
+        seeder.status(off2, "Doing", "in_progress", 1)
+        seeder.status(off2, "Done", "done", 3)
+        parent = live.task(live.off, live.s.o_doing, "sw18a parent")
+        seeder.one("UPDATE pm_tasks SET created_by = :m WHERE id = CAST(:t AS uuid)"
+                   " RETURNING id", m=MEMBER, t=parent)
+        child = live.task(live.team, live.s.review, "sw18a carried child")
+        seeder.one("UPDATE pm_tasks SET parent_task_id = CAST(:p AS uuid),"
+                   " agent_review_requested_at = now(), agent_reviewer = :r"
+                   " WHERE id = CAST(:t AS uuid) RETURNING id", p=parent, r=REVIEWER, t=child)
+        body = {"task_ids": [parent], "destination_project_id": off2, "accepted_drops": [],
+                "include_subtasks": True}
+        waiting = await _send(live, "POST", "/projects/tasks/move", body=body)
+        assert waiting.status_code == 403, waiting.text
+        assert waiting.json()["detail"]["error"] == "review_waiting"
+        preview = await _send(live, "POST", "/projects/tasks/move/preview", body=body)
+        assert preview.status_code == 403 and preview.json()["detail"]["error"] == "review_waiting"
+        seeder.one("UPDATE pm_tasks SET agent_review_requested_at = NULL, agent_reviewer = NULL"
+                   " WHERE id = CAST(:t AS uuid) RETURNING id", t=child)
+        out = await _send(live, "POST", "/projects/tasks/move", body=body)
+        assert out.status_code == 403, out.text
+        assert out.json()["detail"]["error"] == "review_project"
+        assert str(_row(live, parent).project_id) == live.off
+        assert str(_row(live, child).project_id) == live.team
+        # Without the subtask, the parent leaves a project with the setting off.
+        alone = await _send(live, "POST", "/projects/tasks/move", body={
+            **body, "include_subtasks": False})
+        assert alone.status_code == 200, alone.text
+        assert str(_row(live, parent).project_id) == off2
+
+    async def test_mark_done_by_a_person_ends_the_wait(self, live):
+        """P2: every status move ends a wait, Mark done too
+        (``core.apply_status_transition``)."""
+        task = live.task(live.team, live.s.doing, "sw18a mark done")
+        await _agent_done(live, task, live.s.done)
+        assert _row(live, task).agent_review_requested_at is not None
+        done = await _person(live, MEMBER, "POST", f"/projects/tasks/{task}/complete")
+        assert done.status_code == 200, done.text
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.done
+        assert row.agent_review_requested_at is None and row.agent_reviewer is None
+        refused = await _approve(live, REVIEWER, task)
+        assert refused.status_code == 409 and refused.json()["detail"] == "not_waiting"
+
+
+def _fresh(live, name: str) -> SimpleNamespace:
+    """A new project in its own space, with a lane named for review. LEAD leads
+    the space, and REVIEWER, LEAD and OTHER may open it. No policy row."""
+    seeder = live.seeder
+    project = seeder.project(name, in_space=True)
+    space = seeder.root(project)
+    for who in (REVIEWER, LEAD, OTHER):
+        _grant(seeder, space, who)
+    seeder.one("UPDATE pm_projects SET lead = :l WHERE id = CAST(:p AS uuid) RETURNING id",
+               l=LEAD, p=space)
+    return SimpleNamespace(
+        id=project, space=space,
+        doing=seeder.status(project, "Doing", "in_progress", 1),
+        review=seeder.status(project, "In review", "in_progress", 2),
+        done=seeder.status(project, "Done", "done", 3),
+    )
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestTheSettingOnARealDatabase:
+    """The setting is the policy store of SW-94 (owner, 2026-11-26). Each row
+    here goes through the real ``POST /agent-policies``."""
+
+    pytestmark = _DB_GATE
+
+    async def test_a_project_row_turns_review_on(self, live):
+        p = _fresh(live, "sw18a project row")
+        before = live.task(p.id, p.doing, "sw18a before the row")
+        assert (await _agent_done(live, before, p.done))["status"]["id"] == p.done
+        body = _policy("review_required", "project", p.id, True)
+        await _save(live, OTHER, body, expect=403)
+        signed = await _send(live, "POST", POLICIES, body=body)
+        assert signed.status_code in (401, 403), signed.text
+        saved = await _save(live, LEAD, body)
+        assert saved.json()["value"] is True and saved.json()["written_by"] == LEAD
+        after = live.task(p.id, p.doing, "sw18a after the row")
+        got = await _agent_done(live, after, p.done)
+        assert got["status"]["id"] == p.review
+        row = _row(live, after)
+        # No reviewer row, so a lead decides.
+        assert row.agent_review_requested_at is not None and row.agent_reviewer is None
+        approved = await _approve(live, LEAD, after)
+        assert approved.status_code == 200, approved.text
+
+    async def test_an_org_row_turns_it_on_for_every_project(self, live):
+        p, q = _fresh(live, "sw18a org one"), _fresh(live, "sw18a org two")
+        on = _policy("review_required", "organization", None, True)
+        await _save(live, LEAD, on, expect=403)
+        try:
+            await _save(live, ADMIN, on)
+            await _save(live, ADMIN, _policy("review_reviewer", "organization", None, REVIEWER))
+            for project in (p, q):
+                task = live.task(project.id, project.doing, "sw18a org row")
+                assert (await _agent_done(live, task, project.done))["status"]["id"] == (
+                    project.review)
+                assert _row(live, task).agent_reviewer == REVIEWER
+            # A nearer row wins: a project row turns it off under the org row.
+            await _save(live, LEAD, _policy("review_required", "project", q.id, False))
+            task = live.task(q.id, q.doing, "sw18a project off under org on")
+            assert (await _agent_done(live, task, q.done))["status"]["id"] == q.done
+        finally:
+            await _save(live, ADMIN, _policy("review_required", "organization", None, None,
+                                             clear=True))
+            await _save(live, ADMIN, _policy("review_reviewer", "organization", None, None,
+                                             clear=True))
+        cleared = live.task(p.id, p.doing, "sw18a org row cleared")
+        assert (await _agent_done(live, cleared, p.done))["status"]["id"] == p.done
+
+    async def test_a_parent_row_reaches_a_child_project(self, live):
+        """A child of Team has no row. Team's rows reach it through the one
+        walk, the reviewer too. A row on the child turns it off there."""
+        child = await _send(live, "POST", "/projects/nodes", body={
+            "name": "sw18a reached child", "parent_project_id": live.team})
+        assert child.status_code in (200, 201), child.text
+        child_id = child.json()["id"]
+
+        async def made(title: str) -> str:
+            result = await _mcp(live, "write", "create_task",
+                                {"project_id": child_id, "title": title})
+            assert result["isError"] is False, result
+            return result["structuredContent"]["task"]["id"]
+
+        task = await made("sw18a in the child")
+        got = await _agent_done(live, task, live.s.done)
+        assert got["status"]["id"] == live.s.review
+        row = _row(live, task)
+        assert str(row.project_id) == child_id and row.agent_reviewer == REVIEWER
+        await _save(live, LEAD, _policy("review_required", "project", child_id, False))
+        other = await made("sw18a child turned off")
+        assert (await _agent_done(live, other, live.s.done))["status"]["id"] == live.s.done
+
+    async def test_a_reviewer_who_cannot_open_the_project_is_dropped(self, live):
+        """The store checks the shape of the email only. The redirect records
+        a reviewer only when that member can open the project."""
+        p = _fresh(live, "sw18a reviewer")
+        await _save(live, LEAD, _policy("review_required", "project", p.id, True))
+        await _save(live, LEAD, _policy("review_reviewer", "project", p.id, "no-email"),
+                    expect=422)
+        await _save(live, LEAD, _policy("review_reviewer", "project", p.id, STRANGER))
+        task = live.task(p.id, p.doing, "sw18a stranger")
+        assert (await _agent_done(live, task, p.done))["status"]["id"] == p.review
+        assert _row(live, task).agent_reviewer is None
+        named = await _save(live, LEAD, _policy(
+            "review_reviewer", "project", p.id, " Reviewer@MCPWrites.TEST "))
+        assert named.json()["value"] == REVIEWER
+        again = live.task(p.id, p.doing, "sw18a named")
+        await _agent_done(live, again, p.done)
+        assert _row(live, again).agent_reviewer == REVIEWER
+        approved = await _approve(live, REVIEWER, again)
+        assert approved.status_code == 200, approved.text
+
+    async def test_a_tier_on_a_review_key_gets_422(self, live):
+        """No tier row of a review key: ``pm_tasks`` has no ``risk_tier``, so
+        such a row would never be read, and an agent's done would skip the
+        review. SW-91 turns the tiers on."""
+        p = _fresh(live, "sw18a tier")
+        for key, value in (("review_required", True), ("review_reviewer", REVIEWER)):
+            for who, scope_kind, scope_id in ((LEAD, "project", p.id),
+                                              (ADMIN, "organization", None)):
+                body = {**_policy(key, scope_kind, scope_id, value), "tier": "HIGH"}
+                refused = await _save(live, who, body, expect=422)
+                assert "takes no risk tier" in refused.text
+        task = live.task(p.id, p.doing, "sw18a tier refused")
+        assert (await _agent_done(live, task, p.done))["status"]["id"] == p.done
+
+    async def test_an_archived_project_refuses_the_approve(self, live):
+        """ARC-2b: the approve moves the task to done, so an archived project
+        refuses it (409), and the wait stays."""
+        from gateway.routes.projects.core import ARCHIVED_PROJECT_REFUSAL
+
+        p = _fresh(live, "sw18a archived")
+        await _save(live, LEAD, _policy("review_required", "project", p.id, True))
+        task = live.task(p.id, p.doing, "sw18a archived approve")
+        await _agent_done(live, task, p.done)
+        seen = _row(live, task).agent_review_requested_at
+        assert seen is not None
+        live.seeder.one("UPDATE pm_projects SET archived_at = now() WHERE id = CAST(:p AS uuid)"
+                        " RETURNING id", p=p.id)
+        refused = await _approve(live, LEAD, task)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == ARCHIVED_PROJECT_REFUSAL
+        row = _row(live, task)
+        assert row.agent_review_requested_at == seen and str(row.status_id) == p.review
+
+    async def test_the_old_setting_route_is_gone(self, live):
+        sent = await _person(live, LEAD, "PUT", OLD_SETTING.format(project_id=live.team),
+                             body={"needs_review": False})
+        assert sent.status_code in (404, 405), sent.text
+
+
+class TestTheSchemaOnARealDatabase:
+    pytestmark = _DB_GATE
+
+    def test_pm_projects_has_no_setting_column(self, world):
+        """Owner, 2026-11-26: the setting is a policy row, never a column."""
+        with world.admin.begin() as c:
+            columns = {r[0]: r[1] for r in c.execute(text(
+                "SELECT column_name, table_name FROM information_schema.columns"
+                " WHERE table_schema = 'public' AND table_name IN ('pm_projects', 'pm_tasks')"
+                " AND column_name IN ('agent_work_needs_review',"
+                " 'agent_review_default_reviewer', 'agent_reviewer',"
+                " 'agent_review_requested_at')"))}
+            checks = {r[0] for r in c.execute(text(
+                "SELECT conname FROM pg_constraint WHERE conname IN"
+                " ('pm_tasks_agent_review_whole', 'pm_projects_agent_reviewer_not_blank')"))}
+        assert columns == {"agent_reviewer": "pm_tasks", "agent_review_requested_at": "pm_tasks"}
+        assert checks == {"pm_tasks_agent_review_whole"}
+
+    def test_the_database_refuses_a_reviewer_with_no_wait(self, world):
+        task = world.task(world.team, world.s.doing, "sw18a schema")
+        app = create_engine(world.app_dsn, future=True)
+        try:
+            with pytest.raises(IntegrityError), app.begin() as c:
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.org})
+                c.execute(text("UPDATE pm_tasks SET agent_reviewer = 'x@y.z'"
+                               " WHERE id = CAST(:t AS uuid)"), {"t": task})
+        finally:
+            app.dispose()
+
+
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-18b — a person asks for changes (agent_coordination.md SW-18b)
+# ═══════════════════════════════════════════════════════════════════════════
+
+CHANGES = "request_changes"
+COMMENT = "Add a test for the empty list."
+#: A session key of SW-7: 22 base64url characters.
+SESSION_A, SESSION_B = "SW18bSessionA_22chars_", "SW18bSessionB_22chars_"
+
+
+class TestTheChangesBody:
+    """G4: the model holds the rules of the body, so each 422 comes before
+    any read."""
+
+    def test_the_comment_rules(self):
+        from gateway.routes.projects.agent_review import MAX_CHANGES_COMMENT, AgentReviewIn
+        from pydantic import ValidationError
+
+        assert MAX_CHANGES_COMMENT == 4_000
+        ok = AgentReviewIn(decision=CHANGES, comment="  \x00Fix it.\x00 \n")
+        assert ok.comment == "Fix it."
+        edge = AgentReviewIn(decision=CHANGES, comment="x" * 4_000 + "   ")
+        assert edge.comment is not None and len(edge.comment) == 4_000
+        assert AgentReviewIn(decision="approve").comment is None
+        for bad in ({"decision": CHANGES}, {"decision": CHANGES, "comment": None},
+                    {"decision": CHANGES, "comment": ""},
+                    {"decision": CHANGES, "comment": " \n\x00 "},
+                    {"decision": CHANGES, "comment": "x" * 4_001},
+                    {"decision": CHANGES, "comment": 7},
+                    {"decision": "approve", "comment": "nice"},
+                    {"decision": "approve", "comment": ""},
+                    {"decision": CHANGES, "comment": COMMENT, "reviewer": REVIEWER},
+                    {"decision": "reject", "comment": COMMENT}):
+            with pytest.raises(ValidationError):
+                AgentReviewIn(**bad)
+
+    def test_the_codes_and_their_next_steps(self):
+        """Each 409 of a request for changes names a next step (G2), and no
+        code is left without one."""
+        from gateway.routes.projects import agent_review, agent_runs
+
+        assert set(agent_review.CHANGES_REFUSALS) == {
+            agent_review.TASK_CLOSED, agent_review.NO_WORK_LANE,
+            *agent_runs.REVIEW_WAKE_REFUSALS}
+        assert set(agent_runs.REVIEW_WAKE_REFUSALS) == {
+            "run_queued", "run_stopping", "question_open", "archive_pending"}
+        assert (agent_runs.REVIEW_RUN_ENDED, agent_runs.REVIEW_CONNECTION_GONE) == (
+            "run_ended", "connection_gone")
+        assert (agent_review.WAKE_RUNS_OFF, agent_review.WAKE_NO_RUN) == ("runs_off", "no_run")
+        assert agent_review.CHANGES_PROMPT.endswith("The reviewer wrote:")
+
+    def test_the_field_is_recorded_for_the_chat(self):
+        key = ("POST", APPROVE)
+        assert "comment" in m.FIELD_EXEMPT[key]
+        assert "SW-18c" in m.FIELD_EXEMPT[key]["comment"]
+        assert "SW-18c" in m.PLANNED["approve_agent_work"]
+
+    def test_the_rule_never_reads_started_by(self):
+        """G1: a member start writes the member's email into ``started_by``,
+        and the agent works on that run. So the rule reads no ``started_by``."""
+        from gateway.routes.projects import agent_runs
+
+        sql = agent_runs._REVIEW_RUN_SQL
+        assert "started_by" not in sql
+        assert "task_id IS NOT NULL" in sql
+
+
+async def _changes(world, email: str, task: str, comment: Any = COMMENT, *,
+                   headers: dict[str, str] | None = None) -> httpx.Response:
+    return await _person(world, email, "POST", APPROVE.format(task_id=task),
+                         body={"decision": CHANGES, "comment": comment}, headers=headers)
+
+
+def _plant_wait(live, title: str, *, project: str | None = None,
+                status: str | None = None) -> str:
+    """A task in a review lane (Team's "In Review" by default) with a wait for
+    REVIEWER, planted by the admin."""
+    task = live.task(project or live.team, status or live.s.review, title)
+    live.seeder.one("UPDATE pm_tasks SET agent_review_requested_at = now(),"
+                    " agent_reviewer = :r WHERE id = CAST(:t AS uuid) RETURNING id",
+                    r=REVIEWER, t=task)
+    return task
+
+
+_TERMINAL = {"completed", "stopped", "failed", "abandoned", "released"}
+
+
+def _plant_run(live, task: str, status: str, *, agent: bool = True,
+               connection: str | None = None, session: str | None = None) -> str:
+    """One run of MEMBER on the write connection, quiet for ten minutes. With
+    *agent* false, no agent ever wrote on it."""
+    ended = "now() - interval '5 minutes'" if status in _TERMINAL else "NULL"
+    wrote = "now() - interval '10 minutes'" if agent else "NULL"
+    return str(live.seeder.one(
+        "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, connection_id,"
+        " client_via, status, started_by, started_at, last_activity_at,"
+        " last_agent_activity_at, ended_at, session_key) VALUES (CAST(:o AS uuid),"
+        " CAST(:t AS uuid), :m, CAST(:c AS uuid), :via, :s, :via,"
+        " now() - interval '10 minutes', now() - interval '10 minutes', "
+        + wrote + ", " + ended + ", :sk) RETURNING id",
+        o=live.org, t=task, m=MEMBER, c=connection or live.c["write"], via=t.R8_VIA,
+        s=status, sk=session))
+
+
+def _plant_question(live, run: str, task: str, *, archive: str | None = None) -> str:
+    """One open elicitation on *run*. *archive* is ``live`` or ``expired`` for
+    a typed archive request, else a plain question."""
+    options = ([{"id": "approve", "label": "Approve"}, {"id": "decline", "label": "Decline"}]
+               if archive else [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}])
+    cmeta = None
+    if archive is not None:
+        when = "now() + interval '1 hour'" if archive == "live" else "now() - interval '1 hour'"
+        with live.admin.begin() as c:
+            expires = c.execute(text(f"SELECT {when}")).scalar()
+        cmeta = json.dumps({"request": {"kind": "archive_task",
+                                        "expires_at": expires.isoformat()}})
+    return str(live.seeder.one(
+        "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type,"
+        " content, content_metadata, signal, signal_metadata, actor, actor_via)"
+        " VALUES (CAST(:o AS uuid), CAST(:r AS uuid), CAST(:t AS uuid), 'elicitation',"
+        " CAST(:c AS jsonb), CAST(:cm AS jsonb), 'select', CAST(:sm AS jsonb), :m, :via)"
+        " RETURNING id",
+        o=live.org, r=run, t=task, c=json.dumps({"body": "Which way?"}), cm=cmeta,
+        sm=json.dumps({"options": options, "allow_multiple": False}), m=MEMBER,
+        via=t.R8_VIA))
+
+
+def _snapshot(live, task: str, run: str | None = None) -> tuple[Any, ...]:
+    """The task, its timeline count, and the run with its activity count."""
+    with live.admin.begin() as c:
+        row = c.execute(text(
+            "SELECT status_id, agent_review_requested_at, agent_reviewer, updated_at,"
+            " archived_at FROM pm_tasks WHERE id = CAST(:t AS uuid)"), {"t": task}).one()
+        lines = c.execute(text("SELECT count(*) FROM pm_activities"
+                               " WHERE task_id = CAST(:t AS uuid)"), {"t": task}).scalar()
+        if run is None:
+            return tuple(row), lines, None, None
+        state = c.execute(text(
+            "SELECT status, last_activity_at, last_agent_activity_at, session_key, ended_at"
+            " FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"), {"r": run}).one()
+        acts = c.execute(text("SELECT count(*) FROM pm_agent_run_activities"
+                              " WHERE run_id = CAST(:r AS uuid)"), {"r": run}).scalar()
+    return tuple(row), lines, tuple(state), acts
+
+
+def _run_row(live, run: str) -> Any:
+    with live.admin.begin() as c:
+        return c.execute(text("SELECT * FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
+                         {"r": run}).one()
+
+
+def _prompts(live, run: str) -> list[Any]:
+    with live.admin.begin() as c:
+        return c.execute(text(
+            "SELECT content, in_reply_to, pm_activity_id FROM pm_agent_run_activities"
+            " WHERE run_id = CAST(:r AS uuid) AND type = 'prompt' ORDER BY seq"),
+            {"r": run}).fetchall()
+
+
+def _timeline(live, task: str, kind: str) -> list[Any]:
+    with live.admin.begin() as c:
+        return c.execute(text(
+            "SELECT body, meta, created_by FROM pm_activities WHERE task_id = CAST(:t AS uuid)"
+            " AND type = :k ORDER BY created_at, id"), {"t": task, "k": kind}).fetchall()
+
+
+def _bells(live, task: str) -> int:
+    with live.admin.begin() as c:
+        return int(c.execute(text("SELECT count(*) FROM pm_notifications"
+                                  " WHERE task_id = CAST(:t AS uuid)"), {"t": task}).scalar())
+
+
+def _assert_moved_no_wake(live, task: str, got: httpx.Response, code: str,
+                          run: str | None) -> None:
+    """A 200 that moved the task to Team's work lane, woke nothing, and kept
+    the comment on the task."""
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert (body["changes_requested"], body["woken"], body["wake_skipped"]) == (
+        True, False, code)
+    assert body["run_id"] == run and body["status_id"] == live.s.doing
+    row = _row(live, task)
+    assert str(row.status_id) == live.s.doing
+    assert row.agent_review_requested_at is None and row.agent_reviewer is None
+    assert body["version"] == row.updated_at.isoformat()
+    [comment] = _timeline(live, task, "comment")
+    assert (comment.body, comment.created_by) == (COMMENT, REVIEWER)
+    [line] = _timeline(live, task, "system")[-1:]
+    assert line.meta["agent_review"] == "changes_requested"
+    assert (line.meta["agent_run_id"], line.meta["woken"], line.meta["wake_skipped"]) == (
+        run, False, code)
+
+
+@pytest.fixture
+def runs_on(monkeypatch):
+    monkeypatch.setattr(get_settings(), "agent_runs_enabled", True)
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestTheRequestForChangesOnARealDatabase:
+    """The rows of G2 in order of precedence, the checks before them, and the
+    writes. Each refusal leaves the wait, the lane and the run as they were."""
+
+    pytestmark = _DB_GATE
+
+    # ── The body, the person and the authority (G4, G5) ──────────────────
+
+    async def test_a_bad_body_gets_422_before_any_read(self, live):
+        task = _plant_wait(live, "sw18b body")
+        before = _snapshot(live, task)
+        nowhere = str(uuid.uuid4())
+        for target in (task, nowhere):
+            for body in ({"decision": CHANGES}, {"decision": CHANGES, "comment": "  "},
+                         {"decision": CHANGES, "comment": "x" * 4_001},
+                         {"decision": "approve", "comment": COMMENT}):
+                sent = await _person(live, REVIEWER, "POST", APPROVE.format(task_id=target),
+                                     body=body)
+                assert sent.status_code == 422, (target, body, sent.text)
+        assert _snapshot(live, task) == before
+
+    async def test_only_the_reviewer_or_a_lead_asks_for_changes(self, live):
+        task = _plant_wait(live, "sw18b who")
+        before = _snapshot(live, task)
+        for who in (OTHER, MEMBER):
+            refused = await _changes(live, who, task)
+            assert refused.status_code == 403, refused.text
+        signed = await _send(live, "POST", APPROVE.format(task_id=task),
+                             body={"decision": CHANGES, "comment": COMMENT})
+        assert signed.status_code in (401, 403), signed.text
+        assert _snapshot(live, task) == before
+        # A lead of an ancestor decides too.
+        got = await _changes(live, LEAD, task)
+        assert got.status_code == 200, got.text
+
+    async def test_a_run_with_no_person_present_gets_403(self, live):
+        from acb_common.no_person import no_person_scope
+        from fastapi import HTTPException
+        from gateway.routes.projects import agent_review
+
+        payload = agent_review.AgentReviewIn(decision=CHANGES, comment=COMMENT)
+        user = SimpleNamespace(email=REVIEWER, agent=None)
+        with no_person_scope(), pytest.raises(HTTPException) as refused:
+            await agent_review.decide_agent_review(str(uuid.uuid4()), payload, user, None)
+        assert refused.value.status_code == 403
+        assert refused.value.detail["error"] == "no_person_present"
+
+    # ── The task and its lane ─────────────────────────────────────────────
+
+    async def test_with_the_runs_flag_off_the_task_moves_and_nothing_wakes(
+            self, live, monkeypatch):
+        """G2 row 1. The run store is dark, so the route reads no run."""
+        monkeypatch.setattr(get_settings(), "agent_runs_enabled", False)
+        task = _plant_wait(live, "sw18b runs off")
+        run = _plant_run(live, task, "in_progress")
+        seen = _snapshot(live, task, run)[2]
+        got = await _changes(live, REVIEWER, task)
+        _assert_moved_no_wake(live, task, got, "runs_off", None)
+        assert _snapshot(live, task, run)[2] == seen and _prompts(live, run) == []
+
+    async def test_with_no_work_lane_nothing_changes(self, live):
+        """No fall back to a To Do lane (G3)."""
+        p = _fresh_board(live, "sw18b no work lane", (
+            ("To do", "todo"), ("In review", "in_progress"), ("Done", "done")))
+        task = _plant_wait(live, "sw18b no work lane", project=p.id,
+                           status=p.lanes["In review"])
+        before = _snapshot(live, task)
+        refused = await _changes(live, LEAD, task)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["error"] == "no_work_lane"
+        assert "Ask a lead" in refused.json()["detail"]["message"]
+        assert _snapshot(live, task) == before
+
+    async def test_the_work_lane_is_never_a_review_lane(self, live):
+        """G3. "Code review" and "In review" come first in lane order, so the
+        task skips both and goes to "Doing". A "Preview" lane fails the
+        review rule of RA-3, so it is a work lane."""
+        p = _fresh_board(live, "sw18b review first", (
+            ("To do", "todo"), ("Code review", "in_progress"),
+            ("In review", "in_progress"), ("Doing", "in_progress"), ("Done", "done")))
+        task = _plant_wait(live, "sw18b review first", project=p.id, status=p.lanes["In review"])
+        got = await _changes(live, LEAD, task)
+        assert got.status_code == 200, got.text
+        assert got.json()["status_id"] == p.lanes["Doing"]
+        assert str(_row(live, task).status_id) == p.lanes["Doing"]
+        q = _fresh_board(live, "sw18b preview first", (
+            ("Preview", "in_progress"), ("In review", "in_progress"), ("Done", "done")))
+        task = _plant_wait(live, "sw18b preview first", project=q.id, status=q.lanes["In review"])
+        got = await _changes(live, LEAD, task)
+        assert got.status_code == 200, got.text
+        assert got.json()["status_id"] == q.lanes["Preview"]
+
+    async def test_a_closed_task_with_a_wait_gets_409(self, live, runs_on):
+        """A task in a done lane after a move across projects, and an
+        archived task, can each hold a wait. Neither goes back to work."""
+        done = _plant_wait(live, "sw18b done lane", status=live.s.done)
+        archived = _plant_wait(live, "sw18b archived")
+        live.seeder.one("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"
+                        " RETURNING id", t=archived)
+        for task in (done, archived):
+            run = _plant_run(live, task, "completed")
+            before = _snapshot(live, task, run)
+            refused = await _changes(live, REVIEWER, task)
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["detail"]["error"] == "task_closed"
+            assert _snapshot(live, task, run) == before
+
+    # ── G2, in order of precedence ───────────────────────────────────────
+
+    async def test_no_run_moves_the_task_and_wakes_nothing(self, live, runs_on):
+        task = _plant_wait(live, "sw18b no run")
+        got = await _changes(live, REVIEWER, task)
+        _assert_moved_no_wake(live, task, got, "no_run", None)
+        # A run that no agent wrote on, and that is not open, is no run either.
+        quiet = _plant_wait(live, "sw18b no agent run")
+        _plant_run(live, quiet, "completed", agent=False)
+        got = await _changes(live, REVIEWER, quiet)
+        _assert_moved_no_wake(live, quiet, got, "no_run", None)
+        assert _bells(live, quiet) == 0
+
+    async def test_a_gone_connection_moves_the_task_and_keeps_the_run(self, live, runs_on):
+        gone, _ = live.seeder.connection(scopes=w.WRITE_SCOPES)
+        live.seeder.one("UPDATE agent_connection SET revoked_at = now()"
+                        " WHERE id = CAST(:c AS uuid) RETURNING id", c=gone)
+        for status in ("in_progress", "created", "completed"):
+            task = _plant_wait(live, f"sw18b gone {status}")
+            run = _plant_run(live, task, status, connection=gone)
+            seen = _snapshot(live, task, run)[2:]
+            got = await _changes(live, REVIEWER, task)
+            _assert_moved_no_wake(live, task, got, "connection_gone", run)
+            assert _snapshot(live, task, run)[2:] == seen
+
+    async def test_a_queued_or_stopping_run_refuses(self, live, runs_on):
+        for status, code in (("created", "run_queued"), ("stopping", "run_stopping")):
+            task = _plant_wait(live, f"sw18b {status}")
+            run = _plant_run(live, task, status, agent=status != "created")
+            before = _snapshot(live, task, run)
+            refused = await _changes(live, REVIEWER, task)
+            assert refused.status_code == 409, refused.text
+            detail = refused.json()["detail"]
+            assert detail["error"] == code and "then ask again" in detail["message"]
+            assert _snapshot(live, task, run) == before
+
+    async def test_an_ended_run_moves_the_task_and_wakes_nothing(self, live, runs_on):
+        for status in ("released", "abandoned", "failed", "stopped"):
+            task = _plant_wait(live, f"sw18b ended {status}")
+            run = _plant_run(live, task, status)
+            seen = _snapshot(live, task, run)[2:]
+            got = await _changes(live, REVIEWER, task)
+            _assert_moved_no_wake(live, task, got, "run_ended", run)
+            assert _snapshot(live, task, run)[2:] == seen
+
+    async def test_the_comment_never_answers_an_open_question(self, live, runs_on):
+        """A plain open question on a run that takes a prompt: 409, no prompt
+        row, and the question stays open."""
+        from gateway.routes.projects import agent_runs
+
+        for status in ("completed", "awaiting", "in_progress"):
+            task = _plant_wait(live, f"sw18b question {status}")
+            run = _plant_run(live, task, status)
+            question = _plant_question(live, run, task)
+            before = _snapshot(live, task, run)
+            refused = await _changes(live, REVIEWER, task)
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["detail"]["error"] == "question_open"
+            assert _snapshot(live, task, run) == before and _prompts(live, run) == []
+            with live.admin.begin() as c:
+                still = c.execute(text(agent_runs._OPEN_ELICITATIONS_SQL),
+                                  {"ids": [run]}).fetchall()
+            assert [str(r.id) for r in still] == [question]
+
+    async def test_a_live_archive_request_on_a_waiting_run_refuses(self, live, runs_on):
+        task = _plant_wait(live, "sw18b archive pending")
+        run = _plant_run(live, task, "awaiting")
+        _plant_question(live, run, task, archive="live")
+        before = _snapshot(live, task, run)
+        refused = await _changes(live, REVIEWER, task)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["error"] == "archive_pending"
+        assert _snapshot(live, task, run) == before and _prompts(live, run) == []
+
+    async def test_a_completed_run_wakes_and_reads_answered(self, live, runs_on):
+        """Done-when 2: the prompt opens the run again, so it reads
+        ``needs_agent`` ``answered``, with no session key."""
+        task = _plant_wait(live, "sw18b wake completed")
+        run = _plant_run(live, task, "completed")
+        got = await _changes(live, REVIEWER, task)
+        assert got.status_code == 200, got.text
+        body = got.json()
+        assert (body["run_id"], body["woken"], body["wake_skipped"]) == (run, True, None)
+        assert body["status_id"] == live.s.doing
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.doing and row.agent_review_requested_at is None
+        state = _run_row(live, run)
+        assert state.status == "in_progress" and state.session_key is None
+        assert state.ended_at is None
+        [prompt] = _prompts(live, run)
+        assert prompt.content["body"].startswith(
+            "A reviewer asked for changes before this task is done.")
+        assert prompt.content["body"].endswith(f"The reviewer wrote:\n\n{COMMENT}")
+        assert prompt.content["review_changes"] is True and prompt.in_reply_to is None
+        read = await _person(live, MEMBER, "GET", f"/projects/agent-runs/{run}")
+        assert read.status_code == 200, read.text
+        assert read.json()["run"]["needs_agent"] == "answered"
+        # The timeline keeps the prompt as one comment, with no bell and no
+        # second task comment.
+        comments = _timeline(live, task, "comment")
+        assert len(comments) == 1 and comments[0].meta["agent_run_id"] == run
+        assert _bells(live, task) == 0
+        line = _timeline(live, task, "system")[-1]
+        assert (line.meta["agent_run_id"], line.meta["woken"], line.meta["wake_skipped"]) == (
+            run, True, None)
+
+    async def test_an_in_progress_run_wakes_and_keeps_its_key(self, live, runs_on):
+        task = _plant_wait(live, "sw18b wake in progress")
+        run = _plant_run(live, task, "in_progress", session=SESSION_A)
+        got = await _changes(live, REVIEWER, task)
+        assert got.status_code == 200 and got.json()["woken"] is True, got.text
+        state = _run_row(live, run)
+        assert (state.status, state.session_key) == ("in_progress", SESSION_A)
+        assert state.last_activity_at > state.last_agent_activity_at
+        assert len(_prompts(live, run)) == 1
+
+    async def test_an_archive_request_that_holds_no_wait_stays_unanswered(
+            self, live, runs_on):
+        """An archive request on an ``in_progress`` run, and an expired one on
+        an ``awaiting`` run: the prompt answers nothing, and the run wakes."""
+        for status, archive in (("in_progress", "live"), ("awaiting", "expired")):
+            task = _plant_wait(live, f"sw18b archive {status}")
+            run = _plant_run(live, task, status)
+            request = _plant_question(live, run, task, archive=archive)
+            got = await _changes(live, REVIEWER, task)
+            assert got.status_code == 200, got.text
+            assert (got.json()["woken"], got.json()["wake_skipped"]) == (True, None)
+            assert _run_row(live, run).status == "in_progress"
+            [prompt] = _prompts(live, run)
+            assert prompt.in_reply_to is None
+            from gateway.routes.projects import agent_runs
+            with live.admin.begin() as c:
+                still = c.execute(text(agent_runs._OPEN_ELICITATIONS_SQL),
+                                  {"ids": [run]}).fetchall()
+            assert [str(r.id) for r in still] == [request]
+
+    # ── Idempotency, If-Match and the release (G6) ──────────────────────
+
+    async def test_a_second_request_or_an_approve_after_it_gets_409(self, live, runs_on):
+        task = _plant_wait(live, "sw18b twice")
+        run = _plant_run(live, task, "completed")
+        first = await _changes(live, REVIEWER, task)
+        assert first.status_code == 200, first.text
+        after = _snapshot(live, task, run)
+        second = await _changes(live, REVIEWER, task)
+        assert second.status_code == 409 and second.json()["detail"] == "not_waiting"
+        approve = await _approve(live, REVIEWER, task)
+        assert approve.status_code == 409 and approve.json()["detail"] == "not_waiting"
+        assert _snapshot(live, task, run) == after
+
+    async def test_a_stale_if_match_gets_412(self, live, runs_on):
+        task = _plant_wait(live, "sw18b if match")
+        stale = _version(live, task)
+        live.seeder.one("UPDATE pm_tasks SET title = 'sw18b if match moved', updated_at ="
+                        " updated_at + interval '1 second' WHERE id = CAST(:t AS uuid)"
+                        " RETURNING id", t=task)
+        before = _snapshot(live, task)
+        refused = await _changes(live, REVIEWER, task, headers={"If-Match": stale})
+        assert refused.status_code == 412, refused.text
+        assert _snapshot(live, task) == before
+        fresh = await _changes(live, REVIEWER, task,
+                               headers={"If-Match": _version(live, task)})
+        assert fresh.status_code == 200, fresh.text
+
+    async def test_a_release_that_moves_the_task_ends_the_wait(self, live, runs_on):
+        """The agent claims a To do task, sets done (the review lane), then
+        releases with nothing started: the release moves the task back to
+        To do, the move ends the wait, and the request finds none."""
+        task = live.task(live.team, live.s.todo, "sw18b release")
+        claimed = await _mcp(live, "write", "claim_task", {
+            "task_id": task, "expected_version": _version(live, task)})
+        assert claimed["isError"] is False, claimed
+        run = claimed["structuredContent"]["agent_run_id"]
+        await _agent_done(live, task, live.s.done)
+        assert _row(live, task).agent_review_requested_at is not None
+        released = await _send(live, "POST", f"/projects/agent-runs/{run}/release", body={})
+        assert released.status_code == 200, released.text
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.todo and row.agent_review_requested_at is None
+        refused = await _changes(live, REVIEWER, task)
+        assert refused.status_code == 409 and refused.json()["detail"] == "not_waiting"
+
+    # ── The next session, and the next done (done-whens 3 and 4) ─────────
+
+    async def test_a_new_session_claims_the_woken_run_and_its_done_waits_again(
+            self, live, runs_on, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+        task = live.task(live.team, live.s.todo, "sw18b next session")
+        claimed = await _mcp_in(live, SESSION_A, "claim_task", {
+            "task_id": task, "expected_version": _version(live, task)})
+        assert claimed["isError"] is False, claimed
+        run = claimed["structuredContent"]["agent_run_id"]
+        assert _run_row(live, run).session_key == SESSION_A
+        done = await _mcp_in(live, SESSION_A, "set_task_status", {
+            "task_id": task, "status_id": live.s.done, "expected_version": _version(live, task)})
+        assert done["isError"] is False and done["structuredContent"]["status"]["id"] == (
+            live.s.review), done
+        finished = await _mcp_in(live, SESSION_A, "finish_agent_run",
+                                 {"run_id": run, "summary": "Done, see the PR.",
+                                  "idempotency_key": "sw18b-finish-a"})
+        assert finished["isError"] is False, finished
+        assert (_run_row(live, run).status, _run_row(live, run).session_key) == (
+            "completed", None)
+
+        got = await _changes(live, REVIEWER, task)
+        assert got.status_code == 200, got.text
+        assert (got.json()["run_id"], got.json()["woken"]) == (run, True)
+        assert _run_row(live, run).session_key is None
+
+        work = await _mcp_in(live, SESSION_B, "my_work", {})
+        assert work["isError"] is False, work
+        rows = [r for r in work["structuredContent"]["rows"] if r["task_id"] == task]
+        assert [r["reason"] for r in rows] == ["run_answered"], work["structuredContent"]
+        again = await _mcp_in(live, SESSION_B, "claim_task", {
+            "task_id": task, "expected_version": _version(live, task)})
+        assert again["isError"] is False, again
+        assert again["structuredContent"]["agent_run_id"] == run
+        assert _run_row(live, run).session_key == SESSION_B
+        assert str(_row(live, task).status_id) == live.s.doing
+
+        # Done-when 4: the next done of the agent lands in review, with a new wait.
+        redone = await _mcp_in(live, SESSION_B, "set_task_status", {
+            "task_id": task, "status_id": live.s.done, "expected_version": _version(live, task)})
+        assert redone["isError"] is False, redone
+        assert redone["structuredContent"]["status"]["id"] == live.s.review
+        row = _row(live, task)
+        assert row.agent_review_requested_at is not None and row.agent_reviewer == REVIEWER
+        approved = await _approve(live, REVIEWER, task)
+        assert approved.status_code == 200 and approved.json()["closed_run_id"] == run
+
+
+def _fresh_board(live, name: str, lanes: tuple[tuple[str, str], ...]) -> SimpleNamespace:
+    """A project in its own space with *lanes* (name, category) in this lane
+    order. LEAD leads the space, and REVIEWER, LEAD and OTHER may open it."""
+    seeder = live.seeder
+    project = seeder.project(name, in_space=True)
+    space = seeder.root(project)
+    for who in (REVIEWER, LEAD, OTHER):
+        _grant(seeder, space, who)
+    seeder.one("UPDATE pm_projects SET lead = :l WHERE id = CAST(:p AS uuid) RETURNING id",
+               l=LEAD, p=space)
+    return SimpleNamespace(id=project, lanes={
+        lane: seeder.status(project, lane, category, position)
+        for position, (lane, category) in enumerate(lanes)})
+
+
+async def _mcp_in(world, session: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """One ``tools/call`` in the MCP session *session* of the write connection
+    (SW-7): the edge signs its key into each gateway call."""
+    from acb_auth import agent_signing
+    from agent_edge import app as edge_app_module
+    from agent_edge import mcp
+
+    handle = agent_signing.mint_mcp_session_for(t.KEY, world.c["write"], session)
+
+    async def go() -> dict[str, Any]:
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+                base_url=w.ISSUER) as client:
+            r = await client.post("/mcp", content=json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments}}),
+                headers={"authorization": f"Bearer {world.tok['write']}",
+                         "content-type": "application/json",
+                         "mcp-protocol-version": "2025-11-25",
+                         mcp.SESSION_HEADER: handle})
+        assert r.status_code == 200, r.text
+        return r.json()["result"]
+    return await t._in_scope(world, go)
+
+
+async def _until_a_backend_waits_on_a_lock(live, request: asyncio.Task,
+                                           deadline_s: float = 60.0) -> None:
+    """Return once a backend of the test database waits on a lock: the
+    request blocks on the row that the test holds. No fixed sleep: it polls
+    ``pg_stat_activity`` and fails at the deadline, or when the request
+    ends first."""
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        if request.done():
+            raise AssertionError(f"the request never waited: {request.result().text}")
+        with live.admin.connect() as c:
+            waiting = c.execute(text(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                " AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()")).scalar()
+        if waiting:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("no backend waited on a lock before the deadline")
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestTheRequestForChangesRaces:
+    """The lock and the order of the read of G1, against a writer that
+    commits while the request waits (verifier P2, 2026-12-01)."""
+
+    pytestmark = _DB_GATE
+
+    async def test_a_question_that_commits_while_the_request_waits_refuses(
+            self, live, runs_on):
+        """The test holds the run row. The request blocks on the lock of
+        ``lock_review_run``. The holder writes a plain question, sets the run
+        ``awaiting`` and commits. The request then reads the run after the
+        lock, so it answers 409 ``question_open`` and writes no prompt."""
+        task = _plant_wait(live, "sw18b race question")
+        run = _plant_run(live, task, "in_progress")
+        seen = _row(live, task).agent_review_requested_at
+        holder = live.admin.connect()
+        held = holder.begin()
+        try:
+            holder.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": live.org})
+            holder.execute(text("SELECT id FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                                " FOR UPDATE"), {"r": run})
+            request = asyncio.create_task(_changes(live, REVIEWER, task))
+            await _until_a_backend_waits_on_a_lock(live, request)
+            holder.execute(text(
+                "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type,"
+                " content, signal, signal_metadata, actor, actor_via) VALUES"
+                " (CAST(:o AS uuid), CAST(:r AS uuid), CAST(:t AS uuid), 'elicitation',"
+                " CAST(:c AS jsonb), 'select', CAST(:sm AS jsonb), :m, :via)"),
+                {"o": live.org, "r": run, "t": task, "c": json.dumps({"body": "Which way?"}),
+                 "sm": json.dumps({"options": [{"id": "a", "label": "A"}],
+                                   "allow_multiple": False}),
+                 "m": MEMBER, "via": t.R8_VIA})
+            holder.execute(text("UPDATE pm_agent_runs SET status = 'awaiting'"
+                                " WHERE id = CAST(:r AS uuid)"), {"r": run})
+            held.commit()
+            refused = await asyncio.wait_for(request, 60)
+        finally:
+            if held.is_active:
+                held.rollback()
+            holder.close()
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["error"] == "question_open"
+        assert _prompts(live, run) == []
+        assert _run_row(live, run).status == "awaiting"
+        row = _row(live, task)
+        assert row.agent_review_requested_at == seen and str(row.status_id) == live.s.review
+
+    async def test_an_archive_that_commits_while_the_claim_waits_refuses(
+            self, live, runs_on):
+        """The test archives the task in an open transaction. The first
+        closed check reads the task as open, and the claim of the wait blocks
+        on the row. The archive commits, so the check after the claim reads
+        it: 409 ``task_closed``, and the wait stays."""
+        task = _plant_wait(live, "sw18b race archive")
+        seen = _row(live, task).agent_review_requested_at
+        holder = live.admin.connect()
+        held = holder.begin()
+        try:
+            holder.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": live.org})
+            holder.execute(text("UPDATE pm_tasks SET archived_at = now()"
+                                " WHERE id = CAST(:t AS uuid)"), {"t": task})
+            request = asyncio.create_task(_changes(live, REVIEWER, task))
+            await _until_a_backend_waits_on_a_lock(live, request)
+            held.commit()
+            refused = await asyncio.wait_for(request, 60)
+        finally:
+            if held.is_active:
+                held.rollback()
+            holder.close()
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["error"] == "task_closed"
+        row = _row(live, task)
+        assert row.archived_at is not None and str(row.status_id) == live.s.review
+        assert row.agent_review_requested_at == seen and row.agent_reviewer == REVIEWER
+        assert _timeline(live, task, "comment") == []
+
+    async def test_the_open_run_wins_over_a_newer_ended_run(self, live, runs_on):
+        """G1 rule 1 before rule 2: an older open run wins over a newer run
+        that an agent wrote on and that has ended."""
+        task = _plant_wait(live, "sw18b open run first")
+        open_run = _plant_run(live, task, "in_progress")
+        ended = _plant_run(live, task, "released")
+        live.seeder.one("UPDATE pm_agent_runs SET created_at = now() - interval '1 hour'"
+                        " WHERE id = CAST(:r AS uuid) RETURNING id", r=open_run)
+        got = await _changes(live, REVIEWER, task)
+        assert got.status_code == 200, got.text
+        body = got.json()
+        assert (body["run_id"], body["woken"], body["wake_skipped"]) == (open_run, True, None)
+        assert len(_prompts(live, open_run)) == 1 and _prompts(live, ended) == []

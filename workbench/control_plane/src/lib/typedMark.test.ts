@@ -126,9 +126,13 @@ describe("each send path of the chat", () => {
   it("a pill, a choice, a feed starter and a card action go through handleChoice, with no mark", () => {
     const choice = chat.match(/const handleChoice = useCallback\(\s*\(choice: string\) => \{([^}]*)\}/);
     expect(choice?.[1].trim()).toBe("submitText(choice, HOLD_WORDS);");
-    // The feed starters, the starter pills under the day's brief (WS-62
-    // CF-4b) and the "Follow up" pills.
-    expect(chat.match(/onPick=\{handleChoice\}/g)).toHaveLength(3);
+    // The feed starters and the starter pills under the day's brief (WS-62 CF-4b).
+    // Task 4419 removed the "Follow up" pills, so two remain.
+    expect(chat.match(/onPick=\{handleChoice\}/g)).toHaveLength(2);
+    // Task 4419: the gray suggestion is filled text. Tab and its chip go through
+    // `suggestToComposer`, which marks the box as filled, and send nothing.
+    expect(chat).toMatch(/suggestToComposer\(ghost\.text\)/);
+    expect(chat).toMatch(/const suggestToComposer = useCallback\(\(text: string\) => \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, false\)/);
     // The choices and the card actions in a bubble (`MessageBubble.renderGenUi`).
     expect(chat).toMatch(/onChoice=\{handleChoice\}/);
     const bubble = read("components/MessageBubble.tsx");

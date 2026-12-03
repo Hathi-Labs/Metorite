@@ -42,6 +42,7 @@ import {
   workspaceFileUrl,
   type ArtifactKind,
 } from "@/lib/artifactKind";
+import { productName } from "@/lib/brand";
 
 /** PDFs and Word docs have no renderer here — offer the download instead. */
 const UNDISPLAYABLE = new Set<ArtifactKind>(["pdf", "docx", "binary"]);
@@ -268,7 +269,7 @@ export default function DocumentPane({ sessionId, path, name, live }: DocumentPa
         <a
           href={fileUrl}
           download={name}
-          className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 transition"
+          className="flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary-hover transition"
         >
           <Icon name="Download" size={13} /> Download {name}
         </a>
@@ -308,7 +309,7 @@ export default function DocumentPane({ sessionId, path, name, live }: DocumentPa
     ) : (
       <div className="flex-1 overflow-auto">
         <p role="note" className="border-b border-border/60 bg-card/40 px-3 py-1.5 text-[11px] text-muted-foreground">
-          {live ? "The report is still being written. It shows here when it is whole." : "This file is not a report Metorite can draw. It shows as text."}
+          {live ? "The report is still being written. It shows here when it is whole." : `This file is not a report ${productName()} can draw. It shows as text.`}
         </p>
         <pre className="whitespace-pre-wrap break-words p-3 font-mono text-[13px] leading-relaxed text-foreground">
           {content}

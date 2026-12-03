@@ -12,9 +12,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { addCell, moveCell, moveCellToTab, setCellSpan } from "@/lib/studio/pageLayout";
-import { BROKEN_NOTE, CELL_CAP_NOTE, TAB_CAP_NOTE, TAB_NAME_HINT, USE_TABS_HINT, applyFrame, layoutView, viewChoices } from "@/lib/studio/pagesTabModel";
+import { BROKEN_NOTE, CELL_CAP_NOTE, SECTIONS_COLS_NOTE, SECTIONS_NOTE, TAB_CAP_NOTE, TAB_NAME_HINT, USE_TABS_HINT, applyFrame, layoutView, viewChoices } from "@/lib/studio/pagesTabModel";
 import { COUNT_WHY, LAST_CELL_WHY, addTab, layoutAct, removeCellGuarded, removeTab } from "@/lib/studio/tabEdit";
 import CellsEditor from "./CellsEditor";
+import PagesTab from "./PagesTab";
 
 type M = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const base = (pages: unknown[], nav?: unknown[]): M => ({
@@ -174,6 +175,33 @@ describe("CellsEditor markup", () => {
   });
 });
 
+describe("a page with sections (STU-AF7b)", () => {
+  const sections = [{ id: "open", title: "Open", cells: [{ view: "orders" }] }];
+  it("draws one sentence that names sections, and no layout picker, on a page that mixes sections", () => {
+    // A page of sections alone opens the sections editor (STU-AF7e, `SectionsEditor.test.tsx`).
+    expect(draw(base([{ id: "home", sections }]))).not.toContain(SECTIONS_NOTE);
+    for (const page of [
+      { id: "home", sections, layout: "list_detail", regions: { list: ["orders"] } },
+      { id: "home", sections, cells: [{ view: "form" }] },
+    ]) {
+      const html = draw(base([page]));
+      expect(html).toContain(SECTIONS_NOTE);
+      expect(html).not.toContain(BROKEN_NOTE);
+      expect(html).not.toContain("Layout preset of the home page");
+      expect(html).not.toContain("Add cell");
+    }
+    expect(SECTIONS_NOTE).toBe("This page uses sections, so you cannot change its layout here. Change it in the Code tab.");
+  });
+  it("turns the Columns picker off and says why, on that page only", () => {
+    const m = base([{ id: "home", sections }, { id: "plain", cells: [{ view: "form" }] }]);
+    const html = renderToStaticMarkup(createElement(PagesTab, { manifest: m, onChange: () => undefined, locked: false }));
+    expect(off(html, "Columns of the home page")).toBe(true);
+    expect(tagOf(html, "Columns of the home page")).toContain('aria-describedby="pages-tab-home-cols-why"');
+    expect(off(html, "Columns of the plain page")).toBe(false);
+    expect(html.split(SECTIONS_COLS_NOTE)).toHaveLength(2);
+  });
+});
+
 describe("the acts of the editor", () => {
   it("Use tabs on a flat page moves the cells into the first tab", () => {
     const next = run(flat, (m) => addTab(m, "home", "Overview")) as M;
@@ -209,6 +237,29 @@ describe("the acts of the editor", () => {
   it("refuses a counted removal with nothing sent", () => {
     expect(run(counted, (x) => removeCellGuarded(x, "home", { tabId: null, index: 0 }))).toBeNull();
     expect(run(counted, (x) => removeCellGuarded(x, "home", { tabId: null, index: 1 }))).not.toBeNull();
+  });
+});
+
+describe("the preset editor (STU-LY-8b)", () => {
+  const presetPage = base([{ id: "home", layout: "list_detail", regions: { list: ["orders"] } }]);
+  it("draws the picker, the note and a row for each region, not the broken note", () => {
+    const html = draw(presetPage);
+    expect(html).not.toContain(BROKEN_NOTE);
+    expect(html).toContain('data-preset="list_detail"');
+    expect(html).toContain("This page uses a preset layout.");
+    expect(html).toContain('aria-label="Layout preset of the home page"');
+    expect(html).toContain('data-region="list"');
+    expect(html).toContain('data-region="detail"');
+    expect(html).toContain("Add a detail view. The detail region needs one.");
+  });
+  it("offers the free grid and the presets on a grid page too", () => {
+    expect(draw(flat)).toContain('aria-label="Layout preset of the home page"');
+  });
+  it("disables Remove for the only view of a required region, and all controls when locked", () => {
+    const html = draw(presetPage);
+    expect(tagOf(html, "Remove Order list from the list region")).toContain("disabled");
+    const locked = draw(presetPage, { locked: true });
+    expect(tagOf(locked, "Layout preset of the home page")).toContain("disabled");
   });
 });
 

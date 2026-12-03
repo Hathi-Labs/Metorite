@@ -76,6 +76,7 @@
 import { PROJECT_STATES, PROJECT_STATE_ORDER } from "@/lib/statusAccent";
 
 import type { ProjectRow } from "./api";
+import { GITHUB_REPO_LABEL, takesRepo } from "./githubRepo";
 import {
   type ChildOption,
   hasRunState,
@@ -83,6 +84,9 @@ import {
   type NodeLevel,
   ownState,
 } from "./tree";
+
+/** WS-39 SP-3a — the one label of the work-style picker, on every door. */
+export const WORK_STYLE_LABEL = "How this team works";
 
 /**
  * One menu entry, in terms with no React in them.
@@ -161,6 +165,12 @@ export interface ProjectMenuHandlers {
    * this row. Its presence adds the "New from template…" create option.
    */
   onNewFromTemplate?: (parent: ProjectRow) => void;
+  /**
+   * WS-SF SF-7a (task 4380). Open "GitHub repository" for this project. The
+   * page passes it only while the read of the link answers, so a dark org has
+   * no entry. Offered on a company project and a subproject only.
+   */
+  onGitHubRepo?: (project: ProjectRow) => void;
 }
 
 /**
@@ -215,6 +225,12 @@ export interface ProjectMenuUi {
   onManageStatuses?: () => void;
   onManageTags?: () => void;
   onManageLifecycle?: () => void;
+  /**
+   * WS-39 SP-3a — "How this team works", the work-style picker
+   * (`WorkStyleDialog`). Offered on EVERY level: the style sits on any node,
+   * set by hand, with no inheritance (`project_management_app.md` §13.1).
+   */
+  onWorkStyle?: () => void;
 }
 
 /**
@@ -415,6 +431,25 @@ export function projectMenuItems(
         label: "Lifecycle policy",
         icon: "History",
         onSelect: ui.onManageLifecycle,
+      });
+    }
+    if (ui.onWorkStyle) {
+      scoped.push({
+        kind: "item",
+        label: WORK_STYLE_LABEL,
+        icon: "Workflow",
+        onSelect: ui.onWorkStyle,
+      });
+    }
+    // SF-7a: a space, a folder and a personal project take no repository. An
+    // archived project keeps the entry, because its link can still be cleared.
+    if (handlers.onGitHubRepo && takesRepo(level, project)) {
+      const onRepo = handlers.onGitHubRepo;
+      scoped.push({
+        kind: "item",
+        label: GITHUB_REPO_LABEL,
+        icon: "GitBranch",
+        onSelect: () => onRepo(project),
       });
     }
     if (scoped.length > 0) groups.push(scoped);

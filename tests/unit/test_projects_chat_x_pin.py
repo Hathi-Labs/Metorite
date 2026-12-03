@@ -8,7 +8,7 @@ routes that stay class X are a short, named list, and each has a reason.
 does not carry. This file refuses a route that moves to class X (or leaves it)
 without somebody editing this list.
 
-Two dicts hold the whole class X set, keyed ``"METHOD path"``:
+Three dicts hold the whole class X set, keyed ``"METHOD path"``:
 
 * :data:`STAYS_X` is where OP-6 ends. These routes are client plumbing, a
   second door to a read the chat has, another app's feature, or a door for
@@ -16,9 +16,11 @@ Two dicts hold the whole class X set, keyed ``"METHOD path"``:
 * :data:`PENDING_OP6` is the work that later slices of OP-6 still owe, each
   with the slice id. Every slice that ships deletes its lines here. The last
   slice leaves the dict empty, and then the pin is exactly :data:`STAYS_X`.
+* :data:`PENDING_TOOL` holds the routes of another workstream that ship
+  before their chat tools, each with the slice that adds the tools.
 
 R7 fence: the test fails on a route in the manifest that no dict names, on a
-route a dict names that is no longer class X, and on a route in both dicts.
+route a dict names that is no longer class X, and on a route in two dicts.
 Mutation: set one ``Route(..., "X")`` row to class B in ``manifest.py`` and
 the first test fails. Add a new class X row and the first test fails.
 """
@@ -44,10 +46,13 @@ GROUPS = frozenset({
     "admin-count",    # the count shown before an admin deletes a shared entry
     "mcp-door",       # a door for an outside agent only
     "card-answer",    # the answer to an agent request, given on the task card only
+    "map-dock",       # a member act in the dock of the Agents map, until its chat tool exists
+    "map-read",       # a read of figures that only the Agents map draws
 })
 
 #: Where OP-6 ends. 28 routes, WS-64 OP-11 adds the My tasks Overview,
-#: SW-39 adds the two child-run routes, and SW-27a adds the reserve route.
+#: SW-39 adds the two child-run routes, SW-27a adds the reserve route, and
+#: SW-62 item 4 adds the release of a session.
 STAYS_X: dict[str, str] = {
     # client plumbing, or a second door to a read the chat has
     "GET /projects/nodes": "plumbing",
@@ -61,6 +66,11 @@ STAYS_X: dict[str, str] = {
     "GET /projects/attachments/{attachment_id}/{filename}": "plumbing",
     # WS-64 OP-11: the Overview counts. my_work and list_tasks read the set.
     "GET /projects/my/summary": "plumbing",
+    # DOC-6 (task 4144): the Excel file of a task query. make_document
+    # (format spreadsheet) calls it as the member. list_tasks reads the set.
+    "GET /projects/export/workbook.xlsx": "plumbing",
+    # Task 4139: the Excel twin of the CSV export, for the Export menu.
+    "GET /projects/export/tasks.xlsx": "plumbing",
     # the import wizard needs the review grid
     "POST /projects/import/runs": "import",
     "GET /projects/import/runs": "import",
@@ -89,6 +99,12 @@ STAYS_X: dict[str, str] = {
     # `report_subagent` over the POST, and the chat still never reaches it.
     "GET /projects/agent-runs/{run_id}/children": "mcp-door",
     "POST /projects/agent-runs/{run_id}/children": "mcp-door",
+    # SW-116 (task 4206): a job of a run is a child run with a job kind. Only
+    # a signed agent reports one, through the edge tool `report_job`.
+    "POST /projects/agent-runs/{run_id}/jobs": "mcp-door",
+    # SW-108b-1 (task 4152): the dispatch record of an orchestrator. Only a
+    # signed agent records one, through the edge tool `dispatch_task`.
+    "POST /projects/agent-runs/{run_id}/dispatches": "mcp-door",
     # SW-27a (task 861): an agent reserves a number through the MCP tool
     # reserve_number (SW-27b, task 3893). The chat has no need to.
     "POST /projects/nodes/{project_id}/sequences/{name}/reserve": "mcp-door",
@@ -96,6 +112,13 @@ STAYS_X: dict[str, str] = {
     "POST /projects/reservations/{reservation_id}/mark": "mcp-door",
     # WS-64 OP-6e, D-OP-13 and EA3-40: only the run's member answers, on the card
     "POST /projects/agent-runs/{run_id}/archive-approval": "card-answer",
+    # SW-62 item 4 (task 4137): the release of the open runs of one session of
+    # the Agents map. A member acts in the map dock. SW-62 item 5 builds the
+    # chat tool and then moves the route out of class X.
+    "POST /projects/agents/sessions/{node_id}/release": "map-dock",
+    # WS-SF SF-9 (task 4317): the stage entry times of a scope. Only the flow
+    # figures of the Agents map read them (AMR-14).
+    "GET /projects/analytics/stage-times": "map-read",
 }
 
 #: Routes that later slices of OP-6 move out of class X. Each value is the slice.
@@ -109,17 +132,30 @@ PENDING_OP6: dict[str, str] = {}
 PENDING_TOOL: dict[str, str] = {
     # Empty since SP-12 (task 2295): the plan route of PJP-6a got its chat
     # tool, get_plan, and is class A.
+    # PKG-14a (task 1252) built the dark door of the extension values.
+    "GET /projects/tasks/{task_id}/package-fields": "PKG-14b",
+    "PUT /projects/tasks/{task_id}/package-fields/{install_id}/{field_key}": "PKG-14b",
+    # WS-MDC CC-5a ships the focus-session log, and CC-10 adds its tools
+    # (``my_day_command_centre.md`` §9.3). CC-10 deletes these lines.
+    "POST /projects/my/focus-sessions": "CC-10",
+    "PATCH /projects/my/focus-sessions/{session_id}": "CC-10",
+    "GET /projects/my/focus-sessions": "CC-10",
+    # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
+    # route is class A and its line left this dict.
 }
 
 #: The slices that may own a pending route. OP-6e (agent runs) owns no route.
 SLICES: frozenset[str] = frozenset()
+
+#: The slices that may own a route of :data:`PENDING_TOOL`.
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10"})
 
 
 def _class_x() -> dict[str, str]:
     return {f"{r.method} {r.path}": r.reason for r in m.MANIFEST if r.cls == "X"}
 
 
-def test_the_class_x_routes_are_exactly_the_two_lists() -> None:
+def test_the_class_x_routes_are_exactly_the_pinned_lists() -> None:
     now = set(_class_x())
     pinned = set(STAYS_X) | set(PENDING_OP6) | set(PENDING_TOOL)
     assert now - pinned == set(), (
@@ -135,8 +171,13 @@ def test_the_class_x_routes_are_exactly_the_two_lists() -> None:
 def test_no_route_is_in_both_lists_and_every_value_is_known() -> None:
     assert set(STAYS_X) & set(PENDING_OP6) == set()
     assert set(STAYS_X) & set(PENDING_TOOL) == set()
+    assert set(PENDING_OP6) & set(PENDING_TOOL) == set()
     assert set(STAYS_X.values()) <= GROUPS
     assert set(PENDING_OP6.values()) <= SLICES
+    assert set(PENDING_TOOL.values()) <= TOOL_SLICES
+    # A pending route names its slice in its manifest reason.
+    for key, slice_id in PENDING_TOOL.items():
+        assert slice_id in _class_x()[key], (key, _class_x()[key])
     # Every group is used, so a group nobody needs leaves the list.
     assert set(STAYS_X.values()) == GROUPS
 
@@ -149,11 +190,24 @@ def test_the_counts_the_spec_states() -> None:
     3865 moved the task lanes read to class A, for the chat's status lookup: 28.
     SW-39 added the two child-run routes of an agent: 30. SW-27a (task 861)
     added the sequence reserve door, for an agent: 31. SW-27c1 (task 3938)
-    added the mark door, for an agent: 32."""
-    assert len(STAYS_X) == 32
+    added the mark door, for an agent: 32. The two PKG-14a routes wait for a
+    chat tool (PKG-14b): 32 + 2 = 34. WS-MDC CC-5a added three routes that
+    wait for the tools of CC-10: 37. SW-116 (task 4206) added the job route
+    of an agent: 38. DOC-6 (task 4144) added the Excel file of a task query,
+    a second door to a read the chat has: 39. Task 4139 added the Excel twin
+    of the tasks CSV for the Export menu: 35 stay, and 40 in all. SW-62 item 4
+    (task 4137) added the release of a session of the Agents map, a member
+    act in the map dock until SW-62 item 5 gives the chat a tool: 36 stay, and
+    41 in all. WS-SF SF-9 (task 4317) added the stage times read of the Agents
+    map: 37 stay, and 42 in all. SW-108b-1 (task 4152) added the dispatch
+    record of an agent: 38 stay, and 43 in all. SF-4d (task 4649) added the verdict read of the Triage rail, which
+    waited for the tool of SF-5b: 38 stay, and 44 in all. SF-5b (task 4385)
+    built that tool, triage_verdict, and the route left class X: 38 stay, and
+    43 in all."""
+    assert len(STAYS_X) == 38
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 0
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 32
+    assert len(PENDING_TOOL) == 5
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 43
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

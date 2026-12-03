@@ -173,7 +173,8 @@ ROUTES = [("POST", _BASE), ("GET", "/studio/skill-shares?state=pending"),
 # ── 1. The switch ──────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(("method", "url"), ROUTES)
+@pytest.mark.parametrize(("method", "url"), ROUTES,
+                         ids=[f"{m}-{u.replace(SID, 'sid')}" for m, u in ROUTES])
 def test_the_switch_off_is_404_and_opens_no_session(
     world: _World, monkeypatch: pytest.MonkeyPatch, method: str, url: str,
 ) -> None:
@@ -359,7 +360,8 @@ def test_the_unshare_passes_the_check_of_the_right_to_the_store(
 
 @pytest.mark.parametrize(("method", "url"), [("POST", f"{_BASE}/approve"),
                                              ("POST", f"{_BASE}/reject"),
-                                             ("DELETE", f"/studio/skills/{SID}/share")])
+                                             ("DELETE", f"/studio/skills/{SID}/share")],
+                         ids=["approve", "reject", "unshare"])
 def test_a_refusal_of_the_store_is_403(world: _World, method: str, url: str) -> None:
     world.raise_ = store.ShareRefused(store.SELF_SHARE)
     r = _client(PUBLISHER).request(method, url)
@@ -369,7 +371,8 @@ def test_a_refusal_of_the_store_is_403(world: _World, method: str, url: str) -> 
 
 @pytest.mark.parametrize(("method", "url"), [("POST", f"{_BASE}/approve"),
                                              ("POST", f"{_BASE}/reject"),
-                                             ("DELETE", f"/studio/skills/{SID}/share")])
+                                             ("DELETE", f"/studio/skills/{SID}/share")],
+                         ids=["approve", "reject", "unshare"])
 def test_no_such_ask_is_404(world: _World, method: str, url: str) -> None:
     world.found = False
     r = _client(PUBLISHER, ADA).request(method, url)

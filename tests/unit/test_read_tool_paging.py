@@ -246,8 +246,6 @@ ALLOWED: dict[str, str] = {
     'packages/acb_skills/acb_skills/web_tools.py::_jina_read::body[:MAX_MARKDOWN_BYTES]':
         "Bytes of one web page, not rows: four bytes for each character of MAX_CHARS, so "
         "the text still fills the ceiling, and frame_page marks the cut (WEB-1 repair 2).",
-    'apps/agents/agent-email-assistant/agents.py::_inbox_card_parts::rows[:_CARD_MESSAGE_LINES]':
-        "A confirm card's message lines (#1019). It ends with '+N more', and the act takes every message.",
     'apps/agents/agent-email-assistant/agents.py::_card_name::\' \'.join(\'\'.join((ch for ch in text if ch not in \'"\\\'`()[]{}\')).split())[:80]':
         'Text: one string with its whitespace collapsed, then cut. A join of words, not of rows.',
     "apps/agents/agent-email-assistant/agents.py::_card_text::' '.join(kept.split())[:limit]":
@@ -296,6 +294,10 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/studio_tools.py::_delete_rows::tables[:MAX_DELETE_CARD_TABLES]":
         "No row is lost: the delete card names ten tables, counts the other tables in 'and N more "
         "tables', and the totals row counts every table. The delete takes every table (STU-A5c-2).",
+    "packages/acb_skills/acb_skills/studio_tools.py::_describe_pieces::rows[:MAX_PIECE_CANDIDATES]":
+        "a ranked top-10 search: the model narrows the need to see other pieces",
+    "packages/acb_skills/acb_skills/studio_tools.py::pieces_card_lines::lines[:MAX_PIECE_CARD_LINES]":
+        "the card ends with 'And N more pieces.', and the plan holds every piece",
     "packages/acb_skills/acb_skills/studio_tools.py::_frame_lines::names[:MAX_OUTLINE_PAGES_SHOWN]":
         "No page is lost: the Pages line of the outline names four pages, says 'and N more', and "
         "gives the total in the same line. The manifest keeps every page (STU-AF-8a).",
@@ -308,6 +310,20 @@ ALLOWED: dict[str, str] = {
         "No person is lost: the note of an edited card names at most ten people and says 'and N more'. The write already took every person (EAC-1b).",
     "apps/skills/skill-projects/skill_projects/writes.py::_note_item::flat[:_NOTE_ITEM_MAX - 1]":
         "The member's words, cut as one string. It is not a list of rows (EAC-1b).",
+    "apps/agents/agent-email-assistant/agents.py::_capped_lines::lines[:cap]":
+        "No row is lost in silence: a cut list of card lines ends with '+N more' (task 3977).",
+    "apps/agents/agent-email-assistant/agents.py::_pick_drafts::plan.ordered[:rule.MAX_DRAFTS]":
+        "The card says 'The card lists N of M matching drafts'. A draft that it does not "
+        "list has no tick, so it stays in Drafts (task 3977).",
+    "apps/skills/skill-my-tasks/skill_my_tasks/core.py::_reply_rows::to[:MAIL_RECIPIENTS_SHOWN]":
+        "No recipient is lost in silence: the reply card names three addresses, gives the "
+        "count of all, and says 'and N more'. The write takes no recipient (task 4015).",
+    "packages/acb_skills/acb_skills/chat_thread_tools.py::edit_chat::' '.join(str(name or '').split())[:TITLE_MAX]":
+        "One string, not rows: the new name of a chat, cut to 120 characters as the dock "
+        "cuts it (SESSION_TITLE_MAX). No row is behind the cut (PAR-11).",
+    "packages/acb_skills/acb_skills/guidance_tools.py::_one_line::text[:cap - 1]":
+        "One string, not rows: the name of a scope or a writer on a card or in a read, "
+        "cut to NAME_MAX with an ellipsis. No row is behind the cut (SW-31c).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -339,7 +355,16 @@ ALLOWED: dict[str, str] = {
 #: HRD-10d-4 added one: the refused copy names 12 changed lines and says 'and N more lines' (92).
 #: EAC-1b added two: the note of an edited card names ten people and says 'and N more',
 #: and cuts one text of the member to 120 characters (94).
-ALLOWED_CEILING = 94
+#: Task 3977 added two: the shared cut of card lines ends with '+N more', and the
+#: draft pick card counts the drafts that it does not list (96). PAR-11 part a
+#: added one: the new name of a chat, cut as the dock cuts it. The real count
+#: of ALLOWED was then 96.
+#: Task 4015 added one: the reply card names three recipient addresses and
+#: counts the rest.
+#: Task 4791 added two: the ranked top-10 piece search, and the Pieces section
+#: of the plan card, which counts the pieces that it does not list (99).
+#: SW-31c added one: the name of a scope on a guidance card, cut as one string (100).
+ALLOWED_CEILING = 100
 
 
 def _stringy(node: ast.AST) -> bool:
@@ -1218,6 +1243,73 @@ def _timeline_route(emails: int, notes: int):
         return {"entries": [e.model_dump() for e in page], "has_more": more}
 
     return answer
+
+
+def test_crm_field_map_pages_its_fields(monkeypatch, crm_agent) -> None:
+    """Task 3953: 70 fields, 30 a page. The last page holds 61 to 70, and the
+    columns show on each page."""
+    fields = [{"key": f"cf_{k:02d}", "label": f"Field {k:02d}", "type": "text",
+               "targets": ["next_step"]} for k in range(70)]
+    body = {"fields": fields, "rules": [], "targets": [
+        {"column": "next_step", "column_type": "text", "kind": "free", "open": True}]}
+    seen = _gw(monkeypatch, crm_agent, lambda p, q: body)
+    first = asyncio.run(crm_agent.crm_field_map("deals"))
+    assert "«Field 29»" in first and "«Field 30»" not in first
+    assert "Showing 1-30 of 70. Call again with offset=30 for the rest." in first
+    last = asyncio.run(crm_agent.crm_field_map("deals", offset=60))
+    assert "«Field 69»" in last and "«Field 59»" not in last
+    assert "Showing 61-70 of 70. This is the last page." in last
+    assert "«next_step» («text») · free · open" in last
+    assert seen[0] == ("/crm/field-rules", {"entity": "deals"})
+
+
+def test_crm_mapping_plans_page_the_versions_and_the_items(monkeypatch, crm_agent) -> None:
+    """Task 3953: 70 versions, 30 a page, and 70 rules of one version."""
+    versions = [{"version": 70 - k, "state": "superseded", "rule_count": 1,
+                 "created_by": "a@x.io"} for k in range(70)]
+    rules = [{"kind": "field", "entity": "deal", "field_api_name": f"cf_{k:02d}",
+              "target_column": "next_step"} for k in range(70)]
+
+    def answer(path, q):
+        if path == "/crm/mapping/plans":
+            return {"approved": 70, "versions": versions}
+        return {"version": 70, "state": "approved", "rules": rules}
+
+    _gw(monkeypatch, crm_agent, answer)
+    first = asyncio.run(crm_agent.crm_list_mapping_plans())
+    assert "has 70 versions" in first and "• version 41 ·" in first
+    assert "• version 40 ·" not in first
+    assert "Showing 1-30 of 70. Call again with offset=30 for the rest." in first
+    assert "• version 1 ·" in asyncio.run(crm_agent.crm_list_mapping_plans(offset=60))
+    one = asyncio.run(crm_agent.crm_list_mapping_plans(version=70, offset=30))
+    assert "«cf_30»" in one and "«cf_29»" not in one and "«cf_60»" not in one
+    assert "Showing 31-60 of 70. Call again with offset=60 for the rest." in one
+
+
+def test_crm_questions_page_the_questions(monkeypatch, crm_agent) -> None:
+    """Task 3955: 25 open questions, 10 a page. The route reads up to 200."""
+    shown = [{"id": f"purpose:M{k:02d}", "kind": "purpose", "label": f"Module {k:02d}",
+              "reason": "open", "records": 1, "why": "w", "choices": []} for k in range(25)]
+    seen = _gw(monkeypatch, crm_agent,
+               lambda p, q: {"open": 25, "more": 0, "shown": shown, "plan": 3})
+    first = asyncio.run(crm_agent.crm_list_questions())
+    assert "«Module 09»" in first and "«Module 10»" not in first
+    assert "Showing 1-10 of 25. Call again with offset=10 for the rest." in first
+    last = asyncio.run(crm_agent.crm_list_questions(offset=20))
+    assert "«Module 24»" in last and "«Module 19»" not in last
+    assert "Showing 21-25 of 25. This is the last page." in last
+    assert seen[0] == ("/crm/questions", {"limit": 200})
+
+
+def test_crm_my_question_picks_page_the_picks(monkeypatch, crm_agent) -> None:
+    """Task 3955: 15 picks of the member, 10 a page."""
+    picks = [{"id": f"purpose:M{k:02d}", "question": f"Q {k:02d}", "label": "Lead",
+              "at": "2026-11-27"} for k in range(15)]
+    _gw(monkeypatch, crm_agent, lambda p, q: {"choices": picks})
+    first = asyncio.run(crm_agent.crm_my_question_picks())
+    assert "«Q 09»" in first and "«Q 10»" not in first
+    assert "Showing 1-10 of 15. Call again with offset=10 for the rest." in first
+    assert "«Q 14»" in asyncio.run(crm_agent.crm_my_question_picks(offset=10))
 
 
 def test_crm_timeline_pages_with_no_repeat_and_no_gap(monkeypatch, crm_agent) -> None:

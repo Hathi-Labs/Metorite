@@ -268,11 +268,29 @@ POLL_HARNESS = r"""
 set -euo pipefail
 source "$POLL"
 # The shim. It answers `gh run list` and `gh run download` from files.
+# The first `run list` is the red search ($GH_LIST), a later one the green
+# search ($GH_GREEN). Each list keeps only its first --limit runs, as gh does.
 gh_cmd() {
   echo "gh $*" >> "$GH_LOG"
   case "$*" in
-    *"run list"*"--status success"*) cat "$GH_GREEN" ;;
-    *"run list"*) cat "$GH_LIST" ;;
+    *"run list"*)
+      list="$GH_GREEN"
+      [ "$(grep -c 'run list' "$GH_LOG")" -gt 1 ] || list="$GH_LIST"
+      limit=""; prev=""
+      for a in "$@"; do [ "$prev" = "--limit" ] && limit="$a"; prev="$a"; done
+      python3 -I -c '
+import json, sys
+print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8"))[: int(sys.argv[2])]))
+' "$list" "${limit:?the shim needs --limit}" ;;
+    *"run view"*"--json jobs"*)
+      # The jobs of run $3. A run with no entry stands for a failed read.
+      python3 -I -c '
+import json, sys
+jobs = json.load(open(sys.argv[1], encoding="utf-8"))
+if sys.argv[2] not in jobs:
+    sys.exit(1)
+print(json.dumps({"jobs": jobs[sys.argv[2]]}))
+' "$GH_JOBS" "$3" ;;
     *"run download"*)
       dir=""
       while [ $# -gt 0 ]; do [ "$1" = "-D" ] && dir="$2"; shift; done
@@ -290,9 +308,34 @@ main
 """
 
 
-def run_poll(tmp_path: Path, runs, green, junit_xml=None, bisect_rc=0):
+# The suite jobs of deploy.yml, as the jobs API names them (CIV-4d, CIV-30b).
+SUITE_JOB_BEFORE = "Unit tests (a signal on a push, a gate on a release)"
+SUITE_JOB = SUITE_JOB_BEFORE + " / Unit batch (every shard)"
+
+
+def fold():
+    """The jobs of a fold: the caller entry, cancelled. No aggregate job."""
+    return [{"name": SUITE_JOB_BEFORE, "conclusion": "cancelled"}]
+
+
+def batch(conclusion, *, name=SUITE_JOB, mark="success"):
+    """The jobs of a push run: the unit batch aggregate and `mark-green`."""
+    if conclusion == "cancelled":
+        return fold()
+    return [
+        {"name": SUITE_JOB_BEFORE + " / Unit batch (shard 1/8)", "conclusion": conclusion},
+        {"name": name, "conclusion": conclusion},
+        {"name": "Mark green/main", "conclusion": mark},
+    ]
+
+
+def run_poll(tmp_path: Path, runs, green, junit_xml=None, bisect_rc=0, jobs=None):
     (tmp_path / "list.json").write_text(json.dumps(runs), encoding="utf-8")
     (tmp_path / "green.json").write_text(json.dumps(green), encoding="utf-8")
+    # By default the unit batch of a run has the conclusion of the run.
+    if jobs is None:
+        jobs = {str(r["databaseId"]): batch(r["conclusion"]) for r in [*runs, *green]}
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
     (tmp_path / "j.xml").write_text(
         junit_xml
         or '<testsuite><testcase classname="tests.unit.test_a" name="test_one"><failure/></testcase></testsuite>',
@@ -305,6 +348,7 @@ def run_poll(tmp_path: Path, runs, green, junit_xml=None, bisect_rc=0):
         "GH_LOG": str(tmp_path / "gh.log"),
         "GH_LIST": str(tmp_path / "list.json"),
         "GH_GREEN": str(tmp_path / "green.json"),
+        "GH_JOBS": str(tmp_path / "jobs.json"),
         "GH_JUNIT": str(tmp_path / "j.xml"),
         "BISECT_LOG": str(tmp_path / "bisect.log"),
         "BISECT_RC": str(bisect_rc),
@@ -406,6 +450,98 @@ def test_poll_without_a_junit_artifact_is_a_known_gap(tmp_path):
     assert "no failed test" in (proc.stdout + proc.stderr).lower()
 
 
+# ── CIV-30b: the verdict is the unit batch job, not the run ─────────────
+
+
+def test_poll_a_red_run_with_a_green_batch_is_not_red(tmp_path):
+    """Only `mark-green` failed. The run is red, and the tests passed."""
+    runs = [run(30, "failure", "c3")]
+    jobs = {"30": batch("success", mark="failure")}
+    proc, ids, calls = run_poll(tmp_path, runs, [run(10, "success", "c1")], jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == [] and ids == []
+    assert "BISECT_RESULT" not in proc.stdout
+
+
+def test_poll_a_red_run_with_a_green_batch_is_the_good_end(tmp_path):
+    runs = [run(30, "failure", "c3")]
+    green = [run(25, "failure", "c25"), run(20, "success", "c20")]
+    jobs = {"30": batch("failure"), "25": batch("success", mark="failure"),
+            "20": batch("success")}
+    proc, ids, calls = run_poll(tmp_path, runs, green, jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c25 c3 tests/unit/test_a.py::test_one"]
+    assert ids == ["30"]
+
+
+def test_poll_reads_the_single_suite_job_of_a_run_from_before_civ4d(tmp_path):
+    runs = [run(30, "failure", "c3")]
+    green = [run(20, "success", "c20")]
+    jobs = {"30": [{"name": SUITE_JOB_BEFORE, "conclusion": "failure"}],
+            "20": [{"name": SUITE_JOB_BEFORE, "conclusion": "success"}]}
+    proc, _, calls = run_poll(tmp_path, runs, green, jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c20 c3 tests/unit/test_a.py::test_one"]
+
+
+def test_poll_a_run_with_no_suite_verdict_is_never_green(tmp_path):
+    """Fail closed. A green run with no suite job is not green, and a fold
+    (run conclusion cancelled) says nothing. The poller looks past both."""
+    runs = [run(32, "success", "c32"), run(31, "cancelled", "c31"), run(30, "failure", "c3")]
+    green = [run(25, "success", "c25"), run(20, "success", "c20")]
+    jobs = {"32": [{"name": "Lint & type-check", "conclusion": "success"}],
+            "31": fold(), "30": batch("failure"),
+            "25": [{"name": "Mark green/main", "conclusion": "success"}],
+            "20": batch("success")}
+    proc, ids, calls = run_poll(tmp_path, runs, green, jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c20 c3 tests/unit/test_a.py::test_one"]
+    assert ids == ["30"]
+
+
+def _views(tmp_path: Path) -> list[str]:
+    return [ln for ln in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()
+            if "run view" in ln]
+
+
+def test_poll_finds_the_good_end_under_a_deep_fold_stretch(tmp_path):
+    """Run 46291992305 (2026-11-29): the last green run was 20 completed runs
+    deep. Folds fill a short list, and they cost no jobs read."""
+    folds = [run(i, "cancelled", f"f{i}") for i in range(99, 59, -1)]  # 40 folds
+    green = [run(100, "failure", "c100"), *folds, run(59, "success", "c59")]
+    proc, ids, calls = run_poll(tmp_path, [run(100, "failure", "c100")], green)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c59 c100 tests/unit/test_a.py::test_one"]
+    assert ids == ["100"]
+    assert len(_views(tmp_path)) == 2, "a fold must cost no jobs read"
+
+
+def test_poll_finds_a_red_run_under_a_deep_fold_stretch(tmp_path):
+    runs = [*[run(i, "cancelled", f"f{i}") for i in range(140, 100, -1)], run(100, "failure", "c100")]
+    proc, _, calls = run_poll(tmp_path, runs, [run(59, "success", "c59")])
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c59 c100 tests/unit/test_a.py::test_one"]
+
+
+def test_poll_looks_past_a_red_run_whose_lint_failed(tmp_path):
+    """Lint failed, so `test` was skipped. No test failed, so no bisect."""
+    runs = [run(31, "failure", "c31"), run(30, "failure", "c3")]
+    jobs = {"31": [{"name": "Lint & type-check", "conclusion": "failure"},
+                   {"name": SUITE_JOB_BEFORE, "conclusion": "skipped"}],
+            "30": batch("failure"), "20": batch("success")}
+    proc, _, calls = run_poll(tmp_path, runs, [run(20, "success", "c20")], jobs=jobs)
+    assert proc.returncode == 0, proc.stderr
+    assert calls == ["c20 c3 tests/unit/test_a.py::test_one"]
+
+
+def test_poll_stops_when_gh_cannot_read_the_jobs(tmp_path):
+    proc, ids, calls = run_poll(tmp_path, [run(30, "failure", "c3")],
+                                [run(10, "success", "c1")], jobs={})
+    assert proc.returncode != 0
+    assert calls == [] and ids == []
+    assert "cannot read the jobs" in proc.stderr
+
+
 def test_scripts_parse():
     for script in (BISECT, POLL, ROOT / "scripts" / "probe_present_tests.sh"):
         assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
@@ -437,3 +573,33 @@ def test_an_unknown_revision_is_a_bad_argument(tmp_path: Path) -> None:
         cwd=repo, capture_output=True, text=True, check=False,
     )
     assert got.returncode == 2, got
+
+
+def test_civ31g_a_probe_with_no_private_network_is_skip_not_bad(tmp_path: Path) -> None:
+    """F4: the default probe (probe_present_tests.sh) cannot start its private
+    network. The good-commit check then reads "cannot judge" (skip). Before
+    CIV-31g, the probe ran on the box network, a hung connect failed a test,
+    and the check read the good commit as bad."""
+    repo, shas = make_repo(tmp_path, broken={104, 105, 106})
+    env = {k: v for k, v in os.environ.items() if k != "BISECT_TEST_CMD"}
+    proc = subprocess.run(
+        ["bash", str(BISECT), shas[101], shas[106], "test_calc.py::test_add"],
+        cwd=repo,
+        env={
+            **env,
+            "PY": sys.executable,
+            "PROBE_PYTEST_CMD": '"$PY" -m pytest',
+            "PROBE_NETNS_CMD": "false",
+            "TMPDIR": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert proc.stdout.splitlines() == [
+        f"ASSUMPTION FAILED: the good commit {shas[101][:12]} does not pass (skip)."
+    ], proc.stdout
+    assert "private network did not start" in proc.stderr
+    assert "passed" not in proc.stderr and "failed" not in proc.stderr

@@ -28,7 +28,11 @@ MEMBER = auth.MEMBER
 OTHER = auth.OTHER
 READER = auth.READER
 
-NOW = datetime.now(UTC)
+#: The test's 'now'. The ``board`` fixture pins it when it seeds, never at
+#: import: CI runs a file up to 30 minutes after import (the clock-flake
+#: fence, #951). The code under test reads SQL now() and has no _now() seam, so a
+#: fixed instant cannot work. A pin at run time keeps the import gap out.
+NOW: datetime
 
 
 def _ago(days: float) -> str:
@@ -63,6 +67,8 @@ def board(world):
     personal project holds ``PRIVATE of other``. Organization B holds
     ``CRM-Z10a org B``.
     """
+    global NOW
+    NOW = datetime.now(UTC)
     a = world.seeder_a
     b = auth._Seeder(world.admin, world.org_b)
     audit = a.project("Audit", grant_to=MEMBER)
@@ -202,26 +208,29 @@ def _titles(rows) -> set[str]:
 # R8: the count equals the list
 # ═══════════════════════════════════════════════════════════════════════════
 
-FILTERS = [
-    "",
-    "status_category=todo",
-    "status_category=todo,in_progress",
-    "status_category=done",
-    "has_parent=false",
-    "has_parent=true",
-    "is_epic=true",
-    "is_epic=false",
-    "assigned=false",
-    "assigned=true",
-    "title_prefix=crm-z10a",
-    "title_prefix=CRM",
-    f"updated_before={_iso_z(30)}",
-    f"updated_after={_iso_z(3)}",
-    f"created_after={_iso_z(3)}",
-    f"due_before={_iso_z(0)}",
-    "unheld=true",
-    "has_parent=false&assigned=false&status_category=in_progress",
-    f"title_prefix=CRM&updated_before={_iso_z(1)}&is_epic=false",
-    "assignee=" + MEMBER,
-    "q=Plain",
-]
+def filters() -> list[str]:
+    """The filters that both suites read. A call reads ``NOW``, which the
+    ``board`` fixture pins, so call it inside a test, never at import."""
+    return [
+        "",
+        "status_category=todo",
+        "status_category=todo,in_progress",
+        "status_category=done",
+        "has_parent=false",
+        "has_parent=true",
+        "is_epic=true",
+        "is_epic=false",
+        "assigned=false",
+        "assigned=true",
+        "title_prefix=crm-z10a",
+        "title_prefix=CRM",
+        f"updated_before={_iso_z(30)}",
+        f"updated_after={_iso_z(3)}",
+        f"created_after={_iso_z(3)}",
+        f"due_before={_iso_z(0)}",
+        "unheld=true",
+        "has_parent=false&assigned=false&status_category=in_progress",
+        f"title_prefix=CRM&updated_before={_iso_z(1)}&is_epic=false",
+        "assignee=" + MEMBER,
+        "q=Plain",
+    ]

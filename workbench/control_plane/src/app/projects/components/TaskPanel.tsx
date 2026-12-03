@@ -82,6 +82,12 @@ import { useAccess } from "@/components/AccessProvider";
 import { taskRefResolverFor } from "@/lib/taskRefs";
 
 interface Props {
+  /** WS-AP AP-9a — see `TaskBody`. The page owns the move card and the key `W`. */
+  personalTask?: boolean;
+  onMoveToProject?: () => void;
+  waitRequest?: number;
+  /** AP-9c: the decision block took request `n`. The page drops it. */
+  onWaitTaken?: (n: number) => void;
   task: TaskRow;
   statuses: StatusRow[];
   onClose: () => void;
@@ -176,6 +182,10 @@ export function TaskPanel({
   where,
   myWork = false,
   serverOverlay = false,
+  personalTask,
+  onMoveToProject,
+  waitRequest,
+  onWaitTaken,
   actions,
 }: Props) {
   // A copied link names this organization, so it opens in the right account.
@@ -456,6 +466,10 @@ export function TaskPanel({
         onPeopleSeen={onPeopleSeen}
         twoColumn={twoColumn}
         above={strip ?? serverStrip}
+        personalTask={personalTask}
+        onMoveToProject={onMoveToProject}
+        waitRequest={waitRequest}
+        onWaitTaken={onWaitTaken}
       />
     </aside>
   );

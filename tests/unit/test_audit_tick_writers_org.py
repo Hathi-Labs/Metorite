@@ -18,8 +18,9 @@ Each webhook checks one shared secret for the deployment, and no code maps the
 mailbox or the module to an org. So each row that holds tenant data goes
 through a local ``_audit``: with no org and the bind on, ``refuse_tenantless``
 skips it. Two rows hold no tenant data, the Zoho ``run_ok`` (an empty payload)
-and ``scheduler_started`` (job ids and cron triggers). They keep Option-A, and
-this file proves that their payload stays free of tenant data. With the bind
+and ``scheduler_started`` (job ids and cron triggers). They carry the explicit
+``system=True`` marker of slice 3 and keep Option-A, and this file proves that
+their payload stays free of tenant data. With the bind
 off, every row stays as before, so the change is dark. A payload field never
 gives the org (R5).
 
@@ -34,6 +35,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import re
 import uuid
 from collections.abc import Callable
 from copy import deepcopy
@@ -352,6 +354,9 @@ def test_with_the_bind_on_a_system_row_stays_with_no_tenant_data(
     drive(monkeypatch)
     [ev] = matching(events, actor, action, target)
     assert ev.organization_id is None, "a system row takes the operator org"
+    assert ev.system is True, (
+        f"{case}: a system row with no system marker is refused by record"
+    )
     assert_no_tenant_payload(case, ev)
 
 
@@ -367,6 +372,9 @@ def test_with_the_bind_off_each_row_stays(
     got = matching(events, actor, action, target or got_target)
     assert [e.organization_id for e in got] == [None], (
         f"{case}: with the bind off the row must stay as before"
+    )
+    assert [e.system for e in got] == [kind == SYSTEM], (
+        f"{case}: only a named system row carries the system marker"
     )
 
 
@@ -416,6 +424,9 @@ def test_an_escalation_row_keeps_its_tenant_text_with_the_bind_off(events, monke
 # * A ``record`` call is legal at two places only. One is the single statement
 #   of the guard's ``if``, by node identity. The other is a statement in the
 #   body of a module-level function that ``SYSTEM_CALLS`` names with its action.
+# * Slice 3: a named system row carries ``system=True``, as a constant. A
+#   ``system=`` keyword anywhere else is refused. Section 5 checks the same
+#   rule across ``apps/``, ``packages/`` and ``scripts/``.
 # * ``acb_audit`` is imported once, at module level, with the allowed names.
 #   A pinned name enters a module only through that one line.
 # * A writer module imports another writer module only where
@@ -432,7 +443,13 @@ FENCED_WRITERS = {
     "scripts/reconciler.py": "scripts.reconciler",
     "scripts/zoho_sync.py": "scripts.zoho_sync",
 }
-#: The Option-A system rows: (path, module-level function, action).
+#: The Option-A system rows: (path, module-level function, action). Each one
+#: carries ``system=True`` (task 2221 slice 3). Why each is a system row:
+#:
+#: * ``_run_zoho`` ``run_ok``: the payload is ``{}``. It says only that the
+#:   deployment's Zoho job ran, and no tenant owns that job.
+#: * ``_serve`` ``scheduler_started``: the job ids and the cron triggers that
+#:   the code fixes. The scheduler process serves the whole deployment.
 SYSTEM_CALLS = {
     ("apps/services/ingestion/ingestion/scheduler.py", "_run_zoho", "run_ok"),
     ("apps/services/ingestion/ingestion/scheduler.py", "_serve", "scheduler_started"),
@@ -465,6 +482,10 @@ ALLOWED_DUNDER_NAMES = {"__name__", "__all__", "__doc__"}
 
 _THROUGH = (
     "Send the row through _audit(), or add a SYSTEM_CALLS entry with a reason"
+)
+_MARKER = (
+    "Stamp the org of the event. Only a SYSTEM_CALLS row with a reason takes "
+    "system=True"
 )
 _LINE = "Import record, refuse_tenantless and AuditEvent only through the one acb_audit line"
 _BODY = "    if not refuse_tenantless(event):\n        record(event)"
@@ -533,6 +554,30 @@ def _system_call_ok(call: ast.Call, parents: dict, top: set[int], path: str) -> 
     return (path, up.name, action_of(call)) in SYSTEM_CALLS
 
 
+def has_system_marker(call: ast.Call) -> bool:
+    """The ``AuditEvent`` in *call* passes ``system=True`` as a constant."""
+    if not (call.args and isinstance(call.args[0], ast.Call)):
+        return False
+    return any(
+        kw.arg == "system" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+        for kw in call.args[0].keywords
+    )
+
+
+def _marker_ok(kw: ast.keyword, parents: dict, top: set[int], path: str) -> bool:
+    """*kw* is ``system=True`` on the ``AuditEvent`` of a named system row."""
+    event = parents.get(kw)
+    call = parents.get(event)
+    return (
+        isinstance(kw.value, ast.Constant) and kw.value.value is True
+        and isinstance(event, ast.Call) and isinstance(event.func, ast.Name)
+        and event.func.id == "AuditEvent"
+        and isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+        and call.func.id == "record" and call.args and call.args[0] is event
+        and _system_call_ok(call, parents, top, path)
+    )
+
+
 def _binds(node: ast.AST) -> list[str]:
     """The names that *node* binds, other than through an import."""
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
@@ -587,6 +632,22 @@ def _import_violations(node: ast.AST, path: str, at: str, tree: ast.Module) -> l
     return out
 
 
+def _sink_violations(node: ast.Name, at: str, parents: dict, sink: ast.Call | None,
+                     top: set[int], path: str) -> list[str]:
+    """A ``record`` or ``_persist`` name: the guard's call, or a marked system row."""
+    call = parents.get(node)
+    if not (isinstance(call, ast.Call) and call.func is node):
+        return [f"{at}: {node.id} used as a value, not called. Call _audit(event)"]
+    if call is sink:
+        return []
+    if not _system_call_ok(call, parents, top, path):
+        return [f"{at}: {node.id}() outside the guard and the system rows. {_THROUGH}"]
+    if not has_system_marker(call):
+        return [f"{at}: a system row with no system=True marker. Add "
+                "system=True to its AuditEvent, or record refuses it"]
+    return []
+
+
 def _node_violations(node: ast.AST, path: str, at: str, parents: dict,
                      sink: ast.Call | None, top: set[int]) -> list[str]:
     out: list[str] = []
@@ -607,11 +668,10 @@ def _node_violations(node: ast.AST, path: str, at: str, parents: dict,
                 and node.id not in ALLOWED_DUNDER_NAMES):
             out.append(f"{at}: the dunder name {node.id}. Use a public name")
         if node.id in SINKS and isinstance(node.ctx, ast.Load):
-            call = parents.get(node)
-            if not (isinstance(call, ast.Call) and call.func is node):
-                out.append(f"{at}: {node.id} used as a value, not called. Call _audit(event)")
-            elif call is not sink and not _system_call_ok(call, parents, top, path):
-                out.append(f"{at}: {node.id}() outside the guard and the system rows. {_THROUGH}")
+            out += _sink_violations(node, at, parents, sink, top, path)
+    elif isinstance(node, ast.keyword) and node.arg == "system":
+        if not _marker_ok(node, parents, top, path):
+            out.append(f"{at}: system= outside a named system row. {_MARKER}")
     elif isinstance(node, ast.keyword) and node.arg == "organization_id":
         out.append(f"{at}: organization_id= on an audit row with no tenant source. This "
                    "module has no bound tenant, so never take the org from the payload")
@@ -918,3 +978,425 @@ def test_the_fence_refuses_a_nested_function_with_a_system_name() -> None:
     ))
     found = audit_fence_violations("".join(lines), path)
     assert any("record() outside the guard" in v for v in found), found
+
+
+# --------------------------------------------------------------------------
+# Slice 3: the system marker. Each named system row carries it, and no other
+# row in the fenced writers does.
+# --------------------------------------------------------------------------
+def test_each_named_system_row_carries_the_marker() -> None:
+    for path, fn, action in SYSTEM_CALLS:
+        tree = ast.parse(_source(path))
+        [call] = [
+            c
+            for n in tree.body
+            if isinstance(n, ast.AsyncFunctionDef | ast.FunctionDef) and n.name == fn
+            for c in ast.walk(n)
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+            and c.func.id == "record" and action_of(c) == action
+        ]
+        assert has_system_marker(call), (path, fn, action)
+
+
+def _system_row(src: str, action: str) -> ast.Call:
+    """The ``AuditEvent`` call of the named system row with *action*."""
+    [call] = [
+        n for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        and n.func.id == "record" and action_of(n) == action
+    ]
+    return call.args[0]
+
+
+def mutant_unmarked(src: str) -> str:
+    """M1: the ``scheduler_started`` row loses its marker."""
+    event = _system_row(src, "scheduler_started")
+    [kw] = [k for k in event.keywords if k.arg == "system"]
+    lines = _lines(src)
+    i = kw.value.lineno - 1
+    lines[i] = lines[i].replace("system=True,", "", 1)
+    return "".join(lines)
+
+
+def mutant_marked_tenant_row(src: str) -> str:
+    """M2: a tenant row in the guard gains the marker."""
+    call = _first_guarded_call(src)
+    event = call.args[0]
+    lines = _lines(src)
+    i, col = event.func.end_lineno - 1, event.func.end_col_offset + 1
+    assert lines[i][col - 1] == "("
+    lines[i] = lines[i][:col] + "system=True, " + lines[i][col:]
+    return "".join(lines)
+
+
+MARKER_MUTANTS = {
+    "M1 a system row with no marker": (
+        _SCHEDULER, mutant_unmarked, "a system row with no system=True marker"),
+    "M2 a tenant row with the marker": (
+        _GMAIL, mutant_marked_tenant_row, "system= outside a named system row"),
+    "M3 a false marker on a system row": (
+        _SCHEDULER, lambda s: s.replace("payload={}, system=True,",
+                                        "payload={}, system=bool(1),", 1),
+        "system= outside a named system row"),
+}
+
+
+@pytest.mark.parametrize("label", sorted(MARKER_MUTANTS))
+def test_the_fence_catches_each_marker_mutant(label: str) -> None:
+    path, make, reason = MARKER_MUTANTS[label]
+    src = _source(path)
+    mutant = make(src)
+    assert mutant != src, f"{label}: the mutant did not change the source"
+    found = audit_fence_violations(mutant, path)
+    assert any(reason in v for v in found), f"{label}: expected {reason!r} in {found}"
+
+
+# ==========================================================================
+# 5. The system marker across the tree (task 2221 slice 3). ``record`` takes a
+#    tenant-less event under the operator org only when it carries
+#    ``system=True``. So the marker is the one way past the refusal, and it
+#    may sit only on a row that ``SYSTEM_CALLS`` names.
+# ==========================================================================
+#: The roots that hold Python code. ``evals``, ``workbench`` and ``.claude``
+#: hold no audit writer today, and the scan reads them so a new one cannot hide
+#: there. The scan also reads each ``.py`` file at the top of the repo.
+MARKER_ROOTS = ("apps", "packages", "scripts", "evals", "workbench", ".claude")
+#: Folders that hold no writer of ours.
+_SKIP_PARTS = {"node_modules", ".venv", "__pycache__", "tests", ".next", "worktrees"}
+#: The names that write an attribute by a string.
+_SETATTR_NAMES = {"setattr", "delattr", "__setattr__", "__delattr__"}
+#: The names that copy a dataclass with a changed field.
+_COPY_NAMES = {"replace", "__replace__", "evolve"}
+#: The names that make a class at run time.
+_CLASS_MAKERS = {"type", "make_dataclass", "new_class"}
+
+_SETATTR = "a setattr of system"
+_COPY = "a copy with system="
+_DICT_KEY = "a dict key system in an audit file"
+_UNPACK = "an unpack into AuditEvent"
+_POSITIONAL = "a positional system argument to AuditEvent"
+_SUBCLASS = "a subclass of AuditEvent"
+#: The texts that a rule on ``system`` needs: ``.system`` (a comment or a
+#: line break may sit after the dot), the string ``"system"``, or
+#: ``system=``. A file with none of them and no ``AuditEvent`` is not parsed.
+_MAY_MARK = re.compile(r"""\.(?:\s|\\|#[^\n]*)*system\b|["']system["']|\bsystem\s*=""")
+
+
+def _system_slot() -> int:
+    """The position of ``system`` in the fields of the real ``AuditEvent``."""
+    import dataclasses
+
+    from acb_audit import AuditEvent
+
+    return [f.name for f in dataclasses.fields(AuditEvent)].index("system")
+
+
+def _called_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _is_event(node: ast.AST, names: set[str]) -> bool:
+    """*node* names the event class: a known name, or ``<x>.AuditEvent``."""
+    return ((isinstance(node, ast.Name) and node.id in names)
+            or (isinstance(node, ast.Attribute) and node.attr == "AuditEvent"))
+
+
+def _event_names(nodes: list[ast.AST]) -> set[str]:
+    """``AuditEvent`` and each local name for it among *nodes*.
+
+    An alias comes from ``from acb_audit... import AuditEvent as X``, or from
+    a plain ``X = <an event name>`` at any depth.
+    """
+    names = {"AuditEvent"}
+    for node in nodes:
+        if (isinstance(node, ast.ImportFrom)
+                and (node.module or "").split(".")[0] == "acb_audit"):
+            names |= {a.asname for a in node.names if a.name == "AuditEvent" and a.asname}
+    assigns = [n for n in nodes if isinstance(n, ast.Assign)]
+    grew = True
+    while grew:
+        grew = False
+        for node in assigns:
+            if _is_event(node.value, names):
+                for t in node.targets:
+                    if isinstance(t, ast.Name) and t.id not in names:
+                        names.add(t.id)
+                        grew = True
+    return names
+
+
+def _call_violations(node: ast.Call, names: set[str], slot: int) -> list[str]:
+    """The rules for one call. They hold in every file of the roots."""
+    out: list[str] = []
+    name = _called_name(node.func)
+    if name in _SETATTR_NAMES and any(
+            isinstance(a, ast.Constant) and a.value == "system" for a in node.args):
+        out.append(_SETATTR)
+    if name in _COPY_NAMES and any(kw.arg == "system" for kw in node.keywords):
+        out.append(_COPY)
+    if _is_event(node.func, names):
+        if (any(isinstance(a, ast.Starred) for a in node.args)
+                or any(kw.arg is None for kw in node.keywords)):
+            out.append(_UNPACK)
+        if len(node.args) > slot:
+            out.append(_POSITIONAL)
+    if name in _CLASS_MAKERS and any(
+            _is_event(n, names) for a in [*node.args, *node.keywords]
+            for n in ast.walk(a)):
+        out.append(_SUBCLASS)
+    return out
+
+
+def marker_violations(src: str, path: str) -> list[str]:
+    """Each way to set the marker in *src* that is not a named system row.
+
+    Two groups of rules. The first group holds in every file, because each
+    shape names the marker or the class itself:
+
+    * a write to an attribute named ``system``, on any object;
+    * ``setattr``, ``delattr``, ``__setattr__`` or ``__delattr__`` with the
+      constant ``"system"``, as ``object.__setattr__(e, "system", True)``;
+    * ``replace``, ``__replace__`` or ``evolve`` with ``system=``;
+    * a ``*`` or ``**`` unpack into ``AuditEvent``, because no reader can
+      see the keys. Pass each field by name;
+    * a positional argument in the ``system`` slot of ``AuditEvent``;
+    * a class with ``AuditEvent`` as a base, or a ``type`` or
+      ``make_dataclass`` call that names it. A subclass can change the
+      default of the marker.
+
+    The second group holds only in a file that names ``acb_audit`` or
+    ``AuditEvent``: a ``system=`` keyword on any call, and a dict literal
+    with the key ``"system"``. A model call passes ``system=`` as its prompt
+    in many other files, so these rules stay narrow.
+
+    Limits, by design. The fence catches an honest marker write and the
+    shapes of its self-tests. It does not prove the code against a hostile
+    author. Review catches these known shapes, and the refusal in
+    ``record`` and the R8 suites are the next layers:
+
+    * a name built at run time (``"sys" + "tem"``), an event class reached
+      by ``type(e)`` in a file that names neither token, and an edit of
+      ``AuditEvent.__init__.__defaults__``;
+    * a spelling that the parser joins or decodes but the text prefilter
+      does not see: ``"sys" "tem"`` (two string parts), ``"\\x73ystem"``
+      (an escape), the word spelled in full-width letters (NFKC), and a comment
+      between ``system`` and ``=``;
+    * a setter through an alias (``f = setattr``), through
+      ``getattr(e, "__setattr__")``, and ``replace(e, **{"system": ...})``
+      in a file that names no audit token.
+
+    ``_MAY_MARK`` is a text prefilter. It skips a file whose text holds
+    neither ``AuditEvent`` nor ``system`` as an attribute, a string or a
+    keyword. That keeps the tree scan fast. It is not exact: the spellings
+    in the second list pass it.
+    """
+    if "AuditEvent" not in src and not _MAY_MARK.search(src):
+        return []
+    tree = ast.parse(src)
+    audit_file = "acb_audit" in src or "AuditEvent" in src
+    # One pass over the tree: each node, and the parent of each node.
+    nodes: list[ast.AST] = [tree]
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in nodes:
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+            nodes.append(child)
+    names = _event_names(nodes) if "AuditEvent" in src else {"AuditEvent"}
+    slot = _system_slot()
+    top = {id(n) for n in tree.body if isinstance(n, _FUNCTIONS)}
+    out: list[str] = []
+    for node in nodes:
+        why: list[str] = []
+        if (audit_file and isinstance(node, ast.keyword) and node.arg == "system"
+                and not _marker_ok(node, parents, top, path)):
+            why.append("system= outside a named system row")
+        elif (isinstance(node, ast.Attribute) and node.attr == "system"
+                and isinstance(node.ctx, ast.Store | ast.Del)):
+            why.append("a write to .system")
+        elif isinstance(node, ast.Call):
+            why += _call_violations(node, names, slot)
+        elif audit_file and isinstance(node, ast.Dict) and any(
+                isinstance(k, ast.Constant) and k.value == "system" for k in node.keys):
+            why.append(_DICT_KEY)
+        elif isinstance(node, ast.ClassDef) and any(_is_event(b, names) for b in node.bases):
+            why.append(_SUBCLASS)
+        line = getattr(node, "lineno", None) or getattr(parents.get(node), "lineno", "?")
+        out += [f"{path}:{line}: {w}. {_MARKER}" for w in why]
+    return out
+
+
+def _marker_files(root: Path = REPO) -> list[str]:
+    """Each Python file under the roots, as a path relative to *root*.
+
+    The scan reads every file, not only the files that name ``acb_audit``.
+    A helper that gets an event as an argument names neither token, and it
+    can still set the marker.
+    """
+    found: list[str] = [f.name for f in root.glob("*.py")]
+    for top in MARKER_ROOTS:
+        for f in (root / top).rglob("*.py"):
+            if _SKIP_PARTS & set(f.relative_to(root).parts):
+                continue
+            found.append(f.relative_to(root).as_posix())
+    return sorted(found)
+
+
+def marker_scan(root: Path = REPO) -> list[str]:
+    """Each marker violation in the files under *root*."""
+    return [
+        v for f in _marker_files(root)
+        for v in marker_violations(
+            (root / f).read_text(encoding="utf-8-sig", errors="replace"), f)
+    ]
+
+
+def test_the_marker_sits_only_on_the_named_system_rows() -> None:
+    files = _marker_files()
+    assert "apps/services/ingestion/ingestion/scheduler.py" in files
+    assert len(files) > 500, f"the scan found too few files: {len(files)}"
+    out = marker_scan()
+    assert out == [], "\n".join(out)
+
+
+#: One source per shape, and a part of the message of its own rule.
+_DEF = "def _other(e: AuditEvent) -> None:\n"
+_ROW = '"a", "b", "c", {}, None, None, None, True'
+MARKER_SHAPES = {
+    "a keyword on a tenant row": (None, "system= outside a named system row"),
+    "an attribute write": (_DEF + "    e.system = True\n", "a write to .system"),
+    "an attribute delete": (_DEF + "    del e.system\n", "a write to .system"),
+    "setattr": (_DEF + '    setattr(e, "system", True)\n', _SETATTR),
+    "object.__setattr__": (_DEF + '    object.__setattr__(e, "system", True)\n', _SETATTR),
+    "a bound __setattr__": (_DEF + '    e.__setattr__("system", True)\n', _SETATTR),
+    "dataclasses.replace": (
+        "import dataclasses\n\n\n" + _DEF
+        + "    dataclasses.replace(e, system=True)\n", _COPY),
+    "a dict literal unpack": (
+        _DEF + '    AuditEvent(**{"actor": "a", "action": "b", "target": "c", '
+        '"system": True})\n', _UNPACK),
+    "a dict literal that a name unpacks": (
+        _DEF + '    kw = {"actor": "a", "action": "b", "target": "c", "system": True}\n'
+        "    AuditEvent(**kw)\n", _DICT_KEY),
+    "a dict() call that a name unpacks": (
+        _DEF + '    kw = dict(actor="a", action="b", target="c", system=True)\n'
+        "    AuditEvent(**kw)\n", _UNPACK),
+    "a star unpack": (_DEF + "    AuditEvent(*e.args)\n", _UNPACK),
+    "a positional argument in the slot": (
+        _DEF + f"    AuditEvent({_ROW})\n", _POSITIONAL),
+    "a positional argument through an alias": (
+        "from acb_audit import AuditEvent as _AE\n\n\n" + _DEF
+        + f"    _AE({_ROW})\n", _POSITIONAL),
+    "a positional argument through a module": (
+        "import acb_audit\n\n\n" + _DEF
+        + f"    acb_audit.AuditEvent({_ROW})\n", _POSITIONAL),
+    "a dataclass subclass with a default": (
+        "import dataclasses\n\n\n@dataclasses.dataclass(slots=True)\n"
+        "class _Sys(AuditEvent):\n    system: bool = True\n", _SUBCLASS),
+    "a subclass of an assigned alias": (
+        "_Base = AuditEvent\n\n\nclass _Sys(_Base):\n    pass\n", _SUBCLASS),
+    "a class made by type()": (
+        '_Sys = type("_Sys", (AuditEvent,), {})\n', _SUBCLASS),
+}
+
+
+@pytest.mark.parametrize("label", sorted(MARKER_SHAPES))
+def test_the_tree_scan_catches_each_marker_shape(label: str) -> None:
+    src = _source(_GMAIL)
+    assert marker_violations(src, _GMAIL) == []
+    code, reason = MARKER_SHAPES[label]
+    bad = mutant_marked_tenant_row(src) if code is None else _add(src, code)
+    found = marker_violations(bad, _GMAIL)
+    assert any(reason in v for v in found), f"{label}: expected {reason!r} in {found}"
+
+
+def test_the_slot_rule_reads_the_real_field_order() -> None:
+    """Seven positional arguments stop before the slot, so they pass."""
+    assert _system_slot() == 7
+    ok = _add(_source(_GMAIL), _DEF + '    AuditEvent("a", "b", "c", {}, None, None, "org")\n')
+    assert not [v for v in marker_violations(ok, _GMAIL) if _POSITIONAL in v]
+
+
+def test_the_tree_scan_reads_a_file_that_names_no_audit_token(tmp_path: Path) -> None:
+    """A helper that gets the event as an argument names neither token."""
+    helpers = {
+        "apps/svc/helper_attr.py": "def mark(e):\n    e.system = True\n",
+        "packages/pkg/helper_setattr.py":
+            'def mark(e):\n    object.__setattr__(e, "system", True)\n',
+        "scripts/helper_copy.py":
+            "import dataclasses\n\n\ndef mark(e):\n"
+            "    return dataclasses.replace(e, system=True)\n",
+    }
+    clean = {
+        # A model call passes a system prompt. No audit token: not a marker.
+        "apps/svc/model_call.py": 'def ask(client):\n    client.create(system="be brief")\n',
+        "apps/svc/node_modules/x.py": "def mark(e):\n    e.system = True\n",
+        "apps/svc/tests/test_x.py": "def mark(e):\n    e.system = True\n",
+    }
+    for rel, code in {**helpers, **clean}.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(code, encoding="utf-8")
+    joined = "".join(helpers.values())
+    assert "acb_audit" not in joined and "AuditEvent" not in joined
+    found = marker_scan(tmp_path)
+    for rel in helpers:
+        assert any(v.startswith(rel + ":") for v in found), f"{rel} was not scanned: {found}"
+    for rel in clean:
+        assert not any(v.startswith(rel + ":") for v in found), f"{rel}: {found}"
+
+
+# ==========================================================================
+# 6. A read of ``_RUN_ORG`` needs a thread id (task 2221 slice 3 review).
+#    Defence in depth: ``_run_agent_inner`` and ``run_agent_stream`` default
+#    the thread id before any read, so a None key cannot occur today. The
+#    guard keeps a later caller with no thread id from reading another run's
+#    org under a shared None key.
+# ==========================================================================
+_EXECUTOR = REPO / "apps/services/orchestrator/orchestrator/executor.py"
+#: The reads that may take ``thread_id`` as it is: the claim and its pop, and a
+#: function that returns before the read when there is no thread id.
+_RUN_ORG_RAW_READS_ALLOWED = {"_claim_run_org", "_guarded_pop_run_org",
+                              "_session_workspace_override"}
+
+
+def _raw_run_org_reads(source: str) -> list[str]:
+    """Each ``_RUN_ORG.get(thread_id)`` with no ``if thread_id`` guard, by function."""
+    tree = ast.parse(source)
+    guarded: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.IfExp) and isinstance(node.test, ast.Name) \
+                and node.test.id == "thread_id":
+            guarded.update(id(n) for n in ast.walk(node.body))
+    out: list[str] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "get"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "_RUN_ORG"
+                    and node.args and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id == "thread_id"
+                    and id(node) not in guarded):
+                out.append(f"{fn.name}:{node.lineno}")
+    return out
+
+
+def test_no_run_reads_the_shared_none_key_of_run_org() -> None:
+    raw = _raw_run_org_reads(_EXECUTOR.read_text(encoding="utf-8"))
+    bad = [r for r in raw if r.split(":")[0] not in _RUN_ORG_RAW_READS_ALLOWED]
+    assert not bad, (
+        "These reads take _RUN_ORG[thread_id] with no `if thread_id` guard, so a run "
+        f"with no thread id reads the shared None key of a sub-run: {bad}"
+    )
+
+
+def test_the_run_org_fence_bites() -> None:
+    mutant = "def f(thread_id):\n    return _RUN_ORG.get(thread_id)\n"
+    assert _raw_run_org_reads(mutant) == ["f:2"]
+    ok = "def f(thread_id):\n    return _RUN_ORG.get(thread_id) if thread_id else None\n"
+    assert _raw_run_org_reads(ok) == []

@@ -38,6 +38,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded, product_name
 from acb_skills.held_card import (
     CLASS_NEW,
     CLASS_ORG,
@@ -564,7 +565,7 @@ def metorite_file_rows(files: Sequence[Any], start: int, mail_bytes: int) -> lis
         "metorite_ref": f.ref,
         "digest": f.digest,
         "label": file_label(f.name, _size_text(f.size)),
-        "hint": f"From {SOURCE_TEXT.get(f.source, 'Metorite')}, a file that you can see.",
+        "hint": f"From {SOURCE_TEXT.get(f.source, branded('Metorite'))}, a file that you can see.",
         "checked": True,
     } for i, f in enumerate(files)]
 
@@ -937,11 +938,13 @@ async def seal_of(owner: str, account_id: str, draft_id: str) -> str:
     """The seal of a draft's text NOW (``drafting.draft_text_seal``): the
     subject, the stored text and the live text at the provider. 404 for no
     draft, 502 for a provider that gives no text. A seam, so a test passes a
-    fake."""
+    fake. The form of the signature comes from ``drafting.draft_form``, as at
+    ``/drafts/send`` and ``GET /drafts/seal`` (WS-17 SG-5a, decision 9)."""
     from gateway.routes.email.automation.drafting import (
         DRAFT_TEXT_READ_FAILED_DETAIL,
         DraftTextRefused,
-        _account_signature,
+        _account_forms,
+        draft_form,
         draft_text_seal,
     )
     from gateway.routes.email.core import provider_session
@@ -951,7 +954,7 @@ async def seal_of(owner: str, account_id: str, draft_id: str) -> str:
             "id": draft_id, "aid": account_id, "uid": owner})).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Draft not found")
-        signature = await _account_signature(db, account_id)
+        signature = draft_form(await _account_forms(db, account_id), row.body_text)
         async with provider_session(db, owner, account_id=account_id) as sess:
             try:
                 return await draft_text_seal(sess.provider, row.provider_message_id,
@@ -1150,7 +1153,7 @@ async def _one_target(
 def _unsubscribe_label(t: dict[str, Any]) -> str:
     if t["act"] == "one-click":
         return f"Unsubscribe from {t['sender']}: a one-click request goes to host {t['host']}."
-    return f"Block {t['sender']}: their new mail is archived. No request leaves Metorite."
+    return f"Block {t['sender']}: their new mail is archived. No request leaves {product_name()}."
 
 
 async def _unsubscribe_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]:

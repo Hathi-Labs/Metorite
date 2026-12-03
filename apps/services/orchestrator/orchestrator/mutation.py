@@ -40,6 +40,7 @@ from typing import Any
 
 from acb_audit import AuditEvent, record, refuse_tenantless
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded, product_name
 from acb_common.child_env import DOCKER_NAMES, child_env, docker_env, env_values
 
 _log = get_logger("orchestrator.mutation")
@@ -331,9 +332,9 @@ async def _self_mutation_permitted(
         )
     if not first_party:
         return False, (
-            "this organization is not flagged first-party; a tenant's agent may "
+            branded("this organization is not flagged first-party; a tenant's agent may "
             "not open a pull request against the Metorite monorepo "
-            "(root AGENTS.md non-negotiable 3)"
+            "(root AGENTS.md non-negotiable 3)")
         )
     return True, ""
 
@@ -710,12 +711,12 @@ def _build_incompatibility_prompt(telemetry: dict[str, Any]) -> str:
     repo = telemetry["local_clone_dir"] or telemetry["repo_url"]
     guide = telemetry.get("compat_guide", "")
     guide_section = (
-        f"\n## Metorite Agent Compatibility Guide\n\n{guide}\n"
+        f"\n## {product_name()} Agent Compatibility Guide\n\n{guide}\n"
         if guide else ""
     )
     return (
         f"You are a senior Python engineer tasked with making an agent repository "
-        f"compatible with Metorite.\n\n"
+        f"compatible with {product_name()}.\n\n"
         f"## Repository\n"
         f"Path: `{repo}`\n"
         f"Remote: {telemetry['repo_url']}\n\n"
@@ -723,12 +724,19 @@ def _build_incompatibility_prompt(telemetry: dict[str, Any]) -> str:
         f"```\n{telemetry['error']}\n```\n\n"
         f"## Your task\n"
         f"1. `cd {repo}` and inspect the repository structure.\n"
-        f"2. Read the compatibility guide below to understand what Metorite requires.\n"
+        f"2. Read the compatibility guide below to understand what {product_name()} requires.\n"
         f"3. Create or fix `agents.py` at the repo root so that:\n"
         f"   a. It exports `build_agents() -> list[Agent]` (synchronous, zero-arg, pure).\n"
         f"   b. `GitHubCopilotAgent` is instantiated inside `build_agents()` only.\n"
         f"   c. `tools=[...]` is populated with async tool functions that call the "
         f"existing scripts in `skills/*/scripts/` and `scripts/` via subprocess or direct import.\n"
+        f"      Each subprocess call passes `env=child_env()` at the spawn "
+        f"(`from acb_common.child_env import child_env`, imported inside the function "
+        f"that spawns, as the auto-sync template does). Never pass `os.environ` or a "
+        f"copy of it. An extra name goes in `child_env(extra={{\"NAME\": \"value\"}})`, "
+        f"with a string constant only. Any other env turns the tool off (task 691).\n"
+        f"      A script finds shared code with a `sys.path` line of its own, or by its "
+        f"cwd, never with `PYTHONPATH`.\n"
         f"   d. The system prompt is built from `prompts/system.md` + all `skills/*/SKILL.md`.\n"
         f"   e. **`graph.py` is left untouched** — only `agents.py` is created/modified.\n"
         f"4. Scan ALL `skills/*/scripts/*.py` files. Every script whose stem does not "
@@ -737,7 +745,7 @@ def _build_incompatibility_prompt(telemetry: dict[str, Any]) -> str:
         f"assert agents\"` to verify.\n"
         f"6. Run `pytest` if a `tests/` directory exists. Capture the summary line.\n"
         f"7. `git add agents.py` and commit on the **current branch** (do NOT create a new branch or push):\n"
-        f"   `git commit -m 'fix: generate compliant agents.py for Metorite'`\n"
+        f"   `git commit -m 'fix: generate compliant agents.py for {product_name()}'`\n"
         f"8. Print `COMMIT_SHA: <output of git rev-parse HEAD>` so the orchestrator records it.\n"
         f"9. Print `TEST_SUMMARY: <pytest summary or 'no tests'>` so the orchestrator records it.\n\n"
         f"**Commit author:** `{telemetry['bot_name']}` <`{telemetry['bot_email']}`>\n"

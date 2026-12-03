@@ -391,6 +391,35 @@ def scanning_tests(tests: dict[str, str]) -> set[str]:
     return {t for t, body in tests.items() if _SCAN_IDIOM.search(body) and _is_scanner(body)}
 
 
+# CIV-34 (task 4885, 2026-12-02). The scanners above follow a Python change
+# only. A test that walks `workbench/` for `.ts` files did not run for a
+# TypeScript-only diff, and main went red twice that way (TOUCH_OUT, task 3559,
+# and KIT_FRAME_SHOTS, PR 3409, both in test_integrations_env_hardening.py). A
+# changed file with one of these suffixes now selects each test that uses a scan
+# idiom and holds a quoted literal of the suffix: ".ts", "*.ts", "**/*.spec.ts".
+# `.sql` stays out: 207 tests glob it to build a schema, and a migration has its
+# own rules. `.md` stays out: a docs diff selects no scanner (a fence below).
+SCANNED_SUFFIXES = ("ts", "tsx", "js", "mjs", "cjs", "sh", "yml", "yaml", "json", "css", "toml", "html")
+_SUFFIX_LITERAL = {
+    s: re.compile(r"""["'](?:[^"'\s]*\*[^"'\s/]*)?\.""" + s + r"""["']""") for s in SCANNED_SUFFIXES
+}
+
+
+def suffix_scanning_tests(changed: list[str], tests: dict[str, str]) -> set[str]:
+    """The scan-idiom tests that name the suffix of a changed file (CIV-34).
+
+    A false hit costs only time: about 18 tests for a `.ts` change."""
+    suffixes = {Path(c).suffix[1:] for c in changed} & set(SCANNED_SUFFIXES)
+    if not suffixes:
+        return set()
+    pats = [_SUFFIX_LITERAL[s] for s in sorted(suffixes)]
+    return {
+        t
+        for t, body in tests.items()
+        if _SCAN_IDIOM.search(body) and any(p.search(body) for p in pats)
+    }
+
+
 def _package_router_tests(
     dotted: str, src_users: dict[str, set[str]], test_users: dict[str, set[str]]
 ) -> set[str]:
@@ -464,6 +493,8 @@ def select(
 
     if scanners and any(c.endswith(".py") for c in changed):
         picked |= scanning_tests(tests)
+    if scanners:
+        picked |= suffix_scanning_tests(changed, tests)
 
     for path in changed:
         if path.startswith(FRONTEND_APPS) and not path.endswith(".md"):
@@ -540,6 +571,8 @@ FENCE_GUARD_TESTS = (
 # that name each flag, and does not go FULL (see `_flag_additions`).
 FLAG_FILES = (
     "packages/acb_common/acb_common/settings.py",
+    # CIV-33 slice 3 (PR 2380): every `*_orgs` and `*_modes` field lives here now.
+    "packages/acb_common/acb_common/flag_registry.py",
     "packages/acb_common/acb_common/env_guard.py",
 )
 # CIV-33c-3. The prefix `packages/acb_common/` was FULL from CIV-2, for "the DB
@@ -682,10 +715,10 @@ def gate_flag_texts(base: str, root: Path = ROOT, head: str = "HEAD") -> dict[st
     """Map each flag file, and tests/fences.json, to (text at the merge base,
     text at head)."""
     mb = _git_text(["merge-base", base, head], root).strip()
-    out = {
-        f: (_git_text(["show", f"{mb}:{f}"], root), _git_text(["show", f"{head}:{f}"], root))
-        for f in FLAG_FILES
-    }
+    # `_show_or_empty`: a branch whose merge base predates flag_registry.py (PR 2380)
+    # has no such file there, and `git show` would raise. The diff then shows the
+    # registry as a "new file", which `_added_lines` refuses, so the verdict is FULL.
+    out = {f: (_show_or_empty(mb, f, root), _show_or_empty(head, f, root)) for f in FLAG_FILES}
     out[FENCES_JSON] = (_show_or_empty(mb, FENCES_JSON, root), _show_or_empty(head, FENCES_JSON, root))
     return out
 
@@ -780,10 +813,12 @@ def _plain_field(st: ast.AnnAssign) -> bool:
 
 def _settings_fields(text: str) -> dict[str, tuple[int, int, bool]]:
     """Field name -> (first line, last line, plain) of each annotated assignment
-    that sits directly in the body of ``class Settings``. See `_plain_field`."""
+    that sits directly in the body of ``class Settings`` or ``class FlagRegistry``.
+    See `_plain_field`."""
     out: dict[str, tuple[int, int, bool]] = {}
     for node in ast.parse(text).body:
-        if isinstance(node, ast.ClassDef) and node.name == "Settings":
+        # `FlagRegistry` holds the per-org flags that `Settings` extends (PR 2380).
+        if isinstance(node, ast.ClassDef) and node.name in ("Settings", "FlagRegistry"):
             for st in node.body:
                 if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
                     out[st.target.id] = (st.lineno, st.end_lineno or st.lineno, _plain_field(st))
@@ -864,7 +899,7 @@ def _flag_additions(
     """The needles of a flag-only diff, or None when the diff is anything else.
 
     A flag-only diff changes no file under packages/acb_common/ but the two of
-    FLAG_FILES. In settings.py each added line is a blank line, a comment, or part
+    FLAG_FILES. In settings.py and flag_registry.py each added line is a blank line, a comment, or part
     of a NEW field of ``class Settings`` (not ``model_config``, not a field of the
     base file). In env_guard.py each added line is a new string literal in a
     PLATFORM_ENV_* constant. A removed line, a new or deleted file, a line that
@@ -884,7 +919,7 @@ def _flag_additions(
         if path not in texts:
             return None
         base, head = texts[path]
-        found = (_check_settings if path.endswith("settings.py") else _check_guard)(
+        found = (_check_guard if path.endswith("env_guard.py") else _check_settings)(
             lines, base, head
         )
         if found is None:
@@ -900,7 +935,7 @@ def _flag_tests(needles: list[str], tests: dict[str, str]) -> set[str]:
         stem = t.rsplit("/", 1)[-1]
         named = any(n in body or n.lower() in body or n.upper() in body for n in needles)
         # `model_fields`: a test that walks every Settings field.
-        by_name = "settings" in stem or "env_guard" in stem
+        by_name = "settings" in stem or "env_guard" in stem or "flag_registry" in stem
         if by_name or "env_guard" in body or "model_fields" in body or named:
             picked.add(t)
     return picked
@@ -1413,6 +1448,7 @@ def _gate(
     floor = set(_safety_fences(root))
     if any(c.endswith(".py") for c in changed):
         floor |= scanning_tests(tests)
+    floor |= suffix_scanning_tests(changed, tests)
     picked: set[str] = set(fence_tests)
     if needles is not None:
         # The two files stay out of `select`: their 150 importers are not

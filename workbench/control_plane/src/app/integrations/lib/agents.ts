@@ -15,12 +15,20 @@
 // The gateway checks that. The page only hides what the member cannot use.
 
 import { SCOPE_COPY } from "@/app/connect/authorize/consent";
+import { mcpServerName, mcpUrl, productName } from "@/lib/brand";
+import { aProduct } from "@/lib/brandArticle";
 
 /** The one address of the MCP server (spec §5.5). */
-export const MCP_URL = "https://mcp.metorite.com/mcp";
+// AROH-3e (task 4808): the address comes from the brand's MCP host. A brand
+// with no MCP host gets a placeholder. A member of one brand must never
+// connect an agent to the server of another brand.
+export const MCP_URL = mcpUrl() || "https://<your-mcp-address>/mcp";
+
+/** The server name in the config of a client: the brand key ("metorite"). */
+export const MCP_SERVER_NAME = mcpServerName();
 
 /** The Claude Code command, word for word (spec §17.1). */
-export const CLAUDE_CODE_COMMAND = `claude mcp add --transport http metorite ${MCP_URL}`;
+export const CLAUDE_CODE_COMMAND = `claude mcp add --transport http ${MCP_SERVER_NAME} ${MCP_URL}`;
 
 /** The cache keys of the two lists. `invalidate(AGENTS_KEY_PREFIX)` wakes both. */
 export const AGENTS_KEY_PREFIX = "agents:";
@@ -54,8 +62,8 @@ export const AGENT_CLIENTS: AgentClient[] = [
     stateLabel: "Tested with 2.1.296",
     steps: [
       { text: "In a terminal, run this command:", code: CLAUDE_CODE_COMMAND },
-      { text: "In Claude Code, run /mcp, choose metorite, then Authenticate." },
-      { text: "Your browser opens a Metorite page. Check what the agent asks for, then approve." },
+      { text: `In Claude Code, run /mcp, choose ${MCP_SERVER_NAME}, then Authenticate.` },
+      { text: `Your browser opens ${aProduct()} page. Check what the agent asks for, then approve.` },
     ],
   },
   {
@@ -66,7 +74,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     steps: [
       { text: "Open Settings, then Connectors, then Add custom connector." },
       { text: "Paste the address above." },
-      { text: "Approve on the Metorite page that opens." },
+      { text: `Approve on the ${productName()} page that opens.` },
     ],
   },
   {
@@ -76,7 +84,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     stateLabel: "Not tested yet",
     steps: [
       { text: "Add an HTTP MCP server with the address above." },
-      { text: "VS Code may ask for a sign-in method that Metorite does not offer yet." },
+      { text: `VS Code may ask for a sign-in method that ${productName()} does not offer yet.` },
     ],
   },
   {
@@ -84,7 +92,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     label: "Cursor",
     state: "unsupported",
     stateLabel: "Not supported yet",
-    steps: [{ text: "Cursor cannot connect to Metorite yet." }],
+    steps: [{ text: `Cursor cannot connect to ${productName()} yet.` }],
   },
 ];
 

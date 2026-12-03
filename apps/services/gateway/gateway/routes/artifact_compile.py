@@ -29,6 +29,7 @@ from typing import Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
@@ -51,7 +52,7 @@ WINDOW_S = 600
 CAP_NAMESPACE = "artifact_compile"
 
 NO_MEMBER = "Only a signed-in member can build an artifact. Sign in and try again."
-UNAVAILABLE = "Metorite could not check the artifact build limit. Try again in a moment."
+UNAVAILABLE = branded("Metorite could not check the artifact build limit. Try again in a moment.")
 
 
 class Charge(BaseModel):

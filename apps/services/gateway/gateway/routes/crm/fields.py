@@ -350,7 +350,9 @@ _SEARCH_SQL = (
     "SELECT entity, key, label, type, position FROM crm_field_defs "
     "WHERE organization_id = CAST(:org AS uuid) "
     "AND entity = ANY(CAST(:entities AS text[])) "
-    "AND NOT coalesce(is_system, false) AND retired_at IS NULL"
+    "AND NOT coalesce(is_system, false) AND retired_at IS NULL "
+    # MIR-1b: no field of the Salesforce mirror (crm_connectors.md §4.7).
+    "AND source IS DISTINCT FROM 'salesforce'"
 )
 
 

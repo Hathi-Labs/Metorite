@@ -199,6 +199,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the gateway's `prose_of` share the `markdown_cases` of
    `tests/fixtures/task_ref_cases.json`. Fences:
    `components/markdownChatGolden.test.ts` and `lib/taskRefs.test.ts`.
+   The word form `task 123` links in the chat reply ONLY (task 1595,
+   `taskRefs.ts` rule 8). It links only a task that the reply used
+   (`lib/turnTasks.ts`), or by the «title» after it. Never look a word-form
+   number up on its own (`TaskWordRef`). The prop `wordForm` holds what was used,
+   and only `MessageBubble` passes it. The card, a generative-UI card
+   and the gateway's saved links keep the bare `#123`.
+   The fences of the word form are `lib/taskRefs.test.ts` and
+   `components/chatTaskPills.test.ts`, over `lib/taskRefWordForm.cases.json`.
    **Untrusted HTML has one DOMPurify policy,** `src/lib/untrustedHtml.ts`.
    The email pane and the `.docx` viewer use it. A new raw-HTML sink
    (`dangerouslySetInnerHTML`, an `innerHTML` write, a `srcdoc`) fails
@@ -233,6 +241,13 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
      A long body uses `components/ui/ShowMore.tsx`. A typed message answers
      the one waiting question. The rules are C1 to C8 in
      `projects_ai_chat.md` §24.10. Fence: `src/lib/chatCardScroll.test.ts`.
+   - **Amended 2026-11-27 (D234, `projects_ai_chat.md` §24.11).** With
+     `WAITING_DOCK_ORGS` on, a card that WAITS on the member draws in the dock
+     above the message box. It is the one card there, and only its body may
+     scroll over its height cap. The dock has its own fold beside `RollupCard`. Every other card keeps the rules above, and
+     with the flag off nothing changes. Keyboard rules K1 to K7 are in §24.11.
+     A generative-UI ask stays in the
+     thread until WD-2. The dock slice (WD-1) names the fences that change.
    - A read draws inside its step in the trail, closed, and never after the
      answer.
    - A write's receipt draws compact after the text. An answer card is one
@@ -270,11 +285,19 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    (owner, 2026-10-12). The composer has ONE main control, Send or Stop,
    and no send mode and no queue. Do not add a second send path. Fences:
    `chatSteer.test.ts` and `e2e/chat-steer.spec.ts`.
+   **Server rows join a chat through one seam,** `src/lib/chatOrder.ts`
+   (task 4146, `projects_ai_chat.md` §20.9). The recovery poll, the
+   re-attach and the history load on open call it. The server's order wins
+   for the rows that it returned, and no merge compares a timestamp or an
+   id. A local row that the server does not know keeps its place. Never
+   append a server row to `messages` in a hook or a component. Fence:
+   `src/lib/chatOrder.test.ts`.
    **A long chat card rolls up through one seam,** `components/RollupCard.tsx`
    (owner, 2026-10-10). `src/lib/cardRollup.ts` holds the rules. The newest
    card stays open, unless it is a receipt (`receipt` prop, owner 2026-10-29): a
    receipt of a write that worked opens folded. A card that waits on the member never
-   folds. A toggle by hand wins. A long card folds when it is not the newest. Wrap a new flow card in it, and do
+   folds. *Amended 2026-11-27 (D234):* the waiting dock has its
+   own fold, and the member may fold a waiting card there. A toggle by hand wins. A long card folds when it is not the newest. Wrap a new flow card in it, and do
    not add a second fold. The transcript follows its bottom on each change
    of size (`src/lib/stickToBottom.ts`). Fences: `cardRollup.test.ts`,
    `stickToBottom.test.ts` and `e2e/chat-card-rollup.spec.ts`.
@@ -328,7 +351,12 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    on the live auth path, so refactoring it is a sign-in outage, and a second
    transport would put a second `Authorization: Bearer` mint into the route tree —
    which `src/lib/gateway.test.ts`'s three-name allow-list refuses by name. A
-   third consumer imports them too. Email bodies carry **no colour**: an email
+   third consumer imports them too. **A caller that SENDS takes its sender from
+   `mailSender` in `src/lib/mailTransport.ts`** (AROH-6, 2026-11-28), never from
+   `resendSender` directly. `MAIL_TRANSPORT` picks Resend (the default) or an
+   SMTP relay. That module is server only and is the one place that imports the
+   SMTP library, so `emailOtp.ts` stays safe for a client component. Fence:
+   `src/lib/mailTransport.test.ts`. Email bodies carry **no colour**: an email
    renders outside the theme system, so a hex value there can never follow the
    org's theme (fenced in `inviteEmail.test.ts`).
 5. **A category and a name must resolve to the same colour.** Some apps know

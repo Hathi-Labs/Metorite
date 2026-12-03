@@ -80,6 +80,13 @@ _ENTITY_REASON = (
     "maps to it yet, and KC-10 and KC-13 decide that (knowledge_curation.md §22)."
 )
 
+#: KG-23a: the graph review. Which record is which is a decision for a
+#: knowledge:manage holder, and the screen is KG-23b. No chat tool maps to it.
+_GRAPH_REVIEW_REASON = (
+    "KG-23a: confirming, removing or restoring a link between records is a "
+    "person's identity decision, on the review screen of KG-23b (knowledge_graph.md §9)."
+)
+
 #: KB-AI-4: verifying a page is a person's act.
 _VERIFY_REASON = (
     "A person verifies a page in the app. An agent never vouches for knowledge."
@@ -251,6 +258,12 @@ KNOWLEDGE = App(
         Route("POST", "/knowledge/entities", "", "X", reason=_ENTITY_REASON),
         Route("POST", "/knowledge/entities/by-ref", "", "X", reason=_ENTITY_REASON),
         Route("POST", "/knowledge/entities/{entity_id}/page", "", "X", reason=_ENTITY_REASON),
+        # ── Graph review (KG-23a) ──
+        Route("GET", "/knowledge/graph/review", "", "X", reason=_GRAPH_REVIEW_REASON),
+        Route("POST", "/knowledge/graph/edges/{edge_id}/confirm", "", "X", reason=_GRAPH_REVIEW_REASON),
+        Route("POST", "/knowledge/graph/edges/{edge_id}/unconfirm", "", "X", reason=_GRAPH_REVIEW_REASON),
+        Route("POST", "/knowledge/graph/edges/{edge_id}/remove", "", "X", reason=_GRAPH_REVIEW_REASON),
+        Route("POST", "/knowledge/graph/edges/{edge_id}/restore", "", "X", reason=_GRAPH_REVIEW_REASON),
     ),
 )
 

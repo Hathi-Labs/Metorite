@@ -21,7 +21,7 @@
 - read_playbook: reads a playbook topic from the MCP.
 - my_work: lists the rows that this agent may take.
 - claim_task: claims a row from my_work.
-- Prompts: set_up_agent_team, plan_slices, write_brief, review_my_fleet, run_retro.
+- Prompts: set_up_agent_team, plan_slices, write_brief, review_my_fleet, run_retro, choose_topology, factory_protocol.
 
 ## Not proven
 

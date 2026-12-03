@@ -75,6 +75,16 @@ class AgentScope:
     #: ``X-Agent-Session`` header and never from a body. ``None`` when the
     #: edge served the call outside an MCP session.
     session_key: str | None = None
+    #: H-444 gap 4 (``project_management_app.md`` §6.4). The task of a
+    #: dispatched run. ``core.resolve_visibility`` sets it from
+    #: ``UserContext.run_task``, never from a header, after it checked that
+    #: the member sees the task. The task stays in reach, also when its own
+    #: project does not. ``""`` adds nothing.
+    run_task: str = ""
+    #: H-444 gap 4. False keeps out each project that the member sees only
+    #: through a grant to their own address. Only the scope of a dispatched
+    #: run sets it, and only for a member without ``data:org:read``.
+    email_grants: bool = True
 
 
 @dataclass(slots=True, frozen=True)
@@ -95,6 +105,11 @@ class SandboxScope:
     app_id: str | None = None
     version: int | None = None
     read_scopes: tuple[str, ...] = ()
+    #: SBX-3a (``agent_sandbox.md`` §12.5 decision 5): the write scopes of the
+    #: row, and the stamp ``sandbox:<slug>:v<n>`` of one approved write. Only
+    #: a live ticket sets ``stamp``. A header never sets it.
+    write_scopes: tuple[str, ...] = ()
+    stamp: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -125,6 +140,17 @@ class UserContext:
     #: is not a sandbox call. Only the sandbox sibling of branch 0 sets it,
     #: with ``dataclasses.replace``.
     sandbox: SandboxScope | None = None
+    #: The agent of a dispatched run (H-444 gap 5, D-PM-9), or ``None``. Only
+    #: branch 1a of ``deps.get_current_user`` sets it, with
+    #: ``dataclasses.replace``, and only when the internal bearer checks and
+    #: ``X-Run-Agent`` holds a valid name. It names the agent that acts. It
+    #: grants nothing: the access stays the member's.
+    run_agent: str | None = None
+    #: The task of a dispatched run (H-444 gap 4), or ``None``. Branch 1a sets
+    #: it from ``X-Run-Task``, with the same checks, and only beside a valid
+    #: ``run_agent``. The Projects reads of the run see only this task and
+    #: the project tree of this task. A run without it sees nothing.
+    run_task: str | None = None
 
     # ── Legacy coarse role ──────────────────────────────────────────────────
 

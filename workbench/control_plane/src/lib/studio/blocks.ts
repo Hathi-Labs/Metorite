@@ -10,6 +10,7 @@
  */
 import { formatCardDate } from "@/lib/cardFields";
 import type { AccentHue } from "@/lib/statusAccent";
+import { crmTargetOf } from "./coreTargets";
 import {
   type FieldSpec, type QuantityConversion, type QuantityFlag, type QuantityRange,
   checkValue, minorDigits, quantityFlag, ratingRange,
@@ -22,11 +23,69 @@ export type Draft = string | boolean | string[] | { [part: string]: string };
 export const FIELD_TYPE_LIST: readonly FieldType[] = [
   "text", "longText", "number", "money", "date", "datetime", "checkbox", "select",
   "multiSelect", "person", "relation", "file", "url", "email", "phone", "geo",
-  "richText", "rating", "duration", "quantity", "percent", "barcode", "autonumber",
+  "richText", "rating", "duration", "quantity", "percent", "barcode", "autonumber", "coded",
 ];
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
+
+// --- REL-R2: the words of a relation -----------------------------------------
+
+/**
+ * The `names` of a get or a list answer (REL-R1): `{<record id>: <title or null>}`. A null
+ * means that the viewer may not read the record, or that it is not there.
+ */
+export type RelationNames = Readonly<Record<string, string | null>>;
+
+/** The words of a linked record whose name is null. */
+export const RESTRICTED_RECORD = "Restricted";
+/** The words of a linked record that no answer names: a target the door does not name, or a door with no `names`. */
+export const LINKED_RECORD = "Linked record";
+
+const idForm = (s: string): string => s.replace(/-/g, "").toLowerCase();
+
+/**
+ * True when a dotted target takes no name from `names`. A CRM core target and its alias take
+ * the name that the door gives (REL-R4a, REL-R4b). Each other dotted target never does:
+ * `crm.product`, and a held target such as `crm.organization`. `names` is one flat map keyed by
+ * id, so such a field could take the name of the record of another relation.
+ */
+const unnamedTarget = (to: string | undefined): boolean => !!to?.includes(".") && crmTargetOf(to) === null;
+
+/**
+ * REL-R2. The words of one linked record, and never its id. A dotted target outside the CRM
+ * core targets and an id with no entry in `names` read "Linked record", so a door with no
+ * `names` (the sample door, the history feed, a tree read) restricts nothing. A null entry
+ * reads "Restricted". The door names a record with no title text by its id, and that reads
+ * "Linked record" too. REL-R4b: a CRM core target reads its CRM name, as a target of this app does.
+ */
+export function relationText(f: FieldSpec, id: string, names?: RelationNames): string {
+  if (unnamedTarget(f.to) || !names || !Object.hasOwn(names, id)) return LINKED_RECORD;
+  const title = names[id];
+  if (title === null) return RESTRICTED_RECORD;
+  return title.trim() && idForm(title) !== idForm(id) ? title : LINKED_RECORD;
+}
+
+/** REL-R2. The ids that a stored relation value holds, one value or many. */
+export function relationIds(v: unknown): string[] {
+  return (Array.isArray(v) ? v : [v]).flatMap((x) => (isObject(x) && typeof x.id === "string" && x.id ? [x.id] : []));
+}
+
+/** REL-R2. A relation draft in two parts: the stored links, which a form names, and the typed lines. */
+export function splitLinks(draft: string, known: ReadonlySet<string>): { kept: string[]; typed: string } {
+  const kept: string[] = [];
+  const typed: string[] = [];
+  for (const line of draft.split("\n")) {
+    if (known.has(line.trim())) kept.push(line.trim());
+    else typed.push(line);
+  }
+  return { kept, typed: typed.join("\n") };
+}
+
+/** The draft of `splitLinks` parts again. */
+export function joinLinks(kept: readonly string[], typed: string): string {
+  return [...kept, ...(typed === "" ? [] : [typed])].join("\n");
+}
 
 /** "due_date" reads "Due date" when a field has no label. */
 export function labelOf(f: FieldSpec): string {
@@ -91,8 +150,9 @@ const rangeOf = (x: unknown): QuantityRange | undefined =>
 /** The C14 parts of a field: the bounds of a rating, the units of a quantity, the format of a barcode. */
 export function extrasOf(
   r: Record<string, unknown>,
-): Pick<FieldSpec, "min" | "max" | "units" | "format" | "normal" | "critical" | "conversions" | "prefix" | "pad" | "reset"> {
+): Pick<FieldSpec, "min" | "max" | "units" | "format" | "normal" | "critical" | "conversions" | "prefix" | "pad" | "reset" | "system"> {
   return {
+    system: typeof r.system === "string" ? r.system : undefined,
     prefix: typeof r.prefix === "string" ? r.prefix : undefined,
     pad: typeof r.pad === "number" ? r.pad : undefined,
     reset: typeof r.reset === "string" ? r.reset : undefined,
@@ -187,7 +247,7 @@ export function plainMarkdown(md: string): string {
     .trim();
 }
 
-function scalarText(f: FieldSpec, v: unknown): string {
+function scalarText(f: FieldSpec, v: unknown, names?: RelationNames): string {
   if (v === null || v === undefined) return "";
   switch (f.type) {
     case "checkbox":
@@ -215,6 +275,7 @@ function scalarText(f: FieldSpec, v: unknown): string {
     case "geo":
       return isObject(v) ? `${v.lat}, ${v.lng}` : "";
     case "relation":
+      return isObject(v) && typeof v.id === "string" && v.id ? relationText(f, v.id, names) : "";
     case "file":
       return isObject(v) && typeof v.id === "string" ? v.id : "";
     case "number":
@@ -231,6 +292,8 @@ function scalarText(f: FieldSpec, v: unknown): string {
     }
     case "percent":
       return typeof v === "number" ? `${formatPercent(v)}%` : "";
+    case "coded":
+      return isObject(v) && typeof v.code === "string" ? v.code : "";
     default:
       return typeof v === "string" ? v : "";
   }
@@ -239,10 +302,11 @@ function scalarText(f: FieldSpec, v: unknown): string {
 /**
  * The words of one stored value. The ONE formatter: a Table cell and the
  * Detail sheet both call it, and `blocks.test.ts` holds them to the same text.
+ * `names` names the linked records of a relation (`relationText`).
  */
-export function displayValue(f: FieldSpec, v: unknown): string {
-  if (Array.isArray(v)) return v.map((x) => scalarText(f, x)).filter(Boolean).join(", ");
-  return scalarText(f, v);
+export function displayValue(f: FieldSpec, v: unknown, names?: RelationNames): string {
+  if (Array.isArray(v)) return v.map((x) => scalarText(f, x, names)).filter(Boolean).join(", ");
+  return scalarText(f, v, names);
 }
 
 /**
@@ -253,6 +317,7 @@ export function displayValue(f: FieldSpec, v: unknown): string {
 export function fieldGrid(
   fields: readonly FieldSpec[],
   rows: readonly Record<string, unknown>[],
+  names?: RelationNames,
 ): { columns: string[]; kinds: string[]; rows: { id?: unknown; cells: string[] }[] } {
   return {
     columns: fields.map(labelOf),
@@ -261,7 +326,7 @@ export function fieldGrid(
       .filter((r) => r && typeof r === "object")
       .map((r) => ({
         ...(r.id !== undefined ? { id: r.id } : {}),
-        cells: fields.map((f) => displayValue(f, r[f.key])),
+        cells: fields.map((f) => displayValue(f, r[f.key], names)),
       })),
   };
 }
@@ -328,6 +393,7 @@ function scalarDraft(f: FieldSpec, v: unknown): string {
   if (f.type === "relation" || f.type === "file") return isObject(v) && typeof v.id === "string" ? v.id : "";
   if (f.type === "duration" && typeof v === "number") return formatDuration(v);
   if (f.type === "percent" && typeof v === "number") return formatPercent(v);
+  if (f.type === "coded") return isObject(v) && typeof v.code === "string" ? v.code : "";
   return String(v);
 }
 
@@ -426,6 +492,9 @@ export function draftToValue(f: FieldSpec, d: Draft): unknown {
       return typeof d === "string" && d.trim() !== "" ? d.trim() : undefined;
     case "autonumber":
       return undefined; // the store fills it: no form sends it
+    case "coded":
+      // The form holds the code only. The system is the one of the field.
+      return typeof d === "string" && d.trim() !== "" ? { system: f.system, code: d.trim() } : undefined;
     default:
       return typeof d === "string" ? scalarValue(f, d) : undefined;
   }

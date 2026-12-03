@@ -37,6 +37,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_common import get_logger
+from acb_common.brand import branded, product_name
 
 _log = get_logger(__name__)
 
@@ -236,7 +237,7 @@ async def _list(body: str, button: str, sections: list[tuple[str, list[dict]]],
                         {"body": body, "button": button, "rows": shown[0]["rows"]})]
     rows_shown = sum(len(s["rows"]) for s in shown)
     if total > rows_shown:
-        out.append(await _link(f"{total - rows_shown} more in Metorite.", more_label, more_path))
+        out.append(await _link(f"{total - rows_shown} more in {product_name()}.", more_label, more_path))
     return out
 
 
@@ -283,7 +284,7 @@ async def view_menu(ctx: Any) -> View:
         rows.append(_row("Approvals", "Agent actions waiting for you"))
     el = await _build("list", {"body": "Tap one, or ask me anything about your work.",
                                "button": "Menu", "rows": rows})
-    return View("menu", "*Metorite* on WhatsApp 👋", [el])
+    return View("menu", branded("*Metorite* on WhatsApp 👋"), [el])
 
 
 async def view_my_day(ctx: Any, *, only: str | None = None) -> View:
@@ -311,7 +312,7 @@ async def view_my_day(ctx: Any, *, only: str | None = None) -> View:
         if hidden:
             el = await _link("Open My Day to see them.", "Open My Day", "/")
             return View(only or "my_day",
-                        f"{head} — {_plural(hidden, 'item')} in Metorite.{note}", [el])
+                        f"{head} — {_plural(hidden, 'item')} in {product_name()}.{note}", [el])
         if failed and only is None:
             el = await _link("Open My Day to see the rest.", "Open My Day", "/")
             return View("my_day", f"{head} — nothing so far.{note}", [el])

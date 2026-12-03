@@ -24,6 +24,7 @@ from typing import Any, Literal
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp.core import (
     _instantiate_provider,
@@ -232,22 +233,88 @@ _PHONE_NUMBER_FIELDS = f"{_BASE_PHONE_NUMBER_FIELDS},is_on_biz_app"
 _GRAPH_INVALID_PARAMETER = 100
 
 
+#: The most pages of a WABA's number list that one read follows (WB-1b F7).
+MAX_NUMBER_PAGES = 10
+
+
+def same_graph_host(url: Any) -> bool:
+    """True when *url* is an https URL on Graph's own host. Pure.
+
+    A ``paging.next`` link is a value of Meta's answer. The token goes only
+    to Graph, so a link to any other host, port or scheme is never followed.
+    """
+    from urllib.parse import urlsplit
+
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    base = urlsplit(_GRAPH_BASE)
+    return (parts.scheme == "https" and parts.hostname == base.hostname
+            and port in (None, 443) and not parts.username and not parts.password)
+
+
+#: The query keys that a ``paging.next`` link may carry and that are secret.
+#: Graph copies the token into the link, and httpx logs each request URL at
+#: INFO. The header carries the token, so the link never needs it.
+_SECRET_QUERY_KEYS = frozenset({"access_token", "appsecret_proof", "client_secret",
+                                "code", "input_token", "fb_exchange_token"})
+
+
+def without_secret_query(url: str) -> str:
+    """*url* with each secret query key of :data:`_SECRET_QUERY_KEYS` removed.
+    The other keys keep their order and their text. Pure."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k.lower() not in _SECRET_QUERY_KEYS]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), ""))
+
+
+class NumberList(list):
+    """The numbers of a WABA. ``truncated`` is True when a page was left
+    unread: the page cap, or a ``next`` link off Graph's host."""
+    truncated: bool = False
+
+
 async def _read_phone_numbers(
     waba_id: str, token: str, graph_version: str, fields: str,
 ) -> list[dict[str, Any]]:
+    """Every page of the list, up to :data:`MAX_NUMBER_PAGES`. A ``next`` link
+    that is not on Graph's host ends the read. A ``next`` link loses each
+    secret query key first, so no token is ever in a request URL."""
+    out = NumberList()
+    url: str | None = f"{_GRAPH_BASE}/{graph_version}/{waba_id}/phone_numbers"
+    params: dict[str, str] | None = {"fields": fields}
     async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-        resp = await client.get(
-            f"{_GRAPH_BASE}/{graph_version}/{waba_id}/phone_numbers",
-            headers={"Authorization": f"Bearer {token}"},
-            params={"fields": fields},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    rows = data.get("data") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
-        raise MetaAnswerError(
-            "Meta returned no phone number list for this WABA.")
-    return [r for r in rows if isinstance(r, dict)]
+        for page in range(MAX_NUMBER_PAGES):
+            resp = await client.get(
+                url, headers={"Authorization": f"Bearer {token}"}, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+            rows = data.get("data") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                raise MetaAnswerError(
+                    "Meta returned no phone number list for this WABA.")
+            out.extend(r for r in rows if isinstance(r, dict))
+            paging = data.get("paging")
+            nxt = paging.get("next") if isinstance(paging, dict) else None
+            if not nxt:
+                break
+            if not same_graph_host(nxt):
+                _log.warning("whatsapp.embedded.list_next_refused")
+                out.truncated = True
+                break
+            if page == MAX_NUMBER_PAGES - 1:
+                out.truncated = True
+                break
+            # The link carries its own query (the cursor and the fields).
+            url, params = without_secret_query(nxt), None
+    return out
 
 
 async def list_waba_phone_numbers(
@@ -279,8 +346,8 @@ async def list_waba_phone_numbers(
 #: flags none or more than one of them as on the app. A retry reads the same
 #: list, so the text names the cause and does not ask for a new selection.
 COEXISTENCE_CANNOT_TELL = (
-    "This WhatsApp Business account has several numbers, and Metorite cannot "
-    "tell which one you linked from the app. Contact support.")
+    branded("This WhatsApp Business account has several numbers, and Metorite cannot "
+    "tell which one you linked from the app. Contact support."))
 
 
 def select_phone_number_id(

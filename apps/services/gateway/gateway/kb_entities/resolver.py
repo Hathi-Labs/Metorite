@@ -6,8 +6,11 @@ Spec: ``project-docs/specs/knowledge_curation.md`` §6.2 (aliases) and §6.4
 **Aliases.** ``kb_entities.aliases`` holds the other names that documents
 use: "the Penrose", "PX-1". :func:`resolve_alias` reads them through the
 owner rule of each type (``registry.directory_rows``), so an alias never
-reveals a record the caller cannot see. Both sides fold with ``fold()`` of
-PZ-5: NFKD, no combining mark, ``casefold``, one space.
+reveals a record the caller cannot see. An alias that
+``visibility.alias_shown`` hides (any alias of a customer entity, which
+no code writes since KG-31b) never matches, here or in ``q`` (KG-31, D236.2). Both
+sides fold with ``fold()`` of PZ-5: NFKD, no combining mark, ``casefold``,
+one space.
 
 **A person.** :func:`resolve_person` maps a name or an address to
 ``people.id``. It runs only for a holder of ``feature:people``, the owner
@@ -30,7 +33,7 @@ from typing import Any
 
 from acb_auth import UserContext
 
-from gateway.kb_entities import registry
+from gateway.kb_entities import registry, visibility
 from gateway.routes.admin.assistant_profile_people import (
     _directory_tier,
     email_in_org,
@@ -52,11 +55,16 @@ def matches_query(row: dict[str, Any], wanted: str) -> bool:
         return True
     if wanted in fold(row.get("name")):
         return True
-    return any(wanted in fold(alias) for alias in row.get("aliases") or [])
+    return any(wanted in fold(alias) for alias in _shown(row))
+
+
+def _shown(row: dict[str, Any]) -> list[str]:
+    """The aliases of *row* that a member may see (``visibility.py``)."""
+    return visibility.shown_aliases(row.get("ref_table"), row.get("aliases"))
 
 
 def _alias_hits(rows: list[dict[str, Any]], wanted: str) -> list[dict[str, Any]]:
-    return [r for r in rows if any(fold(a) == wanted for a in r.get("aliases") or [])]
+    return [r for r in rows if any(fold(a) == wanted for a in _shown(r))]
 
 
 async def resolve_alias(

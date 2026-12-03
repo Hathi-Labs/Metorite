@@ -3,8 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/build-screen-runtime.mjs --if-flag --dev",
     "dev": "next dev -p 3001",
+    "prebuild": "node scripts/build-screen-runtime.mjs --if-flag",
     "build": "next build",
+    "build:screen": "node scripts/build-screen-runtime.mjs",
     "start": "next start -p 3001",
     "lint": "eslint",
     "test": "vitest run",
@@ -42,6 +45,7 @@
     "echarts": "^5.6.0",
     "emojilib": "^4.0.3",
     "esbuild": "^0.28.1",
+    "esbuild-wasm": "0.28.1",
     "fflate": "^0.8.3",
     "geist": "^1.7.2",
     "gray-matter": "^4.0.3",
@@ -50,6 +54,7 @@
     "next": "16.2.6",
     "next-auth": "^5.0.0-beta.31",
     "next-themes": "^0.4.6",
+    "nodemailer": "^10.6.1",
     "openai": "^4.104.0",
     "pdfjs-dist": "^6.0.227",
     "preact": "^10.29.7",
@@ -79,5 +84,8 @@
     "typescript": "^5",
     "unified": "^11.0.5",
     "vitest": "^2.1.9"
+  },
+  "overrides": {
+    "nodemailer": "$nodemailer"
   }
 }

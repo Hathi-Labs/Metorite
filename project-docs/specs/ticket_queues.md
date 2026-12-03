@@ -36,6 +36,8 @@ or the support department in a non-random fashion. To figure out what is
 lacking in our current architecture to enable this and add it to the plan."
 ```
 
+**WS-SF (D237, 2026-11-29)** adds four sources to the one entry of §3.2: GitHub issues, a public report page, app errors and Dependabot alerts. It also adds the triage verdict (duplicate, related or new) on each intake item. `software_factory.md` owns them. This spec still owns the queue, its rule and the assignment.
+
 ## 0. The answer in one screen
 
 Today no part of this flow runs from end to end. Each step of it stops at a

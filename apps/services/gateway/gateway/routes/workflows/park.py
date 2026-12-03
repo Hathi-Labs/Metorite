@@ -340,7 +340,9 @@ async def park_with_decision(
         if plan is None:
             raise ParkRefused(WRITE_UNRESOLVED)
         question = park_write_question(workflow_name, plan)
-        description = park_write_detail(plan, config.get("record_id"), config.get("data"))
+        # F10b-2a: the card shows the data that the digest binds, with the
+        # declared set of the action merged in.
+        description = park_write_detail(plan, config.get("record_id"), plan.data)
         write_digest = plan.digest
     project = await ensure_personal_project(db, who)
     project_id = str(project.id)

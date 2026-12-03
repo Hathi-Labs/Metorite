@@ -13,6 +13,10 @@ The gateway holds the rules and the R8 tests (``test_agent_runs_r8.py``,
 * the plan in the run that the tool returns, with each step text wrapped as
   untrusted text, and a step that the edge does not know left out.
 
+SW-115 (``agent_coordination.md`` §3.12.11, task 4154) adds the optional
+``topology``: the edge sends it in the body only when the agent names one, and
+a value of no list is refused with no request.
+
 Each test names the mutation that makes it fail (R7).
 """
 from __future__ import annotations
@@ -130,6 +134,25 @@ class TestTheTool:
         assert result["isError"] is True
         assert edge.gateway.writes() == []
 
+    async def test_it_sends_the_topology_only_when_the_agent_names_one(
+            self, edge, runs_on):  # noqa: F811 — a fixture
+        """SW-115. Mutation: drop the ``topology`` key in ``_set_run_plan``,
+        or send ``topology: null`` with no value."""
+        edge.gateway.answers[("PUT", PLAN_PATH)] = (200, {
+            "activity": _activity(), "run": _run_row(plan=STEPS)})
+        _structured(await _tool(TOOL, {"run_id": RUN, "steps": STEPS, "topology": "fan_out"}))
+        _structured(await _tool(TOOL, {"run_id": RUN, "steps": STEPS}))
+        first, second = edge.gateway.writes()
+        assert json.loads(first.body) == {"steps": STEPS, "topology": "fan_out"}
+        assert json.loads(second.body) == {"steps": STEPS}
+        assert not [h for h in first.headers if "topology" in h.lower()], first.headers
+
+    @pytest.mark.parametrize("bad", ["star", "Pipeline", "", 7, ["swarm"]])
+    async def test_a_bad_topology_is_refused_with_no_request(self, edge, runs_on, bad):  # noqa: F811
+        result = await _tool(TOOL, {"run_id": RUN, "steps": STEPS, "topology": bad})
+        assert result["isError"] is True
+        assert edge.gateway.writes() == []
+
     async def test_a_nul_in_a_step_is_refused_with_no_request(self, edge, runs_on):  # noqa: F811
         result = await _tool(TOOL, {"run_id": RUN, "steps": [
             {"content": "a\x00b", "status": "pending"}]})
@@ -163,4 +186,8 @@ class TestTheTool:
         assert tools.MAX_PLAN_STEPS == gateway_runs.MAX_PLAN_STEPS
         assert tools.MAX_PLAN_STEP == gateway_runs.MAX_PLAN_STEP
         assert tools.PLAN_STATUSES == gateway_runs.PLAN_STATUSES
+        # SW-115: the topologies are one list.
+        assert tools.RUN_TOPOLOGIES == gateway_runs.RUN_TOPOLOGIES
+        assert tools.SET_RUN_PLAN.input_schema["properties"]["topology"]["enum"] == list(
+            gateway_runs.RUN_TOPOLOGIES)
         assert tools.RUN_PLAN_ROUTE == "/projects/agent-runs/{run_id}/plan"

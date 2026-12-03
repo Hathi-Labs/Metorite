@@ -891,7 +891,9 @@ def test_a_covered_run_keeps_read_attachment() -> None:
     assert ran == ["ran"] and call.result is None
 
 
-def test_a_covered_run_reads_its_own_attachment_and_no_other(sandbox, monkeypatch) -> None:  # noqa: F811
+def test_a_covered_run_reads_its_own_attachment_and_no_other(
+    sandbox, monkeypatch, no_blob_rows, no_org_display_name,  # noqa: F811
+) -> None:
     """projects-assistant through the REAL executor, with ``covers()`` true.
     The read of its own file holds the broker's dir lock. A path into a
     colleague's thread folder in the same tenant dir reads nothing."""

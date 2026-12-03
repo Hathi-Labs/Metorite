@@ -281,6 +281,23 @@ def holds(user: UserContext, feature: str) -> bool:
     return bool(user.has_permission(f"feature:{feature}"))
 
 
+def agent_closed(user: UserContext, key: str) -> bool:
+    """True when *user* is an outside agent (``user.agent``, branch 0) whose
+    connection scopes do not open the app *key* (WS-KG KG-8, D124.1, MCP-Q7).
+
+    One scope for each app: the MCP reads an app only with its read scope.
+    ``acb_auth.agent_oauth.search_apps_open`` is the ONE rule, and the edge
+    applies it a second time. A member's own request has no ``agent``, so it
+    is never closed here and every answer stays byte-identical. Fence:
+    ``tests/unit/test_mcp_company_search.py``."""
+    agent = getattr(user, "agent", None)
+    if agent is None:
+        return False
+    from acb_auth import agent_oauth
+
+    return key not in agent_oauth.search_apps_open(tuple(agent.scopes or ()))
+
+
 @dataclass(frozen=True)
 class Source:
     """One app that company retrieval can ask."""
@@ -353,10 +370,21 @@ class Source:
     #: a source and sets True must name its evidence in §3.6. Fence:
     #: ``test_find_absence_declared.py``.
     proves_absence: bool = False
+    #: False for a source that only opens graph neighbours (KG-20). The route
+    #: never asks its search, never names it as searched, skipped or closed,
+    #: and its key is no ``apps`` value. Only :attr:`open` reads it.
+    searched: bool = True
 
     def reaches(self, user: UserContext) -> bool:
-        """True when *user* holds the feature and the app's switch is open."""
-        return holds(user, self.feature) and (self.gate is None or self.gate(user))
+        """True when *user* holds the feature and the app's switch is open.
+        A source with no feature (``""``) has no feature gate: its ``open``
+        checks a grant of each record itself (KG-20). KG-8: an outside agent
+        also needs the read scope of the app (:func:`agent_closed`), so each
+        read of a closed app is skipped. No scope opens ``connections``, so
+        an outside agent never sees a Books node."""
+        return ((not self.feature or holds(user, self.feature))
+                and not agent_closed(user, self.key)
+                and (self.gate is None or self.gate(user)))
 
     async def near_names(
         self, user: UserContext, words: list[str], k: int,
@@ -424,7 +452,7 @@ class Source:
         *current* (HRD-21) gives a source with ``current`` the id of the chat
         that the search runs in, which it never answers.
         """
-        if not holds(user, self.feature):
+        if not holds(user, self.feature) or agent_closed(user, self.key):
             return []
         options: dict[str, Any] = {}
         if self.meaning:
@@ -514,22 +542,23 @@ def _as_dict(row: Any) -> dict[str, Any]:
 
 # ── tasks ───────────────────────────────────────────────────────────────────
 
+def _task_hit(r: dict[str, Any]) -> Hit:
+    return Hit(
+        app="tasks", kind="task", id=str(r["id"]), title=_title(r.get("title")),
+        hint=f"Task · {r.get('project_name') or 'Projects'}",
+        href=f"/projects?task={quote(str(r['id']))}",
+        snippet=_clip(r.get("snippet")), when=_when(r.get("due_at")),
+        stamp=_when(r.get("updated_at")),
+    )
+
+
 async def _tasks(user: UserContext, q: str, k: int) -> list[Hit]:
     from gateway.routes.projects.search import search_tasks
 
     answer = await search_tasks(
         q=q, limit=k, exclude_relatives_of=None, include_triage=False, user=user,
     )
-    return [
-        Hit(
-            app="tasks", kind="task", id=str(r["id"]), title=_title(r.get("title")),
-            hint=f"Task · {r.get('project_name') or 'Projects'}",
-            href=f"/projects?task={quote(str(r['id']))}",
-            snippet=_clip(r.get("snippet")), when=_when(r.get("due_at")),
-            stamp=_when(r.get("updated_at")),
-        )
-        for r in (answer.get("rows") or [])[:k]
-    ]
+    return [_task_hit(r) for r in (answer.get("rows") or [])[:k]]
 
 
 # ── email ───────────────────────────────────────────────────────────────────
@@ -822,18 +851,19 @@ async def _artifacts(user: UserContext, q: str, k: int) -> list[Hit]:
         q=q, kind=None, made_by=None, via=None, session_id=None, scope=None,
         status="active", sort="recent", limit=k, offset=0, _user=user,
     )
-    out = []
-    for row in (answer.get("rows") or [])[:k]:
-        session = row.get("session_id")
-        out.append(Hit(
-            app="artifacts", kind="artifact", id=str(row["id"]),
-            title=_title(row.get("title") or row.get("path")),
-            hint=f"Artifact · {row.get('kind') or 'file'}",
-            href=f"/artifacts?session={quote(str(session))}" if session else "/artifacts",
-            when=_when(row.get("last_activity_at")),
-            stamp=_when(row.get("last_activity_at")),
-        ))
-    return out
+    return [_artifact_hit(row) for row in (answer.get("rows") or [])[:k]]
+
+
+def _artifact_hit(row: dict[str, Any]) -> Hit:
+    session = row.get("session_id")
+    return Hit(
+        app="artifacts", kind="artifact", id=str(row["id"]),
+        title=_title(row.get("title") or row.get("path")),
+        hint=f"Artifact · {row.get('kind') or 'file'}",
+        href=f"/artifacts?session={quote(str(session))}" if session else "/artifacts",
+        when=_when(row.get("last_activity_at")),
+        stamp=_when(row.get("last_activity_at")),
+    )
 
 
 # ── whatsapp ────────────────────────────────────────────────────────────────
@@ -850,21 +880,21 @@ async def _whatsapp(
         chat_id=None, contact=None, chat_kind=None, sent_after=after,
         sent_before=None, direction=None, has_media=None, user=user,
     )
-    out = []
-    for m in list(rows or [])[:k]:
-        row = _as_dict(m)
-        sender = row.get("sender_name") or ""
-        # The app reads no record parameter yet, so the link opens the app.
-        out.append(Hit(
-            app="whatsapp", kind="whatsapp", id=str(row["id"]),
-            title=_title(row.get("chat_name") or sender or "WhatsApp message"),
-            hint=f"WhatsApp · from {sender}" if sender else "WhatsApp",
-            href="/whatsapp",
-            snippet=_clip(row.get("body_text") or row.get("transcript_text")),
-            when=_when(row.get("sent_at")),
-            stamp=_when(row.get("sent_at")),
-        ))
-    return out
+    return [_whatsapp_hit(_as_dict(m)) for m in list(rows or [])[:k]]
+
+
+def _whatsapp_hit(row: dict[str, Any], *, snippet: bool = True) -> Hit:
+    sender = row.get("sender_name") or ""
+    # The app reads no record parameter yet, so the link opens the app.
+    return Hit(
+        app="whatsapp", kind="whatsapp", id=str(row["id"]),
+        title=_title(row.get("chat_name") or sender or "WhatsApp message"),
+        hint=f"WhatsApp · from {sender}" if sender else "WhatsApp",
+        href="/whatsapp",
+        snippet=_clip(row.get("body_text") or row.get("transcript_text")) if snippet else "",
+        when=_when(row.get("sent_at")),
+        stamp=_when(row.get("sent_at")),
+    )
 
 
 # ── knowledge ───────────────────────────────────────────────────────────────
@@ -1173,7 +1203,10 @@ def aliases_reach(user: UserContext) -> bool:
     """True when the assistant profile is on for the member's org: the switch
     of ``resolve_person`` (``acb_common.assistant_profile.enabled_for``). No
     feature: tier 1 of ``resolve_person`` needs none. The org comes from the
-    session (R5). Fails closed."""
+    session (R5). Fails closed. KG-8: an outside agent never reads the saved
+    names, because no scope opens them (MCP-Q7)."""
+    if getattr(user, "agent", None) is not None:
+        return False
     try:
         from acb_common.assistant_profile import enabled_for
 
@@ -1351,11 +1384,100 @@ async def _email_opened(user: UserContext, refs: list[str]) -> list[Hit]:
     return [_email_hit(m, thread=True) for m in await search.open_mail(user, ids)]
 
 
+# ── The reads by id of the graph neighbours (CI-R1b) ────────────────────────
+# Each applies its app's own rule and answers no snippet: a neighbour is a
+# link, and a member opens the record to read it.
+
+async def _tasks_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """``resolve_visibility`` and the search's own clauses (kg §6)."""
+    ids = _ids_of(refs, ("task",)).get("task", [])
+    if not ids or not holds(user, "projects"):
+        return []
+    search = await _module("gateway.routes.projects.search")
+    return [_task_hit(r) for r in await search.open_tasks(user, ids)]
+
+
+async def _artifacts_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The registry switch and its owner rule, ``can_read`` (kg §6)."""
+    from acb_memory import artifacts as registry
+
+    ids = _ids_of(refs, ("artifact",)).get("artifact", [])
+    if not ids or not holds(user, "artifacts") or not registry.enabled():
+        return []
+    return [_artifact_hit(r) for r in await registry.open_artifacts(ids, user.email or "")]
+
+
+async def _whatsapp_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The messages of the member's own accounts (kg §6)."""
+    ids = _ids_of(refs, ("whatsapp",)).get("whatsapp", [])
+    if not ids or not holds(user, "whatsapp"):
+        return []
+    messages = await _module("gateway.routes.whatsapp.transport.messages")
+    return [_whatsapp_hit(_as_dict(m), snippet=False)
+            for m in await messages.open_messages(user, ids)]
+
+
+async def _knowledge_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The Knowledge kill switch, then ``visible_pages_clause`` (kg §6)."""
+    ids = _ids_of(refs, ("page",)).get("page", [])
+    if not ids or not holds(user, "knowledge") or not _knowledge_open(user):
+        return []
+    kb_search = await _module("gateway.routes.knowledge.search")
+    return [
+        Hit(
+            app="knowledge", kind="page", id=str(row["page_id"]),
+            title=_title(row.get("title")),
+            hint=f"Knowledge · {row.get('space_name') or 'Knowledge'}",
+            href=f"/knowledge/pages/{quote(str(row['page_id']))}",
+            when=_when(row.get("updated_at")), stamp=_when(row.get("updated_at")),
+        )
+        for row in await kb_search.open_pages(user, ids)
+    ]
+
+
+# ── The records of an outside API connection (KG-20) ────────────────────────
+
+
+def _connections_open(user: UserContext) -> bool:
+    """``GRAPH_CONNECTION_ORGS`` and ``API_CONNECTIONS_ORGS`` hold the org."""
+    from acb_common.api_connections_flag import api_connections_allowed
+
+    from gateway.kb_entities import graph_connections
+
+    org = user.organization_id
+    return graph_connections.connection_allowed(org) and api_connections_allowed(org)
+
+
+async def _no_search(user: UserContext, q: str, k: int) -> list[Hit]:
+    """The ``connections`` source has no search: the graph holds no text.
+    :data:`PROJECTS_OPEN` has no search either: it only opens by id."""
+    return []
+
+
+async def _connections_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The grant of each connection, ``api_connections.granted``, as the
+    member (kg §6, KG-20). The title is generic: no name is stored, and this
+    slice runs no live read of the outside API."""
+    from gateway.kb_entities import graph_connections
+
+    ids = [ident for ref in refs
+           if (parts := str(ref).partition(":"))[0] == graph_connections.NODE_KIND
+           and (ident := parts[2])]
+    if not ids:
+        return []
+    return [
+        Hit(app="connections", kind=graph_connections.NODE_KIND, id=node_id,
+            title=graph_connections.title_of(template_id), hint="Connections",
+            href="/integrations")
+        for node_id, template_id in await graph_connections.open_records(user, ids)
+    ]
+
+
 #: Every source, in the order the command bar and the route ask them.
 REGISTRY: dict[str, Source] = {
     s.key: s
     for s in (
-        Source("tasks", "projects", "Tasks", _tasks),
+        Source("tasks", "projects", "Tasks", _tasks, open=_tasks_opened, kinds=("task",)),
         Source("email", "email", "Email", _email, dated=True, vectors=True,
                near=_email_near, senders=True, related=_email_related,
                takes=("address", "domain"), open=_email_opened, kinds=("email",),
@@ -1368,13 +1490,52 @@ REGISTRY: dict[str, Source] = {
                related=_crm_related, takes=CRM_REF_KINDS, open=_crm_opened,
                kinds=CRM_REF_KINDS, names=CRM_NAME_KINDS, named=_crm_named,
                named_extra=(MODULE_KIND,)),
-        Source("artifacts", "artifacts", "Artifacts", _artifacts, gate=_artifacts_open),
-        Source("whatsapp", "whatsapp", "WhatsApp", _whatsapp, dated=True),
+        Source("artifacts", "artifacts", "Artifacts", _artifacts, gate=_artifacts_open,
+               open=_artifacts_opened, kinds=("artifact",)),
+        Source("whatsapp", "whatsapp", "WhatsApp", _whatsapp, dated=True,
+               open=_whatsapp_opened, kinds=("whatsapp",)),
         Source("knowledge", "knowledge", "Knowledge", _knowledge, meaning=True,
-               reviewed=True, gate=_knowledge_open),
+               reviewed=True, gate=_knowledge_open, open=_knowledge_opened,
+               kinds=("page",)),
         Source("studio", "studio", "Studio apps", _studio, gate=_studio_open),
         # HRD-21: last, and never in the command bar (BAR_APPS). The route asks
         # it only when its switch is open and the request names the current chat.
         Source("chat", "chat", "Past chats", _chat, gate=_chat_open, current=True),
+        # KG-20: no search and no feature. It only opens the graph nodes of an
+        # outside connection, for a member with the grant of the connection.
+        Source("connections", "", "Connections", _no_search, gate=_connections_open,
+               open=_connections_opened, kinds=("connection_record",), searched=False),
     )
 }
+
+
+# ── The names of projects, held out of REGISTRY (WS-STU REL-R4c-2) ──────────
+
+
+async def _projects_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """``feature:projects``, then ``Visibility.project_clause``
+    (``search.open_projects``). The title is the project name."""
+    ids = _ids_of(refs, ("project",)).get("project", [])
+    if not ids or not holds(user, "projects"):
+        return []
+    search = await _module("gateway.routes.projects.search")
+    return [
+        Hit(app="projects", kind="project", id=str(r["id"]), title=_title(r.get("name")),
+            hint="Project", href=f"/projects?project={quote(str(r['id']))}")
+        for r in await search.open_projects(user, ids)
+    ]
+
+
+#: The open reader of a project, for the Studio door only (REL-R4c-2). Its key
+#: is ``tasks``, the search app that ``projects:read`` opens
+#: (``agent_oauth.SEARCH_TASKS_APP``). So ``Source.reaches`` gives an outside
+#: agent a project only with ``projects:read``.
+#:
+#: ⚠️ It is NOT in :data:`REGISTRY`, on purpose. The knowledge graph
+#: (``kb_entities/visibility.open_refs``) and company retrieval walk each
+#: source of :data:`REGISTRY`, and ``kb_links`` already holds ``project`` ends.
+#: A ``project`` kind in :data:`REGISTRY` would start to show those links in the
+#: graph and in the company search. That is a WS-61 change, out of scope here.
+#: Fence: ``test_studio_core_names.py::test_no_registry_source_opens_a_project``.
+PROJECTS_OPEN = Source("tasks", "projects", "Projects", _no_search, open=_projects_opened,
+                       kinds=("project",), searched=False)

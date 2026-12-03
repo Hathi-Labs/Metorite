@@ -51,6 +51,7 @@ import {
   type ViewRow,
   agentRunsApi,
   attentionApi,
+  decisionsApi,
   projectsApi,
   projectsKey,
   projectWatchersApi,
@@ -58,7 +59,9 @@ import {
   PROJECTS_CACHE,
   ProjectsApiError,
   templatesApi,
+  mapDetail,
 } from "./lib/api";
+import { type WaitRequest, nextWaitRequest, takenWait } from "./lib/askPerson";
 import {
   appliedMessage,
   newApplyKey,
@@ -72,9 +75,11 @@ import { ConvertFolderDialog } from "./components/ConvertFolderDialog";
 import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { MoveDialog } from "./components/MoveDialog";
 import { AgentWorkStrip } from "./components/AgentWorkStrip";
+import { useAgentLensesOn } from "@/lib/shell/shellPrefs";
 import { AgentsAtWorkView, useAgentMap, useAgentsAtWork } from "./components/AgentsAtWork";
 import { AgentsCanvas } from "./components/AgentsCanvas";
 import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
+import { projectSummary } from "./lib/projectSummary";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
 import { AskAgentDialog } from "./components/AskAgentDialog";
@@ -97,7 +102,19 @@ import { useAccess } from "@/components/AccessProvider";
 import { TagManager } from "./components/TagManager";
 import { BulkBar } from "./components/BulkBar";
 import { FilterChrome } from "./components/CompactFilterBar";
+import { PhoneProjectTitle, ProjectHeaderTitle } from "./components/ProjectHeaderTitle";
 import { ViewTabs } from "./components/ViewTabs";
+import { BacklogCanvas } from "./components/BacklogCanvas";
+import { WorkStyleDialog } from "./components/WorkStyleDialog";
+import { GitHubRepoDialog } from "./components/GitHubRepoDialog";
+import { useProjectRepo } from "./components/useProjectRepo";
+import {
+  GITHUB_REPO_LABEL, firstRepoNode, hasRepoLink, takesIssuesFilter, takesRepo,
+} from "./lib/githubRepo";
+import { probeSprints } from "./lib/backlogCanvas";
+import { WORK_STYLE_LABEL } from "./lib/projectMenu";
+import { backlogOffered, canvasOnScreen, canvasesFor, stylePickerOffered } from "./lib/viewTabs";
+import { savedStyleTitle, workStyleOf } from "./lib/workStyle";
 import { chromeKind, compactChromeEnabled, loadedOfTotal } from "./lib/compactChrome";
 import {
   isMyTasksApp,
@@ -170,7 +187,7 @@ import {
 import { epicOptions, filterByEpic } from "./lib/epicFilter";
 import { TaskPanel } from "./components/TaskPanel";
 import type { TaskWhere } from "@/components/TaskPanelHeader";
-import { ShortcutsSheet } from "./components/ShortcutsSheet";
+import { SequenceIntro, ShortcutsSheet } from "@/components/ShortcutsSheet";
 import { TriageRail } from "./components/TriageRail";
 import { AssistantRail } from "./components/AssistantRail";
 import SidePanelEditor from "@/components/SidePanelEditor";
@@ -219,6 +236,7 @@ import {
   availableCommands,
   isSequenceKey,
   isTypingTarget,
+  shortcutSections,
   stepSequence,
 } from "./lib/commands";
 import {
@@ -272,7 +290,8 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import { SkeletonBoard, SkeletonTree } from "@/components/ui/Skeleton";
 import { useUndoScope } from "@/components/UndoProvider";
 import UndoControls from "@/components/UndoControls";
-import { EXPORT_FILENAME, exportPath } from "./lib/export";
+import { exportFilename, exportPath } from "./lib/export";
+import type { ExportFormat } from "@/lib/export";
 import { DEFAULT_SHOWN, sameFieldSet } from "./lib/shownFields";
 import { toggleLane } from "./lib/swimlanes";
 import type { TableSort } from "./lib/table";
@@ -289,6 +308,7 @@ import {
   childCreationOptions,
   filterByCenter,
   flatten,
+  isTrueRoot,
   levelOf,
   pathTo,
   spansMultipleProjects,
@@ -523,6 +543,7 @@ function ProjectNav({
   onManageFields,
   onManageTags,
   onManageLifecycle,
+  onWorkStyle,
   counts,
   questionsOn = false,
   personal = NO_ROOTS,
@@ -565,6 +586,11 @@ function ProjectNav({
   onManageFields: (space: ProjectRow) => void;
   onManageTags: (space: ProjectRow) => void;
   onManageLifecycle: (space: ProjectRow) => void;
+  /**
+   * WS-39 SP-3a — "How this team works", on any row. Absent while the org is
+   * off `PROJECTS_SPRINTS_ORGS` (`stylePickerOffered`), so no row offers it.
+   */
+  onWorkStyle?: (node: ProjectRow) => void;
 }) {
   // Filed work leaves the live tree and waits in one collapsed section at the
   // foot (owner, 2026-10-21; ClickUp, Linear and Notion all do this).
@@ -825,6 +851,14 @@ function ProjectNav({
               onManageLifecycle(space);
               onPicked?.();
             }}
+            onWorkStyle={
+              onWorkStyle
+                ? (node) => {
+                    onWorkStyle(node);
+                    onPicked?.();
+                  }
+                : undefined
+            }
           />
           ) : null}
           {personalSplit.count > 0 ? (
@@ -936,6 +970,14 @@ function ProjectNav({
           onManageLifecycle(space);
           onPicked?.();
         }}
+        onWorkStyle={
+          onWorkStyle
+            ? (node) => {
+                onWorkStyle(node);
+                onPicked?.();
+              }
+            : undefined
+        }
       />
 
       {/* Archived — its own section, closed until asked for. No section when
@@ -1099,6 +1141,9 @@ function ProjectsWorkspace() {
    */
   const [archivedCount, setArchivedCount] = useState<number | null>(null);
   const [openTask, setOpenTask] = useState<TaskRow | null>(null);
+  // The key `W` reads the open task through a ref: the key handler is bound once.
+  const openTaskIdRef = useRef<string | null>(null);
+  openTaskIdRef.current = openTask?.id ?? null;
   // WS-27ab — peek · side · full, persisted per user (`lib/panelMode.ts`).
   // Read in an effect rather than a lazy initialiser: `localStorage` does not
   // exist while this renders on the server, and a first paint that disagreed
@@ -1178,32 +1223,80 @@ function ProjectsWorkspace() {
   // columns is the wrong first screen on a 390px one. An explicit pick wins on
   // both, and survives a resize.
   const [chosenMode, setChosenMode] = useState<ViewMode | null>(null);
+  /**
+   * WS-39 SP-3a — the canvases this node offers. The Backlog shows only on a
+   * Sprints node, and only while `PROJECTS_SPRINTS_ORGS` holds the org: the
+   * cycle list answers 404 while it does not (`lib/backlogCanvas.probeSprints`).
+   * `canvasesFor` is the one answer, and the tab row, the toolbar, the phone
+   * sheet and the palette all read `offeredModes`.
+   *
+   * The flag holds a whole org, so the first answer holds for each node. The
+   * page asks with the selected node, of any style, until one read answers.
+   * The picker "How this team works" reads the same answer
+   * (`stylePickerOffered`), so an org off the flag sees no picker.
+   */
+  const [sprintsFlag, setSprintsFlag] = useState<boolean | null>(null);
+  const probeNode = selected && sprintsFlag === null ? selected.id : null;
+  const sprintsProbe = useCachedResource(
+    probeNode ? projectsKey(`nodes/${probeNode}/cycles`) : null,
+    () => probeSprints(() => projectsApi.cycles(probeNode as string)),
+  );
+  const probed = probeNode && sprintsProbe.data ? sprintsProbe.data.on : null;
+  useEffect(() => {
+    if (probed !== null) setSprintsFlag(probed);
+  }, [probed]);
+  const sprintsOn = sprintsFlag ?? probed;
+  const pickerOn = stylePickerOffered(sprintsOn);
+  const offeredModes: ViewMode[] = useMemo(
+    () =>
+      canvasesFor(VIEW_MODES, backlogOffered(workStyleOf(selected), sprintsOn)).map(
+        (entry) => entry.id as ViewMode,
+      ),
+    [selected, sprintsOn],
+  );
+  const offeredKey = offeredModes.join("|");
   // SW-112 — the Agents canvas. The map read of the selected project says if it
   // is on offer: a 404, 401 or 403 is dark, and dark means absent. It re-reads
   // each 30 s only while the canvas is on screen.
   const [mapQuiet, setMapQuiet] = useState(false);
   const [mapRetry, setMapRetry] = useState(0);
+  // AMR-1: the lenses count idle sessions with their task, so they read the quiet runs.
+  const agentLenses = useAgentLensesOn();
   const agentMapRead = useAgentMap(
     Boolean(selected) && !isMyTasksApp(app),
     chosenMode === "agents",
-    mapQuiet,
+    agentLenses || mapQuiet,
     selected?.id,
     mapRetry,
+    // AMR-23: with the lenses on, one read of the whole map for Active and All.
+    mapDetail(agentLenses),
   );
   // The last read that settled, for this organization. A load after a ready
   // read keeps the tab and the canvas, so a switch of project does not flash them.
   const settledRead = useRef<SettledRead>(null);
   const agentsOn = agentsOffered(agentMapRead.kind, settledRead.current);
   if (agentMapRead.kind !== "loading") settledRead.current = agentMapRead.kind;
-  // A chosen `agents` that is dark (or still unread) resolves to the default
-  // canvas. It never draws a blank pane.
+  // A pick that this node does not offer (the Backlog of a Sprints project,
+  // then a Flow project) falls back to the default canvas. Then a chosen
+  // `agents` that is dark (or still unread) resolves to the default canvas
+  // too. It never draws a blank pane.
   const defaultMode: ViewMode = isMobile ? "list" : "board";
-  const mode: ViewMode = resolveMode(chosenMode ?? defaultMode, agentMapRead.kind, defaultMode, settledRead.current);
+  const mode: ViewMode = resolveMode(
+    canvasOnScreen(chosenMode, offeredModes, defaultMode),
+    agentMapRead.kind,
+    defaultMode,
+    settledRead.current,
+  );
   const hiddenModes: readonly ViewMode[] = useMemo(() => (agentsOn ? [] : DARK_GATED_MODES), [agentsOn]);
   const modeOptions = useMemo(
-    () => MODE_OPTIONS.filter((entry) => !hiddenModes.includes(entry.id)),
-    [hiddenModes],
+    () =>
+      MODE_OPTIONS.filter(
+        (option) => offeredKey.split("|").includes(option.id) && !hiddenModes.includes(option.id),
+      ),
+    [offeredKey, hiddenModes],
   );
+  /** WS-39 SP-3a — the node whose "How this team works" dialog is open. */
+  const [workStyleFor, setWorkStyleFor] = useState<ProjectRow | null>(null);
   /**
    * The Overview canvas (owner ask 2026-08-31): the SAME dashboard a space
    * shows, offered beside a project's task views. It reads `summary`, which
@@ -1214,6 +1307,13 @@ function ProjectsWorkspace() {
   const overview = mode === "overview";
   // The Agents canvas shows no task chrome, as the Overview shows none.
   const agentsCanvas = mode === "agents";
+  /**
+   * WS-39 SP-3a — the Backlog canvas reads its own query, so the filter bar,
+   * the agent strip, the bulk bar and the triage rail hide, as on the
+   * Overview: none of them acts on it.
+   */
+  const backlogCanvas = mode === "backlog";
+  const ownChrome = overview || backlogCanvas;
   /**
    * ⚠️ `loading` means NOTHING TO SHOW — it is not "a request is running".
    *
@@ -1404,6 +1504,18 @@ function ProjectsWorkspace() {
   const [epicId, setEpicId] = useState("");
   const [agentRunsOn, setAgentRunsOn] = useState(false);
   /**
+   * WS-AP AP-9a — "Wait on someone". `waitOn` is one probe of the task read:
+   * its key `asks` is there only while `DECISIONS_ORGS` and `WAITING_ORGS`
+   * both hold the org. `waitFor` asks the open task card to open the form.
+   * The key `W` and the card menu raise it.
+   */
+  const [waitOn, setWaitOn] = useState(false);
+  const [waitProbed, setWaitProbed] = useState(false);
+  const [waitFor, setWaitFor] = useState<WaitRequest | null>(null);
+  /** AP-9c (F4): the number of each request only grows. */
+  const waitSeq = useRef(0);
+  const takeWait = useCallback((n: number) => setWaitFor((cur) => takenWait(cur, n)), []);
+  /**
    * WS-55 EA-13e (EA3-43, EA3-49) — "Agent work" and the count button of the
    * strip. Page state like "Waiting on me": both filter the loaded rows in
    * the browser. `agentSummary` is the strip's five counts, read from the
@@ -1411,6 +1523,9 @@ function ProjectsWorkspace() {
    * open "Ask an agent" dialog, or null while it is closed.
    */
   const [agentWork, setAgentWork] = useState(false);
+  // SF-7a (task 4380): the Issues filter, held as the project it is on for.
+  // Page state, never a saved view.
+  const [issuesFor, setIssuesFor] = useState<string | null>(null);
   const [agentFocus, setAgentFocus] = useState<AnyAgentFocus | null>(null);
   const [agentSummary, setAgentSummary] = useState<{
     projectId: string;
@@ -1423,7 +1538,7 @@ function ProjectsWorkspace() {
    * on, the list takes the place of the canvas, and a pick in the view switch
    * turns it off. `attentionFor` is the project the lens is on for, so a new
    * project opens on its board with no effect to reset it. `attention` holds
-   * the last answer, and the header badge and the toggle read its total.
+   * the last answer, and the one toggle reads its total (HDR-1).
    */
   const [attentionFor, setAttentionFor] = useState<string | null>(null);
   /**
@@ -1451,6 +1566,30 @@ function ProjectsWorkspace() {
       live = false;
     };
   }, []);
+
+  // WS-AP AP-9a — one read of the first task tells whether the person ask is
+  // on. The routes answer 404 while a flag is off, and then nothing draws.
+  useEffect(() => {
+    // A request belongs to the task it named. Another task, or none, drops it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setWaitFor((cur) => (cur && cur.taskId !== (openTask?.id ?? null) ? null : cur));
+  }, [openTask?.id]);
+  const probeTaskId = tasks[0]?.id ?? null;
+  useEffect(() => {
+    if (waitProbed || !probeTaskId) return;
+    let live = true;
+    void decisionsApi
+      .forTask(probeTaskId)
+      .then((read) => {
+        if (!live) return;
+        setWaitOn(read?.asks != null);
+        setWaitProbed(true);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [probeTaskId, waitProbed]);
 
   // WS-27l — the selected node's custom field definitions. Root-scoped, so the
   // whole subtree shares one set; held here rather than in the panel because
@@ -2054,6 +2193,41 @@ function ProjectsWorkspace() {
     const row = flatten(visibleRoots).find((e) => e.node.id === selected.id);
     return row ? spansMultipleProjects(row.node) : false;
   }, [visibleRoots, selected]);
+  // SF-7a (task 4380). One read of the repository link drives the menu item,
+  // the command, the dialog and the Issues filter. Dark means absent.
+  const [repoNonce, setRepoNonce] = useState(0);
+  const [repoDialogFor, setRepoDialogFor] = useState<ProjectRow | null>(null);
+  const selectedTakesRepo =
+    !app && selected != null && takesRepo(selectedLevel, selected);
+  // With no such project selected, one read of the first one tells the row
+  // menu whether the feature is on.
+  const probeRepoId = useMemo(
+    () => firstRepoNode(visibleRoots, (id) => levelOf(visibleRoots, id)),
+    [visibleRoots]
+  );
+  const repo = useProjectRepo(
+    selected && selectedTakesRepo ? selected.id : probeRepoId,
+    repoNonce
+  );
+  // The filter belongs to one project, so another selection clears it.
+  if (issuesFor && issuesFor !== selected?.id) setIssuesFor(null);
+  const issuesOffered =
+    selectedTakesRepo && hasRepoLink(repo.read, selected?.id) && takesIssuesFilter(mode);
+  const fromIssues = issuesOffered && issuesFor === selected?.id;
+  const treeMenuActions: ProjectMenuHandlers = useMemo(
+    () =>
+      repo.on
+        ? {
+            ...projectMenuActions,
+            onGitHubRepo: (project) => {
+              setApp(null);
+              setSelected(project);
+              setRepoDialogFor(project);
+            },
+          }
+        : projectMenuActions,
+    [repo.on, projectMenuActions]
+  );
   const dashboardOnly =
     !app && Boolean(selected) && showsDashboard(selectedLevel);
   /** Any surface that is not a project's board — no views, no composer. */
@@ -2264,11 +2438,12 @@ function ProjectsWorkspace() {
             onCommitCreate={(name) => void submitProject(name)}
             onCancelCreate={() => setCreating(undefined)}
             onPicked={() => setSheet(null)}
-            actions={projectMenuActions}
+            actions={treeMenuActions}
             onManageStatuses={manageSpace(setManagingStatuses)}
             onManageFields={manageRoot(setManagingFields)}
             onManageTags={manageRoot(setManagingTags)}
             onManageLifecycle={manageSpace(setManagingLifecycle)}
+            onWorkStyle={pickerOn ? setWorkStyleFor : undefined}
           />
         ) : (
           <ModeSwitch
@@ -2288,7 +2463,7 @@ function ProjectsWorkspace() {
     // `creating` is here so the drawer re-injects when a draft opens or
     // closes. Without it, the "+" in the drawer drew nothing: the snapshot
     // kept the tree as it was before the tap (2026-10-10).
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, creating, openDrawer, closeDrawer]);
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, creating, openDrawer, closeDrawer, modeOptions]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -2386,8 +2561,10 @@ function ProjectsWorkspace() {
         waitingOnMe,
         agentFocus,
         agentWork,
+        fromIssues: fromIssues && project.id === selected?.id,
       }),
-    [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork]
+    [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork,
+      fromIssues, selected?.id]
   );
 
   const loadProject = useCallback(
@@ -2567,7 +2744,7 @@ function ProjectsWorkspace() {
   // partial file, and `window.location = …` would turn that refusal into a tab
   // full of JSON. Fetching is what lets the refusal arrive as a sentence on the
   // board — which is the whole reason the server refuses instead of truncating.
-  const exportCsv = useCallback(async () => {
+  const exportCsv = useCallback(async (format: ExportFormat = "csv") => {
     setError(null);
     try {
       const res = await fetch(
@@ -2582,7 +2759,7 @@ function ProjectsWorkspace() {
           waitingOnMe,
           agentFocus,
           agentWork,
-        })
+        }, format)
       );
       if (!res.ok) {
         const body = await res.text();
@@ -2602,7 +2779,7 @@ function ProjectsWorkspace() {
         await res.blob(),
         filenameFromDisposition(
           res.headers.get("content-disposition"),
-          EXPORT_FILENAME
+          exportFilename(format)
         )
       );
     } catch (err) {
@@ -3657,6 +3834,7 @@ function ProjectsWorkspace() {
         else if (what === "tags") setManagingTags(selected);
         else if (what === "statuses") setManagingStatuses(selected);
         else if (what === "lifecycle") setManagingLifecycle(selected);
+        else if (what === "github") setRepoDialogFor(selected);
       },
       // Not while it is open: a re-seed remounts the pane and drops an edit.
       // A named section (PST-1, "Space default statuses") is a request to go
@@ -3666,18 +3844,30 @@ function ProjectsWorkspace() {
         openSettings(section ?? null, selected ? spaceOf(allRoots, selected).id : null);
       },
       showShortcuts: () => setShowingShortcuts(true),
+      waitOnSomeone: () => {
+        const id = openTaskIdRef.current;
+        if (id) setWaitFor(nextWaitRequest(waitSeq, id));
+      },
     }),
     [router, setPanelMode, selected, openSettings, allRoots, app],
   );
 
   const commandCtx: CommandContext = {
     mode: isMyTasksApp(app) ? myTasks.mode : mode,
-    modes: isMyTasksApp(app) ? MY_TASKS_MODES.map((entry) => entry.id) : undefined,
+    // SP-3a: a project offers its own canvases, so "Backlog view" shows on a
+    // Sprints node only.
+    modes: isMyTasksApp(app)
+      ? MY_TASKS_MODES.map((entry) => entry.id)
+      : selected
+        ? offeredModes
+        : undefined,
     agentsOn,
+    githubRepo: repo.on && selectedTakesRepo,
     hasProject: Boolean(selected),
-    isRoot: Boolean(selected && !selected.parent_project_id),
+    isRoot: Boolean(selected && isTrueRoot(selected)),
     filtered: isFiltered(filters),
     panelOpen: Boolean(openTask),
+    canWaitOnSomeone: waitOn,
     panelMode,
     // A phone reaches the tree through the shell drawer; there is no rail to
     // toggle, so the command is not offered rather than being a dead entry.
@@ -3710,7 +3900,9 @@ function ProjectsWorkspace() {
     Boolean(managingStatuses) ||
     Boolean(managingLifecycle) ||
     Boolean(savingTemplateOf) ||
-    Boolean(pickingUnder);
+    Boolean(pickingUnder) ||
+    Boolean(workStyleFor) ||
+    Boolean(repoDialogFor);
 
   // The listener is attached ONCE and reads through this, rather than being
   // re-subscribed on every filter keystroke. Written from an effect rather
@@ -4884,7 +5076,7 @@ function ProjectsWorkspace() {
               <Icon name="Tag" className="h-3.5 w-3.5 text-muted-foreground" />
               Tags
             </button>
-            {!selected.parent_project_id ? (
+            {isTrueRoot(selected) ? (
               <button
                 type="button"
                 role="menuitem"
@@ -4896,6 +5088,37 @@ function ProjectsWorkspace() {
               >
                 <Icon name="Archive" className="h-3.5 w-3.5 text-muted-foreground" />
                 Lifecycle policy
+              </button>
+            ) : null}
+            {/* WS-39 SP-3a — the work style of this node: any level. Only
+                while the org holds PROJECTS_SPRINTS_ORGS (`stylePickerOffered`). */}
+            {pickerOn ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
+                onClick={() => {
+                  setManageOpen(false);
+                  setWorkStyleFor(selected);
+                }}
+              >
+                <Icon name="Workflow" className="h-3.5 w-3.5 text-muted-foreground" />
+                {WORK_STYLE_LABEL}
+              </button>
+            ) : null}
+            {/* SF-7a: dark means absent. A company project or sub-project only. */}
+            {repo.on && selected && takesRepo(selectedLevel, selected) ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-muted"
+                onClick={() => {
+                  setManageOpen(false);
+                  setRepoDialogFor(selected);
+                }}
+              >
+                <Icon name="GitBranch" className="h-3.5 w-3.5 text-muted-foreground" />
+                {GITHUB_REPO_LABEL}
               </button>
             ) : null}
             <div className="my-1 h-px bg-border" role="separator" />
@@ -4931,19 +5154,26 @@ function ProjectsWorkspace() {
   // The views already include the subtree — this is the line that tells the
   // reader those numbers are not this project's alone, which is otherwise
   // an invisible difference between two identical-looking boards.
+  // HDR-1: the fact that ends the summary line. It reads "3 sub-projects".
   const aggregateNote =
     selectedLevel === "project" && (summary?.children?.length ?? 0) > 0
-      ? `Includes ${summary!.projects} subproject${
-          summary!.projects === 1 ? "" : "s"
-        }`
+      ? `${summary!.projects} sub-project${summary!.projects === 1 ? "" : "s"}`
       : null;
 
-  const subtitle = app
+  // HDR-1: an app and the private space give a fixed note. A project gives
+  // its description, which the header cuts to one plain line and offers in full.
+  const fixedNote = app
     ? PROJECT_APP_SECTIONS.flatMap((s) => s.items).find((i) => i.id === app)
         ?.note ?? null
     : selectedIsPersonalRoot
       ? PERSONAL_SPACE_NOTE
-      : [selected?.description, aggregateNote].filter(Boolean).join(" · ") || null;
+      : null;
+  const headerDescription = app || selectedIsPersonalRoot ? null : selected?.description ?? null;
+  const headerSummary = projectSummary(headerDescription);
+  // The place before the title: the space of a project, the project of a sub-project.
+  const headerPath = app || !selected ? [] : pathTo(visibleRoots, selected.id);
+  const headerParent =
+    headerPath.length > 1 ? (headerPath[headerPath.length - 2] as ProjectRow) : null;
 
   /**
    * WS-27am — which canvas is on screen, in the user's words. It labels the
@@ -4970,20 +5200,19 @@ function ProjectsWorkspace() {
   // sit at the right of the title line, and the tab row owns the line below.
   const headerTools = () => (
     <>
-        {selected ? (
+        {/* HDR-1 (§9e.3 rule 7) — ONE attention control, which reads
+            "36 need attention". It is pressed while the lens is open. It
+            hides when the count is 0, and stays while the lens is open, so
+            the way back never goes. */}
+        {selected && !noProjectChrome && (attentionBadge || attentionLens) ? (
           <Button
             className="shrink-0"
             variant="ghost"
             size="sm"
             icon="TriangleAlert"
             selected={attentionLens}
-            // OP-12: in a narrow row the word folds away, so the tabs
-            // keep their room. The name and the tooltip stay.
-            aria-label={
-              compactChrome
-                ? `${LENS_LABEL}${attentionHere && attentionHere.total > 0 ? ` ${attentionHere.total}` : ""}`
-                : undefined
-            }
+            // The full phrase is the name of the button, as the words say it.
+            aria-label={attentionBadge ?? LENS_LABEL}
             data-attention-toggle=""
             title={
               attentionLens
@@ -4995,17 +5224,22 @@ function ProjectsWorkspace() {
               setAttentionFor(attentionLens ? null : selected.id);
             }}
           >
-            {compactChrome ? (
-              <span className="hidden @[56rem]:inline">{LENS_LABEL}</span>
+            {attentionHere && attentionHere.total > 0 ? (
+              <>
+                <span>
+                  <span className="tabular-nums">{attentionHere.total}</span>
+                  {attentionHere.total === 1 ? " needs attention" : " need attention"}
+                </span>
+              </>
             ) : (
               LENS_LABEL
             )}
-            {attentionHere && attentionHere.total > 0 ? (
-              <span className="ml-1 tabular-nums opacity-70">{attentionHere.total}</span>
-            ) : null}
           </Button>
         ) : null}
-        {selected && (agentsRead.kind === "ready" || agentsRead.kind === "error") ? (
+        {/* HDR-1 (HDR-Q1, owner 2026-11-28) — one name opens one place. While
+            the Agents tab shows (`agentsOn`), this lens button leaves the
+            header. Where the tab is not offered, the button stays. */}
+        {selected && !agentsOn && (agentsRead.kind === "ready" || agentsRead.kind === "error") ? (
           <Button
             className="shrink-0"
             variant="ghost"
@@ -5309,11 +5543,12 @@ function ProjectsWorkspace() {
         </div>
       ) : null}
 
-      {selected && chromeKind({ overview: overview || agentsCanvas, phone: isMobile, compact: compactChrome }) !== "none" ? (
+      {selected && chromeKind({ overview: ownChrome || agentsCanvas, phone: isMobile, compact: compactChrome }) !== "none" ? (
         <FilterChrome
           compact={compactChrome}
           // MOB-1: a phone's Overview keeps the View button, the way back.
-          viewOnly={overview || agentsCanvas}
+          // SP-3a: so does the Backlog canvas.
+          viewOnly={ownChrome || agentsCanvas}
           phone={isMobile}
           modes={modeOptions}
           onMode={(next) => setChosenMode(next)}
@@ -5358,6 +5593,12 @@ function ProjectsWorkspace() {
           onEpic={setEpicId}
           agentWork={agentWork}
           onAgentWork={agentRunsOn ? setAgentWork : undefined}
+          fromIssues={fromIssues}
+          onFromIssues={
+            issuesOffered
+              ? (next) => setIssuesFor(next && selected ? selected.id : null)
+              : undefined
+          }
           holdFocus={agentRunsOn ? holdFocus : null}
           onHoldFocus={agentRunsOn ? onHoldFocus : undefined}
           people={people}
@@ -5381,7 +5622,7 @@ function ProjectsWorkspace() {
 
       {/* OP-1: on a phone with the compact chrome, the strip folds to one chip
           in the active-filter row of the tool bar above. */}
-      {selected && !overview && !agentsCanvas && agentRunsOn && !(compactChrome && isMobile) ? (
+      {selected && !ownChrome && !agentsCanvas && agentRunsOn && !(compactChrome && isMobile) ? (
         <AgentWorkStrip
           summary={agentSummary?.projectId === selected.id ? agentSummary.counts : null}
           // The "waiting" button IS the "Waiting on me" filter, so the two
@@ -5392,7 +5633,7 @@ function ProjectsWorkspace() {
         />
       ) : null}
 
-      {selected && !overview && !agentsCanvas && picked.size > 0 ? (
+      {selected && !ownChrome && !agentsCanvas && picked.size > 0 ? (
         <BulkBar
           personLabels={personLabels}
           count={picked.size}
@@ -5475,7 +5716,7 @@ function ProjectsWorkspace() {
 
       {/* WS-27u — the front door. Renders nothing when the queue is empty;
           a ruling reloads the board because an accept just added a card. */}
-      {selected && !overview && !agentsCanvas ? (
+      {selected && !ownChrome && !agentsCanvas ? (
         <TriageRail
           projectId={selected.id}
           statuses={statuses}
@@ -5514,6 +5755,13 @@ function ProjectsWorkspace() {
               "empty",
               "Nothing here yet. Projects appear once a space is granted to you."
             )
+          ) : mode === "backlog" ? (
+            <BacklogCanvas
+              node={selected}
+              phone={isMobile}
+              statuses={statuses}
+              onOpenTask={(id) => void openTaskById(id)}
+            />
           ) : mode === "agents" ? (
             <AgentsCanvas
               read={agentMapRead}
@@ -5521,6 +5769,13 @@ function ProjectsWorkspace() {
               onShowQuiet={setMapQuiet}
               onOpenTask={(id) => void openTaskById(id)}
               onRetry={() => setMapRetry((n) => n + 1)}
+              projectId={selected.id}
+              personLabels={personLabels}
+              onPeopleSeen={notePeopleSeen}
+              onOpenProject={(id) => {
+                const row = flatten(visibleRoots).find((e) => e.node.id === id);
+                if (row) setSelected(row.node as ProjectRow);
+              }}
             />
           ) : mode === "overview" ? (
             summary ? (
@@ -5672,6 +5927,17 @@ function ProjectsWorkspace() {
                 setMergingTasks([taskId]);
               }}
               onAskAgent={agentRunsOn ? (taskId) => setAskingTasks([taskId]) : undefined}
+              onWaitOnSomeone={
+                waitOn
+                  ? (taskId) => {
+                      const task = tasks.find((t) => t.id === taskId);
+                      if (!task) return;
+                      void openWithStatuses(task).then(() =>
+                        setWaitFor(nextWaitRequest(waitSeq, taskId)),
+                      );
+                    }
+                  : undefined
+              }
               onExtendSelection={extendSelection}
               onSelect={(task) => void openWithStatuses(task)}
               onDrop={handleDrop}
@@ -5686,6 +5952,7 @@ function ProjectsWorkspace() {
               onClearFilters={() => changeFilters(EMPTY_FILTERS)}
               waitingOnMe={waitingOnMe}
               agentWork={agentWork}
+              fromIssues={fromIssues}
               me={me}
               statuses={statuses}
               tags={tags}
@@ -5795,6 +6062,13 @@ function ProjectsWorkspace() {
        */
       onPeopleSeen={notePeopleSeen}
       task={openTask}
+      personalTask={flatten(personal).some((e) => e.node.id === openTask.project_id)}
+      onMoveToProject={() => {
+        setMoveTasksError(null);
+        setMovingTasks([openTask.id]);
+      }}
+      waitRequest={waitFor && waitFor.taskId === openTask.id ? waitFor.n : 0}
+      onWaitTaken={takeWait}
       statuses={panelStatuses}
       fields={fields}
       tags={tags}
@@ -6115,9 +6389,13 @@ function ProjectsWorkspace() {
 
       {/* WS-27ab — `?`, and the palette's own Keyboard-shortcuts command. The
           sheet is PRINTED from the registry, so it cannot advertise a key the
-          keyboard does not honour. */}
+          keyboard does not honour. The sheet is the shared one (CRM-X9). */}
       {showingShortcuts ? (
-        <ShortcutsSheet onClose={() => setShowingShortcuts(false)} />
+        <ShortcutsSheet
+          sections={shortcutSections()}
+          intro={<SequenceIntro example="g p" />}
+          onClose={() => setShowingShortcuts(false)}
+        />
       ) : null}
 
       {managingTags ? (
@@ -6147,6 +6425,45 @@ function ProjectsWorkspace() {
           // task rows on screen are stale until they reload.
           onTasksTouched={() => {
             if (selected) void loadProject(selected);
+          }}
+        />
+      ) : null}
+
+      {/* SF-7a (task 4380) — the GitHub repository of one project. */}
+      {repoDialogFor ? (
+        <GitHubRepoDialog
+          project={repoDialogFor}
+          onClose={() => setRepoDialogFor(null)}
+          // A link changed, so the menu and the filter read it again.
+          onChanged={() => {
+            setIssuesFor(null);
+            setRepoNonce((n) => n + 1);
+          }}
+        />
+      ) : null}
+
+      {/* WS-39 SP-3a — "How this team works". A save changes which canvases
+          the node offers, so the selected row takes the fresh style at once
+          and the tree reads again. */}
+      {workStyleFor ? (
+        <WorkStyleDialog
+          node={workStyleFor}
+          level={levelOf(visibleRoots, workStyleFor.id)}
+          onClose={() => setWorkStyleFor(null)}
+          onSaved={(fresh) => {
+            setSelected((current) =>
+              current && current.id === fresh.id ? { ...current, work_style: fresh.work_style } : current
+            );
+            setTreeKey((k) => k + 1);
+            toast.show({
+              key: `project-style:${fresh.id}`,
+              variant: "success",
+              title: savedStyleTitle(
+                fresh.name,
+                workStyleOf(fresh),
+                levelOf(visibleRoots, workStyleFor.id),
+              ),
+            });
           }}
         />
       ) : null}
@@ -6247,7 +6564,10 @@ function ProjectsWorkspace() {
       <div className="flex h-full w-full flex-col overflow-hidden bg-background">
         <AppTopBar
           compact
-          title={title}
+          title={
+            // HDR-1: a tap on the title opens About, as a sheet.
+            app || !selected ? title : <PhoneProjectTitle title={title} description={headerDescription} />
+          }
           actions={projectActions(true)}
           tools={dockOn ? undefined : <NotificationBell onOpenTask={(id) => void openTaskById(id)} />}
         />
@@ -6355,11 +6675,12 @@ function ProjectsWorkspace() {
                 creating={treeDraft}
               onCommitCreate={(name) => void submitProject(name)}
               onCancelCreate={() => setCreating(undefined)}
-              actions={projectMenuActions}
+              actions={treeMenuActions}
               onManageStatuses={manageSpace(setManagingStatuses)}
               onManageFields={manageSpace(setManagingFields)}
               onManageTags={manageSpace(setManagingTags)}
               onManageLifecycle={manageSpace(setManagingLifecycle)}
+              onWorkStyle={pickerOn ? setWorkStyleFor : undefined}
             />
           </nav>
         ) : null}
@@ -6385,36 +6706,28 @@ function ProjectsWorkspace() {
                   : " items-baseline"
               }`}
             >
-              <h2
-                className="flex min-w-0 items-center gap-1.5 truncate text-sm font-medium text-foreground glass:text-subhead glass:font-semibold"
+              {/* HDR-1 — the title has its own line, and the plain summary line
+                  sits under it. The title never shares its width with the
+                  description. */}
+              <ProjectHeaderTitle
                 title={title}
-              >
-                <span className="min-w-0 truncate">{title}</span>
-                {selectedIsPersonalRoot ? (
-                  <Icon name="Lock" className="h-3 w-3 shrink-0 text-muted-foreground" role="img" aria-label={PERSONAL_SECTION_HINT} />
-                ) : null}
-              </h2>
-              {subtitle ? (
-                <p className="min-w-0 truncate text-xs text-muted-foreground">
-                  {subtitle}
-                </p>
-              ) : null}
-              {/* WS-55 SW-11a — the count of the Needs attention lens. It
-                  shows only while something waits, and a click opens the
-                  lens. */}
-              {!noProjectChrome && selected && attentionBadge && !attentionLens ? (
-                <Button
-                  className="shrink-0 self-center"
-                  variant="ghost"
-                  size="sm"
-                  icon="TriangleAlert"
-                  data-attention-badge=""
-                  title="Open the work that stopped and waits for a person"
-                  onClick={() => setAttentionFor(selected.id)}
-                >
-                  {attentionBadge}
-                </Button>
-              ) : null}
+                parent={
+                  headerParent
+                    ? {
+                        name: displayNodeName(headerParent),
+                        onOpen: () => {
+                          setApp(null);
+                          setSelected(headerParent);
+                        },
+                      }
+                    : null
+                }
+                lockHint={selectedIsPersonalRoot ? PERSONAL_SECTION_HINT : null}
+                line={fixedNote ?? headerSummary?.line ?? null}
+                facts={fixedNote ? null : aggregateNote}
+                description={headerDescription}
+                more={Boolean(headerSummary?.more)}
+              />
               {compactChrome && !isMyTasksApp(app) && !noProjectChrome ? (
                 <div className="ml-auto flex shrink-0 items-center gap-1">{headerTools()}</div>
               ) : null}
@@ -6454,6 +6767,7 @@ function ProjectsWorkspace() {
                   // are one tab row. The View popover no longer holds them.
                   <ViewTabs
                     canvas={shownMode}
+                    canvases={offeredModes}
                     onCanvas={pickMode}
                     views={tabViews}
                     activeViewId={activeViewId}
@@ -6462,7 +6776,7 @@ function ProjectsWorkspace() {
                       // lens, it opens on the canvas it was saved from.
                       setAttentionFor(null);
                       setAgentsOpen(false);
-                      if (mode === "overview" || mode === "agents" || attentionLens || agentsLens) {
+                      if (ownChrome || agentsCanvas || attentionLens || agentsLens) {
                         setChosenMode(view.view_type === "board" ? "board" : "list");
                       }
                       applyView(view);

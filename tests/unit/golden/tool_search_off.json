@@ -133,8 +133,8 @@
     "get_workflow_run",
     "load_skill_tools"
    ],
-   "system_chars": 17102,
-   "system_sha256": "1fbea2629f639bc9b091ac388a08058a5d60eb1fd68c1ba98bc2f042c1a8a4e3"
+   "system_chars": 17391,
+   "system_sha256": "06faf7cb7dd3266226043f02986629e67b1e0943b025cd4d2281ce02b56ea32f"
   },
   "studio_surface": {
    "names": [
@@ -212,8 +212,8 @@
     "get_workflow_run",
     "load_skill_tools"
    ],
-   "system_chars": 24541,
-   "system_sha256": "d7fa04e9ae91e0f720240d92e73fd6684801f22bb429e8372f928a131c3285b5"
+   "system_chars": 25297,
+   "system_sha256": "4a99d7ec64d258bdf89a78449c675f9ff9bd4eea659b02308ddc57b7562b87f0"
   }
  }
 }

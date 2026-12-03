@@ -76,6 +76,7 @@ import { pickerNoun, pickerPlural, type Pick } from "../lib/recordPicker";
 import type { SourceLabels } from "../lib/views";
 import { NO_RELATED, type RelatedLists as Related } from "../lib/related";
 import type { DealContact, EntitySlug, Status } from "../lib/types";
+import type { CrmView } from "../lib/urlState";
 
 type Row = Record<string, unknown>;
 
@@ -214,6 +215,7 @@ export default function FieldsPanel({
   related = NO_RELATED,
   onOpenRelated,
   onRetryRelated,
+  onViewAll,
   fieldDefs = null,
   layout = null,
   refusal = null,
@@ -242,6 +244,8 @@ export default function FieldsPanel({
   related?: Related;
   onOpenRelated?: (entity: EntitySlug, id: string) => void;
   onRetryRelated?: () => void;
+  /** "View all" of a related list (CRM-UI-4): show that CRM list. */
+  onViewAll?: (view: CrmView) => void;
   /** What each custom field means (CRM-Q4). `null` falls back to the humanised keys. */
   fieldDefs?: FieldDef[] | null;
   /**
@@ -345,8 +349,10 @@ export default function FieldsPanel({
         {onOpenRelated && (
           <RelatedLists
             entity={entity}
+            recordId={typeof record.id === "string" ? record.id : undefined}
             related={related}
             onOpen={onOpenRelated}
+            onViewAll={onViewAll}
             onRetry={onRetryRelated}
           />
         )}

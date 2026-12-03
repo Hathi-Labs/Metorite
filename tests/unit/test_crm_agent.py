@@ -25,11 +25,19 @@ Three properties carry this slice, and each has failed in this repo before:
 3. **The verb allowlist is a property of the transport, not a promise in a
    docstring.** WS-26d-write widened it from ``{"GET"}`` to
    ``{"GET", "POST", "PATCH"}`` — and the check survived the widening, which is
-   the part worth testing: ``DELETE`` and ``PUT`` still raise inside the one
-   round-trip helper every tool goes through, so a tool added later cannot
-   remove or replace a record. Asserted behaviourally (a DELETE raises),
-   structurally (no ``_delete``/``_put`` helper exists for one to reach for),
-   and by observation (every call the eight tools actually make is in the set).
+   the part worth testing. Task 3994 (owner answer 47891971, "Allow DELETE and
+   PUT on listed paths only") lets a ``DELETE`` or a ``PUT`` through on the
+   sixteen entries of ``_LISTED_WRITES`` only: three of task 3994, four of
+   the Field studio and the lead conversion map of task 3952, three of P-3e
+   (task 3955), the delete of a business rule and of a saved view of P-3f
+   (task 3956), the delete of a record and of a deal contact link of P-3g
+   (task 3957), the hold of one module of the Zoho sync of P-3h (task
+   3958), and the names of the record types of P-3i (task 3959). Every
+   other ``DELETE`` or ``PUT``
+   still raises inside the one round-trip helper, before any network call.
+   Asserted behaviourally (each mutated path raises), structurally (each write
+   helper has a tool that calls it), and by observation (every call that the
+   tools make is in the set, or on the list).
 
 Plus the WhatsApp half of the ticket: ``"crm"`` is a KNOWN entity-ref system so
 a hand-set ref parses — and **nothing more**. The ``crm`` context block stays
@@ -52,6 +60,7 @@ from uuid import uuid4
 
 import pytest
 
+from tests.unit import _crm_record_fakes as rf
 from tests.unit._crm_agent_fakes import (
     AGENT_DIR as _AGENT_DIR,
 )
@@ -64,6 +73,14 @@ from tests.unit._crm_agent_fakes import (
     fake_gateway,
     load_agent_module,
 )
+from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
+from tests.unit._crm_record_fakes import record_answer
+from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
+from tests.unit._crm_setup_admin_fakes import NOT_MINE as NOT_SETUP
+from tests.unit._crm_setup_admin_fakes import setup_answer
+from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
+from tests.unit._crm_sync_fakes import NOT_MINE as NOT_SYNC
+from tests.unit._crm_sync_fakes import sync_answer
 
 _M = load_agent_module()
 
@@ -81,8 +98,10 @@ def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", _INTERNAL)
 
 
-_ID = str(uuid4())
-_STATUS_ID = str(uuid4())
+# Fixed, not uuid4(): both reach test ids, and pytest-xdist workers must
+# collect the same ids (CIV-4e-2). The tests fake the gateway.
+_ID = "0df54822-5998-4f94-92b5-89be5a76859a"
+_STATUS_ID = "7c2e9a14-3b6d-4f8e-a1c5-d0e4b8f26a93"
 
 
 def _fake_gateway(monkeypatch, responder, *, user: str | None = "sales@fracktal.in"):
@@ -178,9 +197,19 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     assert getattr(agent, "_permission_handler", None) is None
     tools = (agent.default_options or {}).get("tools")
     assert tools, "built with no tools"
-    # 18 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
-    # and the five of the suggestions and the AI analysis (P-3, task 3954).
-    assert len(tools) == len(_M._TOOLS) == 18 + len(_T.CRM_TOOLS)
+    # 66 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
+    # the five of the suggestions and the AI analysis (P-3, task 3954), the
+    # six of the Field map and its plan (CRM-M2f, CRM-M2i, task 3953), the
+    # six of the setup questions (CRM-M2h, task 3955), the two deletes and
+    # the order of the set-up (task 3994), the Undo of a dismissal, the clear
+    # of a pick and the change of an answer (P-3e, task 3955), the eight of
+    # the Field studio and the lead conversion map (task 3952), the seven of
+    # the business rules, the saved views and the digests (P-3f, task 3956),
+    # the five of the records (P-3g, task 3957), the five of the Zoho
+    # connection and the sync (P-3h, task 3958), and the five of the cutover,
+    # the settings and the record names (P-3i, task 3959).
+    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 = 66.
+    assert len(tools) == len(_M._TOOLS) == 66 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -213,6 +242,31 @@ def test_register_agent_tools_maps_names() -> None:
         "crm_analysis_status", "crm_rerun_analysis",
         "crm_update_record", "crm_update_task",
         "crm_edit_status", "crm_edit_lost_reason",
+        "crm_field_map", "crm_edit_field_rule", "crm_list_mapping_plans",
+        "crm_draft_mapping_plan", "crm_approve_mapping_plan", "crm_restore_mapping_plan",
+        # CRM-M2h (task 3955): the setup questions.
+        "crm_list_questions", "crm_my_question_picks", "crm_check_question_sum",
+        "crm_answer_setup_question", "crm_dismiss_question", "crm_accept_best_guesses",
+        # Task 3994: the two deletes and the order of the set-up.
+        "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+        # P-3e (task 3955): the Undo of a dismissal, a pick and an answer in use.
+        "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+        # Task 3952: the Field studio and the lead conversion map.
+        "crm_field_layout", "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+        "crm_delete_field_section", "crm_order_fields", "crm_conversion_mapping",
+        "crm_map_conversion_field",
+        # P-3f (task 3956): the business rules, the saved views and the digests.
+        "crm_list_rules", "crm_edit_rule", "crm_delete_rule", "crm_list_views",
+        "crm_edit_view", "crm_delete_view", "crm_list_digests",
+        # P-3g (task 3957): the records.
+        "crm_delete_record", "crm_module_timeline", "crm_update_module_record",
+        "crm_add_deal_contact", "crm_remove_deal_contact",
+        # P-3h (task 3958): the Zoho connection and the mirror sync.
+        "crm_zoho_connection", "crm_sync_status", "crm_sync_health", "crm_sync_now",
+        "crm_set_module_sync",
+        # P-3i (task 3959): the cutover, the settings and the record names.
+        "crm_cutover_preview", "crm_cutover_status", "crm_settings", "crm_record_counts",
+        "crm_rename_records",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -240,18 +294,128 @@ _MAPPING_ANSWERS: dict[str, Any] = {
 #: The deal stage vocabulary ``update_deal_status`` resolves a NAME against.
 _STATUSES = [
     {"id": _STATUS_ID, "name": "Negotiation", "type": "open", "probability": 60},
+    # Task 3994: a second stage, so that a new order differs from the old one.
+    {"id": str(uuid4()), "name": "Proposal", "type": "open", "probability": 40},
 ]
+
+
+def _plan_item(field: str) -> dict[str, Any]:
+    return {"kind": "field", "entity": "deal", "field_api_name": field,
+            "field_type": "text", "target_column": "next_step", "profile_version": 1}
+
+
+#: The plan of CRM-M2i: version 1 superseded, 2 approved, 3 a draft on 2.
+_PLANS: dict[str, dict[str, Any]] = {
+    "1": {"version": 1, "state": "superseded", "rules": []},
+    "2": {"version": 2, "state": "approved", "rules": [_plan_item("Industry_Code")],
+          "based_on": 1},
+    "3": {"version": 3, "state": "draft", "based_on": 2,
+          "rules": [_plan_item("Industry_Code"), _plan_item("Region")]},
+}
+
+
+def _map_routes(call: dict) -> Any:
+    """The Field map and the plan routes, well shaped (task 3953)."""
+    path, method = call["path"], call["method"]
+    if path == "/crm/field-rules" and method == "GET":
+        return {"entity": "deal", "profile_version": 1, "rules": [], "targets": [],
+                "fields": [{"key": "Industry_Code", "label": "Industry code",
+                            "type": "text", "targets": ["next_step"]}]}
+    if path.startswith("/crm/field-rules"):
+        return {"id": _ID, "field_api_name": "Industry_Code",
+                "target_column": "next_step", "status": "approved"}
+    if path == "/crm/mapping/plans" and method == "GET":
+        return {"approved": 2, "versions": [
+            {"version": int(v), "state": p["state"], "rule_count": len(p["rules"]),
+             "created_by": "admin@fracktal.in"} for v, p in _PLANS.items()]}
+    if method == "GET":
+        return _PLANS[path.rsplit("/", 1)[-1]]
+    return {"version": 4, "state": "approved", "based_on": 2, "rules": []}
+
+
+#: CRM-M2h (task 3955): one open question of a key field, with a best guess.
+_QUESTION = {
+    "id": "key:Invoices:amount", "kind": "key_field", "module": "Invoices",
+    "label": "Invoices", "part": "amount", "reason": "open", "records": 40,
+    "money": True, "why": "Totals of Invoices need an amount.", "none": True,
+    "other": False, "dismissible": True,
+    "choices": [{"value": "Grand_Total", "label": "Grand Total", "best": True}],
+    "sums": [{"value": "Grand_Total", "label": "Grand Total"},
+             {"value": "Tax", "label": "Tax"}],
+}
+
+
+#: P-3e (task 3955): one answer in use, which the AI chose.
+_ANSWERED = {
+    "id": "key:Invoices:date", "kind": "key_field", "module": "Invoices",
+    "label": "Invoices", "part": "date", "reason": "answered", "records": 40,
+    "money": True, "why": "Totals of Invoices by month need a date.", "none": True,
+    "other": True, "dismissible": True, "current": "Invoice_Date", "by": "ai",
+    "choices": [{"value": "Invoice_Date", "label": "Invoice Date", "best": True}],
+    "options": [{"value": "Invoice_Date", "label": "Invoice Date"},
+                {"value": "Due_Date", "label": "Due Date"}],
+}
+
+
+def _question_routes(call: dict) -> Any:
+    """The routes of the setup questions, well shaped (task 3955)."""
+    path = call["path"]
+    if path == "/crm/questions":
+        answered = [_ANSWERED] if (call["params"] or {}).get("all") else []
+        return {"open": 1, "more": 0, "plan": 2, "shown": [_QUESTION], "answered": answered}
+    if path == "/crm/questions/mine":
+        # P-3e: one pick of the member, which crm_clear_my_question_pick clears.
+        return {"choices": [{"id": "purpose:Invoices", "question": "What is Invoices?",
+                             "value": "invoice", "label": "Invoice", "at": "2026-11-27"}]}
+    if path.endswith("/sum-check"):
+        return {"id": _QUESTION["id"], "module": "Invoices", "fields": ["Grand_Total", "Tax"],
+                "records": 40, "covered": 40, "overlap": 0, "capped": False,
+                "line": "All 40 records set a part.", "pairs": [], "warnings": []}
+    if (call["json"] or {}).get("dry_run") is True:
+        return {"dry_run": True, "version": None, "items": [
+            {"id": _QUESTION["id"], "label": "Invoices", "part": "amount",
+             "value": "Grand_Total", "value_label": "Grand Total", "line": "x"}]}
+    return {"id": _QUESTION["id"], "kind": "key_field", "version": 3, "dry_run": False,
+            "items": []}
+
+
+#: The shared fakes, each with its own "not mine" mark: the Field studio and
+#: the lead conversion map (task 3952), the business rules, the saved views
+#: and the digests (P-3f, task 3956), and the records of the delete, the
+#: module and the deal (P-3g, task 3957), the Zoho sync (P-3h, task 3958),
+#: and the cutover, the settings and the record names (P-3i, task 3959).
+_SHARED_FAKES = ((studio_answer, NOT_STUDIO), (rules_views_answer, NOT_MINE),
+                 (record_answer, NOT_RECORD), (sync_answer, NOT_SYNC),
+                 (setup_answer, NOT_SETUP))
+
+
+def _shared_answer(call: dict) -> Any:
+    """The answer of the first shared fake that knows the call, or NOT_MINE."""
+    for fake, not_mine in _SHARED_FAKES:
+        out = fake(call)
+        if out is not not_mine:
+            return out
+    return NOT_MINE
 
 
 def _responder(call: dict) -> Any:
     """Minimal well-shaped payload per route, so formatting runs for real."""
     path = call["path"]
+    shared = _shared_answer(call)
+    if shared is not NOT_MINE:
+        return shared
+    if path.startswith("/crm/questions"):
+        return _question_routes(call)
+    # CRM-M2f and CRM-M2i (task 3953): the Field map and the plan.
+    if path.startswith(("/crm/field-rules", "/crm/mapping/plans")):
+        return _map_routes(call)
     # Ordered before the generic ``/crm/<entity>/<id>`` arm below, which these
     # two would otherwise match on segment count alone.
     if path == "/crm/statuses/deal":
         return _STATUSES
     if path == "/crm/lost-reasons":
-        return []
+        # Task 3994: the delete of a lost reason names this row.
+        return [{"id": _ID, "label": "Price", "position": 10, "hidden": False}]
     if path.startswith(("/crm/mapping/", "/crm/analysis/")):
         # P-3 (task 3954): one suggestion for Deals, its preview, and a run.
         return _MAPPING_ANSWERS.get(path, {"slot": "deal", "module": "Deals_X",
@@ -296,6 +460,73 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_edit_status": lambda: _M.crm_edit_status("deal", "change", "Negotiation",
                                                   new_name="Talks"),
     "crm_edit_lost_reason": lambda: _M.crm_edit_lost_reason("add", "Budget cut"),
+    # CRM-M2f and CRM-M2i (task 3953): the Field map and its plan.
+    "crm_field_map": lambda: _M.crm_field_map("deals"),
+    "crm_edit_field_rule": lambda: _M.crm_edit_field_rule(
+        "add", "deals", "Industry code", "next_step"),
+    "crm_list_mapping_plans": lambda: _M.crm_list_mapping_plans(),
+    "crm_draft_mapping_plan": lambda: _M.crm_draft_mapping_plan([
+        {"op": "put", "entity": "deals", "field_api_name": "Industry_Code",
+         "target_column": "next_step"}]),
+    "crm_approve_mapping_plan": lambda: _M.crm_approve_mapping_plan(3),
+    "crm_restore_mapping_plan": lambda: _M.crm_restore_mapping_plan(1),
+    # CRM-M2h (task 3955): the setup questions.
+    "crm_list_questions": lambda: _M.crm_list_questions(),
+    "crm_my_question_picks": lambda: _M.crm_my_question_picks(),
+    "crm_check_question_sum": lambda: _M.crm_check_question_sum(
+        "key:Invoices:amount", ["Grand_Total", "Tax"]),
+    "crm_answer_setup_question": lambda: _M.crm_answer_setup_question(
+        "key:Invoices:amount", "Grand Total"),
+    "crm_dismiss_question": lambda: _M.crm_dismiss_question("key:Invoices:amount"),
+    "crm_accept_best_guesses": lambda: _M.crm_accept_best_guesses(),
+    # Task 3994: the two deletes and the order of the set-up.
+    "crm_delete_status": lambda: _M.crm_delete_status("deal", "Negotiation"),
+    "crm_delete_lost_reason": lambda: _M.crm_delete_lost_reason("Price"),
+    "crm_order_statuses": lambda: _M.crm_order_statuses("deal", ["Proposal", "Negotiation"]),
+    # Task 3952: the Field studio and the lead conversion map.
+    "crm_field_layout": lambda: _M.crm_field_layout("deals"),
+    "crm_edit_field": lambda: _M.crm_edit_field("deals", "change", "Region", required=True),
+    "crm_retire_field": lambda: _M.crm_retire_field("deals", "Next note"),
+    "crm_edit_field_section": lambda: _M.crm_edit_field_section("deals", "add", "Billing"),
+    "crm_delete_field_section": lambda: _M.crm_delete_field_section("deals", "More"),
+    "crm_order_fields": lambda: _M.crm_order_fields("deals", _NEW_FORM_ORDER),
+    "crm_conversion_mapping": lambda: _M.crm_conversion_mapping(),
+    "crm_map_conversion_field": lambda: _M.crm_map_conversion_field("Region", "deal", "Zone"),
+    # P-3e (task 3955): the Undo of a dismissal, a pick and an answer in use.
+    "crm_undo_dismissal": lambda: _M.crm_undo_dismissal("slot:deal"),
+    "crm_clear_my_question_pick": lambda: _M.crm_clear_my_question_pick("purpose:Invoices"),
+    "crm_change_setup_answer": lambda: _M.crm_change_setup_answer(
+        "key:Invoices:date", "Due Date"),
+    # P-3f (task 3956): the business rules, the saved views and the digests.
+    "crm_list_rules": lambda: _M.crm_list_rules(),
+    "crm_edit_rule": lambda: said("Say all amounts net of tax", lambda: _M.crm_edit_rule(
+        "change", "All amounts net of tax", rule="all-amounts-net-of-gst")),
+    "crm_delete_rule": lambda: _M.crm_delete_rule("ip-is-our-real-earning"),
+    "crm_list_views": lambda: _M.crm_list_views("deals"),
+    "crm_edit_view": lambda: _M.crm_edit_view("change", "deals", "Big pumps",
+                                              new_name="Large pumps"),
+    "crm_delete_view": lambda: _M.crm_delete_view("deals", "Big pumps"),
+    "crm_list_digests": lambda: _M.crm_list_digests(),
+    # P-3g (task 3957): the records.
+    "crm_delete_record": lambda: _M.crm_delete_record("deals", rf.DEAL),
+    "crm_module_timeline": lambda: _M.crm_module_timeline("Products", rf.PRODUCT),
+    "crm_update_module_record": lambda: _M.crm_update_module_record(
+        "Products", rf.PRODUCT, fields={"Unit Price": 1500}),
+    "crm_add_deal_contact": lambda: _M.crm_add_deal_contact(rf.DEAL, rf.ASHA),
+    "crm_remove_deal_contact": lambda: _M.crm_remove_deal_contact(rf.DEAL, rf.RAVI),
+    # P-3h (task 3958): the Zoho connection and the mirror sync.
+    "crm_zoho_connection": lambda: _M.crm_zoho_connection(),
+    "crm_sync_status": lambda: _M.crm_sync_status(),
+    "crm_sync_health": lambda: _M.crm_sync_health(),
+    "crm_sync_now": lambda: _M.crm_sync_now(),
+    "crm_set_module_sync": lambda: _M.crm_set_module_sync("Invoices", True),
+    # P-3i (task 3959): the cutover, the settings and the record names.
+    "crm_cutover_preview": lambda: _M.crm_cutover_preview(),
+    "crm_cutover_status": lambda: _M.crm_cutover_status(),
+    "crm_settings": lambda: _M.crm_settings(),
+    "crm_record_counts": lambda: _M.crm_record_counts(),
+    "crm_rename_records": lambda: said("rename deals to Projects", lambda: _M.crm_rename_records(
+        "deals", "Projects")),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -320,6 +551,14 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_analysis_status": lambda: _M.crm_analysis_status(),
     "crm_rerun_analysis": lambda: _M.crm_rerun_analysis(),
 }
+
+
+#: Task 3952: the deal form of ``_crm_studio_fakes`` with More first.
+_NEW_FORM_ORDER = [
+    {"section": "More", "fields": ["Region"]},
+    {"section": "Main", "fields": ["Deal name", "Amount"]},
+    {"section": "none", "fields": ["Next note"]},
+]
 
 
 def test_the_invocation_table_covers_every_registered_tool() -> None:
@@ -376,12 +615,216 @@ async def test_a_run_with_nobody_to_act_as_refuses_rather_than_calling(
 def test_the_method_allowlist_is_the_three_verbs_the_tools_use() -> None:
     """WS-26d-write widened this by exactly two entries.
 
-    ``DELETE``/``PUT`` are absent on purpose: no tool here removes or replaces
-    a record, so the check that used to enforce "read-only" now enforces "never
-    destroys", and deleting it along with the read-only doctrine would have
-    thrown that away.
+    ``DELETE``/``PUT`` are absent on purpose: a tool removes or replaces a row
+    only on a path of ``_LISTED_WRITES`` (task 3994), so the check that used to
+    enforce "read-only" now enforces "never destroys off the list".
     """
     assert set(_M._ALLOWED_METHODS) == {"GET", "POST", "PATCH"}
+    assert frozenset({"DELETE", "PUT"}) == _M._LISTED_METHODS
+
+
+#: Task 3994: the three pairs that the owner answer opened. Task 3952 adds
+#: four, each with its own entry. P-3e (task 3955, the same owner answer) adds
+#: the last three rows of the setup questions. P-3f (task 3956) adds the delete
+#: of a business rule and of a saved view. P-3g (task 3957) adds the delete of
+#: a record of the four types and of a deal contact link. No other pair passes.
+_LISTED_PAIRS = (
+    ("DELETE", "/crm/statuses/{kind}/{status_id}"),
+    ("DELETE", "/crm/lost-reasons/{reason_id}"),
+    ("PUT", "/crm/statuses/{kind}/order"),
+    ("DELETE", "/crm/fields/{entity}/{key}"),
+    ("DELETE", "/crm/field-sections/{entity}/{section_id}"),
+    ("PUT", "/crm/field-layout/{entity}"),
+    ("PUT", "/crm/conversion-mapping"),
+    ("DELETE", "/crm/questions/{question_id}/dismiss"),
+    ("DELETE", "/crm/questions/{question_id}/mine"),
+    ("PUT", "/crm/catalogue/{module}"),
+    ("DELETE", "/crm/rules/{rule_id}"),
+    ("DELETE", "/crm/views/{view_id}"),
+    ("DELETE", "/crm/leads/{record_id}"),
+    ("DELETE", "/crm/deals/{record_id}"),
+    ("DELETE", "/crm/contacts/{record_id}"),
+    ("DELETE", "/crm/organizations/{record_id}"),
+    ("DELETE", "/crm/deals/{deal_id}/contacts/{contact_id}"),
+    ("PUT", "/crm/sync/modules/{key}"),
+    ("PUT", "/crm/settings/labels"),
+)
+
+#: The four record types of the studio routes, as the pattern spells them.
+_FORMS = r"(?:leads|contacts|organizations|deals)"
+
+
+#: The real id shapes of ``crm_sync/questions.py`` and ``terms.term_id``.
+_DISMISSED_IDS = ("purpose:Invoices", "key:Fee_Receipts:amount", "key:Deals:date",
+                  "key:Invoices:status", "key:Invoices:parent", "slot:company",
+                  "slot:deal", "stage:deal:abc123def456", "stage:lead:0123456789ab",
+                  "term:Invoices:net-amount", "term:Sales_Orders:gst")
+_PICKED_IDS = ("revenue", "purpose:Invoices", "key:Fee_Receipts:amount",
+               "term:Invoices:net-amount")
+
+
+def test_the_listed_writes_are_exactly_the_sixteen_entries() -> None:
+    """(a) The list holds sixteen entries, each anchored, each with its body
+    keys. Mutation: add a seventeenth entry, widen an alphabet, drop the UUID
+    shape from one, or widen a body -> red."""
+    listed = _M._LISTED_WRITES
+    assert len(listed) == 16
+    assert [verb for verb, _, _ in listed] == [
+        "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "PUT", "PUT",
+        "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "DELETE", "DELETE", "PUT", "PUT"]
+    uuid = _M._UUID_SEGMENT
+    assert [p.pattern for _, p, _ in listed] == [
+        rf"/crm/statuses/(?:deal|lead)/{uuid}",
+        rf"/crm/lost-reasons/{uuid}",
+        r"/crm/statuses/(?:deal|lead)/order",
+        rf"/crm/fields/{_FORMS}/(?!(?:order|layout|restore)\Z)[A-Za-z][A-Za-z0-9_]{{0,99}}",
+        rf"/crm/field-sections/{_FORMS}/{uuid}",
+        rf"/crm/field-layout/{_FORMS}",
+        r"/crm/conversion-mapping",
+        rf"/crm/questions/{_M._QUESTION_DISMISSED}/dismiss",
+        rf"/crm/questions/{_M._QUESTION_PICKED}/mine",
+        rf"/crm/catalogue/{_M._CATALOGUE_MODULE}",
+        rf"/crm/rules/{uuid}",
+        rf"/crm/views/{uuid}",
+        rf"/crm/(?:leads|deals|contacts|organizations)/{uuid}",
+        rf"/crm/deals/{uuid}/contacts/{uuid}",
+        rf"/crm/sync/modules/{_M._SYNC_HOLD_KEY}",
+        r"/crm/settings/labels",
+    ]
+    assert [sorted(keys) for _, _, keys in listed] == [
+        [], [], ["ids"], [], [], ["fields", "sections"], ["rows"], [], [],
+        ["amount", "date", "parent", "purpose", "revenue", "status"], [], [], [], [],
+        ["sync"], ["labels"]]
+    # P-3i (task 3959): the one map of the names of the record types.
+    assert _M._is_listed_write("PUT", "/crm/settings/labels", {"json": {"labels": {}}})
+    # P-3h (task 3958): the hold of one fixed key or one generic module.
+    for key in ("organizations", "contacts", "leads", "deals", "activities", "tasks",
+                "module:Invoices", "module:Fee_Receipts"):
+        assert _M._is_listed_write("PUT", f"/crm/sync/modules/{key}",
+                                   {"json": {"sync": False}}), key
+    # P-3g (task 3957): one record of the four types, and one deal contact link.
+    for kind in ("leads", "deals", "contacts", "organizations"):
+        assert _M._is_listed_write("DELETE", f"/crm/{kind}/{_ID}", {})
+    assert _M._is_listed_write("DELETE", f"/crm/deals/{_ID}/contacts/{_STATUS_ID}", {})
+    # P-3f (task 3956): one rule and one view, each by its UUID.
+    assert _M._is_listed_write("DELETE", f"/crm/rules/{_ID}", {})
+    assert _M._is_listed_write("DELETE", f"/crm/views/{_ID}", {})
+    for kind in ("deal", "lead"):
+        assert _M._is_listed_write("DELETE", f"/crm/statuses/{kind}/{_ID}", {})
+        assert _M._is_listed_write("PUT", f"/crm/statuses/{kind}/order", {"json": {}})
+    assert _M._is_listed_write("DELETE", f"/crm/lost-reasons/{_ID}", {})
+    for form in ("leads", "contacts", "organizations", "deals"):
+        assert _M._is_listed_write("DELETE", f"/crm/fields/{form}/region", {})
+        assert _M._is_listed_write("DELETE", f"/crm/fields/{form}/Industry_Code2", {})
+        assert _M._is_listed_write("DELETE", f"/crm/field-sections/{form}/{_ID}", {})
+        assert _M._is_listed_write(
+            "PUT", f"/crm/field-layout/{form}", {"json": {"sections": [], "fields": []}})
+    assert _M._is_listed_write("PUT", "/crm/conversion-mapping", {"json": {"rows": []}})
+    for qid in _DISMISSED_IDS:
+        assert _M._is_listed_write("DELETE", f"/crm/questions/{qid}/dismiss", {}), qid
+    for qid in _PICKED_IDS:
+        assert _M._is_listed_write("DELETE", f"/crm/questions/{qid}/mine", {}), qid
+    for module in ("@org", "Invoices", "Fee_Receipts", "Deals", "CustomModule1"):
+        assert _M._is_listed_write("PUT", f"/crm/catalogue/{module}", {"json": {}}), module
+        # Task 3952: the one part that crm_change_setup_answer sends.
+        for part in ("purpose", "amount", "date", "status", "parent", "revenue"):
+            assert _M._is_listed_write(
+                "PUT", f"/crm/catalogue/{module}", {"json": {part: None}}), (module, part)
+
+
+def test_the_question_alphabets_admit_no_path_mark() -> None:
+    """(a) P-3e: a question id and a module are no UUID, so each alphabet
+    is closed. None admits "/", "?", "#", "%" or "."; so no ".." and no
+    dot segment can pass. Mutation: add "." or "%" to an alphabet -> red."""
+    for shape in (_M._QUESTION_DISMISSED, _M._QUESTION_PICKED, _M._CATALOGUE_MODULE,
+                  _M._SYNC_HOLD_KEY):
+        for mark in ("/", "?", "#", "%", "."):
+            assert mark not in shape.replace("(?:", "").replace(")?", ""), (shape, mark)
+
+
+def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
+    """The seventeen pairs are the seventeen rows of the manifest that the tools
+    name. Mutation: list a pair with no row -> red."""
+    from acb_common.app_manifests.crm import CRM
+
+    rows = {(row.method, row.path): row.tool for row in CRM.routes}
+    assert {pair: rows.get(pair) for pair in _LISTED_PAIRS} == dict(zip(_LISTED_PAIRS, [
+        "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+        "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
+        "crm_map_conversion_field",
+        "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+        "crm_delete_rule", "crm_delete_view",
+        "crm_delete_record", "crm_delete_record", "crm_delete_record", "crm_delete_record",
+        "crm_remove_deal_contact",
+        "crm_set_module_sync",
+        "crm_rename_records",
+    ], strict=True))
+
+
+#: Task 3952: a request on a listed path that carries more than its entry.
+#: A body on a DELETE, a body key off the entry, a body that is no dict, a
+#: query, and any keyword but ``json``.
+_WIDE_REQUESTS: list[tuple[str, str, dict[str, Any]]] = [
+    ("DELETE", "/crm/fields/deals/region", {"json": {"key": "amount"}}),
+    ("DELETE", "/crm/fields/deals/region", {"params": {"entity": "leads"}}),
+    ("DELETE", "/crm/fields/deals/region", {"content": b"x"}),
+    ("DELETE", f"/crm/field-sections/deals/{_ID}", {"json": {}}),
+    ("DELETE", f"/crm/field-sections/deals/{_ID}", {"data": {"id": _ID}}),
+    ("DELETE", f"/crm/statuses/deal/{_ID}", {"json": {"cascade": True}}),
+    ("PUT", "/crm/field-layout/deals", {"json": {"sections": [], "fields": [], "entity": "x"}}),
+    ("PUT", "/crm/field-layout/deals", {"json": [{"key": "region"}]}),
+    ("PUT", "/crm/field-layout/deals", {"params": {"entity": "leads"}, "json": {"fields": []}}),
+    ("PUT", "/crm/field-layout/deals", {}),
+    ("PUT", "/crm/conversion-mapping", {"json": {"rows": [], "organization_id": "x"}}),
+    ("PUT", "/crm/conversion-mapping", {"params": {"org": "x"}, "json": {"rows": []}}),
+    ("PUT", "/crm/conversion-mapping", {"files": {"f": b"x"}, "json": {"rows": []}}),
+    ("PUT", "/crm/conversion-mapping", {"json": "rows"}),
+    ("PUT", "/crm/statuses/deal/order", {"json": {"ids": [], "kind": "lead"}}),
+    # P-3e (task 3955): the two DELETEs send no body, and the PUT of the
+    # catalogue sends one part of the module.
+    ("DELETE", "/crm/questions/purpose:Invoices/dismiss", {"json": {}}),
+    ("DELETE", "/crm/questions/revenue/mine", {"json": {"id": "revenue"}}),
+    ("DELETE", "/crm/questions/revenue/mine", {"params": {"all": "true"}}),
+    ("PUT", "/crm/catalogue/Invoices", {"json": {"purpose": "x", "module": "Deals"}}),
+    ("PUT", "/crm/catalogue/@org", {"json": {"revenue": "x", "organization_id": "x"}}),
+    ("PUT", "/crm/catalogue/Invoices", {"params": {"all": "1"}, "json": {"date": "x"}}),
+    ("PUT", "/crm/catalogue/Invoices", {"json": ["purpose"]}),
+    ("PUT", "/crm/catalogue/Invoices", {}),
+    # P-3f (task 3956): the two DELETEs send no body and no query.
+    ("DELETE", f"/crm/rules/{_ID}", {"json": {}}),
+    ("DELETE", f"/crm/rules/{_ID}", {"params": {"scope": "org"}}),
+    ("DELETE", f"/crm/views/{_ID}", {"json": {"id": _ID}}),
+    ("DELETE", f"/crm/views/{_ID}", {"params": {"entity": "deals"}}),
+    # P-3g (task 3957): the two DELETEs send no body and no query.
+    ("DELETE", f"/crm/deals/{_ID}", {"json": {}}),
+    ("DELETE", f"/crm/leads/{_ID}", {"params": {"cascade": "true"}}),
+    ("DELETE", f"/crm/deals/{_ID}/contacts/{_ID}", {"json": {"is_primary": True}}),
+    ("DELETE", f"/crm/deals/{_ID}/contacts/{_ID}", {"params": {"all": "1"}}),
+    # P-3h (task 3958): the hold sends only ``sync``, and no query.
+    ("PUT", "/crm/sync/modules/deals", {"json": {"sync": False, "only": "deals"}}),
+    ("PUT", "/crm/sync/modules/deals", {"params": {"all": "1"}, "json": {"sync": True}}),
+    ("PUT", "/crm/sync/modules/deals", {"json": ["sync"]}),
+    ("PUT", "/crm/sync/modules/deals", {}),
+    # P-3i (task 3959): the rename sends only ``labels``, and no query.
+    ("PUT", "/crm/settings/labels", {"json": {"labels": {}, "mode": "native"}}),
+    ("PUT", "/crm/settings/labels", {"json": {"labels": {}}, "params": {"x": "1"}}),
+    ("PUT", "/crm/settings/labels", {"json": {"access": "everyone"}}),
+    ("PUT", "/crm/settings/labels", {}),
+]
+
+
+@pytest.mark.parametrize(("verb", "path", "kwargs"), _WIDE_REQUESTS,
+                         ids=[f"{v} {p} {sorted(k)}" for v, p, k in _WIDE_REQUESTS])
+async def test_a_listed_path_with_a_wider_request_is_refused(
+    verb: str, path: str, kwargs: dict[str, Any], monkeypatch,
+) -> None:
+    """(b) Task 3952: the path binds the target, and the request may carry
+    nothing that widens it. Mutation: drop the keyword test or the body key
+    test of ``_is_listed_write`` -> red."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request(verb, path, **kwargs)
+    assert calls == []
 
 
 @pytest.mark.parametrize("verb", ["PUT", "DELETE", "HEAD", "OPTIONS"])
@@ -394,18 +837,321 @@ async def test_a_destroying_verb_is_refused_before_the_request_is_built(
     assert calls == [], f"{verb} reached the gateway"
 
 
+#: (b) Each DELETE or PUT that the list must refuse: another route, a non-UUID
+#: id, a non-canonical UUID, extra segments, a dot segment, a query, a
+#: fragment, an encoded slash, another kind, a verb on the path of the other.
+_REFUSED_PAIRS: list[tuple[str, str]] = [
+    ("DELETE", f"/crm/activities/{_ID}"),
+    ("DELETE", f"/crm/pipelines/{_ID}"),
+    ("DELETE", "/crm/statuses/deal/Negotiation"),
+    ("DELETE", "/crm/statuses/deal/ACME-123"),
+    ("DELETE", "/crm/statuses/deal/"),
+    ("DELETE", "/crm/statuses/deal"),
+    ("DELETE", f"/crm/statuses/deal/{_ID.upper()}"),
+    ("DELETE", f"/crm/statuses/deal/{_ID.replace('-', '')}"),
+    ("DELETE", f"/crm/statuses/deal/{{{_ID}}}"),
+    ("DELETE", f"/crm/statuses/deal/{_ID}/x"),
+    ("DELETE", f"/crm/statuses/deal/{_ID}/"),
+    ("DELETE", f"/crm/lost-reasons/{_ID}/../../admin/members"),
+    ("DELETE", f"/crm/statuses/deal/../../admin/{_ID}"),
+    ("DELETE", f"/crm/../crm/lost-reasons/{_ID}"),
+    ("DELETE", f"/crm/lost-reasons/{_ID}?x=1"),
+    ("DELETE", f"/crm/lost-reasons/{_ID}#x"),
+    ("DELETE", f"/crm/lost-reasons/{_ID}\n"),
+    ("DELETE", f"/crm/lost-reasons%2F{_ID}"),
+    ("DELETE", f"/crm/statuses/deal%2F{_ID}"),
+    ("DELETE", f"/crm/statuses/contact/{_ID}"),
+    ("DELETE", f"/crm/statuses/Deal/{_ID}"),
+    ("DELETE", f"/crm/statuses/deals/{_ID}"),
+    ("DELETE", f"//crm/lost-reasons/{_ID}"),
+    ("DELETE", f"/api/crm/lost-reasons/{_ID}"),
+    ("DELETE", f" /crm/lost-reasons/{_ID}"),
+    ("PUT", "/crm/statuses/contact/order"),
+    ("PUT", "/crm/statuses/deal/order/"),
+    ("PUT", "/crm/statuses/deal/order?x=1"),
+    ("PUT", "/crm/statuses/deal/order/reset"),
+    ("PUT", "/crm/statuses/deal/../lead/order"),
+    ("PUT", f"/crm/statuses/deal/{_ID}"),
+    ("PUT", f"/crm/lost-reasons/{_ID}"),
+    ("DELETE", "/crm/statuses/deal/order"),
+    ("PUT", "/crm/lost-reasons/order"),
+    # Task 3952: the four entries of the Field studio and the map, mutated.
+    ("DELETE", "/crm/fields/deals"),
+    ("DELETE", "/crm/fields/deals/"),
+    ("DELETE", "/crm/fields/deal/region"),
+    ("DELETE", "/crm/fields/Deals/region"),
+    ("DELETE", "/crm/fields/module:Deals/region"),
+    ("DELETE", "/crm/fields/deals/region/restore"),
+    ("DELETE", "/crm/fields/deals/region/"),
+    ("DELETE", "/crm/fields/deals/../../admin/members"),
+    ("DELETE", "/crm/fields/deals/.."),
+    ("DELETE", "/crm/fields/deals/region?x=1"),
+    ("DELETE", "/crm/fields/deals/region#x"),
+    ("DELETE", "/crm/fields/deals/region\n"),
+    ("DELETE", "/crm/fields/deals/re%2Fgion"),
+    ("DELETE", "/crm/fields/deals%2Fregion"),
+    ("DELETE", "/crm/fields/deals/9region"),
+    ("DELETE", "/crm/fields/deals/_region"),
+    ("DELETE", "/crm/fields/deals/re-gion"),
+    ("DELETE", "/crm/fields/deals/re.gion"),
+    ("DELETE", "/crm/fields/deals/" + "a" * 101),
+    ("DELETE", "/crm/fields/deals/order"),
+    ("DELETE", "/crm/fields/deals/layout"),
+    ("DELETE", "/crm/fields/deals/restore"),
+    ("DELETE", "/crm/fields-search/deals/region"),
+    ("DELETE", "/api/crm/fields/deals/region"),
+    ("PUT", "/crm/fields/deals/region"),
+    ("DELETE", "/crm/field-sections/deals"),
+    ("DELETE", "/crm/field-sections/deals/Main"),
+    ("DELETE", f"/crm/field-sections/deals/{_ID.upper()}"),
+    ("DELETE", f"/crm/field-sections/deal/{_ID}"),
+    ("DELETE", f"/crm/field-sections/deals/{_ID}/x"),
+    ("DELETE", f"/crm/field-sections/deals/../leads/{_ID}"),
+    ("PUT", f"/crm/field-sections/deals/{_ID}"),
+    ("PUT", "/crm/field-layout"),
+    ("PUT", "/crm/field-layout/"),
+    ("PUT", "/crm/field-layout/deal"),
+    ("PUT", "/crm/field-layout/deals/"),
+    ("PUT", "/crm/field-layout/deals/x"),
+    ("PUT", "/crm/field-layout/deals?entity=leads"),
+    ("PUT", "/crm/field-layout/module:Deals"),
+    ("PUT", "/crm/field-layout/deals/../leads"),
+    ("DELETE", "/crm/field-layout/deals"),
+    ("PUT", "/crm/conversion-mapping/"),
+    ("PUT", "/crm/conversion-mapping?x=1"),
+    ("PUT", "/crm/conversion-mapping/deal"),
+    ("PUT", "/crm/conversion-mappings"),
+    ("PUT", "/crm/../crm/conversion-mapping"),
+    ("DELETE", "/crm/conversion-mapping"),
+    # P-3e (task 3955): the question ids and the modules. Revenue takes no
+    # dismissal, and a slot or a stage takes no pick of a member.
+    ("DELETE", "/crm/questions/revenue/dismiss"),
+    ("DELETE", "/crm/questions/slot:deal/mine"),
+    ("DELETE", "/crm/questions/stage:deal:abc123def456/mine"),
+    ("DELETE", "/crm/questions/purpose:Invoices"),
+    ("DELETE", "/crm/questions/purpose:Invoices/answer"),
+    ("DELETE", "/crm/questions/purpose:Invoices/dismiss/"),
+    ("DELETE", "/crm/questions/purpose:Invoices/dismiss?x=1"),
+    ("DELETE", "/crm/questions/purpose:Invoices/dismiss#x"),
+    ("DELETE", "/crm/questions/purpose:Invoices/dismiss\n"),
+    ("DELETE", "/crm/questions/purpose:../dismiss"),
+    ("DELETE", "/crm/questions/purpose:Inv.oices/dismiss"),
+    ("DELETE", "/crm/questions/../rules/dismiss"),
+    ("DELETE", "/crm/questions/purpose:Invoices/../../rules/x/dismiss"),
+    ("DELETE", "/crm/questions/purpose:Invoices%2F..%2Frules/dismiss"),
+    ("DELETE", "/crm/questions/purpose:Invoices%2Fdismiss"),
+    ("DELETE", "/crm/questions/purpose%3AInvoices/dismiss"),
+    ("DELETE", "/crm/questions/purpose:1nvoices/dismiss"),
+    ("DELETE", "/crm/questions/purpose:/dismiss"),
+    ("DELETE", "/crm/questions/key:Invoices:total/dismiss"),
+    ("DELETE", "/crm/questions/key:Invoices/dismiss"),
+    ("DELETE", "/crm/questions/slot:vendor/dismiss"),
+    ("DELETE", "/crm/questions/stage:deal:ABC123DEF456/dismiss"),
+    ("DELETE", "/crm/questions/stage:deal:abc123/dismiss"),
+    ("DELETE", "/crm/questions/term:Invoices:Net-Amount/dismiss"),
+    ("DELETE", "/crm/questions/term:Invoices:net--amount/dismiss"),
+    ("DELETE", "/crm/questions/term:Invoices:/dismiss"),
+    ("DELETE", "/crm/questions/other:Invoices/dismiss"),
+    ("DELETE", "//crm/questions/purpose:Invoices/dismiss"),
+    ("DELETE", "/api/crm/questions/purpose:Invoices/mine"),
+    ("DELETE", "/crm/questions/purpose:Invoices/mine/x"),
+    ("DELETE", "/crm/catalogue/Invoices"),
+    ("PUT", "/crm/questions/purpose:Invoices/dismiss"),
+    ("PUT", "/crm/catalogue"),
+    ("PUT", "/crm/catalogue/"),
+    ("PUT", "/crm/catalogue/@auto"),
+    ("PUT", "/crm/catalogue/@org/x"),
+    ("PUT", "/crm/catalogue/Invoices/"),
+    ("PUT", "/crm/catalogue/Invoices?all=1"),
+    ("PUT", "/crm/catalogue/Invoices#x"),
+    ("PUT", "/crm/catalogue/.."),
+    ("PUT", "/crm/catalogue/../settings"),
+    ("PUT", "/crm/catalogue/Invoices%2F..%2Fsettings"),
+    ("PUT", "/crm/catalogue/Sales.Orders"),
+    ("PUT", "/crm/catalogue/1Invoices"),
+    ("PUT", "/crm/catalogue/_Invoices"),
+    ("PUT", "/crm/catalogue/" + "A" * 101),
+    ("PUT", "/crm/catalogue/module:Invoices"),
+    # P-3f (task 3956): one rule and one view by a canonical UUID, and no PUT.
+    ("DELETE", "/crm/rules"),
+    ("DELETE", "/crm/rules/"),
+    ("DELETE", "/crm/rules/all-amounts-net-of-gst"),
+    ("DELETE", f"/crm/rules/{_ID.upper()}"),
+    ("DELETE", f"/crm/rules/{_ID}/x"),
+    ("DELETE", f"/crm/rules/{_ID}?scope=org"),
+    ("DELETE", f"/crm/rules/../views/{_ID}"),
+    ("DELETE", "/crm/rules/pending/rule:0123456789abcdef"),
+    ("PUT", f"/crm/rules/{_ID}"),
+    ("DELETE", "/crm/views"),
+    ("DELETE", "/crm/views/Big pumps"),
+    ("DELETE", f"/crm/views/{_ID.replace('-', '')}"),
+    ("DELETE", f"/crm/views/{_ID}/"),
+    ("DELETE", f"/crm/views/{_ID}#x"),
+    ("DELETE", f"/crm/views/{_ID}/../../rules/{_ID}"),
+    ("PUT", f"/crm/views/{_ID}"),
+    # P-3g (task 3957): a record of the four types by a canonical UUID, and one
+    # contact link of one deal. No other word, shape or tail.
+    ("DELETE", "/crm/deals"),
+    ("DELETE", "/crm/deals/"),
+    ("DELETE", "/crm/deals/Acme"),
+    ("DELETE", f"/crm/deal/{_ID}"),
+    ("DELETE", f"/crm/Deals/{_ID}"),
+    ("DELETE", f"/crm/companies/{_ID}"),
+    ("DELETE", f"/crm/accounts/{_ID}"),
+    ("DELETE", f"/crm/module:Products/{_ID}"),
+    ("DELETE", f"/crm/modules/Products/records/{_ID}"),
+    ("DELETE", f"/crm/deals/{_ID.upper()}"),
+    ("DELETE", f"/crm/deals/{_ID.replace('-', '')}"),
+    ("DELETE", f"/crm/deals/{{{_ID}}}"),
+    ("DELETE", f"/crm/deals/urn:uuid:{_ID}"),
+    ("DELETE", f"/crm/deals/{_ID}/"),
+    ("DELETE", f"/crm/deals/{_ID}/timeline"),
+    ("DELETE", f"/crm/deals/{_ID}/activities"),
+    ("DELETE", f"/crm/deals/{_ID}/package-fields"),
+    ("DELETE", f"/crm/deals/{_ID}?x=1"),
+    ("DELETE", f"/crm/deals/{_ID}#x"),
+    ("DELETE", f"/crm/deals/{_ID}\n"),
+    ("DELETE", f"/crm/deals/../leads/{_ID}"),
+    ("DELETE", f"/crm/leads/{_ID}/../../admin/members"),
+    ("DELETE", f"/crm/deals%2F{_ID}"),
+    ("DELETE", f"//crm/deals/{_ID}"),
+    ("DELETE", f"/api/crm/deals/{_ID}"),
+    ("PUT", f"/crm/deals/{_ID}"),
+    ("DELETE", f"/crm/deals/{_ID}/contacts"),
+    ("DELETE", f"/crm/deals/{_ID}/contacts/"),
+    ("DELETE", f"/crm/deals/{_ID}/contacts/Priya"),
+    ("DELETE", f"/crm/deals/{_ID}/contacts/{_ID.upper()}"),
+    ("DELETE", f"/crm/deals/{_ID}/contacts/{_ID}/x"),
+    ("DELETE", f"/crm/leads/{_ID}/contacts/{_ID}"),
+    ("DELETE", f"/crm/contacts/{_ID}/contacts/{_ID}"),
+    ("DELETE", f"/crm/deals/{_ID}/contacts/../../{_ID}"),
+    ("DELETE", f"/crm/deals/{_ID}/contacts/{_ID}?x=1"),
+    ("PUT", f"/crm/deals/{_ID}/contacts/{_ID}"),
+    # P-3h (task 3958): one fixed count key or one generic module, and no DELETE.
+    ("PUT", "/crm/sync/modules"),
+    ("PUT", "/crm/sync/modules/"),
+    ("PUT", "/crm/sync/modules/Deals"),
+    ("PUT", "/crm/sync/modules/notes"),
+    ("PUT", "/crm/sync/modules/module:"),
+    ("PUT", "/crm/sync/modules/module:1nvoices"),
+    ("PUT", "/crm/sync/modules/module:Sales.Orders"),
+    ("PUT", "/crm/sync/modules/module:Invoices/x"),
+    ("PUT", "/crm/sync/modules/module:Invoices%2F..%2Fx"),
+    ("PUT", "/crm/sync/modules/module%3AInvoices"),
+    ("PUT", "/crm/sync/modules/deals?all=1"),
+    ("PUT", "/crm/sync/modules/deals#x"),
+    ("PUT", "/crm/sync/modules/../settings"),
+    ("PUT", "/crm/sync/modules/module:" + "A" * 101),
+    ("PUT", "/crm/sync/zoho"),
+    ("DELETE", "/crm/sync/modules/deals"),
+    ("DELETE", "/crm/connection"),
+    # P-3i (task 3959): the names only. No other settings path, and no DELETE.
+    ("PUT", "/crm/settings"),
+    ("PUT", "/crm/settings/"),
+    ("PUT", "/crm/settings/labels/"),
+    ("PUT", "/crm/settings/labels?x=1"),
+    ("PUT", "/crm/settings/labels#x"),
+    ("PUT", "/crm/settings/labels/../counts"),
+    ("PUT", "/crm/settings/Labels"),
+    ("PUT", "/crm/settings/counts"),
+    ("PUT", "/crm/cutover"),
+    ("PUT", "/crm/cutover/start"),
+    ("PUT", "/crm/reset"),
+    ("DELETE", "/crm/settings/labels"),
+    ("DELETE", "/crm/settings"),
+]
+
+
+@pytest.mark.parametrize(("verb", "path"), _REFUSED_PAIRS, ids=[f"{v} {p}" for v, p in _REFUSED_PAIRS])
+async def test_every_other_delete_or_put_is_refused_before_any_call(
+    verb: str, path: str, monkeypatch,
+) -> None:
+    """(b) Mutation: drop ``fullmatch`` for ``match`` or ``search``, or widen a
+    pattern -> red. No header and no client exist before the refusal. A PUT
+    sends an empty body, which each PUT entry takes, so only the path can
+    refuse it (task 3952)."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request(verb, path, **({"json": {}} if verb == "PUT" else {}))
+    assert calls == [], f"{verb} {path} reached the gateway"
+
+
+async def test_a_listed_path_with_a_query_is_refused(monkeypatch) -> None:
+    """(b) ``params`` would add a query to a listed path. Mutation: drop the
+    ``params`` test of ``_is_listed_write`` -> red."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request("DELETE", f"/crm/lost-reasons/{_ID}", params={"cascade": "1"})
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request("PUT", "/crm/statuses/deal/order", params={"x": "1"}, json={})
+    assert calls == []
+
+
+@pytest.mark.parametrize("path", [None, 7, b"/crm/statuses/deal/order", ["/crm"]])
+async def test_a_path_that_is_no_string_is_refused(path: Any, monkeypatch) -> None:
+    """The guard fails closed on a value that is no ``str``."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    with pytest.raises(RuntimeError, match="does not issue"):
+        await _M._request("PUT", path, json={})
+    assert calls == []
+
+
+async def test_a_listed_pair_reaches_the_gateway_once(monkeypatch) -> None:
+    """Non-vacuity: the guard does not refuse the pairs it opens."""
+    calls = _fake_gateway(monkeypatch, _responder)
+    await _M._request("DELETE", f"/crm/statuses/lead/{_ID}")
+    await _M._request("delete", f"/crm/lost-reasons/{_ID}")
+    await _M._request("PUT", "/crm/statuses/deal/order", json={"ids": [_ID]})
+    # Task 3952: the four entries of the Field studio and the map.
+    await _M._request("DELETE", "/crm/fields/contacts/region")
+    await _M._request("DELETE", f"/crm/field-sections/leads/{_ID}")
+    await _M._request("PUT", "/crm/field-layout/organizations",
+                      json={"sections": [_ID], "fields": [{"key": "name"}]})
+    await _M._request("PUT", "/crm/conversion-mapping", json={"rows": []})
+    await _M._request("DELETE", "/crm/questions/key:Invoices:amount/dismiss")
+    await _M._request("DELETE", "/crm/questions/revenue/mine")
+    await _M._request("PUT", "/crm/catalogue/@org", json={"revenue": "invoice"})
+    await _M._request("DELETE", f"/crm/rules/{_ID}")
+    await _M._request("DELETE", f"/crm/views/{_ID}")
+    await _M._request("DELETE", f"/crm/organizations/{_ID}")
+    await _M._request("DELETE", f"/crm/deals/{_ID}/contacts/{_STATUS_ID}")
+    assert [(c["method"], c["path"]) for c in calls] == [
+        ("DELETE", f"/crm/statuses/lead/{_ID}"),
+        ("DELETE", f"/crm/lost-reasons/{_ID}"),
+        ("PUT", "/crm/statuses/deal/order"),
+        ("DELETE", "/crm/fields/contacts/region"),
+        ("DELETE", f"/crm/field-sections/leads/{_ID}"),
+        ("PUT", "/crm/field-layout/organizations"),
+        ("PUT", "/crm/conversion-mapping"),
+        ("DELETE", "/crm/questions/key:Invoices:amount/dismiss"),
+        ("DELETE", "/crm/questions/revenue/mine"),
+        ("PUT", "/crm/catalogue/@org"),
+        ("DELETE", f"/crm/rules/{_ID}"),
+        ("DELETE", f"/crm/views/{_ID}"),
+        ("DELETE", f"/crm/organizations/{_ID}"),
+        ("DELETE", f"/crm/deals/{_ID}/contacts/{_STATUS_ID}"),
+    ]
+
+
 async def test_no_tool_issues_a_verb_outside_the_allowlist(monkeypatch) -> None:
     """Observation, not assertion-by-inspection: run every tool, watch the wire.
 
     Both halves of the claim: nothing outside the allowlist is ever spoken, and
     the four READ tools still speak nothing but GET — the widening must not
-    have quietly let a read tool start writing.
+    have quietly let a read tool start writing. Each DELETE and PUT on the
+    wire is a pair of ``_LISTED_WRITES`` (task 3994).
     """
     approve(monkeypatch)
     calls = _fake_gateway(monkeypatch, _responder)
     await _call_every_tool()
-    assert {c["method"] for c in calls} <= set(_M._ALLOWED_METHODS)
-    assert {c["method"] for c in calls} == {"GET", "POST", "PATCH"}
+    allowed = set(_M._ALLOWED_METHODS) | set(_M._LISTED_METHODS)
+    assert {c["method"] for c in calls} <= allowed
+    assert {c["method"] for c in calls} == {"GET", "POST", "PATCH", "DELETE", "PUT"}
+    for call in calls:
+        if call["method"] in _M._LISTED_METHODS:
+            # Task 3952: the body that went on the wire is part of the entry.
+            sent = {} if call["json"] is None else {"json": call["json"]}
+            assert _M._is_listed_write(call["method"], call["path"], sent), call["path"]
 
     reads = _fake_gateway(monkeypatch, _responder)
     for name in ("search_crm", "get_pipeline", "get_record", "get_timeline"):
@@ -413,21 +1159,43 @@ async def test_no_tool_issues_a_verb_outside_the_allowlist(monkeypatch) -> None:
     assert {c["method"] for c in reads} == {"GET"}
 
 
+#: The write helpers and the tools that call each one (task 3994 added the
+#: last two).
+_WRITE_HELPERS = ("_post", "_patch", "_delete", "_put")
+
+
 def test_the_module_defines_only_the_write_helpers_its_tools_use() -> None:
-    """Structural: ``_post`` and ``_patch`` now exist, and ``_delete``/``_put``
-    still do not. A helper nobody needs is a helper somebody finds — and the
-    absence is what makes "this agent cannot destroy a CRM record" a property
-    of the module rather than a claim about its current tool list."""
-    for helper in ("_post", "_patch"):
-        assert hasattr(_M, helper), f"{helper} is missing — the write half needs it"
-    for helper in ("_delete", "_put"):
-        assert not hasattr(_M, helper), (
-            f"{helper} exists — no tool here removes or replaces a record, and "
-            "a helper for it is how the first one gets written"
-        )
+    """(c) Structural: each write helper exists, and a tool of ``_TOOLS``
+    calls it. No helper is unused, and no other function sends ``DELETE`` or
+    ``PUT`` itself. A helper nobody needs is a helper somebody finds.
+    Mutation: add an unused ``_head`` or a ``_request("DELETE", ...)`` in a
+    tool -> red."""
+    tree = ast.parse(agent_source())
+    defined = {n.name for n in tree.body
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    tools = {fn.__name__ for fn in _M._TOOLS}
+    calls: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            calls[node.name] = {
+                c.func.id for c in ast.walk(node)
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+            }
+    helpers = {name for name in defined
+               if re.fullmatch(r"_(get|post|patch|put|delete|head|options)", name)}
+    assert helpers == {"_get", *_WRITE_HELPERS}, helpers
+    for helper in _WRITE_HELPERS:
+        users = {name for name, called in calls.items() if helper in called and name in tools}
+        assert users, f"{helper} exists, and no tool calls it"
+    assert {name for name, called in calls.items() if "_delete" in called} <= tools
+    assert {name for name, called in calls.items() if "_put" in called} <= tools
     source = agent_source()
     for verb in ('"DELETE"', '"PUT"'):
-        assert f"_request({verb}" not in source
+        sites = [name for name, node in ((n.name, n) for n in tree.body
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
+                 if f"_request({verb}" in ast.unparse(node).replace("'", '"')]
+        assert sites == [{'"DELETE"': "_delete", '"PUT"': "_put"}[verb]], sites
+    assert "client.request(" in source and source.count("httpx.AsyncClient(") == 1
 
 
 def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive(
@@ -448,9 +1216,30 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     annotations = pytest.importorskip("acb_skills.tool_annotations")
     writers = {"create_lead", "update_deal_status", "log_activity", "convert_lead",
                "crm_create_pipeline", "crm_update_record", "crm_update_task",
-               "crm_edit_status", "crm_edit_lost_reason"}
+               "crm_edit_status", "crm_edit_lost_reason",
+               "crm_edit_field_rule", "crm_draft_mapping_plan",
+               "crm_approve_mapping_plan", "crm_restore_mapping_plan",
+               # CRM-M2h (task 3955): the three card writes of the setup questions.
+               "crm_answer_setup_question", "crm_dismiss_question",
+               "crm_accept_best_guesses"}
     # P-3 (task 3954): the two card writes of the suggestions and the analysis.
     writers |= {"crm_decide_suggestion", "crm_rerun_analysis"}
+    # Task 3994: the two deletes and the order of the set-up.
+    writers |= {"crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses"}
+    # Task 3952: the six writes of the Field studio and the lead conversion map.
+    writers |= {"crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+                "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field"}
+    # P-3e (task 3955): the Undo of a dismissal, a pick and an answer in use.
+    writers |= {"crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer"}
+    # P-3f (task 3956): a business rule and a saved view.
+    writers |= {"crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view"}
+    # P-3g (task 3957): the records.
+    writers |= {"crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+                "crm_remove_deal_contact"}
+    # P-3h (task 3958): Sync now, and the hold of one module.
+    writers |= {"crm_sync_now", "crm_set_module_sync"}
+    # P-3i (task 3959): the rename of a record type.
+    writers |= {"crm_rename_records"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)
@@ -886,8 +1675,11 @@ def test_unhyphenated_and_uppercase_ids_normalise_too() -> None:
 
 #: The only names a ``/crm`` path may interpolate: ``slug`` comes from
 #: ``_entity_slug`` and ``record`` from ``_record_uuid``, so binding to one of
-#: these two IS the claim that a validator produced the value.
-_VALIDATED_PATH_NAMES = frozenset({"slug", "record"})
+#: these two IS the claim that a validator produced the value. P-3g (task
+#: 3957): ``contact_record`` is the second id of a deal contact link. Each of
+#: its bindings is a call of ``_record_uuid``, and
+#: ``test_a_contact_record_binds_only_a_validated_id`` holds that.
+_VALIDATED_PATH_NAMES = frozenset({"slug", "record", "contact_record"})
 
 
 def _is_crm_literal(node: ast.AST) -> bool:
@@ -929,15 +1721,26 @@ def _format_parts(node: ast.Call) -> list[ast.AST]:
     return [*node.args, *(kw.value for kw in node.keywords)]
 
 
+def _is_crm_fstring(node: ast.AST) -> bool:
+    """``f"/crm/{record}/x"``: an f-string that starts with a /crm literal."""
+    return (isinstance(node, ast.JoinedStr) and bool(node.values)
+            and _is_crm_literal(node.values[0]))
+
+
 def _binop_parts(node: ast.BinOp) -> list[ast.AST]:
-    """``"/crm/%s" % record_id``, and ``"/crm/" + entity + "/" + record_id``."""
+    """``"/crm/%s" % record_id``, and ``"/crm/" + entity + "/" + record_id``.
+
+    P-3g (task 3957): a /crm f-string joined by ``+`` is a /crm path too, as
+    in ``f"/crm/deals/{record}/contacts/" + contact_id``. The walk checks the
+    names inside the f-string, and this checks the operands that it joins."""
     if isinstance(node.op, ast.Mod) and _is_crm_literal(node.left):
         right = node.right
         return list(right.elts) if isinstance(right, ast.Tuple) else [right]
     if isinstance(node.op, ast.Add):
         leaves = _add_leaves(node)
-        if any(_is_crm_literal(leaf) for leaf in leaves):
-            return [leaf for leaf in leaves if not isinstance(leaf, ast.Constant)]
+        if any(_is_crm_literal(leaf) or _is_crm_fstring(leaf) for leaf in leaves):
+            return [leaf for leaf in leaves
+                    if not isinstance(leaf, (ast.Constant, ast.JoinedStr))]
     return []
 
 
@@ -1007,13 +1810,34 @@ _UNVALIDATED_PATHS: dict[str, str] = {
     "format": 'x = "/crm/{}/{}/activities".format(entity, record_id)\n',
     "percent": 'x = "/crm/%s/%s/activities" % (entity, record_id)\n',
     "concat": 'x = "/crm/" + entity + "/" + record_id + "/activities"\n',
+    # P-3g (task 3957): an f-string and a raw id joined by ``+``.
+    "hybrid": 'x = f"/crm/deals/{record}/contacts/" + contact_id\n',
 }
 _VALIDATED_PATHS: dict[str, str] = {
     "fstring": 'x = f"/crm/{slug}/{record}/activities"\n',
     "format": 'x = "/crm/{}/{}/activities".format(slug, record)\n',
     "percent": 'x = "/crm/%s/%s/activities" % (slug, record)\n',
     "concat": 'x = "/crm/" + slug + "/" + record + "/activities"\n',
+    "hybrid": 'x = f"/crm/deals/{record}/contacts/" + contact_record\n',
 }
+
+
+def test_a_contact_record_binds_only_a_validated_id() -> None:
+    """P-3g (task 3957): each binding of ``contact_record`` in the agent is a
+    call of ``_record_uuid``, so the fence may trust the name. Mutation: bind
+    it to a raw argument -> red."""
+    tree = ast.parse(agent_source())
+    bound = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+             and any(getattr(target, "id", None) == "contact_record"
+                     for target in getattr(node, "targets", [getattr(node, "target", None)]))]
+    assert bound, "non-vacuity: the deal contact tools bind contact_record"
+    for node in bound:
+        value = node.value
+        assert (isinstance(value, ast.Call)
+                and getattr(value.func, "id", None) == "_record_uuid"), node.lineno
+    args = {a.arg for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
+            for a in fn.args.args}
+    assert "contact_record" not in args, "a tool argument may not carry the name"
 
 
 @pytest.mark.parametrize("idiom", sorted(_UNVALIDATED_PATHS))

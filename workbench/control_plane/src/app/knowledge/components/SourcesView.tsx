@@ -64,6 +64,7 @@ import {
   type SourceList,
   type SourceNode,
 } from "../lib/sources";
+import { productName } from "@/lib/brand";
 
 export default function SourcesView() {
   const router = useRouter();
@@ -197,7 +198,7 @@ export default function SourcesView() {
             <EmptyState
               icon="HardDrive"
               message="Connect a drive so Knowledge can see your folders."
-              hint="Metorite reads names and folders first. It reads no file text."
+              hint={`${productName()} reads names and folders first. It reads no file text.`}
               action={{
                 label: connecting ? "Connecting" : "Connect Google Drive",
                 icon: "Plug",
@@ -313,8 +314,8 @@ function SourceCard({
       {source.state === "failed" ? (
         <p className="border-t border-border px-3 py-2 text-sm text-muted-foreground">
           {mine
-            ? "Metorite could not read this drive."
-            : `Metorite could not read this drive. ${owner} can connect it again.`}
+            ? `${productName()} could not read this drive.`
+            : `${productName()} could not read this drive. ${owner} can connect it again.`}
         </p>
       ) : null}
       {source.state === "discovering" ? (

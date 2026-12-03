@@ -48,15 +48,18 @@ Each block has one seam and one owner spec. A second implementation of a block i
 |---|---|---|---|---|
 | **Tenant and session** | Which company a row belongs to | `get_db()` and `tenant_session()` (V `acb_common/db.py`). `saas_multitenancy.md` (D15) | Every app | FORCE row level security on each new table. Fence `test_tenancy_boundary.py` (V) |
 | **Members, groups, grants** | Who inside the company may see a row | `normalize_grant_subject` and `EffectiveAccess.intersect` (V `acb_auth/permissions.py`). `tenancy_and_visibility.md` (D12) | Every app | Two axes, no third. Fence `test_grant_subject_grammar.py` (V) |
+| **Roles and reporting lines** | Who leads whom, and which role a member holds. Used only to route a nudge (D235.3) | A resolver over the record owner, `org_role`, `group:<slug>` and `people.manager_id` (V `acb_auth/access.py`, `74_gtd_people_editable_and_resumes.sql`). It extends the ladder of `waiting_on_me.md` §4.5 (AP-15, P 1875). `proactive_loop.md` LOOP-30 | Nudges, the waiting ladder | It opens no read, and it adds no third subject (D12). It gives no score for a person. Fence `test_grant_subject_grammar.py` (V), `test_nudge_route_r8.py` (P, LOOP-30) |
 | **Principals** | Who acts | The member is the only authority (D140.2). An agent or an install acts as a named member, cut down to its scopes (`ai_studio.md` B6, P 1413) | Mira, MCP agents, workflows, Studio apps, bots | No actor gets grants of its own. See D205.6 |
 | **Audience** | Who outside the member list may receive a thing | One vocabulary: `internal`, `customer-safe`, `public` (P 2725, KS-11) | Knowledge, Studio surfaces, bots, team channels | Audience narrows. It never widens D12 |
 | **Records and objects** | A typed record kind with fields | The typed object store (V `323_studio_objects.sql`, `studio/objects_store.py`). The one value check (V `acb_common/studio_fields.py`). `ai_studio.md` §3.1 | Studio apps, CRM custom objects (P 2734), extension fields (V `package_host/field_values.py`) | One field vocabulary. One association table. See D205.5 |
 | **Outside people** | A customer, a patient, a guest | `crm_contacts` (V `144_crm.sql`), D174.7 | CRM, bots, booking, forms | No second contact store. Consent lives in CRM-M11 (P 1439) |
 | **Products and prices** | What the company sells, at what price, from when | The CRM product catalog (P 2736, CRX-3a) | CRM quotes, bots, Knowledge, email | Others point to it. See D205.7 |
 | **The task store** | Every task and its lenses | `pm_tasks` and `pm_task_personal` (V, D52 to D54). `project_management_app.md` §12 | Projects, Tasks, Calendar, My Day, CRM activities (P 2739), bot hand-overs (P 2656) | Fence `test_no_gtd_table_names.py` (V). A ticket is a task type |
-| **Time** | Events and reminders that are not to-dos | `calendar_entries` (V `331_calendar_entries.sql`), `reminders` (V `307_reminders.sql`) | Calendar, booking (P 2680) | A booking event is a calendar entry |
+| **Time** | Events and reminders that are not to-dos | `calendar_entries` (V `331_calendar_entries.sql`), `reminders` (V `307_reminders.sql`) | Calendar, booking (P 4426) | A booking is a row of `bookings` (P, BK-1), the store of record. Its calendar entry is a projection that only the booking engine writes (`calendar_events_reminders.md` §13.2) |
 | **Files** | Every stored file | `artifacts` and its one writer (V `268_artifacts.sql`, `acb_memory/artifacts.py`). `artifact_management.md` (D162) | Chat, Knowledge (P 2718), email bodies (P 2646), WhatsApp media, Studio file fields | An app table holds a join, never bytes |
 | **Knowledge and retrieval** | Company facts that people and agents read | `gateway/retrieval/` (V `company.py`, `sources.py`). `visible_pages_clause` (V `routes/knowledge/core.py`). `knowledge_base.md` §20 (D105) | Chat, email, CRM, bots, MCP, Studio | A second read path is a defect (P 2715) |
+| **Memory** | What Metorite keeps about one member, and the terms and rules of the company (D235.3) | Member: `user_settings.assistant_profile` and its one writer (V `acb_common/assistant_profile.py`). `personalization.md` §4 and §20. Org: the boundary table of `memory_architecture.md` §11 | Chat, My Day, Reach, the MCP | One home for each kind of memory (§10). Mem0 is not a store (D132). Fence `test_memory_isolation_r8.py` (V, MEM-14), `test_no_second_memory_store.py` (P, KG-11) |
+| **Data meaning** | What the data of each source means: fields, joins, measures, words and verified queries (D226.1) | `org_facts`, one provider for each source (V `gateway/org_facts.py`), and `connection_semantic_models` with its one writer. `semantic_model.md` | CRM, connections, the chat, the MCP | One meaning model for each source (§10.1). Fence `test_connection_semantic_model_r8.py` (V) |
 | **Channels and conversations** | A message in or out of email, WhatsApp, Slack or a phone | The shared transport per provider (V `routes/whatsapp/transport/*`, `routes/email/transport/*`). `whatsapp_message_manager.md` | Email, My WhatsApp, team channels (P 2442), bots | One adapter per provider. See D205.8 |
 | **Workflows and automation** | A trigger, steps and approvals | The workflow engine (V `routes/workflows/scheduler.py`, `engine/*`). The capped headless turn (V `jobs/unattended.py`). `workflows_app.md` (D6), `proactive_agent.md` | CRM rules (P 2744), nudges (P 2763), Studio apps, bots | No second scheduler. A watch is a template |
 | **Actions and the door** | One typed capability of an app, with a class A, B, C or X | App manifests (V `acb_common/app_manifests/base.py`). The Studio action catalog (V `routes/studio/actions.py`). `external_agent_access.md` §19 (D136) | Mira, the MCP, Studio views, workflows, bots | Four MCP tools serve every app. See D205.9 |
@@ -65,8 +68,8 @@ Each block has one seam and one owner spec. A second implementation of a block i
 | **Connections** | A link to an outside system and its credential | `integration_connections` (V `245_integration_connections.sql`, `connections/store.py`). `integrations_console.md` (D96) | CRM mirrors, MCP servers, GitHub, payments, Drive | A credential never enters the environment. Fence `test_integration_env_scoping.py` (V) |
 | **Import and mapping** | Records that come from a file or an old system | The CRM source seam (V `crm_sources/base.py`) and mapping plans (V `277_crm_mapping_plans.sql`). `crm_platform.md` §5 (D95.4) | CRM (P 2735, 2792 to 2807), Studio objects (P 1419) | One path: Shape, plan, dry run, approve, Undo |
 | **AI calls and credits** | Every model call and its cost | The Router and `acb_llm.decide` (V `acb_llm/decide.py`). `customer_console.md` CP-11, `ai_tier_routing.md` (D90) | Every AI feature | No direct vendor call. One budget key for each usage name |
-| **Payments** | Money from a company's customer to the company | STU-O10 (P 1515), D174.3 | Booking (P 2682), CRM invoices (P 2738), Studio apps | The org's own account. Metorite holds no money |
-| **The public door** | A page or form that a guest uses with no sign-in | STU-O1 (P 1506), D174.1. Signed record links STU-O4 (P 1509) | Booking (P 2679), CRM forms (P 1438), Studio surfaces (P 1507) | No app builds its own public seam |
+| **Payments** | Money from a company's customer to the company | STU-O10 (P 1515), D174.3 | Booking (P 4442), CRM invoices (P 2738), Studio apps | The org's own account. Metorite holds no money |
+| **The public door** | A page or form that a guest uses with no sign-in | STU-O1 (P 1506), D174.1. Signed record links STU-O4 (P 1509) | Booking (P 4439), CRM forms (P 1438), Studio surfaces (P 1507) | No app builds its own public seam |
 | **Change record** | Who changed what, through what, and how to undo it | CRM change history (V `routes/crm/change_log.py`, D164.5). `crm_conversational.md` §4 | CRM, Knowledge provenance (P 2720), bots (P 2695), imports | One shape for every app. Each app may keep its own table |
 | **Number checks** | Whether a figure of an answer matches its source, and whether it makes sense | The one number check (V `acb_common/number_check.py`, CRM-Q29). The plausibility checks (P 3134 `acb_common/number_sense.py`, `number_sense.md`). The answer check that holds each answer (V `acb_skills/answer_check.py`) | Chat, CRM digests, every totals tool, outside apps through MCP (P 3141) | One check of each kind. A tool gives evidence, and the harness makes sure the answer says it |
 | **Setup items** | What "set up well" means for each app | `setup_status` and the manifest `setup` field (P 1341, D196). `personalization.md` §18 | Every live app, wizards, the setup coach | One registry and one budget (D-PZ-13) |
@@ -88,7 +91,7 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 | `actions` | Its door ops, each with a class | Actions and the door | V `app_manifests/knowledge.py`, `crm.py` |
 | `views` | Its screens, as blocks | The Studio renderer | V (Studio blocks D2, D3) |
 | `workflows` | Its triggers and steps | The workflow engine | V engine, P Studio E3 |
-| `skill` | When Mira uses the app, and which actions she gets | Tool packs (V `acb_skills/tool_packs.py`) | V |
+| `skill` | When Mira uses the app, and which actions she gets | Tool packs (V `acb_skills/tool_packs.py`) | V for a skill that stands alone (F3). P for the skill of an app: on `main` the manifest `skill` reaches no chat turn (F10b, task 3762) |
 | `contributes.nav`, `jobs`, `search`, `needs`, `cards`, `agent` | Its place in the shell | The shell (D89) | V `app_manifests/shell/*.json` |
 | `contributes.fields`, `slots` | Fields and panels on another app's record | The package host | V `package_host/field_values.py` |
 | `consumes` (new point) | What it reads from Knowledge, with an audience and a staleness limit | Retrieval | P 2715 |
@@ -114,9 +117,9 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 
 The CRM rules run on the workflow engine (P 2744). Its nudges are My Day card kinds (P 2771). Its prices come from its catalog (P 2736).
 
-**A clinic front-desk bot.** It is a Studio package. It claims the clinic's number (P 1511). A message starts a conversation run (P 1512). The run acts as the bot's `run_as` member, cut down to its allow list (P 1413).
+**A clinic front-desk bot.** It is a Studio package. It claims the clinic's number (P 1511). A message starts a conversation run (P 4560). The run acts as the bot's `run_as` member, cut down to its allow list (P 1413).
 
-The run answers from Knowledge pages with the `customer-safe` audience (P 2725). It books through the booking API (P 2687) on the public door (P 1506). It takes payment through STU-O10 (P 1515). A hand-over makes a task (P 2656).
+The run answers from Knowledge pages with the `customer-safe` audience (P 2725). It books through the booking API (P 4439) on the public door (P 1506). It takes payment through STU-O10 (P 1515). A hand-over makes a task (P 2656).
 
 ---
 
@@ -125,6 +128,12 @@ The run answers from Knowledge pages with the `customer-safe` audience (P 2725).
 ### 4.1 Custom objects and fields
 
 - An admin adds fields to a built-in record. Projects keeps `pm_custom_fields` (V). The CRM keeps `crm_field_defs` (V). A package adds fields through `package_field_value` (V).
+- **The field-store rule (D238.3).** One rule picks the store of a new field. The builder follows it and names the store on its plan card (P 4362).
+  1. An admin adds a field to a built-in record in the settings of that app. It goes in the store of that app: `pm_custom_fields` or `crm_field_defs`.
+  2. A package or a preset adds a field to a built-in record. It goes in `package_field_value`, through `contributes.fields` (`package_host.md` §8.3).
+  3. A new record kind is a Studio object. So is a file, a link to another record or a list of items, because a field extension refuses those types (PKG-13). The object links to the record, and a panel shows it there (`package_host.md` §8.5).
+  4. `app_data` holds the storage of a code-format app only (`ai_studio.md` L2).
+  A merge of the stores of rows 1 and 2 stays a later decision. Fence: advisory until the eval cases of task 4362 exist.
 - An admin or a builder adds a new object. A new object is a Studio object (D205.5). It gets fields, rules, state machines, formulas, views, door ops and chat tools.
 - Every field uses one type vocabulary and one value check (V `studio_fields.py`).
 - Records link through one association table with labels (P 2734).
@@ -135,12 +144,15 @@ A preset is a set of packages, settings, templates and setup items. It is data, 
 
 | Preset | What it turns on | State |
 |---|---|---|
-| **Clinic** | Appointment types and pools, a front-desk bot, intake and consent, recalls, a service-business CRM. Not an EMR | P 2754, 2669, 2684, 2683 |
+| **Clinic** | Appointment types and pools, a front-desk bot, intake and consent, recalls, a service-business CRM, and the patient record of K9: restricted fields and files, signed notes and a patient copy (D241, D202.8). `front_office_apps.md` (WS-FO) plans it | P 2676, 2651, 1417. P 2754, 2669, 2684, 2683 (not verified, `front_office_apps.md` §11 item 7) |
 | **Manufacturer** | Inventory, procurement and MRP-lite apps, a deliveries project for won deals, AMC renewals | P Studio K3, K4. P 2783, 2754 |
 | **Agency** | Projects with phases, time as a typed field (D197.3), deal to project, client knowledge spaces | P 2755, 2716 |
 | **Installer** | Field visits app, site photos, a job hand-off from a won deal, warranty fields on a deal | P Studio §3.6 example, P 2368, 2783 |
+| **Software team** | An intake project with the Bug and Ticket types, the triage verdict, the GitHub connection with issues, a public report page, the factory line on the Agents map, the agent kit and its factory protocol (`software_factory.md`, D237) | P 4305 |
 
 A preset never adds a table. It installs packages and fills settings.
+
+**A preset may name the core records of the CRM (D238.6).** For example, Contacts reads "Patients" in a clinic. The names go in `crm_settings.labels` through `PUT /crm/settings/labels` (CRM-Z10g, V). The ids, the slugs, the door ops and the tool names stay. Every surface and the chat show the names (P 4358, 4359, 4360). Mirror mode keeps the names of the source.
 
 ### 4.3 Standard apps and AI Studio apps
 
@@ -231,6 +243,9 @@ Before you add a table, a registry, a manifest, a queue, an engine or a spec, do
 | CRM change history | `tests/unit/test_crm_change_history.py` | V |
 | Credentials out of the environment | `tests/unit/test_integration_env_scoping.py` | V |
 | One sound player | `src/lib/shell/soundSeam.test.ts` (SND-1, task 2865) | P |
+| The cohesion map (§10) names a fence for each row, or says advisory | `tests/unit/test_cohesion_map.py` | V |
+| One memory boundary: no org reads another org's memory, and no member reads another member's concerns | `tests/unit/test_memory_isolation_r8.py` (MEM-14) | V |
+| One nudge router: no step reaches a person who cannot open the record | `tests/unit/test_nudge_route_r8.py` (LOOP-30) | P |
 | One contribution point per need | advisory until a fence exists | P |
 | One change-record shape | advisory until a fence exists | P |
 
@@ -263,7 +278,7 @@ These need no owner call. The task text must change before a build starts.
 
 | Conflict | The rule that settles it | Tasks to change |
 |---|---|---|
-| A booking page builds its own public seam | D174.1, one public door | 2679 uses 1506 |
+| A booking page builds its own public seam | D174.1, one public door | 4439 uses 1506 |
 | Typed MCP tools for Knowledge and CRM | D136.2, four tools | 2719, 2720, 2782, 2787 become door ops |
 | A CRM "Needs your attention" lane, and an Approvals chip | AP-Q11, one "Needs you" | 2779, 2622 close into 2303 |
 | A nudge engine with its own states, cap and quiet hours | D100, D103, D161 | 2763, 2764 |
@@ -329,16 +344,72 @@ Each epic writes its owning spec in its first slice. Until then this table and t
 | Agent kit (2547) | KIT-n | `orchestration_playbook.md` §6a (written) | Actions and the door |
 | Rich email composer (2640) | RC-n | `email_app_master_plan.md`, new section (RC-0, task 2641) | Files, channels |
 | WS-WB WhatsApp bots (2650) | WB-n | `whatsapp_bots.md` (WB-0, task 2651) | Channels, principals, actions, the public door (D205.6, D205.8) |
-| WS-BK booking (2675) | BK-n | the booking section of `calendar_events_reminders.md` (BK-0, task 2676) | Time, the public door, payments |
+| WS-BK booking (2675) | BK-1 to BK-8 | `calendar_events_reminders.md` §13 (BK-0, task 2676) | Time, the public door, payments |
 | WS-KS knowledge everywhere (2713) | KS-n | `knowledge_shared.md` (KS-0, task 2714) | Knowledge and retrieval, files, audience (D205.10) |
 | WS-CX CRM complete (2732) | CRX-n | `crm_complete.md` (CRX-0, task 2733) | Records and objects, products and prices, the task store, workflows (D205.5, D205.7) |
 | WS-HX app harness (2757) | HX-n | a contribution point section of `package_host.md` (HX-0, task 2762) | Signals and delivery, setup items, the manifest |
 | WS-CH CRM sales harness (2758) | SLH-n | `crm_complete.md` (SLH-0, task 2770) | Signals and delivery, setup items |
-| WS-MIR CRM mirror and connectors (2790) | MIR-n | `crm_connectors.md` (MIR-0, task 2791) | Import and mapping, connections |
-| WS-MKT app marketplace (2818) | MKT-n | `app_marketplace.md` (MKT-0, task 2820) | The manifest, actions and the door, records and objects |
+| WS-MIR CRM mirror and connectors (2790) | MIR-n | `crm_connectors.md` (MIR-0, task 4700) | Import and mapping, connections |
+| WS-MKT app marketplace (2818) | MKT-n | `app_marketplace.md` (MKT-0, task 2820, written) | The manifest, actions and the door, records and objects |
 | WS-OPS operations apps (2819) | OPM-n | `operations_apps.md` (OPM-0, task 2824) | Records and objects, products and prices, the task store, workflows, files |
 | WS-CON company content (3039) | CON-n | `company_context.md` §16 (CON-0, task 3040) | Files, knowledge and retrieval, the organization identity |
 | WS-OTW one-time workflows (3010) | OTW-n | `workflows_app.md` §14 (OTW-0, task 3011) | Workflows, signals and delivery, the action door |
 | WS-SND sound cues (2862) | SND-n | `DESIGN_SYSTEM.md` §4c and `proactive_reach.md` §8.4 (SND-0, task 2864) | Signals and delivery, the one look |
 | SCALE (2566) | SC-n | `agent_coordination.md` and `dev_capacity.md` | none (process) |
+| Company intelligence (4150) | CI-n for the rungs. The rows keep the id of their owner spec | §10 of this spec (CI-0, task 4163, written). The rows: `knowledge_graph.md` §9, `semantic_model.md` §10.2, `personalization.md` §20, `memory_architecture.md` §11, `proactive_loop.md` §10, `proactive_reach.md` §16 | Knowledge and retrieval, memory, roles and reporting lines, signals and delivery, connections |
+
+---
+
+## 10. The cohesion map: one home for each kind of knowledge (D235)
+
+**Status: ACTIVE, 2026-11-28 (D235, CI-0, task 4163).** The owner asked for this map on task 4150, so that the AI systems work as one, and no two features overlap or compete. D235 holds the owner's words. Every lane that works on the chat, AI Studio, the sandbox, the graph, memory or the proactive loop follows it. The research note is `project-docs/research/company_intelligence_2026-11.md`.
+
+### 10.0 The company memory layer
+
+The graph, memory and the meaning model form ONE layer in five parts: records,
+identity, links, timeline, and meaning and memory. The apps keep the records.
+The graph is the index that joins the parts, and it copies no record.
+`knowledge_graph.md` §13 owns the layer: its write path, its read path, its
+visibility rule, the traces of the demos and what each member gains. The owner
+accepted its three open parts on 2026-11-28 (D236).
+
+### 10.1 The map
+
+A thing has ONE home. Code that needs it reads it through the seam of that home. The third column names the places where the thing must never live. **V** = the fence is on `main`. **P** = the slice in brackets writes it.
+
+| The thing | Its ONE home | Never kept in | Fence (R7) |
+|---|---|---|---|
+| What the data of a source **means**: fields, joins, measures, synonyms and verified queries | The meaning model: `connection_semantic_models` and its one writer, the CRM catalogue and `crm_business_rules` (WS-SEM, `semantic_model.md`) | A skill, a sandbox tool, memory, the graph | `test_connection_semantic_model_r8.py` (V) |
+| **Which records are linked**: the same customer across apps | The graph: `kb_entities` and `kb_links`, pointers only (WS-KG, `knowledge_graph.md`) | The meaning model, memory | `test_kg_links_r8.py` (V) |
+| **How to do a task**: a procedure that repeats | A Studio skill (`studio_skills`). It may point to a verified query of the model (D-SEM-6), and it never copies one | The meaning model | advisory until a skill lint exists |
+| **New logic as code**: a tool that the chat builds on the fly | A sandbox-built tool, kept as a Studio package (SBX-5, SBX-6, `agent_sandbox.md` §0d) | A second store of source facts. A tool reads a source through the door and the model, and never holds what a field means | advisory until SBX-5 names its fence |
+| **A frequent need**: Excel, PDF, an export | A core tool: `make_document`, `make_spreadsheet` (`chat_parity.md` §6.6). The sandbox covers only the long tail | A sandbox copy of a core tool for one org | advisory |
+| **A member's preferences and concerns** | The member profile: `user_settings.assistant_profile`, with the kind `concern` and its history (`personalization.md` §20) | Studio, the graph, org memory | `test_assistant_profile_r8.py` (V), `test_memory_isolation_r8.py` (V, MEM-14) |
+| **Company terms and rules** | Org memory. `memory_architecture.md` §11.1 gives each kind of term one home | Mem0 (retired, D132) | `test_memory_isolation_r8.py` (V, MEM-14) |
+| **What the company knows in prose**: pages, documents and files | Knowledge: `kb_pages`, `kb_documents` and the one index `kb_chunks` (`knowledge_base.md`, `knowledge_curation.md`, `company_context.md` §16). The graph points to a page | Org memory, a skill, the graph | advisory |
+| **Finding things** | `search_company` and its one registry (`gateway/retrieval/`) | A second index | `test_company_search_sources.py` (V) pins the registry. A second index is advisory: a reviewer checks it |
+| **A watch or a risk** | A kind of `finding_contract`, sent by My Day and Reach. A "watch this for me" of a member is a workflow template that emits findings (LOOP-34, which takes AUTO-5 of `proactive_agent.md`) | A second nudge engine | `test_finding_contract.py` (V), `test_shell_feed.py` (V) |
+| **Who gets a nudge** | The block "Roles and reporting lines" of §2: a resolver over the record owner, `org_role`, `group:<slug>` and the reporting line (D12) | A new subject, a score for a person | `test_grant_subject_grammar.py` (V) refuses a new subject. `test_nudge_route_r8.py` (P, LOOP-30). A second resolver is advisory: a reviewer checks it |
+
+### 10.2 The rules that keep the map true
+
+1. **The chat picks a source of truth in this order.** The meaning model gives what a field means. The graph gives which records are linked. Search gives text. A skill gives a procedure. A core tool comes before the sandbox. Fence: advisory until KG-7 (task 792) adds the order to the tool text.
+2. **A gap that the sandbox fills twice becomes a core-tool candidate.** Two kept tools for the same need set the core-tool mark in the Tool gaps view. `tool_gaps` (SBX-1a, V `studio/tool_gaps.py`) holds the count. SBX-22 (task 4173, `agent_sandbox.md` §12) sets the mark, and LOOP-16 (task 3456) reads it. Fence: the fence of SBX-22, advisory until it builds.
+3. **No feature writes a fact that another block owns.** Where code needs the fact, it reads it through the seam of that block. Fence: advisory. A reviewer checks each new table against §10.1.
+4. **A model proposes, and a person certifies.** A model may propose a map of a source, a link of two records, a concern or an org term. Each one is kept only after a person says yes (D235.1, D235.4). Retrieval calls no model (D128).
+5. **Memory changes ranking and tone, never access.** A concern or an org term never widens what a member may read (D12).
+6. **A finding's entity is never a person.** Routing picks a person, and a finding is about a record (`finding_contract.py` `ENTITY_TYPES`, fence `test_finding_contract.py`, V).
+
+### 10.3 The rungs (D235.5)
+
+The order is rung 1, 2, 4, 3, 6, then 5. Each rung ends in its demo on production (D211).
+
+| Rung | Task | The demo | Its rows |
+|---|---|---|---|
+| 1 | 4164 | "Tell me everything about Acme" gives one card from every app | `knowledge_graph.md` KG-6, KG-7, KG-8 and the R1 rows that lane-kg writes (ids KG-15 to KG-19 are kept for them) |
+| 2 | 4165 | A Zoho Books customer and a CRM company show as one entity, with the reason. An admin splits them with one click | `knowledge_graph.md` KG-20 to KG-23, and KG-31 (D236.2) |
+| 4 | 4167 | "I worry about cash flow" becomes a watch after one tap, and the next answers lead with cash | `personalization.md` PZ-54 to PZ-57, `memory_architecture.md` MEM-10 to MEM-14, KG-11 (task 795) |
+| 3 | 4166 | A new database gets a proposed map. An admin certifies it, and the chat answers over it | `semantic_model.md` SEM-13c, SEM-13e-1 (task 4576), SEM-13e-2 (task 4577), SEM-13e-3 (task 4509), SEM-14, SEM-15, SEM-16, SEM-18, SEM-18a, SEM-18b, SEM-19 to SEM-21, SEM-9b |
+| 6 | 4169 | Three signals of one account give ONE nudge to its owner. The team lead gets it after 2 days with no act | `proactive_loop.md` LOOP-28 to LOOP-34, `proactive_reach.md` RE-11, `knowledge_graph.md` KG-29 and KG-30 (D236.3 and D236.1) |
+| 5 | 4168 | "Why did collections slow in October?" joins four sources, shows the evidence and says "consistent with" | `knowledge_graph.md` KG-24 to KG-28 |
 

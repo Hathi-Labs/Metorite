@@ -56,6 +56,21 @@ def _job(name, conclusion, wait_s):
     }
 
 
+# The suite jobs of deploy.yml, as the jobs API names them (CIV-4d, CIV-30b).
+SUITE_JOB_BEFORE = "Unit tests (a signal on a push, a gate on a release)"
+SUITE_JOB = SUITE_JOB_BEFORE + " / Unit batch (every shard)"
+
+
+def _batch_jobs(conclusion, *, name=SUITE_JOB, mark="success"):
+    """The jobs of a push run: the unit batch aggregate and `mark-green`."""
+    return [_job(name, conclusion, 0), _job("Mark green/main", mark, 0)]
+
+
+def _jobs_like_the_run(runs):
+    """A unit batch with the conclusion of its run, as before CIV-30b."""
+    return {r["id"]: _batch_jobs(r["conclusion"]) for r in runs}
+
+
 class FakeGh:
     """Serves runs for pr-check and deploy, jobs per run, pulls per commit."""
 
@@ -173,6 +188,7 @@ def test_batch_main_and_selection_miss(dm, tmp_path):
         _run(102, 100, "failure", sha="m3", event="push"),
     ]
     pulls = {"m2": [{"number": 9, "head": {"sha": "prhead"}}], "m3": []}
+    jobs.update(_jobs_like_the_run(batch))
     gh = FakeGh(pr_runs, jobs, batch_runs=batch, commit_pulls=pulls)
     out = dm.collect(gh, days=7, max_runs=200, now=NOW, durations=_durations_file(tmp_path, {}))
     bm = out["batch_main"]
@@ -180,6 +196,7 @@ def test_batch_main_and_selection_miss(dm, tmp_path):
     assert bm["median_min"] == 80.0
     assert bm["p90_min"] == 100.0
     assert bm["red_rate"] == round(2 / 3, 4)
+    assert bm["no_verdict"] == 0
     sm = out["selection_misses"]
     assert sm["batch_red_after_pr_green"] == 1
     assert sm["red_batches"] == 2
@@ -215,12 +232,39 @@ def test_open_prs_older_than_2d(dm, tmp_path):
     assert got[0] == {"number": 1, "title": "old", "age_days": 5.0}
 
 
+def test_built_not_live(dm, tmp_path):
+    prs = [
+        {"number": 1, "title": "old", "created_at": _iso(NOW - timedelta(days=5)), "draft": False},
+        {"number": 2, "title": "fresh", "created_at": _iso(NOW - timedelta(hours=23)), "draft": False},
+        {"number": 3, "title": "draft", "created_at": _iso(NOW - timedelta(days=9)), "draft": True},
+        {"number": 4, "title": "day", "created_at": _iso(NOW - timedelta(hours=30)), "draft": False},
+    ]
+    runs, jobs = _pr_fixture()
+    gh = FakeGh(runs, jobs, open_prs=prs)
+    out = dm.collect(gh, days=7, max_runs=200, now=NOW, durations=_durations_file(tmp_path, {}))
+    got = out["built_not_live"]
+    assert got["open_prs"] == 3
+    assert [p["number"] for p in got["over_24h"]] == [1, 4]
+    assert got["over_24h"][0] == {"number": 1, "title": "old", "age_days": 5.0}
+    assert got["oldest_days"] == 5.0
+    assert [p["number"] for p in out["open_prs_older_than_2d"]] == [3, 1]
+
+
+def test_built_not_live_with_no_open_pr(dm, tmp_path):
+    runs, jobs = _pr_fixture()
+    out = dm.collect(FakeGh(runs, jobs), days=7, max_runs=200, now=NOW,
+                     durations=_durations_file(tmp_path, {}))
+    assert out["built_not_live"] == {"open_prs": 0, "over_24h": [], "oldest_days": 0.0}
+
+
 def test_failing_gh_call_gives_null_and_error(dm, tmp_path):
     runs, jobs = _pr_fixture()
     gh = FakeGh(runs, jobs, fail=("workflows/deploy.yml", "pulls?state=open"))
     out = dm.collect(gh, days=7, max_runs=200, now=NOW, durations=_durations_file(tmp_path, {}))
     assert out["batch_main"] is None
     assert out["open_prs_older_than_2d"] is None
+    assert out["built_not_live"] is None
+    assert any("built_not_live" in e for e in out["errors"])
     assert out["selection_misses"] is None
     assert out["pr_check"]["runs"] == 5
     assert any("batch_main" in e for e in out["errors"])
@@ -278,7 +322,8 @@ def test_main_writes_out_file_and_compare(dm, tmp_path, monkeypatch, capsys):
 def test_command_file_names_every_metric_key_and_holds_thresholds():
     text = COMMAND.read_text(encoding="utf-8")
     for key in ("pr_check", "queue_wait", "batch_main", "slowest_tests",
-                "open_prs_older_than_2d", "selection_misses",
+                "open_prs_older_than_2d", "built_not_live", "over_24h", "oldest_days",
+                "selection_misses",
                 "median_min", "p90_min", "red_rate", "top_failing_jobs",
                 "max_min", "batch_red_after_pr_green"):
         assert key in text, key
@@ -330,10 +375,14 @@ def _merged(n, title="Add x", body="", days_ago=2):
     return {"number": n, "title": title, "body": body, "merged_at": t, "updated_at": t}
 
 
-def _push(rid, start, minutes, conclusion):
+def _push(rid, start, minutes, conclusion, unit_batch="like the run"):
+    """A push run. `unit_batch` is the verdict that collect() puts on it. A
+    direct call of a reader needs it. By default it is the run's conclusion."""
+    if unit_batch == "like the run":
+        unit_batch = conclusion if conclusion in ("success", "failure") else None
     s = {"id": rid, "status": "completed", "conclusion": conclusion, "event": "push",
          "head_sha": f"b{rid}", "run_started_at": _iso(start), "created_at": _iso(start),
-         "updated_at": _iso(start + timedelta(minutes=minutes))}
+         "updated_at": _iso(start + timedelta(minutes=minutes)), "unit_batch": unit_batch}
     return s
 
 
@@ -343,8 +392,10 @@ def _dispatch(rid, start):
             "updated_at": _iso(start + timedelta(minutes=30))}
 
 
-def _quality(dm, tmp_path, **kw):
+def _quality(dm, tmp_path, batch_jobs=None, **kw):
     runs, jobs = _pr_fixture()
+    jobs.update(_jobs_like_the_run(kw.get("batch_runs", ())))
+    jobs.update(batch_jobs or {})
     gh = FakeGh(runs, jobs, **kw)
     return dm.collect(gh, days=7, max_runs=200, now=NOW, durations=_durations_file(tmp_path, {}))
 
@@ -370,14 +421,14 @@ def test_red_main_minutes_per_day_clips_to_the_window(dm, tmp_path):
     start = NOW - timedelta(days=7)
     runs = [
         # red completes 60 min before the window start, green 60 min after it: 60 red minutes
-        _push(1, start - timedelta(minutes=90), 30, "failure"),
-        _push(2, start + timedelta(minutes=30), 30, "success"),
+        _push(201, start - timedelta(minutes=90), 30, "failure"),
+        _push(202, start + timedelta(minutes=30), 30, "success"),
         # red then red then green: one stretch of 110 minutes
-        _push(3, NOW - timedelta(days=3), 10, "failure"),
-        _push(4, NOW - timedelta(days=3) + timedelta(minutes=30), 10, "failure"),
-        _push(5, NOW - timedelta(days=3) + timedelta(minutes=110), 10, "success"),
+        _push(203, NOW - timedelta(days=3), 10, "failure"),
+        _push(204, NOW - timedelta(days=3) + timedelta(minutes=30), 10, "failure"),
+        _push(205, NOW - timedelta(days=3) + timedelta(minutes=110), 10, "success"),
         # red that never turns green: red until NOW, here 300 minutes
-        _push(6, NOW - timedelta(minutes=310), 10, "failure"),
+        _push(206, NOW - timedelta(minutes=310), 10, "failure"),
     ]
     q = _quality(dm, tmp_path, batch_runs=runs)["quality"]
     assert q["red_main_minutes_per_day"] == round((60 + 110 + 300) / 7, 2)
@@ -386,10 +437,70 @@ def test_red_main_minutes_per_day_clips_to_the_window(dm, tmp_path):
 def test_a_cancelled_run_does_not_end_a_red_stretch(dm):
     """Red, cancelled, green: main stays red until the green run completes."""
     start = NOW - timedelta(days=7)
-    runs = [_push(1, NOW - timedelta(days=2), 10, "failure"),
-            _push(2, NOW - timedelta(days=2) + timedelta(minutes=20), 10, "cancelled"),
-            _push(3, NOW - timedelta(days=2) + timedelta(minutes=100), 10, "success")]
+    runs = [_push(201, NOW - timedelta(days=2), 10, "failure"),
+            _push(202, NOW - timedelta(days=2) + timedelta(minutes=20), 10, "cancelled"),
+            _push(203, NOW - timedelta(days=2) + timedelta(minutes=100), 10, "success")]
     assert dm._red_main_minutes_per_day(runs, start, NOW, 7) == round(100 / 7, 2)
+
+
+# ── CIV-30b: the verdict is the unit batch job, not the run ─────────────────
+
+
+def test_a_red_run_with_a_green_unit_batch_ends_a_red_stretch(dm, tmp_path):
+    """Run 202 is red because only `mark-green` failed. Its tests passed, so
+    main is green from its completion: 50 red minutes, not 2 days."""
+    t = NOW - timedelta(days=2)
+    runs = [_push(201, t, 10, "failure"), _push(202, t + timedelta(minutes=50), 10, "failure")]
+    out = _quality(dm, tmp_path, batch_runs=runs,
+                   batch_jobs={202: _batch_jobs("success", mark="failure")})
+    assert out["quality"]["red_main_minutes_per_day"] == round(50 / 7, 2)
+    assert out["batch_main"]["red_rate"] == 0.5
+
+
+def test_a_red_run_with_a_green_unit_batch_is_not_a_red_batch(dm, tmp_path):
+    runs, jobs = _pr_fixture()
+    batch = [_run(100, 60, "success", sha="m1", event="push"),
+             _run(101, 80, "failure", sha="m2", event="push")]
+    jobs.update({100: _batch_jobs("success"), 101: _batch_jobs("success", mark="failure")})
+    gh = FakeGh(runs, jobs, batch_runs=batch, commit_pulls={"m2": []})
+    out = dm.collect(gh, days=7, max_runs=200, now=NOW, durations=_durations_file(tmp_path, {}))
+    assert out["batch_main"]["red_rate"] == 0.0
+    assert out["selection_misses"]["red_batches"] == 0
+    assert not any("commits/m2/pulls" in c for c in gh.calls)
+
+
+def test_the_single_suite_job_of_a_run_from_before_civ4d_counts(dm, tmp_path):
+    t = NOW - timedelta(days=2)
+    runs = [_push(201, t, 10, "failure"), _push(202, t + timedelta(minutes=30), 10, "success")]
+    out = _quality(dm, tmp_path, batch_runs=runs, batch_jobs={
+        201: _batch_jobs("failure", name=SUITE_JOB_BEFORE),
+        202: _batch_jobs("success", name=SUITE_JOB_BEFORE)})
+    assert out["quality"]["red_main_minutes_per_day"] == round(30 / 7, 2)
+    assert out["batch_main"]["red_rate"] == 0.5
+
+
+def test_a_run_with_no_unit_batch_verdict_is_never_green(dm, tmp_path):
+    """Fail closed. Run 202 passed, but no suite job is in its jobs, and the
+    jobs read of run 203 failed. Neither ends the stretch. Run 204 does."""
+    t = NOW - timedelta(days=2)
+    runs = [_push(201, t, 10, "failure"), _push(202, t + timedelta(minutes=20), 10, "success"),
+            _push(203, t + timedelta(minutes=40), 10, "success"),
+            _push(204, t + timedelta(minutes=90), 10, "success")]
+    out = _quality(dm, tmp_path, batch_runs=runs, fail=("runs/203/jobs",),
+                   batch_jobs={202: [_job("Lint & type-check", "success", 0)]})
+    assert out["quality"]["red_main_minutes_per_day"] == round(90 / 7, 2)
+    bm = out["batch_main"]
+    assert bm["runs"] == 4 and bm["no_verdict"] == 2
+    assert bm["red_rate"] == 0.5
+    assert any("jobs of run 203" in e for e in out["errors"])
+
+
+def test_the_verdict_reads_only_the_suite_jobs(dm):
+    import batch_verdict as bv  # scripts/ is on sys.path once delivery_metrics loads
+    assert bv.verdict([{"name": "Mark green/main", "conclusion": "failure"}]) is None
+    assert bv.verdict([{"name": SUITE_JOB, "conclusion": "skipped"}]) is None
+    assert bv.verdict([{"name": SUITE_JOB, "conclusion": "timed_out"}]) == "failure"
+    assert bv.verdict(None) is None
 
 
 def test_no_batch_run_is_no_data_not_zero(dm, tmp_path):

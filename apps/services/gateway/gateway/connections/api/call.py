@@ -6,6 +6,8 @@ these helpers in the order of §2.3.
 
 * :func:`check_host` is step 7: the API host of the row must be a host of the
   template, and of the client's own list when the template names a client.
+  A template with a host suffix takes a customer host that passes
+  ``template.suffix_host`` (API-11).
 * :func:`secret_forms` and :func:`scrub` are step 9: each literal credential
   value goes, also in its URL-encoded, JSON-escaped and scheme forms.
 * :func:`clean` is step 8 and step 9 on a parsed answer: hidden characters
@@ -44,7 +46,7 @@ from decimal import (
 from typing import Any
 from urllib.parse import quote_plus
 
-from gateway.connections.api.template import Template, Total
+from gateway.connections.api.template import Template, Total, suffix_host
 from gateway.crm_sources.base import UntrustedHost
 
 #: The text that takes the place of a credential value.
@@ -117,6 +119,13 @@ def check_host(template: Template, api_domain: object,
     """
     if not isinstance(api_domain, str) or not api_domain:
         raise UntrustedHost("The connection names no API host")
+    if template.host_suffix:
+        # API-11 (§2.13): a host for each customer. The origin is ``https://``
+        # plus a host that passes the one rule of the suffix, and nothing else.
+        host = api_domain.removeprefix("https://")
+        if host == api_domain or suffix_host(host, template.host_suffix) is None:
+            raise UntrustedHost("The API host is not a host of the template")
+        return api_domain
     if api_domain not in {origin for _, origin in template.hosts}:
         raise UntrustedHost("The API host is not a host of the template")
     client = template.sign_in.client

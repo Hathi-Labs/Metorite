@@ -74,6 +74,7 @@ from sqlalchemy.engine import make_url
 from tests.unit import _branch_zero_tripwire as tripwire
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
 from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import alter_role
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
 _URL = (
@@ -477,9 +478,8 @@ def world():
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -588,15 +588,31 @@ def armed(monkeypatch, world):
 _ARMED: list = []
 
 
+#: One app for the process (CIV-4e-2). A new app for each request built the
+#: route contexts of the whole Projects router again on its first match. The
+#: board_stats R8 files send hundreds of requests, and one worker grew by about
+#: 0.8 GB a minute. Under 4 xdist workers, shard 2 of pr-check run 46505998117
+#: ran out of memory.
+_APP: list[FastAPI] = []
+
+
 def _gateway() -> FastAPI:
     """The Projects router and ``/auth/me`` behind the real default-deny guard,
-    with branch 0 under the tripwire while a test has armed it."""
-    from gateway.routes.admin.me import me_router
-    from gateway.routes.projects import router as projects_router
+    with branch 0 under the tripwire while a test has armed it.
 
-    app = FastAPI(dependencies=[require_authenticated(public=frozenset())])
-    app.include_router(projects_router)
-    app.include_router(me_router)
+    The app is built once. Each call sets its overrides again from ``_ARMED``,
+    so an armed test and an unarmed test still see their own guard.
+    """
+    if not _APP:
+        from gateway.routes.admin.me import me_router
+        from gateway.routes.projects import router as projects_router
+
+        app = FastAPI(dependencies=[require_authenticated(public=frozenset())])
+        app.include_router(projects_router)
+        app.include_router(me_router)
+        _APP.append(app)
+    app = _APP[0]
+    app.dependency_overrides.clear()
     if _ARMED:
         app.dependency_overrides[get_current_user] = (
             tripwire.current_user_override(_ARMED[0]))

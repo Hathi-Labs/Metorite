@@ -38,6 +38,8 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import quote
 
+from acb_common.brand import branded
+
 # ── The run's artifact context (H-201, projects_ai_chat.md §21.16) ──────────
 #
 # The workspace, the tenant partition, the session and the gateway of the run
@@ -432,7 +434,7 @@ def announce_file(
         workspace_root=workspace_root,
         artifact=artifact,
         gateway_url=ctx.get("gateway_url", "http://127.0.0.1:8000"),
-        gateway_token=ctx.get("gateway_token", "sk-local-dev-change-me"),
+        gateway_token=ctx.get("gateway_token") or "",
     ))
     return workspace_file_url(session_id, rel)
 
@@ -710,7 +712,7 @@ async def _deliver(
             "modified_at": datetime.now(tz=UTC).isoformat(), "is_dir": False,
         },
         gateway_url=ctx.get("gateway_url", "http://127.0.0.1:8000"),
-        gateway_token=ctx.get("gateway_token", "sk-local-dev-change-me"),
+        gateway_token=ctx.get("gateway_token") or "",
     ))
     return {
         "path": rel, "size": len(data), "sha256": _sha256(data), "mime_type": mime,
@@ -808,7 +810,7 @@ async def write_artifact(
     workspace_root = ctx.get("workspace_root")
     session_id = ctx.get("session_id")
     gateway_url = ctx.get("gateway_url", "http://127.0.0.1:8000")
-    gateway_token = ctx.get("gateway_token", "sk-local-dev-change-me")
+    gateway_token = ctx.get("gateway_token") or ""
 
     if not workspace_root:
         # H-201: fail closed. A frame with no run context writes nothing and
@@ -1086,7 +1088,7 @@ async def share_artifact(path: str) -> dict:
     workspace_root = ctx.get("workspace_root")
     session_id = ctx.get("session_id")
     gateway_url = ctx.get("gateway_url", "http://127.0.0.1:8000")
-    gateway_token = ctx.get("gateway_token", "sk-local-dev-change-me")
+    gateway_token = ctx.get("gateway_token") or ""
 
     if not workspace_root:
         return {"error": "No workspace is configured for this run.", "artifacts": []}
@@ -1249,6 +1251,11 @@ async def _notify(
     (``lib/artifactCards.ts``). A report file has its own ``report`` card
     (``reports.make_report``), so its files get no second card
     (``projects_ai_chat.md`` §14.10). Code passes it, never a tool argument.
+
+    *gateway_token* is the service token that the executor binds as ctx
+    ``gateway_token``. A caller with no such key passes ``""``, and the call
+    then goes with no ``Authorization`` header. No caller falls back to a
+    literal key, because the dev LLM key is not an identity (task 3847).
     """
     artifact_id = None
     if mirror_task is not None and _registry_on():
@@ -1619,7 +1626,7 @@ Write ordinary modern React and DEFAULT-EXPORT the component
 
 If it compiles but the build fails, the tool result carries the compiler
 errors — fix them and emit again.""",
-    "html": """CUSTOM HTML — the escape hatch for bespoke animation/layout or genuinely
+    "html": branded("""CUSTOM HTML — the escape hatch for bespoke animation/layout or genuinely
 interactive controls no template, tree, or React component covers. Shape:
 {"type":"html","props":{"code":"<div>…</div>"}}. Your HTML/CSS/JS runs in an
 ISOLATED sandbox (its own opaque origin): it cannot reach the app, cookies,
@@ -1650,7 +1657,7 @@ INTERACTIVITY — two channels back to the agent:
   their VALUES back as the user's next message. Or call
   ccSubmit("Temperature", 22) / ccSubmit({temp:22,unit:"C"}) directly. Use
   this whenever the user SETS a value, so the agent receives what they
-  chose.""",
+  chose."""),
 })
 
 

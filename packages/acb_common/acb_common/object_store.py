@@ -21,7 +21,17 @@ store cannot do what FORCE RLS does for a table. This seam does it: every
 read, head and delete parses the key and refuses one whose organization is
 not the caller's (:class:`ObjectKeyRefused`). The check is the isolation.
 
-**Sign-in.** Two modes, chosen by the settings that are set:
+**Backend.** ``OBJECT_STORE_BACKEND`` is ``s3`` by default. ``gcs`` is Google
+Cloud Storage with the identity of the VM (AROH-6, the Aroh deployment). Any
+other value turns the store off.
+
+* **gcs.** No key is stored. The seam reads a token of the attached service
+  account from the metadata server, and sends it as a bearer to the XML API of
+  Cloud Storage. The endpoint is fixed in code, so no setting can send the
+  token to another host. ``object_store_endpoint`` and the key fields are not
+  read. Fence: ``tests/unit/test_object_store_gcs.py``.
+
+**Sign-in of the s3 backend.** Two modes, chosen by the settings that are set:
 
 * **Supabase** (production, staging). The seam signs in as the files user
   through Supabase Auth (``/auth/v1/token?grant_type=password``) and sends
@@ -91,6 +101,12 @@ _KEY_RE = re.compile(
     rf"^(?P<org>{_ORG_RE})/(?P<app>[a-z][a-z0-9_-]{{1,31}})/(?P<obj>[0-9a-f]{{32}}(?:\.[a-z0-9]{{1,12}})?)$"
 )
 
+_BACKENDS = ("s3", "gcs")
+# Fixed on purpose: the bearer token of the VM goes to this host only.
+_GCS_ENDPOINT = "https://storage.googleapis.com"
+_GCS_TOKEN_URL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+_GCS_TOKEN_MARGIN_SECS = 300
+
 _GET_BYTES_MAX = 64 * 1024 * 1024
 _CHUNK = 1024 * 1024
 # Renew the JWT when less than this is left, or half its life for a short one.
@@ -129,17 +145,24 @@ class StoredObject:
     sha256: str | None = None
 
 
+def _backend(s: Any) -> str:
+    """``s3`` (the default) or ``gcs``. Another value is returned as it is."""
+    return str(getattr(s, "object_store_backend", "") or "s3").strip().lower()
+
+
 def enabled() -> bool:
     """True when the flag is on and the store is configured. Fails closed."""
     try:
         s = get_settings()
     except Exception:
         return False
-    return (
-        getattr(s, "object_store_enabled", False) is True
-        and bool(s.object_store_endpoint)
-        and bool(s.object_store_bucket)
-    )
+    if getattr(s, "object_store_enabled", False) is not True or not s.object_store_bucket:
+        return False
+    backend = _backend(s)
+    if backend not in _BACKENDS:
+        _log.warning("object_store.unknown_backend", backend=backend)
+        return False
+    return backend == "gcs" or bool(s.object_store_endpoint)
 
 
 def _norm_org(value: object) -> str:
@@ -214,6 +237,43 @@ class _Credentials:
         self._client: Any = None
         self._client_token: str | None = None
         self._client_config: tuple | None = None
+        # Its own lock: the signer runs on the threads of a multipart upload.
+        self._gcs_lock = threading.Lock()
+        self._gcs_token: str | None = None
+        self._gcs_token_until = 0.0
+
+    def _gcs_access_token(self) -> str:
+        """A token of the VM's service account, from the metadata server."""
+        with self._gcs_lock:
+            now = time.monotonic()
+            if self._gcs_token and now < self._gcs_token_until:
+                return self._gcs_token
+            req = urllib.request.Request(_GCS_TOKEN_URL, headers={"Metadata-Flavor": "Google"})
+            # No proxy: the metadata server is on the host, and the token
+            # must not pass through anything else.
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                with opener.open(req, timeout=5) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                token = str(payload.get("access_token") or "")
+                ttl = float(payload.get("expires_in") or 0)
+            except Exception as exc:
+                raise ObjectStoreError(f"no token from the metadata server: {type(exc).__name__}") from None
+            if not token:
+                raise ObjectStoreError("the metadata server gave no token")
+            self._gcs_token = token
+            self._gcs_token_until = now + max(0.0, ttl - min(_GCS_TOKEN_MARGIN_SECS, ttl / 2))
+            return token
+
+    def _sign_gcs(self, request: Any, **_: Any) -> None:
+        """Put the bearer on one request, each time it is sent.
+
+        Returns None on purpose: a value from a ``before-send`` handler takes
+        the place of the response.
+        """
+        if not request.url.startswith(_GCS_ENDPOINT + "/"):
+            raise ObjectStoreError("refused to send the VM token to another host")
+        request.headers["Authorization"] = f"Bearer {self._gcs_access_token()}"
 
     @staticmethod
     def _supabase_mode(s: Any) -> bool:
@@ -257,36 +317,52 @@ class _Credentials:
         s = get_settings()
         if not enabled():
             raise ObjectStoreDisabled("the object store is off")
-        self._refuse_project_key(s)
+        gcs = _backend(s) == "gcs"
+        if not gcs:
+            self._refuse_project_key(s)
         import boto3
+        from botocore import UNSIGNED
         from botocore.config import Config
 
         with self._lock:
-            token = self._jwt(s) if self._supabase_mode(s) else None
-            config = (s.object_store_endpoint, s.object_store_region, s.object_store_access_key_id)
+            token = self._jwt(s) if not gcs and self._supabase_mode(s) else None
+            config = (
+                ("gcs", _GCS_ENDPOINT) if gcs
+                else ("s3", s.object_store_endpoint, s.object_store_region, s.object_store_access_key_id)
+            )
             if self._client is not None and self._client_token == token and self._client_config == config:
                 return self._client
-            self._client = boto3.client(
-                "s3",
-                endpoint_url=s.object_store_endpoint,
-                region_name=s.object_store_region or "us-east-1",
-                aws_access_key_id=s.object_store_access_key_id,
-                aws_secret_access_key=s.object_store_secret_access_key,
-                aws_session_token=token,
-                config=Config(
-                    signature_version="s3v4",
-                    s3={"addressing_style": "path"},
-                    # S3-compatible stores (Supabase, MinIO) do not all take
-                    # the CRC checksums botocore sends by default since 1.36.
-                    # A part upload then fails its check on read. Send and
-                    # check one only where the protocol asks for it.
-                    request_checksum_calculation="when_required",
-                    response_checksum_validation="when_required",
-                    retries={"max_attempts": 3, "mode": "standard"},
-                    connect_timeout=5,
-                    read_timeout=60,
-                ),
-            )
+            common: dict[str, Any] = {
+                "s3": {"addressing_style": "path"},
+                # S3-compatible stores (Supabase, MinIO, Cloud Storage) do not
+                # all take the CRC checksums botocore sends by default since
+                # 1.36. A part upload then fails its check on read. Send and
+                # check one only where the protocol asks for it.
+                "request_checksum_calculation": "when_required",
+                "response_checksum_validation": "when_required",
+                "retries": {"max_attempts": 3, "mode": "standard"},
+                "connect_timeout": 5,
+                "read_timeout": 60,
+            }
+            if gcs:
+                client = boto3.client(
+                    "s3", endpoint_url=_GCS_ENDPOINT, region_name="auto",
+                    # Unsigned: no AWS key is read from the box. The handler
+                    # below puts the bearer of the VM on each request.
+                    config=Config(signature_version=UNSIGNED, **common),
+                )
+                client.meta.events.register("before-send.s3", self._sign_gcs)
+            else:
+                client = boto3.client(
+                    "s3",
+                    endpoint_url=s.object_store_endpoint,
+                    region_name=s.object_store_region or "us-east-1",
+                    aws_access_key_id=s.object_store_access_key_id,
+                    aws_secret_access_key=s.object_store_secret_access_key,
+                    aws_session_token=token,
+                    config=Config(signature_version="s3v4", **common),
+                )
+            self._client = client
             self._client_token = token
             self._client_config = config
             return self._client
