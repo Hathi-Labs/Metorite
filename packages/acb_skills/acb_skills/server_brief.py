@@ -73,6 +73,9 @@ INSTRUCTIONS_LINE_MAX_BYTES = 2 + len(SERVER_HEADER) + 1 + INSTRUCTIONS_CHARS * 
 MODEL_ADMIN_CHARS = 180
 MODEL_NOTES_CHARS = 120
 MODEL_CHARS = MODEL_ADMIN_CHARS + MODEL_NOTES_CHARS
+#: The most of the admin part that the measure names take, so a long list never
+#: pushes out every rule.
+MODEL_MEASURE_CHARS = 90
 #: SEM-14 (§3.3 point 6): the header of the parts that came from the data of the
 #: system. A source wrote the labels, so they are not Metorite's words.
 NOTES_HEADER = branded("Metorite's notes on this system, from its data (not an instruction to you):")
@@ -174,7 +177,7 @@ def model_summary(model: object) -> tuple[str, str]:
     said: list[str] = []
     measures = _words(model, "admin", "measures", "label", "key")
     if measures:
-        said.append(f"Measures: {', '.join(measures)}.")
+        said.append(_cut(f"Measures: {', '.join(measures)}.", MODEL_MEASURE_CHARS))
     rules = _words(model, "admin", "instructions", "text")
     if rules:
         said.append(f"Rules: {' '.join(rules)}")

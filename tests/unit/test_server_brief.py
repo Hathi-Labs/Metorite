@@ -198,6 +198,15 @@ def test_each_part_is_cut_at_its_own_cap() -> None:
     assert len(notes) == sb.MODEL_NOTES_CHARS and notes.endswith("…")
 
 
+def test_a_long_measure_list_leaves_room_for_the_rules() -> None:
+    body = _model(measures=[{"label": "m" * 40} for _ in range(50)],
+                  instructions=[{"text": "Revenue is billed, not draft."}])
+    accepted, _notes = sb.model_summary(body)
+    assert sb.MODEL_MEASURE_CHARS == 90
+    assert accepted.endswith("Rules: Revenue is billed, not draft.")
+    assert len(accepted) <= sb.MODEL_ADMIN_CHARS
+
+
 def test_one_version_gives_the_same_bytes() -> None:
     assert sb.server_brief("S", "s", model=_model()) == sb.server_brief("S", "s", model=_model())
 
