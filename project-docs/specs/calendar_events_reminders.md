@@ -1892,7 +1892,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - The chat read of the calendar does not treat a declined event as free time.
 - The owner preview gates the flip of `CALENDAR_SYNC_READ` for this look (D218).
 
-**My answer from Metorite (CE-19, built 2026-12-03).** `POST /tasks/calendar/entries/{id}/rsvp` answers one synced Outlook meeting of the member.
+**My answer from Metorite (CE-19, built 2026-12-03).** The chat has no tool for it yet (parity debt of wave P-1, task 5000). `POST /tasks/calendar/entries/{id}/rsvp` answers one synced Outlook meeting of the member.
 
 - The route reads the live event first. A meeting that the member organizes, a cancelled one and a whole series get no reply. The same answer again sends nothing.
 - Microsoft sends the reply to the organizer only when the organizer asked for one. The answer covers one date of a series.

@@ -766,7 +766,9 @@ def test_four_ceilings_are_above_p0() -> None:
     # PAR-9b (task 4816) took AI Studio back to its baseline (1 to 0).
     # G8c (task 4859) put AI Studio two above its baseline of 0, with the draft files read and
     # save of the Files branch. G16a (task 4787, the wave P-9) pays both rows.
-    assert up == ["studio"]
+    # CE-19 (task 3774) put the calendar one above its baseline, with the meeting answer.
+    # Task 5000 (the wave P-1) pays it.
+    assert up == ["calendar", "studio"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:

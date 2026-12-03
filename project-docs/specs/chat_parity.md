@@ -951,9 +951,9 @@ Section 6 sets the order of the waves. Each wave moves its rows from
 `WAVES` lists the board tasks that build it, and a wave with no task fails.
 `P0_CEILING` keeps the debt of each app at P-0. A ceiling above its baseline
 names the task that pays it in its comment, as "Paid by task N", and N is a
-task of the wave of that app. Three ceilings are above P-0 now (calendar,
-settings, studio), and each one names its
-task. PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
+task of the wave of that app. On 2026-12-03 the calendar went one above P-0
+with the meeting answer of CE-19, and task 5000 pays it.
+PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
 so task 3678 is its task. Fence: `tests/unit/test_chat_parity.py`.
 
 P-6 (Workflows) paid its first parity rows through `ai_studio.md` rows E13a
