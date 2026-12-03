@@ -93,6 +93,7 @@ case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be 
 # command substitution of `declare -A var=(...)` does not stop the script.
 sql_ip="$(sql_host)"
 label="$(deployment_label)"
+env_name="$(acb_env)"
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -107,6 +108,7 @@ declare -A var=(
   [DEMO_EMAIL]="$demo_email"
   [BRAND]="$AROH_BRAND"
   [DEPLOYMENT_LABEL]="$label"
+  [ACB_ENV]="$env_name"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
