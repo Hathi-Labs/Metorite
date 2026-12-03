@@ -3,7 +3,9 @@
 ``my_tasks_schedule`` takes ``start="now"`` and ``minutes``. No new tool and no
 new pack: the tool that the calendar day pack already holds does the work.
 
-Mutations. M1: ``core.py``: round down in ``_next_quarter``.
+Mutations. M4: drop the offset check of ``end``.
+``test_with_now_an_end_needs_its_offset``. M5: drop the new pack words.
+``test_block_the_next_hour_loads_the_calendar_pack``. M1: ``core.py``: round down in ``_next_quarter``.
 ``test_now_rounds_up_to_a_quarter_hour``. M2: use 30 for each block.
 ``test_block_the_next_hour``. M3: drop the ``end`` and ``minutes`` refusal.
 ``test_a_bad_length_writes_nothing``.
@@ -83,3 +85,28 @@ async def test_minutes_work_with_a_given_start_and_30_is_the_default(writes) -> 
 async def test_a_bad_length_writes_nothing(writes, kwargs) -> None:
     said = await core.my_tasks_schedule(TID, "now", **kwargs)
     assert writes == [] and "I scheduled nothing" in said
+
+
+@pytest.mark.asyncio
+async def test_with_now_an_end_needs_its_offset(writes, monkeypatch) -> None:
+    first = datetime(2026, 12, 3, 10, 15, tzinfo=UTC)
+    monkeypatch.setattr(core, "_next_quarter", lambda _now: first)
+    for bad in ("2026-12-03T17:00:00", "2026-12-03T10:00:00+00:00", "five"):
+        assert "I scheduled nothing" in await core.my_tasks_schedule(TID, "now", end=bad)
+    assert writes == []
+    said = await core.my_tasks_schedule(TID, "now", end="2026-12-03T17:00:00+05:30")
+    assert writes[0]["scheduled_end"] == "2026-12-03T11:30:00+00:00"
+    assert "10:15:00+00:00 to 2026-12-03T11:30:00+00:00 (UTC)" in said
+
+
+@pytest.mark.parametrize("said", [
+    "block the next hour", "Block the next hour for the report",
+    "block the next 2 hours for the deck",
+])
+def test_block_the_next_hour_loads_the_calendar_pack(said) -> None:
+    from acb_skills import tool_packs as tp
+
+    from tests.unit.test_tool_packs_choice import EVERY, _turn
+
+    choice = tp.choose(_turn(words=said), allowed=EVERY, base_tools=55)
+    assert "calendar-day" in choice.slugs, (said, choice)

@@ -2383,7 +2383,7 @@ async def my_tasks_schedule(item_id: str, start: str, end: str = "",
         start: ISO 8601 start datetime in the USER'S timezone (the persona gives
             the current local time + offset), e.g. 2026-07-18T14:00:00+05:30.
             "now" starts at the next quarter hour ("block the next hour").
-        end: ISO 8601 end datetime; empty = start + minutes.
+        end: ISO 8601 end datetime with its offset; empty = start + minutes.
         minutes: The length of the block, 5 to 1440. 0 means 30. Not with end.
     """
     s = start.strip()
@@ -2399,7 +2399,18 @@ async def my_tasks_schedule(item_id: str, start: str, end: str = "",
     if s.lower() == "now":
         first = _next_quarter(datetime.now(UTC))
         s = first.isoformat()
-        if not e:
+        if e:
+            # The gateway reads a time with no offset as UTC, so a local
+            # "until 17:00" would land at the wrong hour.
+            try:
+                until = datetime.fromisoformat(e.replace("Z", "+00:00"))
+            except ValueError:
+                until = None
+            if until is None or until.tzinfo is None or until <= first:
+                return ("With start \"now\", end must be a later ISO 8601 time with "
+                        "its offset, or use minutes. I scheduled nothing.")
+            e = until.astimezone(UTC).isoformat()
+        else:
             e = (first + length).isoformat()
         when = f" {s} to {e} (UTC)"
     elif not e:

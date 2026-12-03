@@ -687,7 +687,11 @@ No Projects agent exists to hand a task to.
 _CALENDAR_DAY_WORDS = (
     "rebuild my day", "rebuild the day", "start my day", "plan my day",
     "plan the day", "fit what's left", "fit what is left", "i fell behind",
-    "i'm behind", "block an hour", "block time", "my calendar", "day planner",
+    "i'm behind", "block an hour", "block time",
+    # CAL-6b (task 1680): "block the next hour". Phrases with a length, as a
+    # bare "block the next" would load the pack in a mail turn.
+    "block the next hour", "block the next half hour", "block the next 30 minutes",
+    "block the next 2 hours", "block the next two hours", "my calendar", "day planner",
     "one thing for today", "roll over my tasks", "rollover",
     # CAL-2 (task 1676): the calendar settings. Each is a phrase, as a bare
     # "settings" or "hours" would load the pack in a mail or a CRM turn.
