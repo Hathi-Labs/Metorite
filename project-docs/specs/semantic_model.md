@@ -3,7 +3,8 @@
 **Status: ACTIVE for the parts the owner accepted (2026-11-18, owner in chat,
 D226). The rest stays PROPOSED. SEM-7 (task 3737) and the library half of SEM-8 (task 3738) are built, dark.
 SEM-12 (task 3742) and its repair SEM-12b (task 3834) are BUILT, dark: migration 464, `connections/semantic_model.py`, and
-`shape_only` in `crm_sync/catalogue.py`, behind `CONNECTION_MODEL_ORGS`. SEM-1b is built in part, dark (task 3736).**
+`shape_only` in `crm_sync/catalogue.py`, behind `CONNECTION_MODEL_ORGS`. SEM-1b is built in part, dark (task 3736).
+SEM-15a (task 3745) is BUILT, dark: the connections provider of the org facts (§10.11). The chat reads none of its rows.**
 
 **SEM-1b status (2026-11-19, task 3736).** The route side is BUILT dark behind
 `SEMANTIC_MODEL_ORGS`. `GET /crm/aggregate` on a module takes `query`, and the
@@ -702,7 +703,7 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-13e-3** (task 4509) | 3 | **BUILT dark (task 4509).** The job `connection.profile`, its producers, the weekly seed and the spend rules. The demo of task 4166 needs it, with SEM-15. §10.10 | `connections/profile_job.py` (new), three routes, `main.py`, `docs/job_queue.md`, `test_job_effects_fence.py` (`_MODULES`) | HIGH (credits, member routes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `JOB_QUEUE` | B8 to B15 of §10.10, in `test_connection_profile_job.py` and `test_connection_profile_job_r8.py` | SEM-13e-2 |
 | **SEM-14** (task 3744) | 3 | **BUILT dark (2026-12-03).** The model's summary is one input of `server_brief`, with its own header and cap, stable for a version. The 300 characters are 180 for the admin's accepted parts and 120 for the notes. It reads the measure names, the admin's rules and the entity labels only. The caller is SEM-14b (task 4983). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
 | **SEM-14b** (task 4983) | 3 | The attach step passes the approved model of each attached server to `server_brief`. It reads `read_approved` in the bound tenant session, with the grant check of the attach. Check SEM-15 for overlap first. A model with `untrusted_origin` needs a design check first | `orchestrator/_tool_injection.py` | HIGH (tenancy, untrusted text) · dark | `CONNECTED_SYSTEMS_ORGS`, `CONNECTION_MODEL_ORGS` | `test_connected_systems_block.py` (extended) | SEM-14 |
-| **SEM-15** | 3 | An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
+| **SEM-15** | 3 | Split in two by §10.11: SEM-15a BUILT dark (task 3745), SEM-15b open (task 4984). An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
 | **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again" | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409), the repair of `records` (task 4573, §10.9) |
 | **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550), the repair of `records` (task 4573, §10.9) |
 | **SEM-18** (task 4184) | 3 | **BUILT, dark (2026-12-01).** **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists, `FIGURE_KEYS` and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
@@ -2620,6 +2621,48 @@ other than `off`. The slices ship without them.
 Note for SEM-Q-13e-1: the payer is the last `connected_by` of the row. The
 register route writes it on each update, so the last admin who saved the
 server pays.
+
+### 10.11 SEM-15 in detail: the connection facts
+
+An audit of 2026-12-03 split SEM-15 in two. The gateway cannot know whether a
+run holds an untrusted pack, because the tool reads the facts over HTTP. So
+the run side must enforce that rule, and it is the second slice.
+
+| Slice | Outcome | State |
+|---|---|---|
+| **SEM-15a** (task 3745) | `gateway/connections/facts.py` is the provider of the app `connections`. `GET /org/facts` serves its rows to a member. The tool `org_facts` drops each of these rows, so the chat reads none | BUILT dark (2026-12-03) |
+| **SEM-15b** (task 4984) | The tool loads with an approved model. A holder that the orchestrator sets replaces the drop | Not built. It needs D1 to D8 |
+
+**The gate of a row, in order.** The org is on `CONNECTION_MODEL_ORGS`. The
+server is a connected server of the org. The member's access allows
+`integrations:use:mcp-<server>`. The `agent_scope` of the server holds `*`.
+The approved model is not of an untrusted origin. A fault gives no row.
+
+**A row.** The subject starts with `connection:<server>:`. The meaning starts
+with the header of its section. The provider reads the entities and fields of
+`code`, the `text` of `ai`, and the synonyms and instructions of `admin`. It
+reads named keys only, so no key of `catalogue.FIGURE_KEYS`, no record count
+and no record date gets into a row. It makes one read for all servers of at
+most 500 rows.
+
+**Not in SEM-15a.** Joins, measures, verified queries, tax marks, options and
+lookups give no row yet. No change to `_tool_injection.py`, to a tool pack or
+to the prompt.
+
+**Open for SEM-15b.** Each one needs a written answer before the build.
+- **D1.** Who reviews a key before it gets into a prompt (§10.5).
+- **D2.** The exact admin header, the render and the caps of these rows.
+- **D3.** How the model learns of the app `connections`.
+- **D4.** The loading signal, and its cost for an org with no CRM.
+- **D5.** A server of named agents. SEM-15a needs `*`.
+- **D6.** Which runs get facts. A batch, delegated or `no_egress` run gets none.
+- **D7.** Whether a revoked tool approval closes the model.
+- **D8.** A model of an untrusted origin. SEM-15a withholds it.
+
+**Fences.** `test_connection_facts.py`: the grant, the scope, the origin, the
+flag, the figures, a fault, and the drop of the tool. `test_org_facts_r8.py`:
+one real approved model, the grant and the other org. The mutations are in the
+head of the first file.
 
 ---
 
