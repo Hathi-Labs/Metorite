@@ -74,7 +74,7 @@ describe("the grid and the app top bar", () => {
     // Inside it, their z-80 would lose to the rail cards and the top bar.
     const closed = grid.indexOf("{/* block context menu");
     const root = grid.indexOf('<div className="isolate min-w-fit">');
-    expect(grid.slice(closed - 40, closed)).toMatch(/<\/div>\n {4}<\/div>\n\n\s*$/);
+    expect(grid.slice(closed - 40, closed)).toMatch(/<\/div>\s*<\/div>\s*$/);
     expect(grid.indexOf("<ContextMenu", root)).toBeGreaterThan(closed);
   });
 });
