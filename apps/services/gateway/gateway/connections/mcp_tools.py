@@ -285,6 +285,11 @@ def _scope_open(meta: Any) -> bool:
     return "*" in tuple(getattr(meta, "agent_scope", None) or ())
 
 
+#: The public names of the two checks, for a reader outside this module
+#: (``connections/facts.py``). One rule, never a copy.
+scope_open = _scope_open
+
+
 @dataclass(frozen=True)
 class Refreshed:
     """What a refresh gives the route. It holds no url and no header."""
@@ -1406,6 +1411,9 @@ def _may_use(may_use: Callable[[str], bool], server: str) -> bool:
         return may_use(integration_use_permission(mcp_service(server))) is True
     except Exception:
         return False
+
+
+member_may_use = _may_use
 
 
 async def call_read_tool(org: str, member: str, server: str, tool: str, args: dict[str, Any], *,
