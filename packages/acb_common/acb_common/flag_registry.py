@@ -403,6 +403,17 @@ class FlagRegistry(BaseSettings):
 
     brief_orgs: str = ""
 
+    # ── Calendar: invites from a connected inbox (WS-CAL CE-16, CE-17) ──────
+    #
+    # CALENDAR_INVITES_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default. Off, no mailed invite is read or shown, and no UID match
+    # runs between a mailed invite and a synced event. On, one event with one
+    # UID shows once, and the synced copy wins. The one reader is
+    # `gateway.calendar_sync.flags.invites_allowed`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_calendar_uid_match_r8.py.
+    calendar_invites_orgs: str = ""
+
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────
     #
     # CELEBRATIONS_ORGS: a comma list of organization ids, or `*`. Empty: off,
