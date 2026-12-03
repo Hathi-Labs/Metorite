@@ -56,8 +56,8 @@ intelligence rung 3 (task 4166).
 
 **D247 (2026-12-03, owner directive, task 4967):** rule 6 (`shape_only`),
 D-SEM-5 and "never a value" of SEM-18 yield to a measured gain in accuracy.
-§15 holds the design and the rows SEM-V0 to SEM-V6, SEM-VM, KG-V1 and KG-V2. The
-isolation rules of §8 stay.
+§15 holds the design and the rows SEM-V0 to SEM-V9, SEM-VM, KG-V1 and KG-V2.
+§16 holds the rows SEM-HX1, SEM-HX2 and SEM-HX7. The isolation rules of §8 stay.
 
 **SEM-13e (task 4509):** §10.10 holds its design, with three slices:
 SEM-13e-1, SEM-13e-2 and SEM-13e-3. SEM-13e-1 (task 4576) is BUILT, dark:
@@ -689,7 +689,7 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-9** | 2 | Proposals from chat: synonym, measure and verified query join the CRM-Q32 store and one "Needs you" kind. The recommended scope `two_kinds` holds the synonym and the measure only. The scope, the store, the caps, the accept, the Undo, D-SEM-7 and the done-when are in §10.6 | `routes/crm/questions.py`, `crm_sync/questions.py`, `routes/shell/waiting.py` (the full list is in §10.6) | HIGH (fact writes) · AGENT-SAFE dark | `CRM_QUESTIONS_ORGS`, `SEMANTIC_MODEL_ORGS` and `WAITING_ORGS` | `test_crm_questions_chat_r8.py`, `test_waiting_seam_r8.py`. The mutation of each is in §14 | SEM-7. SEM-8b only for the verified-query kind (§10.6) |
 | **SEM-8c** (task 4349) | 2 | A saved question matches by the words of every script. **BUILT 2026-11-29, dark.** The match read a-z and 0-9 only, so two questions that differ in another script matched each other. An ASCII question matches as before | `routes/crm/verified_queries.py` | STANDARD · AGENT-SAFE dark | `SEMANTIC_MODEL_ORGS` | `test_crm_verified_queries.py`: a question of another script matches only its own words | SEM-8 |
 | **SEM-10** | 2 | Measures and Verified questions in "Your answers", with Undo | CRM settings UI | STANDARD UI · captures before merge | `SEMANTIC_MODEL_ORGS` | Vitest of the section (new) | SEM-8, SEM-9 |
-| **SEM-11** | 2 | The weekly counts of refusal codes go to the failure store | a job on the queue | STANDARD · AGENT-SAFE | none | `test_semantic_refusal_feed.py` (new) | SEM-4, TOF-2a (task 3416) |
+| **SEM-11** | 2 | The weekly counts of refusal codes go to the failure store. **HX-4 (§16.2):** after each data answer, record what the model lacked (a field meaning, a join, a value list), and make each record a proposal in the admin panel. | a job on the queue | STANDARD · AGENT-SAFE | none | `test_semantic_refusal_feed.py` (new) | SEM-4, TOF-2a (task 3416) |
 | **SEM-12** | 3 | The connection model table, its one writer and `shape_only`, and a partial unique index, so one connection has at most one approved version (review) | a migration (number at build time), `connections/semantic_model.py`, and the one `shape_only` function in `crm_sync/catalogue.py`. The body, the writer, the flag, the migration shape and the file list are in §10.4 | HIGH (migration, tenancy) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (new: org B cannot read org A, org B cannot name the connection of org A, cascade on delete, one approved version), `test_semantic_shape_only.py` (new), `test_flag_reload.py`, `test_tenant_coverage.py`, `test_tenancy_boundary.py`. The mutation of each is in §14 | D-SEM-2, SEM-7 (PR 2599, task 3737) |
 | **SEM-13** | 3 | The profiler of §4.2: discover, shape reads with no member, decide, draft. **Split (audit, 2026-11-19, task 3743)** into SEM-13a, SEM-13b and SEM-13c, the rows below. A second audit (2026-11-30, task 3837) moved the key map to SEM-13d and the trigger to SEM-13e, now the rows SEM-13e-1 to SEM-13e-3 (§10.10). This row is the umbrella, and it holds no code of its own | `connections/`, `decide_features.py` (see the rows below) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | The fences of the rows below. No class B or C tool is called, a tool that says destructive or not idempotent is refused, the caps hold, no value is stored. The sealed eval of review gap 5 is in SEM-13c | SEM-12 |
 | **SEM-13a** | 3 | The profiler, first slice (task 3835): steps 1, 2 and 4 of §4.2, with no decide call and an empty `ai` section. No caller. The scope, the decision on approval and the code anchors are in §10.5 | `gateway/connections/profiler.py` (new), `gateway/connections/mcp_tools.py` (a no-member call entry and a live list read that also gives the input schemas), `tests/unit/test_connection_profiler.py` (new), `tests/unit/test_connection_semantic_model_r8.py` (one case) | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler.py` (new, a fake lister and a fake caller, no network), `test_connection_semantic_model_r8.py` (one profiler draft case). These stay green: `test_studio_mcp_tools.py`, `test_studio_live_preview.py`, `test_studio_preview_sends_nothing.py`, `test_studio_mcp_approvals.py`, and the R8 files `test_studio_live_preview_r8.py` and `test_studio_mcp_approvals_r8.py`. The mutation of each is in §14 | SEM-12 (built) |
@@ -709,9 +709,9 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-19** (task 4185) | 3 | **Joins that the sample confirms.** The owner chose option A on 2026-11-30 (task 4184), so no count runs in SQL. The profiler proposes a join from the keys and the names. It keeps the join only when the records of the shape reads prove it. A join that the sample cannot prove stays a question for the admin, never a part of the model. **Not ready: it needs a design section first**. That section says what the sample proves, and how a run compares key values and stores none | `gateway/connections/profiler.py`, `profiler_decide.py` | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join that the sample proves is kept, a join of two unrelated columns is dropped, and no key value reaches the draft | SEM-18, and its design section |
 | **SEM-20** (task 4186) | 3 | A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. The same shape in two sources forms one term family, so "customer" in Zoho Books and "account" in an outside database name one type. The model proposes the map once per source, at write time, through the Router (D128, D235.4) | `gateway/connections/profiler_decide.py`, `crm_sync/terms.py` | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from the one list of `knowledge_graph.md` §3.1a, and a table that fits none stays unmapped | SEM-19 |
 | **SEM-21** (task 4187) | 3 | Certify, then keep. An admin certifies the map in the panel of SEM-16. A certified part and a part that a member corrected survive a new profile. A new profile proposes a diff only | `gateway/connections/semantic_model.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_semantic_model_r8.py` (extended): a certified part is the same after a new profile, and the diff holds only the new parts | SEM-16, SEM-20 |
-| **SEM-9b** (task 3781) | 3 | A member teaches the chat about a source. The lesson is the member's own at once. For the org it is a proposal that an admin accepts, on the one "Needs you" | `routes/crm/questions.py`, `gateway/connections/semantic_model.py`, `routes/shell/waiting.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `WAITING_ORGS` | `test_connection_teach_r8.py` (new): a lesson of member A does not reach member B until an admin accepts it | SEM-9, SEM-12 |
+| **SEM-9b** (task 3781) | 3 | A member teaches the chat about a source. The lesson is the member's own at once. For the org it is a proposal that an admin accepts, on the one "Needs you". **HX-4 (§16.2):** the records of SEM-11 about what the model lacked arrive here as proposals. | `routes/crm/questions.py`, `gateway/connections/semantic_model.py`, `routes/shell/waiting.py` | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `WAITING_ORGS` | `test_connection_teach_r8.py` (new): a lesson of member A does not reach member B until an admin accepts it | SEM-9, SEM-12 |
 | **SEM-22** (task 4247) | 3 | **Company intelligence rung 2 (KG-21).** An identifier term `tax_id` for a text field of CRM companies. An admin certifies it in the CRM term answers, the same store as the money terms (no second store). One read function gives the certified field key of an org, and KG-21's tax-id form reads it through that function. Found by KG-21: `crm_sync/terms.py` `candidates` and `routes/crm/questions.py` `write_term_answer` take money fields only. **BUILT dark (2026-11-29).** No migration. The answer goes in `term_answers` of `zoho:questions`, under the one id `term:@company:tax-id`. So one org holds one certified field, and a second answer replaces the first. Only a text field of the companies (`crm_field_defs` entity `company`, not retired, not a system column) can be the answer. The words `gst`, `gstin`, `tax`, `vat`, `pan` and `tin` in a label or a key make a field a choice. Each other text field is an option, because the admin chooses. An admin answers through `/answer` or `/reply`, the routes and the guard of the money terms. A member's reply is a proposal only. "None of these" removes the answer. **The one read** is `routes/crm/questions.certified_tax_id_field(db, org)`. It gives the key, or None for no answer, a removed answer, a gone, retired or no longer text field, or the flag off. A new label on the same API key keeps the answer, because the answer stores the key and no label (a follow-up may store the label). **The flag** is `CRM_TAX_ID_TERM_ORGS` (default empty), with `CRM_QUESTIONS_ORGS` too, because production holds `CRM_QUESTIONS_ORGS` at `*` (§1). **Before the flip:** the CRM settings screen shows a `term` question with the copy of a money term. A UI slice must give the tax id question its own words | `crm_sync/terms.py`, `crm_sync/questions.py`, `routes/crm/questions.py`, `routes/crm/flags.py` | HIGH (fact writes) · AGENT-SAFE dark | `CRM_TAX_ID_TERM_ORGS` and `CRM_QUESTIONS_ORGS` | `test_crm_tax_id_term_r8.py` (new): an uncertified field gives no key, and org B reads no term of org A. `test_crm_tax_id_term.py` (new, no database): the candidates and the gates | SEM-9 |
-| **SEM-23** (task 3780) | 3 | **"I cannot read this".** An answer can depend on a field of a connection's result that the approved model does not explain: it has no meaning or no unit, or two fields could be the one. The chat then gives no figure from it. It names the source, the entity and the field name and type, and shows no value that the member did not name. It asks at most one question in a turn, with choices when it can guess. The question and its choices come from code and the shape of the model, never from the text of the source, so data never becomes a rule (§6.2). The answer goes to SEM-9b as a lesson. The task title says SEM-18, but task 4184 holds that id, so this row takes SEM-23 | The audit of the slice names them | HIGH (third-party data, the answer check) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | Advisory until the slice writes its test: a fake MCP result with an unexplained amount field gets the question and no figure. With the field explained in the model, the same question gets the figure and no question. At most one question in a turn | SEM-12, SEM-15 |
+| **SEM-23** (task 3780) | 3 | **"I cannot read this".** An answer can depend on a field of a connection's result that the approved model does not explain: it has no meaning or no unit, or two fields could be the one. The chat then gives no figure from it. It names the source, the entity and the field name and type, and shows no value that the member did not name. It asks at most one question in a turn, with choices when it can guess. The question and its choices come from code and the shape of the model, never from the text of the source, so data never becomes a rule (§6.2). The answer goes to SEM-9b as a lesson. The task title says SEM-18, but task 4184 holds that id, so this row takes SEM-23. **HX-3 (§16.2):** when the decide step of the profiler cannot choose, it asks the admin a typed question. It has 2 to 20 options, one recommended, and free words are always allowed. At most 3 rounds. An unanswered question keeps its recommended answer as a draft, never as approved. | The audit of the slice names them | HIGH (third-party data, the answer check) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | Advisory until the slice writes its test: a fake MCP result with an unexplained amount field gets the question and no figure. With the field explained in the model, the same question gets the figure and no question. At most one question in a turn | SEM-12, SEM-15 |
 | **SEM-16b** (task 3782) | 3 | AI Studio shows what Metorite learned about each source, read-only: the approved lessons, the model version and the saved skills that name the source. Each lesson links to the connection panel in Integrations, where an admin with `integrations:manage` approves, edits or undoes it (D-SEM-4). A member sees their own lessons too, marked "only you" | AI Studio. The audit of the slice names the files | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Advisory until the slice writes its Vitest: a lesson that the panel accepts shows in AI Studio after one refresh, and AI Studio has no control that changes the model | SEM-9b, SEM-16 |
 | **Demo** (task 3779) | 3 | "Teach the chat a source" (owner ask, 2026-11-18), on production, for the pilot org. The chat says what it cannot read and asks one question, with choices when it can guess. The member answers. The answer is right, and the chat offers `Remember this for <source>`. The member says yes, and the lesson works for that member at once. An admin accepts the lesson under "Needs you". Another member gets the field read right in a new chat with no question, and "How I read this" names the lesson. AI Studio shows the lesson, read-only, beside the skills that use the source | none: an act | AGENT-SAFE demo. A flag flip needs the owner preview | `CONNECTION_MODEL_ORGS` | none: an act | SEM-12, SEM-15, SEM-23, SEM-9b, SEM-16b, and TOF-1a to TOF-1d and TOF-5a (WS-TOF) |
 
@@ -2660,6 +2660,7 @@ ends with its answer.
    the zone, money, spelling and hot-field conflicts that §5.1 lists. B leaves
    a third spelling. Rung 1 does not wait for this answer.
    **Answer (2026-11-18, owner in chat): Option A. The shape of `studio_query` for every store.**
+   (2026-12-03: row SEM-V9 of §15.9 is a trial beside it. Option A stays the shape that ships.)
 4. **D-SEM-4. Who approves.** The CRM admin for the CRM (as CRM-Q32). A holder
    of `integrations:manage` for a connection. AI Studio reads a model and does
    not edit it. Recommendation: yes. Three permissions approve different
@@ -3273,9 +3274,8 @@ names the mutation that must turn it red.
 
 **Status: ACTIVE as a design, 2026-12-03 (D247, task 4967, row SEM-V0).**
 No row of this section is built. Each row ships dark behind its own flag, and
-the owner approves each flip (D218.5). Research: task 4964, epic 3731. The
-good patterns of helix-foundry are the rows HX-1 to HX-7 of task 4964, and
-this section does not design them.
+the owner approves each flip (D218.5). Research: task 4964, epic 3731. §16
+holds the patterns of helix-foundry, HX-1 to HX-7.
 
 **What D247 changes here.** Rule 6 (`shape_only`, §3.3), D-SEM-5 (§12) and
 "never a value" of SEM-18 (§10.9) yield to a measured gain. The profiler and
@@ -3286,9 +3286,8 @@ rows.
 **What D247 keeps.** FORCE ROW LEVEL SECURITY and `organization_id` on each
 new table (R5). Member visibility (D236.2). No data and no learning across
 orgs (§8). No value of a source in a log line, a trace or an error text
-(§8). One model route (§15.5). The owner still holds four rules open on
-task 4964: no model in retrieval, descriptions from closed choices, the
-typed grammar, and HX-7.
+(§8). One model route (§15.5). The owner held four more rules open. The
+owner answered yes to all four on 2026-12-03. §15.9 records them.
 
 **What "no new copy" means in this section.** No data that is outside our
 database today enters it. No new table holds the rows of a source. A row may
@@ -3424,8 +3423,10 @@ check, so it needs a rule of its own.
    accepts a synonym or an instruction, and it goes under the admin's header
    (§3.3 point 6).
 6. The decide step may read values (D247.2, point c). Its output stays a closed
-   choice, and code builds each description (SEM-13b). A model writes no
-   free text into the body.
+   choice, and code builds each description (SEM-13b). That rule binds the
+   decide step. Row SEM-V8 (§15.9) adds one other path: a model writes a field
+   meaning as a draft. It is no part of an approved model until an admin
+   approves it.
 7. A model built through a local link keeps `untrusted_origin` (rule 10).
 
 ### 15.5 Customer values reach the model provider
@@ -3525,6 +3526,88 @@ sign-off of §15.5. A flag that keeps a value or a copy
 (`CONNECTION_VALUES_ORGS`, `CONNECTION_COPY_ORGS`, `GRAPH_NAME_CACHE_ORGS`)
 turns on for an org only when `ERASE_PERSON_ORGS` holds that org (§15.3).
 
-**Tasks.** SEM-V0 is task 4967. The other rows have no task yet. The session
-that merges SEM-V0 makes one task for each row, in Backlog under epic 3731,
-and writes each number in its row.
+**Tasks.** SEM-V0 is task 4967. SEM-VM is task 4969, SEM-V1 to SEM-V6 are
+tasks 4970 to 4975, KG-V1 is task 4976 and KG-V2 is task 4977.
+
+### 15.9 The four rules that the owner opened (answer 925d1c68)
+
+On 2026-12-03 at 03:10 UTC the owner answered yes to all four questions on
+task 4964. Each change ships behind a flag with its own accuracy test. It
+stays only when the test shows a gain (D247.3). The isolation rules of D247.4
+stay.
+
+| Rule that changes | The owner's yes | Row |
+|---|---|---|
+| No model in retrieval (D105.3, D128.4) | A small, cheap model reranks search results and picks the sources to read | SEM-V7 |
+| Descriptions from closed choices only (SEM-13b) | The AI writes field meanings from real values. An admin approves each one before the chat uses it. The text is framed as data (§15.4) | SEM-V8 |
+| The typed query grammar only (D-SEM-3) | A **trial** of AI-written read-only SQL over the org's own copied data. D-SEM-3 stays the shape that ships | SEM-V9 |
+| HX-7, research at sign-up | Read the company website, pre-fill the profile, ask up to 5 questions, and the admin confirms | SEM-HX7 (§16.2) |
+
+None of these rows is ready. Each one needs a design section first. A test
+file marked "new" does not exist yet.
+
+| Slice | Outcome | Tier · gate | Flag | Fence (R7) | Measurement | Depends on |
+|---|---|---|---|---|---|---|
+| **SEM-V7** (task 4987) | A small model reranks the hits of company search and picks the sources to read. It reads only hits that the member may open (D236.2). Its inputs are framed as data | HIGH (data to a model provider, credits) · AGENT-SAFE dark | `COMPANY_RERANK_ORGS` | `test_company_rerank.py` (new): a hit that the member may not open never reaches the model | recall@5 beats the KG-1 baseline that SEM-VM measures again (the 0.55 of staging is old, D247.3), and the p95 of a request stays under 3 s | SEM-VM |
+| **SEM-V8** (task 4988) | The AI writes a meaning for a field from real values. The meaning is a draft until an admin approves it. A hostile value cannot steer the chat | HIGH (data to a model provider, stored text) · AGENT-SAFE dark | `CONNECTION_DESCRIBE_ORGS` | `test_connection_describe.py` (new): an unapproved meaning never reaches a chat, and a planted instruction changes no output | Right answers on the 20 scripted questions of SEM-V5 | SEM-V3, SEM-V4, SEM-16, SEM-VM |
+| **SEM-V9** (task 4989) | A trial. A model writes SQL that reads only. A read-only database role with row security runs it. The saved verified questions check each answer | HIGH (SQL, tenancy) · AGENT-SAFE dark | `MODEL_SQL_TRIAL_ORGS` | `test_model_sql_trial_r8.py` (new): the role writes nothing, and org A reads no row of org B | It beats the fixed query shape on the CRM questions that failed for customers. If not, it is removed | SEM-VM, SEM-8 |
+
+**Baselines and erasure.** SEM-VM also records the baselines of SEM-V7 and of
+SEM-V9 (the CRM questions that failed for customers). A meaning of SEM-V8 can
+hold a value, so `CONNECTION_DESCRIBE_ORGS` turns on for an org only when
+`ERASE_PERSON_ORGS` holds that org (§15.3).
+
+**The order.** SEM-14 and SEM-15 give the profiler a reader, so they come
+first. SEM-VM runs before any flag of D247 flips. Then come the rows of §15.9
+and §16.2. A flag that sends values to a model also waits for the
+data-terms sign-off of SEM-V1 (§15.5).
+
+## 16. What other apps do: helix-foundry
+
+### 16.1 The notes (2026-12-02, task 4964)
+
+Source: `github.com/HelixDB/helix-foundry` (third party, Apache-2.0). Its
+backend is Go and its UI is Next.js. Its core engine is closed source. Only
+the wire contract of that engine is in the repo. These notes describe what the
+contract and the Go code show.
+
+- It connects about 15 sources. It copies each source to object storage, and
+  keeps the copy current by change capture.
+- An agent reads full tables and documents, and drafts an ontology as TOML. A
+  person answers its questions and approves a version.
+- An engine loads the version into HelixDB, resolves identities and sweeps.
+- People explore a graph and ask questions. An answer holds citation marks
+  and the queries that ran.
+
+**Verdict.** Adopt no system and copy no code. The engine is closed source,
+and it keeps tenants apart by app checks only, with no row security in the
+database.
+
+**Its lead.** One visible loop: connect, draft, answer questions, approve,
+ask. Ours exists only in parts, because the profiler has no reader until
+SEM-14 and SEM-15 land.
+
+**Not taken.** TOML ontology files, because versioned rows with FORCE RLS
+stay. App-only tenancy. A graph explorer screen. A copy of source data, full
+rows to the model and change capture are candidates now (D247). Each one stays
+only if it measures better.
+
+**Not verified.** The prompts of the engine, its matching and its retrieval.
+
+### 16.2 The patterns we take
+
+| Pattern | New or sharpens | Where it lives |
+|---|---|---|
+| HX-1, trace every item | New | Row SEM-HX1, part of the certify of SEM-21 |
+| HX-2, impact check before approval | New | Row SEM-HX2, beside SEM-16 and SEM-21 |
+| HX-3, the profiler asks the admin a typed question | Sharpens SEM-13b and SEM-23 | Row SEM-23 |
+| HX-4, record what the model lacked after each data answer | Sharpens SEM-11 and SEM-9b | Rows SEM-11 and SEM-9b |
+| HX-5, a confirm replays on each sweep, and a suggestion may say "no clear match" | Sharpens KG-23b and KG-22 | `knowledge_graph.md`, rows KG-22 and KG-23b |
+| HX-6, a signal points to its source, and a conflict waits for a person | Sharpens KG-30 | `knowledge_graph.md`, row KG-30 |
+| HX-7, company research at sign-up | New, owner yes | Row SEM-HX7 |
+
+| Slice | Outcome | Tier · gate | Flag | Fence (R7) | Depends on |
+|---|---|---|---|---|---|
+| **SEM-HX1** (task 4985) | Each entity, field, measure and join of a connection model names what it serves: a sample or verified question, a key, or a join that the data confirms. It names its basis: definitional, process or observed. At certify, code refuses an orphan, an untraced item, a near duplicate and a name that looks like data. No model | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_model_trace.py` (new): each of the four faults blocks certify | SEM-14, SEM-15, SEM-20 |
+| **SEM-HX2** (task 4986) | Before an admin approves a new version, code runs the verified queries (SEM-8) on the old and the new version. It runs the old version twice to measure noise. It shows each answer that changes or breaks, and a break blocks the approval | HIGH (fact writes) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_model_impact_r8.py` (new): a version that breaks one verified query cannot be approved | SEM-8, SEM-16 |
+| **SEM-HX7** (task 4990) | At sign-up, Metorite reads at most 4 pages of the company website in 6 seconds, under a small credit cap and a guard against internal addresses. It drafts the company profile and asks at most 5 questions, each with a best guess. The admin confirms. **Measurement:** the share of drafted profile fields that the admin keeps with no edit. The row stays only if the owner accepts that share before the flip. **Needs a design section first** | HIGH (outbound reads, credits) · AGENT-SAFE dark | `SIGNUP_RESEARCH_ORGS` | `test_signup_research_guard.py` (new): an internal address is refused, and the page and time caps hold | none |
