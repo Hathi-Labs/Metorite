@@ -1554,7 +1554,7 @@ def _kill(world, cid: str, how: str) -> None:
     write commits at once in a session of its own, as a revoke from the
     Agent Access page would."""
     change = ("revoked_at = now()" if how == "revoked"
-              else "expires_at = now() - interval '1 second'")
+              else "expires_at = now() - interval '1 hour'")
     with world.admin.begin() as c:
         c.execute(text("SET LOCAL lock_timeout = '5s'"))
         c.execute(text(f"UPDATE agent_connection SET {change} WHERE id = CAST(:c AS uuid)"),
