@@ -155,6 +155,12 @@ How it copies:
   with no entries answers the note "No entries in this range." A name that
   matches no ledger answers one plain sentence. R06c and R06d prove the
   requests (`RERECORD.md`).
+- TallyPrime keeps each financial year in its own company (recorded R02:
+  BOOKSFROM 2026-04-01). Each dated tool reads BOOKSFROM first, and keeps
+  the company list for 5 minutes. A range that ends before the books start
+  answers one plain sentence that names the open companies the bridge may
+  read. A range that starts before them begins at BOOKSFROM, and the answer
+  holds a `range_note` that says so.
 - `find_ledgers` reads the ledger list with the period of this financial
   year, and keeps it for 5 minutes. An empty `CLOSINGBALANCE` answers
   `closing` as null, never as zero.
