@@ -198,7 +198,7 @@ describe("the refresh frame block (AROH-8, task 4947)", () => {
 describe("the refresh shell blocks (AROH-8 stage 8b, task 4947)", () => {
   const PALETTE = [
     "--rf-canvas", "--rf-card", "--rf-card-line", "--rf-card-shadow", "--rf-ink", "--rf-ink-2", "--rf-ink-3",
-    "--rf-leaf", "--rf-amber", "--rf-sidebar", "--rf-sidebar-active", "--rf-sidebar-active-ink",
+    "--rf-leaf", "--rf-amber", "--rf-sidebar",
   ];
   const REMAP = [
     "--background", "--background-grouped", "--card", "--popover", "--border", "--foreground", "--card-foreground",
@@ -231,8 +231,13 @@ describe("the refresh shell blocks (AROH-8 stage 8b, task 4947)", () => {
         expect(contrast(b["--rf-ink-2"], bg)!).toBeGreaterThanOrEqual(7);
         expect(contrast(b["--rf-ink-3"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       }
-      expect(contrast(b["--rf-sidebar-active-ink"], b["--rf-sidebar-active"])!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     }
+  });
+
+  it("fills the active sidebar row with the accent, so a member's accent still wins", () => {
+    const rule = CP.rest.match(/aside\[data-design-refresh\] \.glass\\:bg-sidebar-accent \{([^}]*)\}/);
+    expect(rule?.[1]).toMatch(/background-color:\s*var\(--primary\)/);
+    expect(rule?.[1]).toMatch(/color:\s*var\(--primary-foreground\)/);
   });
 });
 

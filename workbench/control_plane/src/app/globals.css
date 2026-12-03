@@ -651,8 +651,6 @@ html[data-refresh][data-brand="aroh"].light {
   --rf-leaf: #19b036;
   --rf-amber: #dba24e;
   --rf-sidebar: #e3f4e5;
-  --rf-sidebar-active: #1f6e4b;
-  --rf-sidebar-active-ink: #ffffff;
   --rf-card-shadow: 0 1px 2px color-mix(in srgb, var(--rf-ink) 6%, transparent), 0 10px 28px -14px color-mix(in srgb, var(--rf-ink) 22%, transparent);
   --background: var(--rf-canvas);
   --background-grouped: var(--rf-canvas);
@@ -679,8 +677,6 @@ html[data-refresh][data-brand="aroh"]:not(.light) {
   --rf-leaf: #19b036;
   --rf-amber: #dba24e;
   --rf-sidebar: #131f15;
-  --rf-sidebar-active: #1f6e4b;
-  --rf-sidebar-active-ink: #ffffff;
   --rf-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--rf-ink) 10%, transparent);
   --background: var(--rf-canvas);
   --background-grouped: var(--rf-canvas);
@@ -3563,8 +3559,6 @@ html[data-refresh] {
   --rf-leaf: var(--success);
   --rf-amber: var(--primary);
   --rf-sidebar: var(--sidebar-background);
-  --rf-sidebar-active: var(--sidebar-accent);
-  --rf-sidebar-active-ink: var(--sidebar-accent-foreground);
 }
 div[data-design-refresh]:not(.rf-frame) .text-muted-foreground,
 aside[data-design-refresh] .text-muted-foreground {
@@ -3910,14 +3904,16 @@ aside[data-design-refresh] nav a svg {
   width: 1.25rem;
   height: 1.25rem;
 }
+/* The active row takes the accent, so a member's or an org's accent still
+   recolours it. Under Aroh the default accent is Evergreen. */
 aside[data-design-refresh] .glass\:bg-sidebar-accent {
-  background-color: var(--rf-sidebar-active);
-  color: var(--rf-sidebar-active-ink);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
 }
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
   color: inherit;
 }
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
-  background-color: color-mix(in srgb, var(--rf-sidebar-active-ink) 24%, transparent);
-  color: var(--rf-sidebar-active-ink);
+  background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
+  color: var(--primary-foreground);
 }
