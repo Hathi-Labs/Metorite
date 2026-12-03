@@ -1,6 +1,6 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650), with five slices built dark behind `WHATSAPP_BOTS_ORGS` and one behind its own flag. WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. WB-5a (task 2656, migration 587) adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp` (§14.3). Part 1 of WB-5b (task 2656, migration 590) adds the consumer and the one fixed reply. WB-45 (task 4559, no migration) is built dark behind `WHATSAPP_FORWARD_GUARD_ORGS`: a forwarded message runs as the words of another person. Part 2 of WB-5b (task 2656, no migration), the three staff acts, reached `main` (`6c6c4f2d87`), dark. Its fence is `test_wa_handover_acts_r8.py` (§14.3). WB-1d is split: WB-1d-1, the org number media fetch, is the next slice (task 4636, §14.3). No other slice is built.** Verified against code on 2026-12-02 at `origin/main` `70841e3007` for the earlier slices. Nobody checked WB-5b part 2 on `main` yet.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650), with six slices built dark behind `WHATSAPP_BOTS_ORGS` and one behind its own flag. WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. WB-5a (task 2656, migration 587) adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp` (§14.3). Part 1 of WB-5b (task 2656, migration 590) adds the consumer and the one fixed reply. WB-45 (task 4559, no migration) is built dark behind `WHATSAPP_FORWARD_GUARD_ORGS`: a forwarded message runs as the words of another person. Part 2 of WB-5b (task 2656, no migration), the three staff acts, reached `main` (`6c6c4f2d87`), dark. Its fence is `test_wa_handover_acts_r8.py` (§14.3). WB-1d is split, and WB-1d-1 (task 4636, migration 601), the org number media fetch, is built dark on fakes (§14.3). No other slice is built.** Verified against code on 2026-12-02 at `origin/main` `70841e3007` for the earlier slices. Nobody checked WB-5b part 2 on `main` yet.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -141,7 +141,7 @@ The driver is `BaseWhatsAppProvider`. WB-1 widens it, and it adds no second clas
 | Verify the signature of a webhook | `verify_signature` in `webhook.py` | none |
 | Parse a batch into events | `parse_webhook` | WB-1: the account events (§9.7) |
 | Send text, template, interactive | `send_text`, `send_template`, `send_interactive` | none |
-| Fetch media | `download_media` | WB-1: fetch within the 5-minute life of the URL |
+| Fetch media | `download_media` | WB-1d-1: the two steps `resolve_media` and `fetch_media_url`, with a host allow-list, no redirect and a cap. The URL is used inside its 5-minute life |
 | Mark as read | `mark_read` | none |
 | Capabilities of a number | none | WB-1c: the class attribute `capabilities`. The Cloud API driver names `templates` and `interactive`. No column holds `groups` or `coexistence` yet, so no driver names them |
 | Number health | `quality_rating` column only | WB-3: quality, send limit, name status, token state |
@@ -563,7 +563,7 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-1a | 2 | ✅ Built dark: `wa_event`, the org number record, the org branch of the webhook and the other readers | WB-0, Q-WB-1 (answered) | AGENT-SAFE. The flag flip is an owner act | 2652 |
 | WB-1b | 2 | ✅ Built dark. Account events: the resolver by account id, the verified org connect under a global advisory lock, the state order by event time, `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` | WB-1a | AGENT-SAFE. OWNER-GATE: the test number connect | 4634 |
 | WB-1c | 2 | ✅ Built dark. The send function: the closed window, the dead number, the template state, the early status and the driver capabilities. WB-5 needs it for its fixed reply | WB-1a | AGENT-SAFE | 4635 |
-| WB-1d-1 | 2 | Media: the org number media fetch on fakes, dark. A sweep, a size cap of fixed constants, a host allow-list and a store adapter (§14.3) | WB-1a | AGENT-SAFE, dark | 4636 |
+| WB-1d-1 | 2 | ✅ Built dark (migration 601). Media: the org number media fetch on fakes. A sweep, a size cap of fixed constants, a host allow-list and a store adapter (§14.3) | WB-1a | AGENT-SAFE, dark | 4636 |
 | WB-1d-2 | 2 | Media, the rest: the move to the Files seam (blocked on task 701), the plan cap (PLN-14) and the voice transcript (blocked on a named principal and credit payer) | WB-1d-1 | Blocked | 4892 |
 | WB-5a | 2 | ✅ Built dark, on `main` (`c348fd1fd5`, migration 587). The hand-over setting: the migration, `GET` and `PUT /whatsapp/org/handover`, and `whatsapp` in `SERVER_INTAKE_SOURCES` | WB-1a | AGENT-SAFE | 2656 |
 | WB-5b | 2 | Part 1 (the consumer, migration 590) is built dark. Part 2 (the acts, no migration) reached `main` dark (`6c6c4f2d87`). The hand-over: the consumer sweep, one task in a named project, the fixed reply, the caps, and take, hand back and resolve through dark routes | WB-5a, WB-1c | AGENT-SAFE build. OWNER-GATE: the flag on production (Q-WB-5) | 2656 |
@@ -792,7 +792,7 @@ Fences (R7):
 
 **WB-1d. Media.** Task 4636. The owner narrowed it on 2026-12-02 (§16). WB-1d-1 is the fetch. WB-1d-2 holds the Files seam, the plan cap and the transcript, and it is not dispatchable.
 
-**WB-1d-1. The org number media fetch.** Dark behind `WHATSAPP_BOTS_ORGS`. Done when:
+**WB-1d-1. The org number media fetch.** Built dark behind `WHATSAPP_BOTS_ORGS` (task 4636, migration 601). The module is `routes/whatsapp/org_media.py`, and `main.py` runs it every 30 seconds. Done when:
 
 - A sweep reads `wa_media` rows of org numbers with `storage_path` NULL and no end state. It runs per org, and only for orgs in `WHATSAPP_BOTS_ORGS`. With the flag off, the fake driver gets zero calls.
 - One call resolves the media id, and one call gets the URL. No row and no log line holds the URL. A fake clock proves that the sweep never uses a URL older than the deadline.
@@ -812,7 +812,11 @@ Fences (R7):
 
 **Files.** `apps/services/whatsapp_ingestion/whatsapp_ingestion/providers/base.py`, `providers/cloud_api.py` and `providers/webhook.py`, `apps/services/whatsapp_ingestion/whatsapp_ingestion/persist.py`, `apps/services/gateway/gateway/routes/whatsapp/org_events.py`, `org_handover.py`, `org_send.py` and `core.py`, `apps/services/gateway/gateway/main.py` (sweep start and stop), `packages/acb_common/acb_common/object_store.py` and `infra/postgres/102_whatsapp.sql`.
 
-**Migration.** The end states and the try count need new nullable columns on `wa_media`. They are `fetch_state` TEXT with a CHECK, `fetch_error`, `fetch_tries` with the constant default 0, and `fetched_at`. A partial index serves the sweep. The change is expand only (R6). The builder books the migration number at build time.
+**Migration.** The end states and the try count need new columns on `wa_media`. They are `fetch_state` TEXT with a CHECK, `fetch_error`, `fetch_tries` (NOT NULL with the constant default 0), and `fetched_at`. A partial index on `created_at` serves the sweep. The change is expand only (R6). The build booked number 601.
+
+**The constants of the build.** `org_media.URL_DEADLINE_S` is 240 seconds, one minute inside the 5-minute life of a URL. `org_media.MEDIA_ID_LIFE` is 30 days. `cloud_api.MEDIA_HOSTS` holds `lookaside.fbsbx.com` only. `org_media.SIZE_CAPS` and `MIME_TYPES` copy the media limits of Meta [R]. Each of the four is a [GAP] in §17 until a person reads Meta's documentation again.
+
+The flag stays off until then. The webhook sha256 passes in hex or in base64, because nobody read which form Meta sends.
 
 **Fences.**
 
@@ -1266,9 +1270,9 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 | A Tech Provider onboards 10 customers a week until verification, then 200 | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
 | Coexistence: no groups, 20 messages a second, a drop after about 14 days with no phone activity | [V] and [R] 2026-11-30 | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users |
 | A webhook is signed with HMAC-SHA256 and repeats for up to 7 days | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
-| Media URLs live 5 minutes | [GAP] 2026-12-02. An earlier [R] mark held it, and no one read it again | none |
-| The CDN host of a media URL | [GAP] 2026-12-02. The host allow-list is a fixed constant. The build must confirm it from Meta's documentation before the owner flips the flag | none |
-| How long Meta keeps a media id after receipt | [GAP] 2026-12-02. A row older than that ends `failed` (`fetch_state`) | none |
+| Media URLs live 5 minutes | [GAP] 2026-12-02. An earlier [R] mark held it, and no one read it again. WB-1d-1 uses a URL for 240 seconds at most (`org_media.URL_DEADLINE_S`) | none |
+| The CDN host of a media URL | [GAP] 2026-12-02. The host allow-list is a fixed constant, `cloud_api.MEDIA_HOSTS`, with `lookaside.fbsbx.com` only. A person must confirm it from Meta's documentation before the owner flips the flag | none |
+| How long Meta keeps a media id after receipt | [GAP] 2026-12-02. WB-1d-1 uses 30 days (`org_media.MEDIA_ID_LIFE`). A row older than that ends `failed` with `media_id_expired` | none |
 | Users arrive as business-scoped user ids, and a phone number may be missing | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/group |
 | `message_template_status_update`: `entry.id` is the account id, `entry.time` is a Unix time. The value holds `event`, `message_template_id`, `message_template_name`, `message_template_language` and `reason` | [V] 2026-11-30, page updated 2026-05-21 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update |
 | `phone_number_quality_update`: `entry.id`, `entry.time`, and a value with `display_phone_number`, `event`, `current_limit` and `max_daily_conversations_per_business`. The events named are `ONBOARDING` and `THROUGHPUT_UPGRADE`. The page names no quality rating | [V] 2026-11-30, page updated 2026-05-21 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/phone_number_quality_update |
@@ -1287,6 +1291,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 ## Changelog
 
+- 2026-12-02: WB-1d-1 is built dark (task 4636, migration 601). §14.3 names the module and the constants, and §17 names the value of each [GAP].
 - 2026-12-01: WB-45 is built dark (task 4559). §14.3 holds its done-when after the audit, and §14.4 names its fences.
 - 2026-11-30: written (WB-0, task 2651).
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.

@@ -139,6 +139,8 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       "NEXT_PUBLIC_STUDIO_CODE_SCREENS",
       // WS-STU G8c: the Files branch and the Files tab of the Studio IDE, dark until the owner approves.
       "NEXT_PUBLIC_STUDIO_FILES",
+      // AROH-8 (task 4947): the design refresh, stage by stage, dark until the owner approves.
+      "NEXT_PUBLIC_DESIGN_REFRESH",
       // WS-54 IN-9b: the console draws the result card after an MCP connect.
       "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD",
       // WS-66 PN-1 has NO build-time flag: the Notifications section asks the

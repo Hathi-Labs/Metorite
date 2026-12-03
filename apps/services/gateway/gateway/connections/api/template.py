@@ -636,12 +636,19 @@ def _check_op(template: Template, op: Operation) -> None:
         raise TemplateError("route", where, str(exc)) from None
 
 
+@functools.lru_cache(maxsize=256)
 def _size_shape_exceeds(pattern: str, size: int) -> bool:
     """True when *pattern* matches a number above *size*.
 
     The closed grammar has no number bound, so the validator probes it: each
     number from ``size + 1`` to 9999, the same with leading zeros, and runs
     of ``9`` up to 24 digits.
+
+    The answer depends on the two arguments only, so it is cached (task
+    4900). Each ``page_size`` key of each op asks the same pair, and one
+    draft of 50 ops with 10 such keys made 500 runs of about 10,000 probes:
+    over a second in the event loop. The cache holds at most 256 pairs, and
+    an org template asks only the pair of the ``page_size`` preset.
     """
     compiled = re.compile(pattern)
     probes = [str(n) for n in range(size + 1, 10_000)]

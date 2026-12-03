@@ -49,6 +49,13 @@ export const CRM_SETTINGS_VIEW: CrmRailView = {
   icon: "Settings",
 };
 
+/**
+ * The Forms row (CRM-FORMS-UI, task 4934). It is NOT in `CRM_VIEWS`, because it
+ * shows only for a Native org with `CRM_FORMS_ORGS` on (`showFormsRow`). The
+ * rail draws it after Reports. The id stays `forms`, so a saved link opens it.
+ */
+export const CRM_FORMS_VIEW: CrmRailView = { id: "forms", label: "Forms", icon: "ClipboardList" };
+
 /** Every row the rail draws, settings last. */
 export const CRM_RAIL: readonly CrmRailView[] = [...CRM_VIEWS, CRM_SETTINGS_VIEW];
 
@@ -98,7 +105,7 @@ export function sourceSingular(
 
 /** The label of a view, for the phone bar's title and the list heading. */
 export function viewLabel(tab: CrmView["tab"], labels?: SourceLabels | null): string {
-  return sourcePlural(tab, labels) ?? CRM_RAIL.find((v) => v.id === tab)?.label ?? "Deals";
+  return sourcePlural(tab, labels) ?? [...CRM_RAIL, CRM_FORMS_VIEW].find((v) => v.id === tab)?.label ?? "Deals";
 }
 
 /** The views of the rail, with the source's labels in place of the CRM's. */

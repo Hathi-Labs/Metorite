@@ -1425,7 +1425,20 @@ async def discover_api(
 
     The model call goes through the Console (``acb_llm.client.complete``),
     never to a vendor directly (task 2449 A6, D90 clause 3).
+
+    **API-8a S4b** (``api_connections.md`` §2.14, task 4891). For each org,
+    the call names the app :data:`DISCOVER_APP` and the feature
+    :data:`DISCOVER_FEATURE` on the meter, and a 402 of the Router answers
+    402 ``no_credits``. With ``API_DISCOVERY_ORGS`` off, the answer does not
+    change. With it on, each result also has ``host`` (a bare public host,
+    else empty) and ``openapi_url`` (an address that passes rule 1 of the
+    fetch, else empty). The route fetches neither. Fences:
+    ``tests/unit/test_integrations_discover_routed.py`` and
+    ``tests/unit/test_api_discovery_ai.py``.
     """
+    from acb_common.api_connections_flag import api_discovery_allowed
+
+    extended = api_discovery_allowed(user.organization_id)
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="query cannot be empty")
 
@@ -1493,6 +1506,8 @@ Each item in the array must have EXACTLY these fields:
 - domain: base domain only, no https://, used for logo fetching
 - Return ONLY the JSON array, no markdown fences, no extra text"""
     )
+    if extended:
+        prompt += _DISCOVER_DRAFT_FIELDS
 
     # 3. Call the model through the Console (task 2449 A6).
     #
@@ -1501,35 +1516,34 @@ Each item in the array must have EXACTLY these fields:
     # so all four failed, and the member read the vendor's raw 401: "x-api-key
     # header is required". `complete` sends the TIER to the Console, which
     # owns the keys, the failover across models and the bill.
+    from acb_common._log import automation_agent_scope, bind_run_context, run_context_scope
     from acb_llm.client import LLMTier, complete
-    from acb_llm.run_errors import classify_run_error, run_ref
+    from acb_llm.routed import RoutedRefusal
 
     try:
-        content = await complete(
-            tier=LLMTier.TIER_2,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=2400,
-            job="structured",
-        )
+        # S4b: the app and the feature of the call reach the usage row of the
+        # Console. The member stays as the session bound it.
+        with run_context_scope():
+            bind_run_context(app=DISCOVER_APP)
+            with automation_agent_scope(DISCOVER_FEATURE):
+                content = await complete(
+                    tier=LLMTier.TIER_2,
+                    messages=[{"role": "user", "content": prompt}],
+                    max_tokens=2400,
+                    job="structured",
+                )
+    except RoutedRefusal as exc:
+        if exc.status != 402:
+            raise _discover_failed(exc, query, user.email) from exc
+        _log.warning("integrations.discover_no_credits", actor=user.email)
+        raise HTTPException(
+            status_code=402,
+            detail={"code": "no_credits", "message": DISCOVER_NO_CREDITS},
+        ) from None
     except Exception as exc:
         # ⚠️ The vendor text goes to the log, never to the member. `ref` lets
         # an operator find this line from what the member reads out.
-        ref = run_ref()
-        _log.warning(
-            "integrations.discover_failed",
-            ref=ref,
-            code=classify_run_error(exc),
-            error=str(exc)[:500],
-            query=query,
-            actor=user.email,
-        )
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                "AI discovery could not reach the AI model just now. "
-                f"Try again in a minute. Reference: {ref}."
-            ),
-        ) from exc
+        raise _discover_failed(exc, query, user.email) from exc
 
     results = _discovered_definitions(content)
     if not results:
@@ -1553,12 +1567,68 @@ Each item in the array must have EXACTLY these fields:
         service_ids=[r.get("service_id") for r in results],
         actor=user.email,
     )
+    if extended:
+        results = [_with_draft_fields(r) for r in results]
     return {
         "ok": True,
         "results": results,
         "query": query,
         "web_enhanced": bool(web_context),
     }
+
+
+#: The app and the feature of the discovery call on the meter (API-8a S4b).
+DISCOVER_APP = "integrations"
+DISCOVER_FEATURE = "integrations.discover"
+DISCOVER_NO_CREDITS = (
+    "Your organization has no AI credits left, so AI discovery made no list. "
+    "An admin can add credits."
+)
+#: The two fields that the prompt asks for with ``API_DISCOVERY_ORGS`` on.
+_DISCOVER_DRAFT_FIELDS = (
+    "\n\nEach item also has two more fields:\n"
+    '- "host": the host name of the API only, such as api.notion.com, or ""\n'
+    '- "openapi_url": the https address of the OpenAPI document of the API, or ""'
+)
+
+
+def _with_draft_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """*item* with ``host`` and ``openapi_url`` (API-8a S4b). ``host`` is a
+    bare public host (``api_document.public_host``), else empty.
+    ``openapi_url`` passes rule 1 of the fetch (``plain_https_url``), else
+    empty. Nothing fetches either value."""
+    from gateway.connections.api_document import public_host
+    from gateway.connections.api_org_rules import plain_https_url
+
+    host, url = item.get("host"), item.get("openapi_url")
+    return {
+        **item,
+        "host": str(host).lower() if public_host(host) else "",
+        "openapi_url": url if isinstance(url, str) and plain_https_url(url) else "",
+    }
+
+
+def _discover_failed(exc: Exception, query: str, actor: str | None) -> HTTPException:
+    """The 502 of a discovery call that failed. The vendor text goes to the
+    log, never to the member."""
+    from acb_llm.run_errors import classify_run_error, run_ref
+
+    ref = run_ref()
+    _log.warning(
+        "integrations.discover_failed",
+        ref=ref,
+        code=classify_run_error(exc),
+        error=str(exc)[:500],
+        query=query,
+        actor=actor,
+    )
+    return HTTPException(
+        status_code=502,
+        detail=(
+            "AI discovery could not reach the AI model just now. "
+            f"Try again in a minute. Reference: {ref}."
+        ),
+    )
 
 
 def _discovered_definitions(content: str) -> list[dict[str, Any]]:
