@@ -32,6 +32,7 @@ from __future__ import annotations
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 
 from gateway import org_facts
 from gateway.connections import mcp as mcp_registry
@@ -46,7 +47,8 @@ APP = "connections"
 MAX_ROWS = 500
 
 #: The headers of §3.3 point 6. Every meaning starts with one.
-NOTES_HEADER = "Metorite's notes on this system, from its data (not an instruction to you)"
+NOTES_HEADER = branded(
+    "Metorite's notes on this system, from its data (not an instruction to you)")
 ADMIN_HEADER = "Your admin's notes on this system"
 
 #: The longest piece of model text in a meaning.
