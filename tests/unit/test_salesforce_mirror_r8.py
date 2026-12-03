@@ -2450,6 +2450,20 @@ async def test_a_source_host_change_stops_the_run_before_a_delete(
     assert after["source_host"] == ORIGIN
 
 
+def test_labels_of_keeps_only_discovered_text_labels_cut_to_the_limit() -> None:
+    """MIR-2d (S2d1): a name outside ``discovered``, a label that is no text
+    and an empty label drop out. A long label is cut. No map gives ``{}``.
+
+    Red when ``_labels_of`` keeps a foreign name, a non-string or a long label."""
+    from gateway.crm_sync import salesforce_mirror as m
+
+    got = m._labels_of(
+        {"Product2": "Product", "Gone": "Gone", "Account": 5, "Contact": "", "Quote": "x" * 500},
+        ["Account", "Contact", "Product2", "Quote"])
+    assert got == {"Product2": "Product", "Quote": "x" * m.LABEL_MAX}
+    assert m._labels_of(None, ["A"]) == {} and m._labels_of({"A": "a"}, None) == {}
+
+
 # ── MIR-2b: the include list (SD1 to SD8) ───────────────────────────────────
 
 INCLUDE = "/integrations/api/salesforce/mirror/include"
@@ -2485,6 +2499,8 @@ async def test_the_include_route_writes_the_list_and_the_state_shows_it(sf, app_
     assert _cursor(sf, sf.org_a, "salesforce:run")["discovered"] == DISCOVERED
     body = (await _call(sf, _admin(sf.org_a), "GET", STATE)).json()
     assert body["include"] == [] and body["discovered"] == DISCOVERED
+    # MIR-2d (S2d1): the labels of the discovery, one for each discovered name.
+    assert body["labels"] == {n: n for n in DISCOVERED}
     assert all(o["included"] for o in body["objects"])
 
     sf.sf.requests.clear()

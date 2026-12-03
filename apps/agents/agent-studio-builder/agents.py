@@ -23,7 +23,8 @@ The acts of the Custom Apps of the App Workshop (PAR-9) are six tools of
 The four approval tools for the organization (WS-STU J2b-3a) ask for, list,
 approve and reject the approval of an app version. They are in the pack
 ``studio-approvals``. The install tool (PAR-9b, task 4816) joins that pack. It
-installs an app for the organization or a group, after one card.
+installs an app for the organization or a group, after one card. The ask of an
+admin to connect (STU-I8b-2, task 3298) joins it too.
 The view tool (WS-STU AF-10b-3) lists, saves, changes, shares and deletes the
 saved views of an app. It is the one tool of the pack ``studio-views``.
 The two code tools (WS-STU G16a, task 4787) read and change the TS and TSX
@@ -132,7 +133,8 @@ def build_agents() -> list[Any]:
                 "publish, roll back, pause and turn on a workflow. Four approval tools "
                 "ask for, list, approve and reject the approval of an app version "
                 "for the organization. One install tool installs an app for the organization "
-                "or a group. One view tool lists, saves, changes, shares and "
+                "or a group. One ask tool asks an admin to connect what an app needs, or "
+                "withdraws that ask. One view tool lists, saves, changes, shares and "
                 "deletes the saved views of an app. Two code tools read and change the "
                 "code files of the draft of an app."
             ),

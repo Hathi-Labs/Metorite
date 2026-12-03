@@ -14,6 +14,7 @@ on every run, which means in practice nobody runs it.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import uuid
@@ -327,6 +328,216 @@ class TestPassThrough:
         r = client.post("/v1/chat/completions", json={
             "model": "tier-balanced", "messages": [{"role": "user", "content": "hi"}]})
         assert r.status_code == 401
+
+
+# ── The schema budget (task 4367) ───────────────────────────────────────────
+
+class TestTheSchemaBudget:
+    """litellm copies each ``$ref`` of a tool schema with no size limit on the
+    Gemini, Vertex and Bedrock paths. A 3 KB chain grows as 2^30 on the
+    serving loop of every tenant. The door counts after the gates and
+    answers 400 before any provider work (spec §4.2)."""
+
+    SECRET = "SECRET-4367-NOT-IN-THE-ANSWER"
+
+    def _bomb(self) -> dict:
+        from tests.unit.test_router_schema_budget import chain_bomb
+
+        schema = chain_bomb(30)
+        schema["$defs"]["D0"]["description"] = self.SECRET
+        return schema
+
+    def _body(self, **extra) -> dict:
+        return {"model": "tier-balanced", "client_ref": f"r-{uuid.uuid4().hex}",
+                "messages": [{"role": "user", "content": self.SECRET}], **extra}
+
+    def _tools(self, schema: dict) -> list[dict]:
+        return [{"type": "function", "function": {
+            "name": "lookup", "description": self.SECRET, "parameters": schema}}]
+
+    def _assert_refused(self, r, steps: list[int]) -> None:
+        """400 with OUR rule, in a few hundred count steps.
+
+        Steps and not a clock: ``test_no_new_clock_flakes.py`` refuses a
+        wall-clock budget. On a dev box the refusal took 4 to 6 ms."""
+        from customer_console import schema_budget
+
+        assert r.status_code == 400, r.text
+        assert r.json() == {"detail": schema_budget.RULE}
+        # The answer quotes no part of the request.
+        for word in (self.SECRET, "lookup", "D0", "$defs/", "tier-balanced"):
+            assert word not in r.text
+        assert 0 < steps[0] < 500, steps[0]
+
+    def test_the_bomb_is_refused_on_the_buffered_call(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        steps = count_steps(monkeypatch)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        self._assert_refused(r, steps)
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    def test_the_bomb_is_refused_on_the_stream_call(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        steps = count_steps(monkeypatch)
+        body = self._body(stream=True, tools=self._tools(self._bomb()))
+        with client.stream("POST", "/v1/chat/completions", headers=key, json=body) as r:
+            r.read()
+        self._assert_refused(r, steps)
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    def test_the_bomb_as_a_response_format_is_refused(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        steps = count_steps(monkeypatch)
+        form = {"type": "json_schema", "json_schema": {"name": "r", "schema": self._bomb()}}
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(response_format=form))
+        self._assert_refused(r, steps)
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_the_strict_bomb_is_refused_at_the_door(
+            self, client, org_key, calls, db, stream):
+        """Review P0, the exact schema. Bedrock fails on it, and Gemini
+        deletes each ``strict`` key first and then expands 2^30. The count
+        reads both views, so the door refuses it on both paths."""
+        from customer_console import schema_budget
+
+        from tests.unit.test_router_schema_budget import strict_bomb
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        body = self._body(stream=stream, tools=self._tools(strict_bomb()))
+        with client.stream("POST", "/v1/chat/completions", headers=key, json=body) as r:
+            r.read()
+        assert r.status_code == 400, r.text
+        assert r.json() == {"detail": schema_budget.RULE}
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    def test_an_org_that_a_gate_refuses_costs_no_count(
+            self, client, org_key, calls, gate_on, priced_card, monkeypatch):
+        """Review P1: the count runs after the gates. An org with no credit
+        gets the cheap 402, and the count never runs."""
+        from tests.unit.test_router_schema_budget import count_steps
+
+        _, key = org_key
+        steps = count_steps(monkeypatch)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert r.status_code == 402, r.text
+        assert steps[0] == 0
+        assert calls == []
+
+    def test_the_refusal_gives_the_credit_hold_back(
+            self, client, org_key, org_id, calls, db, gate_on, priced_card):
+        """The 400 comes after the hold is taken, so it gives the hold back.
+        The balance is whole, and no usage row is written."""
+        slug, key = org_key
+        _grant(client, slug, "100")
+        before = TestMetering._count(db, slug)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert r.status_code == 400, r.text
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+        with db.begin() as c:
+            rows = dict(c.execute(text(
+                "SELECT reason, SUM(delta) FROM credit_ledger "
+                "WHERE organization_id = :o GROUP BY reason"), {"o": org_id}).all())
+        assert rows.get("hold", Decimal(0)) < 0, rows
+        assert rows["hold"] + rows["release"] == 0, rows
+        assert Decimal(client.get("/me", headers=key).json()["credit_balance"]) == Decimal("100")
+
+    def test_a_count_that_crashes_gives_the_credit_hold_back(
+            self, client, org_key, org_id, calls, db, gate_on, priced_card, monkeypatch):
+        """Review of 24fd21d863: a crash in the count still gives the hold
+        back, and does not wait for the sweeper."""
+        from customer_console import schema_budget
+
+        def crash(*_args, **_kwargs):
+            raise RuntimeError("count crashed")
+
+        monkeypatch.setattr(schema_budget, "budget_rule", crash)
+        slug, key = org_key
+        _grant(client, slug, "100")
+        # The test client raises a server error, where a member gets a 500.
+        with pytest.raises(RuntimeError, match="count crashed"):
+            client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert calls == []
+        with db.begin() as c:
+            rows = dict(c.execute(text(
+                "SELECT reason, SUM(delta) FROM credit_ledger "
+                "WHERE organization_id = :o GROUP BY reason"), {"o": org_id}).all())
+        assert rows.get("hold", Decimal(0)) < 0, rows
+        assert rows["hold"] + rows["release"] == 0, rows
+
+    @staticmethod
+    def _normal_schemas() -> dict[str, dict]:
+        from tests.unit.test_router_schema_budget import pydantic_schema_100kb
+
+        return {
+            "diamond": {
+                "type": "object",
+                "properties": {"l": {"$ref": "#/$defs/L"}, "r": {"$ref": "#/$defs/R"}},
+                "$defs": {
+                    "L": {"properties": {"c": {"$ref": "#/$defs/C"}}},
+                    "R": {"properties": {"c": {"$ref": "#/$defs/C"}}},
+                    "C": {"type": "string"},
+                },
+            },
+            "tree": {
+                "$ref": "#/$defs/Node",
+                "$defs": {"Node": {"type": "object", "properties": {
+                    "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}},
+                }}},
+            },
+            "pydantic": pydantic_schema_100kb(),
+        }
+
+    @pytest.mark.parametrize("name", ["diamond", "tree", "pydantic"])
+    def test_a_normal_schema_reaches_the_provider_unchanged(
+            self, client, org_key, monkeypatch, name):
+        """The same kwargs, byte for byte, as with no budget at all (main)."""
+        from customer_console import schema_budget
+
+        _, key = org_key
+        schema = self._normal_schemas()[name]
+        body = self._body(
+            tools=self._tools(schema),
+            response_format={"type": "json_schema", "json_schema": {"name": "r", "schema": schema}},
+        )
+        sent: list[dict] = []
+
+        async def _stub(**kwargs):
+            sent.append(kwargs)
+            return dict(PROVIDER_RESPONSE)
+
+        router_mod.set_provider_call(_stub)
+        assert client.post("/v1/chat/completions", headers=key, json=body).status_code == 200
+        monkeypatch.setattr(schema_budget, "budget_rule", lambda *_a: None)
+        assert client.post("/v1/chat/completions", headers=key, json=body).status_code == 200
+
+        with_budget, without_budget = sent
+        assert json.dumps(with_budget, sort_keys=True) == json.dumps(without_budget, sort_keys=True)
+        assert json.dumps(with_budget["tools"]) == json.dumps(body["tools"])
+        assert json.dumps(with_budget["response_format"]) == json.dumps(body["response_format"])
 
 
 # ── Metering ────────────────────────────────────────────────────────────────
@@ -3360,8 +3571,8 @@ class TestPromptCachePerStep:
     """Task 2875. An Anthropic step carries the cache marks and a DeepSeek step behind it does not.
 
     The gateway cannot name the model of a routed call, so the Router marks each step itself
-    (`customer_console.prompt_cache`, behind CUSTOMER_CONSOLE_PROMPT_CACHE). With the flag off the
-    request goes out as it came."""
+    (`customer_console.prompt_cache`). Task 4961: the marks are ON by default, so a box with no
+    CUSTOMER_CONSOLE_PROMPT_CACHE line marks. Only an off value (`0`) sends the request as it came."""
 
     CLAUDE = "anthropic/claude-haiku-5-5"
     DEEPSEEK = "deepseek/deepseek-chat"
@@ -3410,9 +3621,13 @@ class TestPromptCachePerStep:
         assert [k["model"] for k in seen] == [self.CLAUDE, self.DEEPSEEK]
         return seen
 
+    @pytest.mark.parametrize("switch", [None, "1"], ids=["unset-default-on", "on"])
     def test_each_step_is_marked_for_its_own_vendor(
-            self, client, org_key, bound_tier, creds, monkeypatch):
-        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", "1")
+            self, client, org_key, bound_tier, creds, monkeypatch, switch):
+        if switch is None:
+            monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+        else:
+            monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", switch)
         _, key = org_key
         tier = bound_tier([self.CLAUDE, self.DEEPSEEK], reads_images=None)
         claude, deepseek = self._walk(client, key, tier)
@@ -3428,9 +3643,9 @@ class TestPromptCachePerStep:
         assert self.BREAK not in text_of_deepseek and "MEMORY of the member" in text_of_deepseek
         assert "cache_control" not in str(deepseek)
 
-    def test_with_the_flag_off_the_request_goes_out_as_it_came(
+    def test_with_the_switch_off_the_request_goes_out_as_it_came(
             self, client, org_key, bound_tier, creds, monkeypatch):
-        monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", "0")
         _, key = org_key
         tier = bound_tier([self.CLAUDE, self.DEEPSEEK], reads_images=None)
         claude, deepseek = self._walk(client, key, tier)

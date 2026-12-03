@@ -996,6 +996,24 @@ logs it. Under this spec the Router returns **400** for a non-tier model id. Sil
 coercion was correct for a personal application where the operator was the user; it
 is wrong for a platform, where it hides a misconfigured agent behind a bill.
 
+**A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
+size of each tool schema and each response schema, with each `$ref` resolved.
+The cap is 1,000,000 bytes for one request. Above the cap, `POST
+/v1/chat/completions` answers 400 after the gates and before any provider
+call. The 400 names the rule and the cap, and quotes nothing from the request.
+It writes no usage row, and it gives the credit hold back.
+
+The count runs once, on a worker thread, and never on the event loop. It reads
+the schema as Bedrock sees it and as Gemini sees it after its passes. A count
+that fails refuses the request.
+
+The count is a prediction, and the bound is the guarantee. `main` replaces
+each litellm resolver of a `$ref` at each binding with a bounded copy. These
+are `unpack_defs` and OCI's `resolve_oci_schema_refs`. Each
+expansion runs with a byte budget and is measured, and past the cap no body
+is sent. `customer_console/schema_budget.py` holds both, and
+`tests/unit/test_router_schema_budget.py` is the fence.
+
 ### 4.3 Identity and attribution
 
 The **organization key resolves the tenant**; headers only refine attribution

@@ -221,7 +221,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-FIND | **Find anything**: one search engine with near names, related records, past chats and an honest zero, as the chat's find tools (owner ask, 2026-11-14) | 🟢 active · M1 | `specs/find_engine.md` · `specs/knowledge_base.md` §20 | Metorite: epic 3232 (AI Chat Interface), FIND-0 = task 3233, rung 1 demo = task 3234 · in flight: KR-ZERO (2974), HRD-18a (2997) · next FIND-1, HRD-4 (2983), FIND-2, then HRD-18b (3226) and FIND-3 · D-FIND-1 to D-FIND-8 wait for the owner |
 | WS-CSY | **Connected systems in chat**: the chat knows what each connected MCP server holds, keeps it in reach beside mail, and reads it with no card (owner ask, 2026-11-15) | 🟢 active · M1 | `specs/chat_connected_systems.md` · `specs/agent_architecture.md` §12.2 WS-8c | Metorite: epic 3390 (AI Chat Interface), CSY-0 = task 3391, rung 0 = task 3399 (owner act), rung 1 demo = task 3396 · built: CSY-1, CSY-2, CSY-3 (scripted eval), CSY-5, CSY-6, CSY-7 (description), CSY-8, CSY-10 · CSY-4 (3403) built dark behind `MCP_MAIL_PRECEDENCE_ORGS`, an owner-only flag · next demo 3396 and CSY-9 (3409) · the owner said yes to D-CSY-2 on 2026-11-20, and D-CSY-4 is open |
 | WS-TOF | **Tools on the fly**: the chat saves, finds, repairs and shares chains of existing actions, and a tool failure becomes one task (D224, D225) | 🟢 active · M1 | `specs/agent_sandbox.md` §0b · `specs/tool_failure_log.md` (ACTIVE 2026-11-18) | Metorite: epic 3393 (AI Chat Interface), TOF-2a = task 3416, rung 2 demo = task 3417 · TOF-Q1 to TOF-Q4 answered 2026-11-18 · next TOF-2b to TOF-2e |
-| WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · SEM-14 waits for D-CSY-1 |
+| WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · order (task 4964): first SEM-14 and SEM-15, which give the profiler its reader. SEM-VM runs before any D247 flag. Then the rows of §15.9 and §16.2 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
 | WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
@@ -4361,6 +4361,13 @@ isolates it per org under RLS. Every other row stays federated: a record's conte
 lives only in its app. `specs/knowledge_graph.md` §13 and row KG-30 hold the
 shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
 
+**Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 2 yields
+to a measured gain in accuracy. A table may hold a copy or an index of the
+rows of an app or a connection. It ships behind a flag, and it stays when a
+named measurement shows a gain. The copy keeps the tenant and member rules of D247.4. Item 3 stays,
+and the owner opened it on 2026-12-03 (answer 925d1c68, row SEM-V7).
+`specs/semantic_model.md` §15 holds the design.
+
 ### D106 — Context stays current: a stamp, recency, a digest and healthy connectors (2026-10-18)
 
 Owner directive, 2026-10-18, in chat. The owner pointed at a talk on AI
@@ -4810,6 +4817,8 @@ Owner directive, 2026-10-27, in chat: a knowledge graph like Graphify, so that M
 **The owner may overrule it.** It is an engineering shape under the owner's directive, as D105 was.
 
 **Confirmed, 2026-10-27.** D132 takes item 6, so Graphiti, Mem0 and the empty `acb_graph` tables retire after KG-6.
+
+**Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 1 yields to a measured gain in accuracy. The graph may store and compare names and values, for identity matching and for the entity card. Items 3, 6 and 7 stay. The owner opened the rule of item 4 that retrieval uses no model on 2026-12-03 (answer 925d1c68, row SEM-V7). `specs/semantic_model.md` §15 holds the design.
 
 ### D129 — D85 covers personal agents too. Only the root dev agent keeps the host shell tools (2026-10-27)
 
@@ -6871,6 +6880,23 @@ The owner wrote: "I don't want any feeling of limitation for what the chat can d
 
 Fence: each slice of `one_assistant_context.md` §11.6 names its test. Until a slice lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D244 entries exist. **Re-check this number at merge.** On 2026-12-01 at 08:00 UTC, main held D243.
 
+### D246 — Lead capture forms stand alone and write a Lead or a Deal (DECIDED, owner directive, 2026-12-02)
+
+Owner directive, 2026-12-02, in chat. Board: task 4933 (CRM-FORMS). Owning spec: **`specs/crm_conversational.md` CRM-M10**. It amends CRM-M10, D175.1 and the dependency of CRM-M10 on CRM-M8.
+
+```text
+"I want to create the ability to create embeddable forms onto external websites, which can then link to my CRM directly: lead capture forms ... connect inquiries to either deals or to the leads module on my CRM."
+```
+
+1. **D246.1: a form stands alone.** A campaign is optional. CRM-M10 does not wait for CRM-M8.
+2. **D246.2: the target is a Lead or a Deal.** A Lead is the default. A Deal finds or makes the contact and the company, then makes the deal in a chosen pipeline and stage.
+3. **D246.3: a form with no campaign closes by its own `closes_at`, or when a CRM admin closes it.** This amends D175.1.
+4. **D246.4: the embed is a hosted page on a cookie-free host.** It has four ways to place it: a script, an iframe, a link and a QR code. The token in a snippet is public. The limits are the guard.
+
+**Not decided here.** The flag flip, the DNS record, the live forms host and the first real submission are owner acts. The lawyer reads the consent wording first (D175.4).
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D246 entries exist. **Re-check this number at merge.**
+
 ### D245 — The coding engine: one engine builds chat tools and Studio pieces, prebuilt first and custom only for the gap, for apps and for extensions, layman first (DECIDED, owner directive, 2026-12-01)
 
 Owner directive, 2026-12-01, in chat. Board: task 4790 (STU-CE), under epic 491. Owning spec: **`specs/ai_studio.md` §6.6**. It extends D139, D187, D202 and D202.7. It amends the profile name in `ai_studio.md` §6.4 and row G7.
@@ -6892,6 +6918,43 @@ Owner directive, 2026-12-01, in chat. Board: task 4790 (STU-CE), under epic 491.
 **Revisit.** Only the owner confirms or reopens this.
 
 Fence: each row of Group CE in `ai_studio.md` §14 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D245 entries exist. **Re-check this number at merge.** On 2026-12-01 at 16:30 UTC, main held D244, and no open pull request added a decision.
+
+### D247 — Accuracy over customer data outranks the rules that forbid a copy, a value or a name. Each relaxation stays only when a measurement shows a gain (DECIDED, owner directive, 2026-12-03)
+
+Owner directive, 2026-12-03, in chat. It came after a comparison with HelixDB helix-foundry. That tool copies every source to object storage and a graph database. An agent drafts the ontology from full rows, a person approves it, and then people ask. Board: task 4967 (SEM-V0), research task 4964, epic 3731. Owning spec: **`specs/semantic_model.md` §15**.
+
+```text
+"Copying every customer's data and sending full rows to an AI breaks our rule of reading data where it lives and never copying it. This rule can be broken if it actually makes the ontology better and creates a more powerful system for querying over user data. The importance is user experience, accuracy, and the data. These kinds of rules that prevent us from giving the best kind of accuracy and intelligence over user data should be removed and changed."
+```
+
+1. **D247.1: the order of the rules.** The member's experience, the accuracy of an answer and the data come first. A rule that only stops a copy, a value or a name yields to a measured gain. A rule that keeps a tenant or a member apart does not yield (D247.4).
+2. **D247.2: amended now.** The owner named one rule: read data where it lives, and never copy it (D105.2). The agent mapped the other rules below from the owner's words "these kinds of rules". Each one now permits more:
+   - (a) **D105.2, "Federate, never copy".** A table may hold a copy or an index of the rows of another app or of a connection, where it measures better. The source stays the system of record. Each read still goes through the one seam `gateway/retrieval/` (D105.1).
+   - (b) **D128.1, "a graph of pointers", and `knowledge_graph.md` §3.4.** The graph may store and compare names and values. Identity matching may compare the name, the address, the phone, the domain and the company of each candidate. An entity card may show a cached name.
+   - (c) **Rule 6 of `semantic_model.md` §3.3 (`shape_only`), D-SEM-5 (D226 item 4), and "never a value" of SEM-18.** The profiler and the model may read real values and samples. The model body may keep values in named value fields. A source may get a stored value index. The re-ask of the CRM mapping may send a real value in place of its pattern class (`crm_platform.md` §18.9.4 rule 3). A value may be an input of the decide step of SEM-13b. The output of the decide step stays a closed choice. (Row SEM-V8, from the answer of D247.5, adds a separate draft meaning that an admin approves.)
+   - (d) **"Nothing is cached" (`semantic_model.md` §3.3 point 2) and the `label` NULL rule of KG-20.** A name or a value may be cached. It carries the visibility key of `semantic_model.md` §15.2.
+   - (e) **What stays of SEM-18 option A.** Only "never a value" bends. Metorite still holds no database password, and no count runs in SQL on a source.
+3. **D247.3: the condition.** Each relaxation ships dark behind its own flag, with a named measurement. It stays only when the measurement shows a gain. The owner approves each flag flip (D218.5).
+   - (a) `semantic_model.md` §15.7 names one measurement for each relaxation. They are the AMBIGUOUS identity set, the CRM mapping eval and the profiler eval (SEM-13c). The others are scripted questions on a synthetic server, KG-1 recall@5 and the Books questions of KG-1.
+   - (b) Row SEM-VM builds each measurement and records its baseline before any flag flips. KG-1's 0.55 came from staging, which D144 retired, so SEM-VM measures it again. An eval run that costs more than USD 0.50 needs the owner first.
+4. **D247.4: kept, because a copy without these rules is a leak.** They keep tenants and members apart, and they do not limit accuracy:
+   - (a) FORCE ROW LEVEL SECURITY and `organization_id` on each new table, bound at the `get_db()` seam (D15, R5).
+   - (b) Member visibility (D236.2). A member sees a record, an entity, a name or a value only when the member can open a source record of it. A copy never shows a member more than a live read of the source shows.
+   - (c) No learning and no data across orgs (D-SEM-9, D187 item 4).
+   - (d) Mem0 and Graphiti stay off (KG-9, KG-11, D132.4).
+   - (e) Each model call goes through the one Router of the operator console. Each vector comes from the one embed door.
+   - (f) No value of a source in a log line, a trace or an error text.
+5. **D247.5: asked of the owner on task 4964, and answered yes on 2026-12-03 (answer 925d1c68).** `semantic_model.md` §15.9 holds the rows. Each change ships behind a flag with its own accuracy test, and stays only if it measures better. D247 itself did not change these:
+   - (a) No model in retrieval (D105.3, D128.4).
+   - (b) Descriptions that code builds from closed choices only (the decide step of SEM-13b). D247.2(c) lets a value into that step, and its output stays a closed choice.
+   - (c) The typed query grammar only (D-SEM-3, Option A). A model writes no SQL.
+   - (d) HX-7, company research at sign-up.
+6. **D247.6: customer values reach a model provider.** Before a flag that sends values to a model flips, the agent reads the live chain of each tier that the slice uses, fallbacks included. It lists the no-training and retention terms of each provider in that chain. The owner signs them off on the task (`semantic_model.md` §15.5).
+7. **D247.7: the order holds.** SEM-14 and SEM-15, the reader of the profiler, stay first in rung 3 of `semantic_model.md` §10. Rung 1 of §15.8 adds no new copy.
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each row of `semantic_model.md` §15.8 names its test. Until a row lands, its rule is advisory (R7). The SAFETY fence `test_semantic_shape_only.py` keeps the old rule until SEM-V5 changes it, in the pull request that changes the code. `tests/unit/test_decision_ids.py` fails when two D247 entries exist. **Re-check this number at merge.** On 2026-12-03, main held D246, and no open pull request named D247.
 
 ## 4. Single-owner registry (who owns duplicated work)
 

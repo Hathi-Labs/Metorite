@@ -20,6 +20,7 @@
 // language.
 
 import type { ProviderAccount } from "./contract";
+import { vendorLabel } from "./providerGuides";
 
 export type { ProviderAccount };
 
@@ -52,6 +53,63 @@ export function armedProviders(creds: ProviderAccount[]): string[] {
   ].sort();
 }
 
+/** The vendors a chain step can be tried on, for the Tiers and Models pages.
+ *
+ * The live platform rows, in the order the credential list gives them, then
+ * each vendor that signs with the platform's own identity (AROH-4c, task
+ * 4812). Vertex on aroh holds no key row, and the Router still serves it, so
+ * a Vertex step is not "no key installed".
+ *
+ * ⚠️ **Not sorted, on purpose.** The two pages built this list inline in this
+ * order before. With no identity vendor, the list is the same as before.
+ */
+export function servingProviders(
+  creds: ProviderAccount[],
+  machineIdentityVendors: string[] = [],
+): string[] {
+  return [
+    ...new Set([
+      ...creds.filter((c) => isLive(c) && isPlatform(c)).map((c) => c.provider),
+      ...machineIdentityVendors,
+    ]),
+  ];
+}
+
+/** The name of a vendor that signs with the platform's identity (AROH-4c).
+ *
+ * The vendor guide's label when one exists. Vertex has no guide, because no
+ * key is installed for it, so it gets its product name here and not its slug.
+ */
+const IDENTITY_NAMES: Record<string, string> = { vertex_ai: "Vertex" };
+
+export function identityLabel(provider: string): string {
+  const label = vendorLabel(provider);
+  if (label !== provider) return label;
+  return Object.hasOwn(IDENTITY_NAMES, provider) ? IDENTITY_NAMES[provider] : provider;
+}
+
+/** One sentence for the vendors that need no key, or null when there are none. */
+export function identityLine(machineIdentityVendors: string[] = []): string | null {
+  if (machineIdentityVendors.length === 0) return null;
+  const names = machineIdentityVendors.map(identityLabel).join(", ");
+  return `${names} signs with the platform's Google identity, so it needs no key.`;
+}
+
+/** The class of the coverage line on Providers.
+ *
+ * Danger when no live row exists, because then every AI call fails. A vendor
+ * that signs with the platform's identity still serves, so the line is then a
+ * plain note (AROH-4c). With no such vendor the class is the same as before.
+ */
+export function coverageClass(
+  creds: ProviderAccount[],
+  machineIdentityVendors: string[] = [],
+): "banner danger" | "note" {
+  return creds.filter(isLive).length === 0 && machineIdentityVendors.length === 0
+    ? "banner danger"
+    : "note";
+}
+
 /** Organizations that insist on their own vendor account (§3.4 BYOK). */
 export function byokOrgs(creds: ProviderAccount[]): string[] {
   return [
@@ -67,8 +125,18 @@ export function byokOrgs(creds: ProviderAccount[]): string[] {
  * works. It must not read as an empty table — an empty table looks like a
  * page nobody has used yet, not like a system that cannot serve.
  */
-export function coverageLine(creds: ProviderAccount[]): string {
+export function coverageLine(
+  creds: ProviderAccount[],
+  machineIdentityVendors: string[] = [],
+): string {
   const armed = armedProviders(creds);
+  // AROH-4c (review P1): a vendor that signs with the platform's identity
+  // serves with no row. With none, every sentence below is unchanged.
+  const identity = identityLine(machineIdentityVendors);
+  if (identity !== null) {
+    if (armed.length === 0) return identity;
+    return `${coverageLine(creds)} ${identity}`;
+  }
   if (armed.length === 0) {
     return (
       "No platform credential is installed, so every AI call fails. " +
