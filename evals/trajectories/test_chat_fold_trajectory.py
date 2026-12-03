@@ -502,7 +502,7 @@ async def test_detached_run_persists_final_message(monkeypatch):
     events = [
         e async for e in stream_relay.run_detached(
             "traj-persist", _agent_gen(), tee=True,
-            on_complete=_on_complete,
+            on_complete=_on_complete, organization_id=TRAJ_ORG,
         )
     ]
     assert [e["type"] for e in events][-1] == "RUN_FINISHED"
@@ -570,13 +570,13 @@ async def test_cancelled_run_still_persists_partial_turn(monkeypatch):
     async def _subscriber() -> None:
         async for _ in stream_relay.run_detached(
             "traj-cancel", _slow_agent_gen(), tee=True,
-            on_complete=_on_complete,
+            on_complete=_on_complete, organization_id=TRAJ_ORG,
         ):
             pass
 
     sub_task = asyncio.create_task(_subscriber())
     await asyncio.wait_for(started.wait(), timeout=5)
-    assert await stream_relay.cancel_run("traj-cancel") is True
+    assert await stream_relay.cancel_run("traj-cancel", organization_id=TRAJ_ORG) is True
     sub_task.cancel()
     try:
         await sub_task

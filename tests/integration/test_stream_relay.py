@@ -19,6 +19,10 @@ import pytest
 
 pytestmark = pytest.mark.asyncio
 
+#: The server-side org of each run (task 4348 slice 2b-1: a detached run
+#: with no org does not start).
+_ORG = "org-integration"
+
 
 def _redis_available() -> bool:
     try:
@@ -68,7 +72,7 @@ async def test_run_detached_pushes_all_events_in_order():
 
     tid = "test-relay-order"
     got = []
-    async for evt in run_detached(tid, _fake_agent(), tee=True):
+    async for evt in run_detached(tid, _fake_agent(), tee=True, organization_id=_ORG):
         got.append(evt["type"])
 
     assert got[0] == "RUN_STARTED"
@@ -93,7 +97,7 @@ async def test_run_survives_subscriber_disconnect():
     )
 
     tid = "test-relay-detach"
-    gen = run_detached(tid, _fake_agent(n=10, delay=0.1), tee=True)
+    gen = run_detached(tid, _fake_agent(n=10, delay=0.1), tee=True, organization_id=_ORG)
 
     # Consume only the first 2 events, then DISCONNECT (close the subscriber).
     seen = 0
@@ -128,7 +132,7 @@ async def test_reconnect_replays_then_follows_live():
     )
 
     tid = "test-relay-reconnect"
-    gen = run_detached(tid, _fake_agent(n=8, delay=0.1), tee=True)
+    gen = run_detached(tid, _fake_agent(n=8, delay=0.1), tee=True, organization_id=_ORG)
 
     # Read 3 events then disconnect, remembering the cursor.
     cursor = "0-0"

@@ -8329,7 +8329,12 @@ async def run_agent_stream(
             register_control_command as _register_ctl,
         )
 
-        _register_ctl(thread_id, "respond_input", _respond_input_applier(thread_id))
+        # Task 4348 slice 2b-1: the run's server-side org, so an answer of
+        # another org never reaches this run's question.
+        _register_ctl(
+            thread_id, "respond_input", _respond_input_applier(thread_id),
+            organization_id=organization_id,
+        )
     except Exception:
         pass
 

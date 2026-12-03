@@ -13,7 +13,15 @@ import asyncio
 from typing import Any
 
 import pytest
-from orchestrator import stream_relay
+from orchestrator import run_liveness, stream_relay
+
+#: The server-side org of each command (task 4348 slice 2b-1).
+_ORG = "org-ack"
+
+
+async def _own(_tid: str, _org: Any) -> str:
+    """The run check of task 4831, faked: the run is the caller's."""
+    return run_liveness.RUN_OWN
 
 
 @pytest.fixture(autouse=True)
@@ -25,13 +33,16 @@ def _clean_handlers():
 
 def test_local_applier_short_circuits(monkeypatch):
     calls: list[dict[str, Any]] = []
-    stream_relay.register_control_command("t-local", "respond_input", lambda c: calls.append(c) or True)
+    stream_relay.register_control_command(
+        "t-local", "respond_input", lambda c: calls.append(c) or True, organization_id=_ORG,
+    )
 
     async def _no_publish(*_a: Any, **_k: Any) -> int:
         raise AssertionError("must not publish when applied locally")
 
     monkeypatch.setattr(stream_relay, "publish_control", _no_publish)
-    ok = asyncio.run(stream_relay.dispatch_control("t-local", {"cmd": "respond_input"}))
+    ok = asyncio.run(stream_relay.dispatch_control(
+        "t-local", {"cmd": "respond_input"}, organization_id=_ORG))
     assert ok is True
     assert len(calls) == 1
 
@@ -39,7 +50,7 @@ def test_local_applier_short_circuits(monkeypatch):
 def test_relayed_command_requires_ack(monkeypatch):
     published: list[dict[str, Any]] = []
 
-    async def _publish(_tid: str, command: dict[str, Any]) -> int:
+    async def _publish(_tid: str, command: dict[str, Any], **_k) -> int:
         published.append(dict(command))
         return 1
 
@@ -48,13 +59,14 @@ def test_relayed_command_requires_ack(monkeypatch):
 
     monkeypatch.setattr(stream_relay, "publish_control", _publish)
     monkeypatch.setattr(stream_relay, "wait_control_ack", _ack)
-    ok = asyncio.run(stream_relay.dispatch_control("t-remote", {"cmd": "respond_input"}))
+    ok = asyncio.run(stream_relay.dispatch_control(
+        "t-remote", {"cmd": "respond_input"}, organization_id=_ORG))
     assert ok is True
     assert published and published[0].get("ack_id"), "command must carry an ack_id"
 
 
 def test_unacked_relay_reports_failure(monkeypatch):
-    async def _publish(_tid: str, _command: dict[str, Any]) -> int:
+    async def _publish(_tid: str, _command: dict[str, Any], **_k) -> int:
         return 1  # delivered to a subscriber…
 
     async def _no_ack(_ack_id: str, timeout: float = 0) -> bool:
@@ -62,14 +74,15 @@ def test_unacked_relay_reports_failure(monkeypatch):
 
     monkeypatch.setattr(stream_relay, "publish_control", _publish)
     monkeypatch.setattr(stream_relay, "wait_control_ack", _no_ack)
-    ok = asyncio.run(stream_relay.dispatch_control("t-unacked", {"cmd": "respond_input"}))
+    ok = asyncio.run(stream_relay.dispatch_control(
+        "t-unacked", {"cmd": "respond_input"}, organization_id=_ORG))
     assert ok is False, "an unacked relay must not be reported as delivered"
 
 
 def test_zero_subscribers_retries_once_then_fails(monkeypatch):
     attempts: list[int] = []
 
-    async def _publish(_tid: str, _command: dict[str, Any]) -> int:
+    async def _publish(_tid: str, _command: dict[str, Any], **_k) -> int:
         attempts.append(1)
         return 0
 
@@ -78,7 +91,8 @@ def test_zero_subscribers_retries_once_then_fails(monkeypatch):
 
     monkeypatch.setattr(stream_relay, "publish_control", _publish)
     monkeypatch.setattr(stream_relay, "wait_control_ack", _never)
-    ok = asyncio.run(stream_relay.dispatch_control("t-nobody", {"cmd": "cancel"}))
+    ok = asyncio.run(stream_relay.dispatch_control(
+        "t-nobody", {"cmd": "cancel"}, organization_id=_ORG))
     assert ok is False
     assert len(attempts) == 2, "zero-subscriber publish rides out the subscribe race with one retry"
 
@@ -87,7 +101,7 @@ def test_cancel_run_remote_unconfirmed_reports_false(monkeypatch):
     """An unreachable owner must not be reported as a successful stop."""
     cleanup: list[str] = []
 
-    async def _dispatch(_tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return False
 
     async def _active(_tid: str) -> bool:
@@ -104,9 +118,10 @@ def test_cancel_run_remote_unconfirmed_reports_false(monkeypatch):
     monkeypatch.setattr(stream_relay, "is_active", _active)
     monkeypatch.setattr(stream_relay, "mark_inactive", _mark_inactive)
     monkeypatch.setattr(stream_relay, "push_event", _push)
+    monkeypatch.setattr(run_liveness, "run_control_verdict", _own)
     stream_relay._DETACHED_TASKS.pop("t-zombie", None)
 
-    found = asyncio.run(stream_relay.cancel_run("t-zombie"))
+    found = asyncio.run(stream_relay.cancel_run("t-zombie", organization_id=_ORG))
     assert found is False, "cancel must not claim success without the owner's ack"
     # The stuck-UI teardown still runs (flag cleared + terminal event) so
     # subscribers recover even when the owner is unreachable.
@@ -115,7 +130,7 @@ def test_cancel_run_remote_unconfirmed_reports_false(monkeypatch):
 
 
 def test_cancel_run_remote_confirmed_reports_true(monkeypatch):
-    async def _dispatch(_tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return True
 
     async def _mark_inactive(_tid: str) -> None:
@@ -127,6 +142,8 @@ def test_cancel_run_remote_confirmed_reports_true(monkeypatch):
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
     monkeypatch.setattr(stream_relay, "mark_inactive", _mark_inactive)
     monkeypatch.setattr(stream_relay, "push_event", _push)
+    monkeypatch.setattr(run_liveness, "run_control_verdict", _own)
     stream_relay._DETACHED_TASKS.pop("t-owned-elsewhere", None)
 
-    assert asyncio.run(stream_relay.cancel_run("t-owned-elsewhere")) is True
+    assert asyncio.run(
+        stream_relay.cancel_run("t-owned-elsewhere", organization_id=_ORG)) is True
