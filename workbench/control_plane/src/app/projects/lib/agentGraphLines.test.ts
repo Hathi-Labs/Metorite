@@ -99,8 +99,9 @@ function parallel(p: Seg, q: Seg): { run: number; gap: number } | null {
   return null;
 }
 
-const CARDS = new Set(["session", "orch", "machine", "person", "sub"]);
-function crosses(s: Seg, n: GraphNode): boolean {
+/** Every node a route keeps out of. */
+const SOLID = new Set(["session", "orch", "machine", "person", "sub", "station", "trunk", "subnote", "submore", "job", "people", "personrow", "bucket", "rest", "context", "root"]);
+function crosses(s: Seg, n: { x: number; y: number; w: number; h: number }): boolean {
   const l = n.x + 0.5;
   const r = n.x + n.w - 0.5;
   const t = n.y + 0.5;
@@ -108,27 +109,52 @@ function crosses(s: Seg, n: GraphNode): boolean {
   return hi(s.a.x, s.b.x) > l && lo(s.a.x, s.b.x) < r && hi(s.a.y, s.b.y) > t && lo(s.a.y, s.b.y) < b;
 }
 
-/** The measures of one graph, over its dispatch lines. */
+/**
+ * Two routed lines may share a run when they are ONE bus by the rule of
+ * `routeCards`: tree lines that leave one node, or lines that end on one point
+ * (they join into one head). Every other pair keeps 3px.
+ */
+const sameGroup = (p: GraphEdge, q: GraphEdge): boolean => {
+  if (p.kind === "tree" && q.kind === "tree" && p.from === q.from) return true;
+  // Lines that leave one card from one point are one bus: a card side holds one slot for each 3px.
+  const a = p.route!.points[0];
+  const b = q.route!.points[0];
+  if (p.from === q.from && Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01) return true;
+  const e = p.route!.points[p.route!.points.length - 1];
+  const f = q.route!.points[q.route!.points.length - 1];
+  return Math.abs(e.x - f.x) < 0.01 && Math.abs(e.y - f.y) < 0.01;
+};
+
+/** The measures of one graph, over every routed line of every kind. */
 export function measure(graph: Graph) {
   const lines = graph.edges.filter((e) => e.kind === "dispatch" && e.route);
-  const segs = lines.flatMap(segmentsOf);
+  const routed = graph.edges.filter((e) => e.route);
+  const segs = routed.flatMap(segmentsOf);
   let overlaps = 0;
   let minGap = Infinity;
+  const pairs: string[] = [];
   for (let i = 0; i < segs.length; i++) {
     for (let j = i + 1; j < segs.length; j++) {
-      if (segs[i].edge === segs[j].edge) continue;
+      if (segs[i].edge === segs[j].edge || sameGroup(segs[i].edge, segs[j].edge)) continue;
       const m = parallel(segs[i], segs[j]);
       if (!m) continue;
-      if (m.gap === 0) {
-        overlaps++;
-      } else minGap = Math.min(minGap, m.gap);
+      if (m.gap === 0) overlaps++;
+      else minGap = Math.min(minGap, m.gap);
+      if (m.gap < 3) pairs.push(`${segs[i].edge.id}(${segs[i].edge.kind}) ${segs[j].edge.id}(${segs[j].edge.kind}) gap ${m.gap}`);
     }
   }
   let hits = 0;
-  for (const e of graph.edges.filter((x) => x.route)) {
+  const hitList: string[] = [];
+  // The head band of each frame is solid too.
+  const heads = (graph.frames ?? []).map((f) => ({ id: f.id, x: f.x, y: f.y, w: f.w, h: f.nested ? 24 : 28 }));
+  for (const e of routed) {
     for (const s of segmentsOf(e)) {
-      for (const n of graph.nodes) if (CARDS.has(n.kind) && n.id !== e.from && n.id !== e.to && crosses(s, n)) hits++;
-      // A line may not run through its own two cards either, apart from the edge it leaves or enters.
+      for (const n of [...graph.nodes.filter((x) => SOLID.has(x.kind)), ...heads]) {
+        if (n.id !== e.from && n.id !== e.to && crosses(s, n)) {
+          hits++;
+          hitList.push(`${e.id}(${e.kind}) through ${n.id}`);
+        }
+      }
     }
   }
   // Heads: the end points of the dispatch lines into one card.
@@ -154,11 +180,11 @@ export function measure(graph: Graph) {
       }
     }
   }
-  return { lines: lines.length, overlaps, minGap, hits, entries, labelsOnLanes, byTarget };
+  return { lines: lines.length, overlaps, minGap, hits, entries, labelsOnLanes, byTarget, pairs, hitList };
 }
 
 describe.each([true, false])("the dispatch lines of the All lens, byMachine %s", (byMachine) => {
-  describe.each([12, 24, 48])("%i agents", (n) => {
+  describe.each([12, 24, 36, 48])("%i agents", (n) => {
     const model = buildLensModel(fleetOf(n), new Map(), { email: "ana@x.test" });
     const graph = layoutGraph(model, options(byMachine));
     const m = measure(graph);
@@ -168,10 +194,10 @@ describe.each([true, false])("the dispatch lines of the All lens, byMachine %s",
     });
     it("runs no two lines on top of each other, and none closer than 3px", () => {
       expect(m.overlaps, JSON.stringify({ n, byMachine, minGap: m.minGap })).toBe(0);
-      expect(m.minGap, JSON.stringify({ n, byMachine })).toBeGreaterThanOrEqual(3);
+      expect(m.minGap, JSON.stringify({ n, byMachine, pairs: m.pairs.slice(0, 4) })).toBeGreaterThanOrEqual(3);
     });
     it("runs no line through a card", () => {
-      expect(m.hits, JSON.stringify({ n, byMachine })).toBe(0);
+      expect(m.hits, JSON.stringify({ n, byMachine, hits: m.hitList.slice(0, 4) })).toBe(0);
     });
     it("gives each card one entry point for each dispatch line", () => {
       for (const [target, ends] of m.byTarget) {
@@ -183,8 +209,28 @@ describe.each([true, false])("the dispatch lines of the All lens, byMachine %s",
       for (const [, ends] of lone) expect(ends.size).toBe(1);
     });
     it("puts no label on a lane of another line", () => {
-      // Known limit: with 48 agents the gap holds about 40 lanes, and one label can find no spot between them.
-      expect(m.labelsOnLanes, JSON.stringify({ n, byMachine })).toBeLessThanOrEqual(n >= 48 ? 1 : 0);
+      expect(m.labelsOnLanes, JSON.stringify({ n, byMachine })).toBe(0);
     });
+  });
+});
+
+// Known limit: 60 lines from one card without the machine level still overlap in 3 pairs (the gap stops at 300px).
+describe.each([[true, 40], [false, 40], [true, 60]] as const)("one orchestrator, byMachine %s, with %i dispatch lines", (byMachine, count) => {
+  const sessions = [
+    session("star", { name: "Star", role: "orchestrator", person: PEOPLE[0], host: HOSTS[0], host_kind: "server", host_source: "checked", model: "Sonnet 5.5" }),
+    ...Array.from({ length: count }, (_, i) =>
+      session(`w${i}`, { name: `Worker ${i}`, role: "builder", person: PEOPLE[i % 3], host: HOSTS[(i + 1) % 3], host_kind: "server", host_source: "checked", model: "Sonnet 5.5" }),
+    ),
+  ];
+  const runs = sessions.map((x) => run(`r-${x.id}`, x.id as string));
+  const lines = Array.from({ length: count }, (_, i) => ({ from: "star", to: `w${i}`, kind: "dispatched_by" }));
+  const map = parseAgentMap({ sessions, runs, lines, count: runs.length, truncated: false, viewer: "admin" }) as AgentMap;
+  const graph = layoutGraph(buildLensModel(map, new Map(), { email: "ana@x.test" }), options(byMachine));
+  const m = measure(graph);
+  it("keeps no overlap, 3px between runs and no card hit", () => {
+    expect(m.lines).toBe(count);
+    expect(m.overlaps, JSON.stringify({ minGap: m.minGap, pairs: m.pairs.slice(0, 3) })).toBe(0);
+    expect(m.minGap, JSON.stringify({ pairs: m.pairs.slice(0, 3) })).toBeGreaterThanOrEqual(3);
+    expect(m.hits, JSON.stringify(m.hitList.slice(0, 3))).toBe(0);
   });
 });

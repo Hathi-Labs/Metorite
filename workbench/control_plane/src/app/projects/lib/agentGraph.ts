@@ -395,6 +395,7 @@ const ROOT_LOWEST = 140;
 const GAP = 10;
 /** AMR-24: the width of one lane of a dispatch line, the lanes that the gap holds at most, and the room for the turns and the heads. */
 const LANE_PX = 8;
+/** The gap stops at GAP_WIDEN_MAX, so past about 30 lines the lane pitch shrinks to the router's 3px floor. Checked to 40 lines from one card. */
 const GAP_LANES_MAX = 30;
 const GAP_SPARE = 52;
 const GAP_WIDEN_MAX = 300;
@@ -1373,7 +1374,7 @@ function routeCards(graph: Graph, u: number): void {
     const y0 = Math.min(...ys);
     return nearBlocks(a, { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 });
   };
-  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean };
+  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean; bus: string };
   const lines: Line[] = [];
   for (const edge of graph.edges) {
     const s = byId.get(edge.from);
@@ -1382,7 +1383,7 @@ function routeCards(graph: Graph, u: number): void {
     // line, a baton and a trunk line all route, whatever node stands at each end.
     if (!s || !t) continue;
     const zero = { x: 0, y: 0 };
-    lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false });
+    lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false, bus: "" });
   }
   if (lines.length === 0) return;
   const solve = () => {
@@ -1391,6 +1392,7 @@ function routeCards(graph: Graph, u: number): void {
       else if (l.edge.down) ({ from: l.from, to: l.to } = { from: "bottom", to: "top" });
       else ({ from: l.from, to: l.to } = sidesOf(bearingOf(l.s, l.t)));
       l.joined = false;
+      l.bus = "";
     }
     // ONE list of slots for each side of each card: the lines that leave it and the lines that enter it.
     type Pin = { line: Line; out: boolean; other: GraphNode };
@@ -1432,17 +1434,68 @@ function routeCards(graph: Graph, u: number): void {
         const mean = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
         slots.sort((a, b) => mean(a) - mean(b));
       }
+      // AMR-24: a side holds at most one slot for each 3px, so no two stubs lie closer than that. The lines that
+      // leave beyond that share a slot with their neighbour, and leave as one bus (the lanes part them again).
+      const cap = Math.max(1, Math.floor((0.9 * along) / 3));
+      if (slots.length > cap) {
+        const outs = slots.filter((g) => g.every((p) => p.out));
+        const rest = slots.filter((g) => !g.every((p) => p.out));
+        const room = Math.max(1, cap - rest.length);
+        if (outs.length > room) {
+          const per = Math.ceil(outs.length / room);
+          const merged: Pin[][] = [];
+          for (let i = 0; i < outs.length; i += per) merged.push(outs.slice(i, i + per).flat());
+          slots = [...rest, ...merged];
+          const mean2 = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
+          slots.sort((a, b) => mean2(a) - mean2(b));
+        }
+      }
       const fractions = spreadFractions(slots.length, along);
       slots.forEach((slot, i) => {
         const at = sidePoint(card, side, fractions[i]);
         for (const p of slot) {
-          if (p.out) p.line.start = at;
-          else {
+          if (p.out) {
+            p.line.start = at;
+            if (slot.length > 1 && slot.every((q) => q.out)) p.line.bus = `bus:${card.id}|${side}|${i}`;
+          } else {
             p.line.end = at;
             p.line.joined = slot.length > 1;
           }
         }
       });
+    }
+    // AMR-24: two ends on the left or right side of two cards can stand less than 3px apart in y, when the
+    // cards stand level. Their last runs then lie side by side with no route to part them. Move one end by 4px.
+    {
+      type Port = { card: GraphNode; side: Side; at: Pt; ends: Array<{ line: Line; start: boolean }> };
+      const ports: Port[] = [];
+      for (const l of lines) {
+        for (const start of [true, false]) {
+          const card = start ? l.s : l.t;
+          const side = start ? l.from : l.to;
+          if (side !== "left" && side !== "right") continue;
+          const at = start ? l.start : l.end;
+          const port = ports.find((q) => q.card === card && q.side === side && Math.abs(q.at.y - at.y) < 0.01);
+          if (port) port.ends.push({ line: l, start });
+          else ports.push({ card, side, at, ends: [{ line: l, start }] });
+        }
+      }
+      const same = (a: Port, b: Port) => {
+        const ga = a.ends.map((e) => (e.line.edge.kind === "tree" ? `tree:${e.line.edge.from}` : e.line.edge.id));
+        return b.ends.some((e) => ga.includes(e.line.edge.kind === "tree" ? `tree:${e.line.edge.from}` : e.line.edge.id));
+      };
+      for (const a of ports) {
+        for (const b of ports) {
+          if (a === b || a.card === b.card || Math.abs(a.at.y - b.at.y) >= 3 || same(a, b)) continue;
+          if (a.at.y > b.at.y || (a.at.y === b.at.y && a.card.id > b.card.id)) continue;
+          // `a` is the upper one: it moves up by 4, if its card side keeps 12px from its other ends and stays on the card.
+          const y = a.at.y - 4;
+          const room = ports.every((q) => q === a || q.card !== a.card || q.side !== a.side || Math.abs(q.at.y - y) >= 12);
+          if (!room || y < a.card.y + 0.1 * a.card.h) continue;
+          a.at = { ...a.at, y };
+          for (const e of a.ends) (e.start ? (e.line.start = a.at) : (e.line.end = a.at));
+        }
+      }
     }
     // The short lines route first, and each keeps a lane from the lines before it.
     const first = [...lines].sort(
@@ -1472,7 +1525,7 @@ function routeCards(graph: Graph, u: number): void {
    * AMR-23: the tree lines that leave one node are ONE bus. They may share the
    * run beside the node, so a person with many lanes never bundles its lines.
    */
-  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.edge.kind === "tree" ? `tree:${l.edge.from}` : l.edge.id);
+  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.bus ? l.bus : l.edge.kind === "tree" ? `tree:${l.edge.from}` : l.edge.id);
   /** The faults of one line: a card it crosses, a run beside another line, a card closer than CLEAR. */
   /** The runs that stand near the two cards of a line. A run far away cannot lie beside it. */
   const runsNear = (l: Line, runs: readonly Run[]) => {
@@ -1522,7 +1575,8 @@ function routeCards(graph: Graph, u: number): void {
       runs.push(...routeRuns(points, group));
       // A line of one column that crosses a card goes through the gap at the left.
       const bearing = bearingOf(l.s, l.t);
-      const crosses = routeHits(points, near.filter((k) => k.weight >= 10)) > 0;
+      // AMR-24: and a line that crosses the head band of a team frame goes through the gap too.
+      const crosses = routeHits(points, near) > 0;
       if (!l.looped && isCard(l.s) && (bearing === "below" || bearing === "above") && crosses) l.looped = true;
     }
     const all = lines.flatMap((l) => routeRuns(l.edge.route!.points, groupOf(l)));
@@ -1608,7 +1662,7 @@ function legSpots(points: readonly Pt[], w: number, h: number): Box[] {
     const level = Math.abs(a.y - b.y) < 0.01;
     const len = level ? Math.abs(a.x - b.x) : Math.abs(a.y - b.y);
     if (len < (level ? w : h) + 8) continue;
-    for (const f of [0.5, 0.25, 0.75, 0.35, 0.65, 0.15, 0.85]) {
+    for (const f of [0.5, 0.25, 0.75, 0.35, 0.65, 0.15, 0.85, 0.05, 0.95, 0.4, 0.6, 0.2, 0.8, 0.3, 0.7, 0.1, 0.9]) {
       const cx = a.x + (b.x - a.x) * f;
       const cy = a.y + (b.y - a.y) * f;
       out.push({ x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), w, h });

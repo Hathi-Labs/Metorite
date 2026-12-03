@@ -515,7 +515,8 @@ function routeLevel(
   const done = () => best !== null && best.key[0] === 0 && best.key[1] === 0;
   stage(
     [(sx + ex) / 2, sx + dS * o, ex - dE * o, ex - dE * run],
-    [lowest + o, Math.min(s.y, t.y) - o, (sy + ey) / 2],
+    // AMR-24: and a level just above or below the end, so the last run does not lie at the slot beside another line's run.
+    [lowest + o, Math.min(s.y, t.y) - o, (sy + ey) / 2, ey - o, ey + o],
   );
   // Then the gaps beside the boxes close to the two cards, then beside every box near the line.
   const local = blocks.filter(
@@ -541,6 +542,14 @@ function routeLevel(
     const far = (d: number) => Math.abs(d) > 3 * lane + 0.01;
     const wide = [...shifts];
     for (let k = 4; k <= reach; k++) wide.push(-k * lane, k * lane);
+    // AMR-24: and a channel just beyond the end of each level run of another line. A run at a fixed end slot
+    // can lie beside a long run of another line, and only a channel past its end clears it.
+    if (p.length >= 4) {
+      const ref = p[1].x;
+      const ends = new Set<number>();
+      for (const r of levelRuns) ends.add(Math.round(r.hi + lane - ref)).add(Math.round(r.lo - lane - ref));
+      for (const d of [...ends].sort((a, b) => Math.abs(a) - Math.abs(b)).slice(0, 40)) if (!wide.includes(d)) wide.push(d);
+    }
     if (p.length === 4) {
       for (const d of wide) {
         if (!startOk(p[1].x + d) || !endOk(p[1].x + d)) continue;
