@@ -115,7 +115,17 @@ of `project-docs/specs/semantic_model.md` §15.7.
 holds a copy of a connection row. A Books node of the graph holds no name, and
 the `connections` source has no search. So no seed exists, and `--fixture` does
 not run this set. SEM-V6 and KG-V2 add the seed, and they score with
-`copied.score`. `--check` holds the set and the hash of the baseline.
+`copied.score`. `--check` holds the set, the hash and the score of the baseline.
+
+**What a later slice must add.**
+- A customer holds a name only. The graph pass of KG-20 makes a node only from
+  a key that meets one of our records. So KG-V2 adds keys and records of ours,
+  and it records the new hash.
+- The cut is the rank among the `connections` hits only. The seed maps each
+  route id to its record key.
+- Read `name_recall_at_1` beside recall@5. Two customers share a first word, and
+  recall@5 alone cannot show that a search tells them apart.
+- No card time and no p95 has a baseline yet.
 
 ## The real set (customer data)
 

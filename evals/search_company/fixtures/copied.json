@@ -423,7 +423,7 @@
    "id": "b26",
    "source": "connections",
    "kind": "row_text",
-   "text": "who did we bill for drip irrigation valves",
+   "text": "which invoice is for drip irrigation valves",
    "gold": [
     "inv-saltmarsh"
    ]
@@ -432,7 +432,7 @@
    "id": "b27",
    "source": "connections",
    "kind": "row_text",
-   "text": "who did we bill for brand refresh retainer",
+   "text": "which invoice is for brand refresh retainer",
    "gold": [
     "inv-verdigris"
    ]
@@ -441,7 +441,7 @@
    "id": "b28",
    "source": "connections",
    "kind": "row_text",
-   "text": "who did we bill for sterile glove cartons",
+   "text": "which invoice is for sterile glove cartons",
    "gold": [
     "inv-quillon"
    ]
@@ -450,7 +450,7 @@
    "id": "b29",
    "source": "connections",
    "kind": "row_text",
-   "text": "who did we bill for linen refit",
+   "text": "which invoice is for linen refit",
    "gold": [
     "inv-ambercrest"
    ]
@@ -459,7 +459,7 @@
    "id": "b30",
    "source": "connections",
    "kind": "row_text",
-   "text": "who did we bill for seat licences",
+   "text": "which invoice is for seat licences",
    "gold": [
     "inv-tessellate"
    ]

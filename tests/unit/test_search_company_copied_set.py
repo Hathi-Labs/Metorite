@@ -47,12 +47,19 @@ def test_the_score_cuts_at_five_and_counts_the_names() -> None:
     assert not some.passes_kg_v2
 
 
-def test_two_customers_share_a_first_word() -> None:
-    """So a match on one word does not name the customer."""
-    names = [r["fields"]["name"] for r in c.load()["records"]
-             if r["fields"]["record"] == "customer"]
-    firsts = [n.split()[0] for n in names]
-    assert len(set(firsts)) < len(firsts)
+def test_a_first_word_match_shows_at_rank_one() -> None:
+    """Two customers share a first word. recall@5 holds both, so a match on one
+    word passes it. The rank-1 measure shows the miss."""
+    data = c.load()
+    names = {r["key"]: r["fields"]["name"] for r in data["records"]
+             if r["fields"]["record"] == "customer"}
+    answers = {}
+    for q in data["questions"]:
+        if q["kind"] in c.NAME_KINDS:
+            word = names[q["gold"][0]].split()[0]
+            answers[q["id"]] = [k for k, n in names.items() if n.split()[0] == word]
+    got = c.score(data, answers)
+    assert got.name_recall_at_5 == 1.0 and got.name_recall_at_1 < 1.0
 
 
 def test_an_answer_for_an_unknown_question_raises() -> None:
@@ -67,6 +74,9 @@ def test_an_answer_for_an_unknown_question_raises() -> None:
     lambda d: d["questions"][0].update(gold=["inv-ninefold"]),
     lambda d: d["records"][1]["fields"].update(customer="cust-nobody"),
     lambda d: d["records"][0].update(source="crm"),
+    lambda d: d["records"][1]["fields"].update(item=d["records"][3]["fields"]["item"]),
+    lambda d: d["records"][0]["fields"].update(name=d["records"][2]["fields"]["name"]),
+    lambda d: d["questions"][10].update(gold=["cust-ninefold"]),
 ])
 def test_the_check_finds_a_broken_set(change) -> None:
     data = copy.deepcopy(c.load())
