@@ -1,5 +1,5 @@
 -- ============================================================================
--- 602_calendar_entry_uid.sql — one event across sources (WS-CAL CE-17).
+-- 603_calendar_entry_uid.sql — one event across sources (WS-CAL CE-17).
 --
 -- What: three nullable columns on `calendar_entries` (`ical_uid`,
 --       `recurrence_id`, `mail_message_id`), the kind `invite` and the source
