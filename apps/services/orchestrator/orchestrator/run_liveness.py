@@ -55,7 +55,22 @@ THEN marks the run inactive and clears the org's live-run entry (#791). A new
 run cannot start in between, because the run is still active and the claim is
 held. The fold also refuses a stream whose ``RUN_STARTED`` names another run.
 
-Fence (R7): ``tests/unit/test_chat_deploy_recovery.py``.
+**The org of each key (task 4348, MT-1e).** ``cc:runowner`` and the
+``cc:instance*`` keys are class ``b``: they name a process, so they stay raw
+for good. Design G (slice 2b-1) reads the org of a live run from the
+``"org"`` of its process record. ``cc:recover`` and the ``stream_relay`` keys
+are class ``a``, and slice 2b-2b moves them under ``cc:<org>:``. Since slice
+2b-2a, each function here that reads or writes one takes ``organization_id``
+as a required keyword, with no default. No key moves in slice 2b-2a. A call
+with no org logs ``stream_relay.no_org`` and uses the raw key.
+
+**The holder fails closed (slice 2b-2a).** A failed holder SET in
+:func:`claim_run` refuses the start (``stream_relay.RunHolderFault``).
+:func:`run_control_verdict` reads the holder first, and a read fault answers
+``unknown``.
+
+Fences (R7): ``tests/unit/test_chat_deploy_recovery.py``,
+``tests/unit/test_run_org_guard.py``, ``tests/unit/test_run_control_tenant.py``.
 """
 from __future__ import annotations
 
@@ -141,12 +156,19 @@ async def beat() -> None:
     await r.sadd(INSTANCES_KEY, INSTANCE_ID)
 
 
-async def claim_run(thread_id: str) -> None:
+async def claim_run(thread_id: str, *, organization_id: str | None) -> None:
     """Record THIS process as the owner of *thread_id*'s run.
 
-    ``stream_relay.mark_active`` calls this. It also beats once, so a run is
-    never owned by a process with no heartbeat key, and it starts the beat loop
-    when none runs. Best-effort: Redis trouble never blocks a run.
+    ``stream_relay.mark_active`` calls this, and logs a missing org. It also
+    beats once, so a run is never owned by a process with no heartbeat key,
+    and it starts the beat loop when none runs.
+
+    Slice 2b-2a (task 4348): a failed holder SET raises
+    ``stream_relay.RunHolderFault``, so the start refuses. A run with no
+    holder is invisible to the design G check of another process, so a start
+    of another org could pass there. The other writes stay best-effort.
+    *organization_id* is the org of the run. The keys do not move in this
+    slice.
     """
     _LOCAL_RUNS.add(thread_id)
     try:
@@ -155,6 +177,12 @@ async def claim_run(thread_id: str) -> None:
             run_owner_key(thread_id), INSTANCE_ID,
             ex=stream_relay.STREAM_TTL_SECONDS,
         )
+    except Exception as exc:
+        _LOCAL_RUNS.discard(thread_id)
+        _log.warning("run_liveness.claim_failed", thread_id=thread_id[:12], refused=True)
+        raise stream_relay.RunHolderFault(thread_id) from exc
+    stream_relay.note_holder_pushed(thread_id)
+    try:
         # A run started on this thread, so any recovery of it is over, and
         # the requests that wait on it may route into this run now.
         await r.delete(recover_key(thread_id))
@@ -167,6 +195,7 @@ async def claim_run(thread_id: str) -> None:
 async def release_run(thread_id: str) -> None:
     """Forget the owner of *thread_id*'s run. ``mark_inactive`` calls this."""
     _LOCAL_RUNS.discard(thread_id)
+    stream_relay.forget_holder_pushed(thread_id)
     with contextlib.suppress(Exception):
         r = await _client()
         await r.delete(run_owner_key(thread_id))
@@ -194,7 +223,7 @@ async def forget_instance_run(thread_id: str) -> None:
         await r.hdel(instance_runs_key(INSTANCE_ID), thread_id)
 
 
-async def run_liveness(thread_id: str) -> str:
+async def run_liveness(thread_id: str, *, organization_id: str | None) -> str:
     """``"idle"``, ``"live"`` or ``"dead"`` for the run on *thread_id*.
 
     * ``idle``: no run is marked active.
@@ -205,7 +234,11 @@ async def run_liveness(thread_id: str) -> str:
       older build) and every case this function cannot read. A false "dead"
       would start a second run on a live one, so an error answers "live" and
       the caller keeps the old behaviour.
+
+    *organization_id* is the caller's server-side org, a required keyword
+    (task 4348 slice 2b-2a). The keys do not move in this slice.
     """
+    stream_relay._no_org(thread_id, organization_id, "run_liveness")
     try:
         r = await _client()
         if await r.get(stream_relay._active_key(thread_id)) != "1":
@@ -238,19 +271,32 @@ async def run_control_verdict(thread_id: str, organization_id: str | None) -> st
     The run keys (``cc:active``, ``cc:runowner``, the stream) carry no
     tenant. So the org of a live run comes from its run record, the
     ``"org"`` that ``stream_relay.start_detached`` writes from the server's
-    tenant. The record sits in ``cc:instance-runs:{owner}``, and
-    ``cc:runowner:{tid}`` names the owner. ``cc:runowner`` is not refreshed,
-    so a run of more than an hour can lose it. A run with no record that
-    names an org is the caller's only when the caller's own live-run index
-    (``cc:<org>:liveruns``, refreshed while the run streams) lists it. This
-    adds no store.
+    tenant. The record sits in ``cc:instance-runs:{owner}``, and the holder
+    ``cc:runowner:{tid}`` names the owner. ``stream_relay._keep_run_alive``
+    pushes the holder out while the run streams or waits (slice 2b-1), at
+    most once a minute (slice 2b-2a).
+
+    The holder decides FIRST (task 4348 slice 2b-2a, the 2b-2 audit §5a). A
+    Stop of org B on a live run of org A must never read ``idle``, because
+    ``cancel_run`` then goes on to ``mark_inactive``, which deletes A's
+    holder. So for a caller with an org, the read order is:
+
+    1. the holder and its record. A record that names an org answers at
+       once: another org is :data:`RUN_FOREIGN`, the caller's org is
+       :data:`RUN_OWN` while ``cc:active`` holds, else :data:`RUN_IDLE`;
+    2. ``cc:active``. No flag is :data:`RUN_IDLE`;
+    3. a holder of THIS process with no org in its record yet (the gap
+       before ``record_instance_run``) is the caller's run only when the
+       local task or start of this process has the caller's org;
+    4. else the caller's own live-run index (``cc:<org>:liveruns``,
+       refreshed while the run streams) must list the thread. Slice 2b-2b
+       replaces this rule with the caller's own ``cc:<org>:active``.
 
     * :data:`RUN_IDLE`: no run is marked active. The caller keeps its old rule.
-    * :data:`RUN_OWN`: the record names *organization_id*, or the record
-      names no org and the caller's live-run index lists the thread.
-    * :data:`RUN_FOREIGN`: a record of another org, a run that neither the
-      record nor the caller's index places in the caller's org, or a caller
-      with no org. Refuse it.
+    * :data:`RUN_OWN`: the record names *organization_id*, or one of rules 3
+      and 4 places the run in the caller's org.
+    * :data:`RUN_FOREIGN`: a record of another org, a run that no rule
+      places in the caller's org, or a caller with no org. Refuse it.
     * :data:`RUN_UNKNOWN`: Redis did not answer. Refuse it too.
 
     *organization_id* comes from the session (R5), never from the request.
@@ -258,22 +304,32 @@ async def run_control_verdict(thread_id: str, organization_id: str | None) -> st
     ``tests/unit/test_run_control_tenant_r8.py`` (R8).
     """
     # Each read goes through a reader that already holds its Redis site
-    # (`stream_relay.is_active`, `_dead_run_snapshot`, `live_run_listed`), so
-    # this check adds no raw site (`tests/unit/test_redis_key_sites.py`).
-    # Each of the three raises on a Redis fault.
+    # (`_dead_run_snapshot`, `stream_relay.is_active`,
+    # `stream_relay.live_run_listed`), so this check adds no raw site
+    # (`tests/unit/test_redis_key_sites.py`). Each raises on a Redis fault.
+    org = str(organization_id) if organization_id else None
     try:
-        if not await stream_relay.is_active(thread_id):
-            return RUN_IDLE
-        if not organization_id:
-            return RUN_FOREIGN
-        snap = await _dead_run_snapshot(thread_id, field="org", live_too=True)
-        org = snap[1] if snap else ""
+        holder = ""
         if org:
-            return RUN_OWN if org == str(organization_id) else RUN_FOREIGN
-        listed = await stream_relay.live_run_listed(str(organization_id), thread_id)
+            snap = await _dead_run_snapshot(
+                thread_id, field="org", live_too=True, organization_id=org,
+            )
+            holder, record_org = snap if snap else ("", "")
+            if holder and record_org:
+                if record_org != org:
+                    return RUN_FOREIGN
+                active = await stream_relay.is_active(thread_id, organization_id=org)
+                return RUN_OWN if active else RUN_IDLE
+        if not await stream_relay.is_active(thread_id, organization_id=org):
+            return RUN_IDLE
+        if not org:
+            return RUN_FOREIGN
+        if holder == INSTANCE_ID and stream_relay._local_run_org(thread_id) == org:
+            return RUN_OWN
+        listed = await stream_relay.live_run_listed(org, thread_id)
     except Exception:
         _log.warning("run_liveness.verdict_read_failed", thread_id=thread_id[:12])
-        return RUN_FOREIGN if not organization_id else RUN_UNKNOWN
+        return RUN_FOREIGN if not org else RUN_UNKNOWN
     return RUN_OWN if listed else RUN_FOREIGN
 
 
@@ -321,7 +377,9 @@ async def stream_read_check(
     # holds its site (`stream_head_ms`, and `stream_marked_by` on the
     # tenant-prefix wrapper), so this adds no raw Redis site.
     try:
-        head = await stream_relay.stream_head_ms(thread_id)
+        head = await stream_relay.stream_head_ms(
+            thread_id, organization_id=organization_id,
+        )
     except Exception:
         _log.warning("run_liveness.stream_verdict_read_failed", thread_id=thread_id[:12])
         return RUN_UNKNOWN, None
@@ -353,12 +411,14 @@ async def stream_read_check(
 # One recovery at a time
 # ---------------------------------------------------------------------------
 
-async def claim_recovery(thread_id: str) -> str | None:
+async def claim_recovery(thread_id: str, *, organization_id: str | None) -> str | None:
     """Take the thread's recovery claim. Returns its token, or None if taken.
 
     An unreadable Redis answers None: the caller then does not recover, and
     keeps the old behaviour (the steer is stored for replay).
+    *organization_id* is a required keyword (task 4348 slice 2b-2a).
     """
+    stream_relay._no_org(thread_id, organization_id, "claim_recovery")
     token = uuid.uuid4().hex
     try:
         r = await _client()
@@ -369,8 +429,12 @@ async def claim_recovery(thread_id: str) -> str | None:
         return None
 
 
-async def release_recovery(thread_id: str, token: str) -> None:
-    """Drop the claim, only if it is still this token's. Stops its keeper."""
+async def release_recovery(
+    thread_id: str, token: str, *, organization_id: str | None,
+) -> None:
+    """Drop the claim, only if it is still this token's. Stops its keeper.
+    *organization_id* is a required keyword (task 4348 slice 2b-2a)."""
+    stream_relay._no_org(thread_id, organization_id, "release_recovery")
     _stop_keeper(thread_id, token)
     with contextlib.suppress(Exception):
         r = await _client()
@@ -398,7 +462,7 @@ CLAIM_KEEP_MAX_SECONDS = 120.0
 _KEEPERS: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
 
-async def _keep_claim(thread_id: str, token: str) -> None:
+async def _keep_claim(thread_id: str, token: str, *, organization_id: str | None) -> None:
     loop = asyncio.get_running_loop()
     until = loop.time() + CLAIM_KEEP_MAX_SECONDS
     every = max(RECOVER_TTL_SECONDS / 3, 0.05)
@@ -415,11 +479,12 @@ async def _keep_claim(thread_id: str, token: str) -> None:
             _log.warning("run_liveness.claim_renew_failed", thread_id=thread_id[:12])
 
 
-def _start_keeper(thread_id: str, token: str) -> None:
+def _start_keeper(thread_id: str, token: str, *, organization_id: str | None) -> None:
     _stop_keeper(thread_id, None)
     try:
         task = asyncio.get_running_loop().create_task(
-            _keep_claim(thread_id, token), name=f"cc-recover-keep-{thread_id[:16]}",
+            _keep_claim(thread_id, token, organization_id=organization_id),
+            name=f"cc-recover-keep-{thread_id[:16]}",
         )
     except RuntimeError:
         return
@@ -436,6 +501,7 @@ def _stop_keeper(thread_id: str, token: str | None) -> None:
 
 async def _dead_run_snapshot(
     thread_id: str, *, field: str = "runId", live_too: bool = False,
+    organization_id: str | None,
 ) -> tuple[str, str] | None:
     """``(owner, runId)`` of the run on *thread_id* while it is dead, else None.
 
@@ -449,8 +515,13 @@ async def _dead_run_snapshot(
     * *live_too*: read the run whatever its liveness, and let a Redis fault
       raise. A record that does not parse reads as an empty record. The
       owner is ``""`` when ``cc:runowner`` is gone.
+
+    *organization_id* is the caller's org, a required keyword (task 4348
+    slice 2b-2a). The holder and the record stay raw (design G).
     """
-    if not live_too and await run_liveness(thread_id) != "dead":
+    if not live_too and await run_liveness(
+        thread_id, organization_id=organization_id,
+    ) != "dead":
         return None
     try:
         r = await _client()
@@ -473,7 +544,9 @@ async def _dead_run_snapshot(
     return owner, str(record.get(field) or "")
 
 
-async def claim_dead_run(thread_id: str, *, owner: str | None = None) -> str | None:
+async def claim_dead_run(
+    thread_id: str, *, owner: str | None = None, organization_id: str | None,
+) -> str | None:
     """Claim the recovery of a DEAD run, and prove it is still the same run.
 
     Review of #797, race 1. "Is it dead?" and "take the claim" are two steps.
@@ -487,23 +560,28 @@ async def claim_dead_run(thread_id: str, *, owner: str | None = None) -> str | N
     Otherwise release the claim and answer None: the caller then takes the
     steer path. *owner*, when given, must be the dead run's owner (the sweep
     names the process it is sweeping). A winner's claim is kept alive by a
-    renewal task until it is released.
+    renewal task until it is released. *organization_id* is a required
+    keyword (task 4348 slice 2b-2a).
     """
-    before = await _dead_run_snapshot(thread_id)
+    org = organization_id
+    before = await _dead_run_snapshot(thread_id, organization_id=org)
     if before is None or (owner is not None and before[0] != owner):
         return None
-    token = await claim_recovery(thread_id)
+    token = await claim_recovery(thread_id, organization_id=org)
     if token is None:
         return None
-    if await _dead_run_snapshot(thread_id) != before:
-        await release_recovery(thread_id, token)
+    if await _dead_run_snapshot(thread_id, organization_id=org) != before:
+        await release_recovery(thread_id, token, organization_id=org)
         _log.info("run_liveness.recovery_moved_on", thread_id=thread_id[:12])
         return None
-    _start_keeper(thread_id, token)
+    _start_keeper(thread_id, token, organization_id=org)
     return token
 
 
-async def recovery_in_progress(thread_id: str) -> bool:
+async def recovery_in_progress(thread_id: str, *, organization_id: str | None) -> bool:
+    """True while a party holds the recovery claim of *thread_id*.
+    *organization_id* is a required keyword (task 4348 slice 2b-2a)."""
+    stream_relay._no_org(thread_id, organization_id, "recovery_in_progress")
     try:
         r = await _client()
         return bool(await r.exists(recover_key(thread_id)))
@@ -513,15 +591,19 @@ async def recovery_in_progress(thread_id: str) -> bool:
 
 async def wait_out_recovery(
     thread_id: str, *, timeout: float | None = None, poll: float = 0.2,
+    organization_id: str | None,
 ) -> None:
     """Wait while another party recovers this thread, at most the claim's TTL.
 
     The winner's new run releases the claim when it starts, so a waiter then
     routes INTO that run (a steer) instead of starting a second one.
+    *organization_id* is a required keyword (task 4348 slice 2b-2a).
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + (RECOVER_TTL_SECONDS if timeout is None else timeout)
-    while await recovery_in_progress(thread_id) and loop.time() < deadline:
+    while await recovery_in_progress(
+        thread_id, organization_id=organization_id,
+    ) and loop.time() < deadline:
         await asyncio.sleep(poll)
 
 
@@ -538,6 +620,7 @@ async def interrupt_run(
     *,
     reason: str = "restart",
     persist: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
+    organization_id: str | None,
 ) -> dict[str, Any]:
     """Close a dead run. The caller holds the thread's recovery claim.
 
@@ -548,6 +631,11 @@ async def interrupt_run(
        marked active, so no new run can start and reset the stream;
     3. the run is marked inactive, the org's live-run entry goes (#791), and
        the dead owner's record goes.
+
+    *organization_id* is the caller's org, a required keyword (task 4348
+    slice 2b-2a): the session's org, or the record's org for the sweep. The
+    calls below take the org of the dead run's record, and the caller's org
+    when the record has none. The keys do not move in this slice.
     """
     r = await _client()
     owner = None
@@ -561,18 +649,19 @@ async def interrupt_run(
                 parsed = json.loads(raw)
                 if isinstance(parsed, dict):
                     record = parsed
-    with contextlib.suppress(Exception):
-        actor = await stream_relay.get_run_actor(thread_id)
     # The org of the dead run, from its own process record (written by
     # ``start_detached`` from its server argument). The terminal event gives
     # back the run's unread steers under it (task 4348).
     run_org = str(record.get("org") or "") or None
+    key_org = run_org or organization_id
+    with contextlib.suppress(Exception):
+        actor = await stream_relay.get_run_actor(thread_id, organization_id=key_org)
     with contextlib.suppress(Exception):
         await stream_relay.push_event(thread_id, {
             "type": "CUSTOM",
             "name": INTERRUPTED_EVENT,
             "value": {"reason": reason, "at": _now_iso()},
-        })
+        }, organization_id=key_org)
         await stream_relay.push_event(thread_id, {
             "type": "RUN_FINISHED",
             "threadId": thread_id,
@@ -590,7 +679,7 @@ async def interrupt_run(
     if record.get("org"):
         await stream_relay.mark_stream_org(thread_id, str(record["org"]))
     with contextlib.suppress(Exception):
-        await stream_relay.mark_inactive(thread_id)
+        await stream_relay.mark_inactive(thread_id, organization_id=key_org)
     org = record.get("org")
     tokens = [str(t) for t in (record.get("tokens") or []) if t]
     if org and tokens:
@@ -603,6 +692,16 @@ async def interrupt_run(
         with contextlib.suppress(Exception):
             await r.hdel(instance_runs_key(owner), thread_id)
     return rec
+
+
+def _record_org(raw: Any) -> str | None:
+    """The ``"org"`` of one raw process record, or None."""
+    try:
+        record = json.loads(raw) if raw else {}
+    except (json.JSONDecodeError, TypeError):
+        return None
+    org = record.get("org") if isinstance(record, dict) else None
+    return str(org) if org else None
 
 
 async def sweep_dead_instances() -> list[dict[str, Any]]:
@@ -638,16 +737,22 @@ async def sweep_dead_instances() -> list[dict[str, Any]]:
                 active = await r.get(stream_relay._active_key(tid))
                 if owner != iid or active != "1":
                     continue  # it ended, or a new run took the thread
+                # Slice 2b-2a: the org of each run is the org of its own
+                # record. A record with no org (a build before 2b-1) logs
+                # ``stream_relay.no_org``, and its run still closes here.
+                run_org = _record_org(runs.get(tid))
                 # One run at a time, under the thread's claim. A request that
                 # recovers this thread right now holds it, so skip the run.
                 # The claim re-checks that the run is still this dead one.
-                token = await claim_dead_run(tid, owner=iid)
+                token = await claim_dead_run(tid, owner=iid, organization_id=run_org)
                 if token is None:
                     continue
                 try:
-                    closed.append(await interrupt_run(tid, persist=_persist_one))
+                    closed.append(await interrupt_run(
+                        tid, persist=_persist_one, organization_id=run_org,
+                    ))
                 finally:
-                    await release_recovery(tid, token)
+                    await release_recovery(tid, token, organization_id=run_org)
             await r.delete(instance_runs_key(iid))
             await r.srem(INSTANCES_KEY, iid)
         except Exception:

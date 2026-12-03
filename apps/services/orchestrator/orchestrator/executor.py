@@ -3300,7 +3300,9 @@ async def _push_sse_to_stream(thread_id: str, sse_line: str) -> None:
             pass
     try:
         from orchestrator.stream_relay import push_sse_event
-        await push_sse_event(thread_id, sse_line)
+        # Task 4348 slice 2b-2a: the org of the run on this frame, from the
+        # run boundary (R11). None logs ``stream_relay.no_org``.
+        await push_sse_event(thread_id, sse_line, organization_id=_current_run_org())
     except Exception:
         pass
 
@@ -3620,7 +3622,7 @@ async def wait_user_future(
                 if tid:
                     try:
                         from orchestrator.stream_relay import touch_active
-                        await touch_active(tid)
+                        await touch_active(tid, organization_id=_current_run_org())
                     except Exception:
                         pass
     finally:
@@ -8392,7 +8394,9 @@ async def run_agent_stream(
             with contextlib.suppress(Exception):
                 # The SAME run that run_detached just marked: keep the actor,
                 # source and floor it wrote (the #791 review P1).
-                await _relay_mark_active(thread_id, keep_run_facts=True)
+                await _relay_mark_active(
+                    thread_id, keep_run_facts=True, organization_id=organization_id,
+                )
         # The org's live-run index (/chat/active-sessions), for a run that no
         # run_detached wraps. Server-side org and member only, never the body.
         if _relay_register_live is not None and thread_id:
@@ -10949,7 +10953,7 @@ async def run_agent_stream(
                 pass
             if _relay_mark_inactive is not None:
                 try:
-                    await _relay_mark_inactive(thread_id)
+                    await _relay_mark_inactive(thread_id, organization_id=organization_id)
                 except Exception:
                     pass
             if _relay_unregister_live is not None and thread_id:

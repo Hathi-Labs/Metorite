@@ -2744,7 +2744,7 @@ async def list_pending_asks(
         return []
     from orchestrator.run_liveness import run_liveness  # noqa: PLC0415
 
-    liveness = await run_liveness(thread_id)
+    liveness = await run_liveness(thread_id, organization_id=org)
     out: list[dict] = []
     for row in rows:
         live = row.get("state") == "open" and liveness == "live"
@@ -2974,7 +2974,7 @@ async def list_active_sessions(
                 return None  # the badge poll: no stream read at all
             if row.get("state") != "running" or row["threadId"] not in by_tid:
                 return None
-            return await latest_step(row["threadId"])
+            return await latest_step(row["threadId"], organization_id=org)
 
         found = await asyncio.gather(*(_one(r) for r in rows), return_exceptions=True)
         for row, step in zip(rows, found, strict=True):
