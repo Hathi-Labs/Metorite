@@ -2365,8 +2365,15 @@ async def my_tasks_archive(item_id: str, restore: bool = False) -> str:
 
 # ── Calendar / timeboxing ─────────────────────────────────────────────────────
 
+def _next_quarter(now: datetime) -> datetime:
+    """*now*, rounded up to a quarter hour. Each zone is a whole number of
+    quarter hours from UTC, so the result is a quarter hour for the member too."""
+    return datetime.fromtimestamp(-(-now.timestamp() // 900) * 900, UTC)
+
+
 @_annotate_risk(idempotent=True, open_world=False)
-async def my_tasks_schedule(item_id: str, start: str, end: str = "") -> str:
+async def my_tasks_schedule(item_id: str, start: str, end: str = "",
+                            minutes: int = 0) -> str:
     """Timebox a task onto the calendar — set WHEN the user will do it. Your
     own block: two people assigned one task each block their own time.
     Reversible with my_tasks_unschedule.
@@ -2375,20 +2382,34 @@ async def my_tasks_schedule(item_id: str, start: str, end: str = "") -> str:
         item_id: The item's full UUID.
         start: ISO 8601 start datetime in the USER'S timezone (the persona gives
             the current local time + offset), e.g. 2026-07-18T14:00:00+05:30.
-        end: ISO 8601 end datetime; empty = start + 30 minutes.
+            "now" starts at the next quarter hour ("block the next hour").
+        end: ISO 8601 end datetime; empty = start + minutes.
+        minutes: The length of the block, 5 to 1440. 0 means 30. Not with end.
     """
     s = start.strip()
     if not s:
         return "A start time (ISO 8601) is required to schedule."
     e = end.strip()
-    if not e:
+    if minutes and e:
+        return "Give end or minutes, not both. I scheduled nothing."
+    if minutes and not 5 <= minutes <= 1440:
+        return "minutes must be from 5 to 1440. I scheduled nothing."
+    length = timedelta(minutes=minutes or 30)
+    when = ""
+    if s.lower() == "now":
+        first = _next_quarter(datetime.now(UTC))
+        s = first.isoformat()
+        if not e:
+            e = (first + length).isoformat()
+        when = f" {s} to {e} (UTC)"
+    elif not e:
         try:
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-            e = (dt + timedelta(minutes=30)).isoformat()
+            e = (dt + length).isoformat()
         except ValueError:
             return f"Couldn't parse start '{start}'. Use ISO 8601."
     await _patch_personal(item_id, {"scheduled_start": s, "scheduled_end": e})
-    return f"Scheduled → {await _show(await _my_task(item_id))}"
+    return f"Scheduled{when} → {await _show(await _my_task(item_id))}"
 
 
 @_annotate_risk(idempotent=True, open_world=False)

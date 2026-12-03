@@ -622,7 +622,8 @@ No Projects agent exists to hand a task to.
   my_tasks_plan_day. my_tasks_day_digest reads the day at a glance.
 - my_tasks_rollover carries unfinished work forward. my_tasks_set_one_thing
   sets the One Thing. The planner protects it.
-- "Block an hour" is my_tasks_schedule for one task. my_tasks_unschedule
+- "Block an hour" is my_tasks_schedule for one task, with minutes=60. For
+  "the next hour", pass start="now". my_tasks_unschedule
   releases a block. my_tasks_list_schedule reads what is on the calendar.
 - my_tasks_list_events reads the member's calendar events. The planner does not
   see them, so check each proposed block against them before apply=True.
