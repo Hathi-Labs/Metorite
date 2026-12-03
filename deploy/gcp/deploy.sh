@@ -13,11 +13,13 @@
 #   4. the Python env (uv sync), as acb,
 #   5. the databases (db_init.sh), as acb,
 #   6. the two Next.js builds, as acb, when the commit changed,
-#   7. the services, in order, each waited for,
+#   7. the services, in order, each waited for. The MCP edge comes right
+#      after the gateway, and it runs dark (AROH-7b, task 4927),
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
 #   9. the evidence: the SHA and each public URL with its HTTP code
-#      (AROH-DEPLOYED), then the database read (AROH-PROBE).
+#      (AROH-DEPLOYED), the edge (AROH-EDGE), then the database read
+#      (AROH-PROBE).
 #
 # Fence: tests/unit/test_gcp_deploy.py.
 # ════════════════════════════════════════════════════════════════════════════
@@ -135,6 +137,24 @@ systemctl restart acb-customer-console.service
 wait_ready acb-customer-console http://127.0.0.1:8090/health 90
 systemctl restart acb-gateway.service
 wait_ready acb-gateway http://127.0.0.1:8080/health 120
+# The MCP edge (AROH-7b, task 4927). It restarts right after the gateway, as
+# in scripts/vps_apply.sh, because the gateway checks the stamp that the edge
+# signs. Its env file sets no AGENT_ACCESS_ENABLED, so it is DARK: every
+# route answers 404, and wait_up counts a 404 as up. The edge runs as a
+# DynamicUser with ProtectHome=yes, so two checks come first:
+# - the venv must use a Python outside /home. A Python that uv put under
+#   /home/acb cannot start under that sandbox.
+# - the GCP drop-in must close the metadata server to it
+#   (units/acb-agent-edge.service.d/60-aroh-no-metadata.conf).
+edge_py="$(readlink -f "$APP/.venv/bin/python")"
+case "$edge_py" in
+  /home/*|"") fail "the venv Python is '${edge_py:-none}'. acb-agent-edge has ProtectHome=yes and cannot run it." ;;
+esac
+edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"
+[[ "$edge_deny" == *169.254.169.254/32* ]] || fail "acb-agent-edge does not deny the metadata server. Run bootstrap.sh."
+systemctl restart acb-agent-edge.service
+wait_up acb-agent-edge http://127.0.0.1:8091/.well-known/oauth-authorization-server 60
+systemctl is-active --quiet acb-agent-edge.service || fail "acb-agent-edge answered, but it is not active"
 systemctl restart acb-workbench.service
 wait_up acb-workbench http://127.0.0.1:3001/ 90
 if [ "$(cat "$AROH_RUN/acb-workbench.code")" = 503 ]; then
@@ -202,18 +222,24 @@ fi
 # Each public host, through Caddy on this VM, so the line proves the TLS
 # setup and the routes. --resolve keeps the check on this VM.
 say "9. Evidence"
+# The MCP host is not in stack.conf. It has the base host of the app host.
+MCP_URL="https://mcp.${APP_URL#https://app.}"
 codes=""
 insecure=()
 # A certificate that Caddy signed itself (aroh-tls=internal) is not in the
 # trust store. Only then does the check skip the certificate test.
 [ "$(tls_mode)" = internal ] && insecure=(-k)
-for u in "$APP_URL/" "$OPERATOR_URL/" "$API_URL/health"; do
+for u in "$APP_URL/" "$OPERATOR_URL/" "$API_URL/health" "$MCP_URL/.well-known/oauth-authorization-server"; do
   h="${u#https://}"; h="${h%%/*}"
   c="$(curl -s "${insecure[@]}" -o /dev/null -w '%{http_code}' -m 20 --resolve "$h:443:127.0.0.1" "$u" || true)"
   codes="$codes $u=$c"
 done
 gw_version="$(curl -fsS -m 5 http://127.0.0.1:8080/version 2>/dev/null | tr -d '\n' | cut -c1-200 || true)"
 printf '\nAROH-DEPLOYED sha=%s%s\n' "$sha" "$codes"
+# AROH-EDGE: the edge on loopback. http=404 is the dark edge. The owner act
+# that turns agent access on makes it 200.
+printf 'AROH-EDGE state=%s http=%s\n' "$(systemctl is-active acb-agent-edge.service || true)" \
+  "$(cat "$AROH_RUN/acb-agent-edge.code" 2>/dev/null || echo none)"
 
 # AROH-PROBE: the database as the deploy left it, read as acb over the private
 # address. ssl is this session's own TLS state (pg_stat_ssl). organization has

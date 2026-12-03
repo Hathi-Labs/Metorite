@@ -9,7 +9,10 @@
 #   app.{{BASE}}       the workbench, 127.0.0.1:3001
 #   api.{{BASE}}       the gateway, 127.0.0.1:8080
 #   operator.{{BASE}}  the operator console, 127.0.0.1:3002
-# No marketing site and no MCP edge on this box.
+#   mcp.{{BASE}}       the MCP edge for outside agents, 127.0.0.1:8091
+# No marketing site on this box. The MCP edge is DARK (AROH-7b, task 4927):
+# its env file sets no AGENT_ACCESS_ENABLED, so every route answers 404. The
+# site is here so that Caddy gets the certificate of the host now.
 #
 # 🔴 The api host strips the same identity headers as production (WS-55
 # EA-10b, gate (a)). A request from the internet must not name a member or an
@@ -57,6 +60,22 @@ app.{{BASE}} {
 		file_server {
 			status 503
 		}
+	}
+}
+
+# --- The MCP edge for outside agents (AROH-7b, task 4927) ---
+# As the MCP host of deploy/hostinger/caddy/Caddyfile (WS-55 EA-10b).
+# 6MiB is 6291456 bytes, the edge's own cap of one upload_task_image call
+# (agent_edge.mcp.MAX_UPLOAD_BODY_BYTES). Every other call keeps the edge's
+# cap of 1 MiB.
+mcp.{{BASE}} {
+	{{TLS}}
+	request_body {
+		max_size 6MiB
+	}
+	reverse_proxy 127.0.0.1:8091 {
+		lb_try_duration 30s
+		lb_try_interval 250ms
 	}
 }
 

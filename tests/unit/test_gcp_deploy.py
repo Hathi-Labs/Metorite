@@ -83,6 +83,7 @@ def test_templates_exist():
         "customer_console.env.template",
         "workbench.env.local.template",
         "operator_console.env.local.template",
+        "agent_edge.env.template",
     }
 
 
@@ -914,3 +915,109 @@ def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf:
     assert "other-project" not in r.stdout
     if conf == "gcp.conf":
         assert "aroh-seed" not in r.stdout
+
+
+# ── AROH-7b (task 4927): the MCP edge, dark, behind mcp.<base> ───────────────
+# external_agent_access.md §15.3 pins the env file of the edge. The edge here
+# runs DARK: no file of deploy/gcp sets AGENT_ACCESS_ENABLED.
+
+EDGE_ENV = ENV / "agent_edge.env.template"
+EDGE_ALLOWED = {
+    "DATABASE_URL", "PGSSLROOTCERT", "DB_POOL_SIZE", "DB_MAX_OVERFLOW",
+    "AGENT_ISSUER", "AGENT_RESOURCE", "AGENT_AUTHORIZE_URL", "APP_PUBLIC_URL", "BRAND",
+}
+EDGE_FORBIDDEN = {
+    "AGENT_ACCESS_ENABLED", "AGENT_EDGE_SIGNING_KEY", "AGENT_EDGE_SIGNING_KEY_PREVIOUS",
+    "GATEWAY_INTERNAL_TOKEN", "LITELLM_MASTER_KEY", "ACB_MASTER_KEY", "GATEWAY_SESSION_SECRET",
+    "PGPASSWORD", "AGENT_ACCESS_WRITES_ENABLED", "DB_SYNC_POOL_SIZE", "DB_SYNC_MAX_OVERFLOW",
+}
+
+
+def test_the_edge_env_holds_only_its_names():
+    names = _names(_read(EDGE_ENV), commented=False)
+    assert set(names) == EDGE_ALLOWED
+    # Not even a commented line names a forbidden setting with a value.
+    every = _names(_read(EDGE_ENV), commented=True)
+    assert not EDGE_FORBIDDEN & set(every)
+    assert not any(n.endswith("_API_KEY") for n in every), "no provider key in the edge env"
+    # Only the DSN reads a secret, and it is the one of the gateway.
+    body = "\n".join(ln for ln in _read(EDGE_ENV).splitlines() if not ln.lstrip().startswith("#"))
+    secrets = {arg for kind, arg in PLACEHOLDER.findall(body) if kind.startswith("secret")}
+    assert secrets == {"db-app-password"}
+
+
+def test_the_edge_uses_the_gateway_dsn_and_one_connection():
+    edge = _names(_read(EDGE_ENV), commented=False)
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert edge["DATABASE_URL"] == app["DATABASE_URL"]
+    assert edge["PGSSLROOTCERT"] == app["PGSSLROOTCERT"] == "/etc/aroh/sql-server-ca.pem"
+    assert (edge["DB_POOL_SIZE"], edge["DB_MAX_OVERFLOW"]) == ("1", "0")
+
+
+def test_the_edge_names_the_mcp_host_of_this_stack():
+    edge = _names(_read(EDGE_ENV), commented=False)
+    assert edge["AGENT_ISSUER"] == "{{var:MCP_URL}}"
+    assert edge["AGENT_RESOURCE"] == "{{var:MCP_URL}}/mcp"
+    assert edge["AGENT_AUTHORIZE_URL"] == "{{var:APP_URL}}/connect/authorize"
+    assert edge["APP_PUBLIC_URL"] == "{{var:APP_URL}}"
+    render = _read(GCP / "render_env.sh")
+    assert '[MCP_URL]="https://mcp.$base"' in render
+    assert 'render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"' in render
+    # The unit reads the file that the render writes.
+    unit = _read(HOSTINGER / "acb-agent-edge.service")
+    assert "EnvironmentFile=/opt/acb/app/apps/services/agent_edge/.env" in unit
+
+
+def test_no_deploy_gcp_file_turns_agent_access_on():
+    for p in sorted(GCP.rglob("*")):
+        if p.is_file() and p.suffix != ".md":
+            assert not re.search(r"^\s*AGENT_ACCESS_ENABLED=", _read(p), flags=re.M), p.name
+
+
+def test_caddy_serves_the_mcp_host_to_the_edge():
+    text = _read(GCP / "caddy" / "Caddyfile.template")
+    block = re.search(r"^mcp\.\{\{BASE\}\} \{\n(.*?)\n\}\n", text, flags=re.S | re.M)
+    assert block, "no mcp.{{BASE}} site"
+    body = block.group(1)
+    assert "{{TLS}}" in body
+    assert re.search(r"request_body \{\s*max_size 6MiB\s*\}", body)
+    assert "reverse_proxy 127.0.0.1:8091 {" in body
+    assert "lb_try_duration 30s" in body and "lb_try_interval 250ms" in body
+    # The same cap as production.
+    prod = _read(HOSTINGER / "caddy" / "Caddyfile")
+    assert re.search(r"mcp\.metorite\.com \{\s*request_body \{\s*max_size 6MiB", prod)
+
+
+def test_bootstrap_installs_the_edge_and_its_sandbox():
+    boot = _read(GCP / "bootstrap.sh")
+    units = re.search(r"UNITS=\(([^)]*)\)", boot)
+    assert units and "acb-agent-edge.service" in units.group(1).split()
+    assert (HOSTINGER / "acb-agent-edge.service.d" / "50-hardening.conf").is_file()
+    assert 'for c in "$HOSTINGER_DIR/$u.d"/*.conf "$GCP_DIR/units/$u.d"/*.conf; do' in boot
+    dropin = _read(GCP / "units" / "acb-agent-edge.service.d" / "60-aroh-no-metadata.conf")
+    assert "IPAddressDeny=169.254.169.254/32 fd20:ce::254/128" in dropin
+    # The guard of acb does not cover a DynamicUser.
+    assert "DynamicUser=yes" in _read(HOSTINGER / "acb-agent-edge.service")
+
+
+def test_deploy_restarts_the_edge_after_the_gateway_and_waits():
+    deploy = _read(GCP / "deploy.sh")
+    gw = deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health")
+    restart = deploy.index("systemctl restart acb-agent-edge.service")
+    wait = deploy.index("wait_up acb-agent-edge http://127.0.0.1:8091/.well-known/oauth-authorization-server")
+    workbench = deploy.index("systemctl restart acb-workbench.service")
+    assert gw < restart < wait < workbench
+    # The checks come before the restart.
+    assert deploy.index('edge_py="$(readlink -f "$APP/.venv/bin/python")"') < restart
+    assert deploy.index("systemctl show -p IPAddressDeny --value acb-agent-edge.service") < restart
+    # wait_up counts a 404 as up: the dark edge answers 404 on every route.
+    wait_up = deploy[deploy.index("wait_up() {"):deploy.index("# ── 1.")]
+    assert "[234][0-9][0-9]" in wait_up
+
+
+def test_deploy_prints_the_edge_evidence():
+    deploy = _read(GCP / "deploy.sh")
+    assert "printf 'AROH-EDGE state=%s http=%s\\n'" in deploy
+    assert 'MCP_URL="https://mcp.${APP_URL#https://app.}"' in deploy
+    loop = next(ln for ln in deploy.splitlines() if ln.startswith('for u in "$APP_URL/"'))
+    assert '"$MCP_URL/.well-known/oauth-authorization-server"' in loop

@@ -18,7 +18,8 @@
 #   6. The user acb (no sudo, no docker group) and uv for acb.
 #   7. The metadata guard: acb cannot reach 169.254.169.254, so an agent
 #      child of the gateway cannot take the VM's Google token.
-#   8. The systemd units: the Hostinger files, then the GCP drop-ins.
+#   8. The systemd units: the Hostinger files, then the GCP drop-ins. The
+#      MCP edge is one of them, and it runs dark (AROH-7b, task 4927).
 #   9. Caddy, from deploy/gcp/caddy/Caddyfile.template.
 #
 # Fence: tests/unit/test_gcp_deploy.py.
@@ -141,8 +142,12 @@ note "acb gets no answer from 169.254.169.254. OK."
 # ── 8. The units ────────────────────────────────────────────────────────────
 # The Hostinger files, unchanged, then the GCP drop-ins (60-aroh-*.conf). A
 # drop-in sorts after the Hostinger 40-* and 50-* files, so it wins.
+# acb-agent-edge gets its Hostinger sandbox (50-hardening.conf) and a GCP
+# drop-in that closes the metadata server to it. Its env file sets no
+# AGENT_ACCESS_ENABLED, so every route answers 404 (render_env.sh).
 say "8. The systemd units"
-UNITS=(acb.service acb-customer-console.service acb-gateway.service acb-workbench.service acb-operator-console.service)
+UNITS=(acb.service acb-customer-console.service acb-gateway.service acb-workbench.service acb-operator-console.service
+       acb-agent-edge.service)
 for u in "${UNITS[@]}"; do
   install -m 0644 "$HOSTINGER_DIR/$u" "/etc/systemd/system/$u"
   install -d -m 0755 "/etc/systemd/system/$u.d"
@@ -169,7 +174,7 @@ if ! cmp -s "$tmp" /etc/caddy/Caddyfile; then
   # `admin off` means no reload, so Caddy restarts (deploy/hostinger/caddy/Caddyfile).
   systemctl enable caddy >/dev/null 2>&1
   systemctl restart caddy
-  note "Caddyfile installed for app.$base, api.$base and operator.$base (tls: $tls)"
+  note "Caddyfile installed for app.$base, api.$base, operator.$base and mcp.$base (tls: $tls)"
 else
   systemctl enable --now caddy >/dev/null 2>&1
   note "Caddyfile unchanged"
