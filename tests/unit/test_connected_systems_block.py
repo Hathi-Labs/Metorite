@@ -325,6 +325,16 @@ async def test_a_failed_read_gives_no_model_and_does_not_raise(monkeypatch) -> N
     assert await _tool_injection._mcp_models("org-a", [_stored("ok")], ["ok"]) == {}
 
 
+async def test_a_failed_read_does_not_end_the_reads_after_it(monkeypatch) -> None:
+    seen = _models_world(
+        monkeypatch, models={"id-one": False, "id-bad": RuntimeError("x"), "id-two": False}
+    )
+    rows = [_stored("one"), _stored("bad"), _stored("two")]
+    out = await _tool_injection._mcp_models("org-a", rows, ["one", "bad", "two"])
+    assert out == {"one": _BODY, "two": _BODY}
+    assert seen["reads"] == ["id-one", "id-bad", "id-two"]
+
+
 async def test_a_slow_read_gives_no_model(monkeypatch) -> None:
     import asyncio
 

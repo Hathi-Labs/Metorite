@@ -7658,7 +7658,8 @@ async def _mcp_models(org: str, servers: list[Any], attached: Any) -> dict[str, 
     (else no block shows) and on ``CONNECTION_MODEL_ORGS``. A model of an
     untrusted origin gives nothing, as in SEM-15a (SEM-17 owns that case).
     The session is ``tenant_session(org)`` with the server-stamped org of the
-    run. A fault or a slow read gives no model and never blocks the run."""
+    run. A read that fails gives no model for its server only. A slow read ends
+    all the reads at the limit. Neither one blocks the run."""
     from orchestrator import _maf_mcp
 
     names = {str(n) for n in (attached or [])}
@@ -7674,12 +7675,18 @@ async def _mcp_models(org: str, servers: list[Any], attached: Any) -> dict[str, 
             return {}
         async with asyncio.timeout(_MCP_MODELS_S), tenant_session(org) as db:
             for row in rows:
-                # A savepoint: a failed read must not end the other reads.
-                async with db.begin_nested():
-                    model = await semantic_model.read_approved(db, row.connection_id)
+                # A savepoint and a catch for each row: a failed read must not
+                # end the other reads. The time limit cancels, so it passes
+                # this catch.
+                try:
+                    async with db.begin_nested():
+                        model = await semantic_model.read_approved(db, row.connection_id)
+                except Exception as exc:  # the class only: a DB message can echo a value
+                    _log.warning("mcp.models_unavailable", error=type(exc).__name__)
+                    continue
                 if model is not None and model.untrusted_origin is False:
                     found[str(row.name)] = model.body
-    except Exception as exc:  # the class only: a DB message can echo a value
+    except Exception as exc:  # the class only, as above
         _log.warning("mcp.models_unavailable", error=type(exc).__name__)
     return found
 
