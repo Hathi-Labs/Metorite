@@ -1,0 +1,13 @@
+{
+ "recorded": "2026-12-03",
+ "how": "By construction, not by a run: no table holds a copy of a connection row, a Books node holds no name, and the connections source has no search.",
+ "set_sha256": "2c80ada6c511696e93d4fe3bb0e27ad053357df88a59b93ab4fc68c5aa14bfbb",
+ "score": {
+  "questions": 30,
+  "hits": 0,
+  "recall_at_5": 0.0,
+  "name_recall_at_5": 0.0,
+  "names_resolved": 0,
+  "names": 10
+ }
+}
