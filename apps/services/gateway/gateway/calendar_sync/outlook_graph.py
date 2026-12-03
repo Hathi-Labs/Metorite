@@ -22,6 +22,7 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common.brand import current_brand
+from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
 from gateway.calendar_sync.provider import RemoteEvent, OutEvent, clean_title
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
@@ -211,6 +212,24 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
     location = loc.get("displayName") if isinstance(loc, Mapping) else None
     preview = ev.get("bodyPreview")
     master = ev.get("seriesMasterId")
+    master = master if isinstance(master, str) and master else None
+    instance = master is not None or ev.get("type") in ("occurrence", "exception")
+    # CE-17. ``originalStart`` is the start before any move, always UTC. Graph
+    # sends it for an occurrence and an exception only.
+    original_start: datetime | None = None
+    original_start_date: date | None = None
+    first = _parse_updated(ev.get("originalStart")) if instance else None
+    if first is not None:
+        if start_date is not None:
+            original_start_date = _all_day_date(first, _zone(ev.get("originalStartTimeZone")))
+        else:
+            original_start = first
+    recurrence_id = (recurrence_id_date(original_start_date)
+                     or recurrence_id_timed(original_start))
+    # An instance with no series and no original start could pass for a single
+    # event, so it takes part in no match.
+    ical_uid = (None if instance and master is None and recurrence_id is None
+                else norm_uid(ev.get("iCalUId")))
     return RemoteEvent(
         updated=_parse_updated(ev.get("lastModifiedDateTime")),
         external_id=ext_id,
@@ -225,9 +244,11 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
         location=location.strip() or None if isinstance(location, str) else None,
         notes=preview.strip() or None if isinstance(preview, str) else None,
         conference_url=_conference_url(ev),
-        external_series_id=master if isinstance(master, str) and master else None,
-        original_start=None,
-        original_start_date=None,
+        external_series_id=master,
+        original_start=original_start,
+        original_start_date=original_start_date,
+        ical_uid=ical_uid,
+        recurrence_id=recurrence_id,
         etag=ev.get("@odata.etag") if isinstance(ev.get("@odata.etag"), str) else None,
         url=ev.get("webLink") if isinstance(ev.get("webLink"), str) else None,
     )

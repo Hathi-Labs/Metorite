@@ -15,6 +15,11 @@ each instance of a series with its own id. An instance whose master id is the
 ``external_id`` of a ``metorite`` row on the same connection comes from a
 series that Metorite wrote out, so it is skipped.
 
+**The identity (CE-17).** Each row keeps the iCalendar UID and, for an
+instance, its original start (``acb_common.ical``). The writer stores them with
+no flag, because they change nothing that a member sees, and a row left empty
+would miss the match at the flip.
+
 The title is cut to 200 characters and an untitled event gets a title
 (``provider.clean_title``), so the CHECK of 331 never fails the batch.
 """
@@ -27,6 +32,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from gateway.calendar_sync.flags import invites_allowed
 from gateway.calendar_sync.provider import RemoteEvent, SyncResult, clean_title
 from gateway.connections import store
 
@@ -37,26 +43,63 @@ _KEEP = ", ".join(
     f"{c} = CASE WHEN calendar_entries.kind = 'external' "
     f"THEN EXCLUDED.{c} ELSE calendar_entries.{c} END" for c in _COLS)
 
+#: CE-17. The identity of the event across sources. A copy of a provider event
+#: takes the new value, and a Metorite row keeps its own. A null never clears a
+#: stored value.
+_IDENTITY = ("ical_uid", "recurrence_id")
+_KEEP_IDENTITY = ", ".join(
+    f"{c} = CASE WHEN calendar_entries.kind = 'external' "
+    f"THEN COALESCE(EXCLUDED.{c}, calendar_entries.{c}) "
+    f"ELSE COALESCE(calendar_entries.{c}, EXCLUDED.{c}) END" for c in _IDENTITY)
+#: A copy that was read before CE-17 has an unchanged etag and no UID. It is
+#: written again, once, so the match can see it.
+_NEW_IDENTITY = " OR ".join(
+    f"(EXCLUDED.{c} IS NOT NULL AND calendar_entries.{c} IS DISTINCT FROM EXCLUDED.{c})"
+    for c in _IDENTITY)
+
 _UPSERT_SQL = (
     "INSERT INTO calendar_entries (organization_id, owner_email, kind, title, "
     "notes, location, starts_at, ends_at, start_date, end_date, tz, status, "
     "busy, conference_url, source, connection_id, external_id, etag, "
-    "external_url, external_series_id, original_start, original_start_date) "
+    "external_url, external_series_id, original_start, original_start_date, "
+    "ical_uid, recurrence_id) "
     "VALUES (CAST(:org AS uuid), :owner, 'external', :title, :notes, :location, "
     ":starts_at, :ends_at, :start_date, :end_date, :tz, :status, :busy, "
     ":conference_url, :source, CAST(:conn AS uuid), :external_id, :etag, :url, "
-    ":series, :original_start, :original_start_date) "
+    ":series, :original_start, :original_start_date, :ical_uid, :recurrence_id) "
     "ON CONFLICT (organization_id, connection_id, external_id) "
     "WHERE connection_id IS NOT NULL AND external_id IS NOT NULL DO UPDATE SET "
-    f"{_KEEP}, etag = EXCLUDED.etag, external_url = EXCLUDED.external_url, "
+    f"{_KEEP}, {_KEEP_IDENTITY}, etag = EXCLUDED.etag, external_url = EXCLUDED.external_url, "
     "updated_at = now() "
     "WHERE EXCLUDED.etag IS NULL OR calendar_entries.etag IS DISTINCT FROM EXCLUDED.etag "
+    f"OR (calendar_entries.kind = 'external' AND ({_NEW_IDENTITY})) "
     "RETURNING id, kind, (xmax = 0) AS inserted")
 
 _DELETE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND connection_id = CAST(:conn AS uuid) AND kind = 'external' "
-    "AND external_id = :external_id")
+    "AND external_id = :external_id "
+    "RETURNING owner_email, ical_uid, recurrence_id, external_series_id")
+
+#: CE-17, behind ``CALENDAR_INVITES_ORGS``. The provider deleted an event, so
+#: the mailed invite of the same event must not come back as a live one. It
+#: runs only when no other synced copy of the event is left, and after the whole
+#: read, so a series that is written again keeps its invite. A disconnect and
+#: the prune of a full read run no such statement. Two arms: a series invite
+#: ends when no copy with its UID is left. Any other invite ends with the last
+#: copy of its own instance. ``:one`` is False when the deleted copy was an
+#: instance with no known original start, which names no one invite.
+_SERIES_INVITE = "i.recurrence IS NOT NULL AND i.recurrence_id IS NULL"
+_CANCEL_INVITE_SQL = (
+    "UPDATE calendar_entries i SET status = 'cancelled', updated_at = now() "
+    "WHERE i.organization_id = CAST(:org AS uuid) AND i.owner_email = :owner "
+    "AND i.kind = 'invite' AND i.ical_uid = :uid AND i.status <> 'cancelled' "
+    f"AND (({_SERIES_INVITE}) OR (CAST(:one AS boolean) "
+    "AND i.recurrence_id IS NOT DISTINCT FROM CAST(:rid AS text))) "
+    "AND NOT EXISTS (SELECT 1 FROM calendar_entries s "
+    "WHERE s.organization_id = i.organization_id AND s.owner_email = i.owner_email "
+    "AND s.ical_uid = i.ical_uid AND s.connection_id IS NOT NULL "
+    f"AND (({_SERIES_INVITE}) OR s.recurrence_id IS NOT DISTINCT FROM i.recurrence_id))")
 
 _PRUNE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
@@ -97,10 +140,13 @@ async def apply_changes(
         own_masters = {r.external_id for r in rows}
     added = updated = removed = skipped = 0
     seen: list[str] = []
+    deleted: list[Any] = []
     for ev in result.changes:
         if ev.deleted:
-            removed += (await db.execute(text(_DELETE_SQL), {
-                "org": org, "conn": conn.id, "external_id": ev.external_id})).rowcount or 0
+            gone = (await db.execute(text(_DELETE_SQL), {
+                "org": org, "conn": conn.id, "external_id": ev.external_id})).fetchall()
+            removed += len(gone)
+            deleted.extend(gone)
             continue
         if ev.external_series_id and ev.external_series_id in own_masters:
             skipped += 1
@@ -116,6 +162,7 @@ async def apply_changes(
             "etag": ev.etag, "url": ev.url, "series": ev.external_series_id,
             "original_start": ev.original_start,
             "original_start_date": ev.original_start_date,
+            "ical_uid": ev.ical_uid, "recurrence_id": ev.recurrence_id,
         })).first()
         if row is None:
             continue  # same etag: nothing to do
@@ -129,4 +176,10 @@ async def apply_changes(
     if result.full:
         removed += (await db.execute(text(_PRUNE_SQL), {
             "org": org, "conn": conn.id, "seen": seen})).rowcount or 0
+    for old in deleted if invites_allowed(org) else ():
+        if old.ical_uid:
+            await db.execute(text(_CANCEL_INVITE_SQL), {
+                "org": org, "owner": old.owner_email, "uid": old.ical_uid,
+                "rid": old.recurrence_id,
+                "one": bool(old.recurrence_id) or not old.external_series_id})
     return WriteStats(added, updated, removed, skipped)

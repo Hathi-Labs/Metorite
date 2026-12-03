@@ -759,6 +759,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # CALENDAR_SYNC_WRITE are the switches, and CALENDAR_SYNC_MEMBERS narrows
     # them. A tenant that set one could start the sync for every org.
     "CALENDAR_SYNC_",
+    # WS-CAL CE-16, CE-17: invites from a connected inbox. A tenant that set
+    # it could start the invite read for every org.
+    "CALENDAR_INVITES_ORGS",
     # WS-BRIEF BR-1a: the shared job queue. JOB_QUEUE is the switch of the job
     # worker, so a tenant that set it could start the worker for every org.
     "JOB_QUEUE",
