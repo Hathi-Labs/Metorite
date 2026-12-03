@@ -817,7 +817,11 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   const tree: WholeTree = wholeTree(model, treeOptions(options));
   // AMR-20: with no machine level, each card column stands one level left.
   // AMR-24: the gap between the orchestrators and the agents holds the lanes of the dispatch lines.
-  // It grows with their number, so each line keeps a lane of LANE_PX and the lines never bundle.
+  // It grows with their number, so each line gets a lane of LANE_PX, up to GAP_LANES_MAX lines.
+  // Past 30 lines the lane pitch shrinks to the router floor of 3px, and buses bundle.
+  // `dispatches` counts every dispatch line of the whole map, not the lines of one corridor.
+  // So a map with many orchestrators widens the gap more than one corridor needs.
+  // Example: bigFleet(120) gets a gap 198px wider, and the canvas grows from 1254 to 1452px.
   // Every column right of the gap moves by the same step, so the other gaps stay.
   const base = treeColumns(tree.byMachine);
   const dispatches = tree.sessions.reduce((sum, s) => sum + s.dispatchers.length, 0);
@@ -1298,6 +1302,9 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   const byId = new Map(nodes.map((n) => [n.id, n]));
   for (const edge of edges) edge.side = byId.get(edge.to)!.x <= byId.get(edge.from)!.x;
   routeCards(graph, u);
+  // Cost: the second try and `runsNear` make layout 2x to 3.5x slower than the parent on very large open maps.
+  // bigFleet(500,2): 356 to 1247 ms with the machine level off, 1540 to 3155 ms with it on. 250 agents: 111 to 473 ms.
+  // 60 to 120 agents stay under 240 ms. The layout runs in a useMemo keyed on the options, including `find`.
   // AMR-24: lines of a row or a ring that loop left take the gap left of the orchestrator. When two of them still share a lane, the map tries again with that gap wide.
   if (!wide && !tree.byMachine) {
     const faults = laneFaults(graph, u);
@@ -1435,7 +1442,11 @@ function routeCards(graph: Graph, u: number): void {
         slots.sort((a, b) => mean(a) - mean(b));
       }
       // AMR-24: a side holds at most one slot for each 3px, so no two stubs lie closer than that. The lines that
-      // leave beyond that share a slot with their neighbour, and leave as one bus (the lanes part them again).
+      // leave beyond that share a slot with their neighbour, and leave as one bus.
+      // Known limit: bus siblings lie on top of each other for most of their route.
+      // They part only about 90px before the heads, because `groupOf` returns `l.bus`,
+      // and `routeLevel` skips the runs of its own group. A bus can mix two kinds of line.
+      // This holds past about 29 out-lines from one card side.
       const cap = Math.max(1, Math.floor((0.9 * along) / 3));
       if (slots.length > cap) {
         const outs = slots.filter((g) => g.every((p) => p.out));
@@ -1464,7 +1475,9 @@ function routeCards(graph: Graph, u: number): void {
         }
       });
     }
-    // AMR-24: two ends on the left or right side of two cards can stand less than 3px apart in y, when the
+    // AMR-24: the nudge also moves some clean small maps by 4px (chains, swarms, hierarchies, with the machine
+    // level off). It is not a pure no-op on a map with no fault.
+    // Two ends on the left or right side of two cards can stand less than 3px apart in y, when the
     // cards stand level. Their last runs then lie side by side with no route to part them. Move one end by 4px.
     {
       type Port = { card: GraphNode; side: Side; at: Pt; ends: Array<{ line: Line; start: boolean }> };

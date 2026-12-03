@@ -119,6 +119,8 @@ function crosses(s: Seg, n: { x: number; y: number; w: number; h: number }): boo
 const sameGroup = (p: GraphEdge, q: GraphEdge): boolean => {
   if (p.kind === "tree" && q.kind === "tree" && p.from === q.from) return true;
   // Lines that leave one card from one point are one bus: a card side holds one slot for each 3px.
+  // This exemption is why the 31, 40 and 60-star cases pass. Bus siblings do overlap until the fork.
+  // The real guarantee holds up to the slot cap, about 29 out-lines for each card side.
   const a = p.route!.points[0];
   const b = q.route!.points[0];
   if (p.from === q.from && Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01) return true;
