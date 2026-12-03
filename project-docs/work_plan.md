@@ -221,7 +221,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-FIND | **Find anything**: one search engine with near names, related records, past chats and an honest zero, as the chat's find tools (owner ask, 2026-11-14) | 🟢 active · M1 | `specs/find_engine.md` · `specs/knowledge_base.md` §20 | Metorite: epic 3232 (AI Chat Interface), FIND-0 = task 3233, rung 1 demo = task 3234 · in flight: KR-ZERO (2974), HRD-18a (2997) · next FIND-1, HRD-4 (2983), FIND-2, then HRD-18b (3226) and FIND-3 · D-FIND-1 to D-FIND-8 wait for the owner |
 | WS-CSY | **Connected systems in chat**: the chat knows what each connected MCP server holds, keeps it in reach beside mail, and reads it with no card (owner ask, 2026-11-15) | 🟢 active · M1 | `specs/chat_connected_systems.md` · `specs/agent_architecture.md` §12.2 WS-8c | Metorite: epic 3390 (AI Chat Interface), CSY-0 = task 3391, rung 0 = task 3399 (owner act), rung 1 demo = task 3396 · built: CSY-1, CSY-2, CSY-3 (scripted eval), CSY-5, CSY-6, CSY-7 (description), CSY-8, CSY-10 · CSY-4 (3403) built dark behind `MCP_MAIL_PRECEDENCE_ORGS`, an owner-only flag · next demo 3396 and CSY-9 (3409) · the owner said yes to D-CSY-2 on 2026-11-20, and D-CSY-4 is open |
 | WS-TOF | **Tools on the fly**: the chat saves, finds, repairs and shares chains of existing actions, and a tool failure becomes one task (D224, D225) | 🟢 active · M1 | `specs/agent_sandbox.md` §0b · `specs/tool_failure_log.md` (ACTIVE 2026-11-18) | Metorite: epic 3393 (AI Chat Interface), TOF-2a = task 3416, rung 2 demo = task 3417 · TOF-Q1 to TOF-Q4 answered 2026-11-18 · next TOF-2b to TOF-2e |
-| WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · SEM-14 waits for D-CSY-1 |
+| WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · rung 3 order (task 4964): SEM-14 and SEM-15 first, then SEM-VM, then the rows of §15.9 and §16.2 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
 | WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
@@ -4365,8 +4365,8 @@ shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
 to a measured gain in accuracy. A table may hold a copy or an index of the
 rows of an app or a connection. It ships behind a flag, and it stays when a
 named measurement shows a gain. The copy keeps the tenant and member rules of D247.4. Item 3 stays,
-and the owner holds it open on task 4964. `specs/semantic_model.md` §15 holds
-the design.
+and the owner opened it on 2026-12-03 (answer 925d1c68, row SEM-V7).
+`specs/semantic_model.md` §15 holds the design.
 
 ### D106 — Context stays current: a stamp, recency, a digest and healthy connectors (2026-10-18)
 
@@ -4818,7 +4818,7 @@ Owner directive, 2026-10-27, in chat: a knowledge graph like Graphify, so that M
 
 **Confirmed, 2026-10-27.** D132 takes item 6, so Graphiti, Mem0 and the empty `acb_graph` tables retire after KG-6.
 
-**Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 1 yields to a measured gain in accuracy. The graph may store and compare names and values, for identity matching and for the entity card. Items 3, 6 and 7 stay. The rule of item 4 that retrieval uses no model stays open on task 4964. `specs/semantic_model.md` §15 holds the design.
+**Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 1 yields to a measured gain in accuracy. The graph may store and compare names and values, for identity matching and for the entity card. Items 3, 6 and 7 stay. The owner opened the rule of item 4 that retrieval uses no model on 2026-12-03 (answer 925d1c68, row SEM-V7). `specs/semantic_model.md` §15 holds the design.
 
 ### D129 — D85 covers personal agents too. Only the root dev agent keeps the host shell tools (2026-10-27)
 
@@ -6944,7 +6944,7 @@ Owner directive, 2026-12-03, in chat. It came after a comparison with HelixDB he
    - (d) Mem0 and Graphiti stay off (KG-9, KG-11, D132.4).
    - (e) Each model call goes through the one Router of the operator console. Each vector comes from the one embed door.
    - (f) No value of a source in a log line, a trace or an error text.
-5. **D247.5: open, and asked of the owner on task 4964.** D247 does not change these:
+5. **D247.5: asked of the owner on task 4964, and answered yes on 2026-12-03 (answer 925d1c68).** `semantic_model.md` §15.9 holds the rows. Each change ships behind a flag with its own accuracy test, and stays only if it measures better. D247 itself did not change these:
    - (a) No model in retrieval (D105.3, D128.4).
    - (b) Descriptions that code builds from closed choices only (the decide step of SEM-13b). D247.2(c) lets a value into that step, and its output stays a closed choice.
    - (c) The typed query grammar only (D-SEM-3, Option A). A model writes no SQL.
