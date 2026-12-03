@@ -366,7 +366,10 @@ class GoogleCalendar:
     ) -> SyncResult:
         cal = quote(calendar_id, safe="") if calendar_id else "primary"
         base: dict[str, str] = {
-            "singleEvents": "true", "showDeleted": "true", "fields": EVENT_FIELDS}
+            "singleEvents": "true", "showDeleted": "true", "fields": EVENT_FIELDS,
+            # CE-18. With more guests than this, Google sends only my own row,
+            # so a big meeting never pushes a page past the size cap.
+            "maxAttendees": "1"}
         if cursor:
             base["syncToken"] = cursor
         else:

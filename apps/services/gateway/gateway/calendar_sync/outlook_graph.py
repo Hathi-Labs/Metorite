@@ -109,7 +109,7 @@ _RSVP = {"notResponded": "needs_action", "accepted": "accepted",
          "tentativelyAccepted": "tentative", "declined": "declined"}
 
 
-def _my_rsvp(ev: Mapping[str, Any]) -> Optional[str]:
+def _my_rsvp(ev: Mapping[str, Any]) -> str | None:
     answer = ev.get("responseStatus")
     return _RSVP.get(str(answer.get("response"))) if isinstance(answer, Mapping) else None
 

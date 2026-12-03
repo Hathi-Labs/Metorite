@@ -9,10 +9,15 @@ role. No test calls Google or Microsoft.
 
 **The mutations (R7).** M1: ``writer.py``: drop ``_ANSWER_SQL``.
 ``test_r8_an_accept_at_the_provider_changes_my_answer``. M2: ``writer.py``:
-drop ``_NO_ANSWER_SQL``. The same test.
+drop ``_NO_ANSWER_SQL``. The same test. M3: ``google.py``: drop
+``maxAttendees``. ``test_google_asks_for_my_row_only_so_a_big_meeting_fits_a_page``.
+M4: ``entries.py``: drop ``_answer_rank``.
+``test_r8_of_two_copies_the_one_i_answered_best_shows``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
+
+from typing import Any
 
 import pytest
 
@@ -21,10 +26,16 @@ pytest.importorskip("sqlalchemy")
 from gateway.calendar_sync import google, outlook_graph
 from gateway.calendar_sync.provider import RemoteEvent
 
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_calendar_sync_read import (  # noqa: F401
     ANA,
     BOB,
+    WINDOW,
     _connect,
+    _dsn,
+    cred,
+    feed,
+    provider,
     world,
 )
 from tests.unit.test_calendar_uid_match_r8 import _event, _read, _write
@@ -33,6 +44,22 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     app_engine,
     promoted,
 )
+
+
+async def _second_account(w: Any) -> str:
+    """A second calendar account of Ana. The writer takes the source apart."""
+    from acb_common.db import tenant_session
+    from gateway.calendar_sync.provider import OWNING_APP
+    from gateway.connections import store
+
+    async with tenant_engine_scope(_dsn(w.p)), tenant_session(w.org) as db:
+        conn = await store.save_credential(
+            db, w.org, "microsoft_calendar", OWNING_APP,
+            cred(provider_meta={"account_email": "ana@other.test", "account_id": "a2"}),
+            connected_by=ANA, scope_kind=store.SCOPE_MEMBER, member_email=ANA,
+            scopes=google.SCOPES)
+    return conn.id
+
 
 TIMES = {"start": {"dateTime": "2026-11-20T09:00:00Z"},
          "end": {"dateTime": "2026-11-20T10:00:00Z"}}
@@ -64,6 +91,28 @@ def test_graph_gives_my_answer(response, want) -> None:
     if response:
         event["responseStatus"] = {"response": response}
     assert outlook_graph.parse_event(event).my_rsvp == want
+
+
+@pytest.mark.asyncio
+async def test_google_asks_for_my_row_only_so_a_big_meeting_fits_a_page() -> None:
+    http = feed(incremental=False)
+    await provider(http).sync(cred(), None, WINDOW)
+    asked = [params for _m, url, params, _b in http.calls if url.split("?")[0].endswith("/events")]
+    assert asked and all(p["maxAttendees"] == "1" for p in asked)
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+@pytest.mark.parametrize(("first", "second", "want"), [
+    ("declined", "accepted", "accepted"), ("needs_action", "accepted", "accepted"),
+    ("declined", None, None), ("declined", "needs_action", "needs_action"),
+])
+async def test_r8_of_two_copies_the_one_i_answered_best_shows(world, first, second, want) -> None:
+    google_side = await _connect(world, ANA)
+    outlook_side = await _second_account(world)
+    await _write(world, google_side, _event(my_rsvp=first))
+    await _write(world, outlook_side, _event(external_id="o-1", my_rsvp=second), source="outlook")
+    assert [r["my_rsvp"] for r in await _read(world, ANA)] == [want]
 
 
 @pytest.mark.asyncio

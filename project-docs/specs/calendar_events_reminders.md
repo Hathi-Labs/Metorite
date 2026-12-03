@@ -1883,6 +1883,8 @@ that that is an event that is not confirmed yet.
 
 The grid draws an open or a "maybe" answer dashed with the `--external-pending` fill. A button above the grid shows the declined events. It draws only when the window holds one.
 
+- Google sends only my own guest row (`maxAttendees=1`), so a big meeting does not break a read. This is from the Google documents, not from a live account.
+- When Google and Outlook both hold one meeting, the copy that I answered best shows. This applies with the invite match on.
 - A copy that was stored before CE-18 gets its answer when the provider changes the event.
 - The button does not keep its state after a reload.
 - The chat read of the calendar does not treat a declined event as free time.
