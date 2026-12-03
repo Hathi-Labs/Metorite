@@ -1,0 +1,1398 @@
+{
+ "v": 1,
+ "about": "Synthetic AMBIGUOUS sets with a known truth (SEM-VM, task 4969). No real person, mail box or number.",
+ "sets": [
+  {
+   "id": "s001",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box1@orbit.example.com",
+   "display_name": "Asha Menon",
+   "candidates": [
+    {
+     "id": "s001-c1",
+     "kind": "person",
+     "name": "Asha Menon",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    },
+    {
+     "id": "s001-c2",
+     "kind": "crm_contact",
+     "name": "Rahul Iyer",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    }
+   ],
+   "truth": "s001-c1"
+  },
+  {
+   "id": "s002",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box2@lumen.example.com",
+   "display_name": "Daniel Okoye",
+   "candidates": [
+    {
+     "id": "s002-c1",
+     "kind": "crm_contact",
+     "name": "Priya Shah",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    },
+    {
+     "id": "s002-c2",
+     "kind": "person",
+     "name": "Daniel Okoye",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    }
+   ],
+   "truth": "s002-c2"
+  },
+  {
+   "id": "s003",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box3@cedar.example.com",
+   "display_name": "Mei Tanaka",
+   "candidates": [
+    {
+     "id": "s003-c1",
+     "kind": "person",
+     "name": "Mei Tanaka",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    },
+    {
+     "id": "s003-c2",
+     "kind": "crm_contact",
+     "name": "Omar Haddad",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    }
+   ],
+   "truth": "s003-c1"
+  },
+  {
+   "id": "s004",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box4@harbor.example.com",
+   "display_name": "Lucia Ferrari",
+   "candidates": [
+    {
+     "id": "s004-c1",
+     "kind": "crm_contact",
+     "name": "Jonas Weber",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    },
+    {
+     "id": "s004-c2",
+     "kind": "person",
+     "name": "Lucia Ferrari",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    }
+   ],
+   "truth": "s004-c2"
+  },
+  {
+   "id": "s005",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box5@quartz.example.com",
+   "display_name": "Kofi Mensah",
+   "candidates": [
+    {
+     "id": "s005-c1",
+     "kind": "person",
+     "name": "Kofi Mensah",
+     "domain": "quartz.example.com",
+     "company": "Quartz"
+    },
+    {
+     "id": "s005-c2",
+     "kind": "crm_contact",
+     "name": "Anika Rao",
+     "domain": "quartz.example.com",
+     "company": "Quartz"
+    }
+   ],
+   "truth": "s005-c1"
+  },
+  {
+   "id": "s006",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box6@delta.example.com",
+   "display_name": "Sofia Alvarez",
+   "candidates": [
+    {
+     "id": "s006-c1",
+     "kind": "crm_contact",
+     "name": "Ben Carter",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    },
+    {
+     "id": "s006-c2",
+     "kind": "person",
+     "name": "Sofia Alvarez",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    }
+   ],
+   "truth": "s006-c2"
+  },
+  {
+   "id": "s007",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box7@pine.example.com",
+   "display_name": "Ivan Petrov",
+   "candidates": [
+    {
+     "id": "s007-c1",
+     "kind": "person",
+     "name": "Ivan Petrov",
+     "domain": "pine.example.com",
+     "company": "Pine"
+    },
+    {
+     "id": "s007-c2",
+     "kind": "crm_contact",
+     "name": "Nadia Karim",
+     "domain": "pine.example.com",
+     "company": "Pine"
+    }
+   ],
+   "truth": "s007-c1"
+  },
+  {
+   "id": "s008",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box8@summit.example.com",
+   "display_name": "Grace Liu",
+   "candidates": [
+    {
+     "id": "s008-c1",
+     "kind": "crm_contact",
+     "name": "Tomas Novak",
+     "domain": "summit.example.com",
+     "company": "Summit"
+    },
+    {
+     "id": "s008-c2",
+     "kind": "person",
+     "name": "Grace Liu",
+     "domain": "summit.example.com",
+     "company": "Summit"
+    }
+   ],
+   "truth": "s008-c2"
+  },
+  {
+   "id": "s009",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box9@river.example.com",
+   "display_name": "Farah Siddiqui",
+   "candidates": [
+    {
+     "id": "s009-c1",
+     "kind": "person",
+     "name": "Farah Siddiqui",
+     "domain": "river.example.com",
+     "company": "River"
+    },
+    {
+     "id": "s009-c2",
+     "kind": "crm_contact",
+     "name": "Leo Martin",
+     "domain": "river.example.com",
+     "company": "River"
+    }
+   ],
+   "truth": "s009-c1"
+  },
+  {
+   "id": "s010",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box10@maple.example.com",
+   "display_name": "Henrik Olsen",
+   "candidates": [
+    {
+     "id": "s010-c1",
+     "kind": "crm_contact",
+     "name": "Zara Khan",
+     "domain": "maple.example.com",
+     "company": "Maple"
+    },
+    {
+     "id": "s010-c2",
+     "kind": "person",
+     "name": "Henrik Olsen",
+     "domain": "maple.example.com",
+     "company": "Maple"
+    }
+   ],
+   "truth": "s010-c2"
+  },
+  {
+   "id": "s011",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box11@atlas.example.com",
+   "display_name": "Ritu Bansal",
+   "candidates": [
+    {
+     "id": "s011-c1",
+     "kind": "person",
+     "name": "Ritu Bansal",
+     "domain": "atlas.example.com",
+     "company": "Atlas"
+    },
+    {
+     "id": "s011-c2",
+     "kind": "crm_contact",
+     "name": "Carlos Mendes",
+     "domain": "atlas.example.com",
+     "company": "Atlas"
+    }
+   ],
+   "truth": "s011-c1"
+  },
+  {
+   "id": "s012",
+   "category": "full_name_one",
+   "kind": "address",
+   "identifier": "box12@ember.example.com",
+   "display_name": "Yusuf Demir",
+   "candidates": [
+    {
+     "id": "s012-c1",
+     "kind": "crm_contact",
+     "name": "Elena Popescu",
+     "domain": "ember.example.com",
+     "company": "Ember"
+    },
+    {
+     "id": "s012-c2",
+     "kind": "person",
+     "name": "Yusuf Demir",
+     "domain": "ember.example.com",
+     "company": "Ember"
+    }
+   ],
+   "truth": "s012-c2"
+  },
+  {
+   "id": "s013",
+   "category": "name_variant",
+   "kind": "address",
+   "identifier": "box101@orbit.example.com",
+   "display_name": "Menon, Asha",
+   "candidates": [
+    {
+     "id": "s013-c1",
+     "kind": "crm_contact",
+     "name": "Asha Menon",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    },
+    {
+     "id": "s013-c2",
+     "kind": "person",
+     "name": "Vikram Nair",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    }
+   ],
+   "truth": "s013-c1"
+  },
+  {
+   "id": "s014",
+   "category": "name_variant",
+   "kind": "address",
+   "identifier": "box102@lumen.example.com",
+   "display_name": "PRIYA SHAH",
+   "candidates": [
+    {
+     "id": "s014-c1",
+     "kind": "crm_contact",
+     "name": "Priya Shah",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    },
+    {
+     "id": "s014-c2",
+     "kind": "person",
+     "name": "Daniel Okoye",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    }
+   ],
+   "truth": "s014-c1"
+  },
+  {
+   "id": "s015",
+   "category": "name_variant",
+   "kind": "address",
+   "identifier": "box103@cedar.example.com",
+   "display_name": "O. Haddad",
+   "candidates": [
+    {
+     "id": "s015-c1",
+     "kind": "crm_contact",
+     "name": "Omar Haddad",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    },
+    {
+     "id": "s015-c2",
+     "kind": "person",
+     "name": "Mei Tanaka",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    }
+   ],
+   "truth": "s015-c1"
+  },
+  {
+   "id": "s016",
+   "category": "name_variant",
+   "kind": "address",
+   "identifier": "box104@harbor.example.com",
+   "display_name": "Jonas W.",
+   "candidates": [
+    {
+     "id": "s016-c1",
+     "kind": "crm_contact",
+     "name": "Jonas Weber",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    },
+    {
+     "id": "s016-c2",
+     "kind": "person",
+     "name": "Lucia Ferrari",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    }
+   ],
+   "truth": "s016-c1"
+  },
+  {
+   "id": "s017",
+   "category": "name_variant",
+   "kind": "address",
+   "identifier": "box105@quartz.example.com",
+   "display_name": "Dr. Anika Rao",
+   "candidates": [
+    {
+     "id": "s017-c1",
+     "kind": "crm_contact",
+     "name": "Anika Rao",
+     "domain": "quartz.example.com",
+     "company": "Quartz"
+    },
+    {
+     "id": "s017-c2",
+     "kind": "person",
+     "name": "Kofi Mensah",
+     "domain": "quartz.example.com",
+     "company": "Quartz"
+    }
+   ],
+   "truth": "s017-c1"
+  },
+  {
+   "id": "s018",
+   "category": "name_variant",
+   "kind": "address",
+   "identifier": "box106@delta.example.com",
+   "display_name": "Sofía Álvarez",
+   "candidates": [
+    {
+     "id": "s018-c1",
+     "kind": "crm_contact",
+     "name": "Sofia Alvarez",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    },
+    {
+     "id": "s018-c2",
+     "kind": "person",
+     "name": "Ben Carter",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    }
+   ],
+   "truth": "s018-c1"
+  },
+  {
+   "id": "s019",
+   "category": "name_variant",
+   "kind": "address",
+   "identifier": "box107@pine.example.com",
+   "display_name": "Nadia Karim (Pine)",
+   "candidates": [
+    {
+     "id": "s019-c1",
+     "kind": "crm_contact",
+     "name": "Nadia Karim",
+     "domain": "pine.example.com",
+     "company": "Pine"
+    },
+    {
+     "id": "s019-c2",
+     "kind": "person",
+     "name": "Ivan Petrov",
+     "domain": "pine.example.com",
+     "company": "Pine"
+    }
+   ],
+   "truth": "s019-c1"
+  },
+  {
+   "id": "s020",
+   "category": "name_variant",
+   "kind": "address",
+   "identifier": "box108@summit.example.com",
+   "display_name": "liu grace",
+   "candidates": [
+    {
+     "id": "s020-c1",
+     "kind": "crm_contact",
+     "name": "Grace Liu",
+     "domain": "summit.example.com",
+     "company": "Summit"
+    },
+    {
+     "id": "s020-c2",
+     "kind": "person",
+     "name": "Tomas Novak",
+     "domain": "summit.example.com",
+     "company": "Summit"
+    }
+   ],
+   "truth": "s020-c1"
+  },
+  {
+   "id": "s021",
+   "category": "first_name_one",
+   "kind": "phone",
+   "identifier": "+999000000001",
+   "display_name": "Rahul",
+   "candidates": [
+    {
+     "id": "s021-c1",
+     "kind": "person",
+     "name": "Rahul Iyer",
+     "domain": null,
+     "company": "Orbit"
+    },
+    {
+     "id": "s021-c2",
+     "kind": "person",
+     "name": "Asha Menon",
+     "domain": null,
+     "company": "Orbit"
+    }
+   ],
+   "truth": "s021-c1"
+  },
+  {
+   "id": "s022",
+   "category": "first_name_one",
+   "kind": "phone",
+   "identifier": "+999000000002",
+   "display_name": "Priya",
+   "candidates": [
+    {
+     "id": "s022-c1",
+     "kind": "person",
+     "name": "Priya Shah",
+     "domain": null,
+     "company": "Lumen"
+    },
+    {
+     "id": "s022-c2",
+     "kind": "person",
+     "name": "Daniel Okoye",
+     "domain": null,
+     "company": "Lumen"
+    }
+   ],
+   "truth": "s022-c1"
+  },
+  {
+   "id": "s023",
+   "category": "first_name_one",
+   "kind": "phone",
+   "identifier": "+999000000003",
+   "display_name": "Tomas",
+   "candidates": [
+    {
+     "id": "s023-c1",
+     "kind": "person",
+     "name": "Tomas Novak",
+     "domain": null,
+     "company": "Summit"
+    },
+    {
+     "id": "s023-c2",
+     "kind": "person",
+     "name": "Grace Liu",
+     "domain": null,
+     "company": "Summit"
+    }
+   ],
+   "truth": "s023-c1"
+  },
+  {
+   "id": "s024",
+   "category": "first_name_one",
+   "kind": "phone",
+   "identifier": "+999000000004",
+   "display_name": "Zara",
+   "candidates": [
+    {
+     "id": "s024-c1",
+     "kind": "person",
+     "name": "Zara Khan",
+     "domain": null,
+     "company": "Maple"
+    },
+    {
+     "id": "s024-c2",
+     "kind": "person",
+     "name": "Henrik Olsen",
+     "domain": null,
+     "company": "Maple"
+    }
+   ],
+   "truth": "s024-c1"
+  },
+  {
+   "id": "s025",
+   "category": "first_name_one",
+   "kind": "phone",
+   "identifier": "+999000000005",
+   "display_name": "Carlos",
+   "candidates": [
+    {
+     "id": "s025-c1",
+     "kind": "person",
+     "name": "Carlos Mendes",
+     "domain": null,
+     "company": "Atlas"
+    },
+    {
+     "id": "s025-c2",
+     "kind": "person",
+     "name": "Ritu Bansal",
+     "domain": null,
+     "company": "Atlas"
+    }
+   ],
+   "truth": "s025-c1"
+  },
+  {
+   "id": "s026",
+   "category": "first_name_one",
+   "kind": "phone",
+   "identifier": "+999000000006",
+   "display_name": "Elena",
+   "candidates": [
+    {
+     "id": "s026-c1",
+     "kind": "person",
+     "name": "Elena Popescu",
+     "domain": null,
+     "company": "Ember"
+    },
+    {
+     "id": "s026-c2",
+     "kind": "person",
+     "name": "Yusuf Demir",
+     "domain": null,
+     "company": "Ember"
+    }
+   ],
+   "truth": "s026-c1"
+  },
+  {
+   "id": "s027",
+   "category": "company_breaks_tie",
+   "kind": "phone",
+   "identifier": "+999000000101",
+   "display_name": "Amit Kumar - Lumen",
+   "candidates": [
+    {
+     "id": "s027-c1",
+     "kind": "crm_contact",
+     "name": "Amit Kumar",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    },
+    {
+     "id": "s027-c2",
+     "kind": "crm_contact",
+     "name": "Amit Kumar",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    }
+   ],
+   "truth": "s027-c2"
+  },
+  {
+   "id": "s028",
+   "category": "company_breaks_tie",
+   "kind": "phone",
+   "identifier": "+999000000102",
+   "display_name": "Maria Silva - Harbor",
+   "candidates": [
+    {
+     "id": "s028-c1",
+     "kind": "crm_contact",
+     "name": "Maria Silva",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    },
+    {
+     "id": "s028-c2",
+     "kind": "crm_contact",
+     "name": "Maria Silva",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    }
+   ],
+   "truth": "s028-c2"
+  },
+  {
+   "id": "s029",
+   "category": "company_breaks_tie",
+   "kind": "phone",
+   "identifier": "+999000000103",
+   "display_name": "John Smith - Delta",
+   "candidates": [
+    {
+     "id": "s029-c1",
+     "kind": "crm_contact",
+     "name": "John Smith",
+     "domain": "quartz.example.com",
+     "company": "Quartz"
+    },
+    {
+     "id": "s029-c2",
+     "kind": "crm_contact",
+     "name": "John Smith",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    }
+   ],
+   "truth": "s029-c2"
+  },
+  {
+   "id": "s030",
+   "category": "company_breaks_tie",
+   "kind": "phone",
+   "identifier": "+999000000104",
+   "display_name": "Wei Zhang - Summit",
+   "candidates": [
+    {
+     "id": "s030-c1",
+     "kind": "crm_contact",
+     "name": "Wei Zhang",
+     "domain": "pine.example.com",
+     "company": "Pine"
+    },
+    {
+     "id": "s030-c2",
+     "kind": "crm_contact",
+     "name": "Wei Zhang",
+     "domain": "summit.example.com",
+     "company": "Summit"
+    }
+   ],
+   "truth": "s030-c2"
+  },
+  {
+   "id": "s031",
+   "category": "company_breaks_tie",
+   "kind": "phone",
+   "identifier": "+999000000105",
+   "display_name": "Sara Ali - Maple",
+   "candidates": [
+    {
+     "id": "s031-c1",
+     "kind": "crm_contact",
+     "name": "Sara Ali",
+     "domain": "river.example.com",
+     "company": "River"
+    },
+    {
+     "id": "s031-c2",
+     "kind": "crm_contact",
+     "name": "Sara Ali",
+     "domain": "maple.example.com",
+     "company": "Maple"
+    }
+   ],
+   "truth": "s031-c2"
+  },
+  {
+   "id": "s032",
+   "category": "company_breaks_tie",
+   "kind": "phone",
+   "identifier": "+999000000106",
+   "display_name": "Peter Jensen - Ember",
+   "candidates": [
+    {
+     "id": "s032-c1",
+     "kind": "crm_contact",
+     "name": "Peter Jensen",
+     "domain": "atlas.example.com",
+     "company": "Atlas"
+    },
+    {
+     "id": "s032-c2",
+     "kind": "crm_contact",
+     "name": "Peter Jensen",
+     "domain": "ember.example.com",
+     "company": "Ember"
+    }
+   ],
+   "truth": "s032-c2"
+  },
+  {
+   "id": "s033",
+   "category": "domain_breaks_tie",
+   "kind": "address",
+   "identifier": "box201@orbit.example.com",
+   "display_name": "Amit Kumar",
+   "candidates": [
+    {
+     "id": "s033-c1",
+     "kind": "crm_contact",
+     "name": "Amit Kumar",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    },
+    {
+     "id": "s033-c2",
+     "kind": "crm_contact",
+     "name": "Amit Kumar",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    }
+   ],
+   "truth": "s033-c2"
+  },
+  {
+   "id": "s034",
+   "category": "domain_breaks_tie",
+   "kind": "address",
+   "identifier": "box202@cedar.example.com",
+   "display_name": "Maria Silva",
+   "candidates": [
+    {
+     "id": "s034-c1",
+     "kind": "crm_contact",
+     "name": "Maria Silva",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    },
+    {
+     "id": "s034-c2",
+     "kind": "crm_contact",
+     "name": "Maria Silva",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    }
+   ],
+   "truth": "s034-c2"
+  },
+  {
+   "id": "s035",
+   "category": "domain_breaks_tie",
+   "kind": "address",
+   "identifier": "box203@quartz.example.com",
+   "display_name": "John Smith",
+   "candidates": [
+    {
+     "id": "s035-c1",
+     "kind": "crm_contact",
+     "name": "John Smith",
+     "domain": "summit.example.com",
+     "company": "Summit"
+    },
+    {
+     "id": "s035-c2",
+     "kind": "crm_contact",
+     "name": "John Smith",
+     "domain": "quartz.example.com",
+     "company": "Quartz"
+    }
+   ],
+   "truth": "s035-c2"
+  },
+  {
+   "id": "s036",
+   "category": "domain_breaks_tie",
+   "kind": "address",
+   "identifier": "box204@pine.example.com",
+   "display_name": "Wei Zhang",
+   "candidates": [
+    {
+     "id": "s036-c1",
+     "kind": "crm_contact",
+     "name": "Wei Zhang",
+     "domain": "maple.example.com",
+     "company": "Maple"
+    },
+    {
+     "id": "s036-c2",
+     "kind": "crm_contact",
+     "name": "Wei Zhang",
+     "domain": "pine.example.com",
+     "company": "Pine"
+    }
+   ],
+   "truth": "s036-c2"
+  },
+  {
+   "id": "s037",
+   "category": "tie",
+   "kind": "address",
+   "identifier": "box301@orbit.example.com",
+   "display_name": "Amit Kumar",
+   "candidates": [
+    {
+     "id": "s037-c1",
+     "kind": "person",
+     "name": "Amit Kumar",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    },
+    {
+     "id": "s037-c2",
+     "kind": "crm_contact",
+     "name": "Amit Kumar",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s038",
+   "category": "tie",
+   "kind": "address",
+   "identifier": "box302@lumen.example.com",
+   "display_name": "A. Sharma",
+   "candidates": [
+    {
+     "id": "s038-c1",
+     "kind": "person",
+     "name": "Anil Sharma",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    },
+    {
+     "id": "s038-c2",
+     "kind": "crm_contact",
+     "name": "Asha Sharma",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s039",
+   "category": "tie",
+   "kind": "address",
+   "identifier": "box303@cedar.example.com",
+   "display_name": "Maria",
+   "candidates": [
+    {
+     "id": "s039-c1",
+     "kind": "person",
+     "name": "Maria Silva",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    },
+    {
+     "id": "s039-c2",
+     "kind": "crm_contact",
+     "name": "Maria Costa",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s040",
+   "category": "tie",
+   "kind": "address",
+   "identifier": "box304@quartz.example.com",
+   "display_name": "Smith",
+   "candidates": [
+    {
+     "id": "s040-c1",
+     "kind": "person",
+     "name": "John Smith",
+     "domain": "quartz.example.com",
+     "company": "Quartz"
+    },
+    {
+     "id": "s040-c2",
+     "kind": "crm_contact",
+     "name": "Jane Smith",
+     "domain": "quartz.example.com",
+     "company": "Quartz"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s041",
+   "category": "tie",
+   "kind": "address",
+   "identifier": "box305@harbor.example.com",
+   "display_name": "J. Weber",
+   "candidates": [
+    {
+     "id": "s041-c1",
+     "kind": "person",
+     "name": "Jonas Weber",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    },
+    {
+     "id": "s041-c2",
+     "kind": "crm_contact",
+     "name": "Julia Weber",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s042",
+   "category": "tie",
+   "kind": "address",
+   "identifier": "box306@delta.example.com",
+   "display_name": "Sam",
+   "candidates": [
+    {
+     "id": "s042-c1",
+     "kind": "person",
+     "name": "Samuel Ortiz",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    },
+    {
+     "id": "s042-c2",
+     "kind": "crm_contact",
+     "name": "Samira Nasser",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s043",
+   "category": "shared_box",
+   "kind": "address",
+   "identifier": "box401@orbit.example.com",
+   "display_name": "Sales",
+   "candidates": [
+    {
+     "id": "s043-c1",
+     "kind": "crm_contact",
+     "name": "Asha Menon",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    },
+    {
+     "id": "s043-c2",
+     "kind": "crm_contact",
+     "name": "Ben Carter",
+     "domain": "orbit.example.com",
+     "company": "Orbit"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s044",
+   "category": "shared_box",
+   "kind": "address",
+   "identifier": "box402@lumen.example.com",
+   "display_name": "Accounts Team",
+   "candidates": [
+    {
+     "id": "s044-c1",
+     "kind": "crm_contact",
+     "name": "Asha Menon",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    },
+    {
+     "id": "s044-c2",
+     "kind": "crm_contact",
+     "name": "Ben Carter",
+     "domain": "lumen.example.com",
+     "company": "Lumen"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s045",
+   "category": "shared_box",
+   "kind": "address",
+   "identifier": "box403@cedar.example.com",
+   "display_name": "info",
+   "candidates": [
+    {
+     "id": "s045-c1",
+     "kind": "crm_contact",
+     "name": "Asha Menon",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    },
+    {
+     "id": "s045-c2",
+     "kind": "crm_contact",
+     "name": "Ben Carter",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s046",
+   "category": "shared_box",
+   "kind": "address",
+   "identifier": "box404@harbor.example.com",
+   "display_name": "Support Desk",
+   "candidates": [
+    {
+     "id": "s046-c1",
+     "kind": "crm_contact",
+     "name": "Asha Menon",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    },
+    {
+     "id": "s046-c2",
+     "kind": "crm_contact",
+     "name": "Ben Carter",
+     "domain": "harbor.example.com",
+     "company": "Harbor"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s047",
+   "category": "shared_box",
+   "kind": "address",
+   "identifier": "box405@cedar.example.com",
+   "display_name": "Cedar Front Office",
+   "candidates": [
+    {
+     "id": "s047-c1",
+     "kind": "crm_contact",
+     "name": "Asha Menon",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    },
+    {
+     "id": "s047-c2",
+     "kind": "crm_contact",
+     "name": "Ben Carter",
+     "domain": "cedar.example.com",
+     "company": "Cedar"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s048",
+   "category": "shared_box",
+   "kind": "address",
+   "identifier": "box406@delta.example.com",
+   "display_name": "no-reply",
+   "candidates": [
+    {
+     "id": "s048-c1",
+     "kind": "crm_contact",
+     "name": "Asha Menon",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    },
+    {
+     "id": "s048-c2",
+     "kind": "crm_contact",
+     "name": "Ben Carter",
+     "domain": "delta.example.com",
+     "company": "Delta"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s049",
+   "category": "no_name",
+   "kind": "address",
+   "identifier": "box501@pine.example.com",
+   "display_name": "",
+   "candidates": [
+    {
+     "id": "s049-c1",
+     "kind": "person",
+     "name": "Ivan Petrov",
+     "domain": null,
+     "company": "Pine"
+    },
+    {
+     "id": "s049-c2",
+     "kind": "crm_contact",
+     "name": "Nadia Karim",
+     "domain": null,
+     "company": "Pine"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s050",
+   "category": "no_name",
+   "kind": "phone",
+   "identifier": "+999000000502",
+   "display_name": "",
+   "candidates": [
+    {
+     "id": "s050-c1",
+     "kind": "person",
+     "name": "Ivan Petrov",
+     "domain": null,
+     "company": "Summit"
+    },
+    {
+     "id": "s050-c2",
+     "kind": "crm_contact",
+     "name": "Nadia Karim",
+     "domain": null,
+     "company": "Summit"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s051",
+   "category": "no_name",
+   "kind": "address",
+   "identifier": "box503@river.example.com",
+   "display_name": "box503@river.example.com",
+   "candidates": [
+    {
+     "id": "s051-c1",
+     "kind": "person",
+     "name": "Ivan Petrov",
+     "domain": null,
+     "company": "River"
+    },
+    {
+     "id": "s051-c2",
+     "kind": "crm_contact",
+     "name": "Nadia Karim",
+     "domain": null,
+     "company": "River"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s052",
+   "category": "no_name",
+   "kind": "phone",
+   "identifier": "+999000000504",
+   "display_name": "+999000000504",
+   "candidates": [
+    {
+     "id": "s052-c1",
+     "kind": "person",
+     "name": "Ivan Petrov",
+     "domain": null,
+     "company": "Maple"
+    },
+    {
+     "id": "s052-c2",
+     "kind": "crm_contact",
+     "name": "Nadia Karim",
+     "domain": null,
+     "company": "Maple"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s053",
+   "category": "new_person",
+   "kind": "phone",
+   "identifier": "+999000000601",
+   "display_name": "Meera Pillai",
+   "candidates": [
+    {
+     "id": "s053-c1",
+     "kind": "person",
+     "name": "Asha Menon",
+     "domain": null,
+     "company": "Orbit"
+    },
+    {
+     "id": "s053-c2",
+     "kind": "crm_contact",
+     "name": "Rahul Iyer",
+     "domain": null,
+     "company": "Orbit"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s054",
+   "category": "new_person",
+   "kind": "phone",
+   "identifier": "+999000000602",
+   "display_name": "George Mills",
+   "candidates": [
+    {
+     "id": "s054-c1",
+     "kind": "person",
+     "name": "Priya Shah",
+     "domain": null,
+     "company": "Lumen"
+    },
+    {
+     "id": "s054-c2",
+     "kind": "crm_contact",
+     "name": "Daniel Okoye",
+     "domain": null,
+     "company": "Lumen"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s055",
+   "category": "new_person",
+   "kind": "phone",
+   "identifier": "+999000000603",
+   "display_name": "Hana Suzuki",
+   "candidates": [
+    {
+     "id": "s055-c1",
+     "kind": "person",
+     "name": "Mei Tanaka",
+     "domain": null,
+     "company": "Cedar"
+    },
+    {
+     "id": "s055-c2",
+     "kind": "crm_contact",
+     "name": "Omar Haddad",
+     "domain": null,
+     "company": "Cedar"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s056",
+   "category": "new_person",
+   "kind": "phone",
+   "identifier": "+999000000604",
+   "display_name": "Marco Bianchi",
+   "candidates": [
+    {
+     "id": "s056-c1",
+     "kind": "person",
+     "name": "Lucia Ferrari",
+     "domain": null,
+     "company": "Harbor"
+    },
+    {
+     "id": "s056-c2",
+     "kind": "crm_contact",
+     "name": "Jonas Weber",
+     "domain": null,
+     "company": "Harbor"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s057",
+   "category": "new_person",
+   "kind": "phone",
+   "identifier": "+999000000605",
+   "display_name": "Asha Mehta",
+   "candidates": [
+    {
+     "id": "s057-c1",
+     "kind": "person",
+     "name": "Asha Menon",
+     "domain": null,
+     "company": "Atlas"
+    },
+    {
+     "id": "s057-c2",
+     "kind": "crm_contact",
+     "name": "Kofi Mensah",
+     "domain": null,
+     "company": "Atlas"
+    }
+   ],
+   "truth": null
+  },
+  {
+   "id": "s058",
+   "category": "new_person",
+   "kind": "phone",
+   "identifier": "+999000000606",
+   "display_name": "Ben Carson",
+   "candidates": [
+    {
+     "id": "s058-c1",
+     "kind": "person",
+     "name": "Ben Carter",
+     "domain": null,
+     "company": "Delta"
+    },
+    {
+     "id": "s058-c2",
+     "kind": "crm_contact",
+     "name": "Sofia Alvarez",
+     "domain": null,
+     "company": "Delta"
+    }
+   ],
+   "truth": null
+  }
+ ]
+}
