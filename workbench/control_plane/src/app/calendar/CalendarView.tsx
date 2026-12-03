@@ -146,7 +146,7 @@ export function CalendarView() {
   const remZone = gridZone(browserTimeZone());
   // Google and Outlook events (CE-5a). Flag off: no read, an empty list.
   const [externalId, setExternalId] = useState<string | null>(null);
-  const { views: externals, note: externalNote, declined } = useExternalEntries(
+  const { views: externals, note: externalNote, declined, refresh: readExternals } = useExternalEntries(
     mode === "month"
       ? visibleWindow(startOfMonthGrid(anchor), addDays(startOfMonthGrid(anchor), 42))
       : mode === "week"
@@ -1029,7 +1029,9 @@ export function CalendarView() {
         </Modal>
       )}
 
-      {externalOpen && <ExternalSheet entry={externalOpen} zone={remZone} onClose={() => setExternalId(null)} />}
+      {externalOpen && (
+        <ExternalSheet entry={externalOpen} zone={remZone} onClose={() => setExternalId(null)} onAnswered={readExternals} />
+      )}
 
       {sheet && (
         <ScheduleSheet

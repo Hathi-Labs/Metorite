@@ -197,6 +197,19 @@ class EntryModel(BaseModel):
     meeting_id: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+    #: CE-19. Where I answer a synced meeting: ``here`` (Outlook, from
+    #: Metorite) or ``provider`` (Google, in Google Calendar). NULL with
+    #: ``CALENDAR_RSVP_ORGS`` off, and where I have no answer to give.
+    answer: Literal["here", "provider"] | None = None
+
+
+def _answer_place(data: dict[str, Any]) -> str | None:
+    if (not data["is_mine"] or data["kind"] != "external" or data["my_rsvp"] is None
+            or data["status"] == "cancelled"):
+        return None
+    if data["source"] == "outlook":
+        return "here"
+    return "provider" if data["source"] == "google" and data["external_url"] else None
 
 
 def _wire(value: Any) -> Any:
@@ -584,6 +597,7 @@ def _with_mail(data: dict[str, Any], row: Any) -> dict[str, Any]:
 
 async def read_my_entries(
     db: Any, me: str, start: datetime, end: datetime, *, invites: bool = False,
+    rsvp: bool = False,
 ) -> list[dict[str, Any]]:
     """The entries in ``[start, end)`` that I own or attend, on *db*.
 
@@ -601,8 +615,13 @@ async def read_my_entries(
     }
     rows = (await db.execute(text(_read_sql(invites)), params)).fetchall()
     if invites:
-        return [_with_mail(_out(row, me), row) for row in rows]
-    return [_out(row, me) for row in rows]
+        found = [_with_mail(_out(row, me), row) for row in rows]
+    else:
+        found = [_out(row, me) for row in rows]
+    if rsvp:
+        for data in found:
+            data["answer"] = _answer_place(data)
+    return found
 
 
 def _utc_day(when: datetime, slack: int) -> date:

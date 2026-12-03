@@ -109,6 +109,11 @@ _RSVP = {"notResponded": "needs_action", "accepted": "accepted",
          "tentativelyAccepted": "tentative", "declined": "declined"}
 
 
+def rsvp_of(response: str) -> str | None:
+    """A Graph ``responseStatus.response`` word as my answer, or None."""
+    return _RSVP.get(response)
+
+
 def _my_rsvp(ev: Mapping[str, Any]) -> str | None:
     answer = ev.get("responseStatus")
     return _RSVP.get(str(answer.get("response"))) if isinstance(answer, Mapping) else None

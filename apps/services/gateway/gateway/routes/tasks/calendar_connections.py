@@ -2,6 +2,7 @@
 
 Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.1.
 
+    POST    /tasks/calendar/entries/{id}/rsvp              answer a meeting (CE-19)
     GET     /tasks/calendar/connections                    the member's accounts
     POST    /tasks/calendar/connections/{provider}/connect the consent URL
     POST    /tasks/calendar/connections/{id}/sync          sync now
@@ -37,12 +38,15 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from gateway.calendar_sync import connections, engine, flags
+from gateway.calendar_sync.outlook import RsvpRefused, RsvpUnknown
 from gateway.calendar_sync.provider import (
     OWNING_APP,
     CalendarProvider,
+    NeedsReconnect,
     ProviderError,
 )
 from gateway.calendar_sync.scheduler import PROVIDERS
+from gateway.calendar_sync.writer import ANSWER_SQL
 from gateway.connections import store
 from gateway.routes.email.mailbox_access import private_predicate
 from gateway.routes.email.transport.signing import (
@@ -51,6 +55,7 @@ from gateway.routes.email.transport.signing import (
     verify_state,
 )
 from gateway.routes.tasks.core import _tenant_session, router
+from gateway.routes.tasks.entries import events_enabled
 from gateway.routes.tasks.settings import _BOUND_ORG
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
@@ -402,3 +407,124 @@ async def disconnect(
         removed = await connections.disconnect_connection(db, org, locked)
     return {"disconnected": True, "removed_entries": removed}
 
+
+# ── CE-19: answer an Outlook meeting (§8.4 rule 7) ─────────────────────────
+#
+# ⚠️ A reply reaches a real person. Dark behind ``CALENDAR_RSVP_ORGS``, and the
+# flip is the owner's. Google has no scope of ours that changes an answer on the
+# member's main calendar, so a Google meeting is answered in Google Calendar.
+
+
+async def _require_rsvp(user: UserContext = Depends(get_current_user)) -> None:
+    """404 while a flag is off, before the body is checked. Nothing is sent."""
+    org = str(user.organization_id) if user.organization_id else None
+    if not (events_enabled() and flags.rsvp_allowed(org, user.email)):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+class AnswerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    answer: Literal["accepted", "tentative", "declined"]
+
+
+#: A synced Outlook meeting that is mine and that asks ME for an answer (my
+#: attendee row, CE-18). The org is bound too, beside RLS.
+_ANSWERABLE_SQL = (
+    "SELECT e.external_id, e.connection_id FROM calendar_entries e "
+    "JOIN calendar_entry_attendees a ON a.organization_id = e.organization_id "
+    "AND a.entry_id = e.id AND a.member_email = :me "
+    "WHERE e.organization_id = CAST(:org AS uuid) AND e.id = CAST(:entry AS uuid) "
+    "AND e.owner_email = :me AND e.kind = 'external' AND e.source = 'outlook' "
+    "AND e.status <> 'cancelled' AND e.external_id IS NOT NULL "
+    "AND e.connection_id IS NOT NULL")
+
+_WRITE_SCOPE = "calendars.readwrite"
+
+#: The meetings with an answer in flight in THIS worker, so a double press
+#: sends one reply.
+_answering: set[tuple[str, str]] = set()
+
+
+async def _answerable(db: Any, org: str, me: str, entry_id: str) -> Any:
+    row = (await db.execute(
+        text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    return row
+
+
+@router.post("/calendar/entries/{entry_id}/rsvp", dependencies=[Depends(_require_rsvp)])
+async def answer_meeting(
+    entry_id: str, body: AnswerIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, str]:
+    """Accept, Maybe or Decline one Outlook meeting, this instance only.
+
+    The answer goes to Microsoft first, with no database session open. Only
+    then is it stored. A call whose result is not known stores nothing and is
+    never sent a second time.
+    """
+    org, me = _scope(user)
+    eid = _connection_id(entry_id)  # a bad id is the same 404
+    key = (org, eid)
+    if key in _answering:
+        raise HTTPException(status_code=409, detail="in_progress")
+    _answering.add(key)
+    try:
+        return await _answer(org, me, eid, body.answer)
+    finally:
+        _answering.discard(key)
+
+
+async def _answer(org: str, me: str, entry_id: str, answer: str) -> dict[str, str]:
+    async with _tenant_session() as db:
+        row = await _answerable(db, org, me, entry_id)
+        cid = str(row.connection_id)
+        conn = await _own(db, org, me, cid)
+    if conn.provider != ROWS["outlook"] or conn.status == store.STATUS_DISCONNECTED:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    if conn.status != store.STATUS_CONNECTED or _WRITE_SCOPE not in {
+            s.rsplit("/", 1)[-1].lower() for s in conn.scopes}:
+        raise HTTPException(status_code=409, detail="needs_reconnect")
+    _, prov = _provider("outlook")
+    try:
+        cred = await connections.fresh_credential(org, conn, prov)
+        if cred is None:
+            raise HTTPException(status_code=409, detail="needs_reconnect")
+        sent = await prov.respond(cred, row.external_id, answer)  # type: ignore[attr-defined]
+    except NeedsReconnect as exc:
+        await engine.mark_reconnect(
+            org, cid, store.safe_error_code(exc.code or "unauthorized"))
+        raise HTTPException(status_code=409, detail="needs_reconnect") from None
+    except RsvpRefused as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from None
+    except RsvpUnknown:
+        raise HTTPException(status_code=502, detail="unknown") from None
+    except ProviderError as exc:
+        if exc.code == "not_found":
+            raise HTTPException(status_code=409, detail="gone") from None
+        if str(exc.code).startswith("rate_limited"):
+            raise HTTPException(status_code=429, detail="busy") from None
+        raise HTTPException(status_code=502, detail="refused") from None
+    await _store_answer(org, me, entry_id, conn, answer)
+    # The title look (tentative) and a removed meeting change only by a read.
+    await engine.sync_connection(org, cid, prov)
+    return {"status": sent, "answer": answer}
+
+
+async def _store_answer(
+    org: str, me: str, entry_id: str, conn: store.Connection, answer: str,
+) -> None:
+    """My answer on my seat (the CE-18 writer's own statement). Nothing is
+    written after a disconnect or a change of account during the call."""
+    key = connections.META_ACCOUNT_ID
+    async with _tenant_session() as db:
+        locked = await store.lock_by_id(db, org, conn.id)  # the lock a sync takes
+        if (locked is None or locked.status != store.STATUS_CONNECTED
+                or locked.provider_meta.get(key) != conn.provider_meta.get(key)):
+            return
+        if (await db.execute(
+                text(_ANSWERABLE_SQL),
+                {"org": org, "me": me, "entry": entry_id})).fetchone() is None:
+            return
+        await db.execute(text(ANSWER_SQL), {
+            "org": org, "entry": entry_id, "owner": me, "rsvp": answer})

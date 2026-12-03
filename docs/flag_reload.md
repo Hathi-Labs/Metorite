@@ -170,6 +170,14 @@ needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_RSVP_ORGS` lets a member Accept, Maybe or Decline a synced Outlook
+meeting from Metorite (`calendar_events_reminders.md` §8.4 rule 7, CE-19).
+Microsoft then sends the reply to the organizer, a real person. The org also
+needs `CALENDAR_SYNC_READ`. `*` lists every org, and the default is empty. Empty
+shows no answer button, and the route answers 404. Its one reader is
+`gateway.calendar_sync.flags.rsvp_allowed`. A reload applies a change. The flip
+is OWNER-GATE (`enforcement-flip`).
+
 `CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
 (`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
 mailed invite shows, and one event with one iCalendar UID shows once. `*` lists
