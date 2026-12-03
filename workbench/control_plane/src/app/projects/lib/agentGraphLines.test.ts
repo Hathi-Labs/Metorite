@@ -13,6 +13,8 @@ import { buildLensModel } from "./agentLenses";
 import { type AgentMap, parseAgentMap } from "./agentMap";
 import { run, session } from "./agentLensesFixtures";
 import { NEW_VIEW } from "./agentScale";
+import { GOLDEN_CASES, goldenOptions } from "./agentGraphGoldenCases";
+import golden from "./agentGraphGolden.json";
 import { OPEN_TREE } from "./agentTree";
 
 const HOSTS = ["metorite-home", "aroh-dev-1", "VJ laptop"];
@@ -232,5 +234,19 @@ describe.each([[true, 40], [false, 40], [true, 60]] as const)("one orchestrator,
     expect(m.overlaps, JSON.stringify({ minGap: m.minGap, pairs: m.pairs.slice(0, 3) })).toBe(0);
     expect(m.minGap, JSON.stringify({ pairs: m.pairs.slice(0, 3) })).toBeGreaterThanOrEqual(3);
     expect(m.hits, JSON.stringify(m.hitList.slice(0, 3))).toBe(0);
+  });
+});
+
+/**
+ * A small map keeps the geometry of the parent (origin/main before AMR-24): every node x and y, and every
+ * route point. `agentGraphGolden.json` holds those numbers, taken by running the parent layout once.
+ * A map with a fault of the parent (a line pair too close) is not in the list.
+ */
+describe.each(Object.keys(GOLDEN_CASES))("a small map keeps the geometry of the parent: %s", (name) => {
+  it.each([true, false])("byMachine %s", (byMachine) => {
+    const g = layoutGraph(buildLensModel(GOLDEN_CASES[name], new Map(), { email: "ana@x.test" }), goldenOptions(byMachine));
+    const want = (golden as Record<string, { nodes: unknown[]; edges: unknown[] }>)[`${name} | ${byMachine}`];
+    expect(g.nodes.map((n) => [n.id, n.x, n.y])).toEqual(want.nodes);
+    expect(g.edges.map((e) => [e.id, e.route ? e.route.points.map((p) => [p.x, p.y]) : null])).toEqual(want.edges);
   });
 });

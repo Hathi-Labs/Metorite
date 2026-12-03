@@ -515,8 +515,7 @@ function routeLevel(
   const done = () => best !== null && best.key[0] === 0 && best.key[1] === 0;
   stage(
     [(sx + ex) / 2, sx + dS * o, ex - dE * o, ex - dE * run],
-    // AMR-24: and a level just above or below the end, so the last run does not lie at the slot beside another line's run.
-    [lowest + o, Math.min(s.y, t.y) - o, (sy + ey) / 2, ey - o, ey + o],
+    [lowest + o, Math.min(s.y, t.y) - o, (sy + ey) / 2],
   );
   // Then the gaps beside the boxes close to the two cards, then beside every box near the line.
   const local = blocks.filter(
@@ -531,6 +530,9 @@ function routeLevel(
       list.flatMap((k) => [k.y - o / 2, k.y + k.h + o / 2]),
     );
   }
+  // AMR-24: only when no clear route came of the old set: a level just above or below the end, so the last run
+  // does not lie at the slot beside another line's run. A map that the old set routed clear keeps its routes.
+  if (!clearNow()) stage([], [ey - o, ey + o]);
   // Last, the channels of the best route so far, each moved by up to three lanes, so a run can stand beside another line.
   if (!clearNow() && best) {
     const shifts = [0, -3, -2, -1, 1, 2, 3].map((k) => k * lane);

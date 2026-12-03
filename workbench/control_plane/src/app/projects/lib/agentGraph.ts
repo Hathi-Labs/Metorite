@@ -1487,6 +1487,15 @@ function routeCards(graph: Graph, u: number): void {
       for (const a of ports) {
         for (const b of ports) {
           if (a === b || a.card === b.card || Math.abs(a.at.y - b.at.y) >= 3 || same(a, b)) continue;
+          // Only when their lines could run side by side: the x-spans of the two lines overlap. A port with nothing near keeps its y.
+          const span = (port: Port) =>
+            port.ends.map((e) => {
+              const x0 = Math.min(e.line.start.x, e.line.end.x);
+              const x1 = Math.max(e.line.start.x, e.line.end.x);
+              return e.line.from === "left" && e.line.to === "left" ? [x0 - 120, x1] : [x0, x1];
+            });
+          const near = span(a).some(([a0, a1]) => span(b).some(([b0, b1]) => Math.min(a1, b1) - Math.max(a0, b0) > 8));
+          if (!near) continue;
           if (a.at.y > b.at.y || (a.at.y === b.at.y && a.card.id > b.card.id)) continue;
           // `a` is the upper one: it moves up by 4, if its card side keeps 12px from its other ends and stays on the card.
           const y = a.at.y - 4;
