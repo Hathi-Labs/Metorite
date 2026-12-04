@@ -1796,7 +1796,10 @@ async def _describe_pieces(need: str) -> dict[str, Any]:
         add("layout", name, name.replace("_", " "),
             f"Page layout {name.replace('_', ' ')}.", *layout_words.get(name, ()))
     try:
-        catalog_rows = await _read_catalog()
+        # CE-4c-1: the pieces search reads own names only. A title that
+        # another member wrote never reaches the model, and an id still
+        # matches by its words.
+        catalog_rows = await _read_catalog(own_names=True)
     except _Refused:
         catalog_rows = []
     for r in catalog_rows:
