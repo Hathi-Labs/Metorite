@@ -194,19 +194,27 @@ f. **Close it.** Move the task to Done with `set_task_status`, using the
      merge by hand too. Do the other parts of step f. Step f2 closes the task.
 f2. **Close what is live (only when the mode is `on`).** After each release
    slot, and when you start, take each task of `~/lanes/live-wait.tsv`.
+   - A task with a `REVERTED` line is not yours to close. Skip it. The lane
+     that lands the fix closes it, after it proves the fix is live.
    - Run `python3 ~/.local/lib/metorite/live_check.py --live <sha>...` with
      every SHA that the file holds for that task.
-   - Move the task to Done only when every line says `LIVE`, and `get_task`
-     shows no pull request of it that is open or merged and not in the file.
-     Add a missing merged one to the file and check again. Comment the
-     deployed SHA, then delete the lines of the task.
+   - Move the task to Done only when the command exits 0 and prints one `LIVE`
+     line for each SHA that you gave. No line is not a proof.
+   - Before that move, read each pull request of the task with
+     `gh pr view <n> --json state,mergeCommit`. An open one moves nothing. Add
+     a merged one that the file does not hold, and run the command again.
+   - After the move, comment the deployed SHA and delete the lines of the task.
    - `NOT_LIVE` or `UNKNOWN` moves nothing. Keep the lines.
-   - A `STUCK` line in `~/lanes/live-check.tsv` for a task that is Done: move
-     the task back to a status of the category `in_progress`, comment the
-     merge SHA, and append its line to the file.
+   - A Done task with a `STUCK` line in the newest run of
+     `~/lanes/live-check.tsv` (the lines with the time of its last line): run
+     `--live` on that SHA. Only on `NOT_LIVE`, move the task back to a status
+     of the category `in_progress`, comment the SHA, and add its line to the
+     file.
+   - When the mode leaves `on`, do these steps once more by hand for the lines
+     that stay.
 g. **Watch `main`.** In the mode `on` of step f, a revert of a merge (by the
-   pass or by hand) also deletes the line of that merge in
-   `~/lanes/live-wait.tsv`. The fix adds its own line at its merge.
+   pass or by hand) adds the word `REVERTED` as a fourth column to the line of
+   that merge in `~/lanes/live-wait.tsv`. Do not delete the line.
    Every 3 merges, or every 30 minutes, read
    `gh run list --branch main --limit 10`. When a required job of a `main` run
    is red, find the merged pull request that caused it. Comment on that task.

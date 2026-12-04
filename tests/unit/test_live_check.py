@@ -286,6 +286,9 @@ def test_lbb1b_lane_merge_reads_the_mode_and_keeps_step_f_when_not_on() -> None:
     assert "When it prints `on`**, do not set Done at the merge" in text
     assert "Close what is live (only when the mode is `on`)" in text
     assert "live_check.py --live <sha>" in text
-    assert "Move the task to Done only when every line says `LIVE`" in text
+    assert "A task with a `REVERTED` line is not yours to close" in text
+    assert "exits 0 and prints one `LIVE` line for each SHA" in text
+    assert "newest run of `~/lanes/live-check.tsv`" in text
+    assert "Only on `NOT_LIVE`, move the task back" in text
     assert "`NOT_LIVE` or `UNKNOWN` moves nothing" in text
-    assert "also deletes the line of that merge" in text
+    assert "adds the word `REVERTED` as a fourth column" in text

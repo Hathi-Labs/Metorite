@@ -1571,7 +1571,8 @@ uv run ruff check scripts/home_server/live_check.py tests/unit/test_live_check.p
 - In `on`, step f records each merge of a task in `~/lanes/live-wait.tsv`.
   Step f2 closes the task only when every recorded merge is `LIVE`. The file
   has no time window, so a late release loses nothing.
-- A revert deletes the line of the merge that it takes out.
+- A revert marks the line `REVERTED`. Step f2 never closes such a task,
+  because a reverted commit stays an ancestor and reads `LIVE`.
 - The report of `on` equals the report of `dry`.
 
 **Done when (LBB-1b):** `tests/unit/test_live_check.py` holds the mode reader,
