@@ -288,4 +288,58 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(page.getByTestId("get-started-invite-form")).toHaveCount(0);
     await expect(page.getByTestId("get-started-act-invite_team")).toBeFocused();
   });
+  test("a refusal and a failed mail stay on the card after the step ticks (OB-1c)", async ({ page }) => {
+    await setup(page, { prefs: {}, puts: [] });
+    let ticked = false;
+    await page.route("**/api/admin/members/invite", async (route) => {
+      const email = (route.request().postDataJSON() as { email: string }).email;
+      const json = (status: number, body: unknown) =>
+        route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+      if (email === "bad@example.com") return json(409, { detail: "Seat limit reached." });
+      ticked = true;
+      return json(200, { email_channel: email === "mail@example.com" ? "failed" : "disabled" });
+    });
+    await page.route("**/api/admin/roles", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+    await page.route("**/api/shell/setup", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          steps: STEPS.map((s) => (s.id === "invite_team" && ticked ? { ...s, status: "done", done_at: "2026-12-04T10:00:00+00:00" } : s)),
+        }),
+      }),
+    );
+    await page.goto("/");
+    await page.getByTestId("get-started-act-invite_team").click();
+    const form = page.getByTestId("get-started-invite-form");
+    await form.getByLabel("Work emails").fill("ok@example.com bad@example.com mail@example.com");
+    await form.getByTestId("invite-form-send").click();
+    // The step ticks, and the form with its result stays.
+    await expect(page.getByTestId("get-started-done-invite_team")).toBeVisible();
+    const result = form.getByTestId("invite-form-result");
+    await expect(result).toContainText("bad@example.com: Seat limit reached.");
+    await expect(result).toContainText("did NOT go out");
+    // Only the refused address stays in the field, so a retry sends no repeat.
+    await expect(form.getByLabel("Work emails")).toHaveValue("bad@example.com");
+    await expect(result).toBeFocused();
+    await form.getByTestId("invite-form-close").click();
+    await expect(form).toHaveCount(0);
+    await expect(card(page).getByRole("heading", { name: "Get started" })).toBeFocused();
+  });
+
+  test("Close and Escape wait while a send runs (OB-1c)", async ({ page }) => {
+    await setup(page, { prefs: {}, puts: [] });
+    await page.route("**/api/admin/members/invite", async (route) => {
+      await new Promise((r) => setTimeout(r, 1_500));
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ email_channel: "disabled" }) });
+    });
+    await page.goto("/");
+    await page.getByTestId("get-started-act-invite_team").click();
+    const form = page.getByTestId("get-started-invite-form");
+    await form.getByLabel("Work emails").fill("a@example.com");
+    await form.getByTestId("invite-form-send").click();
+    await expect(form.getByTestId("invite-form-close")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(form).toBeVisible();
+  });
 });

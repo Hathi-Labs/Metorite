@@ -2,7 +2,8 @@
  * OB-1c fence: ONE invite form. Settings and the Get started card both draw
  * `InviteForm`, and neither holds its own call to the invite route.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -28,5 +29,25 @@ describe("one InviteForm (OB-1c)", () => {
   });
   it("the form keeps the seat rules in inviteSeat.ts", () => {
     expect(code(read("components/InviteForm.tsx"))).toContain("@/app/settings/organization/lib/inviteSeat");
+  });
+  it("no other file in src/ holds the invite route", () => {
+    // Allowed: the form, the route handler and its test, and test files.
+    const allowed = (rel: string) =>
+      rel === "components/InviteForm.tsx" ||
+      rel === "app/api/admin/members/invite/route.ts" ||
+      /\.(test|spec)\.[tj]sx?$/.test(rel);
+    const hits: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.[tj]sx?$/.test(entry)) {
+          const rel = relative(SRC, full).split(sep).join("/");
+          if (!allowed(rel) && readFileSync(full, "utf-8").includes("/api/admin/members/invite")) hits.push(rel);
+        }
+      }
+    };
+    walk(SRC);
+    expect(hits).toEqual([]);
   });
 });

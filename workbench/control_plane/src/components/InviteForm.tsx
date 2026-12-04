@@ -74,8 +74,14 @@ export interface InviteFormProps {
   closeLabel?: string;
   /** Keep the form open after a clean send, so the member reads the result. */
   stayOpen?: boolean;
-  /** At least one member now exists. The caller reads its list again. */
-  onSent: () => Promise<void> | void;
+  /**
+   * At least one member now exists. The caller reads its list again. `clean`
+   * is true when no result needs the member's eye: no refusal and no mail
+   * that failed. A caller must not drop the form while `clean` is false.
+   */
+  onSent: (info: { clean: boolean }) => Promise<void> | void;
+  /** Escape closes the form, but never while a send runs. The card sets it. */
+  closeOnEscape?: boolean;
   /** The member closed the form, or a clean send ended it. */
   onClose: () => void;
 }
@@ -86,6 +92,7 @@ export default function InviteForm({
   submitLabel = "Invite",
   closeLabel = "Cancel",
   stayOpen = false,
+  closeOnEscape = false,
   onSent,
   onClose,
 }: InviteFormProps) {
@@ -129,9 +136,22 @@ export default function InviteForm({
         done.push({ address, outcome: await sendInvite(address, multi ? "" : displayName.trim(), role) });
       }
       setResults(done);
+      const clean = done.every((d) => !shouldStayOpen(d.outcome));
+      if (multi) {
+        // Keep only the addresses that made no member, so a retry sends no repeat.
+        const left = done.filter((d) => !memberExists(d.outcome)).map((d) => d.address);
+        setText(left.join("\n"));
+      }
       // Refresh the caller, so the new member appears.
-      if (done.some((d) => memberExists(d.outcome))) await onSent();
-      if (!stayOpen && done.every((d) => !shouldStayOpen(d.outcome))) onClose();
+      if (done.some((d) => memberExists(d.outcome))) {
+        try {
+          await onSent({ clean });
+        } catch (e) {
+          setResults([...done, { address: "", outcome: fromInviteFailure(e instanceof Error ? e.message : "Invite failed.") }]);
+          return;
+        }
+      }
+      if (!stayOpen && clean) onClose();
     } finally {
       setBusy(false);
     }
@@ -141,7 +161,16 @@ export default function InviteForm({
   const label = "block text-[11px] font-medium text-muted-foreground";
 
   return (
-    <div className="min-w-0" data-testid="invite-form">
+    <div
+      className="min-w-0"
+      data-testid="invite-form"
+      onKeyDown={(event) => {
+        if (closeOnEscape && event.key === "Escape" && !busy) {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <label htmlFor="invite-form-email" className={`mb-1 ${label}`}>
         {multi ? "Work emails" : "Work email"}
       </label>
@@ -212,23 +241,26 @@ export default function InviteForm({
       {/* One result line for each address. The copy names the outcome
           (`inviteSeat.ts`). A member that EXISTS is never reported in a way
           that reads as a failed invite, or an admin re-sends it. */}
-      <div ref={resultRef} tabIndex={-1} role="status" className="outline-none" data-testid="invite-form-result">
+      <div ref={resultRef} tabIndex={-1} role="status" className="outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="invite-form-result">
         {results.map(({ address, outcome }) => (
           <p
-            key={address}
+            key={address || "sent-error"}
             className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
               memberExists(outcome)
                 ? "border-warning/30 bg-warning/10 text-warning"
                 : "border-destructive/30 bg-destructive/10 text-destructive"
             }`}
           >
+            {/* A refusal does not name the address, so many addresses need it named. */}
+            {multi && address && !memberExists(outcome) ? `${address}: ` : ""}
             {describeInvite(outcome, (multi ? "" : displayName.trim()) || address)}
           </p>
         ))}
       </div>
 
       <div className="flex justify-end gap-2">
-        <Button variant="secondary" size="lg" onClick={onClose} data-testid="invite-form-close">
+        {/* Close waits while a send runs, so no loop goes on unseen. */}
+        <Button variant="secondary" size="lg" onClick={onClose} disabled={busy} data-testid="invite-form-close">
           {closeLabel}
         </Button>
         <Button

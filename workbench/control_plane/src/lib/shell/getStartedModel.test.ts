@@ -362,7 +362,7 @@ describe("two tabs: the merge of a fresh read", () => {
   });
   it("sets no focus want when the last skip leaves no card (no done step)", () => {
     const text = code(src("GetStartedCard.tsx"));
-    expect(text).toMatch(/: view\.finished\.length > 0\s*\? \{ kind: "heading" \}\s*: null/);
+    expect(text).toMatch(/: view && view\.finished\.length > 0\s*\? \{ kind: "heading" \}\s*: null/);
   });
   it("the queue is idle only when every save has ended", async () => {
     let release: () => void = () => {};
