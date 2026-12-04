@@ -253,6 +253,7 @@ def test_lbb1b_mode_reader(tmp_path: Path, env_file, var, want) -> None:
 def test_lbb1b_live_prints_each_named_commit_and_writes_no_report(rig: Rig) -> None:
     old = rig.commit("2026-11-01T01:00:00")
     new = rig.commit("2026-11-01T02:00:00")
+    rig.git("update-ref", "refs/remotes/origin/main", new)
     gone = "0" * 40
     env = {k: v for k, v in os.environ.items() if not k.startswith("LIVE_CHECK_")}
     env.update(LIVE_CHECK_LANES=str(rig.lanes), LIVE_CHECK_SRC=str(rig.src),
@@ -268,6 +269,14 @@ def test_lbb1b_live_prints_each_named_commit_and_writes_no_report(rig: Rig) -> N
     env["LIVE_CHECK_VERSION_CMD"] = rig.version({"applied_sha": None})
     assert live(old, new) == ["UNKNOWN", "UNKNOWN"]  # no proof, so nothing closes
     assert not (rig.lanes / "live-check.tsv").exists()
+
+    # A revert on main: the commit stays an ancestor, and it must not read LIVE.
+    rig.git("commit", "--allow-empty", "-q", "-m", f"Revert c1\n\nThis reverts commit {old}.")
+    rig.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    env["LIVE_CHECK_VERSION_CMD"] = rig.version({"applied_sha": new})
+    assert live(old, new) == ["REVERTED", "LIVE"]
+    rig.git("update-ref", "-d", "refs/remotes/origin/main")
+    assert live(new) == ["UNKNOWN"]  # git cannot say, so nothing closes
 
 
 def test_lbb1b_on_writes_the_report_of_dry(rig: Rig) -> None:
@@ -286,9 +295,9 @@ def test_lbb1b_lane_merge_reads_the_mode_and_keeps_step_f_when_not_on() -> None:
     assert "When it prints `on`**, do not set Done at the merge" in text
     assert "Close what is live (only when the mode is `on`)" in text
     assert "live_check.py --live <sha>" in text
-    assert "A task with a `REVERTED` line is not yours to close" in text
+    assert "`REVERTED`: do not close. Ask on the task" in text
     assert "exits 0 and prints one `LIVE` line for each SHA" in text
     assert "newest run of `~/lanes/live-check.tsv`" in text
     assert "Only on `NOT_LIVE`, move the task back" in text
     assert "`NOT_LIVE` or `UNKNOWN` moves nothing" in text
-    assert "adds the word `REVERTED` as a fourth column" in text
+    assert "go on with these steps until the file is empty" in text

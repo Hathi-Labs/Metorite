@@ -14,6 +14,7 @@ one stderr line. It sends no credential. It does not touch the board.
 write the same report. In ``on``, the merger lane also moves the board
 (``lanes/lane-merge.md``). It calls ``--mode``, and ``--live <sha>...``,
 which reads ``/version`` once and prints the state of each named commit.
+A reverted commit reads ``REVERTED``, never ``LIVE``.
 
 **The deployed SHA** is ``applied_sha`` of ``GET <url>/version``. The field
 ``sha`` names the gateway checkout, so a failed web build could read LIVE.
@@ -211,8 +212,20 @@ def run() -> int:
     return 0
 
 
+def reverted(src: Path, full: str, deployed: str) -> bool | None:
+    """True when a commit of main or of the deployed SHA reverts *full*.
+
+    A reverted commit stays an ancestor, so ancestry alone reads it as live.
+    None means that git cannot say. The match is the line that ``git revert``
+    writes, which the automatic revert also writes.
+    """
+    out = _git(src, "log", "--format=%H", "-1", f"--grep=^This reverts commit {full[:12]}",
+               "refs/remotes/origin/main", deployed)
+    return bool(out.stdout.strip()) if out.returncode == 0 else None
+
+
 def live_states(shas: list[str]) -> int:
-    """Print ``<sha> LIVE|NOT_LIVE|UNKNOWN <deployed>`` for each named commit.
+    """Print ``<sha> LIVE|NOT_LIVE|REVERTED|UNKNOWN <deployed>`` for each commit.
 
     It writes no report line. Only ``LIVE`` is a proof: a failed read, an
     unknown commit and a short or odd name all give ``UNKNOWN``.
@@ -231,6 +244,11 @@ def live_states(shas: list[str]) -> int:
         if full:
             anc = _git(src, "merge-base", "--is-ancestor", full, deployed).returncode
             state = {0: "LIVE", 1: "NOT_LIVE"}.get(anc, "UNKNOWN")
+            undone = reverted(src, full, deployed)
+            if undone is None:
+                state = "UNKNOWN"
+            elif undone:
+                state = "REVERTED"
         print(f"{sha} {state} {deployed or '-'}")
     return 0
 

@@ -1567,12 +1567,15 @@ uv run ruff check scripts/home_server/live_check.py tests/unit/test_live_check.p
 - `live_check.py --mode` prints `off`, `dry` or `on`. It reads the variable,
   else the env file of the unit. It does no other work.
 - `live_check.py --live <sha>...` reads `/version` once and prints
-  `LIVE`, `NOT_LIVE` or `UNKNOWN` for each full SHA. Only `LIVE` is a proof.
+  `LIVE`, `NOT_LIVE`, `REVERTED` or `UNKNOWN` for each full SHA. Only `LIVE`
+  is a proof.
 - In `on`, step f records each merge of a task in `~/lanes/live-wait.tsv`.
   Step f2 closes the task only when every recorded merge is `LIVE`. The file
   has no time window, so a late release loses nothing.
-- A revert marks the line `REVERTED`. Step f2 never closes such a task,
-  because a reverted commit stays an ancestor and reads `LIVE`.
+- A reverted commit stays an ancestor. So `--live` prints `REVERTED` when main
+  or the deployed SHA holds a commit with the line `This reverts commit
+  <sha>`. Step f2 does not close such a task. It asks on the task. A hand
+  revert with no such line is not seen (advisory).
 - The report of `on` equals the report of `dry`.
 
 **Done when (LBB-1b):** `tests/unit/test_live_check.py` holds the mode reader,
