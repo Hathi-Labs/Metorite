@@ -2146,14 +2146,28 @@ _BAD_COMMIT = ("Give the commit SHA as the Agents page shows it: 7 to 40 charact
 # the member to the page for a row: the page can fail to show it.
 _NO_COMMIT = ("No row of the self-mutation queue matches. Ask the member for the agent, or "
               "for the commit SHA of the row. Nothing changed.")
-_TWO_COMMITS = ("Two or more rows of the self-mutation queue match. Ask the member for a "
-                "longer commit SHA of the one row. Nothing changed.")
+#: Round 5 of the review: the text of two rows depends on what the member
+#: gave, so each one is true in each state that returns it (``_two_rows``).
+#: The agent alone fits two rows that the rule takes.
+_TWO_COMMITS = ("Two or more commits of that agent fit. Ask the member to name one commit by "
+                "its SHA. Nothing changed.")
+#: A SHA that starts two different commit SHAs.
+_TWO_SHORT = ("Two or more rows of the self-mutation queue start with that SHA. Ask the member "
+              "for a longer SHA. Nothing changed.")
+#: A whole SHA or a row id that fits two rows: no longer SHA exists.
+_TWO_SAME = ("Two or more rows of the self-mutation queue have that same commit, and the chat "
+             "cannot tell them apart. Ask the platform operator. Nothing changed.")
 _NOT_REJECTABLE = ("The commit reads {status}. Only a commit that waits for review or failed "
                    "its tests can be rejected. Nothing changed.")
 _NOT_REMUTABLE = ("The commit reads {status}. Only a commit that failed its tests can be "
                   "cleared for a new try. Nothing changed.")
+#: A waiting commit that the reject takes now (``_reject_rule``).
 _NOT_DELETABLE = ("The commit reads {status} and waits for a decision, so its row stays. Ask "
                   "the member to reject it first. Nothing changed.")
+#: A waiting commit that the reject refuses too. The reason of the reject
+#: follows, so the text never sends the member to a reject that refuses.
+_NOT_DELETABLE_HELD = ("The commit reads {status} and waits for a decision, so its row stays, "
+                       "and the chat cannot reject it now either.")
 _EARLIER = ("The commit is earlier in a chain of pending commits of the agent. Only the "
             "latest pending commit of the agent can be rejected. Nothing changed.")
 _NONE_TO_REJECT = ("No commit of that agent waits for review or failed its tests. Nothing "
@@ -2163,16 +2177,25 @@ _NONE_TO_DELETE = ("No decided commit of that agent is in the self-mutation queu
                    "changed.")
 _NONE_TO_DISMISS = ("No event of the self-mutation queue that matches names a run, so no "
                     "dismiss can take it. Nothing changed.")
-_TWO_RUNS = ("The events that match belong to two or more runs. Ask the member for the "
-             "commit SHA of one event row. Nothing changed.")
+#: A run of a sandbox failure has no commit SHA on any row, and the chat finds
+#: a run only by the agent or by a SHA (``_hits``).
+_TWO_RUNS = ("The events that match belong to two or more runs, and the chat cannot tell them "
+             "apart by the agent. When the run has a commit SHA on one of its rows, ask the "
+             "member for that SHA. Else the chat cannot dismiss the run. Ask the platform "
+             "operator. Nothing changed.")
 _BAD_RUN = ("The run of these events has an id that no dismiss can send whole, so the events "
             "stay. Ask the platform operator. Nothing changed.")
-#: The next step of a cut read: a shorter queue. The chat can delete a decided
-#: row and dismiss a run, so the step is true for the member of this chat.
-_SHORTER = ("When the member deletes decided rows or dismisses old runs, the queue gets "
-            "shorter.")
+#: The next step of a cut read. The read is whole again when fewer than 200
+#: rows stay. The chat can delete a decided commit, and nothing else: its
+#: dismiss refuses a cut read, so it cannot shorten the queue. So the step is
+#: true only when decided commits are among the extra rows. Else no step of
+#: the chat exists, and the platform operator is the next step.
+_SHORTER = ("The read holds all rows again when fewer than 200 rows stay. The chat can delete "
+            "a decided commit, one at a time. When too few decided commits are in the queue, "
+            "the chat cannot make it shorter. Ask the platform operator.")
 _QUEUE_FULL = ("The chat reads only the newest rows of the self-mutation queue, so it cannot "
-               "count each row of this run. " + _SHORTER + " Nothing changed.")
+               "count each row of this run, and it cannot dismiss the run. " + _SHORTER
+               + " Nothing changed.")
 #: A newer commit of the agent that still waits is on top of the commit. It is
 #: the newest commit of the agent that is not rejected, so the reject takes it
 #: when the member names the agent alone (``_reject_rule``).
@@ -2189,18 +2212,24 @@ _UNDER_DECIDED = ("A newer commit of the agent is on top of this one in its clon
 #: The refusals of a commit that only a newer commit on top blocks.
 _ON_TOP = (_NOT_NEWEST, _UNDER_DECIDED)
 _QUEUE_CUT = ("The chat reads only the newest rows of the self-mutation queue, and no row of "
-              "them fits. An older row can fit, and the chat cannot reach it. " + _SHORTER
+              "them fits. An older row may fit, and the chat cannot reach it. " + _SHORTER
               + " Nothing changed.")
 _BAD_SEGMENT = ("The row has an id that the route cannot take as one part of its path, so the "
                 "row stays. Ask the platform operator. Nothing changed.")
 _QUEUE_ROW_CHANGED = ("The row changed after the card showed, so nothing was sent. Ask again "
                       "to see the new card.")
 _QUEUE_ROW_GONE = "The row is not in the self-mutation queue now, so nothing was sent."
+#: The re-read after the approve was cut, and it does not hold the row. The row
+#: can still be in the queue, past the newest rows.
+_QUEUE_ROW_UNSEEN = ("The chat could not find the row in the newest rows that it reads, so "
+                     "nothing was sent.")
 #: No answer, or a 502, 503 or 504, after a send. The route can have acted, so
 #: the tool reads the queue again and says this only when the read does not
 #: prove the change. It never says that nothing changed.
 _QUEUE_UNCONFIRMED = ("The Agent Registry did not confirm the change. If the member asks again, "
-                      "the chat reads the queue first and shows the row as it is then.")
+                      "the chat reads the queue first, and the card names the row that it acts "
+                      "on. That can be another row. The member must check the commit SHA on "
+                      "that card.")
 #: Another 5xx after a send, when the read again does not prove the change.
 _QUEUE_FAULT = ("The Agent Registry answered with a fault, so the result is not known. If the "
                 "member asks again, the chat reads the queue first. Ask the platform operator "
@@ -2371,11 +2400,26 @@ def _remutate_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | Non
     return _newer_on_top(row, rows)
 
 
-def _delete_rule(row: dict[str, Any], _rows: list[dict[str, Any]]) -> str | None:
-    """None when the Agents page offers its X on *row*: a decided commit only."""
+def _delete_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """None when the Agents page offers its X on *row*: a decided commit only.
+    A waiting commit refuses. The text asks for a reject first only when the
+    reject takes the commit now, and else gives the reason of the reject."""
     if row.get("status") in WAITING:
-        return _NOT_DELETABLE.format(status=_status_words(row))
+        status = _status_words(row)
+        held = _reject_rule(row, rows)
+        if held is None:
+            return _NOT_DELETABLE.format(status=status)
+        return f"{_NOT_DELETABLE_HELD.format(status=status)} {held}"
     return None
+
+
+def _two_rows(key: str, hits: list[dict[str, Any]]) -> str:
+    """The text of a commit key or an agent that fits two rows: the true next
+    step for what the member gave."""
+    if not key:
+        return _TWO_COMMITS
+    shas = {str(r.get("commit_sha") or "").lower() for r in hits}
+    return _TWO_SHORT if _SHA_KEY.match(key) and len(shas) > 1 else _TWO_SAME
 
 
 RowRule = Callable[[dict[str, Any], list[dict[str, Any]]], "str | None"]
@@ -2424,10 +2468,10 @@ async def _commit_plan(member: str, agent: Any, commit: Any, rule: RowRule,
         # A cut read cannot say that no row fits: an older row can.
         return None, [], _refusal(_NO_COMMIT if whole else _QUEUE_CUT)
     if key and len(hits) > 1:
-        return None, [], _refusal(_TWO_COMMITS)
+        return None, [], _refusal(_two_rows(key, hits))
     allowed = [r for r in hits if rule(r, rows) is None]
     if len(allowed) > 1:
-        return None, [], _refusal(_TWO_COMMITS)
+        return None, [], _refusal(_two_rows(key, allowed))
     if not allowed:
         if key:
             return None, [], _refusal(rule(hits[0], rows) or none_left)
@@ -2462,12 +2506,13 @@ async def _commit_again(member: str, row: dict[str, Any],
                         rule: RowRule) -> dict[str, Any] | None:
     """None when the queue, read again after the approve, still holds the row
     of the card as the card showed it. Else the answer, and nothing is sent."""
-    rows, _whole, refused = await _queue(member)
+    rows, whole, refused = await _queue(member)
     if rows is None:
         return {**(refused or _refusal(_NO_ANSWER)), "decision": "approved"}
     now = _row_by_id(rows, str(row["id"]))
     if now is None:
-        return _refusal(_QUEUE_ROW_GONE, decision="approved")
+        # Only a whole read proves that the row went. The check is the same.
+        return _refusal(_QUEUE_ROW_GONE if whole else _QUEUE_ROW_UNSEEN, decision="approved")
     if _commit_snapshot(now) != _commit_snapshot(row) or rule(now, rows) is not None:
         return _refusal(_QUEUE_ROW_CHANGED, decision="approved")
     return None

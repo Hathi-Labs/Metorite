@@ -454,7 +454,7 @@ async def test_a_sha_that_fits_two_rows_gets_no_card(gw: MutGateway, card: wt.Ca
     first match -> red."""
     with _run():
         out = await _call(tool, commit="aaaaaaa")
-    assert out == {"ok": False, "error": ar._TWO_COMMITS}
+    assert out == {"ok": False, "error": ar._TWO_SHORT}
     assert card.cards == [] and gw.writes() == []
 
 
@@ -464,7 +464,7 @@ async def test_a_full_sha_in_two_rows_gets_no_card(gw: MutGateway, card: wt.Card
                             "rejected", "2026-11-30T10:00:00"))
     with _run():
         out = await _call("agent_registry_delete_mutation", commit=SHA_DONE)
-    assert out == {"ok": False, "error": ar._TWO_COMMITS}
+    assert out == {"ok": False, "error": ar._TWO_SAME}
     assert card.cards == [] and gw.writes() == []
 
 
@@ -740,7 +740,9 @@ async def test_the_step_of_not_newest_is_true(gw: MutGateway, card: wt.Card, too
 #: newest rows, and the tools read 200 (round 4, P1).
 NO_PAGE_STEP = ("_QUEUE_CUT", "_QUEUE_FULL", "_BAD_RUN", "_BAD_SEGMENT", "_NONE_TO_DISMISS",
                 "_QUEUE_UNCONFIRMED", "_QUEUE_FAULT", "_UNDER_DECIDED", "_NO_COMMIT",
-                "_TWO_COMMITS", "_TWO_RUNS", "_NAME_A_COMMIT", "_EARLIER")
+                "_TWO_COMMITS", "_TWO_RUNS", "_NAME_A_COMMIT", "_EARLIER", "_TWO_SHORT",
+                "_TWO_SAME", "_NOT_DELETABLE", "_NOT_DELETABLE_HELD", "_QUEUE_ROW_UNSEEN",
+                "_SHORTER")
 
 
 @pytest.mark.parametrize("name", NO_PAGE_STEP)
@@ -752,14 +754,165 @@ def test_no_text_sends_the_member_to_the_page_for_a_row(name: str) -> None:
     assert "reload" not in text.lower(), name
 
 
-def test_the_cut_texts_give_a_step_that_the_chat_can_do() -> None:
-    """Round 4, P1. The read holds the newest rows only, and an older row can
-    fit. The step makes the queue shorter, and each of its acts is a tool of
-    this pack. Mutation: say that a SHA reaches an older row -> red."""
+def test_the_cut_texts_promise_only_what_the_chat_can_do() -> None:
+    """Round 5, P1. The chat dismiss refuses every cut read, so no cut text
+    offers a dismiss. A delete of decided commits shortens the queue only when
+    enough of them are there, so the text says what holds else. Mutation: offer
+    the dismiss of old runs, or drop the platform operator -> red."""
     for text in (ar._QUEUE_CUT, ar._QUEUE_FULL):
         assert "newest rows" in text and ar._SHORTER in text
-    assert "An older row can fit, and the chat cannot reach it." in ar._QUEUE_CUT
+        assert "dismisses" not in text and "dismiss old" not in text
+    assert "An older row may fit, and the chat cannot reach it." in ar._QUEUE_CUT
     assert "SHA" not in ar._QUEUE_CUT
+    assert "it cannot dismiss the run" in ar._QUEUE_FULL
+    assert "When too few decided commits are in the queue" in ar._SHORTER
+    assert ar._SHORTER.endswith("Ask the platform operator.")
+
+
+def _decided_filler(g: MutGateway, count: int) -> list[str]:
+    """*count* newer decided commits of another agent, each with its own SHA."""
+    shas = [format(i + 1, "040x") for i in range(count)]
+    g.queue = [_commit(f"{i:08x}-0000-4000-8000-000000000000", "other", sha, "approved",
+                       "2026-12-04") for i, sha in enumerate(shas)] + g.queue
+    return shas
+
+
+async def test_the_cut_step_of_a_delete_works(gw: MutGateway, card: wt.Card) -> None:
+    """Round 5, P1. The step that ``_SHORTER`` names, called: deletes of
+    decided commits make the read whole, and the refused write then works.
+    Mutation: let the delete refuse a decided commit on a cut read -> red."""
+    shas = _decided_filler(gw, ar.MUTATIONS_CAP)
+    with _run():
+        out = await _call(REMUTATE, commit=SHA_FAILED)
+    assert out == {"ok": False, "error": ar._QUEUE_CUT}
+    extra = len(gw.queue) - ar.MUTATIONS_CAP + 1
+    for sha in shas[:extra]:
+        with _run():
+            done = await _call("agent_registry_delete_mutation", commit=sha)
+        assert done["ok"] is True, done
+    with _run():
+        out = await _call(REMUTATE, commit=SHA_FAILED)
+    assert out["ok"] is True, out
+
+
+async def test_a_cut_read_of_events_only_names_the_platform_operator(
+        gw: MutGateway, card: wt.Card) -> None:
+    """Round 5, P1. Event rows fill the read and no decided commit is there:
+    the delete has nothing to take, and the text says so."""
+    gw.queue = [_event(f"run-x{i}", "other", "", "2026-12-04")
+                for i in range(ar.MUTATIONS_CAP)] + gw.queue
+    with _run():
+        out = await _call(REMUTATE, commit=SHA_FAILED)
+        none = await _call("agent_registry_delete_mutation", agent="other")
+    assert out == {"ok": False, "error": ar._QUEUE_CUT}
+    assert "Ask the platform operator." in out["error"]
+    assert none["ok"] is False and gw.writes() == []
+
+
+async def test_the_step_of_two_commits_works(gw: MutGateway, card: wt.Card) -> None:
+    """Round 5, P2. The agent alone fits two decided commits: the text asks for
+    one SHA, and that SHA then gives the card."""
+    gw.queue.append(_commit("55555555-5555-4555-8555-555555555555", "sales",
+                            "eeeeeeee" + "5" * 32, "rejected", "2026-11-30T10:00:00"))
+    with _run():
+        out = await _call("agent_registry_delete_mutation", agent="sales")
+    assert out == {"ok": False, "error": ar._TWO_COMMITS}
+    with _run():
+        out = await _call("agent_registry_delete_mutation", commit=SHA_DONE[:8])
+    assert out["ok"] is True, out
+
+
+async def test_the_step_of_a_short_sha_works(gw: MutGateway, card: wt.Card) -> None:
+    """Round 5, P2. A short SHA that starts two commits: a longer SHA works.
+    A whole SHA in two rows has no longer SHA, so its text gives none."""
+    with _run():
+        out = await _call(REJECT, commit="aaaaaaa")
+    assert out == {"ok": False, "error": ar._TWO_SHORT}
+    with _run():
+        out = await _call(REJECT, commit=SHA_NEW)
+    assert out["ok"] is True, out
+    assert "longer" not in ar._TWO_SAME and "Ask the platform operator." in ar._TWO_SAME
+
+
+@pytest.mark.parametrize(("sha", "tops", "reason"), [
+    (SHA_OLD, (), ar._EARLIER),
+    (SHA_FAILED, ("approved",), ar._UNDER_DECIDED),
+    (SHA_FAILED, ("pending",), ar._NOT_NEWEST),
+])
+async def test_a_waiting_commit_that_the_reject_refuses_gets_its_reason(
+        gw: MutGateway, card: wt.Card, sha: str, tops: tuple[str, ...], reason: str) -> None:
+    """Round 5, P3. The delete text sends the member to a reject only when the
+    reject takes the commit. Else it gives the reason of the reject, and the
+    reject then refuses with that reason. Mutation: always ask for a reject
+    first -> red."""
+    _stack(gw, "triage", tops)
+    with _run():
+        out = await _call("agent_registry_delete_mutation", commit=sha[:8])
+    assert out["ok"] is False and out["error"].endswith(reason), out
+    assert "reject it first" not in out["error"]
+    with _run():
+        again = await _call(REJECT, commit=sha[:8])
+    assert again == {"ok": False, "error": reason}
+
+
+async def test_the_step_of_not_deletable_works(gw: MutGateway, card: wt.Card) -> None:
+    """Round 5, P3. "Ask the member to reject it first", called: the reject
+    works, and then the delete works."""
+    with _run():
+        out = await _call("agent_registry_delete_mutation", commit=SHA_NEW[:8])
+    assert out == {"ok": False, "error": ar._NOT_DELETABLE.format(status="waits for review")}
+    with _run():
+        assert (await _call(REJECT, commit=SHA_NEW[:8]))["ok"] is True
+        assert (await _call("agent_registry_delete_mutation", commit=SHA_NEW[:8]))["ok"] is True
+
+
+async def test_the_step_of_two_runs_works_when_a_run_has_a_sha(gw: MutGateway,
+                                                               card: wt.Card) -> None:
+    """Round 5, P2. A SHA names the run when a row of it has one. A run with no
+    SHA on any row has no step in the chat, and the text says so."""
+    gw.queue.append(_event("run-8", "triage", "", "2026-11-29T10:00:00", status="started"))
+    with _run():
+        out = await _call("agent_registry_dismiss_mutation", agent="triage")
+    assert out == {"ok": False, "error": ar._TWO_RUNS}
+    assert "Else the chat cannot dismiss the run. Ask the platform operator." in out["error"]
+    with _run():
+        out = await _call("agent_registry_dismiss_mutation", commit=SHA_RUN[:8])
+    assert out["ok"] is True and out["run"] == RUN, out
+
+
+async def test_a_repeat_after_a_lost_answer_can_name_another_row(
+        gw: MutGateway, card: wt.Card) -> None:
+    """Round 5, P2. The reject landed, and its answer was lost. A repeat with
+    the agent alone shows the card of ANOTHER commit, so the text tells the
+    member to check the SHA on the card. Mutation: say that the repeat shows
+    the same row -> red."""
+    gw.raise_on.add("reject_pending_commit")
+    gw.after["reject_pending_commit"] = (1, _list_fails)
+    with _run():
+        out = await _call(REJECT, agent="sales")
+    assert out == {"ok": False, "error": ar._QUEUE_UNCONFIRMED, "decision": "approved"}
+    assert "The member must check the commit SHA on that card." in out["error"]
+    assert "as it is then" not in out["error"]
+    gw.force.pop("list_mutations")
+    gw.raise_on.clear()
+    with _run():
+        again = await _call(REJECT, agent="sales")
+    assert again["ok"] is True
+    assert [_shown(c["context"], "Commit") for c in card.cards] == [[SHA_NEW], [SHA_OLD]]
+
+
+async def test_a_cut_reread_does_not_say_the_row_is_gone(gw: MutGateway,
+                                                          card: wt.Card) -> None:
+    """Round 5, P3. The read before the card is whole, the row is last, and two
+    new rows come while the card waits. The cut re-read does not hold the row,
+    though the queue does. Mutation: answer ``_QUEUE_ROW_GONE`` -> red."""
+    _decided_filler(gw, ar.MUTATIONS_CAP - 1 - len(gw.queue))
+    assert len(gw.queue) == ar.MUTATIONS_CAP - 1 and gw.queue[-1]["id"] == ID_DONE
+    gw.after["list_mutations"] = (1, lambda g: _stack(g, "other", ("approved", "approved")))
+    with _run():
+        out = await _call("agent_registry_delete_mutation", commit=SHA_DONE)
+    assert out == {"ok": False, "error": ar._QUEUE_ROW_UNSEEN, "decision": "approved"}
+    assert gw.row(ID_DONE) is not None and gw.writes() == []
 
 
 @pytest.mark.parametrize("tool", TOOLS)
@@ -1165,7 +1318,7 @@ async def test_a_dismiss_of_another_count_says_both_counts(gw: MutGateway,
 #: The functions that build what the four tools return, with their helpers.
 RETURN_PATHS = (*TOOLS, "_queue", "_queue_agent", "_queue_named", "_commit_plan",
                 "_dismiss_plan", "_commit_again", "_queue_after", "_reject_rule",
-                "_remutate_rule", "_delete_rule", "_commit_key", "_commit_card",
+                "_remutate_rule", "_delete_rule", "_commit_key", "_commit_card", "_two_rows",
                 "_member_or_refusal", "_feature_refusal", "_fail", "_agents", "_one_agent",
                 "_not_done", "_refusal")
 

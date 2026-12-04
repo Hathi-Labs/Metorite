@@ -2305,8 +2305,24 @@ After the approve, the route changes the row, and the answer says so.
   rows of the queue, the default of `list_mutations`. The tools read 200. So
   no text sends the member to the page for a row, and no answer of a success
   speaks of the page. A cut read says that an older row can fit and that the
-  chat cannot reach it. A shorter queue is the next step: the member can delete
-  decided rows or dismiss old runs.
+  chat cannot reach it. The read holds all rows again when fewer than 200 rows
+  stay. The chat can delete a decided commit, but its dismiss refuses a cut
+  read. So when too few decided commits are in the queue, the chat cannot make
+  it shorter, and the answer names the platform operator.
+- **Each answer is true in each state (round 5).** An answer gives a next step
+  only when the chat or the platform operator can take it in each state that
+  returns that answer. Where no step exists, the answer says that the chat
+  cannot do it, and it names no page and no tool.
+  - Two rows: the agent alone asks for one SHA. A short SHA asks for a longer
+    one, and a whole SHA in two rows names the platform operator.
+  - Two runs: a SHA names a run only when a row of the run has one. A run of a
+    sandbox failure has none, so the answer names the platform operator.
+  - A delete of a waiting commit asks for a reject first only when the reject
+    takes the commit. Else it gives the reason of the reject.
+  - After a lost answer, a new call can show a card of another row. So the
+    answer tells the member to check the commit SHA on that card.
+  - A cut read after the approve that does not hold the row says that the chat
+    could not find it. It does not say that the row is gone.
 - **The path.** The agent and the commit key never go into a path. Each path
   carries one row id or one run id. `unsafe_segment` copies the BFF rule
   `unsafeGatewayPath`.
@@ -2386,9 +2402,6 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   that shows the change is a success. A cut read, a failed read and an
   unchanged row give "not confirmed", and never "nothing changed".
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "lost or fault or proves"`
-- **M14.** No text sends the member to the page for a row, and each step that a
-  text gives is true.
-  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "page or step or rejected_commit"`
 - **M9.** `tests/unit/test_agent_registry_mutation_tools_r8.py` (R8) runs each
   tool through the real routes on a real database with two orgs. The row of
   the card is the row that changed, and the rows of org A with the same SHA and
@@ -2399,14 +2412,18 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   a direct write in a clear chat shows its card and writes. No text that the
   four return names a tool.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "annotations or held or switch or names_a_tool"`
+- **M11.** `test_chat_parity.py` passes. Three rows move from DEBT to COVERED,
+  the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 6 to 2.
+  `timeout 600 uv run pytest tests/unit/test_chat_parity.py -q`
 - **M12.** A row id or a run id that can leave its route gets no card, and
   nothing goes out. `unsafe_segment` copies the BFF rule.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "leave_its_route or segment or httpx or empty_run"`
 - **M13.** A cut read never says that no row fits.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "cut"`
-- **M11.** `test_chat_parity.py` passes. Three rows move from DEBT to COVERED,
-  the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 6 to 2.
-  `timeout 600 uv run pytest tests/unit/test_chat_parity.py -q`
+- **M14.** Each answer is true. No text sends the member to the page for a
+  row. Each step that a text gives is true in each state that returns it. A
+  test calls each step that is an act of a tool.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "page or step or rejected_commit or reason or repeat"`
 
 **Done when** each criterion above holds, the commands below pass with no R8
 skip, and the owner approves the card previews and the merge (D-PAR-4).
