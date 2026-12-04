@@ -99,6 +99,7 @@ import {
 } from "./lib/settingsSeed";
 import { canImport, importEnabled } from "./lib/importFlow";
 import { useAccess } from "@/components/AccessProvider";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { TagManager } from "./components/TagManager";
 import { BulkBar } from "./components/BulkBar";
 import { FilterChrome } from "./components/CompactFilterBar";
@@ -6561,7 +6562,7 @@ function ProjectsWorkspace() {
 
   if (isMobile) {
     return (
-      <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-background" {...(DESIGN_REFRESH ? { "data-design-refresh": "projects" } : {})}>
         <AppTopBar
           compact
           title={
@@ -6595,7 +6596,7 @@ function ProjectsWorkspace() {
 
   // ── Desktop ──────────────────────────────────────────────────────────────
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-background" {...(DESIGN_REFRESH ? { "data-design-refresh": "projects" } : {})}>
       {/* The house shell: the shared app bar (`components/AppTopBar.tsx`),
           the same component My Tasks renders. It carries the rail toggle,
           the app's name and the app-LEVEL tools. What used to live here —
