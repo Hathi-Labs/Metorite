@@ -343,7 +343,7 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "PUT /api/tasks/calendar/day-state": "my_tasks_set_one_thing",
     # P-1a (task 3112): the read of the Connected calendars section (CE-10c). No token shows.
     "GET /api/calendar/connections": "my_tasks_list_calendar_connections",
-    "GET /api/tasks/calendar/invites/new": "my_tasks_list_new_invites",
+    "GET /api/tasks/calendar/invites/new": "my_tasks_list_events",
     # P-1c (task 3923): Sync now and the task switch (CE-13d). The tool takes the
     # provider, reads the list, and sends one write after one card. It is in the
     # dark pack calendar-connections. Disconnect is not here (C-04).

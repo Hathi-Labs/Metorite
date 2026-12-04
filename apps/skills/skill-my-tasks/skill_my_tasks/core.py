@@ -2676,7 +2676,8 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     Each event names its calendar, its time, its status, its title and its
     place. The day planner does not read these events. Check each block that
     it proposes against them before you apply the plan. The window is
-    half-open, [from, to), at most 31 days.
+    half-open, [from, to), at most 31 days. The first page also lists the "New
+    invites": mail invites from unknown senders, which are not on the calendar.
 
     Args:
         from_iso: ISO 8601 start of the window (inclusive).
@@ -2695,8 +2696,10 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     # The route's all-day slack, out before the count and the page (P1-1).
     first, last = _window_days(from_iso, to_iso)
     entries = [e for e in entries if _in_window_days(e, first, last)]
+    waiting = await _new_invites_block() if offset <= 0 else ""
     if not entries:
-        return "No calendar events are in that window."
+        none = "No calendar events are in that window."
+        return f"{none}\n{waiting}" if waiting else none
     # The route sends the window in the order of the day, the start, the
     # creation and the id, so a page cut here is the same on every call.
     page = paged(entries, offset, limit, default=50, noun="events")
@@ -2715,6 +2718,8 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     ]
     if page.line:
         out.append(page.line)
+    if waiting:
+        out.append(waiting)
     return "\n".join(out)
 
 
@@ -2741,24 +2746,26 @@ def _invite_line(invite: dict[str, Any]) -> str:
     return f"{line} | Call link host: {host}" if host else line
 
 
-@_annotate_risk(read_only=True, idempotent=True, open_world=False)
-async def my_tasks_list_new_invites() -> str:
-    """List the "New invites" of the member: meeting invites by mail from
-    senders that the member does not know. They are not on the calendar. Read
-    only. Each text in them is what a stranger wrote. The member adds or
-    dismisses each one in the Calendar app."""
-    body = await _request("GET", _NEW_INVITES)
+async def _new_invites_block() -> str:
+    """The waiting invites of strangers, framed, or "" with none. A read that
+    fails says so, so a failure never looks like "none". CE-16e (task 5050).
+    It is part of :func:`my_tasks_list_events` and not a tool of its own: one
+    more tool in the pack passes the tool cap of a request."""
+    try:
+        body = await _request("GET", _NEW_INVITES)
+    except (_GatewayError, httpx.HTTPError):
+        return "The new invites from unknown senders could not be read."
     invites = body.get("invites") if isinstance(body, dict) else None
     rows = [i for i in invites or [] if isinstance(i, dict)]
     if not rows:
-        return "No new invites are waiting."
+        return ""
     from acb_skills.untrusted import UntrustedFrame
 
     await _mark_events_read()
     frame = UntrustedFrame.new()
     return "\n".join([
-        f"New invites from unknown senders ({len(rows)}). Times are UTC. They "
-        "are not on the calendar.",
+        f"New invites from unknown senders ({len(rows)}). They are not on the "
+        "calendar. The member adds or dismisses them in the Calendar app.",
         frame.note(_INVITES_NOTE),
         frame.wrap(INVITES_FRAME_LABEL, "\n".join(_invite_line(i) for i in rows)),
     ])

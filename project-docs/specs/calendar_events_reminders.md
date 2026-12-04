@@ -1968,7 +1968,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - An added invite of a stranger reaches the calendar read of the chat. Check its framing (§6.7) before the flip.
 - An added invite keeps its place when the stranger changes the title or the link. After the Undo toast goes, no act takes it back.
 - A dismissed invite stays dismissed when the sender changes it or one date of it. After the Undo toast goes, no act brings it back.
-- The chat reads the "New invites" list with `my_tasks_list_new_invites` (CE-16e, task 5050): framed text, and the host of a call link only. A dispatched run reads nothing.
+- The chat reads the "New invites" list in `my_tasks_list_events` (CE-16e, task 5050): framed text, and the host of a call link only. A dispatched run reads nothing.
 - The list holds 50 invites at most, by start time. Many invites of strangers can push a later one off it.
 - A repeating invite shows only its first start until CE-8.
 - No index serves `upper(folder)` in the known-address read. So each invite from a stranger can read all the mail of the owner.

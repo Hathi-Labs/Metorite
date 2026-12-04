@@ -1,5 +1,5 @@
-"""CE-16e (task 5050): ``my_tasks_list_new_invites``, the chat read of the
-"New invites" list (``calendar_events_reminders.md`` §6.7 and §8.4 rule 8)."""
+"""CE-16e (task 5050): the "New invites" list in the chat read
+``my_tasks_list_events`` (``calendar_events_reminders.md`` §6.7 and §8.4 rule 8)."""
 from __future__ import annotations
 
 from typing import Any
@@ -36,7 +36,7 @@ def _stub(monkeypatch: pytest.MonkeyPatch, body: Any) -> list[tuple[str, str]]:
 @pytest.mark.asyncio
 async def test_a_strangers_text_is_framed_and_the_link_is_a_host(monkeypatch) -> None:
     calls = _stub(monkeypatch, {"invites": [_ROW]})
-    out = await core.my_tasks_list_new_invites()
+    out = await core._new_invites_block()
     assert calls == [("GET", "/tasks/calendar/invites/new"), ("mark", "")]
     assert "From: promo@else.example" in out
     assert "Call link host: meet.else.example" in out
@@ -51,10 +51,36 @@ async def test_a_strangers_text_is_framed_and_the_link_is_a_host(monkeypatch) ->
 @pytest.mark.parametrize("body", [{"invites": []}, None, {}])
 async def test_no_invite_marks_nothing(monkeypatch, body) -> None:
     calls = _stub(monkeypatch, body)
-    assert await core.my_tasks_list_new_invites() == "No new invites are waiting."
+    assert await core._new_invites_block() == ""
     assert ("mark", "") not in calls
 
 
 @pytest.mark.parametrize("url", ["http://x.example/a", "javascript:alert(1)", "https://[bad", ""])
 def test_a_link_that_is_not_https_names_no_host(url: str) -> None:
     assert core._link_host(url) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_does_not_look_like_none(monkeypatch) -> None:
+    async def request(*_: Any, **__: Any) -> Any:
+        raise core.httpx.ConnectError("down")
+
+    monkeypatch.setattr(core, "_request", request)
+    assert "could not be read" in await core._new_invites_block()
+
+
+@pytest.mark.asyncio
+async def test_the_events_read_shows_the_waiting_invites_on_its_first_page(monkeypatch) -> None:
+    async def request(_: str, path: str, **__: Any) -> Any:
+        return {"invites": [_ROW]} if path == core._NEW_INVITES else {"entries": []}
+
+    async def mark() -> None:
+        return None
+
+    monkeypatch.setattr(core, "_request", request)
+    monkeypatch.setattr(core, "_mark_events_read", mark)
+    window = ("2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z")
+    out = await core.my_tasks_list_events(*window)
+    assert "No calendar events are in that window." in out
+    assert "From: promo@else.example" in out
+    assert "promo@" not in await core.my_tasks_list_events(*window, offset=50)

@@ -35,7 +35,7 @@ from tests.unit.test_tool_packs_choice import _run_ctx, _tenant
 #: CE-15 (task 3463): the read of the synced events is the fifth read.
 #: P-1a (task 3112): the connected calendars and the two task proposals make eight.
 READS = ("my_tasks_day_digest", "my_tasks_get_calendar_settings",
-         "my_tasks_list_day_rules", "my_tasks_list_events", "my_tasks_list_new_invites", "my_tasks_list_schedule",
+         "my_tasks_list_day_rules", "my_tasks_list_events", "my_tasks_list_schedule",
          "my_tasks_list_calendar_connections", "my_tasks_suggest_title", "my_tasks_enrich")
 WRITES = tuple(n for n in TWENTY if n not in READS)
 
