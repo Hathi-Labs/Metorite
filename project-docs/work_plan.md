@@ -7029,7 +7029,9 @@ Owner ask and answer, 2026-12-04, recorded on task 5107. Owning spec: **`specs/w
 "ingest a history of messages even before the tag message, so that it has context about the tag and the tasks that need to be done. It goes back as much as needed, to some limit in terms of messages."
 ```
 
-The accepted limit is 500 messages or 7 days. It is never past the retention period of D241.11.
+The accepted limit is 500 messages or 7 days. An admin can change it, never past the retention period of D241.11.
+
+**The order, from the same day.** FO Rung 7 builds now, for Hathi Labs only, on the trial. This amends D241.8 for Rung 7 only.
 
 Fence: `tests/unit/test_team_channel_readback_r8.py` (planned, FO-74). Until FO-74 lands, the rule is advisory (R7). **Re-check this number at merge.**
 
