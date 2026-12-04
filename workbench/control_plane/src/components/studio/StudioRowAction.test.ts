@@ -258,6 +258,9 @@ describe("the words of the question (OPM-1e-4)", () => {
     expect(drop({ subject: "item" })).toEqual([]);
     expect(drop({ confirm_text: "Two\nlines." })).toEqual([]);
     expect(drop({ confirm_text: "x".repeat(161) })).toEqual([]);
+    // The cap counts code points, as the server does: 155 letters and 5 emoji are 160, not 165.
+    expect(drop({ confirm_text: "x".repeat(155) + "\u{1F4E6}".repeat(5) })).toHaveLength(1);
+    expect(drop({ confirm_text: "x".repeat(156) + "\u{1F4E6}".repeat(5) })).toEqual([]);
     expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" }, subject: { key: "x" } }])).toEqual([]);
     expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" }, confirmText: 7 }])).toEqual([]);
     // With no field specs, the type of the field is unknown, so the default subject stays.

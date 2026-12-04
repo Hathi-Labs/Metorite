@@ -65,7 +65,7 @@ const LOGIC = /^logic:/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 function questionText(raw: unknown): string | null | undefined {
   if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string" || !raw.trim() || raw.length > MAX_CONFIRM_TEXT_CHARS || CONTROL.test(raw)) return null;
+  if (typeof raw !== "string" || !raw.trim() || [...raw].length > MAX_CONFIRM_TEXT_CHARS || CONTROL.test(raw)) return null;
   return raw.trim();
 }
 
