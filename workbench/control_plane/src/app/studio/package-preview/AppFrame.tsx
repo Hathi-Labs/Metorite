@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 
+import { GridCurrentRow } from "@/components/genUITemplates";
 import GenerativeUINode from "@/components/GenerativeUINode";
 import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
@@ -212,13 +213,15 @@ function FilteredList({ source, door, active, onClear, children }: {
  * (loading, error, empty and filtered-empty) and a count line, and the table itself when rows exist.
  * It reads the same cached key as the block's own read, so this adds no second read.
  */
-function LayoutList({ source, door, active, noun, shape = "rows", tile = false, allClear = false, period = null, footer = null, onClear, children }: {
+function LayoutList({ source, door, active, noun, shape = "rows", tile = false, allClear = false, period = null, footer = null, selected = null, onClear, children }: {
   source: { action: string; args?: Record<string, unknown> }; door: StudioDataDoor;
   active: number; noun: string; shape?: "rows" | "board" | "tile"; tile?: boolean; allClear?: boolean;
   /** The period that cuts the block, in words (STU-LY-7b). An empty block then names it. */
   period?: string | null;
   /** A row under the block, drawn only after a read that did not fail: the link of a tile (STU-LY-7b). */
   footer?: React.ReactNode;
+  /** The choice of a queue (STU-LY-6c). The list marks the row that the pane beside it shows. */
+  selected?: string | null;
   onClear: () => void; children: React.ReactNode;
 }) {
   const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
@@ -231,6 +234,9 @@ function LayoutList({ source, door, active, noun, shape = "rows", tile = false, 
       forbidden={refusal === "forbidden"} signedOut={refusal === "sign-in"} retryable={canRetryRead(rows.error)} rows={n} filtersActive={active > 0} noun={noun} shape={shape}
       allClear={allClear} period={period} onClearFilters={onClear} onRetry={rows.refresh} />
   );
+  // The same rule as the pane, so the mark and the pane never disagree.
+  const pane = allClear ? queuePane(rows, selected) : null;
+  const current = pane?.kind === "item" ? String(pane.row.id) : null;
   // A loading, refused or failed block has no footer. A refused tile must not offer its list.
   const foot = rows.data !== undefined && !failed && footer ? footer : null;
   if (rows.data === undefined || n === 0 || failed) return <><div className={PANEL}>{state}</div>{foot}</>;
@@ -241,7 +247,7 @@ function LayoutList({ source, door, active, noun, shape = "rows", tile = false, 
       <p role="status" className="text-xs text-muted-foreground">
         {`${n} ${noun}${active > 0 ? " match the filters" : ""}`}
       </p>
-      {children}
+      <GridCurrentRow.Provider value={current}>{children}</GridCurrentRow.Provider>
       {/* A queue says when the list holds only the first rows of the store (STU-LY-6). */}
       {allClear && moreLine(rows.data) ? <p role="status" className="text-xs text-muted-foreground">{moreLine(rows.data)}</p> : null}
     </div>
@@ -467,7 +473,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           return (
             <LayoutList source={src} door={door} active={bar ? activeCount(bar.fields, bar.value) : 0}
               noun={pluralOf(object?.label || object?.name || "")} shape={preset === "board" ? "board" : "rows"}
-              allClear={queue} onClear={() => update(clearedBar)}>{node}</LayoutList>
+              allClear={queue} selected={queue ? state.selected : null}
+              onClear={() => update(clearedBar)}>{node}</LayoutList>
           );
         }
         // A tile of a dashboard (STU-LY-7) or of App Home (LOOK-1): its own loading, error and empty state, so one
