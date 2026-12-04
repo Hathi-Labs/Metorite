@@ -40,7 +40,7 @@ import {
   AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
-  GONE_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
+  GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
 import { canRetryRead, rowsMeta, sourceKey } from "./dataDoor";
@@ -266,6 +266,28 @@ describe("a write", () => {
     const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
     const res = await door.run("object:visit.create", { data: {} });
     expect(res).toEqual({ ok: false, message: "That did not work. Try again." });
+  });
+  // STU-D13d: the render refusals that the member can act on keep the door's own sentence.
+  // Mutation: drop the code allowlist of `mapAnswer`, and each case below reads ACTION_FAILED.
+  it.each([
+    [413, "render_too_large", "A PDF holds at most 500 lines, and this record has more. Make the PDF from a record with fewer lines."],
+    [409, "not_published", "This app has no published version, so publish it first, then make the PDF again."],
+    [409, "record_changed", "This record changed while its PDF was made, so make the PDF again."],
+    [409, "app_changed", "This app was published while the PDF was made, so make the PDF again."],
+  ])("keeps the sentence of a %i %s", (status, code, message) => {
+    expect(mapAnswer(status, { detail: { code, message } })).toEqual({ ok: false, message });
+    // No sentence, or an empty one: the plain words.
+    expect(mapAnswer(status, { detail: { code, message: " " } })).toEqual({ ok: false, message: ACTION_FAILED });
+    expect(mapAnswer(status, { detail: { code } })).toEqual({ ok: false, message: ACTION_FAILED });
+  });
+  it("answers a 429 with the busy sentence and its wait", () => {
+    expect(mapAnswer(429, { detail: { code: "mcp_rate_limited", message: "x" } }, "4")).toEqual({ ok: false, message: busySentence("4") });
+    expect(mapAnswer(429, {})).toEqual({ ok: false, message: busySentence(null) });
+  });
+  it("keeps the plain words for each other 409 and 413 code", () => {
+    expect(mapAnswer(409, { detail: { code: "conflict", message: "Raw text" } })).toEqual({ ok: false, message: ACTION_FAILED });
+    expect(mapAnswer(413, { detail: { code: "body_too_large", message: "Raw text" } })).toEqual({ ok: false, message: ACTION_FAILED });
+    expect(mapAnswer(409, { detail: { code: "needs_connection" } })).toEqual({ ok: false, message: NEEDS_CONNECTION_SENTENCE });
   });
   it("lets a click name object:<name>.render (STU-D13d), and posts the declared id with {id, field}", async () => {
     const answer = { file: { id: "f1", name: "a.pdf", size_bytes: 10 }, record: { id: "a" } };

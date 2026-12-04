@@ -93,6 +93,18 @@ async function forward(
     if (res.status === 204) {
       return new NextResponse(null, { status: 204 });
     }
+    // STU-D13d: the file of a record (`routes/studio/files.py`) answers bytes, such as a PDF, with a
+    // Content-Disposition. A JSON parse would turn them into `{}`. So a file answer that is not JSON
+    // passes through as bytes, with its type, its disposition and its length only. No other upstream
+    // header passes. Each other answer keeps the JSON path below.
+    const type = res.headers.get("Content-Type");
+    const disposition = res.headers.get("Content-Disposition");
+    if (type && disposition && !/json/i.test(type)) {
+      const headers = new Headers({ "Content-Type": type, "Content-Disposition": disposition });
+      const length = res.headers.get("Content-Length");
+      if (length) headers.set("Content-Length", length);
+      return new NextResponse(res.body, { status: res.status, headers });
+    }
     const resBody = await res.json().catch(() => ({}));
     const answer = NextResponse.json(resBody, { status: res.status });
     const wait = res.headers.get("Retry-After");

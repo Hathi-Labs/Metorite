@@ -270,6 +270,11 @@ export function busySentence(retryAfter: string | null | undefined): string {
   return `This app is busy now. Try again${wait}.`;
 }
 
+/** The codes of a 409 or a 413 whose `message` the member reads as the door wrote it (STU-D13d). */
+const OWN_SENTENCE_CODES: ReadonlySet<string> = new Set([
+  "record_changed", "app_changed", "not_published", "render_too_large",
+]);
+
 /**
  * The answer of a write, as the blocks read it (`formModel.ts`, THE REFUSAL
  * CONTRACT). `status` is the HTTP status. `body` is the parsed JSON, or `{}`.
@@ -298,6 +303,13 @@ export function mapAnswer(status: number, body: unknown, retryAfter?: string | n
   if (status === 401) return { ok: false, message: SIGN_IN_SENTENCE };
   if (status === 409 && d.code === "needs_connection") return { ok: false, message: NEEDS_CONNECTION_SENTENCE };
   if (status === 404) return { ok: false, message: d.code === "object_missing" ? UNPUBLISHED_SENTENCE : GONE_SENTENCE };
+  // STU-D13d. A render refusal that the member can act on shows the door's own sentence. Each of
+  // these sentences is a constant of the gateway that holds no record value (`invoke.py`,
+  // `record_document.py`). Each other code keeps the plain sentence.
+  if ((status === 409 || status === 413) && typeof d.code === "string" && OWN_SENTENCE_CODES.has(d.code)) {
+    return { ok: false, message: text(d.message) ?? ACTION_FAILED };
+  }
+  if (status === 429) return { ok: false, message: busySentence(retryAfter) };
   return { ok: false, message: ACTION_FAILED };
 }
 

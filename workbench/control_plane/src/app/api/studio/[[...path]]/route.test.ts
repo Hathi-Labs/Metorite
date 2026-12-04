@@ -354,4 +354,42 @@ POST
     expect(src.match(/gatewayHeaders\(/g)).toHaveLength(1);
     expect(src.match(/studioDirectHeaders\(/g)).toHaveLength(1);
   });
+
+  // STU-D13d fence: the file of a record is bytes. Mutation: parse each answer as JSON again,
+  // and the PDF case fails, because the body turns into `{}`.
+  it("passes a PDF answer through byte for byte, with its type, disposition and length only", async () => {
+    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff, 0xfe, 0x0d]);
+    reply = () => new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": "inline; filename=\"a.pdf\"",
+        "Content-Length": String(bytes.length),
+        "Set-Cookie": "s=1",
+        "X-Other": "no",
+      },
+    });
+    const path = ["packages", APP, "objects", "report", "records", APP, "files", APP];
+    const res = await GET(req(`http://x/api/studio/${path.join("/")}`), ctx(path));
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(res.headers.get("content-type")).toBe("application/pdf");
+    expect(res.headers.get("content-disposition")).toBe("inline; filename=\"a.pdf\"");
+    expect(res.headers.get("content-length")).toBe(String(bytes.length));
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect(res.headers.get("x-other")).toBeNull();
+    expect(seen[0].url).toBe(`http://gw.test/studio/${path.join("/")}`);
+  });
+
+  it("keeps the JSON path for a JSON answer: the parsed body, the status and Retry-After", async () => {
+    reply = () => new Response(JSON.stringify({ detail: { code: "not_found" } }), {
+      status: 404, headers: { "Content-Type": "application/json", "Retry-After": "3", "X-Other": "no" },
+    });
+    const res = await GET(req("http://x/api/studio/packages"), ctx(["packages"]));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ detail: { code: "not_found" } });
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect(res.headers.get("retry-after")).toBe("3");
+    expect(res.headers.get("x-other")).toBeNull();
+  });
 });

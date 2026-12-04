@@ -13,12 +13,16 @@ import type { ViewRecordPdf } from "./viewBlocks";
 export const SAMPLE_PDF_OBJECT = "report";
 export const SAMPLE_PDF_FIELD = "pdf";
 
-/** The answer of the door for each sample record that the render refuses: a status and a body. */
+/** The answer of the door for each sample record that the render refuses: a status and a body, with the sentences of the gateway. */
 const REFUSALS: Record<string, { status: number; body: unknown }> = {
-  r3: { status: 413, body: { detail: { code: "render_too_large", message: "The record is too large for one PDF." } } },
-  r4: { status: 422, body: { detail: { code: "logo_type", message: "The logo is not a PNG or a JPEG. Upload the logo again." } } },
-  r5: { status: 409, body: { detail: { code: "not_published", message: "Publish the app first." } } },
-  r6: { status: 409, body: { detail: { code: "record_changed", message: "The record changed. Try again." } } },
+  r3: { status: 413, body: { detail: { code: "render_too_large",
+    message: "A PDF holds at most 500 lines, and this record has more. Make the PDF from a record with fewer lines." } } },
+  r4: { status: 422, body: { detail: { code: "logo_type",
+    message: "The logo of the organization is a GIF or a WebP image. Upload a PNG or a JPEG logo in Settings." } } },
+  r5: { status: 409, body: { detail: { code: "not_published",
+    message: "This app has no published version, so publish it first, then make the PDF again." } } },
+  r6: { status: 409, body: { detail: { code: "record_changed",
+    message: "This record changed while its PDF was made, so make the PDF again." } } },
   r7: { status: 403, body: { detail: { code: "source_not_open", message: "Documents are not open." } } },
 };
 

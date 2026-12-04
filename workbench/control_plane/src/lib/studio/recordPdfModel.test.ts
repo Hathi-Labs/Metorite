@@ -22,6 +22,11 @@ import { makeSampleRecordPdfDoor, sampleRecordPdfModel } from "./sampleRecordPdf
 import { ACTION_FAILED } from "./TypedActionButton";
 
 const RENDER = "object:report.render";
+/** The literal sentences of the render door (`invoke.py` and `record_document.py`). Each one is a constant with no record value. */
+const TOO_MANY_LINES = "A PDF holds at most 500 lines, and this record has more. Make the PDF from a record with fewer lines.";
+const NO_LIVE_VERSION = "This app has no published version, so publish it first, then make the PDF again.";
+const RECORD_CHANGED = "This record changed while its PDF was made, so make the PDF again.";
+const APP_CHANGED = "This app was published while the PDF was made, so make the PDF again.";
 const base = (over: Partial<RecordPdfInput> = {}): RecordPdfInput => ({
   selected: "r1", owner: true, render: RENDER, field: "pdf",
   read: { loading: false, record: { id: "r1", title: "Pump service" }, error: null },
@@ -83,8 +88,9 @@ describe("the states of the recordPdf block", () => {
   });
 
   it("Too large: a 413 render_too_large shows the sentence of the door, and the button works again", () => {
-    const refusal = said(413, "render_too_large");
-    expect(recordPdfView(base({ refusal }))).toMatchObject({ kind: "failed", message: refusal, button: { busy: false } });
+    const refusal = said(413, "render_too_large", TOO_MANY_LINES);
+    expect(refusal).toBe(TOO_MANY_LINES);
+    expect(recordPdfView(base({ refusal }))).toMatchObject({ kind: "failed", message: TOO_MANY_LINES, button: { busy: false } });
   });
 
   it("Render error: a 422, a 429 or a 503 shows the sentence of the door, and the button works again", () => {
@@ -93,21 +99,25 @@ describe("the states of the recordPdf block", () => {
       expect(refusal).toBe(`The words of ${code}.`);
       expect(recordPdfView(withFile({ refusal }))).toMatchObject({ kind: "failed", message: refusal, fileId: "f1", button: { label: MAKE_AGAIN_LABEL, busy: false } });
     }
-    expect(recordPdfView(base({ refusal: said(429, "rate_limited") }))).toMatchObject({ kind: "failed", message: ACTION_FAILED });
+    const limited = mapAnswer(429, { detail: { code: "rate_limited", message: "x" } }, "7").message ?? null;
+    expect(limited).toBe("This app is busy now. Try again in 7 seconds.");
+    expect(recordPdfView(base({ refusal: limited }))).toMatchObject({ kind: "failed", message: limited, button: { busy: false } });
     const busy = mapAnswer(503, {}, "5").message ?? null;
     expect(busy).toBe(busySentence("5"));
     expect(recordPdfView(base({ refusal: busy }))).toMatchObject({ kind: "failed", message: busy, button: { busy: false } });
   });
 
   it("Not published: a 409 not_published shows the sentence of the door", () => {
-    const refusal = said(409, "not_published");
-    expect(recordPdfView(base({ refusal }))).toMatchObject({ kind: "failed", message: refusal, button: { busy: false } });
+    const refusal = said(409, "not_published", NO_LIVE_VERSION);
+    expect(refusal).toBe(NO_LIVE_VERSION);
+    expect(recordPdfView(base({ refusal }))).toMatchObject({ kind: "failed", message: NO_LIVE_VERSION, button: { busy: false } });
   });
 
   it("Record changed: a 409 record_changed or app_changed shows the sentence of the door", () => {
-    for (const code of ["record_changed", "app_changed"]) {
-      const refusal = said(409, code);
-      expect(recordPdfView(base({ refusal }))).toMatchObject({ kind: "failed", message: refusal, button: { busy: false } });
+    for (const [code, sentence] of [["record_changed", RECORD_CHANGED], ["app_changed", APP_CHANGED]] as const) {
+      const refusal = said(409, code, sentence);
+      expect(refusal).toBe(sentence);
+      expect(recordPdfView(base({ refusal }))).toMatchObject({ kind: "failed", message: sentence, button: { busy: false } });
     }
   });
 });
