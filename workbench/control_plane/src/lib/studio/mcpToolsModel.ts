@@ -148,18 +148,21 @@ export function clip(value: unknown, limit: number = MAX_NAME_CHARS): string {
 }
 
 /** The description of a row as the page keeps it. */
-export function readDescription(value: unknown): Pick<McpTool, "description" | "preview" | "chars" | "atLimit" | "whole" | "marks"> {
+export function readDescription(value: unknown, cut?: unknown): Pick<McpTool, "description" | "preview" | "chars" | "atLimit" | "whole" | "marks"> {
   const raw = typeof value === "string" ? value : "";
   const points = Array.from(raw);
   const chars = points.length;
-  const whole = chars <= MAX_DESCRIPTION_CHARS;
+  // B1b-6 S1: the gateway says whether it cut the text (`description_cut`). A
+  // real boolean decides. An older row without it keeps the guess by length.
+  const known = typeof cut === "boolean";
+  const whole = chars <= MAX_DESCRIPTION_CHARS && cut !== true;
   const shown = visibleText(whole ? raw : points.slice(0, MAX_DESCRIPTION_CHARS).join(""));
   const short = visibleText(points.slice(0, PREVIEW_CHARS).join("")).text;
   return {
     description: shown.text,
     preview: chars > PREVIEW_CHARS ? `${short}...` : short,
     chars,
-    atLimit: chars >= MAX_DESCRIPTION_CHARS,
+    atLimit: known ? cut === true : chars >= MAX_DESCRIPTION_CHARS,
     whole,
     marks: shown.marks,
   };
@@ -218,7 +221,7 @@ export function mcpTools(actions: unknown): McpTool[] {
       // Anything but a plain `false` is "waits": fail closed.
       changed: r.changed !== false,
       textHash: validHash(r.text_hash) ? r.text_hash : "",
-      ...readDescription(r.description),
+      ...readDescription(r.description, r.description_cut),
       hints,
     });
   }

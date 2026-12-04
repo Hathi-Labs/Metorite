@@ -121,6 +121,29 @@ describe("hostile text", () => {
     expect(t.whole).toBe(true);
     expect(t.atLimit).toBe(false);
   });
+  it("description_cut decides: 999 characters with cut true is not approvable", () => {
+    const t = mcpTools([row({ description: "x".repeat(999), description_cut: true })])[0];
+    expect(t.whole).toBe(false);
+    expect(descriptionNotes(t)[0]).toBe(OVER_LIMIT_NOTE);
+    expect(canApprove(t, ["integrations:manage"])).toBe(false);
+  });
+  it("description_cut decides: 1,000 characters with cut false is approvable, with no limit note", () => {
+    const t = mcpTools([row({ description: "x".repeat(1000), description_cut: false, changed: true })])[0];
+    expect(t.whole).toBe(true);
+    expect(t.atLimit).toBe(false);
+    expect(descriptionNotes(t)).toEqual([SCHEMA_NOTE]);
+    expect(canApprove(t, ["integrations:manage"])).toBe(true);
+  });
+  it("a row with no description_cut keeps the length guess", () => {
+    const t = mcpTools([row({ description: "x".repeat(1000) })])[0];
+    expect(t.atLimit).toBe(true);
+    expect(t.whole).toBe(true);
+    expect(mcpTools([row({ description: "x".repeat(1001) })])[0].whole).toBe(false);
+  });
+  it("a description_cut that is not a boolean is ignored, and 1,001 characters stay cut", () => {
+    expect(mcpTools([row({ description: "x".repeat(1001), description_cut: false })])[0].whole).toBe(false);
+    expect(mcpTools([row({ description: "x", description_cut: "true" })])[0].whole).toBe(true);
+  });
   it("a text over the bound shows cut, and says so", () => {
     const t = mcpTools([row({ description: "y".repeat(100_000) })])[0];
     expect(t.whole).toBe(false);
