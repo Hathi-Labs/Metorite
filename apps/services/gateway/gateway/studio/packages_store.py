@@ -2569,7 +2569,8 @@ _APPROVED_MODULES_SQL = (
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND v.review_status = 'approved' "
     "AND k.path ~ '^modules/[a-z][a-z0-9_]{0,39}/tool[.]json$' "
-    f"ORDER BY a.id, split_part(k.path, '/', 2) COLLATE \"C\" LIMIT {MAX_MODULE_ROWS + 1}"
+    f"ORDER BY a.id, split_part(k.path, '/', 2) COLLATE \"C\", v.version "
+    f"LIMIT {MAX_MODULE_ROWS + 1}"
 )
 
 

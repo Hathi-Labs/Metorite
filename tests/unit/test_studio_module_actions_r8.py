@@ -247,7 +247,7 @@ def test_r8_a_group_install_shows_to_its_members_only(world) -> None:  # noqa: F
     assert [r["id"] for r in _of(got, mine)] == [f"module:{mine}.count"]
 
 
-def test_r8_no_row_for_a_paused_package_or_a_paused_install(world) -> None:  # noqa: F811
+def test_r8_no_row_for_a_paused_package_a_paused_or_an_ended_install(world) -> None:  # noqa: F811
     ana, bob = _user("ana", world.a), _user("bob", world.a)
     admin = _user("admin", world.a, publish_right=True)
 
@@ -256,16 +256,21 @@ def test_r8_no_row_for_a_paused_package_or_a_paused_install(world) -> None:  # n
         await _seed(world.a, app=app_paused, scope="org", member=admin.email, key=_key())
         inst_paused = await _approved(world, ana, admin)
         await _seed(world.a, app=inst_paused, scope="org", member=admin.email, key=_key())
+        inst_ended = await _approved(world, ana, admin)
+        await _seed(world.a, app=inst_ended, scope="org", member=admin.email, key=_key())
         before = await _modules(bob)
         _admin_sql(world, "UPDATE apps SET paused_at = now() WHERE id = CAST(:p AS uuid)",
                    app_paused)
         _admin_sql(world, "UPDATE package_install SET state = 'paused' "
                           "WHERE app_id = CAST(:p AS uuid)", inst_paused)
-        return app_paused, inst_paused, before, await _modules(bob)
+        _admin_sql(world, "UPDATE package_install SET ends_at = now() - interval '1 minute' "
+                          "WHERE app_id = CAST(:p AS uuid)", inst_ended)
+        return app_paused, inst_paused, inst_ended, before, await _modules(bob)
 
-    app_paused, inst_paused, before, after = _run(world, go)
-    assert len(_of(before, app_paused)) == 1 and len(_of(before, inst_paused)) == 1
-    assert _of(after, app_paused) == [] and _of(after, inst_paused) == []
+    app_paused, inst_paused, inst_ended, before, after = _run(world, go)
+    for pid in (app_paused, inst_paused, inst_ended):
+        assert len(_of(before, pid)) == 1, pid
+        assert _of(after, pid) == [], pid
 
 
 # ── d. The widest install decides ──────────────────────────────────────────
