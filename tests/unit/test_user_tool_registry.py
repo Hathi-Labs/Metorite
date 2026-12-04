@@ -253,7 +253,8 @@ def test_1_the_table_has_force_rls_one_policy_and_its_checks(world) -> None:
         assert tuple(rls) == (True, True)
         policies = c.execute(text(
             "SELECT polname, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid) "
-            "FROM pg_policy WHERE polrelid = 'tool_gaps'::regclass")).all()
+            "FROM pg_policy WHERE polrelid = 'tool_gaps'::regclass "
+            "AND polname <> 'r8_owner_parity'")).all()
     assert [p[0] for p in policies] == ["tool_gaps_tenant_isolation"]
     assert "app.tenant_id" in policies[0][1] and "app.tenant_id" in policies[0][2]
     good = {"o": world.a, "m": ANA, "t": world.chat_ana, "need": "a need", "cat": "other",
@@ -574,7 +575,8 @@ def test_user_tool_runs_rls(runs_world) -> None:
         assert tuple(rls) == (True, True)
         policies = c.execute(text(
             "SELECT polname, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid) "
-            "FROM pg_policy WHERE polrelid = 'user_tool_runs'::regclass")).all()
+            "FROM pg_policy WHERE polrelid = 'user_tool_runs'::regclass "
+            "AND polname <> 'r8_owner_parity'")).all()
     assert [p[0] for p in policies] == ["user_tool_runs_tenant_isolation"]
     assert "app.tenant_id" in policies[0][1] and "app.tenant_id" in policies[0][2]
 

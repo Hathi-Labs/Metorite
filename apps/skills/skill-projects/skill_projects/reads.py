@@ -269,7 +269,8 @@ def tree_level(is_folder: bool, generation: int) -> str:
 async def project_summary(project_id: str = "") -> str:
     """How a space, folder or project is doing: task totals by status category,
     what is overdue, and one line per child. Pass a project_id from
-    projects_tree, or leave it empty for the whole portfolio. Every number is
+    projects_tree, or leave it empty for the whole portfolio. The portfolio
+    also names the projects that need attention, and why. Every number is
     a server aggregate over the subtree the member can see."""
     if project_id:
         pid = uuid_of(project_id, "project_id")
@@ -321,7 +322,54 @@ async def project_summary(project_id: str = "") -> str:
             head += f" · tasks {child.get('tasks', 0)} · overdue {child.get('overdue', 0)}"
             out.append(head)
             out.append(ident)
+    if not project_id:
+        out.extend(_needs_attention(payload))
     return "\n".join(out)
+
+
+#: The health words of a latest update that put a project on the list.
+_ATTENTION_HEALTHS = ("at_risk", "off_track")
+
+
+def _needs_attention(payload: dict[str, Any]) -> list[str]:
+    """AH-2 (task 5129): the projects of the portfolio that need attention,
+    and why. The rule of the Projects Home (``navigation_shell.md`` §4.6.7):
+    overdue tasks, or a latest update at risk or off track. Every fact comes
+    from ``project_rows`` of ``GET /projects/summary``. It computes no score.
+    An old gateway sends no rows, and the tool then says nothing here."""
+    rows = payload.get("project_rows")
+    if not isinstance(rows, list):
+        return []
+    from skill_projects.inbox import UPDATE_HEALTHS  # inbox imports this module
+
+    spaces = {str(c.get("id")): c.get("name") for c in payload.get("children") or []}
+    flagged: list[str] = []
+    for row in rows:
+        reasons: list[str] = []
+        if int(row.get("overdue") or 0) > 0:
+            reasons.append(f"{row['overdue']} overdue tasks")
+        latest = row.get("latest_update")
+        health = str(latest.get("health")) if isinstance(latest, dict) else ""
+        if health in _ATTENTION_HEALTHS:
+            reasons.append(f"latest update {UPDATE_HEALTHS.get(health, health)}")
+        if not reasons:
+            continue
+        line = f"- {data(row.get('name'))}"
+        space = spaces.get(str(row.get("space_id")))
+        if space:
+            line += f" · space {data(space)}"
+        if row.get("lead"):
+            line += f" · lead {data(row['lead'])}"
+        flagged.append(line + " · why: " + ", ".join(reasons))
+        flagged.append(f"  full_id: {row.get('id')}")
+    # The rows hold only the projects the member can open, and a subproject
+    # under a hidden parent is in none. So the words say "listed".
+    if not flagged:
+        return [f"Projects that need attention: none among the {len(rows)} projects listed."]
+    return [
+        f"Projects that need attention ({len(flagged) // 2} of the {len(rows)} projects listed):",
+        *flagged,
+    ]
 
 
 # ── Finding and listing tasks ────────────────────────────────────────────────

@@ -236,9 +236,11 @@ SELECT t.id, t.type_id, t.project_id, t.task_number, t.title,
 
 #: The health of the newest live update of each project in ``:pids`` that
 #: the reader sees. The project clause keeps a project that the reader sees
-#: only through an assigned epic out.
+#: only through an assigned epic out. AH-2 (task 5129) reads ``posted_at``
+#: too, for the project rows of ``GET /projects/summary``. The statement
+#: never reads the body or the author of an update.
 _HEALTH_SQL = """
-SELECT DISTINCT ON (u.project_id) u.project_id, u.health
+SELECT DISTINCT ON (u.project_id) u.project_id, u.health, u.posted_at
   FROM pm_project_updates u
  WHERE u.project_id = ANY(CAST(:pids AS uuid[]))
    AND u.organization_id = CAST(:vis_org AS uuid)
@@ -248,9 +250,13 @@ SELECT DISTINCT ON (u.project_id) u.project_id, u.health
 """
 
 
-async def _healths(db: Any, vis: Any, project_ids: list[str]) -> dict[str, str]:
-    """The health of each project, or no key. Empty while
-    ``PROJECTS_UPDATES_ORGS`` does not hold the org."""
+async def latest_update_heads(
+    db: Any, vis: Any, project_ids: list[str],
+) -> dict[str, dict[str, Any]]:
+    """``{health, posted_at}`` of the newest live update of each project, or
+    no key. ONE statement for every project. Empty while
+    ``PROJECTS_UPDATES_ORGS`` does not hold the org (``vis.organization_id``
+    comes from the session). No body and no author leave this read."""
     from gateway.routes.projects.updates import updates_allowed
 
     if not project_ids or not updates_allowed(vis.organization_id):
@@ -259,7 +265,17 @@ async def _healths(db: Any, vis: Any, project_ids: list[str]) -> dict[str, str]:
         text(_HEALTH_SQL.format(projects=vis.project_clause("u.project_id"))),
         {"pids": sorted(set(project_ids)), **vis.params},
     )).fetchall()
-    return {str(r.project_id): str(r.health) for r in rows}
+    return {
+        str(r.project_id): {"health": str(r.health), "posted_at": _wire(r.posted_at)}
+        for r in rows
+    }
+
+
+async def _healths(db: Any, vis: Any, project_ids: list[str]) -> dict[str, str]:
+    """The health of each project, or no key. Empty while
+    ``PROJECTS_UPDATES_ORGS`` does not hold the org."""
+    heads = await latest_update_heads(db, vis, project_ids)
+    return {pid: head["health"] for pid, head in heads.items()}
 
 
 def _worst(healths: list[str | None]) -> str | None:

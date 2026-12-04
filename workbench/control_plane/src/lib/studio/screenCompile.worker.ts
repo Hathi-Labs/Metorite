@@ -65,14 +65,16 @@ scope.onmessage = (ev) => {
   const req = ev.data as WorkerRequest | null;
   if (!req || typeof req.id !== "number" || !req.files || typeof req.files !== "object") return;
   const answer = (a: WorkerAnswer) => scope.postMessage(a);
+  // G16b-2: a draft screen names its entry. An old client names none and gets index.tsx.
+  const entry = typeof req.entry === "string" && req.entry ? req.entry : SCREEN_ENTRY;
   load().then(
-    (esbuild) => compileWithEsbuild(esbuild, req.files).then((r) => answer({ id: req.id, ...r })),
+    (esbuild) => compileWithEsbuild(esbuild, req.files, entry).then((r) => answer({ id: req.id, ...r })),
     (err: unknown) =>
       answer({
         id: req.id,
         ok: false,
         error: codeError("compiler_unavailable", [
-          { file: SCREEN_ENTRY, line: 1, column: 1, text: `The compiler did not load: ${err instanceof Error ? err.message : String(err)}` },
+          { file: entry, line: 1, column: 1, text: `The compiler did not load: ${err instanceof Error ? err.message : String(err)}` },
         ]),
       }),
   );

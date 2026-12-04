@@ -450,15 +450,17 @@ def _is_author(row: Any, user: Any) -> bool:
 
 
 def _studio_event_keys(triggers: list[tuple[str, dict[str, Any], bool]]) -> set[str]:
-    """The enabled Studio record-event triggers, one canonical key each. The
+    """The enabled Studio event triggers, one canonical key each: a record
+    trigger, and a form trigger (STU-E3-2a, source ``studio.form``). The
     server half of a timer (``timer_arm``) is no part of the key."""
-    from gateway.studio.preview import RECORD_EVENT_SOURCE
+    from gateway.studio.preview import STUDIO_EVENT_SOURCES
 
     return {
         json.dumps({k: v for k, v in cfg.items() if k != TIMER_ARM_KEY},
                    sort_keys=True, default=str)
         for kind, cfg, enabled in triggers
-        if enabled and kind == "event" and str(cfg.get("source") or "").strip() == RECORD_EVENT_SOURCE
+        if enabled and kind == "event"
+        and str(cfg.get("source") or "").strip() in STUDIO_EVENT_SOURCES
     }
 
 
@@ -466,7 +468,8 @@ async def _refuse_foreign_studio_trigger(
     db: Any, workflow_id: str, new: list[Any]
 ) -> None:
     """403 when a member who is not the workflow author ADDS or CHANGES a Studio
-    record-event trigger (STU-E3 fix, task 3076).
+    record-event trigger (STU-E3 fix, task 3076), or a Studio form trigger
+    (STU-E3-2a, source ``studio.form``).
 
     A record event starts the workflow when its AUTHOR can read the package.
     The run shows the payload to every member who reads runs. So another
@@ -488,7 +491,7 @@ async def _refuse_foreign_studio_trigger(
     if wanted - old:
         raise HTTPException(
             status_code=403,
-            detail="Only the author of this workflow can add or change a Studio record trigger.",
+            detail="Only the author of this workflow can add or change a Studio trigger.",
         )
 
 
@@ -593,9 +596,27 @@ def _validate_trigger_specs(triggers: list[TriggerSpec]) -> None:
             raise HTTPException(status_code=422, detail="A timer trigger names its rule as filter.timer")
 
 
+def _validate_form_filter(flt: dict[str, Any], keys: tuple[str, ...]) -> None:
+    """422 on a malformed filter of a Studio form trigger (STU-E3-2a): a key
+    outside *keys* (``op`` and ``timer`` too), or a value that is not a
+    non-empty text."""
+    for key, val in flt.items():
+        if key not in keys:
+            raise HTTPException(
+                status_code=422,
+                detail=f"A studio.form filter takes package_id and view only, not '{key}'",
+            )
+        if not isinstance(val, str) or not val.strip() or val != val.strip():
+            raise HTTPException(status_code=422, detail=f"Trigger filter '{key}' must be a text")
+
+
 def _validate_event_filter(config: dict[str, Any]) -> None:
     """422 on a malformed record filter (STU-E3). Only a Studio trigger has
     one, and only the keys of ``RECORD_FILTER_KEYS``, each a non-empty string.
+
+    A form trigger (STU-E3-2a, source ``studio.form``) takes only the keys of
+    ``FORM_FILTER_KEYS``: ``package_id`` and ``view``. Its save refuses ``op``
+    and ``timer``.
 
     A timer trigger (STU-E9a) has the op ``breach``. It names the package, the
     object and the rule (``timer``), and its event type is empty or
@@ -604,15 +625,20 @@ def _validate_event_filter(config: dict[str, Any]) -> None:
     from gateway.routes.workflows.triggers import (
         BREACH_EVENT_TYPE,
         BREACH_OP,
+        FORM_FILTER_KEYS,
         RECORD_FILTER_KEYS,
     )
-    from gateway.studio.preview import RECORD_EVENT_SOURCE
+    from gateway.studio.preview import FORM_EVENT_SOURCE, RECORD_EVENT_SOURCE
 
     flt = config.get("filter")
-    if str(config.get("source") or "").strip() != RECORD_EVENT_SOURCE:
+    source = str(config.get("source") or "").strip()
+    if source not in (RECORD_EVENT_SOURCE, FORM_EVENT_SOURCE):
         raise HTTPException(status_code=422, detail="Only a studio event trigger has a filter")
     if not isinstance(flt, dict) or not flt:
         raise HTTPException(status_code=422, detail="The trigger filter must be an object")
+    if source == FORM_EVENT_SOURCE:
+        _validate_form_filter(flt, FORM_FILTER_KEYS)
+        return
     for key, val in flt.items():
         if key not in RECORD_FILTER_KEYS:
             raise HTTPException(status_code=422, detail=f"Unknown trigger filter key '{key}'")

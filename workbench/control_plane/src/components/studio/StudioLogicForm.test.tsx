@@ -90,6 +90,36 @@ describe("the form of a logic action", () => {
   it("uses the house controls only", () => {
     const src = readFileSync(resolve(__dirname, "./StudioForm.tsx"), "utf-8");
     expect(src).not.toMatch(/<(button|select|input|textarea)[\s>]/);
-    expect(src).toContain("sendArgs(door, action, check.body, busy)");
+    expect(src).toContain("sendArgs(door, action, check.body, busy, view ? { view } : undefined)");
+  });
+
+  // STU-E3-2a. The runner has no DOM, so these read the source of the three senders and the page.
+  // `formModel.test.ts` holds what `sendArgs` and `sendRecord` send. Mutation: drop `view={model.view}`
+  // in `AppFrame.tsx`, and the first case turns red. Mutation: let the dialog take `view`, and the
+  // second case turns red. Mutation: pass a view in the ask flow, and the third case turns red.
+  it("a form view sends its view id: the page passes the view of the block to both forms", () => {
+    const src = readFileSync(resolve(__dirname, "./StudioForm.tsx"), "utf-8");
+    expect(src).toContain("sendRecord(door, action, check.value, busy, extraArgs, view ? { view } : undefined)");
+    const frame = readFileSync(resolve(__dirname, "../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
+    const form = frame.slice(frame.indexOf('case "form":'), frame.indexOf('case "tree":'));
+    expect(form.match(/view=\{model\.view\}/g)).toHaveLength(2);
+    expect(form).toContain("<StudioLogicForm");
+    expect(form).toContain("<StudioForm ");
+  });
+
+  it("a dialog with no view sends no view id", () => {
+    const src = readFileSync(resolve(__dirname, "./StudioFormDialog.tsx"), "utf-8");
+    expect(src).toContain('Omit<StudioFormProps, "title" | "view">');
+  });
+
+  it("a row action and a board move send no view id", () => {
+    // A row action sends through the ask flow, and a board move through `boardMove.ts`.
+    const ask = readFileSync(resolve(__dirname, "../../lib/studio/deleteRecord.ts"), "utf-8");
+    expect(ask).toContain("await door.run(action, args);");
+    const move = readFileSync(resolve(__dirname, "../../lib/studio/boardMove.ts"), "utf-8");
+    expect(move).toContain("await door.run(update, { id, data: { [groupBy]: to } });");
+    const row = readFileSync(resolve(__dirname, "./StudioRowAction.tsx"), "utf-8");
+    expect(row).toContain("createAskFlow(door, spec.action, args)");
+    for (const src of [ask, move, row]) expect(src).not.toMatch(/view\s*:/);
   });
 });

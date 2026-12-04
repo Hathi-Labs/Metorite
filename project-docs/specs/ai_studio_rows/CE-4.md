@@ -129,3 +129,59 @@ python3 scripts/ai_studio_rows.py check
 No R8 test may skip. Drop a named file that does not exist, and say so.
 
 **Drift.** The row named `module:<package>` but did not define `<package>`. It is the package uuid, as in `workflow:<uuid>`. "No row for a draft" means an install with no version. `tool.json` holds no name, so the title comes from the path. The catalog route is live on production under `STUDIO_ORGS`, so the new flag is the only dark switch.
+
+## CE-4c decisions (audit of 2026-12-04, tasks 5141 and 5046)
+
+**Status.** Checked against main `b74e1bafe` on 2026-12-04, with CE-4a and CE-4b merged. The audit gave NO-GO for the bare row. These decisions close it, and they bind the build. The flag flip is OWNER-GATE (`enforcement-flip`). Each slice is AGENT-SAFE.
+
+**The split.** CE-4c-1 (task 5141) is the injection guard. CE-4c-2 (task 5046) is the run entry. Both edit `user_tool_build.py`, which the gcp-sbx lane owns. So each slice waits for an OK from gcp-sbx, and the two slices are built one after the other.
+
+**The door.** A module row is not in `catalog_rows`, so `invoke.py` answers `not_in_catalog` for it. The run goes through the sandbox door, not through `invoke.py`.
+
+### CE-4c-1, the injection guard
+
+1. `_WORKFLOWS_SQL` in `routes/studio/actions.py` reads `owner_email`. The compare is in lower case on both sides.
+2. `list_actions` takes `?names=own`. A `workflow:` row then shows its title only when its owner is `user.email`. Each other row shows its id as its title. No email goes onto the wire.
+3. `studio_list_actions` in `studio_tools.py` takes `own_names: bool = False`, and `_read_catalog` sends the query. The build session in `user_tool_build.py` passes `own_names=True`.
+4. `studio_list_actions` never asks for `?modules=true`, because the author picks the module name in the path.
+
+**Done when.** A scan in `tests/unit/test_user_tool_build_studio.py` shows that the build session asks for own names. An R8 route test goes in `tests/unit/test_studio_catalog_r8.py`. It shows that the workflow of another member gives its id as the title. An own workflow keeps its title. The default answer does not change.
+
+**Verify (CE-4c-1).** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1800 uv run pytest -q -rs tests/unit/test_studio_catalog_r8.py tests/unit/test_studio_catalog.py tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_studio_module_actions_r8.py
+```
+
+### CE-4c-2, the run entry
+
+1. **The entry.** `run_module(package_id, name, inputs)` sits beside `run_tool` in `user_tool_build.py`, and it is not a copy. It runs no `_chat_turn`. It reads the org, the member and the thread from `sb.read_tool_binding()`, as `start_run` does. It refuses when the binding org is not `current_tenant()` (R5). In CE-4c-2 only a test calls it. No route calls it, and `runnable` stays false until CE-4e.
+2. **The files.** A new `runnable_module_files(db, member, package_id, name)` in `packages_store.py` reuses the reach of CE-4b. `runnable_tool_files` does not change. The entry checks the hash of the whole version. Then it maps `modules/<name>/*` to the five root names and runs `_check_files`.
+3. **The viewer (§19.10 rule 8).** The capability is minted for the binding member, who is the viewer, never the author. Each read goes through the sandbox door as that member.
+4. **Held writes with no card.** `ToolBuild` gets `show_cards: bool = True`. The watcher starts only when the run has a write scope and `show_cards` is true. `run_module` sets it to false. So each held row expires at the batch deadline, and nothing writes. The entry stores nothing new.
+5. **The gate.** `STUDIO_MODULE_ACTIONS_ORGS` and `build_tool_open(org)`.
+6. **The fences.** The `_scan_engine` fence in `test_user_tool_build.py` also accepts `run_module` as a caller of `start_run`. Nothing changes in `sandbox_broker.py` or `sandbox_held.py`.
+
+**Done when.** These tests pass with `FakeBroker` on a real database (R8), in the new `tests/unit/test_studio_module_action_r8.py`:
+
+- The viewer runs an approved module. The mint and the run row name the viewer, not the author.
+- With `show_cards` false, no watcher starts, and `watch_report` stays None.
+- A recorder patched over `sandbox_held.watch_held`, `sandbox_held._act` and `ask_tools.request_confirmation` gets zero calls. `FakeBroker` cannot record a decision, because the watcher decides a held row, not the broker.
+- The faked `mint` got a write scope, so the test is not empty. No row of the store changes.
+- The entry refuses with no install, with a version that is not approved, in another org and with the flag off.
+- A bad hash runs nothing.
+
+The expiry of a held row at the batch deadline is the behaviour of `sandbox_batch.py` today, and its own tests fence it. This slice proves only that no watcher approves a row. So it needs no real Redis and no call to the batch route. `user_tool_runs.writes_held` is not written by any code today, so it is not evidence.
+
+**Verify (CE-4c-2).** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1800 uv run pytest -q -rs tests/unit/test_studio_module_action_r8.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_studio_module_actions_r8.py tests/unit/test_sandbox_broker_seam.py tests/unit/test_sandbox_held_card.py tests/unit/test_studio_catalog.py
+python3 scripts/ai_studio_rows.py check
+```
+
+**Non-goals.** No card, no route, no change to `catalog_rows` or `_USES_RE`, no change to `runnable`, no migration and no UI.
+
+**For CE-4d.** The held rows expire during the run. So the card of CE-4d must show while the run is still running.
+
+**Drift.** §3.7 says that a module returns proposed writes. Since the amendment of 2026-11-27, a module returns no writes. Its writes wait in tenant Redis, and they expire at the deadline. CE-4b decision 4 says that a module row adds no injection surface, but the author picks the module name. So decision 4 of CE-4c-1 keeps module rows away from the chat.

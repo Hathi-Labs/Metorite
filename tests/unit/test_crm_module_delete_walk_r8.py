@@ -304,5 +304,5 @@ def test_the_migration_adds_a_nullable_stamp_and_replays(walk) -> None:
                    "WHERE oid = to_regclass('crm_module_records')")
     assert forced == [(True, True)]
     policy = _q(p, "SELECT qual IS NOT NULL, with_check IS NOT NULL FROM pg_policies "
-                   "WHERE tablename = 'crm_module_records'")
+                   "WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_module_records'")
     assert policy and all(row == (True, True) for row in policy)

@@ -154,8 +154,19 @@ export interface StudioDataDoor {
    * Run a typed action. ⚠️ `action` and `args` are written by a model.
    * The server side of the door (B2) must refuse an id that the package did
    * not declare, with 403. The client check is only a courtesy.
+   *
+   * STU-E3-2a: `opts.view` is the id of the form view that sends its submit. Only a form view sets
+   * it. A dialog with no view, a row action and a board move send none. The real door sends it as
+   * `X-Studio-View`, and the gateway checks it against the manifest. A door that has no use for it
+   * ignores it.
    */
-  run(action: string, args?: Record<string, unknown>): Promise<ActionResult>;
+  run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
+}
+
+/** STU-E3-2a. The options of one `run`. */
+export interface RunOptions {
+  /** The id of the form view that sends its submit. */
+  view?: string;
 }
 
 /** JSON with sorted keys at every depth. Null stays. Two equal reads give one string. */

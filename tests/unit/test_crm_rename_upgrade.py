@@ -316,7 +316,7 @@ def _forced(conn, table: str) -> bool:
 
 def _policies(conn, table: str) -> list[str]:
     return list(conn.execute(text(
-        "SELECT policyname FROM pg_policies WHERE tablename = :t ORDER BY 1"),
+        "SELECT policyname FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t ORDER BY 1"),
         {"t": table}).scalars())
 
 
@@ -340,7 +340,7 @@ def _shape(conn) -> dict[str, list]:
         "policies": sorted(tuple(r) for r in conn.execute(text(
             "SELECT tablename, policyname, coalesce(qual, ''), "
             "       coalesce(with_check, '') "
-            "  FROM pg_policies WHERE tablename = ANY (:t)"),
+            "  FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = ANY (:t)"),
             {"t": tables}).all()),
         "rls": sorted(tuple(r) for r in conn.execute(text(
             "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class "

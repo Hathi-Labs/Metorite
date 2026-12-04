@@ -123,7 +123,7 @@ type Data = Record<string, unknown>;
 // The grid and the frame of a template moved to `components/genui/` (task 4883).
 // Old importers take them from here.
 export { CELL_EDIT_FLOOR, DataGrid, GridCurrentRow, isDateCell } from "@/components/genui/DataGrid";
-export type { GridEdit, GridRowEnd } from "@/components/genui/DataGrid";
+export type { GridEdit, GridRowEnd, GridSelect } from "@/components/genui/DataGrid";
 export { taskHref };
 
 const num = (v: unknown, f = 0): number => {

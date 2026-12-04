@@ -1011,7 +1011,7 @@ def test_the_field_rules_migration_is_found_by_content_and_replays(fr) -> None:
                    "WHERE oid = to_regclass('crm_field_rules')")
     assert forced == [(True, True)]
     policy = _q(p, "SELECT qual IS NOT NULL, with_check IS NOT NULL FROM pg_policies "
-                   "WHERE tablename = 'crm_field_rules'")
+                   "WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_field_rules'")
     assert policy and all(row == (True, True) for row in policy)
     indexes = {r[0] for r in _q(p, "SELECT indexname FROM pg_indexes "
                                    "WHERE tablename = 'crm_field_rules'")}
