@@ -1,0 +1,560 @@
+"""SBX-F34: the scripts of the sandbox box (task 5057, agent_sandbox.md §4.6).
+
+Spec: ``docs/gcp_aroh.md`` §4a ("Make the box ready") and
+``scripts/sandbox_box/``.
+
+What breaks this fence:
+
+* a step under an owner gate runs without ``SANDBOX_BOX_GATE_OK`` naming it,
+* the egress firewall lets the proxy reach a private range, the metadata
+  server on a port other than 53, or a door upstream that is a public address,
+* ``daemon.json`` gets a TCP host without TLS, on every address, on 2375, or on
+  a public address, or loses the ``runsc`` runtime,
+* Docker TLS opens 2376 to a wide or a public source, or the script prints a
+  key,
+* the prune timer can remove a running container, a tagged image or a named
+  volume,
+* the image build takes a tag that does not name a full commit.
+
+Every test runs the scripts in their read-only modes or up to the refusal,
+so no test needs root, Docker or the box.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+BOX = REPO / "scripts" / "sandbox_box"
+UNITS = BOX / "units"
+SCRIPTS = sorted(BOX.glob("*.sh"))
+
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+def _run(args: list[str], env: dict[str, str] | None = None, **kw) -> subprocess.CompletedProcess:
+    full = {k: v for k, v in os.environ.items() if not k.startswith("SANDBOX_")}
+    full.update(env or {})
+    return subprocess.run(
+        args, capture_output=True, text=True, encoding="utf-8", timeout=60, env=full, **kw
+    )
+
+
+def _sh(script: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return _run(["bash", str(BOX / script), *args], env=env)
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+# ── Every script parses ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_script_parses(script: Path) -> None:
+    res = _run(["bash", "-n", str(script)])
+    assert res.returncode == 0, res.stderr
+
+
+# ── The gate guard ────────────────────────────────────────────────────────────
+
+GATED = [
+    ("egress_firewall.sh", "--apply", "WS43-G1"),
+    ("egress_firewall.sh", "--remove", "WS43-G1"),
+    ("docker_daemon.sh", "--apply", "WS43-G5"),
+    ("build_image.sh", "--apply", "WS43-G2"),
+    ("docker_tls.sh", "--apply", "WS43-G1"),
+    ("docker_tls.sh", "--rotate", "WS43-G1"),
+]
+
+
+@pytest.mark.parametrize(("script", "mode", "gate"), GATED)
+def test_gated_step_refuses_without_its_gate(script: str, mode: str, gate: str) -> None:
+    res = _sh(script, mode)
+    assert res.returncode == 3, (res.stdout, res.stderr)
+    assert f"owner gate {gate}" in res.stderr
+
+
+@pytest.mark.parametrize(("script", "mode", "gate"), GATED)
+def test_another_gate_does_not_open_a_step(script: str, mode: str, gate: str) -> None:
+    res = _sh(script, mode, env={"SANDBOX_BOX_GATE_OK": "SBX-G13,WS43-G3,deploy"})
+    assert res.returncode == 3, (res.stdout, res.stderr)
+
+
+def test_firewall_needs_both_of_its_gates() -> None:
+    res = _sh("egress_firewall.sh", "--apply", env={"SANDBOX_BOX_GATE_OK": "WS43-G1"})
+    assert res.returncode == 3
+    assert "owner gate WS43-G4" in res.stderr
+
+
+def test_tls_needs_the_network_gate_too() -> None:
+    res = _sh("docker_tls.sh", "--apply", env={"SANDBOX_BOX_GATE_OK": "WS43-G1"})
+    assert res.returncode == 3
+    assert "owner gate SBX-G10" in res.stderr
+
+
+def test_a_gate_prefix_does_not_match() -> None:
+    res = _sh("build_image.sh", "--apply", env={"SANDBOX_BOX_GATE_OK": "WS43-G22"})
+    assert res.returncode == 3
+
+
+@pytest.mark.parametrize("script", [p.name for p in SCRIPTS if p.name not in {"common.sh", "push.sh", "check.sh"}])
+def test_default_mode_is_print(script: str) -> None:
+    text = _read(BOX / script)
+    assert 'case "${1:---print}" in' in text
+
+
+# ── The private-address rule ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("addr", "ok"),
+    [
+        ("10.40.32.2", True),
+        ("172.16.0.1", True),
+        ("172.31.255.1", True),
+        ("192.168.1.1", True),
+        ("100.64.118.14", True),
+        ("172.32.0.1", False),
+        ("8.8.8.8", False),
+        ("187.127.172.200", False),
+        ("0.0.0.0", False),
+        ("10.40.32", False),
+        ("", False),
+    ],
+)
+def test_is_private_v4(addr: str, ok: bool) -> None:
+    res = _run(["bash", "-c", f'. "{BOX / "common.sh"}"; is_private_v4 "$1"', "_", addr])
+    assert (res.returncode == 0) is ok
+
+
+# ── The egress firewall ───────────────────────────────────────────────────────
+
+
+def _rules(door: str = "") -> list[str]:
+    env = {"SANDBOX_DOOR_UPSTREAM": door} if door else {}
+    res = _sh("egress_firewall.sh", "--print", env=env)
+    assert res.returncode == 0, res.stderr
+    return res.stdout.splitlines()
+
+
+def test_firewall_drops_every_private_range_from_the_proxy_bridge() -> None:
+    rules = _rules()
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"):
+        assert f"iptables -A METORITE-SBX -i docker0 -d {net} -m comment --comment metorite-sandbox-box -j DROP" in rules
+
+
+def test_firewall_metadata_only_for_dns() -> None:
+    meta = [r for r in _rules() if "169.254.169.254" in r]
+    assert meta, "the proxy needs DNS through the metadata resolver"
+    assert all("--dport 53" in r and r.endswith("-j RETURN") for r in meta)
+
+
+def test_firewall_accepts_before_drops() -> None:
+    chain = [r for r in _rules("10.40.0.9:8080") if r.startswith("iptables -A METORITE-SBX")]
+    first_drop = next(i for i, r in enumerate(chain) if "-i docker0" in r and r.endswith("DROP"))
+    door = next(i for i, r in enumerate(chain) if "10.40.0.9/32" in r)
+    assert door < first_drop
+    assert chain[-1].endswith("-j RETURN")
+
+
+def test_firewall_door_rule_only_when_set() -> None:
+    assert not [r for r in _rules() if "--dport 8080" in r]
+    rule = [r for r in _rules("10.40.0.9:8080") if "10.40.0.9" in r]
+    assert rule == [
+        "iptables -A METORITE-SBX -i docker0 -d 10.40.0.9/32 -p tcp --dport 8080 "
+        "-m comment --comment metorite-sandbox-box -j RETURN"
+    ]
+
+
+@pytest.mark.parametrize("door", ["187.127.172.200:443", "8.8.8.8:80", "10.40.0.9", "gateway:8080", "10.40.0.9:0", "10.40.0.9:70000"])
+def test_firewall_refuses_a_bad_door(door: str) -> None:
+    res = _sh("egress_firewall.sh", "--print", env={"SANDBOX_DOOR_UPSTREAM": door})
+    assert res.returncode == 4
+    assert res.stdout == ""
+
+
+def test_firewall_egress_bridges_reach_only_themselves() -> None:
+    assert (
+        "iptables -A METORITE-SBX -i mtr-eg-+ ! -o mtr-eg-+ -m comment --comment metorite-sandbox-box -j DROP"
+        in _rules()
+    )
+
+
+def test_firewall_keeps_the_proxy_off_ssh_and_docker() -> None:
+    rule = [r for r in _rules() if r.startswith("iptables -I INPUT -i docker0")]
+    assert rule and "--dports 22,2375,2376" in rule[0] and rule[0].endswith("-j DROP")
+
+
+def test_firewall_reuses_the_ws43g1_host_rule() -> None:
+    rules = _rules()
+    assert "iptables -I INPUT -i mtr-eg-+ -m comment --comment metorite-sandbox-egress -j DROP" in rules
+    assert "ip6tables -I INPUT -i mtr-eg-+ -m comment --comment metorite-sandbox-egress -j DROP" in rules
+    assert "-j DROP" not in _read(BOX / "egress_firewall.sh").split("readonly HOST_PORTS")[0].split("host_firewall.sh")[-1]
+
+
+def test_firewall_drop_in_fails_closed() -> None:
+    dropin = _read(UNITS / "docker-firewall.conf")
+    assert "ExecStartPre=/bin/bash /opt/metorite-sandbox-box/firewall/egress_firewall.sh --apply" in dropin
+    assert "ExecStartPost=/bin/bash /opt/metorite-sandbox-box/firewall/egress_firewall.sh --apply" in dropin
+    assert "ExecStartPre=-" not in dropin, "a '-' prefix would ignore a failed apply"
+    assert not (UNITS / "metorite-sandbox-firewall.service").exists()
+
+
+def test_firewall_runs_from_a_dir_that_only_the_gated_apply_writes() -> None:
+    text = _read(BOX / "egress_firewall.sh")
+    apply = text.split("apply() {", 1)[1].split("\n}\n", 1)[0]
+    assert apply.index("need_gate WS43-G1") < apply.index('install -m 0755 "$here/egress_firewall.sh"')
+    assert '$SANDBOX_BOX_LIB/firewall' in apply
+    assert "/opt/metorite-sandbox-box/firewall" not in _read(BOX / "push.sh").split("ssh")[-1]
+
+
+def test_firewall_swaps_the_chain_with_no_open_moment() -> None:
+    body = _read(BOX / "egress_firewall.sh").split("apply_rules() {", 1)[1].split("\n}\n", 1)[0]
+    assert body.index('fill_chain "$TMP_CHAIN"') < body.index('fill_chain "$CHAIN"')
+    assert body.index('-j "$TMP_CHAIN"') < body.index('fill_chain "$CHAIN"')
+
+
+def test_firewall_input_rule_on_ipv6_too() -> None:
+    assert "ip6tables -I INPUT -i docker0 -p tcp -m multiport --dports 22,2375,2376 -m comment --comment metorite-sandbox-box -j DROP" in _rules()
+
+
+def test_firewall_reads_the_recorded_door_as_data() -> None:
+    text = _read(BOX / "egress_firewall.sh")
+    assert "sed -n 's/^SANDBOX_DOOR_UPSTREAM=//p' \"$SANDBOX_BOX_ETC/firewall.env\"" in text
+    assert '. "$SANDBOX_BOX_ETC' not in text and 'source "$SANDBOX_BOX_ETC' not in text
+
+
+# ── daemon.json ───────────────────────────────────────────────────────────────
+
+sys.path.insert(0, str(BOX))
+import daemon_config  # noqa: E402
+
+RUNSC = {"runtimes": {"runsc": {"path": "/usr/local/bin/runsc"}}, "data-root": "/var/lib/docker"}
+
+
+def test_daemon_hardening_keeps_other_keys_and_the_default_runtime() -> None:
+    out = daemon_config.merge(RUNSC, hardening=True, tls=None)
+    assert "default-runtime" not in out, "the proxy must stay on runc (docker network connect)"
+    assert out["runtimes"] == RUNSC["runtimes"]
+    assert out["data-root"] == "/var/lib/docker"
+    assert out["icc"] is False and out["no-new-privileges"] is True
+    assert "cgroup-parent" not in out and "hosts" not in out
+
+
+def test_daemon_slice_only_when_asked() -> None:
+    assert daemon_config.merge(RUNSC, hardening=True, tls=None, slice_=True)["cgroup-parent"] == "metorite-sandbox.slice"
+
+
+def test_daemon_slice_only_after_the_runsc_probe() -> None:
+    apply = _read(BOX / "docker_daemon.sh").split("apply() {", 1)[1]
+    assert apply.index("slice_probe") < apply.index('render "$use"')
+    assert "--cgroup-parent" in _read(BOX / "docker_daemon.sh").split("slice_probe() {", 1)[1].split("}", 1)[0]
+
+
+def test_daemon_verify(tmp_path: Path) -> None:
+    f = tmp_path / "daemon.json"
+    f.write_text(json.dumps(RUNSC), encoding="utf-8")
+    cmd = [sys.executable, str(BOX / "daemon_config.py"), "--file", str(f), "--verify"]
+    assert _run(cmd).returncode == 1
+    f.write_text(json.dumps(daemon_config.merge(RUNSC, hardening=True, tls=None)), encoding="utf-8")
+    assert _run(cmd).returncode == 0
+
+
+def test_daemon_tls_on_the_private_address_only() -> None:
+    out = daemon_config.merge(RUNSC, hardening=False, tls="10.40.32.2")
+    assert out["hosts"] == ["unix:///var/run/docker.sock", "tcp://10.40.32.2:2376"]
+    assert out["tlsverify"] is True and out["tls"] is True
+    assert out["tlskey"].startswith("/etc/docker/tls/")
+
+
+@pytest.mark.parametrize("addr", ["0.0.0.0", "127.0.0.1", "34.47.154.167", "187.127.172.200", "169.254.169.254"])
+def test_daemon_tls_refuses_a_bad_address(addr: str) -> None:
+    with pytest.raises(ValueError):
+        daemon_config.merge(RUNSC, hardening=False, tls=addr)
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        {"hosts": ["tcp://10.40.32.2:2376"]},
+        {"hosts": ["tcp://0.0.0.0:2376"], "tlsverify": True},
+        {"hosts": ["tcp://10.40.32.2:2375"], "tlsverify": True},
+    ],
+)
+def test_daemon_refuses_an_open_tcp_host_already_in_the_file(current: dict) -> None:
+    with pytest.raises(ValueError):
+        daemon_config.merge(current, hardening=True, tls=None)
+
+
+def test_daemon_config_cli_refuses_with_exit_4(tmp_path: Path) -> None:
+    f = tmp_path / "daemon.json"
+    f.write_text(json.dumps(RUNSC), encoding="utf-8")
+    res = _run([sys.executable, str(BOX / "daemon_config.py"), "--file", str(f), "--tls", "8.8.8.8"])
+    assert res.returncode == 4 and res.stdout == ""
+
+
+def test_tls_dropin_drops_fd_socket() -> None:
+    dropin = _read(UNITS / "docker-tls.conf")
+    assert "ExecStart=\n" in dropin
+    assert "-H fd://" not in dropin.split("ExecStart=\n", 1)[1]
+
+
+def test_slice_caps_the_sum_of_containers() -> None:
+    s = _read(UNITS / "metorite-sandbox.slice")
+    for line in ("CPUQuota=180%", "MemoryMax=6G", "MemorySwapMax=0", "TasksMax=4096"):
+        assert line in s
+
+
+# ── Docker TLS ────────────────────────────────────────────────────────────────
+
+TLS_ENV = {"SANDBOX_BOX_ADDR": "10.40.32.2"}
+
+
+def test_tls_plan_names_one_source() -> None:
+    res = _sh("docker_tls.sh", "--print", env={**TLS_ENV, "SANDBOX_DOCKER_CLIENT_CIDR": "10.40.0.2"})
+    assert res.returncode == 0, res.stderr
+    assert "ufw allow from 10.40.0.2/32 to 10.40.32.2 port 2376 proto tcp" in res.stdout
+    assert "SAN IP:10.40.32.2" in res.stdout
+
+
+@pytest.mark.parametrize("cidr", ["", "0.0.0.0/0", "10.0.0.0/8", "10.40.0.0/16", "187.127.172.200", "8.8.8.8/32", "10.40.0.2/33"])
+def test_tls_refuses_a_wide_or_public_source(cidr: str) -> None:
+    env = {**TLS_ENV}
+    if cidr:
+        env["SANDBOX_DOCKER_CLIENT_CIDR"] = cidr
+    res = _sh("docker_tls.sh", "--print", env=env)
+    assert res.returncode == 4
+
+
+def test_tls_refuses_a_public_box_address() -> None:
+    res = _sh("docker_tls.sh", "--print", env={"SANDBOX_BOX_ADDR": "34.47.154.167", "SANDBOX_DOCKER_CLIENT_CIDR": "10.40.0.2"})
+    assert res.returncode == 4
+
+
+def test_tls_never_prints_a_key_or_a_cert() -> None:
+    text = _read(BOX / "docker_tls.sh")
+    for bad in ("cat \"$TLS_DIR", "cat \"$CLIENT_DIR", "-text", "base64", "-noout -in"):
+        assert bad not in text, bad
+    for line in text.replace("\\\n", " ").splitlines():
+        if "openssl" in line and ("genkey" in line or "x509 -req" in line or "req -new" in line):
+            assert "-out " in line, line
+    assert "umask 077" in text
+    assert 'chmod 0600 "$TLS_DIR"/*.pem "$CLIENT_DIR"/*.pem' in text
+
+
+# ── Prune ─────────────────────────────────────────────────────────────────────
+
+
+def test_prune_removes_only_leftovers() -> None:
+    svc = _read(UNITS / "metorite-sandbox-prune.service")
+    cmds = [line.split("=", 1)[1] for line in svc.splitlines() if line.startswith("ExecStart=")]
+    assert "/usr/bin/docker container prune --force --filter until=1h" in cmds
+    assert "/usr/bin/docker volume prune --force" in cmds
+    for cmd in cmds:
+        assert "--all" not in cmd and " -a" not in cmd, cmd
+        assert "system prune" not in cmd and " rm " not in cmd and "kill" not in cmd, cmd
+
+
+def test_prune_timer_is_hourly() -> None:
+    t = _read(UNITS / "metorite-sandbox-prune.timer")
+    assert "OnUnitActiveSec=1h" in t and "WantedBy=timers.target" in t
+
+
+# ── The image ─────────────────────────────────────────────────────────────────
+
+
+def test_image_tag_names_a_full_commit(tmp_path: Path) -> None:
+    ctx = tmp_path / "context"
+    ctx.mkdir()
+    (ctx / "SOURCE_SHA").write_text("abc123\n", encoding="utf-8")
+    res = _sh("build_image.sh", "--print", env={"SANDBOX_IMAGE_CONTEXT": str(ctx)})
+    assert res.returncode == 4
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    (ctx / "SOURCE_SHA").write_text(sha + "\n", encoding="utf-8")
+    res = _sh("build_image.sh", "--print", env={"SANDBOX_IMAGE_CONTEXT": str(ctx)})
+    assert res.returncode == 0, res.stderr
+    assert "-t metorite-sandbox:0123456789ab " in res.stdout
+
+
+def test_image_smoke_matches_the_broker() -> None:
+    text = _read(BOX / "build_image.sh")
+    for flag in ("--runtime runsc", "--network none", "--read-only", "--cap-drop ALL", "no-new-privileges"):
+        assert flag in text, flag
+    assert "/opt/mtr-egress/egress_proxy.py" in text
+    assert "--user 65534:65534" in text
+
+
+def test_push_sends_no_secret() -> None:
+    text = _read(BOX / "push.sh")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert ".env" not in code
+    assert 'git -C "$repo" archive "$sha" scripts/sandbox_box' in code
+    assert "cp -r" not in code, "the working tree must never reach the box"
+    for v in ("SANDBOX_BOX_GATE_OK", "SANDBOX_DOOR_UPSTREAM", "SANDBOX_DOCKER_CLIENT_CIDR", "SANDBOX_BOX_ADDR"):
+        assert v in text
+
+
+def test_push_runs_in_a_new_dir_and_refuses_a_dirty_tree() -> None:
+    text = _read(BOX / "push.sh")
+    assert 'run="/opt/metorite-sandbox-box/runs/' in text
+    assert "rm -rf /opt/metorite-sandbox-box &&" not in text and "mv /opt/metorite-sandbox-box" not in text
+    assert "status --porcelain -- scripts/sandbox_box" in text
+
+
+def test_check_external_ip_needs_a_404() -> None:
+    text = _read(BOX / "check.sh")
+    assert "access-configs/0/external-ip" in text
+    assert '404) echo "PASS' in text
+
+
+def test_tls_apply_replaces_the_old_source_before_any_docker_change() -> None:
+    body = _read(BOX / "docker_tls.sh").split("apply() {", 1)[1]
+    assert body.index("drop_ufw_rules") < body.index("ufw allow from") < body.index("daemon_config.py")
+    assert "^[0-9]+$" in _read(BOX / "docker_tls.sh")
+
+
+# ── The --check path, with stub tools (a check must not PASS a wrong box) ─────
+
+_STUB = """#!/bin/bash
+# A stub of iptables, ip6tables and docker for the --check tests.
+name="$(basename "$0")"
+if [[ "$name" == docker ]]; then echo 29.1.0; exit 0; fi
+if [[ "$1" == -C ]]; then
+  [[ "${STUB_MODE}" == ok ]] && exit 0
+  exit 1
+fi
+if [[ "$1" == -S ]]; then
+  for ((i = 0; i < ${STUB_N:-0}; i++)); do echo "-A $2 stub"; done
+  exit 0
+fi
+exit 0
+"""
+
+
+def _stub_env(tmp_path: Path, mode: str, n: int, dropin: bool) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in ("iptables", "ip6tables", "docker"):
+        f = bin_dir / name
+        f.write_text(_STUB, encoding="utf-8")
+        f.chmod(0o755)
+    drop = tmp_path / "metorite-firewall.conf"
+    if dropin:
+        drop.write_text("x", encoding="utf-8")
+    return {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "STUB_MODE": mode,
+        "STUB_N": str(n),
+        "SANDBOX_BOX_DROPIN": str(drop),
+        "SANDBOX_DOOR_UPSTREAM": "",
+    }
+
+
+def _chain_len() -> int:
+    return len([r for r in _rules() if r.startswith("iptables -A METORITE-SBX")])
+
+
+def test_firewall_check_passes_a_whole_box(tmp_path: Path) -> None:
+    res = _sh("egress_firewall.sh", "--check", env=_stub_env(tmp_path, "ok", _chain_len(), True))
+    assert res.returncode == 0, res.stderr
+    assert "PASS egress firewall" in res.stdout
+
+
+@pytest.mark.parametrize(
+    ("mode", "delta", "dropin"),
+    [("missing", 0, True), ("ok", -1, True), ("ok", 1, True), ("ok", 0, False)],
+    ids=["rule-missing", "chain-short", "chain-extra", "no-drop-in"],
+)
+def test_firewall_check_fails_a_wrong_box(tmp_path: Path, mode: str, delta: int, dropin: bool) -> None:
+    res = _sh("egress_firewall.sh", "--check", env=_stub_env(tmp_path, mode, _chain_len() + delta, dropin))
+    assert res.returncode != 0
+    assert "PASS egress firewall" not in res.stdout
+
+
+# ── docker_tls --check, with stub ufw, ss and stat ────────────────────────────
+
+_TLS_STUB = """#!/bin/bash
+name="$(basename "$0")"
+case "$name" in
+  stat) echo "${STUB_MODE_BITS:-600} root" ;;
+  ss) printf '%s\\n' "LISTEN 0 4096 ${STUB_LISTEN:-10.40.32.2:2376} 0.0.0.0:*" | awk '{print}' ;;
+  ufw)
+    echo "Status: active"
+    echo "2376/tcp ALLOW IN ${STUB_UFW_SRC:-10.40.0.2} # metorite-docker-tls"
+    ;;
+esac
+exit 0
+"""
+
+
+def _tls_env(tmp_path: Path, **over: str) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in ("stat", "ss", "ufw"):
+        f = bin_dir / name
+        f.write_text(_TLS_STUB, encoding="utf-8")
+        f.chmod(0o755)
+    tls, client = tmp_path / "tls", tmp_path / "client"
+    tls.mkdir(exist_ok=True)
+    client.mkdir(exist_ok=True)
+    for f in (tls / "ca-key.pem", tls / "server-key.pem", client / "key.pem", client / "cert.pem", client / "ca.pem"):
+        f.write_text("x", encoding="utf-8")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "SANDBOX_BOX_ADDR": "10.40.32.2",
+        "SANDBOX_BOX_TLS_DIR": str(tls),
+        "SANDBOX_BOX_CLIENT_DIR": str(client),
+    }
+    env.update(over)
+    return env
+
+
+def test_tls_check_passes_a_whole_box(tmp_path: Path) -> None:
+    res = _sh("docker_tls.sh", "--check", env=_tls_env(tmp_path))
+    assert res.returncode == 0, res.stderr
+    assert "PASS docker TLS" in res.stdout
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"STUB_MODE_BITS": "644"},
+        {"STUB_UFW_SRC": "Anywhere"},
+        {"STUB_LISTEN": "0.0.0.0:2376"},
+    ],
+    ids=["key-mode-644", "ufw-anywhere", "listen-every-address"],
+)
+def test_tls_check_fails_a_wrong_box(tmp_path: Path, over: dict[str, str]) -> None:
+    res = _sh("docker_tls.sh", "--check", env=_tls_env(tmp_path, **over))
+    assert res.returncode != 0
+    assert "PASS docker TLS" not in res.stdout
+
+
+def test_daemon_slice_key_goes_when_the_probe_fails() -> None:
+    had = {**RUNSC, "cgroup-parent": "metorite-sandbox.slice"}
+    assert "cgroup-parent" not in daemon_config.merge(had, hardening=True, tls=None)
+    other = {**RUNSC, "cgroup-parent": "someone-else.slice"}
+    assert daemon_config.merge(other, hardening=True, tls=None)["cgroup-parent"] == "someone-else.slice"
+
+
+def test_daemon_verify_fails_a_runsc_default(tmp_path: Path) -> None:
+    f = tmp_path / "daemon.json"
+    f.write_text(json.dumps({**daemon_config.merge(RUNSC, hardening=True, tls=None), "default-runtime": "runsc"}), encoding="utf-8")
+    assert _run([sys.executable, str(BOX / "daemon_config.py"), "--file", str(f), "--verify"]).returncode == 1
+
+
+def test_drop_in_marks_itself() -> None:
+    assert "Environment=SANDBOX_BOX_IN_DROPIN=1" in _read(UNITS / "docker-firewall.conf")
+    assert "INVOCATION_ID" not in _read(BOX / "egress_firewall.sh")
+
+
+def test_push_sends_an_empty_door() -> None:
+    assert '${SANDBOX_DOOR_UPSTREAM+set}' in _read(BOX / "push.sh")

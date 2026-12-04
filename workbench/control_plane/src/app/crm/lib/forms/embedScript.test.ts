@@ -80,7 +80,7 @@ function makePage(search = "", referrer = "") {
     },
   };
   const win = {
-    location: { href: "https://customer.example.org/page" + search, search },
+    location: { href: "https://customer.example.org/page" + search, search, origin: "https://customer.example.org" },
     addEventListener(t: string, fn: Listener) {
       (listeners[t] ||= []).push(fn);
     },
@@ -97,7 +97,7 @@ function makePage(search = "", referrer = "") {
       this.detail = init.detail;
     }
   }
-  function addScript(token: string | null, extra: Record<string, string> = {}, src = ORIGIN + "/embed/form.js") {
+  function addScript(token: string | null, extra: Record<string, string> = {}, src = ORIGIN + "/f/embed.js") {
     const s = makeEl("script");
     s.src = src;
     if (token !== null) s.attrs["data-form"] = token;
@@ -144,7 +144,7 @@ describe("form.js source", () => {
 });
 
 describe("form.js iframe", () => {
-  it("builds the src with page, ref and the five utm tags", () => {
+  it("builds the src with page_url, referrer, origin, embed=1 and the five utm tags", () => {
     const p = makePage("?utm_source=a&utm_medium=b&utm_campaign=c&utm_term=d&utm_content=e&x=1", "https://ref.example/");
     p.run(p.addScript(TOKEN));
     const [f] = p.frames();
@@ -152,10 +152,26 @@ describe("form.js iframe", () => {
     const src = (f as unknown as { src: string }).src;
     expect(src.startsWith(`${ORIGIN}/f/${TOKEN}?`)).toBe(true);
     const q = query(src);
-    expect(q.page).toBe("https://customer.example.org/page?utm_source=a&utm_medium=b&utm_campaign=c&utm_term=d&utm_content=e&x=1");
-    expect(q.ref).toBe("https://ref.example/");
+    expect(q.page_url).toBe("https://customer.example.org/page?utm_source=a&utm_medium=b&utm_campaign=c&utm_term=d&utm_content=e&x=1");
+    expect(q.referrer).toBe("https://ref.example/");
+    expect(q.origin).toBe("https://customer.example.org");
+    expect(q.embed).toBe("1");
+    expect(q.tag).toBeUndefined();
     expect([q.utm_source, q.utm_medium, q.utm_campaign, q.utm_term, q.utm_content]).toEqual(["a", "b", "c", "d", "e"]);
     expect(q.x).toBeUndefined();
+  });
+  it("passes data-tag as tag, and drops a bad one", () => {
+    const ok = makePage();
+    ok.run(ok.addScript("demo_form_x", { "data-tag": "poster_1" }));
+    expect(query((ok.frames()[0] as unknown as { src: string }).src).tag).toBe("poster_1");
+    const bad = makePage();
+    bad.run(bad.addScript("demo_form_x", { "data-tag": "a b&c" }));
+    expect(query((bad.frames()[0] as unknown as { src: string }).src).tag).toBeUndefined();
+  });
+  it("gives the iframe a title when the script names none", () => {
+    const p = makePage();
+    p.run(p.addScript(TOKEN));
+    expect(p.frames()[0].attrs["title"]).toBe("Form");
   });
   it("skips an empty tag and an empty referrer", () => {
     const p = makePage("?utm_source=&utm_medium=m");
@@ -163,7 +179,7 @@ describe("form.js iframe", () => {
     const q = query((p.frames()[0] as unknown as { src: string }).src);
     expect(q.utm_source).toBeUndefined();
     expect(q.utm_medium).toBe("m");
-    expect(q.ref).toBeUndefined();
+    expect(q.referrer).toBeUndefined();
   });
   it("cuts a value at 500 chars and encodes it", () => {
     const p = makePage("?utm_source=" + "a".repeat(900) + "&utm_term=a%26b%20c");
@@ -312,7 +328,7 @@ describe("form.js never throws on a bad value", () => {
     p.run(p.addScript(TOKEN));
     expect(p.frames()).toHaveLength(1);
     const q = query(src(p));
-    expect(q.ref).toBe("https://ref.example/");
+    expect(q.referrer).toBe("https://ref.example/");
     expect(q.utm_medium).toBe("m");
     const p2 = makePage("?utm_medium=m");
     p2.setHref("https://c.example/\uD83D\uD83D");
