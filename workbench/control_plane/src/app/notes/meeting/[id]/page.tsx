@@ -1151,22 +1151,22 @@ export default function MeetingPage({
                             {a.status === "draft" && (
                               <>
                                 {!isHeldAction(a) && (
-                                <button
-                                  onClick={() => onApprove(a)}
-                                  disabled={rowBusy}
-                                  className="flex-1 flex items-center justify-center gap-1 rounded-md bg-primary/10 text-primary px-2 py-1 text-xs hover:bg-primary/20 tech-transition disabled:opacity-60"
-                                >
-                                  {rowBusy ? (
-                                    <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <Icon name="Check" className="w-3.5 h-3.5" />
-                                  )}
-                                  {a.kind === "email"
-                                    ? "Approve → Send email"
-                                    : a.kind === "document"
-                                      ? "Approve → Draft doc"
-                                      : "Approve → Task"}
-                                </button>
+                                  <button
+                                    onClick={() => onApprove(a)}
+                                    disabled={rowBusy}
+                                    className="flex-1 flex items-center justify-center gap-1 rounded-md bg-primary/10 text-primary px-2 py-1 text-xs hover:bg-primary/20 tech-transition disabled:opacity-60"
+                                  >
+                                    {rowBusy ? (
+                                      <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Icon name="Check" className="w-3.5 h-3.5" />
+                                    )}
+                                    {a.kind === "email"
+                                      ? "Approve → Send email"
+                                      : a.kind === "document"
+                                        ? "Approve → Draft doc"
+                                        : "Approve → Task"}
+                                  </button>
                                 )}
                                 <button
                                   onClick={() => onReject(a.id)}
