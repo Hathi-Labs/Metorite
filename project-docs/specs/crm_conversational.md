@@ -852,7 +852,9 @@ Two posts at the same time take `pg_advisory_xact_lock` on the org plus the emai
 
 These rules close the open points of slice S4, the consent record. They win over the text above and over CRM-M11 where they differ. S4 builds items 1, 2 and 6 of CRM-M11 "Done when". It adds no route.
 
-**Scope of S4.** The table `crm_consents`, the wording module, the notice and the box on the page and the preview, the version check of a post, and the `privacy_contact` rule. S4 sends no mail. It adds no read route, no chat tool and no builder UI. Suppression, unsubscribe and the Zoho opt-out map are not S4.
+**Scope of S4.** S4 builds the table `crm_consents` and the wording module. It adds the notice and the box to the page and the preview. It adds the version check of a post and the `privacy_contact` rule.
+
+S4 sends no mail. It adds no read route, no chat tool and no builder UI. Suppression, unsubscribe and the Zoho opt-out map are not S4.
 
 **B1. The table.** `crm_consents` holds one consent fact of one submission. The columns are these:
 
@@ -865,7 +867,9 @@ These rules close the open points of slice S4, the consent record. They win over
 
 Each submission that the gateway stores gets one `enquiry_notice` row. It gets a `marketing_email` row only for a valid tick (B6). The table has no `address_hash` column, and no column has the name of a member column.
 
-**B2. Append only.** No code updates a consent row. Only `routes/crm/public_form.py` inserts one. Only the cascade of an org purge deletes one, and later UX-7 (task 5017). The fence is a static scan and an R8 test. S4 adds no trigger.
+**B2. Append only.** No code updates a consent row. Only `routes/crm/public_form.py` inserts one. Only the cascade of an org purge deletes one, and later UX-7 (task 5017).
+
+The fence is a static scan and an R8 test. S4 adds no trigger.
 
 - The key to the submission is `(organization_id, submission_id)`, and the key to the form is `(organization_id, form_id)`. Both are ON DELETE NO ACTION.
 - The submission key needs a unique index on `crm_form_submissions (organization_id, id)`. The migration adds it.
@@ -878,7 +882,14 @@ Each submission that the gateway stores gets one `enquiry_notice` row. It gets a
 - A post with no version, or with a version that does not match the texts now, gets 422 `{"error":"reload"}` and writes nothing.
 - The server never stores a text or a version from the client. It stores its own rendered text and its own version.
 
-**Where the version check sits.** A post runs the checks in this order: the JSON body, the form and its state, the honeypot, the fill time `ft`, the notice version, the values, then the store with the limits. The honeypot stays first, so a bot hit still gets the thank-you. The fill time comes before the version, so a fast fill keeps its honest message. The version comes before the values, so a stale page reloads before the visitor corrects a field. The limits count stored rows only, so a refused post never counts.
+**Where the version check sits.** A post runs the checks in this order:
+
+1. The JSON body, then the form and its state.
+2. The honeypot, then the fill time `ft`.
+3. The notice version, then the values.
+4. The store, with the limits.
+
+The honeypot stays first, so a bot hit still gets the thank-you. The fill time comes before the version, so a fast fill keeps its honest message. The version comes before the values, so a stale page reloads before the visitor corrects a field. The limits count stored rows only, so a refused post never counts.
 
 **B4. The privacy contact.** Publish, resume and an edit of a live or paused form give 422 `privacy_contact_required` when the form has no `privacy_contact`. A value that is not an email address gives the same code on every save.
 
