@@ -307,7 +307,6 @@ describe("where the card appears", () => {
         onRemoveStatus: async () => true,
         onSaveLostReason: async () => true,
         onRemoveLostReason: async () => true,
-        onReorderLostReasons: async () => undefined,
         ...over,
       }),
     );

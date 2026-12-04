@@ -103,6 +103,7 @@ def test_typed_union_fields_name_their_union_in_ts():
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     unions = {
         "FieldDef.type": "FieldType",
+        "FormInputDef.type": "FormInputType",
         "ViewDef.block": "BlockName",
         "RuntimeDef.kind": "RuntimeKind",
     }
@@ -193,3 +194,20 @@ def test_the_page_presets_equal_the_typescript_twin():
     m = re.search(r"export const LAYOUTS = \[(.*?)\] as const", ts, re.S)
     assert m and re.findall(r'"([a-z_]+)"', m.group(1)) == list(LAYOUTS)
     assert _ts_presets(ts) == PRESET_REGIONS
+
+
+def test_the_logic_form_types_and_caps_equal_the_ts_twin():
+    """STU task 4848. The input types, the caps and the client key name of a form of a
+    logic action are the same in `manifest.ts` and `studio_manifest.py`."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    assert _union("FormInputType") == list(sm.FORM_INPUT_TYPES)
+    assert schema["$defs"]["FormInputDef"]["properties"]["type"]["enum"] == list(sm.FORM_INPUT_TYPES)
+    for name in ("MAX_FORM_INPUTS", "MAX_LINE_FIELDS", "MAX_FORM_LINES", "MAX_WHEN_VALUES"):
+        m = re.search(rf"export const {name} = (\d+);", _ts())
+        assert m and int(m.group(1)) == getattr(sm, name), name
+    assert f'export const FORM_KEY = "{sm.FORM_KEY}";' in _ts()
+    assert schema["$defs"]["LinesDef"]["properties"]["max"]["maximum"] == sm.MAX_FORM_LINES
+    assert _interface_types("ViewDef")["lines"] == "LinesDef | null"
+    assert _interface_types("ViewDef")["inputs"] == "FormInputDef[]"

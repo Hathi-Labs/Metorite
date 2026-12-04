@@ -250,8 +250,10 @@ describe("the wiring (source fence)", () => {
     const mirror = src.indexOf("themeStorage.mirrorMode(");
     const bind = src.indexOf("reconcileAppearanceScope(email");
     // (round 2, P1 rule 2) Once for each identity: `setTheme` is not a dep.
+    // THEME-1: `joinedAt` is. It comes in the same `/auth/me` answer as the
+    // identity, and no other tab can change it.
     const deps = src.slice(bind).match(/\}, \[([^\]]*)\]\);/);
-    expect(deps?.[1]).toBe("loading, email, orgId, rehydrate");
+    expect(deps?.[1]).toBe("loading, email, orgId, joinedAt, rehydrate");
     // The storage listener is installed before the bind runs.
     expect(src.indexOf("watchAppearanceStorage()")).toBeGreaterThan(0);
     expect(src.indexOf("watchAppearanceStorage()")).toBeLessThan(bind);

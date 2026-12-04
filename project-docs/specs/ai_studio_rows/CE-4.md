@@ -11,3 +11,78 @@ Gate: AGENT-SAFE. After CE-3. Dark until SBX-9 (D127.2). Task 4793. Joins B5
 ## Done when
 
 A button of a test app runs a module, and its proposed writes wait on one card. A version with code reaches nobody but its author before a holder of `studio:publish` approves it (§19.10 rule 7). The run reads as the viewer (§19.10 rule 8). Fence: `tests/unit/test_studio_module_action_r8.py`
+
+## The split (audit of 2026-12-04, task 4793)
+
+The audit gave NO-GO for the row as one slice. Most parts of the run do not exist on main yet:
+
+- `run_tool` (`user_tool_build.py`) needs a chat turn, and it runs only a tool version. An app button has no chat turn.
+- `approve_version` and `request_org_approval` (`packages_store.py`) refuse a version that holds a module.
+- The fence of §19.10 rule 7, `tests/unit/test_studio_code_approval_r8.py`, does not exist.
+- `sandbox_held` shows a card only in a chat.
+- SBX-9 (task 3808) is an owner gate, and it is not done.
+
+So the row splits into five slices. Each slice is HIGH, dark and AGENT-SAFE on a dev stack. Each one waits for the slice above it.
+
+| Slice | Task | What | Needs |
+|---|---|---|---|
+| CE-4a | 5044 | Approve with code (§19.10 rule 7). A holder of `studio:publish` approves a module version. Before that, only its author reaches it. A module still runs nowhere. Fence: `tests/unit/test_studio_code_approval_r8.py` | CE-3 (merged) |
+| CE-4b | 5045 | The catalog lists `module:<package>.<name>` for each module of an approved version, behind a new flag that is off. Nothing runs the row. R8 test | CE-4a |
+| CE-4c | 5046 | A run entry with no chat turn, beside `run_tool` and not a copy of it, with a fake broker. The run reads as the viewer (§19.10 rule 8). The writes are held. It also holds the injection guard below. Fence: `tests/unit/test_studio_module_action_r8.py` | CE-4b, a NOTE to gcp-sbx |
+| CE-4d | 5047 | The held writes of a module run from an app reach the member's card. An approval runs the approved rows as the member, and a decline writes nothing | CE-4c, the owner decision on the card |
+| CE-4e | 5048 | The demo on the dev stack. A button of a test app runs a module, and its writes wait on the card | CE-4d |
+
+Production waits for SBX-9 and the gates SBX-G1, SBX-G6, SBX-G8, SBX-G10, SBX-G11 and WS43-G1 to WS43-G5. BH-3 must be built, not waived (D227.5).
+
+**The injection guard (CE-4c).** A build session reads the catalog through `studio_list_actions` (CE-3b-2). A workflow name in that answer can come from another member of the org. When a module can run, such a name could steer its code.
+
+So in the build session, `studio_list_actions` shows a workflow name only when the member wrote it. For a row that another member wrote, it shows only the id. Fence: a scan in `tests/unit/test_user_tool_build_studio.py`.
+
+The audit chose this guard over two others. A code review before the first run does not help, because §19.3 lets the author run a private version before any approval. A taint mark adds a second card and a new state.
+
+**Drift (audit of 2026-12-04).**
+
+1. "Done when" says "one card". §3.7, as amended on 2026-11-27 (task 3802), says that the door holds each row for the member's card. The gateway then runs each approved row one by one. B4b proposes one batch, all or none. CE-4d waits for the owner to choose.
+2. §6.6.1 says that `run_tool` serves both callers. The code binds `run_tool` to a chat turn and to a tool version.
+3. §19.10 rule 7 names a fence that is "new with SBX-6". SBX-6a and SBX-6b merged, but the file does not exist.
+4. §20.1 and §20.5 use "CE-4" for the Calendar event store. That is a second item with the same id.
+
+## CE-4a decisions (audit of 2026-12-04, task 5044)
+
+**Status.** Checked against main `fb0ff9850` on 2026-12-04. The audit gave NO-GO for the bare row, because three choices were open. These decisions close them, and they bind the build. The slice is backend only, and it adds no migration.
+
+**What exists.** The version states exist. Only the owner requests an approval. Another holder of `studio:publish` approves, but the owner and the publisher cannot (PKG-Q10). The route takes the right and the email from `UserContext` (R5).
+
+Reach is already private before an approval. An org install needs `approved` (`_org_gate`). A group install and a share of a code package need `approved` (`_approval_gate`). No version that is not a tool runs, because `_tool_files` gives no files. So CE-4a only lifts the refusal in `request_org_approval` and `approve_version`.
+
+1. **Only a version of modules opens.** A version can hold screen files and modules together. A new predicate keeps the refusal (409 `SCREEN_REVIEW_WAITS`) for each version that holds any file outside `modules/`. Only a version whose files are all module files may be requested and approved. The screen lift stays with L1b.
+2. **No blind approval.** For a version whose files are all module files, the approve body carries `files_sha256`. The approver reads it from the review reader (`tool_version_for_review`, `GET /approvals/{id}/versions/{n}`). The pattern is that of `consent_hash` in J6b-1. The store compares the hash under the `FOR UPDATE` lock of `_review_row`. A missing or wrong hash gives 409, and the store writes nothing. The route reads a capped body (`_raw_body`), because `_decide` reads no body today.
+
+   Each other version approves as it does today, with no hash: a tool version, a manifest-only version. The approval page sends no hash, so a version of modules fails closed with no UI change. A file view in the approval page is a later slice, and it needs the owner preview (D145).
+3. **Dark.** A new org flag, `STUDIO_CODE_APPROVAL_ORGS`, read as `code_approval_allowed` in `routes/studio/flags.py`, gates the lift. It is off by default. The route reads the flag, and it passes the result to `request_org_approval` and `approve_version` as an argument. The store reads no flag. With the flag off, a version of modules keeps the 409 of today.
+4. **A module still runs nowhere.** `runnable_tool_files` gives no files after the approval too.
+
+**Non-goals.** No screen lift (L1b), no run (CE-4c), no catalog row (CE-4b), no UI and no migration.
+
+**Files.** `apps/services/gateway/gateway/studio/packages_store.py`, `apps/services/gateway/gateway/routes/studio/packages.py`, `apps/services/gateway/gateway/routes/studio/flags.py`, `packages/acb_common/acb_common/flag_registry.py` (sorted), `docs/flag_reload.md`, the new `tests/unit/test_studio_code_approval_r8.py`, and the tests that assert the old 409 (`test_studio_module_merge.py`, `test_studio_module_merge_r8.py`).
+
+**Done when.** These tests pass on a real database (R8):
+
+- With the flag on, a request and an approve of a version of modules move it to `pending`, then to `approved`.
+- A version with a screen file, alone or beside modules, keeps 409 `SCREEN_REVIEW_WAITS`.
+- With the flag off, a version of modules keeps the 409.
+- A missing or wrong `files_sha256` gives 409, and nothing changes.
+- A tool version still approves with no hash.
+- A self-approval gives 403. Another org gives 404.
+- `runnable_tool_files` gives no files after the approval.
+
+**Verify.** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1800 uv run pytest -q -rs tests/unit/test_studio_code_approval_r8.py tests/unit/test_studio_module_merge.py tests/unit/test_studio_module_merge_r8.py tests/unit/test_studio_package_approval.py tests/unit/test_studio_package_approval_r8.py tests/unit/test_studio_package_approval_routes.py tests/unit/test_studio_package_install.py tests/unit/test_studio_publish_install.py tests/unit/test_studio_code_right.py tests/unit/test_flag_registry.py
+python3 scripts/ai_studio_rows.py check
+```
+
+No R8 test may skip.
+
+**Drift.** The text of `SCREEN_REVIEW_WAITS`, the docstring of `approve_version` and the module docstring say that no reader shows the files. SBX-6c built that reader. G8.md decision 5 says that the reader reads the five tool files only, but the code reads every file. §19.10 rule 7 credits its fence to "SBX-6 and B8". CE-4a builds it.

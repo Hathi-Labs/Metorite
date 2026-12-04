@@ -14,6 +14,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { statusAccent } from "@/lib/statusAccent";
 
+import { linkStateLine } from "../lib/connectorLink";
 import {
   APP_LABEL,
   STATUS_COLOR,
@@ -105,7 +106,9 @@ export default function ConnectionList({
     <div className="min-h-0 flex-1 overflow-y-auto">
       <ul className="divide-y divide-border" aria-label="Connections">
         {rows.map((row) => {
-          const error = errorMessage(row.last_error);
+          // LNK-4: a local connector row says its state in plain words.
+          const linkLine = linkStateLine(row, now);
+          const error = linkLine ? "" : errorMessage(row.last_error);
           // IN-8c (D98): who an OAuth MCP connection acts as. React draws it
           // as text, so a name with markup in it stays text.
           const actsAs = actsAsLine(row);
@@ -126,6 +129,11 @@ export default function ConnectionList({
                   {actsAs ? (
                     <span className="block truncate text-xs text-muted-foreground" data-acts-as="">
                       {actsAs}
+                    </span>
+                  ) : null}
+                  {linkLine ? (
+                    <span className="block break-words text-xs text-muted-foreground" data-link-state="">
+                      {linkLine}
                     </span>
                   ) : null}
                   {error ? <span className="block truncate text-xs text-destructive">{error}</span> : null}

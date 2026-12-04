@@ -3946,7 +3946,7 @@ S is severity, O is occurrence and D is detection, each from 1 to 10. O is 8 or 
 
 #### 5.13.3 The fix for the family
 
-1. **One answerer text (RC-A).** One SQL helper decides who answered a question: the run's member, or the addressee of that question. Every read that names an answer or a wait calls it: `live_answer_sql`, withdraw and replace, analytics waiting, Waiting on me, the bell, the answer rule and the watcher vet. Q24 sets whether the member may still answer an addressed question.
+1. **One answerer text (RC-A).** One SQL helper decides who answered a question: the run's member, or the addressee of that question. Every read that names an answer or a wait calls it. The reads are `live_answer_sql`, withdraw and replace, analytics waiting, Waiting on me and the bell. The answer rule and the watcher vet call it too. The owner answered Q24: the member may not answer a question for another person (§5.13.8).
 2. **No silent loss at the edge (RC-B).** The edge passes each gateway field of a run and an activity, or names it in a `DROPPED` list with a reason.
 3. **One word, one meaning (RC-C).** A reader of the lease reads `holder_free`, never `state`. A server line carries `author: system`. A time band never changes the meaning of a field that a script keys on.
 4. **Structure over stories (RC-D).** A reader of a wait reads `waiting` and `open_question.for`, never a thought line. A supervisor reports a wait only from `list_agent_runs waiting_on` and the PR state.
@@ -3966,12 +3966,12 @@ S is severity, O is occurrence and D is detection, each from 1 to 10. O is 8 or 
 
 #### 5.13.6 The slices
 
-Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. SW-121 waits for Q24.
+Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. Then SW-121 and its slices, in the order of §5.13.8.
 
 - **SW-128 · The actor-by-read matrix.** **Done when.** The matrix runs on a real database (R8). Each cell is pass or strict xfail with a slice id. **Fence.** `tests/unit/test_signal_matrix_r8.py`. **Risk.** STANDARD. **Gate.** AGENT-SAFE.
 - **SW-120 · The addressee's answer is the run's answer (task 4819).** `live_answer_sql` counts a prompt by the addressee of the question in `in_reply_to`. `_activity_out` and the edge question carry `for`. It changes reads only. No agent acts on the addressee's answer before SW-121. **Fence.** Matrix cells `answer × addressee`. **Risk.** STANDARD. **Depends on.** SW-128.
-- **SW-121 · One answerer text.** It adds the helper of §5.13.3 item 1. It moves the reads of FM 4, 7, 8 and 15 onto the helper, and it applies Q24. **Fence.** `tests/unit/test_answerer_one_text.py` and the matrix. **Risk.** HIGH: it changes which prompt may steer an agent. **Gate.** OWNER: Q24 (task 4821). **Depends on.** SW-120.
-- **SW-122 · `list_agent_runs waiting_on` (task 4820).** The same rule as For me, from one SQL text. It never widens visibility (R5). **Fence.** An R8 test: For me of P equals `waiting_on=P`. **Risk.** STANDARD. **Depends on.** SW-120. **Status.** Built, 2026-12-02, branch `sw122-waiting-on`, not merged yet. The one text is `agent_runs.waits_on_sql`. With `AGENT_QUESTIONS_ORGS` off for the org, `waiting_on` answers 404, as For me does. Fence: `tests/unit/test_waiting_on_r8.py`.
+- **SW-121 · One answerer text, and who may answer an addressed question (task 4825).** §5.13.8 replaces this row. It holds the rule of Q24 and the slices SW-121 and SW-121a to SW-121f. It fixes FM 4, 7, 8 and 15. **Risk.** HIGH. **Gate.** The owner answered Q24, so SW-121 is AGENT-SAFE and dark. Q24a to Q24h gate the other slices and the flip.
+- **SW-122 · `list_agent_runs waiting_on` (task 4820).** The same rule as For me, from one SQL text. It never widens visibility (R5). **Fence.** An R8 test: For me of P equals `waiting_on=P`. **Risk.** STANDARD. **Depends on.** SW-120. **Status.** Merged (PR 3485). The one text is `agent_runs.waits_on_sql`. With `AGENT_QUESTIONS_ORGS` off for the org, `waiting_on` answers 404, as For me does. Fence: `tests/unit/test_waiting_on_r8.py`.
 - **SW-123 · The edge projection fence.** The edge passes `for`, `needs_agent`, `holder_free` and `can_answer`. A server line gets `author: system`. The hover note leaves out server lines. **Fence.** `tests/unit/test_edge_projection_fence.py`. **Risk.** STANDARD.
 - **SW-124 · One word, one meaning.** `idle_work.py` S5 reads `holder_free`. `stuck_runs_sweep.py` reads `waiting`. The texts of `get_agent_run` (answered, then stale) and `my_work` (`run_answered`) match the SQL. **Fence.** Unit tests on S5 and on the sweep. A test pins each text. **Risk.** STANDARD.
 - **SW-125 · The newest activities first.** `get_agent_run` takes `order: newest`. Without it, the output is unchanged. **Fence.** An R8 test on a run with more than 200 activities. **Risk.** STANDARD.
@@ -3981,7 +3981,299 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 #### 5.13.7 Owner question
 
-- **Q24 (task 4821).** May the run's member answer a question that an agent addressed to another person, such as an owner gate? The recommendation is no: only the addressee answers. SW-121 waits for this answer.
+- **Q24 (task 4821). ANSWERED 2026-12-01, answer `3ee46df4`.** May the run's member answer a question that an agent addressed to another person, such as an owner gate? No. Only the addressee answers, or an admin that the addressee chose as a stand-in. §5.13.8 holds the rule, the mechanism, the slices and the open points Q24a to Q24h. D249 of `work_plan.md` §3 records the answer.
+
+#### 5.13.8 Who may answer an addressed question (Q24, SW-121)
+
+**Status.** Specified on 2026-12-04, task 4821. It adds no code. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
+
+**The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
+
+```text
+"The main addressee could authorize other admins to answer questions on his
+behalf, without which the main addressee is the only person that can answer
+the question. Figure out this entire mechanism. So again, in the chat itself,
+the addressee would be able to allow other admins to answer questions on
+their behalf, and this gets saved in some setting. Figure out a nice UI/UX
+surface for being able to do this, and also allow the ability to do this via
+the chat surface."
+```
+
+**What it amends.** D249 (`work_plan.md` §3) records the answer. It narrows point 2 of D-EA-14 and D239.2, for an addressed question only. D239.2 added the addressee to the answer set. This decision makes the addressee the whole answer set, plus the stand-ins. It also touches D183.6, D186.10 and D243.5, and D249 names each.
+
+**The record of what is built.** `external_agent_access.md` §12.8 records the rule when SW-121 merges (R4).
+
+**Non-goals.**
+
+- A stand-in covers an agent question only: an open `elicitation` of a run, the kind `agent_question` of the waiting seam (`routes/shell/waiting.py`).
+- The kinds `decision` and `person_ask` do not change. V5 of `waiting_on_me.md` already says that only their addressee answers.
+- A typed archive request does not change.
+- It adds no forward of a question to a person (AP-14, "not now").
+- It changes no rule of a question with no `for`.
+- It changes no rule of who SEES a wait. The ladder and V9 of `waiting_on_me.md` §4.5 stay.
+
+**The words.**
+
+- An **addressed question** is an open question whose `content.for` names a person (`ask_for_of`, AP-16).
+- The **addressee** is that person.
+- A **stand-in** is an admin that the addressee lets answer for them. The stand-in record holds it.
+- Do not write "delegate" for this person. The delegate is the agent of a task (SW-29a, D140.5), and it reaches no authorization check (D140.2).
+
+##### The rule
+
+The rule binds an answer only: a person's `prompt` on an `awaiting` run with an open addressed question. A Stop, a reply to a run that is not `awaiting`, and a comment stay as D-EA-10 point 1 says. A typed archive request stays with the run's member (§12.1 of `external_agent_access.md`).
+
+| Who sends the answer | The addressed question | A question with no `for` |
+|---|---|---|
+| The addressee | 201. The server stamps `answered_as: addressee`. | Does not apply |
+| A stand-in of the addressee | 201. The server stamps `answered_as: stand_in` and `on_behalf_of`. | Does not apply |
+| A stand-in who is also the run's member | 403 `answer_own_run` (Q24h) | Does not apply |
+| The run's member, not the addressee | 403 `answer_addressee_only` | 201, as today |
+| The creator, an assignee or a lead, not named | 403 `answer_addressee_only` | As today (D-EA-14, SW-46) |
+| An owner, admin or manager, not named and no stand-in | 403 `answer_addressee_only` | 201, as today |
+| Any other member who sees the task | 403 `answer_addressee_only` | 403, as today (`ANSWER_REFUSED`) |
+| A member who cannot see the task | 404, as today | 404, as today |
+
+1. **The addressee is the run's member.** When `for` names the run's member, that member answers as the addressee.
+2. **A stand-in passes four tests at the answer.** The record is active. The session holds a stand-in role. The stand-in can open the task (`_load_visible_run`). The stand-in is not the run's member (Q24h).
+3. **No chain.** A stand-in of a stand-in has no right. The record must name the addressee as its giver.
+4. **No fallback.** When the addressee left the organization or cannot open the task, nobody answers. This is the strict text of the answer, and SW-121 builds it. "The gone addressee" below holds the signal to the agent, which waits for Q24e.
+5. **The refusal.** The 403 has a code, in the shape of `_refusal`: `{"error": "answer_addressee_only", "message": ...}`. The message names the addressee only: "Only <name> can answer this question, or an admin that <name> chose. Add a comment on the task." It never lists the stand-ins. The 403 of today has a text body, and this one has a dict body. Three readers must show `message`: the card (`AgentQuestionCard.tsx`), the chat tool `answer_agent_question` (`apps/skills/skill-projects/skill_projects/question_answers.py`) and My Day (`gateway/routes/shell/feed.py`, through `agent_questions.read_mine`).
+6. **The outside decision.** `record_outside_decision` closes a question as an agent act. On an addressed question whose addressee is not the run's member, it answers 409 `addressed_question`. The agent's chat is with its own member, and not with the addressee.
+7. **Withdraw and replace (FM 15).** The person who wrote the answer may withdraw it, inside the window of §3.9. The addressee may also withdraw the answer of a stand-in. The run's member has no such right on an addressed question. A replace writes a new answer, so `replace_agent_answer` runs `answer_right` again under the lock. A revoked record, an expired record or a lost role then gets the 403 of the rule table. The old answer stays.
+8. **No answer by policy.** SW-75, SW-74 and SW-92 never answer an addressed question for a person outside this rule.
+
+**What a read shows.**
+
+- `can_answer` is true for the addressee and for a stand-in who passes the four tests. It is false for each other reader.
+- The run and the question carry `waits_on`: the address and the display name of the addressee.
+- A reader with `can_answer` false sees the card read-only, with "Waiting on <name>". It shows no option button and no text field.
+- A stand-in sees "You answer for <name>" above the options.
+- After the answer, the card and the task timeline show "Answered by <stand-in> for <name>". An answer of the addressee shows "Answered by <name>", as today.
+- For me, Waiting on me and the bell stay as on `main` until Q24d (SW-121e). Until then, a listed person with `can_answer` false sees the read-only card. A stand-in finds the question in the Everyone tab, with `can_answer` true.
+- With the recommended answer to Q24d, the three reads list the addressee and each stand-in, with `why` `asked_you` or `stand_in`. They then leave out the run's member, the creator and an assignee for this question.
+- The Everyone tab still lists the question for an owner, admin or manager. It is read-only for each of them who is not a stand-in.
+- Analytics waiting names the addressee, as the roll-up does (FM 7).
+
+##### The gone addressee (SW-121e, after Q24e)
+
+The addressee is **gone** when they are no active member of the organization, or cannot open the task (`_member_who_sees`). `waiting_on_me.md` §6.5 has the same case for a person ask: the route refuses the answer, and the asker asks another person.
+
+- **The read derives the signal.** No sweep and no write. The run's `open_question` carries `addressee_gone: true`.
+- **The agent.** The run reads `needs_agent: addressee_gone`, a new reason of `NEEDS_AGENT_REASONS`. So `my_work` lists the run, and the agent asks again with a new `for`. The new question is the newest open question, and the rule then reads it.
+- **The people.** The card says "<name> can no longer open this task. The agent must ask again." V9 of `waiting_on_me.md` still holds: the ladder still shows the wait to a person who can open the task. That person reads it, and does not answer it.
+- **Before SW-121e.** The run gets no signal. It stays `awaiting` until the stranded sweep finds it. The flag stays off until SW-121e merges.
+
+##### The one answerer text
+
+Two functions hold the rule. No other code compares `member_email` or `actor` to decide an answer.
+
+1. **The write side: `answer_right(db, run, question, user)`** in `agent_runs.py`, beside `may_answer_run`. It returns `addressee`, `stand_in`, `member`, `creator`, `assigned`, `role` or nothing. `_refuse_an_outside_answer` calls it under the lock of the run. `may_answer_run` becomes its reader, so `can_answer` cannot drift from the route. `person_may_answer_sql` and `answer_reason_sql` (For me, Waiting on me, the bell) stay as on `main` until SW-121e.
+2. **The stamp.** `_write_activity` writes `content.answered_as` on each answer, from `answer_right`. For a stand-in it also writes `content.on_behalf_of` (the address of the addressee) and `content.stand_in_id` (the record id). Only the server writes these keys. The server ignores a body key of the same name (building_blocks §6.4). The R8 test of SW-121 sends each key in a body and reads the row.
+3. **The read side: `answerer_sql(prompt, run, addressee_only)`** in `filters.py`, beside `ask_for_is_sql`. It is true when the prompt is the answer of its question. The caller passes `addressee_only` from the one reader of the flag. With it false, the text is the text of SW-120: the run's member, or the addressee. With it true, an addressed question needs the stamp `addressee` or `stand_in`. A question with no `for` reads the run's member in both states.
+4. **Rows from before the stamp.** For `answerer_sql`, a prompt with no stamp reads by the text of SW-120. Its author is the run's member, or the addressee of the question in `in_reply_to`. Its `steers` is null (item 8).
+5. **The readers.** `live_answer_sql`, `answer_changeable_sql` and the withdraw and replace routes call `answerer_sql`. So do `analytics_waiting.questions_sql`, `rollup._waits` and the watcher vet. `waits_on_sql` and `question_audience` stay as on `main` until SW-121e, because they feed For me and the bell. `live_answer_sql` gives `by`, `answered_as` and `on_behalf_of` with the answer.
+6. **The stamp is data, and the flag is the rule.** The server stamps each answer with the flag off too. No read acts on the stamp while the flag is off.
+7. **`steers`: one boolean for the agent.** The server computes `steers` for each answer prompt, and for the run `answer`. For a row that the rule bound, on an addressed question, it is `answerer_sql`: true or false. In each other case it is null. The agent reads this key and holds no copy of the rule (RC-D).
+8. **`steers` at the flip.** The server stamps `content.rule_bound` at the write, from the flag. `steers` reads that stamp, not the flag of today. A row written with the flag off keeps `steers` null after the flip. A row with no stamp has `steers` null.
+
+##### The stand-in record
+
+**Where it lives.** A new tenant table, `pm_answer_stand_ins`, beside `pm_agent_dispatches`. No existing seam can hold it (Q24b):
+
+| Seam | Why it cannot hold the record |
+|---|---|
+| The policy store (`pm_agent_policies`, SW-94) | "A policy does not grant" (the header of `routes/agent_policies.py`). An admin writes any key at any scope, so an admin could name themself. |
+| `user_settings` | It holds preferences of one member. It has no history, and its routes take a write from the client with no role test. |
+| The D12 grants (`pm_project_grants`, `normalize_grant_subject`) | They decide who sees a row. D12 has two axes and no third. An answer right is not visibility. |
+| The delegate of SW-29a | It names an agent, and D140.2 keeps it out of each authorization check. |
+
+**The table (R5, R6).** The migration takes the next free number at build time (R1). It is expand only: one new table, its indexes and one trigger. It follows the house shape of migration 559.
+
+| Column | Type | Rule |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `organization_id` | UUID, NOT NULL | `REFERENCES organization` before `DEFAULT` of the bound tenant. ENABLE and FORCE row level security, one policy with USING and WITH CHECK. |
+| `giver` | TEXT, NOT NULL | The addressee, in lower case. The session sets it. |
+| `stand_in` | TEXT, NOT NULL | The admin, in lower case |
+| `created_at`, `created_via` | TIMESTAMPTZ, TEXT | `created_via` is `settings`, `card` or `chat` |
+| `expires_at` | TIMESTAMPTZ, NULL | NULL means no end date |
+| `revoked_at`, `revoked_by` | TIMESTAMPTZ, TEXT, NULL | Set once |
+
+- One partial unique index holds one active row for each pair: `(organization_id, giver, stand_in) WHERE revoked_at IS NULL`.
+- A CHECK refuses `giver = stand_in`.
+- A trigger refuses each UPDATE that is not the one write of `revoked_at` and `revoked_by`. A DELETE stays legal, so the cascade of an organization works.
+- A row is **active** when `revoked_at` is NULL and `expires_at` is NULL or in the future.
+
+**Who may write it.**
+
+1. **Only the giver creates a record, for themself.** `giver` comes from the session, never from the request (R5). An admin cannot create a record for another member. An agent connection never writes one (403).
+2. **Who may be a stand-in.** An active member of the bound organization who holds the role `owner` or `admin` (Q24a). The name of the set is `STAND_IN_ROLES`, beside `ANSWER_REVIEW_ROLES`.
+3. **The role test has two halves.** At the create, the SQL of `_ASK_FOR_SQL` (`ranked`) reads the roles of the named person. At the answer, the session gives the roles (`UserContext.roles`), as `holds_answer_role` reads them. A stand-in who loses the role loses the right at once, with no write.
+4. **Who may end it.** The giver revokes. The stand-in may also end their own record. Nobody else writes it.
+5. **A cap.** A giver holds at most 5 active records. The sixth gets 409 `stand_in_cap`.
+
+**Scope and expiry (Q24c).** A record covers each question addressed to the giver in the organization. It has no project and no kind in this version. So a stand-in may also answer an owner-gate question: a flag flip, a production act, money or identity. A question holds no field today that marks such a kind. Q24c asks whether some kinds stay with the giver.
+
+**The end date.** The end date is optional, and no default end date applies. A later slice may add a nullable `project_id` (R6).
+
+**The routes.** A new file `routes/projects/answer_stand_ins.py`, the one writer of the table. Each route takes its session from `_tenant_session()`. With the flag off, each route answers 404.
+
+| Route | Who | Result |
+|---|---|---|
+| `GET /projects/answer-stand-ins` | A person | `mine` (the active records that the caller gave) and `for_others` (the active records that name the caller). Each row has the display name, `created_at`, `expires_at` and `holds_role`. |
+| `GET /projects/answer-stand-ins/candidates` | A person | The active members with a stand-in role, without the caller. For the picker. |
+| `POST /projects/answer-stand-ins` | A person | Body: `stand_in`, `expires_at` (optional), `via`. 201 with the row. An active row for the pair gives 200 and writes nothing. 422 `stand_in_refused` for self, a person with no role or a person outside the organization. One message for the three cases, as `ASK_FOR_REFUSAL` does. It does not say which test failed, so it cannot list the roles of a person. |
+| `DELETE /projects/answer-stand-ins/{id}` | The giver or the stand-in | Sets `revoked_at` and `revoked_by`. 404 for each other caller. A second call gives 200. |
+
+**The audit trail.**
+
+- The table keeps each record, and the trigger keeps each row as written.
+- A create and a revoke each send one in-app notification to the other person, through `notify()`.
+- Each answer of a stand-in holds both identities: `actor` (the stand-in) and `content.on_behalf_of` (the addressee), with `content.stand_in_id`.
+- The addressee gets one in-app notification for each answer that a stand-in gives.
+- The task timeline comment of the answer has the stand-in as its author, and it names the addressee.
+
+##### The two surfaces
+
+**The settings surface (SW-121b).** It adds no pane to `nav.ts`, and no `ProjectAppId` (launch_surface §2, D81). It is a panel of "Questions for me" (`QuestionsView.tsx`, `?app=questions`), the door of §12.8 where a person answers.
+
+1. **The door.** A button "Who answers for me" sits in the header of the list. It opens a side panel (`DESIGN_SYSTEM.md` §6a). The link `?app=questions&panel=stand-ins` opens it too.
+2. **The first list: "They answer for you".** One row for each active record: the name, "since <date>", the end date or "No end date", and Remove. A row whose `holds_role` is false shows "No longer an admin. They cannot answer."
+3. **Add.** `SearchPicker` over the candidates route, an optional "Until" date and the button "Add". `ConfirmDialog` then asks: "Let <name> answer agent questions for you? Each answer shows both names." Only its confirm writes.
+4. **The second list: "You answer for".** One row for each record that names the reader, with "Stop".
+5. **The empty state.** "Only you can answer the questions that agents address to you."
+6. **The error states.** A failed read shows one line and Retry, never an empty list. A 422 shows its message under the picker. A 409 `stand_in_cap` says "You can have at most 5. Remove one first."
+7. **The flag off.** The button, the panel and the card action are absent.
+8. **The look.** Only the primitives of `DESIGN_SYSTEM.md` §3 and §6: `Button`, `SearchPicker`, `ConfirmDialog`, `RailRow`, `Skeleton` and `Toast`. No colour outside a token. Look at it in light mode, at compact density, under a changed accent and at 390 px.
+
+**The card action (SW-121b).** `AgentQuestionCard` gets one menu item, "Let an admin answer for me". It shows only to the addressee (`why` `asked_you`). It opens the same panel, with `via` `card`. A reader who is not the addressee does not see it.
+
+**The chat surface (SW-121c).** Three tools join the Projects pack (`skill_projects`), by the rules of `projects_agent_parity.md`. They hold no copy of the rule: the routes decide.
+
+| Tool | Class | What it does |
+|---|---|---|
+| `answer_stand_ins` | A (read) | Lists `mine` and `for_others` |
+| `add_answer_stand_in` | B (one card) | Names one admin, and an optional end date. `via` is `chat`. |
+| `remove_answer_stand_in` | B (one card) | Ends one record of the member |
+
+- **The confirmation.** Each write shows one card through `_confirm`, because it is an identity write. The card names the giver, the stand-in, the end date and the effect: "<name> can then answer agent questions that are addressed to you." Nothing is written before Approve.
+- **No person, no write.** A run with no person present refuses both writes (`no_person_present`).
+- **The member only.** The tool takes no `giver` input. The session of the member sets it.
+- **Not on the MCP edge.** An outside agent gets no write tool for the record in these slices (Q24f). The door coverage list records the reason.
+
+##### The agent side
+
+**What the agent reads (SW-121d).** The gateway and the edge pass these keys, and `test_edge_projection_fence.py` holds them.
+
+| Where | Key | Value |
+|---|---|---|
+| An activity (`run_activity`) | `for` | As today: the addressee of a question |
+| An activity | `answered_as` | `addressee`, `stand_in`, `member`, `creator`, `assigned`, `role`, or null |
+| An activity | `on_behalf_of` | The addressee, for a stand-in answer. Else null. |
+| An activity | `member` | As today: the person who wrote the prompt |
+| An activity | `steers` | True, false or null (item 7 of "The one answerer text") |
+| The run `answer` | `by`, `answered_as`, `on_behalf_of`, `steers` | The same facts of the live answer |
+| The run `open_question` | `for` | As today |
+| A `my_work` row of an answered run | `answered_by`, `on_behalf_of` | The same (SW-46 item 5) |
+
+**The agent rule.** The text is in `prompts.py` (`ANSWER_BODY_ON`, `ANSWER_BODY_OFF` and `WATCHER_EXCEPTION`). It does not go in the server instructions, which have no room.
+
+1. When `steers` is false, the agent does not act on that answer.
+2. When `steers` is true, the answer passes this test. `answered_as` and `on_behalf_of` tell the agent who answered, and for whom.
+3. When `steers` is null, the rule of today holds, with no change.
+4. The other tests stay. `yours` is true. The agent asked in this session, or it has a watcher hand-off. No later activity withdrew the answer.
+5. The text names no role and no stamp value as a test. So the flag moves the rule, and the text does not.
+
+**The watcher and the lanes.**
+
+- `scripts/home_server/answer_watcher.py` `make_vet` passes a run when `steers` of its newest answer is true. With `steers` null, it passes a prompt of the run's member or of the person in `for`. That is the text of SW-120, and it repairs FM 4. Its wake note names `member` and `on_behalf_of`.
+- The lane rule "accept only member == vjvarada" gets one line more: when `steers` is not null, it decides. Read `on_behalf_of` for a stand-in.
+- `scripts/home_server/lanes/lane-rules.md` and `.claude/commands/next-ticket.md` take that text in SW-121d.
+- **D243.5 (Q24g).** D243.5 lets Ishaan give the Approve of a HIGH or seam pull request of the owner's fleet, as an assignee. A lane that asks with `for` set to the owner gets 403 for him when the flag is on. A stand-in record cannot replace D243.5: it needs an admin role, and it covers each addressed question. The recommended answer to Q24g is a second named person, `content.also_for` (SW-121f). The lane then names the owner and Ishaan on that Approve, and the server keeps the rule. The flag does not flip before the owner answers Q24g.
+
+##### The flag
+
+One flag: `AGENT_ANSWER_ADDRESSEE_ORGS`, an `*_ORGS` setting, empty by default. It reloads with no restart (`docs/flag_reload.md`). It acts only where `AGENT_QUESTIONS_ORGS` also names the organization, because the write rule of D-EA-14 runs under that flag.
+
+- **Off.** Each rule stays as today. The run's member may answer an addressed question. The stand-in routes answer 404. The panel, the card action and the three tools are absent.
+- **On.** The rule table binds. The stand-in arm, the 403 codes, the 409 of the outside decision and `steers` apply. After SW-121e, the narrowed For me and bell apply too.
+- **Not behind the flag.** The stamp, the keys of the edge and the agent text of SW-121d. With the flag off, `steers` is null, `answerer_sql` is the text of SW-120 and each right is as on `main`. The one change with the flag off is the watcher vet, which then wakes on the answer of the addressee (FM 4).
+- **The flip is an owner act** (`enforcement-flip`). SW-121 adds the flag to `work_plan.md` §6. The owner approves the flip after a preview of the two surfaces (D218 step 4). The flip waits for SW-121e and for the answer to Q24g. It also waits for SW-121f when that answer is (d).
+
+##### The slices
+
+One rung. Its demo on production: the owner names an admin in the chat. That admin answers a question addressed to the owner. The lane acts on it. An answer from the run's member gets 403.
+
+**The order.** SW-121, then SW-121a, then SW-121b, SW-121c and SW-121d in parallel. SW-121e and SW-121f are last. Only SW-121 is ready for dispatch today.
+
+- **SW-121 · The rule and the one answerer text (task 4825).**
+  - **Scope.** `answer_right`, the stamp, `answerer_sql` and `steers` on the gateway. The 403 `answer_addressee_only` and the 409 of rule 6. Withdraw and replace by rule 7. The readers of item 5 move to the helper, without `waits_on_sql` and `question_audience`. The stamp `content.rule_bound`. The flag. The `stand_in` arm and `answer_own_run` are absent until SW-121a. For me, Waiting on me and the bell do not change (SW-121e).
+  - **Done when.** With the flag on, R8 shows each row of the rule table that names no stand-in. The run's member gets 403 `answer_addressee_only`, and the run stays `awaiting`. An unnamed admin gets the same 403. The addressee gets 201 with the stamp. `record_outside_decision` gets 409. A replace by a person who lost the right gets 403. An answer written with the flag off keeps `steers` null after the flag goes on. A body that holds `answered_as`, `on_behalf_of` or `stand_in_id` changes no stamp. `steers` is true for the addressee's answer. With the flag off, each of these cases reads as on `main`, and `steers` is null. A question with no `for` reads as on `main` in both states. For me and the bell read as on `main` in both states. `external_agent_access.md` §12.8 and `work_plan.md` §6 hold the rule and the flag.
+  - **Fence.** `tests/unit/test_answerer_one_text.py` (new, structural): it fails when answer or question SQL compares `member_email` or `actor` inline. `tests/unit/test_answer_addressee_r8.py` (it exists since SW-120: extend it, R8), with one named mutation for each row of the rule table. `tests/unit/test_flag_reload.py` holds the flag.
+  - **Risk.** HIGH: identity, who may answer. **Gate.** AGENT-SAFE, dark. It builds only the strict text of answer `3ee46df4`, and no point of Q24a to Q24h. The flip is OWNER-GATE. **Depends on.** SW-120, SW-126 and SW-128, which merged.
+- **SW-121a · The stand-in record and its routes (task 5037).**
+  - **Scope.** The migration, the four routes, the `stand_in` arm of `answer_right`, `answer_own_run`, and the audit trail.
+  - **Done when.** R8, as the app role under FORCE RLS: a giver creates, lists and revokes. A member with no role gets 422. An admin who names another giver in the body still writes only for self. A stand-in answers with 201, and the row holds both identities. A revoked record, an expired record, a lost role and a stand-in who is the run's member each get 403. A record of another organization never reads. The trigger refuses a changed row. The sixth active record gets 409 `stand_in_cap`. A stand-in ends their own record with 200. A third person gets 404 on the DELETE. An agent connection gets 403 on each write. A second POST for an active pair gives 200 and adds no row. A create and a revoke each write one notification row for the other person. Each answer of a stand-in writes one notification row for the addressee. The 422 has one message for its three cases.
+  - **Fence.** `tests/unit/test_answer_stand_ins_r8.py` (new, R8). It holds one case for each sentence of "Done when", and a mutation for each of the four tests of rule 2. `tests/unit/test_tenant_coverage.py` and `tests/unit/test_tenancy_boundary.py`.
+  - **Risk.** HIGH: a tenant table, a migration and an identity write. **Gate.** OWNER: Q24a (the roles), Q24b (the table), Q24c (the end date, the cap and the kinds) and Q24h (`answer_own_run`). Then AGENT-SAFE, dark. **Depends on.** SW-121.
+- **SW-121b · The settings surface and the card action (task 5038).**
+  - **Scope.** The panel, the header button and the menu item of the card. Client only.
+  - **Done when.** A person adds a stand-in, sees the row and removes it. Each state of items 5 to 7 draws. The captures hold light, dark, compact, a changed accent and 390 px.
+  - **Fence.** `src/app/projects/lib/answerStandIns.test.ts` (new) and `e2e/answer-stand-ins.spec.ts` (new). `nav.test.ts`, `projectApps.test.ts` and `seams.test.ts` stay green with no `SEAM_DEBT` change.
+  - **Risk.** STANDARD, UI. **Gate.** AGENT-SAFE, dark. It merges on green (D218), and the owner preview gates the flip. **Depends on.** SW-121a.
+- **SW-121c · The chat tools (task 5039).**
+  - **Scope.** The three tools, their manifest rows and their card text.
+  - **Done when.** The member asks the chat to let an admin answer. One card shows. Approve writes one record with `via` `chat`. Decline writes nothing. A run with no person present writes nothing.
+  - **Fence.** `tests/unit/test_answer_stand_in_tools.py` (new). `test_projects_chat_coverage.py`, `test_held_card_writes.py`, `test_no_person_present.py`, `test_chat_placement_classes.py` and `test_mcp_edge_coverage.py` stay green.
+  - **Risk.** HIGH: a chat tool makes an identity write. **Gate.** AGENT-SAFE, dark. **Depends on.** SW-121a.
+- **SW-121d · The edge keys, the agent rule and the matrix (task 5040).**
+  - **Scope.** The keys of "What the agent reads" on the edge. The text of the agent rule. The watcher vet and its wake note. The lane texts. The matrix.
+  - **Done when.** The matrix has a new actor, `stand_in`, and a second mode with the flag on. In that mode: `member × answer` is False, `member × state` is `awaiting`, and `member × wake` is False. `admin × state` is `awaiting`. `stand_in × answer` and `stand_in × wake` are True. `addressee × wake` is True in both modes, and its xfail mark is gone. The two `analytics_on_whom` marks are gone. With the flag off, each other cell holds its value of `main`. The reader cells For me, Waiting on me and the bell do not change here (SW-121e). A test pins that the agent text names `steers` and no stamp value.
+  - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_edge_projection_fence.py`, `tests/unit/test_mcp_edge_prompts.py` (`TestTheAnswerRule`) and `tests/unit/test_answer_watcher.py`.
+  - **Risk.** HIGH: it changes which prompt may steer an agent. **Gate.** AGENT-SAFE. The agent text is not behind the flag, and `steers` is. **Depends on.** SW-121. The `stand_in` cells need SW-121a.
+- **SW-121e · The narrowed lists and the gone addressee (task 5041).**
+  - **Scope.** `person_may_answer_sql` and `answer_reason_sql` read `answer_right`, so For me, Waiting on me and the bell follow the rule. `waits_on_sql` and `question_audience` move onto `answerer_sql`. `why` `stand_in`. The section "The gone addressee".
+  - **Done when.** With the flag on, the matrix reads `member × for_me`, `member × waiting_on_me` and `member × bell` as False. The same three cells of `stand_in` are True. R8: a gone addressee gives `addressee_gone` on the question and `needs_agent: addressee_gone` on the run. A new question with a new `for` clears both. With the flag off, each cell holds its value of `main`.
+  - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_question_bell_audience_r8.py`, `tests/unit/test_agent_questions_r8.py` and `tests/unit/test_answer_addressee_r8.py`.
+  - **Risk.** HIGH: who gets the bell, and whom the lists show. **Gate.** OWNER: Q24d and Q24e. Then AGENT-SAFE, dark. **Depends on.** SW-121a and SW-121d.
+- **SW-121f · A second named person (`also_for`) (task 5042).**
+  - **Scope.** Q24g choice (d). `ask_on_task` takes `also_for`, and `ask_for_of` checks it by the tests of `for`. `ask_for_is_sql` and `asked_you_sql` read both keys. The `addressee` arm of `answer_right` passes both people. The lane text of `scripts/home_server/lanes/lane-rules.md` and `.claude/commands/next-ticket.md`. The edge passes `also_for`. `for` stays one string (R6). No migration.
+  - **Done when.** R8: a question names the owner in `for` and a second person in `also_for`. Each of the two answers with 201 and the stamp `addressee`, and `steers` is true. An `also_for` that is the run's member gets 422, and so does one that fails a test of `for`. An assignee who is not named still gets 403. For me lists the question for both people, with `why` `asked_you`. A question with no `also_for` reads as before. With the flag off, the answer set is as on `main`, plus the second person.
+  - **Fence.** `tests/unit/test_agent_ask_for_r8.py` and `tests/unit/test_answer_addressee_r8.py` (extend both, R8), with a mutation for the 422 of the run's member. A new `also_for` row of `tests/unit/test_signal_matrix_r8.py`. `tests/unit/test_edge_projection_fence.py` holds the new key.
+  - **Risk.** HIGH: identity, who may answer. It amends D239.1. **Gate.** OWNER: Q24g, and only when the answer is (d). Then AGENT-SAFE. **Depends on.** SW-121.
+
+**Verify commands.**
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 1200 uv run pytest tests/unit/test_answerer_one_text.py tests/unit/test_answer_addressee_r8.py \
+  tests/unit/test_answer_stand_ins_r8.py tests/unit/test_signal_matrix_r8.py \
+  tests/unit/test_agent_questions_r8.py tests/unit/test_question_bell_audience_r8.py \
+  tests/unit/test_waiting_on_r8.py tests/unit/test_edge_projection_fence.py -v -rxs
+timeout 600 uv run pytest tests/unit/test_answer_stand_in_tools.py tests/unit/test_mcp_edge_prompts.py \
+  tests/unit/test_answer_watcher.py tests/unit/test_flag_reload.py tests/unit/test_tenant_coverage.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/projects/lib/answerStandIns.test.ts
+```
+
+No R8 test may skip. A skip means that the database is not exported.
+
+##### Owner questions that the decision leaves open
+
+- **Q24a. Who may be a stand-in?** The owner said "other admins". The recommendation is the roles `owner` and `admin`, and not `manager`.
+- **Q24b. A new table?** The recommendation is yes: `pm_answer_stand_ins`. The table above gives the reason for each existing seam. Q23 set the same precedent for `pm_agent_dispatches`.
+- **Q24c. The scope, the end date and the kinds.** The recommendation is all addressed questions, an optional end date, no default end date, and at most 5 stand-ins. Do some kinds stay with the giver: a flag flip, a production act, money or identity? The recommendation is no in this version. The giver chooses whom to trust, and a question has no field that marks such a kind. The other choice is that a stand-in never picks an option with `confirm: true`.
+- **Q24d. Who gets the question in For me, and the bell?** The recommendation is the addressee and each stand-in. The run's member gets neither for an addressed question. This changes the ruling of 2026-12-02 for a stand-in only: the addressee chose that person.
+- **Q24e. An addressee who left or cannot open the task.** The recommendation is no fallback, with the signal `addressee_gone` of "The gone addressee". The other choice is that the rule of a question with no `for` then applies.
+- **Q24f. A write tool on the MCP edge?** The recommendation is no, for now. D124 gives outside agents parity, and each write asks the member on a card. So a later slice can open it with no new rule.
+- **Q24g. D243.5: the Approve that Ishaan gives as an assignee.** With the flag on, an assignee who is not named gets 403 on a question for the owner. Four choices.
+  - (a) The lane asks its HIGH and seam Approve with no `for`. Then the answer set of D-EA-14 applies again: the run's member, each assignee, and each owner, admin or manager. That is FM 8, the fault of PR 3349.
+  - (b) A stand-in record with a kind, for a person with no admin role. A question has no kind field, and D249.2 names admins.
+  - (c) D243.5 ends. Only the owner or a stand-in gives that Approve.
+  - (d) A question may name one more person in `content.also_for`, beside `for`. This amends D239.1. Both named people answer. `ask_for_of` refuses an `also_for` that is the run's member (422), so a member never approves their own run. The lane names the owner and Ishaan on a HIGH or seam Approve of the owner's fleet. It names the owner alone on a flag flip, a production act, money, identity or a new screen.
+
+  The recommendation is (d). The server keeps the rule. No admin role is necessary, and the run's member never answers. `for` stays one string, so an old reader does not change (R6).
+- **Q24h. A stand-in on their own run.** The spec refuses it with 403 `answer_own_run`. The owner's text does not ask for this limit. The recommendation is to keep it: the incident of 2026-12-01 was an approval from the run member's own account.
 
 ---
 
@@ -4451,6 +4743,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the delivery rail and the baton.** Task 4227. It adds the row AMR-9 and its verify row. The slice is built, client only, and dark.
 - **2026-11-28, the program strip and the ended fold.** Task 4228. It adds the row AMR-10 and its verify row. The slice is built, client only, and dark.
 - **2026-12-01, summary signals that drift (FMEA).** Task 4823. It adds §5.13: 15 failure modes, five root causes, three family fences, the rows SW-120 to SW-128 and Q24. It adds no code.
+- **2026-12-04, who may answer an addressed question.** Task 4821, owner answer `3ee46df4` to Q24. It adds §5.13.8: the rule, the one answerer text, the stand-in record, the two surfaces, the agent side and the flag. It adds the rows SW-121a to SW-121f and Q24a to Q24h. It replaces the SW-121 row. D249 records the answer. It adds no code.
 - **2026-11-29, one suggestion chip.** Task 4301. It adds the row AMR-18 and its verify row. The map read gives the advice of SF-12, and the strip draws one chip.
 - **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
 - **2026-11-29, downstream activity.** Task 4205. It adds §3.12.14, the row AMR-6 and its verify row. The slice is built and dark. The tree read gives the job rows, inside the one `seen` text and the caps.

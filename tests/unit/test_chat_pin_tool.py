@@ -557,5 +557,6 @@ def test_both_pin_actions_are_covered_by_the_tool() -> None:
     # PAR-11 part a (task 4012) paid six chat list rows and exempted three (28 to 19).
     # PAR-11 part b (task 4013) paid the eight rows of who is in a chat (19 to 11).
     # PAR-11c (task 4014) decided the ten rows of the chat files. The two uploads
-    # stay debt (11 to 3).
-    assert cp.DEBT_CEILING["chat"] == 3
+    # stay debt (11 to 3). PAR-13c (task 5006) exempted the two uploads as
+    # `file-upload` (3 to 1).
+    assert cp.DEBT_CEILING["chat"] == 1

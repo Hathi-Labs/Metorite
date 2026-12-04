@@ -196,7 +196,6 @@ describe("the settings page", () => {
         onRemoveStatus: async () => true,
         onSaveLostReason: async () => true,
         onRemoveLostReason: async () => true,
-        onReorderLostReasons: async () => undefined,
         ...over,
       }),
     );

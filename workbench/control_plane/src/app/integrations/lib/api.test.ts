@@ -80,3 +80,20 @@ describe("cancelBooksBeacon", () => {
     expect(() => api.cancelBooksBeacon("abcdefghijklmnop1234")).not.toThrow();
   });
 });
+
+describe("getIntegrationAccessState (LNK-4)", () => {
+  it("reads 200, 404 and 403 as on, off and no_manage", async () => {
+    stub(200, { services: [] });
+    expect(await api.getIntegrationAccessState()).toBe("on");
+    stub(404, { detail: "Not Found" });
+    expect(await api.getIntegrationAccessState()).toBe("off");
+    stub(403, { detail: "Forbidden" });
+    expect(await api.getIntegrationAccessState()).toBe("no_manage");
+  });
+  it("throws on a 5xx, so a failed read never becomes off", async () => {
+    stub(500, { detail: "boom" });
+    await expect(api.getIntegrationAccessState()).rejects.toMatchObject({ status: 500 });
+    stub(502, {});
+    await expect(api.getIntegrationAccessState()).rejects.toMatchObject({ status: 502 });
+  });
+});

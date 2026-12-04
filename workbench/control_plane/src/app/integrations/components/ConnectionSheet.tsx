@@ -47,6 +47,7 @@ import { Textarea } from "@/components/ui/Input";
 
 import { SALESFORCE_PROVIDER, usedBy } from "../lib/apiConnect";
 
+import { linkStateLine } from "../lib/connectorLink";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
 import { ConnectionState } from "./ConnectionList";
@@ -180,6 +181,11 @@ export function SheetBody({
         <p className="flex items-start gap-1.5 text-xs text-foreground" data-acts-as="">
           <Icon name="UserCheck" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 break-words">{plan.actsAs}</span>
+        </p>
+      ) : null}
+      {plan.link && linkStateLine(row, now) ? (
+        <p className="text-xs text-muted-foreground" data-link-state="">
+          {linkStateLine(row, now)}
         </p>
       ) : null}
       {error ? (

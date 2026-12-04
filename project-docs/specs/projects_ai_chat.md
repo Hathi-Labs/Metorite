@@ -3732,7 +3732,8 @@ clock.
    decide.
 3. `save_messages` caps each client stamp at the server's clock. Without
    this cap, the browser's save of a reply kept a fast stamp, and the next
-   prompt sorted above that reply.
+   prompt sorted above that reply. Rows that are ahead in one save keep
+   their order, 1 ms apart (task 4207).
 4. A new prompt, a steer and a minted reply sort after every row of their
    chat (`_newest_stamp`, `_prompt_after`). This covers a slow browser
    clock, and a row that code from before this fix saved with a fast
@@ -3743,7 +3744,9 @@ clock.
 saves the turn later. That stamp has the cap of item 3, and no floor.
 
 **Fences.** `workbench/control_plane/src/lib/chatOrder.test.ts` and
-`tests/unit/test_chat_prompt_saved_at_start.py` (R8).
+`tests/unit/test_chat_prompt_saved_at_start.py` (R8). The fence of the cap
+in item 3 is in `tests/unit/test_rooms.py` (R8):
+`test_the_reply_sorts_after_its_prompt_when_the_browser_clock_is_fast`.
 
 ## 21. Chat is saved on production (S15)
 

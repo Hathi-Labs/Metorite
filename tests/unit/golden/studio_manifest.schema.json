@@ -399,6 +399,123 @@
       "title": "FieldDef",
       "type": "object"
     },
+    "FormInputDef": {
+      "additionalProperties": false,
+      "description": "STU task 4848. One input that a form of a logic action declares itself.\n`studio_fields.validate_field_spec` checks it as a field, so a select needs\nits options and a relation names its target object.",
+      "properties": {
+        "key": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Options"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "type": {
+          "enum": [
+            "text",
+            "longText",
+            "number",
+            "money",
+            "date",
+            "datetime",
+            "checkbox",
+            "select",
+            "relation",
+            "url",
+            "email",
+            "phone"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FormWhen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "FormInputDef",
+      "type": "object"
+    },
+    "FormWhen": {
+      "additionalProperties": false,
+      "description": "STU task 4848. The input shows only when the select input ``field``\nholds one of ``values``. `_check_form_inputs` holds the rules.",
+      "properties": {
+        "field": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Field",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "field",
+        "values"
+      ],
+      "title": "FormWhen",
+      "type": "object"
+    },
     "HeaderCount": {
       "additionalProperties": false,
       "properties": {
@@ -451,6 +568,52 @@
         "text"
       ],
       "title": "HeaderDef",
+      "type": "object"
+    },
+    "LinesDef": {
+      "additionalProperties": false,
+      "description": "STU task 4848. The lines group of a form of a logic action: a list of\nrows with their own inputs. The body sends it as ``<key>: [{...}]``, at\nmost ``max`` rows.",
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FormInputDef"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "key": {
+          "default": "lines",
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "max": {
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Max",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fields",
+        "max"
+      ],
+      "title": "LinesDef",
       "type": "object"
     },
     "NavRow": {
@@ -1291,6 +1454,25 @@
           "pattern": "^[a-z][a-z0-9_-]{0,47}$",
           "title": "Id",
           "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/FormInputDef"
+          },
+          "maxItems": 16,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinesDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "object": {
           "anyOf": [

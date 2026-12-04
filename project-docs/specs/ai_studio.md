@@ -1252,6 +1252,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D29** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D29.md) |
 | **D30** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D30.md) |
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
+| **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
 
 ### Group AF — The app frame (D219, §5.5)
 
@@ -1530,7 +1531,7 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 |---|---|---|---|---|
 | **CE-1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-1.md) |
 | **CE-3** | 🔨 CE-3a, 3b-1, 3b-2 BUILT, dark. CE-3c BUILT, its case rule live (tasks 4957, 4958, 5020, 5021) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
-| **CE-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
+| **CE-4** | split into CE-4a to CE-4e (tasks 5044 to 5048), CE-4d waits on an owner decision | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
 | **CE-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-5.md) |
 | **CE-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-6.md) |
 | **CE-7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-7.md) |

@@ -12,10 +12,25 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as board from "../lib/board";
 import { orderLanes, toBoardLanes } from "../lib/board";
 import { placesOf } from "../lib/pipelines";
+import { stageSave } from "../lib/pipelineSaves";
 import { mergePartOrder, orderAfterMove, orderWithNewStage } from "../lib/settings";
 import { useCrmStore } from "../lib/store";
 import type { DealPipeline, PipelineLane, Status, StatusType } from "../lib/types";
 import PipelineSettings, { MirrorStageForm, NativeStageForm, StageList } from "./PipelineSettings";
+
+/** The write of the screen for a stage order (CRM-U17b-2b), over the real api and store. */
+async function orderWrite(after: string[] | null) {
+  // `stageSave` is the call that `StageList` makes for each order save.
+  const spec = stageSave({
+    kind: "deal",
+    mode: "mirror",
+    stored: null,
+    ids: after,
+    moved: null,
+    setMoved: () => {},
+  });
+  await spec.write();
+}
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 
@@ -407,8 +422,6 @@ function stageList(over: Record<string, unknown>) {
       statuses: FRACKTAL_STATUSES,
       saving: false,
       onSave: noop,
-      onOrder: noop,
-      onResetOrder: noop,
       ...over,
     } as Parameters<typeof StageList>[0]),
   );
@@ -428,7 +441,6 @@ function settings(over: Record<string, unknown>) {
       onRemoveStatus: noop,
       onSaveLostReason: noop,
       onRemoveLostReason: noop,
-      onReorderLostReasons: async () => undefined,
       ...over,
     } as Parameters<typeof PipelineSettings>[0]),
   );
@@ -506,7 +518,8 @@ describe("the settings list is the board (A6)", () => {
     expect(list).toContain("orderLanes(statuses.map(laneOf), mode, places)");
     expect(list).toContain("placesOf(pipelines,");
     expect(list).toContain("orderAfterMove(fullIds,");
-    expect(list).toContain("onOrder(kind, ids)");
+    expect(list).toContain("await order.run(stageSave({ kind, mode, stored, ids, moved, setMoved }));");
+    expect(list).toContain("if (ids) await saveOrder(ids);");
   });
 });
 
@@ -695,10 +708,10 @@ describe("the requests of the screen (A9)", () => {
     try {
       const shown = rowsOf(settings({ pipelines: FRACKTAL_PIPELINES })).map(idOf);
       const ids = orderAfterMove(shown, shown, 3, 0)!;
-      expect(await useCrmStore.getState().orderStatuses("deal", ids)).toBe(true);
+      await orderWrite(ids);
       // With two pipelines the list is a part, and the merge still sends all.
       const merged = orderAfterMove(["a", "b", "c", "d", "e"], ["c", "a", "e"], 2, 0)!;
-      expect(await useCrmStore.getState().orderStatuses("deal", merged)).toBe(true);
+      await orderWrite(merged);
       const writes = fake.writes();
       expect(writes.map((w) => [w.method, w.url])).toEqual([
         ["PUT", "/api/crm/statuses/deal/order"],
@@ -718,7 +731,7 @@ describe("the requests of the screen (A9)", () => {
   it("calls the reset route for Same as Zoho", async () => {
     const fake = fakeFetch(() => ({ status: 200, body: [] }));
     try {
-      expect(await useCrmStore.getState().resetStatusOrder("deal")).toBe(true);
+      await orderWrite(null);
       expect(fake.writes().map((w) => [w.method, w.url, w.body])).toEqual([
         ["POST", "/api/crm/statuses/deal/order/reset", null],
       ]);
@@ -780,13 +793,13 @@ describe("the requests of the screen (A9)", () => {
     }
   });
 
-  it("returns false and sets the error when the order call fails", async () => {
+  it("throws and sets no page banner when the order call fails", async () => {
     const fake = fakeFetch((method) =>
       method === "PUT" ? { status: 422, body: { detail: "Send every deal status once." } } : { status: 200, body: [] },
     );
     try {
-      expect(await useCrmStore.getState().orderStatuses("deal", ["a"])).toBe(false);
-      expect(useCrmStore.getState().error).toBe("Send every deal status once.");
+      await expect(orderWrite(["a"])).rejects.toThrow("Send every deal status once.");
+      expect(useCrmStore.getState().error).toBeNull();
     } finally {
       fake.restore();
     }
