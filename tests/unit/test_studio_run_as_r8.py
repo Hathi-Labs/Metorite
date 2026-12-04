@@ -1549,7 +1549,7 @@ def test_r8_ac_the_check_refuses_a_stamp_with_no_member(world) -> None:
     assert "DEFAULT" not in code.upper() and "UPDATE PACKAGE_INSTALL" not in code.upper()
 
 
-# ── ad to ag. B6c-2 review P2: a withdraw skips the access gates ───────────
+# ── ad to af. B6c-2 review P2: a withdraw skips the access gates ───────────
 
 
 def _deny_studio(world: Any, email: str, effect: str) -> None:

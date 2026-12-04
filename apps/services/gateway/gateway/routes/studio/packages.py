@@ -252,8 +252,9 @@ address, ``invoke.may_run_as``, then one session. In it,
 ``host_store.set_run_as_consent`` writes the stamp only when ``run_as`` is
 that member. A withdraw skips ``may_run_as``, ``_member_in_org`` and
 ``install_seen_by``, because it only removes a right. Each miss is the same 422 ``run_as_refused`` with one text
-(``NO_RUN_AS_CONSENT``): another person, a member not named, a member who
-does not see the install, no member named and no install at the scope. One
+(``NO_RUN_AS_CONSENT``): another person, a member not named, no member named
+and no install at the scope. A consent also misses for a member who does not
+see the install. A withdraw does not. One
 ``app_audit`` row (op ``package.run_as_consent``) commits with the stamp. The
 routes never write ``run_as`` or ``run_as_set_by``.
 
@@ -1964,8 +1965,9 @@ async def _run_as_consent(package_id: str, request: Request, user: UserContext, 
     must pass ``invoke.may_run_as``, then, under the org lock of
     ``install_at_scope``, ``_member_in_org`` and ``install_seen_by``. A
     withdraw skips these three gates, because it only removes a right: a
-    member who lost access can still withdraw, so a later grant of access
-    does not start the runs again. The store then writes the stamp only when
+    member who left a group can still withdraw. Over HTTP the router gate
+    ``require_feature_router("studio")`` still answers 403 to a member who
+    lost ``feature:studio`` or who is suspended. The store then writes the stamp only when
     the install names that member in ``run_as``. Each miss is the same 422,
     and writes nothing. The stamp and its audit row commit together."""
     if not package_host_allowed(user.organization_id):
@@ -2043,8 +2045,9 @@ async def withdraw_run_as_consent(
     no viewer then fails closed with ``run_as_unconsented``.
 
     The body is that of :func:`consent_run_as`. A withdraw only removes a
-    right, so it skips the access checks: a member who lost access can still
-    withdraw. The install must still name the session member in ``run_as``.
+    right, so it skips the access checks: a member who left a group can still
+    withdraw. The router gate still answers 403 before this handler to a member
+    with no ``feature:studio``. The install must still name the session member in ``run_as``.
     200 with the install, the member and ``consented: false``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
