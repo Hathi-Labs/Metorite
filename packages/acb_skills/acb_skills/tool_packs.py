@@ -699,6 +699,8 @@ _CALENDAR_DAY_WORDS = (
     *(f"block {hours} hours" for hours in (2, 3, 4, "two", "three", "four")),
     *(f"my {hour}{half} block" for hour in range(1, 13) for half in ("am", "pm")),
     "buffer between meetings",
+    # CE-16e (task 5050): the events read also lists the new invites.
+    "new invites",
     "one thing for today", "roll over my tasks", "rollover",
     # CAL-2 (task 1676): the calendar settings. Each is a phrase, as a bare
     # "settings" or "hours" would load the pack in a mail or a CRM turn.
