@@ -17,7 +17,7 @@ const VIEWS: ViewDef[] = [
   { id: "ghost", block: "table", object: "nothing" },
 ];
 const page = (over: Partial<PageModel>): PageModel => ({
-  id: "p", title: "P", header: null, cols: 1, tabs: [], cells: [], sections: [], side: null, layout: null, regions: {}, ...over,
+  id: "p", title: "P", header: null, cols: 1, tabs: [], cells: [], sections: [], side: null, layout: null, regions: {}, bulk: [], ...over,
 });
 
 describe("countSourceFor", () => {

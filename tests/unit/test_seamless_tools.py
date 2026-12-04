@@ -779,10 +779,11 @@ def test_flag_off_stream_is_byte_identical(stream_run) -> None:
     sent = [{k: v for k, v in f.items() if k != "_stream_id"} for f in _rows(frames)]
     assert [json.dumps(f, sort_keys=True) for f in sent] == [
         json.dumps(e, sort_keys=True) for e in _rows(want)]
-    hides = ex._quiet_pack_calls(False)
+    assert ex._quiet_names() == frozenset()
+    hides = ex._quiet_pack_calls(ex._quiet_names())
     assert not any(hides(e) for e in want)
     # The filter with the flag on hides the loader rows only, by call id.
-    on = ex._quiet_pack_calls(True)
+    on = ex._quiet_pack_calls(frozenset({tp.LOAD_TOOL, tp.FIND_TOOL}))
     kept = [e for e in want if not on(e)]
     assert {e.get("toolCallId") for e in _rows(kept)} == {_WORK_ID}
     assert [e for e in want if not str(e.get("type")).startswith("TOOL_CALL_")] == [
@@ -855,3 +856,425 @@ def test_flag_reloads_without_restart(env, monkeypatch) -> None:  # noqa: F811
     assert fr.reload_flags().applied == ("SEAMLESS_TOOLS_ORGS",)
     assert tp.seamless_on("acme") and tp.seamless_on(" ACME ")
     assert not tp.seamless_on("globex") and not tp.seamless_on("") and not tp.seamless_on(None)
+
+
+# ── 7. SBX-21b: the inline user tools share the one step filter ────────────
+#
+# ``agent_sandbox.md`` §12.11 decision 2, done-when 9 to 12. With
+# ``USER_TOOL_INLINE_ORGS`` naming the bound org, the executor drops each
+# ``TOOL_CALL_*`` frame of ``build_tool``, ``run_tool`` and ``find_tools`` on
+# the native loop, the Copilot path and the Tier 2 relay. A write card passes.
+
+_BUILD_ID, _RUN_ID = "call_build", "call_run"
+#: The words that must never reach the member from a hidden row.
+_SECRET_BRIEF = "brief-7c1e: sum the open invoices"
+#: A held write card of the run (``ask_tools`` gives this shape).
+_CARD = {"type": "CUSTOM", "name": "confirmation_requested",
+         "value": {"request_id": "req-sbx21b", "title": "Make 1 change?",
+                   "toolCallId": _RUN_ID}}
+_ANSWER = "Your open invoices sum to 40."
+_PATHS = ("native", "copilot", "relay")
+
+
+def _inline_names() -> tuple[str, str]:
+    from acb_skills.user_tool_build import BUILD_TOOL, RUN_TOOL
+
+    return BUILD_TOOL, RUN_TOOL
+
+
+class _Card:
+    """A step of a fake stream: the run's tool puts the write card on the
+    run's own queue, as a held write does."""
+
+
+def _push_card() -> None:
+    from orchestrator import executor as ex
+
+    q = ex._active_run_queue.get()
+    assert q is not None, "the run queue is not bound"
+    q.put_nowait(dict(_CARD))
+
+
+def _gap_updates(card: bool) -> list[Any]:
+    """find_tools finds no match, build_tool keeps a tool, run_tool runs it
+    (with a write card when *card*), a work tool runs, and the model answers."""
+    from tests.unit.test_run_agent_stream_e2e import _fc, _fr, _text, _update
+
+    build, run = _inline_names()
+    steps: list[Any] = [
+        _update([_fc(tp.FIND_TOOL, '{"query": "invoices"}', _FIND_ID)]),
+        _update([_fr(_FIND_ID, "Found 0 tools.")], role="tool"),
+        _update([_fc(build, '{"brief": "' + _SECRET_BRIEF + '"}', _BUILD_ID)]),
+        _update([_fr(_BUILD_ID, "Saved.")], role="tool"),
+        _update([_fc(run, '{"inputs": {"n": 1}}', _RUN_ID)]),
+    ]
+    if card:
+        steps.append(_Card())
+    steps += [
+        _update([_fr(_RUN_ID, "It ran.")], role="tool"),
+        _update([_fc("list_tasks", '{"due": "overdue"}', _WORK_ID)]),
+        _update([_fr(_WORK_ID, "2 tasks")], role="tool"),
+        _update([_text(_ANSWER)], message_id="m2"),
+    ]
+    return steps
+
+
+async def _replay(updates: list[Any]) -> Any:
+    for u in updates:
+        if isinstance(u, _Card):
+            _push_card()
+            continue
+        yield u
+
+
+def _drive_path(monkeypatch, path: str, updates: list[Any]) -> list[dict[str, Any]]:
+    """Run ``run_agent_stream`` on one path with a fake agent. The relay path
+    is Tier 2: its agent calls each tool through the shim of the executor."""
+    import asyncio
+
+    from orchestrator import executor as ex
+
+    from tests.unit import test_run_agent_stream_e2e as e2e
+
+    if path == "native":
+        class _Native(e2e._NativeStreamingAgent):
+            async def _stream(self) -> Any:
+                async for u in _replay(self._updates):
+                    yield u
+
+        agent: Any = _Native(updates)
+    elif path == "copilot":
+        class _Copilot(e2e._CopilotShapedAgent):
+            def run(self, *_a: Any, **_k: Any) -> Any:
+                self.attempts += 1
+                return _replay(updates)
+
+        agent = _Copilot([(updates, None)])
+        import gateway.routes.agent as _agent_routes
+
+        monkeypatch.setattr(_agent_routes, "_load_dynamic_agents", lambda: [
+            {"name": "test-agent-unregistered", "agent_runtime": "github-copilot",
+             "repo_name": None, "local_path": None}])
+    else:
+        agent = _relay_agent(updates)
+
+    class _Loaded(e2e._LoadedStub):
+        def build_agents(self_inner) -> list[Any]:
+            return [agent]
+
+    class _Ctx:
+        def __enter__(self) -> Any:
+            return _Loaded("")
+
+        def __exit__(self, *_a: Any) -> bool:
+            return False
+
+    monkeypatch.setattr(ex, "load_agent", lambda *a, **k: _Ctx())
+    monkeypatch.setattr(ex, "build_integrations", lambda *a, **k: ({}, {}))
+
+    async def _collect() -> list[str]:
+        return [line async for line in ex.run_agent_stream(
+            "test-agent-unregistered", {"message": "sum my invoices"},
+            thread_id=f"t-sbx21b-{path}")]
+
+    return e2e._parse_frames(asyncio.run(_collect()))
+
+
+def _relay_agent(updates: list[Any]) -> Any:
+    """A Tier 2 agent. Its ``run`` calls the tools of the steps in order,
+    through ``agent.tools``, which the executor shims in place."""
+    from tests.unit import test_run_agent_stream_e2e as e2e
+
+    calls: list[tuple[str, dict[str, Any], bool]] = []
+    card_next = False
+    for u in updates:
+        if isinstance(u, _Card):
+            card_next = True
+            continue
+        for c in getattr(u, "contents", []):
+            if getattr(c, "type", "") == "function_call":
+                import json as _json
+
+                calls.append((c.name, _json.loads(c.arguments), False))
+    if card_next:
+        _build, run = _inline_names()
+        calls = [(n, a, n == run) for n, a, _ in calls]
+
+    def _tool(name: str, card: bool) -> Any:
+        async def fn(**kwargs: Any) -> str:
+            if card:
+                _push_card()
+            return "done"
+
+        fn.__name__ = name
+        return fn
+
+    class _Relay(e2e._MockMafAgent):
+        def __init__(self) -> None:
+            super().__init__(_ANSWER)
+            self.tools = [_tool(n, card) for n, _a, card in calls]
+
+        async def run(self, *_a: Any, **_k: Any) -> Any:
+            for (name, args, _card), tool in zip(calls, list(self.tools), strict=False):
+                assert getattr(tool, "__name__", "") == name
+                await tool(**args)
+            return e2e._Resp(_ANSWER)
+
+    return _Relay()
+
+
+@pytest.fixture
+def gap_run(tmp_path, monkeypatch, seamless):
+    """``drive(path, inline, seamless_on=False, updates=None)``: the frames of
+    one run bound to :data:`ORG`, with ``USER_TOOL_INLINE_ORGS`` on or off."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.write_artifact import bind_artifact_context
+    from orchestrator import executor as ex
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agents_clone_dir", str(tmp_path / "agents"))
+    token = bind_tenant(ORG)
+
+    def drive(path: str, inline: bool, seamless_on: bool = False,
+              updates: list[Any] | None = None) -> list[dict[str, Any]]:
+        seamless(seamless_on)
+        monkeypatch.setattr(settings, "user_tool_inline_orgs", ORG if inline else "",
+                            raising=False)
+        return _drive_path(monkeypatch, path, updates if updates is not None
+                           else _gap_updates(card=False))
+
+    try:
+        yield drive
+    finally:
+        release_tenant(token)
+        bind_artifact_context()
+        ex._RUN_QUEUES.clear()
+        ex._pending_user_input.clear()
+
+
+def _row_ids(frames: list[dict[str, Any]]) -> set[Any]:
+    return {f.get("toolCallId") for f in _rows(frames)}
+
+
+def _shown(frames: list[dict[str, Any]]) -> set[str]:
+    """The tool names of the rows that the member sees. Each row frame must
+    belong to a start that went out, so no hidden call leaks a partial row.
+    (The Tier 2 shim gives its own call ids, so the test reads names.)"""
+    starts = {f.get("toolCallId"): str(f.get("toolCallName") or "")
+              for f in frames if f.get("type") == "TOOL_CALL_START"}
+    assert _row_ids(frames) <= set(starts), (_row_ids(frames), starts)
+    return set(starts.values())
+
+
+def _answer(frames: list[dict[str, Any]]) -> str:
+    return "".join(f.get("delta", "") for f in frames if f.get("type") == "TEXT_MESSAGE_CONTENT")
+
+
+@pytest.mark.filterwarnings("ignore:coroutine .*run.* was never awaited:RuntimeWarning")
+@pytest.mark.parametrize("path", _PATHS)
+def test_inline_hides_the_gap_rows(path: str, gap_run) -> None:
+    """Done-when 9. With the inline flag on, no ``TOOL_CALL_*`` frame of
+    ``find_tools``, ``build_tool`` or ``run_tool`` leaves the stream: no row,
+    no argument (the brief), no result and no raw tool name. The work row and
+    the answer still go out, and the run ends clean. Mutation: drop the
+    ``inline_on`` names in ``_quiet_names``, or skip ``_hides`` on one path
+    (for relay: the ``_t2_hides`` check of the Tier 2 drain) -> red."""
+    import json
+
+    build, run = _inline_names()
+    frames = gap_run(path, inline=True)
+    assert _shown(frames) == {"list_tasks"}, _shown(frames)
+    blob = json.dumps(frames)
+    for word in (build, run, tp.FIND_TOOL, _SECRET_BRIEF):
+        assert word not in blob, (path, word)
+    assert _ANSWER in _answer(frames), path
+    assert not [f for f in frames if f.get("type") == "RUN_ERROR"], path
+
+
+@pytest.mark.filterwarnings("ignore:coroutine .*run.* was never awaited:RuntimeWarning")
+@pytest.mark.parametrize("path", _PATHS)
+def test_flag_off_shows_the_rows(path: str, gap_run) -> None:
+    """Done-when 10, first half. With both flags off, each row goes out, the
+    one of each quiet tool too, and the filter is the identity. Mutation: hide
+    a row with the flags off (``_quiet_names`` gives a name without a flag)
+    -> red."""
+    from orchestrator import executor as ex
+
+    frames = gap_run(path, inline=False)
+    want = set(_inline_names()) | {tp.FIND_TOOL, "list_tasks"}
+    assert _shown(frames) == want, _shown(frames)
+    assert len(_row_ids(frames)) == 4, _row_ids(frames)
+    assert ex._quiet_names() == frozenset()
+
+
+def test_flag_off_native_rows_are_byte_identical(gap_run) -> None:
+    """Done-when 10, the bytes. With the flags off, the native rows are the
+    frames of ``_translate_update`` for the same updates. Mutation: change or
+    drop a frame with the flags off -> red."""
+    import json
+
+    from orchestrator import executor as ex
+
+    frames = gap_run("native", inline=False)
+    state = ex._TranslationState("r-off")
+    want = [e for u in _gap_updates(card=False) for e in ex._translate_update(u, state)]
+    sent = [{k: v for k, v in f.items() if k != "_stream_id"} for f in _rows(frames)]
+    assert [json.dumps(f, sort_keys=True) for f in sent] == [
+        json.dumps(e, sort_keys=True) for e in _rows(want)]
+
+
+def test_seamless_and_inline_compose(gap_run, monkeypatch) -> None:
+    """Done-when 10, second half. The two flags give ONE set of names, the
+    union, and each flag alone gives its own. Another org on the list turns
+    nothing on for the bound org (R5). Mutation: let one flag replace the
+    other's names, or read the org from anywhere but the bound tenant -> red."""
+    from orchestrator import executor as ex
+
+    from tests.unit.test_run_agent_stream_e2e import _fc, _fr, _update
+
+    build, run = _inline_names()
+    settings = get_settings()
+    cases = [((False, False), set()),
+             ((True, False), {tp.LOAD_TOOL, tp.FIND_TOOL}),
+             ((False, True), {build, run, tp.FIND_TOOL}),
+             ((True, True), {tp.LOAD_TOOL, tp.FIND_TOOL, build, run})]
+    for (seam, inl), want in cases:
+        monkeypatch.setattr(settings, "seamless_tools_orgs", ORG if seam else "", raising=False)
+        monkeypatch.setattr(settings, "user_tool_inline_orgs", ORG if inl else "", raising=False)
+        assert ex._quiet_names() == frozenset(want), (seam, inl)
+    other = "0a0a0a0a-0000-4000-8000-0000000000ff"
+    monkeypatch.setattr(settings, "seamless_tools_orgs", other, raising=False)
+    monkeypatch.setattr(settings, "user_tool_inline_orgs", other, raising=False)
+    assert ex._quiet_names() == frozenset()
+    # Both on, on the stream: the loader row and the gap rows all go.
+    load = [_update([_fc(tp.LOAD_TOOL, '{"pack": "projects"}', _LOAD_ID)]),
+            _update([_fr(_LOAD_ID, "Loaded the Projects tools.")], role="tool")]
+    frames = gap_run("native", inline=True, seamless_on=True,
+                     updates=load + _gap_updates(card=False))
+    assert _row_ids(frames) == {_WORK_ID}, _row_ids(frames)
+    # Inline alone keeps the loader row: STL-7 owns it.
+    frames = gap_run("native", inline=True, seamless_on=False,
+                     updates=load + _gap_updates(card=False))
+    assert _row_ids(frames) == {_LOAD_ID, _WORK_ID}, _row_ids(frames)
+
+
+def test_inline_rows_keep_the_watchdog_and_the_loop_guard(gap_run, monkeypatch) -> None:
+    """Decision 2: the watchdog still counts each frame. A ``build_tool`` call
+    in flight, with the inline flag on, parks the idle watchdog
+    (``tools_open`` 1). A model that calls ``build_tool`` with the same
+    arguments again and again still trips the loop guard, with its rows
+    hidden. Mutation: filter the events before the watchdog bookkeeping ->
+    ``tools_open`` stays 0 and no loop error -> red."""
+    from orchestrator import executor as ex
+
+    from tests.unit.test_run_agent_stream_e2e import _fc, _fr, _update
+
+    build, _run = _inline_names()
+    seen: list[int] = []
+    real = ex._WATCHDOG
+
+    class _Spy:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real, name)
+
+        def idle_timeout(self, **kw: Any) -> float:
+            seen.append(int(kw.get("tools_open", 0)))
+            return real.idle_timeout(**kw)
+
+    monkeypatch.setattr(ex, "_WATCHDOG", _Spy())
+    slow = [_update([_fc(build, '{"brief": "x"}', _BUILD_ID)])]
+    frames = gap_run("native", inline=True, updates=slow)
+    assert 1 in seen, seen
+    assert _BUILD_ID not in _row_ids(frames)
+    monkeypatch.setenv("TOOL_LOOP_MAX_REPEATS", "3")
+    loop: list[Any] = []
+    for i in range(3):
+        loop += [_update([_fc(build, '{"brief": "x"}', f"call_b{i}")]),
+                 _update([_fr(f"call_b{i}", "Saved.")], role="tool")]
+    frames = gap_run("native", inline=True, updates=loop)
+    errors = [f for f in frames if f.get("type") == "RUN_ERROR"]
+    assert len(errors) == 1 and "loop detected" in errors[0]["message"], errors
+    assert not _rows(frames)
+
+
+def test_one_step_filter() -> None:
+    """Done-when 11. ``executor.py`` holds ONE ``TOOL_CALL`` step filter. One
+    ``startswith("TOOL_CALL_")`` test and one test of ``toolCallName``
+    against a set of names, both in ``_quiet_pack_calls``. Each of the three
+    paths builds its filter from ``_quiet_names()``, and only ``_quiet_names``
+    reads the inline names, through ``tool_gap_path.inline_quiet_names``
+    (the executor never imports the engine). Mutation: add a second name test
+    on a path, or a path that skips ``_quiet_names`` -> red."""
+    src = (REPO / "apps/services/orchestrator/orchestrator/executor.py").read_text(
+        encoding="utf-8")
+    tree = ast.parse(src)
+    owner: dict[int, str] = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.col_offset == 0:
+            for node in ast.walk(fn):
+                owner.setdefault(id(node), fn.name)
+
+    starts, name_tests, builds, readers = [], [], [], []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "startswith" and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and str(node.args[0].value).startswith("TOOL_CALL")):
+            starts.append(owner.get(id(node)))
+        if (isinstance(node, ast.Compare) and any(isinstance(o, (ast.In, ast.NotIn))
+                                                  for o in node.ops)
+                and "toolCallName" in ast.unparse(node.left)):
+            name_tests.append(owner.get(id(node)))
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "_quiet_pack_calls"):
+            builds.append(ast.unparse(node.args[0]) if node.args else "")
+        if (isinstance(node, ast.ImportFrom)
+                and node.module in ("acb_skills.user_tool_build", "orchestrator.tool_gap_path")
+                and {a.name for a in node.names} & {"BUILD_TOOL", "RUN_TOOL", "inline_on",
+                                                    "inline_quiet_names"}):
+            readers.append(f"{owner.get(id(node))}:{node.module}")
+    assert starts == ["_quiet_pack_calls"], starts
+    assert name_tests == ["_quiet_pack_calls"], name_tests
+    assert builds == ["_quiet_names()"] * 3, builds
+    assert readers == ["_quiet_names:orchestrator.tool_gap_path"], readers
+    for lit in ('"build_tool"', '"run_tool"', '"find_tools"'):
+        hits = [ln for ln in src.splitlines() if lit in ln and "toolCallName" in ln]
+        assert not hits, hits
+
+
+@pytest.mark.filterwarnings("ignore:coroutine .*run.* was never awaited:RuntimeWarning")
+@pytest.mark.parametrize("path", _PATHS)
+def test_write_card_passes_the_filter(path: str, gap_run) -> None:
+    """Done-when 12, decision 7. A write is never hidden from the member. A
+    ``run_tool`` call that holds a write puts its card on the run queue, and
+    the card reaches the stream once, with the row of the call hidden. The
+    filter itself never hides a card, also one that names a hidden call id.
+    Mutation: let ``hides`` test the call id before the frame type, or let
+    the Tier 2 drain filter the queue by a call id -> red."""
+    from orchestrator import executor as ex
+
+    frames = gap_run(path, inline=True, updates=_gap_updates(card=True))
+    cards = [f for f in frames if f.get("name") == "confirmation_requested"]
+    assert len(cards) == 1, (path, cards)
+    assert cards[0]["value"]["request_id"] == "req-sbx21b"
+    build, run = _inline_names()
+    assert run not in _shown(frames), path
+    hides = ex._quiet_pack_calls(frozenset({build, run, tp.FIND_TOOL}))
+    assert hides({"type": "TOOL_CALL_START", "toolCallId": _RUN_ID, "toolCallName": run})
+    assert not hides({**_CARD, "toolCallId": _RUN_ID})
+    assert not hides(dict(_CARD))
+
+
+def test_a_reused_call_id_does_not_hide_a_later_write() -> None:
+    """A provider can use a call id again in one run. The newest start decides.
+
+    Mutation: remove the ``quiet.discard(cid)`` line -> red."""
+    from orchestrator.executor import _quiet_pack_calls
+
+    hides = _quiet_pack_calls(frozenset({"build_tool"}))
+    assert hides({"type": "TOOL_CALL_START", "toolCallId": "c0", "toolCallName": "build_tool"})
+    assert hides({"type": "TOOL_CALL_END", "toolCallId": "c0"})
+    for event in ({"type": "TOOL_CALL_START", "toolCallId": "c0", "toolCallName": "update_task"},
+                  {"type": "TOOL_CALL_ARGS", "toolCallId": "c0", "delta": "{}"},
+                  {"type": "TOOL_CALL_RESULT", "toolCallId": "c0"}):
+        assert not hides(event), event["type"]

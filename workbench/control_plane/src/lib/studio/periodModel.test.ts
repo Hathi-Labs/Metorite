@@ -9,12 +9,14 @@
  * Mutation 6: drop `splitsField` from `dashboardPeriod`. "a group by the datetime period field" turns red.
  * Mutation 7: let `readObject` ignore the declared object. "a declared object that is not the read one" turns red.
  * Mutation 8: go back to one offset in `localMidnight`. "a midnight that does not exist" turns red.
+ * Mutation 9: let `tileListFilter` take an own condition that is not in the tile. "an own condition outside the tile" turns red.
+ * Mutation 10: drop the MAX_FILTERS check of `tileListFilter`. "a join over MAX_FILTERS" turns red.
  */
 import { describe, expect, it } from "vitest";
 
 import {
-  PERIODS, dashboardPeriod, drawnViews, isPeriod, periodFieldsOf, periodNode, periodRange, periodWords, readObject, tileTarget, withPeriod,
-  type PeriodField,
+  PERIODS, clearedTile, dashboardPeriod, drawnViews, isPeriod, periodFieldsOf, periodNode, periodRange, periodWords, readObject, tileListFilter,
+  tileTarget, withPeriod, withTileLink, type PeriodField, type PeriodFilter,
 } from "./periodModel";
 import { encodePageState, decodePageState, EMPTY_PAGE_STATE } from "./pageState";
 import { MAX_FILTERS } from "./viewBlocks";
@@ -244,5 +246,51 @@ describe("drawnViews and tileTarget (rule 4)", () => {
     expect(tileTarget([{ id: "home", viewIds: ["open"] }], views, objectOf, "home", "visit")).toBeNull();
     expect(tileTarget(pages, views, objectOf, "home", null)).toBeNull();
     expect(tileTarget(pages, views, objectOf, "home", "other")).toBeNull();
+  });
+});
+
+/** STU-LY-7c: the list that a tile opens keeps the filter of the tile and the period (task 5113). */
+describe("tileListFilter", () => {
+  const open = { field: "status", op: "eq", value: "open" };
+  const mine = { field: "owner", op: "eq", value: "asha@example.com" };
+  const week: PeriodFilter[] = [{ field: "visited", op: "gte", value: "2026-11-28" }, { field: "visited", op: "lte", value: "2026-12-04" }];
+  it("adds the tile filter and then the period", () => {
+    expect(tileListFilter([open], week, [])).toEqual([open, ...week]);
+    expect(tileListFilter([open], null, [])).toEqual([open]);
+    expect(tileListFilter([], null, [])).toEqual([]);
+  });
+  it("sends an own condition that is in the tile once, whatever its key order", () => {
+    expect(tileListFilter([open, mine], week, [{ value: "open", op: "eq", field: "status" }])).toEqual([mine, ...week]);
+  });
+  it("an own condition outside the tile gives no link", () => {
+    expect(tileListFilter([open], week, [mine])).toBeNull();
+    expect(tileListFilter([], null, [open])).toBeNull();
+  });
+  it("a tile filter that cannot resolve (`me` with no email) gives no link", () => {
+    expect(tileListFilter(null, week, [])).toBeNull();
+  });
+  it("a join over MAX_FILTERS gives no link, and a join of exactly MAX_FILTERS keeps it", () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ field: "title", op: "ne", value: `x${i}` }));
+    expect(tileListFilter(many(MAX_FILTERS - 2), week, [])).toHaveLength(MAX_FILTERS);
+    expect(tileListFilter(many(MAX_FILTERS - 1), week, [])).toBeNull();
+    expect(tileListFilter(many(MAX_FILTERS + 1), null, [])).toBeNull();
+    // An own condition counts once: it is in the read, and the tile copy is not sent.
+    expect(tileListFilter(many(MAX_FILTERS - 2), week, many(1))).toHaveLength(MAX_FILTERS - 1);
+  });
+  it("a repeated tile condition counts once", () => {
+    expect(tileListFilter([open, open], null, [])).toEqual([open]);
+  });
+});
+
+describe("withTileLink and clearedTile", () => {
+  it("keeps the tile, its page and a period, and no period for all time", () => {
+    const s = withTileLink(EMPTY_PAGE_STATE, "open", "home", "7d");
+    expect(decodePageState(encodePageState(s))).toMatchObject({ tile: "open", tpage: "home", tperiod: "7d" });
+    expect(withTileLink(s, "open", "home", "all").tperiod).toBeUndefined();
+    expect(withTileLink(s, "open", "home", null).tperiod).toBeUndefined();
+  });
+  it("Clear takes the three keys away and keeps the rest", () => {
+    const s = clearedTile({ ...withTileLink(EMPTY_PAGE_STATE, "open", "home", "30d"), page: "list", q: "x" });
+    expect(s).toEqual({ ...EMPTY_PAGE_STATE, page: "list", q: "x" });
   });
 });

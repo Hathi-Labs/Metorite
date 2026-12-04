@@ -12,7 +12,7 @@
  */
 import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
-import { doorPrefix, type StudioDataDoor } from "./dataDoor";
+import { doorPrefix, type RunOptions, type StudioDataDoor } from "./dataDoor";
 import { type FieldSpec, validateRecord } from "./fieldCheck";
 import { FORM_KEY, MAX_FORM_LINES, type FormInputDef, type ViewDef } from "./manifest";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
@@ -227,15 +227,19 @@ export function afterSend(
   };
 }
 
-/** Send a checked record through the door. A second call while one is pending is `busy`. */
+/**
+ * Send a checked record through the door. A second call while one is pending is `busy`. STU-E3-2a:
+ * `opts.view` is the id of the form view that sends it. A dialog with no view sends none.
+ */
 export async function sendRecord(
   door: StudioDataDoor,
   action: string,
   value: Record<string, unknown>,
   busy: { current: boolean },
   extra?: Record<string, unknown>,
+  opts?: RunOptions,
 ): Promise<SendResult> {
-  return sendArgs(door, action, { ...extra, data: value }, busy);
+  return sendArgs(door, action, { ...extra, data: value }, busy, opts);
 }
 
 /**
@@ -248,11 +252,13 @@ export async function sendArgs(
   action: string,
   args: Record<string, unknown>,
   busy: { current: boolean },
+  opts?: RunOptions,
 ): Promise<SendResult> {
   let result: SendResult = { kind: "busy" };
   await pressOnce(busy, async () => {
     try {
-      const res = await door.run(action, args);
+      // STU-E3-2a: only a form view passes a view id, so each other send calls the door as before.
+      const res = opts?.view ? await door.run(action, args, { view: opts.view }) : await door.run(action, args);
       if (res && res.ok === true) {
         invalidate(doorPrefix(door));
         result = { kind: "sent", ok: true, message: typeof res.message === "string" ? res.message : null, fieldErrors: {} };

@@ -946,10 +946,13 @@ def test_r8_the_migration_adds_three_nullable_columns_with_no_default(world) -> 
     assert cols == {"run_as": ("YES", None), "run_as_set_by": ("YES", None),
                     "run_as_set_at": ("YES", None),
                     # B6c-2: the consent, with no default and no backfill.
-                    "run_as_consented_at": ("YES", None)}
+                    "run_as_consented_at": ("YES", None),
+                    # B6c-3b: the refusal, with no default and no backfill.
+                    "run_as_declined_at": ("YES", None)}
     assert valid == {"package_install_run_as_member": True,
                      "package_install_run_as_stamp": True,
-                     "package_install_run_as_consent": True}
+                     "package_install_run_as_consent": True,
+                     "package_install_run_as_declined": True}
 
 
 @pytest.mark.parametrize(("run_as", "set_by"), [

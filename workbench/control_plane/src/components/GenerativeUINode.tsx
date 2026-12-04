@@ -222,9 +222,10 @@ function BoundSource({
       : <StudioStat data={rest.data} rows={rows} />;
   }
   // A Table with inline edit needs the door to write a cell (STU-D2b). A Table with row actions
-  // needs it to run an action (STU task 4849).
+  // needs it to run an action (STU task 4849), and so does one with a bulk bar (STU-LY-2b).
   const gridProps = (rest.data ?? {}) as Record<string, unknown>;
-  const needsDoor = gridProps.editable === true || (Array.isArray(gridProps.rowActions) && gridProps.rowActions.length > 0);
+  const needsDoor = gridProps.editable === true
+    || [gridProps.rowActions, gridProps.bulk].some((list) => Array.isArray(list) && list.length > 0);
   if (s(node.type) === "template" && props.name === "dataGrid" && needsDoor && source) {
     return <StudioTable data={gridProps} rows={rows} door={door} source={source} />;
   }

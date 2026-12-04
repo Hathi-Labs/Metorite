@@ -761,6 +761,36 @@ def card_writes_for(org_id: str | None) -> bool:
         return False
 
 
+def chat_deletes_for(org_id: str | None) -> bool:
+    """True when the chat deletes of PAR-14 are on for *org_id*. Fails closed.
+
+    ``ASSISTANT_PROFILE_CHAT_DELETES_ORGS``
+    (``assistant_profile_chat_deletes_orgs``) is a comma list of organization
+    ids, or ``*`` for each one. Empty means off, which is the default. It is
+    the one reader of the flag. On, the chat tool ``profile_delete`` may send
+    the five DELETE routes of the profile after ONE card, and the gateway
+    takes them. Off, the tool refuses, and the routes answer a chat call with
+    422, as before PAR-14.
+
+    The caller passes the bound tenant of the run or the server-side
+    ``UserContext``, never an id from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload
+    (``gateway/flag_reload.py``) applies a change with no restart. Fence:
+    ``tests/unit/test_profile_chat_delete.py``.
+    """
+    try:
+        org = str(org_id or "").strip().lower()
+        if not org:
+            return False
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "assistant_profile_chat_deletes_orgs", "") or "")
+        orgs = _parse_orgs(raw, star=True)
+        return "*" in orgs or org in orgs
+    except Exception:
+        return False
+
+
 def image_analysis_for(org_id: str | None) -> bool:
     """True when ``analyze_image`` may call a model for *org_id*. Fails closed.
 

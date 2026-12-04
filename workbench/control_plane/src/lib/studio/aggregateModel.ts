@@ -201,6 +201,29 @@ const tidy = (n: number): number => Math.round(n * 1e6) / 1e6;
 const unitOf = (agg: AggData, j: number): string | undefined => agg.currencies[j] ?? undefined;
 
 /**
+ * The steps of a waterfall (task 4265). The "Total" bar adds the drawn bars, so the bars must
+ * add to the true total. When a group is left out, or the server folded some, one "Other" step
+ * holds the rest. Only a count or a sum adds, so an average draws no waterfall.
+ */
+function waterfall(agg: AggData): ChartResult {
+  if (agg.measures[0].op === "average") return fail("A waterfall chart needs a count or a sum.");
+  if (agg.groups.length === 0 && !agg.other) return fail("No data");
+  // The sum runs on the wire values, so money stays in whole minor units and adds exactly.
+  const total = agg.total.values[0] ?? 0;
+  const noise = Math.abs(total) * 1e-14 + 1e-9;
+  const apart = (list: AggGroup[]) => total - list.reduce((sum, g) => sum + (g.values[0] ?? 0), 0);
+  const cap = CAP.waterfall ?? MAX_GROUPS;
+  const whole = !agg.other && agg.groups.length <= cap && Math.abs(apart(agg.groups)) <= noise;
+  const kept = pick(agg, whole ? cap : cap - 1, false).groups;
+  const steps: Record<string, unknown>[] = kept.map((g) => ({ label: keyLabel(g.key), value: tidy(val(agg, g, 0)) }));
+  if (!whole) steps.push({ label: "Other", value: tidy(scaled(agg, 0, apart(kept)) ?? 0) });
+  steps.push({ label: "Total", total: true });
+  const cut = agg.groups.length - kept.length + agg.folded;
+  const note = cut > 0 ? `Showing the ${kept.length} largest groups. ${cut} more ${cut === 1 ? "is" : "are"} in Other.` : null;
+  return { ok: true, spec: { steps }, note };
+}
+
+/**
  * Build the spec of one chart kind from an aggregate. A result that cannot draw, as a
  * calendar of a group that is no date, answers `ok: false` with the words to fix it.
  */
@@ -208,6 +231,10 @@ export function chartFromAggregate(kind: string, agg: AggData | null, opts: Char
   if (!(CHART_KINDS as readonly string[]).includes(kind)) return fail(`A chart kind is one of: ${CHART_KINDS.join(", ")}.`);
   if (!agg || (agg.groups.length === 0 && !agg.other)) return fail("No data");
   const k = kind as ChartKind;
+  if (k === "waterfall") {
+    const built = waterfall(agg);
+    return built.ok ? { ...built, spec: { type: k, title: opts.title, subtitle: opts.subtitle, ...built.spec } } : built;
+  }
   const { groups, note } = pick(agg, Math.min(MAX_GROUPS, CAP[k] ?? MAX_GROUPS), k !== "calendar" && k !== "gantt");
   const isOther = (g: AggGroup) => g === agg.other;
   const labels = groups.map((g) => nameOf(g, isOther(g)));
@@ -258,11 +285,6 @@ export function chartFromAggregate(kind: string, agg: AggData | null, opts: Char
         x: labels, y: agg.measures.slice(0, 14).map((m) => m.label),
         values: agg.measures.slice(0, 14).map((_, j) => col(j)),
       });
-    case "waterfall": {
-      if (groups.length < 1) return fail("No data");
-      const first = col(0);
-      return done({ steps: [...labels.map((label, i) => ({ label, value: first[i] })), { label: "Total", total: true }] });
-    }
     case "calendar": {
       const days = groups.filter((g) => DAY.test(String(g.key)));
       if (days.length === 0) return fail("A calendar chart needs a date field grouped by day.");

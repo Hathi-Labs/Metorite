@@ -30,6 +30,11 @@ it, as before C8a.
 * A formula target that reads a hidden key is hidden too. A roll-up target is
   hidden unless the viewer reads every record of the source and sees each
   key that the roll-up reads (:func:`rollup_hidden`).
+* C19. A lookup target is hidden as a roll-up target is: the viewer must read
+  every record of the table and see each key and the read field. A lookup of a
+  hidden key is hidden too, as a formula is (:func:`with_formulas`). A lookup
+  with a hidden target is tainted (:func:`tainted_rules`), so the viewer cannot
+  write a key that it reads, and its refusal shows no row of the table.
 * A create or an update must leave a record that the viewer can read
   (:meth:`Scope.sees`), as ``WITH CHECK`` does for RLS.
 
@@ -73,11 +78,13 @@ from acb_common.studio_rules import (
     FORMULA,
     GROUP_SUM_MIN,
     HIERARCHY,
+    LOOKUP,
     ROLLUP,
     STATE_MACHINE,
     UNIQUE,
     Rule,
     rule_reads,
+    source_reads,
 )
 
 #: The roles of one package, and the grants of one object.
@@ -488,28 +495,30 @@ def scope_for(grants: Sequence[Grant] | None, viewer: Viewer, *, owner: bool,
 
 
 def rollup_hidden(rules: Sequence[Rule], sources: Mapping[str, Scope]) -> frozenset[str]:
-    """The roll-up targets of an object that the viewer may not read. A
-    roll-up adds the records of its source, so its target shows only to a
-    viewer who reads every record of the source and sees each key that the
-    roll-up reads. A source with no scope in *sources* hides the target (it
-    fails closed)."""
+    """The roll-up and lookup (C19) targets of an object that the viewer may
+    not read. A roll-up adds the records of its source, and a lookup picks one
+    row of its table from all of them. So a target shows only to a viewer who
+    reads every record of the source and sees each key that the rule reads. A
+    source with no scope in *sources* hides the target (it fails closed)."""
     out: set[str] = set()
     for rule in rules:
-        if rule.kind != ROLLUP or rule.target is None:
+        if rule.kind not in (ROLLUP, LOOKUP) or rule.target is None:
             continue
         scope = sources.get(str(rule.source))
-        if scope is None or not scope.shows_all(rule.source_keys()):
+        if scope is None or not scope.shows_all(source_reads(rule)):
             out.add(rule.target)
     return frozenset(out)
 
 
 def with_formulas(hidden: frozenset[str], rules: Sequence[Rule]) -> frozenset[str]:
     """*hidden* and each formula target that reads a hidden key, directly or
-    through another formula. A formula of a hidden key would show the key."""
+    through another formula. A formula of a hidden key would show the key. A
+    lookup (C19) of a hidden key counts as a formula, because its row shows
+    the key."""
     if not hidden:
         return hidden
     out = set(hidden)
-    formulas = [r for r in rules if r.kind == FORMULA and r.target is not None]
+    formulas = [r for r in rules if r.kind in (FORMULA, LOOKUP) and r.target is not None]
     grown = True
     while grown:
         grown = False
@@ -521,12 +530,14 @@ def with_formulas(hidden: frozenset[str], rules: Sequence[Rule]) -> frozenset[st
 
 
 def _inputs(key: str, rules: Sequence[Rule]) -> set[str]:
-    """*key* and each key that a formula of it reads, through each formula."""
+    """*key* and each key that a formula of it reads, through each formula. A
+    lookup (C19) counts as a formula: a change of a key that it reads changes
+    its target."""
     out, todo = {key}, [key]
     while todo:
         here = todo.pop()
         for rule in rules:
-            if rule.kind == FORMULA and rule.target == here:
+            if rule.kind in (FORMULA, LOOKUP) and rule.target == here:
                 for read in rule_reads(rule) - out:
                     out.add(read)
                     todo.append(read)
@@ -552,12 +563,14 @@ def tainted_rules(scope: Scope, rules: Sequence[Rule], hidden: frozenset[str]) -
     (``_View.maybe_hidden``). A rule is tainted when it reads a key of
     *hidden*. A ``unique``, a ``group_sum_min`` and a ``hierarchy`` are tainted
     too for a viewer that cannot read every record, because each reads other
-    records. The owner and a viewer of an open object with nothing hidden get
-    none."""
+    records. A lookup (C19) is tainted when its target is in *hidden*, because
+    it reads a table that the viewer may not read. The owner and a viewer of an
+    open object with nothing hidden get none."""
     if scope.open and not hidden:
         return frozenset()
     return frozenset(rule.name for rule in rules
-                     if rule_reads(rule) & hidden or (rule.kind in _ACROSS and scope.row_bound))
+                     if rule_reads(rule) & hidden or (rule.kind in _ACROSS and scope.row_bound)
+                     or (rule.kind == LOOKUP and rule.target in hidden))
 
 
 def blocked_keys(scope: Scope, rules: Sequence[Rule], hidden: frozenset[str],

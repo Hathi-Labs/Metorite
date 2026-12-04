@@ -14,6 +14,8 @@
  */
 import { invalidate } from "@/lib/dataCache";
 
+import type { ResultCard } from "../../integrations/lib/apiConnect";
+import { connectResultCard, resultCardEnabled } from "../../integrations/lib/connectResult";
 import { isPlausibleAddress, type Provider } from "./calendarIds";
 export type { Provider };
 export type RowStatus = "connected" | "needs_reconnect" | "disconnected";
@@ -274,6 +276,21 @@ export function returnNotice(search: URLSearchParams, started: Provider | null =
   const err = search.get("calendar_error");
   if (err !== null) return { kind: "error", code: CODE.test(err) ? err : "failed", provider: started };
   return null;
+}
+
+/** The connector-list row of a calendar provider (IN-9d). */
+const CARD_ROW: Record<Provider, string> = { google: "google_calendar", outlook: "outlook_calendar" };
+
+/**
+ * IN-9d: the result card of a successful calendar return, or null. An error
+ * return, a missing notice and the flag off all give null. `env` is for tests.
+ */
+export function calendarResultCard(
+  notice: ReturnNotice | null | undefined,
+  env?: Record<string, string | undefined>,
+): ResultCard | null {
+  if (notice?.kind !== "connected" || !resultCardEnabled(env)) return null;
+  return connectResultCard(CARD_ROW[notice.provider]);
 }
 
 const RETURN_KEYS = ["calendar_connected", "calendar_error", "settings"];
