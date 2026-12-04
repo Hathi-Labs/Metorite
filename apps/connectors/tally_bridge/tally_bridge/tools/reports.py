@@ -26,6 +26,7 @@ from pydantic import Field
 
 from tally_bridge.localcopy.store import CopyStore
 from tally_bridge.reader import TallyDown, TallyReader, envelope, records
+from tally_bridge.reader.heavy import heavy_post
 from tally_bridge.reader.values import Amount
 from tally_bridge.settings import Settings
 from tally_bridge.tools.books import Books, Window
@@ -231,7 +232,11 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books
             vouchers = [
                 v
                 for v in records.vouchers(
-                    await reader.post(envelope.ledger_vouchers(led.name, first, last, company=name))
+                    await heavy_post(
+                        reader,
+                        envelope.ledger_vouchers(led.name, first, last, company=name),
+                        timeout_s=settings.tally_timeout_s,
+                    )
                 )
                 if v.on is not None and first <= v.on <= last
             ]
@@ -356,7 +361,12 @@ def _vouchers(
             first, last = w.first, w.last
             root, snap = await tally_or_copy(
                 _read_unless_down(
-                    down, lambda: reader.post(envelope.vouchers_in_range(first, last, company=name))
+                    down,
+                    lambda: heavy_post(
+                        reader,
+                        envelope.vouchers_in_range(first, last, company=name),
+                        timeout_s=settings.tally_timeout_s,
+                    ),
                 ),
                 copy,
                 name,

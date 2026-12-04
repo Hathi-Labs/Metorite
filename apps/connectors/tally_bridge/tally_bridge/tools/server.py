@@ -42,6 +42,7 @@ from tally_bridge.reader import (
     envelope,
     records,
 )
+from tally_bridge.reader.heavy import heavy_post
 from tally_bridge.reader.values import Amount
 from tally_bridge.settings import Settings
 from tally_bridge.tools.common import (
@@ -67,6 +68,8 @@ Company = Annotated[str | None, Field(description="Company name. Optional with o
 # How long find_ledgers keeps one company's ledger list, in seconds. A new
 # ledger or a new balance shows after this time at the latest.
 LEDGER_CACHE_S = 300
+# find_ledgers asks the balance of this many rows, one small request each.
+BALANCE_LOOKUPS = 10
 
 
 def _amount(a: Amount) -> dict[str, Any]:
@@ -147,13 +150,15 @@ def build_read_server(
             if held is not None and time.monotonic() - held[0] < LEDGER_CACHE_S:
                 ledgers = held[1]
             else:
-                # R03 sent 4,012 ledgers (1.79 MB, 2.3 s) on each call, and no
-                # period, so 3,390 closing balances came back empty (TLR-6).
-                # The bridge now asks once with the period of this financial
-                # year to today, and keeps the answer for LEDGER_CACHE_S.
+                # The names and groups only (TLR-11). The list with balances
+                # (R03b) hung a real TallyPrime for 300 s in run 5, and R03
+                # sent 1.79 MB with most balances empty. The bridge keeps the
+                # names for LEDGER_CACHE_S, and asks each balance below.
                 root, snap = await tally_or_copy(
-                    lambda: reader.post(
-                        envelope.ledgers_to_date(fy_start(today), today, company=name)
+                    lambda: heavy_post(
+                        reader,
+                        envelope.ledger_names(company=name),
+                        timeout_s=settings.tally_timeout_s,
                     ),
                     copy,
                     name,
@@ -171,18 +176,37 @@ def build_read_server(
                 if needle in led.name.casefold()
                 and (group is None or led.group.casefold() == group.casefold())
             ]
+            shown = hits[:limit]
+            closing: dict[str, Any] = {}
+            if snap is None:
+                # One small request for each of the first BALANCE_LOOKUPS rows:
+                # one ledger by its exact name, with its balance on today
+                # (R06d, a real CLOSINGBALANCE in run 5).
+                start = fy_start(today)
+                for led in shown[:BALANCE_LOOKUPS]:
+                    found = records.ledgers(
+                        await reader.post(envelope.one_ledger(led.name, start, today, company=name))
+                    )
+                    same = [x for x in found if x.name.casefold() == led.name.casefold()]
+                    if same and same[0].closing_given:
+                        closing[led.name] = _amount(same[0].closing)
             rows = [
                 {
                     "name": led.name,
                     "group": led.group,
-                    # An empty CLOSINGBALANCE is "not given", never a zero.
-                    "closing": _amount(led.closing) if led.closing_given else None,
+                    # A balance that Tally did not give is "not given", never a zero.
+                    "closing": closing.get(led.name),
                 }
-                for led in hits[:limit]
+                for led in shown
             ]
             return {
                 "company": name,
                 **({"balance_on": today.isoformat()} if snap is None else {}),
+                **(
+                    {"balances_for_first": BALANCE_LOOKUPS}
+                    if snap is None and len(shown) > BALANCE_LOOKUPS
+                    else {}
+                ),
                 "row_count": len(rows),
                 "truncated": len(hits) > limit,
                 "ledgers": rows,
