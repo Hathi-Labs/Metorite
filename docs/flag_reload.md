@@ -778,6 +778,13 @@ Its one reader is `gateway.retrieval.find.find_allowed`, and each search
 asks it. A reload applies a change. The flip is AGENT-SAFE under the
 `enforcement-flip` grant, after the FIND-1 eval.
 
+`FLEET_PLAYBOOK_ORGS` is the second flag of the fleet page and of the prompt
+`run_my_fleet` (`orchestration_playbook.md` §6f, FLEET-10a). Both need
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.fleet_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge.
+The flip is owner-only.
+
 `FOCUS_LOG_ORGS` opens the focus-session log of My Day for an org
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A

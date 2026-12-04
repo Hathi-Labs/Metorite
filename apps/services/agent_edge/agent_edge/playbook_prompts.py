@@ -16,7 +16,8 @@ prompt. The prompts of this module only read, so they need ``projects:read``.
 A prompt that writes needs ``projects:write`` (the session commands of SW-82
 use that). The prompt ``work_on_task`` keeps its own rule (``prompts.offered``).
 
-**Dark.** ``playbook_orgs`` is empty by default.
+**Dark.** ``playbook_orgs`` is empty by default. ``run_my_fleet`` also needs
+``fleet_playbook_orgs``, empty by default (``playbook_gate``).
 
 Fence: ``tests/unit/test_mcp_edge_prompts.py`` ``TestThePlaybookPrompts``.
 """
@@ -29,6 +30,8 @@ from typing import Any
 
 from acb_auth import agent_oauth
 from acb_playbook import load_topic
+
+from agent_edge import playbook_gate
 
 _UUID = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
@@ -222,6 +225,7 @@ def offered(name: str, scopes: Iterable[str], organization_id: object) -> bool:
     prompt = PROMPTS.get(name)
     return (prompt is not None
             and agent_oauth.playbook_allowed(organization_id)
+            and all(playbook_gate.is_open(slug, organization_id) for slug in prompt.topics)
             and prompt.scope in set(scopes))
 
 

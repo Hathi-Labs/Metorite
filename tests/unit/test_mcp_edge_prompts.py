@@ -1347,6 +1347,7 @@ class TestThePlaybookPrompts:
     @pytest.fixture
     def on(self, armed, monkeypatch):
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
         return armed
 
     async def test_the_prompts_are_dark_while_playbook_orgs_is_empty(self, armed):
@@ -1505,6 +1506,71 @@ class TestThePlaybookPrompts:
         assert prompts.logged_name(None) == "unknown"
 
 
+_ORG_ELSE = "00000000-0000-4000-8000-000000000001"
+
+
+class TestTheFleetGate:
+    """FLEET-10a. The fleet page and ``run_my_fleet`` need BOTH flags.
+
+    Mutations (R7): ``fleet_playbook_allowed`` drops either flag, or
+    ``playbook_gate.topics`` returns every topic.
+    """
+
+    @pytest.fixture(params=[("*", ""), ("*", _ORG_ELSE), ("", "*"), (_ORG_ELSE, "*")],
+                    ids=["fleet-empty", "fleet-other-org", "playbook-empty", "playbook-other-org"])
+    def dark(self, request, armed, monkeypatch):
+        playbook, fleet = request.param
+        monkeypatch.setattr(get_settings(), "playbook_orgs", playbook)
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", fleet)
+        return armed
+
+    async def test_the_prompt_is_not_listed_and_not_served(self, dark):
+        assert "run_my_fleet" not in [p["name"] for p in await _listed(READ_ONLY)]
+        error = _error(await _send(_get({}, name="run_my_fleet"), READ_ONLY))
+        assert error == {"code": -32602, "message": "Unknown prompt"}
+
+    async def test_read_playbook_does_not_serve_the_page(self, dark):
+        r = await _call_playbook({"topic": "fleet"})
+        assert "Run your machines" not in r.text
+        for arguments in ({}, {"topic": "index"}):
+            assert "fleet`" not in (await _call_playbook(arguments)).text
+            assert '"slug":"fleet"' not in (await _call_playbook(arguments)).text.replace(" ", "")
+
+    async def test_both_flags_open_each_door(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
+        assert "run_my_fleet" in [p["name"] for p in await _listed(READ_ONLY)]
+        page = (await _call_playbook({"topic": "fleet"})).json()["result"]["structuredContent"]
+        assert page["topic"]["slug"] == "fleet"
+        index = (await _call_playbook({"topic": "index"})).json()["result"]["structuredContent"]
+        assert "- `fleet`" in index["topic"]["body"]["untrusted_text"]
+
+    async def test_the_other_prompts_need_the_playbook_flag_only(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "")
+        assert [p["name"] for p in await _listed(READ_ONLY)] == PLAYBOOK_NAMES[:-1]
+
+    def test_only_the_gate_names_the_topic_as_open(self):
+        """The kit zip holds no copy of the page."""
+        from acb_playbook import CLIENTS, load_topic
+        from acb_playbook.kit_zip import build_files
+
+        marker = load_topic("fleet").title.encode()
+        for client in CLIENTS:
+            files = build_files(client, "https://mcp.example.test/mcp")
+            assert not any(marker in data for data in files.values()), client
+
+    def test_each_edge_module_reads_topics_through_the_gate(self):
+        """A new door that calls the loader directly would skip the second flag.
+        ``playbook_prompts.text`` is the one other caller: ``offered`` gates it."""
+        from pathlib import Path
+
+        source = Path(tools.__file__).parent
+        found = {p.name for p in source.glob("*.py")
+                 if re.search(r"\bload_(all|topic)\b", p.read_text(encoding="utf-8"))}
+        assert found == {"playbook_gate.py", "playbook_prompts.py"}
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # PB-3a (D186): the tool read_playbook
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1539,6 +1605,7 @@ class TestReadPlaybook:
     @pytest.fixture
     def on(self, armed, monkeypatch):
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
         return armed
 
     async def _names(self, token: str = READ_ONLY) -> list[str]:

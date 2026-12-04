@@ -301,19 +301,21 @@ The cost column is a rough multiple, and only the figures for a chat and for a r
 
 ## 6f. The fleet skill: machines and accounts (FLEET-10, task 5091)
 
-**Status: FLEET-10a built, dark behind `PLAYBOOK_ORGS`, 2026-12-04.** The page is the topic `fleet` of `packages/acb_playbook/`, and the prompt is `run_my_fleet`. The kit skill file is not built. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
+**Status: FLEET-10a built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`, 2026-12-04.** The page is the topic `fleet` of `packages/acb_playbook/`, and the prompt is `run_my_fleet`. The kit skill file is not built. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
 
-The switch steps are advisory (R7). A reader with no switch command skips the switch steps. The text is generic, so it has no sub-flag: each organization on `playbook_orgs` reads it. It ships no switcher, so F8 of `agent_coordination.md` §3.14 does not change.
+The switch steps are advisory (R7). A reader with no switch command skips the switch steps. It ships no switcher, so F8 of `agent_coordination.md` §3.14 does not change.
+
+**Two flags.** The page and the prompt need `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS` (empty by default, owner-only). `PLAYBOOK_ORGS` can already be open on production (`software_factory.md`, SF-0). So it alone does not keep a new text dark. To an organization off the second flag the page does not exist, and the index does not name it. A customer cannot get the health reporter or the lane keeper, so the page does not tell a reader to install them.
 
 **What waits.** The prompt reads the machine record as it is today. The account list on that record waits for FLEET-8. The switch record waits for FLEET-9, so the page says only to record the switch on the run. The `hub` commands wait for FLEET-7.
 
-**Fence.** `tests/unit/test_mcp_edge_prompts.py` fails if the page or the prompt names a tool that the edge does not hold.
+**Fence.** `tests/unit/test_mcp_edge_prompts.py` fails if the page or the prompt names a tool that the edge does not hold. `TestTheFleetGate` there and `test_mcp_edge_resources.py` fail if one flag alone serves the page.
 
 **Connect a machine.**
 
 1. A person installs the coding agent on the machine and signs in there.
-2. A person mints a machine token in Metorite, and puts it on that machine only.
-3. Install the health reporter and the lane keeper. Check that the machine shows in Metorite.
+2. A person mints a box token in Metorite, and puts it on that machine only.
+3. If the machine already reports its health, check that it shows in Metorite.
 4. Give the orchestrator a key that the machine accepts for the status, switch and wake commands only.
 
 **Start and wake the lanes.**

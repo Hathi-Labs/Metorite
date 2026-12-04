@@ -13,8 +13,8 @@ A **machine** runs your coding agents. A **lane** is one agent session on a mach
 ## Connect a machine
 
 1. A person installs the coding agent on the machine and signs in there.
-2. A person mints a machine token in Metorite, and puts it on that machine only.
-3. Install the health reporter and the lane keeper. Check that the machine shows in Metorite.
+2. A person mints a box token in Metorite, and puts it on that machine only.
+3. If the machine already reports its health, check that it shows in Metorite.
 4. Give the orchestrator a key that the machine accepts for the status, switch and wake commands only.
 
 ## Start and wake the lanes

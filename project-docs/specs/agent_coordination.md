@@ -1913,7 +1913,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 ### 3.14 Machines, accounts and the outside orchestrator (FLEET, epic 5078, D252)
 
-**Status: SPEC, 2026-12-04 (FLEET-0, task 5079).** FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS`. The other rows of this section are not built. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
+**Status: SPEC, 2026-12-04 (FLEET-0, task 5079).** FLEET-10a (the skill text and the prompt) is built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. The other rows of this section are not built. §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
 
 **The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
 
@@ -1938,7 +1938,7 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 
 **The order.** Each rung ends in a demo that the owner sees (D211). Rung 1 shows a stall (the rollout of §3.12.19 and §3.12.20). Rung 2 shows each cause on the board. Rung 3 switches one machine from the orchestrator. Rung 4 is the view of all machines. Rung 5 adds other providers. Rung 6 runs a team topology through the MCP. Demo tasks: 5082, 5085, 5092, 5097, 5101 and 5105.
 
-**The skill.** `orchestration_playbook.md` §6f holds its text. FLEET-10a (task 5091) is built, dark: the playbook topic `fleet` and the prompt `run_my_fleet`. The kit skill file is not built. The account list waits for FLEET-8, the switch record for FLEET-9 and the switch commands for FLEET-7. The text is generic, so it has no sub-flag.
+**The skill.** `orchestration_playbook.md` §6f holds its text. FLEET-10a (task 5091) is built, dark: the playbook topic `fleet` and the prompt `run_my_fleet`. The kit skill file is not built. The account list waits for FLEET-8, the switch record for FLEET-9 and the switch commands for FLEET-7. It needs a second flag, `FLEET_PLAYBOOK_ORGS`, because `PLAYBOOK_ORGS` alone can already be open.
 
 **The slices.** Each task holds the acceptance. A flag flip, a key on a machine and a redeploy stay owner acts unless a dated grant covers them.
 
