@@ -30,6 +30,11 @@ import {
   revokedText,
   rotateBoxToken,
   toggleBoxScope,
+  RUNNER_SCOPE,
+  buildMachineCommands,
+  machineHealthCommand,
+  machineLabel,
+  setRunner,
 } from "./box";
 import { brandFor } from "@/lib/brand";
 
@@ -302,3 +307,95 @@ describe("the connect command", () => {
   });
 });
 
+
+// ── MCAP-5a: the machine reporter ──────────────────────────────────────────
+
+const RTOKEN = "mbt_" + "R".repeat(43);
+const RINPUT = {
+  mcpUrl: "https://mcp.metorite.com/mcp",
+  token: RTOKEN,
+  label: "build-1",
+  sourceBase: "https://app.metorite.com/machine-health",
+};
+
+describe("the runner choice", () => {
+  it("is off by default", () => {
+    expect(EMPTY_BOX_FORM.runner).toBe(false);
+  });
+
+  it("sends box:runner and nothing else, whatever the other state holds", () => {
+    const form = { ...EMPTY_BOX_FORM, name: "m", scopes: ["projects:read", "projects:write"], includePersonal: true };
+    expect(boxBody({ ...form, runner: true }).scopes).toEqual([RUNNER_SCOPE]);
+    expect(boxBody({ ...form, runner: true }).include_personal).toBe(false);
+    expect(boxBody(form).scopes).toEqual(["projects:read", "projects:write"]);
+  });
+
+  it("clears the other scopes when on, and restores the start when off", () => {
+    const on = setRunner({ ...EMPTY_BOX_FORM, includePersonal: true }, true);
+    expect(on).toMatchObject({ runner: true, scopes: [], includePersonal: false });
+    expect(formProblem({ ...on, name: "m" })).toBeNull();
+    expect(setRunner(on, false)).toMatchObject({ runner: false, scopes: ["projects:read", "projects:write"] });
+  });
+
+  it("mints with scopes exactly [box:runner]", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ticket: "T" }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ token: RTOKEN, connection_id: "c", name: "m", scopes: [RUNNER_SCOPE], expires_at: "x" }), {
+          status: 200,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    await mintBoxToken(setRunner({ ...EMPTY_BOX_FORM, name: "m" }, true));
+    for (const call of fetchMock.mock.calls) expect(JSON.parse(call[1].body).scopes).toEqual([RUNNER_SCOPE]);
+  });
+});
+
+describe("the machine command", () => {
+  it("cleans the label of every shell character", () => {
+    expect(machineLabel("x'; rm -rf ~ #$(id)`id`")).toBe("x rm -rf idid");
+    expect(machineLabel("$()")).toBe("this-machine");
+    expect(machineLabel("VJ PC")).toBe("VJ PC");
+  });
+
+  it("makes the Linux command: umask 077, env file, script, timer, one report", () => {
+    const c = machineHealthCommand("linux", RINPUT)!;
+    expect(c.indexOf("umask 077")).toBeLessThan(c.indexOf("machine-health.env"));
+    expect(c).toContain("METORITE_MCP_URL=https://mcp.metorite.com/mcp");
+    expect(c).toContain("METORITE_BOX_TOKEN=" + RTOKEN);
+    expect(c).toContain("MACHINE_LABEL=build-1");
+    expect(c).toContain("<<'METORITE_ENV'");
+    expect(c).toContain("machine_health_report.py");
+    expect(c).toContain("systemctl --user enable --now metorite-machine-health.timer");
+    expect(c.trimEnd().split("\n").slice(-2)[0]).toContain('python3 "$b/machine_health_report.py"');
+    // The token is in the here-document only, never in an argument.
+    expect(c.split(RTOKEN).length - 1).toBe(1);
+  });
+
+  it("makes the macOS and Windows commands", () => {
+    const mac = machineHealthCommand("macos", RINPUT)!;
+    expect(mac).toContain("com.metorite.machine-health.plist");
+    expect(mac).toContain("launchctl load");
+    expect(mac).not.toContain("systemctl");
+    const win = machineHealthCommand("windows", RINPUT)!;
+    expect(win.indexOf("icacls")).toBeLessThan(win.indexOf("WriteAllText"));
+    expect(win).toContain("metorite-machine-health.xml");
+    expect(win).toContain("Register-ScheduledTask");
+    expect(win.split(RTOKEN).length - 1).toBe(1);
+  });
+
+  it("refuses a token or an address that is not safe in a shell line", () => {
+    for (const os of ["linux", "macos", "windows"] as const) {
+      expect(machineHealthCommand(os, { ...RINPUT, token: "a'; id #aaaaaaaaaaaaaaaa" })).toBeNull();
+      expect(machineHealthCommand(os, { ...RINPUT, mcpUrl: "http://x" })).toBeNull();
+      expect(machineHealthCommand(os, { ...RINPUT, sourceBase: "https://x/$(id)" })).toBeNull();
+    }
+  });
+
+  it("builds all three for the default brand and none for another brand", () => {
+    const all = buildMachineCommands(RTOKEN, "m", brandFor("metorite"));
+    expect(all && Object.values(all).every((c) => c && c.includes("https://app.metorite.com/machine-health/"))).toBe(true);
+    expect(buildMachineCommands(RTOKEN, "m", brandFor("aroh"))).toBeNull();
+  });
+});

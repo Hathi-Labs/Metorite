@@ -18,7 +18,14 @@ import {
   boxSteps,
 } from "../lib/box";
 import { AgentRow } from "./AgentsView";
-import { BoxSteps, BoxTokenPanel, ConnectBoxButton, ConnectForm, RevokeAllBoxes } from "./BoxConnect";
+import {
+  BoxSteps,
+  BoxTokenPanel,
+  ConnectBoxButton,
+  ConnectForm,
+  MachineReporterPanel,
+  RevokeAllBoxes,
+} from "./BoxConnect";
 import { BoxSeenStatus } from "./BoxSeen";
 import type { BoxSeenState } from "../lib/boxSeen";
 
@@ -431,5 +438,43 @@ describe("the Rotate guard in the view", () => {
     const fresh = { last_seen_addr: "203.0.113.7", addr_changed_at: iso(-3600_000) };
     expect(row(agent(fresh), true)).not.toContain("Rotate now&quot;");
     expect(row(agent(fresh), false)).toContain("Rotate now&quot;");
+  });
+});
+
+describe("the machine reporter choice (MCAP-5a)", () => {
+  it("draws the choice, off by default", () => {
+    const html = renderToStaticMarkup(createElement(ConnectForm, { onClose: noop, onMade: noop }));
+    expect(html).toContain("Machine reporter");
+    expect(html).toContain("This machine reports its health and its Claude limits to the Agents map.");
+    expect(html).toContain("Off by default.");
+    expect(html).not.toContain("<fieldset disabled");
+  });
+
+  it("holds the choice in the pure form, and the scope switches follow it", () => {
+    const src = readFileSync(new URL("./BoxConnect.tsx", import.meta.url), "utf8");
+    expect(src).toContain("setForm(setRunner(form, next))");
+    expect(src).toContain("<fieldset\n        disabled={form.runner}");
+    expect(src).toContain("disabled={form.runner}");
+  });
+
+  it("draws the command once after the mint, and no second token field", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineReporterPanel, {
+        issued: { token: TOKEN, connection_id: "c1", name: "home", scopes: ["box:runner"], expires_at: iso(DAY_MS) },
+        onDone: noop,
+      }),
+    );
+    expect(html).toContain('data-testid="machine-command"');
+    expect(html).toContain("machine-health.env");
+    expect(html).toContain("umask 077");
+    expect(html).toContain("Copy the machine command");
+    expect(html).toContain(BOX_TOKEN_WARNING);
+    expect(html).not.toContain('data-testid="box-token-value"');
+    expect(html.split(TOKEN).length - 1).toBe(1);
+  });
+
+  it("never logs the token", () => {
+    const src = readFileSync(new URL("./BoxConnect.tsx", import.meta.url), "utf8");
+    expect(src).not.toMatch(/console\./);
   });
 });

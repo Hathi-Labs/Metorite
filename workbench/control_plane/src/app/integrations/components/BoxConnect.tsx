@@ -39,6 +39,14 @@ import {
   BOX_TOKEN_CARE,
   BOX_TOKEN_WARNING,
   EMPTY_BOX_FORM,
+  MACHINE_OS_LABELS,
+  MACHINE_OS_ORDER,
+  RUNNER_ALONE_NOTE,
+  RUNNER_DETAIL,
+  RUNNER_LABEL,
+  buildMachineCommands,
+  setRunner,
+  type MachineOs,
   boxScopeRows,
   boxSteps,
   buildBoxCommand,
@@ -235,6 +243,93 @@ export function BoxTokenPanel({
   );
 }
 
+/**
+ * MCAP-5a. The panel of a machine reporter token: ONE command per OS. The
+ * command holds the token, so there is no second token field, and the token
+ * shows in this one place until the dialog closes. It never reaches a URL, a
+ * log or storage.
+ */
+export function MachineReporterPanel({
+  issued,
+  onDone,
+  holdRef,
+}: {
+  issued: IssuedBoxToken;
+  onDone: () => void;
+  holdRef?: MutableRefObject<boolean>;
+}) {
+  const copy = useCopy();
+  const [os, setOs] = useState<MachineOs>("linux");
+  const commands = buildMachineCommands(issued.token, issued.name);
+  const command = commands?.[os] ?? null;
+  useEffect(() => {
+    if (holdRef) holdRef.current = true;
+    return () => {
+      if (holdRef) holdRef.current = false;
+    };
+  }, [holdRef]);
+  return (
+    <div data-testid="machine-panel" className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <span className="text-xs font-medium text-muted-foreground">Run this on {issued.name}</span>
+        <div role="group" aria-label="Operating system of the machine" className="flex gap-2">
+          {MACHINE_OS_ORDER.map((o) => (
+            <Button
+              key={o}
+              variant={o === os ? "primary" : "secondary"}
+              size="sm"
+              type="button"
+              aria-pressed={o === os}
+              onClick={() => setOs(o)}
+            >
+              {MACHINE_OS_LABELS[o]}
+            </Button>
+          ))}
+        </div>
+        {command ? (
+          <div className="flex items-start gap-2">
+            <code
+              data-testid="machine-command"
+              className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs"
+            >
+              {command}
+            </code>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="Copy"
+              aria-label="Copy the machine command"
+              onClick={() =>
+                copy(command, "Command", () => {
+                  if (holdRef) holdRef.current = false;
+                })
+              }
+            >
+              Copy
+            </Button>
+          </div>
+        ) : (
+          <p data-testid="machine-no-command" className="text-xs text-muted-foreground">
+            This address has no machine command yet. Ask your administrator.
+          </p>
+        )}
+        <p data-testid="box-token-warning" className="flex items-start gap-1.5 text-xs text-warning">
+          <Icon name="TriangleAlert" size={14} className="mt-px shrink-0" />
+          <span>The command holds the token. {BOX_TOKEN_WARNING}</span>
+        </p>
+        <p data-testid="box-token-care" className="text-xs text-muted-foreground">
+          {BOX_TOKEN_CARE} The machine shows on the Agents map within 2 minutes.
+        </p>
+      </div>
+      <div className="flex justify-end">
+        <Button variant="primary" size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export const CLOSE_ASK_TITLE = "Close anyway?";
 export const CLOSE_ASK_BODY = "You will not see this token again. Close anyway?";
 
@@ -316,6 +411,9 @@ export function ConnectForm({
   // The raw token. It lives here only, and it goes when this component unmounts.
   const [issued, setIssued] = useState<IssuedBoxToken | null>(null);
 
+  if (issued && form.runner) {
+    return <MachineReporterPanel issued={issued} onDone={onDone ?? onClose} holdRef={holdRef} />;
+  }
   if (issued) return <BoxTokenPanel issued={issued} onDone={onDone ?? onClose} holdRef={holdRef} />;
 
   const nameError = touched ? nameProblem(form.name) : null;
@@ -385,7 +483,18 @@ export function ConnectForm({
         )}
       </label>
 
+      <label className="flex items-start gap-3">
+        <Switch checked={form.runner} onChange={(next) => setForm(setRunner(form, next))} />
+        <span className="min-w-0">
+          <span className="block text-sm text-foreground">{RUNNER_LABEL}</span>
+          <span className="block text-xs text-muted-foreground">
+            {RUNNER_DETAIL} {form.runner ? RUNNER_ALONE_NOTE : "Off by default."}
+          </span>
+        </span>
+      </label>
+
       <fieldset
+        disabled={form.runner}
         className="flex flex-col gap-2"
         aria-invalid={scopeError ? true : undefined}
         aria-describedby={scopeError ? "box-scope-error" : undefined}
@@ -395,6 +504,7 @@ export function ConnectForm({
           <label key={row.scope} className="flex items-start gap-3">
             <Switch
               checked={form.scopes.includes(row.scope)}
+              disabled={form.runner}
               onChange={() => setForm({ ...form, scopes: toggleBoxScope(form.scopes, row.scope) })}
             />
             <span className="min-w-0">
@@ -413,6 +523,7 @@ export function ConnectForm({
       <label className="flex items-start gap-3">
         <Switch
           checked={form.includePersonal}
+          disabled={form.runner}
           onChange={(next) => setForm({ ...form, includePersonal: next })}
         />
         <span className="min-w-0">
