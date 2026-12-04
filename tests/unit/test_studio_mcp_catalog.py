@@ -298,12 +298,13 @@ ZW = "\u200b"  # a zero-width space: strip_hidden removes it
 @pytest.mark.parametrize("raw,cut,length", [
     ("d" * 1001, True, 1000),                      # one visible code point over
     ("d" * 1000, False, 1000),                     # exactly at the limit
-    (ZW * 300 + "d" * 1000, False, 1000),          # raw over 1,000, clean text at 1,000
-    (ZW * 300 + "d" * 700, False, 700),            # raw over 1,000, clean text under
+    (ZW * 300 + "d" * 1000, True, 1000),           # raw over 1,000: the page shows raw[:1000] only
+    (ZW * 400 + "d" * 700, True, 700),             # raw over 1,000, clean text under: still cut
+    (ZW * 10 + "d" * 900, False, 900),             # raw at 910: the page shows all of it
     ("d" * 500 + ZW * 5 + "d" * 501, True, 1000),  # cut only after strip_hidden
     ("", False, 0),
 ])
-def test_the_cut_flag_is_true_only_when_clean_text_was_dropped(raw, cut, length):
+def test_the_cut_flag_is_true_when_the_page_does_not_show_all_the_raw_text(raw, cut, length):
     text, flag = mcp_actions.clean_description_cut(raw)
     assert (flag, len(text)) == (cut, length)
     assert mcp_actions.clean_description(raw) == text  # ONE cleaning path

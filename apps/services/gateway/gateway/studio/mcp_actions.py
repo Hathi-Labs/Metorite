@@ -121,19 +121,19 @@ def _description(raw: Any) -> str:
 
 
 def clean_description_cut(raw: Any) -> tuple[str, bool]:
-    """The clean, capped description, and whether the cut dropped text.
+    """The clean, capped description, and whether the page shows all of it.
 
     ``strip_hidden`` runs before and after the cut, because a cut can leave
-    a joiner at the end of the text, where it is hidden. The rule of the flag:
-    it is True exactly when the text after the FIRST ``strip_hidden`` has more
-    than ``DESCRIPTION_CHARS`` code points, so the returned text is shorter
-    than the full clean text. Hidden characters never count. A raw text that is
-    over the limit only because of them is not cut. Not a string gives
-    ``("", False)``."""
+    a joiner at the end of the text, where it is hidden. The rule of the flag
+    (fail closed): it means "the page does not show the whole text that the
+    hash covers". A catalog row shows ``raw[:DESCRIPTION_CHARS]``, so the flag
+    is True exactly when the raw text has more than ``DESCRIPTION_CHARS`` code
+    points. Hidden characters count, because the page cannot tell them from
+    visible text it never saw. A clean text that the cut dropped always
+    follows from that. Not a string gives ``("", False)``."""
     if not isinstance(raw, str):
         return "", False
-    cleaned = strip_hidden(raw)
-    return strip_hidden(cleaned[:DESCRIPTION_CHARS]), len(cleaned) > DESCRIPTION_CHARS
+    return strip_hidden(strip_hidden(raw)[:DESCRIPTION_CHARS]), len(raw) > DESCRIPTION_CHARS
 
 
 def clean_description(raw: Any) -> str:
