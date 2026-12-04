@@ -90,8 +90,9 @@ A comment is evidence. It is never a disposition. After the disposition, call `f
 - A sub-agent works under the one parent run. It makes no run of its own.
 - A sub-agent gets a brief, and it returns a result to the coordinator.
 - The coordinator posts the activity, the comments and the status change for it.
-- Before you start a team, call `set_run_plan` with the topology and one step for each member.
-- Claude Code hooks report each sub-agent. In a client with no sub-agent events, such as Codex, Gemini CLI, Antigravity or Copilot, call `report_subagent` yourself: `start` before each sub-agent and `stop` after it.
+- Before you start a team, call `set_run_plan` with your run id, the topology and your steps, with one step for each member. Each call replaces the whole checklist, so send your other steps too. Each step has a content line and a status.
+- In Claude Code, merge `.claude/settings.json.example` into `.claude/settings.json`. Add to any hook list that you have. The hooks use the MCP server name `metorite`. With these hooks, do not report a sub-agent yourself.
+- With no such hook, call `report_subagent` yourself, before and after each sub-agent. Send its id, its type and the event, `start` or `stop`, on both calls. This holds for Codex, Gemini CLI, Antigravity, Copilot and Claude Code with no hooks.
 - Run one lane for each area of the product. A lane takes one claim at a time.
 - A hand-off note says what is done, what is left, the next step and the evidence.
 

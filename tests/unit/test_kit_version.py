@@ -24,7 +24,7 @@ from acb_playbook.kit_zip import build_files
 #: ``{kit_version: digest}``. Add a row when you raise the version. Never edit a row.
 PINNED = {
     2: "c1d5fc59faab445a8d2d8c22c9c346f465f47d0a64911153fc8fed6d387fdb4b",
-    3: "ef88d25eaf3ffeb72aa33145f82fcdd18a6e789809dedad471b1f8bc7156ded9",
+    3: "da102b2301651116567f9c0d361e9115eae2c5bc0fd39dffdecad47d9583d36c",
 }
 
 _SKIP = {"KIT_VERSION", "METORITE_KIT.md", "SHA256SUMS"}

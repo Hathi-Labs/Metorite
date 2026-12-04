@@ -49,7 +49,7 @@ PACK_PATHS: dict[str, dict[str, str]] = {
 
 #: The third line of the README: the one step that is special to the client.
 _STEP = {
-    "claude": "Merge .claude/settings.json.example into .claude/settings.json. Then run: claude mcp add --transport http {server} {url}",
+    "claude": "CLAUDE.md imports AGENTS.md. Then run this command: claude mcp add --transport http {server} {url}",
     "codex": "Add .codex/config.toml.example to .codex/config.toml, then run: codex mcp login {server}.",
     "copilot": "Rename .vscode/mcp.json.example to .vscode/mcp.json. For GitHub.com, use coding-agent-mcp.json.example.",
     "gemini": "Merge .gemini/settings.json.example into .gemini/settings.json, then run: /mcp auth {server}.",
