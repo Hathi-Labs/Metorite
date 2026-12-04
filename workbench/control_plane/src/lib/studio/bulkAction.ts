@@ -24,7 +24,8 @@ import { invalidate } from "@/lib/dataCache";
 import { refusalText } from "./boardMove";
 import { doorPrefix, type StudioDataDoor } from "./dataDoor";
 import { MAX_BULK_ACTIONS } from "./manifest";
-import { WAITING_SENTENCE, type DeclaredAction } from "./realDoor";
+import { WAITING_SENTENCE } from "./doorWords";
+import type { DeclaredAction } from "./realDoor";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
 
 export interface BulkAction {

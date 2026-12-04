@@ -30,7 +30,7 @@ from acb_auth import agent_oauth as _agent_oauth
 from acb_common import get_settings
 from acb_common.db import current_tenant
 from fastapi import HTTPException
-from gateway.routes.projects import due_day
+from gateway.routes.projects import due_day, limit_pause
 from gateway.routes.projects.core import CLOSING_CATEGORIES, task_visibility_clause, wire
 from gateway.routes.projects.due_day import overdue_sql
 from sqlalchemy import text
@@ -1879,9 +1879,27 @@ async def attach_agent_state(db: Any, rows: list[dict[str, Any]]) -> list[dict[s
                 if hit.run_status in AGENT_RUN_OPEN_STATUSES:
                     row["held_by"] = held_by_of(hit)
         await _attach_stranded(db, rows, by_task)
+        await _attach_paused(db, rows, by_task)
     await attach_pr_chip(db, rows)
     await attach_agent_worked(db, rows)
     return rows
+
+
+async def _attach_paused(db: Any, rows: list[dict[str, Any]], by_task: dict[str, Any]) -> None:
+    """FLEET-4 (task 5084). While ``AGENT_LIMIT_ALERTS_ORGS`` holds the org,
+    give each row ``paused_limit`` and ``paused_resets_at`` of the open run
+    that the pill picked. Off, no row gets a key and no query runs. One query
+    for the page, and none when the page has no open run. The viewer already
+    sees each row and its pill. Display data only."""
+    if not limit_pause.limits_on():
+        return
+    runs = [str(hit.run_id) for hit in by_task.values()
+            if hit.run_status in AGENT_RUN_OPEN_STATUSES and getattr(hit, "run_id", None)]
+    marks = await limit_pause.paused_marks(db, runs)
+    for row in rows:
+        hit = by_task.get(str(row["id"]))
+        mark = marks.get(str(getattr(hit, "run_id", "")), (None, None))
+        row["paused_limit"], row["paused_resets_at"] = mark
 
 
 async def _attach_stranded(db: Any, rows: list[dict[str, Any]], by_task: dict[str, Any]) -> None:

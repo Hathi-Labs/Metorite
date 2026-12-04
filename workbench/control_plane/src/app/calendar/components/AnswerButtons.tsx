@@ -13,11 +13,13 @@ export function AnswerButtons({
   busy,
   error,
   onAnswer,
+  note = ANSWER_NOTE,
 }: {
   current: Answer | null;
   busy: boolean;
   error: string | null;
   onAnswer: (answer: Answer) => void;
+  note?: string;
 }) {
   return (
     <div className="flex flex-col gap-1.5">
@@ -35,7 +37,7 @@ export function AnswerButtons({
           </Button>
         ))}
       </div>
-      <p className="text-xs text-muted-foreground">{ANSWER_NOTE}</p>
+      <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{note}</p>
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}
