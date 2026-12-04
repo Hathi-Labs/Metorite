@@ -19,7 +19,11 @@ phase-4 rehearsal (the fixtures of ``test_mcp_registry_r8.py``):
 - the outbound path still gets the full URL: the MAF tool, the pinned client
   and the mock transport;
 - a save that sends back the masked URL keeps the full stored URL, and a save
-  of a new URL still replaces it.
+  of a new URL still replaces it;
+- a save of an old mask after the stored URL changed, of a changed mask, or of
+  a mask with no stored row, gets 409, and the row stays (review G6);
+- a short Zoho key of letters only (``abcdef``) is masked by the Zoho rule
+  alone, because ``key_like`` does not find it (review G5).
 
 Each key is made up. Run::
 
@@ -61,13 +65,23 @@ pytestmark = _DB_GATE
 
 REAL_CLIENT = httpx.AsyncClient
 
-#: Made-up keys. The Zoho one has letters only, so only the Zoho rule finds it.
+#: Made-up keys. ``key_like`` finds the long Zoho key, because it is long and
+#: holds digits. The short one has letters only, so only the Zoho rule finds it.
 ZOHO_KEY = "sentinelzohokeyint5154abcdefghij"
+SHORT_ZOHO_KEY = "abcdef"
+#: The short key as the path shows it. The text ``abcdef`` alone is also a
+#: part of ``ZOHO_KEY``, so the check reads the key in its place.
+SHORT_ZOHO_PLACE = f"/mcp/{SHORT_ZOHO_KEY}/"
 QUERY_KEY = "sentinel-query-key-5154-7e1d"
 USER_PASS = "sentineluser:sentinelpass5154"
 SENTINEL_WORD = "sentinel"
 ZOHO_URL = f"https://zoho-crm-data-operations-60065097786.zohomcp.in/mcp/{ZOHO_KEY}/message"
 ZOHO_MASKED = "https://zoho-crm-data-operations-60065097786.zohomcp.in/mcp/***/message"
+SHORT_ZOHO_URL = f"https://zoho-crm-short-1.zohomcp.in/mcp/{SHORT_ZOHO_KEY}/message"
+SHORT_ZOHO_MASKED = "https://zoho-crm-short-1.zohomcp.in/mcp/***/message"
+OTHER_ZOHO_URL = "https://zoho-crm-other-2.zohomcp.in/mcp/sentinelotherkeyxyz/message"
+OTHER_ZOHO_MASKED = "https://zoho-crm-other-2.zohomcp.in/mcp/***/message"
+MASKED_REFUSAL = "The address shows a hidden key. Paste the full address."
 QUERY_URL = f"https://mcp.example.com/mcp?api_key={QUERY_KEY}&region=eu"
 QUERY_MASKED = "https://mcp.example.com/mcp?api_key=***&region=eu"
 USER_URL = f"https://{USER_PASS}@mcp.example.com/mcp"
@@ -167,6 +181,7 @@ def _listed(body: list[dict[str, Any]], name: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("url", "masked", "key"), [
     (ZOHO_URL, ZOHO_MASKED, ZOHO_KEY),
+    (SHORT_ZOHO_URL, SHORT_ZOHO_MASKED, SHORT_ZOHO_PLACE),
     (QUERY_URL, QUERY_MASKED, QUERY_KEY),
 ])
 async def test_the_list_shows_no_key_and_the_run_gets_the_full_url(
@@ -273,6 +288,7 @@ async def test_an_httpx_call_to_the_stored_url_logs_no_key(ns, caplog) -> None:
 
 @pytest.mark.parametrize(("url", "masked"), [
     (ZOHO_URL, ZOHO_MASKED),
+    (SHORT_ZOHO_URL, SHORT_ZOHO_MASKED),
     (QUERY_URL, QUERY_MASKED),
 ])
 async def test_a_save_of_the_masked_url_keeps_the_stored_url(
@@ -296,3 +312,60 @@ async def test_a_save_of_the_masked_url_keeps_the_stored_url(
     # Not vacuous: a save of a new URL still replaces the stored one.
     assert (await _register(user, name, "https://new.example.com/mcp")).status_code == 201
     assert await _stored_url(ns.org_a, name) == "https://new.example.com/mcp"
+
+
+# ── A save of a stale or a changed mask (review G6) ─────────────────────────
+
+
+async def _refused(user: Any, name: str, url: str) -> None:
+    res = await _register(user, name, url)
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == MASKED_REFUSAL
+
+
+async def test_a_save_of_an_old_mask_after_the_url_changed_is_refused(ns, monkeypatch) -> None:
+    """The form holds the mask of the first URL. Another admin saves a new
+    URL. The form then sends its old mask. The mask is not the mask of the
+    stored URL, so the save gets 409, and the new URL stays."""
+    set_flag(monkeypatch, "*")
+    user = _user(ADMIN_A, ns.org_a)
+    name = _name("stale")
+    assert (await _register(user, name, ZOHO_URL)).status_code == 201
+    shown = _listed((await _call(user, "GET", "/integrations/mcp")).json(), name)["url"]
+    assert shown == ZOHO_MASKED
+    assert (await _register(user, name, OTHER_ZOHO_URL)).status_code == 201
+
+    await _refused(user, name, shown)
+    assert await _stored_url(ns.org_a, name) == OTHER_ZOHO_URL
+    # Not vacuous: the mask of the stored URL is still taken.
+    assert (await _register(user, name, OTHER_ZOHO_MASKED)).status_code == 201
+    assert await _stored_url(ns.org_a, name) == OTHER_ZOHO_URL
+
+
+@pytest.mark.parametrize(("url", "edited"), [
+    (ZOHO_URL, ZOHO_MASKED.replace("/message", "/sse")),
+    (SHORT_ZOHO_URL, SHORT_ZOHO_MASKED.replace("zoho-crm-short-1", "zoho-crm-short-9")),
+    (QUERY_URL, QUERY_MASKED.replace("region=eu", "region=us")),
+])
+async def test_a_save_of_a_changed_mask_is_refused(
+    ns, monkeypatch, url: str, edited: str,
+) -> None:
+    """A person changes another part of the shown mask. The save gets 409,
+    and the stored URL stays."""
+    set_flag(monkeypatch, "*")
+    user = _user(ADMIN_A, ns.org_a)
+    name = _name("edit")
+    assert (await _register(user, name, url)).status_code == 201
+    await _refused(user, name, edited)
+    assert await _stored_url(ns.org_a, name) == url
+
+
+async def test_a_mask_for_a_new_name_is_refused(ns, monkeypatch) -> None:
+    """No stored row, so no mask is the mask of the stored URL. No row is made."""
+    from gateway.connections import mcp
+
+    set_flag(monkeypatch, "*")
+    user = _user(ADMIN_A, ns.org_a)
+    name = _name("new")
+    await _refused(user, name, ZOHO_MASKED)
+    assert await mcp.get_one(ns.org_a, name) is None

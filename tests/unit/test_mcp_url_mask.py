@@ -21,6 +21,16 @@ Mutations that turn this file red (R7):
    the ``*_filter_*`` cases.
 6. A second copy of the key rule in ``_maf_mcp``:
    ``test_the_maf_scrub_reads_the_one_key_rule``.
+7. A filter that is not on each root handler, or that skips the exception
+   text: ``test_a_root_handler_masks_an_mcp_library_exception`` (review P2).
+8. A whole-URL argument that goes through the text rule, so a quote ends it:
+   ``test_a_whole_url_arg_with_a_quote_is_masked_whole`` (review P3).
+9. A secret word that matches inside a name, or a value masked by its
+   length: ``test_a_plain_query_value_is_unchanged`` (review G1).
+10. A Zoho rule that needs ``/mcp/`` first and a segment after the key:
+    ``test_the_zoho_rule_reads_each_mcp_segment`` (review G2).
+11. A ``holds_mask`` that misses a masked place:
+    ``test_holds_mask_finds_each_masked_place`` (review G6).
 """
 from __future__ import annotations
 
@@ -69,6 +79,35 @@ def test_the_zoho_projects_catalog_url_is_not_a_key() -> None:
     assert mask_server_url(url) == url
 
 
+@pytest.mark.parametrize(("url", "masked"), [
+    # The key is the last segment.
+    (f"https://a.zohomcp.in/mcp/{SHORT_ZOHO_KEY}", f"https://a.zohomcp.in/mcp/{MASK}"),
+    # ``mcp`` is not the first segment.
+    (f"https://a.zohomcp.in/v1/mcp/{SHORT_ZOHO_KEY}/message",
+     f"https://a.zohomcp.in/v1/mcp/{MASK}/message"),
+    # Any case, and a trailing dot on the host.
+    (f"https://A.ZohoMCP.IN./MCP/{SHORT_ZOHO_KEY}/message",
+     f"https://A.ZohoMCP.IN./MCP/{MASK}/message"),
+    # Empty segments do not count.
+    (f"https://a.zohomcp.in//mcp//{SHORT_ZOHO_KEY}//message",
+     f"https://a.zohomcp.in//mcp//{MASK}//message"),
+    # A key after an endpoint word: ``mcp`` after ``mcp`` is not a key.
+    (f"https://a.zohomcp.in/mcp/mcp/{SHORT_ZOHO_KEY}",
+     f"https://a.zohomcp.in/mcp/mcp/{MASK}"),
+    # An endpoint word after ``mcp`` is not a key.
+    ("https://a.zohomcp.in/mcp/message", "https://a.zohomcp.in/mcp/message"),
+    ("https://a.zohomcp.in/mcp/sse", "https://a.zohomcp.in/mcp/sse"),
+    ("https://a.zohomcp.in/mcp/stream", "https://a.zohomcp.in/mcp/stream"),
+    ("https://a.zohomcp.in/MCP/Message", "https://a.zohomcp.in/MCP/Message"),
+    ("https://a.zohomcp.in/mcp", "https://a.zohomcp.in/mcp"),
+    # Not a Zoho host: a short word after ``mcp`` stays.
+    (f"https://a.example.com/mcp/{SHORT_ZOHO_KEY}", f"https://a.example.com/mcp/{SHORT_ZOHO_KEY}"),
+])
+def test_the_zoho_rule_reads_each_mcp_segment(url: str, masked: str) -> None:
+    """Review G2: the segment after ANY ``mcp`` segment on a Zoho host."""
+    assert mask_server_url(url) == masked
+
+
 def test_a_key_like_path_segment_is_masked_on_any_host() -> None:
     url = "https://mcp.example.com/v1/abcd1234efgh/mcp"
     assert mask_server_url(url) == f"https://mcp.example.com/v1/{MASK}/mcp"
@@ -84,12 +123,64 @@ def test_a_query_key_is_masked() -> None:
     # A short value under a secret name is masked too.
     assert mask_server_url("https://mcp.example.com/mcp?token=abc") == (
         f"https://mcp.example.com/mcp?token={MASK}")
-    # A long value under any name is masked, as the MAF scrub holds it.
-    assert mask_server_url("https://mcp.example.com/mcp?x=abcdefghij") == (
+    # A key-like value under any name is masked.
+    assert mask_server_url("https://mcp.example.com/mcp?x=abcd1234") == (
         f"https://mcp.example.com/mcp?x={MASK}")
+    # A length alone does not mask a value (review G1). The MAF scrub keeps
+    # its own length rule: test_the_maf_scrub_keeps_its_length_rule.
+    assert mask_server_url("https://mcp.example.com/mcp?x=abcdefghij") == (
+        "https://mcp.example.com/mcp?x=abcdefghij")
     # A bare long part with no name is masked.
     assert mask_server_url(f"https://mcp.example.com/mcp?{QUERY_KEY}") == (
         f"https://mcp.example.com/mcp?{MASK}")
+
+
+@pytest.mark.parametrize("query", [
+    "version=2025-03-26",
+    "transport=streamable-http",
+    "design=x",
+    "author=jane",
+    "unicode=yes",
+    "monitor=on&region=eu",
+    "readonly=true",
+    "read_only=true",
+])
+def test_a_plain_query_value_is_unchanged(query: str) -> None:
+    """Review G1: a secret word inside a name does not count, and a length
+    alone does not mask a value."""
+    url = f"https://mcp.example.com/mcp?{query}"
+    assert mask_server_url(url) == url
+
+
+@pytest.mark.parametrize(("query", "masked"), [
+    ("api_key=abc12345", f"api_key={MASK}"),
+    ("x-api-key=shortk", f"x-api-key={MASK}"),
+    ("X-Api-Key=shortk", f"X-Api-Key={MASK}"),
+    ("apikey=abc", f"apikey={MASK}"),
+    ("access_token=abc", f"access_token={MASK}"),
+    ("accesstoken=abc", f"accesstoken={MASK}"),
+    ("client.secret=abc", f"client.secret={MASK}"),
+    ("clientsecret=abc", f"clientsecret={MASK}"),
+    ("password=pw", f"password={MASK}"),
+    ("pass=pw", f"pass={MASK}"),
+    ("auth=abc", f"auth={MASK}"),
+    ("Authorization=abc", f"Authorization={MASK}"),
+    ("sig=abc", f"sig={MASK}"),
+    ("signature=abc", f"signature={MASK}"),
+    ("credential=abc", f"credential={MASK}"),
+    ("credentials=abc", f"credentials={MASK}"),
+    ("session=abc", f"session={MASK}"),
+    ("session_id=abc", f"session_id={MASK}"),
+    ("code=abc", f"code={MASK}"),
+    ("key=abc", f"key={MASK}"),
+    ("tokens=abc", f"tokens={MASK}"),
+    ("x=abcd1234", f"x={MASK}"),
+    ("region=eu&api_key=abc", f"region=eu&api_key={MASK}"),
+])
+def test_a_secret_query_value_is_masked(query: str, masked: str) -> None:
+    """Review G1: each secret name, and each key-like value, is still masked."""
+    assert mask_server_url(f"https://mcp.example.com/mcp?{query}") == (
+        f"https://mcp.example.com/mcp?{masked}")
 
 
 def test_a_percent_encoded_query_key_is_masked() -> None:
@@ -107,6 +198,30 @@ def test_the_user_info_is_dropped() -> None:
 def test_a_fragment_key_is_masked() -> None:
     masked = mask_server_url(f"https://mcp.example.com/mcp#access_token={QUERY_KEY}")
     assert QUERY_KEY not in masked
+
+
+@pytest.mark.parametrize(("url", "held"), [
+    (f"https://a.zohomcp.in/mcp/{MASK}/message", True),
+    ("https://a.zohomcp.in/mcp/%2A%2A%2A/message", True),
+    (f"https://mcp.example.com/mcp?api_key={MASK}&region=eu", True),
+    (f"https://mcp.example.com/mcp?{MASK}", True),
+    (f"https://mcp.example.com/mcp#access_token={MASK}", True),
+    ("https://mcp.example.com/mcp", False),
+    ("https://mcp.example.com/mcp?q=a***b", False),
+    ("https://mcp.example.com/a***b/mcp", False),
+    ("", False),
+    (None, False),
+])
+def test_holds_mask_finds_each_masked_place(url: Any, held: bool) -> None:
+    """Review G6: the save refuses a URL that holds the mask in a masked place."""
+    assert url_mask.holds_mask(url) is held
+
+
+def test_holds_mask_is_true_for_each_mask_of_a_key() -> None:
+    for url in (f"https://a.zohomcp.in/mcp/{ZOHO_KEY}/message",
+                f"https://mcp.example.com/mcp?api_key={QUERY_KEY}",
+                f"https://mcp.example.com/mcp#access_token={QUERY_KEY}"):
+        assert url_mask.holds_mask(mask_server_url(url)) is True
 
 
 def test_the_mask_never_raises() -> None:
@@ -170,6 +285,20 @@ def test_the_maf_scrub_reads_the_one_key_rule() -> None:
     assert _maf_mcp._HELD_MIN == url_mask.HELD_MIN
 
 
+def test_the_maf_scrub_keeps_its_length_rule() -> None:
+    """Review G1: the display mask dropped the length rule, and the MAF error
+    scrub keeps it. A long query value under any name is still held."""
+    pytest.importorskip("agent_framework", reason="agent_framework not installed")
+    from orchestrator import _maf_mcp
+
+    class _Owner:
+        url = "https://mcp.example.com/mcp?x=abcdefghij&version=2025-03-26&y=short"
+
+    held = _maf_mcp._held_values(_Owner())
+    assert "abcdefghij" in held and "2025-03-26" in held
+    assert "short" not in held
+
+
 def test_the_maf_scrub_still_holds_a_zoho_path_key() -> None:
     """``_maf_mcp`` behaviour stays: a key-like path part is held."""
     pytest.importorskip("agent_framework", reason="agent_framework not installed")
@@ -207,6 +336,23 @@ def test_the_filter_masks_a_string_message() -> None:
     url_mask.ServerUrlMaskFilter().filter(record)
     message = record.getMessage()
     assert QUERY_KEY not in message and "fakepass" not in message
+
+
+QUOTE_KEY = "fakequotekeyabcdefgh"
+
+
+@pytest.mark.parametrize("arg", [
+    httpx.URL(f"https://h.example.com/mcp?x='&api_key={QUOTE_KEY}"),
+    f"https://h.example.com/mcp?x='&api_key={QUOTE_KEY}",
+    f"https://h.example.com/mcp?x=\"&api_key={QUOTE_KEY}",
+])
+def test_a_whole_url_arg_with_a_quote_is_masked_whole(arg: Any) -> None:
+    """Review P3: a quote inside a whole-URL argument does not end the URL."""
+    record = _httpx_record(arg)
+    assert url_mask.ServerUrlMaskFilter().filter(record) is True
+    message = record.getMessage()
+    assert QUOTE_KEY not in message
+    assert "api_key=***" in message
 
 
 def test_the_filter_never_raises() -> None:
@@ -268,3 +414,141 @@ async def test_a_real_httpx_call_logs_no_key_and_sends_the_full_url(caplog) -> N
     assert lines, "httpx logged no line, so this proves nothing"
     text = "\n".join(lines) + "\n".join(str(r.__dict__) for r in caplog.records)
     assert ZOHO_KEY not in text and QUERY_KEY not in text
+
+
+# ── The root handler filter (review P2) ─────────────────────────────────────
+
+
+def _drop_root_filters(kept: dict[int, list[logging.Filter]]) -> None:
+    """Take each root filter that a test added off each root handler, so no
+    other test (or pytest's own capture handler) keeps it."""
+    for handler in logging.getLogger().handlers:
+        before = kept.get(id(handler), [])
+        for f in list(handler.filters):
+            if getattr(f, "server_url_root_mask", False) and f not in before:
+                handler.removeFilter(f)
+
+
+@pytest.fixture
+def root_stream():
+    """A handler on the REAL root logger with a full formatter, and the
+    filters that ``install_url_mask_filter`` puts on it. It is removed after."""
+    import io
+
+    root = logging.getLogger()
+    kept = {id(h): list(h.filters) for h in root.handlers}
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setLevel(logging.DEBUG)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+    root.addHandler(handler)
+    level = root.level
+    root.setLevel(logging.DEBUG)
+    try:
+        url_mask.install_url_mask_filter()
+        yield handler, stream
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(level)
+        _drop_root_filters(kept)
+
+
+def _zoho_status_error() -> httpx.HTTPStatusError:
+    """The real error of httpx for a 404 of a made-up Zoho URL."""
+    url = f"https://a.zohomcp.in/mcp/{SHORT_ZOHO_KEY}/message"
+    response = httpx.Response(404, request=httpx.Request("POST", url))
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        return exc
+    raise AssertionError("httpx raised no error")
+
+
+def test_a_root_handler_masks_an_mcp_library_exception(root_stream) -> None:
+    """The ``mcp`` library logs ``Error in post_writer`` with the traceback of
+    an ``httpx.HTTPStatusError``. Its text names the full URL. The record goes
+    through a root handler, and the key is not in the output."""
+    _handler, stream = root_stream
+    error = _zoho_status_error()
+    assert f"/mcp/{SHORT_ZOHO_KEY}/" in str(error), "the error must name the URL"
+    log = logging.getLogger("mcp.client.streamable_http")
+    try:
+        raise error
+    except httpx.HTTPStatusError:
+        log.exception("Error in post_writer")
+    out = stream.getvalue()
+    assert "Error in post_writer" in out, "the filter must never drop the record"
+    assert "HTTPStatusError" in out, "the traceback must stay"
+    assert f"/mcp/{SHORT_ZOHO_KEY}/" not in out
+    assert "https://a.zohomcp.in/mcp/***/message" in out
+
+
+def test_a_root_handler_masks_a_debug_message_of_any_logger(root_stream) -> None:
+    """``Connecting to StreamableHTTP endpoint: {url}`` is an f-string at DEBUG,
+    and ``mcp.client.sse`` keeps the path of the URL."""
+    _handler, stream = root_stream
+    url = f"https://a.zohomcp.in/mcp/{SHORT_ZOHO_KEY}/message"
+    logging.getLogger("mcp.client.streamable_http").debug(
+        f"Connecting to StreamableHTTP endpoint: {url}")
+    logging.getLogger("mcp.client.sse").debug("Connecting to SSE endpoint: %s", url)
+    out = stream.getvalue()
+    assert out.count("https://a.zohomcp.in/mcp/***/message") == 2
+    assert f"/mcp/{SHORT_ZOHO_KEY}/" not in out
+
+
+def test_the_root_filter_is_on_each_root_handler_once(root_stream) -> None:
+    handler, _stream = root_stream
+    url_mask.install_url_mask_filter()
+    url_mask.install_url_mask_filter()
+    marks = [f for f in handler.filters if getattr(f, "server_url_root_mask", False)]
+    assert len(marks) == 1
+
+
+def test_the_root_filter_never_raises_and_never_drops(root_stream) -> None:
+    class _Bad:
+        def __str__(self) -> str:
+            raise RuntimeError("no text")
+
+    handler, stream = root_stream
+    (root_filter,) = [f for f in handler.filters if getattr(f, "server_url_root_mask", False)]
+    record = logging.LogRecord("x", logging.ERROR, "x.py", 1, "bad %s", (_Bad(),), None)
+    assert root_filter.filter(record) is True
+    record = logging.LogRecord("x", logging.ERROR, "x.py", 1, "%d", ("not a number",), None)
+    assert root_filter.filter(record) is True
+    record = logging.LogRecord("x", logging.ERROR, "x.py", 1, 12345, None, ("a", "b", "c"))
+    assert root_filter.filter(record) is True
+    logging.getLogger("x.clean").error("clean line with no url")
+    assert "clean line with no url" in stream.getvalue()
+
+
+def test_configure_logging_puts_the_root_filter_on_each_root_handler(monkeypatch) -> None:
+    import io
+
+    from acb_common import _log
+
+    root = logging.getLogger()
+    kept = {id(h): list(h.filters) for h in root.handlers}
+    handler = logging.StreamHandler(io.StringIO())
+    root.addHandler(handler)
+    monkeypatch.setattr(_log.logging, "basicConfig", lambda **_: None)
+    monkeypatch.setattr(_log.structlog, "configure", lambda **_: None)
+    monkeypatch.setattr(_log, "install_box_token_filter", lambda *_a, **_k: None)
+    try:
+        _log.configure_logging("INFO")
+        assert any(getattr(f, "server_url_root_mask", False) for f in handler.filters)
+    finally:
+        root.removeHandler(handler)
+        _drop_root_filters(kept)
+
+
+def test_the_import_of_outbound_guard_puts_no_root_filter() -> None:
+    """The root filter comes from configure_logging. The import of
+    outbound_guard puts the ``httpx`` filter only, so a capture handler of a
+    test stays as it was."""
+    source = (_ROOT / "apps" / "services" / "gateway" / "gateway"
+              / "outbound_guard.py").read_text(encoding="utf-8")
+    assert "install_url_mask_filter(root_handlers=False)" in source
+    root = logging.getLogger()
+    kept = {id(h): list(h.filters) for h in root.handlers}
+    url_mask.install_url_mask_filter(root_handlers=False)
+    assert {id(h): list(h.filters) for h in root.handlers} == kept

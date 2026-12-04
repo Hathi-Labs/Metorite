@@ -1760,7 +1760,8 @@ ERROR_RETRY_MAX = 3
 _ERROR_SCAN_MAX = 4_000
 #: The shortest value of a header part or a URL part that the redaction masks
 #: as it is. A shorter part is a word such as ``mcp`` or ``Bearer``. It is the
-#: value of ``acb_common.url_mask``, so the display mask agrees (task 5154).
+#: value of ``acb_common.url_mask``, so the key rule agrees (task 5154). The
+#: length rule on each query value is of this scrub only.
 _HELD_MIN = _SHARED_HELD_MIN
 #: The shortest password of a Basic header or of the URL's user info that the
 #: redaction masks. A password is a secret even when it is short.

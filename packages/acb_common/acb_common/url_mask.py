@@ -8,12 +8,16 @@ sees shows :func:`mask_server_url` of it.
 
 The rules, in order:
 
-1. **Zoho.** On a host ``*.zohomcp.<dc>``, the segment after ``/mcp/`` is the
-   key when another segment follows it. The mask hides it, whatever its shape.
+1. **Zoho.** On a host ``*.zohomcp.<dc>`` (any case, a trailing dot too), the
+   first segment after each ``mcp`` segment is the key, also when it is the
+   last segment. The mask hides it, whatever its shape. An endpoint word
+   (:data:`_ZOHO_ENDPOINT_WORDS`) after ``mcp`` is not a key, so the catalog
+   URL ``/mcp/message`` stays. Empty segments do not count.
 2. **Each path segment** that :func:`key_like` finds is masked.
-3. **Each query value** is masked when it has :data:`HELD_MIN` characters or
-   more (the rule of the MAF error scrub), or when its name holds a secret
-   word. A part with no ``=`` is a value with no name. The name stays.
+3. **Each query value** is masked when its name is a secret name
+   (:func:`_secret_name`), or when :func:`key_like` finds the value. A length
+   alone does not mask a value, so ``?version=2025-03-26`` stays. A part with
+   no ``=`` is a value with no name. The name stays.
 4. **The user info** (a user and a password) is dropped.
 5. **The fragment** follows the query rule.
 
@@ -22,23 +26,33 @@ A URL with no key comes out unchanged, so each catalog URL of
 :data:`MASK` only. The mask never raises.
 
 :func:`key_like` is the ONE rule of a key-like URL part. The MAF error scrub
-(``orchestrator._maf_mcp``) reads it, so the scrub and the display agree.
+(``orchestrator._maf_mcp``) reads it and :data:`HELD_MIN`. The scrub holds
+each query value of :data:`HELD_MIN` characters or more. That length rule is
+of the scrub only, and this display mask does not use it.
 
-:class:`ServerUrlMaskFilter` masks each URL of a record of the ``httpx``
-logger, because httpx logs each request URL at INFO.
-:func:`install_url_mask_filter` puts it there once. ``configure_logging`` and
-``gateway.outbound_guard`` (the client of each MCP call) call it. ``httpcore``
-logs only the host and the port, at DEBUG, so it needs no filter.
+:func:`holds_mask` finds :data:`MASK` in a place that the mask writes. A save
+refuses such a URL unless it is the mask of the stored URL
+(``gateway.connections.mcp.save``), so the mask is never stored as a URL.
+
+Two log filters. :class:`ServerUrlMaskFilter` sits on the ``httpx`` logger,
+because httpx logs each request URL at INFO. :class:`ServerUrlRootFilter`
+sits on each handler of the root logger. It masks the full message, the
+exception text and the stack text of each record that reaches the root, from
+any logger, such as the ``mcp`` library. :func:`install_url_mask_filter` puts
+them in place. ``configure_logging`` installs both, after its root handler
+exists. The import of ``gateway.outbound_guard`` installs the ``httpx`` one.
 
 The module imports the standard library only, so each service can import it.
-Fences: ``tests/unit/test_mcp_url_mask.py`` and
-``tests/unit/test_mcp_url_masked_r8.py`` (R8).
+Fences: ``tests/unit/test_mcp_url_mask.py``,
+``tests/unit/test_mcp_url_masked_r8.py`` (R8) and
+``tests/unit/test_mcp_url_reader_fence.py``.
 """
 from __future__ import annotations
 
 import logging
 import re
 from collections.abc import Mapping
+from itertools import pairwise
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -46,6 +60,8 @@ __all__ = [
     "HELD_MIN",
     "MASK",
     "ServerUrlMaskFilter",
+    "ServerUrlRootFilter",
+    "holds_mask",
     "install_url_mask_filter",
     "key_like",
     "mask_server_url",
@@ -54,18 +70,33 @@ __all__ = [
 
 #: The mask of a hidden URL part. The MAF error scrub uses the same mask.
 MASK = "***"
-#: The shortest URL part or query value that is held as a key. A shorter part
-#: is a word such as ``mcp`` or ``v1``.
+#: The shortest URL part that :func:`key_like` can find. A shorter part is a
+#: word such as ``mcp`` or ``v1``. The MAF error scrub reads it too.
 HELD_MIN = 8
-#: A word in the name of a query value that makes the value a secret.
-_SECRET_NAME_WORDS = ("key", "token", "secret", "pass", "auth", "sig", "credential",
-                      "session", "code")
+#: The secret words. A query name is secret when one of its parts (split on
+#: ``_``, ``-`` and ``.``) is one of them, or the plural of one.
+_SECRET_NAME_WORDS = frozenset({
+    "key", "apikey", "token", "secret", "password", "pass", "auth",
+    "authorization", "sig", "signature", "credential", "session", "code",
+})
+#: The whole names that are secret. ``api_key`` and ``access_token`` also
+#: match by their parts. The list keeps them, so a change of the split rule
+#: cannot drop them.
+_SECRET_NAMES = _SECRET_NAME_WORDS | {"api_key", "access_token"}
+#: A query name that ends with one of these is secret, such as ``xapikey``.
+_SECRET_NAME_ENDS = ("key", "token", "secret")
+_NAME_SPLIT = re.compile(r"[_.-]+")
 _ZOHO_HOST = re.compile(r"(?:^|\.)zohomcp\.[a-z]{2,}(?:\.[a-z]{2,})?$")
+#: A segment after ``mcp`` on a Zoho host that is an endpoint, not a key.
+_ZOHO_ENDPOINT_WORDS = frozenset({"message", "sse", "mcp", "stream"})
 _URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
+#: One whole URL with no white space. An argument of this shape goes to
+#: :func:`mask_server_url` whole, so a quote in it does not end it.
+_ONE_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 #: A mark of a sentence at the end of a URL in a text. It is not a part of it.
 _TRAILING_MARKS = ".,;:!?)]}"
 #: The text of a record when its mask fails. It holds no part of the record.
-_MASK_FAILED = "httpx log line hidden: the URL mask failed"
+_MASK_FAILED = "log line hidden: the URL mask failed"
 
 
 def key_like(part: str) -> bool:
@@ -76,8 +107,22 @@ def key_like(part: str) -> bool:
 
 
 def _secret_name(name: str) -> bool:
-    lowered = unquote(name).lower()
-    return any(word in lowered for word in _SECRET_NAME_WORDS)
+    """True for a query name that names a secret (rule 3).
+
+    The whole name, a part of it split on ``_``, ``-`` and ``.``, or the
+    plural of a part, is a secret word. A name that ends with ``key``,
+    ``token`` or ``secret`` is secret too. A word inside a part does not
+    count, so ``design``, ``author`` and ``unicode`` are not secret."""
+    lowered = unquote(name).strip().lower()
+    if not lowered:
+        return False
+    if lowered in _SECRET_NAMES or lowered.endswith(_SECRET_NAME_ENDS):
+        return True
+    for part in _NAME_SPLIT.split(lowered):
+        if part in _SECRET_NAME_WORDS or (
+                part.endswith("s") and part[:-1] in _SECRET_NAME_WORDS):
+            return True
+    return False
 
 
 def _masked_pairs(text: str) -> str:
@@ -87,19 +132,35 @@ def _masked_pairs(text: str) -> str:
         name, sep, value = piece.partition("=")
         if not sep:
             name, value = "", piece
-        if value and (len(unquote(value)) >= HELD_MIN or _secret_name(name)):
+        if value and (_secret_name(name) or key_like(unquote(value))):
             value = MASK
         parts.append(f"{name}={value}" if sep else value)
     return "&".join(parts)
 
 
+def _zoho_key_at(segments: list[str]) -> set[int]:
+    """The places of the Zoho key segments (rule 1). Empty segments do not count."""
+    real = [i for i, seg in enumerate(segments) if seg]
+    found: set[int] = set()
+    for here, nxt in pairwise(real):
+        if unquote(segments[here]).lower() != "mcp":
+            continue
+        if unquote(segments[nxt]).lower() not in _ZOHO_ENDPOINT_WORDS:
+            found.add(nxt)
+    return found
+
+
 def _masked_path(path: str, *, zoho: bool) -> str:
     segments = path.split("/")
     out = [MASK if seg and key_like(unquote(seg)) else seg for seg in segments]
-    # Rule 1: ``/mcp/<key>/<more>`` on a Zoho host.
-    if zoho and len(segments) >= 4 and segments[1] == "mcp" and segments[2]:
-        out[2] = MASK
+    if zoho:
+        for i in _zoho_key_at(segments):
+            out[i] = MASK
     return "/".join(out)
+
+
+def _zoho_host(host: str) -> bool:
+    return bool(_ZOHO_HOST.search(host.lower().rstrip(".")))
 
 
 def mask_server_url(url: Any) -> str:
@@ -111,9 +172,8 @@ def mask_server_url(url: Any) -> str:
         if not text:
             return ""
         parts = urlsplit(text)
-        host = (parts.hostname or "").lower()
         netloc = parts.netloc.rpartition("@")[2]
-        path = _masked_path(parts.path, zoho=bool(_ZOHO_HOST.search(host)))
+        path = _masked_path(parts.path, zoho=_zoho_host(parts.hostname or ""))
         query = _masked_pairs(parts.query) if parts.query else parts.query
         fragment = _masked_pairs(parts.fragment) if parts.fragment else parts.fragment
         if (netloc, path, query, fragment) == (
@@ -124,8 +184,37 @@ def mask_server_url(url: Any) -> str:
         return MASK
 
 
+def _pairs_hold_mask(text: str) -> bool:
+    for piece in text.split("&"):
+        value = piece.partition("=")[2] if "=" in piece else piece
+        if unquote(value) == MASK:
+            return True
+    return False
+
+
+def holds_mask(url: Any) -> bool:
+    """True when *url* holds :data:`MASK` in a place that the mask writes.
+
+    The places are a path segment, a query value and a fragment value. A
+    URL that does not parse is true when its text holds :data:`MASK`, so a
+    check of it fails closed. It never raises."""
+    try:
+        text = url if isinstance(url, str) else str(url or "")
+        if MASK not in unquote(text):
+            return False
+        parts = urlsplit(text)
+        return (any(unquote(seg) == MASK for seg in parts.path.split("/"))
+                or _pairs_hold_mask(parts.query) or _pairs_hold_mask(parts.fragment))
+    except Exception:  # fail closed
+        return True
+
+
 def mask_urls_in_text(text: str) -> str:
-    """*text* with each URL in it masked by :func:`mask_server_url`."""
+    """*text* with each URL in it masked by :func:`mask_server_url`.
+
+    A URL in free text ends at a white space, a quote or an angle mark, so
+    a URL that holds a quote is cut there. An argument of a record that is
+    one whole URL does not go through this (:func:`_masked_arg`)."""
     if "://" not in text:
         return text
     return _URL_IN_TEXT.sub(_masked_match, text)
@@ -139,31 +228,41 @@ def _masked_match(match: re.Match[str]) -> str:
 
 
 def _masked_arg(value: Any) -> Any:
-    """One argument of a log record, masked. A number stays a number."""
+    """One argument of a log record, masked. A number stays a number.
+
+    An argument that is one whole URL, such as an ``httpx.URL``, goes whole
+    to :func:`mask_server_url`. A quote in it does not end it. Other text
+    goes through :func:`mask_urls_in_text`."""
     if value is None or isinstance(value, bool | int | float | bytes | bytearray):
         return value
     text = value if isinstance(value, str) else str(value)
     if "://" not in text:
         return value
+    if _ONE_URL.fullmatch(text):
+        return mask_server_url(text)
     return mask_urls_in_text(text)
 
 
-class ServerUrlMaskFilter(logging.Filter):
-    """A stdlib filter: mask each URL in a record (task 5154).
+def _mask_record_args(record: logging.LogRecord) -> None:
+    if isinstance(record.args, tuple):
+        record.args = tuple(_masked_arg(a) for a in record.args)
+    elif isinstance(record.args, Mapping):
+        record.args = {k: _masked_arg(v) for k, v in record.args.items()}
 
-    It masks the message and each argument. It never raises. When a mask
-    fails, the record keeps a fixed text and no argument, so no part of the
-    URL leaves."""
+
+class ServerUrlMaskFilter(logging.Filter):
+    """A stdlib filter on the ``httpx`` logger: mask each URL in a record.
+
+    It masks the message and each argument. It never raises, and it never
+    drops a record. When a mask fails, the record keeps a fixed text and no
+    argument, so no part of the URL leaves."""
 
     server_url_mask = True  # keeps a second install from adding a second filter
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             try:
-                if isinstance(record.args, tuple):
-                    record.args = tuple(_masked_arg(a) for a in record.args)
-                elif isinstance(record.args, Mapping):
-                    record.args = {k: _masked_arg(v) for k, v in record.args.items()}
+                _mask_record_args(record)
                 if isinstance(record.msg, str):
                     record.msg = mask_urls_in_text(record.msg)
             except Exception:
@@ -173,11 +272,63 @@ class ServerUrlMaskFilter(logging.Filter):
         return True
 
 
-def install_url_mask_filter() -> None:
-    """Put one :class:`ServerUrlMaskFilter` on the ``httpx`` logger. Idempotent.
+class ServerUrlRootFilter(logging.Filter):
+    """A stdlib filter on each root handler: mask each URL of each record.
 
-    A logger filter reads each record that the logger itself makes. httpx
-    makes its request line on the logger ``httpx``."""
+    It masks each argument first, so a whole-URL argument keeps its quote
+    rule. Then it masks the full message, the exception text and the stack
+    text. It reads every record that reaches the handler, from any logger,
+    so the cover does not hang on a logger name. A record with no ``://``
+    stays as it is. It never raises, and it never drops a record."""
+
+    server_url_root_mask = True  # keeps a second install from adding a second filter
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            try:
+                self._mask(record)
+            except Exception:
+                record.msg, record.args = _MASK_FAILED, None
+                record.exc_info, record.exc_text, record.stack_info = None, None, None
+        except Exception:  # the filter never raises
+            pass
+        return True
+
+    @staticmethod
+    def _mask(record: logging.LogRecord) -> None:
+        _mask_record_args(record)
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = str(record.msg)
+        if "://" in message:
+            masked = mask_urls_in_text(message)
+            if masked != message:
+                record.msg, record.args = masked, None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text and "://" in record.exc_text:
+            record.exc_text = mask_urls_in_text(record.exc_text)
+        if record.stack_info and "://" in record.stack_info:
+            record.stack_info = mask_urls_in_text(record.stack_info)
+
+
+def install_url_mask_filter(
+    logger: logging.Logger | None = None, *, root_handlers: bool = True,
+) -> None:
+    """Put the URL mask filters in place. Idempotent.
+
+    One :class:`ServerUrlMaskFilter` goes on the ``httpx`` logger. With
+    *root_handlers*, one :class:`ServerUrlRootFilter` goes on each handler of
+    *logger* (the default is the root logger), as ``install_box_token_filter``
+    does. ``configure_logging`` asks for both. A handler added later does not
+    get the filter, so call it again after you add one."""
     target = logging.getLogger("httpx")
     if not any(getattr(f, "server_url_mask", False) for f in target.filters):
         target.addFilter(ServerUrlMaskFilter())
+    if not root_handlers:
+        return
+    root = logger or logging.getLogger()
+    for handler in root.handlers:
+        if not any(getattr(f, "server_url_root_mask", False) for f in handler.filters):
+            handler.addFilter(ServerUrlRootFilter())

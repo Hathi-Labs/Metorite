@@ -2533,6 +2533,15 @@ async def register_mcp_server(
             detail="A local connector uses this name, and a local connector has no URL. "
                    "Use a different name, or remove the connector first.",
         ) from None
+    except mcp_registry.MaskedUrlRefused:
+        # Task 5154 (G6): the URL holds the display mask, and it is not the
+        # mask of the stored URL. The mask is never stored as a URL, so the
+        # row stays as it was.
+        _log.info("mcp.register_masked_url", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The address shows a hidden key. Paste the full address.",
+        ) from None
     except mcp_registry.OAuthUrlChange:
         # WS-54 IN-8a (review of #931): the token of an OAuth server is for
         # its URL. A new URL is another server, so the admin disconnects it
