@@ -2007,13 +2007,19 @@ async def _doomed(headers: dict[str, str], scope: str, item: str) -> _Doomed:
     if scope == "summaries":
         n = len(rows)
         many = "more than 50" if more else str(n)
+        # The card shows five example lines. The title holds the count of all.
+        sample: list[str] = []
+        for r in rows:
+            if len(sample) == 5:
+                break
+            sample.append(_summary_line(r))
         return _Doomed(f"Delete these {many} chat summaries?" if n != 1
                        else "Delete this 1 chat summary?",
                        f"It deletes {many} chat {'summary' if n == 1 else 'summaries'}. "
                        "A new summary can come after a new message.",
                        n + (1 if more else 0),
                        f"Deleted {many} chat {'summary' if n == 1 else 'summaries'}.",
-                       tuple(_summary_line(r) for r in rows[:5]),
+                       tuple(sample),
                        (*_ids_of(rows), f"more:{more}"))
     one = next((r for r in rows if str(r.get("id") or "") == item), None)
     return _Doomed("Delete this 1 chat summary?",
