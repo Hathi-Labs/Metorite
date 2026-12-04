@@ -247,7 +247,7 @@ EXEMPT_KINDS: dict[str, str] = {
     "file-upload": "The bytes of a file come from the member's device, through a file picker or "
                    "the chat paperclip. A model cannot hold the bytes of a file.",
     # PAR-13b (task 4948): the owner added this kind (ruling 2, answer 144a6c64 on task 4920).
-    "member-only": "Only the member does this act, in Metorite, and never an agent. It sets the "
+    "member-only": "Only the member does this act, in the app, and never an agent. It sets the "
                    "agent's own access or makes a credential.",
 }
 
@@ -1083,7 +1083,7 @@ EXEMPT: dict[str, tuple[str, str]] = {
     # WhatsApp stays under the D115 freeze, so only the label of the row changes.
     "POST /api/me/whatsapp-link/code": (
         "member-only",
-        "The link code of the phone is a credential. Only the member makes it, in Metorite, "
+        "The link code of the phone is a credential. Only the member makes it, in the app, "
         "and never an agent.",
     ),
     "GET /api/whatsapp/calls/{}/recording": (
@@ -1337,7 +1337,7 @@ EXEMPT: dict[str, tuple[str, str]] = {
     # PAR-13b (task 4948, ruling 2 of the owner answer 144a6c64 on task 4920).
     "PUT /api/auth/me/agent-access": (
         "member-only",
-        "Only the member sets the agent-access switch, in Metorite, and never an agent "
+        "Only the member sets the agent-access switch, in the app, and never an agent "
         "(external_agent_access.md EA-6h). A model must never change its own access.",
     ),
     # ── Admin, members and billing ──
