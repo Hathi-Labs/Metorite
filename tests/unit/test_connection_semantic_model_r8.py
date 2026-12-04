@@ -56,13 +56,13 @@ and the foreign key check skips RLS). A drop of only one of the two keeps
 case 4 green, because each one guards the other. Swap the two steps of
 ``approve`` (case 7, the index trips). Count the compact JSON in
 ``body_bytes`` (case 10: the CHECK of the migration trips, not ``too_big``).
+Remove the savepoint of ``_tool_injection._mcp_models`` (case 16: the failed
+statement aborts the transaction, so the third read fails too).
 
 Not a fence here: a drop of the policy or of ``FORCE`` in the migration. The
 template of this suite applies ``generated/04``, which makes the policy and
 forces RLS again, and the app role does not own the table. The fence of both is
 ``test_semantic_shape_only.py::test_the_migration_holds_the_shape_of_section_10_4``.
-Remove the savepoint of ``_tool_injection._mcp_models`` (case 16: the
-failed statement aborts the transaction, so the third read fails too).
 Case 2 (two concurrent drafts) shows that the lock orders the writers. A drop
 of the lock does not turn it red on each run, because the race window is
 short.
