@@ -894,7 +894,8 @@ def _write_plan(model: ShellPrefs) -> tuple[dict[str, Any], str, tuple[str, ...]
         if "open_on" in named:
             prefs["openOn"] = model.open_on
             # A map merges entry by entry. A null clears every choice.
-            if model.open_on is not None:
+            # With a mark beside it, the ``stamp`` keeps "first write wins".
+            if named == {"open_on"} and model.open_on is not None:
                 return prefs, "stamp-open-on", ()
         return prefs, "stamp", ()
     prefs = model.model_dump(by_alias=True)

@@ -3378,3 +3378,98 @@ def test_r8_f10b2a_an_update_body_with_no_data_runs_the_set_action(dworld) -> No
     assert closed[1]["record"]["data"]["status"] == "done"
     assert _data_of(w, w.rec) == {**_DATA, **_CLOSE}
     assert plain[0] == 422 and plain[1][0]["code"] == "bad_input", plain
+
+
+# ── STU-E3-2a: a record form submit emits one form event after the commit ──
+#
+# ae. With ``STUDIO_PRESS_ORGS`` open, a v2 proof that binds the form view
+#     ``new_visit`` commits one record, and then the door emits ONE
+#     ``studio.form.submitted``. At the emit the record is already visible to
+#     another connection, so the emit comes after the commit.
+# af. A form write whose audit row fails rolls back, and the door emits no
+#     event.
+
+_FORM_VIEW = {"id": "new_visit", "block": "form", "object": "visit",
+              "fields": ["site", "status", "notes"], "submit": "add"}
+
+
+def _form_headers(pid: str, action: str, view: str) -> dict[str, str]:
+    where = f"/studio/apps/{pid}/actions/{action}"
+    return {direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, ANA, "POST", where, view=view),
+            direct_proof.VIEW_HEADER: view}
+
+
+@pytest.fixture
+def fworld(dworld, monkeypatch):
+    """A package of Ana with one form view and its object, and a spy on the
+    one emit path of the form event."""
+    w = dworld
+    monkeypatch.setattr(get_settings(), "studio_press_orgs", "*")
+    with w.p.admin_engine.connect() as c:
+        slug = c.execute(text("SELECT slug FROM apps WHERE id = CAST(:p AS uuid)"),
+                         {"p": w.pkg}).scalar_one()
+    manifest = {**_manifest(slug.rsplit("-", 1)[0], w.wf_a, w.wf_b), "views": [_FORM_VIEW]}
+
+    async def setup() -> None:
+        w.fpkg = await _package(w.a, ANA, manifest)
+        w.fobj, _ = await _object_with_record(w.a, w.fpkg)
+
+    _run(w, setup)
+    w.emitted = []
+
+    async def _spy(payload: dict[str, Any]) -> bool:
+        rid = payload.get("record_id")
+        w.emitted.append((payload, rid is not None and _record_row(w, rid) is not None))
+        return True
+
+    monkeypatch.setattr(invoke, "emit_form_event", _spy)
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM app_audit WHERE app_id = CAST(:p AS uuid)"), {"p": w.fpkg})
+        c.execute(text("DELETE FROM studio_objects WHERE package_id = CAST(:p AS uuid)"),
+                  {"p": w.fpkg})
+        c.execute(text("DELETE FROM apps WHERE id = CAST(:p AS uuid)"), {"p": w.fpkg})
+
+
+def test_r8_a_record_form_submit_commits_one_record_then_emits_one_form_event(fworld) -> None:
+    w = fworld
+    before = _record_count(w, w.fobj)
+    status, got = _run(w, lambda: _dcall(w.a, ANA, w.fpkg, "add", {"data": _DATA},
+                                         headers=_form_headers(w.fpkg, "add", "new_visit")))
+    assert status == 200, got
+    rid = got["record"]["id"]
+    assert _record_count(w, w.fobj) == before + 1
+    ((payload, committed),) = w.emitted
+    assert committed, "the form event went out before the record was committed"
+    assert payload == {"package_id": w.fpkg, "view": "new_visit", "action": "add",
+                       "actor": ANA, "record_id": rid}
+    assert [r[3]["outcome"] for r in _audits(w, w.fpkg)] == ["ran"]
+
+
+def test_r8_a_form_write_that_rolls_back_emits_no_event(fworld, monkeypatch) -> None:
+    w = fworld
+    count = _record_count(w, w.fobj)
+    monkeypatch.setattr(apps_common, "_APP_AUDIT_SQL",
+                        "INSERT INTO app_audit (no_such_column) VALUES (1)")
+
+    async def go() -> None:
+        with pytest.raises(Exception) as err:
+            await _dcall(w.a, ANA, w.fpkg, "add", {"data": {**_DATA, "site": "Rolled back"}},
+                         headers=_form_headers(w.fpkg, "add", "new_visit"))
+        assert not isinstance(err.value, HTTPException)
+
+    _run(w, go)
+    assert _record_count(w, w.fobj) == count
+    assert w.emitted == []
+
+
+def test_r8_a_form_body_off_the_view_is_422_and_writes_nothing(fworld) -> None:
+    w = fworld
+    count = _record_count(w, w.fobj)
+    status, (detail, _) = _run(w, lambda: _dcall(
+        w.a, ANA, w.fpkg, "add", {"data": {**_DATA, "fee": 5}},
+        headers=_form_headers(w.fpkg, "add", "new_visit")))
+    assert (status, detail["code"]) == (422, "view_mismatch")
+    assert _record_count(w, w.fobj) == count and w.emitted == []
+    assert [(r[3]["outcome"], r[3]["reason"]) for r in _audits(w, w.fpkg)] == [
+        ("refused", "view_mismatch")]

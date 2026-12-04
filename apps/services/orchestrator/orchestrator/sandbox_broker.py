@@ -70,6 +70,18 @@ the command it copies ``/workspace`` back out, as a tar on the stdout of
 ``docker exec``, and writes each changed file through the safe opener. Only
 the ``code_task`` target runs there. Outside dev (``acb_env``) the remote
 backend refuses ``runc``.
+
+**The broker socket (BH-3a, ``box_hardening.md`` §5 BH-3).** When the setting
+``sandbox_broker_socket`` names a path, this process is a CLIENT of the broker
+unit. Module :func:`run_compute` then sends its request through
+``orchestrator.sandbox_broker_client``, and :func:`start_sandbox_broker` does
+not sweep. ``acquire``, ``acquire_tool`` and ``grant_egress`` raise
+:class:`SandboxUnavailable`, and ``covers`` is False. So this process starts no
+container and removes none. The one-org lock of ``docker-remote`` and the
+sweep live in one process, the server's. The empty value (the default) keeps
+the in-process path. The server module ``orchestrator.sandbox_broker_server``
+marks its own broker with :meth:`SandboxBroker.serve_socket`. Fence:
+``tests/unit/test_sandbox_broker_socket.py``.
 """
 from __future__ import annotations
 
@@ -1011,6 +1023,60 @@ def read_tool_binding() -> RunBinding:
     binding = replace(read_run_binding(), agent=USER_TOOL_AGENT)
     _require_thread_slug(binding)
     return binding
+
+
+#: BH-3a: the org of a broker-socket request. An org id is a UUID, so this
+#: refuses no real org, and it refuses ``*``, a space and a control byte.
+_SOCKET_ORG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+#: BH-3a: the longest thread id and member that a socket request may carry.
+_SOCKET_THREAD_MAX = 512
+_SOCKET_MEMBER_MAX = 320
+#: BH-3a: a compute container mounts nothing, so a socket binding names no
+#: working dir. This path is never read, written or mounted.
+_NO_WORKSPACE = Path(os.devnull)
+
+
+def compute_binding_for(org: object, member: object, thread: object) -> RunBinding:
+    """A ``compute`` binding from the keys of a broker-socket request (BH-3a).
+
+    The server process has no run binding. The gateway read the org, the
+    member and the thread from ITS run binding (R5), and the server checks
+    each value here. It never calls :func:`_mount_source_for`, because a
+    compute container mounts nothing. Raises :class:`SandboxRefused`.
+    """
+    if not isinstance(org, str) or not _SOCKET_ORG.fullmatch(org):
+        raise SandboxRefused("A compute run needs one valid organization.")
+    if (
+        not isinstance(thread, str) or not thread or len(thread) > _SOCKET_THREAD_MAX
+        or not thread.isprintable()
+    ):
+        raise SandboxRefused("A compute run needs one valid thread.")
+    if (
+        not isinstance(member, str) or len(member) > _SOCKET_MEMBER_MAX
+        or not member.isprintable()
+    ):
+        raise SandboxRefused("The member of this compute run is not valid.")
+    return RunBinding(
+        org=org, agent=COMPUTE_AGENT, thread=thread, instance="",
+        workspace=_NO_WORKSPACE, member=member,
+    )
+
+
+def broker_socket_path(settings: Any | None = None) -> str:
+    """The socket of the broker unit, or ``""`` for the in-process path (BH-3a).
+
+    A value makes this process a client of the broker unit. It reads the
+    setting on each call. Only the gateway side asks this. The server marks its
+    own broker with :meth:`SandboxBroker.serve_socket`, so the server never
+    becomes a client of itself.
+    """
+    source = settings if settings is not None else get_settings()
+    return str(getattr(source, "sandbox_broker_socket", "") or "").strip()
+
+
+SOCKET_MODE_UNAVAILABLE = (
+    "The sandbox runs in the broker unit, and this process starts no container."
+)
 
 
 def compute_enabled(org: str | None) -> bool:
@@ -3170,12 +3236,32 @@ class SandboxBroker:
         #: and the clock time until which the reaper looks for that container.
         #: An empty lookup keeps such an entry until then.
         self._late_starts: dict[str, float] = {}
+        #: BH-3a: True in the broker unit, the server of the broker socket.
+        #: There the socket setting never makes this broker a client.
+        self._serves = False
 
     # ── settings and state ──────────────────────────────────────────────────
 
     @staticmethod
     def _settings() -> Any:
         return get_settings()
+
+    def serve_socket(self) -> None:
+        """Mark this broker as the one of the broker unit (BH-3a).
+
+        Only ``orchestrator.sandbox_broker_server`` calls it. The broker then
+        runs its containers in this process, whatever ``sandbox_broker_socket``
+        holds, because this process IS the end of that socket.
+        """
+        self._serves = True
+
+    def _client_mode(self) -> bool:
+        """True when the broker unit runs the sandbox, and this process may not (BH-3a)."""
+        return not self._serves and bool(broker_socket_path(self._settings()))
+
+    def _refuse_in_client_mode(self) -> None:
+        if self._client_mode():
+            raise SandboxUnavailable(SOCKET_MODE_UNAVAILABLE)
 
     def state_dir(self) -> Path:
         """The broker's own dir. It must lie outside every mount root."""
@@ -3393,6 +3479,9 @@ class SandboxBroker:
         """
         if not agent or not org or org == "*":
             return False
+        if self._client_mode():
+            # BH-3a: the broker unit has no projects verb yet (BH-3b).
+            return False
         if target_for_agent(agent) != PROJECTS_TARGET:
             return False
         if not maf_coding_scope_allows(PROJECTS_TARGET, org):
@@ -3587,7 +3676,10 @@ class SandboxBroker:
         Cancel-safe (review P1-b): an error or a cancel at any step after the
         claim unregisters the new handle, or gives back the lease of a reused
         one. No handle stays ``starting`` and no slot of a cap stays taken.
+
+        BH-3a: in client mode it raises :class:`SandboxUnavailable` first.
         """
+        self._refuse_in_client_mode()
         binding = read_run_binding()
         if binding.target == COMPUTE_TARGET:
             raise SandboxRefused("The compute target starts only through run_compute.")
@@ -3920,7 +4012,10 @@ class SandboxBroker:
         SBX-15b1 (§12.10 D6, D7): outside dev it refuses unless the backend is
         ``docker-remote`` under ``runsc``. On that backend the reuse and the
         claim compare ``remote``, so an idle remote container is reused.
+
+        BH-3a: in client mode it raises :class:`SandboxUnavailable` first.
         """
+        self._refuse_in_client_mode()
         binding = read_tool_binding()
         if not tools_enabled(binding.org):
             raise SandboxRefused(
@@ -5006,7 +5101,10 @@ class SandboxBroker:
         SBX-15b2 (§12.10 D3): on ``docker-remote`` only a ``tools`` handle
         gets a grant. The broker pushes the grants file into the remote proxy,
         and a failed push raises, so no grant opens.
+
+        BH-3a: in client mode it raises :class:`SandboxUnavailable` first.
         """
+        self._refuse_in_client_mode()
         settings = self._settings()
         if not egress_enabled(settings):
             raise SandboxRefused(EGRESS_OFF)
@@ -5535,6 +5633,21 @@ class SandboxBroker:
         the host.
         """
         binding = read_compute_binding()
+        return await self.run_compute_bound(binding, files, timeout_s=timeout_s)
+
+    async def run_compute_bound(
+        self, binding: RunBinding, files: dict[str, bytes], *, timeout_s: int,
+    ) -> ComputeResult:
+        """:meth:`run_compute` for a *binding* that the caller built (BH-3a).
+
+        The in-process path passes :func:`read_compute_binding`. The broker
+        server passes :func:`compute_binding_for`, from the keys that the
+        gateway sent. It refuses a binding that is not ``compute``, and in
+        client mode it raises :class:`SandboxUnavailable` before any check.
+        """
+        self._refuse_in_client_mode()
+        if binding.target != COMPUTE_TARGET:
+            raise SandboxRefused("Only a compute binding runs here.")
         tar_in = build_compute_tar(files)
         if not compute_enabled(binding.org):
             raise SandboxRefused("Compute is not enabled for this organization.")
@@ -5840,6 +5953,17 @@ async def run_compute(files: dict[str, bytes], *, timeout_s: int) -> ComputeResu
     Input names are ``main.py`` or ``inputs/tr_<8 hex>.txt``. The tenant comes
     from the run binding only. See :meth:`SandboxBroker.run_compute`.
     """
+    path = broker_socket_path()
+    if path:
+        # BH-3a: the broker unit runs it. A broker that does not answer gives
+        # SandboxUnavailable, and this process never falls back to its own.
+        from orchestrator import sandbox_broker_client
+
+        binding = read_compute_binding()
+        return await sandbox_broker_client.run_compute(
+            path, org=binding.org, member=binding.member, thread=binding.thread,
+            files=files, timeout_s=timeout_s,
+        )
     return await get_broker().run_compute(files, timeout_s=timeout_s)
 
 
@@ -5902,7 +6026,15 @@ async def end_sandbox_run() -> bool:
 
 
 def start_sandbox_broker() -> None:
-    """The gateway lifespan calls this at every startup (§7.1 rule 13)."""
+    """The gateway lifespan calls this at every startup (§7.1 rule 13).
+
+    BH-3a: in client mode the broker unit owns the containers and the sweep.
+    A sweep here would remove the containers of the broker unit, so this
+    process does not sweep.
+    """
+    if broker_socket_path():
+        _log.info("sandbox_broker.startup_skipped_client_mode")
+        return
     get_broker().start()
 
 

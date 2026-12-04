@@ -285,6 +285,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the pairing of a program on a customer's machine. It opens a credential
     # path for the org, so only the owner writes it.
     "LINK_CONNECTOR_ORGS",
+    # WS-LNK LNK-5: LINK_DOWNLOAD_ON opens the public download of the program
+    # on the agent edge, and CONNECTOR_DIST_DIR names the folder that holds the
+    # files. A wrong folder serves files to the public, so only the owner
+    # writes them.
+    "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
     # crm_conversational.md CRM-M10, STU-O1 (task 1506): the orgs whose public
     # doors answer with no sign-in. It opens a surface to the internet for the
     # org, so only the owner writes it.

@@ -11,7 +11,7 @@
 // Pure functions only. `connectorApi.ts` sends the requests, and
 // `components/ConnectorPairModal.tsx` draws the screens.
 
-import { productName } from "@/lib/brand";
+import { brand, productName, type Brand } from "@/lib/brand";
 
 import { CONNECTOR_NOTICE_VERSION } from "./connectorNotice";
 import type { Connection } from "./connections";
@@ -267,6 +267,20 @@ export function accessStateOf(status: number): AccessState | null {
 /** `LINK_CONNECTOR_ORGS` holds the org: the boolean of the connections read. */
 export function linkFlagOf(body: unknown): boolean {
   return (body as { link_connectors?: unknown } | null)?.link_connectors === true;
+}
+
+/** LNK-5: `LINK_DOWNLOAD_ON` is on: the boolean of the connections read. */
+export function linkDownloadOf(body: unknown): boolean {
+  return (body as { link_download?: unknown } | null)?.link_download === true;
+}
+
+/**
+ * LNK-5: the address of the installer, on the public host of the link door
+ * (LNK-Q4). The host comes from the brand layer. A brand with no such host
+ * gives `null`, and the dialog draws no button.
+ */
+export function downloadUrl(b: Brand = brand()): string | null {
+  return b.mcp_host ? `https://${b.mcp_host}/connectors/download/installer` : null;
 }
 
 /**

@@ -165,6 +165,7 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
     } else if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
       warn(`${at}.object`, `The ${id || "view"} view has no object or source, so it shows nothing yet.`);
     }
+    checkCard(at, id, block, v, objects, err);
   });
 
   if (objects.length === 0) warn("$.objects", "The app holds no object yet. Ask Mira what it should track.");
@@ -249,6 +250,45 @@ function checkRecordPdf(
   if (!actions.some((a) => text(a.uses) === `object:${name}.render`)) {
     err(at, `The ${id || "PDF"} view needs an action that uses object:${name}.render.`);
   }
+}
+
+/**
+ * STU-LOOK-2c. `emphasis: "card"` sits on a table view. `cover` sits with it and names a file field of
+ * the view's object. These are the problems of `_check_card` in `studio_manifest.py`, at the same paths.
+ * An object that the app does not have gets its own problem, so this check skips it.
+ */
+function checkCard(
+  at: string,
+  id: string,
+  block: string,
+  v: Record<string, unknown>,
+  objects: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  if (v.emphasis !== undefined && v.emphasis !== null && v.emphasis !== "card") {
+    err(`${at}.emphasis`, `The ${id || "view"} view has an emphasis that Studio does not know. The one value is "card".`);
+  } else if (v.emphasis !== undefined && v.emphasis !== null && block !== "table") {
+    err(`${at}.emphasis`, `The ${id || "view"} view is not a table, so it cannot draw cards. Remove emphasis, or use a table view.`);
+  }
+  if (v.cover === undefined || v.cover === null) return;
+  if (v.emphasis !== "card") {
+    err(`${at}.cover`, `A cover sits on a card list. Add emphasis "card" to the ${id || "view"} view, or remove the cover.`);
+    return;
+  }
+  const own = text(v.object);
+  const src = isObject(v.source) ? text(v.source.object) : "";
+  if (own && src && own !== src) return;
+  const name = own || src;
+  if (!name) {
+    err(`${at}.object`, `The ${id || "view"} view has a cover, so it names its object. Add the object.`);
+    return;
+  }
+  const object = objects.find((o) => text(o.name) === name);
+  if (!object) return;
+  const cover = text(v.cover);
+  const field = list(object.fields).find((f) => text(f.key) === cover);
+  if (!field) err(`${at}.cover`, `The cover ${cover || "(none)"} is not a field of ${name}.`);
+  else if (text(field.type) !== "file") err(`${at}.cover`, `The ${cover} field is not a file field. Name a file field for the cover.`);
 }
 
 /** `<field> = $me`, the one row rule of C8a (`studio_access._WHERE_RE`). */

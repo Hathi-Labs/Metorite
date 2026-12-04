@@ -1105,6 +1105,14 @@ class TestOpenOn:
                 "= 'object' THEN user_settings.shell_prefs->'openOn' ELSE CAST('{}' AS jsonb) END "
                 "|| (EXCLUDED.shell_prefs->'openOn'), true)") in sql
 
+    def test_open_on_with_the_tour_mark_keeps_the_first_time(self, fake: _FakeDB) -> None:
+        body = {"openOn": {"/projects": "last"}, "tour_seen_at": "2026-01-01T00:00:00Z"}
+        res = _client(_user()).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        [(sql, _)] = _writes(fake)
+        assert "ARRAY['openOn']" not in sql
+        assert "ARRAY['tour_seen_at']" in sql
+
     def test_open_on_null_alone_clears_every_choice(self, fake: _FakeDB) -> None:
         res = _client(_user()).put("/auth/me/shell", json={"openOn": None})
         assert res.status_code == 200, res.text
