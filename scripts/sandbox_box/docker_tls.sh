@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Docker over TLS on the sandbox box (task 5057, agent_sandbox.md §4.6).
+#
+# dockerd listens on the unix socket and on tcp://<internal ip>:2376 only,
+# with --tlsverify, so a client needs a certificate that this box's CA signed.
+# The CA, the server and client keys are made ON THE BOX. Every key file is
+# mode 0600 and root-owned. This script never prints a key or a certificate.
+# The client set (ca.pem, cert.pem, key.pem) waits in CLIENT_DIR until the
+# owner says how it reaches the broker (docs/secrets_drop.md).
+#
+# ufw allows TCP 2376 from ONE named source only (SANDBOX_DOCKER_CLIENT_CIDR,
+# a private address or a /24 or smaller private network). The GCP VPC rule
+# for that source is part of the network route (SBX-G10), not this script.
+#
+# Usage:
+#   docker_tls.sh --print    print the plan, change nothing (default)
+#   docker_tls.sh --check    exit 0 when the certs, the modes, the listener
+#                            and the ufw rule are in place
+#   docker_tls.sh --apply    make the certs (once), write daemon.json, the
+#                            docker.service drop-in, the ufw rule, restart
+#                            (root, gates WS43-G1 and SBX-G10)
+#   docker_tls.sh --rotate   make new certs; the old client set stops working
+#                            (root, gates WS43-G1 and SBX-G10)
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+. "$here/common.sh"
+
+readonly TLS_DIR=/etc/docker/tls
+readonly CLIENT_DIR=/root/metorite-sandbox-client
+readonly DROPIN=/etc/systemd/system/docker.service.d/metorite-tls.conf
+readonly PORT=2376
+readonly DAYS=825
+readonly UFW_COMMENT=metorite-docker-tls
+
+client_cidr() {
+  local raw="${SANDBOX_DOCKER_CLIENT_CIDR:-}" ip bits
+  if [[ -z "$raw" ]]; then
+    echo "refused: set SANDBOX_DOCKER_CLIENT_CIDR to the one source of the broker" >&2
+    exit 4
+  fi
+  ip="${raw%/*}"; bits=32
+  [[ "$raw" == */* ]] && bits="${raw#*/}"
+  if [[ ! "$bits" =~ ^[0-9]+$ ]] || (( bits < 24 || bits > 32 )) || ! is_private_v4 "$ip"; then
+    echo "refused: SANDBOX_DOCKER_CLIENT_CIDR must be a private /24 to /32, got '$raw'" >&2
+    exit 4
+  fi
+  printf '%s/%s\n' "$ip" "$bits"
+}
+
+print_plan() {
+  local addr src
+  addr="$(box_addr)"; src="$(client_cidr)"
+  cat <<PLAN
+openssl: CA (EC P-384, $DAYS days) in $TLS_DIR/ca.pem, key $TLS_DIR/ca-key.pem (0600)
+openssl: server cert, SAN IP:$addr, extendedKeyUsage serverAuth, in $TLS_DIR/server-*.pem (key 0600)
+openssl: client cert, CN metorite-sandbox-broker, extendedKeyUsage clientAuth, in $CLIENT_DIR (0700 dir, 0600 files)
+daemon.json: hosts unix:///var/run/docker.sock and tcp://$addr:$PORT, tlsverify
+drop-in: $DROPIN (ExecStart without -H fd://)
+ufw allow from $src to $addr port $PORT proto tcp comment $UFW_COMMENT
+PLAN
+}
+
+make_certs() {
+  local addr="$1" tmp
+  umask 077
+  install -d -m 0700 "$TLS_DIR" "$CLIENT_DIR"
+  tmp="$(mktemp -d)"
+  openssl ecparam -name secp384r1 -genkey -noout -out "$TLS_DIR/ca-key.pem" 2>/dev/null
+  openssl req -new -x509 -sha384 -days "$DAYS" -key "$TLS_DIR/ca-key.pem" \
+    -subj "/CN=metorite-sandbox-ca" -out "$TLS_DIR/ca.pem" 2>/dev/null
+  openssl ecparam -name secp384r1 -genkey -noout -out "$TLS_DIR/server-key.pem" 2>/dev/null
+  openssl req -new -key "$TLS_DIR/server-key.pem" -subj "/CN=$addr" -out "$tmp/server.csr" 2>/dev/null
+  printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature\n' "$addr" >"$tmp/server.ext"
+  openssl x509 -req -sha384 -days "$DAYS" -in "$tmp/server.csr" -CA "$TLS_DIR/ca.pem" \
+    -CAkey "$TLS_DIR/ca-key.pem" -CAcreateserial -extfile "$tmp/server.ext" \
+    -out "$TLS_DIR/server-cert.pem" 2>/dev/null
+  openssl ecparam -name secp384r1 -genkey -noout -out "$CLIENT_DIR/key.pem" 2>/dev/null
+  openssl req -new -key "$CLIENT_DIR/key.pem" -subj "/CN=metorite-sandbox-broker" -out "$tmp/client.csr" 2>/dev/null
+  printf 'extendedKeyUsage=clientAuth\nkeyUsage=digitalSignature\n' >"$tmp/client.ext"
+  openssl x509 -req -sha384 -days "$DAYS" -in "$tmp/client.csr" -CA "$TLS_DIR/ca.pem" \
+    -CAkey "$TLS_DIR/ca-key.pem" -CAcreateserial -extfile "$tmp/client.ext" \
+    -out "$CLIENT_DIR/cert.pem" 2>/dev/null
+  cp "$TLS_DIR/ca.pem" "$CLIENT_DIR/ca.pem"
+  rm -rf "$tmp" "$TLS_DIR/ca.srl"
+  chmod 0600 "$TLS_DIR"/*.pem "$CLIENT_DIR"/*.pem
+  chown -R root:root "$TLS_DIR" "$CLIENT_DIR"
+}
+
+apply() {
+  local rotate="$1" addr src tmp
+  need_gate WS43-G1
+  need_gate SBX-G10
+  need_root --apply
+  addr="$(box_addr)"; src="$(client_cidr)"
+  if [[ "$rotate" == 1 || ! -f "$TLS_DIR/server-cert.pem" || ! -f "$CLIENT_DIR/key.pem" ]]; then
+    make_certs "$addr"
+    echo "certs made on the box (not printed)"
+  fi
+  tmp="$(mktemp)"
+  python3 "$here/daemon_config.py" --file /etc/docker/daemon.json --tls "$addr" >"$tmp"
+  cp -p /etc/docker/daemon.json "/etc/docker/daemon.json.bak-$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
+  install -m 0644 "$tmp" /etc/docker/daemon.json
+  rm -f "$tmp"
+  install -d -m 0755 "$(dirname "$DROPIN")"
+  install -m 0644 "$here/units/docker-tls.conf" "$DROPIN"
+  ufw allow from "$src" to "$addr" port "$PORT" proto tcp comment "$UFW_COMMENT" >/dev/null
+  systemctl daemon-reload
+  systemctl restart docker
+  check
+}
+
+check() {
+  local addr fail=0 f mode listen
+  addr="$(box_addr)"
+  for f in "$TLS_DIR/ca-key.pem" "$TLS_DIR/server-key.pem" "$CLIENT_DIR/key.pem" "$CLIENT_DIR/cert.pem" "$CLIENT_DIR/ca.pem"; do
+    if [[ ! -f "$f" ]]; then echo "FAIL missing $f" >&2; fail=1; continue; fi
+    mode="$(stat -c '%a %U' "$f")"
+    [[ "$mode" == "600 root" ]] || { echo "FAIL $f is $mode, want 600 root" >&2; fail=1; }
+  done
+  listen="$(ss -ltnH '( sport = :2376 or sport = :2375 )' | awk '{print $4}' | sort -u)"
+  [[ "$listen" == "$addr:$PORT" ]] \
+    || { echo "FAIL dockerd TCP listeners are '${listen//$'\n'/ }', want only $addr:$PORT" >&2; fail=1; }
+  if ufw status | grep -E "^$PORT/tcp .*ALLOW IN +Anywhere" >/dev/null \
+     || ufw status | grep -E "$PORT.*ALLOW.*Anywhere" >/dev/null; then
+    echo "FAIL ufw opens $PORT to Anywhere" >&2; fail=1
+  fi
+  [[ "$(ufw status | grep -c "$UFW_COMMENT")" == 1 ]] \
+    || { echo "FAIL want exactly one ufw rule $UFW_COMMENT" >&2; fail=1; }
+  (( fail == 0 )) && echo "PASS docker TLS on $addr:$PORT, one source, key files 600"
+  return "$fail"
+}
+
+case "${1:---print}" in
+  --print) print_plan ;;
+  --check) check ;;
+  --apply) apply 0 ;;
+  --rotate) apply 1 ;;
+  *) echo "usage: $0 [--print|--check|--apply|--rotate]" >&2; exit 64 ;;
+esac
