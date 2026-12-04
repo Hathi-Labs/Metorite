@@ -4202,9 +4202,11 @@ async def _check_open_parent(db: Any, user: UserContext, parent: Any) -> None:
 
     Task 5005: a caller whose own connection is revoked or expired gets the
     401 of branch 0 (:func:`_refuse_dead_connection`). The check comes
-    first, so the dead connection gets the 401 and not a replay, a 404 or
-    the 429 of a cap. :data:`_INSERT_CHILD_SQL` reads the connection too,
-    for a revoke that commits after this check."""
+    first in this function, so the dead connection gets the 401 and not a
+    start replay, the 404 of a closed parent or the 429 of a cap. A 404 or
+    403 of :func:`_parent_for_child` about the parent's owner comes before
+    this check, and it writes nothing. :data:`_INSERT_CHILD_SQL` reads the
+    connection too, for a revoke that commits after this check."""
     await _refuse_dead_connection(db, _agent_connection(user))
     refused = HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     if parent.status not in OPEN_STATUSES:
