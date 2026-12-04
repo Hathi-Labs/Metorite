@@ -46,3 +46,26 @@ checked the role of the production gateway.
 **How to check a query.** Run `EXPLAIN (ANALYZE)` as the app role, with the
 tenant bound by `set_config`. A superuser skips the policy and sees an index
 that the app never gets.
+
+## The form of a tenant policy (task 4420)
+
+**Rule.** A tenant policy reads the tenant as
+`NULLIF(current_setting('app.tenant_id', true), '')::uuid`, in USING and in
+WITH CHECK. Do not write `current_setting('app.tenant_id', true)::uuid`.
+
+**Why.** A connection that bound a tenant once reads the setting as `''` after
+the commit, not NULL. `RESET` and `set_config(NULL)` also give `''`. The cast
+`''::uuid` raises 22P02. With NULLIF, an empty setting reads as no tenant, and
+the policy matches no row.
+
+**Who meets it.** A role that bypasses RLS never meets it. On Cloud SQL no
+role bypasses RLS, so the owner meets it.
+
+**The index.** The NULLIF form still uses the index on `organization_id`
+(Index Scan, measured on PG16).
+
+**The fences.** Migration 608 moved the live policies. The generator
+(`scripts/gen_tenant_migration.py`, `TENANT_PREDICATE_RHS`) writes the new
+form. `tests/unit/test_tenant_policy_nullif.py` fails when a new numbered file
+writes the old form. `tests/unit/test_tenant_policy_empty_setting_r8.py`
+proves the behaviour on a real Postgres.

@@ -1,7 +1,8 @@
 """The switches and keys of web push (WS-66 PN-1).
 
 This module is the ONE reader of the four web push settings
-(``calendar_events_reminders.md`` §10.2 item 2):
+(``calendar_events_reminders.md`` §10.2 item 2), and of the two org lists
+``PUSH_PROMPT_ORGS`` (OB-8) and ``PUSH_INTERRUPTS_ORGS`` (PUSH-ASK, §10.5):
 
 * ``WEB_PUSH_ENABLED`` — the switch of the ``/push`` routes and the sender,
   default OFF. Off, each route answers 404 and nothing sends.
@@ -50,6 +51,26 @@ def prompt_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = prompt_orgs()
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def interrupts_orgs() -> frozenset[str]:
+    """The organization ids in ``PUSH_INTERRUPTS_ORGS`` (PUSH-ASK, task 4960).
+    ``*`` stays in the set, and :func:`interrupts_allowed` reads it as every
+    org."""
+    return _parse_orgs(str(getattr(get_settings(), "push_interrupts_orgs", "") or ""))
+
+
+def interrupts_allowed(organization_id: str | None) -> bool:
+    """True when ``PUSH_INTERRUPTS_ORGS`` holds the org, or holds ``*``.
+    Default OFF. It gates three things: the web push of an interrupt bell row
+    (``reach/interrupt_push.py``), the desktop chat card and the push column
+    of the account switcher (the ``interrupts`` key of ``GET
+    /push/public-key``). The org comes from the session or the bound tenant,
+    never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = interrupts_orgs()
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
