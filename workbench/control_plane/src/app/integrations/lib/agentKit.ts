@@ -6,7 +6,7 @@
 // The kit holds no token. The member signs in with OAuth or mints a box token.
 
 import { MCP_SERVER_NAME, MCP_URL } from "./agents";
-import { brand, productName } from "@/lib/brand";
+import { brand, claudeServerName, productName } from "@/lib/brand";
 
 export interface KitClient {
   id: string;
@@ -19,12 +19,30 @@ export const KIT_MERGE_NOTE = "If AGENTS.md, CLAUDE.md or GEMINI.md exists, merg
 const UNZIP = "Unzip the files into your project.";
 const SIGN_IN = "Sign in with OAuth, or mint a box token. The kit holds no token.";
 
-/** The six tabs. The ids are the six of the gateway. */
-export const CLIENT_TABS: KitClient[] = [
+/** The sentence about `.mcp.json` (task 5120). The kit README says the same. */
+export const KIT_CLAUDE_NOTE =
+  "The command writes .mcp.json in your repo. It holds only the server name and address, and no token, so it is safe to commit.";
+export const KIT_CLAUDE_OPTIONAL =
+  "Optional: if you already connected another organization, turn its server off for this project in /mcp.";
+
+/**
+ * The six tabs. The ids are the six of the gateway. Only the Claude Code tab
+ * names its server by org (task 5120): `org` is `access.organization.slug`.
+ * The other tabs keep the brand name, because only Claude Code writes a
+ * file in the repo that two organizations can share.
+ */
+export function clientTabs(org?: string | null): KitClient[] {
+  return [
   {
     id: "claude",
     label: "Claude Code",
-    steps: [UNZIP, `Run: claude mcp add --transport http ${MCP_SERVER_NAME} ${MCP_URL}`, SIGN_IN],
+    steps: [
+      UNZIP,
+      `Run: claude mcp add --scope project --transport http ${claudeServerName(org)} ${MCP_URL}`,
+      KIT_CLAUDE_NOTE,
+      KIT_CLAUDE_OPTIONAL,
+      SIGN_IN,
+    ],
   },
   {
     id: "codex",
@@ -56,7 +74,11 @@ export const CLIENT_TABS: KitClient[] = [
     label: "Other",
     steps: [UNZIP, `Add mcp.json.example to the MCP settings of your client. The address is ${MCP_URL}`, SIGN_IN],
   },
-];
+  ];
+}
+
+/** The six tabs with no org. The ids do not depend on the org. */
+export const CLIENT_TABS: KitClient[] = clientTabs();
 
 export interface KitIndex {
   kit_version: number;

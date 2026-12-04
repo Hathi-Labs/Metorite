@@ -27,14 +27,25 @@ describe("the MCP connect surfaces", () => {
     expect(box.buildBoxCommand()).toBe("bash <(curl -fsSL https://app.metorite.com/connect-box.sh)");
     expect(box.boxMcpUrl()).toBe("https://mcp.metorite.com/mcp");
     expect(agents.MCP_URL).toBe("https://mcp.metorite.com/mcp");
-    expect(agents.CLAUDE_CODE_COMMAND).toBe(
-      "claude mcp add --transport http metorite https://mcp.metorite.com/mcp",
+    expect(agents.claudeCodeCommand("hathi")).toBe(
+      "claude mcp add --scope project --transport http metorite-hathi https://mcp.metorite.com/mcp",
+    );
+    expect(agents.claudeCodeCommand("")).toBe(
+      "claude mcp add --scope project --transport http metorite https://mcp.metorite.com/mcp",
     );
     expect(agents.AGENT_CLIENTS[0].steps[1].text).toBe(
       "In Claude Code, run /mcp, choose metorite, then Authenticate.",
     );
+    expect(agents.agentClients("hathi")[0].steps[1].text).toBe(
+      "In Claude Code, run /mcp, choose metorite-hathi, then Authenticate.",
+    );
     const steps = Object.fromEntries(kit.CLIENT_TABS.map((t) => [t.id, t.steps]));
-    expect(steps.claude[1]).toBe("Run: claude mcp add --transport http metorite https://mcp.metorite.com/mcp");
+    expect(steps.claude[1]).toBe(
+      "Run: claude mcp add --scope project --transport http metorite https://mcp.metorite.com/mcp",
+    );
+    expect(kit.clientTabs("fracktal")[0].steps[1]).toBe(
+      "Run: claude mcp add --scope project --transport http metorite-fracktal https://mcp.metorite.com/mcp",
+    );
     expect(steps.codex[2]).toBe("Run: codex mcp login metorite");
     expect(steps.gemini[2]).toBe("Run: /mcp auth metorite");
     expect(kit.kitFileName("claude", 3)).toBe("metorite-agent-kit-claude-v3.zip");
@@ -47,12 +58,44 @@ describe("the MCP connect surfaces", () => {
     expect(box.buildBoxCommand()).toBeNull();
     expect(box.boxMcpUrl()).toBeNull();
     expect(agents.MCP_URL).toBe("https://mcp.aroh.si/mcp");
-    expect(agents.CLAUDE_CODE_COMMAND).toBe("claude mcp add --transport http aroh https://mcp.aroh.si/mcp");
+    expect(agents.claudeCodeCommand("hathi")).toBe(
+      "claude mcp add --scope project --transport http aroh-hathi https://mcp.aroh.si/mcp",
+    );
+    expect(agents.claudeCodeCommand("")).toBe("claude mcp add --scope project --transport http aroh https://mcp.aroh.si/mcp");
+    expect(kit.clientTabs("hathi")[0].steps[1]).toBe(
+      "Run: claude mcp add --scope project --transport http aroh-hathi https://mcp.aroh.si/mcp",
+    );
     const steps = Object.fromEntries(kit.CLIENT_TABS.map((t) => [t.id, t.steps]));
     expect(steps.codex[2]).toBe("Run: codex mcp login aroh");
     expect(steps.gemini[2]).toBe("Run: /mcp auth aroh");
     expect(kit.kitFileName("claude", 3)).toBe("aroh-agent-kit-claude-v3.zip");
     expect(text).toContain("https://mcp.aroh.si/mcp");
     expect(text).not.toMatch(/metorite/i);
+  });
+});
+
+// The same cases as `ORG_SLUG_CASES` in `tests/unit/test_brand_mcp.py`. The two slug rules must agree.
+const ORG_SLUG_CASES: [string, string][] = [
+  ["Hathi", "hathi"],
+  ["Fracktal Works", "fracktal-works"],
+  ["  --A__B!!C--  ", "a-b-c"],
+  ["a".repeat(40), "a".repeat(24)],
+  ["abcdefghijklmnopqrstuvw-xyz", "abcdefghijklmnopqrstuvw"],
+  ["abcdefghijklmnopqrstuvwx-yz", "abcdefghijklmnopqrstuvwx"],
+  ["abcdefghijklmnopqrstuvw--z", "abcdefghijklmnopqrstuvw"],
+  ["\u00c9cole", "cole"],
+  ["!!!", ""],
+  ["", ""],
+];
+
+describe("the org slug", () => {
+  it.each(ORG_SLUG_CASES)("slug of %j is %j", async (raw, slug) => {
+    const { mcpOrgSlug } = await import("@/lib/brand");
+    expect(mcpOrgSlug(raw)).toBe(slug);
+  });
+  it("names the server by brand and org", async () => {
+    const { claudeServerName } = await import("@/lib/brand");
+    expect(claudeServerName("hathi")).toBe("metorite-hathi");
+    expect(claudeServerName(null)).toBe("metorite");
   });
 });

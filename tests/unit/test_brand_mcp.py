@@ -95,7 +95,14 @@ def test_an_address_that_holds_the_word_stays_whole(monkeypatch):
 
 #: ``_STEP`` and the README as they were before AROH-3e. Do not edit them.
 _OLD_STEP = {
-    "claude": "CLAUDE.md imports AGENTS.md. Then run this command: claude mcp add --transport http metorite {url}",
+    # Task 5120: the one step that changed after AROH-3e. The org slug is empty here.
+    "claude": (
+        "CLAUDE.md imports AGENTS.md. Then run this command: "
+        "claude mcp add --scope project --transport http metorite {url}\n"
+        "The command writes .mcp.json in your repo. It holds only the server name and address, "
+        "and no token, so it is safe to commit.\n"
+        "If you already connected another organization, turn its server off for this project in /mcp."
+    ),
     "codex": "Add .codex/config.toml.example to .codex/config.toml, then run: codex mcp login metorite.",
     "copilot": "Rename .vscode/mcp.json.example to .vscode/mcp.json. For GitHub.com, use coding-agent-mcp.json.example.",
     "gemini": "Merge .gemini/settings.json.example into .gemini/settings.json, then run: /mcp auth metorite.",
@@ -104,7 +111,7 @@ _OLD_STEP = {
 }
 
 
-def _old_build_files(client: str, url: str) -> dict[str, bytes]:
+def _old_build_files(client: str, url: str, org: str | None = None) -> dict[str, bytes]:
     """The ``build_files`` of before AROH-3e, from the same inputs."""
     version = kit_zip.kit_version()
     text = {"AGENTS.md": kit_zip._body(CONTENT_DIR / "kit" / "agents-md.md")}
@@ -194,3 +201,50 @@ def test_the_download_name_has_the_brand_key(monkeypatch, raw, prefix):
     with zipfile.ZipFile(io.BytesIO(res.body)) as zf:
         found = any("metorite" in n.lower() or b"metorite" in zf.read(n).lower() for n in zf.namelist())
     assert found == (prefix == "metorite")
+
+
+# ── 5. The Claude Code server name (task 5120) ──────────────────────────────
+
+#: ``(raw, slug)``. ``workbench/control_plane/src/app/integrations/lib/brandMcp.test.ts`` holds the SAME table.
+ORG_SLUG_CASES = [
+    ("Hathi", "hathi"),
+    ("Fracktal Works", "fracktal-works"),
+    ("  --A__B!!C--  ", "a-b-c"),
+    ("a" * 40, "a" * 24),
+    ("abcdefghijklmnopqrstuvw-xyz", "abcdefghijklmnopqrstuvw"),
+    ("abcdefghijklmnopqrstuvwx-yz", "abcdefghijklmnopqrstuvwx"),
+    ("abcdefghijklmnopqrstuvw--z", "abcdefghijklmnopqrstuvw"),
+    ("\u00c9cole", "cole"),
+    ("!!!", ""),
+    ("", ""),
+]
+
+
+@pytest.mark.parametrize(("raw", "slug"), ORG_SLUG_CASES)
+def test_org_slug(raw, slug):
+    assert kit_zip.org_slug(raw) == slug
+
+
+def test_org_slug_of_none_is_empty():
+    assert kit_zip.org_slug(None) == ""
+
+
+@pytest.mark.parametrize(
+    ("brand", "org", "name"),
+    [
+        ("metorite", "hathi", "metorite-hathi"),
+        ("metorite", "Fracktal", "metorite-fracktal"),
+        ("metorite", "", "metorite"),
+        ("aroh", "hathi", "aroh-hathi"),
+        ("aroh", None, "aroh"),
+    ],
+)
+def test_claude_server_name(monkeypatch, brand, org, name):
+    _use_brand(monkeypatch, brand)
+    assert kit_zip.claude_server_name(org) == name
+
+
+def test_the_aroh_claude_kit_uses_the_aroh_command(monkeypatch):
+    _use_brand(monkeypatch, "aroh")
+    readme = kit_zip.build_files("claude", AROH_URL, "hathi")["AROH_KIT.md"].decode()
+    assert f"claude mcp add --scope project --transport http aroh-hathi {AROH_URL}\n" in readme

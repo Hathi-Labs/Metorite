@@ -118,6 +118,34 @@ export function mcpServerName(b: Brand = brand()): string {
   return b.key;
 }
 
+/** The longest org part of a Claude Code server name (task 5120). */
+export const MCP_ORG_SLUG_MAX = 24;
+
+/**
+ * A short slug of an organization: lower case, `[a-z0-9-]`, at most 24
+ * characters. Runs of other characters become one `-`, and the ends are
+ * trimmed. Empty in, empty out. The twin is `org_slug()` in
+ * `packages/acb_playbook/acb_playbook/kit_zip.py`. Both keep the same cases
+ * (`brandMcp.test.ts`, `tests/unit/test_brand_mcp.py`).
+ */
+export function mcpOrgSlug(raw: string | null | undefined): string {
+  const slug = (raw ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug.slice(0, MCP_ORG_SLUG_MAX).replace(/-+$/, "");
+}
+
+/**
+ * The server name that `claude mcp add --scope project` writes to `.mcp.json`:
+ * `<brand>-<org>`, or the brand alone when the org has no slug (task 5120).
+ * One name for each organization, so a repo can hold two.
+ */
+export function claudeServerName(org: string | null | undefined, b: Brand = brand()): string {
+  const slug = mcpOrgSlug(org);
+  return slug ? `${mcpServerName(b)}-${slug}` : mcpServerName(b);
+}
+
 /** The product name of this build: "Metorite" by default. */
 export function productName(): string {
   return brand().product_name;
