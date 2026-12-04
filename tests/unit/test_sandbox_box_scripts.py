@@ -742,7 +742,10 @@ case "$name" in
       *"route show match"*) [[ -n "${STUB_ROUTE:-}" ]] && echo "$STUB_ROUTE" ;;
       *route*) ;;
       *"addr show dev"*) echo "9: wg-sbx    inet ${STUB_TUN}/32 scope global wg-sbx" ;;
-      *addr*) echo "2: eth0    inet ${STUB_HOST_ADDR:-10.40.32.9}/24 brd x scope global eth0" ;;
+      *addr*)
+        echo "2: eth0    inet ${STUB_HOST_ADDR:-10.40.32.9}/24 brd x scope global eth0"
+        [[ -n "${STUB_WG_ADDR:-}" ]] && echo "9: wg-sbx    inet ${STUB_WG_ADDR}/32 scope global wg-sbx"
+        ;;
     esac ;;
   wg)
     case "$3" in
@@ -862,8 +865,9 @@ def test_gateway_check_fails_a_wrong_gateway(tmp_path: Path, over: dict[str, str
         {"STUB_ROUTE": "10.77.0.0/24 dev docker0 proto kernel scope link"},
         {"STUB_HOST_ADDR": "10.77.0.1"},
         {"STUB_HOST_ADDR": "10.40.32.2"},
+        {"STUB_ROUTE": "10.77.0.0/24 dev wg-sbx2 scope link"},
     ],
-    ids=["covering-docker-net", "covering-tunnel-net", "tunnel-address-on-eth0", "box-address-on-eth0"],
+    ids=["covering-docker-net", "covering-tunnel-net", "tunnel-address-on-eth0", "box-address-on-eth0", "similar-iface"],
 )
 def test_gateway_preflight_refuses_a_clash(tmp_path: Path, over: dict[str, str]) -> None:
     res = _gw("--preflight", _wg_env(tmp_path, gateway=True, **over))
@@ -883,8 +887,15 @@ def test_gateway_apply_runs_the_clash_guard_before_any_change() -> None:
 
 @pytest.mark.parametrize(
     ("over", "rc"),
-    [({}, 0), ({"STUB_ROUTE": "10.77.0.0/16 dev br-x scope link"}, 4), ({"STUB_HOST_ADDR": "10.77.0.2"}, 4)],
-    ids=["clean", "covering-net", "address-on-eth0"],
+    [
+        ({}, 0),
+        ({"STUB_ROUTE": "10.77.0.0/16 dev br-x scope link"}, 4),
+        ({"STUB_HOST_ADDR": "10.77.0.2"}, 4),
+        ({"STUB_ROUTE": "10.77.0.1 dev wg-sbx scope link"}, 0),
+        ({"STUB_WG_ADDR": "10.77.0.2"}, 0),
+        ({"STUB_ROUTE": "10.77.0.0/24 dev wg-sbx2 scope link"}, 4),
+    ],
+    ids=["clean", "covering-net", "address-on-eth0", "rerun-route", "rerun-address", "similar-iface"],
 )
 def test_box_preflight(tmp_path: Path, over: dict[str, str], rc: int) -> None:
     assert _sh("wireguard.sh", "--preflight", env=_wg_env(tmp_path, **over)).returncode == rc
@@ -903,6 +914,9 @@ def test_tls_check_reads_the_recorded_interface(tmp_path: Path) -> None:
     assert res.returncode != 0 and "not bound to wg-sbx" in res.stderr
     bound = _tls_env(tmp_path, SANDBOX_BOX_TLS_ENV=str(rec), STUB_UFW_SRC="10.77.0.1", STUB_UFW_ON="wg-sbx")
     assert _sh("docker_tls.sh", "--check", env=bound).returncode == 0
+    # A set but empty value clears the record: an unbound rule then passes.
+    cleared = _tls_env(tmp_path, SANDBOX_BOX_TLS_ENV=str(rec), SANDBOX_DOCKER_CLIENT_IFACE="", STUB_UFW_SRC="10.40.0.2")
+    assert _sh("docker_tls.sh", "--check", env=cleared).returncode == 0
 
 
 def test_tls_records_the_interface_as_data() -> None:
@@ -921,3 +935,21 @@ def test_keygen_makes_the_file_0600_before_the_key(path: Path) -> None:
     k = "$KEY" if path.name == "wireguard.sh" else "$key_file"
     assert text.index(f'install -m 0600 -o root -g root /dev/null "{k}"') < text.index(f'wg genkey >"{k}"')
     assert 'pub="$(wg pubkey <' in text
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"STUB_ROUTE": "10.40.32.2 dev wg-sbx scope link"}, {"STUB_WG_ADDR": "10.77.0.1"}],
+    ids=["rerun-route", "rerun-address"],
+)
+def test_gateway_preflight_passes_its_own_live_tunnel(tmp_path: Path, over: dict[str, str]) -> None:
+    assert _gw("--preflight", _wg_env(tmp_path, gateway=True, **over)).returncode == 0
+
+
+def test_gateway_check_takes_allowed_ips_in_any_order(tmp_path: Path) -> None:
+    env = _wg_env(tmp_path, gateway=True, STUB_ALLOWED="10.40.32.2/32 10.77.0.2/32", STUB_HS=_now_minus(20))
+    assert _gw("--check", env).returncode == 0
+
+
+def test_push_sends_an_empty_interface() -> None:
+    assert "${SANDBOX_DOCKER_CLIENT_IFACE+set}" in _read(BOX / "push.sh")

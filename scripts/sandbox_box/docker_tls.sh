@@ -99,6 +99,7 @@ openssl: server cert, SAN IP:$addr, extendedKeyUsage serverAuth, in $TLS_DIR/ser
 openssl: client cert, CN metorite-sandbox-broker, extendedKeyUsage clientAuth, in $CLIENT_DIR (0700 dir, 0600 files)
 daemon.json: hosts unix:///var/run/docker.sock and tcp://$addr:$PORT, tlsverify
 drop-in: $DROPIN (ExecStart without -H fd://)
+interface: ${iface:-none} (recorded in $TLS_ENV; set SANDBOX_DOCKER_CLIENT_IFACE= to clear it)
 ufw $(ufw_rule "$src" "$addr" "$iface" | tr '\n' ' ')
 PLAN
 }

@@ -46,7 +46,9 @@ readonly IFACE=wg-sbx
 readonly BOX_TUN=10.77.0.2
 readonly PEER_TUN=10.77.0.1
 readonly KEEPALIVE=25
-readonly STALE_AFTER=180
+# A live link renews its handshake every 120 to 205 s (205 when the gateway
+# started the session), so 300 s leaves room for lost packets.
+readonly STALE_AFTER=300
 # The dirs can move for the fence test only (stub tools, no root).
 readonly WG_DIR="${SANDBOX_BOX_WG_DIR:-/etc/wireguard}"
 readonly KEY="$WG_DIR/$IFACE.key"
@@ -136,7 +138,7 @@ no_clash() {
     if [[ -n "$hit" ]]; then
       echo "refused: $a is already on $hit" >&2; exit 4
     fi
-    hit="$(ip -4 route show match "$a" | grep -v '^default' | grep -v " dev $IFACE" | head -1 || true)"
+    hit="$(ip -4 route show match "$a" | grep -v '^default' | grep -vE " dev ${IFACE}( |$)" | head -1 || true)"
     if [[ -n "$hit" ]]; then
       echo "refused: the route '$hit' holds $a outside $IFACE" >&2; exit 4
     fi

@@ -44,13 +44,15 @@ if [[ "$mode" != --print && "$mode" != --check && "$mode" != --pubkey && "$mode"
 fi
 
 envs=()
-for v in SANDBOX_BOX_GATE_OK SANDBOX_DOCKER_CLIENT_CIDR SANDBOX_DOCKER_CLIENT_IFACE SANDBOX_BOX_ADDR \
+for v in SANDBOX_BOX_GATE_OK SANDBOX_DOCKER_CLIENT_CIDR SANDBOX_BOX_ADDR \
          SANDBOX_WG_PEER_PUBKEY SANDBOX_WG_PEER_ENDPOINT; do
   [[ -n "${!v:-}" ]] && envs+=("$v=$(printf '%q' "${!v}")")
 done
 # The door goes over when it is set, even empty: an empty value clears the
 # recorded door on the box.
 [[ -n "${SANDBOX_DOOR_UPSTREAM+set}" ]] && envs+=("SANDBOX_DOOR_UPSTREAM=$(printf '%q' "$SANDBOX_DOOR_UPSTREAM")")
+# The TLS interface too: an empty value clears the recorded binding.
+[[ -n "${SANDBOX_DOCKER_CLIENT_IFACE+set}" ]] && envs+=("SANDBOX_DOCKER_CLIENT_IFACE=$(printf '%q' "$SANDBOX_DOCKER_CLIENT_IFACE")")
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT

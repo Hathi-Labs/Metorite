@@ -45,7 +45,8 @@ readonly gw_tun=10.77.0.1
 readonly box_tun=10.77.0.2
 readonly box_ip=10.40.32.2
 readonly ufw_note=metorite-sandbox-wg
-readonly stale_after=180
+# A live link renews its handshake every 120 to 205 s, so 300 s leaves room.
+readonly stale_after=300
 # The dir can move for the fence test only (stub tools, no root).
 readonly wg_dir="${SANDBOX_BOX_WG_DIR:-/etc/wireguard}"
 readonly key_file="$wg_dir/$wg_iface.key"
@@ -117,7 +118,7 @@ no_clash() {
     if [[ -n "$hit" ]]; then
       echo "refused: $a is an address of this host already, on $hit" >&2; exit 4
     fi
-    hit="$(ip -4 route show match "$a" | grep -v '^default' | grep -v " dev $wg_iface" | head -1 || true)"
+    hit="$(ip -4 route show match "$a" | grep -v '^default' | grep -vE " dev ${wg_iface}( |$)" | head -1 || true)"
     if [[ -n "$hit" ]]; then
       echo "refused: the route '$hit' holds $a outside $wg_iface" >&2; exit 4
     fi
@@ -175,7 +176,7 @@ check() {
     || { echo "FAIL $wg_iface is not up with $gw_tun/32" >&2; fail=1; }
   if [[ "$(wg show "$wg_iface" peers 2>/dev/null | wc -l)" != 1 ]]; then
     echo "FAIL $wg_iface must have exactly one peer" >&2; fail=1
-  elif [[ "$(wg show "$wg_iface" allowed-ips 2>/dev/null | awk '{$1 = ""; sub(/^ /, ""); print}')" != "$box_tun/32 $box_ip/32" ]]; then
+  elif [[ "$(wg show "$wg_iface" allowed-ips 2>/dev/null | awk '{$1 = ""; sub(/^ /, ""); print}' | tr ' ' '\n' | sort | xargs)" != "$box_ip/32 $box_tun/32" ]]; then
     echo "FAIL the peer of $wg_iface must allow only $box_tun/32 and $box_ip/32" >&2; fail=1
   fi
   [[ "$(wg show "$wg_iface" listen-port 2>/dev/null)" == "$wg_port" ]] \

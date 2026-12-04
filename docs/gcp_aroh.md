@@ -290,9 +290,10 @@ so its source is the tunnel address. The TLS step records the interface in
 `/etc/metorite-sandbox/docker_tls.env`, so a later run keeps the binding. A
 tunnel source with no interface refuses.
 
-Each `--check` fails when the last handshake is older than 180 s. With a
-keepalive of 25 s, a live link never gets there. `push.sh check` runs the
-tunnel check too.
+Each `--check` fails when the last handshake is older than 300 s. A live
+link renews it every 120 to 205 s. `push.sh check` runs the tunnel check
+too, so it fails until both ends are up. To clear the recorded interface, set
+`SANDBOX_DOCKER_CLIENT_IFACE=` (empty) on the next TLS apply.
 
 ```bash
 # 1 box: make the key, read the public key
