@@ -93,15 +93,14 @@ def test_an_address_that_holds_the_word_stays_whole(monkeypatch):
 
 # ── 3. The Metorite kit is the kit from before this slice ───────────────────
 
-#: ``_STEP`` and the README as they were before AROH-3e. Do not edit them.
+#: ``_STEP`` and the README as they were before AROH-3e. Task 5120 changed the claude row on purpose.
 _OLD_STEP = {
     # Task 5120: the one step that changed after AROH-3e. The org slug is empty here.
     "claude": (
         "CLAUDE.md imports AGENTS.md. Then run this command: "
         "claude mcp add --scope project --transport http metorite {url}\n"
         "The command writes .mcp.json in your repo. It holds only the server name and address, "
-        "and no token, so it is safe to commit.\n"
-        "If you already connected another organization, turn its server off for this project in /mcp."
+        "and no token, so it is safe to commit."
     ),
     "codex": "Add .codex/config.toml.example to .codex/config.toml, then run: codex mcp login metorite.",
     "copilot": "Rename .vscode/mcp.json.example to .vscode/mcp.json. For GitHub.com, use coding-agent-mcp.json.example.",
@@ -129,6 +128,7 @@ def _old_build_files(client: str, url: str, org: str | None = None) -> dict[str,
         "Unzip the files into your project. If AGENTS.md, CLAUDE.md or GEMINI.md exists, merge the two files.",
         _OLD_STEP[client].format(url=url),
         "Sign in with OAuth, or mint a box token. The kit holds no token.",
+        *([kit_zip._CLAUDE_OPTIONAL] if client == "claude" else []),
         "Then send the first message: Call my_work.",
     ]
     files["METORITE_KIT.md"] = ("\n".join(readme) + "\n").encode("utf-8")
@@ -210,10 +210,9 @@ ORG_SLUG_CASES = [
     ("Hathi", "hathi"),
     ("Fracktal Works", "fracktal-works"),
     ("  --A__B!!C--  ", "a-b-c"),
-    ("a" * 40, "a" * 24),
-    ("abcdefghijklmnopqrstuvw-xyz", "abcdefghijklmnopqrstuvw"),
-    ("abcdefghijklmnopqrstuvwx-yz", "abcdefghijklmnopqrstuvwx"),
-    ("abcdefghijklmnopqrstuvw--z", "abcdefghijklmnopqrstuvw"),
+    ("a" * 40, "a" * 40),
+    ("hathilabs-engineering-india", "hathilabs-engineering-india"),
+    ("hathilabs-engineering-intl", "hathilabs-engineering-intl"),
     ("\u00c9cole", "cole"),
     ("!!!", ""),
     ("", ""),
@@ -248,3 +247,10 @@ def test_the_aroh_claude_kit_uses_the_aroh_command(monkeypatch):
     _use_brand(monkeypatch, "aroh")
     readme = kit_zip.build_files("claude", AROH_URL, "hathi")["AROH_KIT.md"].decode()
     assert f"claude mcp add --scope project --transport http aroh-hathi {AROH_URL}\n" in readme
+
+
+def test_two_long_slugs_that_share_24_characters_get_two_names(monkeypatch):
+    _use_brand(monkeypatch, "metorite")
+    one = kit_zip.claude_server_name("hathilabs-engineering-india")
+    two = kit_zip.claude_server_name("hathilabs-engineering-intl")
+    assert one != two

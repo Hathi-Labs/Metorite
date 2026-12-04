@@ -79,10 +79,9 @@ const ORG_SLUG_CASES: [string, string][] = [
   ["Hathi", "hathi"],
   ["Fracktal Works", "fracktal-works"],
   ["  --A__B!!C--  ", "a-b-c"],
-  ["a".repeat(40), "a".repeat(24)],
-  ["abcdefghijklmnopqrstuvw-xyz", "abcdefghijklmnopqrstuvw"],
-  ["abcdefghijklmnopqrstuvwx-yz", "abcdefghijklmnopqrstuvwx"],
-  ["abcdefghijklmnopqrstuvw--z", "abcdefghijklmnopqrstuvw"],
+  ["a".repeat(40), "a".repeat(40)],
+  ["hathilabs-engineering-india", "hathilabs-engineering-india"],
+  ["hathilabs-engineering-intl", "hathilabs-engineering-intl"],
   ["\u00c9cole", "cole"],
   ["!!!", ""],
   ["", ""],
@@ -97,5 +96,6 @@ describe("the org slug", () => {
     const { claudeServerName } = await import("@/lib/brand");
     expect(claudeServerName("hathi")).toBe("metorite-hathi");
     expect(claudeServerName(null)).toBe("metorite");
+    expect(claudeServerName("hathilabs-engineering-india")).not.toBe(claudeServerName("hathilabs-engineering-intl"));
   });
 });

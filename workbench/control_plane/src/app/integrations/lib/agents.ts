@@ -33,7 +33,7 @@ export const CLAUDE_CODE_NOTE =
 
 /** The optional step for a member who connected another organization before. */
 export const CLAUDE_CODE_OPTIONAL =
-  "Optional: if you already connected another organization, turn its server off for this project in /mcp.";
+  "Optional: if you already connected another organization, turn its server off for this project in `/mcp`.";
 
 /**
  * The Claude Code command, word for word (spec §17.1, task 5120). `--scope
@@ -81,8 +81,8 @@ export function agentClients(org?: string | null): AgentClient[] {
       steps: [
         { text: "In a terminal, run this command:", code: claudeCodeCommand(org), note: CLAUDE_CODE_NOTE },
         { text: `In Claude Code, run /mcp, choose ${claudeServerName(org)}, then Authenticate.` },
-          { text: CLAUDE_CODE_OPTIONAL },
         { text: `Your browser opens ${aProduct()} page. Check what the agent asks for, then approve.` },
+        { text: CLAUDE_CODE_OPTIONAL },
       ],
     },
     {

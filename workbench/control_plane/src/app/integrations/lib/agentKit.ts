@@ -23,7 +23,7 @@ const SIGN_IN = "Sign in with OAuth, or mint a box token. The kit holds no token
 export const KIT_CLAUDE_NOTE =
   "The command writes .mcp.json in your repo. It holds only the server name and address, and no token, so it is safe to commit.";
 export const KIT_CLAUDE_OPTIONAL =
-  "Optional: if you already connected another organization, turn its server off for this project in /mcp.";
+  "Optional: if you already connected another organization, turn its server off for this project in `/mcp`.";
 
 /**
  * The six tabs. The ids are the six of the gateway. Only the Claude Code tab
@@ -33,47 +33,47 @@ export const KIT_CLAUDE_OPTIONAL =
  */
 export function clientTabs(org?: string | null): KitClient[] {
   return [
-  {
-    id: "claude",
-    label: "Claude Code",
-    steps: [
-      UNZIP,
-      `Run: claude mcp add --scope project --transport http ${claudeServerName(org)} ${MCP_URL}`,
-      KIT_CLAUDE_NOTE,
-      KIT_CLAUDE_OPTIONAL,
-      SIGN_IN,
-    ],
-  },
-  {
-    id: "codex",
-    label: "OpenAI Codex",
-    steps: [UNZIP, "Add .codex/config.toml.example to .codex/config.toml.", `Run: codex mcp login ${MCP_SERVER_NAME}`, SIGN_IN],
-  },
-  {
-    id: "copilot",
-    label: "GitHub Copilot",
-    steps: [
-      UNZIP,
-      "Rename .vscode/mcp.json.example to .vscode/mcp.json.",
-      "For GitHub.com, use coding-agent-mcp.json.example.",
-      SIGN_IN,
-    ],
-  },
-  {
-    id: "gemini",
-    label: "Gemini CLI",
-    steps: [UNZIP, "Merge .gemini/settings.json.example into .gemini/settings.json.", `Run: /mcp auth ${MCP_SERVER_NAME}`, SIGN_IN],
-  },
-  {
-    id: "antigravity",
-    label: "Google Antigravity",
-    steps: [UNZIP, "Rename .agents/mcp_config.json.example to .agents/mcp_config.json.", "Restart Antigravity.", SIGN_IN],
-  },
-  {
-    id: "generic",
-    label: "Other",
-    steps: [UNZIP, `Add mcp.json.example to the MCP settings of your client. The address is ${MCP_URL}`, SIGN_IN],
-  },
+    {
+      id: "claude",
+      label: "Claude Code",
+      steps: [
+        UNZIP,
+        `Run: claude mcp add --scope project --transport http ${claudeServerName(org)} ${MCP_URL}`,
+        KIT_CLAUDE_NOTE,
+        SIGN_IN,
+        KIT_CLAUDE_OPTIONAL,
+      ],
+    },
+    {
+      id: "codex",
+      label: "OpenAI Codex",
+      steps: [UNZIP, "Add .codex/config.toml.example to .codex/config.toml.", `Run: codex mcp login ${MCP_SERVER_NAME}`, SIGN_IN],
+    },
+    {
+      id: "copilot",
+      label: "GitHub Copilot",
+      steps: [
+        UNZIP,
+        "Rename .vscode/mcp.json.example to .vscode/mcp.json.",
+        "For GitHub.com, use coding-agent-mcp.json.example.",
+        SIGN_IN,
+      ],
+    },
+    {
+      id: "gemini",
+      label: "Gemini CLI",
+      steps: [UNZIP, "Merge .gemini/settings.json.example into .gemini/settings.json.", `Run: /mcp auth ${MCP_SERVER_NAME}`, SIGN_IN],
+    },
+    {
+      id: "antigravity",
+      label: "Google Antigravity",
+      steps: [UNZIP, "Rename .agents/mcp_config.json.example to .agents/mcp_config.json.", "Restart Antigravity.", SIGN_IN],
+    },
+    {
+      id: "generic",
+      label: "Other",
+      steps: [UNZIP, `Add mcp.json.example to the MCP settings of your client. The address is ${MCP_URL}`, SIGN_IN],
+    },
   ];
 }
 

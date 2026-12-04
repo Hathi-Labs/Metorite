@@ -28,8 +28,8 @@ This page does not copy the kit or the MCP text. It points to them.
 1. In a terminal, run `claude mcp add --scope project --transport http metorite-hathi https://mcp.metorite.com/mcp`. Use the name that the AI agents view shows, in the form `metorite-<your organization>`.
 2. The command writes `.mcp.json` in your repo. That file holds only the server name and address, and no token, so it is safe to commit.
 3. In Claude Code, run `/mcp`, choose **metorite-hathi**, then choose **Authenticate**.
-4. Optional: if you already connected another organization, turn its server off for this project in `/mcp`.
-5. Sign in on the Metorite consent page in your browser, then select **Approve**.
+4. Sign in on the Metorite consent page in your browser, then select **Approve**.
+5. Optional: if you already connected another organization, turn its server off for this project in `/mcp`.
 6. Put the rules file `CLAUDE.md` in your repository. Claude Code also reads `AGENTS.md` when no `CLAUDE.md` exists.
 7. The full guide for this client is `docs/external_agents_connect.md`.
 

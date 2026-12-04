@@ -151,8 +151,8 @@ describe("the connect card (spec §17.1)", () => {
       "The command writes .mcp.json in your repo. It holds only the server name and address, and no token, so it is safe to commit.",
     );
     expect(claude.steps[1].text).toBe("In Claude Code, run /mcp, choose metorite-hathi, then Authenticate.");
-    expect(claude.steps.map((s) => s.text).join("\n")).toContain(
-      "turn its server off for this project in /mcp",
+    expect(claude.steps.at(-1)?.text).toBe(
+      "Optional: if you already connected another organization, turn its server off for this project in `/mcp`.",
     );
   });
 });

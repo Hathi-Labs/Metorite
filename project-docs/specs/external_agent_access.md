@@ -3459,7 +3459,7 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
 | VS Code | Not tested yet | It may need Dynamic Client Registration. That is EA-2b, and EA-2b is not built |
 | Cursor | Not supported yet | The redirect rules refuse its `cursor://` redirect (§17, the Cursor decision) |
 
-**The Claude Code command, word for word (task 5120, 2026-12-04).** The name of the server is `<brand>-<org>`. `<brand>` is the brand key (`metorite` or `aroh`). `<org>` is the slug of the organization, in lower case, with only `a-z`, `0-9` and `-`, and at most 24 characters. An empty slug leaves the brand name alone.
+**The Claude Code command, word for word (task 5120, 2026-12-04).** The name of the server is `<brand>-<org>`. `<brand>` is the brand key (`metorite` or `aroh`). `<org>` is the slug of the organization, in lower case, with only `a-z`, `0-9` and `-`. The slug has no length cap, so two organizations never share a name. An empty slug leaves the brand name alone.
 
 ```
 claude mcp add --scope project --transport http metorite-hathi https://mcp.metorite.com/mcp

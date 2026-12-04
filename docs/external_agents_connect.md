@@ -27,10 +27,10 @@ The **AI agents** view of the Integrations app shows this address, with a copy b
    The command writes `.mcp.json` in your repo. That file holds only the server name and address, and no token, so it is safe to commit.
 
 2. In Claude Code, run `/mcp`. Choose **metorite-hathi**, then **Authenticate**.
-3. Optional: if you already connected another organization, turn its server off for this project in `/mcp`.
-4. Your browser opens the Metorite consent page. Sign in if Metorite asks.
-5. Read the page. Its headline names the verified host of the agent. The name that the agent gives itself shows second, as "It calls itself".
-6. Make your choices on the page (see below), then select **Approve**.
+3. Your browser opens the Metorite consent page. Sign in if Metorite asks.
+4. Read the page. Its headline names the verified host of the agent. The name that the agent gives itself shows second, as "It calls itself".
+5. Make your choices on the page (see below), then select **Approve**.
+6. Optional: if you already connected another organization, turn its server off for this project in `/mcp`.
 
 ## Work on a task from Claude Code
 

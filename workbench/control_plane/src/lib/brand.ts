@@ -118,22 +118,17 @@ export function mcpServerName(b: Brand = brand()): string {
   return b.key;
 }
 
-/** The longest org part of a Claude Code server name (task 5120). */
-export const MCP_ORG_SLUG_MAX = 24;
-
 /**
- * A short slug of an organization: lower case, `[a-z0-9-]`, at most 24
- * characters. Runs of other characters become one `-`, and the ends are
+ * A short slug of an organization: lower case, `[a-z0-9-]`. Runs of other characters become one `-`, and the ends are
  * trimmed. Empty in, empty out. The twin is `org_slug()` in
  * `packages/acb_playbook/acb_playbook/kit_zip.py`. Both keep the same cases
  * (`brandMcp.test.ts`, `tests/unit/test_brand_mcp.py`).
  */
 export function mcpOrgSlug(raw: string | null | undefined): string {
-  const slug = (raw ?? "")
+  return (raw ?? "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return slug.slice(0, MCP_ORG_SLUG_MAX).replace(/-+$/, "");
 }
 
 /**

@@ -46,14 +46,16 @@ PACK_PATHS: dict[str, dict[str, str]] = {
     },
 }
 
+#: The last step of the Claude Code README (task 5120). The UI says the same words.
+_CLAUDE_OPTIONAL = "Optional: if you already connected another organization, turn its server off for this project in `/mcp`."
+
 #: The third line of the README: the one step that is special to the client.
 _STEP = {
     "claude": (
         "CLAUDE.md imports AGENTS.md. Then run this command: "
         "claude mcp add --scope project --transport http {claude_server} {url}\n"
         "The command writes .mcp.json in your repo. It holds only the server name and address, "
-        "and no token, so it is safe to commit.\n"
-        "If you already connected another organization, turn its server off for this project in /mcp."
+        "and no token, so it is safe to commit."
     ),
     "codex": "Add .codex/config.toml.example to .codex/config.toml, then run: codex mcp login {server}.",
     "copilot": "Rename .vscode/mcp.json.example to .vscode/mcp.json. For GitHub.com, use coding-agent-mcp.json.example.",
@@ -63,19 +65,14 @@ _STEP = {
 }
 
 
-#: The longest org part of a Claude Code server name (task 5120).
-ORG_SLUG_MAX = 24
-
-
 def org_slug(raw: str | None) -> str:
-    """A short slug of an organization: lower case, ``[a-z0-9-]``, at most 24 characters.
+    """A short slug of an organization: lower case, ``[a-z0-9-]``. There is no cap, so two slugs never share a name.
 
     Runs of other characters become one ``-``. The ends are trimmed. Empty in, empty out.
     The master for the TypeScript twin ``mcpOrgSlug`` in ``workbench/control_plane/src/lib/brand.ts``.
     ``tests/unit/test_brand_mcp.py`` pins the two to the same cases.
     """
-    slug = re.sub(r"[^a-z0-9]+", "-", str(raw or "").lower()).strip("-")
-    return slug[:ORG_SLUG_MAX].strip("-")
+    return re.sub(r"[^a-z0-9]+", "-", str(raw or "").lower()).strip("-")
 
 
 def claude_server_name(org: str | None = None) -> str:
@@ -141,6 +138,7 @@ def _readme(client: str, mcp_url: str, version: int, org: str | None = None) -> 
         "Unzip the files into your project. If AGENTS.md, CLAUDE.md or GEMINI.md exists, merge the two files.",
         _STEP[client].format(url=mcp_url, server=_brand.mcp_server_name(), claude_server=claude_server_name(org)),
         "Sign in with OAuth, or mint a box token. The kit holds no token.",
+        *([_CLAUDE_OPTIONAL] if client == "claude" else []),
         "Then send the first message: Call my_work.",
     ]
     return "\n".join(lines) + "\n"

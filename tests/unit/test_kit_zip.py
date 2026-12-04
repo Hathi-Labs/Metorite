@@ -165,7 +165,7 @@ def test_the_claude_readme_names_the_server_by_org_and_scopes_it_to_the_project(
         f"{DEFAULT_MCP_URL}\n" in readme
     )
     assert "holds only the server name and address, and no token, so it is safe to commit" in readme
-    assert "turn its server off for this project in /mcp" in readme
+    assert readme.splitlines()[-2] == "Optional: if you already connected another organization, turn its server off for this project in `/mcp`."
 
 
 def test_the_claude_readme_with_no_org_uses_the_bare_brand_name():

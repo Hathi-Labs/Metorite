@@ -93,7 +93,7 @@ describe("the control", () => {
     );
     expect(html).toContain("claude mcp add --scope project --transport http metorite-hathi ");
     expect(html).toContain("no token, so it is safe to commit");
-    expect(html).toContain("turn its server off for this project in /mcp");
+    expect(html).toContain("turn its server off for this project in `/mcp`");
   });
   it("points the download at the proxied zip of the selected tab", () => {
     const html = renderToStaticMarkup(
