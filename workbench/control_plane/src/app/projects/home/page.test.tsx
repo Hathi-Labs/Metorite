@@ -47,6 +47,7 @@ const SUMMARY: NodeSummary = {
   by_category: { todo: 150, done: 61 },
   projects: 3,
   children: [{ id: "s1", name: "Engineering", kind: "project", archived: false, tasks: 90, overdue: 13, by_category: { todo: 50, done: 40 } }],
+  home_totals: { projects_active: 2, overdue: 41, due_next_7d: 13 },
   project_rows: [
     { id: "a", name: "Website", space_id: "s1", parent_id: "s1", status: "active", lead: null, tasks: 40, overdue: 6, due_next_7d: 9, by_category: { todo: 40 } },
     { id: "b", name: "Hiring", space_id: "s1", parent_id: "s1", status: "active", lead: null, tasks: 20, overdue: 0, due_next_7d: 2, by_category: { todo: 20 }, latest_update: { health: "at_risk", posted_at: "2026-12-03T10:00:00Z" } },
@@ -113,15 +114,17 @@ describe("/projects/home: no number that the read did not give (§4.6.3 rule 1)"
       .replace(/<[^>]+>/g, " ")
       .replace(/&[a-z#0-9]+;/g, " ");
     const rows = SUMMARY.project_rows ?? [];
+    const t = SUMMARY.home_totals!;
     const allowed = new Set<string>([
-      String(SUMMARY.overdue),
+      // The server's totals, and the fields of each space and row.
+      String(t.projects_active),
+      String(t.overdue),
+      String(t.due_next_7d),
       ...SUMMARY.children.flatMap((c) => [String(c.overdue), String(Math.round(((c.by_category.done ?? 0) / c.tasks) * 100))]),
       ...rows.map((r) => String(r.overdue)),
-      // The counts and the sum of the rows: active, need attention, projects of a space, due in 7 days.
-      String(rows.filter((r) => r.status === "active").length),
+      // Two counts of rows: the list of Need attention, and the projects of a space.
       String(needAttention(rows).length),
       String(rows.length),
-      String(rows.reduce((n, r) => n + r.due_next_7d, 0)),
       // The label of the due tile names its rule.
       "7",
     ]);
@@ -149,6 +152,18 @@ describe("/projects/home: each region has its own state", () => {
     );
     expect(m.match(/data-home-error/g)?.length).toBe(3);
     expect(m).toContain("All clear");
+  });
+
+  it("a Needs me whose source failed says so, never All clear", () => {
+    const failed = { loading: false, error: "Tasks did not answer, so its due tasks may be missing." };
+    const m = renderToStaticMarkup(<AppHomeFrame {...frame({ needs: { read: failed, all: "/projects?app=my-tasks" } })} />);
+    expect(m).toContain("did not answer");
+    expect(m).not.toContain("All clear");
+    const note = renderToStaticMarkup(
+      <AppHomeFrame {...frame({ needs: { read: { ...ready([{ key: "r", title: "Row", href: "/x" }]), note: "Projects did not answer." }, all: "/x" } })} />,
+    );
+    expect(note).toContain("data-home-note");
+    expect(note).toContain("Projects did not answer.");
   });
 
   it("an empty list says what is empty, and the list sits under the places", () => {

@@ -50,6 +50,12 @@ export interface RegionRead<T> {
   error: string | null;
   hasMore?: boolean;
   refresh?: () => void;
+  /**
+   * A part of the read failed, but the rest answered (AH-3). The region draws
+   * its rows and this line under them. With no rows, the app passes the line
+   * as `error` instead, so an empty answer never reads as "All clear".
+   */
+  note?: string | null;
 }
 
 /** What one region draws. */
@@ -92,8 +98,12 @@ export interface HomeNumber {
   /** "down" when a fall is the good news. */
   good?: "up" | "down";
   icon?: string;
-  /** The list behind the number (§4.6.3 rule 3). */
-  href: string;
+  /**
+   * The list behind the number (§4.6.3 rule 3). Absent when no page lists
+   * exactly the set of the number: then the tile is no link, never a link
+   * to a list of another set (AH-3).
+   */
+  href?: string;
 }
 
 /** One place tile (the Places region). */

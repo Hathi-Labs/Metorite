@@ -1,13 +1,18 @@
 /**
  * The Projects Home, as data (AH-3, task 5130, `navigation_shell.md` §4.6.7).
  *
- * The fence of the page's figures: each number on the Home is a field of the
- * portfolio summary, or a count or a sum of its `project_rows`. Need attention
- * is the chat's rule, and the share done is the rule of `NodeDashboard`.
+ * The fence of the page's figures: Active projects, Overdue tasks and Due in
+ * 7 days are the server's `home_totals`, one set that holds every row. Need
+ * attention counts the rows that it lists, by the chat's rule. The share done
+ * is the rule of `NodeDashboard`.
  *
  * Mutations, each turns a case red:
- *   - count every row as active (drop the `status === "active"` test) ->
- *     "the figures are fields of the read, or counts of its rows".
+ *   - take Overdue tasks from `summary.overdue` (the code of b782d256db) ->
+ *     "a project under a hidden space: no tile contradicts a row".
+ *   - say "No spaces yet" with rows -> the same case.
+ *   - give Overdue tasks a link to Reports -> "a tile links only to its set".
+ *   - show "All clear" when a source failed (b782d256db) -> "Needs me never
+ *     reads all clear when a source failed".
  *   - add a due date reason to `attentionOf` -> "Need attention states facts".
  *   - label the tile "Due this week" -> "the due tile names the read's rule".
  *   - read the flag as on before the shell answers -> "the gate".
@@ -29,8 +34,12 @@ import {
   homeNumbers,
   homeSentence,
   needAttention,
+  needsFailed,
   needsHasMore,
+  needsRegion,
   needsRows,
+  placesEmpty,
+  RECENT_DONE_ROOM,
   recentRows,
   spaceTiles,
 } from "./projectsHome";
@@ -62,6 +71,7 @@ function summary(rows: PortfolioProjectRow[] | undefined, over: Partial<NodeSumm
       { id: "s2", name: "Sales", kind: "project", archived: false, tasks: 0, overdue: 0, by_category: {} },
     ],
     project_rows: rows,
+    home_totals: rows ? { projects_active: 3, overdue: 23, due_next_7d: 8 } : undefined,
     ...over,
   };
 }
@@ -74,26 +84,42 @@ const ROWS: PortfolioProjectRow[] = [
   row({ id: "e", name: "Paused", status: "on_hold", latest_update: { health: "at_risk", posted_at: "2026-12-01T09:00:00Z" }, overdue: 1 }),
 ];
 
-describe("the figures are fields of the read, or counts of its rows (§4.6.3 rule 1)", () => {
-  it("counts the active rows, sums due_next_7d, and takes the overdue total from the read", () => {
-    expect(homeFigures(summary(ROWS))).toEqual({ active: 3, attention: 3, overdue: 23, dueSoon: 8 });
+describe("the figures are the server's home_totals, over one set (§4.6.3 rule 1)", () => {
+  it("takes Active, Overdue and Due in 7 days from home_totals, and counts Need attention from its rows", () => {
+    const s = summary(ROWS, { overdue: 999, home_totals: { projects_active: 3, overdue: 23, due_next_7d: 8 } });
+    expect(homeFigures(s)).toEqual({ active: 3, attention: 3, overdue: 23, dueSoon: 8 });
   });
 
-  it("an older gateway sends no rows: no tile claims a figure it cannot know", () => {
-    expect(homeFigures(summary(undefined))).toEqual({ active: null, attention: null, overdue: 23, dueSoon: null });
-    expect(homeNumbers(summary(undefined)).map((n) => n.key)).toEqual(["overdue"]);
+  it("an older gateway sends no totals: no tile claims a figure over another set", () => {
+    expect(homeFigures(summary(undefined))).toEqual({ active: null, attention: null, overdue: null, dueSoon: null });
+    expect(homeNumbers(summary(undefined))).toEqual([]);
   });
 
-  it("each number tile draws a value of the read, and opens its list", () => {
+  it("a project under a hidden space: no tile contradicts a row, and Places does not say there is no space", () => {
+    // GET /projects/summary for a member who sees one project through a grant
+    // on it alone: no space, the old totals at zero, one row with 3 overdue.
+    const orphan = summary([row({ id: "g", space_id: null, overdue: 3, due_next_7d: 1 })], {
+      children: [],
+      tasks: 0,
+      overdue: 0,
+      by_category: {},
+      home_totals: { projects_active: 1, overdue: 3, due_next_7d: 1 },
+    });
+    const tiles = Object.fromEntries(homeNumbers(orphan).map((t) => [t.key, t.value]));
+    expect(tiles).toEqual({ active: 1, attention: 1, overdue: 3, "due-soon": 1 });
+    for (const r of orphan.project_rows ?? []) expect(r.overdue).toBeLessThanOrEqual(Number(tiles.overdue));
+    expect(placesEmpty(orphan).message).not.toMatch(/no spaces/i);
+    expect(placesEmpty(summary([], { children: [] })).message).toBe("No spaces yet.");
+  });
+
+  it("a tile links only to a list of exactly its set: Need attention opens its list, the others link nowhere", () => {
     const tiles = homeNumbers(summary(ROWS));
-    expect(tiles.map((t) => [t.label, t.value])).toEqual([
-      ["Active projects", 3],
-      ["Need attention", 3],
-      ["Overdue tasks", 23],
-      [DUE_SOON_LABEL, 8],
+    expect(tiles.map((t) => [t.label, t.value, t.href ?? null])).toEqual([
+      ["Active projects", 3, null],
+      ["Need attention", 3, ATTENTION_HREF],
+      ["Overdue tasks", 23, null],
+      [DUE_SOON_LABEL, 8, null],
     ]);
-    expect(tiles.find((t) => t.key === "attention")?.href).toBe(ATTENTION_HREF);
-    for (const t of tiles) expect(t.href.startsWith("/projects")).toBe(true);
   });
 
   it("the due tile names the read's rule: seven days from today, never 'this week'", () => {
@@ -103,8 +129,9 @@ describe("the figures are fields of the read, or counts of its rows (§4.6.3 rul
 
   it("the sentence repeats the two tile values, and says no other number", () => {
     expect(homeSentence(summary(ROWS))).toBe("3 active projects. 3 need attention.");
-    expect(homeSentence(summary([row({ id: "x" })]))).toBe("1 active project. Nothing needs attention.");
-    expect(homeSentence(summary([row({ id: "x", overdue: 2 })]))).toBe("1 active project. 1 needs attention.");
+    const one = { projects_active: 1, overdue: 0, due_next_7d: 0 };
+    expect(homeSentence(summary([row({ id: "x" })], { home_totals: one }))).toBe("1 active project. Nothing needs attention.");
+    expect(homeSentence(summary([row({ id: "x", overdue: 2 })], { home_totals: one }))).toBe("1 active project. 1 needs attention.");
   });
 
   it("a new organization sees one next act, never a row of zeros (§4.6.3 rule 7)", () => {
@@ -160,6 +187,20 @@ describe("Recent and Needs me (§4.6.7)", () => {
     expect(rows[3].meta).toBeUndefined();
   });
 
+  it("Recent keeps room for completed projects when many updates exist, and never draws past its limit", () => {
+    const many = [
+      ...Array.from({ length: 8 }, (_, i) => row({ id: `u${i}`, latest_update: { health: "on_track", posted_at: `2026-12-0${(i % 4) + 1}T10:00:00Z` } })),
+      row({ id: "d1", status: "done" }),
+      row({ id: "d2", status: "done" }),
+      row({ id: "d3", status: "done" }),
+    ];
+    const rows = recentRows(summary(many));
+    expect(rows.length).toBe(6);
+    expect(rows.filter((r) => r.key.startsWith("done-")).length).toBe(RECENT_DONE_ROOM);
+    // With fewer completed projects, the updates take the room back.
+    expect(recentRows(summary([...many.slice(0, 8), row({ id: "d1", status: "done" })])).filter((r) => r.key.startsWith("update-")).length).toBe(5);
+  });
+
   it("Needs me: my overdue and due-today tasks, then my notifications, from the shell's needs feed", () => {
     const item = (id: string, app: NeedsItem["app"], kind: NeedsItem["kind"], title: string): NeedsItem => ({
       id, app, kind, title, detail: null, href: `/projects?task=${id}`, at: "2026-12-04T10:00:00Z", act: null, act_ref: null,
@@ -181,6 +222,22 @@ describe("Recent and Needs me (§4.6.7)", () => {
     ]);
     expect(rows[0].href).toBe("/projects?task=t1");
     expect(MY_TASKS_HREF).toBe("/projects?app=my-tasks");
+  });
+
+  it("Needs me never reads all clear when a source failed (GET /shell/needs answers 200)", () => {
+    const failed = { count: 0, total: 0, items: [], sources: { tasks: "failed", projects: "failed", email: "ok" }, totals: {}, capped: [] } as const;
+    expect(needsFailed(failed).length).toBe(2);
+    const read = needsRegion({ data: { ...failed, sources: { ...failed.sources }, items: [], capped: [] }, loading: false, error: null });
+    expect(read.data).toBeUndefined();
+    expect(read.error).toContain("did not answer");
+    // One source failed and the other gave rows: the rows draw, with the words under them.
+    const item: NeedsItem = { id: "t1", app: "tasks", kind: "overdue", title: "Send the quote", detail: null, href: "/projects?task=t1", at: null, act: null, act_ref: null };
+    const half = needsRegion({ data: { count: 1, total: 1, items: [item], sources: { tasks: "ok", projects: "failed" }, totals: {}, capped: [] }, loading: false, error: null });
+    expect(half.data?.length).toBe(1);
+    expect(half.error).toBeNull();
+    expect(half.note).toContain("did not answer");
+    // Another app's failure is not Needs me's.
+    expect(needsFailed({ sources: { email: "failed" } })).toEqual([]);
   });
 
   it("Needs me links to My tasks when the feed holds more of mine than it shows", () => {

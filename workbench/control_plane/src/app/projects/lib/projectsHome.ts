@@ -8,11 +8,15 @@
  * The rules:
  *
  * - **Every figure comes from a read** (§4.6.3 rule 1, D253.5). The portfolio
- *   summary (`GET /projects/summary`, widened by AH-2) is the one read of the
- *   header, the numbers, the places, Need attention and Recent. A figure is a
- *   field of that read, or a count or a sum of its `project_rows`. The rows
- *   are the whole set that the member may open, never a page, so a count of
- *   them is exact. No other arithmetic happens here, and no health score.
+ *   summary (`GET /projects/summary`, widened by AH-2 and AH-3) is the one
+ *   read of the header, the numbers, the places, Need attention and Recent.
+ *   Active projects, Overdue tasks and Due in 7 days are `home_totals`: the
+ *   server counts them over ONE set, which holds every project row. Need
+ *   attention is the count of the rows that the rule below lists. The
+ *   page sums nothing, and computes no health score.
+ * - **A number links only to a list of exactly its set.** No page lists every
+ *   active project, every overdue task or the work due in seven days, so
+ *   those three tiles link nowhere. Need attention opens its list here.
  * - **Need attention is the rule of the chat** (`skill_projects.reads
  *   ._needs_attention`): overdue tasks, or a latest update at risk or off
  *   track. Each row says which. `pm_projects` has no due date, so "passed
@@ -26,10 +30,11 @@
  *
  * Fence: `projectsHome.test.ts`.
  */
-import { HOME_LIST_ANCHOR, type HomeNumber, type HomeRow } from "@/components/appHome/model";
+import { HOME_LIMITS, HOME_LIST_ANCHOR, regionError, type HomeNumber, type HomeRow, type RegionRead } from "@/components/appHome/model";
 import { relativeTime } from "@/lib/taskCard";
 import { projectHealth } from "@/lib/statusAccent";
 
+import { failedLines } from "@/lib/shell/myDay";
 import type { NeedsApp, NeedsFeed, NeedsKind } from "@/lib/shell/needs";
 
 import type { NodeSummary, PortfolioProjectRow, SummaryChild } from "./api";
@@ -144,27 +149,27 @@ export function needAttention(rows: readonly PortfolioProjectRow[]): { row: Port
 // ── The figures ─────────────────────────────────────────────────────────────
 
 /**
- * The four figures of the Numbers region and the header. Each is a field of
- * the summary, or a count or a sum of its rows. `null` when the read sent no
- * rows (an older gateway), so the page draws no tile for it.
+ * The four figures of the Numbers region and the header. Three are the
+ * server's `home_totals`, and Need attention counts the rows that it lists.
+ * `null` when the read did not send the field (an older gateway), so the
+ * page draws no tile for it, never a figure over another set.
  */
 export interface HomeFigures {
   active: number | null;
   attention: number | null;
-  overdue: number;
+  overdue: number | null;
   dueSoon: number | null;
 }
 
 export function homeFigures(summary: NodeSummary): HomeFigures {
+  const t = summary.home_totals;
   const rows = summary.project_rows;
-  if (!rows) return { active: null, attention: null, overdue: summary.overdue, dueSoon: null };
-  let active = 0;
-  let dueSoon = 0;
-  for (const r of rows) {
-    if (r.status === "active") active += 1;
-    dueSoon += r.due_next_7d;
-  }
-  return { active, attention: needAttention(rows).length, overdue: summary.overdue, dueSoon };
+  return {
+    active: t ? t.projects_active : null,
+    attention: rows ? needAttention(rows).length : null,
+    overdue: t ? t.overdue : null,
+    dueSoon: t ? t.due_next_7d : null,
+  };
 }
 
 /** True when the member can open no project and no task: a new organization. */
@@ -172,15 +177,19 @@ export function isEmptyPortfolio(summary: NodeSummary): boolean {
   return (summary.project_rows?.length ?? 0) === 0 && summary.tasks === 0 && summary.children.length === 0;
 }
 
-/** The number tiles (§4.6.7). Each opens the list behind it. */
+/**
+ * The number tiles (§4.6.7). Need attention opens its list on this page. No
+ * page lists exactly the set of the other three, so they carry no link
+ * (§4.6.3 rule 3: never a link to a list of another set).
+ */
 export function homeNumbers(summary: NodeSummary): HomeNumber[] {
   if (isEmptyPortfolio(summary)) return [];
   const f = homeFigures(summary);
   const out: HomeNumber[] = [];
-  if (f.active !== null) out.push({ key: "active", label: "Active projects", value: f.active, icon: "FolderKanban", href: REPORTS_HREF });
+  if (f.active !== null) out.push({ key: "active", label: "Active projects", value: f.active, icon: "FolderKanban" });
   if (f.attention !== null) out.push({ key: "attention", label: "Need attention", value: f.attention, icon: "TriangleAlert", href: ATTENTION_HREF });
-  out.push({ key: "overdue", label: "Overdue tasks", value: f.overdue, icon: "Clock", href: REPORTS_HREF });
-  if (f.dueSoon !== null) out.push({ key: "due-soon", label: DUE_SOON_LABEL, value: f.dueSoon, icon: "CalendarDays", href: REPORTS_HREF });
+  if (f.overdue !== null) out.push({ key: "overdue", label: "Overdue tasks", value: f.overdue, icon: "Clock" });
+  if (f.dueSoon !== null) out.push({ key: "due-soon", label: DUE_SOON_LABEL, value: f.dueSoon, icon: "CalendarDays" });
   return out;
 }
 
@@ -188,13 +197,26 @@ export function homeNumbers(summary: NodeSummary): HomeNumber[] {
 export function homeSentence(summary: NodeSummary): string {
   if (isEmptyPortfolio(summary)) return "No projects yet. Start one, and its state shows here.";
   const f = homeFigures(summary);
-  if (f.active === null || f.attention === null) {
-    return f.overdue > 0 ? `${f.overdue} overdue ${f.overdue === 1 ? "task" : "tasks"}.` : "Nothing is overdue.";
+  const parts: string[] = [];
+  if (f.active !== null) parts.push(`${f.active} active ${f.active === 1 ? "project" : "projects"}.`);
+  if (f.attention !== null) {
+    parts.push(f.attention === 0 ? "Nothing needs attention." : `${f.attention} ${f.attention === 1 ? "needs" : "need"} attention.`);
   }
-  const first = `${f.active} active ${f.active === 1 ? "project" : "projects"}.`;
-  const second =
-    f.attention === 0 ? "Nothing needs attention." : `${f.attention} ${f.attention === 1 ? "needs" : "need"} attention.`;
-  return `${first} ${second}`;
+  return parts.join(" ") || "Your projects, at a glance.";
+}
+
+/**
+ * The words of an empty Places region. A member who sees projects only
+ * through grants on them sees no space, and must not read "no spaces yet".
+ */
+export function placesEmpty(summary: Pick<NodeSummary, "project_rows"> | undefined): { message: string; hint: string } {
+  if ((summary?.project_rows?.length ?? 0) > 0) {
+    return {
+      message: "You can open projects here, but not their spaces.",
+      hint: "Each space shows here when you can open it. Need attention and Projects list your projects.",
+    };
+  }
+  return { message: "No spaces yet.", hint: "A space holds the projects of one team. Make one in Projects." };
 }
 
 // ── Places ──────────────────────────────────────────────────────────────────
@@ -262,12 +284,18 @@ export function attentionRows(summary: NodeSummary): HomeRow[] {
   });
 }
 
+/** The rows of Recent that a completed project may take, when it has some. */
+export const RECENT_DONE_ROOM = 2;
+
 /**
- * Recent (§4.6.7): the newest project updates, then the completed projects.
- * The read holds no time of completion, so a completed project says that it
- * is complete and claims no time.
+ * Recent (§4.6.7): the newest project updates, then completed projects. The
+ * read holds no time of completion, so a completed project claims no time
+ * and no order, and the words say "complete", never "newest". It keeps
+ * room for up to `RECENT_DONE_ROOM` of them, so five updates never hide
+ * every completed project. It returns at most `limit` rows, so the region
+ * draws no "See all": no page lists this set.
  */
-export function recentRows(summary: NodeSummary, nowMs: number = Date.now()): HomeRow[] {
+export function recentRows(summary: NodeSummary, nowMs: number = Date.now(), limit: number = HOME_LIMITS.recent): HomeRow[] {
   const rows = summary.project_rows ?? [];
   const updates = rows
     .filter((r) => r.latest_update?.posted_at)
@@ -285,7 +313,9 @@ export function recentRows(summary: NodeSummary, nowMs: number = Date.now()): Ho
   const done = rows
     .filter((r) => r.status === "done")
     .map((r): HomeRow => ({ key: `done-${r.id}`, title: `${r.name} is complete`, icon: "CheckCircle2", href: nodeHref(r.id) }));
-  return [...updates, ...done];
+  const doneRoom = Math.min(done.length, RECENT_DONE_ROOM);
+  const shownUpdates = updates.slice(0, limit - doneRoom);
+  return [...shownUpdates, ...done.slice(0, limit - shownUpdates.length)];
 }
 
 /** The kinds of the needs feed that Needs me shows, in the feed's order. */
@@ -318,6 +348,15 @@ export function needsRows(feed: Pick<NeedsFeed, "items">, nowMs: number = Date.n
 }
 
 /**
+ * The sources of Needs me that did not answer, in My Day's words
+ * (`failedLines`). `GET /shell/needs` answers 200 when one source fails, so
+ * an empty list can be a failure, and Needs me must not say "All clear" then.
+ */
+export function needsFailed(feed: Pick<NeedsFeed, "sources">): string[] {
+  return failedLines({ tasks: feed.sources.tasks, projects: feed.sources.projects });
+}
+
+/**
  * True when the feed holds more of my tasks or notifications than Needs me
  * shows, so the region links to My tasks. It draws no count.
  */
@@ -325,4 +364,27 @@ export function needsHasMore(feed: Pick<NeedsFeed, "totals" | "capped">, shown: 
   const from = ["tasks", "projects"] as const;
   if (from.some((s) => feed.capped.includes(s))) return true;
   return from.reduce((n, s) => n + (feed.totals[s] ?? 0), 0) > shown;
+}
+
+/**
+ * The read of Needs me, from the needs feed's cached read (§4.6.3 rule 4).
+ * A source that did not answer never reads as "All clear": with no rows the
+ * region fails with My Day's words, and with rows it draws them and the
+ * words under them (`note`).
+ */
+export function needsRegion(
+  read: { data: NeedsFeed | undefined; loading: boolean; error: string | null; refresh?: () => void },
+  nowMs: number = Date.now(),
+): RegionRead<HomeRow> {
+  const rows = read.data ? needsRows(read.data, nowMs) : undefined;
+  const missing = read.data ? needsFailed(read.data).join(" ") : "";
+  const failedEmpty = rows !== undefined && rows.length === 0 && missing !== "";
+  return {
+    data: failedEmpty ? undefined : rows,
+    loading: failedEmpty ? false : read.loading,
+    error: failedEmpty ? missing : read.error ? regionError("what needs you") : null,
+    note: missing || null,
+    hasMore: read.data && rows ? needsHasMore(read.data, rows.length) : false,
+    refresh: read.refresh,
+  };
 }

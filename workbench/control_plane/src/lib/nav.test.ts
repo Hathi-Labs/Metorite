@@ -490,5 +490,8 @@ describe("App Home: the home field and the href the sidebar opens (AH-1, navigat
     expect(src).toMatch(/paneOpenHref\(pane, \{\s*appHome: appHomeOn,/);
     expect(src).toContain("const appHomeOn = useAppHomeOn();");
     expect(src.match(/href=\{openHref\?\.\(p\)\}/g)?.length).toBe(2);
+    // AH-3: with App Home off, the sidebar keeps no last route.
+    const keepAt = src.indexOf("const keep = routeToKeep(pathname, PANES);");
+    expect(src.lastIndexOf("if (!appHomeOn) return;", keepAt)).toBeGreaterThan(keepAt - 200);
   });
 });

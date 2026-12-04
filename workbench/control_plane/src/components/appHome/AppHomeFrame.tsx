@@ -331,7 +331,18 @@ function RowRegion({
   if (view.kind === "loading") body = <SkeletonRows count={3} label={`Loading ${title.toLowerCase()}`} />;
   else if (view.kind === "error") body = <RegionError message={view.message} retry={read.refresh} />;
   else if (view.kind === "empty") body = <RegionEmpty empty={empty} tone={tone} />;
-  else body = <Rows rows={view.shown} name={id} />;
+  else
+    body = (
+      <>
+        <Rows rows={view.shown} name={id} />
+        {read.note ? (
+          <p data-home-note="" role="status" className="flex items-start gap-1.5 text-xs text-muted-foreground">
+            <Icon name="AlertCircle" size={14} className="mt-px shrink-0 text-destructive" aria-hidden />
+            <span className="min-w-0 break-words">{read.note}</span>
+          </p>
+        ) : null}
+      </>
+    );
   return (
     <Region id={id} title={title} more={view.kind === "ready" && view.more ? { label: "See all", href: all } : null}>
       {body}

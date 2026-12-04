@@ -55,8 +55,8 @@ import {
   homeGate,
   homeNumbers,
   homeSentence,
-  needsHasMore,
-  needsRows,
+  needsRegion,
+  placesEmpty,
   recentRows,
   spaceTiles,
 } from "../lib/projectsHome";
@@ -130,14 +130,7 @@ function ProjectsHome() {
 
   const showAllAttention = params.get("attention") === ATTENTION_ALL;
   const attention = fromSummary<HomeRow>(summary, attentionRows, "the projects that need attention");
-  const needsShown = needs.data ? needsRows(needs.data, now) : undefined;
-  const needsRead: RegionRead<HomeRow> = {
-    data: needsShown,
-    loading: needs.loading,
-    error: needs.error ? regionError("what needs you") : null,
-    hasMore: needs.data && needsShown ? needsHasMore(needs.data, needsShown.length) : false,
-    refresh: needs.refresh,
-  };
+  const needsRead = needsRegion(needs, now);
 
   const props: AppHomeFrameProps = {
     header: {
@@ -173,8 +166,7 @@ function ProjectsHome() {
       title: "Spaces",
       all: { label: "All spaces", href: REPORTS_HREF },
       empty: {
-        message: "No spaces yet.",
-        hint: "A space holds the projects of one team. Make one in Projects.",
+        ...placesEmpty(summary.data),
         action: { label: "Open Projects", icon: "FolderKanban", onClick: () => router.push(PANE) },
       },
     },
