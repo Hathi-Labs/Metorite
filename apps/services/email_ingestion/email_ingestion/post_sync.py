@@ -26,6 +26,11 @@ PostSyncHook = Callable[[str], Awaitable[None]]
 # ``changes`` is a list of ``(message, old_categories)`` pairs (the categories a
 # message had BEFORE this sync's upsert overwrote them). See ``learn_label_changes``.
 LabelLearnHook = Callable[[str, list[Any]], Awaitable[None]]
+# CE-16b. ``(org)``: whether the calendar reads the invites of this org.
+InvitesWantedHook = Callable[[str], bool]
+# ``(db, org, account_id, data, *, message_id, from_email, folder) -> word``.
+# It writes in the session of the caller and never commits.
+MailInviteHook = Callable[..., Awaitable[str]]
 
 
 @dataclass
@@ -56,12 +61,16 @@ class PostSyncHooks:
     # plain () -> None shape. The scheduler path used to skip this entirely —
     # every label change made during normal polling was silently lost.
     learn_label_changes: LabelLearnHook | None = None
+    # The calendar invite of a mail (WS-CAL CE-16b, ``mail_invites``). Both are
+    # unset in a process with no gateway, and then no mail is marked.
+    invites_wanted: InvitesWantedHook | None = None
+    apply_mail_invite: MailInviteHook | None = None
 
 
 hooks = PostSyncHooks()
 
 
-def register_post_sync_hooks(**kwargs: PostSyncHook | None) -> None:
+def register_post_sync_hooks(**kwargs: Callable[..., Any] | None) -> None:
     """Wire the gateway's post-sync callbacks in — called once at app startup.
 
     Raises ``AttributeError`` for an unknown hook name so a typo fails loudly

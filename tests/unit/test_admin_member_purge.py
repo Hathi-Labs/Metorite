@@ -40,7 +40,7 @@ import pytest
 from acb_auth import UserContext, UserRole, build_access
 from fastapi import HTTPException
 
-from tests.unit._admin_fakes import _FakeDB, bind_admin_db
+from tests.unit._admin_fakes import ORG, _FakeDB, bind_admin_db
 
 ADMIN_PERMISSIONS = [
     "admin:members:read",
@@ -1722,20 +1722,31 @@ def test_every_run_as_column_is_cleared_by_the_purge() -> None:
     assert "clear_run_as_of(" in inspect.getsource(members.purge_package_run_as)
     assert "record_app_audit_in(" in inspect.getsource(members.purge_package_run_as)
     assert "set_run_as(" in inspect.getsource(store.clear_run_as_of)
+    # STU-B6c-2: the consent of the member is a column of the same row. The
+    # clear of set_run_as sets it NULL, so a purge never keeps a consent.
+    assert "run_as_consented_at" in columns_of("package_install")
+    assert ("run_as_consented_at = CASE WHEN CAST(:consented AS boolean) THEN now() "
+            "ELSE NULL END") in store._SET_RUN_AS_SQL
+    assert "member is not None and member == by" in inspect.getsource(store.set_run_as)
 
 
 async def test_the_purge_reads_the_run_as_installs_after_invariant_1(db: _FakeDB) -> None:
     """The purge asks for the installs that run as the leaver, with her address
     in lower case, after the owner check. The fake holds no such install, so
-    no clear runs here: the R8 cases prove the clear."""
+    no clear runs here: the R8 cases prove the clear.
+
+    STU-B6c-1: the org lock of ``package_install`` comes before that read,
+    also with no install to clear."""
     from gateway.routes.admin.members import purge_member
 
     _second_owner(db)
     await purge_member("Priya@Fracktal.in", admin=OWNER)
     assert [who for _s, who in db.run_as_reads] == [PRIYA]
+    assert db.install_locks == [f"package_install:{ORG}"]
     owner_check = next(i for i, s in enumerate(db.statements) if "r.slug = 'owner'" in s)
+    lock = next(i for i, s in enumerate(db.statements) if "pg_advisory_xact_lock" in s)
     read = next(i for i, s in enumerate(db.statements) if "run_as = :member" in s)
-    assert owner_check < read
+    assert owner_check < lock < read
 
 
 async def test_a_refused_purge_never_reads_the_run_as_installs(db: _FakeDB) -> None:

@@ -125,3 +125,22 @@ export function pushEndpointOf(body: Record<string, unknown>): string | null {
   if (typeof e !== "string" || e.length > 2048 || !e.startsWith("https://")) return null;
   return e;
 }
+
+/**
+ * The web push subscription that a `push-enable` names (PUSH-ASK, task 4960),
+ * or null. It keeps ONLY the fields of `PushSubscription.toJSON()` and the
+ * user agent, so a body cannot carry a member, an org or any other field to
+ * the gateway. The gateway checks each field again (`push/routes.py`).
+ */
+export function subscriptionOf(body: Record<string, unknown>): Record<string, unknown> | null {
+  const sub = body.subscription;
+  if (!sub || typeof sub !== "object" || Array.isArray(sub)) return null;
+  const s = sub as Record<string, unknown>;
+  const endpoint = pushEndpointOf({ push_endpoint: s.endpoint });
+  const keys = s.keys && typeof s.keys === "object" ? (s.keys as Record<string, unknown>) : null;
+  if (!endpoint || !keys || typeof keys.p256dh !== "string" || typeof keys.auth !== "string") return null;
+  const out: Record<string, unknown> = { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } };
+  if (typeof s.expirationTime === "number") out.expirationTime = s.expirationTime;
+  if (typeof s.user_agent === "string") out.user_agent = s.user_agent.slice(0, 2000);
+  return out;
+}

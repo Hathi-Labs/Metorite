@@ -3080,7 +3080,7 @@ class EmbeddingRequest(BaseModel):
         return value
 
 
-def _embedding_attribution(user: UserContext) -> dict[str, Any]:
+def _embedding_attribution(user: UserContext, build_id: str | None = None) -> dict[str, Any]:
     """Who the call is for: the SESSION's member, and whether it proved it.
 
     🔴 **The member is ``user.email``, never a body field or a header** (R11).
@@ -3098,18 +3098,24 @@ def _embedding_attribution(user: UserContext) -> dict[str, Any]:
     proven = bool(member) and found.get("member") == member and bool(
         found.get("member_proven")
     )
-    return {
+    out: dict[str, Any] = {
         "member": member,
         "member_proven": proven,
         "agent": found.get("agent"),
         "module_slug": found.get("module_slug"),
         "run_id": found.get("run_id"),
     }
+    # STU-J3b-2b: ``X-CC-Build`` EXACTLY as sent (as v1_compat `_build_id`
+    # does). The Console parses it. Added only with a value.
+    if build_id:
+        out["build_id"] = build_id
+    return out
 
 
 @app.post("/v1/embeddings", tags=["openai"], response_model=None)
 async def embeddings(
     req: EmbeddingRequest,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> Any:
     """OpenAI-compatible embeddings, served by OUR Router (task 3553, 2449 S2).
@@ -3135,7 +3141,10 @@ async def embeddings(
     texts = [req.input] if isinstance(req.input, str) else list(req.input)
     started = time.monotonic()
     try:
-        status, body = await relay(texts, **_embedding_attribution(user))
+        status, body = await relay(
+            texts,
+            **_embedding_attribution(user, request.headers.get("x-cc-build")),
+        )
     except EmbedUnavailable as exc:
         _log.error(
             "gateway.embeddings_router_unavailable",

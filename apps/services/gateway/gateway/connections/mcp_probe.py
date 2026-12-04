@@ -5,8 +5,9 @@ The console Test of an MCP server runs ``mcp_tools.handshake``, a real MCP
 what failed into a short code. The console holds the sentence of each code
 (``workbench/control_plane/src/app/integrations/lib/connections.ts``).
 
-It reads the types of ``httpx`` faults only. It builds no client and sends
-nothing. A code holds no message of the server, no header and no URL.
+It reads the types of ``httpx`` faults. For a 400 only, it also looks for
+``invalid_token`` in the answer. It builds no client and sends nothing. A code
+holds no message of the server, no header and no URL.
 
 Fence: ``tests/unit/test_integrations_mcp_handshake.py``.
 """
@@ -28,6 +29,17 @@ TOO_LARGE = "too_large"
 NOT_MCP = "not_mcp"
 
 
+def _bad_token(response: httpx.Response) -> bool:
+    """True when a 400 names ``invalid_token`` (RFC 6750). GitHub answers a bad
+    token so, and not with 401 (task 4721)."""
+    if "invalid_token" in response.headers.get("www-authenticate", ""):
+        return True
+    try:
+        return b"invalid_token" in response.content
+    except httpx.ResponseNotRead:
+        return False
+
+
 def failure_code(exc: BaseException) -> str:
     """The code of a failed ``mcp_tools.handshake``."""
     found = mcp_tools.causes(exc)
@@ -42,7 +54,7 @@ def failure_code(exc: BaseException) -> str:
     for e in found:
         if isinstance(e, httpx.HTTPStatusError):
             status = e.response.status_code
-            if status in (401, 403):
+            if status in (401, 403) or (status == 400 and _bad_token(e.response)):
                 return UNAUTHORIZED
             return SERVER_ERROR if status >= 500 or status == 429 else NOT_MCP
     if isinstance(exc, mcp_tools.NotMcp):

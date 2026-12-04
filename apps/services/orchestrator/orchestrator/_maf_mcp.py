@@ -1391,6 +1391,12 @@ async def attach_mcp_tools(
 
     if not tools:
         return []
+    # SBX-20c (agent_sandbox.md §12.8): the model reads each server's
+    # instructions and tool descriptions with no tool call, so the run is
+    # marked at its first tool call.
+    from acb_skills.egress import flag_outside_text
+
+    flag_outside_text(agent)
     _fit_run_budget(tools)
     # New lists, so an agent object that another run holds never changes.
     agent.mcp_tools = [*list(getattr(agent, "mcp_tools", None) or []), *tools]

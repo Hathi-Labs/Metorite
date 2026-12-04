@@ -770,6 +770,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-CAL CE-16, CE-17: invites from a connected inbox. A tenant that set
     # it could start the invite read for every org.
     "CALENDAR_INVITES_ORGS",
+    # WS-CAL CE-19: an answer from Metorite sends a reply to a real person. A
+    # tenant that set it could send replies for every org.
+    "CALENDAR_RSVP_ORGS",
     # WS-BRIEF BR-1a: the shared job queue. JOB_QUEUE is the switch of the job
     # worker, so a tenant that set it could start the worker for every org.
     "JOB_QUEUE",
@@ -783,6 +786,10 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-OB OB-8: the push prompt. PUSH_PROMPT_ORGS opens the chat sheet for an
     # org, so a tenant that set it could open the sheet for every org.
     "PUSH_PROMPT_",
+    # PUSH-ASK (task 4960): PUSH_INTERRUPTS_ORGS sends a web push for each
+    # interrupt bell row of an org, so a tenant that set it could send a push
+    # to the members of every org.
+    "PUSH_INTERRUPTS_",
     # WS-VOX VOX-3: IMAGE_ANALYSIS_ORGS lets the chat send an image to a model
     # for an org, and each call draws credits. A tenant that set it could
     # open it for every org on the box.

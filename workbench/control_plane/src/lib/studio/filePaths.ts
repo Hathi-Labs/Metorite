@@ -73,7 +73,8 @@ export function checkFilePaths(paths: readonly string[]): string | null {
     }
     const segments = path.split("/");
     if (segments.length > MAX_FILE_PATH_DEPTH) return `A path has more than ${MAX_FILE_PATH_DEPTH} folders and files.`;
-    if (segments[0] === MODULES_DIR && !isModulePath(path)) return MODULE_PATH_TEXT;
+    // CE-3c: `modules` in any case takes the module rule. `isModulePath` keeps the exact case.
+    if (segments[0].toLowerCase() === MODULES_DIR && !isModulePath(path)) return MODULE_PATH_TEXT;
     for (const segment of segments) {
       const refused = segmentRefusal(segment);
       if (refused) return refused;

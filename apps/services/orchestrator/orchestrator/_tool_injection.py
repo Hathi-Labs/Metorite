@@ -2212,9 +2212,14 @@ def _add_build_tool(
     if _build_tool_withheld(agent_name, run_ctx, pack_turn=pack_turn):
         return
     try:
+        from acb_skills.egress import _register_platform_callable
         from acb_skills.user_tool_build import build_tool, run_tool
     except ImportError:
         return
+    # SBX-20c: the platform's own objects, so a call of either leaves the run
+    # clear (``egress.RUN_CLEAR_TOOLS``) and a borrowed name does not.
+    for fn in (build_tool, run_tool):
+        _register_platform_callable(fn)
     pool.extend(_as_agent_tools([build_tool, run_tool]))
 
 
@@ -2981,6 +2986,7 @@ def _inject_agent_tools(
         else:
             _apply_chat_hold(agents, agent_name)
         _apply_dry_run(agents)  # WS-STU F4b: a skill test fails closed here too
+        _apply_run_mark(agents)  # SBX-20c: the seam holds here too
         return frozenset()  # acb_skills not installed in this env — skip silently
 
     # ── Tool scoping: a guaranteed core floor + optional per-agent scope ───
@@ -3472,6 +3478,10 @@ def _inject_agent_tools(
         _apply_chat_hold(agents, agent_name)
     # WS-STU F4b: a skill test puts its hold first on each agent of the run.
     _apply_dry_run(agents)
+    # SBX-20c (agent_sandbox.md §12.8): AFTER the dry run, so its middleware
+    # is the first of each agent and sees each tool call before any other.
+    # Agent middleware runs outside each provider middleware of a later step.
+    _apply_run_mark(agents)
     # Task 2494: a member's steer reaches each native agent as a user turn.
     _apply_steer_turns(agents)
     # HRD-14b: a paste is framed as data, in a copy of each model request.
@@ -3912,6 +3922,46 @@ def _apply_chat_hold(agents: list[Any], agent_name: str | None) -> None:
         if any(_is_held_off(tool, owner) for _label, pool in _own_tool_pools(agent)
                for tool in pool):
             agents[i] = agent_with_providers(agent, [ChatHoldProvider(owner=owner)])
+
+
+def _apply_run_mark(agents: list[Any]) -> None:
+    """The run mark of SBX-20c (``agent_sandbox.md`` §12.8) on ONE run.
+
+    Each native MAF agent becomes a shallow copy whose ``middleware`` list
+    starts with ``egress.MarkRunOnToolCall``, as :func:`_apply_dry_run` puts
+    its hold first. The agent object that another run holds never changes.
+    That middleware marks the run before each tool call that is not clear.
+    An agent that holds an MCP server gets it with ``outside`` set.
+
+    It fails closed. An agent that takes no such middleware (a Copilot
+    agent, a plain object), or a fault, leaves the agent with no seam. Then
+    no call of that agent is vouched for (``egress._seam_vouched``), and
+    ``build_tool`` shows its card. Fence:
+    ``tests/unit/test_user_tool_inline_build.py`` and
+    ``tests/unit/test_user_tool_injection.py``.
+    """
+    import copy
+
+    from acb_skills.egress import MarkRunOnToolCall
+
+    try:
+        from agent_framework import Agent
+    except ImportError:  # pragma: no cover - MAF ships with the platform
+        return
+    for i, agent in enumerate(agents):
+        if not isinstance(agent, Agent) or hasattr(agent, "_permission_handler"):
+            continue
+        try:
+            found = getattr(agent, "middleware", None)
+            held = list(found) if isinstance(found, list | tuple) else (
+                [] if found is None else [found])
+            rest = [m for m in held if not isinstance(m, MarkRunOnToolCall)]
+            view = copy.copy(agent)
+            view.middleware = [
+                MarkRunOnToolCall(outside=bool(getattr(agent, "mcp_tools", None))), *rest]
+            agents[i] = view
+        except Exception as exc:  # no seam, so no call is vouched for
+            _log.warning("executor.run_mark_seam_failed", error=type(exc).__name__)
 
 
 def _apply_dry_run(agents: list[Any]) -> None:
@@ -7354,7 +7404,8 @@ async def _inject_mcp_servers(
         for srv in parked:
             reasons.setdefault(str(srv.name), "reconnect")
         if maf_servers or parked:
-            _note_mcp_briefs([*servers, *parked], attached, tools, reasons)
+            models = await _mcp_models(str(org), servers, attached)
+            _note_mcp_briefs([*servers, *parked], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
         return
 
@@ -7642,15 +7693,65 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         return {}
 
 
-def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dict[str, str] | None = None) -> None:
+#: SEM-14b: the most time that the reads of the models take from a run.
+_MCP_MODELS_S = 2.0
+
+
+async def _mcp_models(org: str, servers: list[Any], attached: Any) -> dict[str, dict[str, Any]]:
+    """SEM-14b (task 4983, ``semantic_model.md`` §5 step 1): ``{name: body}``
+    of the APPROVED model of each server that attached, for
+    :func:`_note_mcp_briefs`.
+
+    Only a name in *attached* is read, so the grant check of the attach, the
+    untrusted-pack rule and the connect have passed. A parked or refused server
+    is never read. It reads only when the org is on ``CONNECTED_SYSTEMS_ORGS``
+    (else no block shows) and on ``CONNECTION_MODEL_ORGS``. A model of an
+    untrusted origin gives nothing, as in SEM-15a (SEM-17 owns that case).
+    The session is ``tenant_session(org)`` with the server-stamped org of the
+    run. A read that fails gives no model for its server only. A slow read ends
+    all the reads at the limit. Neither one blocks the run."""
+    from orchestrator import _maf_mcp
+
+    names = {str(n) for n in (attached or [])}
+    rows = [s for s in servers if str(s.name) in names and getattr(s, "connection_id", "")]
+    if not rows or not _maf_mcp.connected_systems_org_allowed(org):
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    try:
+        from acb_common.db import tenant_session
+        from gateway.connections import semantic_model
+
+        if not semantic_model.connection_model_allowed(org):
+            return {}
+        async with asyncio.timeout(_MCP_MODELS_S), tenant_session(org) as db:
+            for row in rows:
+                # A savepoint and a catch for each row: a failed read must not
+                # end the other reads. The time limit cancels, so it passes
+                # this catch.
+                try:
+                    async with db.begin_nested():
+                        model = await semantic_model.read_approved(db, row.connection_id)
+                except Exception as exc:  # the class only: a DB message can echo a value
+                    _log.warning("mcp.models_unavailable", error=type(exc).__name__)
+                    continue
+                if model is not None and model.untrusted_origin is False:
+                    found[str(row.name)] = model.body
+    except Exception as exc:  # the class only, as above
+        _log.warning("mcp.models_unavailable", error=type(exc).__name__)
+    return found
+
+
+def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dict[str, str] | None = None,
+                     models: dict[str, dict[str, Any]] | None = None) -> None:
     """CSY-1: record the brief of each server that attached (*attached* is what
     ``attach_mcp_tools`` returned), for the per-turn "Connected systems" block
     (``acb_skills.server_brief``). It reuses the rows that the read gave. The
     remote tool names come from the tool's own record. CSY-5: *reasons* adds one
     fixed line for a server that is out of reach or asks a card. CSY-6: the
     server's own ``instructions`` come from the tool that THIS run connected
-    (``_maf_mcp.server_instructions``), never from the row. A fault never
-    blocks the run."""
+    (``_maf_mcp.server_instructions``), never from the row. SEM-14b: *models*
+    holds the approved model body of a server (:func:`_mcp_models`). A fault
+    never blocks the run."""
     try:
         from acb_skills import server_brief
 
@@ -7666,7 +7767,8 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         briefs = [
             (str(s.name), server_brief.server_brief(
                 str(s.label or s.name), str(s.name), str(getattr(s, "description", "") or ""),
-                remote.get(str(s.name), []), said.get(str(s.name))))
+                remote.get(str(s.name), []), said.get(str(s.name)),
+                (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
         notes = [

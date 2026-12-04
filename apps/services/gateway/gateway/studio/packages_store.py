@@ -1723,7 +1723,12 @@ def check_file_paths(files: object) -> None:
     extension. Each other path under ``modules/``, a TS file too, gets
     :data:`MODULE_PATH_TEXT`, after the depth rule and before the segment
     rules. So only module files live under ``modules/``. A ``tool.json`` at
-    the top level stays refused, with the G8a sentence."""
+    the top level stays refused, with the G8a sentence.
+
+    CE-3c: the first segment matches ``modules`` in any case. The check does
+    not normalise the path, and :func:`is_module_path` keeps
+    :data:`MODULES_DIR` exact. So ``Modules/x.ts`` and ``Modules/x/main.py``
+    get :data:`MODULE_PATH_TEXT`."""
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     folded_files: set[str] = set()
@@ -1740,7 +1745,7 @@ def check_file_paths(files: object) -> None:
         segments = path.split("/")
         if len(segments) > MAX_FILE_PATH_DEPTH:
             raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
-        if segments[0] == MODULES_DIR and not is_module_path(path):
+        if segments[0].lower() == MODULES_DIR and not is_module_path(path):
             raise _bad_path(MODULE_PATH_TEXT)
         for segment in segments:
             _check_path_segment(segment)
@@ -1967,11 +1972,8 @@ async def merge_module_files(db: Any, member: str, package_id: str, module: str,
     current = await get_package(db, m, pid, for_update=True)
     if current is None:
         return None
-    if current.live_version is not None:
-        live = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
-            "m": m, "id": pid, "v": current.live_version})).first()
-        if live is not None and is_tool_version(live[0]):
-            raise ToolPublishRefused(TOOL_MODULE_REFUSED_TEXT)
+    if await _live_is_tool(db, m, pid, current.live_version):
+        raise ToolPublishRefused(TOOL_MODULE_REFUSED_TEXT)
     prefix = f"{MODULES_DIR}/{name}/"
     draft = await _draft_files_now(db, m, pid)
     merged = {k: v for k, v in draft.doc.items() if not k.startswith(prefix)}
@@ -1979,6 +1981,42 @@ async def merge_module_files(db: Any, member: str, package_id: str, module: str,
     return await _write_draft_files(db, m, pid, merged, author=MIRA_AUTHOR,
                                     expected_hash=based_on, studio_held=studio_held,
                                     modules=True)
+
+
+async def _live_is_tool(db: Any, m: str, pid: str, live_version: int | None) -> bool:
+    """True when the live version *live_version* of the package is a tool
+    version (:func:`is_tool_version`). No live version and no row read as
+    False. The caller holds the package row lock. The ONE test of a stored
+    tool for a module: the merge (CE-3a) and :func:`_check_restored_files`
+    (CE-3c) read it."""
+    if live_version is None:
+        return False
+    live = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
+        "m": m, "id": pid, "v": live_version})).first()
+    return live is not None and is_tool_version(live[0])
+
+
+async def _check_restored_files(db: Any, m: str, pid: str, live_version: int | None,
+                                restored: Mapping[Any, Any]) -> None:
+    """The checks of the files that a revert or a rollback restores into the
+    draft, *restored* (CE-3c rule B). The caller holds the package row lock, calls this
+    before any write, and asks the code-right gate itself (CE-3c decision c).
+
+    A revert and a rollback restore the module set of their target, so a
+    one-step undo of a Studio build drops its module (D245.6). Only
+    :func:`merge_module_files` writes a NEW module, so the history holds only
+    modules that passed a smoke run (D245.8). An empty map passes. Then
+    :func:`check_file_paths` runs, so a stored path that the rule of today
+    refuses (``modules/x/a.ts`` from before CE-3a) raises
+    :class:`PackageStoreError`. Then a map with a module under a live tool
+    version (:func:`_live_is_tool`) raises :class:`ToolPublishRefused` with
+    :data:`TOOL_MODULE_REFUSED_TEXT`, as the merge does. Each refusal writes
+    nothing."""
+    if not restored:
+        return
+    check_file_paths(restored)
+    if module_entries(restored) and await _live_is_tool(db, m, pid, live_version):
+        raise ToolPublishRefused(TOOL_MODULE_REFUSED_TEXT)
 
 
 async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *,
@@ -2170,6 +2208,13 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     ``based_on`` of that hash passes. A target with no files clears both
     columns. A target tool version (:func:`is_tool_version`) leaves the draft
     files as they are. No route calls this function today.
+
+    **The module set (CE-3c rule B).** The draft files take the module set of
+    the target too. Before any write, both author paths read the files of the
+    target (``_ROLLBACK_TARGET_FILES_SQL``) and pass them to
+    :func:`_check_restored_files`. So a target path that the rule of today
+    refuses raises :class:`PackageStoreError`, and a module under a live tool
+    version raises :class:`ToolPublishRefused`. Each refusal writes nothing.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -2193,16 +2238,20 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
         if refusal is not None:
             raise CodeRefused(refusal)
     # The gate runs before the revision, so a refusal writes nothing (G8b, G17).
+    now_files = _NO_FILES if who is None else await _draft_files_now(db, m, pid)
+    if is_tool_version(paths):
+        back_files = now_files  # G8b decision 3: a tool keeps the draft files
+    else:
+        # CE-3c: both author paths read the target in Python and check it
+        # before any write. The write below stays one SQL statement.
+        got = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
+            "m": m, "id": pid, "v": version})).first()
+        await _check_restored_files(db, m, pid, current.live_version,
+                                    {} if got is None else _files_doc(got[0]))
+        back_files = (_NO_FILES if got is None
+                      else _draft_snap(got[0], None if got[1] is None else str(got[1])))
     revision: int | None = None
     if who is not None:
-        now_files = await _draft_files_now(db, m, pid)
-        if is_tool_version(paths):
-            back_files = now_files  # G8b decision 3: a tool keeps the draft files
-        else:
-            got = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
-                "m": m, "id": pid, "v": version})).first()
-            back_files = (_NO_FILES if got is None
-                          else _draft_snap(got[0], None if got[1] is None else str(got[1])))
         saved = await _record_save(db, m, pid, current.manifest, old.manifest, encoded, who,
                                    ROLLBACK_TEXT.format(version=version),
                                    stored_files=now_files, files=back_files)
@@ -3261,6 +3310,12 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     gate. A revision from before G17b (``files_sha256`` None) holds no known
     files, so the revert keeps the current draft files as they are.
 
+    **The module set (CE-3c rule B).** The draft takes the module set of the
+    revision. So a revert to the revision before a merge drops the module,
+    and a revert to a revision with a module brings it back. After the gate,
+    :func:`_check_restored_files` refuses a module under a live tool version,
+    and writes nothing.
+
     Answers None for a missing package or a missing revision. Raises
     :class:`PackageStoreError` (:data:`REVERT_SAME`) when the draft holds that
     manifest and those files now, and :class:`DraftChanged` for a stale
@@ -3296,6 +3351,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
         if refusal is not None:
             raise CodeRefused(refusal)
+        await _check_restored_files(db, m, pid, current.live_version, back.doc)
         files_encoded, files_sha = check_draft_files(back.doc)
         back = _Files(back.doc, files_encoded, files_sha)
     row = (await db.execute(text(_UPDATE_SQL), {

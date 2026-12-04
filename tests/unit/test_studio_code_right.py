@@ -37,6 +37,7 @@ import contextlib
 import inspect
 import itertools
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -742,12 +743,19 @@ _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
 #: the module ``code_right`` in many scopes (the admin routes read and write
 #: the setting), so for that file the scan watches ``code_refusal`` alone.
 _CODE_SETTINGS = "apps/services/gateway/gateway/routes/studio/code_settings.py"
+#: CE-3b-1 (task 4958) widens the scan by ONE file: the build engine. Its
+#: Studio form reads the draft before the card (``_studio_draft_refusal``,
+#: through ``get_draft_files``) and writes the module after a good smoke run
+#: (``_studio_merge``, through ``merge_module_files``). No other scope of it
+#: names a draft-files function, and none names the gate.
+_USER_TOOL_BUILD = "packages/acb_skills/acb_skills/user_tool_build.py"
 _SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # (the scopes that name the gate, the scopes that name a draft-files function)
     _PACKAGES: (frozenset(), _DRAFT_FILES),
     _PACKAGES_STORE: (_STORE_GATE, frozenset({"save_draft_files", _MODULE_MERGE})),
     _OBJECTS_STORE: (frozenset(), frozenset()),
     _CODE_SETTINGS: (frozenset({"get_my_code_right"}), frozenset()),
+    _USER_TOOL_BUILD: (frozenset(), frozenset({"_studio_draft_refusal", "_studio_merge"})),
 }
 #: The names that the scan watches as the gate, for each file. The default is
 #: :data:`_GATE`.
@@ -1024,15 +1032,19 @@ def module_writers(src: str) -> dict[str, list[object]]:
 def test_only_the_merge_writes_a_module() -> None:
     """CE-3a decision 4 (R7 fence). ``save_draft_files`` calls the writer with
     ``modules=False``, and only ``merge_module_files`` passes ``modules=True``.
-    No other store scope calls the writer. No file of ``apps`` or ``packages``
-    outside the store names ``merge_module_files`` yet: the slice is dark
-    until CE-3b widens this list with the build."""
+    No other store scope calls the writer. CE-3b-1 (task 4958) widens the
+    list by ONE file: the build engine ``user_tool_build.py`` is the one
+    caller of ``merge_module_files`` outside the store, and only its scope
+    ``_studio_merge`` names it (the scan of :data:`_SCAN`). No route names
+    it."""
     src = _store_src()
     assert module_writers(src) == {"save_draft_files": [False], _MODULE_MERGE: [True]}
     sources = {p.relative_to(_ROOT).as_posix(): p.read_text(encoding="utf-8")
                for p in _python_files()}
     naming = {rel for rel, text_ in sources.items() if _MODULE_MERGE in text_}
-    assert naming == {_PACKAGES_STORE}
+    assert naming == {_PACKAGES_STORE, _USER_TOOL_BUILD}
+    engine = sources[_USER_TOOL_BUILD]
+    assert _naming(engine, frozenset({_MODULE_MERGE})) == {"_studio_merge"}
 
 
 def test_a_second_module_writer_fails_the_fence() -> None:
@@ -1050,6 +1062,155 @@ def test_a_second_module_writer_fails_the_fence() -> None:
     routes = (_ROOT / _PACKAGES).read_text(encoding="utf-8")
     probe = routes + "\n\nasync def _probe():\n    return store.merge_module_files\n"
     assert "_probe" in draft_files_callers(probe)
+
+
+#: CE-3c (task 5021). The two statements that write ``apps.draft_files``.
+_DRAFT_FILE_WRITES = frozenset({"_DRAFT_FILES_UPDATE_SQL", "_DRAFT_FILES_ROLLBACK_SQL"})
+#: CE-3c. The store scopes that may name one of :data:`_DRAFT_FILE_WRITES`.
+#: ``_check_restored_files`` checks and never writes, so it is not here.
+_DRAFT_FILE_WRITERS = frozenset({_FILE_WRITER, "revert_to_revision", "rollback"})
+#: CE-3c review. An UPDATE of ``apps`` that sets ``draft_files``, in any
+#: case, with an alias or not. The table may carry ``ONLY``, the schema
+#: ``public`` and double quotes. ``apps_x`` and ``app_versions`` do not match.
+_DRAFT_FILES_WRITE_RE = re.compile(
+    r'UPDATE\s+(?:ONLY\s+)?(?:(?:"public"|public)\s*\.\s*)?(?:"apps"|apps\b)'
+    r"[^;]*?\bSET\b[^;]*?\bdraft_files\b",
+    re.IGNORECASE | re.DOTALL)
+
+
+def draft_file_write_scopes(src: str) -> set[str]:
+    """Each scope of *src* that reads one of :data:`_DRAFT_FILE_WRITES` (a
+    name or an attribute). The module-level definition of a constant is a
+    store, not a read, so it does not count."""
+    found: set[str] = set()
+    for scope, node in _scopes(ast.parse(src)):
+        for sub in ast.walk(node):
+            if (isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)
+                    and sub.id in _DRAFT_FILE_WRITES) or (
+                    isinstance(sub, ast.Attribute) and sub.attr in _DRAFT_FILE_WRITES):
+                found.add(scope)
+    return found
+
+
+def _string_text(node: ast.AST) -> str | None:
+    """The text of a string expression: a literal, an f-string (each value
+    reads as a space) or a ``+`` of the two. None for any other node."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value if isinstance(v, ast.Constant) else " " for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _string_text(node.left), _string_text(node.right)
+        return None if left is None or right is None else left + right
+    return None
+
+
+def draft_file_write_literals(src: str) -> set[str]:
+    """Each string expression of *src* that matches
+    :data:`_DRAFT_FILES_WRITE_RE`, by its owner. A module-level assignment
+    names its target, and each other place names its scope. A docstring
+    does not count. The scan reads every literal, not only ``_*_SQL``.
+
+    It catches each literal form of the table: ``apps``, ``"apps"``,
+    ``public.apps`` and ``ONLY apps``. A static scan cannot see a table name
+    that the code builds at run time, such as ``f"UPDATE {T} ..."`` or ``%``
+    formatting. That form stays out of reach of this fence."""
+    found: set[str] = set()
+    for scope, node in _scopes(ast.parse(src)):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        targets = ([t.id for t in node.targets if isinstance(t, ast.Name)]
+                   if scope == "<module>" and isinstance(node, ast.Assign) else [])
+        docs = {id(b.value) for sub in ast.walk(node)
+                if isinstance(sub, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                for b in sub.body[:1] if isinstance(b, ast.Expr)}
+        covered: set[int] = set()
+        for sub in ast.walk(node):
+            if id(sub) in covered or id(sub) in docs:
+                continue
+            text_ = _string_text(sub)
+            if text_ is None:
+                continue
+            covered.update(id(d) for d in ast.walk(sub))
+            if _DRAFT_FILES_WRITE_RE.search(text_):
+                found.update(targets or [scope])
+    return found
+
+
+def files_writing_draft_files(sources: dict[str, str]) -> set[str]:
+    """Each file of *sources* that names one of :data:`_DRAFT_FILE_WRITES`,
+    or holds a string that matches :data:`_DRAFT_FILES_WRITE_RE`."""
+    found: set[str] = set()
+    for rel, src in sources.items():
+        named = any(n in src for n in _DRAFT_FILE_WRITES)
+        if named or ("draft_files" in src.lower() and draft_file_write_literals(src)):
+            found.add(rel)
+    return found
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE apps SET draft_files = NULL", "update apps a set name = 'x', draft_files = null",
+    "UPDATE public.apps SET draft_files = NULL", 'UPDATE "apps" SET draft_files = NULL',
+    'UPDATE "public"."apps" SET draft_files = NULL', "UPDATE ONLY apps SET draft_files = NULL",
+    "UPDATE ONLY public . apps SET draft_files = NULL"])
+def test_the_draft_files_pattern_matches_each_literal_form(sql: str) -> None:
+    assert _DRAFT_FILES_WRITE_RE.search(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE apps_x SET draft_files = NULL", "UPDATE app_versions SET files = NULL",
+    "SELECT draft_files FROM apps", "UPDATE apps SET name = 'x'; SELECT draft_files FROM apps"])
+def test_the_draft_files_pattern_skips_other_tables_and_reads(sql: str) -> None:
+    assert not _DRAFT_FILES_WRITE_RE.search(sql)
+
+
+def test_only_listed_scopes_write_draft_files() -> None:
+    """CE-3c (R7 fence). Only ``_write_draft_files``, ``revert_to_revision``
+    and ``rollback`` name a statement that writes ``draft_files``. No other
+    string of the store, a literal inside a function or a constant of any
+    name, writes ``draft_files``. No other file of ``apps`` or ``packages``
+    names the two statements or holds such a string. So each write of the
+    draft passes the checks of one of the listed scopes."""
+    src = _store_src()
+    assert draft_file_write_scopes(src) == set(_DRAFT_FILE_WRITERS)
+    assert draft_file_write_literals(src) == set(_DRAFT_FILE_WRITES)
+    sources = {p.relative_to(_ROOT).as_posix(): p.read_text(encoding="utf-8")
+               for p in _python_files()}
+    assert files_writing_draft_files(sources) == {_PACKAGES_STORE}
+
+
+def test_an_unlisted_draft_files_writer_fails_the_fence() -> None:
+    """Non-vacuity of the CE-3c fence. Each probe below fails it: a new store
+    function that runs ``_DRAFT_FILES_UPDATE_SQL``, a write added inside
+    ``_check_restored_files``, an inline ``text(...)`` UPDATE, a constant
+    with no ``_SQL`` suffix, an alias (``UPDATE apps a SET``), lower case,
+    and another file that holds the statement or imports a constant."""
+    src = _store_src()
+    probe = src + ("\n\nasync def _probe(db):\n"
+                   "    await db.execute(text(_DRAFT_FILES_UPDATE_SQL), {})\n")
+    assert "_probe" in draft_file_write_scopes(probe)
+    head = "    if not restored:\n        return\n"
+    assert src.count(head) == 1
+    inside = src.replace(head, head + "    await db.execute(text(_DRAFT_FILES_ROLLBACK_SQL), {})\n", 1)
+    assert "_check_restored_files" in draft_file_write_scopes(inside)
+    known = set(_DRAFT_FILE_WRITES)
+    for extra, owner in (
+            ("async def _inline(db):\n    await db.execute(text("
+             "\"UPDATE apps SET draft_files = NULL WHERE id = :id\"))\n", "_inline"),
+            ("_PROBE = (\"UPDATE apps a \"\n    f\"SET draft_files = NULL WHERE "
+             "a.organization_id = {_BOUND_ORG}\")\n", "_PROBE"),
+            ("_LOWER_SQL = \"update apps set name = 'x', draft_files = null\"\n", "_LOWER_SQL"),
+            ("_JOINED_SQL = \"UPDATE apps \" + \"SET draft_files = NULL\"\n", "_JOINED_SQL"),
+            ("_SCHEMA_SQL = \"UPDATE public.apps SET draft_files = NULL\"\n", "_SCHEMA_SQL"),
+            ("_QUOTED_SQL = 'UPDATE \"apps\" SET draft_files = NULL'\n", "_QUOTED_SQL"),
+            ("_ONLY_SQL = \"UPDATE ONLY apps SET draft_files = NULL\"\n", "_ONLY_SQL")):
+        assert draft_file_write_literals(src + "\n\n" + extra) == known | {owner}, owner
+    other = {_PACKAGES_STORE: src,
+             _PACKAGES: "from gateway.studio.packages_store import _DRAFT_FILES_ROLLBACK_SQL\n",
+             "apps/x.py": "async def f(db):\n    await db.execute(text("
+                          "\"UPDATE apps SET draft_files = NULL\"))\n",
+             "packages/y.py": "Q = \"SELECT draft_files FROM apps\"\n"}
+    assert files_writing_draft_files(other) == {_PACKAGES_STORE, _PACKAGES, "apps/x.py"}
 
 
 # ── Finding 1: each statement names the bound org ──────────────────────────
