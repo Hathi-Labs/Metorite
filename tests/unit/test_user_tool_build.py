@@ -2036,27 +2036,23 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
         yield world
 
 
-def _image_with_proxy(image: str, proxy: Path, host: str) -> str:
+def _image_with_proxy(image: str, proxy: Path, host: str, base: str) -> str:
     """SBX-15b2: *image* with *proxy* at ``/opt/mtr-egress``, built on *host*.
 
     The remote proxy takes no bind mount (``agent_sandbox.md`` §12.10 D3), so
     the test copy of the proxy, with its stub index, goes in the image. The
-    answer is the image ID, as the broker needs."""
+    answer is the image ID, as the broker needs. BuildKit takes no image ID
+    in FROM, so the tag *base* names it."""
     folder = proxy.parent
-    # BuildKit takes no image ID in FROM, so a tag of this test names it.
-    base = f"sbx15b2-base:{uuid.uuid4().hex[:12]}"
     tagged = _docker("tag", image, base, host=host)
     assert tagged.returncode == 0, tagged.stderr[-1000:]
-    try:
-        (folder / "Dockerfile").write_text(
-            f"FROM {base}\nCOPY egress_proxy.py /opt/mtr-egress/egress_proxy.py\n",
-            encoding="utf-8",
-        )
-        iid = folder / "iid"
-        built = _docker("build", "--iidfile", str(iid), str(folder), timeout=600, host=host)
-        assert built.returncode == 0, built.stderr[-3000:]
-    finally:
-        _docker("image", "rm", "--no-prune", base, host=host)
+    (folder / "Dockerfile").write_text(
+        f"FROM {base}\nCOPY egress_proxy.py /opt/mtr-egress/egress_proxy.py\n",
+        encoding="utf-8",
+    )
+    iid = folder / "iid"
+    built = _docker("build", "--iidfile", str(iid), str(folder), timeout=600, host=host)
+    assert built.returncode == 0, built.stderr[-3000:]
     return iid.read_text(encoding="utf-8").strip()
 
 
@@ -2167,6 +2163,9 @@ def build_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, image: str,
     monkeypatch.setattr(sandbox_door_faults, "door_faults", real_faults)
 
     derived = ""
+    # One tag for each image, named by its ID, so runs add no tags. It stays:
+    # a tag removal deletes the image, which a later test of the session uses.
+    base = "sbx15b2-base:" + image.removeprefix("sha256:")[:12]
     index = tmp_path / "index"
     sha = _stub_index(index)
     port = _free_port()
@@ -2197,7 +2196,7 @@ def build_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, image: str,
         proxy.write_text(source.replace(main_guard, override + main_guard), encoding="utf-8")
         monkeypatch.setattr(sb, "egress_proxy_source", lambda: proxy)
         if host:
-            derived = _image_with_proxy(image, proxy, host)
+            derived = _image_with_proxy(image, proxy, host, base)
             monkeypatch.setattr(s, "sandbox_image", derived)
         monkeypatch.setattr(s, "sandbox_egress_door_upstream", f"{gateway_ip}:{port}")
         with _door_server(door.app, port):
