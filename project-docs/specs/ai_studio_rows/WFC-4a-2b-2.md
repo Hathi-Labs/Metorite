@@ -11,3 +11,24 @@ Gate: AGENT-SAFE. After WFC-4a-2b-1. Opus builder, R8
 ## Done when
 
 The card shows the title of the record. A gone record ends the run with `record_gone`. A create with a record id and an update with none refuse at the park. R8 tests on a real database cover each case, with two orgs
+
+## Decisions (audit, Opus, 2026-12-04, task 3339)
+
+Verdict GO-NARROWED. Tier HIGH. No new flag: the path runs only for an org on all four unattended flags, and each new refusal moves a failure of today to the park. Demo: the owner sees `Let "Weekly check" change "Plant 4" in visit of "Visits"?` on the card.
+
+1. `WorkflowWritePlan` gets `title`, `title_hidden` and `record_gone`. The title never enters `workflow_write_digest`.
+2. `plan_workflow_write` returns None for a create with a record id, an update with no UUID record id, and any delete.
+3. For an update, the plan reads the title with `objects_store.record_titles` and `_row_viewer(owner)` on the run's session. No answer sets `record_gone`.
+4. `park.py` adds `RECORD_GONE = "record_gone"`. The park refuses with it when the record is gone.
+5. `service.py` treats `RECORD_GONE` as it treats `WRITE_UNRESOLVED`: the run fails, and no card is filed. The error says "The record that this step changes is gone. Nothing was written (record_gone)."
+6. The question names the title: `Let "{name}" change "{title}" in {obj} of "{package}"?`. The detail reads `Record: {title} ({id})`. A title key with a secret word shows `(hidden)` and keeps the id. The clips of `park.py` still bind.
+7. A record deleted after the park ends the run with `record_gone`, not `not_found`, and writes nothing.
+8. The engine refuses a delete. Before this row, only the editor refused it. A workflow delete needs a row of its own.
+9. The title parity fence exists already (`tests/fixtures/studio_title_rule.json`). The park reuses `title_key_of` and adds no second rule.
+
+## Verify
+
+```
+export METORITE_SCRATCH_SLOT=18; bash scripts/dev_db.sh; eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -rs tests/unit/test_studio_workflow_write_r8.py tests/unit/test_auto_park.py tests/unit/test_studio_relation_names.py tests/unit/test_workflows_studio_write_owner_rule.py
+```
