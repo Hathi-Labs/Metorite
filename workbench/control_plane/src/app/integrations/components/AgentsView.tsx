@@ -32,10 +32,11 @@
  * BFF rules are in `app/api/agent-access/connections/relay.ts`.
  */
 
-import { useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
+import { useAccess } from "@/components/AccessProvider";
 import Tabs from "@/components/Tabs";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -65,7 +66,7 @@ import {
   AGENT_ACCESS_KEY,
   AGENT_CAN,
   AGENT_CANNOT,
-  AGENT_CLIENTS,
+  agentClients,
   AGENTS_KEY_PREFIX,
   DELETE_SWITCH_COPY,
   MCP_URL,
@@ -112,8 +113,10 @@ function useCopy(): (text: string, what: string) => void {
 
 function ConnectCard({ onBoxMade }: { onBoxMade: () => void }) {
   const copy = useCopy();
-  const [clientId, setClientId] = useState(AGENT_CLIENTS[0].id);
-  const client = AGENT_CLIENTS.find((c) => c.id === clientId) ?? AGENT_CLIENTS[0];
+  const { access } = useAccess();
+  const clients = useMemo(() => agentClients(access.organization?.slug), [access.organization?.slug]);
+  const [clientId, setClientId] = useState(clients[0].id);
+  const client = clients.find((c) => c.id === clientId) ?? clients[0];
 
   return (
     <section
@@ -161,7 +164,7 @@ function ConnectCard({ onBoxMade }: { onBoxMade: () => void }) {
         <Tabs
           variant="underline"
           chrome="inline"
-          tabs={AGENT_CLIENTS.map((c) => ({ id: c.id, label: c.label }))}
+          tabs={clients.map((c) => ({ id: c.id, label: c.label }))}
           activeTab={client.id}
           onTabChange={setClientId}
         />
@@ -190,6 +193,7 @@ function ConnectCard({ onBoxMade }: { onBoxMade: () => void }) {
                     />
                   </div>
                 ) : null}
+                {step.note ? <p className="mt-1.5 text-xs text-muted-foreground">{step.note}</p> : null}
               </li>
             ))}
           </ol>

@@ -1422,7 +1422,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1.md) |
 | **I1a** | 🔨 BUILT, dark (2026-11-14), task 1197 | STD | AGENT-SAFE | [row](ai_studio_rows/I1a.md) |
 | **I1b** | 🔨 BUILT, dark (2026-12-02), task 3204 | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
-| **I1c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
+| **I1c** | 🔨 BUILT, dark (2026-12-04), task 3205. Known limit: `/studio/skills/match` can match a gated skill | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
 | **I2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I2.md) |
 | **I3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I3.md) |
 | **I4** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/I4.md) |
@@ -1765,6 +1765,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
 | A connection name has the grammar of I1a, and a field key names no secret. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, an install with a missing connection is `needs_setup`, and the door refuses each action of it. In any other org, nothing changes | New with I1a: `tests/unit/test_studio_manifest.py`, `tests/unit/test_package_host_resolve.py`, `tests/unit/test_studio_action_door.py`, and the R8 suites `test_package_host_resolve_r8.py`, `test_studio_action_door_r8.py` and `test_studio_run_as_r8.py` |
 | A workflow names its connections in the config of its trigger, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a publish, a rollback and an enable refuse a trigger with a missing `member` connection. An `org` connection fails closed until I9b-2, even with a connected org row | New with I1b: `tests/unit/test_workflows_connections.py` and `tests/unit/test_workflows_connections_r8.py` (R8) |
+| A skill names its connections in its body, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a skill with a missing connection of the member of the turn does not load. An `org` connection fails closed until I9b-2 | New with I1c: `tests/unit/test_studio_skills_routes.py` and `tests/unit/test_skill_packs_r8.py` (R8) |
 | Studio copies no connect flow. It sends the browser to the server's `setup_href`, and a return goes only to a path of this site under `/studio/` | New with I8a: `src/components/studio/ConnectSheet.test.ts`, `src/lib/studio/connect.test.ts`, `src/app/integrations/components/mcpConnect.test.ts` and `tests/unit/test_studio_connect_in_place.py`. R8: `tests/unit/test_studio_connect_in_place_r8.py` |
 | One module runs SQL on `integration_attention`, and it names no credential column. Each of the six registry writers clears the asks of a provider only for a `connected` org row, in a savepoint, and only while the gate holds the org. An ask of org A never reaches org B | New with I8b-1a: `tests/unit/test_studio_connection_ask.py` and `tests/unit/test_studio_connection_ask_r8.py` (R8) |
 | A package reaches data only through a declared catalog action | New with B2a: `tests/unit/test_studio_action_door_r8.py` (R8) and `tests/unit/test_studio_action_door.py` |
@@ -2443,7 +2444,7 @@ Each block reuses the seam that exists, and §14 Group O holds the rows.
 5. **Outside people (O5).** `crm_contacts` is the one store for each person outside the org: a patient, a visitor, a customer. A Studio `relation` field can point at a CRM contact. Consent is the record of CRM-M11. A contact found by phone or email is reused, never copied.
 6. **Org channel numbers (O6).** An org owns a WhatsApp number that answers outside people. The member numbers of today stay. A package claims a number and an entry keyword through a new WS-PKG point, `channels`. Each pair has one owner. It reuses the webhook split and the SECURITY DEFINER lookup of migration 230.
    - **Amended 2026-11-30 (`whatsapp_bots.md` §7.2).** A route claims the number and a purpose, and one route holds each keyword.
-7. **Channel events and conversation runs (O7).** An inbound message on an org number emits `channel.message`, with the contact found or created (O5). A conversation run on the workflow engine keeps its state for each contact and each flow. The state is the step, the values so far and a timeout. It needs H-328.
+7. **Channel events and conversation runs (O7).** An inbound message on an org number starts each published `channel.message` workflow of the org, with ids only. A conversation run on the workflow engine keeps its state for each chat and each flow. The state is the step, the values so far and a timeout. `whatsapp_bots.md` §14.3 WB-46 holds the design.
 8. **Conversation steps (O8).** These are workflow nodes:
    - **Ask:** a field type from `studio_fields`, with the same checks.
    - **Choose:** WhatsApp lists and buttons.
@@ -2540,7 +2541,7 @@ These are the apps an org will ask for first. Each row names its audiences and t
 Group O starts after Stage 2 delivers its first apps (A5, B2c-1, D2b, D11b, PKG-8, F10). The waves follow the examples:
 
 1. **Public forms and kiosks:** O1, O2, O3, O4 and O5, with CRM-M8 and CRM-M11. This is the event example, after STU-Q16.
-2. **WhatsApp flows:** O6, O7, O8 and O9, after H-328 and B6.
+2. **WhatsApp flows:** O6, O7, O8 and O9. O7 is WB-46a and WB-46b (`whatsapp_bots.md` §14.3).
 3. **Money and bookings:** O10, O11 and O13. This is the hospital example, after STU-Q18.
 4. **Any outside system:** O12, with I1, I2 and B1b.
 5. **Insights:** O14, with C5 and C2b.

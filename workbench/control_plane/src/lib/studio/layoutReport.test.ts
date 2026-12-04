@@ -6,6 +6,8 @@
  *
  * Mutation 1: drop the `!inStrip(el)` test in countOverflow. "the fixture page" turns red.
  * Mutation 2: set scroll_x_outside_table to the value of scroll_x. "a strip is no outside scroll" turns red.
+ * Mutation 4: drop `|| inAction(el)` in firstElement. "a title, a tab and a control label" turns red.
+ * Mutation 5: drop `&& titlesTable(el, root)`. "the first text run" (the Hello there case) turns red.
  * Mutation 3: rename a key of ViewportReport. "same keys as the Python model" turns red.
  */
 import { readFileSync } from "node:fs";
@@ -114,5 +116,17 @@ describe("layout report builder", () => {
     const root = parse(`<main data-m="root"><span data-stat-value="">1,240</span></main>`);
     const r = buildViewportReport(root, measureOf({ root: { right: 390, scrollWidth: 390, clientWidth: 390 } }, root), null);
     expect(r.first_element.kind).toBe("number");
+  });
+
+  it("a title, a tab and a control label do not come before a table (LOOK-4b-2)", () => {
+    const root = parse(`<main data-m="root"><button><span>All visits</span></button><div><span>Visit</span><div><table><tbody><tr><td>Plant 4 visit</td></tr></tbody></table></div></div></main>`);
+    const r = buildViewportReport(root, measureOf({ root: { right: 390, scrollWidth: 390, clientWidth: 390 } }, root), null);
+    expect(r.first_element).toEqual({ kind: "table", text: null });
+  });
+
+  it("a sentence before a table still comes first (LOOK-4b-2)", () => {
+    const root = parse(`<main data-m="root"><div><p>Three visits need you today.</p><table><tbody><tr><td>Plant 4 visit</td></tr></tbody></table></div></main>`);
+    const r = buildViewportReport(root, measureOf({ root: { right: 390, scrollWidth: 390, clientWidth: 390 } }, root), null);
+    expect(r.first_element).toEqual({ kind: "text", text: "Three visits need you today." });
   });
 });
