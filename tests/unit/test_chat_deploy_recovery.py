@@ -243,6 +243,7 @@ def fake_redis(monkeypatch):
 
     monkeypatch.setattr(steer, "get_tenant_redis", lambda **_k: TenantRedis(r))
     monkeypatch.setattr(stream_relay, "_DETACHED_TASKS", {})
+    monkeypatch.setattr(stream_relay, "_DETACHED_ORGS", {})
     monkeypatch.setattr(stream_relay, "_RUN_TOKENS", {})
     monkeypatch.setattr(stream_relay, "_LOCAL_CONTROL_HANDLERS", {})
     monkeypatch.setattr(stream_relay, "_CONTROL_LISTENERS", {})
@@ -300,7 +301,7 @@ def test_the_executor_prologue_keeps_the_run_facts(fake_redis, monkeypatch):
     async def _go():
         async for _ in stream_relay.run_detached(
             tid, _wrapped(), actor=_ALICE, source="schedule",
-            floor=[_ALICE, "bob@recover.test"],
+            floor=[_ALICE, "bob@recover.test"], organization_id=_ORG,
         ):
             pass
         task = stream_relay._DETACHED_TASKS.get(tid)
@@ -621,7 +622,7 @@ def test_a_steer_no_process_hears_falls_back_to_a_fresh_run(
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
     _store_steer(liveness, tid, "an earlier note")
 
-    async def _publish_as_owner_dies(_tid, _cmd):
+    async def _publish_as_owner_dies(_tid, _cmd, **_k):
         liveness.store.pop(f"cc:instance:{_LIVE_SIBLING}", None)
         return 0
 
@@ -652,7 +653,9 @@ def test_a_steer_a_live_run_heard_still_answers_202(liveness, no_persist):
 
     async def _go():
         await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
-        stream_relay.register_control_command(tid, "steer", lambda _c: True)
+        stream_relay.register_control_command(
+            tid, "steer", lambda _c: True, organization_id=_ORG,
+        )
         decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X")
         return await agent_routes._apply_turn_decision(
             decision, _req(tid, "also X"), "projects-assistant", _ALICE, None,
@@ -1047,7 +1050,7 @@ def test_the_instance_record_holds_no_member_email(fake_redis, monkeypatch):
 
     async def _go():
         async for _ in stream_relay.run_detached(
-            "t-rec", _gen(), actor=_ALICE, organization_id=None,
+            "t-rec", _gen(), actor=_ALICE, organization_id=_ORG,
             record={"messageId": "asst-1", "runId": "run-1"},
         ):
             pass

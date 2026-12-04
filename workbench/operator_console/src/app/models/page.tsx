@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+import { servingProviders } from "@/lib/providers";
 import { readAiCatalog } from "@/lib/read";
 import { staffSession } from "@/lib/session";
 import SectionTabs from "../SectionTabs";
@@ -32,15 +33,14 @@ export default async function ModelsPage() {
 
   const catalog = await readAiCatalog({ authToken: session.authToken });
 
-  // Live AND platform, both — the same rule the tiers page applies: a
-  // revoked row and a BYOK row each look like coverage, and neither is.
-  const armed = [
-    ...new Set(
-      catalog.data.accounts
-        .filter((a) => !a.revokedAt && !a.orgSlug)
-        .map((a) => a.provider),
-    ),
-  ];
+  // Live AND platform, both. A revoked row and an org-scoped BYOK row each look
+  // like coverage in a list, and neither is coverage for everybody else. A
+  // vendor that signs with the platform's identity (Vertex on aroh) is armed
+  // with no row (AROH-4c).
+  const armed = servingProviders(
+    catalog.data.accounts,
+    catalog.data.machineIdentityVendors,
+  );
 
   return (
     <Shell
@@ -68,6 +68,7 @@ export default async function ModelsPage() {
         tasks={catalog.data.tasks}
         accounts={catalog.data.accounts}
         accountsKnown={catalog.data.accountsKnown}
+        machineIdentityVendors={catalog.data.machineIdentityVendors}
       />
     </Shell>
   );

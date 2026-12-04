@@ -2575,7 +2575,7 @@ branch.
 2. The state names each field by path (`` `fields.f7` ``). A question never
    copies a value.
 3. A value that looks like a person's email, phone or name sends its pattern
-   class only, also in step 5.
+   class only, also in step 5 (amended by D247, see `work_plan.md` §3).
 4. Confidence comes from the answer's `probabilities` (`acb_llm/decide.py`).
    No question asks for certainty.
 5. Each module keeps a hash of its schema. An unchanged schema makes no

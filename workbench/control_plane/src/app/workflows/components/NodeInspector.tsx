@@ -7,6 +7,7 @@
  */
 
 import Icon from "@/components/Icon";
+import { productName } from "@/lib/brand";
 import Button from "@/components/ui/Button";
 import { useCallback, useMemo, useState } from "react";
 import { FALLBACK_ICON, NODE_ICON, NODE_KIND_LABEL } from "../lib/nodeVisuals";
@@ -249,7 +250,7 @@ function WaitDuration({
 
 /** The words of a node that names an agent of the old registry (`RETIRED_AGENT_NAMES`). */
 export function retiredAgentNote(offer: string): string {
-  return `This step uses an assistant that Metorite retired. Replace it with ${offer}.`;
+  return `This step uses an assistant that ${productName()} retired. Replace it with ${offer}.`;
 }
 
 /**

@@ -17,3 +17,51 @@ After a good smoke run, the engine writes the checked copy under `modules/<name>
 A test build with the fake model writes the five files of a module under `modules/<name>/` into the draft of a package. A failed smoke run writes nothing. A stale `based_on` writes nothing. The engine refuses a package of another member or org (R5). No member code runs on the box.
 
 Fence: `tests/unit/test_user_tool_build_studio.py`. A live model check runs on metorite-home.
+
+## The split (audit of 2026-12-02, task 4792)
+
+The audit gave NO-GO for the row as one slice. CE-3a touches no sandbox code, so it goes first. CE-3b waits for CE-3a and gets its own audit.
+
+| Slice | Task | What | Tier | Rung | Needs |
+|---|---|---|---|---|---|
+| CE-3a | 4957 | The store side. The path rule takes `modules/<name>/<file>`, with its browser twin. A store function merges a checked module into the draft under `based_on`. A member save keeps each module as it is. Publish keeps a module as inert source. R8 tests | HIGH | 3 | G8a, G8b-1, G17b (all merged) |
+| CE-3b | 4958 | The Studio form of `build_tool`, the read-only catalog tools of the session, and a build with the fake model that calls the CE-3a store function. The fence `tests/unit/test_user_tool_build_studio.py` | HIGH | 3 | CE-3a, a NOTE to gcp-sbx, and its own audit |
+
+## CE-3a, the store side
+
+**Decisions.** The audit of 2026-12-02 gave the facts. These rules bind the build.
+
+1. **The path rule.** `check_file_paths` (`packages_store.py`) takes one more shape: `modules/<name>/<file>`, at depth 3 exactly. `<name>` matches `[a-z][a-z0-9_]{0,39}`. `<file>` is one of the five names of `PACKAGE_FILES` (`user_tool_build.py`). The store refuses every other path under `modules/`, a `.ts` or `.tsx` file too (review of 2026-12-02). So a module folder holds only checked files. `<name>` is not a Windows device name (`con`, `nul`, `com1` and the like). Every other path keeps the G8a rules, so it ends in `.ts` or `.tsx`. A `tool.json` at the top level stays refused. The browser twin `filePaths.ts` and the shared cases `tests/fixtures/studio_file_path_cases.json` change in the same slice. Without them, a page save of a draft that holds a module fails.
+2. **The merge.** A new store function writes the five files of one module into the draft. It goes through `save_draft_files` with `author=MIRA_AUTHOR`, so the save writes a G17b revision. It merges: every other entry of the draft stays byte-equal. `based_on` is `draft_files_sha256`, and None stands for a draft with no files. A stale `based_on` writes nothing. The code-right gate of the store applies (§6.6.4, D245.6). The caller reads `members_holding_studio` first, outside the session, as `_persist` does. The function joins the caller scan in `test_studio_code_right.py`.
+3. **The size cap.** `MAX_FILES_BYTES` binds the whole draft, with the module in it. A merge past the cap writes nothing. A module can be smaller than `PACKAGE_MAX_BYTES` and still fail here, when the draft holds UI files.
+4. **A member save.** A member PUT (the route, the Files tab or the G16a tool) must carry each `modules/` entry byte-equal. If it changes, adds or drops one, the store refuses it and writes nothing. An empty map does not clear a draft that holds a module. So no module skips its smoke test (D245.8). The Files tab shows a module file read only. It refuses an edit, a rename and a delete of it before the save. On a 409 `module_read_only`, it keeps the member edit. "Clear all" keeps the module files.
+5. **Publish.** Publish copies a module into the version as inert source. `runnable_tool_files` runs no module before CE-4. `holds_screen_files` counts a module as a screen file. So approve and request fail closed, as for a screen today. The merge refuses a package whose live version is a tool version.
+6. **R5.** The org comes from the seam session, and the member from the caller. The store row lock refuses a package of another member or org.
+
+**Non-goals.** No sandbox code, no `build_tool` change and no session change (CE-3b). No module run (CE-4). No delete of a module. No UI change other than the path twin and the read-only module file in the Files tab. No migration.
+
+**Files.** `apps/services/gateway/gateway/studio/packages_store.py`, `apps/services/gateway/gateway/routes/studio/packages.py` (the 409 map), `workbench/control_plane/src/lib/studio/filePaths.ts`, `draftFiles.ts`, `draftFilesState.ts`, `FilesTab.tsx`, `tests/fixtures/studio_file_path_cases.json`, `tests/unit/test_studio_code_right.py`, and the tests below.
+
+**Done when.** A merge with a fresh `based_on` writes the five files under `modules/<name>/` and one `mira` revision, and keeps every other file. A stale `based_on`, a bad name, a sixth file or a draft past the cap writes nothing. A member save that changes a module is refused. A publish holds the module, and nothing runs it. R8.
+
+**Verify.** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1500 uv run pytest -q -rs tests/unit/test_studio_draft_files.py tests/unit/test_studio_draft_files_r8.py tests/unit/test_studio_publish_files.py tests/unit/test_studio_publish_files_r8.py tests/unit/test_studio_draft_revisions_r8.py tests/unit/test_studio_draft_revisions_files_r8.py tests/unit/test_studio_file_path_cases.py tests/unit/test_studio_code_right.py tests/unit/test_studio_packages_store.py
+cd workbench/control_plane && timeout 600 npx vitest run src/lib/studio/filePaths.test.ts
+python3 scripts/ai_studio_rows.py check
+```
+
+No R8 test may skip.
+
+## CE-3b, open points for its audit
+
+The audit of CE-3b decides these five points before a build. They are not decided here.
+
+1. Does a Studio build show a card to the member, as a chat build does?
+2. Does a Studio build make a first run with `inputs`?
+3. Does `_package_refusal` apply to the Studio form?
+4. The gate. `build_tool_open` reads four switches: `tools_enabled`, `user_tool_find_enabled`, the door orgs and egress. Does the Studio form use all four?
+5. How `studio_describe` and `studio_list_actions` join `SESSION_TOOLS` read only.
+
+**Drift that the audit found.** The Gate line above names `tools_enabled` as the gate, but the code reads `build_tool_open`. It also names `STUDIO_ORGS` as a dark switch, but `G16.md` says `STUDIO_ORGS=*` is live on production. So `tools:<org>` in `MAF_CODING_SCOPE` (SBX-G1, an owner flip) is the only dark switch of a Studio build.
