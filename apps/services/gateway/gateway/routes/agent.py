@@ -521,6 +521,20 @@ _TAKEN_STEERS: "ContextVar[list[dict[str, Any]] | None]" = ContextVar(
 #: the same reason as :data:`_TAKEN_STEERS`.
 _STEER_TYPED: ContextVar[bool] = ContextVar("agent_steer_typed", default=False)
 
+#: Task 4348 slice 2b-1: the answer of a run start whose session has no org.
+#: ``stream_relay.start_detached`` raises ``RunOrgMissing`` before any state
+#: changes. The stream door sends the event, and a continuation sends 403
+#: with the detail. Neither falls back to the direct stream.
+_NO_ORG_RUN_MESSAGE = (
+    "This session has no organization, so the assistant cannot run here."
+)
+_NO_ORG_RUN_DETAIL: dict[str, str] = {
+    "error": "run_org_missing", "message": _NO_ORG_RUN_MESSAGE,
+}
+_NO_ORG_RUN_EVENT: dict[str, str] = {
+    "type": "RUN_ERROR", "code": "run_org_missing", "message": _NO_ORG_RUN_MESSAGE,
+}
+
 
 async def _apply_turn_decision(
     decision: "TurnDecision",
@@ -3759,7 +3773,7 @@ async def run_agent_stream_endpoint(
     # uvicorn cancels the subscriber but the agent keeps running.  A
     # reconnecting client replays from its cursor via GET .../reconnect.
     from orchestrator.stream_relay import (  # noqa: PLC0415
-        SupersedeRefused, run_detached,
+        RunOrgMissing, SupersedeRefused, run_detached,
     )
 
     from gateway.chat_fold import \
@@ -4097,6 +4111,17 @@ async def run_agent_stream_endpoint(
                 _resume_launch.phase = "refused"
                 await _give_back_taken()
                 raise _SameReplyGone() from None
+            except RunOrgMissing:
+                # Task 4348 slice 2b-1: the session has no org, so no run
+                # starts. Before the SupersedeRefused branch, because it is
+                # a subclass. Nothing began.
+                _resume_launch.phase = "refused"
+                await _release_cap_slot()
+                await _give_back_taken()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=_NO_ORG_RUN_DETAIL,
+                ) from None
             except SupersedeRefused:
                 _resume_launch.phase = "refused"
                 await _release_cap_slot()
@@ -4161,6 +4186,21 @@ async def run_agent_stream_endpoint(
             ):
                 timing.see(evt)
                 yield f"data: {json.dumps(evt)}\n\n"
+        except RunOrgMissing:
+            # Task 4348 slice 2b-1: the session has no org. `start_detached`
+            # refused before any state changed, and the generator never ran.
+            # A refusal, never the direct stream below: that would run the
+            # agent with no tenant.
+            _log.warning(
+                "agent.stream_run_org_missing",
+                agent=agent_name, thread_id=thread_id[:12],
+            )
+            await _release_cap_slot()
+            await _give_back_taken()
+            await _release_send_claim()  # HRD-17a: no run started
+            timing.outcome = "refused"
+            yield "data: " + json.dumps(_NO_ORG_RUN_EVENT) + "\n\n"
+            return
         except SupersedeRefused:
             # The inner §5.2 invariant fired: between routing this turn and
             # starting it, somebody else's run took the thread. Do NOT fall
@@ -5007,7 +5047,12 @@ async def respond_user_input(
     if not delivered:
         from orchestrator.stream_relay import dispatch_control  # noqa: PLC0415
 
-        delivered = await dispatch_control(req.thread_id, _command)
+        # Task 4348 slice 2b-1: the session's org, so the answer reaches
+        # only a run of that org.
+        delivered = await dispatch_control(
+            req.thread_id, _command,
+            organization_id=getattr(user, "organization_id", None),
+        )
     _org_id = getattr(user, "organization_id", None)
     if delivered:
         # HRD-16: a run took this answer. A repeat of it acts on nothing.

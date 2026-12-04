@@ -507,7 +507,13 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: so no production caller takes the unbound path of `_dispatch_session`.
 #: `settings.load` keeps its site for `load_for_meeting`. Fence:
 #: `test_notes_auto_dispatch_flag_r8.py`.
-H2_BASELINE_ELSEWHERE = 32
+#: 32 → 31: task 4778 slice C (2026-12-02). `copilot._read_start` binds the
+#: tenant of the meeting and reads in one `_tenant_session()`. The private
+#: `copilot._deep_context` takes that session and lost its unbound site
+#: (-1). `copilot_agenda.get_agenda`, `copilot_context._local_context` and
+#: `settings.load_for_meeting` keep their branch for a call with no `db`.
+#: Fence: `test_notes_copilot_bound_r8.py`.
+H2_BASELINE_ELSEWHERE = 31
 
 #: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
 #: seam, as file → exact remaining count. Counts rather than whole files
