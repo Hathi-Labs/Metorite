@@ -181,6 +181,49 @@ def test_read_run_as_names_the_bound_org_and_takes_no_lock() -> None:
     assert _run(host_store.read_run_as(_FakeDb(found=False), install_id=INSTALL)) is None
 
 
+def test_a_clear_may_stamp_a_system_actor_and_a_set_may_not() -> None:
+    """B6b. The operator door purges with no member, so a clear takes the
+    stamp ``system:operator``. A set still needs a member."""
+    db = _FakeDb(old=MIA)
+    assert _run(host_store.set_run_as(db, install_id=INSTALL, run_as=None,
+                                      set_by="system:operator")) == MIA
+    assert db.calls[-1][1] == {"install": INSTALL, "run_as": None, "by": "system:operator"}
+    for by in ("system:operator", "System:Operator", "system:", "system:a b"):
+        db = _FakeDb()
+        with pytest.raises(ScopeRefused):
+            _run(host_store.set_run_as(db, install_id=INSTALL, run_as=MIA, set_by=by))
+        assert db.calls == []
+    for by in ("System:Operator", "system:", "system:a b", "operator"):
+        db = _FakeDb()
+        with pytest.raises(ScopeRefused):
+            _run(host_store.set_run_as(db, install_id=INSTALL, run_as=None, set_by=by))
+        assert db.calls == []
+
+
+class _NoRunAs:
+    """A session where no install runs as the member."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    async def execute(self, stmt: Any, params: Any = None) -> _Result:
+        self.calls.append((str(stmt), params))
+        return _Result(None)
+
+
+def test_a_purge_clear_with_nothing_to_clear_takes_no_lock() -> None:
+    """B6b. One plain read of the bound org, with the address folded. No
+    install names the member, so no lock and no write follow."""
+    db = _NoRunAs()
+    assert _run(host_store.clear_run_as_of(db, member=" Mia@B6a.test ", set_by=OWEN)) == []
+    assert db.calls == [(host_store._RUN_AS_OF_SQL, {"member": MIA})]
+    assert host_store._BOUND_ORG in host_store._RUN_AS_OF_SQL
+    assert "FOR UPDATE" not in host_store._RUN_AS_OF_SQL
+    nothing = _NoRunAs()
+    assert _run(host_store.clear_run_as_of(nothing, member="no-at-sign", set_by=OWEN)) == []
+    assert nothing.calls == []
+
+
 # ── 2. The route ───────────────────────────────────────────────────────────
 
 

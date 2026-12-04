@@ -57,6 +57,20 @@ p. WS-STU I1a: the pinned version names a connection. The run of Mia is
    With ``STUDIO_CONNECTION_GATE_ORGS`` off for org A, the run reads as
    before I1a.
 
+**Acceptance (B6b).**
+
+q. A member purge of Mia clears the install that runs as Mia. The row has
+   ``run_as`` NULL, the actor in ``run_as_set_by`` and a new time. One
+   ``package.run_as`` audit row names the install, Mia (``was``) and the
+   actor. The install that runs as Owen, its stamp that names Mia (D63), and
+   the same address in org B stay. The run then answers ``no_run_as``. A
+   purge that invariant 1 refuses leaves ``run_as`` as it was. The operator
+   door clears with the stamp ``system:operator``.
+r. ``resolve.install_seen_by`` runs one statement, with ``:install`` bound.
+   Owen sees two installs and reads only the one named. Ned sees the org
+   install and gets None for the ``ops`` install. An id that is not a UUID
+   gives None with no statement.
+
 **J2b-1 (path A).** An org install needs an approved live version, so
 ``_install`` asks and approves it first, with Amy as the approver
 (``_studio_approval.approve_live``).
@@ -81,6 +95,18 @@ Case o (C8a) ran its mutations on 2026-11-13, on this file and its twin
 * M4. ``invoke._run_as_session``: give the read the member with every role
   of the manifest. Both case o tests go red: Mia reads both slips (2 failed
   of 89). The twin stays green, because its pinned manifest has no roles.
+
+Cases q and r (B6b) ran their mutations on 2026-12-02, on the private ladder
+database.
+
+* M5. ``members.purge_member_rows``: drop the call of
+  ``purge_package_run_as``. The two clear cases of q go red, and two tests
+  of ``test_admin_member_purge.py`` (4 failed of 96 selected).
+* M6. ``resolve.INSTALL_SEEN_SQL``: drop the ``:install`` filter. Both
+  case r tests that name an install go red, and 3 cases of B6a (5 failed of
+  35).
+* M7. ``resolve.install_seen_by``: drop the UUID check. Each case of the
+  bad id goes red (4 failed).
 """
 
 from __future__ import annotations
@@ -844,3 +870,207 @@ def test_r8_the_checks_refuse_a_bad_member_or_stamp(world, run_as: str, set_by: 
                "run_as_set_at = CASE WHEN CAST(:b AS text) IS NULL THEN NULL ELSE now() END "
                "WHERE id = CAST(:i AS uuid)", r=run_as, b=set_by, i=world.ops)
     assert _run_as_of(world, world.ops) == (None, None, None)
+
+
+# ── q. B6b: a member purge clears the leaver from run_as ───────────────────
+
+
+def _owner(world: Any, email: str) -> None:
+    """*email* holds the role ``owner`` in org A, so a purge of another
+    member passes invariant 1 (``assert_owner_survives``)."""
+    with world.p.admin_engine.begin() as c:
+        role = c.execute(text(
+            "INSERT INTO org_role (organization_id, slug, display_name, is_system, rank) "
+            "VALUES (CAST(:o AS uuid), 'owner', 'Owner', true, 0) "
+            "ON CONFLICT DO NOTHING RETURNING id"), {"o": world.a}).scalar()
+        if role is None:
+            role = c.execute(text(
+                "SELECT id FROM org_role WHERE organization_id = CAST(:o AS uuid) "
+                "AND slug = 'owner'"), {"o": world.a}).scalar()
+        c.execute(text(
+            "INSERT INTO user_role (user_id, role_id, organization_id) "
+            "VALUES (CAST(:u AS uuid), :r, CAST(:o AS uuid)) ON CONFLICT DO NOTHING"),
+            {"u": world.users[email], "r": role, "o": world.a})
+
+
+@pytest.fixture
+def purge(world, monkeypatch):
+    """The member purge of org A, with the hops off Postgres stubbed, as
+    ``test_chat_pin_r8.py`` does. It answers a call that purges one member
+    with one actor in one transaction of org A."""
+    from gateway.routes.admin import members
+    from gateway.routes.crm import questions
+
+    async def _no_keys(org: str, email: str) -> int:
+        return 0
+
+    monkeypatch.setattr(members, "record_admin_change", lambda *a, **k: None)
+    monkeypatch.setattr(questions, "forget_member_keys", _no_keys)
+
+    def go(email: str, actor: str) -> Any:
+        from gateway.routes.admin._common import get_member
+
+        async def body() -> Any:
+            async with tenant_session(world.a) as db:
+                member = await get_member(db, world.a, email)
+                return await members.purge_member_rows(db, world.a, member, actor_email=actor)
+
+        return _run(world, body)
+
+    return go
+
+
+def _purge_rows(world: Any, pid: str, actor: str) -> list[dict[str, Any]]:
+    """The ``package.run_as`` rows that a purge wrote for *pid* as *actor*."""
+    return [r for r in _audits(world, pid, actor)
+            if r.get("op") == "package.run_as" and r.get("reason") == "member_purged"]
+
+
+def _named_in_org(world: Any, org: str, member: str) -> int:
+    with world.p.admin_engine.connect() as c:
+        return int(c.execute(text(
+            "SELECT count(*) FROM package_install WHERE organization_id = CAST(:o AS uuid) "
+            "AND run_as = :m"), {"o": org, "m": member}).scalar_one())
+
+
+def _seed_others(world: Any) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """The org install runs as Owen, with a stamp that names Mia (D63). The
+    install of org B runs as the same address as Mia. Answers both rows."""
+    _admin(world, "UPDATE package_install SET run_as = :r, run_as_set_by = :b, "
+           "run_as_set_at = now() WHERE id = CAST(:i AS uuid)",
+           r=OWEN, b=MIA_LOW, i=world.org_install)
+    _admin(world, "UPDATE package_install SET run_as = :r, run_as_set_by = :b, "
+           "run_as_set_at = now() WHERE id = CAST(:i AS uuid)",
+           r=MIA_LOW, b=ZED, i=world.q_install)
+    return _run_as_of(world, world.org_install), _run_as_of(world, world.q_install)
+
+
+def test_r8_a_purge_clears_the_leaver_in_this_org_only(world, purge) -> None:
+    """B6b. A purge of Mia clears the install that runs as Mia, stamps the
+    actor, and writes one audit row. The install that runs as Owen, its stamp
+    that names Mia, and the same address in org B stay. The run then has no
+    member."""
+    _owner(world, OWEN)
+    status, got = _run(world, lambda: _set(world, OPS, MIA))
+    assert status == 200, got
+    before = _run_as_of(world, world.ops)
+    org_install, org_b = _seed_others(world)
+
+    purge(MIA, OWEN.upper())
+
+    run_as, set_by, set_at = _run_as_of(world, world.ops)
+    assert (run_as, set_by) == (None, OWEN)
+    assert set_at is not None and set_at >= before[2]
+    assert _named_in_org(world, world.a, MIA_LOW) == 0
+    assert _run_as_of(world, world.org_install) == org_install
+    assert _run_as_of(world, world.q_install) == org_b
+    rows = _purge_rows(world, world.pid, OWEN)
+    assert len(rows) == 1
+    assert rows[0]["org"] == world.a
+    assert (rows[0]["install_id"], rows[0]["was"], rows[0]["run_as"]) == (
+        world.ops, MIA_LOW, None)
+    assert (rows[0]["scope_kind"], rows[0]["scope"]) == ("group", OPS)
+    assert _purge_rows(world, world.qid, OWEN) == []
+    got = _run(world, lambda: _read(world.a, world.ops, "find", {}))
+    assert (got["ok"], got["code"]) == (False, invoke.RUN_AS_NONE), got
+
+
+def test_r8_a_refused_purge_leaves_run_as_as_it_was(world, purge) -> None:
+    """B6b. Mia is the only owner of org A, so invariant 1 refuses the purge.
+    The clear runs in the same transaction, so it rolls back with it."""
+    from gateway.routes.admin._common import owner_count
+
+    _owner(world, MIA)
+    status, got = _run(world, lambda: _set(world, OPS, MIA))
+    assert status == 200, got
+    before = _run_as_of(world, world.ops)
+
+    async def others() -> int:
+        async with tenant_session(world.a) as db:
+            return await owner_count(db, world.a, excluding_user_id=world.users[MIA])
+
+    assert _run(world, others) == 0
+    with pytest.raises(HTTPException) as exc:
+        purge(MIA, OWEN)
+    assert exc.value.status_code == 409
+    assert _run_as_of(world, world.ops) == before
+    assert _purge_rows(world, world.pid, OWEN) == []
+
+
+def test_r8_the_operator_door_purge_clears_with_a_system_stamp(world, purge) -> None:
+    """B6b. The operator door runs the same body with ``operator`` as the
+    actor, which is no member. The clear stamps ``system:operator``."""
+    import inspect
+
+    from gateway.routes import operator
+
+    assert "actor_email=_OPERATOR_ACTOR" in inspect.getsource(
+        operator.remove_organization_member)
+    _owner(world, OWEN)
+    status, got = _run(world, lambda: _set(world, OPS, MIA))
+    assert status == 200, got
+
+    purge(MIA, operator._OPERATOR_ACTOR)
+
+    run_as, set_by, set_at = _run_as_of(world, world.ops)
+    assert (run_as, set_by) == (None, "system:operator") and set_at is not None
+    rows = _purge_rows(world, world.pid, "system:operator")
+    assert [(r["install_id"], r["was"]) for r in rows] == [(world.ops, MIA_LOW)]
+
+
+# ── r. B6b: install_seen_by reads one install ──────────────────────────────
+
+
+class _Spy:
+    """A session that records each statement and its bound parameters."""
+
+    def __init__(self, db: Any) -> None:
+        self.db, self.seen = db, []
+
+    async def execute(self, stmt: Any, params: Any = None) -> Any:
+        self.seen.append((str(stmt), dict(params or {})))
+        return await self.db.execute(stmt, params)
+
+
+def _seen(world: Any, viewer: str, install: Any) -> tuple[Any, list[tuple[str, dict]]]:
+    from gateway.package_host import resolve
+
+    async def go() -> Any:
+        async with tenant_session(world.a) as db:
+            spy = _Spy(db)
+            row = await resolve.install_seen_by(spy, viewer=viewer, install_id=install)
+            return row, spy.seen
+
+    return _run(world, go)
+
+
+def test_r8_a_member_who_sees_two_installs_reads_only_the_one_named(world) -> None:
+    """B6b. Owen sees the ``ops`` install and the org install. The read names
+    the id in the one statement, so each call reads one row."""
+    from gateway.package_host import resolve
+
+    for install in (world.ops, world.org_install):
+        row, seen = _seen(world, OWEN, install)
+        assert row is not None and row.id == install
+        reads = [p for s, p in seen if "FROM package_install" in s]
+        assert len(reads) == 1
+        assert reads[0]["install"] == install
+        assert [s for s, _ in seen if "FROM package_install" in s] == [
+            resolve.INSTALL_SEEN_SQL]
+
+
+def test_r8_a_member_who_does_not_see_the_install_gets_none(world) -> None:
+    """B6b. Ned is not in ``ops``. He sees the org install, and still gets
+    None for the ``ops`` install."""
+    row, _ = _seen(world, NED, world.org_install)
+    assert row is not None and row.id == world.org_install
+    row, seen = _seen(world, NED, world.ops)
+    assert row is None
+    assert [p["install"] for s, p in seen if "FROM package_install" in s] == [world.ops]
+
+
+@pytest.mark.parametrize("bad", ["nope", "", None, "1' OR '1'='1"])
+def test_r8_an_id_that_is_no_uuid_gives_none_with_no_statement(world, bad: Any) -> None:
+    row, seen = _seen(world, OWEN, bad)
+    assert row is None
+    assert seen == []
