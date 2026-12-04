@@ -130,6 +130,36 @@ describe("checkDraft", () => {
 });
 
 /**
+ * STU-D13d fence: the draft check takes the `recordPdf` block, and gives the five problems of
+ * `_check_record_pdf` in `studio_manifest.py` at the same paths.
+ */
+describe("checkDraft, the recordPdf block (D13d)", () => {
+  const pdf = (view: Record<string, unknown> = {}, actions = [{ id: "l", uses: "object:m.list" }, { id: "r", uses: "object:m.render" }]) => ({
+    ...ok,
+    objects: [{ name: "m", fields: [{ key: "t", type: "text" }, { key: "f", type: "file" }, { key: "fs", type: "file", many: true }] }],
+    actions,
+    views: [{ id: "doc", block: "recordPdf", object: "m", fields: ["f"], ...view }],
+  });
+
+  it("takes a sound recordPdf view", () => {
+    expect(checkDraft(pdf())).toEqual([]);
+  });
+
+  it("gives one error for each bad view, at the path of the server", () => {
+    expect(only(pdf({ object: undefined }), "error")).toEqual(["$.views[0].object"]);
+    expect(only(pdf({ fields: [] }), "error")).toEqual(["$.views[0].fields"]);
+    expect(only(pdf({ fields: ["t"] }), "error")).toEqual(["$.views[0].fields[0]"]);
+    expect(only(pdf({ fields: ["f", "fs"] }), "error")).toEqual(["$.views[0].fields"]);
+    expect(only(pdf({ fields: ["fs"] }), "error")).toEqual(["$.views[0].fields[0]"]);
+    expect(only(pdf({}, [{ id: "l", uses: "object:m.list" }]), "error")).toEqual(["$.views[0]"]);
+  });
+
+  it("gives no warning of a view with no object, because the error says it", () => {
+    expect(only(pdf({ object: undefined }), "warning")).toEqual([]);
+  });
+});
+
+/**
  * C8a fence (row rules): the browser check refuses a `where` on a field that is not a hot person
  * field, as `studio_access.check_access_fit` does on the server.
  * Mutation 5: drop the hot test of `checkAccess`. "refuses a where on a cold person field" turns red.

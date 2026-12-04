@@ -576,7 +576,7 @@ def test_r8_a_source_that_is_not_an_object_never_runs(world) -> None:
 def test_r8_a_class_a_row_of_another_source_is_source_not_open(world, monkeypatch) -> None:
     """A workflow row is class B today. If a row ever reads class A, the door
     still stops, because the list opens one verb of one source."""
-    async def _rows() -> list[dict[str, Any]]:
+    async def _rows(**_k: Any) -> list[dict[str, Any]]:
         return [{"id": f"workflow:{world.wf_a}", "class": "A"}]
 
     monkeypatch.setattr(invoke.actions, "catalog_rows", _rows)
@@ -617,7 +617,7 @@ def test_r8_an_object_that_the_package_lacks_is_object_missing(world) -> None:
 
 
 def test_r8_a_catalog_that_fails_is_503_and_audited(world, monkeypatch) -> None:
-    async def _fails() -> list[dict[str, Any]]:
+    async def _fails(**_k: Any) -> list[dict[str, Any]]:
         raise RuntimeError("the catalog session failed")
 
     monkeypatch.setattr(invoke.actions, "catalog_rows", _fails)

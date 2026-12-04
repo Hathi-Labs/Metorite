@@ -356,7 +356,10 @@ class TestTheDoor:
                         "UPDATE public_doors SET status = 'closed', closed_at = now() "
                         "WHERE id = CAST(:i AS uuid)"), {"i": door_id})
                 res = await http.get(f"/f/{token}")
-        assert (res.status_code, res.content) == (404, b'{"error":"not_found"}')
+                post = await http.post(f"/f/{token}/submit", content=b"{}")
+        # CRM-FORMS S3: a page read gets the static 404 page, a post the JSON.
+        assert (res.status_code, res.content) == (404, public_door.NOT_FOUND_PAGE)
+        assert (post.status_code, post.content) == (404, b'{"error":"not_found"}')
 
     async def test_an_origin_off_the_list_is_403(self, world) -> None:
         p = world.p

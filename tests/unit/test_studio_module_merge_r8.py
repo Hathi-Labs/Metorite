@@ -73,6 +73,7 @@ from tests.unit.test_studio_publish_files_r8 import (  # noqa: F401 - fixtures
     _is_http,
     _publish,
     _put,
+    _Request,
     _run,
     _sha,
     _store_publish,
@@ -235,7 +236,8 @@ def test_r8_a_publish_holds_the_module_and_nothing_runs_it(world) -> None:  # no
         with world.p.admin_engine.begin() as c:
             c.execute(text("UPDATE app_versions SET review_status = 'pending' "
                            "WHERE app_id = CAST(:p AS uuid) AND version = 1"), {"p": pid})
-        approve = await _call(admin, packages.approve_approval, package_id=pid, version="1")
+        approve = await _call(admin, packages.approve_approval, request=_Request(),
+                              package_id=pid, version="1")
         return pid, published, live, asked, approve
 
     pid, published, live, asked, approve = _run(world, go)

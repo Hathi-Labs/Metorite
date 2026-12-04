@@ -2,6 +2,12 @@
 
 Spec: ``project-docs/specs/customer_console.md`` §4.2.
 
+**The package (task 4949).** This package imports the standard library only.
+It imports litellm when :func:`install_litellm_bound` runs, so the caller
+brings litellm. The Customer Console and ``acb_llm`` both depend on it, and
+neither holds a copy. So the tenant side gets the bound with no import of
+``customer_console`` (CP-2b, §6(d)).
+
 **The fault.** litellm 1.103.0 copies the target of each ``$ref`` into a tool
 schema before it sends the schema to Gemini, Vertex or Bedrock. On those paths
 it sets no size limit. A chain of ``$defs`` where each entry holds two
@@ -10,7 +16,7 @@ grows until the memory runs out, on the serving loop of every tenant.
 
 **The rule.** :func:`budget_rule` adds the expanded JSON size of each tool
 schema and each response schema of one request. Above :data:`CAP_BYTES` it
-returns :data:`RULE`. ``main.chat_completions`` calls it ONCE, after the gates
+returns :data:`RULE`. ``customer_console.main.chat_completions`` calls it ONCE, after the gates
 and before any provider work, on a worker thread of the pool. It answers 400.
 No other place counts: ``vertex_identity.signed_call`` runs on the event loop
 for a stream.
@@ -54,7 +60,9 @@ a ``$ref`` (``unpack_defs`` and OCI's own resolver), at each binding. Every
 expansion then runs with litellm's own byte budget, and the expanded schema
 is measured exactly. Past the cap it raises :class:`SchemaTooLarge`, and no
 body is sent. This is the ONE place where expansion happens, after every
-rewrite, ours and litellm's. ``main`` installs it when it loads.
+rewrite, ours and litellm's. ``customer_console.main`` and ``acb_llm`` install
+it when they load. ``tests/unit/test_schema_budget_tenant_bound.py`` checks
+the gateway and ``acb_llm`` in a fresh process.
 ``tests/unit/test_router_schema_budget.py::TestTheOutboundBodyIsBounded``
 runs the real Gemini, Vertex and Bedrock transforms on bombs and random graphs.
 

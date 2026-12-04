@@ -51,7 +51,7 @@ e. ``PACKAGE_HOST_ORGS`` does not hold org A: the route answers 404, and the
    ``package_host_orgs`` case).
 f. A paused install leaves the list. Mutation: drop ``AND state =
    'active'`` -> red.
-g. Migration 613 (at build) adds ``run_as_declined_at``, nullable with no
+g. Migration 614 adds ``run_as_declined_at``, nullable with no
    default. Its CHECK refuses a refusal with a consent, and a refusal with
    no member.
 h. Mia consents, then withdraws. The list says declined, the needs row stays
@@ -321,7 +321,7 @@ class TestTheListOfTheNamedMember:
 
 
 class TestTheRefusal:
-    """Repair round 1 (V1, V2): migration 613 (at build) adds
+    """Repair round 1 (V1, V2): migration 614 adds
     ``run_as_declined_at``. A withdraw and a decline stamp it, and the needs
     row goes. A consent clears it. A new name clears both stamps."""
 

@@ -42,8 +42,9 @@ from datetime import datetime
 from typing import Any
 
 from acb_auth import agent_oauth
+from acb_common.db import current_tenant
 from gateway.routes.projects.agent_dispatch import AGENT_PREFIX
-from gateway.routes.projects.agent_runs import _OPEN_ELICITATIONS_SQL
+from gateway.routes.projects.agent_runs import _OPEN_ELICITATIONS_SQL, addressee_of
 from gateway.routes.projects.agent_worked import agent_worked_sql
 from gateway.routes.projects.analytics import (
     HOLDER_AGENT,
@@ -64,6 +65,7 @@ from gateway.routes.projects.core import STARTED_CATEGORY
 from gateway.routes.projects.filters import (
     AGENT_RUN_STATE_SQL,
     agent_runs_enabled,
+    answer_addressee_only,
     attach_parent_context,
 )
 from sqlalchemy import text
@@ -565,6 +567,7 @@ def _task_row(row: Any, clock: datetime, since: datetime | None) -> dict[str, An
 
 async def _questions(
     db: Any, open_where: str, params: dict[str, Any], clock: datetime,
+    *, on_whom: bool = False,
 ) -> list[dict[str, Any]]:
     runs = (await db.execute(text(questions_sql(open_where)), params)).fetchall()
     if not runs:
@@ -596,6 +599,10 @@ async def _questions(
             "run_id": str(run.run_id),
             **agent_of(run.client_via, run.member_email),
             "member_name": run.member_name or None,
+            # SW-121 (FM 7). With `AGENT_ANSWER_ADDRESSEE_ORGS` on, the row names
+            # the person that the question waits on, as the roll-up does: the
+            # addressee in `for`, else the run's member. Off, the key is absent.
+            **({"person": addressee_of(question) or run.member_email} if on_whom else {}),
         }
         for question, run in waiting
     ]
@@ -631,7 +638,11 @@ async def waiting_body(
     clock = (await db.execute(text("SELECT now()"))).scalar()
     runs_on = agent_runs_enabled()
 
-    questions = await _questions(db, open_where, params, clock) if runs_on else []
+    questions = await _questions(
+        db, open_where, params, clock,
+        # The bound tenant of this session, never a request input (R5).
+        on_whom=answer_addressee_only(current_tenant()),
+    ) if runs_on else []
 
     review_rows = (await db.execute(text(reviews_sql(open_where)), params)).fetchall()
     reviews = [

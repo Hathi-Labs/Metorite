@@ -34,6 +34,7 @@ import {
   type AccessPerson,
   type RuleBody,
 } from "./whoCanUse";
+import { linkFlagOf, accessStateOf, type AccessState } from "./connectorPairing";
 import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
@@ -66,6 +67,21 @@ export async function getConnections(): Promise<Connection[] | null> {
   if (!res.ok) return fail(res);
   const body = (await res.json().catch(() => ({}))) as { connections?: Connection[] };
   return Array.isArray(body.connections) ? body.connections : [];
+}
+
+/**
+ * LNK-4: true when `LINK_CONNECTOR_ORGS` holds the org of the session. The
+ * connections read carries it. Any failure reads as false, so the Add menu
+ * never shows an entry that the server did not offer.
+ */
+export async function getLinkConnectorsFlag(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/integrations/connections", { cache: "no-store" });
+    if (!res.ok) return false;
+    return linkFlagOf(await res.json().catch(() => null));
+  } catch {
+    return false;
+  }
 }
 
 export async function disconnect(id: string): Promise<void> {
@@ -336,6 +352,18 @@ export async function getIntegrationAccess(): Promise<AccessList | null> {
   if (res.status === 404 || res.status === 403) return null;
   if (!res.ok) throw await refusal(res, LOAD_FAILED);
   return parseAccessList(await res.json().catch(() => ({})));
+}
+
+/**
+ * LNK-4: the access read, with the status kept. 404 is "off" (the org is off
+ * the flag), 403 is "no_manage" (flag on, no `admin:access:manage`). Any other
+ * failure THROWS, so a caller never reads a broken read as "off".
+ */
+export async function getIntegrationAccessState(): Promise<AccessState> {
+  const res = await fetch(ACCESS_URL, { cache: "no-store" });
+  const state = accessStateOf(res.status);
+  if (state === null) throw await refusal(res, LOAD_FAILED);
+  return state;
 }
 
 /**

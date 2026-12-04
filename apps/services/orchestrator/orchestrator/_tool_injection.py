@@ -1571,7 +1571,6 @@ def _gate_own_maf_tools(tools: list[Any]) -> int:
     return wrapped
 
 
-@functools.lru_cache(maxsize=32)
 def _build_injected_tools_addendum(
     *,
     is_sub_agent: bool = False,
@@ -1580,7 +1579,37 @@ def _build_injected_tools_addendum(
     agent_name: str | None = None,
     image_org_on: bool = False,
 ) -> str:
+    """The injected-tools addendum, cached per variant AND per registry key.
+
+    Task 2956. The registry block lists the dynamic agents of the bound
+    tenant, so the cache key carries :func:`_registry_cache_key`. Org B
+    never reads an entry that org A filled. See
+    :func:`_injected_tools_addendum_of` for the text.
+    """
+    return _injected_tools_addendum_of(
+        is_sub_agent=is_sub_agent,
+        effective_scope=effective_scope,
+        own_risk=own_risk,
+        agent_name=agent_name,
+        image_org_on=image_org_on,
+        registry_key=_registry_cache_key(),
+    )
+
+
+@functools.lru_cache(maxsize=64)
+def _injected_tools_addendum_of(
+    *,
+    is_sub_agent: bool = False,
+    effective_scope: frozenset[str] | None = None,
+    own_risk: frozenset[tuple[str, bool, bool, bool]] = frozenset(),
+    agent_name: str | None = None,
+    image_org_on: bool = False,
+    registry_key: tuple[str, int, int] = ("", 0, 0),
+) -> str:
     """Return a system-prompt addendum describing the Metorite-injected tools.
+
+    ``registry_key`` is a CACHE KEY only (task 2956). The registry block
+    reads the bound tenant itself, in the same context as the key.
 
     ``image_org_on`` is a CACHE KEY only (WS-VOX VOX-3 fix round). The renderer
     reads the run's org itself (``addendum._dark_tools``), so an unscoped
@@ -1610,10 +1639,10 @@ def _build_injected_tools_addendum(
     family's sections drop with its tools (skills_registry.md S3 acceptance).
     ``None`` means an unscoped agent and yields the full addendum.
 
-    Cached per ``(is_sub_agent, effective_scope)`` variant so each agent's
-    system-prompt prefix stays byte-stable across turns — required for KV-cache
-    hits.  Call ``_build_injected_tools_addendum.cache_clear()`` alongside
-    ``_build_registry_block.cache_clear()`` when the registry changes.
+    Cached per ``(is_sub_agent, effective_scope)`` variant and per
+    ``registry_key`` so each agent's system-prompt prefix stays byte-stable
+    across turns — required for KV-cache hits. A registry save changes the
+    generation in ``registry_key``, so no cache_clear call is needed.
 
     ``agent_name`` is the agent that reads the addendum. Its own entry leaves
     the registry block (:func:`_registry_block_for`), because an agent that
@@ -1637,9 +1666,15 @@ def _build_injected_tools_addendum(
         effective_scope=effective_scope,
         registry_block=_registry_block_for(agent_name),
         risk_block=risk_summary_block(own=own_risk),
-        # The text depends on the cache key alone, never on a tenant read.
+        # The text depends on the cache key alone: the registry block reads
+        # the tenant that ``registry_key`` names (task 2956).
         image_on=image_org_on,
     )
+
+
+_build_injected_tools_addendum.cache_clear = (  # type: ignore[attr-defined]
+    _injected_tools_addendum_of.cache_clear
+)
 
 
 def _own_risk(tools: list[Any]) -> frozenset[tuple[str, bool, bool, bool]]:
@@ -1672,16 +1707,49 @@ def _own_risk(tools: list[Any]) -> frozenset[tuple[str, bool, bool, bool]]:
     return frozenset(out)
 
 
-@functools.lru_cache(maxsize=1)
+#: The seconds that a cached registry block lives (task 2956). A save in
+#: this process changes the generation at once. The bucket bounds the delay
+#: for a save in another process.
+_REGISTRY_BLOCK_TTL_S = 60
+
+
+def _registry_cache_key() -> tuple[str, int, int]:
+    """``(tenant, registry generation, time bucket)`` of a registry read.
+
+    Task 2956. ``_load_dynamic_agents`` lists the rows of the bound tenant,
+    so each cache of its text is keyed by that tenant. The tenant comes from
+    the bound context (``acb_common.db.current_tenant``), never from input.
+    """
+    import time  # noqa: PLC0415
+
+    from acb_common.db import current_tenant  # noqa: PLC0415
+
+    try:
+        from gateway.routes.agent import registry_generation  # noqa: PLC0415
+
+        generation = registry_generation()
+    except Exception:  # noqa: BLE001
+        generation = 0
+    return (
+        str(current_tenant() or ""),
+        generation,
+        int(time.time() // _REGISTRY_BLOCK_TTL_S),
+    )
+
+
 def _build_registry_block() -> str:
-    """Build the agent registry listing, cached for the lifetime of the process.
+    """The agent registry listing of the bound tenant (task 2956)."""
+    return _registry_block_of(_registry_cache_key())
 
-    The registry only changes when a new agent is registered (gateway restart
-    or dynamic registration endpoint).  Caching keeps the system-prompt prefix
-    byte-stable across turns — required for KV-cache hits (10x cost reduction
-    per Manus benchmarks).
 
-    Call ``_build_registry_block.cache_clear()`` after registering a new agent.
+@functools.lru_cache(maxsize=64)
+def _registry_block_of(registry_key: tuple[str, int, int]) -> str:
+    """Build the agent registry listing, cached per ``registry_key``.
+
+    ``registry_key`` is a CACHE KEY only (task 2956). The tenant, the
+    generation of the registry and a time bucket. The text of one tenant
+    stays byte-stable across turns until its registry changes, which the
+    KV cache needs.
 
     Each agent is ONE line: its name and the first sentence of its
     description (:func:`_registry_line`). The block goes into every model
@@ -1708,6 +1776,9 @@ def _build_registry_block() -> str:
         if agent_lines
         else "Registered agents: check with the orchestrator if unsure."
     )
+
+
+_build_registry_block.cache_clear = _registry_block_of.cache_clear  # type: ignore[attr-defined]
 
 
 #: The longest summary a registry line carries, in characters.

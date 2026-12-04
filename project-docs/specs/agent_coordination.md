@@ -3985,7 +3985,9 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 #### 5.13.8 Who may answer an addressed question (Q24, SW-121)
 
-**Status.** Specified on 2026-12-04, task 4821. It adds no code. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
+**Status.** Specified on 2026-12-04, task 4821. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
+
+**SW-121 is BUILT and dark, 2026-12-04 (task 4825), not merged.** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a to SW-121f are open.
 
 **The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
 
@@ -4207,11 +4209,16 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
 
 **The order.** SW-121, then SW-121a, then SW-121b, SW-121c and SW-121d in parallel. SW-121e and SW-121f are last. Only SW-121 is ready for dispatch today.
 
-- **SW-121 · The rule and the one answerer text (task 4825).**
+- **SW-121 · The rule and the one answerer text (task 4825). BUILT, dark, 2026-12-04.**
   - **Scope.** `answer_right`, the stamp, `answerer_sql` and `steers` on the gateway. The 403 `answer_addressee_only` and the 409 of rule 6. Withdraw and replace by rule 7. The readers of item 5 move to the helper, without `waits_on_sql` and `question_audience`. The stamp `content.rule_bound`. The flag. The `stand_in` arm and `answer_own_run` are absent until SW-121a. For me, Waiting on me and the bell do not change (SW-121e).
   - **Done when.** With the flag on, R8 shows each row of the rule table that names no stand-in. The run's member gets 403 `answer_addressee_only`, and the run stays `awaiting`. An unnamed admin gets the same 403. The addressee gets 201 with the stamp. `record_outside_decision` gets 409. A replace by a person who lost the right gets 403. An answer written with the flag off keeps `steers` null after the flag goes on. A body that holds `answered_as`, `on_behalf_of` or `stand_in_id` changes no stamp. `steers` is true for the addressee's answer. With the flag off, each of these cases reads as on `main`, and `steers` is null. A question with no `for` reads as on `main` in both states. For me and the bell read as on `main` in both states. `external_agent_access.md` §12.8 and `work_plan.md` §6 hold the rule and the flag.
   - **Fence.** `tests/unit/test_answerer_one_text.py` (new, structural): it fails when answer or question SQL compares `member_email` or `actor` inline. `tests/unit/test_answer_addressee_r8.py` (it exists since SW-120: extend it, R8), with one named mutation for each row of the rule table. `tests/unit/test_flag_reload.py` holds the flag.
   - **Risk.** HIGH: identity, who may answer. **Gate.** AGENT-SAFE, dark. It builds only the strict text of answer `3ee46df4`, and no point of Q24a to Q24h. The flip is OWNER-GATE. **Depends on.** SW-120, SW-126 and SW-128, which merged.
+  - **Notes of the build (2026-12-04).**
+    - The rule sits on the shared write (`_stamp_answer` in `_write_activity`). Each door that writes an answer takes it. The doors are the activities route, the start of a member on an open run, Resume and a replace.
+    - The stamp decides, and not the flag of today. `answerer_sql` and `answer_taker_sql` read the stamp arm only on a row with `rule_bound` true. A row with no stamp, or with `rule_bound` false, keeps the meaning of SW-120 and SW-43.
+    - G1. The second `answer_right` test of a replace has no reachable case before SW-121a. Only a stand-in can lose a right while its answer is live.
+    - G4. `changeable` on the run `answer` says that the taker may take the answer back. It does not name the reader. SW-121b shows the button to the taker only.
 - **SW-121a · The stand-in record and its routes (task 5037).**
   - **Scope.** The migration, the four routes, the `stand_in` arm of `answer_right`, `answer_own_run`, and the audit trail.
   - **Done when.** R8, as the app role under FORCE RLS: a giver creates, lists and revokes. A member with no role gets 422. An admin who names another giver in the body still writes only for self. A stand-in answers with 201, and the row holds both identities. A revoked record, an expired record, a lost role and a stand-in who is the run's member each get 403. A record of another organization never reads. The trigger refuses a changed row. The sixth active record gets 409 `stand_in_cap`. A stand-in ends their own record with 200. A third person gets 404 on the DELETE. An agent connection gets 403 on each write. A second POST for an active pair gives 200 and adds no row. A create and a revoke each write one notification row for the other person. Each answer of a stand-in writes one notification row for the addressee. The 422 has one message for its three cases.

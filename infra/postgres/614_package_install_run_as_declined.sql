@@ -1,13 +1,12 @@
 -- ============================================================================
--- 613_package_install_run_as_declined.sql - the refusal of the member that a
+-- 614_package_install_run_as_declined.sql - the refusal of the member that a
 -- run with no viewer runs as (WS-STU B6c-3b, Metorite task 5054)
 -- ============================================================================
 -- Spec: project-docs/specs/ai_studio_rows/B6c-3.md · work_plan.md D248.3 ·
 --   R1 · R5 · R6.
 --
--- R1: on 2026-12-04 origin/main held 612 as its top file, so this file took
---   613. Open PR 3611 also adds a 613 file. So scripts/premerge.sh must
---   renumber this file at merge if 3611 merges first.
+-- R1: this file took 613 at build. PR 3611 then merged its own 613 file
+--   (invite member choice), so on 2026-12-04 the file moved to 614.
 --
 -- Why: a named member who does not consent needs a way to clear the needs
 --   row. A withdraw must clear it too. Before this file, a withdraw and "no

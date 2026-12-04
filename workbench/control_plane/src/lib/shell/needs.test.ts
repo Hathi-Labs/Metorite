@@ -126,8 +126,25 @@ describe("readFeed", () => {
     expect(feed.sources).toEqual({ approvals: "ok" });
   });
 
-  it("puts approvals right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(3, 9)).toEqual(["overdue", "approval", "connection_ask", "due_today", "notification", "needs_reply"]);
+  it("puts the timers that end soon, then the approvals, right after the overdue rows", () => {
+    expect(KIND_ORDER.slice(3, 10)).toEqual([
+      "overdue", "timer_soon", "approval", "connection_ask", "due_today", "notification", "needs_reply",
+    ]);
+  });
+
+  // STU-E9c-1. Mutation: take `timer_soon` out of KIND_ORDER, and `isItem` drops the row while the bell
+  // badge still counts it (P1 of the lost first build). The server sorts it after `overdue` (`needs.py`).
+  it("keeps a timer row of Studio, right after the overdue rows", () => {
+    const timer = item({
+      id: "studio-timer:p-1:claim:sla:r-1", app: "studio", kind: "timer_soon", title: "Claim 7",
+      detail: "Its timer ends soon", href: "/studio/package-preview?pkg=p-1&ro=claim&rec=r-1",
+      act: null, act_ref: null,
+    });
+    const feed = readFeed({ count: 1, total: 1, items: [timer], sources: { studio_timers: "ok" } as NeedsFeed["sources"] });
+    expect(feed.items).toEqual([timer]);
+    expect(feed.total).toBe(feed.items.length);
+    expect(KIND_ORDER.indexOf("timer_soon")).toBe(KIND_ORDER.indexOf("overdue") + 1);
+    expect(NEEDS_APP_HREF.studio).toBe("/studio");
   });
 
   // WS-STU I8b-2. Mutation: take `connection_ask` out of KIND_ORDER, and `isItem` drops the row while the

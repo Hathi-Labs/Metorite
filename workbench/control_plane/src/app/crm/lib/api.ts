@@ -139,22 +139,25 @@ export async function call<T>(path: string, init?: RequestInit): Promise<T> {
       dropCounts(VIEW_COUNT_PREFIX);
     }
   }
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as {
-      detail?: unknown;
-      error?: string;
-    };
-    throw new CrmError(
-      detailOf(body) || TRY_AGAIN,
-      res.status,
-      codeOf(body),
-      fieldOf(body),
-      objectDetailOf(body)
-    );
-  }
+  if (!res.ok) throw await refusalOf(res);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/** The one reading of a refused answer. `call` throws it. */
+async function refusalOf(res: Response): Promise<CrmError> {
+  const body = (await res.json().catch(() => ({}))) as {
+    detail?: unknown;
+    error?: string;
+  };
+  return new CrmError(
+    detailOf(body) || TRY_AGAIN,
+    res.status,
+    codeOf(body),
+    fieldOf(body),
+    objectDetailOf(body)
+  );
 }
 
 /**
@@ -664,7 +667,7 @@ export type CrmModeBody = {
   pipeline_create?: boolean;
   /**
    * CRM-FORMS-UI (task 4934): true when `CRM_FORMS_ORGS` lets this Native org
-   * use the Forms section. Task 4933 sends it. Each other CRM leaves it out.
+   * use the Forms section. Each other CRM leaves it out.
    */
   forms?: boolean;
 };

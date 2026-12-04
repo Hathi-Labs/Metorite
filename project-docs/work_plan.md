@@ -7278,6 +7278,18 @@ and one thing that cannot be written until a second person exists.
 > §10.8 is the authority. No plan-guard rule names this flag, so this text is the
 > only fence.
 >
+> **WS-MCP — `AGENT_ANSWER_ADDRESSEE_ORGS`, who may answer an addressed question.**
+> *(Registered 2026-12-04 with SW-121, task 4825, D249. Gate id `enforcement-flip`.)*
+> With the flag on, only the addressee answers an agent question that names a
+> person in `for`. The run's member, the creator, an assignee and an admin then
+> get 403 `answer_addressee_only`. It acts only where `AGENT_QUESTIONS_ORGS` also
+> names the org. It changes who may answer, so the flip is an owner act. To build
+> SW-121 to SW-121f is AGENT-SAFE, and each slice ships dark. The flip waits for
+> SW-121e and the owner answer to Q24g. It also waits for SW-121f when that answer
+> is (d). The owner approves the flip after a preview (D218 step 4).
+> `specs/agent_coordination.md` §5.13.8 is the authority. No plan-guard rule
+> names this flag, so this text is the only fence.
+>
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships
 > dark. To turn on `NEXT_PUBLIC_SHELL_BAR`, `NEXT_PUBLIC_SHELL_NAV`,

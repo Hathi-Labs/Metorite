@@ -19,6 +19,7 @@ members = [
     "acb-llm",
     "acb-memory",
     "acb-playbook",
+    "acb-schema-budget",
     "acb-skills",
     "acb-stt",
     "action-broker",
@@ -148,6 +149,7 @@ source = { editable = "packages/acb_llm" }
 dependencies = [
     { name = "acb-auth" },
     { name = "acb-common" },
+    { name = "acb-schema-budget" },
     { name = "cryptography" },
     { name = "litellm" },
     { name = "openai" },
@@ -158,6 +160,7 @@ dependencies = [
 requires-dist = [
     { name = "acb-auth", editable = "packages/acb_auth" },
     { name = "acb-common", editable = "packages/acb_common" },
+    { name = "acb-schema-budget", editable = "packages/acb_schema_budget" },
     { name = "cryptography", specifier = ">=50.0" },
     { name = "litellm", specifier = ">=1.103.0" },
     { name = "openai", specifier = ">=2.54.0" },
@@ -202,6 +205,11 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "acb-common", editable = "packages/acb_common" }]
+
+[[package]]
+name = "acb-schema-budget"
+version = "0.0.1"
+source = { editable = "packages/acb_schema_budget" }
 
 [[package]]
 name = "acb-skills"
@@ -1244,6 +1252,7 @@ name = "customer-console"
 version = "0.0.1"
 source = { editable = "apps/services/customer_console" }
 dependencies = [
+    { name = "acb-schema-budget" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "google-auth", extra = ["requests"] },
@@ -1256,6 +1265,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "acb-schema-budget", editable = "packages/acb_schema_budget" },
     { name = "cryptography", specifier = ">=50.0" },
     { name = "fastapi", specifier = ">=0.141" },
     { name = "google-auth", extras = ["requests"], specifier = ">=2.40" },

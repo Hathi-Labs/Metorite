@@ -364,7 +364,7 @@ class TestTheSchemaBudget:
 
         Steps and not a clock: ``test_no_new_clock_flakes.py`` refuses a
         wall-clock budget. On a dev box the refusal took 4 to 6 ms."""
-        from customer_console import schema_budget
+        import acb_schema_budget as schema_budget
 
         assert r.status_code == 400, r.text
         assert r.json() == {"detail": schema_budget.RULE}
@@ -420,7 +420,7 @@ class TestTheSchemaBudget:
         """Review P0, the exact schema. Bedrock fails on it, and Gemini
         deletes each ``strict`` key first and then expands 2^30. The count
         reads both views, so the door refuses it on both paths."""
-        from customer_console import schema_budget
+        import acb_schema_budget as schema_budget
 
         from tests.unit.test_router_schema_budget import strict_bomb
 
@@ -472,7 +472,7 @@ class TestTheSchemaBudget:
             self, client, org_key, org_id, calls, db, gate_on, priced_card, monkeypatch):
         """Review of 24fd21d863: a crash in the count still gives the hold
         back, and does not wait for the sweeper."""
-        from customer_console import schema_budget
+        import acb_schema_budget as schema_budget
 
         def crash(*_args, **_kwargs):
             raise RuntimeError("count crashed")
@@ -519,7 +519,7 @@ class TestTheSchemaBudget:
     def test_a_normal_schema_reaches_the_provider_unchanged(
             self, client, org_key, monkeypatch, name):
         """The same kwargs, byte for byte, as with no budget at all (main)."""
-        from customer_console import schema_budget
+        import acb_schema_budget as schema_budget
 
         _, key = org_key
         schema = self._normal_schemas()[name]

@@ -14,6 +14,10 @@ because a service never imports another service.
   cache and the server list of the org (``mcp.enabled_meta``), and it NEVER
   calls a server. It serves the last good list of each server, and
   ``stale: true`` says that a list is older than :data:`FRESH_S` or missing.
+  STU-I11a-f1: it takes the member's ``has_permission`` (``may_use``, no
+  default). It drops each server that the member may not use, or whose
+  ``agent_scope`` holds no ``*``, before it reads the cache. Such a server
+  gives no row and no ``stale``.
 
 **The one network path** is :func:`_sdk_list`. It takes the client of
 ``outbound_guard.client_for``: ``mcp_client`` for a URL row (the SSRF guard,
@@ -47,8 +51,8 @@ scope, so a key of org A cannot be built or read for org B (R5). One key
 holds the last good list of one server, with ``fetched_at`` in the value
 and a TTL of :data:`LIST_TTL_S`. So the catalog and each caller of
 ``catalog_rows`` keep the rows between two refreshes. One hash (``index``)
-names the servers that hold a list. A catalog read of an org with an empty
-index opens no database session.
+names the servers that hold a list. A catalog read first reads the server
+list (one session), and a member who may use no server reads no cache key.
 
 **A failed read.** A refresh notes its start time when it takes its slot. A
 failed read drops the stored list unless that list is NEWER than the start.
@@ -132,7 +136,7 @@ from itertools import islice
 from typing import Any
 
 from acb_common import get_logger
-from acb_common.studio_manifest import MCP_TOOL_NAME
+from acb_common.studio_manifest import MCP_TOOL_NAME, parse_uses
 from acb_skills.hidden_text import strip_hidden
 from acb_skills.permission_policy import MCP_HINT_NAMES, mcp_needs_confirmation
 
@@ -877,30 +881,43 @@ async def _approvals_or_none(org: str) -> dict[tuple[str, str], str] | None:
         return None
 
 
-async def catalog_tools(org: str) -> tuple[list[dict[str, Any]], bool]:
-    """The ``mcp`` rows of the catalog of *org*, and ``stale``.
+async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
+                        ) -> tuple[list[dict[str, Any]], bool]:
+    """The ``mcp`` rows of the catalog of *org* for ONE member, and ``stale``.
 
-    It reads the cache and ``mcp.enabled_meta``, and NEVER a server. It
-    serves the last good list of each connected server, at any age up to
-    :data:`LIST_TTL_S`, when the hash of the list equals the hash of the
-    server of now. ``stale`` is true when the index is empty, when a
-    connected server has no list or a list of another identity, or when a
-    list is older than :data:`FRESH_S`. A Redis or database fault gives no row and
-    ``stale: true``, because the catalog must still answer.
+    STU-I11a-f1: *may_use* is the ``has_permission`` of the member, and it has
+    no default. A *may_use* that is not callable gives no row, no ``stale``
+    and no read (fail closed). The servers come first, from
+    ``mcp.enabled_meta``. Each server that :func:`visible_server` refuses (no
+    grant ``integrations:use:mcp-<server>``, or an ``agent_scope`` with no
+    ``*``) is dropped BEFORE the cache and the approvals are read. It gives no
+    row and no ``stale``. With no server left, the answer is ``([], False)``.
+
+    It reads the cache, and NEVER a server. It serves the last good list of
+    each server that is left, at any age up to :data:`LIST_TTL_S`, when the
+    hash of the list equals the hash of the server of now. ``stale`` is true
+    when the index is empty, when such a server has no list or a list of
+    another identity, or when a list is older than :data:`FRESH_S`. A Redis
+    or database fault gives no row and ``stale: true``, because the catalog
+    must still answer.
 
     B1b-3: the approvals of the org come in ONE query, after the cache read.
     A tool with no approval or another hash is ``changed: true`` and class
     B. A failed read of the approvals makes each tool changed."""
+    if not callable(may_use):
+        return [], False
     try:
+        servers = [s for s in await mcp_registry.enabled_meta(org)
+                   if visible_server(may_use, s)]
+        if not servers:
+            return [], False
         client = _redis()
         with _scope(org):
             cached = await client.hgetall(_key("index"))
         if not cached:
             return [], True
-        servers = await mcp_registry.enabled_meta(org)
-        names = [s.name for s in servers]
         with _scope(org):
-            values = await client.mget([_key("tools", n) for n in names])
+            values = await client.mget([_key("tools", s.name) for s in servers])
     except Exception as exc:
         _log.warning("studio.mcp_tools.cache_unavailable", kind=type(exc).__name__)
         return [], True
@@ -946,6 +963,25 @@ async def skill_tools(org: str, servers: Sequence[Any]) -> dict[str, list[dict[s
     with _scope(org):
         values = await client.mget([_key("tools", s.name) for s in servers])
     return {name: listed for name, (listed, _f) in _lists_of_now(servers, values).items()}
+
+
+def visible_server(may_use: Callable[[str], bool], meta: Any) -> bool:
+    """True when the member may see the server *meta* in the catalog
+    (STU-I11a-f1). These are the two checks of :func:`refresh` and
+    :func:`call_read_tool`: the grant (:func:`_may_use`) and the scope
+    (:func:`_scope_open`)."""
+    return _may_use(may_use, str(getattr(meta, "name", ""))) and _scope_open(meta)
+
+
+def grant_refused(uses: str, may_use: Callable[[str], bool] | None) -> bool:
+    """True when *uses* is an ``mcp:<server>.<tool>`` id and the member may not
+    use that server (STU-I11a-f1). It reads nothing: the grant needs only the
+    server name. So the answer does not depend on whether the server exists.
+    A publish and a skill save use it to give a plain sentence."""
+    ref = parse_uses(uses)
+    if ref is None or ref.source != "mcp" or not ref.server:
+        return False
+    return not _may_use(may_use, ref.server)
 
 
 # ── The live read of one class A tool (STU-I11a) ────────────────────────────
@@ -1406,9 +1442,10 @@ def _free_live_slot(org: str) -> None:
         _LIVE_IN_FLIGHT.pop(org, None)
 
 
-def _may_use(may_use: Callable[[str], bool], server: str) -> bool:
+def _may_use(may_use: Callable[[str], bool] | None, server: str) -> bool:
     """True only when the member's access allows ``integrations:use:mcp-<server>``.
-    A fault of the check is False (fail closed)."""
+    A fault of the check, and a *may_use* that is not callable, is False
+    (fail closed)."""
     from acb_auth import integration_use_permission
 
     try:
@@ -1685,10 +1722,12 @@ __all__ = [
     "catalog_tools",
     "clean_tools",
     "fresh_tool_list",
+    "grant_refused",
     "list_tools",
     "live_tool_schemas",
     "mcp_service",
     "org_read_run",
     "refresh",
     "shape_result",
+    "visible_server",
 ]

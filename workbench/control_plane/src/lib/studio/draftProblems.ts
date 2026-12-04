@@ -63,7 +63,7 @@ function heldTargets(stored: unknown): Set<string> {
 }
 const BLOCKS = new Set([
   "table", "form", "detail", "board", "chart", "stat", "calendar", "timeline", "mindMap", "processFlow",
-  "checklist", "map", "markdown", "tree",
+  "checklist", "map", "markdown", "tree", "recordPdf",
 ]);
 /** What a chat can hold. A draft over it must change in Studio. */
 export const CHAT_CAP = 24_000;
@@ -160,7 +160,9 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
     // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
     const submit = text(v.submit);
     const logicForm = block === "form" && !!submit && actions.some((a) => text(a.id) === submit && text(a.uses).startsWith("logic:"));
-    if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
+    if (block === "recordPdf") {
+      checkRecordPdf(at, id, v, objects, actions, err);
+    } else if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
       warn(`${at}.object`, `The ${id || "view"} view has no object or source, so it shows nothing yet.`);
     }
   });
@@ -208,6 +210,45 @@ function checkHeaderCounts(
     warn(`$.pages[${i}].header.count.object`,
       `The header count of the ${text(p.id) || "unnamed"} page does not show. Add an action that uses object:${name}.list.`);
   });
+}
+
+/**
+ * STU-D13d. A `recordPdf` view names its object, one `file` field with no `many`, and the object has
+ * an action that uses `object:<object>.render`. These are the five problems of `_check_record_pdf` in
+ * `studio_manifest.py`, at the same paths. An object or a field that the app does not have gets its
+ * own problem, so this check skips it.
+ */
+function checkRecordPdf(
+  at: string,
+  id: string,
+  v: Record<string, unknown>,
+  objects: Record<string, unknown>[],
+  actions: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  const name = text(v.object) || (isObject(v.source) ? text(v.source.object) : "");
+  if (!name) {
+    err(`${at}.object`, `The ${id || "PDF"} view names no object. Name the object of its record.`);
+    return;
+  }
+  const object = objects.find((o) => text(o.name) === name);
+  if (!object) return;
+  const fields = Array.isArray(v.fields) ? v.fields : [];
+  if (fields.length === 0) {
+    err(`${at}.fields`, `The ${id || "PDF"} view names no file field. Name one file field.`);
+  } else if (fields.length > 1) {
+    err(`${at}.fields`, `The ${id || "PDF"} view names ${fields.length} fields. Keep the file field only.`);
+  } else {
+    const field = list(object.fields).find((f) => text(f.key) === text(fields[0]));
+    if (field && text(field.type) !== "file") {
+      err(`${at}.fields[0]`, `The ${text(field.key)} field is not a file field. Name a file field.`);
+    } else if (field && field.many === true) {
+      err(`${at}.fields[0]`, `The ${text(field.key)} field holds many files. Name a file field that holds one.`);
+    }
+  }
+  if (!actions.some((a) => text(a.uses) === `object:${name}.render`)) {
+    err(at, `The ${id || "PDF"} view needs an action that uses object:${name}.render.`);
+  }
 }
 
 /** `<field> = $me`, the one row rule of C8a (`studio_access._WHERE_RE`). */

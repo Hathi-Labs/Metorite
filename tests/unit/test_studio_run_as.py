@@ -718,7 +718,7 @@ def run(monkeypatch: pytest.MonkeyPatch) -> _Run:
         r.calls.append("audit")
         r.audits.append(kw)
 
-    async def catalog() -> list[Any]:
+    async def catalog(**_k: Any) -> list[Any]:
         r.calls.append("catalog")
         return []
 

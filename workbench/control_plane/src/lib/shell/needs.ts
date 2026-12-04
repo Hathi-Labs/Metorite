@@ -23,9 +23,10 @@ import { PROJECTS_CACHE, notificationsApi } from "@/app/projects/lib/api";
 import { type CompletionStore, type DoneRow, markDoneFromHome } from "@/app/tasks/lib/completeFromHome";
 import { cacheKey } from "@/lib/dataCache";
 
-export type NeedsApp = "tasks" | "approvals" | "projects" | "email" | "calendar" | "integrations";
+export type NeedsApp = "tasks" | "approvals" | "projects" | "email" | "calendar" | "integrations" | "studio";
 export type NeedsKind =
   | "overdue"
+  | "timer_soon"
   | "approval"
   | "connection_ask"
   | "due_today"
@@ -129,6 +130,9 @@ export const NEEDS_APP_HREF: Readonly<Record<NeedsApp, string>> = {
   calendar: "/calendar",
   // The row of an ask opens the connect flow of the owning app, and its count sits on Integrations.
   integrations: "/integrations",
+  // STU-E9c-1: a timer row opens its record in Studio. No source maps to this app in
+  // `NEEDS_SOURCE_APP` yet, so no row of the sidebar counts it.
+  studio: "/studio",
 };
 
 /**
@@ -225,6 +229,10 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   // The source gives one row for each vendor, and only that org has it.
   "provider_alert",
   "overdue",
+  // STU-E9c-1 (`needs.py` `KIND_ORDER`): a Studio record whose timer ends soon, for the member in its
+  // person field. The bell drops an unknown kind while the badge counts it, so this line must ship in
+  // the same change as the server kind, before STUDIO_TIMER_BELL_ORGS goes on for a real org.
+  "timer_soon",
   "approval",
   // WS-STU I8b-2 (`needs.py` `KIND_ORDER`): a member asked an admin to connect a provider.
   // It sits beside the approvals, the other admin queue. The bell drops an unknown kind, so this

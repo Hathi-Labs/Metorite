@@ -20,6 +20,13 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ANSWER_ADDRESSEE_ORGS` lets only the addressee answer an agent question
+that names a person in `for` (`agent_coordination.md` §5.13.8, SW-121). `*`
+lists every org, and the default is empty. It acts only where
+`AGENT_QUESTIONS_ORGS` also names the org. Its one reader is
+`gateway.routes.projects.filters.answer_addressee_only`. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
 the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
 lists every org, and the default is empty. Empty means the edge does not list
@@ -1107,6 +1114,19 @@ the run base does not hold.
 A row runs nothing itself. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_APPROVAL_ORGS` opens the approval of a version of modules
+(`ai_studio_rows/CE-4.md`, CE-4a). For each listed org, the owner may ask for
+the approval of a version whose files are all module files. Another holder of
+`studio:publish` approves it with the `files_sha256` of the review read. A
+missing or wrong hash is 409, and nothing changes. A version with a screen
+file keeps 409 `SCREEN_REVIEW_WAITS`, and no module runs after the approval.
+
+`*` lists every org, and the default is empty. Empty means each version of
+modules keeps the 409 of today. Its one reader is
+`gateway.routes.studio.flags.code_approval_allowed`, and each request asks it.
+The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the
 install `needs_setup`, and the action door refuses each action with 409
@@ -1237,6 +1257,15 @@ The route also needs `STUDIO_ORGS`, and it refuses each run until the owner
 sets `STUDIO_SKILL_TESTS_CAP_CREDITS`. That cap has no default, and it needs a
 restart, because it is no `*_ORGS` key. A reload applies a change to this
 flag. Any value other than empty is OWNER-ONLY, because it spends credits.
+
+`STUDIO_TIMER_BELL_ORGS` opens the needs source `studio_timers`
+(`ai_studio_rows/E9c.md`, E9c-1). For each listed org, the shell bell names a
+Studio record whose timer ends soon to the member in the person field of the
+timer. `*` lists every org, and the default is empty. Empty means the source
+reads `absent` and sends no SQL. Its one reader is
+`gateway.routes.studio.flags.timer_bell_allowed`, and it also needs
+`STUDIO_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`), after the owner preview.
 
 `TASK_VECTORS_ORGS` turns on the task vectors of each listed org
 (`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task

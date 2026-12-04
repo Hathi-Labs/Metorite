@@ -88,6 +88,7 @@ import {
 } from "./lib/reminders";
 import { calendarEventsOn } from "@/lib/shell/calendarEventsFlag";
 import { ExternalSheet } from "./components/ExternalSheet";
+import { NewInvites } from "./components/NewInvites";
 import { useExternalEntries, visibleWindow } from "./lib/useExternalEntries";
 import { runReminderAct } from "@/lib/shell/reminderOpen";
 import { ShellJob } from "@/lib/shell/doJob";
@@ -146,7 +147,7 @@ export function CalendarView() {
   const remZone = gridZone(browserTimeZone());
   // Google and Outlook events (CE-5a). Flag off: no read, an empty list.
   const [externalId, setExternalId] = useState<string | null>(null);
-  const { views: externals, note: externalNote, declined, refresh: readExternals } = useExternalEntries(
+  const { views: externals, note: externalNote, declined, refresh: readExternals, served: invitesServed } = useExternalEntries(
     mode === "month"
       ? visibleWindow(startOfMonthGrid(anchor), addDays(startOfMonthGrid(anchor), 42))
       : mode === "week"
@@ -840,6 +841,7 @@ export function CalendarView() {
         </div>
       )}
 
+      <NewInvites zone={remZone} served={invitesServed} onChanged={readExternals} />
       {declined && (
         <div className="flex justify-end border-b border-border px-4 py-1">
           <Button variant="ghost" size="sm" onClick={declined.toggle}>

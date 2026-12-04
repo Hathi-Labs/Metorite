@@ -13,7 +13,8 @@ another run, a grant opens with no free address pool or on a bridge name
 that another network holds, the proxy argv lacks the door read timeout, or a
 proxy with another door read timeout stays up. Or the run's end leaves a grant, the empty read-only cover on
 ``/workspace/.git`` is missing after a grant or after a revoke, the sweep
-leaves the proxy, a network or a grant, ``docker-remote`` takes a grant, or
+leaves the proxy, a network or a grant, a ``code_task`` on ``docker-remote``
+takes a grant, or
 the host firewall script stops printing its rule.
 
 Two halves. The first half drives the broker with a fake Docker, and runs in
@@ -928,15 +929,22 @@ async def test_the_sweep_removes_the_proxy_the_networks_and_every_grant(
     assert _grants_file(broker)["grants"] == {}
 
 
-async def test_the_sweep_leaves_a_remote_daemon_s_networks_alone(
+async def test_the_sweep_removes_the_egress_networks_of_a_remote_daemon(
     broker: sb.SandboxBroker, docker: EgressDocker, env: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No grant runs on docker-remote, and a shared daemon holds other networks."""
+    """SBX-15b2 (``agent_sandbox.md`` §12.10 D4): a ``tools`` grant runs on
+    docker-remote, and one broker serves one box (§4.6). So the remote
+    startup sweep removes each network labelled ``metorite.egress=1``."""
     monkeypatch.setattr(env["settings"], "sandbox_backend", "docker-remote")
     monkeypatch.setattr(env["settings"], "sandbox_docker_host", "ssh://sbx@10.0.0.9")
+    docker.networks["mtr-egress-left"] = {"internal": True, "org": ORG, "run": "r"}
     await broker.sweep()
-    assert docker.network_calls("ls") == [] and docker.network_calls("rm") == []
+    assert docker.network_calls("ls") == [
+        ["network", "ls", "-q", "--filter", f"label={sb.LABEL_EGRESS}=1"],
+    ]
+    assert docker.network_calls("rm") == [["network", "rm", "mtr-egress-left"]]
+    assert docker.networks == {}
 
 
 async def test_the_sweep_empties_the_env_folder(

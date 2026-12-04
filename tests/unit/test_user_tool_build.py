@@ -1522,7 +1522,7 @@ def _persist_fakes(monkeypatch: pytest.MonkeyPatch, p: Any = None) -> Any:
         p.locks.append(dict(lock))
         return p.verdict
 
-    async def load_catalog() -> dict[str, str]:
+    async def load_catalog(**_k: Any) -> dict[str, str]:
         return {}
 
     async def persist_tool(db: Any, member: str, **kw: Any) -> Any:
@@ -1917,12 +1917,18 @@ WHEEL_NAME = "mtrfixture"
 WHEEL_VERSION = "1.0.0"
 
 
-def _docker(*args: str, timeout: float = 180) -> Any:
+def _docker(*args: str, timeout: float = 180, host: str | None = None) -> Any:
+    """The docker CLI. *host* names the daemon (SBX-15b2), else the default."""
+    import os
     import subprocess
 
+    env = None
+    if host:
+        env = {**os.environ, "DOCKER_HOST": host}
+        env.pop("DOCKER_CONTEXT", None)
     return subprocess.run(
         ["docker", *args], capture_output=True, text=True, timeout=timeout,
-        encoding="utf-8", errors="replace", check=False,
+        encoding="utf-8", errors="replace", check=False, env=env,
     )
 
 
@@ -2033,6 +2039,38 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     in a container, and the door kit of ``_sandbox_door_kit`` on a real port
     of the host. The ``sandbox_docker`` job has no database, so ``mint``,
     ``lookup``, ``revoke_step`` and ``record_run`` are stand-ins (8b)."""
+    with build_world(monkeypatch, tmp_path, coding_sandbox_image) as world:
+        yield world
+
+
+def _image_with_proxy(image: str, proxy: Path, host: str, base: str) -> str:
+    """SBX-15b2: *image* with *proxy* at ``/opt/mtr-egress``, built on *host*.
+
+    The remote proxy takes no bind mount (``agent_sandbox.md`` §12.10 D3), so
+    the test copy of the proxy, with its stub index, goes in the image. The
+    answer is the image ID, as the broker needs. BuildKit takes no image ID
+    in FROM, so the tag *base* names it."""
+    folder = proxy.parent
+    tagged = _docker("tag", image, base, host=host)
+    assert tagged.returncode == 0, tagged.stderr[-1000:]
+    (folder / "Dockerfile").write_text(
+        f"FROM {base}\nCOPY egress_proxy.py /opt/mtr-egress/egress_proxy.py\n",
+        encoding="utf-8",
+    )
+    iid = folder / "iid"
+    built = _docker("build", "--iidfile", str(iid), str(folder), timeout=600, host=host)
+    assert built.returncode == 0, built.stderr[-3000:]
+    return iid.read_text(encoding="utf-8").strip()
+
+
+@contextlib.contextmanager
+def build_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, image: str,
+                *, host: str | None = None) -> Any:
+    """The world of :func:`real_build`. *host* (SBX-15b2, §12.10 done-when 15)
+    puts the broker on ``docker-remote`` at that daemon, and the stub index
+    and the proxy image there too. ``SANDBOX_REMOTE_TEST_RUNTIME`` then gives
+    the runtime, ``runc`` by default."""
+    import os
     from types import SimpleNamespace
 
     from acb_auth import agent_tokens, sandbox_capabilities
@@ -2053,9 +2091,16 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     env = configure_env(monkeypatch, tmp_path)
     s = env["settings"]
     monkeypatch.setattr(sb, "_process_ids", real_ids)
-    monkeypatch.setattr(s, "sandbox_image", coding_sandbox_image)
+    monkeypatch.setattr(s, "sandbox_image", image)
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
     monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
+    if host:
+        monkeypatch.setattr(s, "sandbox_backend", "docker-remote")
+        monkeypatch.setattr(s, "sandbox_docker_host", host)
+        monkeypatch.setattr(
+            s, "sandbox_runtime", os.environ.get("SANDBOX_REMOTE_TEST_RUNTIME", "runc"),
+        )
+        monkeypatch.delenv("DOCKER_HOST", raising=False)
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_allow_hosts", STUB_HOST)
     monkeypatch.setattr(ute, "INSTALL_HOSTS", (STUB_HOST,))
@@ -2124,6 +2169,10 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     persist = _persist_fakes(monkeypatch)
     monkeypatch.setattr(sandbox_door_faults, "door_faults", real_faults)
 
+    derived = ""
+    # One tag for each image, named by its ID, so runs add no tags. It stays:
+    # a tag removal deletes the image, which a later test of the session uses.
+    base = "sbx15b2-base:" + image.removeprefix("sha256:")[:12]
     index = tmp_path / "index"
     sha = _stub_index(index)
     port = _free_port()
@@ -2133,15 +2182,16 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--user", "65534:65534",
             "--mount", f"type=bind,source={index},target=/srv,readonly",
-            coding_sandbox_image, "python3", "-I", "-m", "http.server", "80",
-            "--directory", "/srv",
+            image, "python3", "-I", "-m", "http.server", "80",
+            "--directory", "/srv", host=host,
         )  # fmt: skip
         assert started.returncode == 0, started.stderr
         address = _docker(
-            "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", stub,
+            "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", stub, host=host,
         ).stdout.strip()
         gateway_ip = _docker(
             "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", "bridge",
+            host=host,
         ).stdout.strip()
         assert address and gateway_ip, "the bridge network gave no address"
         proxy = tmp_path / "proxy" / "egress_proxy.py"
@@ -2152,33 +2202,40 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
         override = _PROXY_OVERRIDE.replace("__HOST__", STUB_HOST).replace("__ADDRESS__", address)
         proxy.write_text(source.replace(main_guard, override + main_guard), encoding="utf-8")
         monkeypatch.setattr(sb, "egress_proxy_source", lambda: proxy)
+        if host:
+            derived = _image_with_proxy(image, proxy, host, base)
+            monkeypatch.setattr(s, "sandbox_image", derived)
         monkeypatch.setattr(s, "sandbox_egress_door_upstream", f"{gateway_ip}:{port}")
         with _door_server(door.app, port):
             yield SimpleNamespace(broker=broker, ute=ute, sha=sha, rows=rows, mints=mints,
                                   caps=caps, door=door, redis=state.redis, settings=s,
                                   proxy=sb.EGRESS_PROXY_NAME, kit=kit, persist=persist,
-                                  port=port)
+                                  port=port, host=host)
     finally:
         import asyncio as _asyncio
 
         with contextlib.suppress(Exception):
             _asyncio.get_event_loop().run_until_complete(broker.settle())
-        _docker("rm", "-f", stub)
+        _docker("rm", "-f", stub, host=host)
+        if derived:
+            _docker("image", "rm", "-f", derived, host=host)
 
 
-async def _stop(broker: Any) -> None:
+async def _stop(broker: Any, host: str | None = None) -> None:
     from orchestrator import sandbox_broker as sb
+
+    from tests.unit import _sandbox_door_kit as kit
 
     await broker.settle()
     await broker.stop()
     left = _docker("ps", "-aq", "--filter", f"label={sb.LABEL_SANDBOX}=1",
-                   "--filter", f"name={sb.CONTAINER_PREFIX}").stdout.split()
-    _docker("rm", "-f", sb.EGRESS_PROXY_NAME, *left)
-    nets = _docker("network", "ls", "-q", "--filter", f"label={sb.LABEL_EGRESS}=1",
-                   "--filter", f"label={sb.LABEL_ORG}=" + "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                   ).stdout.split()
-    if nets:
-        _docker("network", "rm", *nets)
+                   "--filter", f"name={sb.CONTAINER_PREFIX}", host=host).stdout.split()
+    _docker("rm", "-f", sb.EGRESS_PROXY_NAME, *left, host=host)
+    for org in (kit.ORG_A, kit.ORG_B):
+        nets = _docker("network", "ls", "-q", "--filter", f"label={sb.LABEL_EGRESS}=1",
+                       "--filter", f"label={sb.LABEL_ORG}={org}", host=host).stdout.split()
+        if nets:
+            _docker("network", "rm", *nets, host=host)
 
 
 def _fixture_package(main: str, *, reads: list[str], lock: str = "") -> dict[str, bytes]:
@@ -2217,10 +2274,10 @@ with open("/workspace/outputs/result.json", "w", encoding="utf-8") as fh:
 """
 
 
-def _proxy_lines(proxy: str) -> list[dict[str, Any]]:
+def _proxy_lines(proxy: str, host: str | None = None) -> list[dict[str, Any]]:
     import json
 
-    logs = _docker("logs", proxy).stdout.splitlines()
+    logs = _docker("logs", proxy, host=host).stdout.splitlines()
     return [json.loads(x) for x in logs if x.startswith("{") and '"decision"' in x]
 
 

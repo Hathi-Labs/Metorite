@@ -26,7 +26,7 @@
  * colors — see theme-css-vars memory) so it reads correctly in light and dark.
  */
 
-import { createElement, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, createElement, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import GenUIFallback from "@/components/GenUIFallback";
@@ -1687,13 +1687,35 @@ export interface GridEdit {
 }
 
 /**
+ * The end of a row of a Studio Table (STU task 4849): the row action buttons. A grid with no
+ * `rowEnd` draws as it always did. `label` names the column for a screen reader.
+ */
+export interface GridRowEnd {
+  label: string;
+  /** The controls of the row, or null to draw nothing. */
+  render(rowId: string): React.ReactNode | null;
+}
+
+/**
  * The `dataGrid` template. It draws a table where the box is wide enough,
  * and stacked rows where it is not (`lib/dataGridLayout.ts`). `layout` fixes
  * one of the two, for a test. The data may also carry `kinds`, one card kind
  * per column (`task_dataset` sends them). Without them, each column takes
  * the kind of its card label.
  */
-export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: GridLayout; edit?: GridEdit; nested?: boolean }) {
+/**
+ * The row of a grid whose item is open beside it (STU-LY-6c, the list of a queue). The grid marks that
+ * row. `null`, the default, marks no row, so every other grid draws as it did.
+ */
+export const GridCurrentRow = createContext<string | null>(null);
+
+/** The mark of the current row: a tint and a bar at its start, so colour is not the one sign. */
+const CURRENT_ROW = {
+  background: "color-mix(in srgb, var(--primary) 10%, transparent)",
+  boxShadow: "inset 3px 0 0 var(--primary)",
+} as const;
+
+export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; layout?: GridLayout; edit?: GridEdit; nested?: boolean; rowEnd?: GridRowEnd }) {
   const kinds = Array.isArray(data.kinds)
     ? data.kinds.map((k) => (typeof k === "string" ? k : undefined))
     : undefined;
@@ -1702,6 +1724,8 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
   const labels = gridLabels(arr(data.columns).map((c) => str(c)), rows);
   const { shown, categoryAt, primaryAt } = gridColumns(labels, kinds);
   const base = str(data.openBase, "/projects?task=");
+  const currentId = useContext(GridCurrentRow);
+  const isCurrent = (r: Data) => currentId !== null && str(r.id) === currentId;
   const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
   // `data.sortable: false` draws no header that sorts the rows in the browser. The list of a queue keeps
   // the order of its read, so Previous and Next of the item follow the list (STU-LY-6b).
@@ -1809,8 +1833,9 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
           {kept.map((r, i) => {
             const facts = shown.filter((c) => c.role === "secondary" && !isEmptyCell(arr(r.cells)[c.index]));
             return (
-              <div key={str(r.id) || i} data-grid-row="" style={{ padding: "6px 0",
-                borderBottom: i < kept.length - 1 ? "1px solid var(--border)" : "none" }}>
+              <div key={str(r.id) || i} data-grid-row="" aria-current={isCurrent(r) ? "true" : undefined}
+                style={{ padding: "6px 0", borderBottom: i < kept.length - 1 ? "1px solid var(--border)" : "none",
+                  ...(isCurrent(r) ? { ...CURRENT_ROW, paddingLeft: 8 } : {}) }}>
                 <div style={{ ...CELL, overflowWrap: "anywhere" }}>
                   {lead && <span style={{ ...MUTED, marginRight: 4 }}>{cellText(arr(r.cells)[lead.index])}</span>}
                   {titleOf(r)}
@@ -1830,6 +1855,11 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
                     ))}
                   </div>
                 )}
+                {rowEnd && str(r.id) ? (
+                  <div data-row-end="" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                    {rowEnd.render(str(r.id))}
+                  </div>
+                ) : null}
               </div>
             );
           })}
@@ -1850,11 +1880,18 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
                       {c.label}{sort && sortable && sort.col === c.index ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
                     </th>
                   ))}
+                  {rowEnd && (
+                    <th style={{ ...MUTED, padding: "4px 6px", borderBottom: "1px solid var(--border)", position: "sticky",
+                      top: 0, zIndex: 1, background: "var(--card)" }}>
+                      <span className="sr-only">{rowEnd.label}</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {sorted.map((r, i) => (
-                  <tr key={str(r.id) || i} style={{ borderBottom: "1px solid var(--border)" }}>
+                  <tr key={str(r.id) || i} aria-current={isCurrent(r) ? "true" : undefined}
+                    style={{ borderBottom: "1px solid var(--border)", ...(isCurrent(r) ? CURRENT_ROW : {}) }}>
                     {shown.map((c) => {
                       const cell = arr(r.cells)[c.index];
                       const nowrap = c.role === "lead" || NOWRAP.has(c.kind) || isDateCell(cell);
@@ -1866,10 +1903,15 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
                         </td>
                       );
                     })}
+                    {rowEnd && (
+                      <td data-row-end="" style={{ ...CELL, padding: "5px 6px", verticalAlign: "top", whiteSpace: "nowrap", textAlign: "right" }}>
+                        {str(r.id) ? rowEnd.render(str(r.id)) : null}
+                      </td>
+                    )}
                   </tr>
                 ))}
                 {sorted.length === 0 && (
-                  <tr><td colSpan={Math.max(1, shown.length)} style={{ ...MUTED, padding: 8 }}>{query ? "No rows match." : "No rows."}</td></tr>
+                  <tr><td colSpan={Math.max(1, shown.length + (rowEnd ? 1 : 0))} style={{ ...MUTED, padding: 8 }}>{query ? "No rows match." : "No rows."}</td></tr>
                 )}
               </tbody>
             </table>

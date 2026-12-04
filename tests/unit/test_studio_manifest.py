@@ -690,6 +690,55 @@ def test_source_object_is_checked_when_object_is_set():
     assert "$.views[2].source.object" in paths
 
 
+# The recordPdf block (STU-D13d). A view names its object, one file field with
+# no `many`, and the object has a declared render action. `viewBlocks.mapView`
+# and `draftProblems.ts` give the same problems in the browser.
+
+
+def _pdf_doc(**view) -> dict:
+    """The example with a `report` file field, a render action and a recordPdf view as view 3."""
+    d = copy.deepcopy(EXAMPLE)
+    d["objects"][0]["fields"].append({"key": "report", "type": "file"})
+    d["actions"].append({"id": "make_pdf", "uses": "object:visit.render"})
+    d["views"].append({"id": "pdf", "block": "recordPdf", "object": "visit", "fields": ["report"], **view})
+    return d
+
+
+def test_a_valid_record_pdf_view_passes():
+    assert validate_manifest(_pdf_doc()) == []
+    assert validate_manifest(_pdf_doc(title="The visit report")) == []
+
+
+def test_a_record_pdf_view_with_no_object_is_refused():
+    d = _pdf_doc()
+    del d["views"][3]["object"]
+    one(d, "$.views[3].object", contains="Add `object`")
+
+
+def test_a_record_pdf_view_with_no_file_field_is_refused():
+    one(_pdf_doc(fields=[]), "$.views[3].fields", contains="one file field")
+    one(_pdf_doc(fields=["status"]), "$.views[3].fields[0]", contains="is not a file field")
+
+
+def test_a_record_pdf_view_with_two_fields_is_refused():
+    one(_pdf_doc(fields=["report", "photos"]), "$.views[3].fields", contains="exactly one field")
+
+
+def test_a_record_pdf_view_with_a_many_file_field_is_refused():
+    one(_pdf_doc(fields=["photos"]), "$.views[3].fields[0]", contains="holds many files")
+
+
+def test_a_record_pdf_view_with_no_declared_render_action_is_refused():
+    d = _pdf_doc()
+    d["actions"] = [a for a in d["actions"] if a["id"] != "make_pdf"]
+    one(d, "$.views[3]", contains="object:visit.render")
+
+
+def test_a_record_pdf_view_of_an_undeclared_object_gets_one_refusal_only():
+    errs = validate_manifest(_pdf_doc(object="ghost"))
+    assert [e.path for e in errs] == ["$.views[3].object"]
+
+
 # A view source is a READ (STU-B2c-1, fix round 1). A page reads its sources
 # when it opens, on window focus and on refresh, with no click. A source that
 # writes would write a record each time, with no card and no click.
@@ -2403,3 +2452,121 @@ def test_a_logic_action_is_refused_as_a_view_source_for_each_catalog_class(catal
     errors = validate_manifest(_sourced("logic:post_stock"),
                                catalog=None if catalog is None else {**CATALOG, **catalog})
     assert any(e.message.startswith(SOURCE_NOT_A_READ) for e in errors), catalog
+
+
+# --- STU task 4849: a row action on a table view ------------------------------
+
+
+def _ledger(*row_actions: dict, **view: object) -> dict:
+    """A ledger app with one table view and the given row actions."""
+    table = {"id": "entries", "block": "table", "object": "entry",
+             "row_actions": list(row_actions)}
+    table.update(view)
+    return {"studio": 1, "id": "ledger", "name": "Ledger", "purpose": "Keep a ledger.",
+            "objects": [{"name": "entry", "fields": [{"key": "posting_id", "type": "text"},
+                                                     {"key": "qty", "type": "number"}]}],
+            "actions": [{"id": "entries", "uses": "object:entry.list"},
+                        {"id": "reverse", "uses": "logic:ops_post_stock"},
+                        {"id": "fetch", "uses": "integration:zoho.deal"}],
+            "views": [table]}
+
+
+_REVERSE = {"action": "reverse", "label": "Reverse", "args": {"reverses": "row.posting_id"},
+            "confirm": True}
+
+
+def test_a_table_takes_a_row_action_with_an_arg_bound_to_a_row_field() -> None:
+    assert validate_manifest(_ledger(_REVERSE)) == []
+    assert validate_manifest(_ledger({**_REVERSE, "args": {"id": "row.id"}})) == []
+    assert validate_manifest(_ledger(_REVERSE), catalog={"logic:ops_post_stock": "B",
+                                                         "integration:zoho.deal": "A"}) == []
+    # The old string form of `actions` still holds.
+    assert validate_manifest(_ledger(_REVERSE, actions=["reverse"])) == []
+
+
+def test_a_row_action_names_a_declared_action() -> None:
+    one(_ledger({**_REVERSE, "action": "undo"}), "$.views[0].row_actions[0].action",
+        contains="not declared")
+
+
+def test_a_row_action_that_can_write_asks_first() -> None:
+    """Mutation: let a logic action pass with no `confirm` -> red."""
+    one(_ledger({**_REVERSE, "confirm": False}), "$.views[0].row_actions[0].confirm",
+        contains="asks first")
+    # With no catalog, the class of a door op is unknown, so it counts as a write.
+    fetch = {"action": "fetch", "label": "Fetch", "args": {"id": "row.id"}}
+    one(_ledger(fetch), "$.views[0].row_actions[0].confirm", contains="asks first")
+    # A known read may run with no question.
+    assert validate_manifest(_ledger(fetch), catalog={"logic:ops_post_stock": "B",
+                                                      "integration:zoho.deal": "A"}) == []
+
+
+def test_a_row_action_arg_is_row_dot_a_field_of_the_object() -> None:
+    """Mutation: drop the field check of the binding -> the unknown field passes, red."""
+    one(_ledger({**_REVERSE, "args": {"reverses": "row.nope"}}),
+        "$.views[0].row_actions[0].args.reverses", contains="not a field of object `entry`")
+    for bad in ("posting_id", "row.", "row.Posting", "record.posting_id", "row.a.b"):
+        one(_ledger({**_REVERSE, "args": {"reverses": bad}}),
+            "$.views[0].row_actions[0].args.reverses", contains="row.<field>")
+    one(_ledger({**_REVERSE, "args": {"Bad-Name": "row.id"}}), "$.views[0].row_actions[0].args",
+        contains="lower case")
+    one(_ledger({**_REVERSE, "args": {}}), "$.views[0].row_actions[0].args",
+        contains="at least one arg")
+
+
+def test_row_actions_sit_on_a_table_of_an_object_only() -> None:
+    d = _ledger(_REVERSE, block="board")
+    one(d, "$.views[0].row_actions", contains="table view")
+    d = _ledger(_REVERSE)
+    del d["views"][0]["object"]
+    d["views"][0]["source"] = {"action": "entries"}
+    one(d, "$.views[0].row_actions", contains="names an object")
+
+
+def test_row_actions_are_capped_and_strict() -> None:
+    four = _ledger(*[{**_REVERSE, "label": f"R{i}"} for i in range(4)])
+    one(four, "$.views[0].row_actions", contains="at most 3")
+    many = _ledger({**_REVERSE, "args": {f"a{i}": "row.id" for i in range(9)}})
+    one(many, "$.views[0].row_actions[0].args")
+    one(_ledger({**_REVERSE, "url": "x"}), "$.views[0].row_actions[0].url", contains="not a v1")
+    one(_ledger({**_REVERSE, "label": " "}), "$.views[0].row_actions[0].label")
+    for e in validate_manifest(_ledger({**_REVERSE, "args": {"reverses": "row.nope"},
+                                        "confirm": False})):
+        assert words(e.message) <= 25, e.message
+
+
+# --- STU task 4849, round 2: constant body values of a row action -------------
+
+_REVERSAL = {"action": "reverse", "label": "Reverse", "args": {"reverses": "row.posting_id"},
+             "fixed": {"kind": "reversal"}, "confirm": True}
+
+
+def test_a_row_action_sends_constants_with_its_bound_args() -> None:
+    """The ledger shape: `kind: "reversal"` is a constant, `reverses` comes from the row."""
+    assert validate_manifest(_ledger(_REVERSAL)) == []
+    mixed = {**_REVERSAL, "fixed": {"kind": "reversal", "n": 2, "dry": False, "rate": 1.5}}
+    assert validate_manifest(_ledger(mixed)) == []
+
+
+def test_a_name_in_args_and_in_fixed_is_refused() -> None:
+    """Mutation: drop the `name in ra.args` check -> red."""
+    d = _ledger({**_REVERSAL, "fixed": {"reverses": "x"}})
+    one(d, "$.views[0].row_actions[0].fixed.reverses", contains="in `args` and in `fixed`")
+
+
+def test_fixed_is_capped_typed_and_named() -> None:
+    five = _ledger({**_REVERSAL, "fixed": {f"c{i}": "x" for i in range(5)}})
+    one(five, "$.views[0].row_actions[0].fixed", contains="at most 4")
+    for bad in ("x" * 81, [1], {"a": 1}, None):
+        one(_ledger({**_REVERSAL, "fixed": {"kind": bad}}),
+            "$.views[0].row_actions[0].fixed.kind", contains="A constant is text")
+    one(_ledger({**_REVERSAL, "fixed": {"Kind": "x"}}), "$.views[0].row_actions[0].fixed",
+        contains="lower case")
+
+
+def test_a_row_action_never_sends_a_tenant_a_member_or_the_form_key() -> None:
+    for name in ("key", "org_id", "organization_id", "tenant_id", "member_email", "user_id"):
+        one(_ledger({**_REVERSAL, "fixed": {name: "x"}}), "$.views[0].row_actions[0].fixed",
+            contains="from the session")
+        one(_ledger({**_REVERSAL, "args": {**_REVERSAL["args"], name: "row.id"}}),
+            "$.views[0].row_actions[0].args", contains="from the session")

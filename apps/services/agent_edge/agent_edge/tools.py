@@ -416,6 +416,10 @@ OUTSIDE_TEXTS: dict[str, str] = {
     "selected_refused": (
         "selected must name option ids of the open question, one id unless it"
         " takes more than one. Read the options with get_agent_run."),
+    # SW-121 rule 6: the question names another person in `for`.
+    "addressed_question": (
+        "This question is for another person, so your member cannot decide it."
+        " Do not record it. Wait for that person's answer with get_agent_run."),
 }
 #: A 409 of ``record_outside_decision`` with no code: the key wrote another
 #: activity of the run.
