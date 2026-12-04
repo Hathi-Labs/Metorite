@@ -3,6 +3,7 @@ import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
+import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { DoorReadError } from "@/lib/studio/realDoor";
 
@@ -185,7 +186,10 @@ function runScreenSdk(nonce = "n-screen") {
   const posted: Record<string, unknown>[] = [];
   const listeners: Record<string, ((ev: unknown) => void)[]> = {};
   const docListeners: { type: string; fn: (ev: unknown) => void; capture: boolean }[] = [];
-  const parent = { postMessage: (m: Record<string, unknown>) => posted.push(m) };
+  // L1b D6: the beats go to their own list, so `posted` holds the calls and the other events.
+  const beats: Record<string, unknown>[] = [];
+  const intervals: { fn: () => void; ms: number }[] = [];
+  const parent = { postMessage: (m: Record<string, unknown>) => (m.event === "beat" ? beats : posted).push(m) };
   const win: Record<string, unknown> = {
     parent,
     addEventListener: (t: string, fn: (ev: unknown) => void) => { (listeners[t] ??= []).push(fn); },
@@ -202,6 +206,7 @@ function runScreenSdk(nonce = "n-screen") {
     console: { error: () => undefined },
     setTimeout,
     clearTimeout,
+    setInterval: (fn: () => void, ms: number) => intervals.push({ fn, ms }),
     Date,
     Promise,
     Object,
@@ -214,7 +219,7 @@ function runScreenSdk(nonce = "n-screen") {
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
   /** Run more code in the realm of the frame, as screen code runs after the SDK. */
   const screen = (src: string) => vm.runInNewContext(src, box);
-  return { posted, win, docListeners, listeners, reply, sdk, removed, script, box, screen, parent };
+  return { posted, win, docListeners, listeners, reply, sdk, removed, script, box, screen, parent, beats, intervals };
 }
 
 describe("the screen SDK (L1a D4, D5)", () => {
@@ -558,6 +563,30 @@ describe("the screen dispatcher (L1a D4, §19.10 limits)", () => {
   });
 });
 
+// L1b D6: the beat. Mutations, each turns a named case red:
+//   - drop the first `beat()` call, or the timer -> "posts a beat at once, then every BEAT_EVERY_MS".
+//   - add a member value to the beat -> "the beat holds no member value".
+//   - send the beat through acceptsFrameLeft -> "a beat counts only from the live frame".
+describe("the beat of the screen SDK (L1b D6)", () => {
+  it("posts a beat at once, then every BEAT_EVERY_MS, on the nonce channel", () => {
+    const nonce = "beefbeefbeefbeefbeefbeefbeefbeef";
+    const { beats, intervals } = runScreenSdk(nonce);
+    expect(beats).toEqual([{ __ccsdk: true, event: "beat", slug: "fixture", mode: "screen", nonce }]);
+    expect(intervals.map((i) => i.ms)).toEqual([BEAT_EVERY_MS]);
+    intervals[0].fn();
+    intervals[0].fn();
+    expect(beats).toHaveLength(3);
+  });
+
+  it("a screen that swaps setInterval keeps the beat, and the beat holds no member value", () => {
+    const { beats, intervals, screen } = runScreenSdk();
+    screen("setInterval = function () { throw new Error('x'); }; window.setInterval = setInterval;");
+    intervals[0].fn();
+    expect(beats).toHaveLength(2);
+    expect(Object.keys(beats[1]).sort()).toEqual(["__ccsdk", "event", "mode", "nonce", "slug"]);
+  });
+});
+
 // L1a fix round, P1-1 and P1-2: the listener of useCcBridge, without React.
 // Mutations, each turns a named case red:
 //   - drop `stillOurs` from the reply -> "a frame that dies while a read runs gets no answer".
@@ -573,14 +602,15 @@ describe("the bridge listener (L1a fix round)", () => {
     let disposed = 0;
     let left = 0;
     const dispatcher = Object.assign(() => new Promise((r) => { open = r; }), { dispose: () => { disposed += 1; } });
+    let beat = 0;
     const l = createBridgeListener({
       slug: "leave",
       nonce: "n-1",
       getFrame: () => live,
-      current: () => ({ dispatcher, onFrameLeft: () => { left += 1; } }),
+      current: () => ({ dispatcher, onFrameLeft: () => { left += 1; }, onFrameBeat: () => { beat += 1; } }),
     });
     const ask = () => l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method: "door.read", args: [], slug: "leave", nonce: "n-1" } } as unknown as MessageEvent);
-    return { l, sent, ask, kill: () => { live = null; }, open: (v: unknown) => open(v), disposed: () => disposed, left: () => left };
+    return { l, sent, ask, win, kill: () => { live = null; }, open: (v: unknown) => open(v), disposed: () => disposed, left: () => left, beat: () => beat };
   }
   const tick = () => new Promise((r) => setTimeout(r, 1));
 
@@ -618,5 +648,21 @@ describe("the bridge listener (L1a fix round)", () => {
     expect(r.left()).toBe(0);
     r.l.onMessage({ source: other, data: { __ccsdk: true, event: "left", slug: "leave", nonce: "n-1" } } as unknown as MessageEvent);
     expect(r.left()).toBe(1);
+  });
+
+  it("a beat counts only from the live frame, with its slug and its nonce (L1b D6)", () => {
+    const r = rig();
+    const msg = (source: unknown, data: Record<string, unknown>) =>
+      r.l.onMessage({ source, data: { __ccsdk: true, event: "beat", slug: "leave", nonce: "n-1", ...data } } as unknown as MessageEvent);
+    msg({} as Window, {});
+    msg(r.win, { nonce: "bad" });
+    msg(r.win, { slug: "other" });
+    expect(r.beat()).toBe(0);
+    msg(r.win, {});
+    expect(r.beat()).toBe(1);
+    expect(r.sent).toEqual([]);
+    r.kill();
+    msg(r.win, {});
+    expect(r.beat()).toBe(1);
   });
 });

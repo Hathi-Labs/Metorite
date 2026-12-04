@@ -1,5 +1,6 @@
 /**
- * The watch over the frames of custom screens (L1a fix round, P1-1, task 4785).
+ * The watch over the frames of custom screens (L1a fix round, P1-1, task 4785, and
+ * L1b D6, task 4877).
  *
  * A srcdoc frame fires one `load` event. A second load means that the frame moved
  * itself to another document. `contentWindow` stays the same window after such a
@@ -8,33 +9,77 @@
  * whichever comes first. A dead frame stays dead: the page drops each later reply,
  * unmounts the frame and shows `frame_left` (`CustomScreen.tsx`).
  *
- * Fence: `frameWatch.test.ts`, and the escape test of `e2e/studio-custom-screen.spec.ts`.
+ * The beat (L1b D6). Screen code can call `document.open()` with no `close()`. That
+ * erases the `pagehide` listener of the SDK, so `left` never comes, and a page that
+ * holds its own `load` open sends no second load either. So the SDK also posts `beat`
+ * on its nonce channel every {@link BEAT_EVERY_MS}. The page asks {@link FrameWatch.stale}
+ * every {@link BEAT_CHECK_MS}, and a frame with no `beat` for more than {@link BEAT_LIMIT_MS}
+ * dies. So a frame goes at most 10 s after its last `beat` (the limit plus one check).
+ * The clock starts at the first `load`, so the first `beat` must come within the limit of it.
+ * A screen that stops the timer of the SDK only kills its own frame.
+ *
+ * Fence: `frameWatch.test.ts`, `customScreenFrame.test.ts`, and the escape tests of
+ * `e2e/studio-custom-screen.spec.ts`.
  */
 
+/** The SDK posts `beat` this often. `ccBridge.ts` writes the same number into the SDK. */
+export const BEAT_EVERY_MS = 2_000;
+/** A frame with no `beat` for longer than this dies. */
+export const BEAT_LIMIT_MS = 9_000;
+/** The page checks each frame this often. With the limit, a frame goes within 10 s (L1b D6). */
+export const BEAT_CHECK_MS = 1_000;
+
 export interface FrameWatch {
-  /** Count one `load` of `frame`. True only at the moment the frame dies. */
-  load(frame: object): boolean;
+  /** Count one `load` of `frame` at `now`. True only at the moment the frame dies. */
+  load(frame: object, now?: number): boolean;
   /** The frame said that its document goes. True only at the moment the frame dies. */
   left(frame: object): boolean;
+  /** The SDK of `frame` posted `beat` at `now`. */
+  beat(frame: object, now: number): void;
+  /**
+   * The page cannot trust the timers now, such as in a hidden tab, where the browser
+   * slows them. The clock of a loaded `frame` starts again at `now`.
+   */
+  rest(frame: object, now: number): void;
+  /**
+   * True only at the moment `frame` dies: it loaded, and no `beat` came for
+   * {@link BEAT_LIMIT_MS} before `now`. A frame that did not load yet is never stale.
+   */
+  stale(frame: object, now: number): boolean;
   /** True for a frame that left its document. */
   isDead(frame: object): boolean;
 }
 
 export function createFrameWatch(): FrameWatch {
   const loads = new WeakMap<object, number>();
+  const lastBeat = new WeakMap<object, number>();
   const dead = new WeakSet<object>();
   const kill = (frame: object): boolean => {
     if (dead.has(frame)) return false;
     dead.add(frame);
     return true;
   };
+  const later = (frame: object, now: number) => lastBeat.set(frame, Math.max(now, lastBeat.get(frame) ?? now));
   return {
-    load(frame) {
+    load(frame, now = Date.now()) {
       const n = (loads.get(frame) ?? 0) + 1;
       loads.set(frame, n);
+      // The clock starts at the first load, even when a beat came before it.
+      if (n === 1) later(frame, now);
       return n > 1 ? kill(frame) : false;
     },
     left: kill,
+    beat(frame, now) {
+      if (!dead.has(frame)) later(frame, now);
+    },
+    rest(frame, now) {
+      if (!dead.has(frame) && loads.has(frame)) later(frame, now);
+    },
+    stale(frame, now) {
+      if (dead.has(frame) || !loads.has(frame)) return false;
+      const last = lastBeat.get(frame);
+      return last !== undefined && now - last > BEAT_LIMIT_MS ? kill(frame) : false;
+    },
     isDead: (frame) => dead.has(frame),
   };
 }

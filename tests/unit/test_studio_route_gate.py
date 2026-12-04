@@ -133,6 +133,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # WS-STU G8a, the draft files of a package (behind the code-right gate).
     ("GET", "/studio/packages/{package_id}/files"),
     ("PUT", "/studio/packages/{package_id}/files"),
+    # L1b D4: the screen files of the approved installed version that the caller sees.
+    ("GET", "/studio/packages/{package_id}/screen"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),

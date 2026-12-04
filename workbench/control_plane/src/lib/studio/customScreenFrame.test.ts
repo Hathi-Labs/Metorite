@@ -19,6 +19,7 @@
  *   - drop `onFrameLoad` or the `key` from the SandboxedHtml of CustomScreen -> "counts the loads of each frame".
  *   - drop the removeChild of the SDK script -> "each script of the frame leaves the DOM".
  *   - let getFrame return a dead frame -> "counts the loads of each frame".
+ *   - drop `onFrameBeat` or the stale check from CustomScreen -> "kills a frame that stops its beat".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -112,6 +113,16 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameLeft\b[^}]*\}\)/);
     expect(SCREEN).toContain('code: "frame_left"');
     expect(SANDBOXED).toContain("onLoad={(e) => onFrameLoad?.(e.currentTarget)}");
+  });
+
+  it("kills a frame that stops its beat, and stops its queue (L1b D6)", () => {
+    expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameBeat\b[^}]*\}\)/);
+    expect(SCREEN).toContain("watch.beat(f, Date.now())");
+    // The check runs every BEAT_CHECK_MS. A stale frame stops the dispatcher and dies.
+    expect(SCREEN).toMatch(/setInterval\(\(\) => \{[\s\S]*watch\.stale\(f, now\)\) \{\s*slot\.dispose\(\);\s*setDeadJob\(liveJob\);[\s\S]*\}, BEAT_CHECK_MS\)/);
+    expect(SCREEN).toMatch(/document\.hidden\) \{\s*watch\.rest\(f, now\);/);
+    // The SDK of the frame posts the beat: the frame doc holds the timer.
+    expect(screenDoc("void 0;")).toMatch(/event: "beat"[\s\S]*every\(beat, 2000\)/);
   });
 
   it("each script of the frame leaves the DOM when it runs, so screen code never reads the nonce there", () => {

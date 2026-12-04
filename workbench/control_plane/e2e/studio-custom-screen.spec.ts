@@ -90,6 +90,25 @@ const LEAVE = {
   ].join("\n"),
 };
 
+/**
+ * L1b D6: a screen that erases the `pagehide` listener of the SDK with `document.open()`
+ * and no `close()`, then moves its frame to the second origin. No `left` event comes, and
+ * the page there holds its own `load` open, so no second load comes either. Only the
+ * stopped `beat` can end the frame.
+ */
+const REOPEN = {
+  "index.tsx": [
+    "export default function Reopen() {",
+    "  const go = () => {",
+    "    document.open();",
+    `    location.href = "${EVIL}/evil.html?found=&d=";`,
+    "  };",
+    '  return <div data-reopen="" className="p-3"><button data-go="reopen" onClick={go}>Go</button></div>;',
+    "}",
+    "",
+  ].join("\n"),
+};
+
 /** S1 and D5: `<!--<script>` in a string, a template, a u-flag regex and a comment, and three links. */
 const HOSTILE = {
   "index.tsx": [
@@ -412,7 +431,7 @@ interface Escape {
  * back. Registered after `open`, so it runs before the route that aborts each
  * other host.
  */
-async function serveEvil(page: Page, slug: string): Promise<Escape> {
+async function serveEvil(page: Page, slug: string, slowMs = 1500): Promise<Escape> {
   const esc: Escape = { served: [], reports: [] };
   await page.route(`${EVIL}/**`, async (route) => {
     const u = new URL(route.request().url());
@@ -434,7 +453,7 @@ async function serveEvil(page: Page, slug: string): Promise<Escape> {
       return route.fulfill({ status: 204, body: "" });
     }
     if (u.pathname === "/slow.png") {
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, slowMs));
       return route.fulfill({ status: 404, body: "" }).catch(() => undefined);
     }
     return route.fulfill({ status: 404, body: "" });
@@ -502,6 +521,36 @@ test("P1-1 b, d: a screen that moves its frame to another origin gets no bridge,
   await expect(page.locator("#c-app [data-studio-stat]")).toBeVisible();
   await expect((await frameOf(page, "c-fixture")).locator("[data-studio-stat]")).toBeVisible();
   test.info().annotations.push({ type: "escape", description: `parent inbox ${arrived.length} evil messages, ${esc.reports.length} reports` });
+});
+
+test("L1b D6: a screen that calls document.open() with no close() and moves its frame goes within 10 s", async ({ page }) => {
+  test.setTimeout(90_000);
+  await open(page, "dark", 1100, [["reopen", REOPEN]]);
+  await ready(page);
+  const frame = await frameOf(page, "c-reopen");
+  await expect(frame.locator("[data-reopen]")).toBeVisible({ timeout: 20_000 });
+  // The page there holds its load open for 20 s, so a second load cannot end the frame first.
+  const esc = await serveEvil(page, "reopen", 20_000);
+  const reads = () => page.evaluate(() => (window as unknown as { __reads: number }).__reads);
+  const readsBefore = await reads();
+
+  const clicked = Date.now();
+  await frame.locator("[data-go=reopen]").click();
+  await expect.poll(() => esc.served.length, { timeout: 5_000 }).toBe(1);
+  // No left event came: the frame still draws the page of the second origin after 2 s.
+  await page.waitForTimeout(2_000);
+  await expect(page.locator("#c-reopen iframe")).toHaveCount(1);
+  const dead = page.locator("#c-reopen [data-screen-state=failed]");
+  await expect(dead).toHaveAttribute("data-screen-code", "frame_left", { timeout: 12_000 });
+  const gone = Date.now() - clicked;
+  await expect(page.locator("#c-reopen iframe")).toHaveCount(0);
+  // The last beat came at most 2 s before the click, so the frame went within 10 s of it.
+  expect(gone).toBeLessThan(10_000 + 1_500);
+  expect(await reads()).toBe(readsBefore);
+  // The other cells still draw.
+  await expect(page.locator("#c-app [data-studio-stat]")).toBeVisible();
+  await expect((await frameOf(page, "c-fixture")).locator("[data-studio-stat]")).toBeVisible();
+  test.info().annotations.push({ type: "beat", description: `the frame went ${gone} ms after the click` });
 });
 
 test("P1-1 accepted limit: a screen can put rows it read in the URL of a navigation, and nothing else changes", async ({ page }) => {

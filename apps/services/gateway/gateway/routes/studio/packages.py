@@ -1154,6 +1154,54 @@ async def get_draft_files(
     return _draft_files_out(found)
 
 
+# --- L1b, the viewer read of a screen (ai_studio_rows/L1.md, D4) --------------
+
+#: L1b D4. The 403 of a screen read in a paused org, and of a version that is
+#: not approved. The body is ``{code, message}`` from ``ERROR_CODES``.
+SCREEN_PAUSED = "code_paused"
+SCREEN_NOT_APPROVED = "not_approved"
+
+
+def _screen_refused(code: str) -> HTTPException:
+    return HTTPException(status_code=403, detail={"code": code, "message": ERROR_CODES[code]})
+
+
+@router.get("/packages/{package_id}/screen")
+async def get_screen_files(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The screen files of the installed version that the caller sees (L1b D4).
+
+    The answer is ``{"files": {...}, "files_sha256": "<hex>"}``: the paths of
+    ``store.is_screen_path`` only, and the stored hash of the version, an
+    opaque id. The checks, in order: the two flags, then the install of the
+    caller, then the org pause (a fault of its read is a pause too), then the
+    approval, then a screen file. Each miss is the one 404 body. The org is the
+    bound session, and the version comes from the install, never from request
+    input (R5). The route runs no SQL of its own. It never calls
+    ``code_refusal``, because a viewer is not a writer."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.code_screens_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    async with _tenant_session() as db:
+        app = await viewer.installed_app(db, viewer=user.email, app_id=pid)
+        if app is None:
+            raise _not_found()
+        if await store.screen_paused(db):
+            raise _screen_refused(SCREEN_PAUSED)
+        if app.review_status != "approved":
+            raise _screen_refused(SCREEN_NOT_APPROVED)
+        found = await store.approved_screen_files(db, app.id, app.version)
+    if found is None:
+        raise _not_found()
+    return {"files": found.files, "files_sha256": found.files_sha256}
+
+
 #: G8a. The cap of the body of a file save. The binding limit is the jsonb
 #: text of the files (``store.MAX_FILES_BYTES``). A client may escape each
 #: character that is not ASCII, so the body may be longer than that text.
@@ -1649,7 +1697,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     with _review_errors():
         asked = await store.request_org_approval(
             db, user.email, pid, version.version,
-            code_approval=flags.code_approval_allowed(user.organization_id))
+            code_approval=flags.code_approval_allowed(user.organization_id),
+            code_screens=flags.code_screens_allowed(user.organization_id))
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
@@ -2386,7 +2435,8 @@ async def request_approval(
         with _store_errors(), _review_errors():
             found = await store.request_org_approval(
                 db, user.email, pid, v,
-                code_approval=flags.code_approval_allowed(user.organization_id))
+                code_approval=flags.code_approval_allowed(user.organization_id),
+                code_screens=flags.code_screens_allowed(user.organization_id))
         if found is None:
             raise _not_found()
     _log.info("studio.packages.approval_asked", package_id=pid, version=v)
@@ -2484,7 +2534,8 @@ async def _decide(user: UserContext, package_id: str, version: str, move: str,
                 found = await store.approve_version(
                     db, user.email, pid, v, can_publish=can,
                     code_approval=flags.code_approval_allowed(user.organization_id),
-                    files_sha256=sent)
+                    files_sha256=sent,
+                    code_screens=flags.code_screens_allowed(user.organization_id))
             else:
                 found = await store.reject_version(db, user.email, pid, v, can_publish=can)
         if found is None:

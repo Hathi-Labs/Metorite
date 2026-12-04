@@ -1018,12 +1018,13 @@ def test_there_are_twenty_nine_handlers():
     per-person unshare. WS-STU J6b-1 adds the consent read of an install. WS-STU
     G8a adds the read and the save of the draft files. SBX-6c adds the
     approver's read of one pending version. WS-STU B6c-2 adds the consent of
-    the member of a run with no viewer, and its withdraw."""
+    the member of a run with no viewer, and its withdraw. STU-L1b adds the
+    viewer read of the screen files (``get_screen_files``)."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_approval", "consent_run_as", "create_from_template",
                      "create_package",
                      "delete_package", "delete_preview", "get_draft_files", "get_package",
-                     "get_version",
+                     "get_screen_files", "get_version",
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
                      "list_approvals", "list_packages", "list_versions",

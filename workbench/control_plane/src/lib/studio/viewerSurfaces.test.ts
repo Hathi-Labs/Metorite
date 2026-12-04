@@ -96,8 +96,11 @@ const OWNER_ROUTES = /^\/(draft\?|files$|versions|versions\/\$\{[^}]+\}|delete-p
  * The file of a record (D13b, `routes/studio/files.py`) answers a viewer too, but only at the live
  * version, and only a file whose row holds that version (D13c round 2). The recordPdf block (D13d)
  * gives a viewer its "Open PDF" link to that route.
+ * `screen` (L1b D4) answers only the screen files of the APPROVED installed version that the caller
+ * sees, behind `STUDIO_CODE_SCREENS_ORGS`. `screenFiles.ts` reads it only for a viewer answer, and
+ * reads the owner route `files` for the owner.
  */
-const VIEWER_ROUTES = /^\/(views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$)/;
+const VIEWER_ROUTES = /^\/(views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$)/;
 
 describe("each workbench caller of a package path", () => {
   it("each reader of the route reads packageAccess", () => {
@@ -116,9 +119,9 @@ describe("each workbench caller of a package path", () => {
       for (const tail of tails.filter((t) => t !== "" && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
     }
   });
-  it("only the views door and the file link of the recordPdf block send a route that a viewer reaches", () => {
+  it("only the views door, the file link of the recordPdf block and the screen read send a route that a viewer reaches", () => {
     const users = [...packagePaths()].filter(([, tails]) => tails.some((t) => VIEWER_ROUTES.test(t))).map(([f]) => f);
-    expect(users.sort()).toEqual(["lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts"]);
+    expect(users.sort()).toEqual(["lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
   });
   it("only the app page mounts the app delete, behind the owner guard", () => {
     const users = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("<DeletePackageButton"))

@@ -135,7 +135,7 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       // `/auth/me/shell`).
       // STU-AF1: a Studio app page draws its manifest pages through StudioPage.
       "NEXT_PUBLIC_STUDIO_APP_FRAME",
-      // STU-L1a: the dark preview page of custom screens.
+      // STU-L1a: the dark preview page of custom screens. L1b: the code view of an app page.
       "NEXT_PUBLIC_STUDIO_CODE_SCREENS",
       // WS-STU G8c: the Files branch and the Files tab of the Studio IDE, dark until the owner approves.
       "NEXT_PUBLIC_STUDIO_FILES",
