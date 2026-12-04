@@ -158,25 +158,12 @@ export function rowMark<T extends object>(action: T, renamed: boolean, save: () 
 }
 
 /**
- * The room of the row mark. At `sm` and wider it keeps a column. Below, it
- * lies over the right end of the name box, so a row is as high as before. Only
- * a failure takes its own line.
+ * The line of a mark, under its row or at the foot of its list. A mark lies
+ * over nothing, and it moves no control above it. Idle, the line has no height,
+ * no padding and no border, so the screen is as it was with no mark.
+ * `h-0 overflow-hidden` keeps the mark mounted, unlike `hidden`.
  */
-export function rowMarkClass(phase: string): string {
-  if (phase === "failed") return "w-full sm:w-32";
-  const over = "w-auto max-sm:absolute max-sm:right-1 max-sm:top-1/2 max-sm:-translate-y-1/2 sm:w-32";
-  return phase === "idle"
-    ? `${over} max-sm:pointer-events-none`
-    : `${over} max-sm:rounded-md max-sm:bg-card max-sm:px-1.5`;
-}
-
-/**
- * The room of a list mark, beside the title. Below `sm` it lies at the right
- * end of the title line, so a button beside the title never pushes it to a new
- * line. Only a failure takes its own line.
- */
-export function headMarkClass(phase: string): string {
-  if (phase === "failed") return "-my-0.5";
-  const over = "-my-0.5 w-auto max-sm:absolute max-sm:right-0 max-sm:top-1/2 max-sm:-translate-y-1/2 sm:w-48";
-  return phase === "idle" ? `${over} max-sm:pointer-events-none` : over;
+export function markLineClass(phase: string, at: "row" | "list"): string {
+  if (phase === "idle") return "h-0 overflow-hidden";
+  return at === "row" ? "flex px-4 pb-2" : "flex border-t border-border px-4 py-2";
 }

@@ -59,7 +59,7 @@ import Checkbox from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
-import SaveMark from "@/components/ui/SaveMark";
+import SaveMark, { type SaveMarkProps } from "@/components/ui/SaveMark";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import Tabs, { type TabDef } from "@/components/Tabs";
 import { useAction } from "@/lib/useAction";
@@ -77,13 +77,12 @@ import { colorOptions } from "../lib/colorOptions";
 import { defaultDealName, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
 import {
-  headMarkClass,
+  markLineClass,
   hideSave,
   reasonDraftKey,
   reasonDrop,
   renameSave,
   rowMark,
-  rowMarkClass,
   stageOrderView,
   stageSave,
   writeBusy,
@@ -612,7 +611,7 @@ const laneOf = (status: Status) => ({ status, pipeline_position: null });
  * The list orders the stages with `orderLanes`, the function the board calls,
  * with the places of the pipeline on screen. So a move here shows the same
  * order on the board. A move saves at once, every id of the kind, through the
- * order route. The `SaveMark` beside the title shows the result and offers
+ * order route. The `SaveMark` under the list shows the result and offers
  * Undo. On a failure the row goes back and the mark shows the reason. One mark
  * serves the list, so it stays when a row moves.
  *
@@ -745,10 +744,7 @@ export function StageList({
       <header className="space-y-3 border-b border-border px-4 py-3">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <div className="relative flex flex-wrap items-center justify-between gap-x-3">
-              <h2 className="text-sm font-semibold text-foreground">{words.title}</h2>
-              <SaveMark action={order} className={headMarkClass(order.phase)} />
-            </div>
+            <h2 className="text-sm font-semibold text-foreground">{words.title}</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">{words.line}</p>
           </div>
           {action && <div className="shrink-0">{action}</div>}
@@ -828,6 +824,7 @@ export function StageList({
           </Button>
         </div>
       )}
+      <MarkLine action={order} at="list" />
       <ConfirmDialog
         open={confirmingReset}
         title="Use the Zoho order again?"
@@ -1577,6 +1574,19 @@ export function MirrorStageForm({
   );
 }
 
+/**
+ * The result of a save, on its own line under its row or its list. Idle, the
+ * line takes no room (`markLineClass`). The `SaveMark` stays mounted, so a
+ * screen reader hears each change of its live region.
+ */
+function MarkLine({ action, at }: { action: SaveMarkProps["action"]; at: "row" | "list" }) {
+  return (
+    <div data-mark-line={at} className={markLineClass(action.phase, at)}>
+      <SaveMark action={action} className="w-full" />
+    </div>
+  );
+}
+
 /** The "hidden" box of a row (CRM-C3). No picker offers a hidden row. */
 function HideBox({
   checked,
@@ -1658,10 +1668,12 @@ function useReasonSave(reason: LostReason, saving: boolean) {
 function MirrorReasonRow({ reason, saving }: { reason: LostReason; saving: boolean }) {
   const { action, busy, checked, hide } = useReasonSave(reason, saving);
   return (
-    <li className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 last:border-b-0">
-      <span className="min-w-24 flex-1 truncate text-sm text-foreground">{reason.label}</span>
-      <HideBox checked={checked} disabled={busy} onChange={hide} />
-      <SaveMark action={action} className="-my-0.5 ml-auto w-32" />
+    <li className="border-b border-border/60 last:border-b-0">
+      <div className="flex items-center gap-2 px-4 py-2">
+        <span className="min-w-32 flex-1 truncate text-sm text-foreground">{reason.label}</span>
+        <HideBox checked={checked} disabled={busy} onChange={hide} />
+      </div>
+      <MarkLine action={action} at="row" />
     </li>
   );
 }
@@ -1712,10 +1724,7 @@ function ReasonGrid({
   return (
     <section className="rounded-xl border border-border bg-card/40">
       <header className="border-b border-border px-4 py-3">
-        <div className="relative flex flex-wrap items-center justify-between gap-x-3">
-          <h2 className="text-sm font-semibold text-foreground">Lost reasons</h2>
-          <SaveMark action={order} className={headMarkClass(order.phase)} />
-        </div>
+        <h2 className="text-sm font-semibold text-foreground">Lost reasons</h2>
         <p className="mt-0.5 text-xs text-muted-foreground">
           A member must pick one of these when a deal is lost.
         </p>
@@ -1771,6 +1780,7 @@ function ReasonGrid({
           </li>
         )}
       </ul>
+      <MarkLine action={order} at="list" />
     </section>
   );
 }
@@ -1810,70 +1820,67 @@ function ReasonRow({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2">
-      <span
-        draggable={!saving}
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
-        className="cursor-grab text-muted-foreground hover:text-foreground"
-        title="Drag to reorder"
-      >
-        <Icon name="GripVertical" className="w-4 h-4" />
-      </span>
-      <div className="relative flex min-w-32 flex-1 flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap">
+    <>
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+        <span
+          draggable={!saving}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          className="cursor-grab text-muted-foreground hover:text-foreground"
+          title="Drag to reorder"
+        >
+          <Icon name="GripVertical" className="w-4 h-4" />
+        </span>
         <Input
           inputSize="sm"
           value={label}
           readOnly={busy}
           aria-label={`Name of ${current.label}`}
           onChange={(e) => setLabel(e.target.value)}
-          className="min-w-0 flex-1"
+          className="min-w-32 flex-1"
         />
-        <SaveMark
-          action={rowMark(action, renamed, () => void save())}
-          className={rowMarkClass(action.phase)}
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          icon="Check"
+          aria-label="Save"
+          disabled={label === current.label || busy}
+          onClick={() => void save()}
+        />
+        <HideBox
+          checked={checked}
+          disabled={busy}
+          onChange={(hidden) => {
+            setRenamed(false);
+            hide(hidden);
+          }}
+        />
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          icon="Trash2"
+          aria-label="Delete"
+          disabled={busy}
+          onClick={() => setConfirming(true)}
+        />
+        {invalid && (
+          <p role="alert" className="w-full text-xs text-destructive">
+            {invalid}
+          </p>
+        )}
+        <DeleteReasonDialog
+          open={confirming}
+          reason={reason}
+          saving={saving}
+          onCancel={() => setConfirming(false)}
+          onConfirm={async () => {
+            setConfirming(false);
+            await onRemove();
+          }}
         />
       </div>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        icon="Check"
-        aria-label="Save"
-        disabled={label === current.label || busy}
-        onClick={() => void save()}
-      />
-      <HideBox
-        checked={checked}
-        disabled={busy}
-        onChange={(hidden) => {
-          setRenamed(false);
-          hide(hidden);
-        }}
-      />
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        icon="Trash2"
-        aria-label="Delete"
-        disabled={busy}
-        onClick={() => setConfirming(true)}
-      />
-      {invalid && (
-        <p role="alert" className="w-full text-xs text-destructive">
-          {invalid}
-        </p>
-      )}
-      <DeleteReasonDialog
-        open={confirming}
-        reason={reason}
-        saving={saving}
-        onCancel={() => setConfirming(false)}
-        onConfirm={async () => {
-          setConfirming(false);
-          await onRemove();
-        }}
-      />
-    </div>
+      <MarkLine action={rowMark(action, renamed, () => void save())} at="row" />
+    </>
   );
 }
 

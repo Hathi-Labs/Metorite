@@ -7,6 +7,7 @@
 // - `useAction` is the REAL runner and the REAL undo stack, one per call.
 // - the JSX runtime records the props of each element, so a test calls the
 //   handler that the screen gave to it. `SaveMark` records its `action`.
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,7 +86,7 @@ vi.mock("../lib/store", async (load) => {
 const { EMPTY_UNDO, createUndoRunner, record } = await import("@/lib/undo");
 const { useCrmStore } = await import("../lib/store");
 const { claimCrmScope, crmUndoScope } = await import("../lib/undoScope");
-const { headMarkClass, rowMarkClass } = await import("../lib/pipelineSaves");
+const { markLineClass } = await import("../lib/pipelineSaves");
 const { default: PipelineSettings } = await import("./PipelineSettings");
 
 function undoStack() {
@@ -351,31 +352,53 @@ describe("the stage order on screen", () => {
 });
 
 describe("the lost reasons on screen", () => {
-  // Mark 0 is the order mark. Each row follows.
+  // Marks 0 to 2 are the rows. Mark 3 is the order mark, under the list.
   const patch = (id: string, body: object) => `PATCH lost-reasons/${id} ${JSON.stringify(body)}`;
   const order = () => [...server.reasons].sort((a, b) => a.position - b.position).map((r) => r.label).join();
 
-  // The heights themselves are measured in the browser. This holds the classes.
-  it("below sm, a row mark takes its own line only when it failed", () => {
-    for (const phase of ["idle", "running", "done"]) {
-      expect(rowMarkClass(phase), phase).toContain("max-sm:absolute");
-      expect(rowMarkClass(phase), phase).not.toContain("w-full");
+  // The sizes themselves are measured in the browser. These hold the rules.
+  const lines = () => props((p, t) => t === "div" && typeof p["data-mark-line"] === "string");
+
+  it("an idle mark line takes no room, and keeps its live region", async () => {
+    for (const at of ["row", "list"] as const) {
+      expect(markLineClass("idle", at)).toBe("h-0 overflow-hidden");
+      for (const phase of ["running", "done", "failed"]) {
+        expect(markLineClass(phase, at), phase).not.toContain("h-0");
+        expect(markLineClass(phase, at), phase).not.toContain("hidden");
+      }
     }
-    expect(rowMarkClass("idle")).toContain("max-sm:pointer-events-none");
-    expect(rowMarkClass("done")).not.toContain("pointer-events-none");
-    expect(rowMarkClass("failed")).toBe("w-full sm:w-32");
-  });
-
-  it("below sm, a list mark takes its own line only when it failed", async () => {
-    expect(headMarkClass("idle")).toContain("max-sm:absolute");
-    expect(headMarkClass("done")).toContain("max-sm:absolute");
-    expect(headMarkClass("failed")).not.toContain("absolute");
     await open("lost-reasons");
-    expect(h.marks[0].className).toBe(headMarkClass("idle"));
-    expect(h.marks[1].className).toBe(rowMarkClass("idle"));
+    expect(lines().map((l) => l.className)).toEqual(Array(4).fill("h-0 overflow-hidden"));
+    expect(html.match(/role="status"/g)).toHaveLength(4);
   });
 
-  it("draws one mark for the order and one for each row", async () => {
+  it("no mark lies over content: no absolute position, in source or on screen", async () => {
+    const component = readFileSync(new URL("./PipelineSettings.tsx", import.meta.url), "utf-8");
+    const markLine = component.slice(component.indexOf("function MarkLine("), component.indexOf("function HideBox("));
+    const classes = readFileSync(new URL("../lib/pipelineSaves.ts", import.meta.url), "utf-8");
+    const outOfFlow = /(?<![\w-])(absolute|fixed|sticky)(?![\w-])|(?<![\w-])-m[trblxy]?-\d/;
+    expect(markLine).toContain("<SaveMark");
+    expect(markLine).not.toMatch(outOfFlow);
+    expect(classes.slice(classes.indexOf("export function markLineClass"))).not.toMatch(outOfFlow);
+    for (const [name, isMirror] of [["lost-reasons", false], ["lost-reasons", true], ["stages", true]] as const) {
+      h.cells = [];
+      await open(name, { mirror: isMirror });
+      expect(html, name).not.toMatch(/class="[^"]*(?<![\w-])(absolute|sticky)(?![\w-])/);
+    }
+  });
+
+  it("each mark sits under its row, and the list mark under the list", async () => {
+    await open("lost-reasons");
+    const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+    expect(header).not.toContain("data-save-mark");
+    expect(lines().map((l) => l["data-mark-line"])).toEqual(["row", "row", "row", "list"]);
+    expect(html.indexOf('data-mark-line="list"')).toBeGreaterThan(html.lastIndexOf("</ul>"));
+    boxes()[0].onChange({ target: { checked: true } });
+    await settle();
+    expect(lines()[0].className).toBe(markLineClass("done", "row"));
+  });
+
+  it("draws one mark for each row and one for the order", async () => {
     await open("lost-reasons");
     expect(h.marks).toHaveLength(4);
     expect(html.match(/data-save-mark=/g)).toHaveLength(4);
@@ -385,7 +408,7 @@ describe("the lost reasons on screen", () => {
     await open("lost-reasons");
     await drag(0, 2);
     expect(order()).toBe("Timing,Scope,Price");
-    await markUndo(0);
+    await markUndo(3);
     expect(order()).toBe("Price,Timing,Scope");
   });
 
@@ -394,7 +417,7 @@ describe("the lost reasons on screen", () => {
     server.fail = "all";
     await drag(0, 2);
     expect(names().map((n) => n.value)).toEqual(["Price", "Timing", "Scope"]);
-    expect(h.marks[0].action.phase).toBe("failed");
+    expect(h.marks[3].action.phase).toBe("failed");
   });
 
   it("a drop while a write runs sends nothing, and the controls are off", async () => {
@@ -425,13 +448,13 @@ describe("the lost reasons on screen", () => {
     await drag(0, 2);
     await drag(0, 2);
     server.fail = null;
-    await markUndo(0);
+    await markUndo(3);
     expect(order()).toBe("Timing,Scope,Price");
   });
 
   for (const isMirror of [false, true]) {
     const where = isMirror ? "Mirror" : "Native";
-    const first = isMirror ? 0 : 1;
+    const first = 0;
 
     it(`${where}: a Hidden box moves at once, saves, and Undo writes the stored value`, async () => {
       await open("lost-reasons", { mirror: isMirror });
@@ -485,7 +508,7 @@ describe("the lost reasons on screen", () => {
     await type("Cost");
     expect(server.writes).toEqual([patch("r0", { label: "Cost" })]);
     expect(useCrmStore.getState().settingsDrafts).toEqual({});
-    await markUndo(1);
+    await markUndo(0);
     expect(server.reasons[0].label).toBe("Price");
   });
 
@@ -495,7 +518,7 @@ describe("the lost reasons on screen", () => {
     await type("Cost");
     await type("Budget");
     server.fail = null;
-    await markUndo(1);
+    await markUndo(0);
     expect(server.reasons[0].label).toBe("Cost");
   });
 
@@ -518,7 +541,7 @@ describe("the lost reasons on screen", () => {
     server.reasons[0].label = "Pricing";
     await type("Cost");
     expect(names()[0].value).toBe("Cost");
-    expect(h.marks[1].action.error).toBe("The name did not save. Try again.");
+    expect(h.marks[0].action.error).toBe("The name did not save. Try again.");
   });
 
   it("Try again saves the text on screen, not the old text", async () => {
@@ -528,7 +551,7 @@ describe("the lost reasons on screen", () => {
     server.fail = null;
     names()[0].onChange({ target: { value: "Budget" } });
     draw();
-    h.marks[1].action.retry();
+    h.marks[0].action.retry();
     await settle();
     expect(server.reasons[0].label).toBe("Budget");
   });
