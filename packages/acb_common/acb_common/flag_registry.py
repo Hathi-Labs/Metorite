@@ -896,6 +896,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_fill_rank_r8.py.
     crm_fill_rank_orgs: str = ""
 
+    # `crm_forms_orgs` (CRM-FORMS S2, task 4936, 2026-12-04) lists the
+    # organization ids whose Native CRM has web forms (`crm_conversational.md`
+    # CRM-M10), in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization: each `/crm/forms` route answers 404 before any other
+    # check, and `GET /crm/mode` leaves out `forms`. A form takes posts only
+    # while `public_door_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.forms_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The flip is the owner's act
+    # (CRM-M10 "Gate"). Fences: tests/unit/test_crm_forms.py,
+    # tests/unit/test_flag_reload.py.
+    crm_forms_orgs: str = ""
+
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
     # long read of up to 180 s (`crm_platform.md` §18.11, CRM-Q25e), in the
@@ -2138,6 +2150,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
+    crm_forms_orgs
     crm_module_reread_orgs
     crm_note_search_orgs
     decide_feature_modes

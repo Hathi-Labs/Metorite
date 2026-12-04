@@ -12,6 +12,8 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 **Task 1506 (STU-O1, CRM-FORMS slice S1) is built (2026-12-02, in review, migration 607, dark behind `PUBLIC_DOOR_ORGS`).** It builds the one public door of CRM-M10, with the token table `public_doors` and the SECURITY DEFINER lookup `public_door_for_token`. The shared limiter is `acb_common.door_limiter`. The Origin check, the 16 KiB cap, the flat 404 and the rule of no cookie are in `gateway/public_door.py`. `GET /f/{token}` and `POST /f/{token}/submit` answer the flat 404 until a surface registers a handler. No CRM form uses the door yet: S2 and S3 add the form.
 
+**Task 4936 (CRM-FORMS slice S2) is built (2026-12-04, in review, migration 608, dark behind `CRM_FORMS_ORGS`).** It builds the form store: the tables `crm_forms` and `crm_form_submissions`, and the source `form` on the four record tables. The registry of form targets is `gateway/form_targets.py`, with `lead` and `deal`. The member routes are in `routes/crm/forms.py`, and `GET /crm/mode` carries `forms`. A publish opens the form's row of `public_doors`. No post reaches a form until S3 registers the handler.
+
 Verified against code on 2026-11-02 at `main` `930839f2e`. The research notes are the comment "Research notes, 2026-11-02" on Metorite epic #477. They were made at `fc1b5edb6`.
 
 **CRM-SIG, customer signals (§14), is specified, and nothing is built (2026-11-09, epic task 2430).**
@@ -777,7 +779,7 @@ Publish, pause, close and rotate need the permission `admin:access:manage`. Othe
 
 **Outcomes.** `crm_form_submissions.outcome` is `created`, `linked`, `duplicate`, `failed` or `needs_fix`.
 
-**Route ledger.** The new routes have no chat tool until S10. `tests/unit/test_crm_ui_actions.py` accepts `CRM-M10 S10` as a planned owner, and its ceiling rises by the number of new write routes. S10 brings the ceiling down again. This is a recorded exception to "the ceiling only goes down".
+**Route ledger.** The new routes have no chat tool until S10. `tests/unit/test_crm_ui_actions.py` accepts `CRM-M10 S10` as a planned owner, and its ceiling rises by the number of new routes. A read route without a tool needs a planned row too, so S2 adds 11 rows (13 to 24). S10 brings the ceiling down again. This is a recorded exception to "the ceiling only goes down".
 
 **Demo of S2.** On the local stack, an admin makes a form through the API, publishes it, and reads it back with its token.
 
@@ -790,7 +792,7 @@ Publish, pause, close and rotate need the permission `admin:access:manage`. Othe
 | Slice | Task | Rung | Tier | Scope |
 |---|---|---|---|---|
 | S1. The public door (O1) | 1506 | 1 | HIGH | Token table, definer lookup, shared limiter, Origin check, 16 KiB cap, flat 404, no cookie |
-| S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the member routes (see S2 build notes) |
+| S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the member routes (see S2 build notes). BUILT 2026-12-04, in review, migration 608 |
 | S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits |
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6) |
@@ -950,10 +952,10 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-1 | A required CRM field has no form field | "Add a field for Last name. Your CRM needs it." The Publish button stays off | Refuses publish with 422 `required_unmapped` | `forms/editorState.test.ts`, `test_crm_forms.py` | GAP (UI, S9). Server PLANNED (S2) |
-| FX-2 | Two form fields map to one CRM field | "Two fields save to Email. Pick one." | Refuses the save with 422 | `forms/editorState.test.ts` | BUILT (UI). Server PLANNED (S2) |
+| FX-1 | A required CRM field has no form field | "Add a field for Last name. Your CRM needs it." The Publish button stays off | Refuses publish with 422 `required_unmapped` | `forms/editorState.test.ts`, `test_crm_forms.py` | GAP (UI, S9). Server BUILT (S2) |
+| FX-2 | Two form fields map to one CRM field | "Two fields save to Email. Pick one." | Refuses the save with 422 | `forms/editorState.test.ts` | BUILT (UI). Server BUILT (S2) |
 | FX-3 | A field has no CRM mapping | The choice "No CRM field (keep on the submission only)" | Stores the answer on the submission. It goes to no CRM field | `test_crm_public_form.py` | BUILT (UI). Server PLANNED (S3) |
-| FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server PLANNED (S2) |
+| FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server BUILT (S2) |
 | FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | PLANNED (S3) |
 | FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-1) |
 | FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_forms_broken_mapping_r8.py` | GAP (CRM-M10-UX-1) |
@@ -972,9 +974,9 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." | Saves with `version`. The live embed keeps working. A second editor gets 409 `version_conflict` | `test_crm_forms.py` | PLANNED (S2). The warning is a GAP (CRM-M10-UX-3) |
+| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." | Saves with `version`. The live embed keeps working. A second editor gets 409 `version_conflict` | `test_crm_forms.py` | BUILT (S2). The warning is a GAP (CRM-M10-UX-3) |
 | FX-14 | An admin removes a field from a live form | "Old submissions keep this answer." | Keeps the stored answers on old submissions. Shows the field as "Removed" in the Submissions tab | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-2) |
-| FX-15 | An admin changes the target (Lead to Deal) after submissions | "This form has {n} submissions. Make a copy to change where they go." | Refuses with 409 `form_live`. The copy keeps the fields | `test_crm_forms.py` | PLANNED (S2). The copy button is a GAP (CRM-M10-UX-3) |
+| FX-15 | An admin changes the target (Lead to Deal) after submissions | "This form has {n} submissions. Make a copy to change where they go." | Refuses with 409 `form_live`. The copy keeps the fields | `test_crm_forms.py` | BUILT (S2). The copy button is a GAP (CRM-M10-UX-3) |
 | FX-16 | A page still serves an older version of the form from a cache | Nothing | The hosted page is `no-store`. A post for a removed field is kept on the submission only | `test_crm_public_form.py` | PLANNED (S3) |
 
 **Limits and state**
@@ -1017,7 +1019,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-34 | The page builder shows a preview mode | The Embed tab says: "The preview may stay blank. Publish the page." | The form host does not count a load from a builder preview host as "Connected" | `forms/embedDiagnose.test.ts` | GAP (CRM-M10-UX-5) |
 | FX-40 | The form shows on two sites | Embed tab lists "Seen on: a.example, b.example" | Stores `page_url` on each submission. The load beacon keeps a host list | `test_crm_form_embed.py` | GAP (CRM-M10-UX-5) |
 | FX-41 | A cookie-consent banner hides the form or blocks it until accepted | Embed tab: "Your cookie banner may hide the form." | The forms host sets no cookie and needs no consent. The doc says so | none | GAP (CRM-M10-UX-5) |
-| FX-42 | The embed token rotates | Embed tab: "Old snippets stopped. Paste the new code." | The old token gives FX-20 at once | `test_crm_forms.py` | PLANNED (S2) |
+| FX-42 | The embed token rotates | Embed tab: "Old snippets stopped. Paste the new code." | The old token gives FX-20 at once | `test_crm_forms.py` | BUILT (S2) |
 | FX-43 | The same snippet is pasted twice on one page | One form shows | The script skips a second frame for the same token | `forms/embedScript.test.ts` | BUILT (`public/embed/form.js`) |
 | FX-44 | The parent page is not on the list and asks for a resize | Nothing | The script accepts a message only from the form host and the frame | `forms/embedScript.test.ts` | BUILT |
 
@@ -1035,13 +1037,13 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-50 | The CRM is in Mirror mode | "Forms are not available while your CRM is synced from Zoho." It then offers "Set up Native mode" and nothing else | The rail hides Forms. Every write gives 409 `mirror_mode_create` | `forms.test.tsx`, `test_crm_forms.py` | BUILT (UI). Server PLANNED (S2). The offer is a GAP |
-| FX-51 | A member without CRM admin publishes | The Publish button is off with "Ask a CRM admin." | 403 `not_crm_admin` | `test_crm_forms_r8.py` | PLANNED (S2). The off state is a GAP |
+| FX-50 | The CRM is in Mirror mode | "Forms are not available while your CRM is synced from Zoho." It then offers "Set up Native mode" and nothing else | The rail hides Forms. Every write gives 409 `mirror_mode_create` | `forms.test.tsx`, `test_crm_forms.py` | BUILT (UI). Server BUILT (S2). The offer is a GAP |
+| FX-51 | A member without CRM admin publishes | The Publish button is off with "Ask a CRM admin." | 403 `not_crm_admin` | `test_crm_forms_r8.py` | BUILT (S2). The off state is a GAP |
 | FX-52 | Who sees submissions | Members with CRM access see the Submissions tab. Others see nothing | The route checks the CRM feature. A private lead follows the visibility rule | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-2) |
 | FX-53 | A person asks to delete their data (DPDP) | Owner finds the person, uses "Delete this person" | The delete removes the submission rows and the consent rows of that person. Writes an audit line | `test_crm_forms_erasure_r8.py` | GAP (CRM-M10-UX-7) |
 | FX-54 | An admin deletes one submission | "Delete this submission? The lead stays." | Deletes the row. Keeps the lead and the audit line | same file | GAP (CRM-M10-UX-7) |
 | FX-55 | The audit trail | A "History" list on the form: who published, paused, closed, changed the mapping | Writes a Change history row for each form write | `test_crm_forms_audit_r8.py` | GAP (CRM-M10-UX-7) |
-| FX-56 | A member is removed who made a form | The form stays. The owner rule of FX-10 applies | Keeps `created_by` as text | `test_crm_forms_r8.py` | PLANNED (S2) |
+| FX-56 | A member is removed who made a form | The form stays. The owner rule of FX-10 applies | Keeps `created_by` as text | `test_crm_forms_r8.py` | BUILT (S2) |
 
 **A write to the CRM fails**
 

@@ -156,6 +156,13 @@ catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.
 
+``forms.py`` is CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10)
+— the web forms of a Native CRM: the list, the targets, the draft and its
+PATCH, publish, pause, close, the token rotate, the soft delete and the
+submissions (tables ``crm_forms`` and ``crm_form_submissions``).
+``form_targets.py`` registers the ``lead`` and ``deal`` targets in
+``gateway/form_targets.py``. An org outside ``CRM_FORMS_ORGS`` gets 404.
+
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
@@ -177,6 +184,7 @@ from gateway.routes.crm import export as _export  # noqa: F401
 from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
+from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401

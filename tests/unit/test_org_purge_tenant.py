@@ -368,6 +368,9 @@ class TestTheExclusionCannotGoStale:
             "crm_contacts", "crm_convert_mappings", "crm_deal_contacts", "crm_deal_statuses",
             "crm_deals", "crm_digests", "crm_field_defs", "crm_field_fill", "crm_field_rules",
             "crm_field_sections",
+            # CRM-FORMS S2 (task 4936, migration 608): the web forms and their
+            # submissions.
+            "crm_form_submissions", "crm_forms",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
             "crm_leads",

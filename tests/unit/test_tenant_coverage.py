@@ -544,6 +544,22 @@ def test_the_public_doors_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY" in policies
 
 
+@pytest.mark.parametrize("table", ["crm_forms", "crm_form_submissions"])
+def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
+    """CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10, migration
+    608). A web form and its submissions hold the data of one organization,
+    and a submission holds what an outside person typed. Neither may be
+    exempt, and the committed policy phase must carry each (R5)."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_api_org_templates_table_is_tenant_scoped() -> None:
     """API-8a S3b (``api_connections.md`` §2.14, OT1, migration 591).
     ``api_org_templates`` holds the API templates that one org approved. It
