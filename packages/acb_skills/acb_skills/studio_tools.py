@@ -1677,7 +1677,7 @@ def _describe_frame() -> dict[str, Any]:
             "Use no colour and no pixel size. Use only the icon names of the list.",
             "A form view of an object may have `steps`: 1 to `form_steps` items of `title` and `fields`.",
             "Each field of the form is in exactly one step: its `fields`, else each field of the object.",
-            "No step holds an autonumber, a lines or a computed field. A logic form takes no `steps`.",
+            "No step holds an autonumber, a lines or a computed field. A form with a logic `submit`, `inputs` or `lines` takes no `steps`.",
         ],
         "defaults": {
             "note": "A default is what the app draws when the key is absent. "

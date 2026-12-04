@@ -416,6 +416,16 @@ describe("the steps of a form view", () => {
     expect(stepFields(updateField(asText, "visit", added.key!, { type: "autonumber" }))).toEqual(stepFields(form()));
   });
 
+  it.each(["formula", "rollup"])("adds no %s target to a step on a type change", (kind) => {
+    const m = {
+      ...form(),
+      objects: base().objects.map((o: { name: string; fields: unknown[] }) => (o.name === "visit"
+        ? { ...o, fields: [...o.fields, { key: "total", type: "number" }], rules: [{ name: "t", kind, target: "total" }] }
+        : o)),
+    };
+    expect(stepFields(updateField(m, "visit", "total", { type: "text" }))).toEqual(stepFields(form()));
+  });
+
   it("drops the steps when the view changes its object", () => {
     expect(view(updateView(form(), "new-visit", { object: "site" })).steps).toBeUndefined();
   });

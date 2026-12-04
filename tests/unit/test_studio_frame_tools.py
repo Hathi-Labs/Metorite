@@ -529,5 +529,5 @@ def test_the_form_steps_example_validates() -> None:
     assert len(ex["steps"]) == 2
     assert validate(doc) == [], validate(doc)
     text = " ".join(f["rules"])
-    for words in ("`steps`", "exactly one step", "autonumber", "computed", "logic form"):
+    for words in ("`steps`", "exactly one step", "autonumber", "computed", "`inputs` or `lines` takes no `steps`"):
         assert words in text, words
