@@ -104,3 +104,24 @@ def test_the_service_never_imports_the_icon_libraries():
 def test_tray_namespace_is_parsed():
     ns = argparse.Namespace(command="tray")
     assert ns.command == "tray"
+
+
+def test_the_service_starts_with_no_programdata_and_no_status_file(monkeypatch):
+    monkeypatch.delenv("PROGRAMDATA", raising=False)
+    seen = {}
+    monkeypatch.setattr(
+        m, "_serve", lambda args, stop=None, need_secret=True: seen.update(a=args) or 0
+    )
+    m.serve_until(object())
+    assert seen["a"].status_file is None
+
+
+def test_the_icon_waits_for_the_service_stop_before_the_status_folder():
+    body = ISS[ISS.index("function PrepareToInstall") :]
+    assert body.index("stop TallyBridge") < body.index("ProtectStatusDir")
+
+
+def test_the_ctypes_calls_use_last_error_and_argtypes():
+    text = (BRIDGE / "tally_bridge" / "tray" / "app.py").read_text(encoding="utf-8")
+    assert "windll" not in text and "use_last_error=True" in text
+    assert text.count("argtypes") >= 5

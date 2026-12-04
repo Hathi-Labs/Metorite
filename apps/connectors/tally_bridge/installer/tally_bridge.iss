@@ -187,10 +187,12 @@ begin
   // The icon holds files of the program, so an upgrade ends it first.
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM tally_bridge_tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := ProtectDataDir(not WasInstalled);
-  if Result = '' then
-    Result := ProtectStatusDir;
   if (Result = '') and WasInstalled then
     Exec(ExpandConstant('{sys}\net.exe'), 'stop TallyBridge', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  // After the stop: the old service no longer writes status.json into the
+  // folder while it is deleted and made again.
+  if Result = '' then
+    Result := ProtectStatusDir;
 end;
 
 // The address that the elevated setup-link step wrote. Inno deletes {tmp},

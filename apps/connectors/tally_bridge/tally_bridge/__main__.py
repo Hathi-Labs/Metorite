@@ -505,13 +505,17 @@ def serve_until(stop: Any) -> None:
     request until a key exists."""
     from tally_bridge.windows import stores
 
+    try:
+        status_file: str | None = str(stores.status_path())
+    except RuntimeError:  # no PROGRAMDATA: serve with no icon
+        status_file = None
     args = argparse.Namespace(
         windows=True,
         settings_file=None,
         dev_secret_file=None,
         dev_copy_key_file=None,
         # TLY-3: the icon of the signed-in person reads this file.
-        status_file=str(stores.status_path()),
+        status_file=status_file,
     )
     code = _serve(args, stop=stop, need_secret=False)
     if code != 0:

@@ -103,6 +103,9 @@ def elevated_launch(
     import ctypes
     from ctypes import wintypes
 
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
     class Info(ctypes.Structure):
         _fields_ = [
             ("cbSize", wintypes.DWORD),
@@ -122,6 +125,15 @@ def elevated_launch(
             ("hProcess", wintypes.HANDLE),
         ]
 
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(Info)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+
     def launch(url_file: Path) -> int:
         info = Info()
         info.cbSize = ctypes.sizeof(Info)
@@ -130,9 +142,8 @@ def elevated_launch(
         info.lpFile = str(exe)
         info.lpParameters = setup_link_params(url_file)
         info.nShow = 0  # SW_HIDE
-        if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
+        if not shell32.ShellExecuteExW(ctypes.byref(info)):
             raise OSError("The consent prompt was refused or did not open.")
-        kernel = ctypes.windll.kernel32
         try:
             if kernel.WaitForSingleObject(info.hProcess, int(wait_s * 1000)) != 0:
                 raise TimeoutError("setup-link did not finish")
@@ -208,8 +219,12 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
 
     import pystray
 
-    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\TallyBridgeTray")
-    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    mutex = kernel.CreateMutexW(None, False, "Local\\TallyBridgeTray")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
         return 0
     tray = Tray(status_path, lambda: open_setup_page(launch))
     stop = threading.Event()
@@ -232,7 +247,7 @@ def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Wi
 
     threading.Thread(target=poll, daemon=True).start()
     icon.run()
-    ctypes.windll.kernel32.CloseHandle(mutex)
+    kernel.CloseHandle(mutex)
     return 0
 
 
