@@ -370,8 +370,9 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   switch (block) {
     case "table": {
       // STU-LOOK-2c: a card list draws the Gallery block (D19a). A member who picks the table layout in the
-      // list bar gets the table.
-      if (view.emphasis === "card" && lens?.layout !== "table") {
+      // list bar gets the table. So does the main table of a `bulk` page (task 5156): a card list has no ticks.
+      // The test reads `ctx.bulk` and not the eligible actions, so a viewer and a writer see the same table.
+      if (view.emphasis === "card" && lens?.layout !== "table" && ctx.bulk?.view !== view.id) {
         return { kind: "node", node: cardListBlock(view, specs, shown, list, view.title ?? object.label ?? object.name, ctx.recordBase?.(name) ?? undefined) };
       }
       const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;

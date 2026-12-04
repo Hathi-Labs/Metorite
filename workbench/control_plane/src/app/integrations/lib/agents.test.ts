@@ -21,7 +21,8 @@ import {
   AGENT_CAN,
   AGENT_CANNOT,
   AGENT_CLIENTS,
-  CLAUDE_CODE_COMMAND,
+  agentClients,
+  claudeCodeCommand,
   MCP_URL,
   agentClaim,
   agentHost,
@@ -119,7 +120,15 @@ describe("the connect card (spec §17.1)", () => {
 
   it("names the one address and the Claude Code command", () => {
     expect(MCP_URL).toBe("https://mcp.metorite.com/mcp");
-    expect(CLAUDE_CODE_COMMAND).toBe("claude mcp add --transport http metorite https://mcp.metorite.com/mcp");
+    expect(claudeCodeCommand("hathi")).toBe(
+      "claude mcp add --scope project --transport http metorite-hathi https://mcp.metorite.com/mcp",
+    );
+    expect(claudeCodeCommand("Fracktal")).toBe(
+      "claude mcp add --scope project --transport http metorite-fracktal https://mcp.metorite.com/mcp",
+    );
+    // No org slug: the brand name alone.
+    expect(claudeCodeCommand()).toBe("claude mcp add --scope project --transport http metorite https://mcp.metorite.com/mcp");
+    expect(claudeCodeCommand("---")).toBe(claudeCodeCommand(""));
   });
 
   it("holds the four clients in the state the spec gives them", () => {
@@ -132,7 +141,19 @@ describe("the connect card (spec §17.1)", () => {
     const steps = AGENT_CLIENTS[0].steps.map((s) => s.text).join(" ");
     expect(steps).toContain("/mcp");
     expect(steps).toContain("Authenticate");
-    expect(AGENT_CLIENTS[0].steps[0].code).toBe(CLAUDE_CODE_COMMAND);
+    expect(AGENT_CLIENTS[0].steps[0].code).toBe(claudeCodeCommand());
+  });
+
+  it("tells the member what .mcp.json holds and the optional step", () => {
+    const [claude] = agentClients("hathi");
+    expect(claude.steps[0].code).toBe(claudeCodeCommand("hathi"));
+    expect(claude.steps[0].note).toBe(
+      "The command writes .mcp.json in your repo. It holds only the server name and address, and no token, so it is safe to commit.",
+    );
+    expect(claude.steps[1].text).toBe("In Claude Code, run /mcp, choose metorite-hathi, then Authenticate.");
+    expect(claude.steps.at(-1)?.text).toBe(
+      "Optional: if you already connected another organization, turn its server off for this project in /mcp.",
+    );
   });
 });
 

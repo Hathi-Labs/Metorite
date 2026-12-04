@@ -75,6 +75,10 @@ const CHAT_CARDS: Record<string, { seam: true } | { exempt: string }> = {
   "components/ToolCardShell.tsx": { seam: true },
   "components/GenerativeUINode.tsx": { seam: true },
   "components/genUITemplates.tsx": { seam: true },
+  // Task 4883: the grid and the template frame left genUITemplates. The grid
+  // draws TemplateHead, and TemplateHead draws the shared fold header.
+  "components/genui/DataGrid.tsx": { seam: true },
+  "components/genui/templateFrame.tsx": { seam: true },
   "components/GenerativeUIPanel.tsx": { seam: true },
   "components/projects/ProjectToolCards.tsx": { seam: true },
   "components/tasks/TaskToolCards.tsx": { seam: true },
@@ -87,7 +91,7 @@ const CHAT_CARDS: Record<string, { seam: true } | { exempt: string }> = {
   "components/Readout.tsx": { exempt: "the body of a read card, under the card's own header" },
   "components/RecommendedBadge.tsx": { exempt: "a badge inside an option row" },
   "components/TodoPanel.tsx": { exempt: "the plan above the composer, not a card of the transcript" },
-  "components/PlanCardBody.tsx": { exempt: "the body of the plan card, under its TemplateHead in genUITemplates" },
+  "components/PlanCardBody.tsx": { exempt: "the body of the plan card, under its TemplateHead (genui/templateFrame)" },
   // AO-3: the picture of the resting card. ChatErrorCard draws its title row.
   "components/AiRestingArt.tsx": { exempt: "the picture in the body of the resting card, under ChatErrorCard's RollupHeader" },
 };
@@ -320,7 +324,8 @@ describe("rule 4: a chat card draws no hand-rolled control (follow-up of #945)",
 });
 
 describe("a template with its own head draws it as the card's one header", () => {
-  const templates = code(read("components/genUITemplates.tsx"));
+  // The grid is in its own file (task 4883). The rest are in genUITemplates.
+  const templates = code(`${read("components/genUITemplates.tsx")}\n${read("components/genui/DataGrid.tsx")}`);
   const NAMES: Record<string, string> = {
     timeline: "Timeline",
     taskBoard: "TaskBoard",
@@ -398,10 +403,13 @@ describe("a card inside a card keeps a visible border (task 1651)", () => {
   // visual review of a report card with a table.
   const templates = read("components/genUITemplates.tsx");
   it("G_NESTED names a visible border and never a transparent one", () => {
-    const line = templates.match(/const G_NESTED = "([^"]*)"/)?.[1];
+    const line = read("components/genui/templateFrame.tsx").match(/const G_NESTED = "([^"]*)"/)?.[1];
     expect(line, "G_NESTED moved").toBeTruthy();
     expect(line).toContain("glass:border-border!");
     expect(line).not.toContain("transparent");
+  });
+  it("a nested grid takes G_NESTED", () => {
+    expect(read("components/genui/DataGrid.tsx")).toContain("${nested ? G_NESTED : G_FRAME} ${T_BLUE}");
   });
   it("the report card and the report view draw their tables as nested", () => {
     expect(templates).toMatch(/<DataGrid key=\{i\} nested=\{fold != null\}/);

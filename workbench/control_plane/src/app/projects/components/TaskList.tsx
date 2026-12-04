@@ -45,6 +45,8 @@ import {
   TaskMeta,
 } from "@/components/TaskMeta";
 import { AgentPill } from "./AgentPill";
+import { PausedLimitChip } from "./AgentSessionCard";
+import { pausedLimitOf } from "../lib/agentRuns";
 import { useMemo, useRef, useState } from "react";
 
 import { accentForGroup, accentForStatus } from "../lib/accent";
@@ -828,6 +830,8 @@ export function TaskList({
                         viewerEmail={me}
                         labels={personLabels}
                       />
+                      {/* FLEET-4: the run waits on a limit. No key draws nothing. */}
+                      <PausedLimitChip limit={pausedLimitOf(task.paused_limit)} onTask resetsAt={task.paused_resets_at} />
                       <TaskMeta
                         chips={visibleChips(task, shownFields, undefined, tagHues, typeHues)}
                       />
