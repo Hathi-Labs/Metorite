@@ -801,11 +801,11 @@ These rules close the open points of slice S3. They win over the text above wher
 
 **Plain pages.**
 
-- Each failed page view gives one static HTML 404 with the same bytes: "This page is not available". It names no org and no form. S3 changes `gateway/public_door.py` for this. A failed submit keeps the flat JSON 404.
+- Each page view that the door answers with 404 gives one static HTML page with the same bytes: "This page is not available". An origin refusal, a rate limit and a server fault keep their JSON answers. It names no org and no form. S3 changes `gateway/public_door.py` for this. A failed submit keeps the flat JSON 404.
 - A token of an org off the flag, an org in Mirror mode and a deleted form get the same bytes.
 - A closed form, and a form past `closes_at`, show "This form is closed" with status 200. A paused form shows its own text with status 200. Their submit returns the flat 404. A handler returns it and never raises.
 
-**Publish rule.** Publish, resume and an edit of a live or paused form give 422 `required_unmapped` unless a required field maps to `first_name`, `last_name`, `email`, `phone` or `mobile`. A post with a phone only uses the phone as the lead name.
+**Publish rule.** Publish, resume and an edit of a live or paused form give 422 `required_unmapped` unless a required field maps to `first_name`, `last_name`, `email`, `phone` or `mobile`. A post with a phone only uses the phone as the lead name. S3 sets `lead_name` to the phone, because `compute_lead_name` has no phone fallback.
 
 **Dedupe.** Match the lower-case email first, then the phone key against `phone` and `mobile`. Search leads that are not converted, then contacts, newest first. The phone key is the last 10 digits (a recorded risk, FX-80).
 
@@ -817,9 +817,9 @@ These rules close the open points of slice S3. They win over the text above wher
 
 Two posts at the same time take `pg_advisory_xact_lock` on the org plus the email key, then the phone key, in that order.
 
-**Failed write.** S3 writes the lead inside a savepoint. On failure it writes a minimal lead (name, email, phone, all answers in `description`) with its task, outcome `needs_fix`. If that fails too, it stores the submission as `failed`, logs it and still answers with the thank-you. A failed submission insert answers 503.
+**Failed write.** S3 writes the lead inside a savepoint. On failure it writes a minimal lead (name, email, phone, all answers in `description`) with its task, outcome `needs_fix`. If that fails too, it stores the submission as `failed`, logs it and still answers with the thank-you. A `failed` row gets no task in S3, because an activity needs a record. This replaces the S3 task in "Edge cases the backend owns". A failed submission insert answers 503.
 
-**Owner and first task.** The task is `type='task'`, `created_by` is the owner, and `due_at` is today at 00:00 UTC. Round robin skips members who are not active, and moves `rr_cursor` under a row lock for new leads only. With no active member of the rule, the owner is the member who made the form. If that member left too, the lead has no owner and no task. A match gives its task to its active owner first.
+**Owner and first task.** The task is `type='task'`, `created_by` is the owner, and `due_at` is today at 00:00 UTC. Round robin skips members who are not active, and moves `rr_cursor` under a row lock for new leads only. With no active member of the rule, the owner is the member who made the form. If that member left too, the lead has no owner and no task. A match gives its task to its active owner first. This is the rule of S3 for FX-10 and FX-11, and it wins over their text until UX-1.
 
 **Lead write.** Use `insert_row` with `source='form'`, `compute_lead_name` and `custom_for_create(system=True)`. The lead takes the pipeline of the form and its first open status by position from `crm_lead_pipeline_stages`. A deleted or empty pipeline gives no pipeline and the default status.
 
@@ -828,11 +828,11 @@ Two posts at the same time take `pg_advisory_xact_lock` on the org plus the emai
 - `ft` is an HMAC of the door id and the issue time, from the gateway session secret with its own domain. The public default secret is refused. A missing or false value counts as a fast fill. After 24 hours the page asks for a reload.
 - The honeypot is `hp`, with an input name that no field key can take and autofill does not use. A hit answers 200 and writes nothing.
 - A fast fill answers 429 `{"error":"too_fast"}` with the text of Decision 2. The contact is `privacy_contact`. With none, the page leaves that part out.
-- The daily cap counts the stored submissions of one UTC day under the form lock. The limit for one minute is 60 stored posts for each form.
+- The daily cap counts the stored submissions of one UTC day under the form lock. The limit for one minute is 60 stored posts for each form. Past that limit the answer is 429 `{"error":"too_many"}`. An `ft` older than 24 hours gets 422 `{"error":"reload"}`.
 
 **Values.** Refuse a NUL byte. Check email, number, date and select option. A phone has 7 to 15 digits. Keep at most 60 unknown keys of 2000 letters, on the submission only.
 
-**Origin and embed (FX-30 corrected).** A post from an embedded page carries the origin of the forms host. So `frame-ancestors` is the only control of the embedding site, and an empty list gives `frame-ancestors *`. The door still refuses a direct cross-site post. S3 builds no install check. S6 and UX-5 own it. Its value is for display only, because anyone with the public token can send it.
+**Origin and embed (FX-30 corrected).** A post from an embedded page carries the origin of the forms host. So `frame-ancestors` is the only control of the embedding site, and an empty list gives `frame-ancestors *`. With a list that is not empty, the door refuses a post from a browser origin that is not on the list and is not its own. With an empty list, it takes any origin. S3 builds no install check. S6 and UX-5 own it. Its value is for display only, because anyone with the public token can send it.
 
 **Page and preview.** The page has one script with a nonce, `default-src 'none'`, `connect-src 'self'`, `base-uri 'none'`, no product name, a `lang` and a viewport tag. Each value is escaped. An answer that is not 200 keeps what the visitor typed. A redirect inside a frame moves the top window and shows a plain link. `/preview` uses the same renderer with submit off, needs CRM access, and adds a CSP `sandbox` with no script. The route ledger ceiling rises by one.
 
