@@ -55,6 +55,7 @@ from gateway.routes.projects import agent_runs, filters
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_agent_run_exclusive import (
     ORIGIN,
     _agent,
@@ -212,8 +213,7 @@ class TestTheBoxOnARealDatabase:
                    " WHERE id = CAST(:i AS uuid)")
         with pytest.raises(IntegrityError), w.p.admin_engine.begin() as c:
             c.execute(bad, {"c": conn_b, "i": run_id})
-        with w.p.admin_engine.begin() as c:
-            c.execute(text("SET LOCAL session_replication_role = replica"))
+        with w.p.admin_engine.begin() as c, triggers_off(c, "pm_agent_runs"):
             c.execute(bad, {"c": conn_b, "i": run_id})
         assert await _read(w, run_id) == (None, None)
         with w.p.admin_engine.begin() as c:
