@@ -214,6 +214,8 @@ const server = {
   /** Each GET fails once this many writes landed. */
   readsFailAfter: Infinity,
   map: {} as Record<string, any>,
+  /** A lead field that another admin removed. */
+  gone: "",
   holds: {} as Record<string, any>,
   sections: [] as any[],
   fields: [] as any[],
@@ -231,6 +233,7 @@ function reset(): void {
   server.readsFailAfter = Infinity;
   server.holds = {};
   server.map = {};
+  server.gone = "";
   server.sections = [{ id: SEC, label: "Extra", position: 0 }];
   server.fields = [field("a", 0), field("b", 1), field("old", 2, { retired: true }), field("c", 3, { section_id: SEC })];
 }
@@ -248,7 +251,7 @@ function mapping() {
     mapping: { contact: cell(`${key}.contact`), company: cell(`${key}.company`), deal: cell(`${key}.deal`) },
   });
   const targets = [{ key: "t1", label: "T1", type: "text", retired: false }, { key: "t2", label: "T2", type: "text", retired: false }];
-  return { fields: [of("lead1"), of("lead2")], targets: { contact: targets, company: targets, deal: targets } };
+  return { fields: [of("lead1"), of("lead2")].filter((f) => f.key !== server.gone), targets: { contact: targets, company: targets, deal: targets } };
 }
 
 function health() {
@@ -431,6 +434,16 @@ describe("When a lead converts", () => {
     server.fail = null;
     await press("Try again");
     expect(select("LEAD1 to Deal").value).toBe("t1");
+  });
+
+  it("an Undo of a lead field that is gone says so, and writes nothing", async () => {
+    await start();
+    await pick("LEAD1 to Deal", "t1");
+    server.gone = "lead1";
+    await press("Undo");
+    expect(server.writes).toHaveLength(1);
+    // The refused Undo reads the map again, so the row of that field goes.
+    expect(select("LEAD1 to Deal")).toBeUndefined();
   });
 
   it("a refused save reads the map again", async () => {
