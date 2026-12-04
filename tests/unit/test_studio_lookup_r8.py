@@ -34,6 +34,13 @@ the rate. Org B never reads a row of org A.
 * M5. ``objects_store._apply_write``: drop ``batch.lookups.forget(oid)`` after
   the create. ``test_r8_a_kept_read_is_dropped_when_the_batch_writes_the_source``
   goes red.
+* M6. ``studio_access.tainted_rules``: drop the ``LOOKUP`` clause.
+  ``test_r8_a_lookup_with_no_formula_blocks_its_keys_too`` goes red.
+* M7. ``objects_store._tainted``: read ``ROLLUP`` sources only.
+  ``test_r8_the_rate_is_hidden_from_a_viewer_who_cannot_read_the_card`` goes red.
+* M8. ``studio_rules.MAX_LOOKUP_STATEMENTS``: set the old cap of 100.
+  ``test_r8_a_full_batch_with_three_lookups_on_each_write_saves`` goes red
+  with ``LookupBudgetExceeded``.
 """
 
 from __future__ import annotations
@@ -381,6 +388,44 @@ def test_r8_a_table_that_no_longer_fits_refuses_the_write(world) -> None:
     assert isinstance(cause, LookupRefused) and cause.code == "declaration"
 
 
+# -- the read budget of one batch (review P2) --------------------------------
+
+
+def test_r8_a_full_batch_with_three_lookups_on_each_write_saves(world) -> None:
+    """50 quotes in one batch, each with 3 lookups of 3 other rows: 150 reads.
+    The old cap of 100 refused this legal batch. The cap is 200 now."""
+    n = sr.MAX_WRITES_PER_BATCH
+    fuel_fields = [{"key": "lane", "type": "text", "hot": True}, {"key": "pct", "type": "number"}]
+    tax_fields = [{"key": "slab", "type": "number", "hot": True}, {"key": "pct", "type": "number"}]
+    multi_fields = [*_QUOTE_FIELDS, {"key": "fuel_pct", "type": "number"},
+                    {"key": "tax_pct", "type": "number"}]
+    fuel_rule = {"name": "fuel_of_lane", "kind": "lookup", "target": "fuel_pct",
+                 "source": "fuel", "field": "pct", "match": [{"field": "lane", "ref": "lane"}]}
+    tax_rule = {"name": "tax_of_slab", "kind": "lookup", "target": "tax_pct",
+                "source": "tax", "field": "pct", "match": [{"field": "slab", "ref": "slab"}]}
+
+    async def go() -> list[Any]:
+        card = await _object(world.a, world.pkg_a, "card", _CARD_FIELDS)
+        fuel = await _object(world.a, world.pkg_a, "fuel", fuel_fields)
+        tax = await _object(world.a, world.pkg_a, "tax", tax_fields)
+        await _put(world.a, world.pkg_a,
+                   *(_row(card, f"L{i}", i, "2026-01-01", 1000 + i) for i in range(n)))
+        await _put(world.a, world.pkg_a, *(Write("create", fuel.id, data={
+            "lane": f"L{i}", "pct": i}) for i in range(n)))
+        await _put(world.a, world.pkg_a, *(Write("create", tax.id, data={
+            "slab": i, "pct": 100 + i}) for i in range(n)))
+        multi = await _object(world.a, world.pkg_a, "multi", multi_fields,
+                              [_RATE, fuel_rule, tax_rule])
+        return await _put(world.a, world.pkg_a, *(_quote(
+            multi, lane=f"L{i}", slab=i, on="2026-03-15", kg=1) for i in range(n)))
+
+    made = _go(world, go)
+    assert len(made) == n
+    assert [r.data["rate"]["minor"] for r in made] == [1000 + i for i in range(n)]
+    assert [r.data["fuel_pct"] for r in made] == list(range(n))
+    assert [r.data["tax_pct"] for r in made] == [100 + i for i in range(n)]
+
+
 # -- the row access rules (C8a) ----------------------------------------------
 #
 # The card is for the pricing role only. The quote is for sales and pricing.
@@ -424,6 +469,24 @@ def test_r8_a_viewer_who_cannot_read_the_card_cannot_set_a_key(world) -> None:
     assert str(there.cause) == str(absent.cause)
     assert "rate" not in plain[0].data
     assert _rows(world, quote) == 1
+
+
+def test_r8_a_lookup_with_no_formula_blocks_its_keys_too(world) -> None:
+    """With no formula over the rate, the lookup taint alone blocks `lane`, so
+    BEN gets the access refusal and never `lookup_missing`. `kg` is free."""
+    async def go() -> tuple[BatchError, list[Any]]:
+        card, _ = await _freight(world.a, world.pkg_a)
+        bare = await _object(world.a, world.pkg_a, "bare", _QUOTE_FIELDS, [_RATE])
+        async with tenant_session(world.a) as db:
+            assert await store.set_access(db, card.id, _CARD_ACCESS, package_id=world.pkg_a)
+            assert await store.set_access(db, bare.id, _QUOTE_ACCESS, package_id=world.pkg_a)
+        refused = await _refused(world.a, world.pkg_a, _quote(bare, lane="NOPE"), viewer=BEN)
+        free = await _put(world.a, world.pkg_a, _quote(bare, kg=2), viewer=BEN)
+        return refused, free
+
+    refused, free = _go(world, go)
+    assert isinstance(refused.cause, store.AccessDenied) and "`lane`" in str(refused.cause)
+    assert free[0].data == {"kg": 2}
 
 
 def test_r8_the_rate_is_hidden_from_a_viewer_who_cannot_read_the_card(world) -> None:
