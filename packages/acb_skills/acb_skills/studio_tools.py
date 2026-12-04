@@ -739,7 +739,8 @@ async def studio_draft(brief: str) -> dict[str, Any]:
     errors = validate_manifest(manifest)
     if errors:
         return _result(False, _errors(errors), [])
-    return _result(True, [], ["new manifest"], manifest)
+    # STU-LOOK-3: the pack rule does not send a first build to part "frame", so the draft does.
+    return _result(True, [], ["new manifest"], manifest, note=DRAFT_DESIGN_NOTE)
 
 
 async def _checked(manifest: Any, diff: list[str]) -> dict[str, Any]:
@@ -1119,15 +1120,42 @@ def pieces_card_lines(pieces: Any) -> list[str]:
     return ["Pieces:", *shown]
 
 
+#: The most characters of the audience line of the plan card (STU-LOOK-3).
+MAX_AUDIENCE_CHARS = 120
+DRAFT_DESIGN_NOTE = ('Before you write `pages`, call studio_describe with part "frame" and follow its '
+                     "`design` step: who uses the app, and what its first screen is.")
+
+
+def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
+    """The audience and the first screen of the plan card (STU-LOOK-3, section 11.5).
+
+    The first screen is the first page. The audience is the words of the model, so it
+    is cut and fenced. It is never stored, and it is not part of the approved plan."""
+    lines: list[str] = []
+    if isinstance(audience, str):
+        who = _line_of(audience.replace("«", "").replace("»", ""), MAX_AUDIENCE_CHARS)
+        if who.strip():
+            lines.append(f"For: «{who}»")
+    pages = manifest.get("pages") if isinstance(manifest, dict) else None
+    first = pages[0] if isinstance(pages, list) and pages else None
+    if not isinstance(first, dict):
+        return [*lines, "First screen: the default pages"]
+    name = str(first.get("title") or first.get("id") or "?").replace("«", "").replace("»", "")
+    layout = first.get("layout")
+    shape = f" ({layout})" if layout in LAYOUTS else ""
+    return [*lines, f"First screen: «{_line_of(name, 60)}»{shape}"]
+
+
 def plan_card_text(manifest: Any, held: bool = False,
                    added: list[dict[str, str]] | None = None,
                    skipped: list[str] | None = None,
-                   pieces: list[dict[str, Any]] | None = None) -> str:
+                   pieces: list[dict[str, Any]] | None = None,
+                   audience: str | None = None) -> str:
     """The text of the plan card: the outline, the count of parts, the line of
     the tables, the cost line, and what approval does.
 
     Pure and deterministic. It holds the outline (seven lines, each of at most
-    :data:`MAX_OUTLINE_LINE_CHARS` characters) and four short lines, so the
+    :data:`MAX_OUTLINE_LINE_CHARS` characters) and a few short lines, so the
     text fits the context limit of the card (4,000 characters). It holds no
     price and no turn count: no number stands next to "credit". With *held*
     (a chat that read outside mail), the last line says that a save and a
@@ -1138,6 +1166,7 @@ def plan_card_text(manifest: Any, held: bool = False,
         f"Parts: {parts_count(manifest)}",
         structure_line(manifest),
         runtime_line(manifest),
+        *design_card_lines(manifest, audience),
         *pieces_card_lines(pieces),
         *([note] if note else []),
         COST_LINE,
@@ -1147,7 +1176,8 @@ def plan_card_text(manifest: Any, held: bool = False,
 
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_plan(manifest: dict[str, Any],
-                      pieces: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                      pieces: list[dict[str, Any]] | None = None,
+                      audience: str | None = None) -> dict[str, Any]:
     """Check an app manifest, then show the member ONE plan card and wait.
 
     The card lists the objects, views, workflows, skill, connections and
@@ -1165,6 +1195,9 @@ async def studio_plan(manifest: dict[str, Any],
     custom piece only with its gap: one sentence on what no ready-made piece
     does. A custom piece with no gap shows no card. Pieces never change what
     publishes.
+
+    Send audience: one short line on who uses the app, and where. The card shows
+    it with the first screen.
     """
     doc, bad = _as_doc(manifest)
     if bad is not None:
@@ -1181,7 +1214,7 @@ async def studio_plan(manifest: dict[str, Any],
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
     context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped,
-                             pieces=pieces)
+                             pieces=pieces, audience=audience)
     from acb_skills import ask_tools
 
     # The run's own member may answer, and no other (PZ-32). The member is the
@@ -1563,11 +1596,12 @@ def layout_hint(description: str) -> str | None:
 DESIGN_QUESTIONS: tuple[str, ...] = (
     "Who uses the app, and where? Field staff on a phone, an office clerk on a desktop, or a manager who wants numbers.",
     "What is the first screen? Take it from `first_screens`. A table is not the first screen by default.",
-    "What does the sample data look like? It looks real: names, dates, amounts and statuses of a small business.",
+    "Which words, dates and amounts does this member use? Each example that you write looks real.",
 )
 DESIGN_SCREENS: tuple[tuple[str, str, str], ...] = (
-    ("Field staff: visits, jobs, a day to run", "dashboard",
-     "App Home is not built yet. Use a dashboard with the stat views, and name it the first page."),
+    ("Field staff: visits, jobs, a day to run", "app_home",
+     "Stat views in `kpis`, the member's open work in `worklist`, the newest records in `recent`. "
+     "Add those views, and make this the first page."),
     ("A manager who wants to know how we are doing", "dashboard", "Stat views first, then one or two charts."),
     ("A clerk who enters and edits many rows", "table_workspace", "The table is the first screen for this audience."),
     ("A pipeline: hiring, sales, claims", "board", "One board view, grouped by a status field."),
@@ -1576,10 +1610,9 @@ DESIGN_SCREENS: tuple[tuple[str, str, str], ...] = (
     ("One customer, patient or asset at a time", "list_detail", "A list, and the record beside it."),
 )
 DESIGN_SAMPLE_DATA: tuple[str, ...] = (
+    "A build adds no sample records. Add a record only when the member asks.",
     "Use names, dates, amounts and statuses of a small business.",
     "Never write 'Test 1', 'Lorem' or a row that repeats one value.",
-    "Give each object at least 5 sample records and at least 3 different statuses.",
-    "Put dates in the last 30 days, with a few in the next 7.",
 )
 DESIGN_RUBRIC: tuple[str, ...] = (
     "The first screen is not a bare table, unless the audience is a table audience.",
@@ -1596,8 +1629,10 @@ DESIGN_RUBRIC: tuple[str, ...] = (
 def _describe_design() -> dict[str, Any]:
     """The design step: the questions, the first screen for each audience, the sample data rules and the look rubric."""
     return {
-        "note": "Plan the look as well as the function. Ask the three questions before you write `pages`. "
-                "Tell the member who the app is for and what its first screen is, in one sentence. They may change it.",
+        "note": "Plan the look as well as the function. Before you write `pages`, answer the three questions "
+                "yourself from the brief and the one interview. Do not ask a second round. "
+                "Send `audience` to studio_plan. Tell the member who the app is for and what its first screen is, "
+                "in one sentence. They may change it.",
         "questions": list(DESIGN_QUESTIONS),
         "first_screens": [{"audience": a, "layout": lay, "note": n} for a, lay, n in DESIGN_SCREENS],
         "sample_data": list(DESIGN_SAMPLE_DATA),

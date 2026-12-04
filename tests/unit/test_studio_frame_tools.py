@@ -386,6 +386,15 @@ def test_the_frame_part_teaches_the_design_step() -> None:
         assert set(row) == {"audience", "layout", "note"}
 
 
+def test_the_design_step_asks_nothing_new_and_promises_nothing_missing() -> None:
+    """The faults of the first design step (task 3364, answer eaa42af0)."""
+    text = json.dumps(run(st.studio_describe("frame"))["frame"]["design"])
+    assert "not built" not in text and "at least 5" not in text
+    assert "Do not ask a second round" in text
+    field = [lay for a, lay, _n in st.DESIGN_SCREENS if a.startswith("Field staff")]
+    assert field == ["app_home"]
+
+
 def test_each_first_screen_is_a_layout_that_the_validator_knows() -> None:
     for audience, layout, _note in st.DESIGN_SCREENS:
         assert layout in sm.LAYOUTS, (audience, layout)
