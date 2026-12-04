@@ -462,7 +462,7 @@ No report gives `not_measured` for checks 2, 3, 5 and 6, and never `pass`. Check
 | Slice | What it builds | Gate label |
 |---|---|---|
 | **4a** | `check_look`, the report and verdict shapes, and the fixtures. BUILT (task 3365, 2026-12-04). No UI. | STANDARD, tests only |
-| **4b** | Task 5073. The browser measures the first page on the preview route and builds the report. A vitest fence holds the shape. | STANDARD, UI gate (task 2855) |
+| **4b** | Task 5073. The browser measures the first page on the preview route and builds the report. A vitest fence holds the shape. **Status: PARTLY BUILT (2026-12-04, task 5073; the preview hook is LOOK-4b-2, task 5152).** The pure builder is `workbench/control_plane/src/lib/studio/layoutReport.ts`. It reads a plain tree and an injected `Measure`, so a test needs no layout. The fixture `tests/fixtures/studio_look_layout.json` holds a page with an overflow and a sideways scroll. The vitest `layoutReport.test.ts` and the pytest `tests/unit/test_studio_look_layout.py` read it, and `check_look` fails checks 2 and 5 on it. Left: the hook on the preview route that calls `fromDom` and `browserMeasure` at 390 px and at desktop width, and that opens the empty states. No surface changed. | STANDARD, UI gate (task 2855) |
 | **4c** | Task 5074. Mira's tool reads the verdicts and runs the one fix round. The credit cap (J3) binds. Four captures from lane-ui. | HIGH, UI gate (task 2855) |
 
 Check 8, the image half of check 7 and the live G6 run stay in LOOK-5 (task 3366).
