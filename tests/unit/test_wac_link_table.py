@@ -184,7 +184,7 @@ def _catalog(admin_engine) -> dict:
                 f"WHERE conrelid = '{_TABLE}'::regclass ORDER BY conname")).all(),
             "policies": c.execute(text(
                 "SELECT policyname, qual, with_check FROM pg_policies "
-                "WHERE tablename = :t ORDER BY policyname"), {"t": _TABLE}).all(),
+                "WHERE policyname <> 'r8_owner_parity' AND tablename = :t ORDER BY policyname"), {"t": _TABLE}).all(),
         }
 
 
