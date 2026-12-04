@@ -83,3 +83,50 @@ def test_budget_is_configurable_with_a_sane_default(monkeypatch) -> None:
     assert copilot._budget_tokens() == 1234
     monkeypatch.setenv("NOTES_COPILOT_TOKEN_BUDGET", "not-a-number")
     assert copilot._budget_tokens() == 60000   # never crashes on bad config
+
+
+class _FailingDb:
+    """A session whose every statement fails, like an aborted transaction."""
+
+    async def execute(self, *_a, **_kw):
+        raise RuntimeError("current transaction is aborted")
+
+
+def test_the_strict_start_reads_raise_on_a_failed_read() -> None:
+    """Task 5060. The copilot reads through these, so a failed read can
+    never turn into the default sensitivity or an empty agenda."""
+    import pytest
+    from gateway.routes.notes import copilot_agenda
+    from gateway.routes.notes import settings as notes_settings
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(notes_settings.load_for_meeting_strict("m", _FailingDb()))
+    with pytest.raises(RuntimeError):
+        asyncio.run(copilot_agenda.get_agenda_strict("m", _FailingDb()))
+
+
+def test_a_failed_start_read_stops_the_run(monkeypatch) -> None:
+    """Task 5060. ``_read_start`` gives ``None`` on a failed read. The run
+    then never subscribes to the transcript and says that it stopped."""
+    from gateway.routes.notes import live_transcript
+
+    subscribed: list[str] = []
+
+    async def _no_start(_mid: str):
+        return None
+
+    async def _subscribe(mid: str):
+        subscribed.append(mid)
+        return
+        yield
+
+    monkeypatch.setattr(copilot, "_read_start", _no_start)
+    monkeypatch.setattr(live_transcript, "subscribe", _subscribe)
+    mid = "cop-failed-read"
+    copilot._BUSES.pop(mid, None)
+    asyncio.run(copilot._run(mid))
+    ring = list(copilot._bus(mid).ring)
+    copilot._BUSES.pop(mid, None)
+    assert subscribed == []
+    assert [e["kind"] for e in ring] == ["status"]
+    assert ring[0]["text"].startswith("Copilot stopped.")

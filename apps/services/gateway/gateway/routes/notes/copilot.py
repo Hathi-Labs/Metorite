@@ -306,26 +306,24 @@ async def _deep_context(meeting_id: str, db: Any) -> bool:
     copilot — and still a per-session toggle for anyone who wants it quiet.
 
     ``db`` is the tenant-bound session of ``_read_start`` (task 4778 slice
-    C). An unbound session reads no row under FORCE RLS."""
-    try:
-        row = (
-            await db.execute(
-                text(
-                    "SELECT deep_context FROM live_session "
-                    "WHERE meeting_id = CAST(:m AS UUID) AND status = 'live' "
-                    "ORDER BY started_at DESC LIMIT 1"
-                ),
-                {"m": meeting_id},
-            )
-        ).fetchone()
-        return bool(row.deep_context) if row is not None else False
-    except Exception:
-        return False
+    C). An unbound session reads no row under FORCE RLS. A failed read
+    raises, so ``_read_start`` stops the run (task 5060)."""
+    row = (
+        await db.execute(
+            text(
+                "SELECT deep_context FROM live_session "
+                "WHERE meeting_id = CAST(:m AS UUID) AND status = 'live' "
+                "ORDER BY started_at DESC LIMIT 1"
+            ),
+            {"m": meeting_id},
+        )
+    ).fetchone()
+    return bool(row.deep_context) if row is not None else False
 
 
 async def _read_start(
     meeting_id: str,
-) -> tuple[ContextPack, list[dict], NotesSettings, str | None]:
+) -> tuple[ContextPack, list[dict], NotesSettings, str | None] | None:
     """The reads of the copilot before the first window (task 4778 slice C).
 
     Returns the context pack, the agenda, the settings of the owner and the
@@ -335,10 +333,15 @@ async def _read_start(
     reads in ONE ``_tenant_session()``, closes the session and releases the
     tenant before it returns. So no session stays open across the live loop.
 
-    A meeting that does not resolve, an ambient tenant of another org, or a
-    failed read gives the defaults, no agenda and an empty pack. That was the
-    behaviour before this slice, so it adds no new fail-open. The resolver
-    logs its own warning. A failed read logs one warning. Never raises.
+    A meeting that does not resolve, or an ambient tenant of another org,
+    gives the defaults, no agenda and an empty pack. The resolver logs its
+    own warning.
+
+    A failed read returns ``None``, and ``_run`` stops (task 5060, owner
+    decision 2026-12-04). One failed statement aborts the shared
+    transaction. Each read helper here raises on an error, so no read turns
+    a failure into the default sensitivity and instructions. A failed read
+    logs ``notes.copilot_start_read_failed``. Never raises.
     Fence: ``tests/unit/test_notes_copilot_bound_r8.py``.
     """
     from acb_common.db import bind_tenant, release_tenant
@@ -357,11 +360,14 @@ async def _read_start(
             deep = await _deep_context(meeting_id, db)
             # Standing instructions PLUS whatever applies to this meeting
             # type — a 1:1 and a sales call want very different things flagged.
-            cfg, template_key = await notes_settings.load_for_meeting(
+            cfg, template_key = await notes_settings.load_for_meeting_strict(
                 meeting_id, db)
             # The agenda is what the copilot measures the conversation against.
-            agenda = await copilot_agenda.get_agenda(meeting_id, db)
+            agenda = await copilot_agenda.get_agenda_strict(meeting_id, db)
             pack = await copilot_context.get(meeting_id, db=db)
+            if pack.failed:
+                # ``build`` logged the error and stored no pack (task 5004).
+                raise RuntimeError("the context pack read failed")
         # The agent fan-out takes seconds, so it runs after the session
         # closes. The tenant stays bound, so the agents run in the org of
         # the meeting.
@@ -372,7 +378,7 @@ async def _read_start(
         _log.warning("notes.copilot_start_read_failed",
                      meeting_id=str(meeting_id)[:64],
                      error=f"{type(exc).__name__}: {exc}"[:200])
-        return _empty()
+        return None
     finally:
         release_tenant(token)
 
@@ -391,7 +397,16 @@ async def _run(meeting_id: str) -> None:
     # compact background rather than being re-fetched per suggestion. Task
     # 4778 slice C: the reads run in the tenant of the meeting, and the
     # tenant is released before the loop starts.
-    pack, agenda, cfg, template_key = await _read_start(meeting_id)
+    start = await _read_start(meeting_id)
+    if start is None:
+        # Task 5060: a failed read stops the run. The defaults could be
+        # looser than the sensitivity of the member, so the copilot does
+        # not guess. The next start reads again.
+        emit(meeting_id, "status",
+             "Copilot stopped. It could not read your settings for this "
+             "meeting. Turn it off and on to try again.")
+        return
+    pack, agenda, cfg, template_key = start
     instructions = notes_settings.effective_instructions(cfg, template_key)
     min_gap, max_per_meeting = notes_settings.SENSITIVITY_LEVELS.get(
         cfg.copilot_sensitivity, notes_settings.SENSITIVITY_LEVELS["normal"]

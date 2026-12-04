@@ -232,8 +232,8 @@ async def load_for_meeting(
             ).fetchone()
         else:
             # H4: the unbound session, for a caller with no session. Since
-            # slice C of task 4778 the copilot task passes its bound session,
-            # so it does not come here.
+            # slice C of task 4778 the copilot task reads its bound session,
+            # and since task 5060 it reads ``load_for_meeting_strict``.
             async with await _get_db() as unbound:
                 row = (
                     await unbound.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})
@@ -243,6 +243,24 @@ async def load_for_meeting(
         return await load(row.owner_email or "", db), row.template_key
     except Exception:
         return NotesSettings(), None
+
+
+async def load_for_meeting_strict(
+    meeting_id: str, db: Any
+) -> tuple[NotesSettings, str | None]:
+    """Settings of the meeting owner and the template key, for the copilot.
+
+    Task 5060. The defaults come back ONLY when the owner has no settings
+    row. A failed read, a meeting with no row and an empty owner RAISE.
+    ``load_for_meeting`` turns each of these into the defaults, so a copilot
+    run could get the default sensitivity and not the strict one of the
+    member. ``db`` is the bound session of ``copilot._read_start``.
+    Fence: ``tests/unit/test_notes_copilot_bound_r8.py``.
+    """
+    row = (await db.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})).fetchone()
+    if row is None:
+        raise LookupError("the meeting has no row in this tenant")
+    return await load_strict(row.owner_email or "", db), row.template_key
 
 
 # ── API ─────────────────────────────────────────────────────────────────────
