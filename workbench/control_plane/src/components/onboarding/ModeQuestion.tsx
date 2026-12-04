@@ -114,7 +114,7 @@ export function ModeQuestion() {
   const done = () => {
     setMode(current);
     themeStorage.setMode(current);
-    answerModeQuestion();
+    answerModeQuestion(current);
   };
   return (
     <Modal

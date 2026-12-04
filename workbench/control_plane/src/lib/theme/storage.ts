@@ -141,10 +141,27 @@ export const APPEARANCE_ADOPTED_KEY = "cc-appearance-adopted";
 export const MODE_CHOICE_PREFIX = "cc-mode-choice:";
 
 /**
+ * THEME-1: the boot script sets this key when it copies a sign-up answer into
+ * the bare `theme` key. That copy can come from ANY email, because the script
+ * cannot know who signs in. So the first bind must not adopt it as a legacy
+ * mode (`adoptLegacy` in `scope.ts`). A boot with a pointer deletes the key,
+ * because it writes the bare `theme` from the account again. Only the boot
+ * script of the design refresh flag writes it.
+ */
+export const MODE_CHOICE_PAINTED_KEY = "cc-mode-choice-painted";
+
+/**
  * The prefix of the "asked" marker of THEME-1. The key is
  * `cc-mode-asked:<mark>`, and `<mark>` is a hash of the email
- * (`emailMark`). The value is "1". It holds no preference, only a fact:
- * this person answered "Light or dark?" in this browser.
+ * (`emailMark`). The value is the person's answer, "light" or "dark". It
+ * says that this person answered "Light or dark?" in this browser, and what
+ * the person chose. A mode that the person chooses later in this browser
+ * replaces it (`mirrorMode`). An old marker holds "1": answered, no mode.
+ *
+ * The answer is in the marker because a sign-out deletes the account's mode.
+ * With no server copy (PKG-20 off), the marker is the only place that keeps
+ * it. The next bind of an account with no saved mode saves the marker's mode
+ * as the account's mode (`scope.ts`), so the boot script paints it.
  *
  * Why this key:
  * - It is per PERSON, not per scope. The question asks how the person likes
@@ -344,7 +361,11 @@ export const themeStorage = {
     if (painted !== null && painted === mode) return;
     if (opts?.choiceOnly && read(MODE_STORAGE_KEY) === null) return;
     const scope = tabAppearanceScope();
-    if (scope && !tab.passive) write(scopedKey(MODE_STORAGE_KEY, scope), mode);
+    if (scope && !tab.passive) {
+      write(scopedKey(MODE_STORAGE_KEY, scope), mode);
+      // THEME-1: a person who answered keeps the newest choice in the marker.
+      if (opts?.choiceOnly && (mode === "light" || mode === "dark")) refreshModeAnswer(scope, mode);
+    }
   },
 };
 
@@ -386,16 +407,37 @@ export function takeModeChoice(email: string | null | undefined): ThemeMode | nu
   return v === "light" || v === "dark" ? v : null;
 }
 
-/** Record that `email` answered "Light or dark?" in this browser (THEME-1). */
-export function markModeAsked(email: string | null | undefined): void {
+/** Record that `email` answered "Light or dark?" with `mode` in this browser (THEME-1). */
+export function markModeAsked(email: string | null | undefined, mode: ThemeMode): void {
   const who = modeEmail(email);
-  if (who) write(MODE_ASKED_PREFIX + emailMark(who), "1");
+  if (who) write(MODE_ASKED_PREFIX + emailMark(who), mode);
 }
 
 /** True when `email` answered "Light or dark?" in this browser. */
 export function modeAskedHere(email: string | null | undefined): boolean {
   const who = modeEmail(email);
   return !!who && read(MODE_ASKED_PREFIX + emailMark(who)) !== null;
+}
+
+/**
+ * The mode that the marker of `email` holds, or null. An old marker ("1")
+ * and no marker both give null.
+ */
+export function modeAnswerHere(email: string | null | undefined): ThemeMode | null {
+  const who = modeEmail(email);
+  if (!who) return null;
+  const v = read(MODE_ASKED_PREFIX + emailMark(who));
+  return v === "light" || v === "dark" ? v : null;
+}
+
+/** Put `mode` in the marker of the email of `scope`, only when a marker is there. */
+function refreshModeAnswer(scope: string, mode: ThemeMode): void {
+  const bar = scope.indexOf("|");
+  const who = modeEmail(bar > 0 ? scope.slice(0, bar) : "");
+  if (!who) return;
+  const key = MODE_ASKED_PREFIX + emailMark(who);
+  const v = read(key);
+  if (v !== null && v !== mode) write(key, mode);
 }
 
 /** Low-level access for `scope.ts`, which moves the pointer. */

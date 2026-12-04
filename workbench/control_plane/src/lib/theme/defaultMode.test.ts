@@ -16,11 +16,13 @@ import {
 import { clearAppearanceForAccounts, reconcileAppearanceScope } from "./scope";
 import {
   MODE_ASKED_PREFIX,
+  MODE_CHOICE_PAINTED_KEY,
   MODE_CHOICE_PREFIX,
   MODE_STORAGE_KEY,
   __newAppearanceTabForTests,
   emailMark,
   markModeAsked,
+  modeAnswerHere,
   modeAskedHere,
   saveModeChoice,
   themeStorage,
@@ -278,7 +280,7 @@ describe("the sign-up answer is keyed to the email (P2-6)", () => {
   it("the boot script paints the one answer when no pointer names an account", () => {
     saveModeChoice(EMAIL, "dark");
     const documentElement = { style: { setProperty: () => {} } };
-    new Function("window", "document", themeBootScript())({ localStorage: ls }, { documentElement });
+    new Function("window", "document", themeBootScript(true))({ localStorage: ls }, { documentElement });
     expect(ls.getItem(MODE_STORAGE_KEY)).toBe("dark");
   });
 
@@ -286,7 +288,7 @@ describe("the sign-up answer is keyed to the email (P2-6)", () => {
     saveModeChoice(EMAIL, "dark");
     saveModeChoice(OTHER, "dark");
     const documentElement = { style: { setProperty: () => {} } };
-    new Function("window", "document", themeBootScript())({ localStorage: ls }, { documentElement });
+    new Function("window", "document", themeBootScript(true))({ localStorage: ls }, { documentElement });
     expect(ls.getItem(MODE_STORAGE_KEY)).toBeNull();
   });
 
@@ -338,7 +340,7 @@ describe("the question asks only a member who never answered (P1-A)", () => {
     const first = await load(AFTER);
     expect(first.asked).toBe(true);
     themeStorage.setMode("dark");
-    answerModeQuestion();
+    answerModeQuestion("dark");
     clearAppearanceForAccounts([EMAIL]);
     expect(saved()).toBeNull();
     newPage();
@@ -348,7 +350,7 @@ describe("the question asks only a member who never answered (P1-A)", () => {
   });
 
   it("a sign-out keeps the marker, and the marker holds no address", () => {
-    markModeAsked(EMAIL);
+    markModeAsked(EMAIL, "light");
     clearAppearanceForAccounts([EMAIL]);
     expect(modeAskedHere(EMAIL)).toBe(true);
     const keys = Array.from({ length: ls.length }, (_, i) => ls.key(i) ?? "");
@@ -358,7 +360,7 @@ describe("the question asks only a member who never answered (P1-A)", () => {
 
   it("a founder who answered at sign-up never sees it", async () => {
     saveModeChoice(EMAIL, "light");
-    markModeAsked(EMAIL);
+    markModeAsked(EMAIL, "light");
     const page = await load(AFTER);
     expect(page.asked).toBe(false);
     expect(page.chosen).toBe("light");
@@ -366,7 +368,7 @@ describe("the question asks only a member who never answered (P1-A)", () => {
   });
 
   it("a founder who lost the page before the bind still never sees it", async () => {
-    markModeAsked(EMAIL);
+    markModeAsked(EMAIL, "light");
     expect((await load(AFTER)).asked).toBe(false);
   });
 
@@ -382,7 +384,7 @@ describe("the question asks only a member who never answered (P1-A)", () => {
   it("an answer in this browser stops the question at the next load", async () => {
     await load(AFTER);
     themeStorage.setMode("light");
-    answerModeQuestion();
+    answerModeQuestion("light");
     newPage();
     expect((await load(AFTER)).asked).toBe(false);
   });
@@ -396,7 +398,7 @@ describe("the question asks only a member who never answered (P1-A)", () => {
     answer(json(NO_COPY));
     await asked;
     expect(welcomeOpen()).toBe(true);
-    answerModeQuestion();
+    answerModeQuestion("light");
     expect(welcomeOpen()).toBe(false);
   });
 
@@ -428,5 +430,185 @@ describe("a slow server read cannot lose a saved mode (P1-B)", () => {
     expect(page.shown).toBe("dark");
     expect(saved()).toBe("dark");
     expect(puts()).toHaveLength(0);
+  });
+});
+
+/** Run the boot script against `ls`, as the page does before paint. */
+function boot(refresh: boolean): void {
+  const documentElement = { style: { setProperty: () => {} } };
+  new Function("window", "document", themeBootScript(refresh))({ localStorage: ls }, { documentElement });
+}
+
+const MARK = () => `${MODE_ASKED_PREFIX}${emailMark(EMAIL)}`;
+
+describe("the marker keeps the answer over a sign-out (review round 2, P1)", () => {
+  it("PKG-20 off: an answer in the dialog survives a sign-out, and the next load saves and shows it", async () => {
+    stubFetch(() => new Response("", { status: 404 }));
+    const first = await load(AFTER);
+    expect(first.asked).toBe(true);
+    themeStorage.setMode("dark");
+    answerModeQuestion("dark");
+    expect(modeAnswerHere(EMAIL)).toBe("dark");
+    clearAppearanceForAccounts([EMAIL]);
+    expect(saved()).toBeNull();
+    newPage();
+    const again = await load(AFTER);
+    expect(again.asked).toBe(false);
+    expect(again.shown).toBe("dark");
+    expect(again.painted).toBe(false);
+    expect(saved()).toBe("dark");
+    // The next boot paints dark before next-themes, so no light or dark flash.
+    newPage();
+    boot(true);
+    expect(ls.getItem(MODE_STORAGE_KEY)).toBe("dark");
+  });
+
+  it("PKG-20 off: a sign-up answer survives a sign-out too", async () => {
+    stubFetch(() => new Response("", { status: 404 }));
+    saveModeChoice(EMAIL, "dark");
+    markModeAsked(EMAIL, "dark");
+    expect((await load(AFTER)).chosen).toBe("dark");
+    clearAppearanceForAccounts([EMAIL]);
+    newPage();
+    const again = await load(AFTER);
+    expect(again.shown).toBe("dark");
+    expect(saved()).toBe("dark");
+  });
+
+  it("a marker with a mode restores it at the bind, and sends nothing to the server", async () => {
+    markModeAsked(EMAIL, "dark");
+    const page = await load(AFTER);
+    expect(page.shown).toBe("dark");
+    expect(page.painted).toBe(false);
+    expect(page.chosen).toBeNull();
+    expect(page.asked).toBe(false);
+    expect(saved()).toBe("dark");
+    expect(puts()).toHaveLength(0);
+  });
+
+  it("a saved mode wins over the marker", () => {
+    markModeAsked(EMAIL, "dark");
+    ls.setItem(`${MODE_STORAGE_KEY}:${SCOPE}`, "light");
+    expect(bind(AFTER, true).shown).toBe("light");
+    expect(saved()).toBe("light");
+  });
+
+  it("a server copy with a mode wins over the marker", async () => {
+    markModeAsked(EMAIL, "dark");
+    stubFetch(() => json({ mode: "light", density: null, accent: null, updated_at: STAMP }));
+    const page = await load(AFTER);
+    expect(page.shown).toBe("light");
+    expect(puts()).toHaveLength(0);
+  });
+
+  it("an old marker of \"1\" still stops the question, and paints the default", async () => {
+    ls.setItem(MARK(), "1");
+    expect(modeAskedHere(EMAIL)).toBe(true);
+    expect(modeAnswerHere(EMAIL)).toBeNull();
+    const page = await load(AFTER);
+    expect(page.asked).toBe(false);
+    expect(page.shown).toBe("light");
+    expect(page.painted).toBe(true);
+    expect(saved()).toBeNull();
+  });
+
+  it("the marker of another email restores nothing", () => {
+    markModeAsked(OTHER, "dark");
+    const page = bind(AFTER, true);
+    expect(page.shown).toBe("light");
+    expect(saved()).toBeNull();
+  });
+
+  it("flag off: the bind ignores the marker", () => {
+    markModeAsked(EMAIL, "light");
+    expect(bind(AFTER, false).shown).toBe("dark");
+    expect(saved()).toBeNull();
+  });
+
+  it("a later choice in this browser replaces the answer in the marker", () => {
+    ls.setItem("cc-appearance-scope", SCOPE);
+    markModeAsked(EMAIL, "dark");
+    ls.setItem(MODE_STORAGE_KEY, "light");
+    themeStorage.mirrorMode("light", { choiceOnly: true });
+    expect(modeAnswerHere(EMAIL)).toBe("light");
+  });
+
+  it("a choice of a member with no marker makes no marker", () => {
+    ls.setItem("cc-appearance-scope", SCOPE);
+    ls.setItem(MODE_STORAGE_KEY, "light");
+    themeStorage.mirrorMode("light", { choiceOnly: true });
+    expect(saved()).toBe("light");
+    expect(modeAskedHere(EMAIL)).toBe(false);
+  });
+
+  it("flag off: the mirror never writes the marker", () => {
+    ls.setItem("cc-appearance-scope", SCOPE);
+    markModeAsked(EMAIL, "dark");
+    themeStorage.mirrorMode("light");
+    expect(ls.getItem(MARK())).toBe("dark");
+  });
+});
+
+describe("a sign-up answer is never adopted into another email (review round 2, P2-6)", () => {
+  it("the first bind of another email does not adopt the answer that the boot script copied", async () => {
+    saveModeChoice(OTHER, "dark");
+    boot(true);
+    expect(ls.getItem(MODE_STORAGE_KEY)).toBe("dark");
+    expect(ls.getItem(MODE_CHOICE_PAINTED_KEY)).toBe("1");
+    const page = await load(AFTER);
+    expect(saved()).toBeNull();
+    expect(page.shown).toBe("light");
+    expect(page.asked).toBe(true);
+    expect(ls.getItem(MODE_CHOICE_PAINTED_KEY)).toBeNull();
+    expect(ls.getItem(`${MODE_CHOICE_PREFIX}${OTHER}`)).toBe("dark");
+  });
+
+  it("the first bind of the same email still takes its own answer", () => {
+    saveModeChoice(EMAIL, "dark");
+    boot(true);
+    const page = bind(AFTER, true);
+    expect(page.chosen).toBe("dark");
+    expect(saved()).toBe("dark");
+  });
+
+  it("a legacy bare mode with no copy mark is still adopted, as before", () => {
+    ls.setItem(MODE_STORAGE_KEY, "light");
+    bind(BEFORE, true);
+    expect(saved()).toBe("light");
+  });
+
+  it("a boot with a pointer deletes the copy mark", () => {
+    ls.setItem(MODE_CHOICE_PAINTED_KEY, "1");
+    ls.setItem("cc-appearance-scope", SCOPE);
+    boot(true);
+    expect(ls.getItem(MODE_CHOICE_PAINTED_KEY)).toBeNull();
+  });
+});
+
+describe("flag off: the boot script is the same as before THEME-1 (review round 2, P2)", () => {
+  it("it holds no THEME-1 key", () => {
+    const off = themeBootScript(false);
+    expect(off).not.toContain(MODE_CHOICE_PREFIX);
+    expect(off).not.toContain(MODE_CHOICE_PAINTED_KEY);
+  });
+
+  it("it is the flag-on script with the two THEME-1 parts taken out", () => {
+    const on = themeBootScript(true)
+      .split("\n")
+      .filter((line) => !line.startsWith("else{"))
+      .join("\n")
+      .replace(`ls.removeItem(${JSON.stringify(MODE_CHOICE_PAINTED_KEY)});`, "");
+    expect(themeBootScript(false)).toBe(on);
+  });
+
+  it("it does not copy a sign-up answer, and does not touch the copy mark", () => {
+    saveModeChoice(EMAIL, "dark");
+    boot(false);
+    expect(ls.getItem(MODE_STORAGE_KEY)).toBeNull();
+    expect(ls.getItem(MODE_CHOICE_PAINTED_KEY)).toBeNull();
+    ls.setItem(MODE_CHOICE_PAINTED_KEY, "1");
+    ls.setItem("cc-appearance-scope", SCOPE);
+    boot(false);
+    expect(ls.getItem(MODE_CHOICE_PAINTED_KEY)).toBe("1");
   });
 });

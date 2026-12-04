@@ -6,7 +6,8 @@
  *
  * - the server copy of the appearance has a mode (PKG-20);
  * - the "asked" marker of the email is in this browser
- *   (`MODE_ASKED_PREFIX` in `storage.ts`). A sign-out keeps it;
+ *   (`MODE_ASKED_PREFIX` in `storage.ts`). It holds the answer, and a
+ *   sign-out keeps it;
  * - the account has a saved mode in this browser. The saved mode holds only
  *   an answer of the member or a server copy, never a default (`scope.ts`).
  *
@@ -134,9 +135,9 @@ export function settleModeQuestion(
   return ask;
 }
 
-/** The member answered, or closed the dialog. Record it in this browser. */
-export function answerModeQuestion(): void {
-  if (asked) markModeAsked(asked);
+/** The member answered `mode`, or closed the dialog on it. Record it in this browser. */
+export function answerModeQuestion(mode: ThemeMode): void {
+  if (asked) markModeAsked(asked, mode);
   set("closed");
 }
 

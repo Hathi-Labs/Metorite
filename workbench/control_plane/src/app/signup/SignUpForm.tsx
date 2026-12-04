@@ -273,12 +273,13 @@ export default function SignUpForm({
         // `?welcome=new-org` arms the one-time WelcomeDialog — step 3 of the
         // onboarding narration ("you're in; here's where you add your team").
         // THEME-1: keep the answer for the first bind of THIS email, and
-        // record that this person answered, so the dialog never asks again.
+        // record the answer in the marker, so the dialog never asks again
+        // and a sign-out does not lose the answer.
         // The first screen then paints it (`boot.ts`, `scope.ts`).
         if (DESIGN_REFRESH) {
           const email = session?.user?.email ?? null;
           saveModeChoice(email, mode);
-          markModeAsked(email);
+          markModeAsked(email, mode);
         }
         window.location.assign("/?welcome=new-org");
         return;
