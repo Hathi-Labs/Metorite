@@ -170,10 +170,10 @@ export type CheckSendResult = "stored" | "refused" | "stale" | "invalid" | "fail
 
 /**
  * Send the compile result of one draft screen (G16c-2, `ai_studio_rows/G16.md`
- * acceptance 13). The body comes from `checkBody` of `draftScreens.ts`. The caller
- * sends each body once per entry and draft hash, and never sends it again: a 403
- * (`code_off`, `code_paused`) and a 409 (`draft_changed`) end it. The body holds
- * no file text, only the error lines of the compile.
+ * acceptance 13). The body comes from `checkBody` of `draftScreens.ts`. The send
+ * ledger of that file decides each send: a 403 (`code_off`, `code_paused`), a 404,
+ * a 409 (`draft_changed`) and a 422 end it, and a fault ("failed") sends again
+ * later. The body holds no file text, only the error lines of the compile.
  */
 export async function sendScreenCheck(pkg: string, body: unknown, fetchImpl: typeof fetch = fetch): Promise<CheckSendResult> {
   let res: Response;

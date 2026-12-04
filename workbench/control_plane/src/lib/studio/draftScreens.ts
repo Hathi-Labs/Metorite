@@ -23,7 +23,7 @@
  * a console line.
  */
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
-import type { LoadResult, LoadedFiles } from "./draftFiles";
+import type { CheckSendResult, LoadResult, LoadedFiles } from "./draftFiles";
 import type { ScreenCompileOutcome, ScreenFiles } from "./screenCompile";
 import { SOURCE_FACT_ERRORS } from "./screenErrors";
 
@@ -253,10 +253,88 @@ export function keptRead(prev: LoadResult | undefined, next: LoadResult): LoadRe
   return next.kind === "failed" && prev?.kind === "ok" ? prev : next;
 }
 
+// ─── the send ledger: once, again after a fault, and again before the TTL ───
+
+/**
+ * The page sends a stored result again after this many ms, so the gateway hash
+ * (TTL `CHECK_SECONDS`, 7200 s) never ends while an open tab holds the same draft.
+ */
+export const CHECK_RESEND_MS = 90 * 60_000;
+
+/** The waits after a failed send (a 503 or a lost network): 10 s, 30 s, 1 min, 2 min, then 5 min each. */
+export const CHECK_RETRY_MS: readonly number[] = [10_000, 30_000, 60_000, 120_000, 300_000];
+
+/** What the page knows of one send. `final` is a 403, a 404, a 409 or a 422: never sent again. */
+export interface SentCheck {
+  body: CheckBody;
+  state: "pending" | "stored" | "failed" | "final";
+  /** The time of the last answer, in ms. */
+  at: number;
+  /** The failed sends in a row. */
+  fails: number;
+}
+
+/** Each send of the page, by {@link sentKey}. A value: each change gives a new map. */
+export type CheckLedger = ReadonlyMap<string, SentCheck>;
+
+export const NO_SENDS: CheckLedger = new Map();
+
+/** The wait after `fails` failed sends in a row. */
+export function retryWait(fails: number): number {
+  return CHECK_RETRY_MS[Math.min(Math.max(fails, 1), CHECK_RETRY_MS.length) - 1];
+}
+
+/**
+ * A new result. The page sends it when the ledger has no send of its key, and the
+ * send is then pending. A key that the ledger knows sends nothing here: a pending
+ * send waits for its answer, and {@link dueChecks} owns each send again.
+ */
+export function offerCheck(ledger: CheckLedger, body: CheckBody): { ledger: CheckLedger; send: boolean } {
+  const key = sentKey(body);
+  if (ledger.has(key)) return { ledger, send: false };
+  const next = new Map(ledger);
+  next.set(key, { body, state: "pending", at: 0, fails: 0 });
+  return { ledger: next, send: true };
+}
+
+/** The answer of one send. A 403, a 404, a 409 and a 422 are final. A fault counts one more failure. */
+export function answerCheck(ledger: CheckLedger, key: string, answer: CheckSendResult, now: number): CheckLedger {
+  const had = ledger.get(key);
+  if (!had) return ledger;
+  const next = new Map(ledger);
+  if (answer === "stored") next.set(key, { ...had, state: "stored", at: now, fails: 0 });
+  else if (answer === "failed") next.set(key, { ...had, state: "failed", at: now, fails: had.fails + 1 });
+  else next.set(key, { ...had, state: "final", at: now });
+  return next;
+}
+
+/**
+ * The sends that are due at `now` for the read with the hash `sha`, and the ledger
+ * with each of them pending. A failed send is due after {@link retryWait}. A stored
+ * send is due after {@link CHECK_RESEND_MS}. A pending or final send is never due.
+ * A send of another hash leaves the ledger. The caller calls this only while the
+ * read says writable, with no refusal, and the tab shows.
+ */
+export function dueChecks(ledger: CheckLedger, sha: string, now: number): { ledger: CheckLedger; due: CheckBody[] } {
+  const next = new Map<string, SentCheck>();
+  const due: CheckBody[] = [];
+  for (const [key, sent] of ledger) {
+    if (sent.body.based_on !== sha) continue;
+    const wait = sent.state === "failed" ? retryWait(sent.fails) : sent.state === "stored" ? CHECK_RESEND_MS : null;
+    if (wait !== null && now - sent.at >= wait) {
+      due.push(sent.body);
+      next.set(key, { ...sent, state: "pending" });
+    } else next.set(key, sent);
+  }
+  return { ledger: due.length || next.size !== ledger.size ? next : ledger, due };
+}
+
 /** The browser parts of the poll, passed in so a test can drive the timer and the tab. */
 export interface DraftPollParts {
   /** Read the draft files again. */
   read: () => void;
+  /** Each tick while the tab shows, also over a read in flight: the page sends each due check. */
+  tick?: () => void;
   /** True while a read is in flight. The poll then skips a tick, so no two reads overlap. */
   busy: () => boolean;
   doc: { visibilityState: string };
@@ -270,7 +348,9 @@ export interface DraftPollParts {
  */
 export function startDraftPoll(p: DraftPollParts): () => void {
   const timer = p.setIntervalFn(() => {
-    if (p.doc.visibilityState === "visible" && !p.busy()) p.read();
+    if (p.doc.visibilityState !== "visible") return;
+    p.tick?.();
+    if (!p.busy()) p.read();
   }, DRAFT_POLL_MS);
   return () => p.clearIntervalFn(timer);
 }

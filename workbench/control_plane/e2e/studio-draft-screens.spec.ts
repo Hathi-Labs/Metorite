@@ -154,6 +154,8 @@ interface Mock {
   access?: "viewer";
   /** The status of each check PUT. 200 when absent. */
   check?: number;
+  /** The status of the first check PUT of each entry. Each later PUT gets `check`. */
+  checkFirst?: number;
 }
 
 const CHECK = `/api/studio/packages/${PKG}/files/check`;
@@ -173,6 +175,7 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
     seen.push({ method: r.method(), path: new URL(r.url()).pathname, fromFrame, at: Date.now(), body: r.method() === "PUT" ? r.postData() ?? "" : undefined });
   });
   let filesReads = 0;
+  const checkSeen = new Set<string>();
   await page.setViewportSize({ width: 1200, height: 1000 });
   await page.route(`${ORIGIN}/**`, async (route) => {
     const req = route.request();
@@ -196,8 +199,11 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
       return json(f.status, f.body);
     }
     if (u.pathname === CHECK && req.method() === "PUT") {
-      const status = mock.check ?? 200;
-      return json(status, status === 200 ? { ok: true } : { detail: { code: status === 409 ? "draft_changed" : "code_off", message: "No." } });
+      const entry = String((JSON.parse(req.postData() ?? "{}") as { entry?: unknown }).entry);
+      const first = !checkSeen.has(entry);
+      checkSeen.add(entry);
+      const status = first && mock.checkFirst ? mock.checkFirst : mock.check ?? 200;
+      return json(status, status === 200 ? { ok: true } : { detail: { code: status === 409 ? "draft_changed" : status === 503 ? "unavailable" : "code_off", message: "No." } });
     }
     if (u.pathname === `/api/studio/apps/${PKG}/actions/visits_list` && req.method() === "POST") {
       return json(200, { records: [{ id: "r1", data: { name: "Ada" } }, { id: "r2", data: { name: "Bo" } }, { id: "r3", data: { name: "Cy" } }] });
@@ -389,6 +395,21 @@ test("13: code_off compiles each screen and sends no check", async ({ page }) =>
   await expect(page.locator('[data-screen-entry="screens/Broken.tsx"]')).toHaveAttribute("data-check", "failed", { timeout: 30_000 });
   await page.waitForTimeout(500);
   expect(puts(seen)).toEqual([]);
+});
+
+test("13: a 503 is sent again on a later tick, after the backoff, and then stops", async ({ page }) => {
+  test.setTimeout(90_000);
+  const seen = await open(page, `?pkg=${PKG}`, { checkFirst: 503 });
+  await expect.poll(() => puts(seen).length, { timeout: 30_000 }).toBe(4);
+  const firstAt = Math.max(...puts(seen).map((s) => s.at));
+  // The backoff is 10 s from the answer, and the poll ticks each 10 s, so the second send is on a later tick.
+  await expect.poll(() => puts(seen).length, { timeout: 30_000 }).toBe(8);
+  const again = puts(seen).slice(4);
+  expect(again.map((s) => (JSON.parse(s.body ?? "{}") as { entry: string }).entry).sort())
+    .toEqual(["screens/Broken.tsx", "screens/Pay.tsx", "screens/Plain.tsx", "screens/Visits.tsx"]);
+  for (const s of again) expect(s.at - firstAt).toBeGreaterThanOrEqual(9_000);
+  await page.waitForTimeout(1_000);
+  expect(puts(seen)).toHaveLength(8);
 });
 
 for (const status of [403, 409]) {

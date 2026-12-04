@@ -20,6 +20,10 @@
  *   - drop the visibility or the busy check of `startDraftPoll` -> "reads only while the tab shows".
  *   - drop the clear of the stop function -> "leaves no timer".
  *   - return `next` always in `keptRead` -> "a failed timed read keeps the good read".
+ *   - make "failed" final in `answerCheck` -> "a fault is sent again with a backoff".
+ *   - drop the stored wait of `dueChecks` -> "a stored result is sent again before the TTL ends".
+ *   - send a 403, 409 or 422 again -> "a refusal is final".
+ *   - make a pending send due -> "a pending send is never due".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -30,7 +34,7 @@ import { describe, expect, it } from "vitest";
 import {
   CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
   cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
-  startDraftPoll,
+  startDraftPoll, CHECK_RESEND_MS, NO_SENDS, answerCheck, dueChecks, offerCheck, retryWait, type CheckBody, type CheckLedger,
 } from "./draftScreens";
 import { COMPILER_VERSION, codeError, compileWithEsbuild, type ScreenCompileOutcome } from "./screenCompile";
 
@@ -271,5 +275,89 @@ describe("the read each 10 s (G16c-2 decision B)", () => {
     expect(timers.size).toBe(1);
     stop();
     expect(timers.size).toBe(0);
+  });
+});
+
+describe("the send ledger (G16c-2 review P1)", () => {
+  const body = (entry = "screens/A.tsx", sha = SHA): CheckBody => ({ based_on: sha, entry, compiler: "c1", runtime: null, ok: true, errors: [] });
+  const key = (b: CheckBody) => sentKey(b);
+  /** Offer and send one body, and give its answer at `at`. */
+  function sentOnce(answer: Parameters<typeof answerCheck>[2], at: number, b = body()): CheckLedger {
+    const o = offerCheck(NO_SENDS, b);
+    expect(o.send).toBe(true);
+    return answerCheck(o.ledger, key(b), answer, at);
+  }
+
+  it("sends a result once per entry and hash, and never over a pending send", () => {
+    const o = offerCheck(NO_SENDS, body());
+    expect(o.send).toBe(true);
+    expect(offerCheck(o.ledger, body()).send).toBe(false);
+    expect(offerCheck(o.ledger, body("screens/B.tsx")).send).toBe(true);
+    expect(offerCheck(o.ledger, body("screens/A.tsx", "b".repeat(64))).send).toBe(true);
+  });
+
+  it("a pending send is never due", () => {
+    const o = offerCheck(NO_SENDS, body());
+    expect(dueChecks(o.ledger, SHA, 10 ** 12).due).toEqual([]);
+  });
+
+  it("a fault is sent again with a backoff, and never in a tight loop", () => {
+    let l = sentOnce("failed", 1_000);
+    expect(dueChecks(l, SHA, 1_000 + 9_999).due).toEqual([]);
+    let d = dueChecks(l, SHA, 1_000 + 10_000);
+    expect(d.due).toEqual([body()]);
+    // Due again only after the answer, and after a longer wait.
+    expect(dueChecks(d.ledger, SHA, 1_000 + 20_000).due).toEqual([]);
+    l = answerCheck(d.ledger, key(body()), "failed", 20_000);
+    expect(dueChecks(l, SHA, 20_000 + 29_999).due).toEqual([]);
+    d = dueChecks(l, SHA, 20_000 + 30_000);
+    expect(d.due).toHaveLength(1);
+    expect([1, 2, 3, 4, 5, 9].map(retryWait)).toEqual([10_000, 30_000, 60_000, 120_000, 300_000, 300_000]);
+    // A success after the fault resets the count.
+    l = answerCheck(d.ledger, key(body()), "stored", 60_000);
+    expect(l.get(key(body()))).toMatchObject({ state: "stored", fails: 0 });
+  });
+
+  it("a stored result is sent again before the TTL of the gateway ends", () => {
+    expect(CHECK_RESEND_MS).toBe(90 * 60_000);
+    expect(CHECK_RESEND_MS).toBeLessThan(7200 * 1000);
+    const l = sentOnce("stored", 5_000);
+    expect(dueChecks(l, SHA, 5_000 + CHECK_RESEND_MS - 1).due).toEqual([]);
+    const d = dueChecks(l, SHA, 5_000 + CHECK_RESEND_MS);
+    expect(d.due).toEqual([body()]);
+    expect(d.ledger.get(key(body()))?.state).toBe("pending");
+  });
+
+  it("a refusal is final: a 403, a 404, a 409 and a 422 are never sent again", () => {
+    for (const answer of ["refused", "off", "stale", "invalid"] as const) {
+      const l = sentOnce(answer, 0);
+      expect(l.get(key(body()))?.state, answer).toBe("final");
+      expect(dueChecks(l, SHA, 10 ** 12).due, answer).toEqual([]);
+      expect(offerCheck(l, body()).send, answer).toBe(false);
+    }
+  });
+
+  it("a send of another hash leaves the ledger, and its late answer changes nothing", () => {
+    const l = sentOnce("failed", 0);
+    const d = dueChecks(l, "b".repeat(64), 10 ** 9);
+    expect(d.due).toEqual([]);
+    expect(d.ledger.size).toBe(0);
+    expect(answerCheck(d.ledger, key(body()), "stored", 1)).toBe(d.ledger);
+  });
+
+  it("the poll tick runs while the tab shows, also over a read in flight, and never while it is hidden", () => {
+    let ticks = 0;
+    let fn: () => void = () => {};
+    const state = { visible: "visible", busy: true };
+    startDraftPoll({
+      read: () => {}, tick: () => { ticks += 1; }, busy: () => state.busy,
+      doc: { get visibilityState() { return state.visible; } },
+      setIntervalFn: (f) => { fn = f; return 1 as unknown as ReturnType<typeof setInterval>; }, clearIntervalFn: () => {},
+    });
+    fn();
+    expect(ticks).toBe(1);
+    state.visible = "hidden";
+    fn();
+    expect(ticks).toBe(1);
   });
 });

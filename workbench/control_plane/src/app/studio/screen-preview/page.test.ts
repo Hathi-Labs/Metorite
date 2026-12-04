@@ -14,8 +14,10 @@
  *   - draw the fixture under `?pkg=` -> "with ?pkg= no fixture and no repo screen draws".
  *
  * G16c-2 (task 5162): the check PUT and the read each 10 s.
- *   - drop `mayStoreChecks(now)` from `record` -> "sends each result once, only for a writable read".
- *   - await the PUT and send again on a refusal -> "a refusal is not sent again".
+ *   - drop `mayStoreChecks(now)` from `record` -> "sends each result through the send ledger".
+ *   - send the due checks with no gate -> "sends each due check on a poll tick".
+ *   The ledger itself (once, again after a fault, again before the TTL, final refusals) is
+ *   fenced by behaviour in `draftScreens.test.ts`.
  *   - poll for a viewer or after a 404 -> "reads the files again each 10 s while it shows".
  *   - return no stop function from the poll effect -> "reads the files again each 10 s while it shows".
  */
@@ -130,21 +132,20 @@ describe("/studio/screen-preview?pkg= (G16b-2)", () => {
 });
 
 describe("/studio/screen-preview?pkg= (G16c-2)", () => {
-  it("sends each result once per entry and draft hash, only for a writable read of now", () => {
+  it("sends each result through the send ledger, only for a writable read of now", () => {
     const draft = between("function DraftPreview(", "function Preview()");
     expect(draft).toMatch(/if \(!now \|\| now\.sha !== basedOn \|\| !mayStoreChecks\(now\)\) return;/);
-    expect(draft).toMatch(/if \(!body \|\| sent\.current\.has\(sentKey\(body\)\)\) return;/);
-    expect(draft).toMatch(/sent\.current\.add\(sentKey\(body\)\);\s*void sendScreenCheck\(pkg, body\);/);
+    expect(draft).toMatch(/const offer = offerCheck\(sends\.current, body\);\s*sends\.current = offer\.ledger;\s*if \(offer\.send\) send\(body\);/);
+    // Each answer goes back to the ledger. The ledger, not the page, decides what is final (draftScreens.test.ts).
+    expect(draft).toMatch(/sends\.current = answerCheck\(sends\.current, sentKey\(body\), answer, Date\.now\(\)\);/);
     expect(draft.match(/sendScreenCheck\(/g)).toHaveLength(1);
-    // The gate reads the read of now, set after each commit.
     expect(draft).toMatch(/latest\.current = loaded;/);
   });
 
-  it("a refusal is not sent again, and shows nothing", () => {
+  it("sends each due check on a poll tick, only while the read of now may store", () => {
     const draft = between("function DraftPreview(", "function Preview()");
-    // The answer is dropped: no await, no state, no second call.
-    expect(draft).not.toMatch(/await sendScreenCheck|sendScreenCheck\([^)]*\)\s*\.then/);
-    expect(draft).not.toMatch(/sent\.current\.delete/);
+    expect(draft).toMatch(/if \(!now \|\| !now\.sha \|\| !mayStoreChecks\(now\)\) return;\s*const \{ ledger, due \} = dueChecks\(sends\.current, now\.sha, Date\.now\(\)\);/);
+    expect(draft).toMatch(/tick: \(\) => sendDueRef\.current\(\),/);
   });
 
   it("reads the files again each 10 s while it shows, and stops on unmount", () => {

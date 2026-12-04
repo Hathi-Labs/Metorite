@@ -24,9 +24,11 @@
  *
  * G16c-2 (task 5162): when the read says `writable` with no refusal, the page
  * PUTs each result to `/files/check` once per entry and draft hash
- * (`sendScreenCheck`). A 403 or a 409 shows nothing and is not sent again. The
- * page reads the files again each 10 s while the tab shows (`startDraftPoll`). A
- * read with the same hash keeps the held files, so nothing compiles again.
+ * (`sendScreenCheck`). The send ledger of `draftScreens.ts` sends a fault again
+ * with a backoff, and a stored result again before the gateway TTL ends. A 403,
+ * 404, 409 or 422 is final. The page shows no answer. The page reads the files
+ * again each 10 s while the tab shows (`startDraftPoll`). A read with the same
+ * hash keeps the held files, so nothing compiles again.
  *
  * It is no pane, so `nav.ts` does not list it, and the access gate of `/studio`
  * covers it (`page.test.ts` holds both).
@@ -42,8 +44,8 @@ import { StudioStat } from "@/components/studio/StudioStat";
 import Badge from "@/components/ui/Badge";
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
-  type DraftPackageRead, NO_CHECKS, checkBody, checksForRead, compileMap, draftPageState, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks,
-  screenCheck, screenName, sentKey, startDraftPoll,
+  type CheckBody, type CheckLedger, type DraftPackageRead, NO_CHECKS, NO_SENDS, answerCheck, checkBody, checksForRead, compileMap, draftPageState,
+  dueChecks, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks, offerCheck, screenCheck, screenName, sentKey, startDraftPoll,
 } from "@/lib/studio/draftScreens";
 import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
@@ -182,23 +184,40 @@ function DraftPreview({ pkg }: { pkg: string }) {
   const shown = checksForRead(checks, held?.sha ?? null);
   // G16c-2: the read of now, for the send gate. An effect sets it, so a result of an old read sends nothing.
   const latest = useRef<LoadedFiles | null>(null);
-  const sent = useRef(new Set<string>());
+  // The send ledger (`draftScreens.ts`): one send per entry and hash, again after a fault, and again before the TTL.
+  const sends = useRef<CheckLedger>(NO_SENDS);
+  const send = useCallback((body: CheckBody) => {
+    // The page shows no answer. A 403, 404, 409 or 422 is final, and a fault is due again later.
+    void sendScreenCheck(pkg, body).then((answer) => {
+      sends.current = answerCheck(sends.current, sentKey(body), answer, Date.now());
+    });
+  }, [pkg]);
   const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome) => {
     setChecks((s) => keepCheck(checksForRead(s, basedOn), outcome.entry, screenCheck(basedOn, outcome)));
     const now = latest.current;
     if (!now || now.sha !== basedOn || !mayStoreChecks(now)) return;
     const body = checkBody(outcome.entry, basedOn, outcome);
-    if (!body || sent.current.has(sentKey(body))) return;
-    // Once per entry and draft hash. A refusal (403, 409) is not sent again, and the page shows nothing.
-    sent.current.add(sentKey(body));
-    void sendScreenCheck(pkg, body);
-  }, [pkg]);
+    if (!body) return;
+    const offer = offerCheck(sends.current, body);
+    sends.current = offer.ledger;
+    if (offer.send) send(body);
+  }, [send]);
+  // Each poll tick while the tab shows: send each due check of the read of now, only while it may store.
+  const sendDue = useCallback(() => {
+    const now = latest.current;
+    if (!now || !now.sha || !mayStoreChecks(now)) return;
+    const { ledger, due } = dueChecks(sends.current, now.sha, Date.now());
+    sends.current = ledger;
+    for (const body of due) send(body);
+  }, [send]);
 
   // G16c-2 decision B: read the files again each 10 s while the tab shows. A 404 ends it.
   const polling = mayReadDraftFiles(pkgRead) && read.data?.kind !== "off";
   const refreshFiles = useRef(read.refresh);
   const reading = useRef(false);
+  const sendDueRef = useRef(sendDue);
   useEffect(() => {
+    sendDueRef.current = sendDue;
     latest.current = loaded;
     lastRead.current = read.data;
     refreshFiles.current = read.refresh;
@@ -208,6 +227,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
     if (!polling) return;
     return startDraftPoll({
       read: () => refreshFiles.current(),
+      tick: () => sendDueRef.current(),
       busy: () => reading.current,
       doc: document,
       setIntervalFn: (fn, ms) => setInterval(fn, ms),
