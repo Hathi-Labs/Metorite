@@ -131,9 +131,10 @@ _NO_RIGHT = ("You do not hold {right} in your organization, so nothing was read.
 _RUN_FAILED = "The run failed. See the meeting page."
 _DISPATCH_FAILED = "The dispatch failed. See the meeting page."
 #: Task 4829: the route marks a held email item with ``held``.
-_DISPATCH_HELD = ("Held as a possible repeat of an email that went already. "
-                  "Look in the Sent folder of the mailbox. Notes refuses a "
-                  "send of this item, so a retry does nothing.")
+_DISPATCH_HELD = ("Held as a possible repeat of an email of this meeting that was "
+                  "sent or drafted already. No email went for this item. Look "
+                  "in the Sent and Drafts folders of the mailbox. Notes "
+                  "refuses a send of this item, so a retry does nothing.")
 _BOT_FAILED = "The notetaker reported an error. See the meeting page."
 _WORKER_UNREACHED = "The notetaker worker did not answer."
 _NO_BOT_ROUTE = "no bot for this meeting"
