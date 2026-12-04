@@ -882,6 +882,7 @@ async def _approvals_or_none(org: str) -> dict[tuple[str, str], str] | None:
 
 
 async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
+                        states: list[dict[str, Any]] | None = None,
                         ) -> tuple[list[dict[str, Any]], bool]:
     """The ``mcp`` rows of the catalog of *org* for ONE member, and ``stale``.
 
@@ -903,7 +904,11 @@ async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
 
     B1b-3: the approvals of the org come in ONE query, after the cache read.
     A tool with no approval or another hash is ``changed: true`` and class
-    B. A failed read of the approvals makes each tool changed."""
+    class B. A failed read of the approvals makes each tool changed.
+
+    B1b-5: a caller that gives *states* gets one :func:`_server_states` item
+    for each of the same servers, from the same two reads. So a server with
+    no list is named. It stays empty on a fault."""
     if not callable(may_use):
         return [], False
     try:
@@ -915,6 +920,8 @@ async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
         with _scope(org):
             cached = await client.hgetall(_key("index"))
         if not cached:
+            if states is not None:
+                states.extend(_server_states(servers, {}))
             return [], True
         with _scope(org):
             values = await client.mget([_key("tools", s.name) for s in servers])
@@ -924,6 +931,8 @@ async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
     tools: dict[str, list[dict[str, Any]]] = {}
     now = _now()
     served = _lists_of_now(servers, values)
+    if states is not None:
+        states.extend(_server_states(servers, served))
     stale = len(served) < len(servers)
     for name, (listed, fetched) in served.items():
         tools[name] = listed
@@ -931,6 +940,20 @@ async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
             stale = True
     approved = await _approvals_or_none(org) if tools else {}
     return mcp_actions.mcp_rows(servers, tools, approved=approved), stale
+
+
+def _server_states(servers: Sequence[Any],
+                   served: Mapping[str, tuple[list[dict[str, Any]], float]],
+                   ) -> list[dict[str, Any]]:
+    """STU-B1b-5. ``{server, listed, fetched_at, stale}`` for each server of
+    *servers*, with no tool data. *served* is :func:`_lists_of_now`."""
+    now = _now()
+    out: list[dict[str, Any]] = []
+    for name in sorted(str(s.name) for s in servers if _server_key(s.name)):
+        fetched = served[name][1] if name in served else None
+        out.append({"server": name, "listed": fetched is not None, "fetched_at": fetched,
+                    "stale": fetched is None or now - fetched > FRESH_S})
+    return out
 
 
 def _lists_of_now(servers: Sequence[Any], values: Sequence[Any],
