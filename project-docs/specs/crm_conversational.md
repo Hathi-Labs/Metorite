@@ -627,7 +627,7 @@ A form with no campaign has no end date to close it. It carries its own `closes_
 
 1. **A form target registry.** A module registers each target as `{target_id, fields, dedupe_keys, owner_rule, create}`. `fields` use the `studio_fields` types. The CRM registers `lead` and `deal`. One submit pipeline does the bot limits, the consent record, the submission row and the mail. Only "find or make the record" is code of a target. A later target needs no migration.
 2. **The confirmation mail moves to rung 2** (CRM-M12, task 1440). It is built dark. The send switch stays an owner act.
-3. **A Studio target** follows S7 (S12, task 5010). An app declares the target in its manifest and names one action. The action runs as the install's service identity. An admin turns the surface on, for the org scope only.
+3. **A Studio target** follows S7 (S12, task 5010). An app declares the target in its manifest, beside `surfaces`, and names one action. The action runs as the install's service identity. An admin turns the surface on, for the org scope only.
 4. **A "form submitted" workflow trigger** ships with S3 (S3b, task 5009). The event `crm.form.submitted` holds the record id, the target and the source tag.
 
 **The door (owned by STU-O1, task 1506).**
@@ -695,6 +695,21 @@ A `field_key` of the `lead` target is a lead column, for example `email`, or `cu
 
 `Form` is `FormIn` plus `{id, status, version, token (live only), submissions_total, created_by, created_at, updated_at}`. A save gives 422 with a code: `invalid_field_spec` (with `problems`), `unknown_target`, `unknown_field_key`, `pipeline_not_found`, `stage_not_in_pipeline`, `bad_origin`, `bad_redirect` or `owner_not_member`. The owner list comes from the existing CRM owners list. `GET /crm/mode` carries `forms: true` while the org is on `CRM_FORMS_ORGS`.
 
+**Where the built client differs (task 4934).** The server shapes above win. S9 (task 4942) changes the client:
+
+| Client today | Server shape |
+|---|---|
+| `target: {kind, pipeline_id, stage_id}` | `target` (a `target_id`), `deal_pipeline_id`, `deal_stage_id`, `lead_pipeline_id` |
+| Field `id` and `kind` | Field `key` and `type` |
+| `maps_to: {entity, field, custom}` | `maps_to: {target_id, field_key}` |
+| `allowed_domains`: host names, with `*.` | `allowed_origins`: https origins, no wildcard |
+| `setStatus` with any status | The publish and close routes. A form never goes back to draft |
+| `MappableField {target, label, kinds, required_by_crm}` | `GET /crm/forms/targets` |
+| No `source_tags`, `privacy_contact`, `campaign_id`, `closes_at` | The `FormIn` keys above |
+| `/embed/form.js` with `page`, `ref` and `?src=` | `/f/embed.js` with `page_url`, `referrer`, `origin`, `tag`, `embed=1` and `utm_*` |
+
+S6 (task 4939) serves `/f/embed.js`. It starts from `public/embed/form.js`.
+
 Public routes, on the forms host:
 
 | Route | Answer |
@@ -716,8 +731,8 @@ Answers of the submit route:
 **Edge cases the backend owns** (CRM-FORMS-UX, task 4963).
 
 - A page load keeps the parent origin as an install check. It sets no cookie and stores the origin only, in a bounded list (S6).
-- A target write that fails keeps the submission with the outcome `failed`. A job tries again, and the form owner gets a notice (S3).
-- A mapping whose field no longer exists never loses the submission. The answer stays on the row, and the owner gets a notice (S3).
+- A target write that fails keeps the submission with the outcome `failed`. A job tries again, and the form owner gets a CRM task to check it (S3). The bell notice is S8.
+- A mapping whose field no longer exists never loses the submission. The answer stays on the row, and the form owner gets a CRM task to check it (S3).
 - A disconnected mailbox leaves the mail in the queue (S13).
 - `GET /f/{token}` for a closed, deleted or unknown token answers 404 with one plain page, "This form is not available". Each case gets the same bytes (S3).
 
@@ -740,7 +755,7 @@ Answers of the submit route:
 | S10. Chat tools | 4943 | 3 | STANDARD | One tool for each route. It clears the chat debt in `test_chat_parity.py` |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
 | S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
-| S13. Confirmation mail (CRM-M12) | 1440 | 2 | HIGH | The template, the queue and the checks, dark behind `CRM_FORMS_MAIL_ORGS` |
+| S13. Confirmation mail (CRM-M12) | 1440 | 2 | HIGH | `confirmation_mail {enabled,subject,body}` on a form, the queue, the checks, and items 3 and 4 of CRM-M11. Dark: it needs `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` |
 
 **Done when (S1 to S7).**
 
@@ -803,7 +818,7 @@ Browser Back from an edited form is not guarded. A router-level leave guard is a
 
 1. Script, the recommended one line.
 2. iframe.
-3. Link. An optional tag for the source adds `?src=` to the iframe and the link.
+3. Link. An optional tag for the source adds `?tag=` to the iframe and the link.
 4. QR code of the link, with a Download PNG button.
 
 **Seams.**
@@ -856,7 +871,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 
 A send never uses a platform address (D205.2). Sending from sales@ waits for the shared mailbox work (SM-3 to SM-9).
 
-Before each send, the queue checks the org switch, the suppression list and a named privacy contact. A duplicate submission gets the same mail as a new one, so the mail shows nothing about contacts. One address gets at most one confirmation from one form in 24 hours (a working default). This limit stops a person who uses a form to flood the mailbox of another person.
+Before each send, the queue checks the org switch, the suppression list and a named privacy contact. An address that is already a contact gets the same mail as a new address, so the mail shows nothing about contacts. One address gets at most one confirmation from one form in 24 hours (a working default). The limit counts sends only. It never reads whether the address is a contact. This limit stops a person who uses a form to flood the mailbox of another person.
 
 "Connect it to our email" has three meanings.
 
