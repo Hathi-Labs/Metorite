@@ -7021,6 +7021,19 @@ This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_
 
 Fence: each slice of §5.13.8 names its test. Until SW-121 lands, the rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D249 entries exist. **Re-check this number at merge.** On 2026-12-04, main held D248, and this branch took D249.
 
+### D252 — The outside orchestrator holds the reach to each machine, and Metorite holds no key and no login (DECIDED, owner answer, 2026-12-04)
+
+Owner ask in chat, 2026-12-04, and an accepted recommendation, recorded on epic 5078. Owning spec: **`specs/agent_coordination.md` §3.14**. It fits D237.5 and D186.6.
+
+1. The outside orchestrator holds the reach to each machine, and it does the connection, the handshake and the logging. Metorite gives the tools and the skills.
+2. Metorite holds no SSH key and no provider login, and it switches nothing by itself.
+3. A login token never leaves its machine.
+4. Metorite stores only the masked account, the provider, the plan, the use and the reset time.
+5. Signing in stays the job of a person.
+6. A customer who gets the switcher gets the switch core only.
+
+Fence: `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8). Until FLEET-8 lands, each rule is advisory (R7). **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
