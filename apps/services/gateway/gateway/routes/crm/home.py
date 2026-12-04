@@ -110,8 +110,9 @@ MIRROR_HIDDEN: tuple[str, ...] = (
 #: record. The read then hides each part that counts that table, and never
 #: shows its zero. The keys of each slot.
 OVERLAY_HIDDEN: dict[str, tuple[str, ...]] = {
-    "deal": ("header.open_deals", "numbers.open", "numbers.closing_this_month",
-             "numbers.won_this_month", "places.pipelines", "needs_me.overdue_deals",
+    "deal": ("header.open_deals", "header.pipelines", "numbers.open", "numbers.closing_this_month",
+             "numbers.won_this_month", "places.pipelines", "places.pipelines_total",
+             "needs_me.overdue_deals",
              "needs_me.close_passed_deals", "recent.stage_moves", "recent.won_lost"),
     "lead": ("places.leads", "needs_me.new_leads", "recent.leads"),
     "contact": ("places.contacts",),
@@ -203,7 +204,8 @@ class PipelineTile(BaseModel):
 class Places(BaseModel):
     #: Null when the deal slot is overlaid.
     pipelines: list[PipelineTile] | None
-    pipelines_total: int
+    #: Null when the deal slot is overlaid, as ``header.pipelines``.
+    pipelines_total: int | None
     #: The stage types that a tile's ``open_count`` leaves out.
     open_count_excludes: list[str] = list(CLOSING_TYPES)
     #: Each count is null when its slot is overlaid.
@@ -258,7 +260,9 @@ class Header(BaseModel):
     #: of the types of ``open_deals_types``. Null when the deal slot is overlaid.
     open_deals: int | None
     open_deals_types: list[str] = list(WEIGHTED_TYPES)
-    pipelines: int
+    #: Null when the deal slot is overlaid: the module of the slot has no
+    #: pipeline here, so the count of ``crm_pipelines`` names no board.
+    pipelines: int | None
 
 
 class CrmHome(BaseModel):
@@ -485,7 +489,8 @@ async def _places(db: Any, org: str, overlays: dict[str, str]) -> Places:
               else int((await db.execute(text(sql), {"org": org})).scalar() or 0))
         for key, sql in _COUNT_SQL.items()
     }
-    return Places(pipelines=tiles, pipelines_total=len(pipelines), **counts)
+    return Places(pipelines=tiles,
+                  pipelines_total=None if "deal" in overlays else len(pipelines), **counts)
 
 
 def _capped(items: list[NeedsItem]) -> tuple[list[NeedsItem], bool]:

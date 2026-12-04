@@ -689,27 +689,6 @@ _MY_OPEN_FOLLOWUPS = (
     "   AND a.type <> ALL(CAST(:skip AS text[]))"
 )
 
-#: My open activities that are due by the end of my local today, one row for
-#: each record, with the earliest due time of that record (``my_day_feed.md``
-#: §5.9 item 13). An activity on more than one record takes the first of
-#: deal, lead, contact and organization.
-#:
-#: **The one CRM day rule** (``crm_platform.md`` §19.7, ``format.ts``
-#: ``dueDay``, ``core.attach_next_activity``). A task's ``due_at`` holds a
-#: DATE at 00:00 UTC, because the Zoho sync and the composer both write it so.
-#: So a task compares its UTC date with my local date (``:before_day``, the
-#: UTC midnight of my local tomorrow). A call or a meeting compares its real
-#: instant with my local midnight (``:before``). ``all_day`` says which.
-#:
-#: **Today first.** ``fresh`` is true for a row due from my local today on,
-#: by the same rule. The LIMIT keeps the fresh rows first and fills with the
-#: older ones, so a mirror with many stale open tasks cannot hide a follow-up
-#: that is due in an hour.
-#:
-#: ⚠️ Each statement names the tenant AND the member. RLS holds the gateway
-#: role, so this is defence in depth. The inner filter reads through
-#: ``idx_crm_activities_due_at`` (``144_crm.sql``), a partial index on the
-#: open rows, by ``:upper``, the later of the two bounds.
 #: The first open follow-up of each record of mine, due by the end of my
 #: local today, with ``fresh``. :data:`_MY_DUE_SQL` and
 #: :data:`_MY_OVERDUE_COUNT_SQL` both read it, so the list and its count
@@ -750,6 +729,27 @@ _MY_DUE_FIRSTS = (
     " ORDER BY record_kind, record_id, due_at, activity_id"
 )
 
+#: My open activities that are due by the end of my local today, one row for
+#: each record, with the earliest due time of that record (``my_day_feed.md``
+#: §5.9 item 13). An activity on more than one record takes the first of
+#: deal, lead, contact and organization.
+#:
+#: **The one CRM day rule** (``crm_platform.md`` §19.7, ``format.ts``
+#: ``dueDay``, ``core.attach_next_activity``). A task's ``due_at`` holds a
+#: DATE at 00:00 UTC, because the Zoho sync and the composer both write it so.
+#: So a task compares its UTC date with my local date (``:before_day``, the
+#: UTC midnight of my local tomorrow). A call or a meeting compares its real
+#: instant with my local midnight (``:before``). ``all_day`` says which.
+#:
+#: **Today first.** ``fresh`` is true for a row due from my local today on,
+#: by the same rule. The LIMIT keeps the fresh rows first and fills with the
+#: older ones, so a mirror with many stale open tasks cannot hide a follow-up
+#: that is due in an hour.
+#:
+#: ⚠️ Each statement names the tenant AND the member. RLS holds the gateway
+#: role, so this is defence in depth. The inner filter reads through
+#: ``idx_crm_activities_due_at`` (``144_crm.sql``), a partial index on the
+#: open rows, by ``:upper``, the later of the two bounds.
 _MY_DUE_SQL = (
     "SELECT record_kind, record_id, label, due_at, subject, all_day, fresh FROM ("
     f"{_MY_DUE_FIRSTS}"

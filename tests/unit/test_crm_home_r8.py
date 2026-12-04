@@ -619,16 +619,22 @@ class TestMirrorRefusals:
         assert resp.json()["detail"]["code"] == "closed_range_mirror"
 
 
-def _overlay(p: Any, org: str) -> None:
-    """Org *org* mirrors the module Commercials, and an approved role says
-    that it plays Deals (CRM-Q20-3)."""
-    import json
+#: The module that plays each slot in :func:`_overlay`.
+_PLAYS = {"deal": "Commercials", "lead": "Prospects", "contact": "Persons",
+          "company": "Firms"}
 
-    module = {"api_name": "Commercials", "tab": "Commercials", "label": "Commercials",
-              "singular_label": "Commercial", "custom": False,
-              "generated_type": "default", "api_supported": True, "visible": True,
-              "mirrored": True, "generic": True,
-              "scope": "ZohoCRM.modules.commercials.READ", "display_field": "Name"}
+
+def _module(name: str) -> dict[str, Any]:
+    return {"api_name": name, "tab": name, "label": name, "singular_label": name,
+            "custom": False, "generated_type": "default", "api_supported": True,
+            "visible": True, "mirrored": True, "generic": True,
+            "scope": f"ZohoCRM.modules.{name.lower()}.READ", "display_field": "Name"}
+
+
+def _overlay(p: Any, org: str, slots: tuple[str, ...] = ("deal",)) -> None:
+    """Org *org* mirrors a module for each of *slots*, and an approved role
+    says that the module plays the slot (CRM-Q20-3)."""
+    import json
     with p.admin_engine.begin() as c:
         c.execute(text("UPDATE crm_settings SET mode = 'mirror' "
                        "WHERE organization_id = CAST(:o AS uuid)"), {"o": org})
@@ -638,15 +644,16 @@ def _overlay(p: Any, org: str) -> None:
         c.execute(text(
             "INSERT INTO crm_source_profiles (organization_id, connection_id, version, "
             "profile, profile_hash) VALUES (CAST(:o AS uuid), :c, 1, CAST(:p AS jsonb), :h)"),
-            {"o": org, "c": conn, "p": json.dumps({"modules": [module]}),
+            {"o": org, "c": conn,
+             "p": json.dumps({"modules": [_module(_PLAYS[slot]) for slot in slots]}),
              "h": uuid.uuid4().hex})
         c.execute(text(
             "INSERT INTO crm_mapping_plans (organization_id, version, state, rules, "
             "created_by, approved_by, approved_at) VALUES (CAST(:o AS uuid), 1, "
             "'approved', CAST(:r AS jsonb), 'r8', 'r8', now())"),
-            {"o": org, "r": json.dumps([{"kind": "role", "slot": "deal",
-                                         "module": "Commercials",
-                                         "profile_version": 1}])})
+            {"o": org, "r": json.dumps([
+                {"kind": "role", "slot": slot, "module": _PLAYS[slot], "profile_version": 1}
+                for slot in slots])})
 
 
 def _no_overlay(p: Any, org: str) -> None:
@@ -666,23 +673,49 @@ class TestAnOverlaidDealSlot:
         _overlay(p, p.org_b)
         try:
             body = await _home(p, p.org_b)
-            refused = await _call(p, _me(p.org_b), "/crm/aggregate",
-                                  {"entity": "deals", "group_by": "owner", "state": "open"})
+            refused = [await _call(p, _me(p.org_b), "/crm/aggregate",
+                                   {"entity": "deals", "group_by": "owner", name: value})
+                       for name, value in (("state", "open"),
+                                           ("closed_from", MONTH_START.isoformat()),
+                                           ("closed_to", TODAY.isoformat()))]
         finally:
             _no_overlay(p, p.org_b)
         assert body["overlays"] == {"deal": "Commercials"}
-        for key in ("header.open_deals", "numbers.open", "numbers.closing_this_month",
-                    "places.pipelines", "needs_me.close_passed_deals"):
+        for key in ("header.open_deals", "header.pipelines", "numbers.open",
+                    "numbers.closing_this_month", "places.pipelines",
+                    "places.pipelines_total", "needs_me.close_passed_deals"):
             assert key in body["hidden"], key
         assert body["header"]["open_deals"] is None
         assert body["numbers"]["open"] is None
         assert body["numbers"]["closing_this_month"] is None
         assert body["places"]["pipelines"] is None
+        assert body["places"]["pipelines_total"] is None
+        assert body["header"]["pipelines"] is None
         assert body["needs_me"]["close_passed_deals"] is None
         # The lead slot is not overlaid, so its count stays.
         assert body["places"]["leads"] == 3
-        assert refused.status_code == 422, refused.text
-        assert refused.json()["detail"]["code"] == "overlay_filter"
+        # Each filter is refused by the overlay, before the mirror range rule.
+        for resp in refused:
+            assert resp.status_code == 422, resp.text
+            assert resp.json()["detail"]["code"] == "overlay_filter", resp.text
+
+    async def test_each_overlaid_count_is_null_and_hidden(self, promoted, seeded):  # noqa: F811
+        p = promoted
+        _overlay(p, p.org_b, ("deal", "lead", "contact", "company"))
+        try:
+            body = await _home(p, p.org_b)
+        finally:
+            _no_overlay(p, p.org_b)
+        assert body["overlays"] == _PLAYS
+        places = body["places"]
+        assert (places["leads"], places["contacts"], places["companies"]) == (None, None, None)
+        assert body["needs_me"]["new_leads"] is None
+        assert {i["kind"] for i in body["recent"]["items"]} == set()
+        for key in ("places.leads", "places.contacts", "places.companies",
+                    "needs_me.new_leads", "recent.leads"):
+            assert key in body["hidden"], key
+        # The follow-ups are activities, so they stay.
+        assert body["numbers"]["my_overdue_followups"] == 1
 
 
 class TestAZoneBehindUtc:
