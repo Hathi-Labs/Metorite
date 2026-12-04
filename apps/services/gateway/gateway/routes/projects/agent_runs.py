@@ -2982,6 +2982,16 @@ def _agent_connection(user: UserContext) -> str | None:
     return str(agent.connection_id) if agent is not None else None
 
 
+async def _own_run(db: Any, args: dict[str, Any], session: str | None) -> Any | None:
+    """The caller's own open run (:data:`_OPEN_RUN_SQL`), or None. SW-7: an
+    agent session adopts an own run that has no session key."""
+    own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
+    if own is not None and session is not None and own.session_key is None:
+        await db.execute(text(_ADOPT_SQL), {"rid": str(own.id), "sk": session})
+        own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
+    return own
+
+
 async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
                      connection: str | None, session: str | None) -> Any | None:
     """The ONE gate of EA-14a, before any run opens on *task_id*.
@@ -3000,7 +3010,11 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
     * Another run whose lease ended (and, for a question, three leases), or
       whose connection is revoked or expired (SW-13c): the run moves to
       ``abandoned``, and None comes back.
-    * Any other open run: 409 ``task_held``.
+    * Any other open run: 409 ``task_held``. Task 4994: first the gate reads
+      the own run again. A start of this caller can commit between the first
+      read and the read of the holder, because each statement sees new
+      commits. Then the holder is the caller's own run, and the gate returns
+      it.
 
     There is no task row lock. The arbiter is the partial unique index
     ``pm_agent_runs_one_open_per_task``: two callers that both read "free"
@@ -3011,10 +3025,7 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
     order of ``open_run_for_claim`` (run, then task row).
     """
     args = _open_run_args(task_id, me, via, connection, session)
-    own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
-    if own is not None and session is not None and own.session_key is None:
-        await db.execute(text(_ADOPT_SQL), {"rid": str(own.id), "sk": session})
-        own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
+    own = await _own_run(db, args, session)
     if own is not None:
         return own
     for _ in range(3):
@@ -3024,6 +3035,9 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
         if holder is None:
             return None
         if not _free(holder):
+            own = await _own_run(db, args, session)  # task 4994
+            if own is not None:
+                return own
             raise _task_held(holder, me=me, via=via, connection=connection,
                              session=session)
         if await _take_over(db, holder, me=me, via=via):

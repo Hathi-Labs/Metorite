@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from evals.search_company import score
+from evals.search_company import copied, score
 from evals.search_company.questions import (
     PER_SOURCE,
     SOURCES,
@@ -336,6 +336,11 @@ def check() -> int:
         print(f"FAIL: {exc}")
         return EXIT_FAIL
     print(f"misses set whole: {len(misses.questions)} cases, {len(misses.records)} records")
+    faults = copied.check()
+    if faults:
+        print("FAIL: the copied set is not whole: " + "; ".join(faults))
+        return EXIT_FAIL
+    print(f"copied set whole: {sum(copied.KINDS.values())} questions, baseline recorded")
     return EXIT_PASS
 
 

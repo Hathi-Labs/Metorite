@@ -1601,7 +1601,7 @@ def test_a_member_keyed_table_under_the_registry_cannot_be_forgotten() -> None:
     from tests.unit._schema_cascade import cascade_closure, columns_of
 
     registry = "integration_" + "connections"
-    person_columns = {"user_id", "owner_email", "user_email", "member_email"}
+    person_columns = {"user_id", "owner_email", "user_email", "member_email", "run_as"}
     keyed = {t for t in {registry, *cascade_closure(registry)}
              if columns_of(t) & person_columns}
     assert keyed == set(_PURGED_THROUGH_THE_REGISTRY), (
@@ -1613,7 +1613,9 @@ def test_a_member_keyed_table_under_the_registry_cannot_be_forgotten() -> None:
 
 
 #: The person columns of the schema-wide rule below.
-_PERSON_COLUMNS = frozenset({"member_email", "user_email", "owner_email", "user_id"})
+#: WS-STU B6b adds ``run_as``: the member that a run with no viewer runs as.
+_PERSON_COLUMNS = frozenset({"member_email", "user_email", "owner_email", "user_id",
+                             "run_as"})
 
 #: The person-keyed tables that were on neither list when the rule below went
 #: schema-wide (WS-MDC CC-5a review F3, 2026-11-07). Each one is a finding: this
@@ -1686,6 +1688,82 @@ def test_every_table_with_a_person_column_is_on_a_list() -> None:
     assert not late, (
         f"these are created after migration {_PERSON_TABLES_FROZEN_AT_MIGRATION}, "
         f"so they cannot join the frozen set: {late}. Put each on a purge list.")
+
+
+#: WS-STU B6b. The tables with a ``run_as`` column, and the function of the
+#: purge that clears it. A purge keeps the row, because other people use the
+#: install, and clears the column in place.
+_RUN_AS_CLEARED_IN_PLACE = {
+    "package_install": "purge_package_run_as (store.clear_run_as_of, store.set_run_as)",
+}
+
+
+def test_every_run_as_column_is_cleared_by_the_purge() -> None:
+    """A ``run_as`` column names the member that a run with no viewer runs as
+    (B6a). The schema-wide rule above sees the table on a list, but a keep
+    list keeps the address too. So each table with the column must be in
+    ``_RUN_AS_CLEARED_IN_PLACE``, and the purge body must reach the clear.
+
+    ⚠️ Mutation-checked (B6b): drop the call of ``purge_package_run_as`` from
+    ``purge_member_rows``, and this test and the R8 purge cases of
+    ``test_studio_run_as_r8.py`` go red."""
+    from gateway.package_host import store
+    from gateway.routes.admin import members
+
+    from tests.unit._schema_cascade import columns_of, tables
+
+    assert {t for t in tables() if "run_as" in columns_of(t)} == set(_RUN_AS_CLEARED_IN_PLACE)
+    body = inspect.getsource(members.purge_member_rows)
+    assert "purge_package_run_as(db, addr, actor_email)" in body
+    # The order of the locks: the scrub first, then invariant 1, then the clear.
+    assert (body.index("await scrub_member_rules(")
+            < body.index("await assert_owner_survives(")
+            < body.index("await purge_package_run_as("))
+    assert "clear_run_as_of(" in inspect.getsource(members.purge_package_run_as)
+    assert "record_app_audit_in(" in inspect.getsource(members.purge_package_run_as)
+    assert "set_run_as(" in inspect.getsource(store.clear_run_as_of)
+
+
+async def test_the_purge_reads_the_run_as_installs_after_invariant_1(db: _FakeDB) -> None:
+    """The purge asks for the installs that run as the leaver, with her address
+    in lower case, after the owner check. The fake holds no such install, so
+    no clear runs here: the R8 cases prove the clear."""
+    from gateway.routes.admin.members import purge_member
+
+    _second_owner(db)
+    await purge_member("Priya@Fracktal.in", admin=OWNER)
+    assert [who for _s, who in db.run_as_reads] == [PRIYA]
+    owner_check = next(i for i, s in enumerate(db.statements) if "r.slug = 'owner'" in s)
+    read = next(i for i, s in enumerate(db.statements) if "run_as = :member" in s)
+    assert owner_check < read
+
+
+async def test_a_refused_purge_never_reads_the_run_as_installs(db: _FakeDB) -> None:
+    from gateway.routes.admin.members import purge_member
+
+    with pytest.raises(HTTPException) as exc:
+        await purge_member("owner@fracktal.in", admin=ADMIN)
+    assert exc.value.status_code == 409
+    assert db.run_as_reads == []
+
+
+@pytest.mark.parametrize(("actor", "want"), [
+    ("Owner@Fracktal.in", "owner@fracktal.in"), ("operator", "system:operator"),
+    (None, "system:purge"), ("", "system:purge")])
+def test_the_stamp_of_a_purge_clear_is_the_admin_or_a_system_actor(actor: Any,
+                                                                   want: str) -> None:
+    """The operator door passes ``operator``, which is no member. The store
+    takes the ``system:`` form for a clear, and refuses it for a set."""
+    from gateway.package_host import store
+    from gateway.routes import operator
+    from gateway.routes.admin.members import run_as_purger
+
+    assert run_as_purger(actor) == want
+    assert store._run_as_setter(want, clear=True) == want
+    assert run_as_purger(operator._OPERATOR_ACTOR) == "system:operator"
+    if want.startswith("system:"):
+        with pytest.raises(store.ScopeRefused):
+            store._run_as_setter(want, clear=False)
 
 
 def test_the_cascade_map_is_the_one_the_schema_declares() -> None:

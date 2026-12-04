@@ -1729,8 +1729,12 @@ PROPOSED.
 - **C.** A person's duplicate ruling (`duplicate_intake`) posts Triaged with
   the duplicate words. The words name the issue of the original only when it
   is in the same repo.
-- **D.** One release record queues 100 Live jobs at most. A cut writes the
-  log line `github_writeback.live_capped` with the counts only.
+- **D.** One release record queues one Live job for each issue. At most 100
+  come due together, and each next batch waits 30 minutes more. The cap is
+  per record, so two records that arrive together can double the burst. A record with
+  more than 100 writes the log line `github_writeback.live_spread` with the
+  counts only. SF-8d (task 4873) replaced a hard cut at 100, which lost the
+  comment of each cut issue for good.
 
 **Not as the audit said.** The accept posts "planned" and does not read the
 verdict row. The words of a related and a new verdict are the same. A person
@@ -2424,6 +2428,7 @@ the gaps as "not found", not "does not exist".
 | SF-8a | F2 | Write-back: the renderer, the ledger and the sender, dark (§4.3.3) | HIGH, AGENT-SAFE | 4315 |
 | SF-8b | F2 | Write-back: the three hooks, dark (§4.3.4). BUILT, dark (2026-12-02). The flag flip is OWNER-GATE | HIGH, AGENT-SAFE | 4391 |
 | SF-8c | F2 | Write-back: a customer org's own release signal, so its issues get Live (§4.3.1 item 5, follow-up) | HIGH | 4392 |
+| SF-8d | F2 | Write-back: a release record past 100 issues goes in later batches, so no issue loses its Live comment (§4.3.4 decision D). BUILT, dark (2026-12-03) | STANDARD, AGENT-SAFE | 4873 |
 | SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |

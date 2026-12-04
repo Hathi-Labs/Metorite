@@ -37,6 +37,8 @@ import { useAccess } from "@/components/AccessProvider";
 import { ShellJob } from "@/lib/shell/doJob";
 import { focusPageFilter } from "@/lib/shell/pageFilter";
 import { NEW_DEAL_MIRROR, NEW_LEAD_MIRROR, refusalOf } from "./lib/access";
+import { useUndoScope } from "@/components/UndoProvider";
+import { crmUndoScope, undoFailureWords } from "./lib/undoScope";
 import { CrmModeContext } from "./lib/modeContext";
 import FormsSection from "./components/forms/FormsSection";
 import { showFormsRow, useFormsGate } from "./lib/forms/formsFlag";
@@ -213,6 +215,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     () => parseView(searchParams.toString()),
     [searchParams]
   );
+
+  // CRM-U17b-2a: the ONE undo scope of the CRM, and it follows the tab. A
+  // setting entry clears when the member leaves the settings tab (`lib/undoScope.ts`).
+  const undoApi = useUndoScope(crmUndoScope(view.tab));
+  // A Ctrl+Z whose undo failed has no mark to show it, so a toast does.
+  const undoFailed = undoFailureWords(undoApi.error);
+  useEffect(() => {
+    if (undoFailed) toast.show({ key: "crm-undo-failed", variant: "error", title: undoFailed });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `toast` is a new object each render
+  }, [undoFailed]);
 
   const store = useCrmStore();
   // The generic modules, for the rail (CRM-Q6b). Mirror: each mirrored module.

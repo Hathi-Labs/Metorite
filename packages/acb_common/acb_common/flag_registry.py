@@ -403,6 +403,17 @@ class FlagRegistry(BaseSettings):
 
     brief_orgs: str = ""
 
+    # ── Calendar: invites from a connected inbox (WS-CAL CE-16, CE-17) ──────
+    #
+    # CALENDAR_INVITES_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default. Off, no mailed invite is read or shown, and no UID match
+    # runs between a mailed invite and a synced event. On, one event with one
+    # UID shows once, and the synced copy wins. The one reader is
+    # `gateway.calendar_sync.flags.invites_allowed`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_calendar_uid_match_r8.py.
+    calendar_invites_orgs: str = ""
+
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────
     #
     # CELEBRATIONS_ORGS: a comma list of organization ids, or `*`. Empty: off,
@@ -1580,6 +1591,18 @@ class FlagRegistry(BaseSettings):
     # section 6A.17b. Fence: tests/unit/test_provider_alerts.py.
     provider_alert_orgs: str = ""
 
+    # `public_door_orgs` (CRM-FORMS S1, STU-O1, task 1506, 2026-12-02) lists
+    # the organization ids whose public doors answer (`/f/{token}` and
+    # `/f/{token}/submit`, crm_conversational.md CRM-M10, ai_studio_rows/O1.md),
+    # in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization: the door checks the list AFTER the token resolves, and
+    # an org off the list gets the same flat 404 as a forged token. The one
+    # reader is `gateway.public_door.door_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). It opens a surface
+    # with no sign-in to the internet for the org, so the flip is owner-only.
+    # Fences: tests/unit/test_public_door.py, tests/unit/test_flag_reload.py.
+    public_door_orgs: str = ""
+
     # PUSH-ASK (task 4960): PUSH_INTERRUPTS_ORGS lists the org ids whose
     # members get a web push for each bell row of an interrupt kind: an agent
     # question, a decision, an assignment and a mention. It also opens the
@@ -2150,6 +2173,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
+    public_door_orgs
     push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs

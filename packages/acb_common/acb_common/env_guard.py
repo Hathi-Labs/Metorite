@@ -285,6 +285,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the pairing of a program on a customer's machine. It opens a credential
     # path for the org, so only the owner writes it.
     "LINK_CONNECTOR_ORGS",
+    # crm_conversational.md CRM-M10, STU-O1 (task 1506): the orgs whose public
+    # doors answer with no sign-in. It opens a surface to the internet for the
+    # org, so only the owner writes it.
+    "PUBLIC_DOOR_ORGS",
+    # STU-O1 (task 1506): the proxies whose X-Real-IP the public door trusts.
+    # A wrong entry lets a caller pick the address that the limiter counts,
+    # so only the operator writes it.
+    "PUBLIC_DOOR_TRUSTED_PROXIES",
     # Task 4701: the orgs whose console draws the new integrations catalog.
     # It changes what each member of the org sees, so only the operator writes
     # it.
@@ -759,6 +767,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # CALENDAR_SYNC_WRITE are the switches, and CALENDAR_SYNC_MEMBERS narrows
     # them. A tenant that set one could start the sync for every org.
     "CALENDAR_SYNC_",
+    # WS-CAL CE-16, CE-17: invites from a connected inbox. A tenant that set
+    # it could start the invite read for every org.
+    "CALENDAR_INVITES_ORGS",
     # WS-BRIEF BR-1a: the shared job queue. JOB_QUEUE is the switch of the job
     # worker, so a tenant that set it could start the worker for every org.
     "JOB_QUEUE",
