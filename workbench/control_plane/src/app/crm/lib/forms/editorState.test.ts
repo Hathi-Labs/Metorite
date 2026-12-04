@@ -103,8 +103,8 @@ describe("validation", () => {
     expect(msgs(m).some((t) => t.includes("fill the same CRM field"))).toBe(true);
   });
   it("needs a required form field for a CRM field the CRM requires", () => {
-    const m = patchField(valid(), "f1", { required: false });
-    expect(msgs(m)).toContain('The CRM needs Lead last name. Make "Name" required.');
+    const m = patchField(deal(), deal().fields[0].key, { label: "Name", required: false, type: "text", maps_to: dealTo("contact.first_name") });
+    expect(msgs(m)).toContain('The CRM needs Contact first name. Make "Name" required.');
   });
   it("refuses a kind that does not fit the mapping", () => {
     const m = patchField(valid(), "f2", { type: "number" });
@@ -176,7 +176,8 @@ describe("editing", () => {
     expect(keys(removeField(valid(), "f1"))).toEqual(["f2"]);
   });
   it("keeps a mapping when the new type fits and clears it when not", () => {
-    expect(setType(valid(), "f2", "text", lists).fields[1].maps_to).toEqual(lead("email"));
+    expect(setType(valid(), "f1", "select", lists).fields[0].maps_to).toEqual(lead("last_name"));
+    expect(setType(valid(), "f2", "text", lists).fields[1].maps_to).toBeNull();
     expect(setType(valid(), "f2", "checkbox", lists).fields[1].maps_to).toBeNull();
   });
   it("gives a choice list a first option, and drops options when the type leaves", () => {
@@ -186,7 +187,7 @@ describe("editing", () => {
   });
   it("lists the CRM fields that fit a type, for the target", () => {
     expect(mappableFor(lists, "date", "lead")).toEqual([]);
-    expect(mappableFor(lists, "number", "deal").map((f) => f.field_key)).toEqual(["contact.phone", "deal.amount"]);
+    expect(mappableFor(lists, "number", "deal").map((f) => f.field_key)).toEqual(["deal.amount"]);
     expect(mappableFor(lists, "text", "lead").map((f) => f.field_key)).toContain("last_name");
   });
   it("clears the mappings of the old target, and preselects the first stage", () => {
@@ -197,7 +198,7 @@ describe("editing", () => {
     expect(dealPlace(lists, "pl-ent")).toEqual({ deal_pipeline_id: "pl-ent", deal_stage_id: "en-intro" });
   });
   it("maps a field", () => {
-    expect(setMapping(valid(), "f1", lead("company")).fields[0].maps_to).toEqual(lead("company"));
+    expect(setMapping(valid(), "f1", lead("organization_name")).fields[0].maps_to).toEqual(lead("organization_name"));
   });
   it("splits options by line", () => {
     expect(optionsOfText(" a \n\n b\r\nc ")).toEqual(["a", "b", "c"]);

@@ -36,7 +36,7 @@
   add("referrer", d.referrer);
   add("origin", w.location.origin);
   var tag = s.getAttribute("data-tag");
-  if (tag && /^[A-Za-z0-9_-]{1,40}$/.test(tag)) add("tag", tag);
+  if (tag && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(tag)) add("tag", tag);
   q.push("embed=1");
   var keys = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"];
   var parts = (w.location.search || "").replace(/^\?/, "").split("&");

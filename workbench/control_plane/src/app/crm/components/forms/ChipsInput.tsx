@@ -39,7 +39,7 @@ export const takeOrigins = (current: readonly string[], raw: string): Taken =>
   takePieces(current, raw, normaliseOrigin, (p) => `"${p}" is not a website address. Write it like www.example.com. It must use https and have no *.`);
 
 export const takeTags = (current: readonly string[], raw: string): Taken =>
-  takePieces(current, raw, (p) => (SOURCE_TAG_PATTERN.test(p.trim()) ? p.trim() : null), (p) => `"${p}" is not a tag. ${SOURCE_RULE}`);
+  takePieces(current, raw, (p) => (SOURCE_TAG_PATTERN.test(p.trim().toLowerCase()) ? p.trim().toLowerCase() : null), (p) => `"${p}" is not a tag. ${SOURCE_RULE}`);
 
 export default function ChipsInput({
   label,

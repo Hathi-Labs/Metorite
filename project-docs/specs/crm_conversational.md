@@ -849,7 +849,7 @@ Tasks 4934 and 4942 built the Forms section of the CRM. It is client only and da
 3. Fields. Each field has a label, a type, Required, a placeholder and "Saves to (CRM field)". The CRM fields come from the targets route. A dropdown list also has options. The buttons move a field up or down.
 4. Owner of new submissions. One member, or Take turns with two members or more.
 5. Where the form may show up. Chips of https origins. A typed host becomes `https://<host>`. A path is dropped. The editor refuses `http` and `*`. An empty list means any website, and the editor warns.
-6. Source tags. Chips of 1 to 40 letters, digits, `_` and `-`.
+6. Source tags. Chips of 1 to 40 small letters, digits, `_` and `-`. A tag starts with a letter or a digit.
 7. After the visitor sends it. A message of 300 letters at most, or an `https://` address of 500 letters at most.
 8. Consent and limits. The marketing box switch (on by default), the daily cap (500 by default, 1 to 10000) and the privacy contact email.
 
@@ -881,7 +881,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 
 **Legend.** **BUILT** means code exists on `main`. S2 serves the member routes of the builder. "BUILT (UI)" still does not mean that the public door takes an answer. **PLANNED** names a slice or task. **GAP** has no slice yet.
 
-**No gateway code for forms exists today.** Migration 600 is `studio_draft_revisions` and holds no forms table. Neither `brand.py` nor `brand.ts` has a forms host yet (S5, task 4938).
+**S2 (task 4936) serves the member routes and holds the forms tables.** The public page is not built. Neither `brand.py` nor `brand.ts` has a forms host yet (S5, task 4938).
 
 `W` is `workbench/control_plane/src/app/crm`. The word "form host" below means the host that S5 takes from the brand. A customer reads Aroh and never reads another product name. No file in this section fixes a domain.
 
@@ -892,12 +892,12 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 1.1 | Starts from a template: contact us, demo request, quote request, event sign-up | GAP | Only `blankModel` exists (`W/lib/forms/editorState.ts`). Slice CRM-M10-UX-3 |
 | 1.2 | Starts from blank | BUILT (UI) | `FormsList.tsx` "Create form", `FormEditor.tsx` |
 | 1.3 | Starts from chat ("make a demo request form") | PLANNED | S10, task 4943. One card shows the form first |
-| 1.4 | Adds fields. The list of CRM fields comes from the target | BUILT (UI) | `FieldRow.tsx`, `GET /crm/forms/targets`. The route is PLANNED (S2) |
+| 1.4 | Adds fields. The list of CRM fields comes from the target | BUILT (UI) | `FieldRow.tsx`, `GET /crm/forms/targets`. The route is BUILT (S2) |
 | 1.5 | Sees the mapping on each field ("Saves to") and what it does not map | BUILT (UI) | `FieldRow.tsx`, `lib/forms/editorState.ts` |
-| 1.6 | Sees a live preview that matches the embed | BUILT in part | `FormPreview.tsx` shows the server preview of a saved form, else a local one. The renderer is PLANNED (S3). A parity test is a GAP (CRM-M10-UX-3) |
+| 1.6 | Sees a live preview that matches the embed | BUILT in part | `FormPreview.tsx` shows a local preview only. The renderer is PLANNED (S3). A parity test is a GAP (CRM-M10-UX-3) |
 | 1.7 | Sends a test submit that makes no real record | GAP | CRM-M10-UX-4. The record carries `is_test` and shows a "Test" tag |
-| 1.8 | Publishes. The first go-live asks once | BUILT (UI) | `FormEditor.tsx` Publish button. The route is PLANNED (S2, task 4936) |
-| 1.9 | Pauses a form for a while | BUILT (UI). No route | `FormsList.tsx`, `FormEditor.tsx`. S2 adds the route (Decision 4) |
+| 1.8 | Publishes. The first go-live asks once | BUILT (UI) | `FormEditor.tsx` Publish button. The route is BUILT (S2) |
+| 1.9 | Pauses a form for a while | BUILT | `FormsList.tsx`, `FormEditor.tsx`. The route is BUILT (S2, Decision 4) |
 | 1.10 | Closes a form on a date | PLANNED in the API (`closes_at`). UI GAP | `FormIn.closes_at`. The editor has no date field (CRM-M10-UX-3) |
 | 1.11 | Clones a form | GAP | CRM-M10-UX-3 |
 | 1.12 | Deletes a form | BUILT (UI) | Only a draft or a closed form (Decision 3) |
@@ -906,13 +906,13 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 
 | Step | What the person does | Status | Evidence or slice |
 |---|---|---|---|
-| 2.1 | Opens the Embed tab. It shows script, iframe, link and QR | BUILT (UI) | `EmbedTab.tsx`, `GET /crm/forms/{id}/embed` |
+| 2.1 | Opens the Embed tab. It shows script, iframe, link and QR | GAP | `EmbedTab.tsx` shows the status and one line. S6 adds `GET /crm/forms/{id}/embed` |
 | 2.2 | Reads install steps for the site builder | GAP | CRM-M10-UX-5. The table below gives the words |
-| 2.3 | Sets the allowed websites | BUILT (UI) | `ChipsInput.tsx`. The server check is PLANNED (S1, S3) |
+| 2.3 | Sets the allowed websites | BUILT (UI) | `ChipsInput.tsx`. The save check is BUILT (S2). The check at the public door is PLANNED (S3) |
 | 2.4 | Sees "Connected" after the first load on a real site | GAP | CRM-M10-UX-5. It needs a load beacon in the hosted page |
 | 2.5 | Sees why the form does not load | GAP | CRM-M10-UX-5. The cases are FX-30 to FX-34 |
 | 2.6 | Sets style: light, dark, auto, accent, corners, transparent background, width, auto height | Auto height BUILT (script resize). The rest GAP | `public/embed/form.js` `form:resize`. CRM-M10-UX-6 for the rest |
-| 2.7 | Copies the code | BUILT (UI) | `EmbedTab.tsx` Copy button |
+| 2.7 | Copies the code | GAP | S6 adds the Copy button |
 
 **Install steps for the Embed tab.** Each platform gets four short steps. Each step is one sentence. The tab shows the one for the chosen platform and a "Test it" button.
 

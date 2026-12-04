@@ -22,9 +22,9 @@ export const CAP_MIN = 1;
 export const CAP_MAX = 10000;
 export const CAP_DEFAULT = 500;
 export const DEFAULT_THANKS = "Thank you. We will be in touch.";
-/** A source tag: 1 to 40 characters of letters, digits, `_` and `-`. */
-export const SOURCE_TAG_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
-export const SOURCE_RULE = "Use letters, digits, - and _ only, up to 40 characters.";
+/** A source tag, as the server's `TAG_RE`: lower-case, and it starts with a letter or a digit. */
+export const SOURCE_TAG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+export const SOURCE_RULE = "Use small letters, digits, - and _, up to 40 characters. Start with a letter or a digit.";
 
 export const TYPE_LABELS: Record<FormFieldType, string> = {
   text: "Short text",
@@ -111,7 +111,7 @@ export function commonField(which: CommonField, target: string, fields: readonly
     case "phone":
       return { key, label: "Phone", type: "phone", required: false, maps_to: person("phone") };
     case "company":
-      return { key, label: "Company", type: "text", required: false, maps_to: to(lead ? "company" : "company.name") };
+      return { key, label: "Company", type: "text", required: false, maps_to: to(lead ? "organization_name" : "company.name") };
     case "message":
       return { key, label: "Message", type: "textarea", required: false, maps_to: lead ? to("description") : null };
   }

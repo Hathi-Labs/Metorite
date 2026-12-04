@@ -41,19 +41,19 @@ export const OWNERS: CrmOwner[] = [
 
 type Types = FormTargetDef["fields"][number]["types"];
 const f = (field_key: string, label: string, types: Types, required = false) => ({ field_key, label, types, required });
-const EMAIL: Types = ["email", "text"];
-const PHONE: Types = ["phone", "text", "number"];
+const EMAIL: Types = ["email"];
+const PHONE: Types = ["phone"];
 
 export const TARGETS: FormTargetDef[] = [
   {
     target_id: "lead",
     label: "Lead",
     fields: [
-      f("first_name", "First name", ["text"]),
-      f("last_name", "Last name", ["text"], true),
+      f("first_name", "First name", ["text", "select"]),
+      f("last_name", "Last name", ["text", "select"]),
       f("email", "Email", EMAIL),
       f("phone", "Phone", PHONE),
-      f("company", "Company", ["text"]),
+      f("organization_name", "Company", ["text", "select"]),
       f("description", "Description", ["textarea", "text"]),
       f("custom.budget", "Budget (custom)", ["number", "select"]),
     ],
@@ -62,12 +62,12 @@ export const TARGETS: FormTargetDef[] = [
     target_id: "deal",
     label: "Deal",
     fields: [
-      f("contact.first_name", "First name", ["text"]),
-      f("contact.last_name", "Last name", ["text"], true),
+      f("contact.first_name", "First name", ["text", "select"], true),
+      f("contact.last_name", "Last name", ["text", "select"]),
       f("contact.email", "Email", EMAIL),
       f("contact.phone", "Phone", PHONE),
-      f("company.name", "Name", ["text"], true),
-      f("deal.name", "Deal name", ["text"], true),
+      f("company.name", "Name", ["text", "select"]),
+      f("deal.name", "Deal name", ["text", "select"]),
       f("deal.amount", "Amount", ["number"]),
       f("deal.custom.use_case", "Use case (custom)", ["textarea", "select", "text"]),
     ],
