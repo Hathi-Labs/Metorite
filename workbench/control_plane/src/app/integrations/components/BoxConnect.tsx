@@ -26,6 +26,7 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import Tabs from "@/components/Tabs";
 import { Switch } from "@/components/ui/Switch";
 import { useToast } from "@/components/ui/Toast";
 import { statusAccent } from "@/lib/statusAccent";
@@ -39,12 +40,15 @@ import {
   BOX_TOKEN_CARE,
   BOX_TOKEN_WARNING,
   EMPTY_BOX_FORM,
+  MACHINE_HISTORY_NOTE,
   MACHINE_OS_LABELS,
   MACHINE_OS_ORDER,
   RUNNER_ALONE_NOTE,
   RUNNER_DETAIL,
   RUNNER_LABEL,
   buildMachineCommands,
+  probeMachineReporter,
+  runnerAvailable,
   setRunner,
   type MachineOs,
   boxScopeRows,
@@ -169,6 +173,48 @@ export function BoxSteps({ command, rotate = false }: { command: string | null; 
   );
 }
 
+/** The token in a read-only field, with Copy and the two warnings. Used in each panel that shows a token. */
+function TokenField({ issued, holdRef }: { issued: IssuedBoxToken; holdRef?: MutableRefObject<boolean> }) {
+  const copy = useCopy();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-muted-foreground">Token for {issued.name}</span>
+      <div className="flex items-center gap-2">
+        <Input
+          readOnly
+          value={issued.token}
+          aria-label="Box token"
+          data-testid="box-token-value"
+          autoComplete="off"
+          spellCheck={false}
+          onFocus={(e) => e.currentTarget.select()}
+          className="min-w-0 flex-1 font-mono"
+        />
+        <Button
+          variant="secondary"
+          size="sm"
+          icon="Copy"
+          onClick={() =>
+            copy(issued.token, "Token", () => {
+              if (holdRef) holdRef.current = false;
+            })
+          }
+          aria-label="Copy the token"
+        >
+          Copy
+        </Button>
+      </div>
+      <p data-testid="box-token-warning" className="flex items-start gap-1.5 text-xs text-warning">
+        <Icon name="TriangleAlert" size={14} className="mt-px shrink-0" />
+        <span>{BOX_TOKEN_WARNING}</span>
+      </p>
+      <p data-testid="box-token-care" className="text-xs text-muted-foreground">
+        {BOX_TOKEN_CARE}
+      </p>
+    </div>
+  );
+}
+
 /** The token, once, with Copy, the warnings and the steps for the box. */
 export function BoxTokenPanel({
   issued,
@@ -197,41 +243,7 @@ export function BoxTokenPanel({
   }, [holdRef]);
   return (
     <div data-testid="box-token-panel" className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1.5">
-        <span className="text-xs font-medium text-muted-foreground">Token for {issued.name}</span>
-        <div className="flex items-center gap-2">
-          <Input
-            readOnly
-            value={issued.token}
-            aria-label="Box token"
-            data-testid="box-token-value"
-            autoComplete="off"
-            spellCheck={false}
-            onFocus={(e) => e.currentTarget.select()}
-            className="min-w-0 flex-1 font-mono"
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="Copy"
-            onClick={() =>
-              copy(issued.token, "Token", () => {
-                if (holdRef) holdRef.current = false;
-              })
-            }
-            aria-label="Copy the token"
-          >
-            Copy
-          </Button>
-        </div>
-        <p data-testid="box-token-warning" className="flex items-start gap-1.5 text-xs text-warning">
-          <Icon name="TriangleAlert" size={14} className="mt-px shrink-0" />
-          <span>{BOX_TOKEN_WARNING}</span>
-        </p>
-        <p data-testid="box-token-care" className="text-xs text-muted-foreground">
-          {BOX_TOKEN_CARE}
-        </p>
-      </div>
+      <TokenField issued={issued} holdRef={holdRef} />
       <BoxSteps command={buildBoxCommand(rotate)} rotate={rotate} />
       <BoxSeenStatus state={seen} rotate={rotate} now={rotateNow} />
       <div className="flex justify-end">
@@ -270,23 +282,16 @@ export function MachineReporterPanel({
   }, [holdRef]);
   return (
     <div data-testid="machine-panel" className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <span className="text-xs font-medium text-muted-foreground">Run this on {issued.name}</span>
-        <div role="group" aria-label="Operating system of the machine" className="flex gap-2">
-          {MACHINE_OS_ORDER.map((o) => (
-            <Button
-              key={o}
-              variant={o === os ? "primary" : "secondary"}
-              size="sm"
-              type="button"
-              aria-pressed={o === os}
-              onClick={() => setOs(o)}
-            >
-              {MACHINE_OS_LABELS[o]}
-            </Button>
-          ))}
-        </div>
-        {command ? (
+      {command ? (
+        <div className="flex flex-col gap-2">
+          <span className="text-xs font-medium text-muted-foreground">Run this on {issued.name}</span>
+          <Tabs
+            variant="segmented"
+            chrome="inline"
+            tabs={MACHINE_OS_ORDER.map((o) => ({ id: o, label: MACHINE_OS_LABELS[o] }))}
+            activeTab={os}
+            onTabChange={(id) => setOs(id as MachineOs)}
+          />
           <div className="flex items-start gap-2">
             <code
               data-testid="machine-command"
@@ -308,19 +313,25 @@ export function MachineReporterPanel({
               Copy
             </Button>
           </div>
-        ) : (
+          <p data-testid="box-token-warning" className="flex items-start gap-1.5 text-xs text-warning">
+            <Icon name="TriangleAlert" size={14} className="mt-px shrink-0" />
+            <span>The command holds the token. {BOX_TOKEN_WARNING}</span>
+          </p>
+          <p data-testid="box-token-care" className="text-xs text-muted-foreground">
+            {BOX_TOKEN_CARE} The machine shows on the Agents map within 2 minutes.
+          </p>
+          <p data-testid="machine-history-note" className="text-xs text-muted-foreground">
+            {MACHINE_HISTORY_NOTE}
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
           <p data-testid="machine-no-command" className="text-xs text-muted-foreground">
             This address has no machine command yet. Ask your administrator.
           </p>
-        )}
-        <p data-testid="box-token-warning" className="flex items-start gap-1.5 text-xs text-warning">
-          <Icon name="TriangleAlert" size={14} className="mt-px shrink-0" />
-          <span>The command holds the token. {BOX_TOKEN_WARNING}</span>
-        </p>
-        <p data-testid="box-token-care" className="text-xs text-muted-foreground">
-          {BOX_TOKEN_CARE} The machine shows on the Agents map within 2 minutes.
-        </p>
-      </div>
+          <TokenField issued={issued} holdRef={holdRef} />
+        </div>
+      )}
       <div className="flex justify-end">
         <Button variant="primary" size="sm" onClick={onDone}>
           Done
@@ -396,14 +407,29 @@ export function ConnectForm({
   onMade,
   onDone,
   holdRef,
+  reporter,
 }: {
   onClose: () => void;
   onMade: () => void;
   /** Done on the token panel. Defaults to `onClose`. */
   onDone?: () => void;
   holdRef?: MutableRefObject<boolean>;
+  /** Is the box-health flag on? Unset: the form reads it once. A render with no effects sets it. */
+  reporter?: boolean;
 }) {
   const [form, setForm] = useState<BoxForm>(EMPTY_BOX_FORM);
+  const [flagOn, setFlagOn] = useState<boolean>(reporter ?? false);
+  useEffect(() => {
+    if (reporter !== undefined) return;
+    let live = true;
+    void probeMachineReporter().then((on) => {
+      if (live) setFlagOn(on);
+    });
+    return () => {
+      live = false;
+    };
+  }, [reporter]);
+  const showRunner = runnerAvailable(flagOn);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [off, setOff] = useState(false);
@@ -483,15 +509,17 @@ export function ConnectForm({
         )}
       </label>
 
-      <label className="flex items-start gap-3">
-        <Switch checked={form.runner} onChange={(next) => setForm(setRunner(form, next))} />
-        <span className="min-w-0">
-          <span className="block text-sm text-foreground">{RUNNER_LABEL}</span>
-          <span className="block text-xs text-muted-foreground">
-            {RUNNER_DETAIL} {form.runner ? RUNNER_ALONE_NOTE : "Off by default."}
+      {showRunner || form.runner ? (
+        <label className="flex items-start gap-3">
+          <Switch checked={form.runner} onChange={(next) => setForm(setRunner(form, next))} />
+          <span className="min-w-0">
+            <span className="block text-sm text-foreground">{RUNNER_LABEL}</span>
+            <span className="block text-xs text-muted-foreground">
+              {RUNNER_DETAIL} {form.runner ? RUNNER_ALONE_NOTE : "Off by default."}
+            </span>
           </span>
-        </span>
-      </label>
+        </label>
+      ) : null}
 
       <fieldset
         disabled={form.runner}

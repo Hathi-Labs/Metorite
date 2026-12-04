@@ -442,12 +442,22 @@ describe("the Rotate guard in the view", () => {
 });
 
 describe("the machine reporter choice (MCAP-5a)", () => {
-  it("draws the choice, off by default", () => {
-    const html = renderToStaticMarkup(createElement(ConnectForm, { onClose: noop, onMade: noop }));
+  const form = (reporter?: boolean) =>
+    renderToStaticMarkup(createElement(ConnectForm, { onClose: noop, onMade: noop, reporter }));
+  const issued = { token: TOKEN, connection_id: "c1", name: "home", scopes: ["box:runner"], expires_at: iso(DAY_MS) };
+  const machine = () => renderToStaticMarkup(createElement(MachineReporterPanel, { issued, onDone: noop }));
+
+  it("draws the choice, off by default, when the box-health flag is on", () => {
+    const html = form(true);
     expect(html).toContain("Machine reporter");
     expect(html).toContain("This machine reports its health and its Claude limits to the Agents map.");
     expect(html).toContain("Off by default.");
     expect(html).not.toContain("<fieldset disabled");
+  });
+
+  it("draws no choice with the flag off, or before the flag is read", () => {
+    expect(form(false)).not.toContain("Machine reporter");
+    expect(form(undefined)).not.toContain("Machine reporter");
   });
 
   it("holds the choice in the pure form, and the scope switches follow it", () => {
@@ -455,22 +465,33 @@ describe("the machine reporter choice (MCAP-5a)", () => {
     expect(src).toContain("setForm(setRunner(form, next))");
     expect(src).toContain("<fieldset\n        disabled={form.runner}");
     expect(src).toContain("disabled={form.runner}");
+    expect(src).toContain("probeMachineReporter");
   });
 
-  it("draws the command once after the mint, and no second token field", () => {
-    const html = renderToStaticMarkup(
-      createElement(MachineReporterPanel, {
-        issued: { token: TOKEN, connection_id: "c1", name: "home", scopes: ["box:runner"], expires_at: iso(DAY_MS) },
-        onDone: noop,
-      }),
-    );
+  it("draws the command once after the mint, with a segmented OS choice and the history note", () => {
+    const html = machine();
     expect(html).toContain('data-testid="machine-command"');
     expect(html).toContain("machine-health.env");
     expect(html).toContain("umask 077");
+    expect(html).toContain("enable-linger");
     expect(html).toContain("Copy the machine command");
     expect(html).toContain(BOX_TOKEN_WARNING);
+    expect(html).toContain("Your shell may keep this command in its history.");
     expect(html).not.toContain('data-testid="box-token-value"');
     expect(html.split(TOKEN).length - 1).toBe(1);
+    const src = readFileSync(new URL("./BoxConnect.tsx", import.meta.url), "utf8");
+    expect(src).toContain('variant="segmented"');
+  });
+
+  it("shows the token in the read-only field when no command can be built", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineReporterPanel, { issued: { ...issued, token: "short" }, onDone: noop }),
+    );
+    // A token that is not safe in a shell line gives no command, and the field still holds it.
+    expect(html).toContain('data-testid="machine-no-command"');
+    expect(html).toContain('data-testid="box-token-value"');
+    expect(html).toContain('value="short"');
+    expect(html).toContain(BOX_TOKEN_WARNING);
   });
 
   it("never logs the token", () => {

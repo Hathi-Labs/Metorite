@@ -1578,6 +1578,8 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 | MCAP-2 | 4398 | STANDARD UI | AGENT-SAFE, D145 preview | M4 | 4493 | MCAP-3 | The hover card shows the rows. A missing field reads "Not reported". The chip tone follows the rule | vitest in `AgentMapNodes.test.ts`, visual review |
 | MCAP-4 | 4491 | STANDARD | AGENT-SAFE | M4 | 4493 | MCAP-1 | N and the reason are right for each limit. The read returns `room_for` and `room_limit` | `tests/unit/test_capacity_advice.py` (extended), `test_agent_box_health_r8.py` |
 | MCAP-5 | 4492 | LOW | OWNER-GATE | M4 | 4493 | MCAP-1 | One row for each machine on production, and "offline" after 3 minutes | The evidence in a task comment |
+| MCAP-5a | 5122 | STANDARD UI | AGENT-SAFE, dark | M4 | 4493 | MCAP-1 | The dialog mints a `box:runner` token alone. It shows one copy command for each OS. The app serves five files at `/machine-health/<name>` | `box.test.ts`, `BoxConnect.test.tsx`, `machineHealthFiles.test.ts`, `proxy.test.ts`. |
+| MCAP-5b | 5123 | LOW | OWNER-GATE | M4 | 4493 | MCAP-5a | The owner runs the copy command on each machine. One machine row shows on the Agents map within 2 minutes | The evidence in a task comment. |
 | Demo | 4493 | LOW | AGENT-SAFE | M4 | 4493 | MCAP-2, MCAP-3, MCAP-4, MCAP-5 | The demo above | The owner |
 
 MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` and `room_limit` to the gateway read and to the edge schema. MCAP-3 and MCAP-2 never run in two lanes at once, because they share `AgentLenses.tsx`, `AgentDetails.tsx`, `AgentSessionCard.tsx` and `agentTree.ts`. MCAP-3 goes first. MCAP-4 lands after MCAP-1, because it reads the capacity fields of MCAP-1 and adds two keys to the same read.

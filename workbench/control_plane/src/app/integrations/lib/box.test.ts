@@ -35,6 +35,8 @@ import {
   machineHealthCommand,
   machineLabel,
   setRunner,
+  probeMachineReporter,
+  runnerAvailable,
 } from "./box";
 import { brandFor } from "@/lib/brand";
 
@@ -337,6 +339,29 @@ describe("the runner choice", () => {
     expect(setRunner(on, false)).toMatchObject({ runner: false, scopes: ["projects:read", "projects:write"] });
   });
 
+  it("puts back what the member had chosen before the switch went on", () => {
+    const mine = { ...EMPTY_BOX_FORM, scopes: ["projects:read"], includePersonal: true };
+    const off = setRunner(setRunner(mine, true), false);
+    expect(off).toMatchObject({ runner: false, scopes: ["projects:read"], includePersonal: true });
+  });
+
+  it("is offered only with the flag on and an MCP address for the brand", () => {
+    expect(runnerAvailable(true, brandFor("metorite"))).toBe(true);
+    expect(runnerAvailable(false, brandFor("metorite"))).toBe(false);
+    expect(runnerAvailable(true, brandFor("aroh"))).toBe(false);
+  });
+
+  it("reads the flag from the machines route: 200 on, 404 and others off", async () => {
+    const f = (status: number) => vi.fn().mockResolvedValue(new Response("{}", { status }));
+    expect(await probeMachineReporter(f(200))).toBe(true);
+    expect(await probeMachineReporter(f(404))).toBe(false);
+    expect(await probeMachineReporter(f(502))).toBe(false);
+    expect(await probeMachineReporter(vi.fn().mockRejectedValue(new Error("down")))).toBe(false);
+    const g = f(200);
+    await probeMachineReporter(g);
+    expect(g.mock.calls[0][0]).toBe("/api/agent-machines");
+  });
+
   it("mints with scopes exactly [box:runner]", async () => {
     const fetchMock = vi
       .fn()
@@ -367,6 +392,8 @@ describe("the machine command", () => {
     expect(c).toContain("MACHINE_LABEL=build-1");
     expect(c).toContain("<<'METORITE_ENV'");
     expect(c).toContain("machine_health_report.py");
+    expect(c).toContain("loginctl enable-linger");
+    expect(c.indexOf("enable-linger")).toBeLessThan(c.indexOf("systemctl --user enable --now"));
     expect(c).toContain("systemctl --user enable --now metorite-machine-health.timer");
     expect(c.trimEnd().split("\n").slice(-2)[0]).toContain('python3 "$b/machine_health_report.py"');
     // The token is in the here-document only, never in an argument.
@@ -377,6 +404,8 @@ describe("the machine command", () => {
     const mac = machineHealthCommand("macos", RINPUT)!;
     expect(mac).toContain("com.metorite.machine-health.plist");
     expect(mac).toContain("launchctl load");
+    expect(mac.indexOf("launchctl unload")).toBeLessThan(mac.indexOf("launchctl load"));
+    expect(mac).toMatch(/launchctl unload [^\n]*\|\| true/);
     expect(mac).not.toContain("systemctl");
     const win = machineHealthCommand("windows", RINPUT)!;
     expect(win.indexOf("icacls")).toBeLessThan(win.indexOf("WriteAllText"));

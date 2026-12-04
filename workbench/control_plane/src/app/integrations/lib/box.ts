@@ -176,6 +176,8 @@ export interface BoxForm {
   includePersonal: boolean;
   /** MCAP-5a: a machine reporter token. It holds `box:runner` and no other scope. */
   runner: boolean;
+  /** What the member had chosen before the runner switch went on. The switch off puts it back. */
+  before: { scopes: readonly string[]; includePersonal: boolean };
 }
 
 export const EMPTY_BOX_FORM: BoxForm = {
@@ -184,6 +186,7 @@ export const EMPTY_BOX_FORM: BoxForm = {
   days: BOX_DAYS_DEFAULT,
   includePersonal: false,
   runner: false,
+  before: { scopes: DEFAULT_BOX_SCOPES, includePersonal: false },
 };
 
 // ── The machine reporter (MCAP-5a, task 5122) ──────────────────────────────
@@ -192,6 +195,8 @@ export const EMPTY_BOX_FORM: BoxForm = {
 export const RUNNER_SCOPE = "box:runner";
 export const RUNNER_LABEL = "Machine reporter";
 export const RUNNER_DETAIL = "This machine reports its health and its Claude limits to the Agents map.";
+export const MACHINE_HISTORY_NOTE =
+  "Your shell may keep this command in its history. Clear it after the run if other people use this account.";
 export const RUNNER_ALONE_NOTE = "A runner token holds this one scope. The other choices are off.";
 
 /**
@@ -199,9 +204,36 @@ export const RUNNER_ALONE_NOTE = "A runner token holds this one scope. The other
  * clear, because a runner token stands alone. Off: the usual start returns.
  */
 export function setRunner(form: BoxForm, on: boolean): BoxForm {
+  if (on === form.runner) return form;
   return on
-    ? { ...form, runner: true, scopes: [], includePersonal: false }
-    : { ...form, runner: false, scopes: DEFAULT_BOX_SCOPES };
+    ? {
+        ...form,
+        runner: true,
+        scopes: [],
+        includePersonal: false,
+        before: { scopes: form.scopes, includePersonal: form.includePersonal },
+      }
+    : { ...form, runner: false, scopes: form.before.scopes, includePersonal: form.before.includePersonal };
+}
+
+/** The reporter needs the box-health flag of the org and an MCP address for the brand. */
+export function runnerAvailable(flagOn: boolean, b: Brand = brand()): boolean {
+  return flagOn && boxMcpUrl(b) !== null;
+}
+
+/**
+ * Is the box-health flag on for this org? The proxy of the Agents map answers
+ * 404 while `AGENT_BOX_HEALTH_ORGS` leaves the org out (`app/api/agent-machines`).
+ * Only a good answer says "on". A 404, any other status and a network error
+ * all say "off", so the switch never offers a token that the server refuses.
+ */
+export async function probeMachineReporter(fetcher: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const res = await fetcher("/api/agent-machines", { cache: "no-store" });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 /** The first thing wrong with a name, or `null`. The gateway checks it again. */
@@ -320,6 +352,8 @@ export function machineHealthCommand(os: MachineOs, input: MachineCommandInput):
     "set -e; umask 077",
     'e="$HOME/.config/metorite"; b="$HOME/.local/lib/metorite"',
     'mkdir -p "$e" "$b"',
+    // The token goes into the shell history of this user, as into the mode-600
+    // env file. Its scope is box:runner only, so it reads no project.
     'cat > "$e/machine-health.env" <<\'METORITE_ENV\'',
     ...env,
     "METORITE_ENV",
@@ -331,6 +365,7 @@ export function machineHealthCommand(os: MachineOs, input: MachineCommandInput):
       `curl -fsSL ${sourceBase}/metorite-machine-health.service -o "$u/metorite-machine-health.service"`,
       `curl -fsSL ${sourceBase}/metorite-machine-health.timer -o "$u/metorite-machine-health.timer"`,
       "systemctl --user daemon-reload",
+      'loginctl enable-linger "$USER" 2>/dev/null || echo "Run: sudo loginctl enable-linger $USER, so the reporter runs after you log out."',
       "systemctl --user enable --now metorite-machine-health.timer",
       'python3 "$b/machine_health_report.py"',
     );
@@ -339,6 +374,7 @@ export function machineHealthCommand(os: MachineOs, input: MachineCommandInput):
       "PIP_USER=1 /usr/bin/python3 -m pip install psutil",
       'mkdir -p "$HOME/Library/Logs/Metorite" "$HOME/Library/LaunchAgents"',
       `curl -fsSL ${sourceBase}/com.metorite.machine-health.plist | sed "s#METORITE_HOME#$HOME#g" > "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist"`,
+      'launchctl unload "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist" 2>/dev/null || true',
       'launchctl load "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist"',
       '/usr/bin/python3 "$b/machine_health_report.py"',
     );
