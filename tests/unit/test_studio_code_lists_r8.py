@@ -66,6 +66,7 @@ pytestmark = _DB_GATE
 
 BIG = "X-SYS"
 SMALL = "X-SMALL"
+BAD = "X-BAD"
 SIZE = 50_000
 LICENCE = "Made-up list for the tests. No licence applies."
 ANA = "Ana@Example.test"
@@ -241,20 +242,21 @@ def test_r8_the_prefix_search_uses_its_index_under_the_app_role(world) -> None:
     assert "Seq Scan" not in plan and '"Sort"' not in plan, plan
 
 
-def test_r8_the_trigram_index_serves_a_role_that_bypasses_rls_only(world) -> None:
-    """LIKE is not leakproof, so the app role never gets the trigram index
-    (docs/rls_and_indexes.md). The owner of the scratch database bypasses RLS.
-    With the sequential scan off, its plan of the same statement uses the
-    index, and the plan of the app role still does not. On 50,000 made-up
-    rows the planner picks the sequential scan for both by cost. The time of
-    the app role is the tests above."""
+def test_r8_the_display_search_is_a_scan_of_one_list(world) -> None:
+    """The display search is a substring match with no index of its own. LIKE
+    is not leakproof, so under FORCE RLS no index could serve it as the app
+    role (docs/rls_and_indexes.md). With the sequential scan off, the plan of
+    the app role reads the rows of one list by the key of the table, and the
+    LIKE is a filter. The time is the tests above. No GIN index exists on
+    ``studio_codes``."""
+    with world.p.admin_engine.connect() as c:
+        methods = c.execute(text(
+            "SELECT am.amname FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid "
+            "JOIN pg_am am ON am.oid = x.relam "
+            "WHERE i.indrelid = CAST('studio_codes' AS regclass)")).scalars().all()
+    assert set(methods) == {"btree"}, methods
     sql = "EXPLAIN (FORMAT JSON) " + store._DISPLAY_SQL
     binds = _binds(world, "finding 04242")
-    with world.p.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL enable_seqscan = off"))
-        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.a})
-        owner = json.dumps(c.execute(text(sql), binds).scalar_one())
-    assert "studio_codes_display_trgm" in owner, owner
 
     async def go() -> str:
         async with tenant_session(world.a) as db:
@@ -262,9 +264,10 @@ def test_r8_the_trigram_index_serves_a_role_that_bypasses_rls_only(world) -> Non
             value = (await db.execute(text(sql), binds)).scalar_one()
         return value if isinstance(value, str) else json.dumps(value)
 
-    app = _run(world, go)
-    assert "studio_codes_display_trgm" not in app, app
-    assert '"Index Cond"' in app and "list_id" in app, app
+    plan = json.loads(_run(world, go))
+    scans = [n for n in _nodes(plan) if "Index Cond" in n]
+    assert scans and all("list_id" in n["Index Cond"] for n in scans), plan
+    assert all("display" not in n["Index Cond"] for n in scans), plan
 
 
 # ── A second import, and the wildcards ─────────────────────────────────────
@@ -297,37 +300,55 @@ def test_r8_a_second_import_replaces_the_codes(world) -> None:
 
 
 def test_r8_a_bad_code_is_refused(world) -> None:
-    async def store_refuses() -> str:
+    """Independent of the other tests: it imports its own list ``X-BAD``.
+    The store and the CHECK agree on the control characters: U+0001 to
+    U+001F and U+007F are refused, and a C1 character (U+0080 to U+009F)
+    passes both."""
+    c1 = "X\u00851"
+
+    async def store_says(rows: list[tuple[str, str]]) -> str:
         async with tenant_session(world.a) as db:
             try:
-                await store.import_list(db, system=SMALL, name="Bad", licence_note=None,
-                                        rows=[("X-1", "ok"), ("X-2 ", "space")],
-                                        imported_by=ANA)
+                head = await store.import_list(db, system=BAD, name="Bad", licence_note=None,
+                                               rows=rows, imported_by=ANA)
             except CodeListError as exc:
                 return str(exc)
-        return "taken"
+        return f"taken {head.code_count}"
 
-    async def check_refuses(code: str, key: str | None = None) -> str | None:
+    async def check_says(lid: str, code: str, key: str | None = None) -> str | None:
         try:
             async with tenant_session(world.a) as db:
                 await db.execute(text(
                     "INSERT INTO studio_codes (list_id, code, code_key, display) "
                     "VALUES (CAST(:l AS uuid), :c, COALESCE(:k, lower(:c)), 'd')"),
-                    {"l": world.head.id, "c": code, "k": key})
+                    {"l": lid, "c": code, "k": key})
         except DBAPIError as exc:
             return _sqlstate(exc)
         return None
 
     async def go() -> Any:
-        return (await store_refuses(), await check_refuses(" X-1"),
-                await check_refuses("X" * 65), await check_refuses("X\t1"),
-                await check_refuses("X-77777", key="X-77777"),
-                await _search(world.a, SMALL, "X_"))
+        good = await store_says([("X-1", "ok")])
+        async with tenant_session(world.a) as db:
+            lid = (await store.get_list(db, BAD)).id
+        return (good, await store_says([("X-1", "ok"), ("X-2 ", "space")]),
+                await store_says([("X-1", "ok"), ("X\x011", "control")]),
+                await check_says(lid, " X-1"), await check_says(lid, "X" * 65),
+                await check_says(lid, "X\t1"), await check_says(lid, "X\x011"),
+                await check_says(lid, "X\x7f1"), await check_says(lid, "X-77777", key="X-77777"),
+                await check_says(lid, c1),
+                await _search(world.a, BAD, "X"),
+                await store_says([("X-1", "ok"), (c1, "next line")]))
 
-    said, lead, long, tab, key, after = _run(world, go)
-    assert said.startswith("Row 2:")
-    assert (lead, long, tab, key) == ("23514", "23514", "23514", "23514")
-    assert [c.code for c in after.codes] == ["X_1"]
+    (good, space, control, lead, long, tab, c0, delete, key, c1_check, after,
+     c1_store) = _run(world, go)
+    assert good == "taken 1"
+    assert space.startswith("Row 2:") and control.startswith("Row 2:")
+    assert (lead, long, tab, c0, delete, key) == ("23514",) * 6
+    # The CHECK takes the C1 code, as is_code does.
+    assert c1_check is None
+    assert sorted(c.code for c in after.codes) == sorted(["X-1", c1])
+    # The store takes it too, and the import replaces the row above.
+    assert c1_store == "taken 2"
 
 
 # ── Org B ──────────────────────────────────────────────────────────────────

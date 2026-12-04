@@ -74,6 +74,21 @@ def test_the_store_and_the_field_check_share_one_code_rule() -> None:
     assert is_code_system("X-sys.1") and not is_code_system("a b")
 
 
+#: The control characters that ``is_code`` refuses, and the CHECK
+#: ``studio_codes_code`` names by code point: U+0001 to U+001F and U+007F.
+_CHECK_CONTROL = re.compile("[\x01-\x1f\x7f]")
+
+
+@pytest.mark.parametrize("point", range(0x01, 0xA0))
+def test_is_code_and_the_check_agree_on_each_control_point(point: int) -> None:
+    """The CHECK of the migration and ``is_code`` refuse the same set of
+    characters inside a code. The C1 set (U+0080 to U+009F) passes both.
+    The R8 suite inserts U+0001, U+007F and U+0085 on a real Postgres."""
+    code = f"X{chr(point)}1"
+    assert is_code(code) is (_CHECK_CONTROL.search(code) is None), hex(point)
+    assert "[\\x01-\\x1f\\x7f]" in _body()
+
+
 def test_a_repeated_code_is_refused() -> None:
     with pytest.raises(CodeListError, match="Row 3: the code is in an earlier row too"):
         check_rows([("X-1", "a"), ("X-2", "b"), ("X-1", "c")])
@@ -183,7 +198,9 @@ def test_the_migration_is_tenant_scoped_and_expand_only() -> None:
             "        REFERENCES studio_code_lists (organization_id, id) ON DELETE CASCADE") in body
     assert "UNIQUE (organization_id, system)" in body
     assert "PRIMARY KEY (organization_id, list_id, code)" in body
-    assert "gin_trgm_ops" in body and "USING gin (lower(display) gin_trgm_ops)" in body
+    # No trigram index: the app role could never use it (the row says why).
+    assert "gin" not in body.lower().split() and "trgm" not in body.lower()
+    assert "code !~ '[\\x01-\\x1f\\x7f]'" in body and "[[:cntrl:]]" not in body
     assert 'code_key         TEXT COLLATE "C" NOT NULL' in body
     assert "CHECK (code_key = lower(code))" in body
     assert "ON studio_codes (organization_id, list_id, code_key)" in body

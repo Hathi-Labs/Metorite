@@ -13,8 +13,7 @@
 --       {system, code}. A member of the org imports a list of codes from a
 --       file, and a search finds a code by its prefix or by a part of its
 --       display text. C23b-2 adds the maps of a code (`studio_code_maps`).
--- Depends on: 130_org_access_control.sql (organization) and
---             170_projects_search_trgm.sql (the extension pg_trgm).
+-- Depends on: 130_org_access_control.sql (organization).
 --
 -- NO DATA OF A CODE SYSTEM SHIPS. This file creates empty tables. An admin
 -- imports a file that the org is licensed to hold.
@@ -22,8 +21,11 @@
 -- The checks follow C23a (acb_common/studio_fields.py):
 --   * `system` is 1 to 32 characters from A-Z a-z 0-9 . _ - (_CODE_SYSTEM_RE).
 --   * `code` is 1 to 64 characters, with no control character and no space
---     at either end (MAX_CODED_CHARS). The store checks the exact rule first,
---     and the CHECK is the last wall.
+--     at either end (MAX_CODED_CHARS). A control character is U+0001 to
+--     U+001F or U+007F, the set of `is_code`. The CHECK names that set by
+--     code point, because [[:cntrl:]] follows the locale and can also match
+--     the C1 set (U+0080 to U+009F), which `is_code` takes. The store checks
+--     the exact rule first, and the CHECK is the last wall.
 --   * `code_count` is at most 200000 (code_lists_store.MAX_CODES).
 --
 -- The indexes, and row level security (docs/rls_and_indexes.md):
@@ -36,11 +38,12 @@
 --     `code_key >= p AND code_key < p || U+10FFFF` uses
 --     `studio_codes_prefix_idx` as the app role, and the index gives the
 --     order of the answer too.
---   * `studio_codes_display_trgm` is a GIN index with gin_trgm_ops on
---     lower(display). A LIKE '%abc%' uses it for a role that bypasses RLS.
---     The app role does not get it, because LIKE is not leakproof. For the
---     app role, the display search reads the rows of one list. The R8 suite
---     measures that read on 50,000 codes.
+--   * No index serves the display search. It is a substring match
+--     (LIKE '%abc%') over the rows of one list. LIKE is not leakproof, so
+--     a trigram index would never serve the app role, and the R8 suite
+--     measures the scan on 50,000 codes well under the bound of 300 ms. A
+--     later slice can add a trigram index, expand only, if a role that
+--     bypasses RLS needs one.
 --
 -- Expand only (R6): two new tables and their indexes. No rename, no drop, and
 -- no change of an old object. Idempotent: CREATE TABLE IF NOT EXISTS,
@@ -106,7 +109,7 @@ CREATE TABLE IF NOT EXISTS studio_codes (
         REFERENCES studio_code_lists (organization_id, id) ON DELETE CASCADE,
     CONSTRAINT studio_codes_code CHECK (
         char_length(code) BETWEEN 1 AND 64
-        AND code !~ '[[:cntrl:]]'
+        AND code !~ '[\x01-\x1f\x7f]'
         AND code = btrim(code)),
     CONSTRAINT studio_codes_code_key CHECK (code_key = lower(code)),
     CONSTRAINT studio_codes_display CHECK (char_length(display) BETWEEN 1 AND 500)
@@ -115,9 +118,6 @@ CREATE TABLE IF NOT EXISTS studio_codes (
 -- The prefix search of a code, on the stored key in the "C" collation.
 CREATE INDEX IF NOT EXISTS studio_codes_prefix_idx
     ON studio_codes (organization_id, list_id, code_key);
--- The search on a part of the display text.
-CREATE INDEX IF NOT EXISTS studio_codes_display_trgm
-    ON studio_codes USING gin (lower(display) gin_trgm_ops);
 
 DO $rls$
 BEGIN

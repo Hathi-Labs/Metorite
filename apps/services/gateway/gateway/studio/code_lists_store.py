@@ -30,10 +30,10 @@ index under FORCE RLS), then the codes whose display text holds the query.
 The LIKE wildcards of the query are escaped. Each answer carries the
 ``licence_note`` of the list.
 
-⚠️ **The trigram index does not serve the app role.** LIKE is not leakproof,
-so under FORCE RLS the display search reads the rows of one list and tests
-each one (``docs/rls_and_indexes.md``). The R8 suite measures it on 50,000
-codes. A role that bypasses RLS gets ``studio_codes_display_trgm``.
+⚠️ **The display search is a substring match with no index.** LIKE is not
+leakproof, so under FORCE RLS no index could serve it as the app role
+(``docs/rls_and_indexes.md``). It reads the rows of one list and tests each
+one. The R8 suite measures it on 50,000 codes.
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ _INSERT_CODES_SQL = (
 #: role gets ``studio_codes_prefix_idx`` under FORCE RLS
 #: (docs/rls_and_indexes.md). U+10FFFF is the last code point.
 _IN_PREFIX = "(code_key >= lower(:p) AND code_key < lower(:p) || chr(1114111))"
-#: The LIKE pattern of a search inside the display text. ``:q`` is escaped.
+#: The LIKE pattern of the substring match on the display text. ``:q`` is escaped.
 _INSIDE = "'%' || lower(:q) || '%'"
 _STARTS = "lower(:q) || '%'"
 
