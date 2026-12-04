@@ -774,7 +774,7 @@ LBB-2, the claim gate, dark (task 4041, both flags empty, no flip); LBB-4
 (task 4042); LBB-3a (task 4043); LBB-1a (task 4044); LBB-6a (task 4045). LBB-2b (task 4056)
 merged as 021ea5cd55, live at the next release. LBB-5a (task 4046)
 merged as 07960d5b5d, and the premerge default is unchanged. LBB-2c (task 4064) is built
-(§7b.10). IDLE-1 to IDLE-5 (§7b.11) are built and dark, and IDLE-6 is open. LBB-3b (task 4410) is built, and `on` stays off. Not built: LBB-1b, LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
+(§7b.10). IDLE-1 to IDLE-5 (§7b.11) are built and dark, and IDLE-6 is open. LBB-3b (task 4410) is built, and `on` stays off. LBB-1b is built, and `on` stays off. Not built: LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
 Spec task: 4040 (LBB-0). Part A, the backlog itself, is task 4019 (lane-land)
 and task 4039 (pc-land-core). `ci_velocity.md` points here.
 
@@ -1566,14 +1566,16 @@ uv run ruff check scripts/home_server/live_check.py tests/unit/test_live_check.p
 **LBB-1b, the rules of mode `on`.**
 - `live_check.py --mode` prints `off`, `dry` or `on`. It reads the variable,
   else the env file of the unit. It does no other work.
-- In `on`, a merge older than 72 hours stays in the report while its last line
-  is not `LIVE`. It then gets one `LIVE` line and leaves. `dry` does not do
-  this, and neither mode adds an old merge that the report never held.
-- The merger closes a task only when each of its merges in the newest run is
-  `LIVE`. `WAITING` and `UNKNOWN` move nothing.
+- `live_check.py --live <sha>...` reads `/version` once and prints
+  `LIVE`, `NOT_LIVE` or `UNKNOWN` for each full SHA. Only `LIVE` is a proof.
+- In `on`, step f records each merge of a task in `~/lanes/live-wait.tsv`.
+  Step f2 closes the task only when every recorded merge is `LIVE`. The file
+  has no time window, so a late release loses nothing.
+- A revert deletes the line of the merge that it takes out.
+- The report of `on` equals the report of `dry`.
 
 **Done when (LBB-1b):** `tests/unit/test_live_check.py` holds the mode reader,
-the kept merge, and the mode words of `lane-merge.md` steps f and f2. The
+`--live`, and the mode words of `lane-merge.md` steps f and f2. The
 agent that follows those steps is advisory: no test runs it.
 
 **Rollout (not in the build).** Install and enable the units, and set

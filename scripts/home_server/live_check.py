@@ -10,10 +10,10 @@ It appends one line for each merge to ``<lanes>/live-check.tsv``.
 **What it never does.** It writes only that report file, its own clone, and
 one stderr line. It sends no credential. It does not touch the board.
 
-**Modes (LBB-1b).** ``off`` (the default) does nothing. ``dry`` writes the
-report. ``on`` writes the same report, and it keeps a merge that was not LIVE
-in the report after the 72 hours, until one LIVE line. The merger lane reads
-``--mode`` and moves the board itself (``lanes/lane-merge.md``).
+**Modes (LBB-1b).** ``off`` (the default) does nothing. ``dry`` and ``on``
+write the same report. In ``on``, the merger lane also moves the board
+(``lanes/lane-merge.md``). It calls ``--mode``, and ``--live <sha>...``,
+which reads ``/version`` once and prints the state of each named commit.
 
 **The deployed SHA** is ``applied_sha`` of ``GET <url>/version``. The field
 ``sha`` names the gateway checkout, so a failed web build could read LIVE.
@@ -54,36 +54,26 @@ def _git(src: Path, *args: str) -> subprocess.CompletedProcess:
 MODES = ("off", "dry", "on")
 
 
-def raw_mode() -> str:
-    """LIVE_CHECK_MODE from the environment, else from the env file of the unit.
+def setting(key: str) -> str:
+    """*key* from the environment, else from the env file of the unit.
 
-    The timer gets the variable from systemd. The merger lane has no such
-    variable, so ``--mode`` reads the same file as the unit.
+    The timer gets its variables from systemd. The merger lane has none of
+    them, so ``--mode`` and ``--live`` read the same file as the unit.
     """
-    value = _env("LIVE_CHECK_MODE")
-    if not value:
-        path = Path(_env("LIVE_CHECK_ENV_FILE",
-                         str(Path.home() / ".config" / "metorite" / "live-check.env")))
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            text = ""
-        for line in text.splitlines():
-            key, sep, rest = line.strip().partition("=")
-            if sep and key == "LIVE_CHECK_MODE":
-                value = rest.strip().strip("\"'")
-    return value.lower() or "off"
-
-
-def last_states(report: Path) -> dict[tuple[str, str], str]:
-    """The newest state of each (pr, sha) of the report file."""
-    states: dict[tuple[str, str], str] = {}
-    if report.is_file():
-        for line in report.read_text(encoding="utf-8", errors="replace").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 5 and parts[1] != "-":
-                states[(parts[1], parts[2])] = parts[4]
-    return states
+    value = _env(key)
+    if value:
+        return value
+    path = Path(_env("LIVE_CHECK_ENV_FILE",
+                     str(Path.home() / ".config" / "metorite" / "live-check.env")))
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        name, sep, rest = line.partition("=")
+        if sep and name.strip() == key:
+            value = rest.strip().strip("\"'").strip()
+    return value
 
 
 def slots_between(start: int, now: int) -> int:
@@ -196,16 +186,13 @@ def run() -> int:
         merges = read_merges(lanes)
         have_clone = ensure_clone(src, [applied, *(s for _, s in merges)])
         deployed = resolve(src, applied) if have_clone else None
-        # ``on`` only: the merger closes a task from a LIVE line, so a merge
-        # that still waits must not age out of the report.
-        before = last_states(report) if mode == "on" else {}
         for (pr, sha), task in merges.items():
             full = resolve(src, sha) if have_clone else None
             when = commit_time(src, full) if full else None
             if when is None:
                 emit(pr, sha, task, "UNKNOWN", applied)
                 continue
-            if now - when > WINDOW_S and before.get((pr, sha), "LIVE") == "LIVE":
+            if now - when > WINDOW_S:
                 continue
             if deployed is None:
                 state = "UNKNOWN"
@@ -224,13 +211,39 @@ def run() -> int:
     return 0
 
 
+def live_states(shas: list[str]) -> int:
+    """Print ``<sha> LIVE|NOT_LIVE|UNKNOWN <deployed>`` for each named commit.
+
+    It writes no report line. Only ``LIVE`` is a proof: a failed read, an
+    unknown commit and a short or odd name all give ``UNKNOWN``.
+    """
+    url = setting("LIVE_CHECK_GATEWAY_URL")
+    if url:
+        os.environ["LIVE_CHECK_GATEWAY_URL"] = url
+    lanes = Path(_env("LIVE_CHECK_LANES", str(Path.home() / "lanes")))
+    src = Path(_env("LIVE_CHECK_SRC", str(lanes / "live-check-src")))
+    applied = read_version()
+    have = applied is not None and ensure_clone(src, [applied, *shas])
+    deployed = resolve(src, applied) if have else None
+    for sha in shas:
+        full = resolve(src, sha) if deployed and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+        state = "UNKNOWN"
+        if full:
+            anc = _git(src, "merge-base", "--is-ancestor", full, deployed).returncode
+            state = {0: "LIVE", 1: "NOT_LIVE"}.get(anc, "UNKNOWN")
+        print(f"{sha} {state} {deployed or '-'}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--mode"]:  # a read only: no log, no network, no write
-        mode = raw_mode()
+        mode = setting("LIVE_CHECK_MODE").lower()
         print(mode if mode in MODES else "off")
         return 0
+    if len(argv) > 1 and argv[0] == "--live":
+        return live_states(argv[1:])
     if argv:
-        print("usage: live_check.py [--mode]", file=sys.stderr)
+        print("usage: live_check.py [--mode | --live <sha>...]", file=sys.stderr)
         return 2
     return run()
 

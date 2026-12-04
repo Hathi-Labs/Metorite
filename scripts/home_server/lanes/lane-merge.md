@@ -184,23 +184,30 @@ f. **Close it.** Move the task to Done with `set_task_status`, using the
    without `wt-`. The bot appends `DONE <pull request> <sha>` to its log.
    After a manual merge, append nothing.
    - **First read the mode (LBB-1b):**
-     `python3 ~/.local/lib/metorite/live_check.py --mode`. When the file is
-     missing, or it prints `off` or `dry`, do step f as written.
+     `python3 ~/.local/lib/metorite/live_check.py --mode`. Unless it prints
+     exactly `on`, do step f as written. A missing file, no output, `off` and
+     `dry` all mean that.
    - **When it prints `on`**, do not set Done at the merge. Comment
      `merged, not live: <merge sha>` with the pull request URL, and leave the
-     status. Do the other parts of step f. Step f2 closes the task.
+     status. Append `<task id><TAB><pull request><TAB><merge sha>` to
+     `~/lanes/live-wait.tsv`, with the full 40-character SHA. Do this for a
+     merge by hand too. Do the other parts of step f. Step f2 closes the task.
 f2. **Close what is live (only when the mode is `on`).** After each release
-   slot, read the newest run of `~/lanes/live-check.tsv`. Those are the lines
-   with the time of its last line. The columns are time, pull request, merge
-   SHA, task, state and deployed SHA. A task of `-` comes from the pull
-   request body.
-   - Move a task to Done only when each of its lines in that run is `LIVE`,
-     and it has no open pull request. Comment the deployed SHA.
-   - Never close the culprit of a revert (`~/lanes/auto-revert.log`).
-   - A `STUCK` line of a task that is Done: move the task back to a status of
-     the category `in_progress`, and comment the merge SHA.
-   - A `WAITING` or `UNKNOWN` line moves nothing.
-g. **Watch `main`.** Every 3 merges, or every 30 minutes, read
+   slot, and when you start, take each task of `~/lanes/live-wait.tsv`.
+   - Run `python3 ~/.local/lib/metorite/live_check.py --live <sha>...` with
+     every SHA that the file holds for that task.
+   - Move the task to Done only when every line says `LIVE`, and `get_task`
+     shows no pull request of it that is open or merged and not in the file.
+     Add a missing merged one to the file and check again. Comment the
+     deployed SHA, then delete the lines of the task.
+   - `NOT_LIVE` or `UNKNOWN` moves nothing. Keep the lines.
+   - A `STUCK` line in `~/lanes/live-check.tsv` for a task that is Done: move
+     the task back to a status of the category `in_progress`, comment the
+     merge SHA, and append its line to the file.
+g. **Watch `main`.** In the mode `on` of step f, a revert of a merge (by the
+   pass or by hand) also deletes the line of that merge in
+   `~/lanes/live-wait.tsv`. The fix adds its own line at its merge.
+   Every 3 merges, or every 30 minutes, read
    `gh run list --branch main --limit 10`. When a required job of a `main` run
    is red, find the merged pull request that caused it. Comment on that task.
    - Read the mode first: `bash scripts/home_server/auto_revert_mode.sh`.
