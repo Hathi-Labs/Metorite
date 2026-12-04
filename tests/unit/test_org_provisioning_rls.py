@@ -132,6 +132,9 @@ def forced_rls(db):
             f"DO $$ BEGIN IF NOT EXISTS ("
             f"  SELECT 1 FROM pg_roles WHERE rolname = '{_APP_ROLE}') THEN"
             f"  CREATE ROLE {_APP_ROLE} NOLOGIN; END IF; END $$;"))
+        # SET ROLE and DROP OWNED BY need a membership when the login is not a
+        # superuser (Cloud SQL). CREATE ROLE gives none there, so grant it.
+        c.execute(text(f"GRANT {_APP_ROLE} TO CURRENT_USER"))
         c.execute(text(
             f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text(

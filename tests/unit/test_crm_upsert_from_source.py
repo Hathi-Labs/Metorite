@@ -118,6 +118,9 @@ def test_two_orgs_each_hold_ext_id_123_and_read_only_their_own(eng, two_orgs):
     with eng.begin() as conn:
         conn.execute(text(f"DROP ROLE IF EXISTS {ROLE}"))
         conn.execute(text(f"CREATE ROLE {ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS"))
+        # SET ROLE needs a membership when the login is not a superuser (Cloud
+        # SQL). CREATE ROLE gives none there, so grant it to ourselves.
+        conn.execute(text(f"GRANT {ROLE} TO CURRENT_USER"))
         conn.execute(text(f"GRANT SELECT ON crm_companies TO {ROLE}"))
         try:
             for org, name in ((a, "Alpha"), (b, "Beta")):
