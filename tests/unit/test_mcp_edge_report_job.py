@@ -152,6 +152,7 @@ class TestTheToolRecord:
         assert tools.SWITCH_ACCOUNT_DETAIL == gw.SWITCH_ACCOUNT_REFUSED
         assert tools.SWITCH_STATE_DETAIL == gw.SWITCH_STATE_REFUSED
         assert tools.SWITCH_NAME_DETAIL == gw.SWITCH_NAME_REFUSED
+        assert tools.SWITCH_LINK_DETAIL == gw.SWITCH_LINK_REFUSED
         assert tools.SWITCH_KIND_DETAIL == gw.SWITCH_KIND_REFUSED
         assert tools.REPORT_JOB.input_schema["properties"]["name"][
             "maxLength"] == gw.AGENT_LABEL_MAX
@@ -279,6 +280,7 @@ class TestTheCall:
         (422, tools.SWITCH_ACCOUNT_DETAIL, tools.TEXT_SWITCH_ACCOUNT),
         (422, tools.SWITCH_STATE_DETAIL, tools.TEXT_SWITCH_STATE),
         (422, tools.SWITCH_NAME_DETAIL, tools.TEXT_SWITCH_NAME),
+        (422, tools.SWITCH_LINK_DETAIL, tools.TEXT_SWITCH_LINK),
         (422, tools.SWITCH_KIND_DETAIL, tools.TEXT_SWITCH_KIND),
         (403, "SECRET", "This member cannot change that."),
         (429, "SECRET", "Too many changes. Wait a few minutes."),

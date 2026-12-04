@@ -415,6 +415,17 @@ class TestTheRecord:
         assert extra.status_code == 422 and column.status_code == 422
         assert _jobs(w, parent) == []
 
+    async def test_a_link_on_a_switch_is_422(self, w):
+        session = _in_session(w.alice, _key())
+        async with _session(w.p) as call:
+            parent = await _claim(call, w, session)
+            linked = await _report(
+                call, session, parent, "sw-4", "passed",
+                link="https://hub.example/accounts/bob@example.com", **_record())
+        assert linked.status_code == 422
+        assert linked.json()["detail"] == "An account switch takes no link."
+        assert _jobs(w, parent) == []
+
 
 @_DB_GATE
 class TestTheMachineRead:
@@ -504,7 +515,8 @@ class TestHermetic:
         # Each refusal has its own text.
         texts = (agent_runs.SWITCH_FIELDS_REFUSED, agent_runs.SWITCH_BOX_REFUSED,
                  agent_runs.SWITCH_ACCOUNT_REFUSED, agent_runs.SWITCH_STATE_REFUSED,
-                 agent_runs.SWITCH_NAME_REFUSED, agent_runs.SWITCH_KIND_REFUSED)
+                 agent_runs.SWITCH_NAME_REFUSED, agent_runs.SWITCH_KIND_REFUSED,
+                 agent_runs.SWITCH_LINK_REFUSED)
         assert len(set(texts)) == len(texts)
         # An unknown field is a 422 of the model (extra=forbid).
         for extra in ({"token": "x"}, {"switch_box": "box-1"}, {"account": FROM}):

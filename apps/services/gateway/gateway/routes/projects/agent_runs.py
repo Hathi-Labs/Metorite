@@ -4661,6 +4661,8 @@ SWITCH_ACCOUNT_REFUSED = (
     "from_account and to_account must be masked names, such as a***@example.com.")
 SWITCH_STATE_REFUSED = "state passed needs test passed."
 SWITCH_NAME_REFUSED = "The name of an account switch must not hold @."
+#: A link path is free text, so a switch job takes no link (F7).
+SWITCH_LINK_REFUSED = "An account switch takes no link."
 SWITCH_KIND_REFUSED = (
     "That job_id is a job of another kind. Report a switch under its own job_id.")
 
@@ -4886,7 +4888,8 @@ async def report_job(
     FLEET-9: a final report of an ``account_switch`` job may carry the switch
     record (:func:`switch_record`) under the same rules. The name of a switch
     job holds no ``@`` (422 :data:`SWITCH_NAME_REFUSED`), so no address
-    reaches the row through the name. A switch writes one child row and
+    reaches the row through the name. A switch job takes no link (422
+    :data:`SWITCH_LINK_REFUSED`). A switch writes one child row and
     nothing else: no gate, holder rule or slot reads it."""
     if not _child_writes_on(user):
         raise HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
@@ -4903,6 +4906,8 @@ async def report_job(
         raise HTTPException(status_code=422, detail="name names the job.")
     if payload.kind == SWITCH_KIND and "@" in payload.name:
         raise HTTPException(status_code=422, detail=SWITCH_NAME_REFUSED)
+    if payload.kind == SWITCH_KIND and payload.link:
+        raise HTTPException(status_code=422, detail=SWITCH_LINK_REFUSED)
     link = clean_job_link(payload.link)
     review = review_record(payload)
     switch = switch_record(payload)
@@ -4921,6 +4926,8 @@ async def report_job(
                 raise HTTPException(status_code=422, detail=REVIEW_KIND_REFUSED)
             if switch is not None and old.job_kind != SWITCH_KIND:
                 raise HTTPException(status_code=422, detail=SWITCH_KIND_REFUSED)
+            if link is not None and old.job_kind == SWITCH_KIND:
+                raise HTTPException(status_code=422, detail=SWITCH_LINK_REFUSED)
             response.status_code = 200
             lower = _lower_statuses(status)
             moved = None

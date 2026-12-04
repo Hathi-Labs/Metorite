@@ -13370,6 +13370,7 @@ SWITCH_ACCOUNT_DETAIL = (
     "from_account and to_account must be masked names, such as a***@example.com.")
 SWITCH_STATE_DETAIL = "state passed needs test passed."
 SWITCH_NAME_DETAIL = "The name of an account switch must not hold @."
+SWITCH_LINK_DETAIL = "An account switch takes no link."
 SWITCH_KIND_DETAIL = (
     "That job_id is a job of another kind. Report a switch under its own job_id.")
 #: The one text of every gateway 404 of the route, as for ``report_subagent``.
@@ -13407,6 +13408,7 @@ TEXT_SWITCH_ACCOUNT = (
     " Never send a full address or a token.")
 TEXT_SWITCH_STATE = "Send state passed only with test passed."
 TEXT_SWITCH_NAME = "Send a name with no @ for an account switch."
+TEXT_SWITCH_LINK = "Send no link for an account switch."
 TEXT_SWITCH_KIND = (
     "That job_id is a job of another kind. Send a new job_id for each account"
     " switch.")
@@ -13424,6 +13426,7 @@ _JOB_DETAILS: Mapping[tuple[int, str], str] = {
     (422, SWITCH_ACCOUNT_DETAIL): TEXT_SWITCH_ACCOUNT,
     (422, SWITCH_STATE_DETAIL): TEXT_SWITCH_STATE,
     (422, SWITCH_NAME_DETAIL): TEXT_SWITCH_NAME,
+    (422, SWITCH_LINK_DETAIL): TEXT_SWITCH_LINK,
     (422, SWITCH_KIND_DETAIL): TEXT_SWITCH_KIND,
 }
 
@@ -13573,7 +13576,8 @@ REPORT_JOB = Tool(
         " forward. For a review verdict, send verdict, round and pr with the"
         " final state, under a new job_id for each verdict: an ended job never"
         " changes. For an account switch, send box, to_account, test and"
-        " optional from_account with the final state. Send masked names only."
+        " optional from_account with the final state. Send masked names only"
+        " and no link."
         " The run must be of this connection, and it must hold its"
         " task for the first report. A run holds at most 20 open jobs. A job"
         " holds no task and no claim, and no merge gate reads it. It works"
