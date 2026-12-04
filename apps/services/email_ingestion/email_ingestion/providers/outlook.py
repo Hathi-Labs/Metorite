@@ -19,9 +19,12 @@ from collections import OrderedDict, deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from email import message_from_bytes
+from email.message import Message
 from typing import Any
 
 import httpx
+from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
 
 from .app_credentials import MICROSOFT_OAUTH_BASE, OAuthApp, token_fields
 from .base import (
@@ -37,6 +40,7 @@ from .base import (
     InlineRead,
     ProviderAttachmentFailed,
     ProviderMailTooLarge,
+    ProviderRateLimited,
     ProviderSignInUnchecked,
     RefreshingBearer,
     SyncResult,
@@ -145,6 +149,55 @@ _WELL_KNOWN_PATHS: dict[str, str] = {
     "junk": "junkemail",
     "junkemail": "junkemail",
 }
+
+
+#: The Graph types of a mail that holds a meeting invite or a cancel (CE-16c).
+#: ``eventMessageResponse`` is the answer of a guest, so it is not here. Graph
+#: sends the type of a derived message with every ``$select``.
+_INVITE_TYPES = frozenset({
+    "#microsoft.graph.eventMessage", "#microsoft.graph.eventMessageRequest",
+})
+#: The most bytes of one raw mail that the invite read takes. A meeting mail
+#: with a large file is over it, and it makes no invite.
+INVITE_MIME_MAX = 2 * 1024 * 1024
+#: The most MIME parts that the invite read looks at.
+_INVITE_PARTS_MAX = 100
+
+
+def _calendar_text(raw: bytes) -> str | None:
+    """The calendar part of the raw mail *raw*, or None (CE-16c).
+
+    A ``text/calendar`` part comes first, then an ``application/ics`` part or a
+    ``*.ics`` file. The walk never opens an attached mail, because its invite
+    belongs to that mail. A stranger writes *raw*, so the count of parts and
+    the size of the part are bound."""
+    try:
+        todo: deque[Message] = deque([message_from_bytes(raw)])
+        parts: list[Message] = []
+        for _ in range(_INVITE_PARTS_MAX):
+            if not todo:
+                break
+            part = todo.popleft()
+            if part.get_content_maintype() == "message":
+                continue
+            if part.is_multipart():
+                todo.extend(part.get_payload())  # type: ignore[arg-type]
+            else:
+                parts.append(part)
+        found = next((p for p in parts if p.get_content_type() == "text/calendar"), None)
+        found = found or next(
+            (p for p in parts if p.get_content_type() == "application/ics"
+             or str(p.get_filename() or "").lower().endswith(".ics")), None)
+        data = found.get_payload(decode=True) if found is not None else None
+        if not isinstance(data, bytes) or not data or len(data) > INVITE_SIZE_MAX:
+            return None
+        charset = found.get_content_charset() or "utf-8"
+        try:
+            return data.decode(charset, "replace")
+        except (LookupError, ValueError):  # a charset that Python does not know
+            return data.decode("utf-8", "replace")
+    except (RecursionError, ValueError, TypeError, LookupError):
+        return None  # a mail that does not parse holds no invite
 
 
 def _folder_path(folder: str) -> str:
@@ -2611,6 +2664,32 @@ class OutlookProvider(BaseEmailProvider):
         import base64
         return base64.b64decode(data.get("contentBytes", ""))
 
+    async def get_calendar_text(self, provider_message_id: str) -> str | None:
+        """The text of the calendar part of one mail (CE-16c). One read of the
+        raw mail (``$value``). None means that there is no invite to read: no
+        calendar part, a mail over ``INVITE_MIME_MAX`` or a part over the size
+        bound of the parser. A rate limit raises ``ProviderRateLimited``, and
+        each other failure raises, so the caller tries again.
+
+        ⚠️ A 404 raises too. A move changes the id of an Outlook mail, so a 404
+        does not say that the mail is gone. The next sweep gives the row its
+        new id (``persist.upsert_message``), and the mark must still be there.
+
+        ⚠️ A stranger writes this mail, so the read stops at the bound."""
+        client = await self._get_client()
+        raw = bytearray()
+        async with client.stream(
+            "GET", f"/me/messages/{provider_message_id}/$value",
+        ) as resp:
+            if resp.status_code == 429:
+                raise ProviderRateLimited("Graph refused the read for a rate limit")
+            resp.raise_for_status()
+            async for chunk in resp.aiter_bytes():
+                raw += chunk
+                if len(raw) > INVITE_MIME_MAX:
+                    return None
+        return _calendar_text(bytes(raw))
+
     async def get_inline_images(
         self, provider_message_id: str, *, max_count: int, max_bytes: int,
         max_total: int,
@@ -2814,6 +2893,7 @@ class OutlookProvider(BaseEmailProvider):
             unsubscribe_link=unsubscribe_link,
             received_at=self._parse_received_datetime(raw.get("receivedDateTime")),
             raw=raw,
+            has_invite_part=raw.get("@odata.type") in _INVITE_TYPES,
         )
 
 

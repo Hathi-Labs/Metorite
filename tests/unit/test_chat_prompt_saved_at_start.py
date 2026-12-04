@@ -732,8 +732,9 @@ def test_a_run_the_cap_refuses_saves_no_prompt_and_mints_no_row(
 # * the clamp in ``prompt_to_save`` removed: the fast-clock cases go red;
 # * the mint stamped at the server clock alone, not after the prompt: the
 #   same-millisecond case goes red, because the ids then decide;
-# * the clamp of a browser save removed: the second-turn case and the
-#   browser-save-first case go red.
+# * the clamp of a browser save removed: no case here goes red. Its fence is
+#   ``test_rooms.py::test_the_reply_sorts_after_its_prompt_when_the_browser_clock_is_fast``;
+# * one stamp for every row that is ahead: the tie case goes red.
 
 def _now_ms() -> int:
     import time
@@ -772,6 +773,24 @@ def test_prompt_to_save_never_stamps_after_the_server_clock(monkeypatch):
     ok = dict(thread_id="t1", message_id="u1", text="Hi", actor=_ALICE, room=room)
     assert prompt_to_save(**ok, timestamp=now + 60_000).timestamp_ms == now
     assert prompt_to_save(**ok, timestamp=now - 5_000).timestamp_ms == now - 5_000
+
+
+def test_rows_that_are_ahead_in_one_save_keep_their_order():
+    """Task 4207. Two new rows of one body must not tie on the cap."""
+    from gateway.routes.chat import MessageRecord, _bounded_by_server_clock
+
+    now = 1_795_816_137_000
+
+    def _row(mid: str, ts: int) -> MessageRecord:
+        return MessageRecord(id=mid, role="user", content=mid, timestamp=ts)
+
+    out = _bounded_by_server_clock(
+        [_row("old", now - 5), _row("z", now + 100), _row("a", now + 200),
+         _row("b", now + 200)],
+        now_ms=now,
+    )
+    assert [m.id for m in out] == ["old", "z", "a", "b"]
+    assert [m.timestamp for m in out] == [now - 5, now - 2, now - 1, now]
 
 
 @_DB_GATE

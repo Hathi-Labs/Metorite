@@ -143,6 +143,7 @@ import { PHONE_MAX_WIDTH, composerCap, composerHeight, offerExpand } from "@/lib
 import { PROJECTS_AGENT } from "@/lib/projectsAgent";
 import { saveConversationOnUnmount } from "@/lib/chatMemorySave";
 import MessageBubble from "@/components/MessageBubble";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import PushPromptSheet from "@/components/PushPromptSheet";
 import ChatMoreMenu from "@/components/ChatMoreMenu";
 import ChatSendButton from "@/components/ChatSendButton";
@@ -2904,8 +2905,8 @@ export default function AgentChat({
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
 
   return (
-    <div className="flex h-full bg-background glass:bg-card">
-    <div className="flex flex-col h-full flex-1 min-w-0 bg-background glass:bg-card">
+    <div className="flex h-full bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
+    <div className="flex flex-col h-full flex-1 min-w-0 bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
       {/* Agent header — VS Code-style minimal bar (hidden in compact embeds,
           where the host provides its own toolbar, and on a phone with the
           chat-first flag on, where the "…" control carries the status). */}
@@ -3006,7 +3007,7 @@ export default function AgentChat({
             </div>
           )}
           {!loadingHistory && messages.length === 0 && (
-            <div className={`flex flex-col items-center justify-center gap-3 text-center ${emptyHero ? "pb-2" : "min-h-[50vh]"}`}>
+            <div className={`flex flex-col items-center justify-center gap-3 text-center ${emptyHero ? "pb-2" : "min-h-[50vh]"}`} {...(DESIGN_REFRESH ? { "data-chat-empty": "" } : {})}>
               <AgentAvatar
                 libraryId={agentAvatars[currentAgentName]}
                 size={48}
@@ -3017,7 +3018,7 @@ export default function AgentChat({
                   </div>
                 }
               />
-              <div className="text-muted-foreground text-sm font-medium glass:text-headline glass:font-semibold">
+              <div className="text-muted-foreground text-sm font-medium glass:text-headline glass:font-semibold" {...(DESIGN_REFRESH ? { "data-chat-greeting": "" } : {})}>
                 Chat with <span className="text-foreground">{currentAgentLabel}</span>
               </div>
               {agentDescription && currentAgentName === agentName && (
