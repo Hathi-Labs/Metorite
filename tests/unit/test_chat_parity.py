@@ -615,6 +615,8 @@ MEMBER_ONLY_ROWS = {
 def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation: drop ``member-only`` from EXEMPT_KINDS -> the two rows fail by name."""
     assert "member-only" in cp.EXEMPT_KINDS
+    # A policy word fits many writes, so the owner's two rows are the only ones.
+    assert {k for k, v in cp.EXEMPT.items() if v[0] == "member-only"} == set(MEMBER_ONLY_ROWS)
     for key, app in MEMBER_ONLY_ROWS.items():
         assert cp.EXEMPT[key][0] == "member-only" and key not in cp.DEBT, key
         assert key not in cp.COVERED, key
