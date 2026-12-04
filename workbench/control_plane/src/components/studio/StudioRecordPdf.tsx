@@ -89,10 +89,14 @@ export default function StudioRecordPdf({ model, door, selected, fileHref }: Stu
     body = (
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <Icon name="FileText" className="text-muted-foreground" />
-          <span className="min-w-0 flex-1 break-words text-sm text-foreground" data-record-pdf-file>
-            {view.fileWords ?? NO_PDF_SENTENCE}
-          </span>
+          {/* On a phone the name takes the whole first line, and the buttons wrap below it. From `sm`
+              up, the name shares the line. `break-words` breaks only a name that has no break. */}
+          <div className="flex min-w-0 basis-full items-center gap-2 sm:basis-0 sm:flex-1">
+            <Icon name="FileText" className="shrink-0 text-muted-foreground" />
+            <span className="min-w-0 break-words text-sm text-foreground" data-record-pdf-file>
+              {view.fileWords ?? NO_PDF_SENTENCE}
+            </span>
+          </div>
           {href ? (
             <Button variant="secondary" size="sm" icon="ExternalLink" href={href} target="_blank" rel="noopener noreferrer"
               data-record-pdf-open>{OPEN_LABEL}</Button>
