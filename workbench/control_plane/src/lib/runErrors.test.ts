@@ -55,6 +55,17 @@ describe("the code maps to the product's words", () => {
     expect(RUN_ERROR_WORDS.credits.body).toContain("Your organization is out of AI credits");
   });
 
+  // STU-J3b-2b. Mutation: set `retry: true` on `credit_cap`, and this fails.
+  it("credit_cap says the cap was reached, and offers no retry", () => {
+    expect(RUN_ERROR_WORDS.credit_cap.title).toBe("Credit cap reached");
+    expect(RUN_ERROR_WORDS.credit_cap.body).toBe(
+      "This build used its 500 credits, so Metorite stopped. Your draft is saved. " +
+        "An admin can see the spend in Settings, Billing.",
+    );
+    expect(RUN_ERROR_WORDS.credit_cap.retry).toBe(false);
+    expect(RUN_ERROR_WORDS.permission.title).toBe("Not allowed");
+  });
+
   it.each(Object.keys(RUN_ERROR_WORDS) as RunErrorCode[])("%s draws its own words", (code) => {
     const html = render(view(code));
     expect(html).toContain(RUN_ERROR_WORDS[code].title);
@@ -202,6 +213,7 @@ describe("Retry re-sends the member's last message", () => {
     expect(render(view("connection"))).toContain(">Retry<");
     expect(render(view("credits"))).not.toContain(">Retry<");
     expect(render(view("permission"))).not.toContain(">Retry<");
+    expect(render(view("credit_cap"))).not.toContain(">Retry<");
     expect(render(view("connection"), { retry: false })).not.toContain(">Retry<");
   });
 });
