@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
 import { pauseCode, readCodeSetting, resumeCode, saveCodeWriters } from "./codeRightApi";
-import { STALE, type CodeSetting } from "./codeRightModel";
+import { STALE, STALE_UNKNOWN, type CodeSetting } from "./codeRightModel";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -77,11 +77,35 @@ describe("the code setting client", () => {
     expect(r.words).toContain("Another admin changed the list.");
     expect(r.words).not.toContain("precondition_failed");
   });
-  it("a 412 with no readable current still gives words", async () => {
-    answer(412, { detail: { code: "precondition_failed", current: "x" } });
+  it("a 412 with no readable current reads the setting once more and gives that list", async () => {
+    const now = { ...SETTING, writers: ["z@x.io"] };
+    const f = vi.fn(async (...args: [string, RequestInit?]) =>
+      args[1]?.method === "PUT"
+        ? new Response(JSON.stringify({ detail: { code: "precondition_failed", current: "x" } }), { status: 412 })
+        : new Response(JSON.stringify(now), { status: 200 }));
+    vi.stubGlobal("fetch", f);
     const r = await saveCodeWriters([], SETTING);
-    expect(!r.ok && r.words).toBe(STALE);
-    expect(!r.ok && r.current).toBeUndefined();
+    expect(f.mock.calls).toHaveLength(2);
+    expect(f.mock.calls[1][0]).toBe("/api/studio/settings/code");
+    expect(f.mock.calls[1][1]?.method).toBeUndefined();
+    expect(r).toEqual({ ok: false, status: 412, words: STALE, current: now });
+  });
+  it("a 412 with no current and a re-read that fails never says that the list is current", async () => {
+    for (const reread of [() => new Response("{}", { status: 503 }), () => new Response("not json", { status: 200 })]) {
+      const f = vi.fn(async (...args: [string, RequestInit?]) =>
+        args[1]?.method === "PUT"
+          ? new Response(JSON.stringify({ detail: { code: "precondition_failed", message: "Changed." } }), { status: 412 })
+          : reread());
+      vi.stubGlobal("fetch", f);
+      const r = await saveCodeWriters([], SETTING);
+      expect(f.mock.calls).toHaveLength(2);
+      expect(r).toEqual({ ok: false, status: 412, words: STALE_UNKNOWN });
+    }
+  });
+  it("a 412 with a readable current reads nothing more", async () => {
+    const f = answer(412, { detail: { code: "precondition_failed", current: SETTING } });
+    await saveCodeWriters([], SETTING);
+    expect(f.mock.calls).toHaveLength(1);
   });
   it("a 422 shows the server message and no code", async () => {
     answer(422, { detail: { code: "bad_subject", message: "The code right names a group:<slug> or an email address, never org." } });

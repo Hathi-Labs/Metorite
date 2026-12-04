@@ -10,6 +10,12 @@
  * `Body`). "a 403 and a 404 draw no control" turns red.
  * Mutation (e): set the list before the call ends (an optimistic `setLoad`
  * in `remove` or `add`). "shows the old list until the server answers" turns red.
+ *
+ * Focus: the stub `document` records each `focus()` by element id. Drop the
+ * focus effect, or the focus of one act, and "the focus comes back" turns red.
+ * Touch: drop `TOUCH` from a control and "each control is a touch target" turns
+ * red. Invalid: drop `aria-invalid` or `data-refused` and "draws the words
+ * under the add field" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -33,7 +39,13 @@ vi.mock("react", async (importOriginal) => {
     if (!(at in hooks.slots)) hooks.slots[at] = { current: init };
     return hooks.slots[at];
   };
-  const useEffect = (fn: () => unknown) => { hooks.effects.push(fn); };
+  // As React does: an effect runs again only when one of its deps changed.
+  const useEffect = (fn: () => unknown, deps?: unknown[]) => {
+    const at = hooks.i++;
+    const before = hooks.slots[at] as unknown[] | undefined;
+    hooks.slots[at] = deps;
+    if (!before || !deps || deps.some((d, i) => !Object.is(d, before[i]))) hooks.effects.push(fn);
+  };
   return { ...actual, default: { ...actual, useState, useRef, useEffect }, useState, useRef, useEffect };
 });
 
@@ -102,9 +114,32 @@ describe("the card draws each state", () => {
   it("draws the words under the add field and links them to it", () => {
     const html = view({ fieldError: "That writer is on the list already." });
     expect(html).toContain("That writer is on the list already.");
-    expect(html).toMatch(/aria-invalid="true"/);
+    expect(html).toMatch(/<input[^>]*aria-invalid="true"/);
+    expect(html).toMatch(/<input[^>]*data-refused="true"/);
     expect(html).toMatch(/aria-describedby="code-right-writer-error"/);
     expect(html).toMatch(/id="code-right-writer-error"[^>]*role="alert"|role="alert"[^>]*id="code-right-writer-error"/);
+  });
+  it("a field with no error does not look invalid", () => {
+    const input = view().match(/<input[^>]*>/)?.[0] ?? "";
+    expect(input).not.toContain("aria-invalid");
+    expect(input).not.toContain("aria-describedby");
+    expect(input).not.toContain("data-refused");
+  });
+  it("each control is a touch target on a phone", () => {
+    const ready = view();
+    const error = view({ load: { kind: "error", words: UNREADABLE_READ } });
+    const controls = [...(ready.match(/<(?:button|input)[^>]*>/g) ?? []), ...(error.match(/<button[^>]*>/g) ?? [])];
+    // The switch, two Remove, the field, Add and Try again.
+    expect(controls).toHaveLength(6);
+    for (const c of controls) {
+      expect(c, c).toMatch(/max-sm:min-h-11/);
+      expect(c, c).toMatch(/pointer-coarse:min-h-11/);
+    }
+  });
+  it("draws the ids that the focus goes to", () => {
+    expect(view()).toMatch(/<button[^>]*id="code-right-toggle"/);
+    expect(view()).toMatch(/<input[^>]*id="code-right-writer"/);
+    expect(view({ load: { kind: "error", words: UNREADABLE_READ } })).toMatch(/<button[^>]*id="code-right-retry"/);
   });
   it("draws a failure that is not about the field, and a notice", () => {
     const html = view({ failure: "The server did not answer.", notice: "Saved." });
@@ -183,7 +218,23 @@ async function mount(first: { status: number; body: unknown }): Promise<Props> {
 }
 const writersOf = (p: Props) => (p.load.kind === "ready" ? p.load.setting.writers : null);
 
-beforeEach(stubServer);
+// ── the focus ───────────────────────────────────────────────────────────────
+let focused: string[] = [];
+const FIELD = "code-right-writer";
+const TOGGLE = "code-right-toggle";
+const RETRY = "code-right-retry";
+/** One commit: render, then run the effects whose deps changed. */
+function commit(): Props {
+  const p = render();
+  for (const e of hooks.effects) e();
+  return p;
+}
+
+beforeEach(() => {
+  stubServer();
+  focused = [];
+  vi.stubGlobal("document", { getElementById: (id: string) => ({ focus: () => focused.push(id) }) });
+});
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the card, with its calls", () => {
@@ -328,6 +379,57 @@ describe("the card, with its calls", () => {
     p.onToggle();
     expect(calls[2].url).toBe("/api/studio/settings/code/resume");
   });
+  it("a switch shows no Saved. line, and it clears an older one", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    pending.shift()!.resolve(200, { ...SETTING, writers: ["group:design"], changed: true });
+    await tick();
+    p = render();
+    expect(p.notice).toBe("Saved.");
+    p.onToggle();
+    pending.shift()!.resolve(200, { ...SETTING, paused: true, changed: true });
+    await tick();
+    expect(render().notice).toBeNull();
+  });
+  it("an edit of the field clears the error and the Saved. line", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    pending.shift()!.resolve(200, { ...SETTING, writers: [], changed: true });
+    await tick();
+    p = render();
+    p.onDraft("n");
+    p = render();
+    expect(p.notice).toBeNull();
+    p.onAdd();
+    p = render();
+    expect(p.fieldError).toBeTruthy();
+    p.onDraft("ne");
+    expect(render().fieldError).toBeNull();
+  });
+  it("a 412 with no current shows the list of a new read", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    pending.shift()!.resolve(412, { detail: { code: "precondition_failed" } });
+    await tick();
+    expect(calls).toHaveLength(3);
+    expect(render().busy).toBe(true);
+    pending.shift()!.resolve(200, { ...SETTING, writers: ["zed@x.io"] });
+    await tick();
+    p = render();
+    expect(writersOf(p)).toEqual(["zed@x.io"]);
+    expect(p.failure).toContain("The list below is the current one.");
+  });
+  it("a 412 with no current and a failed read keeps the old list and does not call it current", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    pending.shift()!.resolve(412, { detail: { code: "precondition_failed" } });
+    await tick();
+    pending.shift()!.resolve(503, {});
+    await tick();
+    p = render();
+    expect(writersOf(p)).toEqual(["ada@x.io", "group:design"]);
+    expect(p.failure).toBe("Another admin changed the list. Reload the page to see the current list.");
+  });
   it("a write that changed nothing says so", async () => {
     let p = await mount({ status: 200, body: SETTING });
     p.onToggle();
@@ -335,6 +437,91 @@ describe("the card, with its calls", () => {
     await tick();
     p = render();
     expect(p.notice).toMatch(/Nothing changed/);
+  });
+});
+
+describe("the focus comes back", () => {
+  /** Start one act, check that nothing moves while it runs, then answer it. */
+  async function act(
+    start: (p: Props) => void, status: number, body: unknown, setting: CodeSetting = SETTING, draft = "",
+  ): Promise<Props> {
+    let p = await mount({ status: 200, body: setting });
+    if (draft) { p.onDraft(draft); p = commit(); }
+    focused = [];
+    start(p);
+    commit();
+    expect(focused).toEqual([]);
+    pending.shift()!.resolve(status, body);
+    await tick();
+    return commit();
+  }
+
+  it("the first load moves no focus", async () => {
+    await mount({ status: 200, body: SETTING });
+    commit();
+    expect(focused).toEqual([]);
+  });
+  it("after an add that worked, to the empty field", async () => {
+    const p = await act((x) => x.onAdd(), 200, { ...SETTING, changed: true }, SETTING, "new@x.io");
+    expect(focused).toEqual([FIELD]);
+    expect(p.draft).toBe("");
+  });
+  it("after an add that failed, to the field with its text and error", async () => {
+    const body = { detail: { code: "bad_subject", message: "No." } };
+    const p = await act((x) => x.onAdd(), 422, body, SETTING, "new@x.io");
+    expect(focused).toEqual([FIELD]);
+    expect(p.draft).toBe("new@x.io");
+    expect(p.fieldError).toBe("No.");
+  });
+  it("after a bad writer that never left the page, to the field", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onDraft("nobody");
+    p = commit();
+    p.onAdd();
+    expect(focused).toEqual([FIELD]);
+    expect(calls).toHaveLength(1);
+  });
+  it("after a remove, to the add field", async () => {
+    await act((x) => x.onRemove("ada@x.io"), 200, { ...SETTING, writers: ["group:design"], changed: true });
+    expect(focused).toEqual([FIELD]);
+  });
+  it("after a remove that failed, to the add field", async () => {
+    await act((x) => x.onRemove("ada@x.io"), 503, {});
+    expect(focused).toEqual([FIELD]);
+  });
+  it("after a pause, a resume and a failed pause, to the switch button", async () => {
+    await act((x) => x.onToggle(), 200, { ...SETTING, paused: true, changed: true });
+    expect(focused).toEqual([TOGGLE]);
+    await act((x) => x.onToggle(), 200, { ...SETTING, changed: true }, { ...SETTING, paused: true });
+    expect(focused).toEqual([TOGGLE]);
+    await act((x) => x.onToggle(), 503, {});
+    expect(focused).toEqual([TOGGLE]);
+  });
+  it("after a 403 on a write, nowhere: no control is left", async () => {
+    await act((x) => x.onRemove("ada@x.io"), 403, {});
+    expect(focused).toEqual([]);
+  });
+  it("after a retry that fails again, to Try again", async () => {
+    let p = await mount({ status: 503, body: {} });
+    commit();
+    expect(focused).toEqual([]);
+    p.onRetry();
+    commit();
+    expect(focused).toEqual([]);
+    pending.shift()!.resolve(503, {});
+    await tick();
+    p = commit();
+    expect(p.load.kind).toBe("error");
+    expect(focused).toEqual([RETRY]);
+  });
+  it("after a retry that works, to the add field", async () => {
+    const p = await mount({ status: 503, body: {} });
+    p.onRetry();
+    commit();
+    pending.shift()!.resolve(200, SETTING);
+    await tick();
+    commit();
+    expect(focused).toEqual([FIELD]);
   });
 });
 

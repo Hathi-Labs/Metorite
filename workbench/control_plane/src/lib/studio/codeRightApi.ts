@@ -10,7 +10,9 @@
  * It sends no identity and no org. The proxy and the gateway take those from
  * the session. Every call answers a value and never throws. A failure carries
  * the plain words of `failureWords`, never a raw code. A 412 also carries
- * `current`, the setting that the server holds now.
+ * `current`, the setting that the server holds now. When the body of a 412 has
+ * no readable `current`, the client reads the setting once more. When that read
+ * fails too, there is no `current`, and the words say to reload the page.
  *
  * `GET /settings/code/mine` is not an admin route, and this client does not
  * call it.
@@ -40,15 +42,20 @@ async function send(request: () => Promise<Response>, op: Operation): Promise<Co
   }
   const body = await res.json().catch(() => null);
   if (!res.ok) {
+    let current: CodeSetting | null = null;
+    if (res.status === 412) {
+      current = readSetting((body as { detail?: { current?: unknown } } | null)?.detail?.current);
+      if (!current) {
+        const again = await readCodeSetting();
+        if (again.ok) current = again.data;
+      }
+    }
     const out: CodeReply = {
       ok: false,
       status: res.status,
-      words: failureWords(res.status, serverMessageOf(body), op),
+      words: failureWords(res.status, serverMessageOf(body), op, current !== null),
     };
-    if (res.status === 412) {
-      const current = readSetting((body as { detail?: { current?: unknown } } | null)?.detail?.current);
-      if (current) out.current = current;
-    }
+    if (current) out.current = current;
     return out;
   }
   const data = readSetting(body);

@@ -13,6 +13,14 @@
  * A 403 and a 404 leave words and no control. The gateway holds the real
  * checks, and this page only reads its answers.
  *
+ * Focus: a control is off while a call runs, so the browser drops the focus.
+ * After each call the card puts it back. Add and Remove put it on the add
+ * field. Pause and Resume put it on the switch button. A read that failed puts
+ * it on "Try again".
+ *
+ * Touch: each control is at least `min-h-11` on a phone and under a coarse
+ * pointer. The desktop look stays compact.
+ *
  * Two parts. `CodeRightView` draws one state from props and has no hook that
  * calls out, so a test draws each state. `CodeRightCard` holds the state and
  * the calls (`lib/studio/codeRightApi.ts`, the one client).
@@ -77,6 +85,12 @@ export interface CodeRightViewProps {
 const PANEL = "rounded-xl border border-border bg-card overflow-hidden shrink-0";
 const FIELD_ID = "code-right-writer";
 const FIELD_ERROR_ID = "code-right-writer-error";
+const TOGGLE_ID = "code-right-toggle";
+const RETRY_ID = "code-right-retry";
+/** The touch target of each control on a phone (44 px at the default density). */
+const TOUCH = "max-sm:min-h-11 pointer-coarse:min-h-11";
+
+const focusById = (id: string) => document.getElementById(id)?.focus();
 
 export function CodeRightView(p: CodeRightViewProps) {
   return (
@@ -109,7 +123,7 @@ function Body(p: CodeRightViewProps) {
     return (
       <div className="flex flex-col items-start gap-2 p-3 sm:p-4">
         <p role="alert" className="break-words text-sm text-destructive">{load.words}</p>
-        <Button variant="secondary" size="sm" onClick={p.onRetry}>Try again</Button>
+        <Button id={RETRY_ID} variant="secondary" size="sm" className={TOUCH} onClick={p.onRetry}>Try again</Button>
       </div>
     );
   }
@@ -120,7 +134,9 @@ function Body(p: CodeRightViewProps) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p role="status" className="min-w-0 break-words text-sm text-foreground">{switchLine(s)}</p>
         <Button
+          id={TOGGLE_ID}
           type="button"
+          className={TOUCH}
           variant={s.paused ? "primary" : "secondary"}
           size="sm"
           icon={s.paused ? "Play" : "Pause"}
@@ -150,6 +166,7 @@ function Body(p: CodeRightViewProps) {
                   type="button"
                   variant="ghost"
                   size="sm"
+                  className={TOUCH}
                   icon="X"
                   aria-label={`Remove ${w}`}
                   disabled={p.busy}
@@ -174,16 +191,18 @@ function Body(p: CodeRightViewProps) {
             type="text"
             value={p.draft}
             onChange={(e) => p.onDraft(e.target.value)}
-            placeholder="name@company.com or group:design"
+            placeholder="Email or group:slug"
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
             disabled={p.busy}
             aria-invalid={p.fieldError ? true : undefined}
             aria-describedby={p.fieldError ? FIELD_ERROR_ID : undefined}
-            className="min-w-0 flex-1 basis-56"
+            // The danger border and the danger focus ring (`globals.css`).
+            data-refused={p.fieldError ? "true" : undefined}
+            className={`min-w-0 flex-1 basis-56 ${TOUCH}`}
           />
-          <Button type="submit" variant="primary" size="sm" icon="Plus" disabled={p.busy}>Add</Button>
+          <Button type="submit" variant="primary" size="sm" className={TOUCH} icon="Plus" disabled={p.busy}>Add</Button>
         </div>
         {p.fieldError ? (
           <p id={FIELD_ERROR_ID} role="alert" className="break-words text-xs text-destructive">{p.fieldError}</p>
@@ -208,6 +227,8 @@ export default function CodeRightCard() {
   const [seq, setSeq] = useState(0);
   // A second Enter or click before the first call ends must not send twice (M3).
   const running = useRef(false);
+  // Where the focus goes when the call or the read ends. Null: leave it.
+  const focusWant = useRef<"field" | "toggle" | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -220,12 +241,25 @@ export default function CodeRightCard() {
     return () => { live = false; };
   }, [seq]);
 
+  // It runs after the render that turns the controls on again.
+  useEffect(() => {
+    const want = focusWant.current;
+    if (!want || busy || load.kind === "loading") return;
+    focusWant.current = null;
+    if (load.kind === "error") focusById(RETRY_ID);
+    else if (load.kind === "ready") focusById(want === "toggle" ? TOGGLE_ID : FIELD_ID);
+  }, [busy, load]);
+
   const setting = load.kind === "ready" ? load.setting : null;
 
-  /** Run one call, then show the server answer. Answers true when it worked. */
-  async function run(call: () => Promise<CodeReply>): Promise<boolean> {
+  /**
+   * Run one call, then show the server answer. Answers true when it worked.
+   * `focus` is the control that gets the focus when the call ends.
+   */
+  async function run(call: () => Promise<CodeReply>, focus: "field" | "toggle"): Promise<boolean> {
     if (running.current) return false;
     running.current = true;
+    focusWant.current = focus;
     setBusy(true);
     setFailure(null);
     setFieldError(null);
@@ -235,7 +269,9 @@ export default function CodeRightCard() {
     setBusy(false);
     if (r.ok) {
       setLoad({ kind: "ready", setting: r.data });
-      setNotice(r.data.changed === false ? "Nothing changed. The server held that already." : "Saved.");
+      // The switch line says the new state itself, so a switch needs no "Saved.".
+      if (r.data.changed === false) setNotice("Nothing changed. The server held that already.");
+      else if (focus !== "toggle") setNotice("Saved.");
       return true;
     }
     if (leavesNoControls(r.status)) {
@@ -256,21 +292,22 @@ export default function CodeRightCard() {
       setNotice(null);
       setFailure(null);
       setFieldError(check.message);
+      focusById(FIELD_ID);
       return;
     }
-    void run(() => saveCodeWriters(listAfterAdd(setting.writers, check.writer), setting)).then((ok) => {
+    void run(() => saveCodeWriters(listAfterAdd(setting.writers, check.writer), setting), "field").then((ok) => {
       if (ok) setDraft("");
     });
   }
 
   function remove(writer: string) {
     if (!setting) return;
-    void run(() => saveCodeWriters(listAfterRemove(setting.writers, writer), setting));
+    void run(() => saveCodeWriters(listAfterRemove(setting.writers, writer), setting), "field");
   }
 
   function toggle() {
     if (!setting) return;
-    void run(setting.paused ? resumeCode : pauseCode);
+    void run(setting.paused ? resumeCode : pauseCode, "toggle");
   }
 
   return (
@@ -281,11 +318,15 @@ export default function CodeRightCard() {
       fieldError={fieldError}
       failure={failure}
       notice={notice}
-      onDraft={(v) => { setDraft(v); setFieldError(null); }}
+      onDraft={(v) => { setDraft(v); setFieldError(null); setNotice(null); }}
       onAdd={add}
       onRemove={remove}
       onToggle={toggle}
-      onRetry={() => { setLoad({ kind: "loading" }); setSeq((n) => n + 1); }}
+      onRetry={() => {
+        focusWant.current = "field";
+        setLoad({ kind: "loading" });
+        setSeq((n) => n + 1);
+      }}
     />
   );
 }

@@ -15,6 +15,7 @@ import {
   NO_GROUP_NAME,
   ORG_WRITER,
   STALE,
+  STALE_UNKNOWN,
   TOO_LONG_WRITER,
   TWIN_WRITER,
   checkWriter,
@@ -78,6 +79,13 @@ describe("checkWriter: the one D12 grammar, as the server folds it", () => {
     expect(edge).toHaveLength(MAX_WRITER_CHARS);
     expect(ok(edge)).toBe(edge);
     expect(refused(`group:${"g".repeat(MAX_WRITER_CHARS)}`)).toBe(TOO_LONG_WRITER);
+  });
+  it("gives the length words to a long text of any shape", () => {
+    for (const long of ["a".repeat(MAX_WRITER_CHARS + 1), `${"a".repeat(MAX_WRITER_CHARS)}@`, `a b@${"x".repeat(MAX_WRITER_CHARS)}`]) {
+      expect(refused(long), long.slice(0, 12)).toBe(TOO_LONG_WRITER);
+    }
+    expect(TOO_LONG_WRITER).toBe("A writer is at most 320 characters.");
+    expect(refused("a".repeat(MAX_WRITER_CHARS))).toBe(NOT_A_WRITER);
   });
   it("refuses a twin, after the fold", () => {
     expect(refused("ADA@x.io", ["ada@x.io"])).toBe(TWIN_WRITER);
@@ -152,7 +160,7 @@ describe("the words of each failure", () => {
     const body = { detail: { code: "precondition_failed", error: "precondition_failed", message: "Another admin changed the list." } };
     expect(serverMessageOf(body)).toBe("Another admin changed the list.");
     for (const s of statuses) {
-      const w = failureWords(s, serverMessageOf(body), "write");
+      const w = failureWords(s, serverMessageOf(body), "write", true);
       for (const code of CODES) expect(w, `${s} ${code}`).not.toContain(code);
       if (s !== 0) expect(w, String(s)).not.toMatch(new RegExp(`\\b${s}\\b`));
     }
@@ -166,13 +174,21 @@ describe("the words of each failure", () => {
   });
   it("only a 412 and a 422 show the server message", () => {
     for (const s of statuses) {
-      const w = failureWords(s, "SERVER SENTENCE.", "write");
+      const w = failureWords(s, "SERVER SENTENCE.", "write", true);
       expect(w.includes("SERVER SENTENCE."), String(s)).toBe(s === 412 || s === 422);
     }
   });
   it("a 412 with no message still says what happened", () => {
-    expect(failureWords(412, null)).toBe(STALE);
-    expect(failureWords(412, "Another admin changed the list.")).toContain("The list below is the current one.");
+    expect(failureWords(412, null, "write", true)).toBe(STALE);
+    expect(failureWords(412, "Another admin changed the list.", "write", true)).toContain("The list below is the current one.");
+  });
+  it("a 412 with no current list never says that the list is current", () => {
+    for (const message of [null, "Another admin changed the list."]) {
+      const w = failureWords(412, message, "write");
+      expect(w).toBe(STALE_UNKNOWN);
+      expect(w).not.toContain("The list below");
+      expect(w).toContain("Reload the page");
+    }
   });
   it("a 422 with no message names the grammar", () => {
     expect(failureWords(422, null)).toMatch(/email address or group:<slug>/);

@@ -79,6 +79,9 @@ export function checkWriter(raw: string, current: readonly string[]): WriterChec
   const value = (raw ?? "").trim().toLowerCase();
   if (!value) return { ok: false, message: EMPTY_WRITER };
   if (value === "org") return { ok: false, message: ORG_WRITER };
+  // The length comes before the shape, so a long text gets the length words.
+  const folded = value.startsWith("group:") ? `group:${value.slice("group:".length).trim()}` : value;
+  if (folded.length > MAX_WRITER_CHARS) return { ok: false, message: TOO_LONG_WRITER };
   let writer: string;
   if (value.startsWith("group:")) {
     const slug = value.slice("group:".length).trim();
@@ -90,7 +93,6 @@ export function checkWriter(raw: string, current: readonly string[]): WriterChec
   } else {
     return { ok: false, message: NOT_A_WRITER };
   }
-  if (writer.length > MAX_WRITER_CHARS) return { ok: false, message: TOO_LONG_WRITER };
   if (current.includes(writer)) return { ok: false, message: TWIN_WRITER };
   if (current.length >= MAX_WRITERS) return { ok: false, message: FULL_LIST };
   return { ok: true, writer };
@@ -135,6 +137,8 @@ export const BAD_TIME = "The page sent a time that the server cannot read. Load 
 export const TOO_LARGE = `The list is too large. A list holds at most ${MAX_WRITERS} writers.`;
 export const NOT_ACCEPTED = "The server did not accept that writer. Use an email address or group:<slug>.";
 export const STALE = "Another admin changed the list since you loaded it. The list below is the current one.";
+/** A 412 when the card has no current list to show. It never says that the list is current. */
+export const STALE_UNKNOWN = "Another admin changed the list. Reload the page to see the current list.";
 export const NO_ANSWER = "The server did not answer. Check your connection and try again.";
 export const OTHER_FAILURE = "The request failed. Try again in a moment. If it fails again, ask an admin.";
 export const BAD_ANSWER = "The server sent an answer that this page cannot read. Try again.";
@@ -153,9 +157,15 @@ export function serverMessageOf(body: unknown): string | null {
 /**
  * The sentence for a failed call. `status` 0 means the network failed. The
  * server `message` shows for a 412 and a 422 only. Any other status gets our
- * own words, whatever the body says.
+ * own words, whatever the body says. `listShown` is true when the card shows
+ * the current list of the server. Only then do the 412 words say so.
  */
-export function failureWords(status: number, message: string | null, op: Operation = "write"): string {
+export function failureWords(
+  status: number,
+  message: string | null,
+  op: Operation = "write",
+  listShown = false,
+): string {
   switch (status) {
     case 0:
       return NO_ANSWER;
@@ -166,6 +176,7 @@ export function failureWords(status: number, message: string | null, op: Operati
     case 404:
       return NOT_AVAILABLE;
     case 412:
+      if (!listShown) return STALE_UNKNOWN;
       return message ? `${message} The list below is the current one.` : STALE;
     case 413:
       return TOO_LARGE;
