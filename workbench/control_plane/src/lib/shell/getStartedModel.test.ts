@@ -95,9 +95,10 @@ describe("each step (§6)", () => {
       expect(c.href, id).toMatch(/^\/[a-z]/);
     }
   });
-  it("opens the invite place in Settings, Organization, and builds no form", () => {
+  it("draws the shared InviteForm for the invite step, and builds no field of its own", () => {
     expect(STEP_COPY.invite_team.href).toBe("/settings/organization");
-    expect(code(src("GetStartedCard.tsx"))).not.toMatch(/InviteForm|<input|<textarea/i);
+    expect(code(src("GetStartedCard.tsx"))).toMatch(/import InviteForm from "@\/components\/InviteForm"/);
+    expect(code(src("GetStartedCard.tsx"))).not.toMatch(/<input|<textarea|<select/i);
   });
   it("has a copy row for every step that the server registry holds", () => {
     const registry = fs.readFileSync(
@@ -361,7 +362,7 @@ describe("two tabs: the merge of a fresh read", () => {
   });
   it("sets no focus want when the last skip leaves no card (no done step)", () => {
     const text = code(src("GetStartedCard.tsx"));
-    expect(text).toMatch(/: view\.finished\.length > 0\s*\? \{ kind: "heading" \}\s*: null/);
+    expect(text).toMatch(/: view && view\.finished\.length > 0\s*\? \{ kind: "heading" \}\s*: null/);
   });
   it("the queue is idle only when every save has ended", async () => {
     let release: () => void = () => {};

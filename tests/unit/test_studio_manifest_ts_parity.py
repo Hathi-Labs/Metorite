@@ -244,3 +244,15 @@ def test_the_form_step_caps_equal_the_ts_twin():
     assert steps["maxItems"] == sm.MAX_FORM_STEPS and steps["minItems"] == 1
     assert schema["$defs"]["StepDef"]["properties"]["title"]["maxLength"] == sm.MAX_STEP_TITLE
     assert _interface_types("ViewDef")["steps"] == "StepDef[] | null"
+
+
+def test_the_bulk_cap_equals_the_ts_twin():
+    """STU-LY-2b. The most bulk actions of a page, in `manifest.ts`, `studio_manifest.py` and the
+    schema file."""
+    from acb_common.studio_manifest import MAX_BULK_ACTIONS
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    assert schema["$defs"]["PageDef"]["properties"]["bulk"]["maxItems"] == MAX_BULK_ACTIONS
+    m = re.search(r"export const MAX_BULK_ACTIONS = (\d+);", _ts())
+    assert m and int(m.group(1)) == MAX_BULK_ACTIONS
+    assert _interface_types("PageDef")["bulk"] == "string[]"

@@ -1002,6 +1002,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "settings_set_org_appearance",
             "settings_set_logo_style",
             "settings_remove_logo",
+            # PAR-14 (task 5117): the deletes of the assistant profile, after one
+            # card, dark behind ASSISTANT_PROFILE_CHAT_DELETES_ORGS.
+            "profile_delete",
             # SW-31c (task 1531): the agent guidance of Settings, Agents.
             "agent_guidance",
             "set_agent_guidance",
