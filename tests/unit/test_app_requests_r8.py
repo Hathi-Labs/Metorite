@@ -226,6 +226,11 @@ SUBJECT_ALLOWED: dict[tuple[str, str], str] = {
         " its subject, and the fence renders each of them with the prefix in"
         " place, so each use is held."
     ),
+    ("apps/services/gateway/gateway/routes/box_health.py", "_MACHINES_SQL"): (
+        "FLEET-9. It reads only rows with switch_box. The CHECKs of 617 and 519"
+        " let only a job child hold one, so no app run can match. A child"
+        " mark here would break the child column fence of SW-39."
+    ),
 }
 
 

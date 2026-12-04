@@ -87,8 +87,8 @@ const jobChild = (id: string, over: Record<string, unknown> = {}) => ({
 });
 
 describe("the job words (SW-116)", () => {
-  it("has a word for each of the five kinds and drops any other kind", () => {
-    expect(JOB_KINDS).toEqual(["github_action", "ci_local", "merge_queue", "release", "review"]);
+  it("has a word for each of the six kinds and drops any other kind", () => {
+    expect(JOB_KINDS).toEqual(["github_action", "ci_local", "merge_queue", "release", "review", "account_switch"]);
     for (const k of JOB_KINDS) {
       expect(jobKindOf(k)).toBe(k);
       expect(JOB_KIND_WORDS[k]).toBeTruthy();
@@ -120,7 +120,7 @@ describe("the job words (SW-116)", () => {
   it("parses a job of each kind and state into `jobs`, never into `children`", () => {
     const children = [
       { child_id: "c1", run_id: "r1", session_id: "a", name: "builder", state: "working", model: "opus", age: 10 },
-      ...JOB_KINDS.map((kind, i) => jobChild(`j-${kind}`, { job_kind: kind, state: ["queued", "working", "completed", "failed", "unknown"][i] })),
+      ...JOB_KINDS.map((kind, i) => jobChild(`j-${kind}`, { job_kind: kind, state: ["queued", "working", "completed", "failed", "unknown", "completed"][i] })),
       jobChild("j-odd", { job_kind: "deploy" }),
     ];
     const map = parseAgentMap(treeBody(children))!;
@@ -131,6 +131,7 @@ describe("the job words (SW-116)", () => {
       ["merge_queue", "passed"],
       ["release", "failed"],
       ["review", "unknown"],
+      ["account_switch", "passed"],
     ]);
     expect(map.cut).toEqual({ sessions: 0, subagents: 0, jobs: 0 });
   });
@@ -147,6 +148,7 @@ describe("the plain name of a job kind (metorite-78)", () => {
     merge_queue: "Merge queue",
     release: "Release",
     review: "Review",
+    account_switch: "Account switch",
   } as const;
   for (const k of JOB_KINDS) {
     it(`says ${plain[k]} for ${k}, alone when the job name is the raw kind or empty`, () => {
