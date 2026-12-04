@@ -871,6 +871,10 @@ LINES_RESTRICTED = record_document.LINES_RESTRICTED
 #: D13c-2 (hazard c3). Session B reads the lines again under the exclusive
 #: org lock, so that read gets at most this many seconds. A timeout is 503.
 LINES_RECHECK_BUDGET_S = 1.0
+#: C19. The lookups of one batch passed their cap. The cap is of the whole
+#: save, so the sentence names no line.
+LOOKUP_BUDGET = (
+    "This save needs more lookup reads than one save can run, so save fewer lines at a time.")
 
 #: C13. The codes and the sentences of a refused list of lines.
 TOO_MANY_LINES = "too_many_lines"
@@ -2122,7 +2126,8 @@ def _set_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -
     ``ObjectStoreError``, so it comes first. A busy org is a 503 that can work
     later, and not a refused write. ``OrgCapReached`` (C10a) is a subclass of
     ``ObjectStoreError`` too, so it comes before that branch. Its sentence
-    names the cap, and it is never of one line."""
+    names the cap, and it is never of one line. ``LookupBudgetExceeded`` (C19)
+    is a subclass too. Its sentence is of the whole save, so it names no line."""
     if isinstance(exc, objects_store.StoreBusy):
         out.fail = _busy()
     elif isinstance(exc, objects_store.RecordNotFound) and line is None:
@@ -2148,6 +2153,8 @@ def _set_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -
         out.fail = _refused(RECORD_INVALID, _at(line, str(exc)))
     elif isinstance(exc, objects_store.OrgCapReached):
         out.fail = _refused(ORG_CAP_REACHED, str(exc))
+    elif isinstance(exc, objects_store.LookupBudgetExceeded):
+        out.fail = _refused(RECORD_INVALID, LOOKUP_BUDGET)
     elif isinstance(exc, objects_store.ObjectStoreError):
         out.fail = _refused(RECORD_INVALID, _at(line, STORE_REFUSED))
     else:
