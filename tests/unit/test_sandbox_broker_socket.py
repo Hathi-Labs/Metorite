@@ -1413,14 +1413,22 @@ async def test_the_end_of_a_run_releases_only_the_leases_of_its_working_dir(
 
 
 async def test_a_full_server_answers_busy_to_a_command_with_a_stream(
-    gateway: sb.SandboxBroker, tools_served: BrokerServer,
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """BH-3b2, P3 (b) of task 5138. A full server discards what the client
     still sends before it closes, so a command with a large copy-in stream
-    reads ``busy``, not a reset. Mutation: drop ``_drop_rest`` from the busy
-    path of ``_handle`` -> red."""
+    reads ``busy``, not a reset. The client here reads its reply late, so
+    its stream meets a closed socket first when the server does not discard.
+    Mutation: drop ``_drop_rest`` from the busy path of ``_handle`` -> red."""
     import io
 
+    real_read = client.read_frame
+
+    async def late_read(*a: Any, **k: Any) -> dict[str, Any]:
+        await asyncio.sleep(0.5)
+        return await real_read(*a, **k)
+
+    monkeypatch.setattr(client, "read_frame", late_read)
     tools_served._gate = asyncio.Semaphore(1)
     _reader, writer = await asyncio.open_unix_connection(tools_served.path)
     total = 64 * client.CHUNK_MAX_BYTES
