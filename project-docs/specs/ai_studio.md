@@ -1516,7 +1516,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | 🔨 L1a BUILT, dark (2026-12-02, task 4785). L1b BUILT, dark (2026-12-04, task 4877), with D7 open for the owner. L1c and L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a BUILT, dark (2026-12-02, task 4785). L1b BUILT, dark (2026-12-04, task 4877), with D7 BUILT (links_only). L1c and L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
 | **L4** | 🔨 L4a BUILT, dark (2026-12-02, task 4784). L4b to L4d open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |

@@ -374,9 +374,10 @@ describe("the runtime asset of a screen (L1a D3)", () => {
   }, 60_000);
 });
 
-// L1a D5. Mutation: drop the preventDefault of `openThroughParent` -> the first case fails.
+// L1a D5 and L1b D7. Mutations: drop the preventDefault of `openThroughParent`, or
+// call `cc.nav.open` from it again -> the first case fails.
 describe("a kit link never moves the frame", () => {
-  it("stops the click and asks the parent, unless a listener stopped it first", () => {
+  it("stops the click and calls no nav method, unless a listener stopped it first", () => {
     const opened: string[] = [];
     const g = globalThis as unknown as { window?: unknown };
     const before = g.window;
@@ -385,9 +386,9 @@ describe("a kit link never moves the frame", () => {
       let stopped = false;
       openThroughParent({ defaultPrevented: false, preventDefault: () => { stopped = true; } }, "/crm");
       expect(stopped).toBe(true);
-      expect(opened).toEqual(["/crm"]);
+      expect(opened).toEqual([]);
       openThroughParent({ defaultPrevented: true, preventDefault: () => { throw new Error("not again"); } }, "/x");
-      expect(opened).toEqual(["/crm"]);
+      expect(opened).toEqual([]);
     } finally {
       g.window = before;
     }

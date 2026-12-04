@@ -406,11 +406,14 @@ test("P1-1 a: after mount, no code in the frame can read the nonce: not the DOM,
           }
         }
       }
-      const cc = (window as unknown as { cc: { door: { read: unknown }; nav: { open: unknown } } }).cc;
-      out.push(String(cc.door.read), String(cc.nav.open));
+      const cc = (window as unknown as { cc: { door: { read: unknown }; nav?: unknown } }).cc;
+      out.push(String(cc.door.read));
+      // L1b D7 (links_only): the screen SDK has no nav method.
+      out.push(cc.nav === undefined ? "no-nav" : "HAS-NAV");
       return { text: out.join("\n"), scripts: document.scripts.length, sdk: document.documentElement.outerHTML.includes("__ccsdk") };
     });
     expect(seen.text, cell).not.toContain(nonce);
+    expect(seen.text, cell).not.toContain("HAS-NAV");
     expect(seen.text, cell).not.toContain(`"kit-fixture"`);
     // Only the bridge script of the frame stays, and it holds no secret.
     expect(seen.scripts, cell).toBe(1);

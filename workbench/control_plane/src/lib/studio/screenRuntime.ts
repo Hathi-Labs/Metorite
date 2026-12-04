@@ -28,7 +28,6 @@ import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/stud
 
 interface ScreenSdk {
   door: { read(source: StudioSource): Promise<unknown> };
-  nav: { open(href: string): Promise<unknown> };
 }
 
 /** The sentence of a write from a screen. A screen of L1a reads only. */

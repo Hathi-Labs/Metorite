@@ -41,7 +41,7 @@
  *
  * L1a (task 4785, `ai_studio_rows/L1.md` D4) adds a second SDK on the SAME
  * envelope and the SAME broker: the screen SDK of a custom screen. It has only
- * `cc.door.read(source)`, `cc.nav.open(href)` and the console events, never
+ * `cc.door.read(source)` and the console events, never
  * storage, ai, tools or `user.me`. `useCcBridge` takes a dispatcher, and
  * {@link screenDispatcher} builds one from the screen methods table, with the
  * limits of §19.10 and the codes of `codeErrors.ts`. A page of the App Workshop
@@ -370,9 +370,14 @@ export function buildAppSrcDoc(
  *    screen that clears the timer only kills its own frame.
  *
  * The click listener runs in the capture phase. It stops each click on an
- * `a[href]`, so a link never moves the frame, and it posts `nav.open` with the
- * raw href on this nonce channel. The `__cc` channel of the frame checks no
- * nonce, so a link never goes that way.
+ * `a[href]`, so a link never moves the frame. For a click of the viewer only
+ * (`isTrusted`), it posts `nav.open` with the raw href on this nonce channel.
+ * The `__cc` channel of the frame checks no nonce, so a link never goes that way.
+ *
+ * L1b D7 (owner answer 2026-12-04, links_only): `window.cc` has no `nav`, so screen
+ * code has no callable that posts `nav.open`. A click that screen code makes
+ * (`a.click()` or `dispatchEvent`) is not trusted, so the listener stops it and
+ * posts nothing. Only a click of the viewer on a link moves the viewer.
  */
 const SCREEN_SDK = `
 <script>
@@ -469,13 +474,13 @@ const SCREEN_SDK = `
       var a = t && t.closest ? t.closest("a[href]") : null;
       if (!a) return;
       e.preventDefault();
+      if (e.isTrusted !== true) return;
       var href = a.getAttribute("href") || "";
       if (!href || href.charAt(0) === "#") return;
       call("nav.open", [href]).catch(function () {});
     }, true);
     window.cc = Object.freeze({
-      door: Object.freeze({ read: function (source) { return call("door.read", [source]); } }),
-      nav: Object.freeze({ open: function (href) { return call("nav.open", [String(href)]); } })
+      door: Object.freeze({ read: function (source) { return call("door.read", [source]); } })
     });
   })();
 </script>`;

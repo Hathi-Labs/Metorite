@@ -172,7 +172,9 @@ describe("extractCcIconNames", () => {
 // ─── L1a (task 4785): the screen SDK and the screen dispatcher ─────────────
 //
 // Mutations, each turns a named case red:
-//   - add `storage` to window.cc of SCREEN_SDK -> "has door and nav only".
+//   - add `storage` to window.cc of SCREEN_SDK -> "has door only".
+//   - put `nav: { open }` back on window.cc -> "has door only" and "gives screen code no callable".
+//   - drop the isTrusted check -> "a click that screen code makes posts nothing".
 //   - drop `true` (the capture phase) or the preventDefault of the click
 //     listener -> "stops a click on a link, and asks the parent".
 //   - drop the input check -> "refuses arguments over 1 MiB".
@@ -223,12 +225,12 @@ function runScreenSdk(nonce = "n-screen") {
 }
 
 describe("the screen SDK (L1a D4, D5)", () => {
-  it("has door and nav only, and no App Runtime method", () => {
+  it("has door only, with no nav method and no App Runtime method (L1b D7)", () => {
     const { win, sdk } = runScreenSdk();
     const cc = win.cc as Record<string, Record<string, unknown>>;
-    expect(Object.keys(cc).sort()).toEqual(["door", "nav"]);
+    expect(Object.keys(cc)).toEqual(["door"]);
     expect(Object.keys(cc.door)).toEqual(["read"]);
-    expect(Object.keys(cc.nav)).toEqual(["open"]);
+    expect(cc.nav).toBeUndefined();
     expect(win.__ccTest).toBeUndefined();
     for (const m of APP_METHOD_NAMES) expect(sdk).not.toContain(`"${m}"`);
     expect(sdk).not.toMatch(/storage|ai\.complete|tools\.call|user\.me|__ccTest/);
@@ -252,13 +254,47 @@ describe("the screen SDK (L1a D4, D5)", () => {
     expect(click?.capture).toBe(true);
     let stopped = false;
     const anchor = { getAttribute: (n: string) => (n === "href" ? "/crm?tab=deals" : null) };
-    click?.fn({ target: { closest: (sel: string) => (sel === "a[href]" ? anchor : null) }, preventDefault: () => { stopped = true; } });
+    click?.fn({ isTrusted: true, target: { closest: (sel: string) => (sel === "a[href]" ? anchor : null) }, preventDefault: () => { stopped = true; } });
     expect(stopped).toBe(true);
     expect(posted.at(-1)).toMatchObject({ method: "nav.open", args: ["/crm?tab=deals"], nonce: "n-screen" });
     // A click on no link changes nothing.
     stopped = false;
-    click?.fn({ target: { closest: () => null }, preventDefault: () => { stopped = true; } });
+    click?.fn({ isTrusted: true, target: { closest: () => null }, preventDefault: () => { stopped = true; } });
     expect(stopped).toBe(false);
+  });
+
+  // L1b D7 (links_only): only a click of the viewer posts nav.open.
+  it("a click that screen code makes is stopped, and posts nothing", () => {
+    const { posted, docListeners } = runScreenSdk();
+    const click = docListeners.find((l) => l.type === "click");
+    const anchor = { getAttribute: (n: string) => (n === "href" ? "/crm" : null) };
+    for (const isTrusted of [false, undefined]) {
+      let stopped = false;
+      click?.fn({ isTrusted, target: { closest: () => anchor }, preventDefault: () => { stopped = true; } });
+      expect(stopped).toBe(true);
+    }
+    expect(posted.filter((m) => m.method === "nav.open")).toEqual([]);
+  });
+
+  it("gives screen code no callable that posts nav.open (L1b D7)", () => {
+    const { win, posted, screen } = runScreenSdk();
+    // Each function that screen code can reach from window.cc, called with a link.
+    const seen: unknown[] = [];
+    const walk = (v: unknown) => {
+      if (typeof v === "function") seen.push(v);
+      else if (v && typeof v === "object") for (const k of Object.keys(v)) walk((v as Record<string, unknown>)[k]);
+    };
+    walk(win.cc);
+    for (const fn of seen) {
+      try {
+        // A door read waits for a reply that never comes here. Only what it posts counts.
+        void Promise.resolve((fn as (h: string) => unknown)("/crm")).catch(() => undefined);
+      } catch {
+        /* a refusal */
+      }
+    }
+    screen("try { cc.nav.open('/crm'); } catch (e) {}");
+    expect(posted.filter((m) => m.method === "nav.open")).toEqual([]);
   });
 
   // L1a fix round, P1-1. Mutations, each turns a named case red:
@@ -280,8 +316,8 @@ describe("the screen SDK (L1a D4, D5)", () => {
       }
     }
     expect(seen.join("\n")).not.toContain(nonce);
-    const cc = win.cc as { door: { read: () => unknown }; nav: { open: () => unknown } };
-    expect(String(cc.door.read) + String(cc.nav.open)).not.toContain(nonce);
+    const cc = win.cc as { door: { read: () => unknown } };
+    expect(String(cc.door.read)).not.toContain(nonce);
   });
 
   it("takes the parent and its postMessage at the start, so a screen that swaps them gets no nonce", async () => {
