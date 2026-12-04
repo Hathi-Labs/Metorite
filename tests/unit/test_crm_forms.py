@@ -9,7 +9,9 @@ This file pins the shapes that need no database:
 
 * The router serves the eleven routes of S2, and not ``/preview``, ``/embed``
   or ``/qr.svg``. Each route carries the flag dependency, and each of the four
-  admin acts checks the admin first.
+  admin acts checks the admin first. A PATCH or a delete of a form that is
+  not a draft needs an admin, and a live edit and a resume run the checks of
+  a publish. A door row that is gone is 409 ``door_missing``.
 * ``CRM_FORMS_ORGS`` has one reader, needs the CRM switch, is owner-only, and
   ``GET /crm/mode`` names ``forms`` beside ``pipeline_create``.
 * The checks of a save: the origin rule, the redirect rule, the field spec
@@ -87,6 +89,30 @@ def test_each_route_carries_the_flag_dependency() -> None:
 def test_each_admin_act_checks_the_admin_before_any_session(name: str) -> None:
     src = inspect.getsource(getattr(forms, name))
     assert src.index("_require_admin(user)") < src.index("_tenant_session()")
+
+
+@pytest.mark.parametrize("name", ("patch_form", "delete_form"))
+def test_a_patch_and_a_delete_need_an_admin_when_the_form_is_not_a_draft(name: str) -> None:
+    """The status comes from the locked row, so the admin check follows the load."""
+    src = inspect.getsource(getattr(forms, name))
+    gate = 'if row.status != "draft":\n            _require_admin(user)'
+    assert gate in src, name
+    assert src.index("_load(db") < src.index(gate) < src.index("execute(text(")
+
+
+def test_a_live_edit_and_a_resume_run_the_checks_of_a_publish() -> None:
+    patch = inspect.getsource(forms.patch_form)
+    assert 'if row.status in ("live", "paused"):\n            values = await check_publish(' in patch
+    publish = inspect.getsource(forms.publish_form)
+    assert publish.index("check_publish(") < publish.index('if row.status == "paused"')
+
+
+def test_a_door_that_is_gone_is_409_not_500() -> None:
+    for name in ("patch_form", "rotate_form_token", "delete_form"):
+        src = inspect.getsource(getattr(forms, name))
+        assert "except public_door.DoorMissing:" in src, name
+    assert forms._door_missing().status_code == 409
+    assert forms._door_missing().detail["code"] == "door_missing"
 
 
 def test_each_write_reads_the_mode_first() -> None:

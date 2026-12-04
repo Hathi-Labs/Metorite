@@ -34,6 +34,12 @@ router:
     with no required form field is 422 ``required_unmapped`` (FX-1).
 11. The ``source`` CHECK of the four record tables takes ``form``.
 12. A change of origins on a live form writes the door row too.
+13. A rep gets 403 ``not_crm_admin`` on a PATCH of a live, paused or closed
+    form, and on a delete of a closed form, and nothing changes.
+14. A PATCH of a live or paused form, and a resume from paused, run the
+    checks of a publish: 422 ``required_unmapped``, and nothing changes.
+15. A door row that is gone is 409 ``door_missing``, and the form row does
+    not change.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -464,7 +470,7 @@ async def test_a_delete_is_soft_and_closes_the_door(ns) -> None:
     live = await _call(ns, admin, "DELETE", f"/forms/{fid}")
     assert (live.status_code, _code(live)) == (409, "form_live")
     await _call(ns, admin, "POST", f"/forms/{fid}/close")
-    gone = await _call(ns, _rep(ns.org_a), "DELETE", f"/forms/{fid}")
+    gone = await _call(ns, admin, "DELETE", f"/forms/{fid}")
     assert gone.status_code == 204, gone.text
     for method, path in (("GET", f"/forms/{fid}"), ("GET", f"/forms/{fid}/submissions"),
                          ("DELETE", f"/forms/{fid}")):
@@ -528,13 +534,13 @@ class TestThePatch:
         named = await _call(ns, rep, "PATCH", f"/forms/{draft['id']}", {"version": 2, "name": "Ok"})
         assert named.status_code == 200
         live = await _live(ns, ns.org_a)
-        res = await _call(ns, rep, "PATCH", f"/forms/{live['id']}",
+        res = await _call(ns, _admin(ns.org_a), "PATCH", f"/forms/{live['id']}",
                           {"version": live["version"], "target": "deal", "fields": []})
         assert (res.status_code, _code(res)) == (409, "form_live")
 
     async def test_new_origins_on_a_live_form_reach_the_door(self, ns) -> None:
         live = await _live(ns, ns.org_a)
-        res = await _call(ns, _rep(ns.org_a), "PATCH", f"/forms/{live['id']}", {
+        res = await _call(ns, _admin(ns.org_a), "PATCH", f"/forms/{live['id']}", {
             "version": live["version"],
             "allowed_origins": ["https://a.example", "https://b.example:8443"]})
         assert res.status_code == 200, res.text
@@ -662,6 +668,137 @@ async def test_publish_refuses_a_deal_form_and_a_required_field_with_no_form_fie
     assert fixed.status_code == 200, fixed.text
     res = await _call(ns, admin, "POST", f"/forms/{form['id']}/publish")
     assert res.status_code == 200 and res.json()["status"] == "live"
+
+
+# ── 13. The admin rule of a form that is not a draft ────────────────────────
+
+
+def _row(p: Any, form_id: str) -> tuple[Any, ...]:
+    r = _q(p, "SELECT status, version, name, fields, allowed_origins, thank_you, owner_rule, "
+              "daily_cap, closes_at, deleted_at FROM crm_forms WHERE id = CAST(:f AS uuid)",
+           f=form_id)[0]
+    return tuple(r)
+
+
+@_DB_GATE
+async def test_a_rep_cannot_change_or_delete_a_form_that_is_not_a_draft(ns) -> None:
+    admin, rep = _admin(ns.org_a), _rep(ns.org_a)
+    live = await _live(ns, ns.org_a)
+    paused = await _live(ns, ns.org_a)
+    await _call(ns, admin, "POST", f"/forms/{paused['id']}/pause")
+    closed = await _live(ns, ns.org_a)
+    await _call(ns, admin, "POST", f"/forms/{closed['id']}/close")
+    forms = {f["id"]: (await _call(ns, admin, "GET", f"/forms/{f['id']}")).json()
+             for f in (live, paused, closed)}
+    before = {fid: _row(ns, fid) for fid in forms}
+    door_before = {fid: tuple(_door(ns, fid)) for fid in forms}
+    for fid, form in forms.items():
+        for change in ({"allowed_origins": ["https://evil.example"]},
+                       {"thank_you": {"kind": "redirect", "url": "https://evil.example/x"}},
+                       {"fields": []}, {"daily_cap": 10000},
+                       {"owner_rule": {"kind": "member", "email": _rep_email(ns.org_a)}},
+                       {"closes_at": "2030-01-01T00:00:00Z"}):
+            res = await _call(ns, rep, "PATCH", f"/forms/{fid}",
+                              {"version": form["version"], **change})
+            assert res.status_code == 403, (form["status"], change, res.text)
+            assert res.json()["detail"] == {"code": "not_crm_admin", "message": "Ask a CRM admin."}
+    res = await _call(ns, rep, "DELETE", f"/forms/{closed['id']}")
+    assert (res.status_code, _code(res)) == (403, "not_crm_admin")
+    for fid in forms:
+        assert _row(ns, fid) == before[fid], forms[fid]["status"]
+        assert tuple(_door(ns, fid)) == door_before[fid], forms[fid]["status"]
+    draft = await _draft(ns, ns.org_a)
+    ok = await _call(ns, rep, "PATCH", f"/forms/{draft['id']}", {"version": 1, "daily_cap": 20})
+    assert ok.status_code == 200, ok.text
+    gone = await _call(ns, rep, "DELETE", f"/forms/{draft['id']}")
+    assert gone.status_code == 204
+    named = await _call(ns, admin, "PATCH", f"/forms/{closed['id']}",
+                        {"version": forms[closed["id"]]["version"], "name": "Old fair"})
+    assert named.status_code == 200, named.text
+
+
+# ── 14. The checks of a publish on an edit and a resume ────────────────────
+
+
+_CITY = {"key": "city", "label": "City", "type": "text", "required": True,
+         "maps_to": {"target_id": "lead", "field_key": "custom.city"}}
+
+
+def _city_def(p: Any, org: str, *, required: bool = True) -> None:
+    _exec(p, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source, "
+             "required) VALUES (CAST(:o AS uuid), 'lead', 'city', 'City', 'text', 'metorite', "
+             ":r)", o=org, r=required)
+
+
+@_DB_GATE
+async def test_an_admin_patch_that_drops_a_required_mapping_is_refused(ns) -> None:
+    admin = _admin(ns.org_a)
+    _city_def(ns, ns.org_a)
+    live = await _live(ns, ns.org_a, fields=[*_body()["fields"], _CITY])
+    paused = await _live(ns, ns.org_a, fields=[*_body()["fields"], _CITY])
+    paused = (await _call(ns, admin, "POST", f"/forms/{paused['id']}/pause")).json()
+    for form in (live, paused):
+        before = _row(ns, form["id"])
+        res = await _call(ns, admin, "PATCH", f"/forms/{form['id']}",
+                          {"version": form["version"], "fields": _body()["fields"]})
+        assert (res.status_code, _code(res)) == (422, "required_unmapped"), form["status"]
+        assert res.json()["detail"]["fields"] == ["custom.city"]
+        not_required = {**_CITY, "required": False}
+        res = await _call(ns, admin, "PATCH", f"/forms/{form['id']}",
+                          {"version": form["version"],
+                           "fields": [*_body()["fields"], not_required]})
+        assert (res.status_code, _code(res)) == (422, "required_unmapped"), form["status"]
+        res = await _call(ns, admin, "PATCH", f"/forms/{form['id']}",
+                          {"version": form["version"], "allowed_origins": ["http://x.example"]})
+        assert (res.status_code, _code(res)) == (422, "bad_origin"), form["status"]
+        assert _row(ns, form["id"]) == before, form["status"]
+        ok = await _call(ns, admin, "PATCH", f"/forms/{form['id']}",
+                         {"version": form["version"], "name": "Still fine"})
+        assert ok.status_code == 200, ok.text
+
+
+@_DB_GATE
+async def test_a_resume_after_a_new_required_custom_field_is_refused(ns) -> None:
+    admin = _admin(ns.org_a)
+    form = await _live(ns, ns.org_a)
+    paused = (await _call(ns, admin, "POST", f"/forms/{form['id']}/pause")).json()
+    _city_def(ns, ns.org_a)
+    res = await _call(ns, admin, "POST", f"/forms/{form['id']}/publish")
+    assert (res.status_code, _code(res)) == (422, "required_unmapped")
+    assert res.json()["detail"]["fields"] == ["custom.city"]
+    row = _q(ns, "SELECT status, version FROM crm_forms WHERE id = CAST(:f AS uuid)",
+             f=form["id"])[0]
+    assert (row.status, row.version) == ("paused", paused["version"])
+    fixed = await _call(ns, admin, "PATCH", f"/forms/{form['id']}",
+                        {"version": paused["version"], "fields": [*_body()["fields"], _CITY]})
+    assert fixed.status_code == 200, fixed.text
+    res = await _call(ns, admin, "POST", f"/forms/{form['id']}/publish")
+    assert res.status_code == 200 and res.json()["status"] == "live"
+
+
+# ── 15. A door row that is gone ─────────────────────────────────────────────
+
+
+@_DB_GATE
+async def test_a_door_row_that_is_gone_is_409_and_nothing_changes(ns) -> None:
+    admin = _admin(ns.org_a)
+    form = await _live(ns, ns.org_a)
+    door = _door(ns, form["id"])
+    _exec(ns, "UPDATE public_doors SET status = 'closed', closed_at = now() WHERE id = :d",
+          d=door.id)
+    res = await _call(ns, admin, "POST", f"/forms/{form['id']}/rotate-token")
+    assert (res.status_code, _code(res)) == (409, "door_missing"), res.text
+    other = await _live(ns, ns.org_b)
+    _exec(ns, "UPDATE crm_forms SET door_id = :d WHERE id = CAST(:f AS uuid)",
+          d=_door(ns, other["id"]).id, f=form["id"])
+    before = _row(ns, form["id"])
+    res = await _call(ns, admin, "PATCH", f"/forms/{form['id']}",
+                      {"version": form["version"], "allowed_origins": ["https://a.example"]})
+    assert (res.status_code, _code(res)) == (409, "door_missing"), res.text
+    assert _row(ns, form["id"]) == before
+    res = await _call(ns, admin, "POST", f"/forms/{form['id']}/rotate-token")
+    assert (res.status_code, _code(res)) == (409, "door_missing"), res.text
+    assert _row(ns, form["id"]) == before
 
 
 # ── The submissions ─────────────────────────────────────────────────────────

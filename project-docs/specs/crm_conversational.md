@@ -769,6 +769,12 @@ These rules close the open points of slice S2. They win over the route table whe
 
 Publish, pause, close and rotate need the permission `admin:access:manage`. Others get 403 `not_crm_admin`.
 
+**Admin rule of a form that is not a draft.** A PATCH or a delete of a `live`, `paused` or `closed` form needs `admin:access:manage` too. Others get 403 `not_crm_admin`, and nothing changes. A member with CRM access edits and deletes a draft.
+
+**Publish checks on an edit.** A PATCH of a `live` or `paused` form runs the checks of a publish: `target_not_ready`, each save code and `required_unmapped`. A resume from `paused` runs the same checks. A refusal has the code of a publish, and nothing changes.
+
+**A door row that is gone.** When the door row of a form is not in the org, or a rotate finds it closed, the route gives 409 `door_missing`. The transaction rolls back, so the form row does not change.
+
 **Target changes.** A change of `target`, pipeline or stage gives 409 `form_live` when the form is not a draft, or when it has a submission.
 
 **Delete.** A delete is soft. It sets `deleted_at`, and the form leaves each list and read. The submissions stay. The foreign key from a submission to its form is `NO ACTION`, so an org purge can still cascade.
@@ -974,7 +980,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." | Saves with `version`. The live embed keeps working. A second editor gets 409 `version_conflict` | `test_crm_forms.py` | BUILT (S2). The warning is a GAP (CRM-M10-UX-3) |
+| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." | Saves with `version`. The live embed keeps working. A second editor gets 409 `version_conflict`. A member who is not a CRM admin gets 403 `not_crm_admin`. A change that publish refuses gets the publish code | `test_crm_forms.py`, `test_crm_forms_r8.py` | BUILT (S2). The warning is a GAP (CRM-M10-UX-3) |
 | FX-14 | An admin removes a field from a live form | "Old submissions keep this answer." | Keeps the stored answers on old submissions. Shows the field as "Removed" in the Submissions tab | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-2) |
 | FX-15 | An admin changes the target (Lead to Deal) after submissions | "This form has {n} submissions. Make a copy to change where they go." | Refuses with 409 `form_live`. The copy keeps the fields | `test_crm_forms.py` | BUILT (S2). The copy button is a GAP (CRM-M10-UX-3) |
 | FX-16 | A page still serves an older version of the form from a cache | Nothing | The hosted page is `no-store`. A post for a removed field is kept on the submission only | `test_crm_public_form.py` | PLANNED (S3) |

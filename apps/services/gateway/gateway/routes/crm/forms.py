@@ -24,11 +24,13 @@ S3 adds ``/preview``. S6 adds ``/embed`` and ``/qr.svg``.
 ``flags.require_crm_forms`` gives 404 to an org off ``CRM_FORMS_ORGS``. It
 runs before a body or a query value is read, so a dark org gets 404 for any
 request. Publish, pause, close and rotate then need ``admin:access:manage``,
-else 403 with the code ``not_crm_admin`` (FX-51). Each write then refuses a
+else 403 with the code ``not_crm_admin`` (FX-51). A PATCH or a delete of a
+form that is not a draft needs it too, so a rep cannot change what a live
+form takes in or where it sends a visitor. Each write then refuses a
 Mirror org with 409 ``mirror_mode_create`` (FX-50). ``crm_forms`` is not in
 ``core.MIRROR_RECORD_TABLES``, so this module reads the mode itself, ``FOR
 SHARE``, as ``core.assert_writable`` does. A member with CRM access drafts,
-edits and deletes.
+and edits and deletes a draft.
 
 **The states** (S2 build notes). ``draft`` → ``live`` on publish. ``live``
 ↔ ``paused``. ``live`` or ``paused`` → ``closed``. A form never goes back to
@@ -42,7 +44,9 @@ change ``crm_forms.status`` only: the door row stays live, so S3 can show the
 paused or closed page. A rotate writes a new hash on the door row, so the old
 token gives the flat 404 at once (FX-42). A delete closes the door row. A
 change of ``allowed_origins`` writes the form row and the door row in one
-transaction. Only ``public_door.py`` runs SQL on ``public_doors``.
+transaction. Only ``public_door.py`` runs SQL on ``public_doors``. A door
+row that is not there (``public_door.DoorMissing``) is 409 ``door_missing``,
+and the transaction rolls back.
 
 **A save.** :func:`check_form` runs each check of a save, in one order, for
 the create, the PATCH and the publish: the target, the origins, the redirect,
@@ -57,11 +61,15 @@ A refusal is 422 with a code: ``unknown_target``, ``bad_origin``,
 
 **A PATCH** (FX-13, FX-15). The body holds ``version``. A stale version is
 409 ``version_conflict``. A change of the target, a pipeline or the stage is
-409 ``form_live`` when the form is not a draft or has a submission.
+409 ``form_live`` when the form is not a draft or has a submission. A PATCH
+of a live or paused form runs the checks of a publish too, so a change that
+publish would refuse is refused, with the same code, and nothing changes. A
+resume from paused runs the same checks.
 
 **A delete** is soft. It sets ``deleted_at``, and the form leaves each list
 and read. The submissions stay (the key from a submission to its form keeps
 them). A live or paused form gives 409 ``form_live`` (Forms UX, Decision 3).
+A closed form needs a CRM admin. A member deletes a draft.
 
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
@@ -286,6 +294,13 @@ def _require_admin(user: UserContext) -> None:
     """403 ``not_crm_admin`` unless the caller holds ``admin:access:manage``."""
     if not user.has_permission(ADMIN_PERMISSION):
         raise HTTPException(status_code=403, detail={"code": "not_crm_admin", "message": ADMIN_TEXT})
+
+
+def _door_missing() -> HTTPException:
+    """409 ``door_missing``: the door row of the form is not in the org, or a
+    rotate found it closed. The raise rolls the transaction back."""
+    return _refused("door_missing", "The public link of this form is gone. Make a copy of the form.",
+                    status=409)
 
 
 def _member(user: UserContext) -> str:
@@ -583,6 +598,28 @@ def required_unmapped(target_fields: dict[str, form_targets.TargetField],
     return [tf for key, tf in target_fields.items() if tf.required and key not in filled]
 
 
+async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
+    """The checks of a publish, in one order: the target is known and ready,
+    each check of a save, and each required CRM field has a required form
+    field (FX-1). A publish, a resume and a PATCH of a live or paused form
+    run it. Returns the column values."""
+    target = form_targets.target_for(body.target)
+    if target is None:
+        raise _refused("unknown_target", "This form target is not known.", target=body.target)
+    if not target.publish_ready:
+        raise _refused("target_not_ready",
+                       f"A {target.label} form cannot go live yet.", target=body.target)
+    values = await check_form(db, body, member)
+    by_key = await check_mappings(db, target, body.fields)
+    missing = required_unmapped(by_key, body.fields)
+    if missing:
+        names = ", ".join(tf.label for tf in missing)
+        raise _refused("required_unmapped",
+                       f"Add a required field for {names}. Your CRM needs it.",
+                       fields=[tf.field_key for tf in missing])
+    return values
+
+
 # ── The SQL ─────────────────────────────────────────────────────────────────
 
 _COLUMNS = (
@@ -764,7 +801,9 @@ async def get_form(form_id: str, user: UserContext = Depends(get_current_user)) 
 @router.patch("/forms/{form_id}", dependencies=_GATE)
 async def patch_form(form_id: str, request: Request,
                      user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
-    """Change the keys of a form. The body holds ``version`` (FX-13)."""
+    """Change the keys of a form. The body holds ``version`` (FX-13). A form
+    that is not a draft needs a CRM admin. A live or paused form takes the
+    checks of a publish."""
     member = _member(user)
     fid = _form_id(form_id)
     raw = await _read_json(request)
@@ -783,6 +822,8 @@ async def patch_form(form_id: str, request: Request,
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
+        if row.status != "draft":
+            _require_admin(user)
         if int(row.version) != version:
             raise _refused("version_conflict",
                            "Someone changed this form. Load it again, then save.",
@@ -799,17 +840,24 @@ async def patch_form(form_id: str, request: Request,
                 "form_live",
                 "This form is live or has submissions. Make a copy to change where answers go.",
                 status=409)
-        values = await check_form(db, body, member)
+        if row.status in ("live", "paused"):
+            values = await check_publish(db, body, member)
+        else:
+            values = await check_form(db, body, member)
         updated = (await db.execute(text(_UPDATE_SQL), {**values, "id": fid})).first()
         if row.door_id is not None and list(values["allowed_origins"]) != list(row.allowed_origins or []):
-            await public_door.set_door_origins(db, str(row.door_id), values["allowed_origins"])
+            try:
+                await public_door.set_door_origins(db, str(row.door_id), values["allowed_origins"])
+            except public_door.DoorMissing:
+                raise _door_missing() from None
     return form_out(updated)
 
 
 @router.post("/forms/{form_id}/publish", dependencies=_GATE)
 async def publish_form(form_id: str, user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Make a form live: a draft opens its door, a paused form takes posts
-    again. A live form answers with no change. A CRM admin only."""
+    again. A live form answers with no change. A draft and a paused form
+    take the checks of a publish. A CRM admin only."""
     _require_admin(user)
     member = _member(user)
     fid = _form_id(form_id)
@@ -820,24 +868,11 @@ async def publish_form(form_id: str, user: UserContext = Depends(get_current_use
             raise _refused("form_closed", "This form is closed.", status=409)
         if row.status == "live":
             return form_out(row)
+        body = FormIn.model_validate(_form_in_of(row))
+        values = await check_publish(db, body, member)
         if row.status == "paused":
             row = (await db.execute(text(_STATUS_SQL), {"status": "live", "id": fid})).first()
             return form_out(row)
-        body = FormIn.model_validate(_form_in_of(row))
-        target = form_targets.target_for(body.target)
-        if target is None:
-            raise _refused("unknown_target", "This form target is not known.", target=body.target)
-        if not target.publish_ready:
-            raise _refused("target_not_ready",
-                           f"A {target.label} form cannot go live yet.", target=body.target)
-        values = await check_form(db, body, member)
-        by_key = await check_mappings(db, target, body.fields)
-        missing = required_unmapped(by_key, body.fields)
-        if missing:
-            names = ", ".join(tf.label for tf in missing)
-            raise _refused("required_unmapped",
-                           f"Add a required field for {names}. Your CRM needs it.",
-                           fields=[tf.field_key for tf in missing])
         door_id, token = await public_door.create_door(
             db, kind=DOOR_KIND, ref_id=fid, allowed_origins=values["allowed_origins"],
             created_by=member)
@@ -897,7 +932,10 @@ async def rotate_form_token(form_id: str,
             raise _refused("form_closed", "This form is closed.", status=409)
         if row.status == "draft":
             raise _refused("form_not_live", "This form is not live.", status=409)
-        token = await public_door.rotate_door(db, str(row.door_id))
+        try:
+            token = await public_door.rotate_door(db, str(row.door_id))
+        except public_door.DoorMissing:
+            raise _door_missing() from None
         await db.execute(text(_TOKEN_SQL), {"token": token, "id": fid})
     _log.info("crm.forms.token_rotated", form_id=fid)
     return {"token": token}
@@ -906,16 +944,22 @@ async def rotate_form_token(form_id: str,
 @router.delete("/forms/{form_id}", status_code=204, dependencies=_GATE)
 async def delete_form(form_id: str, user: UserContext = Depends(get_current_user)) -> Response:
     """Delete a draft or a closed form. The delete is soft: the submissions
-    stay, and the door row closes. A live or paused form is 409 ``form_live``."""
+    stay, and the door row closes. A live or paused form is 409 ``form_live``.
+    A member deletes a draft. A closed form needs a CRM admin."""
     fid = _form_id(form_id)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
+        if row.status != "draft":
+            _require_admin(user)
         if row.status in ("live", "paused"):
             raise _refused("form_live", "Close this form first, then delete it.", status=409)
         await db.execute(text(_DELETE_SQL), {"id": fid})
         if row.door_id is not None:
-            await public_door.close_door(db, str(row.door_id))
+            try:
+                await public_door.close_door(db, str(row.door_id))
+            except public_door.DoorMissing:
+                raise _door_missing() from None
     _log.info("crm.forms.deleted", form_id=fid)
     return Response(status_code=204)
 
