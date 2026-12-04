@@ -6203,8 +6203,8 @@ copy of record, so CE-3 works the same on both backends.
 ### 12.11 SBX-21 — the progress-line contract
 
 **Status:** SBX-21a is merged dark (PR 3434). SBX-21b is built dark on a
-branch (2026-12-04, task 3982): the executor filter `_quiet_pack_calls` takes
-its names from `_quiet_names`, on the native, Copilot and Tier 2 paths.
+branch (2026-12-04, task 3982). The executor filter `_quiet_pack_calls` takes
+its names from `_quiet_names`. It covers the native, Copilot and Tier 2 paths.
 SBX-21c and SBX-21d are not built. The spec audit of 2026-12-02 (Opus, task
 3982) wrote this section. Tier HIGH. Every part ships dark behind `USER_TOOL_INLINE_ORGS`
 (§12.8 decision 9), and SBX-21 adds no flag. §12.12 and later are free for
