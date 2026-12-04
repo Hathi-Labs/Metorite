@@ -484,18 +484,47 @@ No report gives `not_measured` for checks 2, 3, 5 and 6, and never `pass`. Check
 | Rung | Demo (task) | Slices |
 |---|---|---|
 | **4b** | 3360: a fixture copy of the field-visit app opens on a Home overview in place of its Dashboard grid. An app with no `pages` opens on Home too, from a fixture. Light, dark and 390 px. | LOOK-0 spec (task 3358). LOOK-1 App Home, the `header` key of AF-7, the fixture and the default first page (3361). The shipped template changes after the flip. LOOK-2 presentation variants, first the icon on a stat and the card list for `recent` (3362). Blocked first by LY-2 (task 3315). |
-| **4c** | 3363: Mira builds an app that looks good, names who uses it, and checks her screens. | LOOK-3 the design step, with the stat views and the `recent` view in Mira's skeleton, so that a Mira prompt gives a Home (3364). LOOK-4 G13 for block pages (3365), split in three slices (below). |
+| **4c** | 3363: Mira builds an app that looks good, names who uses it, and checks her screens. | LOOK-3 the design step, with the stat views and the `recent` view in Mira's skeleton, so that a Mira prompt gives a Home (3364). LOOK-4 G13 for block pages (3365), split in four slices (below). |
 | Later | none | LOOK-1b the shipped field-visit template opens on Home, after the owner flips both flags (3370). LOOK-5 the look rubric in the G6 eval, live run (3366, within the cap of decision 3). |
 
-**The slices of LOOK-4 (task 3365).** All three belong to rung 4c, and their demo is task 3363. Each slice has a gate label.
+**The slices of LOOK-4 (task 3365).** All four belong to rung 4c, and their demo is task 3363. Each slice has a gate label.
 
 | Slice | What it builds | Gate label |
 |---|---|---|
 | **4a** | `check_look`, the report and verdict shapes, and the fixtures. BUILT (task 3365, 2026-12-04). No UI. | STANDARD, tests only |
-| **4b** | Task 5073. The browser measures the first page on the preview route and builds the report. A vitest fence holds the shape. **Status: PARTLY BUILT (2026-12-04, tasks 5073 and 5152).** The pure builder is `workbench/control_plane/src/lib/studio/layoutReport.ts`. It reads a plain tree and an injected `Measure`, so a test needs no layout. The fixture `tests/fixtures/studio_look_layout.json` holds a page with an overflow and a sideways scroll. The vitest `layoutReport.test.ts` and the pytest `tests/unit/test_studio_look_layout.py` read it, and `check_look` fails checks 2 and 5 on it. LOOK-4b-2 (task 5152, 2026-12-04) built the browser run. `src/lib/studio/layoutProbe.ts` opens the first page in a hidden same-origin frame at 390 px and at 1280 px. It calls `fromDom` and `browserMeasure` on the page body (`data-page-scroller`). The component `LayoutProbe` runs it on `/studio/package-preview` when the URL holds `?layout_report=1`. It sets `window.__studioLayoutReport` and makes no request. The first element now skips a control label and the title of a table block. The vitest `layoutProbe.test.ts` and the Playwright spec `e2e/studio-layout-report.spec.ts` hold it. The spec parses the report with `LayoutReport` and shows that `check_look` fails check 2 on a table. Left: the block renderer has no empty-state probe, so `empty_states_probed` is false and check 6 reads `not_measured`. A probe needs a change to the renderer seam. LOOK-4c carries the report to Mira. No visible surface changed. | STANDARD, UI gate (task 2855) |
-| **4c** | Task 5074. Mira's tool reads the verdicts and runs the one fix round. The credit cap (J3) binds. Four captures from lane-ui. | HIGH, UI gate (task 2855) |
+| **4b** | Task 5073. The browser measures the first page on the preview route and builds the report. A vitest fence holds the shape. **Status: PARTLY BUILT (2026-12-04, tasks 5073 and 5152).** The pure builder is `workbench/control_plane/src/lib/studio/layoutReport.ts`. It reads a plain tree and an injected `Measure`, so a test needs no layout. The fixture `tests/fixtures/studio_look_layout.json` holds a page with an overflow and a sideways scroll. The vitest `layoutReport.test.ts` and the pytest `tests/unit/test_studio_look_layout.py` read it, and `check_look` fails checks 2 and 5 on it. LOOK-4b-2 (task 5152, 2026-12-04) built the browser run. `src/lib/studio/layoutProbe.ts` opens the first page in a hidden same-origin frame at 390 px and at 1280 px. It calls `fromDom` and `browserMeasure` on the page body (`data-page-scroller`). The component `LayoutProbe` runs it on `/studio/package-preview` when the URL holds `?layout_report=1`. It sets `window.__studioLayoutReport` and makes no request. The first element now skips a control label and the title of a table block. The vitest `layoutProbe.test.ts` and the Playwright spec `e2e/studio-layout-report.spec.ts` hold it. The spec parses the report with `LayoutReport` and shows that `check_look` fails check 2 on a table. Left: the block renderer has no empty-state probe, so `empty_states_probed` is false and check 6 reads `not_measured`. A probe needs a change to the renderer seam. Slices 4c-1 and 4c-2 carry the report to Mira. No visible surface changed. | STANDARD, UI gate (task 2855) |
+| **4c-1** | Task 5074. The report route, the store and `studio_check_look`, with one fix round. See "Slice 4c" below. Not built. | HIGH, dark, no UI |
+| **4c-2** | Task 5183. The preview route sends the report to the gateway. Four captures from lane-ui. Not built. | STANDARD, UI gate (task 2855) |
 
 Check 8, the image half of check 7 and the live G6 run stay in LOOK-5 (task 3366).
+
+**Slice 4c (design of 2026-12-04, task 5074).** Build 4c-1 after PR 3695 (task 4902) merges, because it gives the pattern.
+
+**The report path.**
+- `PUT` and `GET /studio/packages/{id}/layout-report` keep and read one `LayoutReport`. The store copies the pattern of `studio/screen_checks.py` of G16c-1. It is the tenant Redis, with a life of 2 hours and no migration.
+- The key holds the member, the package and the `manifest_hash` of the draft. The `PUT` sends that hash as `based_on`. A different hash gets 409 and stores nothing. 4c-2 needs the package read to give this hash.
+- Only the owner stores or reads. The code right is not necessary, because a block page holds no code. The route refuses extra keys and a body over its cap.
+- The report holds text from the page. The tool strips hidden characters and puts that text in an `UntrustedFrame`.
+- The model never passes a report to the tool.
+
+**The tool.** `studio_check_look` takes `package_id` and `audience` (optional). The server reads the draft manifest and the stored report, and calls `check_look`. With no report for the current draft, it says to open the app in Studio. It never says that the page passed.
+
+**One fix round.** The first answer of a run with failed checks says `fix_allowed: true` and gives the fix lines. Each later answer of that run says `fix_allowed: false` and gives no fix lines. A run with no run id gets `false`. The round counter works as the counter of G16c-1 does. It does not block a save that the member asks for.
+
+**The credit cap (J3).** The tool spends no credit. The next model call of the fix round meets the cap, and the refusal `build_cap_exceeded` ends the run as `credit_cap`.
+
+**The pack.** The tool goes in a new pack `studio-look`. The pack has no surface and is not in `tool_packs.FOLLOWS`, so it ships dark. The reason: `studio` and `studio-more` beside email already hold 110 tools, the limit of one request. `studio-code` is not correct, because it needs the code right. This pack replaces the words "in the studio pack" of task 5074. The owner turns it on with a `TOOL_PACKS` line.
+
+**Done when (4c-1).**
+1. A replay test on a failing fixture gets one fix round, and a second call gets none.
+2. A report of an older draft is not read, and a call with no report never says pass.
+3. A member who is not the owner, and a different organization, store and read nothing (R8).
+4. The tool is in `studio-look` only, and the golden matrix of the Studio packs does not change.
+5. A refusal `build_cap_exceeded` during the round ends the run as `credit_cap`.
+
+**Verify (4c-1).** Run `uv run pytest` on `test_studio_look.py`, the new route and tool tests, `test_tool_packs_registry.py` and `test_studio_split_matrix.py`. Run the R8 twin with `scripts/dev_db.sh`.
+
+A live eval of the loop needs the owner OK (decision 3, §11.8).
 
 **What rung 4b really holds.** It is the smallest path that works end to end. Three foundations ride with it (rule 5 of `orchestration_playbook.md` §6d). They are the `header` key (AF-7), the LY-2 renderer and the "All clear" state (LY-6). It does not need a change to Mira.
 
