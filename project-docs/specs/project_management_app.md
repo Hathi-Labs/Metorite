@@ -811,6 +811,31 @@ invariant against a real Postgres (R8).
 halves matter. A correct `own` block that the client declines to draw is the
 same defect one layer up.
 
+**The portfolio adds one row for each project** (AH-2, task 5129, built
+2026-12-04, not merged). `GET /projects/summary` keeps each key it had, and
+adds `project_rows` for the Projects Home (`navigation_shell.md` §4.6.7).
+The rows obey these counting rules:
+
+1. **Which projects.** Each project at level `project` in the forest of the
+   route, with its status. Its count covers its subtree, and it equals
+   `GET /projects/nodes/{id}/summary` of that project. The forest leaves out
+   each personal, sealed and archived node, and each node under a hidden
+   parent. A task that the task clause admits in such a node counts nowhere.
+2. **The counts.** `tasks`, `overdue`, `due_next_7d` and `by_category` come
+   from the one grouped read of the route (`tree.portfolio_counts_sql`).
+   `overdue` is the rule of `due_day.overdue_sql`. `due_next_7d` is open work
+   due from the reader's today to six days later, the rule of
+   `analytics.load_sql`.
+3. **The health.** `latest_update` holds `health` and `posted_at` of the
+   newest live update, from one read (`rollup.latest_update_heads`). The key
+   is absent when the project has no live update, or while
+   `PROJECTS_UPDATES_ORGS` leaves the org out. The body and the author never
+   leave this read.
+
+The chat tool `project_summary` names, for the portfolio, the projects with
+overdue tasks or a latest update at risk or off track. Fence:
+`tests/unit/test_projects_summary_r8.py` (R8).
+
 **Space Settings** changes the name, the icon and the icon colour. Open it
 with a right-click on the space. `pm_projects.icon` holds a themed icon
 NAME, and `pm_projects.icon_slot` holds a slot from 1 to 8 on the
