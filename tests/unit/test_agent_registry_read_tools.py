@@ -718,7 +718,8 @@ PEM = ("-----BEGIN RSA PRIVATE KEY-----\nMIIEq7Zp2LmX9vKc4RtY8wNbAAAA\n"
        "q7Zp2LmX9vKc4RtY8wNbBBBB\n-----END RSA PRIVATE KEY-----")
 
 
-@pytest.mark.parametrize("pem", [PEM, PEM.rsplit("\n", 1)[0]])
+@pytest.mark.parametrize("pem", [PEM, PEM.rsplit("\n", 1)[0]],
+                         ids=["pem-block", "pem-block-with-no-end"])
 async def test_a_pem_block_never_reaches_the_model(gw: Gateway, pem: str) -> None:
     """The whole block goes, with or without its END line, in a run error, a
     description and a route error. Mutation: scrub per line only -> red."""

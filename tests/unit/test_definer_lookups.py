@@ -243,3 +243,29 @@ def test_550_gives_the_role_no_power_and_no_write() -> None:
     assert [g[0] for g in tables] == ["SELECT"]
     granted = {t.strip().removeprefix("public.") for t in tables[0][1].split(",")}
     assert granted == set(dl.SELECT_TABLES)
+
+
+def test_a_later_policy_table_gets_the_policy_and_the_grant_of_550() -> None:
+    """A lookup of ``LATER_LOOKUPS`` that reads a NEW table (``public_doors``,
+    STU-O1) adds the read in the shape of 550 step 4 and step 5: one SELECT
+    grant, and one permissive SELECT policy ``USING (true)`` to acb_definer.
+    It is in one later file, and 550 never names the table."""
+    sql550 = dl.definer_migration().read_text(encoding="utf-8")
+    later = [p for p in _ladder()
+             if int(_NUMBERED.match(p.name).group(1))
+             > int(_NUMBERED.match(dl.definer_migration().name).group(1))]
+    for table in dl.LATER_POLICY_TABLES:
+        assert f"public.{table}" not in sql550, table
+        assert table not in dl.POLICY_TABLES, table
+        name = f"{table}_definer_read"
+        makers = [p for p in later if f"CREATE POLICY {name}" in p.read_text(encoding="utf-8")]
+        assert len(makers) == 1, f"{table}: expected one file, found {makers}"
+        code = re.sub(r"--[^\n]*", "", makers[0].read_text(encoding="utf-8"))
+        assert f"GRANT SELECT ON TABLE public.{table} TO acb_definer;" in code, table
+        assert f"DROP POLICY IF EXISTS {name} ON public.{table};" in code, table
+        policy = re.search(rf"CREATE POLICY {name} ON public\.{table}\s+(.*?);", code, re.S)
+        assert policy and " ".join(policy.group(1).split()) == (
+            "AS PERMISSIVE FOR SELECT TO acb_definer USING (true)"), table
+        assert not re.search(rf"GRANT\s+(INSERT|UPDATE|DELETE|ALL)[^;]*public\.{table}"
+                             r"[^;]*TO\s+acb_definer", code, re.I), table
+        assert any(table in ts for ts in dl.LATER_LOOKUPS.values()), table

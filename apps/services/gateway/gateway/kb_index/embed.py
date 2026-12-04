@@ -202,6 +202,7 @@ async def relay(
     agent: str | None = None,
     module_slug: str | None = None,
     run_id: str | None = None,
+    build_id: str | None = None,
     timeout: float = RELAY_TIMEOUT_S,
 ) -> tuple[int, dict[str, Any]]:
     """Ask the Router once for *texts*, and return its verdict as it came.
@@ -230,6 +231,8 @@ async def relay(
             agent=agent,
             module_slug=module_slug,
             run_id=run_id,
+            # STU-J3b-2b: ``X-CC-Build`` as sent, so the build cap counts it.
+            build_id=build_id,
         )
     except Exception as exc:  # the door down is a failure, never a fallback
         raise EmbedUnavailable(str(exc)[:200]) from exc

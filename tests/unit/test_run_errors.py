@@ -159,3 +159,36 @@ def test_the_browser_holds_words_for_every_code():
     block = block[: block.index("\n};")]
     ts_codes = set(re.findall(r"^\s{2}([a-z_]+):\s*\{", block, re.M))
     assert ts_codes == set(RUN_ERROR_CODES)
+
+
+# ── STU-J3b-2b: the credit cap ──────────────────────────────────────────────
+
+
+def _forbidden(body: object) -> openai.APIStatusError:
+    return openai.APIStatusError(
+        "Error code: 403", response=httpx.Response(403, request=_REQ), body=body,
+    )
+
+
+@pytest.mark.parametrize("reason", ["build_cap_exceeded", "run_ceiling_exceeded"])
+def test_a_403_with_a_cap_reason_is_credit_cap(reason: str) -> None:
+    # Mutation: drop the reason read, and both fall back to `permission`.
+    assert "credit_cap" in RUN_ERROR_CODES
+    assert classify_run_error(_forbidden({"detail": {"reason": reason}})) == "credit_cap"
+    assert classify_run_error(_forbidden({"reason": reason})) == "credit_cap"
+    assert classify_run_error(_wrapped(_forbidden({"detail": {"reason": reason}}))) == "credit_cap"
+
+
+def test_a_403_with_no_body_or_another_reason_is_permission() -> None:
+    assert classify_run_error(_forbidden(None)) == "permission"
+    assert classify_run_error(_forbidden("text")) == "permission"
+    assert classify_run_error(_forbidden({"detail": {"reason": "feature_off"}})) == "permission"
+    assert classify_run_error(_status_error(403)) == "permission"
+
+
+def test_a_cap_reason_on_another_status_changes_nothing() -> None:
+    err = openai.APIStatusError(
+        "x", response=httpx.Response(402, request=_REQ),
+        body={"detail": {"reason": "build_cap_exceeded"}},
+    )
+    assert classify_run_error(err) == "credits"

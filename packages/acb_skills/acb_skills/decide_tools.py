@@ -214,14 +214,30 @@ def decide_tool_enabled() -> bool:
 
 
 def _attribution() -> dict[str, str | None]:
-    """``agent`` and ``run_id`` from the per-run context, and never a member."""
+    """``agent`` and ``run_id`` from the per-run context, and never a member.
+
+    STU-J3b-2b: ``build_id`` too, from the build scope, only with a value
+    (as ``routed.run_attribution`` does), so the build cap counts this call.
+    """
     try:
         from acb_common import get_run_context
 
         ctx = get_run_context() or {}
     except Exception:  # attribution never blocks the tool
         ctx = {}
-    return {"agent": ctx.get("agent") or None, "run_id": ctx.get("run_id") or None}
+    out: dict[str, str | None] = {
+        "agent": ctx.get("agent") or None,
+        "run_id": ctx.get("run_id") or None,
+    }
+    try:
+        from acb_llm.attribution import current_build
+
+        build = current_build()
+    except Exception:  # attribution never blocks the tool
+        build = None
+    if build:
+        out["build_id"] = build
+    return out
 
 
 def _proven_member() -> str | None:
