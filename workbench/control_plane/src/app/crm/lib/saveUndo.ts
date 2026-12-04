@@ -21,6 +21,7 @@ import type { CrmAccess } from "./access";
 import { CrmError } from "./api";
 import { labelsBody, rowsOf, type NameRows } from "./recordNames";
 import { ruleError, type BusinessRule, type RuleScope } from "./rules";
+import { keepInScope } from "./undoScope";
 import type { SourceLabels } from "./views";
 
 export function putBack<T>(
@@ -77,11 +78,11 @@ export function accessSaveSpec(opts: {
   next: AccessValue;
 }): ActionSpec<unknown> {
   const { put, stored, next } = opts;
-  return {
+  return keepInScope({
     write: () => put(next),
     undo: putBack(put, stored, next, "the access rule"),
     failure: "The access did not save. Try again.",
-  };
+  });
 }
 
 /**
@@ -96,11 +97,11 @@ export function namesSaveSpec(opts: {
   const { put, rows, stored } = opts;
   const after = labelsBody(rows);
   const before = labelsBody(rowsOf(stored));
-  return {
+  return keepInScope({
     write: () => put(after),
     undo: putBack(put, before, after, "the record names"),
     failure: "The record names did not save. Try again.",
-  };
+  });
 }
 
 // ── Business rules (CRM-U17b-3) ────────────────────────────────────────────
@@ -168,9 +169,9 @@ export function removeRuleSpec(opts: {
       live = (await worded(() => api.addRule(body, scope), RESTORE_FAILED)).id;
     });
 
-  return {
+  return keepInScope({
     write: remove,
     undo: { label: `removed the rule "${body}"`, undo: restore, redo: remove },
     failure: REMOVE_FAILED,
-  };
+  });
 }

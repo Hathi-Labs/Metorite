@@ -74,7 +74,8 @@ describe("the call sites (source checks: a hook needs React and a DOM)", () => {
     expect(html).toContain('data-mark="x"');
   });
   it("the CRM root claims the scope, once, and no card claims one", () => {
-    expect(PAGE).toContain("useUndoScope(crmUndoScope(view.tab, settingsSection))");
+    expect(PAGE).toContain("const undoScope = crmUndoScope(view.tab, settingsSection);");
+    expect(PAGE).toContain("useUndoScope(undoScope)");
     expect(PAGE).toContain("const settingsSection = shownSection(view.section, sectionCtx);");
     const calls: string[] = [];
     const walk = (dir: string) => {

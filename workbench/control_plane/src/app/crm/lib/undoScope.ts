@@ -8,13 +8,22 @@
  * string, so the entries clear. Ctrl+Z never rewrites a card off screen (the
  * invariant at the top of `components/UndoProvider.tsx`). One section draws at
  * a time. `UndoProvider` has no unmount effect, so the claim lives at the CRM
- * root, where it never unmounts inside the CRM. A page outside the CRM that
- * claims no scope keeps the last stack.
+ * root, where it never unmounts inside the CRM.
+ *
+ * **Leaving the CRM.** A page that claims no scope keeps the stack of the last
+ * page. So the CRM root calls `leaveCrm` when it unmounts. It moves the stack to
+ * `crm:left`, which empties it. Under React strict mode the effects run, clean
+ * up and run again on mount, and the second run claims the real scope again.
+ *
+ * **A write that is still running.** `useAction` records the entry when the
+ * write lands, and the member can be somewhere else by then. `keepInScope`
+ * notes the claim when the write starts. When the claim changed, it records
+ * nothing.
  * No other CRM surface records an undo entry today. A surface that starts to
  * must use this scope or a longer one that starts with `crm:`.
  */
 
-import { UNDO_FAILED } from "@/lib/useAction";
+import { UNDO_FAILED, type ActionSpec } from "@/lib/useAction";
 import { failureWords } from "@/lib/failureWords";
 
 export const CRM_SETTINGS_SCOPE = "crm:settings";
@@ -23,6 +32,33 @@ export const CRM_SCOPE = "crm";
 /** `section` is the section that the page draws, never the raw URL value. */
 export function crmUndoScope(tab: string, section: string): string {
   return tab === "settings" ? `${CRM_SETTINGS_SCOPE}:${section}` : CRM_SCOPE;
+}
+
+/** The scope after the CRM closes. No surface records into it. */
+export const CRM_LEFT_SCOPE = "crm:left";
+
+/** The scope that the CRM claims now, or null outside the CRM. */
+let claimed: string | null = null;
+
+export function claimCrmScope(scope: string): void {
+  claimed = scope;
+}
+
+/** The CRM root unmounts: no CRM entry may run on the next page. */
+export function leaveCrm(setScope: (scope: string) => void): void {
+  claimed = null;
+  setScope(CRM_LEFT_SCOPE);
+}
+
+/** Call it when the write starts. A write that lands in another scope records no Undo. */
+export function keepInScope<T>(spec: ActionSpec<T>): ActionSpec<T> {
+  const at = claimed;
+  const { undo } = spec;
+  if (!undo) return spec;
+  return {
+    ...spec,
+    undo: (result) => (claimed !== at ? null : typeof undo === "function" ? undo(result) : undo),
+  };
 }
 
 /**

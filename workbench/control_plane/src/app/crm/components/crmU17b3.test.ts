@@ -6,12 +6,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { EMPTY_UNDO, createUndoRunner, record } from "@/lib/undo";
+import { EMPTY_UNDO, createUndoRunner, record, type UndoEntry } from "@/lib/undo";
 import { createActionRunner, type ActionState, IDLE_ACTION } from "@/lib/useAction";
 
 import { CrmError } from "../lib/api";
+import { rowsOf } from "../lib/recordNames";
 import { ruleError, type BusinessRule, type RuleScope } from "../lib/rules";
-import { REMOVE_FAILED, RESTORE_FAILED, removeRuleSpec } from "../lib/saveUndo";
+import { REMOVE_FAILED, RESTORE_FAILED, accessSaveSpec, namesSaveSpec, removeRuleSpec } from "../lib/saveUndo";
+import { CRM_LEFT_SCOPE, claimCrmScope, crmUndoScope, leaveCrm } from "../lib/undoScope";
 import { BusinessRulesView, type RuleHandlers } from "./BusinessRules";
 
 type Row = { id: string; body: string; scope: RuleScope };
@@ -89,7 +91,7 @@ describe("Remove then Undo", () => {
     const api = fakeApi(A);
     const spec = removeRuleSpec({ api, rule: A });
     await spec.write();
-    const entry = spec.undo as { undo: () => Promise<void> };
+    const entry = (spec.undo as () => UndoEntry)();
     await Promise.all([entry.undo(), entry.undo()]);
     await entry.undo();
     expect(api.rows.size).toBe(1);
@@ -167,6 +169,95 @@ describe("failures", () => {
     expect(ruleError(new CrmError("Only a CRM admin changes this.", 403), "F")).toBe("Only a CRM admin changes this.");
     expect(ruleError(new CrmError("Internal Server Error", 500), "F")).toBe("F");
     expect(ruleError(new Error("plain words"), "F")).toBe("F");
+  });
+});
+
+/** The `setScope` of `UndoProvider`: a new scope empties the stack. */
+function provider() {
+  let s = EMPTY_UNDO;
+  let scope: string | null = null;
+  const undo = createUndoRunner({ read: () => s, write: (next) => void (s = next), busy: () => {} });
+  return {
+    undo,
+    size: () => s.past.length,
+    scope: () => scope,
+    setScope: (next: string) => {
+      if (scope === next) return;
+      scope = next;
+      s = EMPTY_UNDO;
+    },
+    host: { record: (e: UndoEntry) => void (s = record(s, e)), undoEntry: undo.undoEntry },
+  };
+}
+
+/** What the CRM root does for one scope: `useUndoScope`, then the claim. */
+function enter(p: ReturnType<typeof provider>, section: string) {
+  const scope = crmUndoScope("settings", section);
+  p.setScope(scope);
+  claimCrmScope(scope);
+}
+
+describe("leaving the CRM", () => {
+  it("empties the stack, so Ctrl+Z on the next page writes nothing", async () => {
+    const p = provider();
+    const api = fakeApi(A);
+    enter(p, "rules");
+    const mark = createActionRunner(p.host);
+    await mark.run(removeRuleSpec({ api, rule: A }));
+    leaveCrm(p.setScope);
+    await p.undo.undo();
+    expect(api.words()).toEqual([]);
+    expect(p.scope()).toBe(CRM_LEFT_SCOPE);
+    // The next page records its own entry, and nothing wipes it.
+    p.host.record({ label: "next app", undo: async () => {}, redo: async () => {} });
+    expect(p.size()).toBe(1);
+    mark.dispose();
+  });
+
+  it("the strict-mode mount (run, clean up, run) keeps the same-section Undo", async () => {
+    const p = provider();
+    const api = fakeApi(A);
+    enter(p, "rules");
+    leaveCrm(p.setScope);
+    enter(p, "rules");
+    const mark = createActionRunner(p.host);
+    await mark.run(removeRuleSpec({ api, rule: A }));
+    await p.undo.undo();
+    expect(api.words()).toEqual(["org:All amounts net of GST"]);
+    mark.dispose();
+  });
+
+  const late = [
+    ["the member left the CRM", (p: ReturnType<typeof provider>) => leaveCrm(p.setScope)],
+    ["the member changed section", (p: ReturnType<typeof provider>) => enter(p, "access")],
+  ] as const;
+
+  for (const [when, move] of late) {
+    it(`a write that lands after ${when} records nothing`, async () => {
+      const value = { access: "everyone" as const, access_groups: [] };
+      const specs = [
+        () => removeRuleSpec({ api: fakeApi(A), rule: A }),
+        () => accessSaveSpec({ put: async () => {}, stored: value, next: value }),
+        () => namesSaveSpec({ put: async () => {}, rows: rowsOf(null), stored: null }),
+      ];
+      for (const make of specs) {
+        const p = provider();
+        enter(p, "rules");
+        const mark = createActionRunner(p.host);
+        const running = mark.run(make() as never);
+        move(p);
+        expect((await running).status).toBe("done");
+        expect(p.size()).toBe(0);
+        expect(mark.get().canUndo).toBe(false);
+        mark.dispose();
+      }
+    });
+  }
+
+  it("the CRM root wires the claim and the leave (a source check: effects need a DOM)", () => {
+    const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8");
+    expect(page).toContain("useEffect(() => claimCrmScope(undoScope), [undoScope]);");
+    expect(page).toContain("useEffect(() => () => leaveCrm(setScope), [setScope]);");
   });
 });
 

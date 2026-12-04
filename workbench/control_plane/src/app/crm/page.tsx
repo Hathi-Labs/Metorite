@@ -38,7 +38,7 @@ import { ShellJob } from "@/lib/shell/doJob";
 import { focusPageFilter } from "@/lib/shell/pageFilter";
 import { NEW_DEAL_MIRROR, NEW_LEAD_MIRROR, refusalOf } from "./lib/access";
 import { useUndoScope } from "@/components/UndoProvider";
-import { crmUndoScope, undoFailureWords } from "./lib/undoScope";
+import { claimCrmScope, crmUndoScope, leaveCrm, undoFailureWords } from "./lib/undoScope";
 import { CrmModeContext } from "./lib/modeContext";
 import FormsSection from "./components/forms/FormsSection";
 import { showFormsRow, useFormsGate } from "./lib/forms/formsFlag";
@@ -793,7 +793,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
   // and the section that the page DRAWS, so an entry clears when its card leaves
   // the screen (`lib/undoScope.ts`).
-  const undoApi = useUndoScope(crmUndoScope(view.tab, settingsSection));
+  const undoScope = crmUndoScope(view.tab, settingsSection);
+  const undoApi = useUndoScope(undoScope);
+  // CRM-U17b-3: the claim, for a write that lands late, and the clear when the
+  // CRM unmounts. `setScope` never changes, so the cleanup runs on unmount only.
+  useEffect(() => claimCrmScope(undoScope), [undoScope]);
+  const { setScope } = undoApi;
+  useEffect(() => () => leaveCrm(setScope), [setScope]);
   // A Ctrl+Z whose undo failed has no mark to show it, so a toast does.
   const undoFailed = undoFailureWords(undoApi.error);
   useEffect(() => {
