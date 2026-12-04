@@ -11,7 +11,9 @@ after the member approves the build card. ``tests/unit/test_user_tool_build.py``
 holds that scan (``test_only_build_tool_starts_a_build_after_the_card``).
 SBX-20b (§12.8 decision 3) adds one path with no card: an inline build, when
 :func:`inline_on` names the bound tenant and the session holds no mark. That
-build is ``image_only``, so it grants the door host only.
+build is ``image_only``, so it grants the door host only. SBX-20c (owner
+call O4) adds the run mark of ``egress.run_read_outside_text``: a run that
+read outside text shows the card. One seam of ``egress`` marks it, fail closed.
 ``tests/unit/test_user_tool_inline_build.py`` holds the scan of that gate.
 ``_tool_injection.py`` imports :func:`build_tool` and :func:`run_tool`, and
 nothing else of this module. Only :func:`run_tool` calls :func:`start_run`
@@ -1987,7 +1989,10 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         # cleaned scopes of the call are the approved set, and check_package
         # holds the package to them. A marked session, or the flag off, keeps
         # the card of decision 12 unchanged. The mark read fails closed.
-        marked = await egress.session_is_marked()
+        # SBX-20c (owner call O4): a run that read outside text is marked
+        # too. One seam of egress marks it, and a call it did not vouch for
+        # reads as marked.
+        marked = egress.run_read_outside_text() or await egress.session_is_marked()
         inline = inline_on(org) and not marked
         if inline:
             if not _claim_inline_run(org, run):
@@ -1996,7 +2001,12 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         else:
             # The card (decision 12). Only the member of the run may answer it.
             settings = get_settings()
-            title, detail, context = _card(row.need, scopes, marked)
+            # The run mark only picks card or inline. The line of the card
+            # keeps the session mark, so the flag off changes nothing
+            # (done-when 6), and a read of the organization's own records is
+            # not "from outside".
+            title, detail, context = _card(
+                row.need, scopes, marked and await egress.session_is_marked())
             approved = await request_confirmation(
                 title, detail, context,
                 non_interactive_default="deny",
