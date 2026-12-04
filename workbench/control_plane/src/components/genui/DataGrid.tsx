@@ -71,7 +71,7 @@ export function PersonChip({ text }: { text: string }) {
  * draws here, because its colour can come from a hidden category cell. Every
  * other kind draws through `ValueChip`, the one value chip.
  */
-export function GridCell({ kind, cell, category }: { kind: CellKind; cell: unknown; category?: unknown }) {
+function GridCell({ kind, cell, category }: { kind: CellKind; cell: unknown; category?: unknown }) {
   if (isEmptyCell(cell)) {
     return <span style={{ color: "var(--muted-foreground)" }}>{kind === "text" ? cellText(cell) : ""}</span>;
   }
