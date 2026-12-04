@@ -2443,6 +2443,28 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 
 **WB-45 and done-when 9.** WB-45 runs a forwarded turn with writes off and no egress, so it parks no act (`whatsapp_bots.md` §14.3). Done-when 9 (task 4468) relaxes that zero-proposal rule for its own card only. The card parks for the member, and nothing writes before the member confirms. Every other write and each egress call stay off on a forwarded turn.
 
+**Amended 2026-12-04 by D250 and D251 (owner).** `front_office_apps.md` §2.7 holds the rows FO-73 to FO-77 and their fences.
+
+- **Item 4 and W-CHT-1 (D250, the read-back, FO-74).** The 50-message limit goes.
+  - A tag run starts with the messages of the group since the last answer of the bot there, 50 at most.
+  - It also gets the message that the tag replies to, at any age inside the retention period.
+  - The tool `read_earlier_group_messages` reads back 50 at a time. It reads only the group of the tag.
+  - This tool joins `CHANNEL_RUN_TOOLS`. It is the one amendment of limit (c) of `front_office_apps.md` §2.7. It returns messages of its own group, and it does no search.
+  - The cap is 500 messages or 7 days, and the first limit that the run reaches stops it. An admin can change the cap, but never past the retention period (D241.11).
+  - `tier-stt` turns each voice note in the window into text once, and the event keeps the text.
+  - W-CHT-2 stays unchanged. All group text stays untrusted data.
+- **Item 5 and done-when 7 (D251, the summary, FO-75).** A member can ask "What happened on WhatsApp today?" in the member's own run. That run is web chat, the member's 1:1 chat with the bot, or My Day.
+  - A read tool reads the events of each group whose bound `group:<slug>` the asker can read (D12). The answer gives one summary for each group, with a link to the messages behind each line.
+  - The summary does not hold, and does not name, a group that the asker cannot read.
+  - The summary stays only in the chat thread of the asker. Memory, Knowledge and a profile still get no group message and no summary.
+  - A channel run still reads only its own group (D250).
+  - Done-when 7 now reads: a structural test fails when a writer of memory, Knowledge or a profile reads the events or a summary. The summary tool of FO-75 may read the events.
+- **Item 8 (the confirm card, FO-76).** A write that a tag asks for parks as a card in the app. The asker gets a push. The bot answers in the group with one line and a link to the card. Only the asker sees the card and confirms it. On the trial transport the card is the one confirm path, because TR8 allows no button. On a Meta transport the 1:1 chat of §14 and §18 stays as a second path.
+- **The unmatched list (FO-77).** The admin sees, for each bound group, the participants who map to no member. Rule 7 of `front_office_apps.md` §2.7 stays unchanged.
+- **The spike (FO-73).** Before FO-71 and FO-74 promise them, the spike proves what the trial client sees: history, sender identity, tags, replies and the participant list. On the official Groups API, no Meta page that §19.2 cites gives history from before the join.
+
+Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test file. Each file is planned, so each rule is advisory until its slice lands (R7).
+
 **Fence.** `tests/unit/test_wac_group_tag.py` (planned), R8 for the group table and the link lookup.
 
 #### CH-TEAM-5. Metorite's own number and Mira's email address (task 2446)
@@ -2517,7 +2539,7 @@ The owner answered all six on 2026-11-08 and accepted each recommendation. The R
 
 | ID | Default |
 |---|---|
-| W-CHT-1 | A group table keeps 24 hours, or 50 messages, whichever is less. |
+| W-CHT-1 | **Replaced by D241.11 and D250.** The retention period of the admin sets how long the events stay. A tag run reads 500 messages or 7 days by default. An admin can change this cap (§19.3, CH-TEAM-4). |
 | W-CHT-2 | A tag run reads the messages of the 2 minutes after the tag. |
 | W-CHT-3 | A channel gets 10 posts each day at most. |
 | W-CHT-4 | A tag from a person who is not a member gets no answer. |

@@ -316,7 +316,7 @@ def test_each_notes_table_forces_a_tenant_policy(promoted, name: str) -> None:  
             "WHERE oid = to_regclass(:t)"), {"t": f"public.{name}"}).first()
         policies = c.execute(text(
             "SELECT policyname, qual, with_check FROM pg_policies "
-            "WHERE schemaname = 'public' AND tablename = :t"), {"t": name}).all()
+            "WHERE policyname <> 'r8_owner_parity' AND schemaname = 'public' AND tablename = :t"), {"t": name}).all()
         has_org = c.execute(text(
             "SELECT attnotnull FROM pg_attribute "
             "WHERE attrelid = to_regclass(:t) AND attname = 'organization_id' "

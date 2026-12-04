@@ -39,7 +39,7 @@
  *
  * Pure of React, so a test drives it in the node environment.
  */
-import { type ActionResult, type Row, type StudioDataDoor, type StudioSource, withMeta, withRecordMeta } from "./dataDoor";
+import { type ActionResult, type Row, type RunOptions, type StudioDataDoor, type StudioSource, withMeta, withRecordMeta } from "./dataDoor";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
@@ -63,6 +63,10 @@ const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete|rend
 /** A declared action id (A2). */
 const ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
+/** STU-E3-2a. A view id of the manifest grammar (`studio_manifest._DASHED`). */
+const VIEW_ID = /^[a-z][a-z0-9_-]{0,47}$/;
+/** STU-E3-2a. The header of the view id of a form submit (`STUDIO_VIEW_HEADER` of `lib/gateway.ts`). */
+export const VIEW_HEADER = "X-Studio-View";
 
 export const NOT_DECLARED_SENTENCE =
   "This app does not declare that action yet, so it cannot run here. Ask Mira to add the action to the app.";
@@ -358,10 +362,15 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
   const declared = new Set((opts.actions ?? []).map((a) => a?.id).filter((x): x is string => typeof x === "string"));
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 
-  async function post(actionId: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown; wait: string | null }> {
+  async function post(
+    actionId: string, body: Record<string, unknown>, view?: string,
+  ): Promise<{ status: number; body: unknown; wait: string | null }> {
+    // STU-E3-2a: a form view sends its id. The BFF signs it into the proof (`studioDirectHeaders`).
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (typeof view === "string" && VIEW_ID.test(view)) headers[VIEW_HEADER] = view;
     const res = await fetchImpl(actionUrl(opts.packageId, actionId), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(body),
     });
     const parsed: unknown = await res.json().catch(() => ({}));
@@ -421,14 +430,14 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       });
     },
 
-    async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
+    async run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
       // A write is a verb of an object, or an action that the package declares.
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];
       else if (declared.has(action)) id = action;
       if (!id) return { ok: false, message: WRITE_ACTION.test(action) ? NOT_DECLARED_SENTENCE : NOT_OPEN_SENTENCE };
       try {
-        const out = await post(id, args ?? {});
+        const out = await post(id, args ?? {}, runOpts?.view);
         return mapAnswer(out.status, out.body, out.wait);
       } catch {
         return { ok: false, message: ACTION_FAILED };

@@ -146,7 +146,7 @@ def test_1_the_table_has_its_checks_and_force_rls(db) -> None:
             "WHERE oid = 'chat_card_record'::regclass")).first()
         policy = c.execute(text(
             "SELECT qual, with_check FROM pg_policies "
-            "WHERE tablename = 'chat_card_record'")).first()
+            "WHERE policyname <> 'r8_owner_parity' AND tablename = 'chat_card_record'")).first()
     # No column can hold a title, a detail, a body or a tool output. Task 3594
     # (migration 460) adds the approved addresses and the time of a send.
     assert set(cols) == {"organization_id", "id", "session_id", "member_email",

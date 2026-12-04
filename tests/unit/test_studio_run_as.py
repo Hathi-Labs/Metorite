@@ -1039,6 +1039,7 @@ def _list_client(monkeypatch, rows: int, *, flag: str = "*") -> tuple[Any, list[
     """The route with a fake session and a fake ``runs_named`` that gives
     *rows* installs. *limits* records the limit that the route asked for."""
     limits: list[int] = []
+    apps: list[Any] = []
 
     @asynccontextmanager
     async def session() -> Any:
@@ -1048,9 +1049,10 @@ def _list_client(monkeypatch, rows: int, *, flag: str = "*") -> tuple[Any, list[
         return [type("Seen", (), {"id": f"i{i}"})() for i in range(rows)], []
 
     async def runs_named(db: Any, *, member: str, seen: list[str], limit: int,
-                         pending_only: bool) -> list[Any]:
+                         pending_only: bool, app_id: Any = None) -> list[Any]:
         assert pending_only is False and len(seen) == rows
         limits.append(limit)
+        apps.append(app_id)
         return [host_store.RunAsNamed(app_id=f"p{i}", scope="org", run_as=member,
                                       set_by=OWEN, set_at=None, consented=False,
                                       declined=i == 0)
@@ -1067,7 +1069,9 @@ def _list_client(monkeypatch, rows: int, *, flag: str = "*") -> tuple[Any, list[
     app.dependency_overrides[get_current_user] = lambda: UserContext(
         email=MIA, role=UserRole.EMPLOYEE, organization_id=ORG,
         access=build_access(["feature:studio"]))
-    return TestClient(app), limits
+    client = TestClient(app)
+    client.apps = apps  # type: ignore[attr-defined]
+    return client, limits
 
 
 @pytest.mark.parametrize(("rows", "cut"), [(50, False), (51, True)])
@@ -1079,6 +1083,27 @@ def test_the_list_says_truncated_only_past_the_cap(monkeypatch, rows: int, cut: 
     assert limits == [host_store.RUN_AS_NAMED_LIMIT + 1]
     assert (len(body["items"]), body["truncated"]) == (50, cut)
     assert body["items"][0]["declined"] is True and body["items"][1]["declined"] is False
+
+
+def test_the_package_query_reaches_the_store_before_the_cap(monkeypatch) -> None:
+    """STU-B6c-3c. ``?package=`` is the ``app_id`` of the store read, so the
+    page of an app finds its install past the newest 50. No query reads every
+    app. The SQL holds the filter before ``LIMIT``. Mutation: drop ``app_id``
+    from the call of the route -> ``['p9']`` never arrives -> red. Drop the
+    ``:app`` line of the statement -> the SQL check goes red."""
+    client, _limits = _list_client(monkeypatch, 2)
+    assert client.get("/studio/run-as/consent").status_code == 200
+    assert client.get("/studio/run-as/consent?package=p9").status_code == 200
+    assert client.apps == [None, "p9"]  # type: ignore[attr-defined]
+    sql = " ".join(host_store._RUN_AS_NAMED_SQL.split())
+    assert "CAST(:app AS text) IS NULL OR CAST(app_id AS text) = :app" in sql
+    assert sql.index(":app") < sql.index("LIMIT")
+    # A direct call of the handler leaves `package` a Query object. It reads as no filter.
+    import asyncio
+    user = UserContext(email=MIA, role=UserRole.EMPLOYEE, organization_id=ORG,
+                       access=build_access(["feature:studio"]))
+    asyncio.run(packages.list_run_as_consent(user=user))
+    assert client.apps[-1] is None  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize("flag", ["", "other-org"])
