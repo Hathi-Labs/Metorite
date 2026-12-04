@@ -1,0 +1,81 @@
+/**
+ * STU-B6c-3 fence: the consent of the named member (`installConsent.ts`).
+ * Mutation 1: drop the `namedByOther` test in `load`. "a member who named self sees no line" turns red.
+ * Mutation 2: send POST for a withdraw. "withdraw sends DELETE" turns red.
+ */
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  type RunAsView, createRunAsFlow, parseRunAsWaits, pendingWaits, runAsConsentOn, runAsLine,
+} from "@/lib/studio/installConsent";
+
+const row = (over: Record<string, unknown> = {}) =>
+  ({ package_id: "p1", scope: "org", run_as: "m@x.io", set_by: "admin@x.io", consented: false, ...over });
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+describe("the consent of the named member", () => {
+  it("is off unless the flag is 1", () => {
+    expect(runAsConsentOn(undefined)).toBe(false);
+    expect(runAsConsentOn("0")).toBe(false);
+    expect(runAsConsentOn("1")).toBe(true);
+  });
+
+  it("gives one needs item for a member named by another, and none for self or a consent", () => {
+    const waits = parseRunAsWaits({ items: [
+      row(), row({ package_id: "p2", set_by: "m@x.io" }), row({ package_id: "p3", consented: true }), { bad: 1 },
+    ] });
+    expect(waits).toHaveLength(3);
+    expect(pendingWaits(waits).map((w) => w.package_id)).toEqual(["p1"]);
+  });
+
+  it("names who set the run_as in one line", () => {
+    expect(runAsLine(parseRunAsWaits({ items: [row()] })[0])).toBe("admin@x.io named you to run this app as you.");
+  });
+
+  it("a member who named self sees no line", async () => {
+    const f = vi.fn(async () => reply({ items: [row({ set_by: "m@x.io" })] }));
+    const views: RunAsView[] = [];
+    const flow = createRunAsFlow("p1", "org", { onChange: (v) => views.push(v), fetchImpl: f as never });
+    await flow.load();
+    expect(flow.view().phase).toBe("hidden");
+  });
+
+  it("consent sends POST with the scope, and the item goes", async () => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const f = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push([url, init]);
+      return init ? reply({ ok: true }) : reply({ items: [row()] });
+    });
+    const done = vi.fn();
+    const flow = createRunAsFlow("p1", "org", { onChange: () => {}, onDone: done, fetchImpl: f as never });
+    await flow.load();
+    expect(flow.view().phase).toBe("ready");
+    await flow.consent();
+    expect(calls[1][0]).toBe("/api/studio/packages/p1/install/run-as/consent");
+    expect(calls[1][1]?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ scope: "org" });
+    expect(flow.view().done).toBe("consented");
+    expect(flow.view().wait?.consented).toBe(true);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("withdraw sends DELETE, and a refusal keeps the line and says why", async () => {
+    let n = 0;
+    const f = vi.fn(async (_u: string, init?: RequestInit) => {
+      if (!init) return reply({ items: [row({ consented: true })] });
+      n += 1;
+      return n === 1 ? reply({ detail: { code: "run_as_refused", message: "Not allowed." } }, 422) : reply({ ok: true });
+    });
+    const done = vi.fn();
+    const flow = createRunAsFlow("p1", "org", { onChange: () => {}, onDone: done, fetchImpl: f as never });
+    await flow.load();
+    await flow.withdraw();
+    expect(flow.view().problem).toBe("Not allowed.");
+    expect(done).not.toHaveBeenCalled();
+    await flow.withdraw();
+    expect(f.mock.calls[2][1]?.method).toBe("DELETE");
+    expect(flow.view().done).toBe("withdrawn");
+    expect(flow.view().wait?.consented).toBe(false);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+});

@@ -38,7 +38,7 @@ import StudioDetail from "@/components/studio/StudioDetail";
 import StudioForm from "@/components/studio/StudioForm";
 import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
-import InstallConsent from "@/components/studio/InstallConsent";
+import InstallConsent, { RunAsConsent } from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
@@ -150,6 +150,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
       <Shell title={detail.data.name} actions={ownerBar}>
         {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
         {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+        <RunAsConsent pkg={pkg} scope="org" />
         <EmptyState icon="PackageOpen" message={controls.owner
           ? "This app has no object yet. Ask Mira to add one, then publish it." : VIEWER_NO_OBJECT} />
       </Shell>
@@ -175,6 +176,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
       {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
       <PackageLifetimeBar pkg={pkg} />
       {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+      <RunAsConsent pkg={pkg} scope="org" />
       {!canList ? (
         <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>
       ) : (

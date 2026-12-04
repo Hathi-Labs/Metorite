@@ -12,8 +12,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { InstallConsentView } from "@/components/studio/InstallConsent";
-import { type ConsentAnswer, INITIAL_VIEW, type InstallView } from "@/lib/studio/installConsent";
+import { InstallConsentView, RunAsConsent, RunAsConsentView } from "@/components/studio/InstallConsent";
+import {
+  type ConsentAnswer, INITIAL_RUN_AS_VIEW, INITIAL_VIEW, type InstallView, type RunAsView,
+} from "@/lib/studio/installConsent";
 import { previewControls } from "@/lib/studio/packagePreview";
 
 const answer = (over: Partial<ConsentAnswer> = {}): ConsentAnswer => ({
@@ -179,5 +181,32 @@ describe("the source", () => {
   it("holds no hex colour and no list of capabilities", () => {
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(src).not.toMatch(/"reads"|"writes"|"sends"/);
+  });
+});
+
+describe("RunAsConsent (STU-B6c-3)", () => {
+  const wait = { package_id: "p1", scope: "org", run_as: "m@x.io", set_by: "admin@x.io", consented: false };
+  const rv = (over: Partial<RunAsView> = {}): RunAsView => ({ ...INITIAL_RUN_AS_VIEW, phase: "ready", wait, ...over });
+  const drawRunAs = (v: RunAsView) =>
+    renderToStaticMarkup(createElement(RunAsConsentView, { view: v, onConsent: () => {}, onWithdraw: () => {} }));
+
+  it("draws nothing while it loads, or when no one else named the member", () => {
+    expect(drawRunAs(INITIAL_RUN_AS_VIEW)).toBe("");
+    expect(drawRunAs(rv({ phase: "hidden", wait: null }))).toBe("");
+  });
+
+  it("names the setter with a Consent action, then a Withdraw action after a consent", () => {
+    const named = drawRunAs(rv());
+    expect(named).toContain("admin@x.io named you to run this app as you.");
+    expect(named).toContain("Consent");
+    expect(named).not.toContain("Withdraw");
+    const consented = drawRunAs(rv({ wait: { ...wait, consented: true }, done: "consented" }));
+    expect(consented).toContain("Withdraw");
+    expect(consented).toContain("You consented.");
+    expect(drawRunAs(rv({ done: "withdrawn" }))).toContain("You withdrew your consent.");
+  });
+
+  it("draws nothing with the flag off", () => {
+    expect(renderToStaticMarkup(createElement(RunAsConsent, { pkg: "p1", scope: "org", on: false }))).toBe("");
   });
 });

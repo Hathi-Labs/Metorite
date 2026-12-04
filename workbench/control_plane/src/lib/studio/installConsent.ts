@@ -339,3 +339,152 @@ export function createInstallFlow(
     },
   };
 }
+
+// ── The consent of the named member (STU-B6c-3, task 5025, D248.3) ───────────
+//
+// Another person can name a member as `run_as` of an install (B6c-2). That member must consent
+// before a run uses their name. One read answers "which installs name me": the same read feeds the
+// Studio needs item and the line on the J6 screen. The gateway has NO such read today. This
+// module holds the contract that the read must meet, and the page draws nothing while it is absent.
+//
+//   GET /api/studio/run-as/consent  ->  { items: [{ package_id, scope, run_as, set_by, consented }] }
+//
+// `run_as` is the session member. `set_by` is the address of the person who named them.
+// Consent and withdraw are the B6c-2 routes: `POST` and `DELETE`
+// `/api/studio/packages/<id>/install/run-as/consent` with the body `{scope}`.
+// Fence: `installConsent.test.ts` and `InstallConsent.test.tsx`.
+
+/** One install that names the session member. */
+export interface RunAsWait {
+  package_id: string;
+  scope: string;
+  run_as: string;
+  set_by: string | null;
+  consented: boolean;
+}
+
+export const RUN_AS_FAILED_LINE = "The consent did not save. Try again.";
+export const RUN_AS_CONSENTED_LINE = "You consented. A run of this app can use your name.";
+export const RUN_AS_WITHDRAWN_LINE = "You withdrew your consent. A run of this app cannot use your name.";
+
+/** The flag of the slice. It is off unless the build sets it to 1. */
+export const runAsConsentOn = (value: string | undefined): boolean => value === "1";
+
+/** Read the install list of the answer. A row that is not whole is left out. */
+export function parseRunAsWaits(body: unknown): RunAsWait[] {
+  const items = isObject(body) && Array.isArray(body.items) ? body.items : [];
+  const out: RunAsWait[] = [];
+  for (const row of items) {
+    if (!isObject(row)) continue;
+    const pkg = text(row.package_id);
+    const scope = text(row.scope);
+    const runAs = text(row.run_as);
+    if (!pkg || !scope || !runAs) continue;
+    out.push({ package_id: pkg, scope, run_as: runAs, set_by: text(row.set_by), consented: row.consented === true });
+  }
+  return out;
+}
+
+/** The members named by another person. A member who named self has no item. */
+export const namedByOther = (w: RunAsWait): boolean => w.set_by !== null && w.set_by !== w.run_as;
+
+/** The items of the needs list: named by another person, and not yet consented. */
+export const pendingWaits = (waits: RunAsWait[]): RunAsWait[] =>
+  waits.filter((w) => namedByOther(w) && !w.consented);
+
+/** The wait that holds this install, or null. */
+export const waitAt = (waits: RunAsWait[], pkg: string, scope: string): RunAsWait | null =>
+  waits.find((w) => w.package_id === pkg && w.scope === scope) ?? null;
+
+/** The one line of the J6 screen. It names who set the `run_as`. */
+export function runAsLine(w: RunAsWait): string {
+  return `${w.set_by ?? "Someone"} named you to run this app as you.`;
+}
+
+export async function getRunAsWaits(fetchImpl: typeof fetch = fetch): Promise<RunAsWait[]> {
+  try {
+    const res = await fetchImpl("/api/studio/run-as/consent");
+    if (!res.ok) return [];
+    return parseRunAsWaits(await res.json().catch(() => null));
+  } catch {
+    return [];
+  }
+}
+
+export type RunAsWrite = { ok: true } | { ok: false; message: string };
+
+/** Record (`consent` true) or withdraw (`consent` false) the consent of the session member. */
+export async function writeRunAsConsent(
+  pkg: string, scope: string, consent: boolean, fetchImpl: typeof fetch = fetch,
+): Promise<RunAsWrite> {
+  try {
+    const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/install/run-as/consent`, {
+      method: consent ? "POST" : "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope }),
+    });
+    if (res.ok) return { ok: true };
+    const body = await res.json().catch(() => null);
+    return { ok: false, message: sentenceOf(body) ?? RUN_AS_FAILED_LINE };
+  } catch {
+    return { ok: false, message: OFFLINE_LINE };
+  }
+}
+
+export interface RunAsView {
+  phase: "loading" | "hidden" | "ready";
+  wait: RunAsWait | null;
+  busy: boolean;
+  problem: string | null;
+  /** What the last write did. The item leaves the needs list after either one. */
+  done: "consented" | "withdrawn" | null;
+}
+
+export const INITIAL_RUN_AS_VIEW: RunAsView = { phase: "loading", wait: null, busy: false, problem: null, done: null };
+
+export interface RunAsFlow {
+  load: () => Promise<void>;
+  consent: () => Promise<void>;
+  withdraw: () => Promise<void>;
+  dispose: () => void;
+  view: () => RunAsView;
+}
+
+/**
+ * The flow of the consent line. `load` shows the line only when another person named the member.
+ * A member who named self gets `hidden`. A write that succeeds sets `done` and flips `consented`.
+ * `onDone` lets the page tell the shell to read the needs list again.
+ */
+export function createRunAsFlow(
+  pkg: string, scope: string,
+  opts: { onChange: (v: RunAsView) => void; onDone?: () => void; fetchImpl?: typeof fetch },
+): RunAsFlow {
+  const fetchImpl = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  let view = INITIAL_RUN_AS_VIEW;
+  let alive = true;
+  const set = (patch: Partial<RunAsView>) => {
+    if (!alive) return;
+    view = { ...view, ...patch };
+    opts.onChange(view);
+  };
+  const write = async (consent: boolean) => {
+    const w = view.wait;
+    if (!w || view.busy) return;
+    set({ busy: true, problem: null });
+    const out = await writeRunAsConsent(pkg, scope, consent, fetchImpl);
+    if (!out.ok) { set({ busy: false, problem: out.message }); return; }
+    set({ busy: false, wait: { ...w, consented: consent }, done: consent ? "consented" : "withdrawn" });
+    opts.onDone?.();
+  };
+  return {
+    view: () => view,
+    dispose: () => { alive = false; },
+    async load() {
+      const w = waitAt(await getRunAsWaits(fetchImpl), pkg, scope);
+      if (!w || !namedByOther(w)) set({ phase: "hidden", wait: null });
+      else set({ phase: "ready", wait: w });
+    },
+    consent: () => write(true),
+    withdraw: () => write(false),
+  };
+}
