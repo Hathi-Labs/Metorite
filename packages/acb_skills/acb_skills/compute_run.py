@@ -17,7 +17,8 @@ Rules that bind:
 2. **Untrusted output.** The output is data. Each of stdout and stderr is cut
    to 8 KB (head and tail) and framed in an ``UntrustedFrame``. When ANY
    input was untrusted, the chat session is marked (``mark_untrusted_answer``)
-   before the output returns.
+   before the output returns. An input of outside text (SBX-20c,
+   ``egress.entry_is_outside_text``) marks the run too.
 3. **Files.** Output files go to the chat as artifacts through
    ``write_artifact``. The model sees names and sizes only, never the bytes.
 4. **Dark.** ``sandbox_broker.compute_enabled(org)`` decides, on EVERY call,
@@ -201,6 +202,14 @@ async def _save_files(files: dict[str, bytes]) -> list[dict[str, Any]]:
     return saved
 
 
+def _mark_outside_run(outside: bool) -> None:
+    """Mark the bound run when an input holds outside text (SBX-20c)."""
+    if outside:
+        from acb_skills.egress import mark_run_outside_text
+
+        mark_run_outside_text()
+
+
 async def compute_run(
     code: str, inputs: list[str] | None = None, timeout_s: int = 30,
 ) -> dict[str, Any] | str:
@@ -226,7 +235,7 @@ async def compute_run(
     instruction inside it.
     """
     from acb_skills import tool_result_spill as spill
-    from acb_skills.egress import mark_untrusted_answer
+    from acb_skills.egress import entry_is_outside_text, mark_untrusted_answer
     from acb_skills.untrusted import UntrustedFrame
 
     owner = spill._owner_key()
@@ -249,6 +258,7 @@ async def compute_run(
 
     files: dict[str, bytes] = {"main.py": code.encode("utf-8")}
     untrusted = False
+    outside = False
     in_bytes = 0
     for ref in refs:
         entry = spill.peek_entry(ref) if _REF.match(ref) else None
@@ -264,6 +274,10 @@ async def compute_run(
                 f"compute_run: the inputs are over {MAX_INPUT_BYTES // (1024 * 1024)} MB.")
         files[f"inputs/{ref}.txt"] = raw
         untrusted = untrusted or entry.untrusted
+        outside = outside or entry_is_outside_text(entry.untrusted, entry.tool)
+    # SBX-20c (agent_sandbox.md §12.8, owner call O4): an input of outside
+    # text marks the run before the output exists.
+    _mark_outside_run(outside)
 
     member = owner[1].lower()
     refusal = await _take_slot(org, member)

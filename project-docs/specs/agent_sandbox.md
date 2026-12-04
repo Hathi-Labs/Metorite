@@ -5682,38 +5682,63 @@ answer) and SBX-21 (§12.11).
 
 - **The store.** `egress.mark_run_outside_text()` and
   `egress.run_read_outside_text()`. The key is the bound tenant and the bound
-  `run_id` of the artifact context, never an argument (R5). The store is a
-  bounded process set of `RUN_MARK_MAX` (16384) runs, oldest first, as
-  `_INLINE_RUNS`. A new turn is a new run, so the mark ends with the run.
-  A read fault reads as marked.
-- **The three sites, and no other.** `web_tools.frame_page` (each framed
-  page of `fetch_page`, the spill path too). `_maf_mcp._call_and_frame`,
-  when the server answered, before the frame: the call answer, the index of
-  the list loader and an `api_read` answer. `tool_result_spill.read_tool_result`,
-  for an untrusted entry, beside its session mark.
+  `run_id` of the artifact context, never an argument (R5). The store is
+  `egress._RunMarks`, a process map of at most `RUN_MARK_MAX` (16384) runs.
+  No Redis stands behind it. A mark older than `RUN_MARK_TTL_S` (24 hours)
+  goes first, because its run ended. An eviction of a younger mark reads
+  each unknown run as marked until that mark ages out. A read fault reads as
+  marked. The risk that stays is availability, not safety. After such an
+  eviction, no inline build in that process skips the card for up to 24
+  hours. That needs 16384 marked runs in one process in one day.
+- **The sites, and no other.** `web_tools.web_search`, at its top, so each
+  provider branch and a failed search mark the run. `web_tools.frame_page`
+  (each framed page of `fetch_page`). `_maf_mcp._call_and_frame`, when the
+  server answered, before the frame: the call answer, the list-loader index
+  and an `api_read` answer. `api_tools._answer` for a template that is not
+  T1. `mirror_tools._frame_text` (Salesforce values).
+- **A stored result.** `egress.entry_is_outside_text` is true for an
+  untrusted entry and for an entry of `OUTSIDE_TEXT_TOOLS` (`web_search`,
+  `fetch_page`). A `web_search` entry is not untrusted, because its text has
+  no frame. It lives 30 minutes, so a later run can read it.
+  `read_tool_result` and `compute_run` mark the run that reads such an entry.
 - **The MCP error text** (a decision of the build, the strict reading of
   "the framing of MCP results"). `_answer_server_error` marks the run when it
   gives `server_error_text`, because that frame holds the server's words. The
   stop text holds none and marks nothing.
+- **A delegated run.** A child run has its own run id. The test of the real
+  path proves it (`test_spawn_subagents.py`): `_run_branch` mints the id, and
+  the executor binds it in the child. So `egress.adopt_run_mark` copies the
+  child's mark to the caller when the child ends. These seams call it:
+  `call_agent`, `_run_branch` (`call_agents_parallel` and `spawn_subagents`),
+  `delegate_to_agent` and each specialist tool. A grandchild's mark reaches
+  the top run one step at a time. A fault marks the caller.
 - **The reader.** `build_tool` reads
   `marked = egress.run_read_outside_text() or await egress.session_is_marked()`.
   A marked run gets the card of decision 12 with `CARD_MARKED`.
-- **Known limit.** A delegated run has its own run id. A page that a
-  delegated run reads marks that run, not the run that called it. The owner
-  answer names no rule for it, so SBX-20c adds none.
+- **Limit that stays.** `call_agent_background` gives its answer to a later
+  run, so this run takes no mark from it.
 - **No migration, no flag, no table.** The mark is read only by the inline
   gate, so with `USER_TOOL_INLINE_ORGS` empty nothing changes.
 
 **SBX-20c done-when.** The tests are in `tests/unit/test_user_tool_inline_build.py`
-(SBX-F27).
+(SBX-F27) unless a file is named.
 
 21. `test_a_run_that_read_outside_text_shows_the_build_card[web|mcp|mcp_error|spill]`.
 22. `test_the_run_mark_holds_for_its_own_run_only`: another run, another
     tenant and a frame with no run leave the run clear.
 23. `test_a_member_data_frame_does_not_mark_the_run`: `UntrustedFrame.wrap`
     is not hooked.
-24. `test_the_run_mark_read_fails_closed`, and the scan
+24. `test_the_run_mark_read_fails_closed` and
+    `test_a_fault_in_the_adopt_marks_the_caller`. The scan
     `test_only_an_unmarked_inline_build_skips_the_card` reads both marks.
+25. `test_web_search_marks_the_run_on_each_branch[providers|serpapi|ddgs|failed]`.
+26. `test_a_web_search_spill_page_marks_a_later_run`, and
+    `test_compute_run.py::TestTheOutput::test_an_input_of_outside_text_marks_the_run`.
+27. `test_a_salesforce_or_api_answer_marks_the_run[mirror|api_outside|api_first_party]`.
+28. `test_a_child_that_read_a_page_marks_the_calling_run[call_agent|run_branch|delegate_to_agent|specialist]`,
+    and the real path
+    `test_spawn_subagents.py::test_a_real_child_has_its_own_run_id_and_its_page_marks_the_parent`.
+29. `test_an_eviction_of_a_live_run_mark_fails_closed`.
 
 #### Files, order and seams
 
@@ -6880,10 +6905,12 @@ here, and each needs its own check before anyone acts on it.
 
 - 2026-12-02: SBX-20c (task 3981) built dark, with no migration and no flag.
   The owner answered call O4 with `run_flag` (answer `cf77359e`). A run that
-  reads a framed web page, an MCP answer or error, or an untrusted spill page
-  gets a run mark (`egress.mark_run_outside_text`). `build_tool` reads it
-  beside the session mark, so such a run shows the build card. A delegated
-  run marks its own run only (§12.8, known limit).
+  reads outside text gets a run mark (`egress.mark_run_outside_text`).
+  `build_tool` reads it beside the session mark, so such a run shows the
+  build card. The repair round marks five more paths. They are `web_search`,
+  the mirror and API answers, a stored `web_search` result and the end of a
+  delegated run.
+  An eviction now fails closed (§12.8, done-when 25 to 29).
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
   A code package is a package whose live version holds `files`. Its group

@@ -1061,48 +1061,55 @@ async def delegate_to_agent(agent_name: str, message: str) -> str:
     )
 
     run_id = str(_uuid.uuid4())
-    # Inherit the orchestrator's resolved tier so the specialist runs on the
-    # same model the user chose, not its own config default.
-    _parent_model = _active_run_model.get(None)
-
-    # Use streaming path if a parent SSE queue is active (gives live UI progress).
-    event_queue = _active_run_queue.get(None)
-    if event_queue is not None:
-        try:
-            from orchestrator.executor import _run_sub_agent_streaming  # noqa: PLC0415
-            return await _run_sub_agent_streaming(
-                agent_name, message, run_id, event_queue, model=_parent_model,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return f"Agent {agent_name!r} failed: {exc}"
-
-    # RSA-2 (B2c): the stream seam above asks ``tool_packs.delegation_refusal``.
-    # The batch path asks no pack rule, so it asks the retired owners here. A
-    # run with no record of the packs refuses nothing.
-    from acb_skills.tool_packs import retired_refusal
-
-    refused = retired_refusal(agent_name)
-    if refused:
-        return refused
-
     try:
-        from acb_skills.handoff import head_task
-        from orchestrator.executor import run_agent  # noqa: PLC0415
-        result = await run_agent(
-            agent_name,
-            # WS-67 OA-1: the batch path heads the task as the stream does.
-            {"message": head_task(message), "mode": "chat"},
-            run_id=run_id,
-            model=_parent_model,
-        )
-        text = result.get("result") or result.get("answer") or ""
-        if isinstance(text, dict):
-            text = text.get("content", str(text))
-        return str(text) if text else "(agent returned empty response)"
-    except AgentRunError as exc:
-        return f"Agent {agent_name!r} failed: {exc.original}"
-    except Exception as exc:  # noqa: BLE001
-        return f"Could not reach agent {agent_name!r}: {exc}"
+        # Inherit the orchestrator's resolved tier so the specialist runs on the
+        # same model the user chose, not its own config default.
+        _parent_model = _active_run_model.get(None)
+
+        # Use streaming path if a parent SSE queue is active (gives live UI progress).
+        event_queue = _active_run_queue.get(None)
+        if event_queue is not None:
+            try:
+                from orchestrator.executor import _run_sub_agent_streaming  # noqa: PLC0415
+                return await _run_sub_agent_streaming(
+                    agent_name, message, run_id, event_queue, model=_parent_model,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return f"Agent {agent_name!r} failed: {exc}"
+
+        # RSA-2 (B2c): the stream seam above asks ``tool_packs.delegation_refusal``.
+        # The batch path asks no pack rule, so it asks the retired owners here. A
+        # run with no record of the packs refuses nothing.
+        from acb_skills.tool_packs import retired_refusal
+
+        refused = retired_refusal(agent_name)
+        if refused:
+            return refused
+
+        try:
+            from acb_skills.handoff import head_task
+            from orchestrator.executor import run_agent  # noqa: PLC0415
+            result = await run_agent(
+                agent_name,
+                # WS-67 OA-1: the batch path heads the task as the stream does.
+                {"message": head_task(message), "mode": "chat"},
+                run_id=run_id,
+                model=_parent_model,
+            )
+            text = result.get("result") or result.get("answer") or ""
+            if isinstance(text, dict):
+                text = text.get("content", str(text))
+            return str(text) if text else "(agent returned empty response)"
+        except AgentRunError as exc:
+            return f"Agent {agent_name!r} failed: {exc.original}"
+        except Exception as exc:  # noqa: BLE001
+            return f"Could not reach agent {agent_name!r}: {exc}"
+    finally:
+        # SBX-20c (agent_sandbox.md §12.8): the child's outside text reaches
+        # this run, so a mark of the child run marks this run too.
+        from acb_skills.egress import adopt_run_mark
+
+        adopt_run_mark(run_id)
 
 
 # H-236: the platform's own delegate_to_agent, trusted by identity. A tool of
@@ -1211,6 +1218,11 @@ def _load_specialist_agents_as_tools() -> list[Any]:
                         )
                     except Exception as exc:  # noqa: BLE001
                         return f"Agent {_n!r} failed: {exc}"
+                    finally:
+                        # SBX-20c: the child's mark reaches this run.
+                        from acb_skills.egress import adopt_run_mark
+
+                        adopt_run_mark(run_id)
                 return await delegate_to_agent(_n, task)
 
             _specialist_fn.__name__ = _tool_name

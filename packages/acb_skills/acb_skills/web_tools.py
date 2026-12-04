@@ -191,6 +191,12 @@ async def web_search(query: str, max_results: int = 5, source: str = "web") -> s
         A plain-text block with one result per section, or an error message
         if the search could not be completed.
     """
+    # SBX-20c (agent_sandbox.md §12.8, owner call O4): the titles and the
+    # snippets are outside text with no frame. So the call marks the bound
+    # run first, on every provider branch, and also when the search fails.
+    from acb_skills.egress import mark_run_outside_text
+
+    mark_run_outside_text()
     max_results = max(1, min(10, int(max_results)))
 
     # WEB-4: an org of WEB_RESEARCH_ORGS gets the provider list (spec 3.3).

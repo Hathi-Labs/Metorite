@@ -273,6 +273,17 @@ async def call_agent(agent_name: str, message: str) -> str:
     finally:
         _held.close()
         _delegation_chain.reset(_chain_token)
+        _adopt_child_mark(run_id)
+
+
+def _adopt_child_mark(run_id: str) -> None:
+    """SBX-20c (``agent_sandbox.md`` §12.8): the child run *run_id* has
+    its own run id, so a web page or an MCP answer that it read marks the
+    child only. Its answer reaches the calling run, so the caller takes the
+    mark (``egress.adopt_run_mark``). It runs on the caller's own frame."""
+    from acb_skills.egress import adopt_run_mark
+
+    adopt_run_mark(run_id)
 
 
 async def _session_marked() -> bool:
@@ -453,6 +464,7 @@ async def _run_branch(
     finally:
         _held.close()
         _delegation_chain.reset(_tok)
+        _adopt_child_mark(run_id)
 
 
 #: What :func:`_fan_out` puts in a result slot whose branch did not finish in
