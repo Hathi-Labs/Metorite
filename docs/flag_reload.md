@@ -97,6 +97,13 @@ reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 it does not change who may flip it. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_ANSWER_ADDRESSEE_ORGS` lets only the addressee answer an agent question
+that names a person in `for` (`agent_coordination.md` §5.13.8, SW-121). `*`
+lists every org, and the default is empty. It acts only where
+`AGENT_QUESTIONS_ORGS` also names the org. Its one reader is
+`gateway.routes.projects.filters.answer_addressee_only`. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP` and `AGENT_WRITE_WINDOW_S` set the
 write cap of each agent connection (`external_agent_access.md` §9.2, MCP-G20
 and MCP-G28a, D209). The cap has two counters. The defaults are 120 write

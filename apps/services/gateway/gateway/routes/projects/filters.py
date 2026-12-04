@@ -1548,34 +1548,150 @@ def ask_for_is_sql(question: str, who: str) -> str:
     return f"lower({question}.content ->> '{ASK_FOR_KEY}') = {who}"
 
 
-def live_answer_sql(where: str) -> str:
+#: SW-121 (``agent_coordination.md`` §5.13.8, item 2 of "The one answerer
+#: text"). The keys of ``content`` of an answer that only the server writes:
+#: who answered (``answered_as``), for whom (``on_behalf_of``, a stand-in only)
+#: and whether the rule of the flag bound the answer (``rule_bound``).
+#: ``agent_runs._write_activity`` is the one writer.
+ANSWERED_AS_KEY = "answered_as"
+ON_BEHALF_OF_KEY = "on_behalf_of"
+RULE_BOUND_KEY = "rule_bound"
+
+#: SW-121. The stamps that answer an addressed question while the flag binds:
+#: the addressee, or a stand-in of the addressee (SW-121a).
+ANSWERER_STAMPS: tuple[str, ...] = ("addressee", "stand_in")
+
+#: SW-121. The SQL value of ``addressee_only`` that a caller binds as
+#: ``:addressee_only``, the answer of :func:`answer_addressee_only`.
+ADDRESSEE_ONLY_PARAM = "CAST(:addressee_only AS boolean)"
+
+
+def _question_of_sql(prompt: str, test: str) -> str:
+    """The question that the prompt alias *prompt* answers (``in_reply_to``)
+    passes *test* over the alias ``aq``."""
+    return (
+        "EXISTS (SELECT 1 FROM pm_agent_run_activities aq"
+        f" WHERE aq.id = {prompt}.in_reply_to AND aq.run_id = {prompt}.run_id"
+        f" AND aq.type = 'elicitation' AND {test})"
+    )
+
+
+def addressed_answer_sql(prompt: str) -> str:
+    """SW-121. The prompt alias *prompt* answers an addressed question: its
+    question names a person in ``for`` (AP-16)."""
+    return _question_of_sql(prompt, f"coalesce(aq.content ->> '{ASK_FOR_KEY}', '') <> ''")
+
+
+def _member_wrote_sql(prompt: str, run: str) -> str:
+    """The member of the run alias *run* wrote the prompt alias *prompt*. Only
+    the two answerer texts below read it."""
+    return f"lower({prompt}.actor) = lower({run}.member_email)"
+
+
+def _stamped_answerer_sql(prompt: str) -> str:
+    stamps = ", ".join(f"'{s}'" for s in ANSWERER_STAMPS)
+    return f"coalesce({prompt}.content ->> '{ANSWERED_AS_KEY}' IN ({stamps}), false)"
+
+
+def answerer_sql(prompt: str, run: str, addressee_only: str) -> str:
+    """SW-121. The ONE text of "the prompt alias *prompt* is the answer of its
+    question", over the run alias *run* (spec §5.13.8, item 3).
+
+    *addressee_only* is an SQL boolean. A caller binds the answer of
+    :func:`answer_addressee_only`, the one reader of the flag
+    (:data:`ADDRESSEE_ONLY_PARAM`), or passes ``TRUE`` for the rule that bound
+    a stamped row.
+
+    * Off, or a prompt with no stamp (item 4), it is the text of SW-120: the
+      run's member wrote it, or the addressee of the question in
+      ``in_reply_to`` wrote it (:func:`ask_for_is_sql`).
+    * On, an addressed question needs the stamp ``addressee`` or ``stand_in``.
+    * A question with no ``for`` reads the run's member in both states.
+
+    No other SQL compares ``actor`` or ``member_email`` to decide an answer.
+    Fence: ``tests/unit/test_answerer_one_text.py``.
+    """
+    sw120 = (
+        f"({_member_wrote_sql(prompt, run)}"
+        f" OR {_question_of_sql(prompt, ask_for_is_sql('aq', f'lower({prompt}.actor)'))})"
+    )
+    return (
+        f"(CASE WHEN {addressee_only} AND {prompt}.content ? '{ANSWERED_AS_KEY}'"
+        f" AND {addressed_answer_sql(prompt)}"
+        f" THEN {_stamped_answerer_sql(prompt)} ELSE {sw120} END)"
+    )
+
+
+def answer_taker_sql(prompt: str, run: str, addressee_only: str) -> str:
+    """SW-121 rule 7 (FM 15). The address, in lower case, of the person who
+    may take back the answer alias *prompt*, or NULL.
+
+    * Off, or a question with no ``for``: the run's member, when the member
+      wrote it (SW-43). An answer of anybody else has no taker.
+    * On, an addressed question: the person who wrote it, when the stamp is
+      ``addressee`` or ``stand_in``. The run's member has no such right.
+      SW-121a adds the addressee for the answer of a stand-in.
+    """
+    return (
+        f"(CASE WHEN {addressee_only} AND {addressed_answer_sql(prompt)}"
+        f" THEN (CASE WHEN {_stamped_answerer_sql(prompt)} THEN lower({prompt}.actor) END)"
+        f" WHEN {_member_wrote_sql(prompt, run)} THEN lower({run}.member_email) END)"
+    )
+
+
+def steers_sql(prompt: str, run: str) -> str:
+    """SW-121 item 7 and 8. ``steers`` of the answer alias *prompt*: for a row
+    that the rule bound (``content.rule_bound``, stamped at the write), it is
+    :func:`answerer_sql` under the rule, true or false. Else NULL. It reads
+    the stamp and not the flag of today, so a row written with the flag off
+    keeps NULL after the flip. :func:`steers_of` is the twin for one row."""
+    return (
+        f"(CASE WHEN ({prompt}.content ->> '{RULE_BOUND_KEY}') = 'true'"
+        f" THEN {answerer_sql(prompt, run, 'TRUE')} END)"
+    )
+
+
+def steers_of(content: Any) -> bool | None:
+    """The twin of :func:`steers_sql` over the ``content`` of one activity.
+    The server stamps ``rule_bound`` true only on an answer to an addressed
+    question while the flag binds, so the stamp alone decides here."""
+    if not isinstance(content, dict) or content.get(RULE_BOUND_KEY) is not True:
+        return None
+    return content.get(ANSWERED_AS_KEY) in ANSWERER_STAMPS
+
+
+def live_answer_sql(where: str, addressee_only: str = ADDRESSEE_ONLY_PARAM) -> str:
     """SW-43. The newest answer of each run that *where* picks (a ``prompt``
     with ``in_reply_to`` set), with ``changeable``. The marker row of a
     withdraw has no ``in_reply_to``, so it is never an answer.
 
     SW-120 (spec ``agent_coordination.md`` §5.13.3 item 1). The answer is a
     prompt of the run's member, OR of the addressee of the question that it
-    replies to (:func:`ask_for_is_sql` over ``in_reply_to``). A prompt of any
-    other person, an admin too, is never the run's answer. Who may answer is
-    not here: the route keeps that rule.
+    replies to. SW-121 (§5.13.8): :func:`answerer_sql` holds that text, and
+    with the flag on an addressed question needs the stamp of the addressee.
+    Who may answer is not here: the route keeps that rule
+    (``agent_runs.answer_right``).
 
-    ``changeable`` is the member's right to take the answer back
-    (:func:`answer_changeable_sql`). Only the member withdraws, so an answer
-    of the addressee reads ``changeable`` false, and the withdraw and replace
-    routes refuse it.
+    ``changeable`` is the right of the taker to take the answer back
+    (:func:`answer_changeable_sql` and :func:`answer_taker_sql`). ``taker``
+    names that person. ``addressed`` says the question names a person. The
+    row also gives ``by``, ``answered_as``, ``on_behalf_of`` and ``steers``.
+
+    *addressee_only* is :data:`ADDRESSEE_ONLY_PARAM` by default, so the
+    caller binds ``:addressee_only``.
     """
-    member = "lower(p.actor) = lower(r.member_email)"
+    taker = answer_taker_sql("p", "r", addressee_only)
     return (
         "SELECT DISTINCT ON (p.run_id) p.id, p.seq, p.run_id, p.in_reply_to,"
-        f" ({answer_changeable_sql('r', 'p')} AND {member}) AS changeable"
+        f" ({answer_changeable_sql('r', 'p')} AND {taker} IS NOT NULL) AS changeable,"
+        f" {taker} AS taker, {addressed_answer_sql('p')} AS addressed,"
+        f" p.actor AS by, p.content ->> '{ANSWERED_AS_KEY}' AS answered_as,"
+        f" p.content ->> '{ON_BEHALF_OF_KEY}' AS on_behalf_of,"
+        f" {steers_sql('p', 'r')} AS steers"
         " FROM pm_agent_run_activities p"
         " JOIN pm_agent_runs r ON r.id = p.run_id AND r.task_id IS NOT NULL"
         " WHERE p.type = 'prompt' AND p.in_reply_to IS NOT NULL"
-        f" AND ({member}"
-        "      OR EXISTS (SELECT 1 FROM pm_agent_run_activities aq"
-        "                  WHERE aq.id = p.in_reply_to AND aq.run_id = p.run_id"
-        "                    AND aq.type = 'elicitation'"
-        f"                    AND {ask_for_is_sql('aq', 'lower(p.actor)')}))"
+        f" AND {answerer_sql('p', 'r', addressee_only)}"
         f" AND {where}"
         " ORDER BY p.run_id, p.seq DESC"
     )
@@ -1604,6 +1720,26 @@ def agent_questions_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     raw = str(getattr(get_settings(), "agent_questions_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def answer_addressee_only(organization_id: str | None) -> bool:
+    """True when ``AGENT_ANSWER_ADDRESSEE_ORGS`` holds the org, or holds ``*``,
+    and :func:`agent_questions_allowed` holds it too. Default OFF (WS-MCP
+    SW-121, ``agent_coordination.md`` §5.13.8, D249).
+
+    The one reader of the flag. On, only the addressee answers an addressed
+    question (``agent_runs.answer_right``), and :func:`answerer_sql` reads the
+    stamp. The write rule of D-EA-14 runs under ``AGENT_QUESTIONS_ORGS``, so
+    this flag acts only where that one acts. The org comes from the session or
+    the run's row, never from request input (R5). It reads ``get_settings()``
+    on each call, so a flag reload applies a change with no restart.
+    """
+    if not agent_questions_allowed(organization_id):
+        return False
+    org = str(organization_id or "").strip().lower()
+    raw = str(getattr(get_settings(), "agent_answer_addressee_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 
