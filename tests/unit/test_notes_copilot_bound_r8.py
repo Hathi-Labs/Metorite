@@ -203,7 +203,8 @@ def rig(promoted, monkeypatch):  # noqa: F811
         return {"tasks": "Open task"}
 
     monkeypatch.setattr(copilot, "_tenant_session", _counted_session)
-    monkeypatch.setattr(copilot, "_get_db", _no_unbound("copilot"))
+    # Slice D removed the unbound ``_get_db`` from ``copilot``. The fence of
+    # that is ``test_notes_copilot_persist_bound_r8.py``.
     monkeypatch.setattr(copilot_agenda, "_get_db", _no_unbound("copilot_agenda"))
     monkeypatch.setattr(copilot_context, "_get_db", _no_unbound("copilot_context"))
     monkeypatch.setattr(notes_settings, "_get_db", _settings_db)

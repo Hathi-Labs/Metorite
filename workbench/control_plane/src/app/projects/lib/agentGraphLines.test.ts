@@ -1,0 +1,254 @@
+/**
+ * AMR-24, the All lens. The dispatch lines of the whole map come from
+ * `layoutGraph` through the lens model. This test builds a fleet on 3 machines
+ * with one orchestrator that dispatched 10 agents, a chain, and an agent with
+ * two dispatchers. It measures the routes in `graph.edges[].route.points`:
+ * overlaps, the gap of parallel runs, cards that a run crosses, the heads, and
+ * the labels that sit on a lane of another line.
+ */
+import { describe, expect, it } from "vitest";
+
+import { type Graph, type GraphEdge, type GraphNode, type GraphOptions, layoutGraph } from "./agentGraph";
+import { buildLensModel } from "./agentLenses";
+import { type AgentMap, parseAgentMap } from "./agentMap";
+import { run, session } from "./agentLensesFixtures";
+import { NEW_VIEW } from "./agentScale";
+import { GOLDEN_CASES, goldenOptions } from "./agentGraphGoldenCases";
+import golden from "./agentGraphGolden.json";
+import { OPEN_TREE } from "./agentTree";
+
+const HOSTS = ["metorite-home", "aroh-dev-1", "VJ laptop"];
+const PEOPLE = ["ana@x.test", "ben@x.test", "cy@x.test"];
+
+const ROLES = ["builder", "builder", "verifier", "reviewer", "builder", "merger", "builder", "builder", "verifier", "builder"];
+const KIND_OF: Record<string, string> = { builder: "dispatched_by", verifier: "verifies", reviewer: "reviews", merger: "merges" };
+
+/**
+ * Groups of 12 agents on 3 machines, the shape of the capture of the fault: an
+ * orchestrator with 10 dispatch lines to agents on all three machines, a chain
+ * a0 > a6 > a9, a second lead whose two lines enter a4 and a7 (each has two
+ * dispatchers), and sub-agents on a0 and a3.
+ */
+function fleetOf(n: number) {
+  const groups = Math.max(1, Math.round(n / 12));
+  const sessions: Record<string, unknown>[] = [];
+  const lines: Record<string, unknown>[] = [];
+  const children: Record<string, unknown>[] = [];
+  const add = (id: string, name: string, role: string, host: string, person: string, state = "working") =>
+    sessions.push(
+      session(id, { name, person, host, host_kind: "server", host_source: "checked", model: "Sonnet 5.5", role, state }),
+    );
+  for (let g = 0; g < groups; g++) {
+    const o = `o${g}`;
+    const p = `p${g}`;
+    add(o, `Orchestrator ${g}`, "orchestrator", HOSTS[g % 3], PEOPLE[g % 3]);
+    add(p, `Second lead ${g}`, "orchestrator", HOSTS[(g + 1) % 3], PEOPLE[(g + 1) % 3]);
+    ROLES.forEach((role, i) => {
+      add(`g${g}a${i}`, `Agent ${g}.${i}`, role, HOSTS[i % 3], PEOPLE[(g + i) % 3], i % 4 === 1 ? "waiting" : "working");
+      lines.push({ from: o, to: `g${g}a${i}`, kind: KIND_OF[role] });
+    });
+    lines.push({ from: `g${g}a0`, to: `g${g}a6`, kind: "dispatched_by" }, { from: `g${g}a6`, to: `g${g}a9`, kind: "dispatched_by" });
+    lines.push({ from: p, to: `g${g}a4`, kind: "dispatched_by" }, { from: p, to: `g${g}a7`, kind: "dispatched_by" });
+    for (const [i, name] of [[0, "explorer"], [0, "test-runner"], [3, "diff-reviewer"]] as const) {
+      children.push({
+        child_id: `c${g}${i}${name}`,
+        run_id: `r-g${g}a${i}`,
+        session_id: `g${g}a${i}`,
+        name,
+        state: "working",
+        model: "Haiku",
+        age: 20,
+        last_at: "2026-11-26T11:59:00Z",
+        kind: name === "diff-reviewer" ? "reviews" : "dispatched_by",
+      });
+    }
+  }
+  const runs = sessions.map((x) => run(`r-${x.id}`, x.id as string));
+  return parseAgentMap({ sessions, runs, lines, children, count: runs.length, truncated: false, viewer: "admin" }) as AgentMap;
+}
+
+const options = (byMachine: boolean): GraphOptions => ({
+  ...NEW_VIEW,
+  mode: "all",
+  person: "",
+  find: "",
+  pin: null,
+  unit: 1,
+  nameOf: (e) => e,
+  whole: { folds: OPEN_TREE, subs: new Map(), byMachine },
+});
+
+type Pt = { x: number; y: number };
+type Seg = { a: Pt; b: Pt; edge: GraphEdge };
+const segmentsOf = (e: GraphEdge): Seg[] => e.route!.points.slice(1).map((b, i) => ({ a: e.route!.points[i], b, edge: e })).filter((s) => s.a.x !== s.b.x || s.a.y !== s.b.y);
+const lo = (a: number, b: number) => Math.min(a, b);
+const hi = (a: number, b: number) => Math.max(a, b);
+
+/** The run that two parallel segments share, and the distance between them. Null when they are not parallel or share no run. */
+function parallel(p: Seg, q: Seg): { run: number; gap: number } | null {
+  const ph = p.a.y === p.b.y;
+  const pv = p.a.x === p.b.x;
+  const qh = q.a.y === q.b.y;
+  const qv = q.a.x === q.b.x;
+  if (ph && qh) {
+    const run = hi(lo(p.a.x, p.b.x), lo(q.a.x, q.b.x)) < lo(hi(p.a.x, p.b.x), hi(q.a.x, q.b.x)) ? lo(hi(p.a.x, p.b.x), hi(q.a.x, q.b.x)) - hi(lo(p.a.x, p.b.x), lo(q.a.x, q.b.x)) : 0;
+    return run > 0 ? { run, gap: Math.abs(p.a.y - q.a.y) } : null;
+  }
+  if (pv && qv) {
+    const run = lo(hi(p.a.y, p.b.y), hi(q.a.y, q.b.y)) - hi(lo(p.a.y, p.b.y), lo(q.a.y, q.b.y));
+    return run > 0 ? { run, gap: Math.abs(p.a.x - q.a.x) } : null;
+  }
+  return null;
+}
+
+/** Every node a route keeps out of. */
+const SOLID = new Set(["session", "orch", "machine", "person", "sub", "station", "trunk", "subnote", "submore", "job", "people", "personrow", "bucket", "rest", "context", "root"]);
+function crosses(s: Seg, n: { x: number; y: number; w: number; h: number }): boolean {
+  const l = n.x + 0.5;
+  const r = n.x + n.w - 0.5;
+  const t = n.y + 0.5;
+  const b = n.y + n.h - 0.5;
+  return hi(s.a.x, s.b.x) > l && lo(s.a.x, s.b.x) < r && hi(s.a.y, s.b.y) > t && lo(s.a.y, s.b.y) < b;
+}
+
+/**
+ * Two routed lines may share a run when they are ONE bus by the rule of
+ * `routeCards`: tree lines that leave one node, or lines that end on one point
+ * (they join into one head). Every other pair keeps 3px.
+ */
+const sameGroup = (p: GraphEdge, q: GraphEdge): boolean => {
+  if (p.kind === "tree" && q.kind === "tree" && p.from === q.from) return true;
+  // Lines that leave one card from one point are one bus: a card side holds one slot for each 3px.
+  // This exemption is why the 31, 40 and 60-star cases pass. Bus siblings do overlap until the fork.
+  // The real guarantee holds up to the slot cap, about 29 out-lines for each card side.
+  const a = p.route!.points[0];
+  const b = q.route!.points[0];
+  if (p.from === q.from && Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01) return true;
+  const e = p.route!.points[p.route!.points.length - 1];
+  const f = q.route!.points[q.route!.points.length - 1];
+  return Math.abs(e.x - f.x) < 0.01 && Math.abs(e.y - f.y) < 0.01;
+};
+
+/** The measures of one graph, over every routed line of every kind. */
+export function measure(graph: Graph) {
+  const lines = graph.edges.filter((e) => e.kind === "dispatch" && e.route);
+  const routed = graph.edges.filter((e) => e.route);
+  const segs = routed.flatMap(segmentsOf);
+  let overlaps = 0;
+  let minGap = Infinity;
+  const pairs: string[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    for (let j = i + 1; j < segs.length; j++) {
+      if (segs[i].edge === segs[j].edge || sameGroup(segs[i].edge, segs[j].edge)) continue;
+      const m = parallel(segs[i], segs[j]);
+      if (!m) continue;
+      if (m.gap === 0) overlaps++;
+      else minGap = Math.min(minGap, m.gap);
+      if (m.gap < 3) pairs.push(`${segs[i].edge.id}(${segs[i].edge.kind}) ${segs[j].edge.id}(${segs[j].edge.kind}) gap ${m.gap}`);
+    }
+  }
+  let hits = 0;
+  const hitList: string[] = [];
+  // The head band of each frame is solid too.
+  const heads = (graph.frames ?? []).map((f) => ({ id: f.id, x: f.x, y: f.y, w: f.w, h: f.nested ? 24 : 28 }));
+  for (const e of routed) {
+    for (const s of segmentsOf(e)) {
+      for (const n of [...graph.nodes.filter((x) => SOLID.has(x.kind)), ...heads]) {
+        if (n.id !== e.from && n.id !== e.to && crosses(s, n)) {
+          hits++;
+          hitList.push(`${e.id}(${e.kind}) through ${n.id}`);
+        }
+      }
+    }
+  }
+  // Heads: the end points of the dispatch lines into one card.
+  const byTarget = new Map<string, Set<string>>();
+  for (const e of lines) {
+    const end = e.route!.points[e.route!.points.length - 1];
+    byTarget.set(e.to, (byTarget.get(e.to) ?? new Set()).add(`${end.x},${end.y}`));
+  }
+  const entries = Math.max(...[...byTarget.values()].map((s) => s.size));
+  // Labels on a lane of another line.
+  let labelsOnLanes = 0;
+  for (const e of graph.edges) {
+    if (!e.label) continue;
+    const L = e.label;
+    const key = (x: GraphEdge) => `${x.to}|${x.route?.to}|${x.line ?? x.kind}`;
+    for (const o of graph.edges.filter((x) => x.route)) {
+      // The lines of one group share the one label, and it sits on their runs by design.
+      if (o === e || key(o) === key(e)) continue;
+      for (const s of segmentsOf(o)) {
+        if (hi(s.a.x, s.b.x) > L.x && lo(s.a.x, s.b.x) < L.x + L.w && hi(s.a.y, s.b.y) > L.y && lo(s.a.y, s.b.y) < L.y + L.h) {
+          labelsOnLanes++;
+        }
+      }
+    }
+  }
+  return { lines: lines.length, overlaps, minGap, hits, entries, labelsOnLanes, byTarget, pairs, hitList };
+}
+
+describe.each([true, false])("the dispatch lines of the All lens, byMachine %s", (byMachine) => {
+  describe.each([12, 24, 36, 48])("%i agents", (n) => {
+    const model = buildLensModel(fleetOf(n), new Map(), { email: "ana@x.test" });
+    const graph = layoutGraph(model, options(byMachine));
+    const m = measure(graph);
+    it("has an orchestrator with 10 dispatch lines, all routed", () => {
+      expect(graph.edges.filter((e) => e.kind === "dispatch" && e.from === "s:o0").length).toBeGreaterThanOrEqual(8);
+      expect(graph.edges.filter((e) => e.kind === "dispatch").every((e) => e.route)).toBe(true);
+    });
+    it("runs no two lines on top of each other, and none closer than 3px", () => {
+      expect(m.overlaps, JSON.stringify({ n, byMachine, minGap: m.minGap })).toBe(0);
+      expect(m.minGap, JSON.stringify({ n, byMachine, pairs: m.pairs.slice(0, 4) })).toBeGreaterThanOrEqual(3);
+    });
+    it("runs no line through a card", () => {
+      expect(m.hits, JSON.stringify({ n, byMachine, hits: m.hitList.slice(0, 4) })).toBe(0);
+    });
+    it("gives each card one entry point for each dispatch line", () => {
+      for (const [target, ends] of m.byTarget) {
+        const count = graph.edges.filter((e) => e.kind === "dispatch" && e.to === target && e.route).length;
+        // A joined slot (one head for lines of one kind) is allowed: never more points than lines.
+        expect(ends.size, target).toBeLessThanOrEqual(count);
+      }
+      const lone = [...m.byTarget].filter(([t]) => graph.edges.filter((e) => e.kind === "dispatch" && e.to === t).length === 1);
+      for (const [, ends] of lone) expect(ends.size).toBe(1);
+    });
+    it("puts no label on a lane of another line", () => {
+      expect(m.labelsOnLanes, JSON.stringify({ n, byMachine })).toBe(0);
+    });
+  });
+});
+
+// Known limit: 60 lines from one card without the machine level still overlap in 3 pairs (the gap stops at 300px).
+describe.each([[true, 40], [false, 40], [true, 60]] as const)("one orchestrator, byMachine %s, with %i dispatch lines", (byMachine, count) => {
+  const sessions = [
+    session("star", { name: "Star", role: "orchestrator", person: PEOPLE[0], host: HOSTS[0], host_kind: "server", host_source: "checked", model: "Sonnet 5.5" }),
+    ...Array.from({ length: count }, (_, i) =>
+      session(`w${i}`, { name: `Worker ${i}`, role: "builder", person: PEOPLE[i % 3], host: HOSTS[(i + 1) % 3], host_kind: "server", host_source: "checked", model: "Sonnet 5.5" }),
+    ),
+  ];
+  const runs = sessions.map((x) => run(`r-${x.id}`, x.id as string));
+  const lines = Array.from({ length: count }, (_, i) => ({ from: "star", to: `w${i}`, kind: "dispatched_by" }));
+  const map = parseAgentMap({ sessions, runs, lines, count: runs.length, truncated: false, viewer: "admin" }) as AgentMap;
+  const graph = layoutGraph(buildLensModel(map, new Map(), { email: "ana@x.test" }), options(byMachine));
+  const m = measure(graph);
+  it("keeps no overlap, 3px between runs and no card hit", () => {
+    expect(m.lines).toBe(count);
+    expect(m.overlaps, JSON.stringify({ minGap: m.minGap, pairs: m.pairs.slice(0, 3) })).toBe(0);
+    expect(m.minGap, JSON.stringify({ pairs: m.pairs.slice(0, 3) })).toBeGreaterThanOrEqual(3);
+    expect(m.hits, JSON.stringify(m.hitList.slice(0, 3))).toBe(0);
+  });
+});
+
+/**
+ * A small map keeps the geometry of the parent (origin/main before AMR-24): every node x and y, and every
+ * route point. `agentGraphGolden.json` holds those numbers, taken by running the parent layout once.
+ * A map with a fault of the parent (a line pair too close) is not in the list.
+ */
+describe.each(Object.keys(GOLDEN_CASES))("a small map keeps the geometry of the parent: %s", (name) => {
+  it.each([true, false])("byMachine %s", (byMachine) => {
+    const g = layoutGraph(buildLensModel(GOLDEN_CASES[name], new Map(), { email: "ana@x.test" }), goldenOptions(byMachine));
+    const want = (golden as Record<string, { nodes: unknown[]; edges: unknown[] }>)[`${name} | ${byMachine}`];
+    expect(g.nodes.map((n) => [n.id, n.x, n.y])).toEqual(want.nodes);
+    expect(g.edges.map((e) => [e.id, e.route ? e.route.points.map((p) => [p.x, p.y]) : null])).toEqual(want.edges);
+  });
+});

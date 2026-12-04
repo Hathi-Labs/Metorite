@@ -30,6 +30,7 @@ import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLi
 import type { MachineLimit } from "./agentMachines";
 import { type AgentWaitingOn, type PausedLimit, WAITING_ON_LABELS, pausedLimitOf } from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
+import { routeDispatchLines } from "./agentMapRoutes";
 
 /** `failed` and `done` come from the summary read of AMR-4 only (§3.12.9). */
 export type MapSessionState = "waiting_on_person" | "waiting" | "working" | "quiet" | "failed" | "done";
@@ -889,6 +890,11 @@ export interface MapEdge {
   from: string;
   to: string;
   kind: "tree" | "line";
+  /**
+   * AMR-24. A dispatch line: the orthogonal route from the card of the
+   * dispatcher to the card of the target, as corner points. A tree edge has none.
+   */
+  points?: { x: number; y: number }[];
 }
 
 export interface MapLayout {
@@ -905,7 +911,7 @@ export interface MapLayoutOptions {
   limitsOf?: (sessions: readonly MapSession[]) => MachineLimit[];
 }
 
-export const COLUMN_X = { person: 0, session: 300, task: 640 } as const;
+export const COLUMN_X = { person: 0, session: 300, task: 700 } as const;
 /**
  * The columns of the map grouped by machine: machine, session, task. No person
  * node and no person line: the person shows on the client line of each session.
@@ -922,7 +928,7 @@ export const COLUMN_X_BY_MACHINE = { machine: 0, session: 280, task: 620 } as co
  * behind the card of a session in between. Both are rare, and no data is lost.
  */
 export const MAX_DISPATCH_DEPTH = 4;
-export const DEPTH_STEP = 340;
+export const DEPTH_STEP = 400;
 export const NODE_W = { person: 220, machine: 220, session: 280, task: 300, quiet: 300, child: 260 } as const;
 /** Each height is fixed. A session holds four lines: name, state, machine, model. */
 export const NODE_H = { person: 48, machine: 48, session: 96, task: 52, quiet: 32, child: 52 } as const;
@@ -945,8 +951,13 @@ export function machineLimitsHeight(limits: readonly MachineLimit[]): number {
 export const CHILD_GAP = DEPTH_STEP - NODE_W.session;
 /** The x of the first sub-agent column, from the x of the task column. */
 export const CHILD_OFFSET = NODE_W.task + CHILD_GAP;
-/** The x step from one sub-agent column to the next. */
-export const CHILD_STEP = NODE_W.child + CHILD_GAP;
+/**
+ * The x step from one sub-agent column to the next. AMR-24: it equals the depth
+ * step, so every sub-agent column sits on the depth grid. A sub-agent card
+ * spans [+CHILD_OFFSET, +CHILD_OFFSET+260] of that grid, and the clear band of
+ * the dispatch lanes is [+300, +DEPTH_STEP]. The two never meet.
+ */
+export const CHILD_STEP = DEPTH_STEP;
 /**
  * The most sub-agent rows in one column: more fill the next column. Eight keeps
  * up to eight sub-agents in one column, as wide as the case of three, so the
@@ -1454,10 +1465,20 @@ export function layoutAgentMap(
   }
 
   // The lines of SW-107, cleaned by `dispatchGraph`: a pair of sessions that this map draws.
-  for (const line of dispatch.lines) {
+  const lineEdges: MapEdge[] = dispatch.lines.map((line) => {
     const from = `s:${line.from}`;
     const to = `s:${line.to}`;
-    edges.push({ id: `${from}~${to}`, from, to, kind: "line" });
+    return { id: `${from}~${to}`, from, to, kind: "line" };
+  });
+  // AMR-24. The routes come after the placing. Grouped, they move the columns right to make room.
+  const routes = routeDispatchLines(nodes, lineEdges, {
+    grouped,
+    bandFrom: NODE_W.task,
+    bandWidth: DEPTH_STEP - NODE_W.task,
+  });
+  for (const edge of lineEdges) {
+    const points = routes.get(edge.id);
+    edges.push(points ? { ...edge, points } : edge);
   }
   return { nodes, edges };
 }
