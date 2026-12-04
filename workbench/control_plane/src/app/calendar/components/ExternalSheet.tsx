@@ -4,7 +4,8 @@
  * The sheet of an external event (CE-5a, `calendar_events_reminders.md` §6.3).
  * The provider holds the event: no edit and no delete here, and one link goes
  * to it. With `CALENDAR_RSVP_ORGS` on, an Outlook meeting also takes my answer
- * (CE-19), and a Google meeting names where to answer it.
+ * (CE-19), and a Google meeting names where to answer it. A mailed invite takes my
+ * answer as one reply mail, after a confirm that names the address (CE-19b).
  */
 import { useState } from "react";
 
@@ -12,9 +13,14 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Modal from "@/components/ui/Modal";
 
-import { answerMeeting, type Answer } from "../lib/answerMeeting";
+import { ANSWERS, answerMeeting, replyToInvite, type Answer } from "../lib/answerMeeting";
 import { sheetFacts, type ExternalView, type SheetFacts } from "../lib/externalEntries";
 import { AnswerButtons } from "./AnswerButtons";
+
+export const replyNote = (to: string) => `Your answer goes by mail to ${to}.`;
+
+export const replyBody = (label: string, to: string) =>
+  `One mail with your answer, "${label}", goes from your mailbox to ${to}. You cannot take it back.`;
 
 export const DECLINE_BODY =
   "The organizer gets your answer when they asked for one. Outlook usually removes a declined meeting from your calendar.";
@@ -40,6 +46,9 @@ export function SheetBody({
       {f.location && <p className="text-foreground">{f.location}</p>}
       {f.note && <p className="text-xs text-muted-foreground">{f.note}</p>}
       {f.answerHere && <AnswerButtons current={current} busy={busy} error={error} onAnswer={onAnswer} />}
+      {f.replyTo && (
+        <AnswerButtons current={current} busy={busy} error={error} onAnswer={onAnswer} note={replyNote(f.replyTo)} />
+      )}
       {f.joinHost && <p className="break-all text-xs text-muted-foreground">Call link: {f.joinHost}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {f.joinUrl && (
@@ -79,15 +88,18 @@ export function ExternalSheet({
   const [sent, setSent] = useState<{ id: string; answer: Answer } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  /** The answer that waits for a confirm. */
+  const [confirming, setConfirming] = useState<Answer | null>(null);
   const current = sent?.id === entry.id ? sent.answer : entry.myAnswer;
 
   async function send(answer: Answer) {
     setBusy(true);
     setError(null);
-    const out = await answerMeeting(entry.id, answer);
+    const out = f.replyTo
+      ? await replyToInvite(entry.id, answer, f.replyTo)
+      : await answerMeeting(entry.id, answer);
     setBusy(false);
-    setConfirming(false);
+    setConfirming(null);
     if (out.kind === "ok") setSent({ id: entry.id, answer });
     else setError(out.message);
     // Also after a failure: the answer may have gone, and a read shows the truth.
@@ -95,17 +107,19 @@ export function ExternalSheet({
   }
 
   if (confirming) {
+    const label = ANSWERS.find((a) => a.value === confirming)?.label ?? "";
     return (
       <ConfirmDialog
         open
-        title="Decline this meeting?"
+        title={f.replyTo ? "Send your answer?" : "Decline this meeting?"}
         subject={f.title}
-        body={DECLINE_BODY}
-        confirmLabel="Decline"
-        confirmVariant="destructive"
+        body={f.replyTo ? replyBody(label, f.replyTo) : DECLINE_BODY}
+        confirmLabel={f.replyTo ? "Send" : "Decline"}
+        confirmVariant={f.replyTo ? "primary" : "destructive"}
+        defaultFocus={f.replyTo ? "cancel" : undefined}
         busy={busy}
-        onConfirm={() => void send("declined")}
-        onCancel={() => setConfirming(false)}
+        onConfirm={() => void send(confirming)}
+        onCancel={() => setConfirming(null)}
       />
     );
   }
@@ -119,7 +133,8 @@ export function ExternalSheet({
         error={error}
         onAnswer={(a) => {
           if (a === current) return;
-          if (a === "declined") setConfirming(true);
+          // A mail goes only after a confirm. Outlook confirms a decline only.
+          if (f.replyTo || a === "declined") setConfirming(a);
           else void send(a);
         }}
       />

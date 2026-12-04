@@ -54,3 +54,38 @@ export async function answerMeeting(
     return { kind: "error", message: UNKNOWN_LINE };
   }
 }
+
+/** The words of the mail path (CE-19b). The words of Outlook do not fit it. */
+export const MAIL_UNKNOWN_LINE = "We cannot tell if your reply went. Check your Sent mail before you answer again.";
+
+const MAIL_LINES: Record<string, string> = {
+  needs_reconnect: "Connect your mailbox again, then answer.",
+  no_reply_address: "Answer this invite in your mail app.",
+  changed: "This invite changed. Close it and open it again.",
+  in_progress: "Your reply is on its way.",
+  refused: "The mail server refused the reply. It did not go.",
+  unknown: MAIL_UNKNOWN_LINE,
+};
+
+/** One reply mail for one mailed invite, after the member confirmed it. */
+export async function replyToInvite(
+  id: string,
+  answer: Answer,
+  to: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<AnswerOutcome> {
+  try {
+    const res = await fetchImpl(`/api/tasks/calendar/invites/${encodeURIComponent(id)}/reply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answer, to }),
+    });
+    if (res.ok) return { kind: "ok" };
+    const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+    const code = typeof body?.detail === "string" ? body.detail : "";
+    if (Object.hasOwn(MAIL_LINES, code)) return { kind: "error", message: MAIL_LINES[code] };
+    return { kind: "error", message: res.status >= 500 ? MAIL_UNKNOWN_LINE : FAILED_LINE };
+  } catch {
+    return { kind: "error", message: MAIL_UNKNOWN_LINE };
+  }
+}
