@@ -160,6 +160,15 @@ reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
 until the owner approves the walk of S6 (D218).
 
+`APP_HOME_ORGS` lets the sidebar of each listed org open an app with a Home
+on that Home (`navigation_shell.md` §4.6, D253, AH-1). `*` lists every org,
+and the default is empty. Empty opens each app on its old first page. The
+flag opens no data and no route. Its one reader is
+`gateway.app_home_flag.app_home_allowed`, and each shell read asks it.
+`GET /auth/me/shell` serves the answer as `app_home`, so a reload applies at
+the next shell read. The flip is owner-only until the owner approves the
+captures (D145, `work_plan.md` §6.0 D4).
+
 `APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
 Release and Resume an agent run on that project (`agent_coordination.md`
 §3.10.2, SW-48). Its one reader is

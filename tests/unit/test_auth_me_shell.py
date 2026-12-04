@@ -210,7 +210,7 @@ class TestTheNudgeMark:
         res = _client(_user()).put("/auth/me/shell", json=body)
         assert res.status_code == 200, res.text
         [(sql, params)] = _writes(fake)
-        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
+        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
                 "ARRAY['chat_first_message_at'], "
                 "COALESCE(user_settings.shell_prefs->'chat_first_message_at', "
                 "CAST('null' AS jsonb)), true), ARRAY['tour_seen_at'], "
@@ -246,7 +246,7 @@ class TestTheNudgeMark:
         # The nudge mark is written as named. Only the omitted tour mark is
         # kept (WS-OB GD-5a).
         assert "ARRAY['chat_first_message_at']" not in sql
-        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(EXCLUDED.shell_prefs, ARRAY['tour_seen_at']" in sql
+        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, ARRAY['tour_seen_at']" in sql
         assert json.loads(params["shell_prefs"])["chat_first_message_at"] is None
 
     def test_a_member_with_no_row_reads_null(self, fake: _FakeDB) -> None:
@@ -321,7 +321,7 @@ class TestTheTourMark:
         res = _client(_user()).put("/auth/me/shell", json=body)
         assert res.status_code == 200, res.text
         [(sql, _)] = _writes(fake)
-        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
+        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
                 "ARRAY['tour_seen_at'], ") in sql
         assert "ARRAY['chat_first_message_at']" not in sql
 
@@ -979,6 +979,150 @@ class TestTheIntegrationsCatalogFlag:
         assert "integrations_catalog" not in json.loads(params["shell_prefs"])
 
 
+# ── App Home (AH-1, task 5128, `navigation_shell.md` §4.6) ─────────────────
+
+
+def _app_home_orgs(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "app_home_orgs", raw, raising=False)
+
+
+class TestTheAppHomeFlag:
+    """The sidebar opens an app on its Home only when the read says
+    `app_home: true`. `gateway.app_home_flag.app_home_allowed` is the one
+    reader, and the org is the session's. Mutation: answer `app_home: True`
+    always, or read `integrations_catalog_allowed` -> red."""
+
+    def test_the_flag_is_off_by_default(self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch) -> None:
+        from acb_common import env_guard
+        from acb_common.flag_registry import OWNER_ONLY_FLAGS
+        from acb_common.settings import Settings
+
+        assert Settings.model_fields["app_home_orgs"].default == ""
+        assert env_guard.is_platform_env("APP_HOME_ORGS")
+        assert "app_home_orgs" in OWNER_ONLY_FLAGS
+        _app_home_orgs(monkeypatch, "")
+        _integrations_catalog_orgs(monkeypatch, "*")
+        body = _client(_in_org("org-a")).get("/auth/me/shell").json()
+        assert body["app_home"] is False
+
+    @pytest.mark.parametrize(("raw", "org", "on"), [
+        ("*", "org-a", True),
+        ("org-b, ORG-A", "org-a", True),
+        ("org-a", "ORG-A ", True),
+        ("org-b", "org-a", False),
+        ("", "org-a", False),
+        (" , ", "org-a", False),
+        ("*", None, False),
+    ])
+    def test_the_read_says_app_home_for_the_session_s_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        raw: str, org: str | None, on: bool,
+    ) -> None:
+        _app_home_orgs(monkeypatch, raw)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["app_home"] is on
+
+    def test_a_fault_reads_as_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from gateway import app_home_flag as flag
+
+        _app_home_orgs(monkeypatch, "*")
+        assert flag.app_home_allowed("org-a") is True
+
+        def _broken() -> None:
+            raise RuntimeError("no settings")
+
+        monkeypatch.setattr(flag, "get_settings", _broken)
+        assert flag.app_home_allowed("org-a") is False
+
+    def test_the_org_comes_from_the_session_never_the_request(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _app_home_orgs(monkeypatch, "org-b")
+        res = _client(_in_org("org-a")).get(
+            "/auth/me/shell?organization_id=org-b", headers={"X-Organization-Id": "org-b"},
+        )
+        assert res.json()["app_home"] is False
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "app_home" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="app_home"):
+            me.ShellPrefs.model_validate({"app_home": True})
+
+    @pytest.mark.parametrize(("raw", "sent", "on"), [("*", False, True), ("", True, False)])
+    def test_a_save_answers_with_the_flag_and_never_stores_it(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        raw: str, sent: bool, on: bool,
+    ) -> None:
+        _app_home_orgs(monkeypatch, raw)
+        body = {"pins": ["/tasks"], "app_home": sent}
+        res = _client(_in_org("org-a")).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        assert res.json()["app_home"] is on
+        [(_, params)] = _writes(fake)
+        assert "app_home" not in json.loads(params["shell_prefs"])
+
+
+class TestOpenOn:
+    """"Open on" for each app (`navigation_shell.md` §4.6.5). It lives in
+    `shell_prefs`, with no table. Mutation: drop the `_open_on` validator, or
+    drop `KEPT_LAYOUT_KEYS` from the keep -> red."""
+
+    def test_a_put_of_open_on_with_an_unknown_app_is_refused_and_not_stored(
+        self, fake: _FakeDB,
+    ) -> None:
+        for body in ({"openOn": {"/no-such-app": "last"}},
+                     {"pins": ["/tasks"], "openOn": {"/tasks": "last", "/gone": "home"}}):
+            res = _client(_user()).put("/auth/me/shell", json=body)
+            assert res.status_code == 422, res.text
+        assert _writes(fake) == []
+
+    def test_a_put_of_open_on_with_an_unknown_choice_is_refused(self, fake: _FakeDB) -> None:
+        res = _client(_user()).put("/auth/me/shell", json={"openOn": {"/projects": "elsewhere"}})
+        assert res.status_code == 422, res.text
+        assert _writes(fake) == []
+
+    def test_open_on_alone_merges_into_the_stored_layout(self, fake: _FakeDB) -> None:
+        fake.stored = json.dumps({"answered": "skipped", "pins": ["/tasks"]})
+        res = _client(_user()).put("/auth/me/shell", json={"openOn": {"/projects": "last"}})
+        assert res.status_code == 200, res.text
+        [(sql, params)] = _writes(fake)
+        assert json.loads(params["shell_prefs"]) == {"openOn": {"/projects": "last"}}
+        assert "|| EXCLUDED.shell_prefs" in sql
+
+    def test_a_layout_save_that_omits_open_on_keeps_it_in_sql(self, fake: _FakeDB) -> None:
+        """An older bundle knows no `openOn`, so its layout save omits it.
+        The stored choice survives, in the one statement. The R8 twin proves
+        the value against Postgres."""
+        fake.stored = json.dumps({"answered": "skipped", "openOn": {"/projects": "last"}})
+        res = _client(_user()).put("/auth/me/shell", json={"answered": "skipped", "pins": ["/tasks"]})
+        assert res.status_code == 200, res.text
+        [(sql, _)] = _writes(fake)
+        assert ("ARRAY['openOn'], COALESCE(user_settings.shell_prefs->'openOn', "
+                "CAST('null' AS jsonb)), true)") in sql
+
+    def test_a_layout_save_that_names_open_on_writes_it(self, fake: _FakeDB) -> None:
+        body = {"answered": "skipped", "pins": ["/tasks"], "openOn": {"/projects": "home"}}
+        res = _client(_user()).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        [(sql, params)] = _writes(fake)
+        assert "ARRAY['openOn']" not in sql
+        assert json.loads(params["shell_prefs"])["openOn"] == {"/projects": "home"}
+
+    def test_the_read_drops_an_unknown_app_and_an_unknown_choice(self, fake: _FakeDB) -> None:
+        fake.stored = json.dumps({"answered": "skipped", "openOn": {
+            "/projects": "last", "/gone": "last", "/tasks": "elsewhere", "/crm": "home"}})
+        body = _client(_user()).get("/auth/me/shell").json()
+        assert body["openOn"] == {"/projects": "last", "/crm": "home"}
+
+    def test_a_stored_value_that_is_not_a_map_reads_null(self, fake: _FakeDB) -> None:
+        fake.stored = json.dumps({"answered": "skipped", "openOn": ["/projects"]})
+        assert _client(_user()).get("/auth/me/shell").json()["openOn"] is None
+
+
 # ── The write ──────────────────────────────────────────────────────────────
 
 
@@ -991,7 +1135,8 @@ class TestTheWrite:
                               "skill_offer": False, "chat_pin": False,
                               "chat_topics": False,
                               "agent_lenses": False,
-                              "integrations_catalog": False}
+                              "integrations_catalog": False,
+                              "app_home": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1011,7 +1156,7 @@ class TestTheWrite:
         assert params["day_start_hour"] == 8 and params["day_end_hour"] == 19
         # An existing row takes the layout only, never the seed. The body
         # omits the nudge mark, so the stored one is kept in SQL (CF-2).
-        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs" in sql
+        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs" in sql
         assert sql.endswith("updated_at = now() RETURNING shell_prefs")
         assert "day_start_hour = EXCLUDED" not in sql
 
@@ -1038,7 +1183,8 @@ class TestTheRead:
                               "skill_offer": False, "chat_pin": False,
                               "chat_topics": False,
                               "agent_lenses": False,
-                              "integrations_catalog": False}
+                              "integrations_catalog": False,
+                              "app_home": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1052,11 +1198,13 @@ class TestTheRead:
         assert body == {"preset": None, "answered": "skipped", "pins": ["/tasks"],
                         "known": None, "cardOrder": None, "newOrder": ["capture"],
                         "chat_first_message_at": None, "tour_seen_at": None,
-                        "buddy_hello_at": None, "guide": False, "module_runs": False,
+                        "buddy_hello_at": None, "openOn": None, "guide": False,
+                        "module_runs": False,
                         "skill_offer": False, "chat_pin": False,
                         "chat_topics": False,
                               "agent_lenses": False,
-                              "integrations_catalog": False}
+                              "integrations_catalog": False,
+                              "app_home": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",

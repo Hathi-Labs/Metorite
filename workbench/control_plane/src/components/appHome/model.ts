@@ -1,0 +1,131 @@
+/**
+ * The App Home frame, as data (AH-1, `navigation_shell.md` §4.6.2 and §4.6.3).
+ *
+ * Pure, with no React, so a test reaches each rule. The frame components in
+ * this folder draw what these functions decide.
+ *
+ * The rules:
+ *
+ * - **Each region has a limit** (`HOME_LIMITS`). A region never draws past
+ *   it. A region with more rows shows a link to the page that holds all of
+ *   them ("See all", or "All <places>").
+ * - **The frame computes no number** (§4.6.3 rule 1). It draws the values that
+ *   the app read from the page that owns them. "See all" carries no count.
+ * - **Each region has its own read and its own state** (§4.6.3 rule 4):
+ *   loading, empty, error or ready. `loading` means NOTHING TO SHOW
+ *   (`AGENTS.md` rule 9). A region that holds rows shows them while a read
+ *   runs again, and a failed revalidation keeps them.
+ *
+ * Fence: `appHome.test.tsx`.
+ */
+import type { ReactNode } from "react";
+
+/** The most rows each region draws (§4.6.2). */
+export const HOME_LIMITS = Object.freeze({
+  numbers: 4,
+  places: 12,
+  needs: 5,
+  recent: 6,
+});
+
+export type HomeRegion = keyof typeof HOME_LIMITS;
+
+/** The spec order of the regions after the header (§4.6.2, and §4.6.3 rule 9). */
+export const REGION_ORDER: readonly HomeRegion[] = Object.freeze(["numbers", "places", "needs", "recent"]);
+
+/**
+ * The read of one region, in the shape of `useCachedResource` (`data`,
+ * `loading`, `error`, `refresh`). `hasMore` is the read's own word that it
+ * holds more rows than it sent.
+ */
+export interface RegionRead<T> {
+  data?: readonly T[];
+  loading: boolean;
+  error: string | null;
+  hasMore?: boolean;
+  refresh?: () => void;
+}
+
+/** What one region draws. */
+export type RegionView<T> =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "empty" }
+  | { kind: "ready"; shown: readonly T[]; more: boolean };
+
+/**
+ * What a region draws, from its read and its limit.
+ *
+ * Rows win over every other state, so a return to Home never blanks (§4.6.3
+ * rule 4). With no rows, a read that runs is a skeleton, a failed read is its
+ * error, and an answer with no rows is the empty state.
+ */
+export function regionView<T>(read: RegionRead<T>, limit: number): RegionView<T> {
+  if (read.data !== undefined) {
+    if (read.data.length === 0) return { kind: "empty" };
+    return {
+      kind: "ready",
+      shown: read.data.slice(0, limit),
+      more: read.data.length > limit || read.hasMore === true,
+    };
+  }
+  if (read.error !== null && !read.loading) return { kind: "error", message: read.error };
+  return { kind: "loading" };
+}
+
+/** One number tile (the Numbers region). `value` comes from the owning page's read. */
+export interface HomeNumber {
+  key: string;
+  label: string;
+  value: number | string;
+  unit?: string;
+  /** A change over a period, as the read wrote it. Optional. */
+  delta?: number | string;
+  deltaLabel?: string;
+  period?: string;
+  /** "down" when a fall is the good news. */
+  good?: "up" | "down";
+  icon?: string;
+  /** The list behind the number (§4.6.3 rule 3). */
+  href: string;
+}
+
+/** One place tile (the Places region). */
+export interface HomePlace {
+  key: string;
+  title: string;
+  /** The state of the place, in one line. */
+  line?: string;
+  icon?: string;
+  href: string;
+  /** A small part that the app draws, such as a bar of tasks by state. */
+  detail?: ReactNode;
+}
+
+/** One row of Needs you or Recent. */
+export interface HomeRow {
+  key: string;
+  title: string;
+  /** One short fact, such as "Overdue 2 days" or "Updated by Ana". */
+  meta?: string;
+  icon?: string;
+  href: string;
+}
+
+/** The words of an empty region: what is empty, why, and one next act (§10). */
+export interface HomeEmpty {
+  message: string;
+  hint?: string;
+  action?: { label: string; icon?: string; onClick: () => void };
+}
+
+/** The words of an empty Needs you, by default (§4.6.3 rule 7). */
+export const NEEDS_CLEAR: HomeEmpty = Object.freeze({
+  message: "All clear",
+  hint: "Nothing in this app waits for you now.",
+});
+
+/** The words of a failed read. What happened, and what to do next (§10). */
+export function regionError(what: string): string {
+  return `Could not load ${what}. Try again.`;
+}
