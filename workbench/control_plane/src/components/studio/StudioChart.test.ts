@@ -82,6 +82,8 @@ describe("StudioStat target (STU-LOOK-2b)", () => {
     const money = { ...AGG, measures: [{ op: "sum", field: "amount" }], currencies: ["INR"] };
     const html = renderToStaticMarkup(createElement(StudioStat, { data: { label: "Value", target: 5000 }, rows: [money] }));
     expect(html).toContain("Target ₹5,000.00");
+    // The long caption can wrap, so it does not push the percent out of the tile.
+    expect(html).toContain("[overflow-wrap:anywhere]");
   });
   it("caps the bar at 100 percent when the value passes the target", () => {
     expect(draw({ label: "Deals", target: 10 })).toContain('aria-valuenow="100"');

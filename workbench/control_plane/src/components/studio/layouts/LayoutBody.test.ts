@@ -109,8 +109,8 @@ describe("the dashboard", () => {
     expect(html).toMatch(/data-layout="dashboard"[^>]*@container/);
     // 56rem, not 48rem: at compact density a tablet page of 744px drew 4 columns (task 3320).
     expect(html).toMatch(/data-dashboard-kpis[^>]*grid-cols-2[^>]*@4xl:grid-cols-4/);
-    // A tile that follows a wide one fills the hole beside it (task 3320).
-    expect(html).toMatch(/data-dashboard-kpis[^>]*grid-flow-row-dense/);
+    // The screen order is the Tab order (studio_layouts.md §3), so no dense flow.
+    expect(html).not.toContain("grid-flow-row-dense");
     expect(html).not.toMatch(/(?:sm|md):grid-cols-4/);
   });
   it("draws each tile in its own labelled section, charts in one column on a phone, then the worklist", () => {
@@ -226,8 +226,8 @@ describe("App Home (LOOK-1)", () => {
   it("puts 2 numbers per row, and 4 when the page (not the window) is wide, and a long number takes 2", () => {
     const html = home({ kpis: ["a"] });
     expect(html).toMatch(/data-layout="app_home"[^>]*@container/);
-    expect(html).toMatch(/data-home-kpis[^>]*grid-cols-2[^>]*@3xl:grid-cols-4/);
-    expect(html).toMatch(/data-home-kpis[^>]*grid-flow-row-dense/);
+    expect(html).toMatch(/data-home-kpis[^>]*grid-cols-2[^>]*@4xl:grid-cols-4/);
+    expect(html).not.toContain("grid-flow-row-dense");
     expect(html).not.toMatch(/data-home-kpis[^>]*sm:grid-cols-4/);
     expect(html).toContain("has-[[data-stat-wide]]:col-span-2");
   });
