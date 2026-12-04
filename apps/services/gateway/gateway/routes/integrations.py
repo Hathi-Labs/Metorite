@@ -37,6 +37,7 @@ from acb_auth import (
 )
 from acb_common import env_guard, get_logger, get_settings
 from acb_common.brand import branded, product_name
+from acb_common.url_mask import mask_server_url
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
@@ -2376,11 +2377,14 @@ def mcp_out(server: Any) -> dict[str, Any]:
 
     The shape stays as it was before IN-4, so the console needs no change.
     No stdio server is stored (D85), so ``command`` is ``None`` and no env
-    var name is listed.
+    var name is listed. A URL can hold a key (a Zoho path key, a query key, a
+    user and a password), so ``url`` is the display mask of the stored URL
+    (task 5154, ``acb_common.url_mask``). A save that sends the mask back keeps
+    the stored URL (``gateway.connections.mcp.save``).
     """
     return {
         "name": server.name, "label": server.label, "description": server.description,
-        "transport": server.transport, "command": None, "url": server.url,
+        "transport": server.transport, "command": None, "url": mask_server_url(server.url),
         "env_var_names": [], "header_names": list(server.header_names),
         "agent_scope": list(server.agent_scope), "enabled": server.enabled,
         "always_confirm": bool(server.always_confirm),
@@ -2707,7 +2711,8 @@ async def test_mcp_server(
                         f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
         except httpx.ConnectError:
-            return {"ok": False, "detail": f"Could not connect to {req.url}."}
+            # Task 5154: the URL can hold a key, so the answer names its mask.
+            return {"ok": False, "detail": f"Could not connect to {mask_server_url(req.url)}."}
         except Exception as exc:  # task 4625: the class only, never the message
             _log.warning("mcp.test_failed", error=type(exc).__name__)
             return {"ok": False, "detail": "The test failed. Check the address."}

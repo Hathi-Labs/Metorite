@@ -13,6 +13,8 @@
 > 🔨 **LNK-5 is BUILT** (2026-12-04, task 3662) and dark behind `LINK_DOWNLOAD_ON`.
 > The agent edge serves the download and the signed update file of the program.
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
+> 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154), with no flag and no
+> migration. A person and a log see only the mask of an MCP server URL (§3.4).
 > 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
 > 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
 > one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
@@ -399,6 +401,12 @@ integration resolvers. IN-5 removes the old writes.
   to MAF. IN-4 moves the rows and repoints the WS-8c reader.
 - **MCP calls are egress.** They pass the egress guard and the per-run
   `integrations:use:<svc>` grant, as every tool does (H-236).
+- **The URL of a server can hold a key** (INT-SEC-1a, task 5154). A Zoho
+  generated URL holds it in the path (`/mcp/<key>/message`). The registry keeps
+  the full URL, because the run sends to it. `GET /integrations/mcp`, the error
+  of `POST /integrations/mcp/test` and the httpx log line show the mask of
+  `acb_common.url_mask.mask_server_url`. A save that sends the mask back keeps
+  the stored URL.
 - **Zoho's MCP** is the agent action plane for the CRM (`crm_platform.md` §7.2,
   CRM-Z9). It is a member-scoped connection, because Zoho applies each
   member's own roles.
@@ -2096,6 +2104,7 @@ uv run python scripts/gen_tenant_migration.py --dry-run
 | The pending record serves one approval and one poll | R8, `test_connector_pairing_r8.py` | LNK-2 |
 | A link credential opens no other door: not `/mcp`, not an agent token, not the sandbox door. A box token is not a link credential | R8, `test_connector_pairing_r8.py` (the hole fence) | LNK-2 |
 | Only the approval calls `mcp.save_link`, also through an alias, a bare reference or `getattr` | `test_connector_link_shape.py` | LNK-2 |
+| A person and a log see only the mask of an MCP server URL, and the run gets the full URL | `test_mcp_url_mask.py` and R8, `test_mcp_url_masked_r8.py` (new) | INT-SEC-1a |
 | The self view names no other member | R8, `test_auth_me_integrations_r8.py` (new), and the sentinel of `test_auth_me_integrations.py` | ACC-3 |
 
 ---

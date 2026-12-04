@@ -168,6 +168,11 @@ def configure_logging(
 ) -> None:
     logging.basicConfig(format="%(message)s", level=level.upper())
     install_box_token_filter()
+    # Task 5154: httpx logs each request URL at INFO, and an MCP URL can hold
+    # a key. The filter masks it on the ``httpx`` logger.
+    from acb_common.url_mask import install_url_mask_filter
+
+    install_url_mask_filter()
     renderer: object = (
         structlog.processors.JSONRenderer()
         if _want_json(json_logs)

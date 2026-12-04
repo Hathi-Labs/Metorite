@@ -73,6 +73,12 @@ from typing import Any
 
 import httpx
 from acb_common import public_address as _pa
+from acb_common.url_mask import install_url_mask_filter
+
+# Task 5154: httpx logs each request URL at INFO, and an MCP URL can hold a
+# key. Each MCP client comes from this module, so its import puts the mask
+# filter on the ``httpx`` logger, also in a process with no configure_logging.
+install_url_mask_filter()
 
 #: Seconds to open the connection.
 CONNECT_TIMEOUT_S = 3.0

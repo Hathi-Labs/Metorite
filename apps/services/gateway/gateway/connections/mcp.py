@@ -88,6 +88,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.url_mask import mask_server_url
 from sqlalchemy import text
 
 from gateway.connections import shared_token, store
@@ -307,6 +308,18 @@ def _read_only_key(meta: dict[str, Any], *, oauth: bool) -> bool:
     value that is not a real ``true``, and a row with both switches on all
     read as false: a damaged row asks for the card."""
     return meta.get("read_only_key") is True and not oauth and not _always_confirm(meta)
+
+
+def _unmasked_url(url: str, existing: store.Connection) -> str:
+    """The URL that a save of *existing* stores (task 5154).
+
+    The list shows the mask of a stored URL (``acb_common.url_mask``). A form
+    that sends that mask back keeps the stored URL, so a save never writes
+    the mask over the key. Any other URL replaces the stored one."""
+    stored = str((existing.provider_meta or {}).get("url") or "")
+    if stored and url != stored and url == mask_server_url(stored):
+        return stored
+    return url
 
 
 def _check_switches(*, always_confirm: bool, read_only_key: bool, oauth: bool) -> None:
@@ -1180,6 +1193,10 @@ async def save(
     tokens, ``auth`` and ``connected_by`` stay. A new *url* for it raises
     :class:`OAuthUrlChange`: the admin disconnects first (review of #931).
 
+    Task 5154: a *url* that is the display mask of the stored URL keeps the
+    stored URL (:func:`_unmasked_url`), under the row lock. So the URL that the
+    list shows can come back in a save, and the key stays.
+
     LNK-1a (§3.8.7 rule a): the transport ``link`` raises ``ValueError``, and
     a row of that name that is a local connector raises
     :class:`LinkRowConflict`. The check runs under the name lock and the row
@@ -1195,6 +1212,8 @@ async def save(
         locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
         if locked is not None and _is_link(locked[0]):
             raise LinkRowConflict(name)
+        if locked is not None:
+            url = _unmasked_url(url, locked[0])
         if always_confirm is None:
             # MCP-NC1 review (F7): keep the stored switch, under the row lock.
             always_confirm = locked is not None and _always_confirm(
