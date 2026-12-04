@@ -6987,7 +6987,7 @@ Fence: each row of B6c-2 to B6c-8 names its test. Until a row lands, its rule is
 
 ### D249 — Only the addressee answers an addressed agent question, or an admin that the addressee chose as a stand-in (DECIDED, owner answer, 2026-12-01)
 
-Owner answer, 2026-12-01, in Metorite (answer `3ee46df4`), on task 4821 (Q24). Board: **WS-MCP**. Owning spec: **`specs/agent_coordination.md` §5.13.8**. Slices: SW-121 and SW-121a to SW-121e.
+Owner answer, 2026-12-01, in Metorite (answer `3ee46df4`), on task 4821 (Q24). Board: **WS-MCP**. Owning spec: **`specs/agent_coordination.md` §5.13.8**. Slices: SW-121 and SW-121a to SW-121f.
 
 ```text
 "The main addressee could authorize other admins to answer questions on his
@@ -7011,7 +7011,7 @@ the chat surface."
 - **D239.2.** The named person is the whole answer set, plus the stand-ins. D239.2 added that person to the set.
 - **D183.6.** The app lead who is not named does not answer.
 - **D186.10 (SW-75).** A policy never answers an addressed question.
-- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. Q24g of the spec asks the owner how D243.5 goes on. The flag does not flip before that answer.
+- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. Q24g of the spec asks the owner how D243.5 goes on. The recommendation is a second named person, `also_for`. SW-121f builds it, and it amends D239.1. The flag does not flip before that answer.
 
 **Not decided here.** Q24a to Q24h of `agent_coordination.md` §5.13.8 stay open. Each has a recommendation.
 
