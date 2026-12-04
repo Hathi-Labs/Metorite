@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from datetime import UTC, date, datetime
 
+from acb_common.brand import product_name
+
 PARTSTAT = {"accepted": "ACCEPTED", "tentative": "TENTATIVE", "declined": "DECLINED"}
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -66,7 +68,7 @@ def build_reply(
             or (recurrence_id is not None and not _RID.match(recurrence_id))):
         return None
     lines = [
-        "BEGIN:VCALENDAR", "PRODID:-//Metorite//Calendar//EN", "VERSION:2.0",
+        "BEGIN:VCALENDAR", f"PRODID:-//{product_name()}//Calendar//EN", "VERSION:2.0",
         "METHOD:REPLY", "BEGIN:VEVENT", f"UID:{uid}", f"DTSTAMP:{_utc(now)}",
         f"SEQUENCE:{max(0, int(sequence))}",
         f"ORGANIZER:mailto:{organizer}",
