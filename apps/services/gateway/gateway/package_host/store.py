@@ -1623,7 +1623,9 @@ _RUN_AS_NAMED_SQL = (
     "SELECT CAST(app_id AS text), scope_subject, run_as, run_as_set_by, run_as_set_at, "
     "run_as_consented_at IS NOT NULL, run_as_declined_at IS NOT NULL FROM package_install "
     f"WHERE organization_id = {_BOUND_ORG} AND run_as = :member AND state = 'active' "
-    "AND scope_kind IN ('org', 'group') "
+    "AND scope_kind IN ('org', 'group') AND id = ANY(CAST(:seen AS uuid[])) "
+    "AND (NOT CAST(:pending AS boolean) "
+    "OR (run_as_consented_at IS NULL AND run_as_declined_at IS NULL)) "
     "ORDER BY run_as_set_at DESC NULLS LAST, id LIMIT :limit"
 )
 
@@ -1644,8 +1646,9 @@ class RunAsNamed:
     declined: bool = False
 
 
-async def runs_named(db: Any, *, member: str,
-                     limit: int = RUN_AS_NAMED_LIMIT) -> list[RunAsNamed]:
+async def runs_named(db: Any, *, member: str, seen: Sequence[str],
+                     limit: int = RUN_AS_NAMED_LIMIT,
+                     pending_only: bool = False) -> list[RunAsNamed]:
     """The active org and group installs of the bound org whose ``run_as``
     is *member*, newest first, at most *limit* (STU-B6c-3b).
 
@@ -1655,10 +1658,22 @@ async def runs_named(db: Any, *, member: str,
     no write. An install of another org never shows, because the statement
     names the bound org beside RLS. A paused or archived install does not
     show, and neither does a private install. *limit* may be one more than
-    :data:`RUN_AS_NAMED_LIMIT`, so the caller can tell that more rows exist."""
+    :data:`RUN_AS_NAMED_LIMIT`, so the caller can tell that more rows exist.
+
+    *seen* holds the ids of the installs that the member sees now. The caller
+    reads them with ``resolve.reaching_installs``, the one rule of who sees
+    an install (review R2). This module does not import ``resolve``, because
+    ``resolve`` imports it. An install outside *seen* never shows, so a
+    member who left the group of an install gets no row. *pending_only*
+    keeps only the rows with no consent and no refusal, before the cap
+    (review item a)."""
     who = run_as_member(member)
+    ids = sorted({str(i) for i in seen})
+    if not ids:
+        return []
     size = max(1, min(int(limit), RUN_AS_NAMED_LIMIT + 1))
-    rows = (await db.execute(text(_RUN_AS_NAMED_SQL), {"member": who, "limit": size})).all()
+    rows = (await db.execute(text(_RUN_AS_NAMED_SQL), {
+        "member": who, "limit": size, "seen": ids, "pending": bool(pending_only)})).all()
     return [RunAsNamed(app_id=str(r[0]), scope=str(r[1]), run_as=str(r[2]),
                        set_by=None if r[3] is None else str(r[3]), set_at=r[4],
                        consented=bool(r[5]), declined=bool(r[6]))

@@ -1044,7 +1044,12 @@ def _list_client(monkeypatch, rows: int, *, flag: str = "*") -> tuple[Any, list[
     async def session() -> Any:
         yield object()
 
-    async def runs_named(db: Any, *, member: str, limit: int) -> list[Any]:
+    async def reaching(db: Any, *, viewer: str) -> tuple[list[Any], list[str]]:
+        return [type("Seen", (), {"id": f"i{i}"})() for i in range(rows)], []
+
+    async def runs_named(db: Any, *, member: str, seen: list[str], limit: int,
+                         pending_only: bool) -> list[Any]:
+        assert pending_only is False and len(seen) == rows
         limits.append(limit)
         return [host_store.RunAsNamed(app_id=f"p{i}", scope="org", run_as=member,
                                       set_by=OWEN, set_at=None, consented=False,
@@ -1053,6 +1058,7 @@ def _list_client(monkeypatch, rows: int, *, flag: str = "*") -> tuple[Any, list[
 
     monkeypatch.setattr(packages, "_tenant_session", session)
     monkeypatch.setattr(host_store, "runs_named", runs_named)
+    monkeypatch.setattr(resolve, "reaching_installs", reaching)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
     monkeypatch.setattr(get_settings(), "studio_run_as_consent_orgs", flag)
@@ -1082,3 +1088,45 @@ def test_the_list_answers_404_with_the_run_as_flag_off(monkeypatch, flag: str) -
     client, limits = _list_client(monkeypatch, 1, flag=flag)
     assert client.get("/studio/run-as/consent").status_code == 404
     assert limits == []
+
+
+# ── STU-B6c-3b review R3: each run-as write moves the My Day cache ─────────
+
+
+@pytest.mark.parametrize("route", ["put", "consent", "withdraw"])
+def test_each_run_as_write_bumps_the_my_day_cache(world: _World, monkeypatch, route: str) -> None:
+    """Review R3. After the commit, the PUT, the consent and the withdraw (or
+    decline) move the org version and the version of the session member, as
+    ``routes/studio/connections._bump`` does. Mutation: drop the
+    ``_bump_my_day`` call of ``_run_as_consent`` -> the consent and the
+    withdraw cases go red. Drop it from the PUT -> the put case goes red."""
+    from gateway.routes.shell import cache as feed_cache
+
+    bumps: list[tuple[str, ...]] = []
+
+    async def org_safe(org: Any) -> None:
+        bumps.append(("org", str(org)))
+
+    async def member_safe(org: Any, email: Any) -> None:
+        bumps.append(("member", str(org), str(email)))
+
+    monkeypatch.setattr(feed_cache, "bump_org_safe", org_safe)
+    monkeypatch.setattr(feed_cache, "bump_member_safe", member_safe)
+    world.named = True
+    if route == "put":
+        r = _put(PUBLISHER, {"scope": "org", "run_as": MIA})
+        who = OWEN
+    else:
+        app = FastAPI()
+        app.include_router(actions.router)
+        app.dependency_overrides[get_current_user] = lambda: UserContext(
+            email=MIA, role=UserRole.EMPLOYEE, organization_id=ORG,
+            access=build_access(["feature:studio"]))
+        call = TestClient(app).post if route == "consent" else TestClient(app).request
+        url = f"/studio/packages/{PID}/install/run-as/consent"
+        r = (call(url, json={"scope": "org"}) if route == "consent"
+             else call("DELETE", url, json={"scope": "org"}))
+        who = MIA
+    assert r.status_code == 200, r.text
+    assert bumps == [("org", ORG), ("member", ORG, who)]
+

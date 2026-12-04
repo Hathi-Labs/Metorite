@@ -4,11 +4,14 @@
  * Mutation 2: send POST for a withdraw. "withdraw sends DELETE" turns red.
  * STU-B6c-3b. Mutation 3: drop `!w.declined` from `pendingWaits`. "a declined install gives no item"
  * turns red. Mutation 4: drop the `done` of `load`. "a page that loads after a consent" turns red.
+ * Review R4. Mutation 5: read a 500 as no install. "a failed read says so" turns red.
+ * Mutation 6: keep the error phase on a Retry. "Retry reads again" turns red.
  */
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  type RunAsView, createRunAsFlow, parseRunAsWaits, pendingWaits, runAsConsentOn, runAsLine,
+  RUN_AS_READ_FAILED_LINE, type RunAsView, createRunAsFlow, parseRunAsWaits, pendingWaits, runAsConsentOn,
+  runAsLine,
 } from "@/lib/studio/installConsent";
 
 const row = (over: Record<string, unknown> = {}) =>
@@ -55,6 +58,34 @@ describe("the consent of the named member", () => {
     expect(flow.view().done).toBe("declined");
     expect(flow.view().wait?.declined).toBe(true);
     expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed read says so, and a switch that is off reads as no install", async () => {
+    const f500 = vi.fn(async () => reply({ detail: "boom" }, 500));
+    const flow = createRunAsFlow("p1", "org", { onChange: () => {}, fetchImpl: f500 as never });
+    await flow.load();
+    expect(flow.view().phase).toBe("error");
+    expect(flow.view().problem).toBe(RUN_AS_READ_FAILED_LINE);
+    const offline = vi.fn(async () => { throw new TypeError("network"); });
+    const flow2 = createRunAsFlow("p1", "org", { onChange: () => {}, fetchImpl: offline as never });
+    await flow2.load();
+    expect(flow2.view().phase).toBe("error");
+    const f404 = vi.fn(async () => reply({ detail: "Not found" }, 404));
+    const flow3 = createRunAsFlow("p1", "org", { onChange: () => {}, fetchImpl: f404 as never });
+    await flow3.load();
+    expect(flow3.view().phase).toBe("hidden");
+  });
+
+  it("Retry reads again, and the line comes back", async () => {
+    let n = 0;
+    const f = vi.fn(async () => { n += 1; return n === 1 ? reply({}, 500) : reply({ items: [row()] }); });
+    const flow = createRunAsFlow("p1", "org", { onChange: () => {}, fetchImpl: f as never });
+    await flow.load();
+    expect(flow.view().phase).toBe("error");
+    await flow.load();
+    expect(flow.view().phase).toBe("ready");
+    expect(flow.view().problem).toBe(null);
+    expect(f).toHaveBeenCalledTimes(2);
   });
 
   it("names who set the run_as in one line", () => {

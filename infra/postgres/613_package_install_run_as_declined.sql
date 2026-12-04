@@ -5,9 +5,9 @@
 -- Spec: project-docs/specs/ai_studio_rows/B6c-3.md · work_plan.md D248.3 ·
 --   R1 · R5 · R6.
 --
--- R1: on 2026-12-04 origin/main held 612 as its top file, and no open PR
---   held a migration file. So this file took 613. Check the number again at
---   merge (scripts/premerge.sh).
+-- R1: on 2026-12-04 origin/main held 612 as its top file, so this file took
+--   613. Open PR 3611 also adds a 613 file. So scripts/premerge.sh must
+--   renumber this file at merge if 3611 merges first.
 --
 -- Why: a named member who does not consent needs a way to clear the needs
 --   row. A withdraw must clear it too. Before this file, a withdraw and "no

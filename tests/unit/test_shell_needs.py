@@ -1206,7 +1206,9 @@ class TestTheStudioApprovalSource:
             return {"state": "pending", "shares": list(skills or []),
                     "truncated": skills_truncated}
 
-        async def list_run_as_consent(user):
+        async def read_run_as_named(user, *, pending_only=False):
+            # Review item a: the source asks for pending rows only.
+            assert pending_only is True
             calls.append(("run_as", user.email))
             return {"items": list(run_as or []), "truncated": run_as_truncated}
 
@@ -1215,7 +1217,7 @@ class TestTheStudioApprovalSource:
         monkeypatch.setattr(studio_flags, "run_as_consent_allowed", lambda org: run_as_flag)
         monkeypatch.setattr(packages, "list_approvals", list_approvals)
         monkeypatch.setattr(skill_routes, "list_skill_shares", list_skill_shares)
-        monkeypatch.setattr(packages, "list_run_as_consent", list_run_as_consent)
+        monkeypatch.setattr(packages, "read_run_as_named", read_run_as_named)
         return calls
 
     @staticmethod

@@ -39,6 +39,7 @@ import StudioForm from "@/components/studio/StudioForm";
 import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import InstallConsent, { RunAsConsent } from "@/components/studio/InstallConsent";
+import { runAsConsentOn } from "@/lib/studio/installConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
@@ -64,6 +65,9 @@ import { NEEDS_CACHE } from "@/lib/shell/needs";
 const PAGE_LIMIT = 100;
 /** STU-AF1: the app frame draws the manifest pages. Off, the page draws the object preview below. */
 const APP_FRAME = process.env.NEXT_PUBLIC_STUDIO_APP_FRAME === "1";
+// STU-B6c-3b review R1: the frame gets the consent line only while its switch is on, so the
+// frame of every other org keeps its top edge.
+const RUN_AS_LINE = runAsConsentOn(process.env.NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT);
 const PANEL = "rounded-xl border border-border bg-card p-3 sm:p-4";
 
 /** The app page. The title is the name of the package, and a page with no package yet is "App". */
@@ -153,9 +157,13 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   if (!detail.data || !door) {
     return <Shell><RecordsStatus loading error={null} onRetry={detail.refresh} /></Shell>;
   }
+  // STU-B6c-3b review R1: the needs row links here, so the frame shows the consent line too.
   if (APP_FRAME) {
     return <AppFrame pkg={pkg} detail={detail.data} door={door} controls={controls} onDeleted={onDeleted}
-      above={controls.owner ? <AppConnectCard pkg={pkg} /> : undefined} />;
+      above={controls.owner || RUN_AS_LINE ? <>
+        {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
+        <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
+      </> : undefined} />;
   }
   if (!object) {
     return (

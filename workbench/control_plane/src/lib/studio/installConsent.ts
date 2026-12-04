@@ -367,6 +367,7 @@ export interface RunAsWait {
 }
 
 export const RUN_AS_FAILED_LINE = "The consent did not save. Try again.";
+export const RUN_AS_READ_FAILED_LINE = "Your consent for this app did not load. Try again.";
 export const RUN_AS_CONSENTED_LINE = "You consented. A run of this app can use your name.";
 export const RUN_AS_WITHDRAWN_LINE = "You withdrew your consent. A run of this app cannot use your name.";
 export const RUN_AS_DECLINED_LINE = "You declined. A run of this app cannot use your name.";
@@ -408,14 +409,27 @@ export function runAsLine(w: RunAsWait): string {
   return `${w.set_by ?? "Someone"} named you to run this app as you.`;
 }
 
-export async function getRunAsWaits(fetchImpl: typeof fetch = fetch): Promise<RunAsWait[]> {
+export type RunAsRead = { ok: true; waits: RunAsWait[] } | { ok: false; message: string };
+
+/**
+ * The read of the named member. A 401, 403 or 404 is a switch that is off or a member with no
+ * access, so it reads as no install. Each other failure is an error that the line says (review R4).
+ */
+export async function readRunAsWaits(fetchImpl: typeof fetch = fetch): Promise<RunAsRead> {
   try {
     const res = await fetchImpl("/api/studio/run-as/consent");
-    if (!res.ok) return [];
-    return parseRunAsWaits(await res.json().catch(() => null));
+    if (res.status === 401 || res.status === 403 || res.status === 404) return { ok: true, waits: [] };
+    if (!res.ok) return { ok: false, message: RUN_AS_READ_FAILED_LINE };
+    return { ok: true, waits: parseRunAsWaits(await res.json().catch(() => null)) };
   } catch {
-    return [];
+    return { ok: false, message: OFFLINE_LINE };
   }
+}
+
+/** The waits only, with an error read as none. */
+export async function getRunAsWaits(fetchImpl: typeof fetch = fetch): Promise<RunAsWait[]> {
+  const read = await readRunAsWaits(fetchImpl);
+  return read.ok ? read.waits : [];
 }
 
 export type RunAsWrite = { ok: true } | { ok: false; message: string };
@@ -439,7 +453,8 @@ export async function writeRunAsConsent(
 }
 
 export interface RunAsView {
-  phase: "loading" | "hidden" | "ready";
+  /** `error`: the read failed. `problem` holds the sentence, and the line offers Retry. */
+  phase: "loading" | "hidden" | "ready" | "error";
   wait: RunAsWait | null;
   busy: boolean;
   problem: string | null;
@@ -453,6 +468,7 @@ export interface RunAsView {
 export const INITIAL_RUN_AS_VIEW: RunAsView = { phase: "loading", wait: null, busy: false, problem: null, done: null };
 
 export interface RunAsFlow {
+  /** The read. Retry calls it again. */
   load: () => Promise<void>;
   consent: () => Promise<void>;
   /** The DELETE. After a consent it is a withdraw, and before one it is a decline. */
@@ -492,7 +508,10 @@ export function createRunAsFlow(
     view: () => view,
     dispose: () => { alive = false; },
     async load() {
-      const w = waitAt(await getRunAsWaits(fetchImpl), pkg, scope);
+      if (view.phase === "error") set({ phase: "loading", problem: null });
+      const read = await readRunAsWaits(fetchImpl);
+      if (!read.ok) { set({ phase: "error", wait: null, problem: read.message }); return; }
+      const w = waitAt(read.waits, pkg, scope);
       if (!w || !namedByOther(w)) set({ phase: "hidden", wait: null });
       // A page that loads after an answer says the answer (review P3).
       else set({ phase: "ready", wait: w, done: w.consented ? "consented" : w.declined ? "declined" : null });

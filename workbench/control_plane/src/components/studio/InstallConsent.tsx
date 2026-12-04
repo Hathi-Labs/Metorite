@@ -162,12 +162,23 @@ export default function InstallConsent({ pkg, scope }: InstallConsentProps) {
 /**
  * The consent line of the named member (STU-B6c-3). One line names who set the `run_as`, with
  * Consent and Withdraw. It draws nothing while the flag is off, while it loads, and for a member
- * that nobody else named. Same panel, same buttons, no new colour.
+ * that nobody else named. A failed read draws one sentence and Retry. Same panel, same buttons, no new colour.
  */
-export function RunAsConsentView({ view, onConsent, onWithdraw }: {
-  view: RunAsView; onConsent: () => void; onWithdraw: () => void;
+export function RunAsConsentView({ view, onConsent, onWithdraw, onRetry }: {
+  view: RunAsView; onConsent: () => void; onWithdraw: () => void; onRetry?: () => void;
 }) {
   const { wait, busy, problem, done } = view;
+  if (view.phase === "error") {
+    // Review R4: a failed read says so, and never draws nothing.
+    return (
+      <section aria-label="Run as you" className={PANEL} data-run-as-consent>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="alert" className="min-w-0 text-xs text-destructive">{problem}</p>
+          {onRetry ? <Button type="button" variant="secondary" size="sm" onClick={onRetry}>Retry</Button> : null}
+        </div>
+      </section>
+    );
+  }
   if (view.phase !== "ready" || !wait) return null;
   return (
     <section aria-label="Run as you" className={PANEL} data-run-as-consent>
@@ -219,5 +230,5 @@ export function RunAsConsent({ pkg, scope, on = RUN_AS_ON, onDone }: {
   }, [pkg, scope, on]);
   if (!on) return null;
   return <RunAsConsentView view={view} onConsent={() => { void flow.current?.consent(); }}
-    onWithdraw={() => { void flow.current?.withdraw(); }} />;
+    onWithdraw={() => { void flow.current?.withdraw(); }} onRetry={() => { void flow.current?.load(); }} />;
 }

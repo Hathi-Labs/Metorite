@@ -102,6 +102,27 @@ file, ``test_studio_run_as.py`` and ``test_shell_needs.py`` (246 tests).
   CHECK refuses the write).
 * R-n: test ``>= cap`` for ``truncated``. The hermetic case with 50 rows, 1
   failed.
+
+**Repair round 2 (2026-12-04, one ``r8run`` hold).** Each run took this
+file, ``test_studio_run_as.py``, ``test_shell_needs.py`` and
+``test_my_day_cache.py``, with ``-x``, so each line names the first red test.
+
+m. Owen names Mia on ops and on the org install. Mia leaves ops. Only the
+   org install stays in her list and her needs. Org B shows none.
+n. 51 newer consented group installs name Mia, and ops waits, the oldest.
+   The list cuts at 50 and leaves ops out. The needs row of ops still comes.
+
+* S1 (case m): drop the ``seen`` filter of ``_RUN_AS_NAMED_SQL``. Case m
+  failed.
+* S2 (case n): call ``read_run_as_named`` with ``pending_only`` False in
+  the needs source. Case n and the hermetic needs fake failed.
+* S3 (case n): make ``pending_only`` keep every row in the SQL. Case n
+  failed.
+* B1: drop ``_bump_my_day`` from ``_run_as_consent``.
+  ``test_each_run_as_write_bumps_the_my_day_cache[consent]`` failed.
+* B2: drop ``_bump_my_day`` from the PUT. The ``[put]`` case failed.
+* H1: leave ``run_as_consent=1`` out of ``features_hash``.
+  ``TestTheRunAsConsentFlagInTheKey`` failed.
 """
 
 from __future__ import annotations
@@ -395,3 +416,69 @@ class TestTheRefusal:
         _run(world, go)
         assert _stamps(world, world.ops) == (None, None)
 
+
+
+class TestWhatTheMemberSees:
+    """Repair round 2. Review R2: the list keeps only the installs that the
+    member sees now (``resolve.reaching_installs``). Review item a: the needs
+    source reads pending rows only, so consented rows never fill the cap."""
+
+    def test_a_member_who_left_the_group_gets_no_row(self, world):  # noqa: F811
+        """Case m. Owen names Mia on the ops install and the org install.
+        Mia leaves ops. The ops install leaves her list and her needs, and
+        the org install stays. Org B never shows either. Mutation: pass every
+        install id as ``seen`` (drop the filter) -> the ops row stays -> red."""
+        async def name() -> None:
+            assert (await _set(world, OPS, MIA, consent=False))[0] == 200
+            assert (await _set(world, "org", MIA, consent=False))[0] == 200
+        _run(world, name)
+        _admin(world, "DELETE FROM org_group_member WHERE user_id = CAST(:u AS uuid)",
+               u=world.users[MIA])
+
+        async def go() -> None:
+            status, got = await _list(world.a, MIA)
+            assert status == 200, got
+            assert [i["scope"] for i in got["items"]] == ["org"]
+            assert [r["id"] for r in _rows(await _needs(world.a, MIA))] == [
+                f"{ROW}{world.pid}:org"]
+            status, got = await _list(world.b, MIA)
+            assert (status, got["items"]) == (200, [])
+            assert not _rows(await _needs(world.b, MIA))
+        _run(world, go)
+
+    def test_consented_rows_never_hide_a_pending_one(self, world):  # noqa: F811
+        """Case n. Mia waits on the ops install, the oldest. 51 newer group
+        installs name her with her consent. The list cuts at 50 and leaves
+        ops out, but the needs row of ops still comes. Mutation: read the
+        needs source with ``pending_only`` False -> no row -> red."""
+        _run(world, lambda: _set(world, OPS, MIA, consent=False))
+        with world.p.admin_engine.begin() as c:
+            cols = [r[0] for r in c.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'package_install' ORDER BY ordinal_position")).all()]
+            fixed = {"id": "gen_random_uuid()", "scope_subject": ":s",
+                     "run_as_set_at": "now() + make_interval(secs => :n)",
+                     "run_as_consented_at": "now()", "run_as_declined_at": "NULL"}
+            pick = ", ".join(fixed.get(col, col) for col in cols)
+            for n in range(1, 52):
+                slug = f"many{n}x{OPS.removeprefix('group:ops')}"
+                gid = c.execute(text(
+                    "INSERT INTO org_group (organization_id, slug, display_name) "
+                    "VALUES (:o, :s, :s) RETURNING id"), {"o": world.a, "s": slug}).scalar_one()
+                c.execute(text(
+                    "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+                    "VALUES (:g, CAST(:u AS uuid), :o)"),
+                    {"g": gid, "u": world.users[MIA], "o": world.a})
+                c.execute(text(
+                    f"INSERT INTO package_install ({', '.join(cols)}) SELECT {pick} "
+                    "FROM package_install WHERE id = CAST(:i AS uuid)"),
+                    {"s": f"group:{slug}", "n": n, "i": world.ops})
+
+        async def go() -> None:
+            status, got = await _list(world.a, MIA)
+            assert status == 200, got
+            assert (len(got["items"]), got["truncated"]) == (50, True)
+            assert OPS not in [i["scope"] for i in got["items"]]
+            assert [r["id"] for r in _rows(await _needs(world.a, MIA))] == [
+                f"{ROW}{world.pid}:{OPS}"]
+        _run(world, go)

@@ -188,7 +188,7 @@ describe("RunAsConsent (STU-B6c-3)", () => {
   const wait = { package_id: "p1", scope: "org", run_as: "m@x.io", set_by: "admin@x.io", consented: false, declined: false };
   const rv = (over: Partial<RunAsView> = {}): RunAsView => ({ ...INITIAL_RUN_AS_VIEW, phase: "ready", wait, ...over });
   const drawRunAs = (v: RunAsView) =>
-    renderToStaticMarkup(createElement(RunAsConsentView, { view: v, onConsent: () => {}, onWithdraw: () => {} }));
+    renderToStaticMarkup(createElement(RunAsConsentView, { view: v, onConsent: () => {}, onWithdraw: () => {}, onRetry: () => {} }));
 
   it("draws nothing while it loads, or when no one else named the member", () => {
     expect(drawRunAs(INITIAL_RUN_AS_VIEW)).toBe("");
@@ -205,6 +205,10 @@ describe("RunAsConsent (STU-B6c-3)", () => {
     const declined = drawRunAs(rv({ wait: { ...wait, declined: true }, done: "declined" }));
     expect(declined).toContain("You declined.");
     expect(declined).not.toContain("Decline<");
+    // Review R4: the error phase draws one sentence and Retry.
+    const failed = drawRunAs(rv({ phase: "error", wait: null, problem: "Your consent for this app did not load. Try again." }));
+    expect(failed).toContain("did not load");
+    expect(failed).toContain("Retry");
     const consented = drawRunAs(rv({ wait: { ...wait, consented: true }, done: "consented" }));
     expect(consented).toContain("Withdraw");
     expect(consented).toContain("You consented.");

@@ -1335,7 +1335,8 @@ async def _studio_run_as_rows(user: UserContext) -> tuple[list[Item], bool]:
     """The run-as rows of STU-B6c-3b, and whether the route cut its list."""
     from gateway.routes.studio import packages
 
-    answer = await packages.list_run_as_consent(user=user)
+    # Pending rows only, so a consented install never takes a place under the cap.
+    answer = await packages.read_run_as_named(user, pending_only=True)
     out = []
     for row in answer.get("items") or []:
         set_by = row.get("set_by")
