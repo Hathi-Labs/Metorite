@@ -667,3 +667,244 @@ export function sideOfEnd(points: readonly Pt[]): Side {
   if (Math.abs(a.y - b.y) < 0.01) return b.x >= a.x ? "left" : "right";
   return b.y >= a.y ? "top" : "bottom";
 }
+
+/* ── AMR-25: the trunks ────────────────────────────────────────────────── */
+
+export interface BranchInput {
+  /** The x of the trunk, and the y at which the stub meets it. */
+  trunk: Pt;
+  /** The part of the trunk that crosses no box: a branch leaves inside it. */
+  span: { lo: number; hi: number };
+  end: Pt;
+  /** The side of the target that the branch enters. */
+  side: Side;
+  endRun: number;
+  clear: number;
+  lane: number;
+  /** Every node of the map and the head of each frame. A branch goes through none. */
+  solid: readonly Box[];
+  /** The cards that the line does not join: a branch keeps `clear` from each. */
+  cards: readonly Box[];
+  /** The runs of the other lines and trunks. */
+  runs: readonly Run[];
+}
+
+/** The step of the direction codes: right, down, left, up. */
+const DIRS = [
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+  [0, -1],
+] as const;
+const INTO: Record<Side, number> = { left: 0, top: 1, right: 2, bottom: 3 };
+/** The most places on one axis of the search grid. */
+const GRID_MAX = 90;
+
+/** The sorted places of one axis, with no two closer than 2, and the fixed ones kept. */
+function axis(fixed: readonly number[], more: readonly number[], lo: number, hi: number): number[] {
+  const out = [...new Set(fixed)];
+  const rest = [...more].filter((v) => v >= lo && v <= hi).sort((a, b) => a - b);
+  for (let gap = 2; ; gap *= 2) {
+    const take = [...out];
+    for (const v of rest) if (take.every((t) => Math.abs(t - v) >= gap)) take.push(v);
+    if (take.length <= GRID_MAX || gap > 64) return take.sort((a, b) => a - b);
+  }
+}
+
+/**
+ * AMR-25. The branch of one agent: a way on right angles from the trunk to the
+ * end of its line, with a straight last run into the side. It is the cheapest
+ * way over a grid of the channels beside the boxes and the lines. A way through
+ * a box costs the most, then a run close to a card or beside another line, then
+ * a crossing, a turn and the length. The result starts on the
+ * trunk. `null`: the grid holds no way.
+ */
+export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
+  const { trunk, span, end, side, endRun, clear, lane, solid, cards, runs } = input;
+  const into = INTO[side];
+  const goal = { x: end.x - DIRS[into][0] * endRun, y: end.y - DIRS[into][1] * endRun };
+  const x0 = Math.min(trunk.x, goal.x) - margin;
+  const x1 = Math.max(trunk.x, goal.x) + margin;
+  const y0 = Math.min(trunk.y, goal.y) - margin;
+  const y1 = Math.max(trunk.y, goal.y) + margin;
+  const near = (k: Box) => k.x - clear < x1 && k.x + k.w + clear > x0 && k.y - clear < y1 && k.y + k.h + clear > y0;
+  const boxes = solid.filter(near);
+  const margins = cards.filter(near).map((k) => grow(k, clear - 0.01));
+  const level: Array<{ at: number; lo: number; hi: number }> = [];
+  const upright: Array<{ at: number; lo: number; hi: number }> = [];
+  for (const r of runs) {
+    if (Math.max(r.a.x, r.b.x) < x0 || Math.min(r.a.x, r.b.x) > x1 || Math.max(r.a.y, r.b.y) < y0 || Math.min(r.a.y, r.b.y) > y1) continue;
+    if (Math.abs(r.a.y - r.b.y) < 0.01) level.push({ at: r.a.y, lo: Math.min(r.a.x, r.b.x), hi: Math.max(r.a.x, r.b.x) });
+    else upright.push({ at: r.a.x, lo: Math.min(r.a.y, r.b.y), hi: Math.max(r.a.y, r.b.y) });
+  }
+  const xs = axis(
+    [trunk.x, goal.x],
+    [...boxes.flatMap((k) => [k.x - clear, k.x + k.w + clear]), ...upright.flatMap((r) => [r.at - lane, r.at + lane]), x0, x1],
+    x0,
+    x1,
+  );
+  const ys = axis(
+    [trunk.y, goal.y],
+    [...boxes.flatMap((k) => [k.y - clear, k.y + k.h + clear]), ...level.flatMap((r) => [r.at - lane, r.at + lane]), y0, y1],
+    y0,
+    y1,
+  );
+  const nx = xs.length;
+  const ny = ys.length;
+  const crossed = (ax: number, ay: number, bx: number, by: number, k: Box) =>
+    Math.max(ax, bx) > k.x + EPS && Math.min(ax, bx) < k.x + k.w - EPS && Math.max(ay, by) > k.y + EPS && Math.min(ay, by) < k.y + k.h - EPS;
+  const stepCost = (ax: number, ay: number, bx: number, by: number) => {
+    let cost = Math.abs(bx - ax) + Math.abs(by - ay);
+    for (const k of boxes) if (crossed(ax, ay, bx, by, k)) cost += 1e7;
+    for (const k of margins) if (crossed(ax, ay, bx, by, k)) cost += 2e4;
+    const flat = ay === by;
+    const at = flat ? ay : ax;
+    const lo = flat ? Math.min(ax, bx) : Math.min(ay, by);
+    const hi = flat ? Math.max(ax, bx) : Math.max(ay, by);
+    for (const r of flat ? level : upright)
+      if (Math.abs(r.at - at) < lane - 0.01 && Math.min(hi, r.hi) - Math.max(lo, r.lo) > 1) cost += 4e3;
+    // A crossing counts at the step that passes it.
+    for (const r of flat ? upright : level) if (r.at > lo + 0.01 && r.at <= hi + 0.01 && at > r.lo && at < r.hi) cost += 120;
+    return cost;
+  };
+  // Dijkstra over (x, y, direction).
+  const size = nx * ny * 4;
+  const best = new Float64Array(size).fill(Infinity);
+  const from = new Int32Array(size).fill(-1);
+  const heap: Array<[number, number]> = [];
+  const push = (cost: number, state: number) => {
+    heap.push([cost, state]);
+    for (let i = heap.length - 1; i > 0; ) {
+      const up = (i - 1) >> 1;
+      if (heap[up][0] <= heap[i][0]) break;
+      [heap[up], heap[i]] = [heap[i], heap[up]];
+      i = up;
+    }
+  };
+  const pop = (): [number, number] => {
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      for (let i = 0; ; ) {
+        let low = i;
+        for (const c of [2 * i + 1, 2 * i + 2]) if (c < heap.length && heap[c][0] < heap[low][0]) low = c;
+        if (low === i) break;
+        [heap[low], heap[i]] = [heap[i], heap[low]];
+        i = low;
+      }
+    }
+    return top;
+  };
+  const tx = xs.indexOf(trunk.x);
+  const relax = (cost: number, ix: number, iy: number, dir: number, prev: number) => {
+    const state = (iy * nx + ix) * 4 + dir;
+    if (cost >= best[state]) return;
+    best[state] = cost;
+    from[state] = prev;
+    push(cost, state);
+  };
+  // The branch leaves the trunk level, to the right or to the left. At the stub, the left would turn back.
+  for (let iy = 0; iy < ny; iy++) {
+    const y = ys[iy];
+    if (y < span.lo - 0.01 || y > span.hi + 0.01) continue;
+    const reach = Math.abs(y - trunk.y) * 0.5;
+    for (const dir of [0, 2]) {
+      const ix = tx + DIRS[dir][0];
+      if (ix < 0 || ix >= nx || (dir === 2 && Math.abs(y - trunk.y) < 0.01)) continue;
+      relax(reach + stepCost(trunk.x, y, xs[ix], y), ix, iy, dir, -2 - iy);
+    }
+  }
+  const gx = xs.indexOf(goal.x);
+  const gy = ys.indexOf(goal.y);
+  let done = -1;
+  let doneCost = Infinity;
+  while (heap.length > 0) {
+    const [cost, state] = pop();
+    if (cost >= doneCost) break;
+    if (cost > best[state]) continue;
+    const dir = state % 4;
+    const cell = (state - dir) / 4;
+    const ix = cell % nx;
+    const iy = (cell - ix) / nx;
+    if (ix === gx && iy === gy && dir !== (into + 2) % 4) {
+      const total = cost + (dir === into ? 0 : 30) + stepCost(goal.x, goal.y, end.x, end.y);
+      if (total < doneCost) {
+        done = state;
+        doneCost = total;
+      }
+    }
+    for (let next = 0; next < 4; next++) {
+      if (next === (dir + 2) % 4) continue;
+      const jx = ix + DIRS[next][0];
+      const jy = iy + DIRS[next][1];
+      // A branch never runs along its own trunk.
+      if (jx < 0 || jx >= nx || jy < 0 || jy >= ny || (jx === tx && ix === tx)) continue;
+      relax(cost + (next === dir ? 0 : 30) + stepCost(xs[ix], ys[iy], xs[jx], ys[jy]), jx, jy, next, state);
+    }
+  }
+  if (done < 0) return null;
+  const path: Pt[] = [end];
+  let state = done;
+  for (;;) {
+    const cell = Math.floor(state / 4);
+    path.push({ x: xs[cell % nx], y: ys[Math.floor(cell / nx)] });
+    if (from[state] < 0) break;
+    state = from[state];
+  }
+  path.push({ x: trunk.x, y: ys[-2 - from[state]] });
+  return path.reverse();
+}
+
+/* ── AMR-25: the line under the pointer ────────────────────────────────── */
+
+export interface HitLine {
+  id: string;
+  /** The trunk of the line. */
+  fan?: string | null;
+  points?: readonly Pt[] | null;
+  /** Where the branch leaves the trunk. */
+  dot?: Pt | null;
+}
+
+const distance = (p: Pt, a: Pt, b: Pt) =>
+  Math.hypot(Math.max(Math.min(a.x, b.x) - p.x, 0, p.x - Math.max(a.x, b.x)), Math.max(Math.min(a.y, b.y) - p.y, 0, p.y - Math.max(a.y, b.y)));
+
+/** The stub and the trunk of one route, up to its dot, and its branch after the dot. */
+function parts(line: HitLine): { shared: Array<[Pt, Pt]>; branch: Array<[Pt, Pt]> } {
+  const p = line.points ?? [];
+  const shared: Array<[Pt, Pt]> = [];
+  const branch: Array<[Pt, Pt]> = [];
+  let past = !line.dot;
+  for (let i = 1; i < p.length; i++) {
+    const a = p[i - 1];
+    const b = p[i];
+    const d = line.dot;
+    if (!past && d && distance(d, a, b) < 0.01) {
+      shared.push([a, d]);
+      branch.push([d, b]);
+      past = true;
+    } else (past ? branch : shared).push([a, b]);
+  }
+  return { shared, branch };
+}
+
+/**
+ * AMR-25. The lines that a pointer at `p` stands on, within `tol`. On a stub or
+ * a trunk: every line of that trunk. On a branch: its one line. Else none. It
+ * reads the points, so no edge takes pointer events and a drag still pans.
+ */
+export function linesAt(lines: readonly HitLine[], p: Pt, tol: number): string[] {
+  let on: { gap: number; ids: string[] } | null = null;
+  for (const line of lines) {
+    const { shared, branch } = parts(line);
+    const trunk = Math.min(Infinity, ...shared.map(([a, b]) => distance(p, a, b)));
+    const own = Math.min(Infinity, ...branch.map(([a, b]) => distance(p, a, b)));
+    const gap = Math.min(trunk, own);
+    const whole = Boolean(line.dot) && trunk <= own;
+    // The nearest line wins. At the same distance, a trunk wins over a branch.
+    if (gap > tol || (on && (gap > on.gap || (gap === on.gap && !whole)))) continue;
+    on = { gap, ids: whole ? lines.filter((l) => l.fan === line.fan).map((l) => l.id) : [line.id] };
+  }
+  return on?.ids ?? [];
+}

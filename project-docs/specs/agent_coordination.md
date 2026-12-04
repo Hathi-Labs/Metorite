@@ -1356,13 +1356,13 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
    - **Fences.** `lib/agentActiveMap.test.ts` and `lib/agentLines.test.ts`.
 
 9. **One origin for a dispatcher (AMR-25, task 5125, owner).** This rule amends AMR-24 (task 4809). AMR-24 gave each dispatch line its own port and lane. No two lines lay on each other.
-   - **The group.** Two or more dispatch lines of one dispatcher and one kind that run right share one exit point. It is on the right side of the card, below mid-height. A line that waits on its dispatcher keeps a group of its own.
-   - **The trunk.** One short stub goes to one upright lane. The lane runs from the first to the last target row of the group.
-   - **The branch.** One level run goes from the trunk to the entry point of the agent. A small dot marks where it leaves the trunk. The head is at the agent only.
-   - **Between dispatchers.** AMR-24 holds. Two groups never share a lane, and no line runs through a card.
-   - **Light.** A pointer on an agent or on a branch lights the stub, the trunk and the branch of that pair, and dims the rest. A pick of an agent does the same.
-   - **A blocked branch.** In the lens map, a branch that would cross a card, or pass closer than 10, routes alone from the same exit point.
-   - **Not covered.** The lens map keeps its own routes for the lines of a team row or ring. These leave the bottom or the left side of the dispatcher.
+   - **The group.** Two or more dispatch lines of one dispatcher and one kind share one exit point, in every layout. It is on the right side of the card, below mid-height. A line that waits on its dispatcher keeps a group of its own.
+   - **The trunk.** One short stub goes to one upright lane. The lane covers every point where a branch of the group leaves it.
+   - **The branch.** Where the way is clear, one level run goes from the trunk to the agent. In a team row, a ring or a loop, the branch turns on right angles to a free side of the agent. A small dot marks where it leaves the trunk. The head is at the agent only.
+   - **Between dispatchers.** AMR-24 holds. Two groups never share a lane, and no line runs through a card or the head of a frame.
+   - **One line of a kind.** A dispatcher with one line of a kind keeps its AMR-24 route for that line.
+   - **Light.** A pointer on the stub or the trunk lights every line of the group. A pointer on a branch or on an agent lights its pair. The rest dims. A pick of an agent does the same.
+   - **Pan.** No line takes pointer events, so a drag that starts on a line pans the map. The page finds the line under the pointer from the points of the route (`linesAt`).
    - **The SW-106 map.** The same rule holds. With "Group by machine" on, the lanes stand left of the sessions, so the group leaves the left side of the card.
 
 **Not in this slice.** The old map of SW-106 keeps its lines.
@@ -3755,11 +3755,11 @@ They keep their own gates.
 
 - **Metorite task.** 5125. Decision: the owner asked for one origin for the arrows of one card.
 - **Scope.** §3.12.17 rule 9. Client only, on the two maps (`lib/agentGraph.ts` and `lib/agentMapRoutes.ts`).
-- **Non-goals.** No read change, no flag, no migration. No change to the routes of a team row or ring.
+- **Non-goals.** No read change, no flag, no migration. No change to a line that is alone in its kind.
 - **Done when.** A dispatcher of 10 agents draws one exit point and one trunk, with "Group by machine" on and off. A layout test asserts one exit point and one trunk for each dispatcher and kind. It asserts no line through a card, and no lane that two dispatchers share. The line crossings of the AMR-24 fixtures do not go up. Captures show before and after.
 - **Fence.** `lib/agentGraphLines.test.ts`, `lib/agentMapRoutes.test.ts` and `lib/agentLines.test.ts`.
 - **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-23, AMR-24.
-- **Built, 2026-12-04.** Built, client only. The owner review is open.
+- **Built, 2026-12-04.** Built, client only, with the team rows, the rings and the loops. The owner review is open.
 
 #### SW-39 · Child runs
 

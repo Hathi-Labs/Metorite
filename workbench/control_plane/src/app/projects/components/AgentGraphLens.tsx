@@ -55,6 +55,7 @@ import {
   type NodeHandle,
   type NodeProps,
 } from "@xyflow/react";
+import { LineHover } from "./LineHover";
 import "@xyflow/react/dist/style.css";
 import { useTheme } from "next-themes";
 
@@ -989,22 +990,25 @@ interface LineData extends Record<string, unknown> {
 const BRANCH_DOT_R = 2.5;
 
 /**
- * AMR-25: the nodes that the lines light. A branch under the pointer lights its
- * own two ends. Else a hovered node lights its chain. Else a picked node that
- * stands on a trunk lights its chain, so a pick shows its one branch.
+ * AMR-25: the nodes that the lines light. The lines under the pointer light
+ * their own ends. Else a hovered node lights its chain. Else a picked node that
+ * stands on a trunk lights its chain, so a pick shows its one branch. An id
+ * that left the graph counts for nothing.
  */
 export function litForLines(
   graph: Graph,
-  edgeId: string | null,
+  edgeIds: readonly string[],
   lit: ReadonlySet<string> | null,
   selectedId: string | null,
 ): ReadonlySet<string> | null {
-  const branch = graph.edges.find((e) => e.id === edgeId && e.route?.fan);
-  if (branch) return new Set([branch.from, branch.to]);
+  const on = graph.edges.filter((e) => edgeIds.includes(e.id));
+  if (on.length > 0) return new Set(on.flatMap((e) => [e.from, e.to]));
   if (lit !== null) return lit;
   const picked = graph.edges.some((e) => e.route?.fan && (e.from === selectedId || e.to === selectedId));
   return picked ? relatedNodes(graph, selectedId!) : null;
 }
+
+const NO_LINES: readonly string[] = [];
 
 /** The stroke width of a line at rest, and lit. A trunk line is wider. The head never changes. */
 export const LINE_WIDTH = { rest: 1.4, lit: 2.25, trunk: 0.8 } as const;
@@ -1018,11 +1022,14 @@ function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): 
 
 /**
  * The lines of the map, as React Flow takes them. `lit`: the nodes that a
- * hover lights, or `null`. AMR-12: every head is the one head of
+ * hover lights, or `null`. AMR-25: `only` names the lines under the pointer,
+ * and then no other line is lit. AMR-12: every head is the one head of
  * `arrowHead`, in the colour of its stroke, at rest, lit and on a trunk.
  */
-export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null): Edge[] {
-  const isLit = (e: { from: string; to: string }) => lit !== null && lit.has(e.from) && lit.has(e.to);
+export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null, only: readonly string[] = NO_LINES): Edge[] {
+  const under = new Set(graph.edges.filter((e) => only.includes(e.id)).map((e) => e.id));
+  const isLit = (e: { id: string; from: string; to: string }) =>
+    under.size > 0 ? under.has(e.id) : lit !== null && lit.has(e.from) && lit.has(e.to);
   // AMR-25: the lit lines draw last, so no dimmed sibling lies on a shared trunk over them.
   const ordered = lit === null ? graph.edges : [...graph.edges].sort((a, b) => Number(isLit(a)) - Number(isLit(b)));
   return ordered.map((edge) => {
@@ -1053,8 +1060,6 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
         : {}),
       focusable: false,
       selectable: false,
-      // AMR-25: React Flow turns the pointer off on an edge that nothing selects. A branch turns it on again.
-      ...(route?.fan ? { className: "![pointer-events:visibleStroke]" } : {}),
       style: {
         stroke,
         strokeWidth: (on ? LINE_WIDTH.lit : LINE_WIDTH.rest) + (edge.kind === "trunk" ? LINE_WIDTH.trunk : 0),
@@ -1579,8 +1584,8 @@ export function AgentGraphLens({
   const [legend, setLegend] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
   const [namesOnly, setNamesOnly] = useState(false);
-  // AMR-25: the branch under the pointer.
-  const [hoverEdge, setHoverEdge] = useState<string | null>(null);
+  // AMR-25: the lines under the pointer: a whole trunk, or one branch.
+  const [hoverLines, setHoverLines] = useState<readonly string[]>(NO_LINES);
   const graph = useMemo(() => layoutGraph(model, { ...options, unit, subs }), [model, options, unit, subs]);
   const whole = Boolean(options.whole);
   const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow, onMachine } = actions;
@@ -1659,7 +1664,7 @@ export function AgentGraphLens({
         data: {
           node,
           selected: selectedId === node.id || (selectedIds?.has(node.id) ?? false),
-          dim: isDimmed(node.id, litForLines(graph, hoverEdge, lit, null), selectedIds),
+          dim: isDimmed(node.id, litForLines(graph, hoverLines, lit, null), selectedIds),
           nowMs,
           nameOf: options.nameOf,
           onPick,
@@ -1684,11 +1689,15 @@ export function AgentGraphLens({
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, selectedIds, lit, hoverEdge, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
+    [graph, selectedId, selectedIds, lit, hoverLines, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
   );
   const edges: Edge[] = useMemo(
-    () => flowEdges(graph, litForLines(graph, hoverEdge, lit, selectedId)),
-    [graph, hoverEdge, lit, selectedId],
+    () => flowEdges(graph, litForLines(graph, hoverLines, lit, selectedId), hoverLines),
+    [graph, hoverLines, lit, selectedId],
+  );
+  const trunkLines = useMemo(
+    () => graph.edges.flatMap((e) => (e.route?.fan ? { id: e.id, fan: e.route.fan, points: e.route.points, dot: e.route.dot } : [])),
+    [graph],
   );
   return (
     <div
@@ -1711,8 +1720,6 @@ export function AgentGraphLens({
         <ReactFlow
           nodes={readingFlow([...frames, ...nodes] as Node[])}
           edges={edges}
-          onEdgeMouseEnter={(_, edge) => setHoverEdge(edge.id)}
-          onEdgeMouseLeave={() => setHoverEdge(null)}
           edgeTypes={EDGE_TYPES}
           nodeTypes={NODE_TYPES}
           nodesDraggable={false}
@@ -1734,6 +1741,7 @@ export function AgentGraphLens({
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} size={1.2} />
+          <LineHover box={box} lines={trunkLines} onLines={setHoverLines} />
           <StartView
             box={box}
             graph={graph}

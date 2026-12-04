@@ -91,6 +91,7 @@ import {
   routeLine,
   END_RUN,
   cleanPoints,
+  branchRoute,
   routeRuns,
   sidePoint,
   sidesOf,
@@ -1364,8 +1365,9 @@ function laneFaults(graph: Graph, u: number): number {
  * Flow, unless that curve passes closer than `CLEAR` to another card. A line
  * to the rail keeps the line of React Flow.
  */
-/** AMR-25: the exit point of the first trunk of a card, as a part of its height. */
-const FAN_FROM = 0.66;
+/** AMR-25: the exit points of the trunks of a card, as parts of its height: below the tree handle. */
+const FAN_FROM = 0.6;
+const FAN_TO = 0.94;
 /** AMR-25: the most places that one trunk tries. */
 const FAN_TRIES = 40;
 /** AMR-12: a map with at most this many routed lines tries the order of the routes again. */
@@ -1412,6 +1414,13 @@ function routeCards(graph: Graph, u: number): void {
     lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false, bus: "", fan: "" });
   }
   if (lines.length === 0) return;
+  /** AMR-25: true when a straight run of END_RUN into the middle of this side goes through nothing. */
+  const clearBeside = (n: GraphNode, side: Side) => {
+    const end = sidePoint(n, side, 0.5);
+    const run = END_RUN + 1;
+    const out = { left: { x: end.x - run, y: end.y }, right: { x: end.x + run, y: end.y }, top: { x: end.x, y: end.y - run }, bottom: { x: end.x, y: end.y + run } }[side];
+    return routeHits([out, end], blocks.filter((k) => k.x !== n.x || k.y !== n.y)) === 0;
+  };
   const solve = () => {
     for (const l of lines) {
       if (l.looped) ({ from: l.from, to: l.to } = { from: "left", to: "left" });
@@ -1420,14 +1429,21 @@ function routeCards(graph: Graph, u: number): void {
       l.joined = false;
       l.bus = "";
       l.dot = undefined;
-      // AMR-25: a dispatch line that runs right from a card can share the trunk of its dispatcher and kind.
-      const right = l.edge.kind === "dispatch" && !l.edge.down && !l.looped && l.from === "right" && l.to === "left" && isCard(l.s);
-      l.fan = right ? `fan:${l.edge.from}|${kindKey(l.edge)}${l.edge.waits ? `|${l.edge.tone}` : ""}` : "";
+      // AMR-25: the dispatch lines of one card and kind share one exit and one trunk, in every layout.
+      l.fan = l.edge.kind === "dispatch" ? `fan:${l.edge.from}|${kindKey(l.edge)}${l.edge.waits ? `|${l.edge.tone}` : ""}` : "";
     }
     // A lone line keeps its own port and route.
     const members = new Map<string, number>();
     for (const l of lines) if (l.fan) members.set(l.fan, (members.get(l.fan) ?? 0) + 1);
-    for (const l of lines) if (l.fan && members.get(l.fan)! < 2) l.fan = "";
+    for (const l of lines) {
+      if (l.fan && members.get(l.fan)! < 2) l.fan = "";
+      if (!l.fan) continue;
+      // The trunk leaves the right side. A branch enters the side of its bearing,
+      // when no node and no frame head stands in the way there. Else the next side.
+      l.to = ([sidesOf(bearingOf(l.s, l.t)).to, "left", "top", "bottom", "right"] as Side[]).find((side) => clearBeside(l.t, side)) ?? "left";
+      l.from = "right";
+      l.looped = false;
+    }
     // ONE list of slots for each side of each card: the lines that leave it and the lines that enter it.
     type Pin = { line: Line; out: boolean; other: GraphNode };
     const pins = new Map<string, { card: GraphNode; side: Side; list: Pin[] }>();
@@ -1451,7 +1467,8 @@ function routeCards(graph: Graph, u: number): void {
     for (const [id, fans] of exits) {
       const card = byId.get(id)!;
       fans.sort();
-      const step = Math.min(0.12, 0.3 / fans.length);
+      // The stubs of two kinds stand a lane apart.
+      const step = Math.min(0.14, (FAN_TO - FAN_FROM) / Math.max(1, fans.length - 1));
       for (const l of lines) if (l.fan && l.s === card) l.start = sidePoint(card, "right", FAN_FROM + fans.indexOf(l.fan) * step);
     }
     for (const { card, side, list } of pins.values()) {
@@ -1616,9 +1633,9 @@ function routeCards(graph: Graph, u: number): void {
   };
   /**
    * AMR-25: the trunks route first, so each other line keeps a lane from them.
-   * One trunk takes the free x nearest its dispatcher at which no branch
-   * crosses a card. Two trunks never take one lane. A line that no trunk can
-   * reach without a card crossing routes alone from the same exit point.
+   * One trunk takes the free x near its dispatcher. Two trunks never take one
+   * lane. A branch runs level to its target when that is clear. Else
+   * `branchRoute` finds its way from the trunk, in a row, a ring or a loop.
    */
   const routeFans = (runs: Run[]) => {
     const fans = new Map<string, Line[]>();
@@ -1627,55 +1644,96 @@ function routeCards(graph: Graph, u: number): void {
       l.edge.route = undefined;
       fans.set(l.fan, [...(fans.get(l.fan) ?? []), l]);
     }
-    const taken: Array<{ x: number; lo: number; hi: number }> = [];
+    const taken: number[] = [];
+    const clear = CLEAR * u;
+    const lane = LANE * u;
+    const o = ROUTE.offset * u;
+    // The head of a frame is as solid as a node: no trunk and no branch goes through it.
+    const solid: readonly Block[] = blocks;
+    const cards = blocks.filter((k) => k.card).map((k, i) => ({ ...k, id: String(i) }));
+    const same = (a: Box, b: Box) => a.x === b.x && a.y === b.y;
     const shape = (l: Line, x: number): Pt[] => cleanPoints([l.start, { x, y: l.start.y }, { x, y: l.end.y }, l.end]);
+    /** A level branch: the target lies right of the trunk, with room for the head. */
+    const level = (l: Line, x: number) => l.to === "left" && l.end.x - x >= END_RUN - 0.01;
     for (const [key, list] of [...fans].sort((a, b) => a[1][0].start.x - b[1][0].start.x || a[0].localeCompare(b[0]))) {
-      const sx = list[0].start.x;
-      const nearest = Math.min(...list.map((l) => l.end.x)) - END_RUN;
-      const ys = list.flatMap((l) => [l.start.y, l.end.y]);
-      const lo = Math.min(...ys);
-      const hi = Math.max(...ys);
-      const first = sx + (ROUTE.offset * u) / 2;
-      const xs: number[] = [];
-      const step = Math.max(LANE * u, (nearest - first) / FAN_TRIES);
-      for (let x = first; x <= nearest; x += step) xs.push(x);
-      if (xs.length === 0) xs.push((sx + nearest + END_RUN) / 2);
-      // Only the boxes of the corridor of the trunk can lie on a branch. A large map stays fast.
-      const right = Math.max(...list.map((l) => l.end.x));
-      const clear = CLEAR * u;
-      const local = blocks.filter((k) => k.x - clear < right && k.x + k.w + clear > sx && k.y - clear < hi && k.y + k.h + clear > lo);
-      const solid = local.filter((k) => k.weight >= 10);
-      const frameHeads = local.filter((k) => k.weight < 10);
-      const cards = local.filter((k) => k.card).map((k, i) => ({ ...k, id: String(i) }));
-      const same = (a: Box, b: Box) => a.x === b.x && a.y === b.y;
-      /** True when a branch crosses a node, or comes closer than CLEAR to a card that it does not join. */
-      const faults = (l: Line, points: readonly Pt[]) => {
-        const hit = routeHits(points, solid);
-        const others = cards.filter((k) => k.y - clear < Math.max(l.start.y, l.end.y) && k.y + k.h + clear > Math.min(l.start.y, l.end.y) && !same(k, l.s) && !same(k, l.t));
-        return hit + nearBoxes(points, others, clear).length;
+      const { x: sx, y: sy } = list[0].start;
+      const others = (l: Line, k: Box) => !same(k, l.s) && !same(k, l.t);
+      /** True when a level branch is clear of every node and card, and beside no other line. */
+      const open = (l: Line, points: readonly Pt[]) => {
+        const xs = points.map((p) => p.x);
+        const ys = points.map((p) => p.y);
+        const box = { x: Math.min(...xs) - clear, y: Math.min(...ys) - clear, w: Math.max(...xs) - Math.min(...xs) + 2 * clear, h: Math.max(...ys) - Math.min(...ys) + 2 * clear };
+        return (
+          routeHits(points, solid.filter((k) => hits(k, box))) === 0 &&
+          nearBoxes(points, cards.filter((k) => others(l, k) && hits(k, box)), clear).length === 0
+        );
       };
+      // The trunk stands between the dispatcher and the nearest target on its right.
+      const ahead = list.filter((l) => l.to === "left" && l.end.x - sx >= o).map((l) => l.end.x - END_RUN);
+      const nearest = ahead.length > 0 ? Math.min(...ahead) : sx + 3 * o;
+      const first = sx + o / 2;
+      const xs: number[] = [];
+      const step = Math.max(lane, (nearest - first) / FAN_TRIES);
+      for (let x = first; x <= nearest + 0.01; x += step) xs.push(x);
+      if (xs.length === 0) xs.push(first);
       let best = xs[0];
       let bestScore = Infinity;
       for (const x of xs) {
-        let score = (x - sx) / 1000;
-        for (const t of taken) {
-          if (Math.abs(t.x - x) < LANE * u - 0.01) score += t.hi >= lo - LANE * u && t.lo <= hi + LANE * u ? 1e6 : 1e3;
-        }
+        let score = (x - sx) / 1000 + routeHits([list[0].start, { x, y: sy }], solid) * 100;
+        for (const t of taken) if (Math.abs(t - x) < lane - 0.01) score += 1e4;
         for (const l of list) {
           if (score >= bestScore) break;
+          if (!level(l, x)) continue;
           const points = shape(l, x);
-          score += faults(l, points) * 100 + routeHits(points, frameHeads);
+          score += open(l, points) ? 0 : 100;
         }
         if (score < bestScore) {
           best = x;
           bestScore = score;
         }
       }
-      taken.push({ x: best, lo, hi });
-      for (const l of list) {
-        const points = shape(l, best);
-        if (faults(l, points) > 0) continue;
-        l.dot = { x: best, y: l.end.y };
+      // No free lane near: the next lane to the right.
+      while (taken.some((t) => Math.abs(t - best) < lane - 0.01)) best += lane;
+      taken.push(best);
+      // The part of the trunk that goes through no box.
+      const span = { lo: -1e9, hi: 1e9 };
+      for (const k of solid) {
+        if (best <= k.x - 0.5 || best >= k.x + k.w + 0.5) continue;
+        if (k.y + k.h <= sy) span.lo = Math.max(span.lo, k.y + k.h + 1);
+        else if (k.y >= sy) span.hi = Math.min(span.hi, k.y - 1);
+      }
+      // The level branches first, near ones first. The others then keep off them.
+      const order = [...list].sort((a, b) => Number(!level(a, best)) - Number(!level(b, best)) || Math.abs(a.end.y - sy) - Math.abs(b.end.y - sy));
+      for (const l of order) {
+        const foreign = runs.filter((r) => r.group !== key);
+        let points: Pt[] | null = null;
+        let leave = l.end.y;
+        if (level(l, best) && l.end.y >= span.lo && l.end.y <= span.hi) {
+          const direct = shape(l, best);
+          if (open(l, direct) && closeRuns(direct, foreign, key, lane) === 0) points = direct;
+        }
+        if (!points) {
+          const input = {
+            trunk: { x: best, y: sy },
+            span,
+            end: l.end,
+            side: l.to,
+            endRun: l.joined ? ROUTE.radius * u : END_RUN,
+            clear,
+            lane,
+            solid,
+            cards: cards.filter((k) => others(l, k)),
+            runs: foreign,
+          };
+          // A near search first. A way through a box asks for the wide one.
+          let branch = branchRoute(input, 4 * o);
+          if (!branch || routeHits(branch, solid) > 0) branch = branchRoute(input, 16 * o) ?? branch;
+          if (branch) {
+            leave = branch[0].y;
+            points = cleanPoints([l.start, { x: best, y: sy }, ...branch]);
+          } else points = shape(l, best);
+        }
+        l.dot = { x: best, y: leave };
         l.edge.route = { from: l.from, to: l.to, points, fan: key, dot: l.dot };
         runs.push(...routeRuns(points, key));
       }
@@ -1777,8 +1835,11 @@ function placeLabels(graph: Graph, u: number): void {
     const onLegs = edge.route ? legSpots(edge.route.points, w, h) : [];
     const spots = edge.route ? [...groupSpots(group, w, h, u), left, above, under, ...onLegs] : edge.down ? [above, left, under] : [left, above, under];
     const own = new Set(group);
-    // Only the runs of lines near this card can lie under its label.
-    const reach = { x: to.x - 300 * u, y: to.y - 300 * u, w: to.w + 600 * u, h: to.h + 600 * u };
+    // Only the runs of lines near the spots can lie under the label. AMR-25: a
+    // spot can stand on any leg of a route, so the reach covers the whole route.
+    const xs = [to.x, to.x + to.w, ...(edge.route?.points.map((p) => p.x) ?? [])];
+    const ys = [to.y, to.y + to.h, ...(edge.route?.points.map((p) => p.y) ?? [])];
+    const reach = { x: Math.min(...xs) - 300 * u, y: Math.min(...ys) - 300 * u, w: Math.max(...xs) - Math.min(...xs) + 600 * u, h: Math.max(...ys) - Math.min(...ys) + 600 * u };
     const nearRuns = edge.route ? runBoxes.filter((r) => !own.has(r.edge) && r.boxes.some((k) => hits(reach, k))) : [];
     const onRun = (b: Box) => nearRuns.some((r) => r.boxes.some((k) => hits(b, k)));
     // A spot on no run of another line first. Else a spot on such a run: a label drawn is better than none.

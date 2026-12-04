@@ -9,6 +9,8 @@
 import { describe, expect, it } from "vitest";
 
 import { flowEdges, litForLines } from "../components/AgentGraphLens";
+import { linesAt } from "./agentLines";
+import { lineLabel } from "./agentTeams";
 import { type Graph, type GraphEdge, type GraphNode, type GraphOptions, layoutGraph } from "./agentGraph";
 import { buildLensModel } from "./agentLenses";
 import { type AgentMap, parseAgentMap } from "./agentMap";
@@ -241,42 +243,57 @@ describe.each([[true, 40], [false, 40], [true, 60]] as const)("one orchestrator,
   });
 });
 
-/** The first upright run of a route: its trunk. */
-const trunkX = (e: GraphEdge): number | null => segmentsOf(e).find((s) => s.a.x === s.b.x)?.a.x ?? null;
+/** The kind of a line, as the router groups it. `dispatched_by` has no label. */
+const kindOfEdge = (e: GraphEdge) => `${lineLabel(e.line) ?? ""}|${e.waits ? e.tone : ""}`;
 
-/** AMR-25: one exit point and one trunk for each dispatcher and kind. */
-function expectTrunks(graph: Graph) {
-  const lines = graph.edges.filter((e) => e.route?.fan);
-  const fans = new Map<string, GraphEdge[]>();
-  for (const e of lines) fans.set(e.route!.fan!, [...(fans.get(e.route!.fan!) ?? []), e]);
-  const lanes = new Map<number, string>();
+/**
+ * AMR-25: one exit point and one trunk for EVERY dispatcher and kind with two or
+ * more lines. It reads each dispatch line of the graph, and not only the lines
+ * that the router gave a trunk.
+ */
+export function expectTrunks(graph: Graph) {
+  const groups = new Map<string, GraphEdge[]>();
+  for (const e of graph.edges.filter((x) => x.kind === "dispatch")) {
+    const key = `${e.from}|${kindOfEdge(e)}`;
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  const fans = new Map([...groups].filter(([, list]) => list.length >= 2));
+  const lanes: number[] = [];
   const exits = new Set<string>();
-  for (const [fan, list] of fans) {
-    const from = list[0].from;
-    expect(list.length, fan).toBeGreaterThanOrEqual(2);
-    expect(new Set(list.map((e) => e.from)).size, fan).toBe(1);
-    expect(new Set(list.map((e) => e.line ?? "dispatched_by")).size, fan).toBe(1);
+  for (const [key, list] of fans) {
+    expect(new Set(list.map((e) => e.route?.fan)).size, key).toBe(1);
+    expect(list[0].route!.fan, key).toBeDefined();
     const starts = new Set(list.map((e) => `${e.route!.points[0].x},${e.route!.points[0].y}`));
-    expect(starts.size, fan).toBe(1);
-    const start = [...starts][0];
-    expect(exits.has(start), `${fan} shares an exit point`).toBe(false);
-    exits.add(start);
-    const card = graph.nodes.find((n) => n.id === from)!;
-    const p = list[0].route!.points[0];
-    expect(p.x, fan).toBe(card.x + card.w);
-    expect(p.y, fan).toBeGreaterThan(card.y + card.h / 2);
-    const xs = new Set(list.map(trunkX).filter((x) => x !== null));
-    expect(xs.size, `${fan} trunks ${[...xs]}`).toBe(1);
-    const x = [...xs][0]!;
-    expect(lanes.get(x), `lane ${x} of ${fan}`).toBeUndefined();
-    lanes.set(x, fan);
-    for (const e of list) expect(e.route!.dot?.x, e.id).toBe(x);
+    expect(starts.size, `${key} exits ${[...starts]}`).toBe(1);
+    expect(exits.has([...starts][0]), `${key} shares an exit point`).toBe(false);
+    exits.add([...starts][0]);
+    const card = graph.nodes.find((n) => n.id === list[0].from)!;
+    const start = list[0].route!.points[0];
+    expect(start.x, key).toBe(card.x + card.w);
+    expect(start.y, key).toBeGreaterThan(card.y + card.h / 2);
+    const xs = new Set(list.map((e) => e.route!.dot!.x));
+    expect(xs.size, `${key} trunks ${[...xs]}`).toBe(1);
+    const x = [...xs][0];
+    for (const other of lanes) expect(Math.abs(other - x), `lane ${x} of ${key}`).toBeGreaterThanOrEqual(3);
+    lanes.push(x);
+    // Each route is the stub, then the trunk up to its dot, then its branch.
+    for (const e of list) {
+      const p = e.route!.points;
+      const dot = e.route!.dot!;
+      expect(p[1].y, e.id).toBe(start.y);
+      if (Math.abs(dot.y - start.y) < 0.01) expect(p[1].x, e.id).toBeGreaterThanOrEqual(x - 0.01);
+      else {
+        expect(p[1].x, e.id).toBe(x);
+        expect(p[2].x, e.id).toBe(x);
+        expect((p[2].y - dot.y) * (dot.y - start.y), e.id).toBeGreaterThanOrEqual(0);
+      }
+    }
   }
   return fans;
 }
 
 describe.each([true, false])("one trunk for each dispatcher and kind (AMR-25), byMachine %s", (byMachine) => {
-  it.each([12, 24, 48])("%i agents", (n) => {
+  it.each([12, 24, 36, 48])("%i agents, rows and rings too", (n) => {
     const graph = layoutGraph(buildLensModel(fleetOf(n), new Map(), { email: "ana@x.test" }), options(byMachine));
     expect(expectTrunks(graph).size).toBeGreaterThanOrEqual(1);
   });
@@ -306,9 +323,9 @@ describe("what a branch and a pick light (AMR-25)", () => {
   const graph = layoutGraph(buildLensModel(fleetOf(12), new Map(), { email: "ana@x.test" }), options(true));
   const branch = graph.edges.find((e) => e.route?.fan)!;
   it("lights the pair of a branch, and dims its sibling lines", () => {
-    const lit = litForLines(graph, branch.id, null, null)!;
+    const lit = litForLines(graph, [branch.id], null, null)!;
     expect([...lit].sort()).toEqual([branch.from, branch.to].sort());
-    const drawn = flowEdges(graph, lit);
+    const drawn = flowEdges(graph, lit, [branch.id]);
     for (const e of graph.edges.filter((x) => x.route?.fan === branch.route!.fan)) {
       expect(drawn.find((d) => d.id === e.id)!.style!.opacity, e.id).toBe(e.to === branch.to ? 1 : 0.2);
     }
@@ -316,8 +333,28 @@ describe("what a branch and a pick light (AMR-25)", () => {
     expect(drawn[drawn.length - 1].id).toBe(branch.id);
   });
   it("lights the chain of a picked agent on a trunk, and nothing with no pick", () => {
-    expect(litForLines(graph, null, null, branch.to)!.has(branch.from)).toBe(true);
-    expect(litForLines(graph, null, null, null)).toBeNull();
+    expect(litForLines(graph, [], null, branch.to)!.has(branch.from)).toBe(true);
+    expect(litForLines(graph, [], null, null)).toBeNull();
+  });
+  it("lights the whole fan on its stub and trunk, and one pair on a branch", () => {
+    const fan = graph.edges.filter((x) => x.route?.fan === branch.route!.fan);
+    const hit = graph.edges.flatMap((e) => (e.route?.fan ? { id: e.id, fan: e.route.fan, points: e.route.points, dot: e.route.dot } : []));
+    const start = branch.route!.points[0];
+    expect([...linesAt(hit, { x: start.x + 4, y: start.y + 1 }, 6)].sort()).toEqual(fan.map((e) => e.id).sort());
+    for (const e of fan) {
+      const end = e.route!.points[e.route!.points.length - 1];
+      expect(linesAt(hit, { x: end.x, y: end.y }, 1), e.id).toEqual([e.id]);
+    }
+    expect(linesAt(hit, { x: -500, y: -500 }, 6)).toEqual([]);
+    const lit = litForLines(graph, fan.map((e) => e.id), null, null);
+    const drawn = flowEdges(graph, lit, fan.map((e) => e.id));
+    for (const d of drawn) expect(d.style!.opacity, d.id).toBe(fan.some((e) => e.id === d.id) ? 1 : 0.2);
+  });
+  it("ignores a line that left the graph, so the pick keeps its light", () => {
+    expect(litForLines(graph, ["gone"], null, branch.to)!.has(branch.from)).toBe(true);
+    expect(flowEdges(graph, null, ["gone"]).every((d) => d.style!.opacity === 1)).toBe(true);
+    // No edge takes the pointer, so a drag that starts on a line pans.
+    expect(flowEdges(graph, null).every((d) => d.className === undefined)).toBe(true);
   });
 });
 

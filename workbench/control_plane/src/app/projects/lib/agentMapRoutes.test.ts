@@ -350,12 +350,18 @@ describe("what a hover or a pick lights (AMR-25)", () => {
     { id: "a~c", from: "a", to: "c", kind: "line" },
     { id: "p>a", from: "p", to: "a", kind: "tree" },
   ];
-  it("lights one pair for a branch and for its agent, and each line of a dispatcher", () => {
-    expect([...litLines(edges, "a~c", null)!.edges]).toEqual(["a~c"]);
-    expect([...litLines(edges, null, "b")!.edges]).toEqual(["a~b"]);
-    expect([...litLines(edges, null, "b")!.nodes]).toEqual(["a", "b"]);
-    expect([...litLines(edges, null, "a")!.edges]).toEqual(["a~b", "a~c"]);
-    expect(litLines(edges, null, "p")).toBeNull();
-    expect(litLines(edges, null, null)).toBeNull();
+  const map = { nodes: [{ id: "p" }, { id: "a" }, { id: "b" }, { id: "c" }], edges };
+  const of = (ids: string[], node: string | null, pick: string | null = null) => litLines(map, ids, node, pick);
+  it("lights the lines under the pointer, else the agent, else the pick", () => {
+    expect([...of(["a~c"], "b")!.edges]).toEqual(["a~c"]);
+    expect([...of(["a~b", "a~c"], null)!.edges]).toEqual(["a~b", "a~c"]);
+    expect([...of([], "b")!.edges]).toEqual(["a~b"]);
+    expect([...of([], "b")!.nodes]).toEqual(["a", "b"]);
+    expect([...of([], "a")!.edges]).toEqual(["a~b", "a~c"]);
+    expect(of([], "p")).toBeNull();
+    expect(of([], null)).toBeNull();
+  });
+  it("ignores a line or a card that left the map, so the pick keeps its light", () => {
+    expect([...of(["a~gone"], "gone", "c")!.edges]).toEqual(["a~c"]);
   });
 });

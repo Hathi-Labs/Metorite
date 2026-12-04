@@ -45,6 +45,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
+import { LineHover } from "./LineHover";
 import "@xyflow/react/dist/style.css";
 import { useTheme } from "next-themes";
 
@@ -385,22 +386,25 @@ const DIM = 0.2;
 const EDGE_TYPES = { dispatch: DispatchEdge };
 
 const LINE_WIDTH_LIT = 2.25;
-/** AMR-25: React Flow turns the pointer off on an edge that nothing selects. A branch turns it on again. */
-const BRANCH_POINTER = "![pointer-events:visibleStroke]";
+const NO_LINES: readonly string[] = [];
 
 /**
- * AMR-25. What a hover or a pick lights. A branch lights its own line and its
- * two ends. An agent lights each dispatch line that starts or ends on it. With
- * no dispatch line under it, nothing dims.
+ * AMR-25. What a hover or a pick lights. The lines under the pointer light
+ * themselves and their ends: a whole trunk, or one branch. Else a hovered
+ * agent, else the picked one, lights each dispatch line that starts or ends on
+ * it. An id that left the map counts for nothing. With no dispatch line to
+ * light, nothing dims.
  */
 export function litLines(
-  edges: readonly { id: string; from: string; to: string; kind: string }[],
-  edgeId: string | null,
-  nodeId: string | null,
+  layout: { nodes: readonly { id: string }[]; edges: readonly { id: string; from: string; to: string; kind: string }[] },
+  edgeIds: readonly string[],
+  overNode: string | null,
+  pickedId: string | null,
 ): { edges: ReadonlySet<string>; nodes: ReadonlySet<string> } | null {
-  const lines = edges.filter((e) => e.kind === "line");
-  const byEdge = lines.filter((e) => e.id === edgeId);
-  const on = byEdge.length > 0 ? byEdge : lines.filter((e) => e.from === nodeId || e.to === nodeId);
+  const lines = layout.edges.filter((e) => e.kind === "line");
+  const under = lines.filter((e) => edgeIds.includes(e.id));
+  const nodeId = layout.nodes.some((n) => n.id === overNode) ? overNode : pickedId;
+  const on = under.length > 0 ? under : lines.filter((e) => e.from === nodeId || e.to === nodeId);
   if (on.length === 0) return null;
   return { edges: new Set(on.map((e) => e.id)), nodes: new Set(on.flatMap((e) => [e.from, e.to])) };
 }
@@ -479,10 +483,14 @@ function Canvas({
     [map, nowMs, byMachine, expanded, limitsOf],
   );
   const width = useMemo(() => layout.nodes.reduce((m, n) => Math.max(m, n.x + n.w), 0), [layout]);
-  // AMR-25: what the pointer stands on. A branch wins over a card, and a card over the pick.
+  // AMR-25: what the pointer stands on. A line wins over a card, and a card over the pick.
   const [overNode, setOverNode] = useState<string | null>(null);
-  const [overEdge, setOverEdge] = useState<string | null>(null);
-  const lit = useMemo(() => litLines(layout.edges, overEdge, overNode ?? pickedId), [layout, overEdge, overNode, pickedId]);
+  const [overLines, setOverLines] = useState<readonly string[]>(NO_LINES);
+  const lit = useMemo(() => litLines(layout, overLines, overNode, pickedId), [layout, overLines, overNode, pickedId]);
+  const trunkLines = useMemo(
+    () => layout.edges.flatMap((e) => (e.fan ? { id: e.id, fan: e.fan, points: e.points, dot: e.dot } : [])),
+    [layout],
+  );
   const nodes: Node<NodeData>[] = useMemo(
     () =>
       layout.nodes.map((node) => ({
@@ -512,7 +520,6 @@ function Canvas({
       ...(edge.kind === "line"
         ? {
             type: "dispatch",
-            className: BRANCH_POINTER,
             data: { points: edge.points, dot: edge.dot },
             style: {
               strokeDasharray: "4 4",
@@ -555,8 +562,6 @@ function Canvas({
           fitViewOptions={FIT_OPTIONS}
           onNodeMouseEnter={(_, node) => setOverNode(node.id)}
           onNodeMouseLeave={() => setOverNode(null)}
-          onEdgeMouseEnter={(_, edge) => setOverEdge(edge.id)}
-          onEdgeMouseLeave={() => setOverEdge(null)}
           // An event means the member moved the map. A fit by code has none.
           onMoveStart={(event) => {
             if (event) moved.current = true;
@@ -566,6 +571,7 @@ function Canvas({
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={22} size={1.2} />
+          <LineHover box={box} lines={trunkLines} onLines={setOverLines} />
           <RefitOnResize box={box} moved={moved} />
           <RefitOnWidth width={width} moved={moved} />
         </ReactFlow>
