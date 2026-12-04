@@ -26,7 +26,7 @@
  * colors — see theme-css-vars memory) so it reads correctly in light and dark.
  */
 
-import { createElement, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, createElement, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import GenUIFallback from "@/components/GenUIFallback";
@@ -1703,6 +1703,18 @@ export interface GridRowEnd {
  * per column (`task_dataset` sends them). Without them, each column takes
  * the kind of its card label.
  */
+/**
+ * The row of a grid whose item is open beside it (STU-LY-6c, the list of a queue). The grid marks that
+ * row. `null`, the default, marks no row, so every other grid draws as it did.
+ */
+export const GridCurrentRow = createContext<string | null>(null);
+
+/** The mark of the current row: a tint and a bar at its start, so colour is not the one sign. */
+const CURRENT_ROW = {
+  background: "color-mix(in srgb, var(--primary) 10%, transparent)",
+  boxShadow: "inset 3px 0 0 var(--primary)",
+} as const;
+
 export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; layout?: GridLayout; edit?: GridEdit; nested?: boolean; rowEnd?: GridRowEnd }) {
   const kinds = Array.isArray(data.kinds)
     ? data.kinds.map((k) => (typeof k === "string" ? k : undefined))
@@ -1712,6 +1724,8 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
   const labels = gridLabels(arr(data.columns).map((c) => str(c)), rows);
   const { shown, categoryAt, primaryAt } = gridColumns(labels, kinds);
   const base = str(data.openBase, "/projects?task=");
+  const currentId = useContext(GridCurrentRow);
+  const isCurrent = (r: Data) => currentId !== null && str(r.id) === currentId;
   const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
   // `data.sortable: false` draws no header that sorts the rows in the browser. The list of a queue keeps
   // the order of its read, so Previous and Next of the item follow the list (STU-LY-6b).
@@ -1819,8 +1833,9 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
           {kept.map((r, i) => {
             const facts = shown.filter((c) => c.role === "secondary" && !isEmptyCell(arr(r.cells)[c.index]));
             return (
-              <div key={str(r.id) || i} data-grid-row="" style={{ padding: "6px 0",
-                borderBottom: i < kept.length - 1 ? "1px solid var(--border)" : "none" }}>
+              <div key={str(r.id) || i} data-grid-row="" aria-current={isCurrent(r) ? "true" : undefined}
+                style={{ padding: "6px 0", borderBottom: i < kept.length - 1 ? "1px solid var(--border)" : "none",
+                  ...(isCurrent(r) ? { ...CURRENT_ROW, paddingLeft: 8 } : {}) }}>
                 <div style={{ ...CELL, overflowWrap: "anywhere" }}>
                   {lead && <span style={{ ...MUTED, marginRight: 4 }}>{cellText(arr(r.cells)[lead.index])}</span>}
                   {titleOf(r)}
@@ -1875,7 +1890,8 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
               </thead>
               <tbody>
                 {sorted.map((r, i) => (
-                  <tr key={str(r.id) || i} style={{ borderBottom: "1px solid var(--border)" }}>
+                  <tr key={str(r.id) || i} aria-current={isCurrent(r) ? "true" : undefined}
+                    style={{ borderBottom: "1px solid var(--border)", ...(isCurrent(r) ? CURRENT_ROW : {}) }}>
                     {shown.map((c) => {
                       const cell = arr(r.cells)[c.index];
                       const nowrap = c.role === "lead" || NOWRAP.has(c.kind) || isDateCell(cell);
