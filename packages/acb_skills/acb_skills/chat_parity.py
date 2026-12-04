@@ -1170,6 +1170,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "download",
         "The bytes of an agent's file for a preview or a download. The chat lists files with list_artifacts.",
     ),
+    # STU-D13d (task 1421): the "Open PDF" link of the recordPdf block. The chat makes
+    # the PDF through the declared render action of the app, as the button does.
+    "GET /api/studio/packages/{}/objects/{}/records/{}/files/{}": (
+        "download",
+        "The bytes of a stored file of a Studio record, opened in a new tab. The chat reads the record.",
+    ),
     "GET /api/agent/workspace/{}/file": (
         "download",
         "The bytes of a chat file for the viewer and the download button. The chat writes and reads its files itself.",

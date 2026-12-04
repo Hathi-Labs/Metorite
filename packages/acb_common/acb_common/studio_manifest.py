@@ -75,6 +75,7 @@ STUDIO_VERSION = 1
 BLOCKS: tuple[str, ...] = (
     "table", "form", "detail", "board", "chart", "stat", "calendar",
     "timeline", "mindMap", "processFlow", "checklist", "map", "markdown", "tree",
+    "recordPdf",
 )  # fmt: skip
 
 #: The five record verbs of an object. ``studio_tools.complete_record_actions``
@@ -497,6 +498,7 @@ class ViewDef(_Strict):
     block: Literal[
         "table", "form", "detail", "board", "chart", "stat", "calendar",
         "timeline", "mindMap", "processFlow", "checklist", "map", "markdown", "tree",
+        "recordPdf",
     ]  # fmt: skip
     title: str | None = None
     source: Source | None = None
@@ -1093,13 +1095,54 @@ def _check_uses(
     return None
 
 
+def _check_record_pdf(
+    p: str,
+    v: ViewDef,
+    src_obj: str | None,
+    specs: Mapping[str, Mapping[str, FieldDef]],
+    uses: Collection[str],
+    out: list[ManifestError],
+) -> None:
+    """A `recordPdf` view (STU-D13d) names its object, one `file` field with no `many`, and the
+    object has a declared `object:<object>.render` action. ``viewBlocks.mapView`` and
+    ``draftProblems.ts`` give the same problems in the browser. An object or a field that the
+    manifest does not declare gets the refusal of `_check_view`, so this check skips it. A view of
+    another block passes with no check."""
+    if v.block != "recordPdf" or (v.object and src_obj and v.object != src_obj):
+        return
+    obj = v.object or src_obj
+    if obj is None:
+        out.append(_err(f"{p}.object", "A recordPdf view names the object of its record. Add `object`."))
+        return
+    if obj not in specs:
+        return
+    if not v.fields:
+        out.append(_err(f"{p}.fields", "A recordPdf view names one file field in `fields`."))
+    elif len(v.fields) > 1:
+        out.append(_err(f"{p}.fields", "A recordPdf view names exactly one field. Keep the file field only."))
+    else:
+        spec = specs[obj].get(v.fields[0])
+        if spec is not None and spec.type != "file":
+            out.append(_err(f"{p}.fields[0]", f"Field `{_short(spec.key)}` is not a file field. Name a file field."))
+        elif spec is not None and spec.many:
+            out.append(_err(f"{p}.fields[0]",
+                            f"Field `{_short(spec.key)}` holds many files. Name a file field with no `many`."))
+    if f"object:{obj}.render" not in uses:
+        out.append(_err(p, f"Declare an action that uses `object:{_short(obj)}.render`, so the view can make the PDF."))
+
+
 def _check_view(
     vi: int,
     v: ViewDef,
     objects: dict[str, set[str]],
     action_ids: set[str],
     out: list[ManifestError],
+    *,
+    specs: Mapping[str, Mapping[str, FieldDef]],
+    uses: Collection[str],
 ) -> None:
+    """The refusals of one view. *specs* holds the field of each key of each object, and *uses*
+    holds the `uses` of each declared action. Only the `recordPdf` check reads them (STU-D13d)."""
     p = f"$.views[{vi}]"
     if v.icon is not None and v.block != "stat":
         out.append(_err(f"{p}.icon", "An icon sits on a stat view. Remove it, or use a stat view."))
@@ -1140,6 +1183,7 @@ def _check_view(
     for i, name in enumerate(v.actions):
         if name not in action_ids:
             _undeclared(f"{p}.actions[{i}]", "Action", name, "`actions`", out)
+    _check_record_pdf(p, v, src_obj, specs, uses, out)
 
 
 def _submits_logic(v: ViewDef, uses_by_id: Mapping[str, str]) -> bool:
@@ -1844,8 +1888,10 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
     uses_by_id: dict[str, str] = {}
     for a in m.actions:
         uses_by_id.setdefault(a.id, a.uses)
+    specs = {o.name: {f.key: f for f in o.fields} for o in m.objects}
+    all_uses = {a.uses for a in m.actions}
     for vi, v in enumerate(m.views):
-        _check_view(vi, v, objects, action_ids, out)
+        _check_view(vi, v, objects, action_ids, out, specs=specs, uses=all_uses)
         _check_view_source(vi, v, uses_by_id, catalog, out)
         _check_form_inputs(vi, v, uses_by_id, objects, out)
     _check_pages(m, {v.id for v in m.views}, out)

@@ -34,6 +34,7 @@ import StudioSavedViews, { studioStripKey } from "@/components/studio/StudioSave
 import StudioNewButton from "@/components/studio/StudioNewButton";
 import StudioForm, { StudioLogicForm } from "@/components/studio/StudioForm";
 import StudioRecord from "@/components/studio/StudioRecord";
+import StudioRecordPdf from "@/components/studio/StudioRecordPdf";
 import StudioTree from "@/components/studio/StudioTree";
 import StudioAppFrame from "@/components/studio/StudioAppFrame";
 import StudioPage, { PANEL } from "@/components/studio/StudioPage";
@@ -68,6 +69,7 @@ import { hasRail, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView } from "@/lib/studio/viewBlocks";
+import { recordFileUrl } from "@/lib/studio/recordPdfModel";
 import {
   closeRecord, openRecord, openedRecord, recordLinkBase, withFullPage, withRecordTab,
 } from "@/lib/studio/recordPageModel";
@@ -535,6 +537,14 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         );
       case "tree":
         return <div className={PANEL}><StudioTree model={model} door={door} /></div>;
+      case "recordPdf":
+        // The block acts on the picked record of the page, and never on the first record (STU-D13d).
+        return (
+          <div className={PANEL}>
+            <StudioRecordPdf model={model} door={door} selected={state.selected}
+              fileHref={(rid, fid) => recordFileUrl(detail.id, model.object, rid, fid)} />
+          </div>
+        );
       case "calendar":
         // The block draws its own card. A record link opens in the panel through `onLinkClick`.
         return <StudioCalendar model={model} door={door}

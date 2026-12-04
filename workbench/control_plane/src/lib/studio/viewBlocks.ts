@@ -22,6 +22,7 @@ import {
 } from "./packagePreview";
 import { viewObjectName } from "./pageModel";
 import { hierarchyField, MAX_TREE_NODES } from "./treeModel";
+import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 import { resolveMe } from "./meToken";
 import {
   NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, verbMap, type DeclaredAction, type ObjectRow,
@@ -135,7 +136,26 @@ export interface ViewTree {
   update: string | null;
 }
 
-export type ViewModel = ViewNode | ViewForm | ViewDetail | ViewCalendar | ViewProblem | ViewLoading | ViewTree;
+/**
+ * The recordPdf block (STU-D13d). One button makes the PDF of the picked record into one file field,
+ * and one link opens it. The block reads the picked record through `get`, and never the first record.
+ */
+export interface ViewRecordPdf {
+  kind: "recordPdf";
+  title: string;
+  object: string;
+  /** The one file field of the view. It holds one file. */
+  field: string;
+  /** The read of one record: `object:<name>.get`. The block adds the id. */
+  get: string;
+  /** The render verb, `object:<name>.render`, when the app declares it and the member owns the app. Else null. */
+  render: string | null;
+  /** The member owns the app. A viewer gets the link only. */
+  owner: boolean;
+}
+
+export type ViewModel =
+  | ViewNode | ViewForm | ViewDetail | ViewCalendar | ViewProblem | ViewLoading | ViewTree | ViewRecordPdf;
 
 /** What a tree view says when its object has no hierarchy rule. */
 export const TREE_RULE_SENTENCE = "This tree needs an object with a hierarchy rule.";
@@ -198,7 +218,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   // The layout switch moves the same rows between a table and a board.
   const block = lens?.layout ?? view.block;
   const label = view.title?.trim() || view.id;
-  const kinds = ["table", "board", "chart", "stat", "form", "detail", "calendar", "tree"];
+  const kinds = ["table", "board", "chart", "stat", "form", "detail", "calendar", "tree", "recordPdf"];
   if (!kinds.includes(view.block)) return null;
 
   // The door guard: a source that names an undeclared action is refused, and no read is made.
@@ -250,6 +270,20 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     return {
       kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, metaFields: meta,
       source: { action, args: { limit: MAX_TREE_NODES } }, canMove, update: canMove ? update : null,
+    };
+  }
+  if (view.block === "recordPdf") {
+    // The view names exactly one file field that holds one file (`_check_record_pdf` of A2).
+    const keys = view.fields ?? [];
+    const file = keys.length === 1 ? specs.find((f) => f.key === keys[0]) : undefined;
+    if (!file || file.type !== "file" || file.many) return problem(RECORD_PDF_FIELD_SENTENCE);
+    const get = `object:${name}.get`;
+    if (verbs[get] === undefined) return problem(NOT_DECLARED_SENTENCE);
+    // A viewer holds the reads only (J2a), so a viewer never gets the render verb.
+    const render = `object:${name}.render`;
+    return {
+      kind: "recordPdf", title: view.title ?? object.label ?? object.name, object: name, field: file.key, get,
+      render: ctx.owner && verbs[render] !== undefined ? render : null, owner: ctx.owner,
     };
   }
   // The view's own filter and sort come first. The list bar adds its filter to it, and its sort wins.
