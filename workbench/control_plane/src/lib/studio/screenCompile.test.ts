@@ -533,7 +533,8 @@ describe("the entry of a draft screen (G16b-2)", () => {
     const seen: { entry: unknown }[] = [];
     const c = createScreenCompiler({ workerFactory: entryWorker(seen) });
     const [a, b] = await Promise.all([c.compile(DRAFT, "rt", "screens/A.tsx"), c.compile(DRAFT, "rt", "screens/B.tsx")]);
-    expect(seen).toEqual([{ entry: "screens/A.tsx" }, { entry: "screens/B.tsx" }]);
+    // Each compile hashes its key before it posts, so either one can reach the worker first.
+    expect(seen.map((s) => s.entry).sort()).toEqual(["screens/A.tsx", "screens/B.tsx"]);
     expect(a.ok && a.js.includes("draft-secret-a") && !a.js.includes("draft-secret-b")).toBe(true);
     expect(b.ok && b.js.includes("draft-secret-b")).toBe(true);
     await c.compile(DRAFT, "rt", "screens/A.tsx");
