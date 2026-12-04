@@ -995,13 +995,13 @@ Each member chooses, for each app with a Home, "Home" or "Where I left off". The
 - **Header:** "Projects", with a sentence such as "12 active projects. 3 need attention." Main job: New project.
 - **Numbers:** Active projects · Need attention · Overdue tasks · Due this week. Each tile opens the list behind it.
 - **Places:** one tile for each space: its project count, one bar of its tasks by state group, its overdue count and its share done. The tile opens the space roll-up (`NodeDashboard`).
-- **Need attention:** a short list under the tiles. A project is on it when it holds overdue tasks, when it passed its due date, or when its latest update says at risk or off track. Each row states which of the three, with the project, its space, its lead and its due date. The list states facts. It computes no health score.
+- **Need attention:** a short list under the tiles. A project is on it when it holds overdue tasks, or when its latest update says at risk or off track. Each row states which of the two, with the project, its space and its lead. **Not built:** the due date of a project, and "passed its due date". `pm_projects` has no due date column, so both wait for a migration slice (AH-2 audit, task 5129). The list states facts. It computes no health score.
 - **Needs me:** my overdue tasks and my tasks due today, then my newest `pm_notifications`. "See all" opens My tasks.
 - **Recent:** the newest project updates (LP-1) and the newest completed projects.
 
 **Health, measured 2026-12-04.** `PROJECTS_UPDATES_ORGS=*` is on in production, but `pm_project_updates` holds one row. So Rung 1 shows the update health where an update exists, and the facts above everywhere else. The health rule of LP-1 (task 988, the open part of its row) computes health later. Home then shows that value, and computes none of its own.
 
-**The read.** `GET /projects/summary` (`routes/projects/tree.py`) already returns every space that the caller may see, in the shape of a node summary. `SpaceSummary.tsx` draws it in Reports. AH-2 widens it, additively (R6): for each visible project, its due date, its overdue count, its due-this-week count and the health of its latest update. It keeps the same visibility clause, and it adds no query for each project. Reports and Home read the same route, so the two pages never disagree.
+**The read.** `GET /projects/summary` (`routes/projects/tree.py`) already returns every space that the caller may see, in the shape of a node summary. `SpaceSummary.tsx` draws it in Reports. AH-2 widens it, additively (R6): for each visible project, its overdue count, its due-this-week count and the health of its latest update. It keeps the same visibility clause, and it adds no query for each project. Reports and Home read the same route, so the two pages never disagree.
 
 #### 4.6.8 Later rungs, one line each (plan them after the Rung 1 demo)
 
