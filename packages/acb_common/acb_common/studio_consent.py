@@ -263,6 +263,7 @@ RULE_REACH: dict[str, str] = {
     "rollup": "reads the lines of another object",
     "hierarchy": "a guard on the tree",
     "timer": "runs with no member",
+    "lookup": "reads a row of another object",
 }
 #: The bucket of a rule whose kind is not in :data:`RULE_REACH`.
 UNKNOWN_RULE = "?"
