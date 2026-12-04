@@ -445,8 +445,8 @@ No report gives `not_measured` for checks 2, 3, 5 and 6, and never `pass`. Check
 | Slice | What it builds | Gate label |
 |---|---|---|
 | **4a** | `check_look`, the report and verdict shapes, and the fixtures. BUILT (task 3365, 2026-12-04). No UI. | STANDARD, tests only |
-| **4b** | The browser measures the first page on the preview route and builds the report. A vitest fence holds the shape. | STANDARD, UI gate (task 2855) |
-| **4c** | Mira's tool reads the verdicts and runs the one fix round. The credit cap (J3) binds. Four captures from lane-ui. | HIGH, UI gate (task 2855) |
+| **4b** | Task 5073. The browser measures the first page on the preview route and builds the report. A vitest fence holds the shape. | STANDARD, UI gate (task 2855) |
+| **4c** | Task 5074. Mira's tool reads the verdicts and runs the one fix round. The credit cap (J3) binds. Four captures from lane-ui. | HIGH, UI gate (task 2855) |
 
 Check 8, the image half of check 7 and the live G6 run stay in LOOK-5 (task 3366).
 
