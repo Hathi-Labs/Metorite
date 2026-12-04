@@ -71,6 +71,16 @@ describe("the Projects page refresh (AROH-8 stage 8c)", () => {
     }
   });
 
+  it("sets each mark at every site: 3 lanes, 1 head row, 2 rows, 2 roots", () => {
+    // A dropped site (the phone lane, the swimlane cells, the phone row) goes red here.
+    const count = (file: string, mark: string) =>
+      read(file).match(new RegExp(`DESIGN_REFRESH \\? \\{ "${mark}": `, "g"))?.length ?? 0;
+    expect(count("./components/TaskBoard.tsx", "data-rf-lane")).toBe(3);
+    expect(count("./components/TaskBoard.tsx", "data-rf-heads")).toBe(1);
+    expect(count("./components/TaskList.tsx", "data-rf-row")).toBe(2);
+    expect(count("./page.tsx", "data-design-refresh")).toBe(2);
+  });
+
   it("puts the page mark on both page roots, as the value projects", () => {
     const roots = read("./page.tsx").match(
       /<div className="flex h-full w-full flex-col overflow-hidden bg-background" \{\.\.\.\(DESIGN_REFRESH \? \{ "data-design-refresh": "projects" \} : \{\}\)\}>/g,
