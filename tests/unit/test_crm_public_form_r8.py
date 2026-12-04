@@ -272,6 +272,8 @@ class TestTheLead:
         today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         assert task.due_at == today
         assert "Message: Call me" in task.body
+        # FX-16: an unknown key stays on the submission only, never in the task.
+        assert "old_field" not in task.body and "kept" not in task.body
         sub = _q(ns, "SELECT * FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid)",
                  f=form["id"])
         assert len(sub) == 1
@@ -566,13 +568,20 @@ class TestTheFailures:
              "maps_to": {"target_id": "lead", "field_key": "custom.budget"}}))
         _exec(ns, "UPDATE crm_field_defs SET retired_at = now() WHERE organization_id = CAST(:o AS uuid) "
                   "AND key = 'budget'", o=a)
-        res = await _submit(ns, form, {"first_name": "Bo", "email": "bo@shop.test", "budget": "5 lakh"})
+        res = await _submit(ns, form, {"first_name": "Bo", "email": "bo@shop.test", "budget": "5 lakh",
+                                       "old_field": "not for the task"})
         assert res.status_code == 200
         sub = _q(ns, "SELECT outcome, answers FROM crm_form_submissions "
                      "WHERE form_id = CAST(:f AS uuid)", f=form["id"])[0]
         assert sub.outcome == "needs_fix" and sub.answers["budget"] == "5 lakh"
-        lead = _q(ns, "SELECT custom FROM crm_leads WHERE organization_id = CAST(:o AS uuid)", o=a)[0]
+        assert sub.answers["old_field"] == "not for the task"
+        lead = _q(ns, "SELECT id, custom FROM crm_leads WHERE organization_id = CAST(:o AS uuid)", o=a)[0]
         assert "budget" not in (lead.custom or {})
+        # The answer of a broken mapping is a form field, so the task shows it.
+        # The unknown key is not.
+        task = _q(ns, "SELECT body FROM crm_activities WHERE lead_id = CAST(:l AS uuid)",
+                  l=str(lead.id))[0]
+        assert "Budget: 5 lakh" in task.body and "not for the task" not in task.body
 
     async def test_a_failed_full_write_makes_a_minimal_lead(self, ns, monkeypatch) -> None:
         """A statement error inside the full write aborts only its savepoint."""
@@ -590,17 +599,30 @@ class TestTheFailures:
         monkeypatch.setattr(form_lead, "custom_for_create", broken)
         form = await _form(ns, ns.org_a)
         res = await _submit(ns, form, {"first_name": "Mo", "email": "mo@shop.test",
-                                       "message": "Answer kept"})
+                                       "message": "Answer kept", "old_field": "not in it"})
         assert res.status_code == 200 and res.json()["ok"] is True
         lead = _q(ns, "SELECT id, first_name, email, description FROM crm_leads "
                       "WHERE organization_id = CAST(:o AS uuid)", o=ns.org_a)
         assert len(lead) == 1
         assert (lead[0].first_name, lead[0].email) == ("Mo", "mo@shop.test")
         assert "Message: Answer kept" in lead[0].description
+        assert "old_field" not in lead[0].description and "not in it" not in lead[0].description
         sub = _q(ns, "SELECT outcome, record_id FROM crm_form_submissions "
                      "WHERE form_id = CAST(:f AS uuid)", f=form["id"])[0]
         assert (sub.outcome, str(sub.record_id)) == ("needs_fix", str(lead[0].id))
         assert _count(ns, "crm_activities", ns.org_a) == 1
+
+    async def test_a_lone_surrogate_is_400_and_writes_nothing(self, ns) -> None:
+        """No UTF-8 write takes a lone surrogate. Before the door refused it,
+        the store answered 503 on every retry."""
+        a = ns.org_a
+        form = await _form(ns, a)
+        before = _writes(ns, a)
+        for fields in ({"first_name": "Al\ud800"}, {"first_name": "Al", "x\udfff": "y"},
+                       {"first_name": "Al", "old_field": "\udc00"}):
+            res = await _submit(ns, form, fields)
+            assert (res.status_code, res.json()) == (400, {"error": "invalid", "fields": {}})
+        assert _writes(ns, a) == before
 
     async def test_no_lead_status_stores_failed_and_still_thanks(self, ns) -> None:
         a = ns.org_a

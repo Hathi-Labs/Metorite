@@ -792,17 +792,24 @@ NEAR_NOTE = (
 
 
 def _near_line(slug: str, row: dict[str, Any]) -> str:
-    """One near spelling: the name, the type and the company, and the id."""
-    title = _row_title(slug, row).replace("«", "").replace("»", "")
+    """One near spelling: the name, the type and the company, and the id.
+
+    The title is always one fenced line. A record that a web form made also
+    fences ``where``, because a visitor typed it (CRM-FORMS S3, FX-62). Line
+    breaks collapse in both, so a value cannot forge a row."""
+    title = data(_row_title(slug, row))
     if slug in ("leads", "deals"):
         where = row.get("organization_name")
     elif slug == "contacts":
         where = row.get("email")
     else:
         where = row.get("website")
+    where = " ".join(str(where or "").split())
+    if where and _is_form_record(row):
+        where = data(where)
     kind = ENTITY_LABELS[slug].lower()
     label = f"{kind} · {where}" if where else kind
-    return f"• «{title}» ({label}) (id={row.get('id')})"
+    return f"• {title} ({label}) (id={row.get('id')})"
 
 
 def _near_answer(query: str) -> str:

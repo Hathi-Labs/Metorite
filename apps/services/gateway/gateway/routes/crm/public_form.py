@@ -24,7 +24,8 @@ and rolls the transaction back.
 
 **A post** (``POST /f/{token}/submit``), :meth:`FormSurface.submit`, in order:
 
-1. The body is a JSON object, else 400 ``invalid``. A NUL byte is 400.
+1. The body is a JSON object, else 400 ``invalid``. A NUL byte or a lone
+   UTF-16 surrogate in any key or value is 400.
 2. The form, the flag, the mode and the state, as for a page read. Any miss
    is the flat JSON 404, and so is a closed, paused or past form.
 3. The honeypot ``hp``: a hit answers the thank-you and writes nothing.
@@ -118,6 +119,7 @@ _KEY_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,64}\Z")
 _EMAIL_RE = re.compile(r"\A[^@\s]{1,64}@[^@\s]{1,253}\.[^@\s.]{2,63}\Z")
 _DATE_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _PHONE_CHARS = re.compile(r"\A\+?[0-9 ().-]{1,32}\Z")
+_FT_ISSUED = re.compile(r"\A[0-9]{1,12}\Z")
 
 #: The error text of each field check (FX-5, FX-23, FX-36).
 FIELD_TEXT: dict[str, str] = {
@@ -170,7 +172,9 @@ def check_ft(door_id: str, ft: Any, now: float | None = None) -> str | None:
     if key is None or not isinstance(ft, str) or len(ft) > 100 or "." not in ft:
         return "too_fast"
     issued_raw, mac = ft.split(".", 1)
-    if not issued_raw.isdigit() or len(issued_raw) > 12:
+    # ASCII only: "²".isdigit() is True and int() refuses it, and
+    # compare_digest raises on a non-ASCII str. Each is a fast fill, not a 404.
+    if not _FT_ISSUED.match(issued_raw) or not mac.isascii():
         return "too_fast"
     issued = int(issued_raw)
     if not hmac.compare_digest(mac, _ft_mac(key, door_id, issued)):
@@ -220,9 +224,16 @@ def contact_line(contact: str | None) -> str:
     return f"{base}, or write to {contact}." if contact else f"{base}."
 
 
+#: A NUL byte, or a lone UTF-16 surrogate. JSON can carry ``\ud800``, and
+#: Python decodes it to a ``str`` that no UTF-8 write takes, so the store
+#: would answer 503 for each retry. The door refuses both with 400.
+_BAD_CHAR = re.compile("[\x00\ud800-\udfff]")
+
+
 def _has_nul(value: Any) -> bool:
+    """True when a key or a value, at any depth, holds a NUL or a surrogate."""
     if isinstance(value, str):
-        return "\x00" in value
+        return _BAD_CHAR.search(value) is not None
     if isinstance(value, dict):
         return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
     if isinstance(value, list):
@@ -327,12 +338,21 @@ def check_values(fields: list[dict[str, Any]], given: Any) -> tuple[dict[str, An
 
 
 def summary(fields: list[dict[str, Any]], answers: dict[str, Any]) -> str:
-    """Each answer as ``label: value``, one to a line, in the form's order."""
+    """Each answer to a form field as ``label: value``, one to a line, in the
+    form's order. An answer to a key that no form field names stays on the
+    submission only (FX-16), so the note, the task and the minimal lead
+    description never show it. A field with a broken mapping is still a form
+    field, so its answer stays in the summary."""
     lines = []
-    labels = {str(f.get("key")): str(f.get("label") or f.get("key")) for f in fields}
-    for key, value in answers.items():
+    seen: set[str] = set()
+    for field in fields:
+        key = str(field.get("key") or "")
+        if not key or key in seen or key not in answers:
+            continue
+        seen.add(key)
+        value = answers[key]
         shown = ("Yes" if value else "No") if isinstance(value, bool) else value
-        lines.append(f"{labels.get(key, key)}: {shown}")
+        lines.append(f"{field.get('label') or key}: {shown}")
     return "\n".join(lines)
 
 
