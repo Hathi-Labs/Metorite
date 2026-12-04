@@ -635,31 +635,98 @@ def test_the_four_paths_carry_one_checked_segment() -> None:
 
 
 def _on_top(g: MutGateway, agent: str, status: str) -> None:
-    g.queue.insert(0, _commit("55555555-5555-4555-8555-555555555555", agent,
-                              "eeeeeeee" + "5" * 32, status, "2026-12-03T11:00:00"))
+    _stack(g, agent, (status,))
 
 
-@pytest.mark.parametrize(("tool", "sha", "agent", "status"), [
-    ("agent_registry_reject_mutation", SHA_FAILED, "triage", "pending"),
-    ("agent_registry_reject_mutation", SHA_FAILED, "triage", "eval_failed"),
-    ("agent_registry_reject_mutation", SHA_FAILED, "triage", "approved"),
-    ("agent_registry_reject_mutation", SHA_NEW, "sales", "eval_failed"),
-    ("agent_registry_remutate", SHA_FAILED, "triage", "pending"),
-    ("agent_registry_remutate", SHA_FAILED, "triage", "eval_failed"),
-    ("agent_registry_remutate", SHA_FAILED, "triage", "pr_open"),
+def _stack(g: MutGateway, agent: str, statuses: tuple[str, ...]) -> None:
+    """Newer commits of *agent* on top of the queue, the first status newest."""
+    for i, status in reversed(list(enumerate(statuses))):
+        g.queue.insert(0, _commit(f"5555555{i}-5555-4555-8555-555555555555", agent,
+                                  f"eeeeeee{i}" + "5" * 32, status, f"2026-12-03T1{i}:00:00"))
+
+
+REJECT, REMUTATE = "agent_registry_reject_mutation", "agent_registry_remutate"
+WAITS, DECIDED = ar._NOT_NEWEST, ar._UNDER_DECIDED
+
+
+@pytest.mark.parametrize(("tool", "words", "agent", "tops", "error"), [
+    # The member gives the SHA of the commit under the newer one.
+    (REJECT, {"commit": SHA_FAILED[:8]}, "triage", ("pending",), WAITS),
+    (REJECT, {"commit": SHA_FAILED[:8]}, "triage", ("eval_failed",), WAITS),
+    (REJECT, {"commit": SHA_FAILED[:8]}, "triage", ("approved",), DECIDED),
+    (REJECT, {"commit": SHA_FAILED[:8]}, "triage", ("pr_open",), DECIDED),
+    (REJECT, {"commit": SHA_NEW[:8]}, "sales", ("eval_failed",), WAITS),
+    (REMUTATE, {"commit": SHA_FAILED[:8]}, "triage", ("pending",), WAITS),
+    (REMUTATE, {"commit": SHA_FAILED[:8]}, "triage", ("eval_failed",), WAITS),
+    (REMUTATE, {"commit": SHA_FAILED[:8]}, "triage", ("approved",), DECIDED),
+    (REMUTATE, {"commit": SHA_FAILED[:8]}, "triage", ("pr_open",), DECIDED),
+    # Round 3, P1. The member names the agent alone. A decided commit on top
+    # is no row of the rule, and the failed commit under it is blocked only by
+    # that commit, so "no commit failed its tests" would be false.
+    (REJECT, {"agent": "triage"}, "triage", ("approved",), DECIDED),
+    (REJECT, {"agent": "triage"}, "triage", ("pr_open",), DECIDED),
+    (REMUTATE, {"agent": "triage"}, "triage", ("approved",), DECIDED),
+    (REMUTATE, {"agent": "triage"}, "triage", ("pr_open",), DECIDED),
+    (REMUTATE, {"agent": "triage"}, "triage", ("pending",), WAITS),
+    # A decided commit and a waiting one on top, in both orders.
+    (REMUTATE, {"agent": "triage"}, "triage", ("pending", "approved"), WAITS),
+    (REMUTATE, {"agent": "triage"}, "triage", ("pr_open", "pending"), DECIDED),
+    (REJECT, {"agent": "triage"}, "triage", ("approved", "pending"), DECIDED),
+    (REJECT, {"agent": "triage"}, "triage", ("pr_open", "eval_failed"), DECIDED),
 ])
 async def test_a_commit_with_a_newer_commit_on_top_gets_no_card(
-        gw: MutGateway, card: wt.Card, tool: str, sha: str, agent: str, status: str) -> None:
-    """Round 2, finding 2. The route resets the clone only when its last commit
-    is the commit of the row. With a newer commit of the agent on top, it only
-    marks the row, and a later approve of the newer commit pushes the old one
-    too. So the tool refuses, before the card. Mutation: drop
-    ``_newer_on_top`` from a rule -> red."""
-    _on_top(gw, agent, status)
+        gw: MutGateway, card: wt.Card, tool: str, words: dict[str, str], agent: str,
+        tops: tuple[str, ...], error: str) -> None:
+    """Round 2, finding 2, and round 3, P1. The route resets the clone only
+    when its last commit is the commit of the row. With a newer commit of the
+    agent on top, it only marks the row, and a later approve of the newer
+    commit pushes the old one too. So the tool refuses, before the card. The
+    text says whether the newer commit still waits, and never says that no
+    commit fits. Mutation: drop ``_newer_on_top`` from a rule, answer
+    ``none_left`` for the agent alone, or give one text for both cases -> red."""
+    _stack(gw, agent, tops)
     with _run():
-        out = await _call(tool, commit=sha[:8])
-    assert out == {"ok": False, "error": ar._NOT_NEWEST}
+        out = await _call(tool, **words)
+    assert out == {"ok": False, "error": error}
     assert card.cards == [] and gw.writes() == []
+
+
+@pytest.mark.parametrize(("tool", "top"), [(REMUTATE, "eval_failed"), (REJECT, "eval_failed"),
+                                           (REJECT, "pending")])
+async def test_the_agent_alone_takes_the_newest_commit_that_waits(
+        gw: MutGateway, card: wt.Card, tool: str, top: str) -> None:
+    """Two waiting commits of triage: the agent alone gives the card of the top
+    one, as the docstring says. Mutation: refuse the agent alone -> red."""
+    _stack(gw, "triage", (top,))
+    with _run():
+        out = await _call(tool, agent="triage")
+    assert out["ok"] is True, out
+    assert _shown(card.cards[0]["context"], "Row") == ["55555550-5555-4555-8555-555555555555"]
+
+
+def test_the_on_top_texts_give_a_true_next_step() -> None:
+    """A decided commit has no button on the page, so its text sends the member
+    nowhere. Neither text names a tool."""
+    assert "Agents page" in ar._NOT_NEWEST and "Agents page" not in ar._UNDER_DECIDED
+    assert "decided already" in ar._UNDER_DECIDED
+    assert lc._named_tools([ar._NOT_NEWEST, ar._UNDER_DECIDED]) == set()
+
+
+UNCONDITIONAL = re.compile(r"leaves the clone of the agent(?! when it is the last commit there)")
+
+
+def test_no_text_says_that_the_commit_always_leaves_the_clone() -> None:
+    """Round 3, P2. The route resets the clone only when its last commit is
+    the commit of the row. Mutation: drop the condition from a docstring or
+    an effect text -> red."""
+    texts = [ar.REJECT_EFFECT, ar.REMUTATE_EFFECT,
+             inspect.getdoc(ar.agent_registry_reject_mutation) or "",
+             inspect.getdoc(ar.agent_registry_remutate) or ""]
+    for text in texts:
+        flat = " ".join(text.split())
+        assert "leaves the clone of the agent" in flat, text
+        assert not UNCONDITIONAL.search(flat), text
+    assert not UNCONDITIONAL.search(" ".join(SOURCE.read_text(encoding="utf-8").split()))
 
 
 @pytest.mark.parametrize("tool", ["agent_registry_reject_mutation", "agent_registry_remutate"])
@@ -667,7 +734,8 @@ async def test_a_newer_rejected_commit_is_not_on_top(gw: MutGateway, card: wt.Ca
                                                      tool: str) -> None:
     """A rejected commit left the clone, or never reached the last place."""
     _on_top(gw, "triage", "rejected")
-    _on_top(gw, "sales", "rejected")
+    gw.queue.insert(0, _commit("66666666-6666-4666-8666-666666666666", "sales",
+                               "ffffffff" + "6" * 32, "rejected", "2026-12-03T12:00:00"))
     with _run():
         out = await _call(tool, commit=SHA_FAILED[:8])
     assert out["ok"] is True, out

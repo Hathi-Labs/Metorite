@@ -2290,6 +2290,13 @@ After the approve, the row changes on the Agents page.
   that newer commit was rejected. This is stricter than the page, which offers
   Re-mutate on each failed commit. The card says that the commit leaves the
   clone when it is the last commit there.
+- **The answer under a newer commit (round 3).** When the newer commit still
+  waits, the answer tells the member to decide it first on the Agents page.
+  When it is decided already, such as a pull request that opened, the page has
+  no button for it. Then the answer says that the chat cannot reject or clear
+  the older commit while it is under that commit. For the agent alone, this
+  answer comes in place of "no commit fits", because that text is then false.
+  Without a SHA, the tool takes the newest commit of the agent that waits.
 - **The path.** The agent and the commit key never go into a path. Each path
   carries one row id or one run id. `unsafe_segment` copies the BFF rule
   `unsafeGatewayPath`.
@@ -2349,7 +2356,8 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "card_row or card_says"`
 - **M3.** Each rule copies the button of the page. An earlier pending commit
   cannot be rejected, and a commit that waits cannot be deleted. The reject and
-  the re-mutate refuse a commit with a newer commit of the agent on top.
+  the re-mutate refuse a commit with a newer commit of the agent on top, also
+  for the agent alone, and no text says that the commit always leaves the clone.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "rule or earlier or waits or on_top or leaves_the_clone"`
 - **M4.** A SHA or an id that fits two rows gets no card. An agent with two
   allowed rows, or two runs, gets no card. A display name finds one agent.

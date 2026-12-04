@@ -2168,8 +2168,17 @@ _BAD_RUN = ("The run of these events has an id that the dismiss cannot send whol
 _QUEUE_FULL = ("The self-mutation queue holds more rows than one read gives, so the count of "
                "the rows that the dismiss deletes is not known. Use the Agents page. Nothing "
                "changed.")
-_NOT_NEWEST = ("A newer commit of the agent is on top of this one in its clone. Decide the "
-               "newer commit first, on the Agents page. Nothing changed.")
+#: A newer commit of the agent that still waits is on top of the commit.
+_NOT_NEWEST = ("A newer commit of the agent waits for a decision on top of this one in its "
+               "clone. Decide the newer commit first, on the Agents page. Nothing changed.")
+#: A newer commit of the agent that is approved already is on top of the commit
+#: (a pull request opened, or an auto-push). The page has no button for it, so
+#: the text gives no step on the page.
+_UNDER_DECIDED = ("A newer commit of the agent is on top of this one in its clone, and that "
+                  "commit is decided already. While this commit is under it, the chat cannot "
+                  "reject it or clear it for a new try. Nothing changed.")
+#: The refusals of a commit that only a newer commit on top blocks.
+_ON_TOP = (_NOT_NEWEST, _UNDER_DECIDED)
 _QUEUE_CUT = ("The self-mutation queue holds more rows than one read gives. No row of the "
               "read fits, but an older row can. Use the Agents page. Nothing changed.")
 _BAD_SEGMENT = ("The row has an id that the route cannot take as one part of its path. Use "
@@ -2305,19 +2314,20 @@ def unsafe_segment(value: str) -> str | None:
     return None
 
 
-def _newer_on_top(row: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
-    """True when a newer commit row of the same agent that is not rejected
-    comes before *row* in the queue (newest first). Its commit is on top of
-    the commit of *row* in the clone, so the route of the reject or the
-    re-mutate only marks *row* and resets nothing. A later approve of the
-    newer commit then pushes the commit of *row* too, as its parent."""
+def _newer_on_top(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """The refusal when a newer commit row of the same agent that is not
+    rejected comes before *row* in the queue (newest first), else None. Its
+    commit is on top of the commit of *row* in the clone, so the route of the
+    reject or the re-mutate only marks *row* and resets nothing. A later
+    approve of the newer commit then pushes the commit of *row* too, as its
+    parent. The text says whether that newer commit still waits."""
     for r in rows:
         if r is row or (r.get("type") == "pending_commit" and r.get("id") == row.get("id")):
-            return False
+            return None
         if (r.get("type") == "pending_commit" and r.get("agent") == row.get("agent")
                 and r.get("status") != "rejected"):
-            return True
-    return False
+            return _NOT_NEWEST if r.get("status") in WAITING else _UNDER_DECIDED
+    return None
 
 
 def _reject_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
@@ -2335,7 +2345,7 @@ def _reject_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
                       None)
         if latest is None or latest.get("id") != row.get("id"):
             return _EARLIER
-    return _NOT_NEWEST if _newer_on_top(row, rows) else None
+    return _newer_on_top(row, rows)
 
 
 def _remutate_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
@@ -2343,7 +2353,7 @@ def _remutate_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | Non
     and no newer commit of the agent is on top of it."""
     if row.get("status") != "eval_failed":
         return _NOT_REMUTABLE.format(status=_status_words(row))
-    return _NOT_NEWEST if _newer_on_top(row, rows) else None
+    return _newer_on_top(row, rows)
 
 
 def _delete_rule(row: dict[str, Any], _rows: list[dict[str, Any]]) -> str | None:
@@ -2406,8 +2416,15 @@ async def _commit_plan(member: str, agent: Any, commit: Any, rule: RowRule,
     if not allowed:
         if key:
             return None, [], _refusal(rule(hits[0], rows) or none_left)
-        # The agent alone: say "none" only when the read holds every row.
-        why = rule(hits[0], rows) if len(hits) == 1 and whole else None
+        # The agent alone. A row that only a newer commit on top blocks is
+        # still a row that the rule takes, so "none" would be false. The
+        # newest such row gives the answer, also on a cut read.
+        reasons = [rule(r, rows) for r in hits]
+        on_top = next((w for w in reasons if w in _ON_TOP), None)
+        if on_top is not None:
+            return None, [], _refusal(on_top)
+        # Say "none" only when the read holds every row.
+        why = reasons[0] if len(hits) == 1 and whole else None
         return None, [], _refusal(why or (none_left if whole else _QUEUE_CUT))
     row = allowed[0]
     cid = str(row.get("id") or "")
@@ -2499,9 +2516,9 @@ async def agent_registry_reject_mutation(agent: str = "", commit: str = "") -> d
 
     Args:
         agent: the name or the display name of the agent, as the member gave it. The tool reads the queue itself, so read nothing first.
-        commit: the commit SHA that the Agents page shows on the row. Give it when the agent has more than one commit that waits.
+        commit: the commit SHA that the Agents page shows on the row. Without it, the tool takes the newest commit of the agent that waits for a decision.
 
-    The commit leaves the clone of the agent, and nobody can approve it after. Only the Agents page approves a commit.
+    The commit leaves the clone of the agent when it is the last commit there, and nobody can approve it after. A commit with a newer commit of the agent on top gets no card. Only the Agents page approves a commit.
     """
     member, refused = _member_or_refusal()
     if refused:
@@ -2550,9 +2567,9 @@ async def agent_registry_remutate(agent: str = "", commit: str = "") -> dict[str
 
     Args:
         agent: the name or the display name of the agent, as the member gave it. The tool reads the queue itself, so read nothing first.
-        commit: the commit SHA that the Agents page shows on the row. Give it when the agent has more than one commit that failed its tests.
+        commit: the commit SHA that the Agents page shows on the row. Without it, the tool takes the newest commit of the agent, when that commit failed its tests.
 
-    The commit leaves the clone of the agent, and the next run of the agent can try a new fix.
+    The commit leaves the clone of the agent when it is the last commit there, and the next run of the agent can try a new fix. A commit with a newer commit of the agent on top gets no card.
     """
     member, refused = _member_or_refusal()
     if refused:
