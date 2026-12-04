@@ -55,6 +55,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 from tests.unit.test_studio_code_approval_r8 import MODULES, _approve, _ask, _modules_package
 from tests.unit.test_studio_publish_files_r8 import (  # noqa: F401 - fixtures
+    TOOL,
     _assert_non_priv,
     _call,
     _create,
@@ -66,6 +67,7 @@ from tests.unit.test_studio_publish_files_r8 import (  # noqa: F401 - fixtures
     _Request,
     _run,
     _sha,
+    _store_publish,
     _user,
     _versions,
     world,
@@ -301,3 +303,32 @@ def test_r8_the_store_read_refuses_a_version_that_is_not_approved(world, flags_o
             return await store.approved_screen_files(db, pid, 1)
 
     assert _run(world, go) is None
+
+
+# Fix round (review P3). Mutation: drop ``is_tool_version(files)`` from
+# ``approved_screen_files`` -> this case fails.
+def test_r8_an_approved_tool_version_with_screen_paths_gives_no_screen(world, flags_on) -> None:  # noqa: F811
+    """A tool version is never a screen, even when it holds ``screens/`` paths
+    and its row reads approved. The control version without ``tool.json``
+    gives its screen, so the format filter is not what refuses the tool."""
+    from acb_common.db import tenant_session
+    from sqlalchemy import text
+
+    ana = _user("ana", world.a, publish_right=True)
+
+    async def go() -> tuple[Any, Any]:
+        tool = await _create(ana)
+        plain = await _create(ana)
+        await _store_publish(world.a, ana.email, tool, {**TOOL, **SCREEN})
+        await _store_publish(world.a, ana.email, plain, dict(SCREEN))
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_versions SET review_status = 'approved' "
+                           "WHERE app_id = ANY(CAST(:ids AS uuid[])) AND version = 1"),
+                      {"ids": [tool, plain]})
+        async with tenant_session(world.a) as db:
+            return (await store.approved_screen_files(db, tool, 1),
+                    await store.approved_screen_files(db, plain, 1))
+
+    got_tool, got_plain = _run(world, go)
+    assert got_tool is None
+    assert got_plain is not None and set(got_plain.files) == set(SCREEN)

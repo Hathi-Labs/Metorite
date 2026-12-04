@@ -198,10 +198,13 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
   const liveJob = frameJob && deadJob !== frameJob ? frameJob : null;
   useEffect(() => {
     if (!liveJob) return;
+    // The clock starts at the mount, so a frame that moves before its first load still goes.
+    if (frameRef.current) watch.mount(frameRef.current, Date.now());
     const timer = setInterval(() => {
       const f = frameRef.current;
       if (!f) return;
       const now = Date.now();
+      watch.mount(f, now);
       if (typeof document !== "undefined" && document.hidden) {
         watch.rest(f, now);
       } else if (watch.stale(f, now)) {

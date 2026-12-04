@@ -3037,14 +3037,16 @@ async def approved_screen_files(db: Any, package_id: str, version: int) -> Scree
     *db* is a session that the caller opened with ``tenant_session()``. The
     caller checks first that the viewer sees an install of this version.
     Answers None when the bound org holds no such approved version, or when
-    the version holds no screen file. A value that is not text never shows."""
+    the version holds no screen file. A value that is not text never shows.
+    A tool version (:func:`is_tool_version`) is never a screen, even when it
+    holds ``screens/`` paths, because its approve takes no files hash."""
     pid = _package_id(package_id)
     v = _version_number(version)
     row = (await db.execute(text(_APPROVED_SCREEN_SQL), {"id": pid, "v": v})).first()
     if row is None:
         return None
     files = _loaded(row[0])
-    if not isinstance(files, dict):
+    if not isinstance(files, dict) or is_tool_version(files):
         return None
     shown = {k: t for k, t in files.items() if is_screen_path(k) and isinstance(t, str)}
     if not shown:

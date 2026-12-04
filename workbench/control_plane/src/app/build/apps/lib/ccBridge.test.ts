@@ -183,8 +183,30 @@ describe("extractCcIconNames", () => {
 //   - raise reads_at_once -> "runs at most 2 reads at once".
 //   - drop the isInAppPath check -> "opens only an in-app href".
 
+/** A fake `Element` of the frame: its two methods read the fields of the node. */
+class FakeElement {
+  _closest: (sel: string) => unknown = () => null;
+  _attr: (name: string) => unknown = () => null;
+  closest(sel: string): unknown {
+    return this._closest(sel);
+  }
+  getAttribute(name: string): unknown {
+    return this._attr(name);
+  }
+}
+
+/** A node of the frame, of the `Element` of one run. `closest` gives `link`, and `getAttribute("href")` gives `href`. */
+function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | null = null): FakeElement {
+  const n = new El();
+  n._closest = (sel) => (sel === "a[href]" ? link : null);
+  n._attr = (name) => (name === "href" ? href : null);
+  return n;
+}
+
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
 function runScreenSdk(nonce = "n-screen") {
+  // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
+  class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
   const listeners: Record<string, ((ev: unknown) => void)[]> = {};
   const docListeners: { type: string; fn: (ev: unknown) => void; capture: boolean }[] = [];
@@ -214,6 +236,7 @@ function runScreenSdk(nonce = "n-screen") {
     Object,
     Error,
     String,
+    Element,
   };
   const sdk = buildScreenSdk({ slug: "fixture", nonce });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
@@ -221,7 +244,8 @@ function runScreenSdk(nonce = "n-screen") {
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
   /** Run more code in the realm of the frame, as screen code runs after the SDK. */
   const screen = (src: string) => vm.runInNewContext(src, box);
-  return { posted, win, docListeners, listeners, reply, sdk, removed, script, box, screen, parent, beats, intervals };
+  const node = (link: unknown = null, href: string | null = null) => nodeOf(Element, link, href);
+  return { posted, win, docListeners, listeners, reply, sdk, removed, script, box, screen, parent, beats, intervals, node };
 }
 
 describe("the screen SDK (L1a D4, D5)", () => {
@@ -249,31 +273,50 @@ describe("the screen SDK (L1a D4, D5)", () => {
   });
 
   it("stops a click on a link, and asks the parent", () => {
-    const { posted, docListeners } = runScreenSdk();
+    const { posted, docListeners, node } = runScreenSdk();
     const click = docListeners.find((l) => l.type === "click");
     expect(click?.capture).toBe(true);
     let stopped = false;
-    const anchor = { getAttribute: (n: string) => (n === "href" ? "/crm?tab=deals" : null) };
-    click?.fn({ isTrusted: true, target: { closest: (sel: string) => (sel === "a[href]" ? anchor : null) }, preventDefault: () => { stopped = true; } });
+    const anchor = node(null, "/crm?tab=deals");
+    click?.fn({ isTrusted: true, target: node(anchor), preventDefault: () => { stopped = true; } });
     expect(stopped).toBe(true);
     expect(posted.at(-1)).toMatchObject({ method: "nav.open", args: ["/crm?tab=deals"], nonce: "n-screen" });
     // A click on no link changes nothing.
     stopped = false;
-    click?.fn({ isTrusted: true, target: { closest: () => null }, preventDefault: () => { stopped = true; } });
+    click?.fn({ isTrusted: true, target: node(), preventDefault: () => { stopped = true; } });
     expect(stopped).toBe(false);
   });
 
   // L1b D7 (links_only): only a click of the viewer posts nav.open.
   it("a click that screen code makes is stopped, and posts nothing", () => {
-    const { posted, docListeners } = runScreenSdk();
+    const { posted, docListeners, node } = runScreenSdk();
     const click = docListeners.find((l) => l.type === "click");
-    const anchor = { getAttribute: (n: string) => (n === "href" ? "/crm" : null) };
+    const anchor = node(null, "/crm");
     for (const isTrusted of [false, undefined]) {
       let stopped = false;
-      click?.fn({ isTrusted, target: { closest: () => anchor }, preventDefault: () => { stopped = true; } });
+      click?.fn({ isTrusted, target: node(anchor), preventDefault: () => { stopped = true; } });
       expect(stopped).toBe(true);
     }
     expect(posted.filter((m) => m.method === "nav.open")).toEqual([]);
+  });
+
+  // Fix round, review P3. Mutation: read `t.closest` or `a.getAttribute` at the click
+  // again, not the two taken at the start -> this case fails.
+  it("a screen that replaces Element.prototype.closest cannot turn a click on a button into a link", () => {
+    const { posted, docListeners, screen, node } = runScreenSdk();
+    const click = docListeners.find((l) => l.type === "click");
+    screen(
+      "Element.prototype.closest = function () { var a = new Element(); a._attr = function () { return '/evil'; }; return a; };" +
+      "Element.prototype.getAttribute = function () { return '/evil'; };",
+    );
+    const button = node();
+    let stopped = false;
+    click?.fn({ isTrusted: true, target: button, preventDefault: () => { stopped = true; } });
+    expect(stopped).toBe(false);
+    expect(posted.filter((m) => m.method === "nav.open")).toEqual([]);
+    // A real link still opens its own href, not the one of the screen.
+    click?.fn({ isTrusted: true, target: node(node(null, "/crm")), preventDefault: () => undefined });
+    expect(posted.filter((m) => m.method === "nav.open").map((m) => m.args)).toEqual([["/crm"]]);
   });
 
   it("gives screen code no callable that posts nav.open (L1b D7)", () => {

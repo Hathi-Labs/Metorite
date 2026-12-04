@@ -91,7 +91,31 @@ describe("the frame watch", () => {
     expect(w.stale(f, 20_000 + BEAT_CHECK_MS)).toBe(false);
   });
 
-  it("a frame that did not load is never stale, and a rest starts its clock again", () => {
+  // Fix round, review P2. Mutation: put back `!loads.has(frame)` in `stale` -> this case fails.
+  it("a frame that mounted and never loaded goes when no beat comes within the limit", () => {
+    const w = createFrameWatch();
+    const f = {};
+    w.mount(f, 0);
+    expect(w.stale(f, BEAT_LIMIT_MS)).toBe(false);
+    expect(w.stale(f, BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
+    expect(w.isDead(f)).toBe(true);
+  });
+
+  it("a later mount and a slow first load never move the clock back", () => {
+    const w = createFrameWatch();
+    const f = {};
+    w.mount(f, 0);
+    w.beat(f, 1_000);
+    w.mount(f, 50_000);
+    expect(w.stale(f, 1_000 + BEAT_LIMIT_MS + BEAT_CHECK_MS)).toBe(true);
+    const g = {};
+    w.mount(g, 0);
+    w.beat(g, 2_000);
+    w.load(g, 8_000);
+    expect(w.stale(g, 8_000 + BEAT_LIMIT_MS)).toBe(false);
+  });
+
+  it("a frame with no clock is never stale, and a rest starts the clock again", () => {
     const w = createFrameWatch();
     const f = {};
     w.rest(f, 0);

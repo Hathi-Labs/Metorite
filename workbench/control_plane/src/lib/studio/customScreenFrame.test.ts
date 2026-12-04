@@ -20,6 +20,7 @@
  *   - drop the removeChild of the SDK script -> "each script of the frame leaves the DOM".
  *   - let getFrame return a dead frame -> "counts the loads of each frame".
  *   - drop `onFrameBeat` or the stale check from CustomScreen -> "kills a frame that stops its beat".
+ *   - drop the `watch.mount` calls from CustomScreen -> "starts the clock at the mount".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -113,6 +114,12 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameLeft\b[^}]*\}\)/);
     expect(SCREEN).toContain('code: "frame_left"');
     expect(SANDBOXED).toContain("onLoad={(e) => onFrameLoad?.(e.currentTarget)}");
+  });
+
+  // Fix round, review P2: a frame that moves before its first load has a clock too.
+  it("starts the clock at the mount, before the first load (L1b D6)", () => {
+    expect(SCREEN).toContain("if (frameRef.current) watch.mount(frameRef.current, Date.now());");
+    expect(SCREEN).toContain("const now = Date.now();\n      watch.mount(f, now);");
   });
 
   it("kills a frame that stops its beat, and stops its queue (L1b D6)", () => {

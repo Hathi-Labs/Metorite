@@ -369,7 +369,9 @@ export function buildAppSrcDoc(
  *    page kills a frame with no `beat` for `BEAT_LIMIT_MS` (`frameWatch.ts`). A
  *    screen that clears the timer only kills its own frame.
  *
- * The click listener runs in the capture phase. It stops each click on an
+ * The click listener runs in the capture phase. It reads the link through
+ * `Element.prototype.closest` and `getAttribute`, taken at the start as `send` is.
+ * It stops each click on an
  * `a[href]`, so a link never moves the frame. For a click of the viewer only
  * (`isTrusted`), it posts `nav.open` with the raw href on this nonce channel.
  * The `__cc` channel of the frame checks no nonce, so a link never goes that way.
@@ -387,6 +389,10 @@ const SCREEN_SDK = `
     me = null;
     var P = window.parent;
     var send = Function.prototype.bind.call(P.postMessage, P);
+    // The click listener reads the link through these two, taken now, so a screen
+    // that replaces Element.prototype later cannot point a click at its own href.
+    var closestOf = Function.prototype.bind.call(Function.prototype.call, Element.prototype.closest);
+    var attrOf = Function.prototype.bind.call(Function.prototype.call, Element.prototype.getAttribute);
     var SLUG = __SLUG__;
     var MODE = "screen";
     var NONCE = __NONCE__;
@@ -470,12 +476,13 @@ const SCREEN_SDK = `
       postConsole("error", parts.join(" "), null);
     };
     document.addEventListener("click", function (e) {
-      var t = e.target;
-      var a = t && t.closest ? t.closest("a[href]") : null;
+      var a = null;
+      try { a = e.target ? closestOf(e.target, "a[href]") : null; } catch (err) { a = null; }
       if (!a) return;
       e.preventDefault();
       if (e.isTrusted !== true) return;
-      var href = a.getAttribute("href") || "";
+      var href = "";
+      try { href = attrOf(a, "href") || ""; } catch (err) { return; }
       if (!href || href.charAt(0) === "#") return;
       call("nav.open", [href]).catch(function () {});
     }, true);

@@ -15,7 +15,11 @@
  * on its nonce channel every {@link BEAT_EVERY_MS}. The page asks {@link FrameWatch.stale}
  * every {@link BEAT_CHECK_MS}, and a frame with no `beat` for more than {@link BEAT_LIMIT_MS}
  * dies. So a frame goes at most 10 s after its last `beat` (the limit plus one check).
- * The clock starts at the first `load`, so the first `beat` must come within the limit of it.
+ * The clock starts when the frame mounts ({@link FrameWatch.mount}), not at its first
+ * `load`. The compile ends before the frame mounts, so a slow compile costs no time. A
+ * screen can call `document.open()` before `load` and then move the frame, so a frame
+ * that never loads still goes when no `beat` comes within the limit of the mount (fix
+ * round, review P2). A first `load` or a `beat` moves the clock on, never back.
  * A screen that stops the timer of the SDK only kills its own frame.
  *
  * Fence: `frameWatch.test.ts`, `customScreenFrame.test.ts`, and the escape tests of
@@ -30,6 +34,8 @@ export const BEAT_LIMIT_MS = 9_000;
 export const BEAT_CHECK_MS = 1_000;
 
 export interface FrameWatch {
+  /** The frame is in the page at `now`, so its clock starts. A later call changes nothing. */
+  mount(frame: object, now: number): void;
   /** Count one `load` of `frame` at `now`. True only at the moment the frame dies. */
   load(frame: object, now?: number): boolean;
   /** The frame said that its document goes. True only at the moment the frame dies. */
@@ -38,12 +44,12 @@ export interface FrameWatch {
   beat(frame: object, now: number): void;
   /**
    * The page cannot trust the timers now, such as in a hidden tab, where the browser
-   * slows them. The clock of a loaded `frame` starts again at `now`.
+   * slows them. The clock of a mounted or loaded `frame` starts again at `now`.
    */
   rest(frame: object, now: number): void;
   /**
-   * True only at the moment `frame` dies: it loaded, and no `beat` came for
-   * {@link BEAT_LIMIT_MS} before `now`. A frame that did not load yet is never stale.
+   * True only at the moment `frame` dies: its clock started (mount, load or beat),
+   * and no `beat` came for {@link BEAT_LIMIT_MS} before `now`. A load is not needed.
    */
   stale(frame: object, now: number): boolean;
   /** True for a frame that left its document. */
@@ -61,6 +67,9 @@ export function createFrameWatch(): FrameWatch {
   };
   const later = (frame: object, now: number) => lastBeat.set(frame, Math.max(now, lastBeat.get(frame) ?? now));
   return {
+    mount(frame, now) {
+      if (!dead.has(frame) && !lastBeat.has(frame)) lastBeat.set(frame, now);
+    },
     load(frame, now = Date.now()) {
       const n = (loads.get(frame) ?? 0) + 1;
       loads.set(frame, n);
@@ -73,10 +82,10 @@ export function createFrameWatch(): FrameWatch {
       if (!dead.has(frame)) later(frame, now);
     },
     rest(frame, now) {
-      if (!dead.has(frame) && loads.has(frame)) later(frame, now);
+      if (!dead.has(frame) && lastBeat.has(frame)) later(frame, now);
     },
     stale(frame, now) {
-      if (dead.has(frame) || !loads.has(frame)) return false;
+      if (dead.has(frame)) return false;
       const last = lastBeat.get(frame);
       return last !== undefined && now - last > BEAT_LIMIT_MS ? kill(frame) : false;
     },
