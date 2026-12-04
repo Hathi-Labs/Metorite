@@ -394,6 +394,10 @@ describe("a failed mark comes into view", () => {
     expect(Object.keys(scrolls)).toEqual(["1"]);
   });
 
+  it("keeps room for the ask bar under a failed line", () => {
+    for (const at of ["row", "list"] as const) expect(markLineClass("failed", at)).toContain("scroll-mb-20");
+  });
+
   it("the stage list mark is not in the header", async () => {
     await open("stages");
     const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));

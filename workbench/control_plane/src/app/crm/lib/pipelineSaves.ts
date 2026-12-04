@@ -165,7 +165,10 @@ export function rowMark<T extends object>(action: T, renamed: boolean, save: () 
  */
 export function markLineClass(phase: string, at: "row" | "list"): string {
   if (phase === "idle") return "h-0 overflow-hidden";
-  return at === "row" ? "flex px-4 pb-2" : "flex border-t border-border px-4 py-2";
+  const line = at === "row" ? "flex px-4 pb-2" : "flex border-t border-border px-4 py-2";
+  // The shell's ask bar floats over the foot of the page. The margin makes the
+  // scroll of a failure (`revealFailedMark`) stop above it.
+  return phase === "failed" ? `${line} scroll-mb-20` : line;
 }
 
 /**
