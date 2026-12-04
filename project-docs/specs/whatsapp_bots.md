@@ -93,7 +93,7 @@ This spec owns the bot model, the org number design, the routes, the event pipel
 | M7 | `wa_templates` exists, one row for each account, name and language | `infra/postgres/103_whatsapp_templates.sql` |
 | M8 | The claim registry allows 13 points, in the database CHECK and in code. `channels` is not one | `infra/postgres/324_package_registry.sql`, `acb_common/studio_manifest.py` `CONTRIBUTION_POINTS` |
 | M9 | A publish deletes every claim of the install and writes the manifest claims again | `gateway/package_host/store.py`, `set_version` and `_CLEAR_CLAIMS_SQL` |
-| M10 | The `run_as` columns of an install exist. Only the Studio read path uses them (`ai_studio.md` B6a) | `infra/postgres/439_package_install_run_as.sql`, `routes/studio/invoke.py` |
+| M10 | The `run_as` columns of an install exist. The Studio read path (`ai_studio.md` B6a) and the member purge (B6b) use them. The purge clears them | `infra/postgres/439_package_install_run_as.sql`, `routes/studio/invoke.py` |
 | M11 | The member channel reads `context.forwarded`. A forwarded turn grounds no profile write | `routes/whatsapp_channel/inbound.py` `is_forwarded`, `bot_run.py` |
 | M12 | `inbound.py` defines `is_forwarded` twice, and the second definition wins | the same file |
 | M13 | A number that is not the bot number persists and runs its hooks before the 200. No queue exists on that path | `webhook.py` `_ingest_number` |
@@ -571,7 +571,7 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6a | AGENT-SAFE. The demo org flag is an owner act | 4560 |
 | WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
 | O9 | 3 | Sends to outside people: templates, consent, suppression and quiet hours | FO-57, task 1439. The WhatsApp adapter needs WB-1 | AGENT-SAFE build. OWNER-GATE: a live send | 1514 |
-| WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46, KS-11, B6, O4 | AGENT-SAFE | 2653 |
+| WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46, KS-11, B6a, B6b, B6c-1 to B6c-3 (B6c-4 only when a bot reads Knowledge through a catalog door op, which WB-2 settles), O4 | AGENT-SAFE | 2653 |
 | WB-26 | 3 | The policy outside the model, the output scan and the red-team gate | WB-2 | AGENT-SAFE build. OWNER-GATE: its security review and an eval above USD 0.50 | 2693 |
 | O18 | 3 | The auto-reply rules | WB-46, WB-47, O9 | AGENT-SAFE | 2422 |
 | WB-4 | 3 | The customer bot: grounded answers with sources, and the hand-over | WB-2, WB-26, O18, WB-5 | AGENT-SAFE build. OWNER-GATE: an eval above USD 0.50 | 2655 |

@@ -170,7 +170,55 @@ _IS_EMPTY_SQL = (
 )
 
 
-def apply_ladder(conn) -> None:
+#: Does row level security bind the LOGIN role? A new connection logs in as
+#: ``session_user``, so that role decides, not a ``SET ROLE`` on the caller's.
+_RLS_BINDS_SQL = (
+    "SELECT NOT (rolsuper OR rolbypassrls) FROM pg_catalog.pg_roles "
+    "WHERE rolname = session_user"
+)
+
+#: A lock that the caller's own transaction holds must fail a file, not hang it.
+_PER_FILE_LOCK_TIMEOUT = "SET lock_timeout = '60s'"
+
+
+def _rls_binds_owner(conn) -> bool:
+    with conn.connection.dbapi_connection.cursor() as cur:
+        cur.execute(_RLS_BINDS_SQL)
+        row = cur.fetchone()
+    return bool(row and row[0])
+
+
+def _apply_per_file(conn, *, init_schema: bool) -> None:
+    """Run each file on a NEW connection, in its own transaction.
+
+    That is what ``scripts/apply_migrations.sh`` does: one psql session for
+    each file. A new connection reads ``app.tenant_id`` as NULL. The one
+    connection of :func:`apply_ladder` cannot: once a file binds a tenant
+    (``241_crm_tenancy.sql`` does, and then COMMITs), the setting reads ``''``
+    on that connection for good. ``RESET`` and ``set_config(NULL)`` give ``''``
+    too (measured, PG16). Under an old-form policy ``''::uuid`` raises 22P02,
+    so the template build failed at 282 on Cloud SQL (AROH-1e, task 4420).
+
+    The engine is built from the URL OBJECT: ``str(url)`` hides the password
+    as ``***``. It uses no pool, and it is disposed before this returns, so the
+    template rename of ``test_h3_rls_promotion_rehearsal.py`` meets no session.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    files = ([INIT_SCHEMA] if init_schema else []) + list(ladder())
+    engine = create_engine(conn.engine.url, poolclass=NullPool, future=True)
+    try:
+        for path in files:
+            with engine.begin() as file_conn:
+                with file_conn.connection.dbapi_connection.cursor() as cur:
+                    cur.execute(_PER_FILE_LOCK_TIMEOUT)
+                _exec_file(file_conn, path)
+    finally:
+        engine.dispose()
+
+
+def apply_ladder(conn, *, per_file: bool | None = None) -> None:
     """Build the whole tenant schema on an open connection.
 
     Takes a connection rather than an engine so the caller decides the
@@ -185,10 +233,36 @@ def apply_ladder(conn) -> None:
     outright, leaving it to the container's entrypoint), so applying it to a
     database that already carries the schema would fail — and failing there
     would look like a migration bug rather than a fixture one.
+
+    ⚠️ **Two paths (AROH-1e, task 4420).** ``per_file=None`` decides by the
+    login role:
+
+    * **It is a superuser or BYPASSRLS** (CI, the dev stack): every file runs
+      on *conn*, inside the caller's transaction, as before. No policy binds
+      the role, so an empty ``app.tenant_id`` cannot break a file, and CI pays
+      nothing (CIV-9).
+    * **RLS binds it** (Cloud SQL, where no role has BYPASSRLS): each file runs
+      on a new connection and commits on its own, as the shell runner does.
+      See :func:`_apply_per_file`. The files then do not roll back with the
+      caller's transaction.
+
+    ``per_file=True`` forces the second path, so a test can prove it on a
+    superuser. An async driver (asyncpg, reached through ``run_sync``) always
+    keeps the first path: a new asyncpg engine cannot run a file of many
+    statements, and ``test_memory_tenant_guard.py`` needs the ladder to roll
+    back with its outer transaction. So on Cloud SQL an async caller that is
+    the FIRST to build an empty database still stops at 282 (241 leaves
+    ``''`` and 608 has not run yet). On a database that a sync caller built
+    first, it passes.
     """
     with conn.connection.dbapi_connection.cursor() as cur:
         cur.execute(_IS_EMPTY_SQL)
         already_built = (cur.fetchone() or (0,))[0] > 0
+    if per_file is None:
+        per_file = conn.dialect.is_async is False and _rls_binds_owner(conn)
+    if per_file:
+        _apply_per_file(conn, init_schema=not already_built)
+        return
     if not already_built:
         _exec_file(conn, INIT_SCHEMA)
     for path in ladder():

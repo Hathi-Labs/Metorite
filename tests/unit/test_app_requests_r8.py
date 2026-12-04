@@ -1905,3 +1905,111 @@ class TestBranchZeroSpendsOnARealDatabase:
                               if_match=stored["if_match"])
             assert got.status_code == 200, got.text
         assert calls == [("make_item", b0.a_email)]
+
+
+# ══ Task 5005: an app request of a dead connection opens no run ══════════════
+
+
+def _kill(p: Any, cid: str, how: str) -> None:
+    """Revoke the connection *cid*, or move its expiry into the past. The
+    write commits at once in a session of its own, as a revoke from the
+    Agent Access page would. The copy of task 4996 (``test_mcp_edge_claim``)."""
+    change = ("revoked_at = now()" if how == "revoked"
+              else "expires_at = now() - interval '1 hour'")
+    with p.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL lock_timeout = '5s'"))
+        c.execute(text(f"UPDATE agent_connection SET {change} WHERE id = CAST(:c AS uuid)"),
+                  {"c": cid})
+
+
+def _app_writes(w: Any) -> tuple[int, int]:
+    """The app runs and the app activities of member a: the two things that
+    ``open_request`` writes in one transaction."""
+    return (_count(w.p, "SELECT count(*) FROM pm_agent_runs WHERE app IS NOT NULL"
+                        " AND member_email = :m", m=w.a_email),
+            _count(w.p, "SELECT count(*) FROM pm_agent_run_activities a"
+                        " JOIN pm_agent_runs r ON r.id = a.run_id"
+                        " WHERE r.app IS NOT NULL AND r.member_email = :m", m=w.a_email))
+
+
+@_DB_GATE
+class TestAnAppRequestOfADeadConnection:
+    """Task 5005. The sign-in reads the connection live, but a revoke can
+    commit after that read. Then an ask must answer the 401 of branch 0 and
+    write nothing: no app run, and no elicitation.
+
+    Each test forces the order: it wraps one step of ``open_request`` and
+    kills the connection there, in a session that commits at once. "Before"
+    kills it at the lock, before the replay and the cap. "After" kills it at
+    the clock read that comes after every check and right before the insert.
+
+    A Studio request has no connection (``connection_id`` None), so it
+    keeps the rule it had. ``test_07`` and ``test_08`` still open one.
+
+    The mutations (R7). ``A`` is ``gateway/app_requests.py``.
+
+    * O-M5005d. ``A`` ``open_request``: no call of
+      ``_refuse_dead_connection`` after the lock. The insert writes no row,
+      and the check after the insert answers the 401, so the "before" tests
+      stay green. ``test_a_replay_of_a_dead_connection_gets_the_401`` (200).
+    * O-M5005e. ``A`` ``_INSERT_APP_RUN_SQL``: no live arm, so the WHERE is
+      only the org arm. ``test_a_revoke_after_the_checks_opens_no_run`` (201).
+    * O-M5005f. ``A`` ``open_request``: no check of the connection after an
+      insert that wrote no row. ``test_a_revoke_after_the_checks_opens_no_run``
+      (409 "Send the request again.").
+    """
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_dead_connection_before_the_checks_opens_no_run(
+            self, w, monkeypatch, how):
+        conn = _seed_connection(w.p, w.p.org_a, w.a_email)
+        agent = _principal(w.a_email, w.p.org_a, connection=conn)
+        real = app_requests._lock_scope
+
+        async def kill_then_lock(db, org_id, scope):
+            _kill(w.p, conn, how)
+            return await real(db, org_id, scope)
+
+        monkeypatch.setattr(app_requests, "_lock_scope", kill_then_lock)
+        async with _session(w.p) as ctx:
+            asked = await _ask(ctx, w, user=agent)
+        assert asked.status_code == 401, asked.text
+        assert asked.json()["detail"] == "Authentication required"
+        assert _app_writes(w) == (0, 0)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_revoke_after_the_checks_opens_no_run(self, w, monkeypatch, how):
+        """The connection is live at every check, and dies right before the
+        insert. The insert's live arm writes no row, and the ask answers the
+        401, not the 409 of a lost race."""
+        conn = _seed_connection(w.p, w.p.org_a, w.a_email)
+        agent = _principal(w.a_email, w.p.org_a, connection=conn)
+        real = agent_runs._clock
+
+        async def kill_then_clock(db):
+            _kill(w.p, conn, how)
+            return await real(db)
+
+        monkeypatch.setattr(agent_runs, "_clock", kill_then_clock)
+        async with _session(w.p) as ctx:
+            asked = await _ask(ctx, w, user=agent)
+        assert asked.status_code == 401, asked.text
+        assert asked.json()["detail"] == "Authentication required"
+        assert _app_writes(w) == (0, 0)
+
+    async def test_a_replay_of_a_dead_connection_gets_the_401(self, w):
+        """The first ask opened its request. The connection then dies, and a
+        replay of the same key gets the 401, not the first request. The
+        request stays as it was."""
+        conn = _seed_connection(w.p, w.p.org_a, w.a_email)
+        agent = _principal(w.a_email, w.p.org_a, connection=conn)
+        key = _key()
+        async with _session(w.p) as ctx:
+            first = await _ask(ctx, w, user=agent, key=key)
+            assert first.status_code == 201, first.text
+            _kill(w.p, conn, "revoked")
+            again = await _ask(ctx, w, user=agent, key=key)
+        assert again.status_code == 401, again.text
+        assert again.json()["detail"] == "Authentication required"
+        assert _app_writes(w) == (1, 1)
+        assert _run_status(w, first.json()["run_id"]) == "awaiting"

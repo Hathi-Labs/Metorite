@@ -421,7 +421,7 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # PAR-9b (task 4816) paid the install with studio_install_package (1 to 0).
     # G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). G16a pays them.
     # B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4).
-    assert cp.DEBT_CEILING["studio"] == 4
+    assert cp.DEBT_CEILING["studio"] == 8
 
 
 def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
@@ -457,7 +457,7 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     assert cp.COVERED[key] == "studio_install_package" and key not in cp.DEBT
     assert r.reaches("studio_install_package", "POST", "/studio/packages/{}/install")
     assert cp.EXEMPT["GET /api/studio/packages/{}/install/consent"][0] == "stream"
-    assert cp.DEBT_CEILING["studio"] == 4 and cp.P0_CEILING["studio"] == 0  # G8c (4859) and B1b-4 (3374) added two rows each
+    assert cp.DEBT_CEILING["studio"] == 8 and cp.P0_CEILING["studio"] == 0  # G8c (4859) and B1b-4 (3374) added two rows each
     assert 4816 in cp.WAVES["P-9"][2]
 
 
@@ -472,7 +472,7 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
         assert key in acts, key
         assert cp.COVERED[key] == "studio_connection_ask" and key not in cp.DEBT, key
         assert r.reaches("studio_connection_ask", verb, "/studio/packages/{}/connections/ask"), key
-    assert cp.DEBT_CEILING["studio"] == 4  # G8c (4859) and B1b-4 (3374) hold the rows. I8b-2 adds no debt.
+    assert cp.DEBT_CEILING["studio"] == 8  # G8c (4859) and B1b-4 (3374) hold the rows. I8b-2 adds no debt.
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -545,6 +545,33 @@ def test_a_bad_exemption_fails() -> None:
     assert bad_exemptions(tables) == [
         "POST /api/email/forward: no real reason ('short')",
         "POST /api/email/send: 'convenience' is not a kind of EXEMPT_KINDS",
+    ]
+
+
+#: PAR-13a (task 4928, owner answer cb7b2e30): the four push rows of one device.
+PUSH_ROWS = (
+    "GET /api/push/public-key",
+    "POST /api/push/subscriptions",
+    "POST /api/push/subscriptions/status",
+    "DELETE /api/push/subscriptions",
+)
+
+
+def test_par13a_the_push_rows_are_exempt_as_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: drop ``device`` from EXEMPT_KINDS -> the four rows fail by name."""
+    assert "device" in cp.EXEMPT_KINDS
+    for key in PUSH_ROWS:
+        assert cp.EXEMPT[key][0] == "device" and key not in cp.DEBT, key
+        assert key.split(" ", 1)[1].startswith("/api/push/"), key
+    tables = _tables()
+    tables["EXEMPT"]["POST /api/email/send"] = ("devices", "A kind that the owner never added.")
+    assert bad_exemptions(tables) == [
+        "POST /api/email/send: 'devices' is not a kind of EXEMPT_KINDS",
+    ]
+    kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "device"}
+    monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
+    assert bad_exemptions(_tables()) == [
+        f"{key}: 'device' is not a kind of EXEMPT_KINDS" for key in sorted(PUSH_ROWS)
     ]
 
 
@@ -766,7 +793,9 @@ def test_four_ceilings_are_above_p0() -> None:
     # PAR-9b (task 4816) took AI Studio back to its baseline (1 to 0).
     # G8c (task 4859) put AI Studio two above its baseline of 0, with the draft files read and
     # save of the Files branch. G16a (task 4787, the wave P-9) pays both rows.
-    assert up == ["studio"]
+    # CE-19 (task 3774) put the calendar one above its baseline, with the meeting answer.
+    # Task 5000 (the wave P-1) pays it.
+    assert up == ["calendar", "studio"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:

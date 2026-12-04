@@ -39,6 +39,9 @@ __all__ = [
     "MIN_CHARGE_ENV",
     "NO_MIN_CHARGE_TASKS",
     "RUN_CEILING_INVALID",
+    "SANDBOX_RECORD_SLACK_S",
+    "SANDBOX_TASK",
+    "SANDBOX_TIER",
     "BuildCap",
     "BuildIdInvalid",
     "HoldEstimate",
@@ -63,6 +66,8 @@ __all__ = [
     "quantize_credits",
     "rate_call",
     "run_ceiling_for",
+    "sandbox_hold_credits",
+    "sandbox_step_credits",
 ]
 
 # ── The ledger vocabulary (SC-4g (v)) ───────────────────────────────────────
@@ -853,3 +858,49 @@ def decide_member_cap(
         return ("block" if on_exhaustion == "block" else "degrade"), True
 
     return "allow", spent_this_period >= cap * warn_at
+
+
+# ── SBX-7a: the price of sandbox time (``agent_sandbox.md`` §12.9) ──────────
+#
+# One step is one container lease. The unit is the wall seconds of the lease,
+# rounded up (decision 4). The Console prices the step from the card
+# ``(tier-sandbox, sandbox)``, and the gateway sends only the seconds.
+
+#: The hidden tier that prices sandbox time. Migration 039 seeds it with no
+#: rate row: the price is the owner's act (SBX-G6).
+SANDBOX_TIER = "tier-sandbox"
+#: The task of a sandbox step. Its natural unit is ``seconds``.
+SANDBOX_TASK = "sandbox"
+#: How far past its admitted budget a step may bill. A lease ends a little
+#: after its timeout, because the release takes time (decision 2).
+SANDBOX_RECORD_SLACK_S = 60
+
+
+def sandbox_step_credits(card: TierRate, seconds: int) -> Decimal:
+    """Credits drawn by one sandbox step of *seconds* (SBX-7a).
+
+    ``floor_charge(ceil(seconds) x rate)``, through the one rating function
+    and the one floor. *seconds* is an integer already, so the ceiling is the
+    number itself.
+
+    ⚠️ An ``absorbed`` card answers zero, and an ``unpriced`` card raises
+    :class:`UnpricedModel`. The admit door refuses an unpriced card before a
+    step runs, so the record meets one only when the owner withdrew a price
+    in between.
+    """
+    return floor_charge(
+        quantize_credits(
+            rate_call(card, TokenUsage(), quantity=Decimal(max(int(seconds), 0)))
+        ),
+        task=card.task,
+    )
+
+
+def sandbox_hold_credits(card: TierRate, budget_s: int) -> Decimal:
+    """The reservation of one sandbox step: the most its record can bill.
+
+    That is the price of ``budget_s`` plus :data:`SANDBOX_RECORD_SLACK_S`,
+    the clamp the record applies. A hold that is too small lets a step bill
+    past what the balance could cover, so the hold is the worst case.
+    """
+    return sandbox_step_credits(card, int(budget_s) + SANDBOX_RECORD_SLACK_S)

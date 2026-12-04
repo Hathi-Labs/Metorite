@@ -457,7 +457,13 @@ def test_both_arms_read_the_header() -> None:
         assert "x_cc_build" in inspect.signature(arm).parameters, arm.__name__
     src = inspect.getsource(auth.organization_from_key_or_deployment)
     assert "x_cc_build=x_cc_build" in src
-    assert src.count("build_id=_build_id_of(x_cc_build)") == 2
+    # SBX-7a moved the member half of the deployment arm into
+    # `_caller_for_member`, so the two parses live there now. The arm must
+    # still pass the header on to it.
+    assert src.count("x_cc_build=x_cc_build") == 2
+    member_half = inspect.getsource(auth._caller_for_member)
+    assert "x_cc_build" in inspect.signature(auth._caller_for_member).parameters
+    assert member_half.count("build_id=_build_id_of(x_cc_build)") == 2
 
 
 @pytest.mark.parametrize("raw", ["", "abc", "b-" + "A" * 32])
@@ -472,3 +478,54 @@ def test_the_arm_answers_400_and_never_drops_the_value(raw: str) -> None:
         _build_id_of(raw)
     assert exc.value.status_code == 400
     assert exc.value.detail["reason"] == "build_id_invalid"
+
+
+# ── 4. The two undercounts of the J3b-2a review (STU-J3b-2b) ────────────────
+
+
+def test_the_ask_tool_attribution_carries_the_build_key() -> None:
+    from acb_skills import decide_tools
+
+    assert "build_id" not in decide_tools._attribution()
+    with build_scope("k" * 16):
+        assert decide_tools._attribution()["build_id"] == "k" * 16
+    assert "build_id" not in decide_tools._attribution()
+
+
+def test_the_embeddings_route_forwards_the_raw_build_header(monkeypatch) -> None:
+    from gateway import main as gw
+    from gateway.kb_index import embed
+
+    seen: dict[str, Any] = {}
+
+    async def fake_relay(texts, **kw):
+        seen.update(kw)
+        return 200, {"data": []}
+
+    monkeypatch.setattr(embed, "relay", fake_relay)
+    user = SimpleNamespace(email="a@example.com")
+    req = gw.EmbeddingRequest(input="hi")
+
+    def call(headers: dict[str, str]) -> None:
+        seen.clear()
+        request = SimpleNamespace(headers=headers)
+        asyncio.run(gw.embeddings(req, request, user))
+
+    call({"x-cc-build": "RAW Value"})
+    assert seen["build_id"] == "RAW Value"
+    call({})
+    assert "build_id" not in seen
+
+
+def test_the_embed_relay_passes_build_id_to_the_console(monkeypatch) -> None:
+    from gateway.kb_index import embed
+
+    seen: dict[str, Any] = {}
+
+    async def fake(payload, **kw):
+        seen.update(kw)
+        return 200, {}
+
+    monkeypatch.setattr(console_resolve, "embeddings_on_console", fake)
+    asyncio.run(embed.relay(["t"], member=None, member_proven=False, build_id="b1"))
+    assert seen["build_id"] == "b1"

@@ -7354,7 +7354,8 @@ async def _inject_mcp_servers(
         for srv in parked:
             reasons.setdefault(str(srv.name), "reconnect")
         if maf_servers or parked:
-            _note_mcp_briefs([*servers, *parked], attached, tools, reasons)
+            models = await _mcp_models(str(org), servers, attached)
+            _note_mcp_briefs([*servers, *parked], attached, tools, reasons, models)
             await _count_left_out(str(org), reasons)
         return
 
@@ -7642,15 +7643,65 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         return {}
 
 
-def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dict[str, str] | None = None) -> None:
+#: SEM-14b: the most time that the reads of the models take from a run.
+_MCP_MODELS_S = 2.0
+
+
+async def _mcp_models(org: str, servers: list[Any], attached: Any) -> dict[str, dict[str, Any]]:
+    """SEM-14b (task 4983, ``semantic_model.md`` §5 step 1): ``{name: body}``
+    of the APPROVED model of each server that attached, for
+    :func:`_note_mcp_briefs`.
+
+    Only a name in *attached* is read, so the grant check of the attach, the
+    untrusted-pack rule and the connect have passed. A parked or refused server
+    is never read. It reads only when the org is on ``CONNECTED_SYSTEMS_ORGS``
+    (else no block shows) and on ``CONNECTION_MODEL_ORGS``. A model of an
+    untrusted origin gives nothing, as in SEM-15a (SEM-17 owns that case).
+    The session is ``tenant_session(org)`` with the server-stamped org of the
+    run. A read that fails gives no model for its server only. A slow read ends
+    all the reads at the limit. Neither one blocks the run."""
+    from orchestrator import _maf_mcp
+
+    names = {str(n) for n in (attached or [])}
+    rows = [s for s in servers if str(s.name) in names and getattr(s, "connection_id", "")]
+    if not rows or not _maf_mcp.connected_systems_org_allowed(org):
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    try:
+        from acb_common.db import tenant_session
+        from gateway.connections import semantic_model
+
+        if not semantic_model.connection_model_allowed(org):
+            return {}
+        async with asyncio.timeout(_MCP_MODELS_S), tenant_session(org) as db:
+            for row in rows:
+                # A savepoint and a catch for each row: a failed read must not
+                # end the other reads. The time limit cancels, so it passes
+                # this catch.
+                try:
+                    async with db.begin_nested():
+                        model = await semantic_model.read_approved(db, row.connection_id)
+                except Exception as exc:  # the class only: a DB message can echo a value
+                    _log.warning("mcp.models_unavailable", error=type(exc).__name__)
+                    continue
+                if model is not None and model.untrusted_origin is False:
+                    found[str(row.name)] = model.body
+    except Exception as exc:  # the class only, as above
+        _log.warning("mcp.models_unavailable", error=type(exc).__name__)
+    return found
+
+
+def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dict[str, str] | None = None,
+                     models: dict[str, dict[str, Any]] | None = None) -> None:
     """CSY-1: record the brief of each server that attached (*attached* is what
     ``attach_mcp_tools`` returned), for the per-turn "Connected systems" block
     (``acb_skills.server_brief``). It reuses the rows that the read gave. The
     remote tool names come from the tool's own record. CSY-5: *reasons* adds one
     fixed line for a server that is out of reach or asks a card. CSY-6: the
     server's own ``instructions`` come from the tool that THIS run connected
-    (``_maf_mcp.server_instructions``), never from the row. A fault never
-    blocks the run."""
+    (``_maf_mcp.server_instructions``), never from the row. SEM-14b: *models*
+    holds the approved model body of a server (:func:`_mcp_models`). A fault
+    never blocks the run."""
     try:
         from acb_skills import server_brief
 
@@ -7666,7 +7717,8 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         briefs = [
             (str(s.name), server_brief.server_brief(
                 str(s.label or s.name), str(s.name), str(getattr(s, "description", "") or ""),
-                remote.get(str(s.name), []), said.get(str(s.name))))
+                remote.get(str(s.name), []), said.get(str(s.name)),
+                (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
         notes = [
