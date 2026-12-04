@@ -1645,7 +1645,9 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     if version.review_status == "approved":
         return None
     with _review_errors():
-        asked = await store.request_org_approval(db, user.email, pid, version.version)
+        asked = await store.request_org_approval(
+            db, user.email, pid, version.version,
+            code_approval=flags.code_approval_allowed(user.organization_id))
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
@@ -1660,9 +1662,9 @@ def _approval_gate(pid: str, target: store.InstallTarget) -> None:
     call it after their row lock and before any write, so the refusal writes
     no install, no grant and no audit row. A declarative package passes.
 
-    A live version of the TS files of a screen gets the text
-    ``store.SCREEN_REVIEW_WAITS``: no approver can approve it before L1b, so
-    "ask for the approval" would name a step that cannot succeed. The code
+    A live version with code files gets the text ``store.SCREEN_REVIEW_WAITS``.
+    It names the approval, and it says that a screen cannot be approved
+    before L1b. CE-4a opens only a version of modules, behind its flag. The code
     stays :data:`APPROVAL_REQUIRED` (G8.md decision 1, fail closed)."""
     if not target.approval_required:
         return

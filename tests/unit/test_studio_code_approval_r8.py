@@ -227,6 +227,39 @@ def test_r8_the_flag_of_another_org_does_not_open_org_a(world, monkeypatch) -> N
     assert _versions(world, pid)[0][3] == "auto"
 
 
+def test_r8_the_org_install_asks_for_the_approval_with_the_flag_on(
+        world, monkeypatch) -> None:  # noqa: F811
+    """The org install (``_org_gate``) passes the flag too. With the flag on
+    it asks for the approval of a version of modules and installs nothing.
+    With the flag off it keeps the 409."""
+    from fastapi import Response
+    owner = _user("ana", world.a, publish_right=True)
+
+    async def install(pid: str) -> Any:
+        consent = await _call(owner, packages.install_consent, package_id=pid, scope="org")
+        assert not isinstance(consent, HTTPException), consent.detail
+        body = {"scope": "org", "consent_hash": consent["consent_hash"]}
+        return await _call(owner, packages.install_package, package_id=pid,
+                           request=_Request(body), response=Response())
+
+    async def go() -> Any:
+        monkeypatch.setattr(get_settings(), "studio_code_approval_orgs", "")
+        off = await _modules_package(world, owner)
+        refused = await install(off)
+        monkeypatch.setattr(get_settings(), "studio_code_approval_orgs", world.a)
+        on = await _modules_package(world, owner)
+        asked = await install(on)
+        return off, refused, on, asked
+
+    off, refused, on, asked = _run(world, go)
+    assert _is_http(refused, 409, "review_conflict"), refused
+    assert refused.detail["message"] == store.SCREEN_REVIEW_WAITS
+    assert _versions(world, off)[0][3] == "auto"
+    assert not isinstance(asked, HTTPException), asked.detail
+    assert asked["install"] is None and asked["review_status"] == "pending", asked
+    assert _versions(world, on)[0][3] == "pending"
+
+
 # ── d. A missing or wrong hash writes nothing ──────────────────────────────
 
 

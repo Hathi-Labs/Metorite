@@ -49,7 +49,9 @@ The audit chose this guard over two others. A code review before the first run d
 
 ## CE-4a decisions (audit of 2026-12-04, task 5044)
 
-**Status.** Checked against main `fb0ff9850` on 2026-12-04. The audit gave NO-GO for the bare row, because three choices were open. These decisions close them, and they bind the build. The slice is backend only, and it adds no migration.
+**Status.** **BUILT 2026-12-04, dark behind `STUDIO_CODE_APPROVAL_ORGS`** (task 5044). Checked against main `fb0ff9850` on 2026-12-04. The audit gave NO-GO for the bare row, because three choices were open. These decisions close them, and they bind the build. The slice is backend only, and it adds no migration.
+
+The org install (`_org_gate`) passes the flag too, so with the flag on it asks for the approval of a version of modules.
 
 **What exists.** The version states exist. Only the owner requests an approval. Another holder of `studio:publish` approves, but the owner and the publisher cannot (PKG-Q10). The route takes the right and the email from `UserContext` (R5).
 

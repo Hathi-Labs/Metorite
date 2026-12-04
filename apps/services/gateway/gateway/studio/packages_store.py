@@ -234,8 +234,8 @@ files of its target back into the draft in SQL, after the gate for a target
 with TS files. :func:`is_tool_version` is the one predicate of a tool
 version: a publish refuses TS files on a stored tool, and
 :func:`runnable_tool_files` hides a version that is not a tool version.
-:func:`approve_version` refuses a version with TS files until a reader shows
-them to the approver (decision 5). Only :func:`get_draft_files`,
+:func:`approve_version` refuses a version with TS files (decision 5). CE-4a
+opens a version of modules only, with the flag and ``files_sha256``. Only :func:`get_draft_files`,
 ``_write_draft_files``, :func:`publish_version`, :func:`rollback` and
 :func:`revert_to_revision` name the gate.
 
@@ -2555,11 +2555,13 @@ SELF_APPROVAL = ("The member who published this version, or the owner of the pac
                  "cannot approve it. Another holder of studio:publish approves.")
 #: G8b decision 5. The refusal of an approve of a version with TS files. The
 #: route answers 409 ``review_conflict`` with it. SBX-6c built the reader
-#: (:func:`tool_version_for_review`), and it shows each file of a version. It
-#: did not lift this refusal: a later slice does that, with L1b.
+#: (:func:`tool_version_for_review`), and it shows each file of a version.
+#: CE-4a lifts the refusal only for a version of modules, behind its flag.
+#: The screen lift waits for L1b. The text is true in each case.
 SCREEN_REVIEW_WAITS = branded(
-    "This version holds code files, and Metorite cannot show them to an "
-    "approver yet. Nothing was written. Approve a version with no code files.")
+    "This version holds code files. A version with screen files cannot be "
+    "approved yet, and a version of modules needs Studio code approval. "
+    "Nothing was written.")
 
 
 #: CE-4a decision 2. The refusal of an approve of a version of modules that

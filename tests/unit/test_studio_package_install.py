@@ -156,7 +156,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return host_store.RunAs(install_id=install_id, app_id=PID, run_as=w.run_as,
                                 state="active")
 
-    async def request_org_approval(db: Any, member: str, pid: str, version: int) -> Any:
+    async def request_org_approval(db: Any, member: str, pid: str, version: int, *,
+                                   code_approval: bool = False) -> Any:
+        assert code_approval is False
         w.calls.append(f"ask:{version}")
         if w.review in ("approved", "rejected"):
             raise store.ApprovalConflict("decided", w.review)
