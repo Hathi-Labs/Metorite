@@ -2461,10 +2461,13 @@ constructed without one **refuses to run** rather than defaulting.
 >    "The run state cannot be read now. Try again in a moment." The continuation answers 503.
 > 5. **A failed holder write fails a detached start.** `run_liveness.claim_run` raises
 >    `RunHolderFault` when the holder SET fails. `start_detached` then removes the flags that
->    `mark_active` wrote, and refuses. This holds for each start through `start_detached`. A
->    `/agent/run` run with no `start_detached` still runs when its holder SET fails, as on main
->    (N11). The executor marks the same run again (`keep_run_facts`) and ignores a fault. A
->    failed SET there keeps the thread in `_LOCAL_RUNS`, so the run stays live.
+>    `mark_active` wrote, and refuses. This holds for each start through `start_detached`.
+>    `claim_run` removes nothing on a fault. It keeps the thread in `_LOCAL_RUNS` and starts
+>    the heartbeat, as on main, because the SET may have applied before the reply was lost.
+>    Only the cleanup of `start_detached` removes the thread: it calls `release_run` itself,
+>    even when a delete of `mark_inactive` raises. The executor ignores a fault of its own
+>    claim (`keep_run_facts`). So a failed SET there keeps the thread in `_LOCAL_RUNS`, and
+>    the run stays live. That holds for a re-claim and for a run with no `start_detached`.
 > 6. **The holder decides first.** With a holder present, `run_control_verdict` answers from
 >    the org of the holder's record before any other read. With no holder, it keeps the
 >    live-run index rule until slice 2b-2b.
@@ -2507,8 +2510,10 @@ constructed without one **refuses to run** rather than defaulting.
 > - N4. `stream_relay.no_org` logs one line for each call, with no rate limit.
 >   `wait_out_recovery` polls each 0.2 s for up to 15 s. So one request with no org can log
 >   about 75 lines.
-> - N11. A `/agent/run` run with no `start_detached` still runs when its only holder SET
->   fails, as on main. Scope item 5 holds only for a start through `start_detached`.
+> - N11. A run through `run_agent_stream` with no `start_detached` (today the Studio skill
+>   test) still runs when its only holder SET fails, as on main. The thread stays in
+>   `_LOCAL_RUNS`, so the run reads live in this process. Scope item 5 refuses only a start
+>   through `start_detached`.
 >
 > **Non-goals of slice 2b-2a.** No key moves, and the ratchet stays at 107. The control
 > channel stays `cc:control:<thread>`, and the wire field `_org` stays. The stale-holder rule
@@ -2538,12 +2543,15 @@ constructed without one **refuses to run** rather than defaulting.
 >    `tests/unit/test_redis_key_sites.py`.
 > 7. The holder EXPIRE goes out at most once a minute. Fence: `test_run_org_guard.py`
 >    (`test_the_holder_expire_goes_out_at_most_once_a_minute`).
-> 8. A failed holder SET on the executor re-claim keeps the run live. Fence:
->    `test_run_org_guard_design_g.py`
->    (`test_a_failed_holder_write_on_the_executor_re_claim_keeps_the_run_live`).
+> 8. A failed holder SET of a claim with no start keeps the run live. The refused start
+>    strands no local run, even with Redis down. Fences: `test_run_org_guard_design_g.py`
+>    (`test_a_failed_holder_write_on_the_executor_re_claim_keeps_the_run_live`,
+>    `test_a_holder_write_that_applies_then_fails_keeps_a_run_with_no_start_live`,
+>    `test_a_failed_holder_write_strands_no_local_run_when_redis_is_down`).
 > 9. Each production call of a gateway or `send_once` helper names `organization_id=`, and
->    no call passes `**kwargs`. Fence: `test_run_org_guard.py`
->    (`test_row1_each_helper_call_names_the_org`).
+>    no call passes `**kwargs`. The relay fence follows each module alias, a dotted call and
+>    a plain assignment. Fences: `test_run_org_guard.py`
+>    (`test_row1_each_helper_call_names_the_org`, `test_row1_each_production_call_names_the_org`).
 > 10. A holder fault answers `run_state_unavailable` at each door, never the direct stream.
 >     Fences: `test_run_org_guard.py`
 >     (`test_the_run_route_answers_run_state_unavailable_on_a_holder_fault`,
@@ -2646,8 +2654,9 @@ constructed without one **refuses to run** rather than defaulting.
 > - B9. Each fake of a run-key function asserts the org that it gets. The verifier of slice
 >   2b-2a counted 96 fakes that take `**kw`, 42 that take the keyword and never read it, and
 >   10 that read it. A wrong org then turns a test red, not only a missing org.
-> - B10. `tests/integration/test_stream_relay.py` uses `_ORG = "org-integration"`. That is
->   not a UUID, so `_validated_org` refuses it after the cutover. Give it a UUID.
+> - B10. `tests/integration/test_stream_relay.py` reads a Redis on `localhost:6379` only, so
+>   it skips on a shared box. Give it a private URL, as the real-Redis suites have, and run it
+>   for the cutover. Its `_ORG = "org-integration"` passes `_validated_org`.
 >
 > **Gates of slice 2b-2b.** HIGH, tenancy. No flag, no migration, no deploy write. The
 > release is the cutover.
