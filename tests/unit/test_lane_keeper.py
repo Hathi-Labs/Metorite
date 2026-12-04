@@ -1444,7 +1444,7 @@ def test_limit_1a_a_lane_that_leaves_the_list_leaves_the_file(keeper):
     _lanes(home, "lane-q")
     assert _limit_pass(mod, home, pairs, now=NOW + 1200) == []
     state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
-    assert state["_limits"] == {"lanes": {}, "kinds": {}}
+    assert state["_limits"] == {"lanes": {}, "kinds": {}, "mcp": {}}
 
 
 def test_limit_1a_a_damaged_limit_state_of_the_keeper_is_ignored(keeper):
@@ -1489,6 +1489,124 @@ def test_limit_1a_one_bad_tail_does_not_hide_the_other_lanes(keeper, monkeypatch
     got = _limit_pass(mod, home, [("lane-a", "s-a"), ("lane-b", "s-b")])
     assert got[0]["lanes"] == ["lane-b"]
     assert "limit lane-a: read failed (RuntimeError), so no change" in _log(home)
+
+
+# --- FLEET-3 (task 5083, D252): the kind signed_out ---------------------------
+# agent_coordination.md §3.12.20, the amendment of 2026-12-04.
+
+# The real record of an expired Claude login: Claude Code writes it as an API
+# error record of the last answer.
+LOGIN_EXPIRED = _api_error(
+    "Login expired · Please run /login", "authentication_failed", apiErrorStatus=401
+)
+MCP_GONE = 'MCP server "metorite" needs you to sign in again (run /mcp to re-authenticate)'
+
+
+def _mcp_result(text, error, at=NOW - 900):
+    return {**_tool_result(text, error), "timestamp": _ts(at)}
+
+
+def test_fleet_3_an_expired_login_writes_signed_out_claude(keeper):
+    """Acceptance 1. The last answer is the API error of an expired login."""
+    mod, home = keeper
+    _lanes(home, "lane-a")
+    _account(home, "alice@example.com")
+    _write(home, "s-a", [_prompt(), LOGIN_EXPIRED, *BOOKKEEPING], 60)
+    assert mod.limit_of(_tail(_prompt(), LOGIN_EXPIRED)) == mod.Limit("signed_out", NOW - 1200)
+    assert mod.limit_of(_tail(_prompt(), SIGNOUT_CLAUDE)).kind == "signed_out"
+    assert _limit_pass(mod, home, [("lane-a", "s-a")]) == [
+        {
+            "kind": "signed_out",
+            "since": mod._iso(NOW - 1200),
+            "resets_at": None,
+            "account_masked": "a***@example.com",
+            "lanes": ["lane-a"],
+            "sign_in": ["claude"],
+        }
+    ]
+    text = (home / "lanes" / "limit-state.json").read_text(encoding="utf-8")
+    assert "Login expired" not in text and "alice" not in text
+    # D2: the wake plan does not read the kind.
+    assert "signout" not in mod.LIMIT_KINDS and "signed_out" not in mod.LIMIT_KINDS.values()
+    # The LIMIT-1a rule: a later good answer clears it, a wake does not.
+    _write(home, "s-a", [_prompt(), LOGIN_EXPIRED, _prompt(mod.NOTE), NO_ANSWER], 60)
+    assert [x["kind"] for x in _limit_pass(mod, home, [("lane-a", "s-a")], NOW + 600)] == [
+        "signed_out"
+    ]
+    _write(home, "s-a", [_prompt(), LOGIN_EXPIRED, _prompt(), _answer(NOW + 700)], 60)
+    assert _limit_pass(mod, home, [("lane-a", "s-a")], NOW + 1200) == []
+
+
+def test_fleet_3_a_metorite_sign_out_stays_after_a_good_answer(keeper):
+    """Acceptance 2 and D3. A failed ``mcp__metorite__*`` result writes
+    sign-in metorite. The good answer after it in the same turn keeps it."""
+    mod, home = keeper
+    _lanes(home, "lane-m")
+    turn = [_prompt(), _tool_use(), _mcp_result(MCP_GONE, True), _said("The board is down."), *END]
+    _write(home, "s-m", turn, 60)
+    (item,) = _limit_pass(mod, home, [("lane-m", "s-m")])
+    assert item["kind"] == "signed_out" and item["sign_in"] == ["metorite"]
+    assert item["lanes"] == ["lane-m"] and item["resets_at"] is None
+    assert item["since"] == mod._iso(NOW - 900)
+    # A wake with no answer keeps it.
+    _write(home, "s-m", [*turn, _prompt(mod.NOTE), NO_ANSWER, *BOOKKEEPING], 60)
+    assert _limit_pass(mod, home, [("lane-m", "s-m")], NOW + 600) == [item]
+    # A good Metorite result later in the turn clears it.
+    good = [*turn[:-2], _tool_use(), _mcp_result("{}", False), _said(), *END]
+    _write(home, "s-m", good, 60)
+    assert _limit_pass(mod, home, [("lane-m", "s-m")], NOW + 1200) == []
+
+
+def test_fleet_3_only_a_good_metorite_result_clears_it(keeper):
+    mod, home = keeper
+    _lanes(home, "lane-m")
+    turn = [_prompt(), _tool_use(), _mcp_result(MCP_GONE, True), _said(), *END]
+    _write(home, "s-m", turn, 60)
+    assert _limit_pass(mod, home, [("lane-m", "s-m")])[0]["sign_in"] == ["metorite"]
+    # A new turn with no Metorite call proves nothing, so the item stays.
+    turn += [_prompt("Go on."), _said("On it."), *END]
+    _write(home, "s-m", turn, 60)
+    assert _limit_pass(mod, home, [("lane-m", "s-m")], NOW + 600)[0]["sign_in"] == ["metorite"]
+    # A good result of a Metorite tool clears it.
+    good = [_prompt("Go on."), _tool_use(), _mcp_result("ok", False), _said("Done."), *END]
+    _write(home, "s-m", [*turn, *good], 60)
+    assert _limit_pass(mod, home, [("lane-m", "s-m")], NOW + 900) == []
+
+
+def test_fleet_3_a_bash_result_that_quotes_the_text_is_no_sign_out(keeper):
+    mod, _ = keeper
+    turn = _tail(_prompt(), _tool_use("Bash"), _tool_result(MCP_GONE, True), _said(), *END)
+    assert mod.metorite_signout_of(turn) == ("unknown", None)
+    assert mod.metorite_signout_of("") == ("unknown", None)
+    assert mod.metorite_signout_of(_tail(_prompt(mod.NOTE), NO_ANSWER)) == ("unknown", None)
+    # Another error of a Metorite tool keeps the sign-out of the turn.
+    other = _tail(
+        _prompt(), _tool_use(), _tool_result(MCP_GONE, True), _tool_use(),
+        _tool_result("409 task_held", True), _said(),
+    )
+    assert mod.metorite_signout_of(other)[0] == "out"
+
+
+def test_fleet_3_both_sign_ins_share_one_item_last_in_the_list(keeper):
+    """D1. One signed_out item with both sign-ins, sorted, after the other
+    kinds. ``since`` stays while a sub-kind changes."""
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-m", "lane-u")
+    _write(home, "s-a", [_prompt(), LOGIN_EXPIRED], 60)
+    _write(home, "s-m", [_prompt(), _tool_use(), _mcp_result(MCP_GONE, True, NOW - 500), _said()], 60)
+    _write(home, "s-u", [_prompt(), _usage(NOW - 300, NOW + 3600)], 60)
+    pairs = [("lane-a", "s-a"), ("lane-m", "s-m"), ("lane-u", "s-u")]
+    got = _limit_pass(mod, home, pairs)
+    assert [x["kind"] for x in got] == ["subscription", "signed_out"]
+    signed = got[1]
+    assert signed["sign_in"] == ["claude", "metorite"]
+    assert signed["lanes"] == ["lane-a", "lane-m"] and signed["since"] == mod._iso(NOW - 1200)
+    assert "sign_in" not in got[0]
+    # The Claude login comes back: metorite stays, with the same since.
+    _write(home, "s-a", [_prompt(), LOGIN_EXPIRED, _prompt(), _answer(NOW + 100)], 60)
+    later = _limit_pass(mod, home, pairs, NOW + 600)[1]
+    assert later["sign_in"] == ["metorite"] and later["since"] == signed["since"]
+    assert later["lanes"] == ["lane-m"]
 
 
 # --- LANE-LIFE-1 (task 4629): the classifier and state.tsv ---------------------

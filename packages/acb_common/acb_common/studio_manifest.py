@@ -649,6 +649,9 @@ PRESET_REGIONS: dict[str, dict[str, tuple[str, int, bool]]] = {
 }
 REGION_NAMES: tuple[str, ...] = ("list", "main", "detail", "kpis", "charts", "worklist", "recent")
 MAX_REGION_VIEWS = 6
+#: STU-LY-2b. The most actions that the bulk bar of a table workspace offers.
+#: `manifest.ts` holds the same number.
+MAX_BULK_ACTIONS = 3
 
 
 class HeaderCount(_Strict):
@@ -695,6 +698,9 @@ class PageDef(_Strict):
         "app_home",
     ] | None = None
     regions: dict[str, list[str]] = Field(default_factory=dict, max_length=len(REGION_NAMES))
+    #: STU-LY-2b. The ids of the actions that the bulk bar of a table workspace runs once for each
+    #: selected record. `_check_bulk` holds the rules. With none, the page draws no bar.
+    bulk: list[str] = Field(default_factory=list, max_length=MAX_BULK_ACTIONS)
 
 #: The caps of the rail (STU-AF2a, D219). `lib/studio/manifest.ts` holds the same numbers, and
 #: `navCaps.test.ts` checks them against the `maxItems` of the schema file.
@@ -1529,6 +1535,7 @@ def _check_pages(m: Manifest, view_ids: set[str], out: list[ManifestError]) -> N
         # STU-AF7: a header sits on any page, a page with a preset too.
         if pg.header and pg.header.count and pg.header.count.object not in objects:
             _undeclared(f"{p}.header.count.object", "Object", pg.header.count.object, "`objects`", out)
+        _check_bulk(m, pg, p, out)
         if pg.layout or pg.regions:
             _check_layout_page(pg, p, view_ids, blocks, out)
             continue
@@ -1578,6 +1585,61 @@ def _check_layout_page(
     for name, (_block, _cap, required) in table.items():
         if required and not pg.regions.get(name):
             out.append(_err(f"{p}.regions.{name}", f"Layout `{pg.layout}` needs region `{name}`."))
+
+
+def _main_object(v: ViewDef, actions: Mapping[str, ActionDef]) -> str | None:
+    """STU-LY-2b. The object that the table *v* reads: its `object`, else `source.object`, else the
+    object of the action that `source.action` or `submit` names. ``viewObjectName`` of
+    ``pageModel.ts`` reads the same parts in the same order."""
+    named = v.object or (v.source.object if v.source else None)
+    if named:
+        return named
+    for ident in (v.source.action if v.source else None, v.submit):
+        a = actions.get(ident) if ident else None
+        ref = parse_uses(a.uses) if a else None
+        if ref is not None and ref.source == "object":
+            return ref.object
+    return None
+
+
+def _runs_in_bulk(a: ActionDef, obj: str) -> bool:
+    """STU-LY-2b. True for an action that one record id is enough to run: an update of *obj*
+    that sets its own fields, or the delete of *obj*. The body of one run is ``{id}``."""
+    ref = parse_uses(a.uses)
+    if ref is None or ref.source != "object" or ref.object != obj:
+        return False
+    if ref.op == "update":
+        return bool(a.set)
+    return ref.op == "delete" and not a.set
+
+
+def _check_bulk(m: Manifest, pg: PageDef, p: str, out: list[ManifestError]) -> None:
+    """STU-LY-2b. `bulk` sits on a table workspace. Each id is a declared action that runs on one
+    record of the object of the `main` table. The owner chose declared actions only (task 3356)."""
+    if not pg.bulk:
+        return
+    base = f"{p}.bulk"
+    if pg.layout != "table_workspace":
+        out.append(_err(base, "`bulk` needs the layout `table_workspace`. Remove it, or use that layout."))
+        return
+    _dupes(pg.bulk, base, "bulk action", out)
+    main = (pg.regions.get("main") or [None])[0]
+    view = next((v for v in m.views if v.id == main), None)
+    # The door runs the first action of an id, so the first one wins here too.
+    actions: dict[str, ActionDef] = {}
+    for a in m.actions:
+        actions.setdefault(a.id, a)
+    # A missing or unknown `main` view has its own refusal from `_check_layout_page`.
+    obj = _main_object(view, actions) if view else None
+    if view is not None and obj is None:
+        out.append(_err(base, "A bulk action needs a `main` table that names an object of this app."))
+    for i, name in enumerate(pg.bulk):
+        action = actions.get(name)
+        if action is None:
+            _undeclared(f"{base}[{i}]", "Action", name, "`actions`", out)
+        elif obj is not None and not _runs_in_bulk(action, obj):
+            out.append(_err(f"{base}[{i}]", "A bulk action updates the `main` object with a `set`, "
+                            "or deletes it. Pick another." + _got(name)))
 
 
 #: The views that read the rows of an object. Only these can give a count.

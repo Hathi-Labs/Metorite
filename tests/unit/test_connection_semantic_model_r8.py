@@ -193,7 +193,7 @@ def test_1_the_table_has_its_columns_force_rls_and_one_approved_index(db) -> Non
             "WHERE oid = 'connection_semantic_models'::regclass")).first()
         policy = c.execute(text(
             "SELECT qual, with_check FROM pg_policies "
-            "WHERE tablename = 'connection_semantic_models'")).first()
+            "WHERE policyname <> 'r8_owner_parity' AND tablename = 'connection_semantic_models'")).first()
         index = c.execute(text(
             "SELECT indexdef FROM pg_indexes "
             "WHERE indexname = 'connection_semantic_models_one_approved'")).scalar()

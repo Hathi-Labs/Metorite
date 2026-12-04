@@ -956,7 +956,7 @@ def test_the_studio_migration_is_found_by_content_and_replays(studio) -> None:
     assert _q(p, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                  "WHERE oid = to_regclass('crm_field_sections')") == [(True, True)]
     policy = _q(p, "SELECT qual IS NOT NULL, with_check IS NOT NULL FROM pg_policies "
-                   "WHERE tablename = 'crm_field_sections'")
+                   "WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_field_sections'")
     assert policy and all(row == (True, True) for row in policy)
     columns = {r[0]: r[1:] for r in _q(p, (
         "SELECT column_name, is_nullable, column_default FROM information_schema.columns "

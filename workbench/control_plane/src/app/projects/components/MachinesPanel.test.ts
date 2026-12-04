@@ -280,6 +280,36 @@ describe("the limit fields as untrusted data (LIMIT-1c)", () => {
   });
 });
 
+describe("a machine that needs a sign-in (FLEET-3)", () => {
+  const limitsOf = (value: unknown) => parseAgentMachines({ machines: [row("a", { limits: value })] })!.machines[0].limits;
+
+  it("shows the badge 'Needs a sign-in' and the account, with no reset time", () => {
+    const out = rowOf(body(ready([row("so", { host_label: "VJ PC", limits: [limit("signed_out", { sign_in: ["claude"] })] })])), "so");
+    expect(words(out)).toContain("Needs a sign-in");
+    expect(out).toContain('data-machine-limit="signed_out"');
+    expect(out).toContain('title="Needs a sign-in: Claude, account a***@example.com"');
+    expect(out).not.toContain("resets");
+    expect(out).toContain("bg-destructive/10 text-destructive");
+  });
+  it("keeps the three kinds in the server order, and the known sign-ins sorted", () => {
+    const got = limitsOf([limit("subscription"), limit("signed_out", { sign_in: ["metorite", "x", "claude"] }), limit("api_credits")]);
+    expect(got?.map((l) => l.kind)).toEqual(["api_credits", "signed_out", "subscription"]);
+    expect(got?.[1].sign_in).toEqual(["claude", "metorite"]);
+    expect(got?.[2]).not.toHaveProperty("sign_in");
+    expect(limitWords({ kind: "signed_out", resets_at: RESETS }, NOW)).toBe("Needs a sign-in");
+  });
+  it("joins the sign-ins of two records on one node", () => {
+    const records = parseAgentMachines({
+      machines: [
+        row("a", { host_label: "VJ PC", limits: [limit("signed_out", { sign_in: ["metorite"] })] }),
+        row("b", { host_label: "vj pc", limits: [limit("signed_out", { sign_in: ["claude"] })] }),
+      ],
+    })!.machines;
+    const [one] = limitsOfSessions(records, [{ person: "Ana@x.test", host: " vj pc " }]);
+    expect(one.sign_in).toEqual(["claude", "metorite"]);
+  });
+});
+
 describe("the limits of a machine node (LIMIT-1c)", () => {
   const records = (rows: unknown[]) => parseAgentMachines({ machines: rows })!.machines;
   const on = [{ person: "Ana@x.test", host: " vj pc " }];

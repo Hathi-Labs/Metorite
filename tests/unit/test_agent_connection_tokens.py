@@ -363,7 +363,7 @@ class TestTheCatalogIsPromoted:
                 for r in c.execute(text(
                     "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "
                     "       (SELECT count(*) FROM pg_policies p "
-                    "         WHERE p.tablename = c.relname) "
+                    "         WHERE policyname <> 'r8_owner_parity' AND p.tablename = c.relname) "
                     "  FROM pg_class c "
                     " WHERE c.relname IN ('agent_connection', 'agent_token', "
                     "                     'agent_client', 'apps')"))

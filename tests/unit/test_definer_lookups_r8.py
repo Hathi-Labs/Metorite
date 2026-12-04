@@ -57,6 +57,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 
 from tests.unit import _definer_lookups as dl
+from tests.unit._tenant_ladder import owner_parity
 from tests.unit.test_h3_rls_promotion_rehearsal import (
     _DB_GATE,
     _URL,
@@ -238,6 +239,11 @@ def catalog() -> Iterator[SimpleNamespace]:
         _make_app_role(admin, dedicated)
         _grant_execute(admin)
         seed = _seed(admin)
+        # R4 (AROH-1i): the seed above is the only unbound write. The tenant-bound
+        # definer functions (failure_tally, record_detached_purges) and the owner
+        # fences below read the owner as FORCE RLS binds it, as on Cloud SQL.
+        with admin.begin() as c:
+            owner_parity(c, drop=True)
         yield SimpleNamespace(
             admin=admin, admin_url=admin_url, database=dedicated, is_super=is_super,
             app_url=url.set(username=_APP, password=_APP_PW), seed=seed)
@@ -515,6 +521,8 @@ def cloudsql(catalog) -> Iterator[SimpleNamespace]:
     try:
         _make_app_role(admin, dedicated)
         seed = _seed(admin)
+        with admin.begin() as c:
+            owner_parity(c, drop=True)
         _emulate_cloud_sql_owner(admin, dedicated)
         with admin.begin() as c:
             c.execute(text(
