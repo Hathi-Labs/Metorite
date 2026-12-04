@@ -791,6 +791,59 @@ Publish, pause, close and rotate need the permission `admin:access:manage`. Othe
 
 **Verification.** Run `tests/unit/test_crm_forms.py`, `test_crm_forms_r8.py`, `test_public_door.py`, `test_public_door_r8.py`, `test_crm_ui_actions.py`, `test_tenant_coverage.py`, `test_db_engine_seam.py`, `test_flag_reload.py` and `test_studio_fields.py`. The R8 suite uses a second org and a forged token, and it must not skip. Then run `scripts/affected_tests.py --run`.
 
+#### S3 build notes (task 4937, 2026-12-04, after the Opus audit)
+
+These rules close the open points of slice S3. They win over the text above where they differ.
+
+**Scope of S3.** `GET /f/{token}`, `POST /f/{token}/submit`, the renderer, the member `/preview` route, and the lead `create` of the target registry. S3 adds no migration. Consent is S4. The script embed, resize and QR are S6. The deal is S7. The notice is S8. The trigger is S3b. UX-1 to UX-8 keep their own rows.
+
+**UX-1 boundary.** S3 takes only these from UX-1: the plain pages (FX-19, FX-20, FX-21, FX-63), the fallback owner, the kept answer of a broken mapping (FX-7, no banner), the 2000-letter cap (FX-36), the date as typed (FX-37) and the honeypot rule of FX-38. The idempotency key, the retry job, banners, `is_test` and new outcomes stay in UX-1.
+
+**Plain pages.**
+
+- Each failed page view gives one static HTML 404 with the same bytes: "This page is not available". It names no org and no form. S3 changes `gateway/public_door.py` for this. A failed submit keeps the flat JSON 404.
+- A token of an org off the flag, an org in Mirror mode and a deleted form get the same bytes.
+- A closed form, and a form past `closes_at`, show "This form is closed" with status 200. A paused form shows its own text with status 200. Their submit returns the flat 404. A handler returns it and never raises.
+
+**Publish rule.** Publish, resume and an edit of a live or paused form give 422 `required_unmapped` unless a required field maps to `first_name`, `last_name`, `email`, `phone` or `mobile`. A post with a phone only uses the phone as the lead name.
+
+**Dedupe.** Match the lower-case email first, then the phone key against `phone` and `mobile`. Search leads that are not converted, then contacts, newest first. The phone key is the last 10 digits (a recorded risk, FX-80).
+
+| Case | Result | Outcome |
+|---|---|---|
+| No match | One new lead and its first task | `created` |
+| A match | No new record. A note and a task on the match. No field of the match changes | `linked` |
+| The same answers from the same match within 10 minutes | The submission row only | `duplicate` |
+
+Two posts at the same time take `pg_advisory_xact_lock` on the org plus the email key, then the phone key, in that order.
+
+**Failed write.** S3 writes the lead inside a savepoint. On failure it writes a minimal lead (name, email, phone, all answers in `description`) with its task, outcome `needs_fix`. If that fails too, it stores the submission as `failed`, logs it and still answers with the thank-you. A failed submission insert answers 503.
+
+**Owner and first task.** The task is `type='task'`, `created_by` is the owner, and `due_at` is today at 00:00 UTC. Round robin skips members who are not active, and moves `rr_cursor` under a row lock for new leads only. With no active member of the rule, the owner is the member who made the form. If that member left too, the lead has no owner and no task. A match gives its task to its active owner first.
+
+**Lead write.** Use `insert_row` with `source='form'`, `compute_lead_name` and `custom_for_create(system=True)`. The lead takes the pipeline of the form and its first open status by position from `crm_lead_pipeline_stages`. A deleted or empty pipeline gives no pipeline and the default status.
+
+**Bot limits.**
+
+- `ft` is an HMAC of the door id and the issue time, from the gateway session secret with its own domain. The public default secret is refused. A missing or false value counts as a fast fill. After 24 hours the page asks for a reload.
+- The honeypot is `hp`, with an input name that no field key can take and autofill does not use. A hit answers 200 and writes nothing.
+- A fast fill answers 429 `{"error":"too_fast"}` with the text of Decision 2. The contact is `privacy_contact`. With none, the page leaves that part out.
+- The daily cap counts the stored submissions of one UTC day under the form lock. The limit for one minute is 60 stored posts for each form.
+
+**Values.** Refuse a NUL byte. Check email, number, date and select option. A phone has 7 to 15 digits. Keep at most 60 unknown keys of 2000 letters, on the submission only.
+
+**Origin and embed (FX-30 corrected).** A post from an embedded page carries the origin of the forms host. So `frame-ancestors` is the only control of the embedding site, and an empty list gives `frame-ancestors *`. The door still refuses a direct cross-site post. S3 builds no install check. S6 and UX-5 own it. Its value is for display only, because anyone with the public token can send it.
+
+**Page and preview.** The page has one script with a nonce, `default-src 'none'`, `connect-src 'self'`, `base-uri 'none'`, no product name, a `lang` and a viewport tag. Each value is escaped. An answer that is not 200 keeps what the visitor typed. A redirect inside a frame moves the top window and shows a plain link. `/preview` uses the same renderer with submit off, needs CRM access, and adds a CSP `sandbox` with no script. The route ledger ceiling rises by one.
+
+**Text for Mira (FX-62).** The CRM tools `get_record`, `search_crm` and `get_timeline` wrap the values of form records, notes and tasks with `tool_refusals.data()`. S3 adds the test. The flip waits for a check of the other read paths.
+
+**Flip order.** Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
+
+**Demo of S3.** On the local stack, a visitor fills the page of a published form, and the lead shows in the CRM with its owner and task.
+
+**Verification.** The S2 list, plus `tests/unit/test_crm_public_form.py` and `test_crm_public_form_r8.py` (both new, both in `tests/fences.json`), `test_default_deny_auth.py` and the CRM agent test of the markers. The R8 suites must not skip.
+
 **Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
 **Slice ladder (D211).** Each slice ships dark behind `CRM_FORMS_ORGS` (read in `routes/crm/flags.py`). Each slice has one task under task 4933. The slice tasks are in the table.
