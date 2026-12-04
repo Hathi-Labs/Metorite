@@ -633,7 +633,7 @@ def gateway(
 
 
 async def _cycle(
-    broker: sb.SandboxBroker, docker: _Recording, thread: str,
+    broker: sb.SandboxBroker, docker: _Recording, thread: str, command_text: str = TOOL_COMMAND,
 ) -> tuple[sb.ExecResult, bool, int, dict[str, bytes], bool]:
     """acquire -> exec -> read the quota -> release -> end of the run.
 
@@ -650,7 +650,7 @@ async def _cycle(
 
         docker.on_stream = command
         ran = await broker.exec(
-            handle, TOOL_COMMAND, 10, env_file={"METORITE_API_TOKEN": TOOL_TOKEN},
+            handle, command_text, 10, env_file={"METORITE_API_TOKEN": TOOL_TOKEN},
         )
         docker.on_stream = None
         async with broker.host_files(handle):
@@ -841,9 +841,10 @@ async def test_an_org_off_the_servers_tools_scope_is_refused(
     tools_env: dict[str, Any],
 ) -> None:
     """BH-3b criterion 4. The broker unit's settings decide. The tools scope
-    off, a kill switch for the org, and the local backend refuse before any
-    Docker call. Mutation: drop ``_check_tools_org`` or the remote-only
-    check -> red."""
+    off, a kill switch for the org, and the local backend refuse an acquire
+    before any Docker call. Mutation: drop the remote-only check -> red. The
+    scope check of a later command and grant is
+    ``test_a_lease_whose_org_lost_the_tools_scope_is_refused``."""
     import uuid
 
     s = tools_env["settings"]
@@ -924,15 +925,189 @@ async def test_an_idle_lease_ends_after_the_lifetime(
         _seed_tool_data(sb.read_tool_binding())
         await gateway.acquire_tool()  # never released
     assert (ORG, thread) in tools_served.broker._tool_builds
-    now[0] += float(tools_env["settings"].sandbox_max_lifetime_seconds) + 1
+    from acb_skills import sandbox_meter
+    from orchestrator.sandbox_broker_server import LEASE_IDLE_S, lease_idle_seconds
+
+    assert LEASE_IDLE_S == sandbox_meter.SANDBOX_MAX_BUDGET_S + sandbox_meter.SANDBOX_RECORD_SLACK_S
+    idle = lease_idle_seconds(tools_env["settings"])
+    assert idle == min(LEASE_IDLE_S, tools_env["settings"].sandbox_max_lifetime_seconds)
+    now[0] += idle - 1
     await client.status(tools_served.path)
-    assert len(tools_served._leases) == 1, "status reads, and ends no lease"
-    # Any tools verb sweeps the leases, a refused one too.
-    reply = await _raw(tools_served.path, _frame(
-        {"verb": "tool_release", "org": ORG, "lease": "unknown"}))
-    assert reply["error"] == "refused"
+    assert len(tools_served._leases) == 1, "a lease inside the idle limit stays"
+    now[0] += 2
+    await client.status(tools_served.path)  # status sweeps the leases too
     assert tools_served._leases == {}
     await until(
         lambda: (ORG, thread) not in tools_served.broker._tool_builds,
         "the expired lease must free its thread",
     )
+
+
+
+# ── BH-3b fix round 1 ───────────────────────────────────────────────────────
+
+TWO_LINES = "printf 'a\tb\\n'\ncat <<'X'\nline two\nX"
+
+
+async def test_a_command_with_a_newline_and_a_tab_runs_as_in_process(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+    tools_env: dict[str, Any],
+) -> None:
+    """Fix round 1, P1. A heredoc or a two-line script runs in process, so
+    it runs through the socket too, and reaches ``docker exec`` unchanged.
+    Mutation: check the command with ``isprintable()`` again -> red."""
+    import dataclasses
+    import uuid
+
+    assert "\n" in TWO_LINES and "\t" in TWO_LINES
+    thread = str(uuid.uuid4())
+    local_docker = _Recording()
+    local = sb.SandboxBroker(docker=local_docker)  # type: ignore[arg-type]
+    settings = tools_env["settings"]
+    path, settings.sandbox_broker_socket = settings.sandbox_broker_socket, ""
+    want = await _cycle(local, local_docker, thread, TWO_LINES)
+    await local.settle()
+    settings.sandbox_broker_socket = path
+    got = await _cycle(gateway, tools_docker, thread, TWO_LINES)
+    await tools_served.broker.settle()
+    assert dataclasses.replace(got[0], duration_s=0.0) == dataclasses.replace(
+        want[0], duration_s=0.0)
+    (call,) = tools_docker.command_execs()
+    assert call[-1] == TWO_LINES
+    assert local_docker.command_execs()[0][-1] == TWO_LINES
+
+
+async def test_the_end_of_the_run_releases_a_lease_that_the_gateway_lost(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+) -> None:
+    """Fix round 1, P2 (a). A gateway that cancels after the server wrote its
+    reply holds no handle. The end of the run releases the lease, and the
+    idle container goes. Mutation: drop the release in the ``end_run`` verb -> red."""
+    import uuid
+
+    thread = str(uuid.uuid4())
+    with bound_run(ORG, thread=thread):
+        _seed_tool_data(sb.read_tool_binding())
+        await gateway.acquire_tool()  # lost: never released
+        assert len(tools_served._leases) == 1
+        assert await gateway.end_run() is True
+    await tools_served.broker.settle()
+    assert tools_served._leases == {}
+    assert (ORG, thread) not in tools_served.broker._tool_builds
+    assert tools_served.broker._live == {} and tools_docker.removals() == ["cid-1"]
+
+
+async def test_a_new_boot_of_the_gateway_releases_the_leases_of_the_old_one(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix round 1, P2 (b). Each lease carries the boot id of its gateway.
+    The gateway's start sends ``hello``, and the server releases each lease
+    of another boot id. The same boot id releases nothing. Mutation: keep
+    the leases on ``hello`` -> red."""
+    import uuid
+
+    thread = str(uuid.uuid4())
+    with bound_run(ORG, thread=thread):
+        _seed_tool_data(sb.read_tool_binding())
+        await gateway.acquire_tool()
+    (entry,) = tools_served._leases.values()
+    assert entry.boot == client.BOOT_ID
+    assert await client.hello(tools_served.path) == 0, "the same boot keeps its lease"
+    assert len(tools_served._leases) == 1
+    monkeypatch.setattr(client, "BOOT_ID", uuid.uuid4().hex)
+    seen: list[str] = []
+    real = client.hello
+
+    async def spy(path: str) -> int:
+        seen.append(path)
+        return await real(path)
+
+    monkeypatch.setattr(client, "hello", spy)
+    sb.start_sandbox_broker()  # the gateway's lifespan in client mode
+    assert sb._HELLO is not None and await sb._HELLO == 1
+    assert seen == [tools_served.path]
+    assert tools_served._leases == {}
+    assert (ORG, thread) not in tools_served.broker._tool_builds
+    reply = await _raw(tools_served.path, _frame({"verb": "hello", "boot": "not-hex"}))
+    assert reply["error"] == "refused"
+
+
+async def test_a_refused_command_reads_none_of_its_stream(
+    tools_served: BrokerServer, tools_docker: _Recording, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix round 1, P2. The lease and the org are checked before the copy-in
+    stream, so a refused request costs no read of its archive. The client
+    reads the reply while it sends, and stops at it. Mutation: read the
+    stream first again -> red."""
+    import io
+
+    from orchestrator import sandbox_broker_server as server_module
+
+    reads: list[int] = []
+    real = server_module.read_stream
+
+    async def counted(*a: Any, **k: Any) -> int:
+        reads.append(1)
+        return await real(*a, **k)
+
+    monkeypatch.setattr(server_module, "read_stream", counted)
+    before = list(tools_docker.calls)
+    total = 64 * client.CHUNK_MAX_BYTES
+    request = {"verb": "tool_exec", "org": ORG, "lease": "unknown", "command": "id",
+               "timeout_s": 5, "env": None}
+    async with asyncio.timeout(30):
+        with pytest.raises(sb.SandboxRefused, match="not known"):
+            await client.call_exec(
+                tools_served.path, request, source=io.BytesIO(b"\0" * total),
+                sink=io.BytesIO(), sink_cap=total, wait_s=30,
+            )
+    assert reads == [] and tools_docker.calls == before
+    assert tools_served.dropped < total // 2, "the client must stop at the reply"
+
+
+async def test_a_lease_whose_org_lost_the_tools_scope_is_refused(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+    tools_env: dict[str, Any],
+) -> None:
+    """Fix round 1, verifier item 7. The server's own settings decide on each
+    command and each grant, not only on the acquire. Mutation: make
+    ``_check_tools_org`` a no-op -> red."""
+    import uuid
+
+    with bound_run(ORG, thread=str(uuid.uuid4())):
+        _seed_tool_data(sb.read_tool_binding())
+        handle = await gateway.acquire_tool()
+        before = list(tools_docker.calls)
+        tools_env["settings"].user_tool_disabled_orgs = ORG  # the server's kill switch
+        with pytest.raises(sb.SandboxRefused, match="tools target is off"):
+            await gateway.exec(handle, TOOL_COMMAND, 10)
+        with pytest.raises(sb.SandboxRefused, match="tools target is off"):
+            await gateway.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+        assert tools_docker.calls == before
+        tools_env["settings"].user_tool_disabled_orgs = ""
+        await gateway.release_tool(handle)
+
+
+async def test_a_timeout_that_is_not_finite_is_refused(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+) -> None:
+    """Fix round 1 nit. ``Infinity`` parses as JSON. It is refused, never a
+    ``failed`` from an overflow."""
+    import json
+    import uuid
+
+    with bound_run(ORG, thread=str(uuid.uuid4())):
+        _seed_tool_data(sb.read_tool_binding())
+        handle = await gateway.acquire_tool()
+    before = list(tools_docker.calls)
+    for value in ("Infinity", "NaN"):
+        body = (
+            f'{{"verb":"tool_exec","org":"{ORG}","lease":{json.dumps(handle.lease)},'
+            f'"command":"id","env":null,"timeout_s":{value}}}'
+        ).encode()
+        reply = await _raw(tools_served.path, struct.pack(">I", len(body)) + body
+                           + struct.pack(">I", 0))
+        assert reply["error"] == "refused", value
+    assert tools_docker.calls == before
+    await gateway.release_tool(handle)

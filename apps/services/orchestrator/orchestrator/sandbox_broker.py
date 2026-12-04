@@ -6183,6 +6183,8 @@ class SandboxBroker:
 # ── The module seam ──────────────────────────────────────────────────────────
 
 _BROKER: SandboxBroker | None = None
+#: BH-3b: the ``hello`` task of :func:`start_sandbox_broker` in client mode.
+_HELLO: asyncio.Task[int] | None = None
 
 
 def get_broker() -> SandboxBroker:
@@ -6322,10 +6324,17 @@ def start_sandbox_broker() -> None:
 
     BH-3a: in client mode the broker unit owns the containers and the sweep.
     A sweep here would remove the containers of the broker unit, so this
-    process does not sweep.
+    process does not sweep. BH-3b: it sends ``hello`` with its boot id.
     """
-    if broker_socket_path():
+    path = broker_socket_path()
+    if path:
         _log.info("sandbox_broker.startup_skipped_client_mode")
+        # BH-3b fix round 1: tell the broker unit that this process started,
+        # so it releases each lease that the last process held.
+        from orchestrator import sandbox_broker_client
+
+        global _HELLO
+        _HELLO = asyncio.get_running_loop().create_task(sandbox_broker_client.hello(path))
         return
     get_broker().start()
 

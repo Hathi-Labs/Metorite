@@ -32,9 +32,10 @@ starts no process of its own (fence ``tests/unit/test_sandbox_broker_seam.py``).
    copies travel in the frame.
 6. A lease id is 32 random bytes, and it is bound to the org that acquired
    it. A request with an unknown id, or with the id of another org, is
-   refused before any Docker call. A lease that no request used for
-   ``sandbox_max_lifetime_seconds`` ends, so a gateway that died frees its
-   thread.
+   refused before any Docker call. Three rules end a lease that the gateway
+   lost. ``end_run`` releases each lease of its (org, thread). The verb
+   ``hello`` (the gateway's start) releases each lease of another boot id.
+   A lease that no request used for :func:`lease_idle_seconds` ends.
 7. When the client closes the connection during an acquire, a command or a
    grant, it cancels that work, and the broker cleans up as it does for a
    cancel in process. Each other verb runs to its end.
@@ -54,6 +55,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import math
 import os
 import re
 import secrets
@@ -96,6 +98,7 @@ from orchestrator.sandbox_broker_client import (
     VERB_COMPUTE_RUN,
     VERB_END_RUN,
     VERB_GRANT_EGRESS,
+    VERB_HELLO,
     VERB_KEYS,
     VERB_REVOKE_EGRESS,
     VERB_STATUS,
@@ -133,9 +136,19 @@ _REMOTE_ONLY = (
 CONNECTION_MARGIN = 8
 #: The longest wait for the copy-in stream of a command.
 _STREAM_WAIT_S = 120.0
+#: The longest discard of a refused stream.
+_DROP_WAIT_S = 10.0
 _MIB = 1024 * 1024
 #: The longest command, reason, run id and approver of a tools request.
+#: The longest command. The in-process broker has no limit of its own, and
+#: the longest caller (the session ``run_command``) sends 20 000 characters.
 _COMMAND_MAX = 100_000
+#: The longest idle time of a lease (BH-3b fix round 1): the longest lease
+#: that the SBX-7b meter admits (``sandbox_meter.SANDBOX_MAX_BUDGET_S``) plus
+#: its record slack. A build waits for a held card with no request, so the
+#: limit is not shorter.
+LEASE_IDLE_S = 3600 + 60
+_BOOT = re.compile(r"^[0-9a-f]{32}$")
 _REASON_MAX = 2000
 _RUN_MAX = 512
 _APPROVER_MAX = 320
@@ -201,9 +214,37 @@ def _text(value: object, limit: int, *, what: str, empty: bool = False) -> str:
 
 
 def _seconds(value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if (
+        isinstance(value, bool) or not isinstance(value, int | float)
+        or not math.isfinite(value)
+    ):
         raise SandboxRefused("The timeout of a command is not a number.")
     return float(value)
+
+
+def _command(value: object) -> str:
+    """The command of ``tool_exec``. A newline and a tab pass, as in process.
+
+    Only the type, the length and a NUL byte are refused here. The broker
+    refuses an empty command itself."""
+    if not isinstance(value, str) or len(value) > _COMMAND_MAX or "\x00" in value:
+        raise SandboxRefused("The command of this request is not valid.")
+    return value
+
+
+def _boot(value: object) -> str:
+    if not isinstance(value, str) or not _BOOT.fullmatch(value):
+        raise SandboxRefused("The boot id of this request is not valid.")
+    return value
+
+
+def lease_idle_seconds(settings: Any) -> float:
+    """:data:`LEASE_IDLE_S`, and never more than ``sandbox_max_lifetime_seconds``."""
+    try:
+        lifetime = float(getattr(settings, "sandbox_max_lifetime_seconds", 7200))
+    except (TypeError, ValueError):
+        lifetime = 7200.0
+    return min(float(LEASE_IDLE_S), lifetime)
 
 
 def _env(value: object) -> dict[str, str] | None:
@@ -232,6 +273,8 @@ class _Lease:
     org: str
     handle: SandboxHandle
     seen: float
+    #: The boot id of the gateway process that took the lease.
+    boot: str = ""
     busy: int = 0
 
 
@@ -266,6 +309,8 @@ class BrokerServer:
         self._runs: set[asyncio.Task[Any]] = set()
         #: BH-3b: each lease id of a ``tools`` handle, with its org.
         self._leases: dict[str, _Lease] = {}
+        #: The bytes that the last refused command still sent (a test reads it).
+        self.dropped = 0
         #: BH-3b review P3: the connections that run at once.
         self._gate = asyncio.Semaphore(connection_limit(get_settings()))
 
@@ -338,6 +383,7 @@ class BrokerServer:
         except (asyncio.IncompleteReadError, TimeoutError, OSError):
             return
         if verb == VERB_STATUS:
+            self._expire_leases()
             await _reply(writer, {"ok": True, "result": self._status()})
         elif verb == VERB_COMPUTE_RUN:
             await self._compute(request, reader, writer)
@@ -393,21 +439,24 @@ class BrokerServer:
 
     # ── BH-3b: the tools verbs ──────────────────────────────────────────────
 
-    def _lifetime(self) -> float:
-        try:
-            return float(getattr(get_settings(), "sandbox_max_lifetime_seconds", 7200))
-        except (TypeError, ValueError):
-            return 7200.0
-
     def _expire_leases(self) -> None:
         """End each idle lease that no request used for the lifetime of a container."""
-        now, lifetime = self.broker._clock(), self._lifetime()
+        now, lifetime = self.broker._clock(), lease_idle_seconds(get_settings())
         for lease_id, entry in list(self._leases.items()):
             if entry.busy or now - entry.seen <= lifetime:
                 continue
             self._leases.pop(lease_id, None)
             _log.info("sandbox_broker_server.lease_expired", org=entry.org)
             self.broker._spawn_background(self.broker.release_tool(entry.handle))
+
+    async def _release_where(self, keep: Any, why: str) -> int:
+        """Release each lease for which *keep* is False. Returns the count."""
+        gone = [(i, e) for i, e in list(self._leases.items()) if not keep(e)]
+        for lease_id, entry in gone:
+            self._leases.pop(lease_id, None)
+            _log.info("sandbox_broker_server.lease_released", org=entry.org, why=why)
+            await self.broker.release_tool(entry.handle)
+        return len(gone)
 
     def _resolve(self, request: dict[str, Any]) -> _Lease:
         """The lease of *request*. Raises :class:`SandboxRefused` for an
@@ -432,7 +481,8 @@ class BrokerServer:
             _log.info("sandbox_broker_server.org_refused", org=org)
             raise SandboxRefused(_TOOLS_OFF)
 
-    def _binding(self, request: dict[str, Any]) -> RunBinding:
+    @staticmethod
+    def _binding(request: dict[str, Any]) -> RunBinding:
         return tool_binding_for(*(request[key] for key in (
             "org", "agent", "thread", "instance", "workspace", "member",
         )))
@@ -465,8 +515,22 @@ class BrokerServer:
                 await _reply(writer, {"ok": True, "result": revoked})
             elif verb == VERB_END_RUN:
                 binding = self._binding(request)
+                # A lease that the gateway lost (a cancel after the reply)
+                # still holds the container. The run's end releases it first,
+                # so end_run_for can remove the idle container.
+                released = await self._release_where(
+                    lambda e: not (
+                        e.org == binding.org and e.handle.binding.thread == binding.thread
+                    ),
+                    "end_run",
+                )
                 ended = await self.broker.end_run_for(binding.workspace, binding.thread)
-                await _reply(writer, {"ok": True, "result": ended})
+                await _reply(writer, {"ok": True, "result": ended or bool(released)})
+            elif verb == VERB_HELLO:
+                boot = _boot(request["boot"])
+                # The gateway started again: no lease of an older boot has a holder.
+                released = await self._release_where(lambda e: e.boot == boot, "new_boot")
+                await _reply(writer, {"ok": True, "result": released})
         except SandboxRefused as exc:
             _log.info("sandbox_broker_server.request_refused", verb=verb, reason=str(exc)[:200])
             await _reply_error(writer, KIND_REFUSED, str(exc))
@@ -478,6 +542,7 @@ class BrokerServer:
         writer: asyncio.StreamWriter,
     ) -> None:
         binding = self._binding(request)
+        boot = _boot(request["boot"])
         self._check_tools_org(binding.org)
         if self.broker._backend() != BACKEND_REMOTE:
             raise SandboxRefused(_REMOTE_ONLY)
@@ -494,7 +559,9 @@ class BrokerServer:
             await self.broker.release_tool(handle)
             return
         lease_id = secrets.token_urlsafe(32)
-        self._leases[lease_id] = _Lease(org=binding.org, handle=handle, seen=self.broker._clock())
+        self._leases[lease_id] = _Lease(
+            org=binding.org, handle=handle, seen=self.broker._clock(), boot=boot,
+        )
         await _reply(writer, {"ok": True, "result": {
             "lease": lease_id, "name": handle.name, "remote": handle.remote,
         }})
@@ -527,6 +594,24 @@ class BrokerServer:
             return
         await _reply(writer, {"ok": True, "result": grant_to_wire(run.result())})
 
+    async def _drop_rest(self, reader: asyncio.StreamReader) -> int:
+        """Discard what the client still sends after a refusal. Returns the bytes.
+
+        A close with unread input resets the socket, and the client then loses
+        the reply. The client stops at the reply, so only the bytes in flight
+        come here. It stops at the push cap, or after :data:`_DROP_WAIT_S`.
+        """
+        dropped = 0
+        with contextlib.suppress(Exception):
+            cap = self._push_cap()
+            async with asyncio.timeout(_DROP_WAIT_S):
+                while chunk := await reader.read(2**16):
+                    dropped += len(chunk)
+                    if dropped > cap:
+                        break
+        self.dropped = dropped
+        return dropped
+
     def _push_cap(self) -> int:
         """The largest copy-in stream: as the copy-out limit of ``_pull``."""
         return 2 * self.broker._remote_size_mb() * _MIB + 16 * _MIB
@@ -537,23 +622,28 @@ class BrokerServer:
     ) -> None:
         with self.broker._spool() as source, self.broker._spool() as sink:
             try:
+                # Each check comes BEFORE the stream, so a refused request
+                # costs no read of its archive. The client ignores the error
+                # of its write, and reads this reply.
+                entry = self._resolve(request)
+                self._check_tools_org(entry.org)
+                command = _command(request["command"])
+                seconds = _seconds(request["timeout_s"])
+                env = _env(request["env"])
                 await asyncio.wait_for(
                     read_stream(reader, source, cap=self._push_cap()), _STREAM_WAIT_S,
                 )
-                entry = self._resolve(request)
-                self._check_tools_org(entry.org)
-                command = _text(request["command"], _COMMAND_MAX, what="command", empty=True)
-                seconds = _seconds(request["timeout_s"])
-                env = _env(request["env"])
             except (FrameError, SandboxRefused) as exc:
                 _log.info(
                     "sandbox_broker_server.request_refused", verb=VERB_TOOL_EXEC,
                     reason=str(exc)[:200],
                 )
                 await _reply_error(writer, KIND_REFUSED, str(exc))
+                await self._drop_rest(reader)
                 return
             except SandboxError as exc:
                 await _reply_error(writer, kind_of(exc), str(exc))
+                await self._drop_rest(reader)
                 return
             except (asyncio.IncompleteReadError, TimeoutError, OSError):
                 return

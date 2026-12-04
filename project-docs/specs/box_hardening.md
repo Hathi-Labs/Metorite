@@ -2169,8 +2169,19 @@ were read in the code on 2026-12-04.
   runs on `docker-remote` only, so the server mounts no host dir.
 - A lease id is 32 random bytes, bound to the org that acquired it. The
   server gives one refusal for an unknown id and for the id of another org,
-  and logs `sandbox_broker_server.lease_refused` with the reason. A lease
-  that no request used for `sandbox_max_lifetime_seconds` ends.
+  and logs `sandbox_broker_server.lease_refused` with the reason.
+- Three rules end a lease that the gateway lost. The `end_run` verb first
+  releases each lease of its (org, thread). Each lease carries the boot id
+  of its gateway process. At its start the gateway sends `hello` with a new
+  boot id, and the server releases each lease of another boot id. A lease
+  that no request used for 3660 s ends. That is the longest lease of the
+  SBX-7b meter plus its slack, and never more than
+  `sandbox_max_lifetime_seconds`. The rule of one boot id assumes one
+  gateway process for each broker unit.
+- The server checks the lease, the org scope, the command, the timeout and
+  the env before it reads the copy-in stream. A command keeps its newlines
+  and tabs, as in process. Only a NUL byte and a length over 100 000 are
+  refused.
 - A byte stream follows the `tool_exec` frame. It holds the copy-in archive,
   which the gateway builds from its own host dir. When the reply says
   `"copy": "pulled"`, a second stream follows with the copy-out archive, and

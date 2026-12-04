@@ -48,6 +48,7 @@ import json
 import struct
 import tarfile
 import time
+import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, BinaryIO
 
@@ -101,13 +102,18 @@ VERB_TOOL_RELEASE = "tool_release"
 VERB_GRANT_EGRESS = "grant_egress"
 VERB_REVOKE_EGRESS = "revoke_egress"
 VERB_END_RUN = "end_run"
+#: BH-3b fix round 1: the gateway's start. It names the boot id, and the
+#: server releases each lease of another boot id.
+VERB_HELLO = "hello"
+#: The boot id of this process, made once at import. Each lease carries it.
+BOOT_ID = uuid.uuid4().hex
 #: The six keys of the run binding (``sandbox_broker.run_keys``).
 RUN_KEYS = frozenset({"org", "agent", "thread", "instance", "workspace", "member"})
 #: The keys of each verb. The server refuses a frame with another key.
 VERB_KEYS: dict[str, frozenset[str]] = {
     VERB_STATUS: frozenset({"verb"}),
     VERB_COMPUTE_RUN: frozenset({"verb", "org", "member", "thread", "files", "timeout_s"}),
-    VERB_TOOL_ACQUIRE: frozenset({"verb"}) | RUN_KEYS,
+    VERB_TOOL_ACQUIRE: frozenset({"verb", "boot"}) | RUN_KEYS,
     VERB_TOOL_EXEC: frozenset({"verb", "org", "lease", "command", "timeout_s", "env"}),
     VERB_TOOL_RELEASE: frozenset({"verb", "org", "lease"}),
     VERB_GRANT_EGRESS: frozenset(
@@ -115,6 +121,7 @@ VERB_KEYS: dict[str, frozenset[str]] = {
     ),
     VERB_REVOKE_EGRESS: frozenset({"verb", "org", "lease"}),
     VERB_END_RUN: frozenset({"verb"}) | RUN_KEYS,
+    VERB_HELLO: frozenset({"verb", "boot"}),
 }
 
 KIND_REFUSED = "refused"
@@ -397,13 +404,17 @@ async def call_exec(
     try:
         async with asyncio.timeout(wait_s):
             reader, writer = await asyncio.open_unix_connection(path, limit=2**16)
-            with contextlib.suppress(OSError):
-                # A server that refused the frame answers and closes before it
-                # reads the stream. Its reply still waits in the socket.
-                writer.write(frame)
-                await writer.drain()
-                await write_stream(writer, source)
-            reply = await read_frame(reader, cap=REPLY_MAX_BYTES)
+            # The reply is read WHILE the stream goes out. A server that
+            # refuses the request answers before it reads the stream, and
+            # this side then stops sending at once.
+            send = asyncio.create_task(_send_exec(writer, frame, source))
+            try:
+                reply = await read_frame(reader, cap=REPLY_MAX_BYTES)
+            finally:
+                if not send.done():
+                    send.cancel()
+                with contextlib.suppress(asyncio.CancelledError, OSError):
+                    await send
             if reply.get("ok") is not True:
                 raise error_for(reply.get("error"), reply.get("message"))
             result = reply.get("result")
@@ -426,6 +437,15 @@ async def call_exec(
             writer.close()
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
+
+
+async def _send_exec(writer: asyncio.StreamWriter, frame: bytes, source: BinaryIO) -> None:
+    """The frame of a ``tool_exec`` and its copy-in stream. A write error
+    ends the send, and the reader of the reply decides."""
+    with contextlib.suppress(OSError):
+        writer.write(frame)
+        await writer.drain()
+        await write_stream(writer, source)
 
 
 def _text(raw: dict[str, Any], key: str) -> str:
@@ -517,7 +537,8 @@ async def lease_tool(broker: SandboxBroker) -> SandboxHandle:
     # end of the run deletes the dir and ends the run in the broker unit.
     broker._note_run_data(binding)
     broker._proxy_runs.add((binding.workspace, binding.thread))
-    result = await call(path, {"verb": VERB_TOOL_ACQUIRE, **keys}, wait_s=_START_WAIT_S)
+    request = {"verb": VERB_TOOL_ACQUIRE, "boot": BOOT_ID, **keys}
+    result = await call(path, request, wait_s=_START_WAIT_S)
     try:
         if not isinstance(result, dict):
             raise FrameError("The result is not an object.")
@@ -693,3 +714,17 @@ async def end_run(broker: SandboxBroker) -> bool:
         _log.warning("sandbox_broker_client.end_run_failed", error=str(exc)[:300])
         return False
     return result is True
+
+
+async def hello(path: str) -> int:
+    """The ``hello`` verb at the start of the gateway (BH-3b fix round 1).
+
+    The broker unit releases each lease of an older boot id, because no
+    process holds it now. Gives back the count. Never raises.
+    """
+    try:
+        result = await call(path, {"verb": VERB_HELLO, "boot": BOOT_ID}, wait_s=_STATUS_WAIT_S)
+    except Exception as exc:  # the start of the gateway must never fail
+        _log.warning("sandbox_broker_client.hello_failed", error=str(exc)[:300])
+        return 0
+    return result if isinstance(result, int) and not isinstance(result, bool) else 0
