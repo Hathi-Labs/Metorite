@@ -1637,7 +1637,20 @@ function routeCards(graph: Graph, u: number): void {
    * lane. A branch runs level to its target when that is clear. Else
    * `branchRoute` finds its way from the trunk, in a row, a ring or a loop.
    */
+  /** The trunks read no other line, so the same ends give the same routes again. */
+  const trunkMemo = new Map<string, Array<{ route: NonNullable<GraphEdge["route"]>; runs: Run[] }>>();
   const routeFans = (runs: Run[]) => {
+    const members = lines.filter((l) => l.fan);
+    const memoKey = members.map((l) => `${l.fan}:${l.start.x},${l.start.y},${l.end.x},${l.end.y},${l.to},${l.joined}`).join(";");
+    const done = trunkMemo.get(memoKey);
+    if (done) {
+      members.forEach((l, i) => {
+        l.edge.route = done[i].route;
+        l.dot = done[i].route.dot;
+        runs.push(...done[i].runs);
+      });
+      return;
+    }
     const fans = new Map<string, Line[]>();
     for (const l of lines) {
       if (!l.fan) continue;
@@ -1738,6 +1751,10 @@ function routeCards(graph: Graph, u: number): void {
         runs.push(...routeRuns(points, key));
       }
     }
+    trunkMemo.set(
+      memoKey,
+      members.map((l) => ({ route: l.edge.route!, runs: routeRuns(l.edge.route!.points, l.fan) })),
+    );
   };
   let wasLooped = new Set<Line>();
   const routeAll = (ordered: readonly Line[]): { faults: number; bad: Line[] } => {

@@ -751,22 +751,49 @@ export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
   );
   const nx = xs.length;
   const ny = ys.length;
-  const crossed = (ax: number, ay: number, bx: number, by: number, k: Box) =>
-    Math.max(ax, bx) > k.x + EPS && Math.min(ax, bx) < k.x + k.w - EPS && Math.max(ay, by) > k.y + EPS && Math.min(ay, by) < k.y + k.h - EPS;
-  const stepCost = (ax: number, ay: number, bx: number, by: number) => {
-    let cost = Math.abs(bx - ax) + Math.abs(by - ay);
-    for (const k of boxes) if (crossed(ax, ay, bx, by, k)) cost += 1e7;
-    for (const k of margins) if (crossed(ax, ay, bx, by, k)) cost += 2e4;
-    const flat = ay === by;
-    const at = flat ? ay : ax;
-    const lo = flat ? Math.min(ax, bx) : Math.min(ay, by);
-    const hi = flat ? Math.max(ax, bx) : Math.max(ay, by);
+  // The cost of each step of the grid, set once: the search reads a step many times.
+  const alongX = new Float64Array(nx * ny);
+  const alongY = new Float64Array(nx * ny);
+  const price = (flat: boolean) => {
+    const out = flat ? alongX : alongY;
+    const along = flat ? xs : ys;
+    const across = flat ? ys : xs;
+    const put = (i: number, j: number, v: number) => {
+      out[flat ? j * nx + i : i * nx + j] += v;
+    };
+    for (let j = 0; j < across.length; j++) for (let i = 0; i + 1 < along.length; i++) put(i, j, along[i + 1] - along[i]);
+    const block = (list: readonly Box[], v: number) => {
+      for (const k of list) {
+        const a0 = flat ? k.x : k.y;
+        const a1 = a0 + (flat ? k.w : k.h);
+        const c0 = flat ? k.y : k.x;
+        const c1 = c0 + (flat ? k.h : k.w);
+        for (let j = 0; j < across.length && across[j] < c1 - EPS; j++) {
+          if (across[j] <= c0 + EPS) continue;
+          for (let i = 0; i + 1 < along.length && along[i] < a1 - EPS; i++) if (along[i + 1] > a0 + EPS) put(i, j, v);
+        }
+      }
+    };
+    block(boxes, 1e7);
+    block(margins, 2e4);
     for (const r of flat ? level : upright)
-      if (Math.abs(r.at - at) < lane - 0.01 && Math.min(hi, r.hi) - Math.max(lo, r.lo) > 1) cost += 4e3;
+      for (let j = 0; j < across.length; j++) {
+        if (Math.abs(r.at - across[j]) >= lane - 0.01) continue;
+        for (let i = 0; i + 1 < along.length; i++) if (Math.min(along[i + 1], r.hi) - Math.max(along[i], r.lo) > 1) put(i, j, 4e3);
+      }
     // A crossing counts at the step that passes it.
-    for (const r of flat ? upright : level) if (r.at > lo + 0.01 && r.at <= hi + 0.01 && at > r.lo && at < r.hi) cost += 120;
-    return cost;
+    for (const r of flat ? upright : level) {
+      let i = 0;
+      while (i + 1 < along.length && !(r.at > along[i] + 0.01 && r.at <= along[i + 1] + 0.01)) i++;
+      if (i + 1 >= along.length) continue;
+      for (let j = 0; j < across.length; j++) if (across[j] > r.lo && across[j] < r.hi) put(i, j, 400);
+    }
   };
+  price(true);
+  price(false);
+  /** The cost of the step from (ix, iy) in the direction `dir`. */
+  const step = (ix: number, iy: number, dir: number) =>
+    dir === 0 ? alongX[iy * nx + ix] : dir === 2 ? alongX[iy * nx + ix - 1] : dir === 1 ? alongY[iy * nx + ix] : alongY[(iy - 1) * nx + ix];
   // Dijkstra over (x, y, direction).
   const size = nx * ny * 4;
   const best = new Float64Array(size).fill(Infinity);
@@ -812,7 +839,7 @@ export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
     for (const dir of [0, 2]) {
       const ix = tx + DIRS[dir][0];
       if (ix < 0 || ix >= nx || (dir === 2 && Math.abs(y - trunk.y) < 0.01)) continue;
-      relax(reach + stepCost(trunk.x, y, xs[ix], y), ix, iy, dir, -2 - iy);
+      relax(reach + step(tx, iy, dir), ix, iy, dir, -2 - iy);
     }
   }
   const gx = xs.indexOf(goal.x);
@@ -828,7 +855,8 @@ export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
     const ix = cell % nx;
     const iy = (cell - ix) / nx;
     if (ix === gx && iy === gy && dir !== (into + 2) % 4) {
-      const total = cost + (dir === into ? 0 : 30) + stepCost(goal.x, goal.y, end.x, end.y);
+      // The last run is the same for each way in: only the turn into it differs.
+      const total = cost + (dir === into ? 0 : 30);
       if (total < doneCost) {
         done = state;
         doneCost = total;
@@ -840,7 +868,7 @@ export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
       const jy = iy + DIRS[next][1];
       // A branch never runs along its own trunk.
       if (jx < 0 || jx >= nx || jy < 0 || jy >= ny || (jx === tx && ix === tx)) continue;
-      relax(cost + (next === dir ? 0 : 30) + stepCost(xs[ix], ys[iy], xs[jx], ys[jy]), jx, jy, next, state);
+      relax(cost + (next === dir ? 0 : 30) + step(ix, iy, next), jx, jy, next, state);
     }
   }
   if (done < 0) return null;
