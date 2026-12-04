@@ -568,7 +568,8 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-5a | 2 | ✅ Built dark, on `main` (`c348fd1fd5`, migration 587). The hand-over setting: the migration, `GET` and `PUT /whatsapp/org/handover`, and `whatsapp` in `SERVER_INTAKE_SOURCES` | WB-1a | AGENT-SAFE | 2656 |
 | WB-5b | 2 | Part 1 (the consumer, migration 590) is built dark. Part 2 (the acts, no migration) reached `main` dark (`6c6c4f2d87`). The hand-over: the consumer sweep, one task in a named project, the fixed reply, the caps, and take, hand back and resolve through dark routes | WB-5a, WB-1c | AGENT-SAFE build. OWNER-GATE: the flag on production (Q-WB-5) | 2656 |
 | O6 | 3 | The point `channels` and the bound claim | WB-1, O5, task 1439. Of B6, B6a at most | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
-| WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6a | AGENT-SAFE. The demo org flag is an owner act | 4560 |
+| WB-46a | 3 | O7, part 1: the `channel.message` event with ids only, rule 9a of the consumer, dark | WB-5b (built) | AGENT-SAFE. The flip of `WHATSAPP_CHANNEL_EVENTS_ORGS` is an owner act | 5116 |
+| WB-46b | 3 | O7, part 2: the conversation run, its key and its idle timeout | WB-46a | AGENT-SAFE. The demo org flag is an owner act | 4560 |
 | WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
 | O9 | 3 | Sends to outside people: templates, consent, suppression and quiet hours | FO-57, task 1439. The WhatsApp adapter needs WB-1 | AGENT-SAFE build. OWNER-GATE: a live send | 1514 |
 | WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46, KS-11, B6a, B6b, B6c-1 to B6c-3 (B6c-4 only when a bot reads Knowledge through a catalog door op, which WB-2 settles), O4 | AGENT-SAFE | 2653 |
@@ -891,6 +892,7 @@ Part 2 builds the three acts (take, hand back and resolve) and their routes. Par
 | 7 | `github_issues.intake_refusal` gives a word for the project now | `ignored`, `project_<word>`, such as `project_archived` | none |
 | 8 | The number made 200 captures in 24 hours (the daily cap) | `ignored`, `daily_cap` | none |
 | 9 | The chat has no phone (the no-phone rule below) | `done`, `no_phone` | one task, no reply |
+| 9a | WB-46a, behind `WHATSAPP_CHANNEL_EVENTS_ORGS`: the state is `NULL`, and the org has one published `channel.message` workflow | `done`, `to_flow` | no task, no reply. One `channel.message` event with ids only (§14.3 WB-46) |
 | 10 | Each other message | `running`, `reply_due`, then the send | one task, one reply |
 
 Rule 7 checks the project again at capture time, because the PUT checked it in the past. Rules 3 and 4 apply to a message of any Meta time.
@@ -906,7 +908,7 @@ Rule 7 checks the project again at capture time, because the PUT checked it in t
 
 **The event.** At Rung 2 the consumer emits NOTHING on the bus, also no `pm.intake.captured`. An outside contact must not start an org workflow. A test proves it.
 
-FO-72 or WB-46 may change this rule, for example to an event that holds ids only.
+FO-72 or WB-46 may change this rule. WB-46a does: behind its own flag, rule 9a emits one `channel.message` event that holds ids only (§14.3 WB-46).
 
 **A task that is live, and a task that loads.** The consumer follows `merged_into_task_id` one hop first (the merged task, below).
 
@@ -1095,10 +1097,40 @@ Fences (R7):
 - Until FO-72, the writer refuses a second route on one number.
 - Fence: `tests/unit/test_wa_channel_claim_r8.py` (planned).
 
-**WB-46. Channel events and conversation runs (O7).** Owner row: `ai_studio.md` O7.
+**WB-46. Channel events and conversation runs (O7).** Owner row: `ai_studio.md` O7. Design written on 2026-12-04 (task 4560, lane-fo-bk) after an Opus audit found the row had no design. WB-46 is cut in two: WB-46a (the event) and WB-46b (the run). Each decision below names its source.
 
-- Two messages from one phone continue one run. A run that times out ends and says so. A message of another org never reaches the run (R8).
-- Fence: `tests/unit/test_channel_events_r8.py` (planned).
+**The eight decisions.**
+
+1. **The run state lives on the workflow engine** (O7, `ai_studio.md` §20). A conversation run is a `workflow_runs` row. It waits for the next message as a `workflow_run_pauses` row with a new reason, `message`. WB-46b widens the CHECK, as migration 427 did for `task`. So WS-WB adds no table, and D-WB-4 stays true.
+2. **No new event store.** A channel event is one `wa_event` row (the ids) and one `wa_messages` row (the text). `wa_messages` is the one provider store of D-WB-2. The event on the bus carries ids only. A step that needs the text reads `wa_messages` through the O19 door. FO-46 keeps the group events of D241.11 in the same two tables. FO-46 owns the retention setting and the `group:<slug>` read, not WB-46.
+3. **The flow before O6.** A flow is one published workflow of the org with the event trigger `whatsapp` / `channel.message`. The door is `dispatch_event` in `routes/workflows/triggers.py`. The run key is the org, the workflow and the `wa_contacts` row. So WB-46 needs no O6 claim. When O6 lands, a claim narrows the trigger to its number and purpose. The key does not change.
+4. **The timeout ends the run, and it sends nothing.** A paused run can wait longer than its idle time with no new message. Then it ends with the status `cancelled` and the reason `timed_out`. The idle time is the trigger field `idle_timeout_minutes`. It is 30 by default, at least 1, and at most 1440 (the 24-hour window). The run page and the run list show "Timed out". WB-46 sends no message to the contact. A goodbye message is a step of WB-47. Its send goes through O9 and `org_send.py`.
+5. **The order with the hand-over consumer.** The emit is rule **9a** of `org_handover.py`, between rule 9 and rule 10 of the WB-5b table. Rule 9a needs three facts. The org is on the new flag. The thread state is `NULL`. The org has one published `channel.message` workflow. Then the ledger row ends `done` with `to_flow`. The consumer makes no task and sends no reply. Each other message falls to rule 10, as today. Rules 3 to 5 come first, so a thread that a person holds never reaches a flow.
+6. **The bus rule changes only behind the flag.** With the flag off, the consumer emits nothing, as the WB-5b rule says. With the flag on, it emits only `channel.message`, and only through rule 9a. The payload holds ids only: `wa_event_id`, `account_id`, `chat_id`, `contact_id` and `message_id`. It holds no text, no `sender.name` and no phone. The test `test_the_consumer_never_names_add_comment_or_the_bus` in `test_wa_handover.py` keeps its flag-off half. It gains a flag-on half.
+7. **The principal.** A conversation run has no member. The event door already refuses a member-blind write node (`_member_blind_write_nodes` in `triggers.py`). An agent node fails with no member. WB-46 keeps both refusals. A step that needs a member waits for the `run_as` of WB-2 (B6a, migration 439), and WB-46 adds none.
+8. **The flag.** A new per-org flag, `WHATSAPP_CHANNEL_EVENTS_ORGS`, in `packages/acb_common/acb_common/flag_registry.py`. A run starts only when the org is on this flag, on `WHATSAPP_BOTS_ORGS` and on `WORKFLOW_UNATTENDED_ORGS`. The input of an outside person starts a workflow under this flag. So its production flip is an owner act (`work_plan.md` §6 D4).
+
+**WB-46a. The event (task 5116, HIGH, no migration).** Files: `routes/whatsapp/org_handover.py`, `routes/whatsapp/org_events.py` (the `to_flow` end, through the one ledger writer), `flag_registry.py`, `tests/unit/test_flag_reload.py`.
+
+- With the flag off, the consumer emits nothing, and `test_wa_handover.py` passes as it is.
+- With the flag on and the org on `WORKFLOW_UNATTENDED_ORGS`, one inbound message starts one run of org A's workflow. The ledger row ends `done`, `to_flow`. A replay of the same `wa_event` starts no second run.
+- The payload holds the five ids and nothing else. A test reads the payload and finds no text, name or phone.
+- Org B's workflow with the same trigger starts no run (R8, two orgs, a role with no BYPASSRLS).
+- An org off `WORKFLOW_UNATTENDED_ORGS` starts nothing, and its message falls to rule 10.
+- A thread in `pending` or `open` never starts a run.
+- Fence: `tests/unit/test_channel_events_r8.py`.
+
+**WB-46b. The conversation run (task 4560, HIGH, one migration).** Files: `routes/workflows/service.py` (start and resume), `routes/workflows/scheduler.py` (the idle sweep, beside `scan_due_waits`) and `routes/workflows/triggers.py` (the field `idle_timeout_minutes`).
+
+- The migration widens `workflow_run_pauses_reason_check` with `message`. It adds a nullable `wait_key` with a partial unique index on open pauses. R5 and R6 bind, and R1 takes the number at build time.
+- Two messages from one contact continue one run: the second message resumes the open `message` pause of the same key, and starts no second run.
+- Two contacts get two runs. Two workflows of one org with one contact keep two keys.
+- A run that waits longer than its idle time ends `cancelled` with `timed_out`, and the run list shows "Timed out". No message goes to the contact.
+- A message of another org never resumes the run (R8).
+- A message that arrives while the pause resolves resumes once. A test runs two resumes at once and gets one.
+- Fence: `tests/unit/test_channel_events_r8.py` (the same file, more tests).
+
+**Not in WB-46.** The steps and the template outside the window (WB-47). A goodbye message. Any send to the contact. The group store and its retention (FO-46). The claim of a number (O6).
 
 **WB-2. The bot registry.** Files: `package_host/`, the Studio publish path.
 
@@ -1291,6 +1323,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 ## Changelog
 
+- 2026-12-04: the WB-46 design (task 4560). An Opus audit returned NO-GO because the row had no design. §14.3 now holds eight decisions, and §14.2 cuts WB-46a (task 5116) from WB-46b. Rule 9a joins the WB-5b table.
 - 2026-12-02: WB-1d-1 is built dark (task 4636, migration 601). §14.3 names the module and the constants, and §17 names the value of each [GAP].
 - 2026-12-01: WB-45 is built dark (task 4559). §14.3 holds its done-when after the audit, and §14.4 names its fences.
 - 2026-11-30: written (WB-0, task 2651).
