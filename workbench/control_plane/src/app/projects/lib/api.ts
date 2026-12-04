@@ -11,7 +11,7 @@ import {
   type AgentStartResult,
   type AgentState,
   type AgentPlanSummary,
-  type AgentWaiting,
+  type AgentWaiting, PausedLimit,
   type AgentStrandFacts,
   type ArchiveApprovalBody,
   type ArchiveApprovalResult,
@@ -1981,6 +1981,13 @@ export interface TaskRow {
    * gateway sets it for an open run (`filters.held_by_of`). Null for a free task.
    */
   held_by?: TaskHeldBy | null;
+  /**
+   * FLEET-4 (task 5084) — the Claude limit that holds the open run, and the
+   * future reset of a subscription limit. The gateway sends both keys only
+   * while `AGENT_LIMIT_ALERTS_ORGS` holds the organization.
+   */
+  paused_limit?: PausedLimit | null;
+  paused_resets_at?: string | null;
   /**
    * WS-55 EA-13d (EA3-41) — the first line of the newest thing the agent said
    * on its open run, at most 140 characters. The pill shows it on hover.

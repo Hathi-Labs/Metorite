@@ -16,6 +16,8 @@ This file proves:
   listed org and ``*`` get 200 or 201;
 - the org and the member come from the session, never from the request;
 - the three body checks, in order, before the store session opens;
+- WS-STU I1c: a ``connections`` out of the grammar of I1a is 422, on each
+  writer of a version, and the store writes nothing;
 - the slug rule and the 409 of a slug that the member holds;
 - a slug, a name or a description that Postgres refuses is 422, and the
   store writes nothing;
@@ -47,7 +49,7 @@ from typing import Any
 import pytest
 from acb_auth import UserContext, UserRole, build_access, get_current_user
 from acb_common import get_settings
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from gateway.routes.studio import actions, skills
 from gateway.studio import skills_store as store
@@ -453,6 +455,24 @@ class TestTheBodyChecks:
         r = c.post(f"/studio/skills/{sid}/versions", json={"body": _body(["nope.op"])})
         assert r.status_code == 422 and r.json()["detail"].startswith("$.actions[0]:")
         assert world.tables.versions == []
+
+    def test_a_connection_out_of_the_grammar_is_422_and_writes_nothing(self, world):
+        """WS-STU I1c. The route refuses a ``connections`` that breaks the
+        grammar of I1a, on create and on a new version, and no row lands."""
+        c = _client(world)
+        r = c.post("/studio/skills", json={"name": "Quotes",
+                                           "body": _body(connections=["no space ok"])})
+        assert r.status_code == 422
+        assert r.json()["detail"].startswith("body.connections: connection 1 of the skill")
+        assert world.tables.skills == {}
+        sid = _create(c, name="Other")["skill"]["id"]
+        r = c.post(f"/studio/skills/{sid}/versions",
+                   json={"body": _body(connections=["zoho", "zoho"])})
+        assert r.status_code == 422 and "twice" in r.json()["detail"]
+        assert world.tables.versions == []
+        ok = c.post(f"/studio/skills/{sid}/versions", json={"body": _body(
+            connections=["zoho", {"name": "mcp:crm", "as": "member", "scopes": ["read"]}])})
+        assert ok.status_code == 201
 
     def test_a_duplicate_action_is_422_with_its_path(self, world):
         r = _client(world).post("/studio/skills", json={"name": "Quotes",
@@ -1035,3 +1055,52 @@ class TestHistoryAndUndo:
         assert "store.add_version(" in body
         for banned in ("INSERT", "UPDATE", "text(", "execute(", "create_skill"):
             assert banned not in body
+
+
+# ── WS-STU I1c: the grammar of ``connections`` in a skill body ─────────────
+
+
+def _with_connections(value: Any) -> dict[str, Any]:
+    return _body(connections=value)
+
+
+@pytest.mark.parametrize("value, words", [
+    ("zoho", "must be a list"),
+    ({"name": "zoho"}, "must be a list"),
+    ([""], "connection 1 of the skill is not mcp:<server> or a provider id"),
+    (["zoho", "has space"], "connection 2 of the skill is not mcp:<server>"),
+    ([7], "connection 1 of the skill is not mcp:<server>"),
+    ([{"as": "org"}], "connection 1 of the skill is not mcp:<server>"),
+    ([{"name": "zoho", "token": "x"}], "has a key that is not name, as or scopes"),
+    ([{"name": "zoho", "as": "admin"}], "the as of connection 1 of the skill"),
+    ([{"name": "zoho", "scopes": "read"}], "the scopes of connection 1 of the skill"),
+    ([{"name": "zoho", "scopes": ["re ad"]}], "the scopes of connection 1 of the skill"),
+    ([{"name": "zoho", "scopes": ["read", "read"]}], "the scopes of connection 1"),
+    (["zoho", {"name": "zoho", "as": "org"}], "names a connection twice"),
+    ([f"mcp:s{i}" for i in range(33)], "at most 32 connections"),
+], ids=["text", "object", "empty", "space", "number", "no_name", "extra_key", "bad_as",
+        "scopes_text", "scope_space", "scope_twice", "twice", "too_many"])
+def test_precheck_refuses_connections_out_of_the_grammar(value: Any, words: str) -> None:
+    """WS-STU I1c. ``skills._precheck`` refuses each break of the grammar of
+    I1a with a 422 and the sentence of ``graph.trigger_connection_issues``.
+    The refusal says "skill", never "trigger", and never echoes a value.
+    Mutation: drop the ``_connections_problem`` call of ``_precheck``. Each
+    case goes red."""
+    with pytest.raises(HTTPException) as refused:
+        skills._precheck(_with_connections(value))
+    assert refused.value.status_code == 422
+    text_ = str(refused.value.detail)
+    assert text_.startswith("body.connections: ") and words in text_
+    assert "trigger" not in text_ and "has space" not in text_ and "token" not in text_
+
+
+@pytest.mark.parametrize("value", [
+    [], ["zoho"], ["mcp:crm", "api:tally"],
+    [{"name": "zoho", "as": "org"}, {"name": "mcp:crm", "as": "member", "scopes": ["read"]}],
+    [f"mcp:s{i}" for i in range(32)],
+], ids=["empty", "one", "two", "objects", "thirty_two"])
+def test_precheck_takes_connections_in_the_grammar(value: Any) -> None:
+    """WS-STU I1c. A body in the grammar passes, and its value stays."""
+    body = _with_connections(value)
+    skills._precheck(body)
+    assert body["connections"] == value
