@@ -295,7 +295,7 @@ export function MachineReporterPanel({
           <div className="flex items-start gap-2">
             <code
               data-testid="machine-command"
-              className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs"
+              className="max-h-[40vh] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs"
             >
               {command}
             </code>
