@@ -567,6 +567,11 @@ class ViewDef(_Strict):
     icon: NavIconName | None = None
     #: STU-LOOK-2b: a target for a stat tile. The tile draws the share of it as a bar. A stat view only.
     target: float | None = Field(default=None, gt=0, le=1_000_000_000_000, strict=True)
+    #: STU-LOOK-2c: a table view draws its rows as cards (the Gallery block of D19a). A table view only.
+    emphasis: Literal["card"] | None = None
+    #: STU-LOOK-2c: the file field of the view's object that gives the image at the top of a card.
+    #: `_check_card` allows it with `emphasis: "card"` only.
+    cover: str | None = None
     #: STU task 4848. The own inputs and the lines group of a form whose `submit`
     #: is a logic action. `_check_form_inputs` allows them on such a form only.
     inputs: list[FormInputDef] = Field(default_factory=list, max_length=MAX_FORM_INPUTS)
@@ -1222,6 +1227,39 @@ def _check_code_view(p: str, v: ViewDef, out: list[ManifestError]) -> None:
             out.append(_err(f"{p}.{key}", f"A code view takes no `{key}`. The screen reads through the door itself."))
 
 
+def _check_card(
+    p: str,
+    v: ViewDef,
+    src_obj: str | None,
+    specs: Mapping[str, Mapping[str, FieldDef]],
+    out: list[ManifestError],
+) -> None:
+    """STU-LOOK-2c. `emphasis: "card"` sits on a table view. `cover` sits with it, and names a
+    file field of the view's object. An object that the manifest does not declare, and two
+    objects that differ, get the refusal of `_check_view`, so this check skips them.
+    ``draftProblems.ts`` is the twin."""
+    if v.emphasis is not None and v.block != "table":
+        out.append(_err(f"{p}.emphasis", "A card list is a table view. Remove `emphasis`, or use a table view."))
+    if v.cover is None:
+        return
+    if v.emphasis != "card":
+        out.append(_err(f"{p}.cover", 'A cover sits on a card list. Add `emphasis: "card"`, or remove `cover`.'))
+        return
+    if v.object and src_obj and v.object != src_obj:
+        return
+    obj = v.object or src_obj
+    if obj is None:
+        out.append(_err(f"{p}.object", "A cover names a field of the view's object. Add `object`."))
+        return
+    if obj not in specs:
+        return
+    spec = specs[obj].get(v.cover)
+    if spec is None:
+        out.append(_err(f"{p}.cover", f"Field `{_short(v.cover)}` is not a field of object `{_short(obj)}`."))
+    elif spec.type != "file":
+        out.append(_err(f"{p}.cover", f"Field `{_short(spec.key)}` is not a file field. Name a file field for the cover."))
+
+
 def _check_view(
     vi: int,
     v: ViewDef,
@@ -1276,6 +1314,7 @@ def _check_view(
         if name not in action_ids:
             _undeclared(f"{p}.actions[{i}]", "Action", name, "`actions`", out)
     _check_record_pdf(p, v, src_obj, specs, uses, out)
+    _check_card(p, v, src_obj, specs, out)
 
 
 def _submits_logic(v: ViewDef, uses_by_id: Mapping[str, str]) -> bool:

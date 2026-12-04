@@ -2092,6 +2092,56 @@ def test_a_target_on_another_block_is_refused_in_one_sentence():
     one(d, f"$.views[{len(d['views']) - 1}].target", contains="stat view")
 
 
+def _card_doc(**patch) -> dict:
+    d = doc()
+    d["views"] = [*d["views"], {"id": "cards", "block": "table", "source": {"object": "visit"}, **patch}]
+    return d
+
+
+def test_a_table_view_may_draw_as_cards_with_a_file_cover():
+    assert validate_manifest(_card_doc(emphasis="card")) == []
+    assert validate_manifest(_card_doc(emphasis="card", cover="photos")) == []
+    assert validate_manifest(_card_doc(emphasis=None, cover=None)) == []
+    # Both keys are optional, so a stored table view with neither stays valid (R6).
+    assert validate_manifest(_card_doc()) == []
+
+
+def test_emphasis_is_card_only():
+    for bad in ("hero", "", 1, True):
+        errs = validate_manifest(_card_doc(emphasis=bad))
+        assert errs and errs[0].path.endswith(".emphasis"), (bad, errs)
+
+
+def test_emphasis_on_another_block_is_refused_in_one_sentence():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "n_open", "block": "stat", "source": {"object": "visit"}, "emphasis": "card"}]
+    one(d, f"$.views[{len(d['views']) - 1}].emphasis", contains="table view")
+
+
+def test_a_cover_without_a_card_list_is_refused():
+    d = _card_doc(cover="photos")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="card list")
+
+
+def test_a_cover_names_a_file_field_of_the_view_object():
+    d = _card_doc(emphasis="card", cover="status")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="not a file field")
+    d = _card_doc(emphasis="card", cover="nope")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="not a field of object")
+
+
+def test_a_cover_needs_the_object_of_its_view():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "cards", "block": "table", "emphasis": "card", "cover": "photos"}]
+    one(d, f"$.views[{len(d['views']) - 1}].object", contains="object")
+
+
+def test_card_keys_carry_no_colour_or_size():
+    schema = Manifest.model_json_schema()["$defs"]["ViewDef"]["properties"]
+    assert schema["emphasis"]["anyOf"][0] == {"const": "card", "type": "string"}
+    assert schema["cover"]["anyOf"][0] == {"type": "string"}
+
+
 def test_an_icon_outside_the_list_is_refused():
     errs = validate_manifest(_stat_doc(icon="NotAnIcon"))
     assert errs and errs[0].path.endswith(".icon") and "icon list" in errs[0].message
