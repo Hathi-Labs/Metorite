@@ -120,3 +120,32 @@ timeout 600 uv run pytest -q tests/unit/test_doc_names_resolve.py
 ```
 
 No R8 test may skip.
+
+## CE-3b-2 decisions
+
+**Scope.** Task 5020. The build session of a Studio build gets two read-only tools: `studio_describe` and `studio_list_actions`. They are thin wrappers in `_session_tools` (`user_tool_build.py`), with the names of the chat tools, and both names join `SESSION_TOOLS`. Only a Studio build (`ToolBuild.app_id` set) gets the two tools. A plain tool build keeps `run_command` and `smoke_test` only.
+
+**The arguments.** `studio_describe` passes `part` and `need` only. `studio_list_actions` passes `query`, `offset`, `limit` and `app`. It always sends `gaps=False` and `for_skill=False`. MAF drops each argument that the schema does not name, so the model cannot send an org, a member, `gaps` or `for_skill`.
+
+**R5, the binding.** Each call runs as the member of the build. The org, the member and the thread of `_chat_turn` must equal those of the `ToolBuild`, and `_member_refusal` must pass. The member that the chat tools send (`studio_tools._current_user_email`) must also be the member of the build. If one check fails, the tool refuses and reads nothing.
+
+The chat tools call the gateway as that member. So the route applies the checks of the chat: `STUDIO_ORGS`, the member's own packages and the `?app=` filter.
+
+**The framing.** Each answer is fenced as data with `_result_text`, the frame of the first run (§6.4). The limit is `STUDIO_READ_MAX`, so a whole `studio_describe` part fits. The slice adds no second frame.
+
+**Read only.** Neither wrapper can reach a write path. Fence: `test_user_tool_build_studio.py`, the read-only scan and its non-vacuity twin. The scan reads the wrapper bodies and each function of `studio_tools` that the two chat tools reach. The `gaps` branch is skipped, because the wrapper sends `gaps=False`.
+
+**Non-goals.** No write tool, no store change, no `_tool_injection` change, no broker or sandbox change, no UI and no migration.
+
+**Files.** `packages/acb_skills/acb_skills/user_tool_build.py`, `tests/unit/test_user_tool_build_studio.py`, `tests/unit/test_user_tool_build_studio_r8.py`, `tests/unit/test_user_tool_build.py` (the list of `SESSION_TOOLS`), and this row.
+
+**Done when.** A Studio build session with a fake model calls both tools and gets a framed read with the member's data. Another member's package is not visible through `studio_list_actions`, and the model cannot turn on `gaps` or `for_skill`. A plain tool build has neither tool. The read-only scan is green, and its twin proves that it can fail. R8: one case runs the wrapper against the real catalog route.
+
+**Verify.** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1800 uv run pytest -q -rs tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_inline_build.py tests/unit/test_sandbox_scope_all_orgs.py tests/unit/test_user_tool_injection.py tests/unit/test_studio_code_right.py tests/unit/test_fence_lists.py tests/unit/test_doc_names_resolve.py tests/unit/test_studio_builder_tools.py tests/unit/test_studio_describe.py
+python3 scripts/ai_studio_rows.py check
+```
+
+No R8 test may skip.
