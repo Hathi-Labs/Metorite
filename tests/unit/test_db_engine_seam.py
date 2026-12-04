@@ -878,6 +878,13 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "through the SECURITY DEFINER `github_installation_org` of migration "
         "282, granted to `acb_app` alone, AFTER the HMAC check, and the route "
         "binds the org it returns",
+    ("apps/services/gateway/gateway/public_door.py",
+     "_door_for_token"):
+        "STU-O1 (task 1506): which org owns the public door of a token. The "
+        "org is the answer, so the read cannot run bound. It reads only "
+        "through the SECURITY DEFINER `public_door_for_token` of migration "
+        "607, granted to `acb_app` alone, with the SHA-256 of the token, and "
+        "the door binds the org it returns with `tenant_session`",
     ("packages/acb_memory/acb_memory/tenant_guard.py",
      "_probe_organizations"):
         "WS-KG KG-9: the memory tenant guard asks which organizations exist, "
