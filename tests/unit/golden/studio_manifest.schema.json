@@ -1423,6 +1423,31 @@
           "title": "Columns",
           "type": "array"
         },
+        "cover": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cover"
+        },
+        "emphasis": {
+          "anyOf": [
+            {
+              "const": "card",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Emphasis"
+        },
         "end": {
           "anyOf": [
             {
