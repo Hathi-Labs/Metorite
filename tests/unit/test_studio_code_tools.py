@@ -326,14 +326,18 @@ def _kit_exports() -> list[str]:
 
 def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None:
     """G16a, task 4887. Mira reads ``Pack.rules``, not ``instructions.md``.
-    So the rules hold the blocks of the kit, the imports, blocks first, the
+    So the rules hold the blocks and the hook of the kit, the imports, blocks first, the
     gap sentence, the data rule and the publish rule. The block list equals
     the value exports of ``@cc/ui/blocks``. Mutation: drop the publish line,
     or name ``Stat`` for ``StudioStat`` -> red."""
     rules = " ".join(tp.PACKS["studio-code"].rules.split())
     kit = _kit_exports()
-    assert kit == ["StudioStat", "StudioBlockState", "Tabs", "Button", "Icon"], kit
-    assert f"The kit has {len(kit)} blocks: {', '.join(kit[:-1])} and {kit[-1]}." in rules
+    assert kit == ["StudioStat", "StudioBlockState", "Tabs", "Button", "Input",
+                   "Textarea", "Checkbox", "useToast", "Icon"], kit
+    blocks = [name for name in kit if not name.startswith("use")]
+    hooks = [name for name in kit if name.startswith("use")]
+    assert f"The kit has {len(blocks)} blocks: {', '.join(blocks[:-1])} and {blocks[-1]}." in rules
+    assert hooks == ["useToast"] and "It has one hook: useToast." in rules
     assert ("A file imports only react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, "
             "and a relative path to another file of the draft.") in rules
     assert "Blocks first." in rules and "say its gap in one sentence" in rules
