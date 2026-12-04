@@ -2545,6 +2545,82 @@ async def _not_running(db: Any, who: str, pid: str, status: str, paused: bool,
                              refusal=code, via=VIA_INSTALL)
 
 
+
+# --- the module rows of the catalog (CE-4b) ---------------------------------
+
+#: The most module rows that :func:`approved_module_names` gives (CE-4b
+#: decision 3). The SQL reads one row more, so the answer knows a row was cut.
+MAX_MODULE_ROWS = 200
+
+#: The module names of the chosen ``(app_id, version)`` pairs, in ONE
+#: statement (CE-4b). It reads only the paths of ``files``, never a value, so
+#: no text of ``tool.json`` or ``SKILL.md`` leaves the database. Each table
+#: names the bound org, and RLS binds both (R5). The regex is the shape of
+#: :func:`is_module_path` for ``tool.json``, and Python checks the predicate
+#: again. Only an ``approved`` version gives a row, so the read fails closed.
+_APPROVED_MODULES_SQL = (
+    "SELECT a.id::text, split_part(k.path, '/', 2), v.version "
+    "FROM unnest(CAST(:ids AS uuid[]), CAST(:vs AS int[])) AS p(app_id, version) "
+    "JOIN apps a ON a.id = p.app_id "
+    "JOIN app_versions v ON v.organization_id = a.organization_id "
+    "AND v.app_id = a.id AND v.version = p.version "
+    "CROSS JOIN LATERAL jsonb_object_keys(CASE WHEN jsonb_typeof(v.files) = 'object' "
+    "THEN v.files ELSE '{}'::jsonb END) AS k(path) "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND v.review_status = 'approved' "
+    "AND k.path ~ '^modules/[a-z][a-z0-9_]{0,39}/tool[.]json$' "
+    f"ORDER BY a.id, split_part(k.path, '/', 2) COLLATE \"C\" LIMIT {MAX_MODULE_ROWS + 1}"
+)
+
+
+@dataclass(frozen=True)
+class ModuleName:
+    """One module of an approved version (CE-4b): the package, the name of
+    the module and the version that holds it."""
+
+    package_id: str
+    name: str
+    version: int
+
+
+@dataclass(frozen=True)
+class ModuleNames:
+    """The answer of :func:`approved_module_names`. ``truncated`` is True
+    when the read cut a row past :data:`MAX_MODULE_ROWS`."""
+
+    rows: tuple[ModuleName, ...]
+    truncated: bool
+
+
+async def approved_module_names(db: Any, member: str,
+                                pairs: Sequence[tuple[str, int]]) -> ModuleNames:
+    """The modules of the approved versions *pairs*, as ``(app_id, version)``
+    (CE-4b decision 3). At most :data:`MAX_MODULE_ROWS` rows, sorted by the
+    package id and then by the name.
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``.
+    *member* is the viewer of the session, never request input (R5). The
+    store does not filter on the owner, because the caller chose each pair
+    from the installs that reach *member* (``package_host.resolve``). A
+    module counts only when ``modules/<name>/tool.json`` passes
+    :func:`is_module_path`. No pair, or a member that is not an address,
+    reads nothing."""
+    who = _member(member)
+    clean: dict[tuple[str, int], None] = {}
+    for app_id, version in pairs:
+        clean[(_package_id(app_id), _version_number(version))] = None
+    if "@" not in who or not clean:
+        return ModuleNames(rows=(), truncated=False)
+    keys = list(clean)
+    found = (await db.execute(text(_APPROVED_MODULES_SQL), {
+        "ids": [k[0] for k in keys], "vs": [k[1] for k in keys]})).all()
+    truncated = len(found) > MAX_MODULE_ROWS
+    rows = tuple(
+        ModuleName(package_id=str(r[0]), name=str(r[1]), version=int(r[2]))
+        for r in found[:MAX_MODULE_ROWS]
+        if is_module_path(f"{MODULES_DIR}/{r[1]}/tool.json"))
+    return ModuleNames(rows=rows, truncated=truncated)
+
 # --- the approval for the org (J2, PKG-11b-2) --------------------------------
 
 

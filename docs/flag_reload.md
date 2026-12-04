@@ -1188,6 +1188,19 @@ and each request asks it. The registry of modules ships empty, so the flag opens
 nothing until a module registers. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
+catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
+`GET /studio/actions?modules=true` lists one `module:<package>.<name>` row for
+each module of an approved version that reaches the member. The row is
+`runnable: false`, and nothing runs it. The default answer never holds such a
+row.
+
+`*` lists every org, and the default is empty. Empty means the opt-in
+answer is empty. Its one reader is
+`gateway.routes.studio.flags.module_actions_allowed`, and each request asks it.
+The route also needs `STUDIO_ORGS`. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_NUM_F8_ORGS` adds the float8 test to a number filter of the Studio
 object query (`ai_studio.md` §14 C2c). For each listed org, the query tests
 `studio_record_hot.v_num_f8` beside the exact `v_num` test, so the app role

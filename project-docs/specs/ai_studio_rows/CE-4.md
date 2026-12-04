@@ -91,7 +91,7 @@ No R8 test may skip.
 
 ## CE-4b decisions (audit of 2026-12-04, task 5045)
 
-**Status.** Checked against main `0a54c0361e`, with CE-4a merged as `d66298b5b`, on 2026-12-04. The audit gave NO-GO for the bare row, because four choices were open. These decisions close them, and they bind the build. The slice is backend only, and it adds no migration.
+**Status.** **BUILT 2026-12-04, dark behind `STUDIO_MODULE_ACTIONS_ORGS`** (task 5045). Checked against main `0a54c0361e`, with CE-4a merged as `d66298b5b`, on 2026-12-04. The audit gave NO-GO for the bare row, because four choices were open. These decisions close them, and they bind the build. The slice is backend only, and it adds no migration.
 
 **What exists.** `catalog_rows` (`routes/studio/actions.py`) feeds the door, the skill check, publish and the tool gap. A module row there would leak into each of them. The UI picker (`skillForm.ts` `pickableActions`) and the chat tool `studio_list_actions` read the default catalog answer. `package_rows` already builds rows for the route only, behind `?app=`.
 
