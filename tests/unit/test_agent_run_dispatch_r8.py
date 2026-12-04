@@ -76,6 +76,7 @@ from acb_common import get_settings
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit._tenant_ladder import HARNESS_POLICY
 from tests.unit.test_agent_run_exclusive import (
     ORIGIN,
     _agent,
@@ -516,7 +517,9 @@ class TestTheDispatchRecord:
         assert (rel.relrowsecurity, rel.relforcerowsecurity) == (True, True)
         [pol] = _rows(m.p, "SELECT polname, pg_get_expr(polqual, polrelid) AS q,"
                            " pg_get_expr(polwithcheck, polrelid) AS c FROM pg_policy"
-                           " WHERE polrelid = to_regclass('pm_agent_dispatches')")
+                           " WHERE polrelid = to_regclass('pm_agent_dispatches')"
+                           # AROH-1i (task 5058): product policies only.
+                           f" AND polname <> '{HARNESS_POLICY}'")
         assert pol.polname == "pm_agent_dispatches_tenant_isolation"
         for expr in (pol.q, pol.c):
             assert "current_setting('app.tenant_id'" in expr and "organization_id" in expr
