@@ -16,7 +16,7 @@ import { productName } from "@/lib/brand";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { MODE_QUESTION, ModeTiles, modeQuestionLead } from "@/components/onboarding/ModeQuestion";
-import { saveModeChoice } from "@/lib/theme/storage";
+import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
 import type { ThemeMode } from "@/lib/theme/types";
 
 /**
@@ -272,9 +272,14 @@ export default function SignUpForm({
         // navigation re-runs the auth path against the freshly created org.
         // `?welcome=new-org` arms the one-time WelcomeDialog — step 3 of the
         // onboarding narration ("you're in; here's where you add your team").
-        // THEME-1: keep the answer for the first bind of the new account.
+        // THEME-1: keep the answer for the first bind of THIS email, and
+        // record that this person answered, so the dialog never asks again.
         // The first screen then paints it (`boot.ts`, `scope.ts`).
-        if (DESIGN_REFRESH) saveModeChoice(mode);
+        if (DESIGN_REFRESH) {
+          const email = session?.user?.email ?? null;
+          saveModeChoice(email, mode);
+          markModeAsked(email);
+        }
         window.location.assign("/?welcome=new-org");
         return;
       }

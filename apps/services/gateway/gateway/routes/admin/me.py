@@ -110,10 +110,13 @@ async def _install_slugs(db: Any, user: UserContext) -> list[str]:
 async def _joined_at(db: Any, email: str) -> str | None:
     """The time the member joined the bound organization, or None (THEME-1).
 
-    It is ``app_user.created_at`` of the session member. ``app_user`` is under
-    FORCE RLS, and this runs in the tenant session, so the row is the member's
-    row in THIS organization. The email comes from the session, never from
-    request input (R5).
+    It is ``COALESCE(app_user.joined_at, app_user.created_at)`` of the session
+    member. ``created_at`` is the time of the invite for an invited member.
+    ``joined_at`` (migration 130) is the time of the activation, so it wins.
+    A row with no ``joined_at`` falls back to ``created_at``. ``app_user`` is
+    under FORCE RLS, and this runs in the tenant session, so the row is the
+    member's row in THIS organization. The email comes from the session,
+    never from request input (R5).
 
     The client keys the default colour mode on it
     (``workbench/control_plane/src/lib/theme/defaultMode.ts``). A member who
@@ -131,7 +134,8 @@ async def _joined_at(db: Any, email: str) -> str | None:
             row = (
                 await db.execute(
                     text(
-                        "SELECT created_at FROM app_user "
+                        "SELECT COALESCE(joined_at, created_at) AS joined "
+                        "  FROM app_user "
                         " WHERE lower(email) = lower(:e) "
                         " ORDER BY created_at LIMIT 1"
                     ),

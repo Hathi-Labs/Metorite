@@ -1,24 +1,42 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { __resetWelcomeForTests, welcomeOpen } from "@/lib/shell/welcomeSteps";
 
 import { themeBootScript } from "./boot";
 import { LIGHT_DEFAULT_SINCE, asksModeQuestion, defaultModeFor, joinedAfterCutover } from "./defaultMode";
-import { clearAppearanceForAccounts, reconcileAppearanceScope, type FirstMode } from "./scope";
 import {
-  MODE_CHOICE_KEY,
+  MODE_HOLD_MS,
+  __resetModeQuestionForTests,
+  answerModeQuestion,
+  holdModeQuestion,
+  modeQuestionOpen,
+  modeQuestionPending,
+  settleModeQuestion,
+} from "./modeQuestion";
+import { clearAppearanceForAccounts, reconcileAppearanceScope } from "./scope";
+import {
+  MODE_ASKED_PREFIX,
+  MODE_CHOICE_PREFIX,
   MODE_STORAGE_KEY,
   __newAppearanceTabForTests,
+  emailMark,
+  markModeAsked,
+  modeAskedHere,
   saveModeChoice,
   themeStorage,
 } from "./storage";
+import { useAppearanceStore } from "./store";
+import { __resetAppearanceSyncForTests, noteMemberMode, startAppearanceSync } from "./syncAppearance";
 import type { ThemeMode } from "./types";
 
 /**
- * THEME-1 (task 4966): the default colour mode keys on the join date.
+ * THEME-1 (task 4966): the default colour mode keys on the join date, and
+ * "Light or dark?" asks only a member who never answered.
  *
  * This is the fence that `defaultMode.ts` names. It proves the owner's rule 3:
  * an existing member with no saved mode still opens in dark when the design
  * refresh flag is on. A new member opens in light. With the flag off,
- * nothing changes.
+ * nothing changes. It also fences the rule of `modeQuestion.ts`.
  */
 
 function memoryStorage(): Storage {
@@ -39,36 +57,98 @@ const g = globalThis as { localStorage?: Storage; window?: unknown };
 let ls: Storage;
 
 const EMAIL = "m@one.test";
+const OTHER = "x@two.test";
 const ORG = "org-1";
 const SCOPE = `${EMAIL}|${ORG}`;
 const BEFORE = "2025-06-01T10:00:00+00:00";
 const AFTER = "2026-12-10T10:00:00+00:00";
+const STAMP = "2026-12-11T10:00:00.000Z";
+const saved = (scope = SCOPE) => ls.getItem(`${MODE_STORAGE_KEY}:${scope}`);
+
+type Call = { method: string; body: unknown };
+let calls: Call[];
+
+/** Stub `fetch`: the GET answers `reply()`, a PUT answers 200. */
+function stubFetch(reply: () => Promise<Response> | Response) {
+  calls = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      calls.push({ method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (method === "PUT") return new Response("{}", { status: 200 });
+      return reply();
+    }),
+  );
+}
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const puts = () => calls.filter((c) => c.method === "PUT");
+const NO_COPY = { mode: null, density: null, accent: null, updated_at: null };
+
+/** A new page: storage stays, the module state of the page goes. */
+function newPage(): void {
+  __newAppearanceTabForTests();
+  __resetAppearanceSyncForTests();
+  __resetModeQuestionForTests();
+  __resetWelcomeForTests();
+  useAppearanceStore.setState({ userDensity: null, accent: null, orgDensity: "default", allowUserOverride: true });
+}
 
 beforeEach(() => {
   ls = memoryStorage();
   g.localStorage = ls;
   g.window = globalThis;
-  __newAppearanceTabForTests();
+  stubFetch(() => json(NO_COPY));
+  newPage();
 });
 afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  newPage();
   delete g.localStorage;
   delete g.window;
 });
 
+type Page = { shown: ThemeMode | null; painted: boolean; chosen: ThemeMode | null };
+
 /**
- * Open the app as `ThemeProvider` does: bind the account, with the member's
- * default when the flag is on. Returns the mode the page shows and the first
- * mode the bind reported.
+ * The bind, as `ThemeProvider` does it: bind the account, with the member's
+ * default when the flag is on, and hold the question.
  */
-function open(joinedAt: string | null, refresh: boolean): { shown: ThemeMode | null; first: FirstMode | null } {
-  let shown: ThemeMode | null = null;
-  let first: FirstMode | null = null;
-  reconcileAppearanceScope(EMAIL, ORG, {
+function bind(joinedAt: string | null, refresh: boolean, email = EMAIL): Page {
+  const page: Page = { shown: null, painted: false, chosen: null };
+  reconcileAppearanceScope(email, ORG, {
     rehydrate: () => {},
-    setMode: (m) => (shown = m),
-    ...(refresh ? { fallbackMode: defaultModeFor(joinedAt, refresh), onFirstMode: (f: FirstMode) => (first = f) } : {}),
+    setMode: (m) => (page.shown = m),
+    ...(refresh
+      ? {
+          fallbackMode: defaultModeFor(joinedAt, refresh),
+          paintMode: (m: ThemeMode) => {
+            page.shown = m;
+            page.painted = true;
+          },
+          onChosen: (m: ThemeMode) => {
+            page.chosen = m;
+            noteMemberMode(m);
+          },
+        }
+      : {}),
   });
-  return { shown, first };
+  if (refresh) holdModeQuestion({ email, organizationId: ORG, joinedAt, refresh });
+  return page;
+}
+
+/** The server read after the bind, as `ThemeProvider` does it. */
+async function read(page: Page, joinedAt: string | null, refresh = true, email = EMAIL): Promise<boolean> {
+  const got = await startAppearanceSync(email, ORG, { setMode: (m) => (page.shown = m) });
+  return settleModeQuestion({ email, organizationId: ORG, joinedAt, refresh }, got, (m) => (page.shown = m));
+}
+
+/** A whole page load: the bind, then the read. */
+async function load(joinedAt: string | null, refresh = true, email = EMAIL): Promise<Page & { asked: boolean }> {
+  const page = bind(joinedAt, refresh, email);
+  const asked = await read(page, joinedAt, refresh, email);
+  return { ...page, asked };
 }
 
 describe("the default mode keys on the join date", () => {
@@ -95,7 +175,7 @@ describe("the default mode keys on the join date", () => {
     expect(asksModeQuestion(AFTER, false)).toBe(false);
   });
 
-  it("only a new member gets the question, and only with the flag on", () => {
+  it("only a new member can get the question, and only with the flag on", () => {
     expect(asksModeQuestion(AFTER, true)).toBe(true);
     expect(asksModeQuestion(BEFORE, true)).toBe(false);
     expect(asksModeQuestion(null, true)).toBe(false);
@@ -104,61 +184,249 @@ describe("the default mode keys on the join date", () => {
 
 describe("the bind applies the default to an account with no saved mode", () => {
   it("flag on: an existing member with no saved mode still opens in dark", () => {
-    const { shown, first } = open(BEFORE, true);
-    expect(shown).toBe("dark");
-    expect(ls.getItem(`${MODE_STORAGE_KEY}:${SCOPE}`)).toBe("dark");
-    expect(first).toEqual({ mode: "dark", chosen: false });
+    const page = bind(BEFORE, true);
+    expect(page.shown).toBe("dark");
+    // P2-4: the default paints, and is not saved as the member's mode.
+    expect(saved()).toBeNull();
+    expect(page.chosen).toBeNull();
   });
 
-  it("flag on: a new member with no saved mode opens in light", () => {
-    const { shown, first } = open(AFTER, true);
-    expect(shown).toBe("light");
-    expect(ls.getItem(`${MODE_STORAGE_KEY}:${SCOPE}`)).toBe("light");
-    expect(first).toEqual({ mode: "light", chosen: false });
+  it("flag on: a new member with no saved mode opens in light, and the default is not saved", () => {
+    const page = bind(AFTER, true);
+    expect(page.shown).toBe("light");
+    expect(page.painted).toBe(true);
+    expect(saved()).toBeNull();
   });
 
   it("flag off: a new member with no saved mode opens in dark, as before", () => {
-    const { shown, first } = open(AFTER, false);
-    expect(shown).toBe("dark");
-    expect(first).toBeNull();
+    const page = bind(AFTER, false);
+    expect(page.shown).toBe("dark");
+    expect(page.painted).toBe(false);
   });
 
   it("flag on: a saved mode always wins over the default", () => {
     ls.setItem(`${MODE_STORAGE_KEY}:${SCOPE}`, "dark");
-    const { shown, first } = open(AFTER, true);
-    expect(shown).toBe("dark");
-    expect(first).toBeNull();
+    const page = bind(AFTER, true);
+    expect(page.shown).toBe("dark");
+    expect(page.painted).toBe(false);
   });
 
-  it("flag on: a second load of the same account changes nothing", () => {
-    open(AFTER, true);
-    __newAppearanceTabForTests();
-    const again = open(AFTER, true);
-    expect(again.first).toBeNull();
-    expect(themeStorage.getMode()).toBe("light");
+  it("P2-4: a failed join-date read saves no dark, and a later good read gets light and the question", async () => {
+    const lost = await load(null);
+    expect(lost.shown).toBe("dark");
+    expect(lost.asked).toBe(false);
+    expect(saved()).toBeNull();
+    newPage();
+    const next = await load(AFTER);
+    expect(next.shown).toBe("light");
+    expect(next.asked).toBe(true);
   });
 });
 
-describe("the sign-up answer", () => {
-  it("the first bind takes the answer into the account, and deletes it", () => {
-    saveModeChoice("dark");
-    const { shown, first } = open(AFTER, true);
-    expect(shown).toBe("dark");
-    expect(first).toEqual({ mode: "dark", chosen: true });
-    expect(ls.getItem(`${MODE_STORAGE_KEY}:${SCOPE}`)).toBe("dark");
-    expect(ls.getItem(MODE_CHOICE_KEY)).toBeNull();
+describe("the mirror saves a choice, never a default (P2-4)", () => {
+  beforeEach(() => {
+    ls.setItem("cc-appearance-scope", SCOPE);
   });
 
-  it("the boot script paints the answer when no pointer names an account", () => {
-    saveModeChoice("dark");
+  it("with choiceOnly, the default of next-themes with an empty bare key is not saved", () => {
+    themeStorage.mirrorMode("dark", { choiceOnly: true });
+    expect(saved()).toBeNull();
+    ls.setItem(MODE_STORAGE_KEY, "dark");
+    themeStorage.mirrorMode("dark", { choiceOnly: true });
+    expect(saved()).toBe("dark");
+  });
+
+  it("a paint of a default is not saved, and the next choice is", () => {
+    ls.setItem(MODE_STORAGE_KEY, "light");
+    themeStorage.paintOnly("light");
+    themeStorage.mirrorMode("light", { choiceOnly: true });
+    expect(saved()).toBeNull();
+    themeStorage.mirrorMode("light", { choiceOnly: true });
+    expect(saved()).toBe("light");
+  });
+
+  it("flag off: the mirror saves as before", () => {
+    themeStorage.mirrorMode("dark");
+    expect(saved()).toBe("dark");
+  });
+});
+
+describe("the sign-up answer is keyed to the email (P2-6)", () => {
+  it("the first bind of that email takes the answer into the account, and deletes it", () => {
+    saveModeChoice(EMAIL, "dark");
+    const page = bind(AFTER, true);
+    expect(page.shown).toBe("dark");
+    expect(page.chosen).toBe("dark");
+    expect(saved()).toBe("dark");
+    expect(ls.getItem(`${MODE_CHOICE_PREFIX}${EMAIL}`)).toBeNull();
+    expect(modeAskedHere(EMAIL)).toBe(true);
+  });
+
+  it("the email matches in any case", () => {
+    saveModeChoice(" M@One.Test ", "dark");
+    expect(bind(AFTER, true).chosen).toBe("dark");
+  });
+
+  it("a bind of another email never takes the answer, and leaves it in place", () => {
+    saveModeChoice(OTHER, "dark");
+    const page = bind(AFTER, true);
+    expect(page.chosen).toBeNull();
+    expect(page.shown).toBe("light");
+    expect(ls.getItem(`${MODE_CHOICE_PREFIX}${OTHER}`)).toBe("dark");
+  });
+
+  it("the boot script paints the one answer when no pointer names an account", () => {
+    saveModeChoice(EMAIL, "dark");
     const documentElement = { style: { setProperty: () => {} } };
     new Function("window", "document", themeBootScript())({ localStorage: ls }, { documentElement });
     expect(ls.getItem(MODE_STORAGE_KEY)).toBe("dark");
   });
 
-  it("a sign-out deletes an answer that no bind took", () => {
-    saveModeChoice("dark");
+  it("the boot script paints no answer when two emails left one", () => {
+    saveModeChoice(EMAIL, "dark");
+    saveModeChoice(OTHER, "dark");
+    const documentElement = { style: { setProperty: () => {} } };
+    new Function("window", "document", themeBootScript())({ localStorage: ls }, { documentElement });
+    expect(ls.getItem(MODE_STORAGE_KEY)).toBeNull();
+  });
+
+  it("a sign-out deletes the answer of that email only", () => {
+    saveModeChoice(EMAIL, "dark");
+    saveModeChoice(OTHER, "light");
     clearAppearanceForAccounts([EMAIL]);
-    expect(ls.getItem(MODE_CHOICE_KEY)).toBeNull();
+    expect(ls.getItem(`${MODE_CHOICE_PREFIX}${EMAIL}`)).toBeNull();
+    expect(ls.getItem(`${MODE_CHOICE_PREFIX}${OTHER}`)).toBe("light");
+  });
+});
+
+describe("the question asks only a member who never answered (P1-A)", () => {
+  it("a new member who never answered gets it once the read settles, not before", async () => {
+    let answer: (r: Response) => void = () => {};
+    stubFetch(() => new Promise<Response>((r) => (answer = r)));
+    const page = bind(AFTER, true);
+    expect(modeQuestionOpen()).toBe(false);
+    expect(modeQuestionPending()).toBe(true);
+    const asked = read(page, AFTER);
+    await Promise.resolve();
+    expect(modeQuestionOpen()).toBe(false);
+    answer(json(NO_COPY));
+    expect(await asked).toBe(true);
+    expect(modeQuestionOpen()).toBe(true);
+  });
+
+  it("the feature off (404) settles the read, and a new member gets it", async () => {
+    stubFetch(() => new Response("", { status: 404 }));
+    expect((await load(AFTER)).asked).toBe(true);
+  });
+
+  it("a failed read asks nothing in this page, and lets the hold go", async () => {
+    stubFetch(() => new Response("", { status: 500 }));
+    expect((await load(AFTER)).asked).toBe(false);
+    expect(modeQuestionPending()).toBe(false);
+  });
+
+  it("no question when the server copy has a mode, and the copy shows and saves", async () => {
+    stubFetch(() => json({ mode: "dark", density: null, accent: null, updated_at: STAMP }));
+    const page = await load(AFTER);
+    expect(page.asked).toBe(false);
+    expect(page.shown).toBe("dark");
+    expect(saved()).toBe("dark");
+    expect(puts()).toHaveLength(0);
+  });
+
+  it("no question after an answer, a sign-out and a new sign-in", async () => {
+    const first = await load(AFTER);
+    expect(first.asked).toBe(true);
+    themeStorage.setMode("dark");
+    answerModeQuestion();
+    clearAppearanceForAccounts([EMAIL]);
+    expect(saved()).toBeNull();
+    newPage();
+    const again = await load(AFTER);
+    expect(again.asked).toBe(false);
+    expect(modeQuestionPending()).toBe(false);
+  });
+
+  it("a sign-out keeps the marker, and the marker holds no address", () => {
+    markModeAsked(EMAIL);
+    clearAppearanceForAccounts([EMAIL]);
+    expect(modeAskedHere(EMAIL)).toBe(true);
+    const keys = Array.from({ length: ls.length }, (_, i) => ls.key(i) ?? "");
+    expect(keys).toContain(`${MODE_ASKED_PREFIX}${emailMark(EMAIL)}`);
+    expect(keys.some((k) => k.includes(EMAIL))).toBe(false);
+  });
+
+  it("a founder who answered at sign-up never sees it", async () => {
+    saveModeChoice(EMAIL, "light");
+    markModeAsked(EMAIL);
+    const page = await load(AFTER);
+    expect(page.asked).toBe(false);
+    expect(page.chosen).toBe("light");
+    expect(modeQuestionPending()).toBe(false);
+  });
+
+  it("a founder who lost the page before the bind still never sees it", async () => {
+    markModeAsked(EMAIL);
+    expect((await load(AFTER)).asked).toBe(false);
+  });
+
+  it("an existing member never gets it", async () => {
+    expect((await load(BEFORE)).asked).toBe(false);
+  });
+
+  it("flag off: nobody gets it", async () => {
+    expect((await load(AFTER, false)).asked).toBe(false);
+    expect(modeQuestionPending()).toBe(false);
+  });
+
+  it("an answer in this browser stops the question at the next load", async () => {
+    await load(AFTER);
+    themeStorage.setMode("light");
+    answerModeQuestion();
+    newPage();
+    expect((await load(AFTER)).asked).toBe(false);
+  });
+
+  it("held or open, it counts in the one first sign-in signal", async () => {
+    let answer: (r: Response) => void = () => {};
+    stubFetch(() => new Promise<Response>((r) => (answer = r)));
+    const page = bind(AFTER, true);
+    expect(welcomeOpen()).toBe(true);
+    const asked = read(page, AFTER);
+    answer(json(NO_COPY));
+    await asked;
+    expect(welcomeOpen()).toBe(true);
+    answerModeQuestion();
+    expect(welcomeOpen()).toBe(false);
+  });
+
+  it("a read that hangs lets the hold go, and the late answer opens nothing", async () => {
+    vi.useFakeTimers();
+    let answer: (r: Response) => void = () => {};
+    stubFetch(() => new Promise<Response>((r) => (answer = r)));
+    const page = bind(AFTER, true);
+    const asked = read(page, AFTER);
+    vi.advanceTimersByTime(MODE_HOLD_MS);
+    expect(modeQuestionPending()).toBe(false);
+    answer(json(NO_COPY));
+    expect(await asked).toBe(false);
+    expect(modeQuestionOpen()).toBe(false);
+  });
+});
+
+describe("a slow server read cannot lose a saved mode (P1-B)", () => {
+  it("the dialog stays shut while the read is out, and the server copy's mode wins", async () => {
+    let answer: (r: Response) => void = () => {};
+    stubFetch(() => new Promise<Response>((r) => (answer = r)));
+    const page = bind(AFTER, true);
+    expect(page.shown).toBe("light");
+    const asked = read(page, AFTER);
+    // No dialog, so no close can write light before the read lands.
+    expect(modeQuestionOpen()).toBe(false);
+    answer(json({ mode: "dark", density: null, accent: null, updated_at: STAMP }));
+    expect(await asked).toBe(false);
+    expect(page.shown).toBe("dark");
+    expect(saved()).toBe("dark");
+    expect(puts()).toHaveLength(0);
   });
 });

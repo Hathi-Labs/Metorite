@@ -7,8 +7,9 @@
  * every member with no saved mode to light overnight.
  *
  * So the default keys on the member's join date. The gateway sends it as
- * `joined_at` in `/auth/me` (`app_user.created_at` in the member's own
- * organization). It needs no migration and no write to any row.
+ * `joined_at` in `/auth/me` (`COALESCE(joined_at, created_at)` of the
+ * member's `app_user` row in this organization). It needs no migration and
+ * no write to any row.
  *
  * - With the design refresh flag off, every member gets dark, as before.
  * - With the flag on, a member who joined at or after the cut-over gets
@@ -17,7 +18,7 @@
  *   member never flips.
  *
  * The rule binds only a member with no saved mode. A saved mode always wins.
- * `scope.ts::reconcileAppearanceScope` applies it.
+ * `scope.ts::reconcileAppearanceScope` paints it, and never saves it.
  *
  * Fence: `defaultMode.test.ts` ("an existing member with no saved mode still
  * opens in dark").
@@ -52,9 +53,9 @@ export function defaultModeFor(joinedAt: string | null | undefined, refresh: boo
 }
 
 /**
- * True when the member gets the "Light or dark?" question at the first
- * sign-in: the flag is on, and the member is new. `ThemeProvider` asks only
- * when the account also has no saved mode and no sign-up answer.
+ * True when the member CAN get the "Light or dark?" question: the flag is
+ * on, and the member is new. `modeQuestion.ts` asks only a member who also
+ * never answered, after the server read.
  */
 export function asksModeQuestion(joinedAt: string | null | undefined, refresh: boolean = DESIGN_REFRESH): boolean {
   return refresh && joinedAfterCutover(joinedAt);

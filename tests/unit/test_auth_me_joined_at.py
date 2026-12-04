@@ -3,10 +3,13 @@
 The client keys the default colour mode on it
 (``workbench/control_plane/src/lib/theme/defaultMode.ts``). A member who
 joined before the cut-over keeps dark, and a new member gets light.
+The real-database proof of the SQL is ``test_auth_me_joined_at_r8.py``.
 
 These tests hold three rules:
 
-- the value is ``app_user.created_at`` of the SESSION member, as ISO 8601;
+- the value is ``COALESCE(joined_at, created_at)`` of the SESSION member's
+  ``app_user`` row, as ISO 8601. ``created_at`` is the invite time of an
+  invited member, so ``joined_at`` (the activation) wins;
 - the email comes from the session, never from request input (R5);
 - a fault gives ``None`` and never changes the rest of the answer.
 """
@@ -109,6 +112,13 @@ def test_joined_at_is_the_member_row_time_in_iso(route):
     body = asyncio.run(route.me.get_me(user=_user()))
     assert body["joined_at"] == JOINED.isoformat()
     assert body["organization"]["slug"] == "acme"
+
+
+def test_the_read_prefers_the_activation_time(route):
+    asyncio.run(route.me.get_me(user=_user()))
+    reads = [sql for sql, _ in route.db.calls if "FROM app_user" in sql]
+    assert len(reads) == 1
+    assert "COALESCE(joined_at, created_at)" in reads[0]
 
 
 def test_the_email_comes_from_the_session(route):

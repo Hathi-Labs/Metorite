@@ -43,19 +43,19 @@ import {
   APPEARANCE_SCOPE_KEY,
   APPEARANCE_UNSENT_PREFIX,
   DEFAULT_MODE,
-  MODE_CHOICE_KEY,
+  MODE_CHOICE_PREFIX,
   MODE_STORAGE_KEY,
   SCOPED_KEYS,
   SCOPE_SEPARATOR,
   STORAGE_KEYS,
-  clearModeChoice,
   isAppearancePassive,
-  readModeChoice,
+  markModeAsked,
   resumeAppearance,
   rawStorage,
   scopedKey,
   setTabAppearanceScope,
   tabAppearanceScope,
+  takeModeChoice,
   themeStorage,
 } from "./storage";
 import type { ThemeMode } from "./types";
@@ -156,6 +156,18 @@ export function pointAppearanceAt(email: string | null | undefined): void {
  * The client half: bind the session's account, and when the tab's scope
  * moved, re-read the store and apply the scope's colour mode.
  * `ThemeProvider` calls it from an effect, once for each identity.
+ *
+ * THEME-1 (task 4966), with `fallbackMode` only (the design refresh flag):
+ *
+ * - The sign-up answer of THIS email (`MODE_CHOICE_PREFIX`) goes into the
+ *   account's saved mode, and `onChosen` hears it. An answer of another
+ *   email stays where it is.
+ * - A saved mode always wins.
+ * - An account with no saved mode PAINTS `fallbackMode` through `paintMode`.
+ *   It is not saved. The saved mode holds only an answer of the member or a
+ *   server copy. So a default from a failed read never stays.
+ *
+ * With no `fallbackMode`, the bind is the same as before THEME-1.
  */
 export function reconcileAppearanceScope(
   email: string | null | undefined,
@@ -169,54 +181,55 @@ export function reconcileAppearanceScope(
      * bind is the same as before THEME-1.
      */
     fallbackMode?: ThemeMode;
-    /** THEME-1: the bind gave the account its first mode. See {@link FirstMode}. */
-    onFirstMode?: (first: FirstMode) => void;
+    /** THEME-1: show `fallbackMode` and do not save it. Absent, `setMode` shows it. */
+    paintMode?: (mode: ThemeMode) => void;
+    /** THEME-1: the bind took the sign-up answer of this email. */
+    onChosen?: (mode: ThemeMode) => void;
   },
 ): boolean {
   const moved = bindAppearanceScope(email, organizationId);
-  const first = apply.fallbackMode ? settleFirstMode(email, organizationId, apply.fallbackMode) : null;
-  if (moved) {
+  if (!apply.fallbackMode) {
+    if (!moved) return false;
     apply.rehydrate();
     apply.setMode(themeStorage.getMode() ?? DEFAULT_MODE);
-  } else if (first) {
-    apply.setMode(first.mode);
+    return true;
   }
-  if (first) apply.onFirstMode?.(first);
+  const chosen = takeSignUpAnswer(email, organizationId);
+  if (moved) apply.rehydrate();
+  const saved = themeStorage.getMode();
+  if (saved !== null) {
+    if (moved || chosen) apply.setMode(saved);
+  } else if (ownsScope(email, organizationId)) {
+    (apply.paintMode ?? apply.setMode)(apply.fallbackMode);
+  } else if (moved) {
+    apply.setMode(DEFAULT_MODE);
+  }
+  if (chosen) apply.onChosen?.(chosen);
   return moved;
 }
 
-/**
- * The first mode of an account (THEME-1). `chosen` is true when it is the
- * answer to the sign-up question. Otherwise it is the member's default.
- */
-export type FirstMode = { mode: ThemeMode; chosen: boolean };
+/** True when this tab shows the account `email|organizationId` and may write it. */
+export function ownsScope(email: string | null | undefined, organizationId: string | null | undefined): boolean {
+  const scope = appearanceScopeFor(email, organizationId);
+  return !!scope && !isAppearancePassive() && tabAppearanceScope() === scope;
+}
 
 /**
- * Give the bound account a saved mode when it has none (THEME-1, task 4966).
- *
- * - An answer to the sign-up question (`MODE_CHOICE_KEY`) wins, and goes.
- * - Else an account with no saved mode takes `fallback`.
- * - Else nothing changes, and the result is null.
- *
- * It writes the browser copy of this account only. It does nothing when the
- * tab is passive, or when the tab shows another scope.
+ * Take the sign-up answer of `email` into the bound account (THEME-1, task
+ * 4966). It saves the answer as the account's mode, and records that this
+ * person answered. It returns the answer, or null when this email has none.
+ * It does nothing when the tab is passive, or shows another scope.
  */
-function settleFirstMode(
+function takeSignUpAnswer(
   email: string | null | undefined,
   organizationId: string | null | undefined,
-  fallback: ThemeMode,
-): FirstMode | null {
-  const scope = appearanceScopeFor(email, organizationId);
-  if (!scope || isAppearancePassive() || tabAppearanceScope() !== scope) return null;
-  const choice = readModeChoice();
-  if (choice) {
-    clearModeChoice();
-    themeStorage.setMode(choice);
-    return { mode: choice, chosen: true };
-  }
-  if (themeStorage.getMode() !== null) return null;
-  themeStorage.setMode(fallback);
-  return { mode: fallback, chosen: false };
+): ThemeMode | null {
+  if (!ownsScope(email, organizationId)) return null;
+  const choice = takeModeChoice(email);
+  if (!choice) return null;
+  themeStorage.setMode(choice);
+  markModeAsked(email);
+  return choice;
 }
 
 /**
@@ -235,18 +248,19 @@ export function clearAppearanceForAccounts(emails: readonly string[]): void {
     ...SCOPED_KEYS.map((k) => `${k}${SCOPE_SEPARATOR}${e}|`),
     `${APPEARANCE_UNSENT_PREFIX}${e}|`,
   ]);
+  // THEME-1: a sign-up answer of these emails that no bind took. The
+  // "asked" marker stays on purpose (`MODE_ASKED_PREFIX` in `storage.ts`).
+  const exact = who.map((e) => `${MODE_CHOICE_PREFIX}${e}`);
   const owns = (scope: string | null) => !!scope && who.some((e) => scope.startsWith(`${e}|`));
   try {
     const ls = window.localStorage;
     const doomed: string[] = [];
     for (let i = 0; i < ls.length; i++) {
       const k = ls.key(i);
-      if (k && prefixes.some((p) => k.startsWith(p))) doomed.push(k);
+      if (k && (prefixes.some((p) => k.startsWith(p)) || exact.includes(k))) doomed.push(k);
     }
     for (const k of doomed) ls.removeItem(k);
     for (const e of who) ls.removeItem(APPEARANCE_LAST_SCOPE_PREFIX + e);
-    // THEME-1: an answer to the sign-up question that no bind took.
-    ls.removeItem(MODE_CHOICE_KEY);
     if (owns(ls.getItem(APPEARANCE_SCOPE_KEY))) ls.removeItem(APPEARANCE_SCOPE_KEY);
   } catch {
     /* storage unavailable: nothing is stored */
