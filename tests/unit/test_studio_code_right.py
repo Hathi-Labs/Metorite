@@ -1070,9 +1070,12 @@ _DRAFT_FILE_WRITES = frozenset({"_DRAFT_FILES_UPDATE_SQL", "_DRAFT_FILES_ROLLBAC
 #: ``_check_restored_files`` checks and never writes, so it is not here.
 _DRAFT_FILE_WRITERS = frozenset({_FILE_WRITER, "revert_to_revision", "rollback"})
 #: CE-3c review. An UPDATE of ``apps`` that sets ``draft_files``, in any
-#: case, with an alias or not.
-_DRAFT_FILES_WRITE_RE = re.compile(r"UPDATE\s+apps\b[^;]*?\bSET\b[^;]*?\bdraft_files\b",
-                                   re.IGNORECASE | re.DOTALL)
+#: case, with an alias or not. The table may carry ``ONLY``, the schema
+#: ``public`` and double quotes. ``apps_x`` and ``app_versions`` do not match.
+_DRAFT_FILES_WRITE_RE = re.compile(
+    r'UPDATE\s+(?:ONLY\s+)?(?:(?:"public"|public)\s*\.\s*)?(?:"apps"|apps\b)'
+    r"[^;]*?\bSET\b[^;]*?\bdraft_files\b",
+    re.IGNORECASE | re.DOTALL)
 
 
 def draft_file_write_scopes(src: str) -> set[str]:
@@ -1106,7 +1109,12 @@ def draft_file_write_literals(src: str) -> set[str]:
     """Each string expression of *src* that matches
     :data:`_DRAFT_FILES_WRITE_RE`, by its owner. A module-level assignment
     names its target, and each other place names its scope. A docstring
-    does not count. The scan reads every literal, not only ``_*_SQL``."""
+    does not count. The scan reads every literal, not only ``_*_SQL``.
+
+    It catches each literal form of the table: ``apps``, ``"apps"``,
+    ``public.apps`` and ``ONLY apps``. A static scan cannot see a table name
+    that the code builds at run time, such as ``f"UPDATE {T} ..."`` or ``%``
+    formatting. That form stays out of reach of this fence."""
     found: set[str] = set()
     for scope, node in _scopes(ast.parse(src)):
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
@@ -1138,6 +1146,22 @@ def files_writing_draft_files(sources: dict[str, str]) -> set[str]:
         if named or ("draft_files" in src.lower() and draft_file_write_literals(src)):
             found.add(rel)
     return found
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE apps SET draft_files = NULL", "update apps a set name = 'x', draft_files = null",
+    "UPDATE public.apps SET draft_files = NULL", 'UPDATE "apps" SET draft_files = NULL',
+    'UPDATE "public"."apps" SET draft_files = NULL', "UPDATE ONLY apps SET draft_files = NULL",
+    "UPDATE ONLY public . apps SET draft_files = NULL"])
+def test_the_draft_files_pattern_matches_each_literal_form(sql: str) -> None:
+    assert _DRAFT_FILES_WRITE_RE.search(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE apps_x SET draft_files = NULL", "UPDATE app_versions SET files = NULL",
+    "SELECT draft_files FROM apps", "UPDATE apps SET name = 'x'; SELECT draft_files FROM apps"])
+def test_the_draft_files_pattern_skips_other_tables_and_reads(sql: str) -> None:
+    assert not _DRAFT_FILES_WRITE_RE.search(sql)
 
 
 def test_only_listed_scopes_write_draft_files() -> None:
@@ -1176,7 +1200,10 @@ def test_an_unlisted_draft_files_writer_fails_the_fence() -> None:
             ("_PROBE = (\"UPDATE apps a \"\n    f\"SET draft_files = NULL WHERE "
              "a.organization_id = {_BOUND_ORG}\")\n", "_PROBE"),
             ("_LOWER_SQL = \"update apps set name = 'x', draft_files = null\"\n", "_LOWER_SQL"),
-            ("_JOINED_SQL = \"UPDATE apps \" + \"SET draft_files = NULL\"\n", "_JOINED_SQL")):
+            ("_JOINED_SQL = \"UPDATE apps \" + \"SET draft_files = NULL\"\n", "_JOINED_SQL"),
+            ("_SCHEMA_SQL = \"UPDATE public.apps SET draft_files = NULL\"\n", "_SCHEMA_SQL"),
+            ("_QUOTED_SQL = 'UPDATE \"apps\" SET draft_files = NULL'\n", "_QUOTED_SQL"),
+            ("_ONLY_SQL = \"UPDATE ONLY apps SET draft_files = NULL\"\n", "_ONLY_SQL")):
         assert draft_file_write_literals(src + "\n\n" + extra) == known | {owner}, owner
     other = {_PACKAGES_STORE: src,
              _PACKAGES: "from gateway.studio.packages_store import _DRAFT_FILES_ROLLBACK_SQL\n",

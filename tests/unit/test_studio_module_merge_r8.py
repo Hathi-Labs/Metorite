@@ -433,9 +433,11 @@ def test_r8_f_a_revert_that_adds_a_module_under_a_live_tool_writes_nothing(
 
 def test_r8_f_a_rollback_that_restores_a_module_under_a_live_tool_writes_nothing(
         world) -> None:  # noqa: F811
-    """A real path builds the state, so the test needs no direct insert.
-    Version 1 holds a merged module. Version 2 is a stored tool, and it is
-    live. Both author paths refuse a rollback to version 1."""
+    """Version 1 holds a merged module. Version 2 is a stored tool, and it is
+    live. A direct store call (``_store_publish``, ``publish_version`` with
+    ``files=TOOL``) makes version 2. No member can reach this state today:
+    ``persist_tool`` makes version 1 of a new package, and the route passes
+    no files. Both author paths refuse a rollback to version 1."""
     ana = _user("ana", world.a)
 
     async def go() -> Any:
