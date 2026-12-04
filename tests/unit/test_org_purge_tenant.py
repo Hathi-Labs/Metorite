@@ -167,7 +167,74 @@ def _cleanup(conn, *, slug: str, org: str):
     )
 
 
+_FORM_TABLES = ("crm_forms", "crm_form_submissions", "crm_consents")
+
+
+def _seed_form(conn, org: str) -> None:
+    """One draft form, one submission and its two consent rows (CRM-FORMS
+    S4, migration 614). Both keys of a consent row are ON DELETE NO ACTION,
+    and they hold the org purge only if NO ACTION checked before the
+    cascade."""
+    p = {"o": org}
+    form = conn.execute(text(
+        "INSERT INTO crm_forms (organization_id, name, owner_rule, thank_you, created_by) "
+        "VALUES (CAST(:o AS uuid), 'Contact us', "
+        "'{\"kind\": \"member\", \"email\": \"a@x.test\"}'::jsonb, "
+        "'{\"kind\": \"message\", \"text\": \"Thanks\"}'::jsonb, 'a@x.test') "
+        "RETURNING id"), p).scalar_one()
+    sub = conn.execute(text(
+        "INSERT INTO crm_form_submissions (organization_id, form_id, outcome) "
+        "VALUES (CAST(:o AS uuid), :f, 'created') RETURNING id"), {**p, "f": form}).scalar_one()
+    for purpose in ("enquiry_notice", "marketing_email"):
+        conn.execute(text(
+            "INSERT INTO crm_consents (organization_id, form_id, submission_id, purpose, "
+            "wording_version, wording_text, email) VALUES (CAST(:o AS uuid), :f, :s, :p, "
+            "'v1', 'The text', 'asha@shop.test')"), {**p, "f": form, "s": sub, "p": purpose})
+
+
+def _form_counts(conn, org: str) -> dict[str, int]:
+    return {
+        t: conn.execute(
+            text(f"SELECT count(*) FROM {t} WHERE organization_id = "
+                 "CAST(:o AS uuid)"), {"o": org},
+        ).scalar_one()
+        for t in _FORM_TABLES
+    }
+
+
 class TestThePurge:
+    async def test_an_org_holding_form_consents_purges_whole(self, eng):
+        """CRM-FORMS S4 (task 1439, migration 614). A consent row names its
+        submission and its form with ON DELETE NO ACTION. The one cascading
+        DELETE of the org still completes, and the neighbour keeps its rows."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            _seed_form(conn, v_org)
+            _seed_form(conn, b_org)
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                gone = _form_counts(conn, v_org)
+                kept = _form_counts(conn, b_org)
+            assert gone == dict.fromkeys(_FORM_TABLES, 0), gone
+            assert kept == {"crm_forms": 1, "crm_form_submissions": 1, "crm_consents": 2}, kept
+        finally:
+            with eng.begin() as conn:
+                conn.execute(text("DELETE FROM crm_consents WHERE organization_id = CAST(:o AS uuid)"),
+                             {"o": b_org})
+                conn.execute(text(
+                    "DELETE FROM crm_form_submissions WHERE organization_id = CAST(:o AS uuid)"),
+                    {"o": b_org})
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
     async def test_one_org_dies_whole_and_its_neighbour_survives_whole(self, eng):
         """The headline: the victim's rows are gone from every seeded table via
         the cascade; the second org — same tables, same shapes — keeps all."""
@@ -371,6 +438,8 @@ class TestTheExclusionCannotGoStale:
             # CRM-FORMS S2 (task 4936, migration 612): the web forms and their
             # submissions.
             "crm_form_submissions", "crm_forms",
+            # CRM-FORMS S4 (task 1439, migration 614): the consent records.
+            "crm_consents",
             "crm_lead_pipeline_stages",
             "crm_lead_statuses",
             "crm_leads",
