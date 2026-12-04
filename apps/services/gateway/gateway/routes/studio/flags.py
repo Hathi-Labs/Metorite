@@ -62,6 +62,13 @@ the history read, the repair route and the approve route, and the two chat
 tools of the pack ``studio-repair``. With it empty, each route answers 404.
 The flag alone does not offer the tools: the owner pack list must name the pack too.
 
+``STUDIO_CODE_APPROVAL_ORGS`` (CE-4a) has the same grammar and the same
+default. It opens the request and the approve of a version whose files are
+all module files. The approve then needs the ``files_sha256`` of the review
+read. :func:`code_approval_allowed` is its one reader. The route passes the
+answer to the store, and the store reads no flag. A flip in production is
+the gate ``enforcement-flip``.
+
 ``STUDIO_CORE_NAMES_ORGS`` (REL-R4a) has the same grammar and the same
 default. It opens the CRM names of a relation in the action door: a relation
 to ``crm.lead``, ``crm.contact``, ``crm.company`` or ``crm.deal`` gets the
@@ -255,6 +262,17 @@ def skill_tests_cap() -> Decimal | None:
     if not value.is_finite() or value <= 0 or value > MAX_SKILL_TESTS_CAP:
         return None
     return value
+
+
+def code_approval_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CODE_APPROVAL_ORGS`` holds the org, or holds ``*``
+    (CE-4a). Default OFF. The one reader of the setting. With it on, a holder
+    of ``studio:publish`` approves a version of modules with its files hash.
+    The org comes from the session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_code_approval_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
 
 
 def core_names_allowed(organization_id: str | None) -> bool:

@@ -104,7 +104,7 @@ class _Request:
 
 
 _DEFAULT = {"request_approval": 202, "install_package": 201}
-_BODY = ("create_package", "save_draft", "publish", "install_package")
+_BODY = ("create_package", "save_draft", "publish", "install_package", "approve_approval")
 
 
 async def _call(route: str, org: str, email: str, grants: tuple[str, ...] = PUBLISHER,

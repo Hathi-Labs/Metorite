@@ -493,6 +493,9 @@ MAX_DELETE_BODY_BYTES = 4 * 1024
 DELETE_BUDGET_SECONDS = 8.0
 #: The most bytes of the body of an install (4 KiB). It holds the scope only.
 MAX_INSTALL_BODY_BYTES = 4 * 1024
+#: The most bytes of the body of an approve (1 KiB, CE-4a). It holds
+#: ``files_sha256`` only.
+MAX_APPROVE_BODY_BYTES = 1024
 #: The right of an org or a group install: the share verb (D180.3,
 #: ``package_host.md`` §6.1). The install, the uninstall, and the list,
 #: the approve and the reject of J2b-1 read it, and no other handler of
@@ -569,6 +572,9 @@ NOT_LIVE = ("This app has no published version, so nothing can be installed. Pub
 CONSENT_CHANGED = "consent_changed"
 CONSENT_MOVED = ("This install asks for more than you agreed to, so nothing was installed. "
                  "Read the consent of the install, then send its consent_hash.")
+#: CE-4a: the 422 of a ``files_sha256`` that is not 64 hexadecimal digits.
+BAD_FILES_SHA = ("files_sha256 is the hash of the files that you read: 64 hexadecimal "
+                 "digits. Send it, or leave it out.")
 BAD_CONSENT_HASH = ("consent_hash is the hash of the consent that you read: 64 hexadecimal "
                     "digits. Send it, or leave it out.")
 #: B6a: the one refusal of each member that cannot be the member of a run
@@ -1557,6 +1563,18 @@ def _approved(raw: object) -> int | None:
     raise _unprocessable(BAD_VERSION, [{"path": "$.version", "message": BAD_VERSION}])
 
 
+def _files_sha_sent(raw: object) -> str | None:
+    """The ``files_sha256`` that the approver read, or None when the body
+    names none (CE-4a). Any other value than 64 hex digits is 422. It says
+    nothing about the package."""
+    if raw is None:
+        return None
+    if isinstance(raw, str) and _HASH.fullmatch(raw.strip().lower()):
+        return raw.strip().lower()
+    raise _unprocessable(BAD_FILES_SHA, [{"path": "$.files_sha256",
+                                          "message": BAD_FILES_SHA}])
+
+
 def _consent_sent(raw: object) -> str | None:
     """The ``consent_hash`` that the caller agreed to, or None when the body
     names none (J6b-1). Any other value than 64 hex digits is 422. It says
@@ -2350,9 +2368,10 @@ async def request_approval(
     ask of a ``pending`` version writes nothing and answers the same 202. An
     ``approved`` or a ``rejected`` version is 409 ``review_conflict``. G8b
     decision 5: a version that holds TS files is 409 ``review_conflict`` with
-    ``store.SCREEN_REVIEW_WAITS``, and nothing is written. Another member,
-    another org and a version that does not exist get 404. The handler takes
-    no body."""
+    ``store.SCREEN_REVIEW_WAITS``, and nothing is written. CE-4a: with
+    ``STUDIO_CODE_APPROVAL_ORGS`` on, a version whose files are all module
+    files is asked. Another member, another org and a version that does not
+    exist get 404. The handler takes no body."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -2361,7 +2380,9 @@ async def request_approval(
     v = _path_version(version)
     async with _tenant_session() as db:
         with _store_errors(), _review_errors():
-            found = await store.request_org_approval(db, user.email, pid, v)
+            found = await store.request_org_approval(
+                db, user.email, pid, v,
+                code_approval=flags.code_approval_allowed(user.organization_id))
         if found is None:
             raise _not_found()
     _log.info("studio.packages.approval_asked", package_id=pid, version=v)
@@ -2444,15 +2465,24 @@ async def read_approval(
 
 
 async def _decide(user: UserContext, package_id: str, version: str, move: str,
-                  can: bool) -> dict[str, Any]:
+                  can: bool, sent: str | None = None) -> dict[str, Any]:
     """One approve or reject of J2b-1. *can* is the check of the share verb
-    that the handler made. The store refuses each other value first."""
+    that the handler made. The store refuses each other value first.
+
+    CE-4a: an approve also passes the flag ``STUDIO_CODE_APPROVAL_ORGS`` of
+    the bound org and *sent*, the ``files_sha256`` of the body. The store
+    compares the hash under its row lock."""
     pid = _package_id(package_id)
     v = _path_version(version)
-    decide = store.approve_version if move == "approve" else store.reject_version
     async with _tenant_session() as db:
         with _store_errors(), _review_errors():
-            found = await decide(db, user.email, pid, v, can_publish=can)
+            if move == "approve":
+                found = await store.approve_version(
+                    db, user.email, pid, v, can_publish=can,
+                    code_approval=flags.code_approval_allowed(user.organization_id),
+                    files_sha256=sent)
+            else:
+                found = await store.reject_version(db, user.email, pid, v, can_publish=can)
         if found is None:
             raise _not_found()
     _log.info("studio.packages.reviewed", package_id=pid, version=v, move=move)
@@ -2463,18 +2493,27 @@ async def _decide(user: UserContext, package_id: str, version: str, move: str,
 async def approve_approval(
     package_id: str,
     version: str,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """A holder of ``studio:publish`` approves one ``pending`` version for the
     org (J2b-1). The publisher and the owner get 403 (PKG-Q10). A version
     that nobody asked for, another org and an id that names nothing get 404.
-    A version that is not ``pending`` is 409 ``review_conflict``."""
+    A version that is not ``pending`` is 409 ``review_conflict``.
+
+    CE-4a: the body may be empty, or ``{"files_sha256": "<hex>"}`` from
+    ``GET /approvals/{id}/versions/{n}``. A version of modules needs it when
+    ``STUDIO_CODE_APPROVAL_ORGS`` is on. A missing or wrong hash is 409
+    ``review_conflict``, and nothing is written. The handler reads the body
+    after the switches, before any session (``_raw_body``)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
         raise _not_found()
+    body = _parse_json(await _raw_body(request, MAX_APPROVE_BODY_BYTES), empty_ok=True)
+    sent = _files_sha_sent(body.get("files_sha256"))
     return await _decide(user, package_id, version, "approve",
-                         user.has_permission(SHARE_RIGHT))
+                         user.has_permission(SHARE_RIGHT), sent)
 
 
 @router.post("/packages/{package_id}/versions/{version}/approval/reject")

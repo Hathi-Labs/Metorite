@@ -1801,6 +1801,17 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: ai_studio.md section 14 TOF-1a, TOF-1b.
     studio_chat_tools_orgs: str = ""
 
+    # STU-CE-4a (task 5044): STUDIO_CODE_APPROVAL_ORGS lists the org ids where
+    # the owner may ask, and another holder of studio:publish may approve, a
+    # version whose files are all module files (`modules/<name>/<file>`). The
+    # approve must carry the `files_sha256` of the review read. `*` opens
+    # every org. Empty opens none, and such a version keeps the 409
+    # SCREEN_REVIEW_WAITS. No module runs after the approval either. Reader:
+    # `gateway.routes.studio.flags.code_approval_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
+    studio_code_approval_orgs: str = ""
+
     # STU-I1a: STUDIO_CONNECTION_GATE_ORGS lists the org ids where the
     # `connections` of a Studio manifest bind. A missing connection then makes
     # the install `needs_setup`, and the action door refuses each action with
