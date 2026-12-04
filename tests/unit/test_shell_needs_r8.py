@@ -112,7 +112,7 @@ def _one_instant(monkeypatch):
 #: WS-66 RM-2b: `reminders` is a needs source, absent while the flag is off.
 SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals": "absent",
            "projects": "ok", "email": "ok", "providers": "absent",
-           "integrations": "absent"}
+           "integrations": "absent", "studio_timers": "absent"}
 
 
 def _member(email: str, *extra: str, is_admin: bool = False) -> UserContext:
@@ -917,3 +917,496 @@ class TestTheConnectionAskSource:
             event.remove(Engine, "before_cursor_execute", record)
         assert b["sources"]["integrations"] == "ok"
         assert [s for s in seen if cask.TABLE in s]
+
+
+# ── Studio: a record whose timer ends soon (STU-E9c-1) ──────────────────────
+#
+# `ai_studio_rows/E9c.md`. The source writes no SQL: `studio.timer_bell`
+# opens the tenant session and `objects_store.timers_soon` reads. This runs
+# the real route, store and access check as a role that is NOT a superuser,
+# NOT the owner and has NO BYPASSRLS, on a dedicated copy of the promoted
+# catalog. Three orgs: A and B each hold a package with bell timers, and C
+# holds a package whose one timer has no bell. Package A has an org install,
+# so Ana and Ben read it as viewers through PACKAGE_HOST_ORGS.
+#
+# Mutations, each run by hand before the commit (see the row report):
+# * the row-rule SQL goes (`_TIMER_SOON_SCOPED_SQL` = `_TIMER_SOON_SQL`):
+#   `test_the_row_rule_binds_the_read` is red.
+# * the person filter goes (the `pr` EXISTS of `_BELL_MINE`):
+#   `test_a_member_who_is_not_named_gets_no_row` is red.
+# * the app clock replaces the DB clock (`now()` becomes a bind of
+#   `datetime.now(UTC)`): `test_the_db_clock_decides_the_window` is red.
+# * the read drops `_time_limit`: `test_a_slow_read_meets_its_deadline...` is red.
+# * the package check goes: `test_a_member_who_does_not_read_the_package...` is red.
+# * the hide check goes: `test_a_hidden_due_or_person_field_gives_no_row` is red.
+# * the pause clause goes: `test_a_record_in_a_pause_gives_no_row` is red.
+# * the early end of an empty list goes: `test_with_no_bell_timer_in_the_org...` is red.
+
+import asyncio  # noqa: E402
+import logging as _logging  # noqa: E402
+import os as _os  # noqa: E402
+import time  # noqa: E402
+
+from acb_common.studio_access import Viewer  # noqa: E402
+from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy.engine import make_url  # noqa: E402
+
+from tests.unit.r8_roles import alter_role  # noqa: E402
+
+_TB_SNAPSHOT = _os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
+_TB_URL = (_TB_SNAPSHOT if _TB_SNAPSHOT is not None
+           else _os.environ.get("TENANT_LADDER_DATABASE_URL", "")).strip()
+_TB_ROLE = "acb_app_needtimer"
+_TB_PW = "needtimer_scratch_pw"
+_TB_SUFFIX = "_needtimer"
+_TB_WAIT = 60
+
+TB_OWNER_A = "owner@a.needtimer.test"
+TB_ANA = "ana@a.needtimer.test"
+TB_BEN = "ben@a.needtimer.test"
+TB_OWNER_B = "owner@b.needtimer.test"
+TB_OWNER_C = "owner@c.needtimer.test"
+
+_TB_FIELDS: list[dict] = [
+    {"key": "title", "type": "text"},
+    {"key": "due", "type": "datetime", "hot": True},
+    {"key": "state", "type": "select", "options": ["open", "waiting"], "hot": True},
+    {"key": "agent", "type": "person", "hot": True},
+    {"key": "watcher", "type": "person", "hot": True},
+]
+#: The bell: one hour before the due time, to the member in `agent`.
+_TB_WARN = 3600
+_TB_RULE = {"name": "sla", "kind": "timer", "field": "due",
+            "pause": {"field": "state", "in": ["waiting"]},
+            "warn_before": _TB_WARN, "person": "agent"}
+_TB_NO_BELL = {"name": "sla", "kind": "timer", "field": "due"}
+#: `case` binds three roles: a row rule on `watcher`, a hide of the due field,
+#: and a hide of the person field.
+_TB_ACCESS = [
+    {"role": "desk", "read": {"where": "watcher = $me"}},
+    {"role": "blind", "read": "all", "hide": ["due"]},
+    {"role": "nameless", "read": "all", "hide": ["agent"]},
+]
+#: tag -> object -> (rules, access).
+_TB_OBJECTS: dict[str, dict[str, tuple[list, list | None]]] = {
+    "A": {"claim": ([_TB_RULE], None), "case": ([_TB_RULE], _TB_ACCESS)},
+    "B": {"claim": ([_TB_RULE], None)},
+    "C": {"visit": ([_TB_NO_BELL], None)},
+}
+
+
+def _tb_manifest(objects: dict[str, tuple[list, list | None]]) -> dict:
+    return {
+        "studio": 1, "id": f"tb-{uuid.uuid4().hex[:6]}", "name": "Claims",
+        "purpose": "Chase late claims.",
+        "objects": [{"name": n, "fields": _TB_FIELDS, "rules": rules}
+                    for n, (rules, _access) in objects.items()],
+        "actions": [{"id": "add", "uses": f"object:{next(iter(objects))}.create"}],
+    }
+
+
+def _tb_on_app_role(w, body):
+    async def go():
+        async with tenant_engine_scope(w.app_dsn):
+            return await asyncio.wait_for(body(), _TB_WAIT)
+
+    return asyncio.run(go())
+
+
+@pytest.fixture(scope="module")
+def timer_world():
+    """A dedicated catalog, a NOBYPASSRLS role, three orgs and their packages."""
+    from gateway.db import tenant_session as _ts
+    from gateway.studio import objects_store, packages_store
+
+    from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
+
+    admin_url = make_url(_TB_URL)
+    dedicated = f"{admin_url.database}{_TB_SUFFIX}"
+    _clone_promoted_database(admin_url, dedicated)
+    ded_admin_url = admin_url.set(database=dedicated)
+    with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
+        c.execute(text(
+            f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_TB_ROLE}') "
+            f"THEN CREATE ROLE {_TB_ROLE} LOGIN; END IF; END $$;"))
+        alter_role(c, f"ALTER ROLE {_TB_ROLE} WITH LOGIN PASSWORD '{_TB_PW}' "
+                      "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
+        c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_TB_ROLE}'))
+        c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_TB_ROLE}"))
+        c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
+                       f"IN SCHEMA public TO {_TB_ROLE}"))
+        c.execute(text(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {_TB_ROLE}"))
+    eng = create_engine(ded_admin_url, future=True)
+    w = SimpleNamespace(admin_engine=eng, pkg={}, obj={})
+    w.org = {t: str(uuid.uuid4()) for t in "ABC"}
+    w.owner = {"A": TB_OWNER_A, "B": TB_OWNER_B, "C": TB_OWNER_C}
+    w.app_dsn = admin_url.set(database=dedicated, username=_TB_ROLE,
+                              password=_TB_PW).render_as_string(hide_password=False)
+    with eng.begin() as c:
+        for tag, oid in w.org.items():
+            c.execute(text("INSERT INTO organization (id, slug, display_name) "
+                           "VALUES (:id, :s, :s)"), {"id": oid, "s": f"needtimer-{tag.lower()}"})
+        for tag, email in (("A", TB_OWNER_A), ("A", TB_ANA), ("A", TB_BEN),
+                           ("B", TB_OWNER_B), ("C", TB_OWNER_C)):
+            c.execute(text(
+                "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                "VALUES (:e, :e, 'employee', 'active', CAST(:o AS uuid))"),
+                {"e": email, "o": w.org[tag]})
+
+    async def packages():
+        for tag, objects in _TB_OBJECTS.items():
+            async with _ts(w.org[tag]) as db:
+                made = await packages_store.create_package(
+                    db, w.owner[tag], _tb_manifest(objects), author=packages_store.NO_HISTORY)
+                w.pkg[tag] = made.id
+                for name, (rules, access) in objects.items():
+                    obj = await objects_store.define_object(
+                        db, w.owner[tag], package_id=made.id, name=name, fields=_TB_FIELDS)
+                    assert obj is not None
+                    await objects_store.set_constraints(db, obj.id, rules, package_id=made.id)
+                    if access is not None:
+                        await objects_store.set_access(db, obj.id, access, package_id=made.id)
+                    w.obj[(tag, name)] = obj.id
+
+    _tb_on_app_role(w, packages)
+    # Package A has an org install, so Ana and Ben read it as viewers.
+    with eng.begin() as c:
+        c.execute(text(
+            "INSERT INTO app_versions (app_id, version, manifest, bundle_html, bundle_sha256, "
+            "published_by, organization_id) VALUES (CAST(:id AS uuid), 1, "
+            "CAST('{\"studio\": 1}' AS jsonb), '', '', :o, CAST(:org AS uuid))"),
+            {"id": w.pkg["A"], "o": TB_OWNER_A, "org": w.org["A"]})
+        c.execute(text(
+            "INSERT INTO package_install (app_id, version, scope_kind, scope_subject, "
+            "installed_by, organization_id) VALUES (CAST(:id AS uuid), 1, 'org', 'org', :o, "
+            "CAST(:org AS uuid))"), {"id": w.pkg["A"], "o": TB_OWNER_A, "org": w.org["A"]})
+
+    # One warm read through the install: the first package check of a process
+    # loads caches, and a cold start must not spend the 1 s deadline of the
+    # first test.
+    async def warm() -> bool:
+        from gateway.package_host import flags as host_flags
+        from gateway.studio import access
+
+        real = host_flags.package_host_orgs
+        host_flags.package_host_orgs = lambda: frozenset({w.org["A"]})
+        try:
+            async with _ts(w.org["A"]) as db:
+                return await access.member_reads_package(
+                    db, member=TB_ANA, package_id=w.pkg["A"], organization_id=w.org["A"],
+                    studio_held=True)
+        finally:
+            host_flags.package_host_orgs = real
+
+    assert _tb_on_app_role(w, warm) is True, "control: Ana reads package A"
+    yield w
+    eng.dispose()
+    maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    with maint.connect() as c:
+        c.execute(text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                       "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": dedicated})
+        c.execute(text(f'DROP DATABASE IF EXISTS "{dedicated}"'))
+    maint.dispose()
+
+
+@pytest.fixture
+def tw(timer_world, monkeypatch):
+    """Studio and the bell on for A, B and C, PACKAGE_HOST_ORGS on for A, and
+    no record left from the last test."""
+    from gateway.package_host import flags as host_flags
+
+    w = timer_world
+    settings = get_settings()
+    monkeypatch.setattr(settings, "studio_orgs", "*")
+    monkeypatch.setattr(settings, "studio_timer_bell_orgs", ",".join(w.org.values()))
+    monkeypatch.setattr(host_flags, "package_host_orgs", lambda: frozenset({w.org["A"]}))
+    monkeypatch.setattr(shell, "PROVIDER_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(shell, "TOTAL_BUDGET_S", 90.0)
+    with w.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM studio_records"))
+    return w
+
+
+def _tb_db_iso(w, offset: str) -> str:
+    """The DB clock plus *offset*, as the UTC datetime value of a record."""
+    with w.admin_engine.connect() as c:
+        return str(c.execute(text(
+            "SELECT to_char((now() + CAST(:o AS interval)) AT TIME ZONE 'UTC', "
+            "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"), {"o": offset}).scalar())
+
+
+def _tb_minus_warn(iso: str) -> str:
+    """*iso* less the warn time, in the format of the read."""
+    at = datetime.fromisoformat(iso.replace("Z", "+00:00")) - timedelta(seconds=_TB_WARN)
+    return at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _tb_record(w, tag: str, obj: str, *, due: str, agent: str, watcher: str | None = None,
+               state: str = "open", title: str = "Late claim") -> str:
+    from gateway.db import tenant_session as _ts
+    from gateway.studio import objects_store
+
+    owner = w.owner[tag]
+
+    async def body() -> str:
+        async with _ts(w.org[tag]) as db:
+            rec = await objects_store.create_record(
+                db, owner, w.obj[(tag, obj)],
+                {"title": title, "due": due, "state": state, "agent": agent,
+                 "watcher": watcher or agent},
+                package_id=w.pkg[tag], viewer=Viewer(owner))
+            assert rec is not None
+            return rec.id
+
+    return _tb_on_app_role(w, body)
+
+
+def _tb_user(w, tag: str, email: str) -> UserContext:
+    return UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=w.org[tag],
+                       access=build_access(["feature:studio"]))
+
+
+def _tb_needs(w, tag: str, email: str) -> dict:
+    async def body() -> dict:
+        token = bind_tenant(w.org[tag])
+        try:
+            return await shell.shell_needs(limit=50, user=_tb_user(w, tag, email))
+        finally:
+            release_tenant(token)
+
+    return _tb_on_app_role(w, body)
+
+
+def _tb_rows(answer: dict) -> list[dict]:
+    return [i for i in answer["items"] if i["kind"] == "timer_soon"]
+
+
+class _Counting:
+    """A session that counts each statement that the read sends."""
+
+    def __init__(self, db) -> None:
+        self.db = db
+        self.n = 0
+
+    async def execute(self, *args, **kwargs):
+        self.n += 1
+        return await self.db.execute(*args, **kwargs)
+
+    def begin_nested(self):
+        return self.db.begin_nested()
+
+
+def _tb_read(w, tag: str, viewer: Viewer, *, count: bool = False, limit: int = 15):
+    """`objects_store.timers_soon` for *viewer* in org *tag*, with the real
+    package check. With *count*, it answers ``(result, statements)``."""
+    from gateway.db import tenant_session as _ts
+    from gateway.studio import access, objects_store
+
+    async def body():
+        async with _ts(w.org[tag]) as db:
+            counted = _Counting(db)
+
+            async def reads(pid: str) -> bool:
+                return await access.member_reads_package(
+                    db, member=viewer.email, package_id=pid, organization_id=w.org[tag],
+                    studio_held=True)
+
+            got = await objects_store.timers_soon(counted if count else db, viewer, limit=limit,
+                                                  reads_package=reads)
+            return (got, counted.n) if count else got
+
+    return _tb_on_app_role(w, body)
+
+
+@pytest.mark.usefixtures("timer_world")
+class TestTheTimerBell:
+    def test_the_named_member_gets_one_row_inside_the_window(self, tw):
+        inside = _tb_db_iso(tw, "30 minutes")
+        rid = _tb_record(tw, "A", "claim", due=inside, agent=TB_ANA, title="Claim 7")
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "3 hours"), agent=TB_ANA)
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "-1 minute"), agent=TB_ANA)
+        answer = _tb_needs(tw, "A", TB_ANA)
+        assert answer["sources"]["studio_timers"] == "ok"
+        rows = _tb_rows(answer)
+        assert [r["id"] for r in rows] == [f"studio-timer:{tw.pkg['A']}:claim:sla:{rid}"]
+        row = rows[0]
+        assert (row["app"], row["title"], row["act"]) == ("studio", "Claim 7", None)
+        assert row["href"] == (f"/studio/package-preview?pkg={tw.pkg['A']}&ro=claim&rec={rid}")
+        assert answer["totals"]["studio_timers"] == 1
+        # The row holds no field value but its title.
+        assert TB_ANA not in repr(row) and "open" not in repr(row)
+
+    def test_the_window_edges(self, tw):
+        """In: just inside the warn time. Out: just past it, and just past the
+        due time. The DB clock of each statement is the start of its
+        transaction, so a margin of 20 s is safe."""
+        near = _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "59 minutes 40 seconds"),
+                          agent=TB_ANA)
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "60 minutes 20 seconds"), agent=TB_ANA)
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "-20 seconds"), agent=TB_ANA)
+        got = _tb_read(tw, "A", Viewer(TB_ANA))
+        assert [r.record_id for r in got.rows] == [near]
+
+    def test_the_next_edge_is_the_earliest_entry_or_exit(self, tw):
+        exit_at = _tb_db_iso(tw, "50 minutes")
+        _tb_record(tw, "A", "claim", due=exit_at, agent=TB_ANA)
+        later = _tb_db_iso(tw, "65 minutes")
+        _tb_record(tw, "A", "claim", due=later, agent=TB_ANA)
+        # The record of +65 min enters at +5 min, before the exit at +50 min.
+        assert _tb_read(tw, "A", Viewer(TB_ANA)).next_edge == _tb_minus_warn(later)
+        # With no record left to enter, the edge is the due time of the row.
+        with tw.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM studio_records WHERE data->>'due' = :d"), {"d": later})
+        got = _tb_read(tw, "A", Viewer(TB_ANA))
+        assert got.next_edge == exit_at
+        assert [r.due_at for r in got.rows] == [exit_at]
+        found = asyncio.run(_tb_found(tw))
+        assert found.next_edge == exit_at
+
+    def test_a_member_who_is_not_named_gets_no_row(self, tw):
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "30 minutes"), agent=TB_ANA)
+        # Ben reads the package through the same install (control below).
+        ben = _tb_needs(tw, "A", TB_BEN)
+        assert ben["sources"]["studio_timers"] == "ok"
+        assert _tb_rows(ben) == []
+        ana = _tb_needs(tw, "A", TB_ANA)
+        assert len(_tb_rows(ana)) == 1, "control: the record is in the window"
+
+    def test_a_member_who_does_not_read_the_package_gets_no_row(self, tw, monkeypatch):
+        """With PACKAGE_HOST_ORGS off, the install shows nothing, so only the
+        owner reads package A. Ana is named and still gets no row."""
+        from gateway.package_host import flags as host_flags
+
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "30 minutes"), agent=TB_ANA)
+        own = _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "31 minutes"), agent=TB_OWNER_A)
+        monkeypatch.setattr(host_flags, "package_host_orgs", lambda: frozenset())
+        ana = _tb_needs(tw, "A", TB_ANA)
+        assert ana["sources"]["studio_timers"] == "ok" and _tb_rows(ana) == []
+        owner = _tb_needs(tw, "A", TB_OWNER_A)
+        assert [r["id"] for r in _tb_rows(owner)] == [
+            f"studio-timer:{tw.pkg['A']}:claim:sla:{own}"]
+
+    def test_the_row_rule_binds_the_read(self, tw):
+        mine = _tb_record(tw, "A", "case", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA,
+                          watcher=TB_ANA)
+        _tb_record(tw, "A", "case", due=_tb_db_iso(tw, "25 minutes"), agent=TB_ANA,
+                   watcher=TB_BEN)
+        got = _tb_read(tw, "A", Viewer(TB_ANA, roles=frozenset({"desk"})))
+        assert [r.record_id for r in got.rows] == [mine]
+        # The route builds the viewer with no role, so `case` reads nothing.
+        assert _tb_rows(_tb_needs(tw, "A", TB_ANA)) == []
+
+    @pytest.mark.parametrize("role", ["blind", "nameless"])
+    def test_a_hidden_due_or_person_field_gives_no_row(self, tw, role: str):
+        _tb_record(tw, "A", "case", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA)
+        assert _tb_read(tw, "A", Viewer(TB_ANA, roles=frozenset({role}))).rows == ()
+        # Control: with both roles, `desk` reads the record and hides nothing.
+        both = _tb_read(tw, "A", Viewer(TB_ANA, roles=frozenset({"desk", role})))
+        assert both.rows == (), "a key that some grant hides stays hidden"
+        assert len(_tb_read(tw, "A", Viewer(TB_ANA, roles=frozenset({"desk"}))).rows) == 1
+
+    def test_a_record_in_a_pause_gives_no_row(self, tw):
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA,
+                   state="waiting")
+        assert _tb_read(tw, "A", Viewer(TB_ANA)).rows == ()
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "21 minutes"), agent=TB_ANA)
+        assert len(_tb_read(tw, "A", Viewer(TB_ANA)).rows) == 1
+
+    def test_a_record_of_org_b_never_reaches_a_member_of_org_a(self, tw):
+        b_rid = _tb_record(tw, "B", "claim", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA)
+        a_rid = _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA)
+        ids = [r["id"] for r in _tb_rows(_tb_needs(tw, "A", TB_ANA))]
+        assert ids == [f"studio-timer:{tw.pkg['A']}:claim:sla:{a_rid}"]
+        assert not any(b_rid in i or tw.pkg["B"] in i for i in ids)
+        # The owner of package B reads it in org B, and Ana's record shows to
+        # nobody there but its named member.
+        assert _tb_rows(_tb_needs(tw, "B", TB_OWNER_B)) == []
+
+    def test_with_no_bell_timer_in_the_org_the_read_is_one_statement(self, tw):
+        _tb_record(tw, "C", "visit", due=_tb_db_iso(tw, "20 minutes"), agent=TB_OWNER_C)
+        got, statements = _tb_read(tw, "C", Viewer(TB_OWNER_C), count=True)
+        assert got.rows == () and got.next_edge is None
+        assert statements == 1
+        # Control: an org with a bell timer sends more.
+        _, more = _tb_read(tw, "A", Viewer(TB_ANA), count=True)
+        assert more > 1
+
+    def test_with_the_flag_off_the_source_is_absent_and_sends_no_statement(
+        self, tw, monkeypatch,
+    ):
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA)
+        monkeypatch.setattr(get_settings(), "studio_timer_bell_orgs", tw.org["B"])
+        seen: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            seen.append(statement)
+
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            answer = _tb_needs(tw, "A", TB_ANA)
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+        assert answer["sources"]["studio_timers"] == "absent"
+        assert "studio_timers" not in answer["totals"] and _tb_rows(answer) == []
+        assert answer["total"] == 0
+        assert [s for s in seen if "studio_objects" in s or "studio_record_hot" in s] == []
+        # Non-vacuity: with the flag on, the read sends its statements.
+        monkeypatch.setattr(get_settings(), "studio_timer_bell_orgs", tw.org["A"])
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            on = _tb_needs(tw, "A", TB_ANA)
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+        assert len(_tb_rows(on)) == 1
+        assert [s for s in seen if "studio_objects" in s]
+
+    def test_a_slow_read_meets_its_deadline_and_reads_failed(self, tw, monkeypatch, caplog):
+        from gateway.studio import objects_store
+
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA)
+        head = "FROM studio_record_hot h WHERE "
+        slow = objects_store._TIMER_SOON_SQL.replace(
+            head, f"{head}(SELECT true FROM pg_sleep(3)) AND ", 1)
+        assert slow != objects_store._TIMER_SOON_SQL
+        monkeypatch.setattr(objects_store, "_TIMER_SOON_SQL", slow)
+        monkeypatch.setattr(objects_store, "TIMER_BELL_TIMEOUT_MS", 300)
+        monkeypatch.setattr(shell, "PROVIDER_TIMEOUT_S", 2.5)
+        caplog.set_level(_logging.WARNING, logger=shell.logger.name)
+        began = time.monotonic()
+        answer = _tb_needs(tw, "A", TB_ANA)
+        assert answer["sources"]["studio_timers"] == "failed"
+        assert _tb_rows(answer) == []
+        # The LOCAL statement_timeout ended it in Postgres, before the
+        # provider's own limit.
+        assert time.monotonic() - began < 2.4
+        assert any("provider=studio_timers" in r.getMessage()
+                   and "error=QueryError" in r.getMessage() for r in caplog.records)
+
+    def test_the_db_clock_decides_the_window(self, tw, monkeypatch):
+        """The app clock runs three hours ahead here. The read still finds the
+        record due in 30 minutes by the DB clock."""
+        from gateway.studio import objects_store
+
+        real = datetime
+
+        class _Ahead(datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                return real.now(tz) + timedelta(hours=3)
+
+        monkeypatch.setattr(objects_store, "datetime", _Ahead)
+        monkeypatch.setattr(objects_store, "_clock", objects_store._clock)
+        rid = _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "30 minutes"), agent=TB_ANA)
+        assert [r.record_id for r in _tb_read(tw, "A", Viewer(TB_ANA)).rows] == [rid]
+
+
+async def _tb_found(w):
+    """The provider itself, for its ``next_edge``."""
+    async with tenant_engine_scope(w.app_dsn):
+        token = bind_tenant(w.org["A"])
+        try:
+            return await asyncio.wait_for(shell._studio_timers(_tb_user(w, "A", TB_ANA)),
+                                          _TB_WAIT)
+        finally:
+            release_tenant(token)
+
