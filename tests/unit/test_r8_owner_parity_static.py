@@ -20,6 +20,7 @@ template.
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from pathlib import Path
 
@@ -32,8 +33,15 @@ _LADDER = "tests.unit._tenant_ladder"
 _BUILD_NAMES = frozenset({"apply_ladder", "ladder", "INIT_SCHEMA"})
 
 
+@functools.cache
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8-sig")  # a BOM is not code
+
+
+@functools.cache
+def _parse(path: Path) -> ast.AST:
+    """Each file is parsed once per run: three tests read the same tree."""
+    return ast.parse(_read(path), filename=str(path))
 
 
 def _imports(tree: ast.AST, module: str) -> dict[str, str]:
@@ -107,7 +115,7 @@ def _scan() -> tuple[set[str], set[str]]:
         if path.name in ("_tenant_ladder.py", _SELF, "test_r8_owner_parity.py"):
             continue
         text = _read(path)
-        tree = ast.parse(text, filename=str(path))
+        tree = _parse(path)
         if not _builds_tenant_schema(text, tree):
             continue
         builders.add(path.name)
@@ -253,7 +261,7 @@ def test_each_policy_reader_leaves_out_the_harness_policy() -> None:
     for path in sorted(_HERE.glob("*.py")):
         if path.name in ("_tenant_ladder.py", _SELF, "test_r8_owner_parity.py"):
             continue
-        tree = ast.parse(_read(path), filename=str(path))
+        tree = _parse(path)
         docs = _docstrings(tree)
         sql = [n.value for n in ast.walk(tree)
                if isinstance(n, ast.Constant) and isinstance(n.value, str)
