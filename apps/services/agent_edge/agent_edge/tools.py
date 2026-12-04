@@ -4691,7 +4691,7 @@ GET_TASK = Tool(
         " waived or na. A verify, a review or a job that an agent reports is a"
         " claim and never passes. stage is the first stage after the furthest"
         " passed stage that is not passed, waived or na. waiting_on_person is true while a question waits on a person, and"
-        " waiting_link opens the task. " + TEXT_LINKED_EMAIL) + _UNTRUSTED_NOTE
+        " waiting_link opens the task. ") + TEXT_LINKED_EMAIL + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_TASK_ID_INPUT,
