@@ -1417,7 +1417,7 @@ class RunAs:
     def consented(self) -> bool:
         """True when the member in ``run_as`` consented (D248.3). A member who
         named self has the stamp of :func:`set_run_as`. A row with no stamp
-        fails closed, also a row set before migration 610 (at build)."""
+        fails closed, also a row set before migration 611 (at build)."""
         return self.run_as is not None and self.consented_at is not None
 
 

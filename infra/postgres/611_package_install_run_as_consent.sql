@@ -1,12 +1,12 @@
 -- ============================================================================
--- 610_package_install_run_as_consent.sql - the consent of the member that a
+-- 611_package_install_run_as_consent.sql - the consent of the member that a
 -- run with no viewer runs as (WS-STU B6c-2, Metorite task 5024)
 -- ============================================================================
 -- Spec: project-docs/specs/ai_studio_rows/B6c-2.md · work_plan.md D248.3 ·
 --   ai_studio.md §14 B6 and §19.2 · R1 · R5 · R6.
 --
--- R1: on 2026-12-04 main held 607 as its top file. Open PR 3359 held 608,
---   and open PR 3539 held 609. So this file took 610. Check the number
+-- R1: on 2026-12-04 main held 609 as its top file, and open PR 3584 held
+--   610. So this file took 611 (it was 610 at first). Check the number
 --   again at merge (scripts/premerge.sh).
 --
 -- Why: D248.3 (owner answer 03dcf196). A named member must consent when

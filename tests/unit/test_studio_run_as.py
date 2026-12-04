@@ -329,7 +329,7 @@ def test_the_consent_write_of_a_member_not_named_answers_false() -> None:
     (MIA, datetime.now(UTC), True), (MIA, None, False), (None, None, False)])
 def test_a_run_as_row_is_consented_only_with_its_stamp(run_as: str | None, stamp: Any,
                                                        want: bool) -> None:
-    """A row set before migration 610 (at build) has no stamp, so it fails
+    """A row set before migration 611 (at build) has no stamp, so it fails
     closed, also when its setter is the member."""
     row = host_store.RunAs(install_id=INSTALL, app_id=PID, run_as=run_as, state="active",
                            set_by=run_as, consented_at=stamp)

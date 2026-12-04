@@ -97,7 +97,7 @@ z. Another admin, a member not named, the named member who does not see the
    same 422, with no stamp and no audit row.
 aa. A withdraw clears the stamp and writes its row. ``run_as`` stays.
 ab. A consent that waits for the lock of a PUT that names Ned gets 422.
-ac. Migration 610 (at build): the CHECK refuses a stamp with no member.
+ac. migration 611 (at build): the CHECK refuses a stamp with no member.
 ad. Review P2: Mia consents, then leaves ``ops``, loses ``feature:studio``
     or is suspended. Her withdraw still clears the stamp and writes its row.
     Her access comes back, and the run stays ``run_as_unconsented``.
@@ -158,7 +158,7 @@ scratch slot of ``r8run``.
 
 * C1. ``store._SET_RUN_AS_SQL``: drop the write of ``run_as_consented_at``,
   so a change or a clear keeps the stamp. Cases w and x go red, 4 old cases
-  go red on the CHECK of 610, and 5 tests of the twin and the purge file
+  go red on the CHECK of 611, and 5 tests of the twin and the purge file
   (11 failed of 246).
 * C2. ``store._SET_RUN_AS_CONSENT_SQL``: drop ``AND run_as = :member``, the
   compare of the consent route. Case z (Owen, Ned, nobody named) and case
@@ -1533,7 +1533,7 @@ def test_r8_ab_a_consent_after_a_change_of_member_is_refused(world, monkeypatch)
 
 
 def test_r8_ac_the_check_refuses_a_stamp_with_no_member(world) -> None:
-    """B6c-2. Migration 610 (at build): ``package_install_run_as_consent``
+    """B6c-2. migration 611 (at build): ``package_install_run_as_consent``
     refuses a consent on an install that names nobody."""
     with pytest.raises(IntegrityError):
         _admin(world, "UPDATE package_install SET run_as_consented_at = now() "
