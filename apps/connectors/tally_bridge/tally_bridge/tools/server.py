@@ -39,6 +39,7 @@ from tally_bridge.reader import (
     TallyDown,
     TallyReader,
     TallyRefused,
+    TallyTimeout,
     envelope,
     records,
 )
@@ -70,10 +71,47 @@ Company = Annotated[str | None, Field(description="Company name. Optional with o
 LEDGER_CACHE_S = 300
 # find_ledgers asks the balance of this many rows, one small request each.
 BALANCE_LOOKUPS = 10
+BALANCES_SLOW = (
+    "TallyPrime did not give every balance in time, so some rows have no closing balance."
+)
 
 
 def _amount(a: Amount) -> dict[str, Any]:
     return {"amount": a.text, "side": a.side}
+
+
+async def _closing_balances(
+    reader: TallyReader,
+    settings: Settings,
+    ledgers: list[records.Ledger],
+    company: str,
+    today: date,
+) -> tuple[dict[str, Any], str | None]:
+    """The closing balance of each ledger on *today*, one small request each.
+
+    Each request is one ledger by its exact name (R06d, a real CLOSINGBALANCE
+    in run 5). The lookups share a budget of half the call deadline, so the
+    names always come back in time. A closed or slow Tally stops the lookups,
+    and the rows left say "not given" (TLR-11, verifier findings 1 and 2)."""
+    closing: dict[str, Any] = {}
+    start = fy_start(today)
+    end = time.monotonic() + settings.call_deadline_s / 2
+    for led in ledgers:
+        left = min(settings.tally_timeout_s, end - time.monotonic())
+        if left <= 0:
+            return closing, BALANCES_SLOW
+        try:
+            root = await heavy_post(
+                reader,
+                envelope.one_ledger(led.name, start, today, company=company),
+                timeout_s=left,
+            )
+        except (TallyDown, TallyTimeout):
+            return closing, BALANCES_SLOW
+        same = [x for x in records.ledgers(root) if x.name.casefold() == led.name.casefold()]
+        if same and same[0].closing_given:
+            closing[led.name] = _amount(same[0].closing)
+    return closing, None
 
 
 def build_read_server(
@@ -178,18 +216,11 @@ def build_read_server(
             ]
             shown = hits[:limit]
             closing: dict[str, Any] = {}
+            balances_note = None
             if snap is None:
-                # One small request for each of the first BALANCE_LOOKUPS rows:
-                # one ledger by its exact name, with its balance on today
-                # (R06d, a real CLOSINGBALANCE in run 5).
-                start = fy_start(today)
-                for led in shown[:BALANCE_LOOKUPS]:
-                    found = records.ledgers(
-                        await reader.post(envelope.one_ledger(led.name, start, today, company=name))
-                    )
-                    same = [x for x in found if x.name.casefold() == led.name.casefold()]
-                    if same and same[0].closing_given:
-                        closing[led.name] = _amount(same[0].closing)
+                closing, balances_note = await _closing_balances(
+                    reader, settings, shown[:BALANCE_LOOKUPS], name, today
+                )
             rows = [
                 {
                     "name": led.name,
@@ -210,6 +241,7 @@ def build_read_server(
                 "row_count": len(rows),
                 "truncated": len(hits) > limit,
                 "ledgers": rows,
+                **({"balances_note": balances_note} if balances_note else {}),
                 **({"source": source_of(snap)} if snap is not None else {}),
             }
 

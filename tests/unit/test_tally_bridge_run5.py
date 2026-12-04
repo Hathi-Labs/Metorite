@@ -301,3 +301,63 @@ def test_list_vouchers_does_not_send_its_request_to_a_closed_tally():
     result = asyncio.run(server._mcp_server.request_handlers[_t.CallToolRequest](req)).root
     assert result.isError is True
     assert [r.findtext("HEADER/ID") for r in reader.sent] == ["BridgeCompanies"]
+
+
+# --- Verifier findings 1 and 2: the balance lookups --------------------------------
+
+
+def _names_reader(cls):
+    names = parse_answer(
+        b"<ENVELOPE><BODY><DATA><COLLECTION>"
+        b"<LEDGER NAME='N897574a8'><PARENT>N16b17039</PARENT></LEDGER>"
+        b"</COLLECTION></DATA></BODY></ENVELOPE>"
+    )
+    return cls(
+        {
+            "BridgeLedgerNames": names,
+            "BridgeOneLedger": recorded("RECORDED_SCRUBBED_R06d_one_ledger.xml"),
+        }
+    )
+
+
+def test_a_tally_closed_after_the_names_still_answers_the_names():
+    # The names are in the cache, and Tally closes: the call answers the names
+    # with no balance, not a "Tally is down" refusal.
+    reader = _names_reader(Recorded)
+    server = build_read_server(reader, ONE)
+
+    def call() -> dict:
+        req = _t.CallToolRequest(
+            method="tools/call",
+            params=_t.CallToolRequestParams(name="find_ledgers", arguments={"query": "n8975"}),
+        )
+        result = asyncio.run(server._mcp_server.request_handlers[_t.CallToolRequest](req)).root
+        assert result.isError is not True, result.content[0].text
+        return json.loads(result.content[0].text)
+
+    assert call()["ledgers"][0]["closing"] is not None
+    reader.up = False
+    body = call()
+    assert body["row_count"] == 1 and body["ledgers"][0]["closing"] is None
+    assert body["balances_note"]
+
+
+def test_slow_balance_lookups_stop_inside_the_call_deadline():
+    class SlowLedger(Recorded):
+        async def post(self, env: bytes):
+            if SafeET.fromstring(env).findtext("HEADER/ID") == "BridgeOneLedger":
+                self.sent.append(SafeET.fromstring(env))
+                await asyncio.sleep(5)
+            return await super().post(env)
+
+    reader = _names_reader(SlowLedger)
+    fast = Settings(allowed_companies=(CO,), tally_timeout_s=0.2, call_deadline_s=0.5)
+    server = build_read_server(reader, fast)
+    req = _t.CallToolRequest(
+        method="tools/call",
+        params=_t.CallToolRequestParams(name="find_ledgers", arguments={"query": "n8975"}),
+    )
+    result = asyncio.run(server._mcp_server.request_handlers[_t.CallToolRequest](req)).root
+    assert result.isError is not True, result.content[0].text
+    body = json.loads(result.content[0].text)
+    assert body["ledgers"][0]["closing"] is None and body["balances_note"]
