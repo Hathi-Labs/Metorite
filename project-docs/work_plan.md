@@ -7047,6 +7047,19 @@ The summary reads only the groups whose bound `group:<slug>` the asker can read 
 
 Fence: `tests/unit/test_team_channel_summary_r8.py` (planned, FO-75). Until FO-75 lands, the rule is advisory (R7). **Re-check this number at merge.**
 
+### D252 — The outside orchestrator holds the reach to each machine, and Metorite holds no key and no login (DECIDED, owner answer, 2026-12-04)
+
+Owner ask in chat, 2026-12-04, and an accepted recommendation, recorded on epic 5078. Owning spec: **`specs/agent_coordination.md` §3.14**. It fits D237.5 and D186.6.
+
+1. The outside orchestrator holds the reach to each machine, and it does the connection, the handshake and the logging. Metorite gives the tools and the skills.
+2. Metorite holds no SSH key and no provider login, and it switches nothing by itself.
+3. A login token never leaves its machine.
+4. Metorite stores only the masked account, the provider, the plan, the use and the reset time.
+5. Signing in stays the job of a person.
+6. A customer who gets the switcher gets the switch core only.
+
+Fence: `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8). Until FLEET-8 lands, each rule is advisory (R7). **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
