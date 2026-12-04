@@ -9,11 +9,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 
-import * as api from "../lib/api";
 import * as board from "../lib/board";
 import { orderLanes, toBoardLanes } from "../lib/board";
 import { placesOf } from "../lib/pipelines";
-import { stageOrderSpec } from "../lib/saveUndo";
+import { stageSave } from "../lib/pipelineSaves";
 import { mergePartOrder, orderAfterMove, orderWithNewStage } from "../lib/settings";
 import { useCrmStore } from "../lib/store";
 import type { DealPipeline, PipelineLane, Status, StatusType } from "../lib/types";
@@ -21,13 +20,14 @@ import PipelineSettings, { MirrorStageForm, NativeStageForm, StageList } from ".
 
 /** The write of the screen for a stage order (CRM-U17b-2b), over the real api and store. */
 async function orderWrite(after: string[] | null) {
-  const spec = stageOrderSpec({
-    api,
-    write: (work) => useCrmStore.getState().settingsWrite(work),
+  // `stageSave` is the call that `StageList` makes for each order save.
+  const spec = stageSave({
     kind: "deal",
     mode: "mirror",
-    before: null,
-    after,
+    stored: null,
+    ids: after,
+    moved: null,
+    setMoved: () => {},
   });
   await spec.write();
 }
@@ -518,7 +518,8 @@ describe("the settings list is the board (A6)", () => {
     expect(list).toContain("orderLanes(statuses.map(laneOf), mode, places)");
     expect(list).toContain("placesOf(pipelines,");
     expect(list).toContain("orderAfterMove(fullIds,");
-    expect(list).toContain("await saveOrder(ids)");
+    expect(list).toContain("await order.run(stageSave({ kind, mode, stored, ids, moved, setMoved }));");
+    expect(list).toContain("if (ids) await saveOrder(ids);");
   });
 });
 

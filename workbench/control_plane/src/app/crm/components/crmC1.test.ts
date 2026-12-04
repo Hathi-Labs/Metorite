@@ -2,6 +2,7 @@
 // crm_platform.md §20.4). The runner has no DOM, so each component is
 // rendered to a string or called for its element tree, and a wiring rule is
 // a scan of the source.
+import { renameSave } from "../lib/pipelineSaves";
 import { readFileSync } from "node:fs";
 
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
@@ -581,15 +582,35 @@ describe("a saved draft leaves the store (CRM-C1 re-review)", () => {
   it("each row clears its draft after a save that succeeds", () => {
     const saves = source.match(/if \(await onSave\(.*?\)\) clearDraft\(\);/g) ?? [];
     expect(saves).toHaveLength(2);
-    // CRM-U17b-2b: a rename of a lost reason clears in the `onSaved` of its spec.
-    expect(source).toContain('if (typeof typed !== "string" || typed.trim() === next) clearDraft();');
-    for (const key of ["status:", "overlay:", "reason:"]) {
+
+    for (const key of ["status:", "overlay:"]) {
       const at = source.indexOf("= useSettingsDraft(`" + key);
       expect(at, key).toBeGreaterThan(0);
       // The line that takes the draft of this row also takes its clear.
       const line = source.slice(source.lastIndexOf("\n", at), at);
       expect(line, key).toContain("clearDraft]");
     }
+  });
+
+  // CRM-U17b-2b: the third row, a lost reason, clears in its rename save.
+  it("a lost reason row clears its draft after a rename that lands, and keeps newer text", async () => {
+    const run = async (typed: string) => {
+      useCrmStore.getState().setSettingsDraft("reason:r1", { base: "Price", value: typed });
+      const original = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        ({ ok: true, status: 200, json: async () => [], text: async () => "[]" }) as Response) as typeof fetch;
+      try {
+        const current = { id: "r1", label: "Price", position: 0 };
+        await renameSave({ current, next: "Cost", written: {}, setWritten: () => {} }).write();
+      } finally {
+        globalThis.fetch = original;
+      }
+      return useCrmStore.getState().settingsDrafts["reason:r1"];
+    };
+    expect(await run("Cost ")).toBeUndefined();
+    expect(await run("Cost of it")).toMatchObject({ value: "Cost of it" });
+    useCrmStore.getState().setSettingsDraft("reason:r1", null);
+    expect(source).toContain("action.run(renameSave({ current, next: label.trim(), written, setWritten }))");
   });
 
   it("the hook's clear writes null for its key", () => {

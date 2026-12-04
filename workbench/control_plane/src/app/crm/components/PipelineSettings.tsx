@@ -77,12 +77,18 @@ import { colorOptions } from "../lib/colorOptions";
 import { defaultDealName, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
 import {
-  reasonHideSpec,
-  reasonOrderSpec,
-  reasonRenameSpec,
-  stageOrderSpec,
-  type SettingsWrite,
-} from "../lib/saveUndo";
+  hideSave,
+  reasonDraftKey,
+  reasonDrop,
+  renameSave,
+  rowMark,
+  rowMarkClass,
+  stageOrderView,
+  stageSave,
+  writeBusy,
+  type MovedOrder,
+  type WrittenReason,
+} from "../lib/pipelineSaves";
 import {
   CLAMPED_PROBABILITY,
   changedFields,
@@ -115,9 +121,6 @@ import type {
   StatusType,
 } from "../lib/types";
 import { productName } from "@/lib/brand";
-
-/** The write of each settings control: the store, at the time of the write. */
-const settingsWrite: SettingsWrite = (work) => useCrmStore.getState().settingsWrite(work);
 
 /**
  * The draft of one row, kept in the CRM store under `key` (CRM-C1 review).
@@ -652,8 +655,8 @@ export function StageList({
   const words = LIST_WORDS[kind];
   const mirror = mode === "mirror";
   const [served, setServed] = useState<Status[]>(statuses);
-  // The full order after a move, until the re-read brings the server's.
-  const [moved, setMoved] = useState<string[] | null>(null);
+  // The order that the list wrote, until the re-read brings the server's.
+  const [moved, setMoved] = useState<MovedOrder>(null);
   const [dragging, setDragging] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(pipelineId);
   const [editing, setEditing] = useState<string | null>(null);
@@ -683,7 +686,12 @@ export function StageList({
     kind === "deal" && pipelines && pipelines.length > 0
       ? new Set(pipelines.flatMap((p) => p.stages.map((stage) => stage.id)))
       : null;
-  const fullIds = moved ?? orderLanes(statuses.map(laneOf), mode, places).map((l) => l.status.id);
+  const { fullIds, stored, saved } = stageOrderView({
+    mode,
+    moved,
+    adminOrder: statuses.some((status) => status.admin_order),
+    servedIds: orderLanes(statuses.map(laneOf), mode, places).map((l) => l.status.id),
+  });
   const byId = new Map(statuses.map((status) => [status.id, status]));
   // With two pipelines the list is a part: the stages of the pipeline on
   // screen, and the stages that no pipeline lists.
@@ -693,27 +701,12 @@ export function StageList({
       (status): status is Status =>
         !!status && (!several || places.has(status.id) || !listed?.has(status.id))
     );
-  const saved = statuses.some((status) => status.admin_order);
-  const custom = saved || moved !== null;
   const order = useAction();
   // One write at a time. The controls are off, so no click is lost unseen.
-  const busy = saving || order.phase === "running";
-  // The STORED order, for Undo. Null: the Zoho order, with none saved.
-  const stored =
-    mirror && !saved ? null : orderLanes(statuses.map(laneOf), mode, places).map((l) => l.status.id);
+  const busy = writeBusy(saving, order.phase);
 
   async function saveOrder(ids: string[] | null) {
-    await order.run(
-      stageOrderSpec({
-        api,
-        write: settingsWrite,
-        kind,
-        mode,
-        before: stored,
-        after: ids,
-        optimistic: { apply: () => setMoved(ids), rollback: () => setMoved(null) },
-      })
-    );
+    await order.run(stageSave({ kind, mode, stored, ids, moved, setMoved }));
   }
 
   async function move(from: number, to: number) {
@@ -737,7 +730,7 @@ export function StageList({
       return;
     }
     // "Custom" keeps the order on screen as the saved order.
-    if (!custom) void saveOrder(fullIds);
+    if (!saved) void saveOrder(fullIds);
   }
 
   const close = () => {
@@ -753,7 +746,7 @@ export function StageList({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               <h2 className="text-sm font-semibold text-foreground">{words.title}</h2>
-              <SaveMark action={order} />
+              <SaveMark action={order} className="-my-0.5" />
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">{words.line}</p>
           </div>
@@ -766,7 +759,7 @@ export function StageList({
               <fieldset disabled={busy} className="min-w-0 disabled:opacity-60">
                 <Tabs
                   tabs={ORDER_TABS}
-                  activeTab={custom ? "custom" : "zoho"}
+                  activeTab={saved ? "custom" : "zoho"}
                   onTabChange={chooseOrder}
                   variant="segmented"
                   chrome="inline"
@@ -1637,37 +1630,36 @@ export function MirrorReasonGrid({
   );
 }
 
-/** The Hidden box of one lost reason: the save, its mark and the value on screen. */
-function useHideSave(reason: LostReason, action: ReturnType<typeof useAction>) {
-  // The box moves at once. A re-read brings a new row and ends the override.
+/**
+ * One lost reason row: what it wrote over the served row, and its one mark. A
+ * re-read brings a new row and ends the override.
+ */
+function useReasonSave(reason: LostReason, saving: boolean) {
+  const action = useAction();
   const [served, setServed] = useState(reason);
-  const [next, setNext] = useState<boolean | null>(null);
+  const [written, setWritten] = useState<WrittenReason>({});
   if (served !== reason) {
     setServed(reason);
-    setNext(null);
+    setWritten({});
   }
+  const current: LostReason = { ...reason, ...written };
   return {
-    checked: next ?? Boolean(reason.hidden),
-    hide: (hidden: boolean) =>
-      void action.run(
-        reasonHideSpec({
-          api,
-          write: settingsWrite,
-          reason,
-          hidden,
-          optimistic: { apply: () => setNext(hidden), rollback: () => setNext(null) },
-        })
-      ),
+    action,
+    current,
+    written,
+    setWritten,
+    busy: writeBusy(saving, action.phase),
+    checked: Boolean(current.hidden),
+    hide: (hidden: boolean) => void action.run(hideSave({ current, hidden, written, setWritten })),
   };
 }
 
 function MirrorReasonRow({ reason, saving }: { reason: LostReason; saving: boolean }) {
-  const action = useAction();
-  const { checked, hide } = useHideSave(reason, action);
+  const { action, busy, checked, hide } = useReasonSave(reason, saving);
   return (
     <li className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 last:border-b-0">
       <span className="min-w-24 flex-1 truncate text-sm text-foreground">{reason.label}</span>
-      <HideBox checked={checked} disabled={saving || action.phase === "running"} onChange={hide} />
+      <HideBox checked={checked} disabled={busy} onChange={hide} />
       <SaveMark action={action} className="ml-auto w-32" />
     </li>
   );
@@ -1693,7 +1685,7 @@ function ReasonGrid({
   const [moved, setMoved] = useState<LostReason[] | null>(null);
   const rows = moved ?? reasons;
   const order = useAction();
-  const busy = saving || order.phase === "running";
+  const busy = writeBusy(saving, order.phase);
   const [served, setServed] = useState<LostReason[]>(reasons);
   const [dragging, setDragging] = useState<number | null>(null);
   const [newLabel, setNewLabel] = useSettingsDraft("new-reason", "");
@@ -1704,20 +1696,9 @@ function ReasonGrid({
   }
 
   async function drop(to: number) {
-    if (dragging === null || busy) return;
-    const plan = reorder(rows, dragging, to);
+    const spec = reasonDrop({ rows, moved, from: dragging, to, busy, setMoved });
     setDragging(null);
-    if (plan.patches.length === 0) return;
-    await order.run(
-      reasonOrderSpec({
-        api,
-        write: settingsWrite,
-        before: reasons.map((r) => r.id),
-        after: plan.items.map((r) => r.id),
-        patches: plan.patches,
-        optimistic: { apply: () => setMoved(plan.items), rollback: () => setMoved(null) },
-      })
-    );
+    if (spec) await order.run(spec);
   }
 
   async function add() {
@@ -1732,7 +1713,7 @@ function ReasonGrid({
       <header className="border-b border-border px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-x-3">
           <h2 className="text-sm font-semibold text-foreground">Lost reasons</h2>
-          <SaveMark action={order} />
+          <SaveMark action={order} className="-my-0.5" />
         </div>
         <p className="mt-0.5 text-xs text-muted-foreground">
           A member must pick one of these when a deal is lost.
@@ -1808,14 +1789,12 @@ function ReasonRow({
 }) {
   // In the store, as in `StatusRow`, so a section change keeps it (CRM-C1).
   const [refused, setRefused] = useState(false);
-  const [label, setLabel, clearDraft] = useSettingsDraft(`reason:${reason.id}`, reason.label, refused);
+  // One mark for the row: the rename and the Hidden box.
+  const { action, current, written, setWritten, busy, checked, hide } = useReasonSave(reason, saving);
+  const [label, setLabel] = useSettingsDraft(reasonDraftKey(reason.id), current.label, refused);
   const [invalid, setInvalid] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  // One mark for the row: the rename and the Hidden box.
-  const action = useAction();
-  const { checked, hide } = useHideSave(reason, action);
-  const busy = saving || action.phase === "running";
-  // Which act the mark shows. Try again of a rename saves the text on screen.
+  // Which act the mark shows.
   const [renamed, setRenamed] = useState(false);
 
   async function save() {
@@ -1823,21 +1802,9 @@ function ReasonRow({
     setInvalid(message);
     setRefused(false);
     if (message || busy) return;
-    const next = label.trim();
     setRenamed(true);
-    const result = await action.run(
-      reasonRenameSpec({
-        api,
-        write: settingsWrite,
-        reason,
-        label: next,
-        // Text typed after the failed save stays.
-        onSaved: () => {
-          const typed = useCrmStore.getState().settingsDrafts[`reason:${reason.id}`]?.value;
-          if (typeof typed !== "string" || typed.trim() === next) clearDraft();
-        },
-      })
-    );
+    const result = await action.run(renameSave({ current, next: label.trim(), written, setWritten }));
+    // The typed text stays, also when the re-read brings another name.
     if (result.status === "failed") setRefused(true);
   }
 
@@ -1852,19 +1819,26 @@ function ReasonRow({
       >
         <Icon name="GripVertical" className="w-4 h-4" />
       </span>
-      <Input
-        inputSize="sm"
-        value={label}
-        readOnly={busy}
-        onChange={(e) => setLabel(e.target.value)}
-        className="min-w-32 flex-1"
-      />
+      <div className="relative flex min-w-32 flex-1 flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap">
+        <Input
+          inputSize="sm"
+          value={label}
+          readOnly={busy}
+          aria-label={`Name of ${current.label}`}
+          onChange={(e) => setLabel(e.target.value)}
+          className="min-w-0 flex-1"
+        />
+        <SaveMark
+          action={rowMark(action, renamed, () => void save())}
+          className={rowMarkClass(action.phase)}
+        />
+      </div>
       <Button
         size="icon-sm"
         variant="ghost"
         icon="Check"
         aria-label="Save"
-        disabled={label === reason.label || busy}
+        disabled={label === current.label || busy}
         onClick={() => void save()}
       />
       <HideBox
@@ -1883,7 +1857,6 @@ function ReasonRow({
         disabled={busy}
         onClick={() => setConfirming(true)}
       />
-      <SaveMark action={renamed ? { ...action, retry: () => void save() } : action} className="ml-auto w-32" />
       {invalid && (
         <p role="alert" className="w-full text-xs text-destructive">
           {invalid}

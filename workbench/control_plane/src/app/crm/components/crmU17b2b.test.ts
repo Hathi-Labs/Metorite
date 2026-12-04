@@ -2,75 +2,12 @@
 // `useAction` and `SaveMark` (spec crm_platform.md section 20.21).
 //
 // The runner has no DOM. The rules run through the real runner of `useAction`
-// and the real undo stack over a fake API. For the wiring, `useAction` and
-// the three controls are mocked: each draw gives a "done" mark, and the test
-// calls the handlers that the controls received.
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// and the real undo stack over a fake API. `crmU17b2bScreen.test.ts` drives
+// the screen itself.
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { EMPTY_UNDO, createUndoRunner, record, type UndoEntry } from "@/lib/undo";
-import type { ActionSpec } from "@/lib/useAction";
-
-const seen = vi.hoisted(() => ({
-  mocked: false,
-  runs: [] as ActionSpec[],
-  buttons: [] as Record<string, any>[],
-  boxes: [] as Record<string, any>[],
-  tabs: [] as Record<string, any>[],
-}));
-
-vi.mock("@/lib/useAction", async (load) => {
-  const real = await load<typeof import("@/lib/useAction")>();
-  return {
-    ...real,
-    useAction: () => ({
-      ...real.IDLE_ACTION,
-      phase: "done",
-      saved: true,
-      canUndo: true,
-      done: true,
-      run: async (spec: ActionSpec) => {
-        seen.runs.push(spec);
-        return { status: "done", value: undefined };
-      },
-      retry: async () => ({ status: "skipped" }),
-      undo: async () => ({ status: "skipped" }),
-    }),
-  };
-});
-vi.mock("@/components/ui/Button", async (load) => {
-  const real = await load<typeof import("@/components/ui/Button")>();
-  return {
-    ...real,
-    default: (props: any) => {
-      seen.buttons.push(props);
-      return createElement(real.default, props);
-    },
-  };
-});
-vi.mock("@/components/ui/Checkbox", async (load) => {
-  const real = await load<typeof import("@/components/ui/Checkbox")>();
-  return {
-    ...real,
-    default: (props: any) => {
-      seen.boxes.push(props);
-      return createElement(real.default as any, props);
-    },
-  };
-});
-vi.mock("@/components/Tabs", async (load) => {
-  const real = await load<typeof import("@/components/Tabs")>();
-  return {
-    ...real,
-    default: (props: any) => {
-      seen.tabs.push(props);
-      return createElement(real.default, props);
-    },
-  };
-});
-
-const { createActionRunner } = await vi.importActual<typeof import("@/lib/useAction")>("@/lib/useAction");
+import { createActionRunner } from "@/lib/useAction";
 
 import {
   HIDE_FAILED,
@@ -85,7 +22,6 @@ import {
 import { useCrmStore } from "../lib/store";
 import type { LostReason, Status, StatusKind } from "../lib/types";
 import { claimCrmScope, crmUndoScope, leaveCrm } from "../lib/undoScope";
-import PipelineSettings from "./PipelineSettings";
 
 function stack() {
   let s = EMPTY_UNDO;
@@ -380,72 +316,20 @@ describe("settingsWrite of the store", () => {
     expect(useCrmStore.getState()).toMatchObject({ saving: false, error: null });
   });
 
+  it("stays 'saving' until the re-read answers, so no click reads the old rows", async () => {
+    const during: boolean[] = [];
+    globalThis.fetch = (async () => {
+      during.push(useCrmStore.getState().saving);
+      return { ok: true, status: 200, json: async () => [], text: async () => "[]" } as Response;
+    }) as typeof fetch;
+    await useCrmStore.getState().settingsWrite(async () => {});
+    expect(during).toEqual([true, true, true]);
+    expect(useCrmStore.getState().saving).toBe(false);
+  });
+
   it("keeps the banner of a re-read that failed after a good write", async () => {
     offline();
     await useCrmStore.getState().settingsWrite(async () => {});
     expect(useCrmStore.getState().error).not.toBeNull();
-  });
-});
-
-describe("the wiring of the screen", () => {
-  beforeEach(() => {
-    seen.runs.length = seen.buttons.length = seen.boxes.length = seen.tabs.length = 0;
-  });
-  const noop = async () => true;
-  const draw = (readOnly: boolean, saving = false) =>
-    renderToStaticMarkup(
-      createElement(PipelineSettings, {
-        readOnly,
-        showAdminCards: readOnly,
-        dealStatuses: [stage("a", 0), stage("b", 10)],
-        leadStatuses: [stage("x", 0), stage("y", 10)],
-        lostReasons: [A, B],
-        saving,
-        onSaveStatus: noop,
-        onRemoveStatus: noop,
-        onSaveLostReason: noop,
-        onRemoveLostReason: noop,
-      }),
-    );
-  const marks = (html: string) => html.match(/data-save-mark="saved"/g)?.length ?? 0;
-  const button = (label: string) => seen.buttons.filter((b) => b["aria-label"] === label);
-
-  it("draws one mark for each list and each reason row, each wired to its action", () => {
-    // Mirror and Native: deal stages, lead statuses, and the lost reasons
-    // (one per row, plus the order mark of the Native card).
-    const mirror = draw(true);
-    expect(marks(mirror)).toBeGreaterThanOrEqual(4);
-    expect(mirror.slice(mirror.indexOf(">Lost reasons<")).match(/data-save-mark="saved"/g)).toHaveLength(2);
-    const native = draw(false);
-    expect(native.slice(native.indexOf(">Lost reasons<")).match(/data-save-mark="saved"/g)).toHaveLength(3);
-    expect(native.slice(0, native.indexOf(">Lost reasons<")).match(/data-save-mark="saved"/g)).toHaveLength(2);
-    expect(native).toContain(">Undo<");
-  });
-
-  it("an arrow, Column order, a Hidden box and a rename each run a spec of this slice", () => {
-    draw(true);
-    button("Move down")[0].onClick();
-    seen.tabs[0].onTabChange("custom");
-    seen.boxes[0].onChange({ target: { checked: true } });
-    expect(seen.runs.map((s) => s.failure)).toEqual([ORDER_FAILED, ORDER_FAILED, HIDE_FAILED]);
-    expect(seen.runs.every((s) => s.undo)).toBe(true);
-
-    seen.runs.length = seen.buttons.length = seen.boxes.length = 0;
-    draw(false);
-    seen.boxes[0].onChange({ target: { checked: true } });
-    button("Save")[0].onClick();
-    expect(seen.runs.map((s) => (s.undo as () => UndoEntry)().label)).toEqual(['hid "Price"', 'renamed "Price"']);
-  });
-
-  it("turns the controls off while a write runs", () => {
-    const html = draw(true, true);
-    expect(html).toMatch(/<fieldset disabled=""/);
-    expect(button("Move down").every((b) => b.disabled)).toBe(true);
-    expect(seen.boxes.every((b) => b.disabled)).toBe(true);
-    expect(html).not.toContain('draggable="true"');
-    seen.buttons.length = seen.boxes.length = 0;
-    expect(draw(false, true)).not.toContain('draggable="true"');
-    expect(button("Save").every((b) => b.disabled)).toBe(true);
-    expect(seen.boxes.every((b) => b.disabled)).toBe(true);
   });
 });
