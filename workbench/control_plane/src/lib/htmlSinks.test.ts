@@ -33,6 +33,13 @@ const INVENTORY: Record<string, { count: number; verdict: string; mustContain?: 
     verdict: "The theme boot script. Static, built from app code, no input.",
     mustContain: ["themeBootScript()"],
   },
+  "app/crm/components/forms/FormPreview.tsx": {
+    count: 1,
+    verdict:
+      "The CRM form preview: the HTML of our own server renderer (GET /crm/forms/{id}/preview), " +
+      "in a srcdoc iframe with an empty sandbox. No script runs, nothing submits, and the origin is opaque.",
+    mustContain: ['sandbox="" srcDoc='],
+  },
   "app/email/components/EmailList.tsx": {
     count: 1,
     verdict: "The search highlight. renderHighlight escapes & < > first, then puts back only <mark>.",

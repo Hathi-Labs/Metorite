@@ -1,44 +1,38 @@
-// ── The lead capture forms contract (CRM-FORMS-UI, task 4934) ─────
+// ── The lead capture forms contract (CRM-M10, tasks 4934 and 4942) ─────────
 //
-// The shape that the Forms section, the Embed tab and the embed script share.
-// The backend (task 4933, lane gcp-quota) owns the real API. Until it lands,
-// the UI talks to `FormsApi` through a mock (`formsMock.ts`). When the spec of
-// 4933 names other fields, this file changes and the compiler lists each use.
+// The shapes of the member routes under `/crm/forms`, as the spec states them
+// (`project-docs/specs/crm_conversational.md`, CRM-M10, "Routes"). The server
+// shapes win. A change of the spec changes this file, and the compiler then
+// lists each use.
 //
 // A form stands alone (no campaign). Its target is a Lead (default) or a Deal.
-// The token in an embed snippet is PUBLIC, not a secret: the limits are the
-// rate limit, a honeypot, a minimum fill time and a daily cap (spec CRM-M10).
+// The token of a live form is PUBLIC, not a secret.
 
 import type { CrmOwner } from "../filterBar";
 import type { DealPipeline } from "../types";
 
 /** What a visitor types into one input. */
-export type FormFieldKind = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
+export type FormFieldType = "text" | "email" | "phone" | "textarea" | "select" | "checkbox" | "number" | "date";
 
-/** Where the answer of a field goes in the CRM. `custom` is a `crm_field_defs` field. */
-export type FieldTarget = {
-  entity: "lead" | "contact" | "company" | "deal";
-  /** The API name of the field. */
-  field: string;
-  custom: boolean;
+/** Where the answer of a field goes: a field of a registered target. */
+export type FieldMapping = {
+  target_id: string;
+  /** A lead column or `custom.<key>`. For a deal: `contact.email`, `deal.custom.<key>`. */
+  field_key: string;
 };
 
 export type FormField = {
-  /** A stable id inside the form, never shown. */
-  id: string;
+  /** A stable key inside the form (`studio_fields` name rule), never shown. */
+  key: string;
   label: string;
-  kind: FormFieldKind;
+  type: FormFieldType;
   required: boolean;
-  placeholder?: string;
+  placeholder?: string | null;
   /** For `select`: the choices, in order. */
-  options?: string[];
-  /** Null: the answer is kept on the submission and goes to no CRM field. */
-  maps_to: FieldTarget | null;
+  options?: string[] | null;
+  /** Null: the answer stays on the submission and goes to no CRM field. */
+  maps_to: FieldMapping | null;
 };
-
-export type FormTarget =
-  | { kind: "lead" }
-  | { kind: "deal"; pipeline_id: string; stage_id: string };
 
 export type OwnerRule =
   | { kind: "member"; email: string }
@@ -48,70 +42,97 @@ export type ThankYou =
   | { kind: "message"; text: string }
   | { kind: "redirect"; url: string };
 
-export type FormStatus = "draft" | "live" | "closed";
+export type FormStatus = "draft" | "live" | "paused" | "closed";
 
-export type FormDef = {
-  id: string;
+/** The keys a member sends. */
+export type FormIn = {
   name: string;
-  status: FormStatus;
-  /** The public token of the embed snippet. Not a secret. */
-  token: string;
-  target: FormTarget;
-  owner_rule: OwnerRule;
-  /** Hosts that may frame the form. Empty: any. A host has no scheme and no path. */
-  allowed_domains: string[];
-  thank_you: ThankYou;
+  /** A registered `target_id`: `lead` or `deal`. */
+  target: string;
+  lead_pipeline_id: string | null;
+  deal_pipeline_id: string | null;
+  deal_stage_id: string | null;
   fields: FormField[];
-  /** The notice under the form and the unticked marketing box (CRM-M11). Text comes from the server. */
+  owner_rule: OwnerRule;
+  /** https origins with no path and no wildcard. Empty: any site. */
+  allowed_origins: string[];
+  thank_you: ThankYou;
   show_marketing_box: boolean;
-  /** Submissions that one form takes in a day. Null: the server default. */
-  daily_cap: number | null;
+  source_tags: string[];
+  daily_cap: number;
+  privacy_contact: string | null;
+  campaign_id: string | null;
+  closes_at: string | null;
+};
+
+export type Form = FormIn & {
+  id: string;
+  status: FormStatus;
+  version: number;
+  /** Only on a live form. */
+  token?: string | null;
   submissions_total: number;
+  created_by: string;
+  created_at: string;
   updated_at: string;
 };
 
-/** A new form, before the server gives it an id and a token. */
-export type FormDraft = Omit<FormDef, "id" | "token" | "submissions_total" | "updated_at" | "status"> & { status?: FormStatus };
+/** One row of the list. */
+export type FormSummary = {
+  id: string;
+  name: string;
+  target: string;
+  status: FormStatus;
+  submissions_7d: number;
+  updated_at: string;
+};
 
-/** One CRM field that a form field may map to (standard or custom). */
-export type MappableField = {
-  target: FieldTarget;
+export type FormPage = { items: FormSummary[]; next_cursor: string | null };
+
+/** One field of a target that a form field may map to. */
+export type TargetField = {
+  field_key: string;
   label: string;
-  /** The form field kinds that fit this CRM field. */
-  kinds: FormFieldKind[];
-  required_by_crm: boolean;
+  types: FormFieldType[];
+  required: boolean;
+};
+
+/** One registered target, from `GET /crm/forms/targets`. */
+export type FormTargetDef = { target_id: string; label: string; fields: TargetField[] };
+
+/** The answer of `GET /crm/forms/{id}/embed`. */
+export type FormEmbed = {
+  hosted_url: string;
+  script_snippet: string;
+  iframe_snippet: string;
+  links: { tag: string | null; url: string }[];
+  qr: { tag: string | null; svg_url: string }[];
 };
 
 export type FormsLists = {
   pipelines: DealPipeline[];
   owners: CrmOwner[];
-  mappable: MappableField[];
+  targets: FormTargetDef[];
 };
 
-/** The API the UI uses. The mock and the gateway client both implement it. */
+/** The API the UI uses. The gateway client implements it. */
 export interface FormsApi {
-  list(): Promise<FormDef[]>;
-  get(id: string): Promise<FormDef>;
-  create(draft: FormDraft): Promise<FormDef>;
-  update(id: string, draft: FormDraft): Promise<FormDef>;
-  setStatus(id: string, status: FormStatus): Promise<FormDef>;
+  list(cursor?: string | null): Promise<FormPage>;
+  get(id: string): Promise<Form>;
+  create(input: FormIn): Promise<Form>;
+  update(id: string, input: FormIn, version: number): Promise<Form>;
+  publish(id: string): Promise<Form>;
+  pause(id: string): Promise<Form>;
+  close(id: string): Promise<Form>;
+  rotateToken(id: string): Promise<{ token: string }>;
   remove(id: string): Promise<void>;
+  embed(id: string): Promise<FormEmbed>;
+  /** The HTML of the server renderer, with submit off. */
+  preview(id: string): Promise<string>;
+  /** The BFF address of the QR image of one source tag. */
+  qrUrl(id: string, tag: string | null): string;
   lists(): Promise<FormsLists>;
 }
-
-/** The public host of the hosted form page and of the embed script. Brand and environment decide it. */
-export type FormsHost = {
-  /** The origin, with the scheme and no trailing slash: "https://forms.aroh.example". */
-  origin: string;
-  /** The path of the embed script on that origin: "/embed/form.js". */
-  script_path: string;
-  /** The path prefix of a hosted form page: "/f". The page is `${origin}${page_path}/${token}`. */
-  page_path: string;
-};
-
-/** Source tags that the embed passes to the hosted page. */
-export const EMBED_PASS_PARAMS = ["page", "ref", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"] as const;
-export type EmbedPassParam = (typeof EMBED_PASS_PARAMS)[number];
 
 /** The messages between the hosted page and the embed script. Both sides check `event.origin`. */
 export type EmbedMessage = { type: "form:resize"; token: string; height: number } | { type: "form:done"; token: string };

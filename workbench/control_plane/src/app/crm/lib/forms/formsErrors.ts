@@ -1,0 +1,44 @@
+// ── The plain words of each refusal of the forms routes (CRM-M10) ──────────
+
+import { CrmError, TRY_AGAIN } from "../api";
+
+export const FORM_ERROR_WORDS: Record<string, string> = {
+  not_crm_admin: "Only a CRM admin can publish, close or replace the code of a form. Ask a CRM admin.",
+  version_conflict: "Someone else saved this form after you opened it.",
+  form_live: "This form is live or paused. Close it first. To send answers somewhere else, make a new form.",
+  form_closed: "This form is closed. A closed form cannot open again.",
+  form_not_live: "This form is a draft. Publish it first.",
+  mirror_mode_create: "Your CRM is synced from Zoho, so it takes no new form or change.",
+  invalid_field_spec: "A field is not valid. Check its label, type and choices.",
+  unknown_target: "This kind of record is not available for forms. Pick another one.",
+  unknown_field_key: "A field saves to a CRM field that no longer exists. Pick another CRM field.",
+  pipeline_not_found: "The pipeline of this form is gone. Pick another pipeline.",
+  stage_not_in_pipeline: "The stage does not belong to the pipeline. Pick the stage again.",
+  bad_origin: "A website address is not valid. Use an https:// address with no path and no *.",
+  bad_redirect: "The web page after sending is not valid. Use an https:// address.",
+  owner_not_member: "An owner is no longer a member. Pick another owner.",
+};
+
+export const FORM_GONE = "This form does not exist any more.";
+
+export const codeOfError = (e: unknown): string | undefined => (e instanceof CrmError ? e.code : undefined);
+
+/** The `problems` of a 422 `invalid_field_spec`, as lines. */
+function problemsOf(e: CrmError): string[] {
+  const list = e.detail?.problems;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((p) => (typeof p === "string" ? p : String((p as { message?: unknown } | null)?.message ?? "")))
+    .filter(Boolean);
+}
+
+export function formsErrorMessage(e: unknown, fallback: string = TRY_AGAIN): string {
+  if (!(e instanceof CrmError)) return fallback;
+  const words = e.code ? FORM_ERROR_WORDS[e.code] : undefined;
+  if (words) {
+    const problems = e.code === "invalid_field_spec" ? problemsOf(e) : [];
+    return problems.length ? `${words} ${problems.join(" ")}` : words;
+  }
+  if (e.status === 404) return FORM_GONE;
+  return e.message || fallback;
+}

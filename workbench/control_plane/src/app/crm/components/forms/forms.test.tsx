@@ -2,219 +2,168 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { createFormsMock, MAPPABLE, OWNERS, PIPELINES } from "../../lib/forms/formsMock";
-import type { FormDef, FormsLists } from "../../lib/forms/types";
-import { ANY_SITE_WARNING, takeDomains } from "./DomainsInput";
-import EmbedTab, { copyText, sourceState, SOURCE_RULE } from "./EmbedTab";
-import FormEditor, { LIVE_WORDS } from "./FormEditor";
-import FormPreview from "./FormPreview";
+import { createFormsStub, OWNERS, PIPELINES, seedForms, TARGETS } from "../../lib/forms/__fixtures__/formsStub";
+import type { FormEmbed, FormStatus, FormSummary, FormsLists } from "../../lib/forms/types";
+import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
+import EmbedTab, { copyText, EmbedCodes, STATUS_LINES } from "./EmbedTab";
+import FormEditor, { CLOSED_NOTE } from "./FormEditor";
+import FormPreview, { LOCAL_PREVIEW_NOTE } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
-import { GATE_LINES } from "./FormsSection";
-import FormsSection from "./FormsSection";
+import FormsSection, { GATE_LINES } from "./FormsSection";
 import { DEFAULT_VIEW } from "../../lib/urlState";
 
-const lists: FormsLists = { pipelines: PIPELINES, owners: OWNERS, mappable: MAPPABLE };
-const forms = async (): Promise<FormDef[]> => createFormsMock({ delayMs: 0 }).list();
+const lists: FormsLists = { pipelines: PIPELINES, owners: OWNERS, targets: TARGETS };
+const forms = seedForms();
+const of = (status: FormStatus) => forms.find((f) => f.status === status)!;
+const rows: FormSummary[] = forms.map((f) => ({
+  id: f.id, name: f.name, target: f.target, status: f.status, submissions_7d: 9, updated_at: f.updated_at,
+}));
 const noop = () => {};
 const html = (el: React.ReactElement) => renderToStaticMarkup(el);
+const listProps = { targets: TARGETS, loading: false, error: null, onRetry: noop, onNew: noop, onAction: noop };
 
 describe("FormsList", () => {
-  it("draws a row for each form with the pill, the target, the count and a menu", async () => {
-    const rows = await forms();
-    const out = html(
-      createElement(FormsList, { forms: rows, lists, loading: false, error: null, onRetry: noop, onNew: noop, onAction: noop }),
-    );
-    for (const r of rows) expect(out).toContain(r.name);
-    expect(out).toContain("Live");
-    expect(out).toContain("Draft");
-    expect(out).toContain("Closed");
-    expect(out).toContain("Deals · Sales pipeline · New enquiry");
-    expect(out).toContain("Leads");
-    expect(out).toContain("128");
-    expect(out).toContain("New form");
+  it("draws a row for each form with the pill, the target, the count and a menu", () => {
+    const out = html(createElement(FormsList, { ...listProps, forms: rows }));
+    for (const w of [...rows.map((r) => r.name), "Live", "Draft", "Paused", "Closed", "Leads", "Deals", "Last 7 days", "New form"]) {
+      expect(out).toContain(w);
+    }
     expect(out).toContain('aria-label="More for Website contact form"');
+    expect(out).not.toContain("Show more");
+    expect(html(createElement(FormsList, { ...listProps, forms: rows, hasMore: true }))).toContain("Show more");
   });
   it("shows the shared empty state with one primary button", () => {
-    const out = html(createElement(FormsList, { forms: [], lists, loading: false, error: null, onRetry: noop, onNew: noop, onAction: noop }));
+    const out = html(createElement(FormsList, { ...listProps, forms: [] }));
     expect(out).toContain(FORMS_EMPTY);
     expect(out).toContain("Create form");
   });
   it("says a failure, and offers Try again", () => {
-    const out = html(createElement(FormsList, { forms: null, lists: null, loading: false, error: "Down.", onRetry: noop, onNew: noop, onAction: noop }));
+    const out = html(createElement(FormsList, { ...listProps, forms: null, error: "Down." }));
     expect(out).toContain("Down.");
     expect(out).toContain("Try again");
   });
   it("shows a loading state while the rows are unknown", () => {
-    const out = html(createElement(FormsList, { forms: null, lists: null, loading: true, error: null, onRetry: noop, onNew: noop, onAction: noop }));
-    expect(out).toContain("Loading forms");
+    expect(html(createElement(FormsList, { ...listProps, forms: null, loading: true }))).toContain("Loading forms");
   });
 });
 
+const editor = { lists, tab: "edit" as const, onTab: noop, onSave: vi.fn(), onStatus: vi.fn(), onReload: vi.fn(), onRotate: vi.fn(), onBack: noop };
+/** The words of the status buttons in the header. */
+const moves = (out: string) => {
+  const header = out.slice(out.indexOf("data-forms-status"), out.indexOf("</header>"));
+  return ["Publish", "Resume", "Pause", "Close"].filter((w) => header.includes(`${w}</`));
+};
+
 describe("FormEditor", () => {
-  const props = { lists, tab: "edit" as const, onTab: noop, onSave: vi.fn(), onStatus: vi.fn(), onBack: noop };
-  it("draws a new form: every section, the preview and a Save form button", () => {
-    const out = html(createElement(FormEditor, { ...props, form: null }));
+  it("draws a new form: every section, the local preview and a Save form button", () => {
+    const out = html(createElement(FormEditor, { ...editor, form: null }));
     for (const w of [
       "New form",
       "Form name",
       "Where do submissions go?",
       "Each submission becomes a Lead.",
-      "Fields",
       "Saves to (CRM field)",
       "Owner of new submissions",
       "Where may the form show up?",
       ANY_SITE_WARNING,
+      "Source tags",
       "After the visitor sends it",
       "Show the marketing opt-in box",
       "Daily cap",
+      "Privacy contact email",
       "Save form",
       "Discard",
-      "Preview",
-      "Save the form to take it live.",
+      "Save the form to publish it.",
       "Save the form first. Then the Embed tab opens.",
+      LOCAL_PREVIEW_NOTE,
+      "Not saved yet",
     ]) {
       expect(out).toContain(w);
     }
-    expect(out).toContain("Thank you. We will be in touch.");
+    expect(out).not.toContain("All changes saved.");
+    expect(moves(out)).toEqual([]);
+    expect(out).toMatch(/<button[^>]*role="tab"[^>]*aria-disabled="true"/);
   });
-  it("draws a Deal form with the pipeline, the stage and the sentence", async () => {
-    const deal = (await forms()).find((f) => f.target.kind === "deal")!;
-    const out = html(createElement(FormEditor, { ...props, form: deal }));
-    expect(out).toContain(">Pipeline<");
-    expect(out).toContain(">Stage<");
-    expect(out).toContain("opens a Deal in Sales pipeline, New enquiry.");
-    expect(out).toContain("Options (one on each line)");
-    expect(out).toContain("1 to 10");
-    expect(out).toContain("No CRM field (keep on the submission only)");
-    expect(out).toContain("Draft");
-    expect(out).toContain("Live");
-    expect(out).toContain("Closed");
+  it("changes a status only through the buttons that the status allows", () => {
+    const at = (status: FormStatus) => html(createElement(FormEditor, { ...editor, form: of(status) }));
+    expect(moves(at("draft"))).toEqual(["Publish"]);
+    expect(moves(at("live"))).toEqual(["Pause", "Close"]);
+    expect(moves(at("paused"))).toEqual(["Resume", "Close"]);
+    expect(moves(at("closed"))).toEqual([]);
+    expect(at("closed")).toContain(CLOSED_NOTE);
   });
-  it("labels every control that it draws", async () => {
-    const deal = (await forms()).find((f) => f.target.kind === "deal")!;
-    const out = html(createElement(FormEditor, { ...props, form: deal }));
+  it("shows the server preview for a saved form with no edit, and no local one", () => {
+    const out = html(createElement(FormEditor, { ...editor, form: of("live") }));
+    expect(out).toContain("Loading the preview");
+    expect(out).not.toContain(LOCAL_PREVIEW_NOTE);
+  });
+  it("draws a Deal form with the pipeline, the stage and the sentence", () => {
+    const out = html(createElement(FormEditor, { ...editor, form: of("draft") }));
+    for (const w of [">Pipeline<", ">Stage<", "opens a Deal in Sales pipeline, New enquiry.", "Options (one on each line)", "1 to 10", ">Type<", "Take turns"]) {
+      expect(out).toContain(w);
+    }
+  });
+  it("turns Deal off when the server registers no deal target", () => {
+    const out = html(createElement(FormEditor, { ...editor, form: null, lists: { ...lists, targets: [TARGETS[0]] } }));
+    expect(out).toContain("Deals are not available for forms yet.");
+  });
+  it("labels every control that it draws", () => {
+    const out = html(createElement(FormEditor, { ...editor, form: of("draft") }));
     const controls = out.match(/<(input|select|textarea)\b[^>]*>/g) ?? [];
-    expect(controls.length).toBeGreaterThan(15);
+    expect(controls.length).toBeGreaterThan(10);
     for (const tag of controls) {
       const id = /\sid="([^"]+)"/.exec(tag)?.[1];
       const named = /aria-label=/.test(tag) || (id && out.includes(`for="${id}"`));
       expect(named, tag).toBeTruthy();
     }
   });
-  it("says Not saved yet for a new form, and never All changes saved", () => {
-    const out = html(createElement(FormEditor, { ...props, form: null }));
-    expect(out).toContain("Not saved yet");
-    expect(out).not.toContain("All changes saved.");
-    const save = [...out.matchAll(/<button[^>]*>/g)].map((m) => m[0]).filter((t) => t.includes("cc-button")).find((_, i, all) => i === all.length - 1)!;
-    expect(out.slice(out.lastIndexOf("<button")).startsWith(save)).toBe(true);
-    expect(save).not.toContain(' disabled=""');
-  });
-  it("disables the Embed tab of a new form with aria-disabled and a hint", () => {
-    const out = html(createElement(FormEditor, { ...props, form: null }));
-    expect(out).toMatch(/<button[^>]*role="tab"[^>]*aria-disabled="true"/);
-    expect(out).toContain("Save the form first");
-  });
-  it("uses plain words: Saves to, Type, Dropdown list, Take turns", async () => {
-    const deal = (await forms()).find((f) => f.target.kind === "deal")!;
-    const out = html(createElement(FormEditor, { ...props, form: deal }));
-    expect(out).toContain(">Type<");
-    expect(out).toContain("Saves to (CRM field)");
-    expect(out).toContain("Take turns");
-    expect(out).not.toContain("Round robin");
-    expect(out).not.toContain(">Kind<");
-    expect(out).not.toContain("Maps to");
-    const rr = (await forms()).find((f) => f.owner_rule.kind === "round_robin")!;
-    const out2 = html(createElement(FormEditor, { ...props, form: rr }));
-    expect(out2).toContain("Each new lead goes to the next member in turn.");
-  });
-  it("draws the Embed tab for a saved form", async () => {
-    const live = (await forms()).find((f) => f.status === "live")!;
-    const out = html(createElement(FormEditor, { ...props, form: live, tab: "embed" }));
-    expect(out).toContain("Script");
-    expect(out).toContain("data-form=");
-    expect(out).not.toContain("Save form");
-  });
-  it("keeps the live words in one place", () => {
-    expect(LIVE_WORDS).toBe("Anyone with the link can send you a submission.");
-  });
 });
 
 describe("FormPreview", () => {
-  it("draws each kind, the stars, the unticked box, the notice and Send", async () => {
-    const rows = await forms();
-    const deal = rows.find((f) => f.target.kind === "deal")!;
-    const lead = rows.find((f) => f.status === "live")!;
-    const a = html(createElement(FormPreview, { form: { ...deal, show_marketing_box: true } }));
-    expect(a).toContain("Demo request");
-    expect(a).toContain("Contact name");
-    expect(a).toContain("Choose one");
-    expect(a).toContain("Send");
-    expect(a).toContain("privacy notice");
-    expect(a).toContain("marketing opt-in");
-    expect(a).toContain('aria-hidden="true"> *');
-    const b = html(createElement(FormPreview, { form: { ...lead, show_marketing_box: false } }));
+  it("draws each type, the box, the notice and Send, and never submits", () => {
+    const a = html(createElement(FormPreview, { form: of("draft") }));
+    for (const w of ["Demo request", "Contact name", "Choose one", "Send", "privacy notice", "marketing opt-in", LOCAL_PREVIEW_NOTE]) {
+      expect(a).toContain(w);
+    }
+    expect(a).not.toMatch(/<form[^>]*action=/);
+    const b = html(createElement(FormPreview, { form: { ...of("live"), show_marketing_box: false } }));
     expect(b).not.toContain("marketing opt-in");
     expect(b).toContain('type="email"');
-    expect(b).toContain('type="tel"');
-    expect(b).toContain("<" + "textarea");
-    expect(b).toContain("Preview the thank-you");
   });
-  it("is inert: no action, and the form swallows a submit", async () => {
-    const lead = (await forms())[0];
-    const out = html(createElement(FormPreview, { form: lead }));
-    expect(out).not.toMatch(/<form[^>]*action=/);
-    expect(out).toContain("<form");
-  });
-  it("shows a tick box and a date and a number input", () => {
-    const form = {
-      name: "X",
-      show_marketing_box: false,
-      thank_you: { kind: "message" as const, text: "t" },
-      fields: [
-        { id: "a", label: "Tick", kind: "checkbox" as const, required: false, maps_to: null },
-        { id: "b", label: "When", kind: "date" as const, required: true, maps_to: null },
-        { id: "c", label: "How many", kind: "number" as const, required: false, maps_to: null },
-      ],
-    };
-    const out = html(createElement(FormPreview, { form }));
-    expect(out).toContain('type="checkbox"');
-    expect(out).toContain('type="date"');
-    expect(out).toContain('type="number"');
+  it("keeps the server page in an iframe with an empty sandbox", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync(new URL("./FormPreview.tsx", import.meta.url), "utf8");
+    expect(source).toContain('sandbox="" srcDoc=');
+    expect(source).not.toContain("allow-scripts");
+    expect(source).not.toContain("dangerouslySetInnerHTML");
   });
 });
 
 describe("EmbedTab", () => {
-  it("draws the four cards, the code, Copy and the draft line", async () => {
-    const draft = (await forms()).find((f) => f.status === "draft")!;
-    const out = html(createElement(EmbedTab, { form: draft }));
-    for (const w of ["Script", "iframe", "Link", "QR code", "Where will you share it?", "Source tag", "Draft forms do not take submissions."]) {
-      expect(out).toContain(w);
+  const tab = (status: FormStatus) => html(createElement(EmbedTab, { form: of(status), dirty: false, onRotate: async () => {} }));
+  it("shows no code for a draft or a closed form", () => {
+    for (const status of ["draft", "closed"] as const) {
+      const out = tab(status);
+      expect(out).toContain(STATUS_LINES[status]);
+      expect(out).not.toContain("<" + "textarea");
+      expect(out).not.toContain("Make new code");
+      expect(out).not.toContain("Loading the code");
     }
-    expect(out).toContain(`data-form=&quot;${draft.token}&quot;`);
-    expect(out.match(/>Copy</g)?.length).toBe(3);
-    expect(out).toContain('aria-live="polite"');
-    expect(out).toContain("readOnly");
   });
-  it("gives no two elements the same aria-label", async () => {
-    const live = (await forms()).find((f) => f.status === "live")!;
-    const out = html(createElement(EmbedTab, { form: live }));
+  it("loads the code of a live and a paused form", () => {
+    for (const status of ["live", "paused"] as const) expect(tab(status)).toContain("Loading the code");
+  });
+  it("draws the server codes, a link and an SVG download for each tag", () => {
+    const stub = createFormsStub();
+    const embed = JSON.parse(stub.handle("GET", "/api/crm/forms/form-live/embed").body) as FormEmbed;
+    const out = html(createElement(EmbedCodes, { formId: "form-live", name: "Website contact form", embed }));
+    expect(out).toContain("/f/embed.js");
+    expect(out).toContain("data-form=&quot;demo_form_live&quot;");
+    for (const label of ["No tag", "website", "poster"]) expect(out).toContain(`Download SVG: ${label}`);
+    expect(out).toContain('href="/api/crm/forms/form-live/qr.svg?tag=poster"');
+    expect(out).toContain('download="Website-contact-form-poster-qr.svg"');
     const labels = [...out.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]);
     expect(new Set(labels).size).toBe(labels.length);
-  });
-  it("says a live form takes submissions", async () => {
-    const live = (await forms()).find((f) => f.status === "live")!;
-    expect(html(createElement(EmbedTab, { form: live }))).toContain("Anyone with the link can send you a submission.");
-  });
-  it("shows a plain line when a snippet cannot be made", async () => {
-    const live = (await forms()).find((f) => f.status === "live")!;
-    const out = html(createElement(EmbedTab, { form: { ...live, token: "x" } }));
-    expect(out).toContain('role="alert"');
-  });
-  it("checks the source tag", () => {
-    expect(sourceState("")).toEqual({ source: undefined, error: null });
-    expect(sourceState(" poster_1 ")).toEqual({ source: "poster_1", error: null });
-    expect(sourceState("a b").error).toBe(SOURCE_RULE);
-    expect(sourceState("x".repeat(41)).error).toBe(SOURCE_RULE);
   });
   it("copies, and says a failure plainly", async () => {
     const write = vi.fn().mockResolvedValue(undefined);
@@ -227,22 +176,23 @@ describe("EmbedTab", () => {
   });
 });
 
-describe("DomainsInput", () => {
-  it("adds many at once and cleans each", () => {
-    expect(takeDomains([], "HTTPS://A.com/x, b.org").next).toEqual(["a.com", "b.org"]);
+describe("ChipsInput", () => {
+  it("makes an https origin from a typed host", () => {
+    expect(takeOrigins([], "A.com/x, https://b.org").next).toEqual(["https://a.com", "https://b.org"]);
   });
   it("stops at a bad entry and says it", () => {
-    const out = takeDomains(["a.com"], "b.org, nope!");
-    expect(out.error).toContain("nope!");
-    expect(out.next).toEqual(["a.com", "b.org"]);
+    const out = takeOrigins([], "b.org, *.c.org");
+    expect(out.error).toContain("*.c.org");
+    expect(out.next).toEqual(["https://b.org"]);
   });
-  it("shows a bad entry whole and does not split it at the space", () => {
-    const out = takeDomains([], "bad domain!");
-    expect(out.error).toContain("bad domain!");
-    expect(out.next).toEqual([]);
+  it("takes source tags and refuses a space", () => {
+    expect(takeTags(["a"], "a, poster_1").next).toEqual(["a", "poster_1"]);
+    expect(takeTags([], "a b").error).toContain("a b");
   });
-  it("does not add one twice", () => {
-    expect(takeDomains(["a.com"], "a.com").next).toEqual(["a.com"]);
+  it("labels its input and names its list", () => {
+    const out = html(createElement(ChipsInput, { label: "Tags", listLabel: "Source tags", values: ["x"], onChange: noop, take: takeTags, placeholder: "", hint: "h" }));
+    expect(out).toContain('aria-label="Source tags"');
+    expect(out).toContain('aria-label="Remove x"');
   });
 });
 
@@ -275,10 +225,9 @@ describe("a click on a row of FormsList (P3d)", () => {
     if (pred(p)) return p;
     return find(p.children as Node, pred);
   };
-  it("opens the form when the click lands on the row, and not on a button or link", async () => {
-    const rows = await forms();
+  it("opens the form when the click lands on the row, and not on a button or link", () => {
     const onAction = vi.fn();
-    const tree = FormsList({ forms: rows, lists, loading: false, error: null, onRetry: noop, onNew: noop, onAction }) as unknown as Node;
+    const tree = FormsList({ ...listProps, forms: rows, onAction }) as unknown as Node;
     const row = find(tree, (p) => p["data-forms-row"] === rows[0].id);
     expect(row).not.toBeNull();
     const onClick = row!.onClick as ((e: { target: unknown }) => void) | undefined;
