@@ -123,6 +123,8 @@ NO_REACH: dict[str, str] = {
     "ViewDef.text": "display text",
     "ViewDef.icon": "an icon name before a stat title, display only",
     "ViewDef.target": "the number that a stat tile draws a bar against, display only",
+    "ViewDef.emphasis": "draws the rows of a table view as cards, display only",
+    "ViewDef.cover": "a file field of the object that the view already reads, display only",
     # STU task 4848: a form of a logic action sends what a member types only
     # through its `submit`, a counted action. These keys add no read and no write.
     "ViewDef.inputs": "the inputs of a form, sent only through its counted submit action",
@@ -209,6 +211,7 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "card": "none", "start": "none", "end": "none", "columns": "none",
         "sort": "none", "actions": "sends", "text": "none", "icon": "none",
         "target": "none", "inputs": "none", "lines": "none", "row_actions": "sends",
+        "emphasis": "none", "cover": "none",
     },
     # STU task 4849: a row button names an action, as `ViewDef.actions` does.
     "RowActionDef": {"action": "sends", "label": "none", "args": "none", "fixed": "none",

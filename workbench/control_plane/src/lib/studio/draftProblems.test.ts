@@ -160,6 +160,35 @@ describe("checkDraft, the recordPdf block (D13d)", () => {
 });
 
 /**
+ * STU-LOOK-2c fence: the card list keys. The draft check gives the problems of `_check_card` in
+ * `studio_manifest.py` at the same paths.
+ */
+describe("checkDraft, the card list (LOOK-2c)", () => {
+  const cards = (view: Record<string, unknown> = {}) => ({
+    ...ok,
+    objects: [{ name: "m", fields: [{ key: "t", type: "text" }, { key: "f", type: "file" }] }],
+    actions: [{ id: "l", uses: "object:m.list" }],
+    views: [{ id: "c", block: "table", object: "m", emphasis: "card", cover: "f", ...view }],
+  });
+
+  it("takes a table view with emphasis card and a file cover, and one with neither key", () => {
+    expect(checkDraft(cards())).toEqual([]);
+    expect(checkDraft(cards({ cover: undefined }))).toEqual([]);
+    expect(checkDraft(cards({ emphasis: undefined, cover: undefined }))).toEqual([]);
+  });
+
+  it("gives one error for each bad view, at the path of the server", () => {
+    expect(only(cards({ block: "board", cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
+    expect(only(cards({ emphasis: undefined }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ cover: "t" }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ cover: "nope" }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ object: undefined }), "error")).toEqual(["$.views[0].object"]);
+    expect(only(cards({ emphasis: "hero", cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
+    expect(only(cards({ emphasis: 1, cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
+  });
+});
+
+/**
  * C8a fence (row rules): the browser check refuses a `where` on a field that is not a hot person
  * field, as `studio_access.check_access_fit` does on the server.
  * Mutation 5: drop the hot test of `checkAccess`. "refuses a where on a cold person field" turns red.

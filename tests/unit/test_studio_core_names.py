@@ -551,7 +551,7 @@ def test_the_chat_plans_an_app_with_a_stored_target(monkeypatch: pytest.MonkeyPa
     async def confirm(*_a: Any, **_kw: Any) -> bool:
         return True
 
-    async def record(doc: Any) -> bool:
+    async def record(doc: Any, **_g16b: Any) -> bool:  # G16b: pid, files, custom
         kept.append(doc)
         return True
 

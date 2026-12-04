@@ -414,7 +414,7 @@ class TestTheWriteToolsAtTheEdge:
         assert result["isError"] is False, result
         assert result["structuredContent"] == {
             "id": TASK, "status": {"id": S_DOING, "name": {"untrusted_text": "Doing"}},
-            "version": V2}
+            "version": V2, "linked_email": None}  # MCP task 1095: no email origin
         [patch] = edge.gateway.writes()
         assert (patch.method, patch.path, patch.query) == ("PATCH", f"/projects/tasks/{TASK}", "")
         assert json.loads(patch.body) == {"status_id": S_DOING}

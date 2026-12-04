@@ -140,7 +140,9 @@ def features_hash(user: Any) -> str:
     CRM kill switch of the member's org joins it too (MD-3e). While
     ``MY_DAY_LEARN_ORGS`` lists the member's org, ``learn=1`` joins it too
     (LOOP-4a, ``state.learn_allowed``). While ``ASSISTANT_PROFILE_CONCERNS_ORGS``
-    lists it, ``concerns=1`` joins it too (PZ-57, ``state.concerns_on``)."""
+    lists it, ``concerns=1`` joins it too (PZ-57, ``state.concerns_on``).
+    While ``STUDIO_RUN_AS_CONSENT_ORGS`` lists it, ``run_as_consent=1`` joins
+    it too (STU-B6c-3b)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -183,6 +185,13 @@ def features_hash(user: Any) -> str:
         # ASSISTANT_PROFILE_CONCERNS_ORGS misses at once. Only for a listed
         # org, so the key of every other org keeps its bytes.
         held.append("concerns=1")
+    from gateway.routes.studio.flags import run_as_consent_allowed
+
+    if run_as_consent_allowed(getattr(user, "organization_id", None)):
+        # STU-B6c-3b: the flag adds the run-as rows of the Studio source, so a
+        # flip of STUDIO_RUN_AS_CONSENT_ORGS misses at once. Only for a listed
+        # org, so the key of every other org keeps its bytes.
+        held.append("run_as_consent=1")
     return hashlib.sha256(",".join(held).encode("utf-8")).hexdigest()[:16]
 
 

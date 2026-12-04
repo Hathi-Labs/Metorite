@@ -32,6 +32,15 @@ export interface GalleryConfig {
   titleField: FieldSpec | null;
   /** The file fields that may give the cover, in order: the named cover field, else each file field. */
   coverFields: FieldSpec[];
+  /**
+   * STU-LOOK-2c. True for a card list: a table view with `emphasis: "card"`. Its cover comes only from
+   * the named cover field, and its title row draws as the title row of a table.
+   */
+  cardList: boolean;
+  /** False for a card list with no cover that it can show: its cards draw no image box. A gallery always shows one. */
+  showCover: boolean;
+  /** The title row of a card list, as a table draws it. Null for a D19a gallery, which draws none. */
+  title: string | null;
   cardFields: FieldSpec[];
   /** The card field that draws as a status chip, or null. A single select named status, stage or state. */
   statusField: FieldSpec | null;
@@ -48,8 +57,15 @@ export function parseGallery(data: unknown): ParsedGallery {
   if (fields.length === 0) return { ok: false, reason: "This gallery needs the fields of its object." };
   const byKey = (k: unknown) => (typeof k === "string" ? fields.find((f) => f.key === k) : undefined);
 
+  // STU-LOOK-2c: a card list takes its cover from the named cover field only. A member can hide that
+  // column (`hideNode`), and then the field is not in `fields`. The card list then draws no image box,
+  // and never the error state.
+  const cardList = d.cardList === true;
   let coverFields = fields.filter((f) => f.type === "file");
-  if (d.coverField !== undefined && d.coverField !== null && d.coverField !== "") {
+  if (cardList) {
+    const named = byKey(d.coverField);
+    coverFields = named && named.type === "file" ? [named] : [];
+  } else if (d.coverField !== undefined && d.coverField !== null && d.coverField !== "") {
     const named = byKey(d.coverField);
     if (!named || named.type !== "file") {
       const name = named ? labelOf(named) : String(d.coverField);
@@ -74,7 +90,9 @@ export function parseGallery(data: unknown): ParsedGallery {
   return {
     ok: true,
     config: {
-      fields, titleField, coverFields, cardFields: shown, statusField,
+      fields, titleField, coverFields, cardList, showCover: !cardList || coverFields.length > 0,
+      title: cardList && typeof d.title === "string" && d.title.trim() ? d.title.trim() : null,
+      cardFields: shown, statusField,
       openBase: typeof d.openBase === "string" && d.openBase ? d.openBase : null,
     },
   };
@@ -89,6 +107,7 @@ export function galleryBlock(
     cardFields?: readonly string[];
     openBase?: string;
     title?: string;
+    cardList?: boolean;
   },
   source: { action: string; args?: Record<string, unknown> },
 ): { type: "template"; props: Record<string, unknown> } {

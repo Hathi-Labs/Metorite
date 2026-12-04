@@ -314,6 +314,10 @@ export interface ViewDef {
   icon?: NavIcon | null;
   // STU-LOOK-2b: a target for a stat tile (above 0). The tile draws the share of it as a bar. A stat view only.
   target?: number | null;
+  // STU-LOOK-2c: a table view draws its rows as cards, through the Gallery block (D19a). A table view only.
+  emphasis?: "card" | null;
+  // STU-LOOK-2c: the file field of the view's object that gives the image at the top of a card. With `emphasis` only.
+  cover?: string | null;
   // STU task 4848: the own inputs and the lines group of a form whose `submit` is a logic action.
   inputs?: FormInputDef[];
   lines?: LinesDef | null;

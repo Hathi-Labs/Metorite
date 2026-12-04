@@ -1038,7 +1038,7 @@ def test_an_approved_plan_card_is_no_act(monkeypatch):
 
     _serve(monkeypatch)
 
-    async def kept(_doc: Any) -> bool:
+    async def kept(_doc: Any, **_g16b: Any) -> bool:  # G16b: pid, files, custom
         return True
 
     monkeypatch.setattr(st, "_record_plan", kept)

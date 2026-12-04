@@ -1326,6 +1326,13 @@ async def get_task(
             result["cycle"] = await cycles.task_open_cycle(db, vis, row.id)
         # SP-8a — the contract of an epic, or null (§13.3).
         result["epic_contract"] = await epic_contract_of(db, row)
+        # MCP task 1095 — the email thread of a task made from an email (ids
+        # only), or null. Only the mailbox owner reads it (D-EM-4). The ids
+        # come from the task row, and the reader from the session.
+        from gateway.routes.tasks.email_link import linked_email_of
+
+        result["linked_email"] = await linked_email_of(
+            db, getattr(row, "origin", None), actor(user).lower())
         # SW-119 — where the work is: stage, stage_since and stage_link. Dark
         # behind AGENT_MAP_ORGS, the flag of the map read.
         from gateway.routes.projects.work_stage import attach_work_stage

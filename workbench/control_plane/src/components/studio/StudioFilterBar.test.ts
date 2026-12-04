@@ -35,7 +35,9 @@ describe("StudioFilterBar", () => {
 
   it("is mounted by the app frame only, which the frame flag already guards", () => {
     expect(frame).toContain("StudioFilterBar");
-    expect(frame).toContain("toListArgs");
+    // The frame builds its lens only through `barLens`, and `barLens` gives the read args of `toListArgs`.
+    expect(frame).toContain("barLens(");
+    expect(model).toContain("args: toListArgs(");
   });
 
   it("names each end of a range, in text and for assistive technology", () => {
