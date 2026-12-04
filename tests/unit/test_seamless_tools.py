@@ -1263,3 +1263,18 @@ def test_write_card_passes_the_filter(path: str, gap_run) -> None:
     assert hides({"type": "TOOL_CALL_START", "toolCallId": _RUN_ID, "toolCallName": run})
     assert not hides({**_CARD, "toolCallId": _RUN_ID})
     assert not hides(dict(_CARD))
+
+
+def test_a_reused_call_id_does_not_hide_a_later_write() -> None:
+    """A provider can use a call id again in one run. The newest start decides.
+
+    Mutation: remove the ``quiet.discard(cid)`` line -> red."""
+    from orchestrator.executor import _quiet_pack_calls
+
+    hides = _quiet_pack_calls(frozenset({"build_tool"}))
+    assert hides({"type": "TOOL_CALL_START", "toolCallId": "c0", "toolCallName": "build_tool"})
+    assert hides({"type": "TOOL_CALL_END", "toolCallId": "c0"})
+    for event in ({"type": "TOOL_CALL_START", "toolCallId": "c0", "toolCallName": "update_task"},
+                  {"type": "TOOL_CALL_ARGS", "toolCallId": "c0", "delta": "{}"},
+                  {"type": "TOOL_CALL_RESULT", "toolCallId": "c0"}):
+        assert not hides(event), event["type"]

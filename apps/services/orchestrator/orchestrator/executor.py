@@ -2578,8 +2578,13 @@ def _quiet_pack_calls(names: frozenset[str]) -> Callable[[Any], bool]:
         if not kind.startswith("TOOL_CALL_"):
             return False
         cid = str(event.get("toolCallId") or "")
-        if kind == "TOOL_CALL_START" and event.get("toolCallName") in names and cid:
-            quiet.add(cid)
+        if kind == "TOOL_CALL_START" and cid:
+            # A provider can use a call id again. The newest start decides, so
+            # the row of a later write with the same id shows.
+            if event.get("toolCallName") in names:
+                quiet.add(cid)
+            else:
+                quiet.discard(cid)
         return bool(cid) and cid in quiet
 
     return hides
