@@ -1108,7 +1108,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B6a** | 🔨 BUILT, dark (2026-11-13, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6a.md) |
 | **B6b** | 🔨 BUILT, dark (2026-12-02, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6b.md) |
 | **B6c-1** | 🔨 BUILT, dark (2026-12-04, PR 3577, task 5023) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-1.md) |
-| **B6c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-2.md) |
+| **B6c-2** | 🔨 BUILT, dark (2026-12-04, migration 611 at build, task 5024) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-2.md) |
 | **B6c-3** | open | STANDARD UI | AGENT-SAFE | [row](ai_studio_rows/B6c-3.md) |
 | **B6c-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-4.md) |
 | **B6c-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-5.md) |
@@ -1467,9 +1467,9 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b-5** | 🔨 BUILT, dark (2026-11-13, task 3103) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-5.md) |
 | **J2c** | 🔨 BUILT, dark (2026-11-18, task 3421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2c.md) |
 | **J2d** | 🔨 BUILT, dark (2026-11-19, task 3765) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2d.md) |
-| **J3** | 🔨 BUILT, dark (2026-12-04, task 1201). All three slices are built. The cap goes live with the owner flip of `CUSTOMER_CONSOLE_SPEND_GATE` | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
+| **J3** | 🔨 BUILT, dark (2026-12-04, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
 | **J3a** | 🔨 BUILT, dark (2026-11-11, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3a.md) |
-| **J3b** | 🔨 J3b-1 BUILT. J3b-2a BUILT, dark (2026-12-02, task 1201, PR 3568). J3b-2b BUILT, dark (2026-12-04, task 1201, PR 3573) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
+| **J3b** | 🔨 BUILT, dark (2026-12-04, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
 | **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 🔨 BUILT, dark (2026-12-02, task 4847) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
@@ -1529,7 +1529,7 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 | Id | Status | Tier | Gate | Row |
 |---|---|---|---|---|
 | **CE-1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-1.md) |
-| **CE-3** | 🔨 CE-3a, 3b-1 BUILT, dark. CE-3c BUILT, its case rule live (tasks 4957, 4958, 5021). 3b-2 open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
+| **CE-3** | 🔨 CE-3a, 3b-1, 3b-2 BUILT, dark. CE-3c BUILT, its case rule live (tasks 4957, 4958, 5020, 5021) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
 | **CE-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
 | **CE-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-5.md) |
 | **CE-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-6.md) |

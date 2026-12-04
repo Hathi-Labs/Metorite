@@ -431,10 +431,11 @@ async def _workflow_organization(db: Any, workflow_id: str) -> str:
 
     ⚠️ **This is the old path (H-328).** A run that carries an organization
     never comes here. Under FORCE RLS an unbound session cannot read this join.
-    A fresh connection reads zero rows, so this function raises. A used
-    connection holds an empty ``app.tenant_id``, so the policy cast raises
-    ``DBAPIError`` (``invalid input syntax for type uuid: ""``). Either way,
-    that run fails its sweep or notify node. H4 slice 6c deletes this function
+    It reads zero rows, so this function raises. Before migration 597 (task
+    4420) a used connection, which holds an empty ``app.tenant_id``, raised
+    ``DBAPIError`` in the policy cast (``invalid input syntax for type uuid:
+    ""``). Now the policy reads that as no tenant too. Either way, that run
+    fails its sweep or notify node. H4 slice 6c deletes this function
     with its last caller.
 
     The owner goes through ``app_user``, as
@@ -801,9 +802,10 @@ async def _run_session(organization_id: str | None) -> Any:
     The one exception is the read at the approval door (:func:`resume_run`).
 
     A run with no organization keeps the unbound ``_get_db()`` (the H4 note at
-    the top of this module). Under FORCE RLS that read finds no row on a fresh
-    connection, and raises ``DBAPIError`` on a used one (``invalid input syntax
-    for type uuid: ""``). That write fails on both. Since H-328 part (c), each
+    the top of this module). Under FORCE RLS that read finds no row, on a fresh
+    connection and, since migration 597 (task 4420), on a used one too. Before
+    597 a used one raised ``DBAPIError`` (``invalid input syntax for type uuid:
+    ""``). That write fails on both. Since H-328 part (c), each
     door passes an org, so no door reaches this path.
     """
     if organization_id:

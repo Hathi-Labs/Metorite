@@ -240,6 +240,9 @@ EXEMPT_KINDS: dict[str, str] = {
     "session": "Sign-in, sign-up, sign-out or a switch of account. The browser owns its session.",
     "chat": "The chat's own transport: a turn, a stop, an answer to a card, the saved thread.",
     "secret": "The member types a password, a key or a token. A secret never goes through the chat.",
+    # PAR-13a (task 4928): the owner added this kind (answer cb7b2e30).
+    "device": "An act of one device: only the browser holds the push address and its key. A chat "
+              "turn runs on the server and cannot subscribe that browser.",
 }
 
 #: The Projects client files. Fence F3 holds their methods, so this fence
@@ -916,6 +919,27 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "No member click sends it. In chat, mark_thread_done marks a thread done on the same route.",
     ),
     # ── Shell ──
+    # PAR-13a (task 4928, the owner answer cb7b2e30): the four push rows are acts of one device.
+    "GET /api/push/public-key": (
+        "device",
+        "The browser reads the public key of the server to subscribe its own device to push. "
+        "Only that browser can use the key.",
+    ),
+    "POST /api/push/subscriptions": (
+        "device",
+        "The browser saves the push address and the keys of its own device. Only that browser "
+        "holds them, so a chat turn cannot send them.",
+    ),
+    "POST /api/push/subscriptions/status": (
+        "device",
+        "The browser asks if the push address of its own device is still saved. Only that "
+        "browser knows its address.",
+    ),
+    "DELETE /api/push/subscriptions": (
+        "device",
+        "The browser removes the push address of its own device. Only that browser holds the "
+        "address. In chat, home_test_push sends a test notification.",
+    ),
     "GET /api/shell/manifest": (
         "stream",
         "The shell reads the installed packages to draw the sidebar and the command bar, and reads them "
@@ -1487,17 +1511,11 @@ DEBT: dict[str, str] = {
     "GET /api/shell/waiting": "P-7",
     "GET /api/shell/waiting/count": "P-7",
     "POST /api/actions/pending/{}/{}": "P-7",
-    # PAR-8b: five rows that no kind of EXEMPT_KINDS fits, so they stay debt until the owner
-    # rules (chat_parity.md section 2: a new kind needs the owner).
+    # PAR-8b: five rows that no kind of EXEMPT_KINDS fitted. PAR-13a (task 4928, the owner
+    # answer cb7b2e30) exempted the four push rows as `device`. Only the intent row still waits.
     # The model step of the command bar: the member's own turn does that job in the chat. It
     # needs an owner ruling on the kind.
     "POST /api/shell/intent": "P-7",
-    # A device act: only the browser holds the push address of its device and its secret. It
-    # needs a `device` kind, an owner decision of section 2.
-    "GET /api/push/public-key": "P-7",
-    "POST /api/push/subscriptions": "P-7",
-    "POST /api/push/subscriptions/status": "P-7",
-    "DELETE /api/push/subscriptions": "P-7",
     # ── AI Studio ──
     # G8c (task 4859): the Files branch of the IDE reads and saves the TS draft files of a package.
     # The chat tools are G16a (task 4787): studio_files reads and studio_file_save saves, with one
@@ -1612,7 +1630,7 @@ DEBT_CEILING: dict[str, int] = {
     "apps": 2,  # PAR-9: 26 rows paid by task 3950 with the six tools of studio-apps (28 to 2). The model call and the tool call of the cc bridge wait for an owner ruling on their kind.
     "agents": 6,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read. PAR-10b-1 (task 4018) paid the skills write and the rename with agent_registry_set_skills and agent_registry_rename (11 to 9). PAR-10b-2a (task 4834) paid register, pull and remove with agent_registry_register, agent_registry_pull and agent_registry_remove (9 to 6).
     "chat": 3,  # CO-11 (task 3510) added Pin and Unpin of a chat (25 to 27). CO-2b (task 3588) added the topic read, the topic create and the move of a chat (27 to 30). CO-11b (task 3563) paid both pin routes with pin_chat (30 to 28). PAR-11 part a, paid by task 4012: list_chats, edit_chat and delete_chat pay the list, the rename and archive, the delete and the three topic rows, and the pending asks, the suggestions and the model list are chat exemptions (28 to 19). PAR-11 part b, paid by task 4013: chat_room, share_directory, share_chat, change_chat_role, remove_from_chat, set_chat_history, add_chat_agent and remove_chat_agent pay the room read and write, the participant add, change and remove, the agent add and remove, and the directory (19 to 11). The vote of POST /api/feedback waits for an owner ruling. PAR-11 part c (task 4014) decided the ten rows of the chat files: five paid with the four tools of chat-files, and three exemptions. The two file uploads stay debt (11 to 3).
-    "shell": 9,  # PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row and the four push rows wait for an owner ruling on their kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860.
+    "shell": 5,  # PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row waits for an owner ruling on its kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860. PAR-13a (task 4928, owner answer cb7b2e30) exempted the four push rows as `device` (9 to 5).
     "settings": 6,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108. Task 4662 paid GET /api/auth/me and GET /api/settings/llm with two parts of settings_read (10 to 8). SW-31c (task 1531) then paid the guidance read and save (8 to 6).
     "admin": 12,  # ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
     "integrations": 8,  # MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932). MIR-2a (task 4710) added the read, Sync and Delete of the Salesforce copy (4 to 7), paid by task 3932. MIR-2c (task 4908) added the PUT of the include list (7 to 8), paid by task 3932.

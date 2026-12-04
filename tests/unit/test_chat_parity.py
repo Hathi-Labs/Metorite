@@ -548,6 +548,33 @@ def test_a_bad_exemption_fails() -> None:
     ]
 
 
+#: PAR-13a (task 4928, owner answer cb7b2e30): the four push rows of one device.
+PUSH_ROWS = (
+    "GET /api/push/public-key",
+    "POST /api/push/subscriptions",
+    "POST /api/push/subscriptions/status",
+    "DELETE /api/push/subscriptions",
+)
+
+
+def test_par13a_the_push_rows_are_exempt_as_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: drop ``device`` from EXEMPT_KINDS -> the four rows fail by name."""
+    assert "device" in cp.EXEMPT_KINDS
+    for key in PUSH_ROWS:
+        assert cp.EXEMPT[key][0] == "device" and key not in cp.DEBT, key
+        assert key.split(" ", 1)[1].startswith("/api/push/"), key
+    tables = _tables()
+    tables["EXEMPT"]["POST /api/email/send"] = ("devices", "A kind that the owner never added.")
+    assert bad_exemptions(tables) == [
+        "POST /api/email/send: 'devices' is not a kind of EXEMPT_KINDS",
+    ]
+    kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "device"}
+    monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
+    assert bad_exemptions(_tables()) == [
+        f"{key}: 'device' is not a kind of EXEMPT_KINDS" for key in sorted(PUSH_ROWS)
+    ]
+
+
 def test_every_debt_names_a_wave_of_its_app() -> None:
     acts, _ = _read()
     bad = bad_debt(acts, _tables())

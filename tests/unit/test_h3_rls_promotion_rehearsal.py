@@ -1120,10 +1120,11 @@ class TestEnsureOwnerBootstrapBindUnderForceRls:
 
         ⚠️ **NullPool, one connection per op.** A custom GUC set with ``SET
         LOCAL`` (``set_config(..., true)``) does not reset to NULL when the
-        transaction ends — it resets to ``''``, which then makes the policy's
-        ``current_setting('app.tenant_id', true)::uuid`` cast raise
-        ``invalid input syntax for type uuid: ""`` on a REUSED pooled
-        connection. Real startup is a FRESH connection that never bound a tenant,
+        transaction ends — it resets to ``''``. Before migration 597 (task
+        4420) that made the policy's ``current_setting('app.tenant_id',
+        true)::uuid`` cast raise ``invalid input syntax for type uuid: ""`` on
+        a REUSED pooled connection. The policy now reads ``''`` through
+        ``NULLIF`` as no tenant. Real startup is a FRESH connection that never bound a tenant,
         where the GUC is genuinely NULL and the read returns 0 rows cleanly — so
         each op here opens its own backend connection to reproduce that, not a
         pool artefact."""

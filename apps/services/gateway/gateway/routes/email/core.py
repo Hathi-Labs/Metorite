@@ -21,6 +21,7 @@ from uuid import UUID
 
 from acb_auth import require_feature_router
 from acb_common import get_logger
+from acb_common.db import current_tenant
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
 from email_ingestion.body_backfill import _html_to_text
@@ -1457,8 +1458,11 @@ async def _upsert_message(
     ``REKEYS_MESSAGE_IDS`` attribute of its provider (WS-17 EM-G1, D-EM-34).
     """
     from email_ingestion.persist import upsert_message
+    from gateway.calendar_sync.flags import invites_allowed
 
-    await upsert_message(db, account_id, msg, reclaim=reclaim)
+    # CE-16b: a mail that "Load older" stores first is read for its invite too.
+    marked = {"mark_invite": True} if invites_allowed(current_tenant()) else {}
+    await upsert_message(db, account_id, msg, reclaim=reclaim, **marked)
 
 
 async def _fetch_attachments(db: Any, message_id: str) -> list[AttachmentModel]:
