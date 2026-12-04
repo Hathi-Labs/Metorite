@@ -1701,6 +1701,167 @@ class TestTheLimits:
         assert payload["host_label"] == "VJ PC"
 
 
+#: FLEET-3 (task 5083). A signed_out item of the lane keeper.
+def _signed_out(*sign_in: str) -> dict[str, Any]:
+    return _item(
+        "signed_out", resets_at=None, sign_in=list(sign_in or ("claude",)), lanes=["lane-1"]
+    )
+
+
+class TestTheSignedOutKind:
+    """FLEET-3 (task 5083, D252): the third kind, ``signed_out``."""
+
+    def test_the_copies_of_the_sign_in_words(self) -> None:
+        from acb_auth import agent_oauth
+
+        assert mhr.LIMIT_SIGNED_OUT == agent_oauth.BOX_LIMIT_SIGNED_OUT
+        assert mhr.LIMIT_SIGN_INS == agent_oauth.BOX_LIMIT_SIGN_INS
+
+    def test_a_signed_out_item_keeps_its_sign_in_and_no_quota(self) -> None:
+        limits = mhr.clean_limits(_state(_signed_out("metorite", "claude", "x", "claude")), NOW)
+        assert limits == [_signed_out("claude", "metorite")]
+        payload = mhr.collect(_reading(), {}, now=NOW, label="VJ PC", limits=limits)
+        # D4: no quota_state, and the Claude sign-in reads signed_out.
+        assert "quota_state" not in payload and payload["sign_in_state"] == "signed_out"
+        only_mcp = mhr.clean_limits(_state(_signed_out("metorite")), NOW)
+        payload = mhr.collect(_reading(), {}, now=NOW, label="x", limits=only_mcp)
+        assert "quota_state" not in payload and "sign_in_state" not in payload
+        # With a usage limit too, quota_state is limited.
+        both = mhr.clean_limits(_state(_item(), _signed_out()), NOW)
+        payload = mhr.collect(_reading(), {}, now=NOW, label="x", limits=both)
+        assert payload["quota_state"] == "limited"
+
+    def test_only_signed_out_holds_sign_in_and_three_kinds_fit(self) -> None:
+        limits = mhr.clean_limits(
+            _state(
+                _item(sign_in=["claude"]),
+                _item("api_credits"),
+                _signed_out(),
+                _signed_out("metorite"),
+            ),
+            NOW,
+        )
+        assert [i["kind"] for i in limits] == ["subscription", "api_credits", "signed_out"]
+        assert "sign_in" not in limits[0] and limits[2]["sign_in"] == ["claude"]
+        # A signed_out item with no good word goes with no key.
+        (bare,) = mhr.clean_limits(_state(_item("signed_out", sign_in=["github"])), NOW)
+        assert "sign_in" not in bare
+
+    def test_the_payload_passes_the_edge_and_the_route(self) -> None:
+        pytest.importorskip("gateway.routes.box_health", reason="gateway not installed")
+        from agent_edge import tools
+        from gateway.routes import box_health
+
+        limits = mhr.clean_limits(
+            _state(_item(), _item("api_credits"), _signed_out("claude", "metorite")), NOW
+        )
+        payload = mhr.collect(_reading(), {}, now=NOW, label="VJ PC", limits=limits)
+        args = tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, dict(payload))
+        assert tools.box_limits_ok(args["limits"])
+        body = box_health.BoxHealthIn.model_validate(args)
+        assert body.sign_in_state == "signed_out" and body.limits is not None
+        assert body.limits[2].sign_in == ["claude", "metorite"]
+
+    def test_an_old_reporter_with_a_new_keeper_sends_no_signed_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Acceptance 7. The reporter of LIMIT-1b knew two kinds and two
+        items. It drops the third kind, so its report never gets a 422."""
+        monkeypatch.setattr(mhr, "LIMIT_KINDS", ("subscription", "api_credits"))
+        monkeypatch.setattr(mhr, "LIMITS_MAX", 2)
+        state = _state(_item(), _item("api_credits"), _signed_out())
+        limits = mhr.clean_limits(state, NOW)
+        assert [i["kind"] for i in limits] == ["subscription", "api_credits"]
+        only = mhr.clean_limits(_state(_signed_out()), NOW)
+        assert only == []
+
+    def _run(self, tmp_path: Path, sender: Any, *items: dict[str, Any]) -> int:
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        state = tmp_path / "limit-state.json"
+        state.write_text(json.dumps(_state(*items)), encoding="utf-8")
+        env = _env_file(tmp_path / "cfg", extra=f"{mhr.LIMIT_STATE_ENV}={state}\n")
+        return mhr.main(
+            [],
+            word="linux",
+            env=env,
+            state_file=tmp_path / "state" / "s.json",
+            clock=lambda: NOW,
+            reader=lambda word: _reading(),
+            env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+            sender=sender,
+            host_reader=lambda: "aroh-dev-1",
+        )
+
+    def test_an_old_server_refuses_signed_out_and_the_reporter_tries_once_more(
+        self, tmp_path: Path
+    ) -> None:
+        """D9. A refusal of a report with a signed_out item sends ONE more
+        report, with no signed_out item. The second one lands."""
+        sent: list[dict[str, Any]] = []
+
+        def old_server(url: str, token: str, payload: dict[str, Any]) -> str:
+            sent.append(payload)
+            if any(i["kind"] == "signed_out" for i in payload.get("limits") or ()):
+                raise mhr.ReportRefused("Metorite refused the report: a value")
+            return "now"
+
+        code = self._run(tmp_path, old_server, _item(), _signed_out())
+        assert code == mhr.EXIT_OK
+        assert [[i["kind"] for i in p["limits"]] for p in sent] == [
+            ["subscription", "signed_out"],
+            ["subscription"],
+        ]
+        assert sent[1]["quota_state"] == "limited"
+
+    def test_a_second_refusal_fails_and_no_third_try_goes(self, tmp_path: Path) -> None:
+        sent: list[dict[str, Any]] = []
+
+        def refuse(url: str, token: str, payload: dict[str, Any]) -> str:
+            sent.append(payload)
+            raise mhr.ReportRefused("Metorite refused the report: a value")
+
+        assert self._run(tmp_path, refuse, _signed_out()) == mhr.EXIT_FAILED
+        assert [p["limits"] for p in sent] == [[_signed_out()], []]
+
+    def test_a_refusal_with_no_signed_out_and_a_transport_failure_send_once(
+        self, tmp_path: Path
+    ) -> None:
+        sent: list[dict[str, Any]] = []
+
+        def refuse(url: str, token: str, payload: dict[str, Any]) -> str:
+            sent.append(payload)
+            raise mhr.ReportRefused("Metorite refused the report: a value")
+
+        assert self._run(tmp_path, refuse, _item()) == mhr.EXIT_FAILED
+        assert len(sent) == 1
+
+        def down(url: str, token: str, payload: dict[str, Any]) -> str:
+            sent.append(payload)
+            raise mhr.SendFailed("Metorite answered HTTP 502.")
+
+        assert self._run(tmp_path / "b", down, _signed_out()) == mhr.EXIT_FAILED
+        assert len(sent) == 2
+
+    def test_send_names_a_refusal(self) -> None:
+        refused = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "isError": True,
+                "content": [{"type": "text", "text": "The input 'limits' holds a value."}],
+            },
+        }
+        with pytest.raises(mhr.ReportRefused):
+            mhr.send(URL, TOKEN, _payload(), opener=_opener(refused))
+        bad_params = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "x"}}
+        with pytest.raises(mhr.ReportRefused):
+            mhr.send(URL, TOKEN, _payload(), opener=_opener(bad_params))
+        other = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "x"}}
+        with pytest.raises(mhr.SendFailed) as failed:
+            mhr.send(URL, TOKEN, _payload(), opener=_opener(other))
+        assert not isinstance(failed.value, mhr.ReportRefused)
+
+
 class TestTheDeclaredHost:
     """LIMIT-1b (§3.12.20 rule 5): the label is ``MACHINE_LABEL``, else the
     ``METORITE_HOST`` that a session notice sends, else the MCAP-1 fallback."""
@@ -1732,3 +1893,28 @@ class TestTheDeclaredHost:
         (folder / "machine.env").write_text("METORITE_HOST=metorite-home\n", encoding="utf-8")
         assert _READ_MACHINE_HOST({"HOME": str(tmp_path)}) == "metorite-home"
         assert _READ_MACHINE_HOST({"HOME": str(tmp_path / "none")}) is None
+
+
+def test_fleet_3_only_a_payload_refusal_is_retried() -> None:
+    """A busy answer must not send a report without ``signed_out``, because the
+    server would read that as a recovery. The texts are the ones of the edge."""
+    from agent_edge import tools
+
+    def answer(text: str):
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"isError": True, "content": [{"type": "text", "text": text}]},
+        }
+        return lambda _request, _timeout: io.BytesIO(json.dumps(body).encode())
+
+    for text, kind in (
+        (tools.TEXT_BOX_HEALTH_REFUSED, mhr.ReportRefused),
+        (tools.TEXT_BOX_LIMITS_REFUSED, mhr.ReportRefused),
+        (tools.TEXT_BUSY, mhr.SendFailed),
+        (tools.TEXT_CAP, mhr.SendFailed),
+        (tools.TEXT_BOX_ONLY, mhr.SendFailed),
+    ):
+        with pytest.raises(mhr.SendFailed) as failed:
+            mhr.send("https://example.test/mcp", "t" * 32, {}, opener=answer(text))
+        assert type(failed.value) is kind, text

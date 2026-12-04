@@ -54,8 +54,6 @@ import {
 } from "@/lib/report";
 import { useFloor } from "@/lib/floorContext";
 import { resolveIcon } from "@/lib/icons";
-import { groupedNumber } from "@/lib/numberFormat.mjs";
-import { useNumberSystem } from "@/lib/numberSystem";
 import { hasMoreToTheRight } from "@/lib/scrollCue";
 import PlanCardBody from "@/components/PlanCardBody";
 import Badge from "@/components/ui/Badge";
@@ -113,9 +111,14 @@ import { snoozeZone } from "@/lib/shell/reminderBand";
 import { statusAccent } from "@/lib/statusAccent";
 import { priorityChip } from "@/lib/taskCard";
 import { TYPE } from "@/lib/typeScale";
+import { DeltaArrow, StatTile, useCountUp } from "@/components/ui/StatTile";
 import { productName } from "@/lib/brand";
 
 type Data = Record<string, unknown>;
+
+// The stat tile moved to `components/ui/StatTile.tsx` (AH-1), so the App Home
+// frame and the chat draw ONE tile. Its pure helpers stay importable here.
+export { deltaWords, shownDelta, tileNumber } from "@/components/ui/StatTile";
 
 /**
  * The glass card language for a template (GL-10a, `glass_look.md` GL-4),
@@ -315,36 +318,6 @@ export const TEMPLATE_CATALOG: TemplateSpec[] = [
 
 // ── Shared bits ──────────────────────────────────────────────────────────────
 
-/** Whether the viewer prefers reduced motion (evaluated once, lazily). */
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-  );
-}
-
-/** Ease-out count-up for numeric values. Respects prefers-reduced-motion by
- *  starting AT the target (no animation) rather than mutating state in-effect. */
-function useCountUp(target: number, ms = 700): number {
-  // Lazy initial state: reduced-motion users start at the final value, so the
-  // effect below never needs to setState synchronously (react-hooks lint).
-  const [v, setV] = useState(() => (prefersReducedMotion() ? target : 0));
-  useEffect(() => {
-    if (prefersReducedMotion()) return;
-    let raf = 0;
-    let start: number | null = null;
-    const step = (t: number) => {
-      if (start == null) start = t;
-      const p = Math.min((t - start) / ms, 1);
-      setV(target * (1 - Math.pow(1 - p, 3)));
-      if (p < 1) raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [target, ms]);
-  return v;
-}
-
 // These are Tier-2 templates: real React components in OUR bundle, rendered
 // under `html[data-theme]`, so every semantic token is defined and a literal
 // here is simply a colour the theming engine cannot reach.
@@ -362,23 +335,6 @@ const TONE_COLOR: Record<string, string> = {
 /** A bar's fill: its tone when it names one, else the neutral slot. */
 export function barColor(tone: unknown): string {
   return TONE_COLOR[str(tone, "neutral")] ?? TONE_COLOR.neutral;
-}
-
-/**
- * A change, with its arrow. A rise is green unless `good` says "down": for a
- * cost or a count of defects, a fall is the good news. `label` draws the
- * change as the data wrote it ("12%"), where the bare number would drop its
- * unit.
- */
-function DeltaArrow({ delta, good, label }: { delta: number; good?: unknown; label?: string }): React.ReactElement | null {
-  if (!delta) return <span style={{ color: "var(--muted-foreground)" }}>—</span>;
-  const up = delta > 0;
-  const fine = up === (str(good).toLowerCase() !== "down");
-  return (
-    <span style={{ color: fine ? "var(--success)" : "var(--destructive)", fontVariantNumeric: "tabular-nums" }}>
-      <Icon name={up ? "ArrowUp" : "ArrowDown"} size={11} className="inline align-[-1px]" /> {label || Math.abs(delta)}
-    </span>
-  );
 }
 
 // ── Animated weather glyph (pure SVG/CSS) ────────────────────────────────────
@@ -520,89 +476,6 @@ function WeatherCard({ data }: { data: Data }) {
 
 /** A small icon in a line of text, on the text's baseline. */
 const INLINE_ICON: React.CSSProperties = { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 3 };
-
-/**
- * The delta a stat tile may draw, or null (WS-27bm S9).
- *
- * A model asked for "Overdue 2" sent `delta: -2`, and the tile drew a red
- * "▼ 2" that no tool ever printed: it copied the value. A delta whose size
- * equals the value, with no `deltaLabel` and no `period` to say what it is a
- * change over, is that copy, so the tile drops it. A real change over a
- * period carries one of the two. Exported for its test.
- */
-export function shownDelta(stat: Data): number | null {
-  if (stat.delta == null || (typeof stat.delta === "string" && stat.delta.trim() === "")) return null;
-  // A report writes its change as text: "-3%", a minus sign, or a down
-  // triangle. The sign of that text is the sign of the change. The marks
-  // are escapes, so the glyph fence of the chat cards reads no glyph here.
-  const delta = typeof stat.delta === "string"
-    ? num(stat.delta.trim().replace(/^[\u2212\u25BC]\s*/, "-").replace(/^[\u25B2+]\s*/, ""))
-    : num(stat.delta);
-  const labelled = str(stat.deltaLabel).trim() !== "" || str(stat.period).trim() !== "";
-  if (!labelled && delta !== 0 && Math.abs(delta) === Math.abs(num(stat.value, NaN))) return null;
-  return delta;
-}
-
-/**
- * The words of a text change without its sign, or "" for a plain number:
- * "+12%" draws as "12%" after its arrow. Exported for its test.
- */
-export function deltaWords(stat: Data): string {
-  if (typeof stat.delta !== "string") return "";
-  const t = stat.delta.trim();
-  if (/^[+-]?\d+(?:\.\d+)?$/.test(t)) return "";
-  return t.replace(/^[+\-\u2212\u25B2\u25BC\s]+/, "");
-}
-
-/**
- * A tile's value as a number to count up to, or null to draw it as text.
- * Only a plain number counts: "42%", "4.2L" and "1,234" keep their words,
- * which the count-up once cut to "42", "4" and "1". Exported for its test.
- */
-export function tileNumber(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  const t = str(value).trim();
-  return /^-?\d+(?:\.\d+)?$/.test(t) ? Number(t) : null;
-}
-
-/**
- * One stat tile. `dense` is the report card's form: it sits two or four to a
- * row in a chat column, so it takes no least width, a smaller value and a
- * label cut to one line.
- */
-function StatTile({ s, dense = false }: { s: Data; dense?: boolean }) {
-  const delta = shownDelta(s);
-  const target = tileNumber(s.value);
-  const animated = useCountUp(target ?? 0);
-  const decimals = target === null ? 0 : (String(target).split(".")[1]?.length ?? 0);
-  // The member's number system (lakh and crore by default), through the ONE
-  // formatter. The browser's locale grouped it before (WS-47 follow-up).
-  const numbering = useNumberSystem();
-  return (
-    <div data-stat-tile={dense ? "dense" : ""} className={G_BLOCK} style={{
-      flex: 1, minWidth: dense ? 0 : 110, padding: dense ? "6px 8px" : 12, borderRadius: dense ? 8 : 12,
-      border: "1px solid var(--border)", background: "var(--card)",
-      animation: "ccFadeUp .4s ease both",
-    }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: TYPE.caption, color: "var(--muted-foreground)", minWidth: 0 }}>
-        <TIcon name={s.icon} size={13} />
-        <span style={dense ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : undefined}
-          title={dense ? str(s.label) : undefined}>{str(s.label)}</span>
-      </div>
-      {/* A value never cuts: a number cut to "4..." is a wrong number. */}
-      <div style={{ fontSize: dense ? TYPE.base : TYPE["2xl"], fontWeight: 600, color: "var(--foreground)", fontVariantNumeric: "tabular-nums",
-        ...(dense ? { overflowWrap: "anywhere" as const } : {}) }}>
-        {target !== null
-          ? groupedNumber(animated, numbering, decimals)
-          : str(s.value)}
-        {s.unit != null && str(s.unit) !== "" && <span style={{ fontSize: TYPE.sm, color: "var(--muted-foreground)" }}> {str(s.unit)}</span>}
-      </div>
-      {delta != null && (
-        <div style={{ fontSize: TYPE.caption, marginTop: 2 }}><DeltaArrow delta={delta} good={s.good} label={deltaWords(s)} /></div>
-      )}
-    </div>
-  );
-}
 
 function StatDashboard({ data }: { data: Data }) {
   const stats = arr(data.stats);

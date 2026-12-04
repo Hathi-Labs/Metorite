@@ -54,6 +54,7 @@ import {
   DENSITY_PROPERTY,
   MODE_CHOICE_PAINTED_KEY,
   MODE_CHOICE_PREFIX,
+  MODE_FALLBACK_KEY,
   MODE_STORAGE_KEY,
   SCOPE_SEPARATOR,
   STORAGE_KEYS,
@@ -82,6 +83,11 @@ export function themeBootScript(refresh: boolean = DESIGN_REFRESH): string {
   // THEME-1: the two parts of the sign-up answer, with the flag only.
   const painted = JSON.stringify(MODE_CHOICE_PAINTED_KEY);
   const unmark = refresh ? `ls.removeItem(${painted});` : "";
+  // THEME-1b: an account with no saved mode paints the default that its last
+  // bind painted, when that was light. It is never a choice (`storage.ts`).
+  const fallback = refresh
+    ? `else{var f=ls.getItem(k(${JSON.stringify(MODE_FALLBACK_KEY)}));if(f==="light"){ls.setItem(${mode},f);}else ls.removeItem(${mode});}`
+    : `else ls.removeItem(${mode});`;
   const choice = refresh
     ? `
 else{try{var c=null,n=0;for(var i=0;i<ls.length;i++){var q=ls.key(i);if(q&&q.indexOf(${JSON.stringify(MODE_CHOICE_PREFIX)})===0){n++;c=ls.getItem(q);}}if(n===1&&(c==="light"||c==="dark")){ls.setItem(${mode},c);ls.setItem(${painted},"1");}}catch(e){}}`
@@ -91,7 +97,7 @@ else{try{var c=null,n=0;for(var i=0;i<ls.length;i++){var q=ls.key(i);if(q&&q.ind
 var d=document.documentElement,ls=window.localStorage;
 var s=ls.getItem(${JSON.stringify(APPEARANCE_SCOPE_KEY)});
 function k(n){return s?n+${sep}+s:n;}
-${look}if(s){try{${unmark}var m=ls.getItem(k(${mode}));if(m)ls.setItem(${mode},m);else ls.removeItem(${mode});}catch(e){}}${choice}
+${look}if(s){try{${unmark}var m=ls.getItem(k(${mode}));if(m)ls.setItem(${mode},m);${fallback}}catch(e){}}${choice}
 var scale=${scales};
 var den=ls.getItem(k(${JSON.stringify(STORAGE_KEYS.density)}))||ls.getItem(k(${JSON.stringify(STORAGE_KEYS.orgDensity)}));
 if(scale[den])d.style.setProperty(${JSON.stringify(DENSITY_PROPERTY)},String(scale[den]));

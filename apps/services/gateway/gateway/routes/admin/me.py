@@ -26,6 +26,7 @@ from acb_common.app_manifests.shell_manifest import load_vocabulary
 from acb_common.guide_flags import guide_allowed
 from fastapi import APIRouter, Body, Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
+from gateway.app_home_flag import app_home_allowed
 from gateway.chat_session_member import pin_allowed
 from gateway.chat_topic import topics_allowed
 from gateway.integrations_catalog_flag import integrations_catalog_allowed
@@ -469,6 +470,12 @@ class ShellPrefs(BaseModel):
     alone when the member starts the tour (``markTourSeen``). A body that
     names it with a time stores the SERVER's time (``_server_stamp``), so a
     wrong device clock never reaches the record.
+
+    ``openOn`` (AH-1, `navigation_shell.md` §4.6.5) maps an app href to
+    ``"home"`` or ``"last"`` ("Where I left off"). A missing app opens on
+    Home. A body that does NOT name it keeps the stored value
+    (``KEPT_LAYOUT_KEYS``), so a layout save from an older bundle never drops
+    it. A body that holds it alone merges it into the stored layout.
     """
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -484,6 +491,8 @@ class ShellPrefs(BaseModel):
     chat_first_message_at: str | None = Field(default=None, max_length=MAX_STAMP)
     tour_seen_at: str | None = Field(default=None, max_length=MAX_STAMP)
     buddy_hello_at: str | None = Field(default=None, max_length=MAX_STAMP)
+    open_on: dict[str, Literal["home", "last"]] | None = Field(
+        default=None, alias="openOn", max_length=MAX_PINS)
 
     @field_validator("preset")
     @classmethod
@@ -517,6 +526,16 @@ class ShellPrefs(BaseModel):
             raise ValueError(f"unknown pane: {', '.join(unsafe)[:200]}")
         return _unique(v)
 
+    @field_validator("open_on")
+    @classmethod
+    def _open_on(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        """"Open on" for each app (AH-1, `navigation_shell.md` §4.6.5). A key
+        is a system pane, so an unknown app is refused and never stored."""
+        if v is None:
+            return None
+        _known(list(v), SHELL_PANES, "app")
+        return v
+
     @field_validator("card_order")
     @classmethod
     def _cards(cls, v: list[str] | None) -> list[str] | None:
@@ -534,11 +553,16 @@ class ShellPrefs(BaseModel):
 EMPTY_SHELL: dict[str, Any] = {
     "preset": None, "answered": None, "pins": None, "known": None,
     "cardOrder": None, "newOrder": None, "chat_first_message_at": None,
-    "tour_seen_at": None, "buddy_hello_at": None,
+    "tour_seen_at": None, "buddy_hello_at": None, "openOn": None,
 }
 
 #: The marks of the layout. A save keeps each one that the body omits.
 KEPT_KEYS: tuple[str, ...] = ("chat_first_message_at", "tour_seen_at", "buddy_hello_at")
+
+#: Choices of the layout that a save keeps when the body omits them, as it
+#: keeps a mark (AH-1). An older bundle does not know them, so its layout
+#: save must not drop them. The stored key is the JSON name.
+KEPT_LAYOUT_KEYS: tuple[str, ...] = ("openOn",)
 
 #: How a write changes an existing row's ``shell_prefs`` (WS-62 CF-2). Each
 #: is ONE statement, so two writes never race through a read-then-write
@@ -552,10 +576,11 @@ _SET_LAYOUT = "EXCLUDED.shell_prefs"
 def _set_layout_keep(keys: tuple[str, ...]) -> str:
     """``layout-keep``: the body is the whole layout and omits the marks in
     *keys*. Each stored mark survives, in SQL. A key is a name of
-    :data:`KEPT_KEYS`, never request input, so it may stand in the text."""
+    :data:`KEPT_KEYS` or :data:`KEPT_LAYOUT_KEYS`, never request input, so it
+    may stand in the text."""
     expr = "EXCLUDED.shell_prefs"
     for key in keys:
-        if key not in KEPT_KEYS:
+        if key not in KEPT_KEYS and key not in KEPT_LAYOUT_KEYS:
             raise ValueError(f"not a mark: {key}")
         expr = (
             f"jsonb_set({expr}, ARRAY['{key}'], "
@@ -565,7 +590,7 @@ def _set_layout_keep(keys: tuple[str, ...]) -> str:
 
 
 #: The keep of a save that omits every mark, which is each layout save.
-_SET_LAYOUT_KEEP = _set_layout_keep(KEPT_KEYS)
+_SET_LAYOUT_KEEP = _set_layout_keep(KEPT_KEYS + KEPT_LAYOUT_KEYS)
 #: ``stamp``: the body is one mark or more, alone. It merges into the
 #: stored layout.
 _SET_STAMP = (
@@ -589,11 +614,22 @@ for _k in _FIRST_MARKS:
         f"COALESCE(NULLIF(user_settings.shell_prefs->'{_k}', CAST('null' AS jsonb)), "
         f"EXCLUDED.shell_prefs->'{_k}', CAST('null' AS jsonb)), true)"
     )
+#: ``stamp-open-on``: a ``stamp`` whose ``openOn`` merges entry by entry
+#: (AH-1). ``saveOpenOn`` sends the one app it changes, so a choice that
+#: another tab saved for another app stays. A stored value that is not an
+#: object reads as an empty map.
+_SET_STAMP_OPEN_ON = (
+    f"jsonb_set({_SET_STAMP}, ARRAY['openOn'], "
+    "CASE WHEN jsonb_typeof(user_settings.shell_prefs->'openOn') = 'object' "
+    "THEN user_settings.shell_prefs->'openOn' ELSE CAST('{}' AS jsonb) END "
+    "|| (EXCLUDED.shell_prefs->'openOn'), true)"
+)
 _SET_BY_MODE = {
     "layout": _SET_LAYOUT,
     "layout-keep": _SET_LAYOUT_KEEP,
     "stamp": _SET_STAMP,
     "stamp-first": _SET_STAMP_FIRST,
+    "stamp-open-on": _SET_STAMP_OPEN_ON,
 }
 
 #: Fields of the ANSWER that are facts of the server, not of the layout. A
@@ -601,7 +637,7 @@ _SET_BY_MODE = {
 #: PUT drops these before it validates, and never stores them.
 READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
     "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics",
-    "agent_lenses", "integrations_catalog")
+    "agent_lenses", "integrations_catalog", "app_home")
 
 
 def _server_stamp() -> str:
@@ -637,6 +673,13 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
         return _unique([x for x in v if isinstance(x, str) and (
             x in vocabulary or (hrefs and install_href(x) is not None))])[:cap]
 
+    def _open_on() -> dict[str, str] | None:
+        v = raw.get("openOn")
+        if not isinstance(v, dict):
+            return None
+        kept = {k: x for k, x in v.items() if k in SHELL_PANES and x in ("home", "last")}
+        return dict(list(kept.items())[:MAX_PINS])
+
     preset = raw.get("preset")
     answered = raw.get("answered")
     return {
@@ -649,11 +692,12 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
         "chat_first_message_at": _stamp(raw.get("chat_first_message_at")),
         "tour_seen_at": _stamp(raw.get("tour_seen_at")),
         "buddy_hello_at": _stamp(raw.get("buddy_hello_at")),
+        "openOn": _open_on(),
     }
 
 
 def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
-    """The layout, and seven facts of the server about the session's org.
+    """The layout, and eight facts of the server about the session's org.
 
     ``guide`` is true when ``GUIDE_ORGS`` holds it (WS-OB GD-5a).
     ``module_runs`` is true when ``MODULE_RUN_ORGS`` holds it (WS-STU
@@ -669,8 +713,10 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     AMR-1), and the Agents view draws its new lenses only then.
     ``integrations_catalog`` is true when ``INTEGRATIONS_CATALOG_ORGS`` holds
     it (task 4701), and the console draws the new integrations catalog only
-    then. None of the seven is a fact of the layout, so ``ShellPrefs`` refuses
-    each in a body."""
+    then. ``app_home`` is true when ``APP_HOME_ORGS`` holds it (AH-1, task
+    5128), and the sidebar opens an app on its ``home.href`` only then. None
+    of the eight is a fact of the layout, so ``ShellPrefs`` refuses each in a
+    body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
     return {
@@ -682,6 +728,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "chat_topics": topics_allowed(bound),
         "agent_lenses": agent_lenses_allowed(bound),
         "integrations_catalog": integrations_catalog_allowed(bound),
+        "app_home": app_home_allowed(bound),
     }
 
 
@@ -788,7 +835,8 @@ async def get_my_shell(user: UserContext = Depends(get_current_user)) -> dict[st
     The answer also carries ``guide`` (WS-OB GD-5a), ``module_runs``
     (WS-STU STU-Q15a), ``skill_offer`` (WS-TOF TOF-1d), ``chat_pin``
     (WS-CO CO-11), ``chat_topics`` (WS-CO CO-2b), ``agent_lenses`` (WS-MCP
-    AMR-1) and ``integrations_catalog`` (task 4701), through ``_answer``.
+    AMR-1), ``integrations_catalog`` (task 4701) and ``app_home`` (AH-1),
+    through ``_answer``.
     """
     from gateway.package_host.flags import package_host_allowed
 
@@ -824,6 +872,39 @@ async def _keep_install_hrefs(db: Any, user: UserContext, prefs: dict[str, Any])
     for k in ("pins", "known"):
         if k in prefs:
             prefs[k] = shell_pins.keep_held(prefs[k], held)
+
+
+def _write_plan(model: ShellPrefs) -> tuple[dict[str, Any], str, tuple[str, ...]]:
+    """The stored value, the write mode and the kept keys of a valid body.
+
+    Marks alone (``markChatFirstMessage``, ``markTourSeen``), or "Open on"
+    alone (``saveOpenOn``, AH-1), are a ``stamp``: they merge into the stored
+    layout and keep the rest. An ``openOn`` map merges entry by entry
+    (``stamp-open-on``), so a save changes only the apps it names. Any other
+    body is the whole layout (``layout-keep``). A mark the body did not name keeps its stored value
+    (CF-2). ``tour_seen_at`` is kept even when named: an old tab copies the
+    whole answer back, so a layout save never writes the tour mark. Only the
+    key-only stamp sets it (WS-OB GD-5a). A body that omits ``openOn`` keeps
+    the stored choice (AH-1), so a layout save from an older bundle never
+    drops it.
+    """
+    named = model.model_fields_set
+    if named and named <= set(KEPT_KEYS) | {"open_on"}:
+        prefs = {k: getattr(model, k) for k in KEPT_KEYS if k in named}
+        if "open_on" in named:
+            prefs["openOn"] = model.open_on
+            # A map merges entry by entry. A null clears every choice.
+            # With a mark beside it, the ``stamp`` keeps "first write wins".
+            if named == {"open_on"} and model.open_on is not None:
+                return prefs, "stamp-open-on", ()
+        return prefs, "stamp", ()
+    prefs = model.model_dump(by_alias=True)
+    keep = tuple(k for k in KEPT_KEYS if k not in named or k in _FIRST_MARKS)
+    if "open_on" not in named:
+        keep += KEPT_LAYOUT_KEYS
+    for k in _FIRST_MARKS:
+        prefs[k] = None
+    return prefs, "layout-keep", keep
 
 
 @me_router.put("/me/shell", summary="Save or reset the caller's shell layout (NS-7)")
@@ -874,22 +955,7 @@ async def put_my_shell(
             ) from exc
         if model.answered == "answered" and model.preset is None:
             raise HTTPException(status_code=422, detail="An answer names its preset")
-        named = model.model_fields_set
-        if named and named <= set(KEPT_KEYS):
-            # Marks alone (`markChatFirstMessage`, `markTourSeen`): merge
-            # them, keep the rest.
-            mode = "stamp"
-            prefs = {k: getattr(model, k) for k in KEPT_KEYS if k in named}
-        else:
-            prefs = model.model_dump(by_alias=True)
-            # A mark the body did not name keeps its stored value (CF-2).
-            # ``tour_seen_at`` is kept even when named: an old tab copies the
-            # whole answer back, so a layout save never writes the tour mark.
-            # Only the key-only stamp sets it (WS-OB GD-5a).
-            keep = tuple(k for k in KEPT_KEYS if k not in named or k in _FIRST_MARKS)
-            for k in _FIRST_MARKS:
-                prefs[k] = None
-            mode = "layout-keep"
+        prefs, mode, keep = _write_plan(model)
         # GD-5a: a first mark is the SERVER's time, never the device's.
         stamped = False
         for k in _FIRST_MARKS:
