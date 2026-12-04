@@ -134,7 +134,7 @@ How it copies:
 1. The first copy of the day reads the ledgers. Then it reads the vouchers of
    this financial year and the last one, one month in each request.
 2. Each later copy reads the ledgers again. Then it reads only the vouchers
-   with an `AlterID` above the highest one in the copy (recording R13).
+   with an `AlterID` above the highest one in the copy (recording R13b).
 3. A voucher that someone deletes in TallyPrime moves no `AlterID`. The copy
    keeps it until the next first copy of the day. This is a known gap.
 4. This slice copies the ledgers and the vouchers, because only those tools
@@ -149,8 +149,21 @@ How it copies:
   and the number go in only as the values of two TDL variables, so they never
   become part of the formula. Two vouchers with one number answer a request
   for the GUID. Recording R12 proves the request on a real TallyPrime.
-- `ledger_statement` answers `opening` and `closing` as null. Recording R06
-  shows where Tally puts them, and then the tool reads them.
+- `ledger_statement` reads the ledger with its balance on `to_date`, then
+  the vouchers of the range that touch it. The closing is Tally's balance,
+  and the opening is the closing less the movement of the range. A range
+  with no entries answers the note "No entries in this range." A name that
+  matches no ledger answers one plain sentence. R06c and R06d prove the
+  requests (`RERECORD.md`).
+- TallyPrime keeps each financial year in its own company (recorded R02:
+  BOOKSFROM 2026-04-01). Each dated tool reads BOOKSFROM first, and keeps
+  the company list for 5 minutes. A range that ends before the books start
+  answers one plain sentence that names the open companies the bridge may
+  read. A range that starts before them begins at BOOKSFROM, and the answer
+  holds a `range_note` that says so.
+- `find_ledgers` reads the ledger list with the period of this financial
+  year, and keeps it for 5 minutes. An empty `CLOSINGBALANCE` answers
+  `closing` as null, never as zero.
 - `trial_balance` reads from 1 April of the financial year that holds
   `as_of`.
 - `profit_and_loss` takes 366 days or less.
@@ -325,7 +338,25 @@ link comes back by itself, after a wait that grows to 60 s.
 - `fixtures/requests/`: the requests to record, as the builders make them,
   with the placeholders `COMPANY NAME` and `LEDGER NAME`. A test keeps them
   equal to the builders.
-- `fixtures/recorded/`: the real answers, when they exist.
+- `fixtures/recorded/`: trimmed pieces of real TallyPrime 7.1 answers,
+  recorded on 2026-12-02. Each file name starts with `RECORDED_SCRUBBED_`.
+  The scrub replaced each name with a pseudonym and scaled each amount by one
+  hidden factor. Tags, structure, dates, signs and counts are real. The repo
+  is public, so commit only a scrubbed piece of a few records, never a whole
+  answer. `test_tally_bridge_recorded.py` reads each one.
+
+What the recorded answers changed (TLR-1 and TLR-10):
+
+- A plug-in can add a tag with a prefix that the answer does not declare,
+  such as `<UDF:ICICIBANKTRANSID>`. The parser declares that prefix on the
+  root, and the readers pass over those tags.
+- `DESC/CMPINFO` holds counts such as `<VOUCHER>342</VOUCHER>`. No reader
+  takes a count for a record.
+- The profit and loss answer pairs `DSPACCNAME` with `PLAMT`. A row with only
+  `PLSUBAMT` is a detail row of the group above it. The net counts group rows
+  only.
+- One bill with a date that the bridge cannot read does not fail the report.
+  The bill answers a null date, and `overdue_days` comes from `BILLOVERDUE`.
 
 ## Answers to record on the office PC
 
@@ -335,17 +366,23 @@ when the recorded one lands.
 
 | # | Request | Why |
 |---|---|---|
-| R01 | `curl -s -i http://127.0.0.1:9000/` (a GET with no body) | `is_up` reads "up" from any 200 answer. Record the exact body, so that the bridge can tell TallyPrime from another program on port 9000 |
-| R02 to R13 | The files that `record-requests` writes (below) | Each tool builds on one of them. `reader/recording.py` says why for each. In R11, put the GUID of one voucher from the R09 answer in place of the zeros. In R12, put the type and the number of that voucher in place of the placeholders. R13 must return the January vouchers with an `ALTERID` in each |
+| R01 | A GET with no body | `is_up` needs the body "TallyPrime Server is Running" (recorded 2026-12-02) |
+| R02 and on | The files in `fixtures/requests/` | Each tool builds on one of them. `reader/recording.py` says why for each. `RERECORD.md` lists the requests that wait for the next recording |
 
-Write the requests with the real names. Then send each one, and keep the
-answer and its headers:
+Run the recorder on the Tally PC, in Windows PowerShell. It needs no Python.
+It fills in the names and the dates, sends each request, and keeps each
+answer, its headers and a run log:
 
-```bat
-python -m tally_bridge record-requests rec --company "<exact company name>" --ledger "<a busy ledger with a known Dr balance>"
-cd rec
-for %f in (R*.xml) do curl -s -D %~nf.headers.txt -X POST http://127.0.0.1:9000 --data-binary @%f -o %~nf.answer.xml
+```powershell
+powershell -ExecutionPolicy Bypass -File recorder\record.ps1 -Company "<exact company name>" `
+  -Ledger "<a busy ledger>" -YearFrom 2026-04-01 -AsOf 2026-11-30 `
+  -MonthFrom 2026-11-01 -MonthTo 2026-11-30 `
+  -Guid "<a GUID from R09b>" -VoucherType "<its type>" -VoucherNumber "<its number>"
 ```
 
-For each answer, note the encoding in the headers. For R06, note if the
+With Python, `python -m tally_bridge record-requests <folder>` writes the same
+requests with the same inputs (`--company`, `--ledger`, `--year-from`,
+`--as-of`, `--month-from`, `--month-to`).
+
+For each answer, note the encoding in the headers. For R06c, note if the
 amounts of the Dr ledger are negative. That proves the sign rule of brief §5.5.

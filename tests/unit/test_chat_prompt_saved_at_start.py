@@ -109,7 +109,7 @@ def world(monkeypatch):
     async def _route(thread_id, actor, text_):
         return TurnDecision(getattr(Route, w.route), "test")
 
-    async def _apply(decision, req, agent_name, actor, room):
+    async def _apply(decision, req, agent_name, actor, room, *, organization_id):
         if decision.route is Route.ENGAGE:
             return None
         return JSONResponse(

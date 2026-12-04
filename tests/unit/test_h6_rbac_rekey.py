@@ -915,12 +915,14 @@ class TestRbacCreatedBeforeIdentityIsBridged:
 
 
 def _seed_rbac_human(promo, org: str, email: str, tag: str):
-    """Seed, as the admin (superuser bypasses RLS), a human in ``org`` with one row
+    """Seed, as the admin bound to ``org`` (so a plain owner passes FORCE RLS too), a human in ``org`` with one row
     in EACH RBAC table (organization_id = ``org``, shadow NULL) and a
     ``user_identity`` to bridge TO. ``organization_id`` is EXPLICIT — the phase-1
     DEFAULT reads ``app.tenant_id``, unset on the admin connection. Returns
     ``(uid, role_id, grp_id, identity_id)``."""
     with promo.admin_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                  {"o": org})
         uid = str(c.execute(text(
             "INSERT INTO app_user (email, display_name, role, status, "
             "organization_id) VALUES (:e, :e, 'employee', 'active', :o) "
@@ -956,6 +958,8 @@ def _purge_rbac_human(promo, uid: str, role_id: str, grp_id: str, wanted: str):
     its three RBAC rows (all ``user_id`` FKs ON DELETE CASCADE); the rest go
     explicitly."""
     with promo.admin_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                  {"o": promo.org_a})
         c.execute(text("DELETE FROM app_user WHERE id = CAST(:u AS uuid)"),
                   {"u": uid})
         c.execute(text("DELETE FROM org_role WHERE id = CAST(:r AS uuid)"),
@@ -970,13 +974,16 @@ def _shadow(promo, table: str, user_id: str) -> str | None:
     """Read ``table.user_identity_id`` for ``user_id`` via the ADMIN engine.
 
     ``promo`` is the ``promoted`` fixture namespace (named ``promo`` here only so it
-    does not shadow the module-level fixture import). The admin (superuser) bypasses
-    RLS, so a read-back is never itself hidden by the policy under test — the RED
-    assertion needs to SEE the (still-NULL) row the non-priv role could not touch.
+    does not shadow the module-level fixture import). The admin binds
+    ``promo.org_a`` (every caller seeds in that org), so a read-back is never
+    itself hidden by the policy under test, for a superuser or a plain owner. The
+    RED assertion needs to SEE the (still-NULL) row the non-priv role could not touch.
     ``table`` is a fixed literal from ``_RBAC_TABLES``, never user input.
     """
     assert table in _RBAC_TABLES
-    with promo.admin_engine.connect() as c:
+    with promo.admin_engine.connect() as c, c.begin():
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                  {"o": promo.org_a})
         row = c.execute(
             text(f"SELECT user_identity_id::text FROM {table} "
                  " WHERE user_id = CAST(:u AS uuid) LIMIT 1"),

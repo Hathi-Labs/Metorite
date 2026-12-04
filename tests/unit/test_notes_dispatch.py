@@ -7,8 +7,8 @@ kind gate that decides which system an item goes to.
 """
 from __future__ import annotations
 
+import pytest
 from gateway.routes.notes import dispatch
-
 
 # ── Recipient resolution: send only when unambiguous ─────────────────────────
 
@@ -145,3 +145,153 @@ def test_auto_confidence_gate_matches_bulk_approve() -> None:
     """Auto-dispatch inherits the same 0.8 bar the approve-all button set —
     lowering it silently would auto-send lower-quality extractions."""
     assert dispatch.MIN_AUTO_CONFIDENCE == 0.8
+
+
+# ── Task 4829: a regenerate holds a repeat email ─────────────────────────────
+
+
+def test_the_held_token_never_changes() -> None:
+    """Rows in the database carry this token, and every gate tests it. A
+    change of the string would free each held row, so a second mail could
+    go. The token holds no LIKE wildcard. A row that the first build held
+    (the old text, no token) stays held."""
+    from gateway.routes.notes import actions
+
+    assert actions.HELD_TOKEN == "[held:duplicate] "
+    assert "%" not in actions.HELD_TOKEN and "_" not in actions.HELD_TOKEN
+    assert actions.HELD_MARKER.startswith(actions.HELD_TOKEN)
+    assert actions.is_held(actions.HELD_MARKER)
+    assert actions.is_held(actions.HELD_TOKEN + "any later text")
+    assert actions.is_held(actions._HELD_LEGACY_TEXT)
+    assert not actions.is_held(actions.DUPLICATE_ITEM)
+    assert not actions.is_held("provider said no") and not actions.is_held(None)
+    assert actions.shown_error(actions.HELD_MARKER) == actions.DUPLICATE_ITEM
+    assert actions.HELD_PARAMS == {"held_like": "[held:duplicate] %",
+                                   "held_old": actions._HELD_LEGACY_TEXT}
+
+
+def test_no_acted_email_holds_nothing() -> None:
+    """The first generate: two emails to one person both stay sendable."""
+    assert dispatch.hold_email("Sarah", _ATTENDEES, "me@x.com", None) is False
+    assert dispatch.hold_email("nobody", _ATTENDEES, "me@x.com", None) is False
+
+
+def test_an_acted_recipient_holds_each_new_email_to_it() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), False)
+    # Any words, any language: the rule reads no text.
+    assert dispatch.hold_email("Sarah", _ATTENDEES, "me@x.com", acted)
+    assert dispatch.hold_email("SARAH@acme.com", _ATTENDEES, "me@x.com", acted)
+    # Another known attendee, or the owner, is a normal draft.
+    assert not dispatch.hold_email("Rahul", _ATTENDEES, "me@x.com", acted)
+    assert not dispatch.hold_email("me@x.com", _ATTENDEES, "me@x.com", acted)
+
+
+def test_an_unknown_or_look_alike_recipient_is_held_after_an_act() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), False)
+    assert dispatch.hold_email("someone from finance", _ATTENDEES, None, acted)
+    assert dispatch.hold_email(None, _ATTENDEES, None, acted)
+    assert dispatch.hold_email("ops@evil.test", _ATTENDEES, None, acted)
+    assert dispatch.hold_email("\u212arahul@fracktal.in", _ATTENDEES, None, acted)
+    assert not dispatch.hold_email("Rahul", _ATTENDEES, None, acted)
+
+
+def test_the_claim_never_takes_a_held_row() -> None:
+    sql = " ".join(dispatch._CLAIM_SQL.split())
+    assert "AND NOT (dispatch_error IS NOT NULL AND (dispatch_error LIKE " \
+        ":held_like OR dispatch_error = :held_old))" in sql
+    assert "'acted_to', CAST(:to AS text)" in sql, (
+        "the claim must store the address of the act")
+    assert "'acted_known', CAST(:known AS boolean)" in sql
+
+
+def test_an_act_with_no_address_holds_every_email() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), True)
+    assert dispatch.hold_email("Rahul", _ATTENDEES, None, acted)
+    assert dispatch.hold_email("me@x.com", _ATTENDEES, "me@x.com", acted)
+
+
+def test_the_same_hint_as_an_act_is_held_by_exact_equality_only() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), False,
+                                 frozenset({"rahul"}))
+    assert dispatch.hold_email(" RAHUL ", _ATTENDEES, None, acted)
+    # No other compare of text: another hint to a known attendee sends.
+    assert not dispatch.hold_email("Rahul Mehta", _ATTENDEES, None, acted)
+
+
+# ── NOTES_AUTO_DISPATCH_ORGS: the one reader (task 4778 slice B2) ────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "org", "want"),
+    [("", "org-1", False), ("org-1", "org-1", True), ("ORG-2, org-1", "org-1", True),
+     ("org-2", "org-1", False), ("*", "org-1", True), ("*", "", False),
+     ("*", None, False), ("org-1", "ORG-1", True), (" , ", "org-1", False)],
+)
+def test_the_auto_dispatch_flag_reader(monkeypatch, raw, org, want) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", raw)
+    assert dispatch.auto_dispatch_allowed(org) is want
+
+
+def test_the_auto_dispatch_flag_is_empty_by_default() -> None:
+    from acb_common.flag_registry import FlagRegistry
+
+    assert FlagRegistry.model_fields["notes_auto_dispatch_orgs"].default == ""
+
+
+# ── settings.load_strict: a failed read never gives the defaults (B2) ────────
+
+
+class _Result:
+    def __init__(self, row):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _Db:
+    def __init__(self, row=None, error: Exception | None = None):
+        self.row, self.error = row, error
+
+    async def execute(self, *_a, **_kw):
+        if self.error is not None:
+            raise self.error
+        return _Result(self.row)
+
+
+async def test_load_strict_gives_the_defaults_only_for_a_missing_row() -> None:
+    from gateway.routes.notes import settings as notes_settings
+
+    got = await notes_settings.load_strict("me@x.com", _Db(row=None))
+    assert (got.auto_dispatch_tasks, got.auto_dispatch_emails,
+            got.auto_dispatch_docs) == (True, True, True)
+
+
+async def test_load_strict_raises_on_a_read_error() -> None:
+    from gateway.routes.notes import settings as notes_settings
+
+    with pytest.raises(RuntimeError):
+        await notes_settings.load_strict(
+            "me@x.com", _Db(error=RuntimeError("statement timeout")))
+    # `load` keeps its contract: it never raises.
+    got = await notes_settings.load(
+        "me@x.com", _Db(error=RuntimeError("statement timeout")))
+    assert got.auto_dispatch_tasks is True
+
+
+async def test_load_strict_raises_on_a_bad_row_and_an_empty_owner() -> None:
+    from types import SimpleNamespace
+
+    from gateway.routes.notes import settings as notes_settings
+
+    bad = SimpleNamespace(
+        template_instructions=[1], instructions="", copilot_default_on=False,
+        copilot_sensitivity="normal", default_template=None, bot_name=None,
+        live_transcription="auto", auto_dispatch_tasks=False,
+        auto_dispatch_emails=False, auto_dispatch_docs=False)
+    with pytest.raises(AttributeError):
+        await notes_settings.load_strict("me@x.com", _Db(row=bad))
+    with pytest.raises(ValueError):
+        await notes_settings.load_strict("  ", _Db(row=None))

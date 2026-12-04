@@ -285,6 +285,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the pairing of a program on a customer's machine. It opens a credential
     # path for the org, so only the owner writes it.
     "LINK_CONNECTOR_ORGS",
+    # crm_conversational.md CRM-M10, STU-O1 (task 1506): the orgs whose public
+    # doors answer with no sign-in. It opens a surface to the internet for the
+    # org, so only the owner writes it.
+    "PUBLIC_DOOR_ORGS",
+    # STU-O1 (task 1506): the proxies whose X-Real-IP the public door trusts.
+    # A wrong entry lets a caller pick the address that the limiter counts,
+    # so only the operator writes it.
+    "PUBLIC_DOOR_TRUSTED_PROXIES",
     # Task 4701: the orgs whose console draws the new integrations catalog.
     # It changes what each member of the org sees, so only the operator writes
     # it.
@@ -548,6 +556,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # capture run sets them. They choose the look and the size of a capture.
     "HELLO_ACCENT", "HELLO_DENSITY", "HELLO_HEIGHT", "HELLO_NAME",
     "HELLO_SHOTS", "HELLO_THEME", "HELLO_WIDTH",
+    # STU-L1a (task 4785): the capture rig of e2e/studio-custom-screen.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "CUSTOM_SCREEN_SHOTS",
     # WS-MDC CC-11: the visual capture of e2e/visual/cc11.visual.ts. Only a
     # local capture run sets it. It adds the long card lots to the feed.
     "CC11_LOTS",
@@ -579,6 +590,13 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_ALARM_STATE",
     # BOX-RES (task 4235): the slice that the lane keeper starts lanes in.
     "KEEPER_LANE_SLICE",
+    # LBB-3 (tasks 4043, 4410): the landing sweeper of the home box
+    # (scripts/home_server/landing_sweeper.py) and its test seams. `on` writes
+    # to GitHub and to the merge queue. A tenant must never save these.
+    "LANDING_SWEEPER_MODE", "LANDING_SWEEPER_GH", "LANDING_SWEEPER_FREEZE_CMD",
+    "LANDING_SWEEPER_LANES", "LANDING_SWEEPER_SRC", "LANDING_SWEEPER_REPO_URL",
+    "LANDING_SWEEPER_MCP_DISABLE", "LANDING_SWEEPER_QUESTIONS",
+    "LANDING_SWEEPER_UNKNOWN_WAIT_S", "LANDING_SWEEPER_HANDOVER_CMD",
     # IDLE-6b (task 4496): the record sender of box_health.sh and its test
     # seams (the idle report, the header helper, the curl). A tenant must never save these.
     "BOX_HEALTH_IDLE_REPORT", "BOX_HEALTH_HELPER", "BOX_HEALTH_CURL",
@@ -749,6 +767,9 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # CALENDAR_SYNC_WRITE are the switches, and CALENDAR_SYNC_MEMBERS narrows
     # them. A tenant that set one could start the sync for every org.
     "CALENDAR_SYNC_",
+    # WS-CAL CE-16, CE-17: invites from a connected inbox. A tenant that set
+    # it could start the invite read for every org.
+    "CALENDAR_INVITES_ORGS",
     # WS-BRIEF BR-1a: the shared job queue. JOB_QUEUE is the switch of the job
     # worker, so a tenant that set it could start the worker for every org.
     "JOB_QUEUE",

@@ -30,6 +30,9 @@ The refresh reads only a run of a merged PR. The scanner budget follows the run 
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
 The CIV-32 repair round now works across a merge of main.
 
+**CIV-4e-4 is BUILT on 2026-12-02** (task 4500, branch `civ4e4-shard-files`).
+Each shard of a FULL pr-check run collects only its own test files.
+
 **CIV-30 is BUILT on 2026-11-13** (task 3055, branch
 `civ30-green-pointer-mt-b1b2dd41`). HIGH tier. When the batch of a push
 passes, it moves `green/main`. Each release slot ships that commit. §8.7
@@ -532,6 +535,19 @@ test of the group must pass before the merge.
 of its pull request is the live test.
 **CIV-4e-1c is BUILT (2026-12-01).** Branch `refreshsrc-mt-092a981e`, task 4671.
 **CIV-4e-5 is BUILT (2026-11-30).** Branch `civ4e5-mt-58d0e879`, task 4501.
+
+**CIV-4e-4 is BUILT (2026-12-02).** Branch `civ4e4-shard-files`, task 4500.
+The command `ci_unit_guard.py select --group N` cuts the files of tests/unit
+into 8 groups of equal measured time. The pick step gives each FULL shard its
+group. The shard collects only those files through `pytest_only_selected.py`.
+pytest-split stays out.
+
+On the box, one group collects in 36 s. Before, each shard collected the whole
+tree in about 3.3 minutes. With no `.test_durations`, or with an empty group, every
+shard keeps the old split. The PC lane passes empty paths, so it keeps the old
+split too.
+Fence: `test_ci_unit_guard.py`.
+
 The other slices are open. HIGH tier, because the slices touch the merge gate.
 
 **The measurement (2026-11-30).** The audit read the jobs API for 25 pr-check runs.
@@ -883,6 +899,20 @@ more. The target of about 3x stays a target. This slice does not meet it.
 - The rule needs no worker count. A uniform slowdown flags no scanner. A file
   that grew more than the run as a whole still crosses.
 
+**CIV-4e-1d: the xdist anchor (BUILT 2026-12-03, task 4905).** This block
+replaces the numbers of the rule above.
+
+- The anchor holds the median of 5 xdist FULL runs of merged PRs (3314, 3428,
+  3411, 3494 and 3505). It holds 593 files.
+- Every cost is now in xdist seconds. So `BUDGET_S` is 50 and `LEAVE_BELOW_S`
+  is 34. The old 30 and 20 were serial seconds, and xdist read 1.68 times
+  slower. The limit on `.test_durations` stays about the same (50.5 s before).
+- `BASIS_BAND` is 0.55 to 3.0. A serial run (about 0.6) still gives a basis.
+  A 0.5x hand edit still fails loud. Fence:
+  `test_a_serial_run_passes_the_band_and_a_halved_file_does_not`.
+- The five runs read 0.88 to 1.00 against the new anchor. One slow or fast
+  runner can still print `RE-ANCHOR DUE` for a day.
+
 *Why a fixed anchor (fix round).* The first build multiplied a stored basis by
 the slowdown of each run against the file before it. It picked the probe files
 by their old cost, so noisy files pulled the ratio low. The verifier measured
@@ -915,9 +945,7 @@ two weeks.
   and the count. `scanner_budget.reanchor_due` writes it.
 - Fence of the line:
   `test_refresh_test_durations.py::test_the_body_says_re_anchor_due_when_the_anchor_is_old`.
-- Re-anchor from xdist runs of merged PRs once CIV-4e-2 (PR 3176) lands. Its
-  xdist runs read about 1.35 against this serial anchor. So after it lands,
-  the refresh body says `RE-ANCHOR DUE` every day until someone re-anchors.
+- The first re-anchor from xdist runs is CIV-4e-1d (task 4905, below).
 - Do not lower the top of `BASIS_BAND` to 1.5 for this. The xdist runs would
   then come too near the band.
 
@@ -953,7 +981,7 @@ PR 3176 merges, a follow-up changes the comment to name the script.
     `test_a_re_anchor_names_the_median_ratio`.
 - `tests/unit/test_scanner_budget.py`:
   - `test_a_uniform_xdist_slowdown_flags_no_scanner` and
-    `test_a_real_60_s_scanner_is_still_flagged_under_xdist`.
+    `test_a_real_slow_scanner_is_still_flagged_under_xdist`.
   - `test_the_anchor_is_audited_and_names_its_source` and
     `test_a_basis_outside_the_band_fails_loud`.
 - A mutation that puts back the stored cumulative basis fails the chain fence
@@ -1202,6 +1230,20 @@ AGENT-SAFE. STANDARD tier.
   must fit in the 120 minutes of `test` on one runner, with a margin. Then
   `test` gets pr-check's two services, the two variables and the guard. The
   push batch then finds an R8 break within one run, not at the release.
+
+**Measured 2026-12-03 (task 1637).** The CRM and template slices are on main
+(PRs #1828, #1831, #1838, #1852, #1933). The wall time is not under 15 minutes
+yet. In release run 47043025303 the six R8 shards took 23 to 44 minutes, and
+the unit shards took 9 to 23 minutes.
+
+Two 50,000-row seeds took 371 s and 188 s there. The cause is old statistics:
+when autovacuum read `studio_records` while it was small, the foreign key
+check of each hot row takes a slow plan. A forced case of the rollup seed took
+184 s, and 12 s with an `ANALYZE` between the two inserts. Both fixtures now
+run it. This rule is advisory (R7): no test fails when a new seed omits it.
+
+**Left.** `r8-suite` runs each shard in one process. pytest-xdist there is the
+large lever, and it edits `deploy.yml` (HIGH: deploy path).
 
 **Files:** `tests/unit/_tenant_ladder.py`, `tests/unit/_customer_console_ladder.py`,
 `tests/unit/test_crm_field_studio_r8.py`, `.test_durations`.

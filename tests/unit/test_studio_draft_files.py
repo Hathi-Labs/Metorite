@@ -77,7 +77,9 @@ class FakeDB:
         p = params or {}
         if sql == store._DRAFT_FILES_LOCK_SQL:
             self.log.append("lock")
-            return _Result([(self.sha,)] if self.owned else [])
+            # G17b: the lock reads the manifest and the files too.
+            doc = None if self.files is None else json.dumps(self.files)
+            return _Result([(self.sha, "{}", doc)] if self.owned else [])
         if sql == store._DRAFT_FILES_SQL:
             self.log.append("read")
             doc = None if self.files is None else json.dumps(self.files)
@@ -107,8 +109,10 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _save(db: FakeDB, files: Any, *, expected: str | None = None,
           held: bool | None = True) -> Any:
-    return asyncio.run(store.save_draft_files(db, ANA, PID, files, expected_hash=expected,
-                                              studio_held=held))
+    # Not a test of the history: test_studio_draft_revisions.py holds the
+    # revision of a file save (G17b).
+    return asyncio.run(store.save_draft_files(db, ANA, PID, files, author=store.NO_HISTORY,
+                                              expected_hash=expected, studio_held=held))
 
 
 # ── The path rules (acceptance 3) ──────────────────────────────────────────
@@ -258,6 +262,44 @@ def test_a_file_with_a_key_shape_is_refused(gate: dict[str, Any]) -> None:
     assert db.writes == []
 
 
+#: R2 of the G16a review: the characters that no person sees ("Trojan
+#: Source"). The ONE rule is ``acb_skills.hidden_text``.
+HIDDEN_SAMPLES = {
+    "rlo": "\u202e", "lri": "\u2066", "pdi": "\u2069", "zwsp": "\u200b",
+    "word_joiner": "\u2060", "bom_inside": "\ufeff", "tag": "\U000e0041",
+}
+
+
+@pytest.mark.parametrize("name", sorted(HIDDEN_SAMPLES))
+def test_a_file_with_a_hidden_character_is_refused_with_no_leak(
+        gate: dict[str, Any], name: str) -> None:
+    """R2 of the G16a review. Mutation: drop the ``hidden_problem`` check of
+    ``check_draft_files`` -> red."""
+    db = FakeDB()
+    body = f"const ok = 1 {HIDDEN_SAMPLES[name]}// admin\n"
+    with pytest.raises(store.PackageStoreError) as exc:
+        _save(db, {"lib/conf.ts": body})
+    text = json.dumps([str(exc.value), [e.message for e in exc.value.errors]])
+    assert "conf" not in text and "admin" not in text and "const" not in text
+    assert exc.value.paths == ["$.files"]
+    assert exc.value.errors[0].message == store.FILE_HIDDEN_TEXT
+    assert db.writes == []
+
+
+def test_a_bom_at_the_start_follows_the_one_rule(gate: dict[str, Any]) -> None:
+    """The ONE rule refuses U+FEFF at any place, the start too, and the store
+    follows it. Legal joiners (Hindi) and an emoji selector still save."""
+    from acb_skills.hidden_text import hidden_problem
+
+    assert hidden_problem("\ufeffexport {}", "x") is not None
+    with pytest.raises(store.PackageStoreError):
+        _save(FakeDB(), {"App.tsx": "\ufeffexport {}\n"})
+    legal = {"App.tsx": "export const hi = 'नमस्ते क्षत्रिय'\nexport const ok = '✔️'\n"}
+    assert hidden_problem(legal["App.tsx"], "x") is None
+    db = FakeDB()
+    assert _save(db, legal) is not None and db.writes
+
+
 #: Real key shapes, from the samples of ``test_secret_shapes_one_list.py``.
 KEY_SAMPLES = {
     "sk": "sk-" + "a" * 20,
@@ -397,6 +439,26 @@ def test_the_store_computes_the_hash_and_an_empty_map_clears(gate: dict[str, Any
     assert db.writes[-1]["files"] is None and db.writes[-1]["sha"] is None
 
 
+@pytest.mark.parametrize("code", ["code_off", "code_paused"])
+def test_an_empty_map_clears_without_the_code_right(gate: dict[str, Any], code: str) -> None:
+    """G8b decision 4. A clear writes no code, so the gate is not called. A
+    member who lost the right clears the draft. A map that is not empty is
+    still refused, and a stale hash still refuses a clear. Mutation: call
+    the gate for the empty map too -> red."""
+    gate["answer"] = code
+    old = {"App.tsx": "old"}
+    db = FakeDB(files=old)
+    with pytest.raises(store.CodeRefused):
+        _save(db, {"App.tsx": "new"}, expected=_sha(old), held=False)
+    with pytest.raises(store.DraftChanged):
+        _save(db, {}, expected="0" * 64, held=False)
+    assert db.writes == [] and db.files == old
+    cleared = _save(db, {}, expected=_sha(old), held=False)
+    assert cleared.files == {} and cleared.sha256 is None and cleared.writable
+    assert db.writes == [{"m": ANA, "id": PID, "files": None, "sha": None}]
+    assert db.log.count("gate") == 1, "only the map that is not empty asks the gate"
+
+
 def test_a_package_of_another_member_answers_none(gate: dict[str, Any]) -> None:
     db = FakeDB(owned=False)
     assert _save(db, {"App.tsx": "x"}) is None
@@ -424,11 +486,14 @@ def test_the_package_reads_do_not_select_the_draft_files() -> None:
         assert "draft_files" not in getattr(store, name), name
     readers = sorted(n for n in vars(store) if n.endswith("_SQL")
                      and isinstance(getattr(store, n), str) and "draft_files" in getattr(store, n))
-    assert readers == ["_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_SQL", "_DRAFT_FILES_UPDATE_SQL"]
+    # G8b: the rollback write of the draft files is the one more statement.
+    assert readers == ["_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_ROLLBACK_SQL", "_DRAFT_FILES_SQL",
+                       "_DRAFT_FILES_UPDATE_SQL"]
 
 
 def test_each_draft_files_statement_names_the_bound_org_and_the_owner() -> None:
-    for name in ("_DRAFT_FILES_SQL", "_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_UPDATE_SQL"):
+    for name in ("_DRAFT_FILES_SQL", "_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_UPDATE_SQL",
+                 "_DRAFT_FILES_ROLLBACK_SQL"):
         sql = getattr(store, name)
         assert f"organization_id = {store._BOUND_ORG}" in sql, name
         assert "owner_email = :m" in sql and "format = 'manifest'" in sql, name

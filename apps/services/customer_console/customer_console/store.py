@@ -458,6 +458,34 @@ def run_spend(conn: Connection, *, org_id: str, run_id: str) -> Decimal:
     return Decimal(total)
 
 
+def build_spend(conn: Connection, *, org_id: str, build_id: str) -> Decimal:
+    """Credits already drawn by one Studio build — the build cap's input.
+
+    STU-J3b-2a (``ai_studio_rows/J3b.md`` decision 6). The shape of
+    :func:`run_spend`: ``COALESCE`` so a build with no usage is **0**, and a
+    refused row adds 0 because it bills 0.
+
+    🔴 **``org_id`` is the org that the credential resolved**
+    (``Caller.organization_id``), never a header. Two orgs that send one
+    build key never read each other's spend. R7: the mutation that drops
+    ``organization_id = :org`` turns
+    ``test_customer_console_router.py::TestTheBuildCap`` red (the org B case).
+
+    Matches the partial index ``usage_event_build_idx (organization_id,
+    build_id) WHERE build_id IS NOT NULL`` of the ``usage_build`` migration.
+    """
+    total = conn.execute(
+        text(
+            """
+            SELECT COALESCE(SUM(billed_credits), 0) FROM usage_event
+            WHERE organization_id = :org AND build_id = :build
+            """
+        ),
+        {"org": org_id, "build": build_id},
+    ).scalar_one()
+    return Decimal(total)
+
+
 #: Which lot a ledger reason opens when credits arrive.
 #:
 #: 🔴 **A reason absent from this map opens NO lot, and two absences are
@@ -1190,14 +1218,14 @@ def record_usage(
                  completion_tokens, cached_tokens, provider_cost_usd, run_id, client_ref,
                  task, quantity, unit, served_rank, byok_served, refusal_reason,
                  metering_fault, cache_convention, window_at_call, context_tier,
-                 cost_source)
+                 cost_source, build_id)
             VALUES
                 (:org, :request_id, :billed, :user_email, :agent, :module_slug,
                  :model, :tier, :prompt_tokens, :completion_tokens,
                  :cached_tokens, :provider_cost_usd, :run_id, :client_ref,
                  :task, :quantity, :unit, :served_rank, :byok_served,
                  :refusal_reason, :metering_fault, :cache_convention,
-                 :window_at_call, :context_tier, :cost_source)
+                 :window_at_call, :context_tier, :cost_source, :build_id)
             ON CONFLICT (organization_id, request_id) DO NOTHING
             RETURNING id
             """
@@ -1222,6 +1250,10 @@ def record_usage(
             # inherit the word 'vendor' by default.
             "cost_source": fields.get("cost_source"),
             "run_id": fields.get("run_id"),
+            # STU-J3b-2a, the `usage_build` migration. The key of one Studio
+            # build, which `build_spend` sums. NULL from a caller that sends
+            # no `X-CC-Build`, which is each call outside a Studio turn.
+            "build_id": fields.get("build_id"),
             "client_ref": fields.get("client_ref"),
             # CP-10 slice 2 columns. NULL on a row written before this
             # existed, and NULL from any caller that does not say — a

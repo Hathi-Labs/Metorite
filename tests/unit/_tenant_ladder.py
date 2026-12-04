@@ -376,7 +376,7 @@ def apply_ladder(conn, *, per_file: bool | None = None) -> None:
     statements, and ``test_memory_tenant_guard.py`` needs the ladder to roll
     back with its outer transaction. So on Cloud SQL an async caller that is
     the FIRST to build an empty database still stops at 282 (241 leaves
-    ``''`` and 594 has not run yet). On a database that a sync caller built
+    ``''`` and 608 has not run yet). On a database that a sync caller built
     first, it passes.
 
     ⚠️ **The ledger (AROH-1f, task 4814).** When the login role is not a

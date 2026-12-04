@@ -28,8 +28,9 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
    hash. A manifest save does not touch the files.
 2. A member without the code right gets 403 ``code_off``, and nothing is
    written. With the org switch on, a listed member gets 403 ``code_paused``.
-   GET answers ``writable: false`` with that code. A manifest save and a
-   publish still work for that member.
+   GET answers ``writable: false`` with that code. A manifest save still
+   works for that member, and so does a publish of a draft with no files. A
+   publish of a draft with files asks the gate again (G8b).
 3. Each bad path gives 422, and nothing is written.
 4. 101 files, or jsonb text over 262144 bytes, gives 422 ``limit_exceeded``.
    The CHECK refuses a direct write over the cap.
@@ -309,8 +310,8 @@ def test_a_paused_org_refuses_a_file_save(world) -> None:
         mid = (await _call(ana, packages.get_package, package_id=pid))["package"]["manifest"]["id"]
         manifest_saved = await _call(ana, packages.save_draft, package_id=pid,
                                      request=_Request(_manifest(mid)))
-        published = await _call(ana, packages.publish, package_id=pid,
-                                request=_Request({"notes": ""}))
+        published = await _call(ana, packages.publish, package_id=pid, request=_Request(
+            {"notes": "", "files_based_on": first["draft_files_sha256"]}))
         return pid, refused, read, manifest_saved, published
 
     pid, refused, read, manifest_saved, published = _run(world, go)
@@ -320,7 +321,9 @@ def test_a_paused_org_refuses_a_file_save(world) -> None:
     assert read["files"] == APP
     assert _stored(world, pid) == (APP, _sha(APP))
     assert not isinstance(manifest_saved, HTTPException), manifest_saved.detail
-    assert not isinstance(published, HTTPException), published.detail
+    # G8b (task 4858): the publish names the draft files, so it asks the gate again.
+    assert isinstance(published, HTTPException) and published.status_code == 403
+    assert published.detail["code"] == "code_paused"
 
 
 # ── 3, 4 and 5. The checks write nothing ───────────────────────────────────
@@ -396,6 +399,33 @@ def test_r8_ordinary_code_saves_and_a_real_key_is_refused(world) -> None:
         assert store.FILE_SECRET_TEXT in detail, name
         assert "conf" not in detail and "export" not in detail, name
         assert all(key[:12] not in detail for key in KEYS.values()), name
+    assert _stored(world, pid) == (ORDINARY, _sha(ORDINARY))
+
+
+def test_r8_a_hidden_character_is_refused_and_nothing_is_stored(world) -> None:
+    """R2 of the G16a review, on the real route and the database. A bidi
+    control, a zero-width space or a TAG character in a file is 422 with the
+    one sentence. The answer holds no path and no file text, and the stored
+    files stay."""
+    ana = _user("ana", world.a)
+    cases = {name: {"lib/conf.ts": f"export const k = 1 {ch}// admin\n"}
+             for name, ch in (("rlo", "\u202e"), ("zwsp", "\u200b"), ("tag", "\U000e0041"))}
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, ORDINARY)
+        based_on = None if isinstance(saved, HTTPException) else saved["draft_files_sha256"]
+        got = {name: await _put(ana, pid, body, based_on=based_on)
+               for name, body in cases.items()}
+        return pid, saved, got
+
+    pid, saved, got = _run(world, go)
+    assert not isinstance(saved, HTTPException), saved.detail
+    for name, exc in got.items():
+        assert isinstance(exc, HTTPException) and exc.status_code == 422, name
+        detail = json.dumps(exc.detail)
+        assert store.FILE_HIDDEN_TEXT in detail, name
+        assert "conf" not in detail and "admin" not in detail, name
     assert _stored(world, pid) == (ORDINARY, _sha(ORDINARY))
 
 
@@ -494,6 +524,7 @@ def test_r8_a_save_waits_for_the_row_lock_and_then_sees_the_new_hash(world) -> N
         base = first["draft_files_sha256"]
         async with tenant_session(world.a) as one:
             await store.save_draft_files(one, ana.email, pid, {"App.tsx": "left"},
+                                         author=store.member_author(ana.email),
                                          expected_hash=base, studio_held=True)
             second = asyncio.create_task(_put(ana, pid, {"App.tsx": "right"}, based_on=base))
             await asyncio.sleep(1.0)

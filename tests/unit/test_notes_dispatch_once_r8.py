@@ -142,7 +142,9 @@ def _seed(admin, org: str, owner: str, *, email_to: str = "Dev",
                 "(CAST(:a AS uuid), CAST(:m AS uuid), CAST(:o AS uuid), :d, 0.95, "
                 "'draft', 'email', CAST(:p AS jsonb))"),
                 {"a": aid, "m": mid, "o": org, "d": f"Send Dev the list {n}",
-                 "p": json.dumps({"email_to": email_to})})
+                 "p": json.dumps({"email_to": email_to,
+                                  # Task 4829: a first-generate row.
+                                  "regen": False})})
     account = _seed_mailbox(admin, org, owner) if mailbox else None
     return {"meeting": mid, "action": aids[0], "actions": aids,
             "account": account}
@@ -176,8 +178,11 @@ def _drop(admin, owner: str, mid: str) -> None:
 
 @pytest.fixture
 def rig(monkeypatch):
-    """Fake only the mailbox, the model and the audit sink."""
+    """Fake only the mailbox, the model and the audit sink. The flag of
+    ``auto_dispatch`` is on for each org (task 4778 slice B2), so the
+    background run is a real path in each case."""
     import gateway.routes.email.core as email_core
+    from acb_common import get_settings
 
     state: dict[str, Any] = {"box": _Mailbox()}
 
@@ -193,6 +198,7 @@ def rig(monkeypatch):
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "*")
     return state
 
 
@@ -245,8 +251,9 @@ def _fail_result_write(monkeypatch, *, unsure_too: bool = False) -> dict[str, bo
 
 @asynccontextmanager
 async def _as_owner_url(p, org: str) -> AsyncIterator[None]:
-    """The owner URL, for ``auto_dispatch``: its session is unbound until
-    slice B2 of task 4778, so the app role would read no row at all."""
+    """The owner URL, for ``auto_dispatch``. Before slice B2 of task 4778
+    its session was unbound, so the app role read no row. Slice B2 binds
+    it, and ``test_notes_auto_dispatch_flag_r8.py`` runs it as the app role."""
     token = bind_tenant(org)
     try:
         url = p.admin_engine.url.render_as_string(hide_password=False)

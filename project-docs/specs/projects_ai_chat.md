@@ -43,9 +43,10 @@ branch. §26 (a plan row with no owner is an unassigned task, and one card
 approves many tasks) was built 2026-10-17, on a branch. §20.9 (a reply
 never draws above its prompt, task 4146) was built 2026-11-28, on a
 branch. §21.19 (a member of one org cannot control a live run of another
-org, task 4831) was built 2026-12-01, on a branch. §21.19 "The read door"
+org, task 4831) merged as da5a6cf012 (PR 3379). §21.19 "The read door"
 (a member of one org cannot replay the stream of a run of another org, task
-4838) was built 2026-12-01, on a branch.** §10 says which
+4838) merged as f778c59a36 (PR 3388). §21.19 item 8 (the inner checks of
+task 4922, slice 2b-1 of task 4348) was built 2026-12-02, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -5139,8 +5140,8 @@ live run, or the run record of the live run names the caller's org.
 1. `run_liveness.run_control_verdict(thread_id, organization_id)` reads the
    org of a live run from its run record (`cc:instance-runs:{owner}`).
    `start_detached` writes the `"org"` of that record from the session.
-   Nothing refreshes `cc:runowner` on a long run, so a record can be
-   missing. Then the run is the caller's only when the caller's own
+   Since task 4922, `cc:runowner` lives as long as `cc:active`. A record
+   can still be missing, for example after a write that failed. Then the run is the caller's only when the caller's own
    live-run index (`cc:<org>:liveruns`) lists the thread. The answer is
    `idle`, `own`, `foreign` or `unknown`. It adds no store.
 2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
@@ -5169,8 +5170,36 @@ live run, or the run record of the live run names the caller's org.
    not refuse `unknown`. The guard refuses `unknown` first for a thread
    with no row. The database names the members of a saved room. So when
    Redis is down, a Stop there still cancels the local task. A call that gives
-   no org acts as before.
+   no org runs no check, as before. This holds only for the default
+   `_ORG_UNCHECKED`, and since task 4348 that call writes no Stop mark. An
+   explicit `None` runs the check, and a live run then reads `foreign`. Item 7
+   holds the full rule.
 6. The org always comes from `UserContext.organization_id` (R5).
+7. The Stop mark uses the same org (task 4348 slice 2a,
+   `saas_multitenancy.md` MT-1e). `cancel_run` writes the mark as
+   `cc:<org>:steer-stopped:<thread>`. One argument has two jobs. Every value
+   except the default `_ORG_UNCHECKED` runs the check of item 5, and `None`
+   runs it too. The mark and the terminal give-back take the org only
+   when it is a string. The default and `None` write no mark, and `steer`
+   logs `steer.no_org`. A `foreign` run gets no mark, no cancel and no
+   terminal event. Each gateway caller gives the session's org. The callers
+   are the cancel route, the edit (`settle_active_run`) and a bare "stop"
+   (`_apply_turn_decision`, ABORT). Fence:
+   `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
+8. The inner checks (task 4922, slice 2b-1 of task 4348,
+   `saas_multitenancy.md` MT-1e). They hold even when the verdict reads
+   `idle`, which is the state after the keys move under the org.
+   - `start_detached` refuses a start with no org as its first statement
+     (`RunOrgMissing`). The routes answer `run_org_missing`, never the
+     direct stream.
+   - `cancel_run` refuses a local task of another org. Each applier of the
+     control bus carries its run's org, and a command of another org does
+     not reach it.
+   - Design G (decided, task 4348, answer 70025e60): a start of another
+     org refuses while the run lives. The commits named "DESIGN G ONLY"
+     hold this code. A revert of them must change this line too.
+   - Fences: `tests/unit/test_run_org_guard.py`,
+     `tests/unit/test_run_org_guard_design_g.py`.
 
 **Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
 It runs the real room check as the app role. The hermetic fence is

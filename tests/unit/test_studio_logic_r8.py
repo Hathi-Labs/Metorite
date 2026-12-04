@@ -114,7 +114,7 @@ def _echo_module() -> logic.LogicModule:
 async def _package(org: str, member: str, mid: str, objects: tuple[str, ...]) -> tuple[str, dict]:
     ids: dict[str, str] = {}
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, _manifest(mid))
+        made = await packages_store.create_package(db, member, _manifest(mid), author=packages_store.NO_HISTORY)
         for name in objects:
             obj = await objects_store.define_object(
                 db, member, package_id=made.id, name=name, fields=_FIELDS)

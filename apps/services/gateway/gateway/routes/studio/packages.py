@@ -29,6 +29,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/versions/{n}/``    the owner asks for the approval for
 ``approval``                             the org (202)
 ``GET /approvals?state=pending``         what waits for an approval (holders)
+``GET /approvals/{id}/versions/{n}``     the files, scopes and runs of one
+                                         pending version (holders, SBX-6c)
 ``POST .../approval/approve``            a holder approves one version (200)
 ``POST .../approval/reject``             a holder rejects one version (200)
 =======================================  ======================================
@@ -148,7 +150,26 @@ package is 423 ``package_paused``, the code of the door of J3a, even with
 an approval. A live version in another state makes the route ask for the
 approval (``store.request_org_approval``) and install nothing: 202
 ``{install: null, review_status: pending}``. A rejected live version is 409
-``review_conflict``. The group branch does not change.
+``review_conflict``.
+
+**The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decision
+7).** A package whose live version holds ``files`` is a code package. Its
+group install and its share with people need the live version ``approved``.
+Else the answer is 409 ``approval_required`` with the live ``version`` and
+its ``review_status``, and the route writes no install, no grant and no
+audit row. It asks for no approval: the owner asks with ``POST
+.../versions/{n}/approval``. The check is ``_approval_gate`` over
+``store.InstallTarget.approval_required``, after the row lock and before
+each write. A declarative package keeps the behaviour of before. The run
+read of SBX-6b (``store.runnable_tool_files``) is the real fence. This
+refusal is for the screen of the member.
+
+**The approver's read (SBX-6c, §12.7 decision 11).** ``GET
+/approvals/{id}/versions/{n}`` gives the files, the ``tool.json`` scopes,
+the ``runtime.packages`` and the last 5 ``user_tool_runs`` rows of one
+``pending`` version, through ``store.tool_version_for_review``. Only a
+holder of ``studio:publish`` reads it (403, with no session). A version in
+another state, another org and an id that names nothing get 404.
 
 **The install consent (WS-STU J6b-1, ``ai_studio.md`` §14 J6).**
 ``GET /packages/{id}/install/consent?scope=org`` or ``?scope=group:<slug>``
@@ -200,8 +221,12 @@ The right that installs the app names its member (D180.3).
   ``run_as_refused`` with one text, so the answer says nothing about another
   org. A clear asks none of them.
 * One session finds the install at the scope under the org lock
-  (``host_store.install_at_scope``, 404 ``install_not_found`` when none),
-  checks the sight of the member, writes the value with
+  (``host_store.install_at_scope``, 404 ``install_not_found`` when none).
+  Under that lock it checks again that the member is an active member of
+  the org (``_member_in_org``, STU-B6c-1), with the same 422. So a purge
+  that commits after ``may_run_as`` stops the change, and a purge that waits
+  for the lock clears it. Then it checks the sight of the member, writes the
+  value with
   ``host_store.set_run_as``, and writes one ``app_audit`` row (op
   ``package.run_as``, with the old value) in the same transaction. The
   route takes no ``apps`` row lock, because the UPDATE changes no key that a
@@ -312,8 +337,16 @@ answer to the store as ``studio_held`` (J7a). The store calls the code-right
 gate under the row lock, and the route answers 403 ``code_off`` or
 ``code_paused``. A GET answers ``writable: false`` and the code then. A stale
 ``based_on`` is 409 ``draft_changed``, and a draft over the limits is 422
-``limit_exceeded``. These two routes are the only readers of the code right in
-this file: a draft save and a publish never read it (J7a, acceptance 9).
+``limit_exceeded``. A save of an empty map clears the files with no gate
+(G8b decision 4). No handler of this file calls the code right itself.
+
+**A publish of the draft files (G8b, task 4858).** ``_publish_draft`` asks
+``members_holding_studio`` BEFORE it opens its session and passes
+``studio_held`` to ``store.publish_version``. The store asks the gate only
+when the draft holds files, so a manifest publish never reads it (J7a,
+acceptance 9). The body takes an optional ``files_based_on``: the
+``draft_files_sha256`` of the read. A stale value is 409 ``draft_changed``.
+A TS draft onto a stored tool is 409 ``sandbox_tool_publish_refused``.
 ``routes/studio/files.py`` serves the files of a record (D13b), not these.
 
 **Create.** There is no idempotency key. A second create with the same
@@ -397,6 +430,7 @@ from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
+from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_organization_id
 from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
@@ -407,7 +441,7 @@ from gateway.studio import packages_store as store
 from gateway.studio.access import members_holding_studio
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
-           "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
+           "FILES_UNNAMED", "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
            "OWNER_ACTIVE", "SANDBOX_TOOL_PUBLISH_REFUSED", "VERSIONS_PAGE", "router"]
 
 _log = get_logger("gateway.studio.packages")
@@ -457,6 +491,10 @@ CATALOG_UNAVAILABLE = "catalog_unavailable"
 STORE_BUSY = "store_busy"
 BODY_TOO_LARGE = "body_too_large"
 DRAFT_CHANGED = "draft_changed"
+#: The ``reason`` of a 409 ``draft_changed`` when a publish of a draft with
+#: files names no ``files_based_on`` (G16a, task 4887). The code stays
+#: ``draft_changed``. A race has no ``reason``.
+FILES_UNNAMED = "files_unnamed"
 #: The 409 of a plain publish of a stored tool (SBX-5b1, ``agent_sandbox.md``
 #: §12.6 decision 12). The store raises ``ToolPublishRefused``.
 SANDBOX_TOOL_PUBLISH_REFUSED = "sandbox_tool_publish_refused"
@@ -537,6 +575,13 @@ BAD_PATH_VERSION = ("The version is a whole number from 1. Send a version that t
                     "list names.")
 NO_REVIEW_RIGHT = ("Only a holder of studio:publish reads the apps that wait for an approval. "
                    "Ask the owner of your organization for that right.")
+#: SBX-6c (``agent_sandbox.md`` §12.7 decision 7): the 409 of a group install
+#: or a share with people of a code package whose live version is not
+#: approved. The answer names the live version and its state.
+APPROVAL_REQUIRED = "approval_required"
+NEEDS_APPROVAL = ("This app runs code, so another holder of studio:publish must approve its "
+                  "live version first. Nothing was installed or shared. Ask for the approval, "
+                  "then try again.")
 
 
 def _not_found() -> HTTPException:
@@ -614,11 +659,16 @@ def _store_errors() -> Iterator[None]:
                  "message": p.message} for p in exc.problems[:MAX_PROBLEMS]],
         }) from None
     except store.DraftChanged as exc:
-        raise HTTPException(status_code=409, detail={
-            "code": DRAFT_CHANGED, "message": str(exc)}) from None
+        detail = {"code": DRAFT_CHANGED, "message": str(exc)}
+        if isinstance(exc, store.DraftFilesUnnamed):
+            detail["reason"] = FILES_UNNAMED
+        raise HTTPException(status_code=409, detail=detail) from None
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
+    except store.ModuleReadOnly as exc:  # CE-3a: a member save keeps each module
+        raise HTTPException(status_code=409, detail={
+            "code": exc.code, "message": str(exc)}) from None
     except store.CodeRefused as exc:  # G8a: the code-right gate, nothing written
         raise HTTPException(status_code=403, detail={
             "code": exc.code, "message": ERROR_CODES[exc.code]}) from None
@@ -803,6 +853,21 @@ def _package_exists(pid: str) -> HTTPException:
         "Save to it with PUT, or choose a new id."})
 
 
+def _draft_author(user: UserContext) -> store.Author:
+    """The author of a draft revision (G17), from the session and the bound stamp.
+
+    ``capture_actor_via`` of ``routes/projects/core.py`` binds ``X-Actor-Via``
+    for the request, bounded by ``ACTOR_VIA_PATTERN``, and a request of the
+    sandbox door binds its ticket stamp. That is the one copy of the rule. A
+    ``chat:`` stamp (Mira's ``studio_save`` sends ``chat:studio``) gives the
+    Mira author. No stamp, or a malformed one, gives the session member. The
+    store writes the session member as ``on_behalf_of`` in both cases, so the
+    header never picks a member (R5)."""
+    if ACTOR_VIA.get("").startswith("chat:"):
+        return store.MIRA_AUTHOR
+    return store.member_author(user.email)
+
+
 async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
                           resume: bool = False) -> dict[str, Any]:
     """Create a private draft package of the caller from *manifest*. The create
@@ -838,7 +903,9 @@ async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
                     "code": PACKAGE_LIMIT,
                     "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
                     "that one member holds."})
-            package = await store.create_package(db, user.email, manifest)
+            # The author comes from the session and the bound stamp (G17, R5).
+            package = await store.create_package(db, user.email, manifest,
+                                                 author=_draft_author(user))
     await record_app_audit_bound(
         app_id=package.id, user_email=user.email, kind="action",
         detail={"op": "package.create",
@@ -847,7 +914,7 @@ async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
     return {"package": _package_out(package)}
 
 
-@router.post("/packages", status_code=201)
+@router.post("/packages", status_code=201, dependencies=[Depends(capture_actor_via)])
 async def create_package(
     request: Request,
     user: UserContext = Depends(get_current_user),
@@ -880,7 +947,8 @@ async def list_app_templates(user: UserContext = Depends(get_current_user)) -> d
                           if _template_served(t["id"], user.organization_id)]}
 
 
-@router.post("/packages/from-template", status_code=201)
+@router.post("/packages/from-template", status_code=201,
+             dependencies=[Depends(capture_actor_via)])
 async def create_from_template(
     request: Request,
     user: UserContext = Depends(get_current_user),
@@ -980,7 +1048,7 @@ async def get_package(
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects]}
 
 
-@router.put("/packages/{package_id}/draft")
+@router.put("/packages/{package_id}/draft", dependencies=[Depends(capture_actor_via)])
 async def save_draft(
     package_id: str,
     request: Request,
@@ -1003,7 +1071,9 @@ async def save_draft(
     manifest, added, skipped = complete_record_actions(manifest)
     async with _tenant_session() as db:
         with _store_errors():
+            # The author comes from the session and the bound stamp (G17, R5).
             package = await store.update_manifest(db, user.email, pid, manifest,
+                                                  author=_draft_author(user),
                                                   expected_hash=expected)
         if package is None:
             raise _not_found()
@@ -1065,8 +1135,12 @@ async def save_draft_files(
     no files. A different hash is 409 ``draft_changed``. The code-right gate
     runs under the row lock: 403 ``code_off`` or ``code_paused``. A bad path,
     a file with a key shape or a bad body is 422, and a draft over the limits
-    is 422 ``limit_exceeded``. Each refusal writes nothing. A manifest save
-    (``PUT .../draft``) never touches the files."""
+    is 422 ``limit_exceeded``. A save that changes, adds or drops a file
+    under ``modules/<name>/`` is 409 ``module_read_only`` (CE-3a). Each
+    refusal writes nothing. A manifest save
+    (``PUT .../draft``) never touches the files. A save writes a draft
+    revision that holds the manifest and the files, with the author of
+    ``_draft_author`` (G17b)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
@@ -1076,6 +1150,7 @@ async def save_draft_files(
     async with _tenant_session() as db:
         with _store_errors():
             found = await store.save_draft_files(db, user.email, pid, files,
+                                                 author=_draft_author(user),
                                                  expected_hash=expected, studio_held=held)
         if found is None:
             raise _not_found()
@@ -1085,7 +1160,8 @@ async def save_draft_files(
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
                          origin: str, *, known: dict[str, str] | None = None,
                          first_of: str | None = None,
-                         template_manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+                         template_manifest: dict[str, Any] | None = None,
+                         files_expected: str | None = None) -> dict[str, Any]:
     """Publish the draft of the package *pid* of the caller, project its objects
     and keep the private install, in one transaction. The publish route and the
     template route both call it: there is ONE publish path.
@@ -1100,9 +1176,16 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     OPM-1: a draft whose manifest id is an Operations listing
     (``templates.OPS_TEMPLATE_IDS``) publishes only for an org on
     ``OPS_APPS_ORGS``. Else the answer is 422 :data:`TEMPLATE_OFF`, before
-    any write. So the publish route is no second door to the listing."""
+    any write. So the publish route is no second door to the listing.
+
+    G8b: the call asks ``members_holding_studio`` (``_studio_held``) BEFORE
+    it opens its session, and the store asks the code-right gate only when
+    the draft holds files. *files_expected* is the ``draft_files_sha256`` of
+    the read. A stale value is 409 ``draft_changed``, and a gate refusal is
+    403 ``code_off`` or ``code_paused``. Each refusal writes nothing."""
     if known is None:
         known = await _catalog()
+    held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
             if first_of is not None:
@@ -1121,7 +1204,9 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                     # A PUT between the two sessions changed the draft.
                     raise _package_exists(pid)
             version = await store.publish_version(db, user.email, pid, notes, catalog=known,
-                                                  expected_hash=expected)
+                                                  expected_hash=expected,
+                                                  files_expected_hash=files_expected,
+                                                  studio_held=held)
             if version is None or version.manifest is None:
                 raise _not_found()
             result = await objects_store.sync_objects(
@@ -1147,7 +1232,10 @@ async def publish(
     """Publish the draft of a package of the caller as the next version, and
     bring the object rows to its manifest, in one transaction. With
     ``based_on`` in the body, the stored draft must still have that hash, or
-    the answer is 409 ``draft_changed`` and nothing is written."""
+    the answer is 409 ``draft_changed`` and nothing is written. G8b: with
+    ``files_based_on``, the draft files must still have that hash, with the
+    same 409. A draft that holds files asks the code-right gate again: 403
+    ``code_off`` or ``code_paused``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
@@ -1159,8 +1247,10 @@ async def publish(
         raise _unprocessable("The release notes are text.", [
             {"path": "$.notes", "message": "The release notes are text."}])
     expected = _based_on(body.get("based_on"))
+    files_expected = _based_on(body.get("files_based_on"), "$.files_based_on")
     origin = _origin(body.get("origin"))
-    return await _publish_draft(user, pid, notes, expected, origin)
+    return await _publish_draft(user, pid, notes, expected, origin,
+                                files_expected=files_expected)
 
 
 @router.get("/packages/{package_id}/versions")
@@ -1499,8 +1589,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     A paused package is 423 ``package_paused``, the code of the door of J3a,
     even with an approval. A live version that is not ``approved`` makes the
     call ask for the approval (``store.request_org_approval``), and the
-    answer is the 202 body: no install. A rejected live version is 409
-    ``review_conflict``."""
+    answer is the 202 body: no install. A rejected live version, and a live
+    version that holds TS files (G8b decision 5), is 409 ``review_conflict``."""
     if target.paused:
         raise HTTPException(status_code=PAUSED_STATUS, detail={
             "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
@@ -1513,6 +1603,28 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
     return {"install": None, "created": False, "review_status": asked.review_status,
             "version": asked.version}
+
+
+def _approval_gate(pid: str, target: store.InstallTarget) -> None:
+    """The one refusal of SBX-6c (``agent_sandbox.md`` §12.7 decision 7). A
+    code package whose live version is not ``approved`` is 409
+    :data:`APPROVAL_REQUIRED`. The group install and the share with people
+    call it after their row lock and before any write, so the refusal writes
+    no install, no grant and no audit row. A declarative package passes.
+
+    A live version of the TS files of a screen gets the text
+    ``store.SCREEN_REVIEW_WAITS``: no approver can approve it before L1b, so
+    "ask for the approval" would name a step that cannot succeed. The code
+    stays :data:`APPROVAL_REQUIRED` (G8.md decision 1, fail closed)."""
+    if not target.approval_required:
+        return
+    message = store.SCREEN_REVIEW_WAITS if target.live_screen else NEEDS_APPROVAL
+    _log.info("studio.packages.approval_required", package_id=pid,
+              version=target.live_version, review_status=target.live_review,
+              screen=target.live_screen)
+    raise HTTPException(status_code=409, detail={
+        "code": APPROVAL_REQUIRED, "message": message,
+        "version": target.live_version, "review_status": target.live_review})
 
 
 @router.post("/packages/{package_id}/install", status_code=201)
@@ -1583,6 +1695,9 @@ async def install_package(
             if asked is not None:
                 response.status_code = 202
                 return asked
+        else:
+            # SBX-6c: a code package goes to a group only at an approved version.
+            _approval_gate(pid, target)
         try:
             kept, made = await studio_app.keep_scope_install(
                 db, app_id=pid, version=version.version, scope_kind=kind,
@@ -1720,6 +1835,18 @@ def _run_as_refused() -> HTTPException:
         "code": RUN_AS_REFUSED, "message": NO_RUN_AS_MEMBER})
 
 
+async def _member_in_org(db: Any, member: str, org: str) -> bool:
+    """True when *member* is an ACTIVE member of *org*, read on *db* (STU-B6c-1).
+
+    ``core.resolve_organization_id`` is the one directory seam, and it answers
+    None for a member who is not active. A member of another org resolves to
+    that org, so the compare refuses them. The idiom of
+    ``workflows/park._owner_in_org``. The route calls it in its own session,
+    after the org lock, so a purge that committed before the lock is seen."""
+    member_org = await resolve_organization_id(db, member)
+    return bool(member_org) and str(member_org).strip().lower() == org.strip().lower()
+
+
 @router.put("/packages/{package_id}/install/run-as")
 async def set_install_run_as(
     package_id: str,
@@ -1754,16 +1881,23 @@ async def set_install_run_as(
     # D180.3: the right that installs the app names its member. Fail closed.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_RUN_AS_RIGHT)
+    org = str(user.organization_id or "")
     # Each read of the access opens its own session, so it runs before ours.
-    if member is not None and not await invoke.may_run_as(
-            member, str(user.organization_id or "")):
+    if member is not None and not await invoke.may_run_as(member, org):
         raise _run_as_refused()
     async with _tenant_session() as db:
         try:
+            # install_at_scope takes the org lock of package_install first.
             found = await host_store.install_at_scope(
                 db, app_id=pid, scope_kind=kind, scope_subject=subject)
             if found is None:
                 raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_RUN_AS)
+            # STU-B6c-1: check the member again, under the org lock and in this
+            # session. A purge that committed after may_run_as is seen here.
+            # A purge that waits for the lock clears the value after our commit
+            # (store.clear_run_as_of always takes the lock first).
+            if member is not None and not await _member_in_org(db, member, org):
+                raise _run_as_refused()
             if member is not None and await host_resolve.install_seen_by(
                     db, viewer=member, install_id=found.id) is None:
                 raise _run_as_refused()
@@ -1827,11 +1961,13 @@ async def share_package(
     async with _tenant_session() as db:
         # The apps row FOR KEY SHARE first, then the org lock of the share:
         # the lock order of a publish (``package_host.md`` §5.5).
-        install_id = await _owned_private_install(db, user, pid)
+        target, install_id = await _owned_private_install(db, user, pid)
         body = _parse_json(raw)
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        # SBX-6c: a code package goes to people only at an approved version.
+        _approval_gate(pid, target)
         try:
             people = await promotion.share_with_people(
                 db, install_id=install_id, emails=body.get("people"), sharer=user.email or "")
@@ -1881,7 +2017,7 @@ async def unshare_package(
     async with _tenant_session() as db:
         # The apps row FOR KEY SHARE first, then the org lock of the unshare:
         # the lock order of a publish (``package_host.md`` §5.5).
-        install_id = await _owned_private_install(db, user, pid)
+        _target, install_id = await _owned_private_install(db, user, pid)
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
@@ -1903,22 +2039,26 @@ async def unshare_package(
 # ── Keep and Restore of the private install (WS-PKG PKG-10d) ───────────────
 
 
-async def _owned_private_install(db: Any, user: UserContext, pid: str) -> str | None:
+async def _owned_private_install(db: Any, user: UserContext,
+                                 pid: str) -> tuple[store.InstallTarget, str | None]:
     """The ONE owner rule of the private install (PKG-10d, PKG-10e-1). It
-    answers the id of the private install of the session member for the
-    package *pid*, in the session *db*, or None when the owner has none.
+    answers the package row that ``lock_for_install`` read, and the id of
+    the private install of the session member for the package *pid*, in the
+    session *db*. The id is None when the owner has none.
 
     ``lock_for_install`` first holds the ``apps`` row ``FOR KEY SHARE``: the
     lock order of §5.5, before the org lock of the install store. It answers
     None for a package of another member or org, an App Workshop app and an
     archived package, so each of them is 404 ``Not found``. Keep and Restore
-    call it through :func:`_own_private_install`. The lifetime read calls it
-    direct."""
+    call it through :func:`_own_private_install`. The lifetime read and the
+    unshare call it direct. The share with people reads the row for the
+    approval of SBX-6c (:func:`_approval_gate`)."""
     with _store_errors():
         target = await store.lock_for_install(db, user.email, pid)
     if target is None:
         raise _not_found()
-    return await host_store.private_install_id(db, app_id=pid, member=user.email or "")
+    found = await host_store.private_install_id(db, app_id=pid, member=user.email or "")
+    return target, found
 
 
 async def _own_private_install(db: Any, user: UserContext, pid: str) -> str:
@@ -1926,7 +2066,7 @@ async def _own_private_install(db: Any, user: UserContext, pid: str) -> str:
     *pid*, through :func:`_owned_private_install`. An owner with no private
     install gets 409 :data:`PRIVATE_ONLY`, because Keep and Restore have no
     row to change."""
-    found = await _owned_private_install(db, user, pid)
+    _target, found = await _owned_private_install(db, user, pid)
     if found is None:
         raise HTTPException(status_code=409, detail={
             "code": PRIVATE_ONLY, "message": NO_PRIVATE_INSTALL})
@@ -2021,7 +2161,7 @@ async def package_lifetime(
         raise _not_found()
     pid = _package_id(package_id)
     async with _tenant_session() as db:
-        install_id = await _owned_private_install(db, user, pid)
+        _target, install_id = await _owned_private_install(db, user, pid)
         life = (None if install_id is None
                 else await host_store.read_lifetime(db, install_id=install_id))
     if life is None:
@@ -2069,9 +2209,11 @@ async def request_approval(
 
     ``auto`` moves to ``pending``, with one audit row in the store. A second
     ask of a ``pending`` version writes nothing and answers the same 202. An
-    ``approved`` or a ``rejected`` version is 409 ``review_conflict``. Another
-    member, another org and a version that does not exist get 404. The
-    handler takes no body."""
+    ``approved`` or a ``rejected`` version is 409 ``review_conflict``. G8b
+    decision 5: a version that holds TS files is 409 ``review_conflict`` with
+    ``store.SCREEN_REVIEW_WAITS``, and nothing is written. Another member,
+    another org and a version that does not exist get 404. The handler takes
+    no body."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -2110,6 +2252,56 @@ async def list_approvals(
         with _store_errors(), _review_errors():
             rows, more = await store.list_pending_versions(db, can_publish=can)
     return {"state": PENDING, "approvals": [_pending_out(r) for r in rows], "truncated": more}
+
+
+def _review_read_out(found: store.VersionForReview) -> dict[str, Any]:
+    """The approver's read of one pending version (SBX-6c, decision 11)."""
+    return {
+        "package_id": found.package_id, "name": found.name, "owner_email": found.owner_email,
+        "version": found.version, "published_by": found.published_by,
+        "published_at": _iso(found.published_at), "files": found.files,
+        "files_sha256": found.files_sha256,
+        "scopes": {"read": None if found.read_scopes is None else list(found.read_scopes),
+                   "write": None if found.write_scopes is None else list(found.write_scopes)},
+        "packages": found.packages,
+        "runs": [{"phase": r.phase, "outcome": r.outcome, "version": r.version,
+                  "exit_code": r.exit_code, "wall_ms": r.wall_ms, "api_reads": r.api_reads,
+                  "writes_held": r.writes_held, "writes_approved": r.writes_approved,
+                  "writes_refused": r.writes_refused, "error_class": r.error_class,
+                  "started_at": _iso(r.started_at), "ended_at": _iso(r.ended_at)}
+                 for r in found.runs]}
+
+
+@router.get("/approvals/{package_id}/versions/{version}")
+async def read_approval(
+    package_id: str,
+    version: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The files, the ``tool.json`` scopes, the ``runtime.packages`` and the
+    last 5 runs of one ``pending`` version of the bound org, for its approver
+    (SBX-6c, ``agent_sandbox.md`` §12.7 decision 11).
+
+    Only a holder of ``studio:publish`` reads it, and each other caller gets
+    403 with no session. A version in another state, another org and an id
+    that names nothing get 404, so a holder learns nothing of a private
+    package. A read: no audit row."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    pid = _package_id(package_id)
+    v = _path_version(version)
+    # D180.3: the holder of the share verb reads what it approves. Fail closed.
+    can = user.has_permission(SHARE_RIGHT)
+    if not can:
+        raise _forbidden(NO_REVIEW_RIGHT)
+    async with _tenant_session() as db:
+        with _store_errors(), _review_errors():
+            found = await store.tool_version_for_review(db, pid, v, can_publish=can)
+    if found is None:
+        raise _not_found()
+    return _review_read_out(found)
 
 
 async def _decide(user: UserContext, package_id: str, version: str, move: str,

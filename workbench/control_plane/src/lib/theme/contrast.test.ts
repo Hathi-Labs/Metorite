@@ -26,13 +26,18 @@ import { describe, expect, it } from "vitest";
 import {
   AA_LARGE_TEXT,
   AA_NORMAL_TEXT,
+  TEXT_SURFACES,
+  TEXT_TINT_MAX,
   accentFill,
   accentInk,
+  accentText,
   contrast,
   contrastRatio,
+  luminance,
   parseColor,
 } from "./contrast";
 import { ACCENT_HUES, accentForHue } from "../statusAccent";
+import { GLASS_CC_COLOURS } from "./glassTokens";
 import { THEME } from "./themes";
 import { CATEGORICAL_TOKENS, TERMINAL_INKS } from "./types";
 import type { ColorTokens } from "./types";
@@ -454,4 +459,80 @@ describe("accentInk and accentFill (UI-INK, task 4788)", () => {
     expect(accentInk("rebeccapurple")).toBe("");
     expect(accentInk("not-a-colour")).toBe("");
   });
+});
+
+describe("accentText: the accent as text (UI-INK-2, task 4897)", () => {
+  // The accents of the owner's reports and of the e2e specs, plus the two that failed worst.
+  const ACCENTS_UNDER_TEST = [
+    "hsl(198 89% 50%)",
+    "hsl(206 100% 42%)",
+    "hsl(258 60% 55%)",
+    "hsl(158 64% 38%)",
+    "hsl(32 95% 48%)",
+    "hsl(347 77% 50%)",
+    "#0a84ff",
+    "#ffcc00",
+    "#14213d",
+    "#ffffff",
+    "#000000",
+  ];
+
+  const tintOver = (fillHex: string, surfaceHex: string) => {
+    const f = parseColor(fillHex)!;
+    const s = parseColor(surfaceHex)!;
+    const over = (a: number, b: number) => a * TEXT_TINT_MAX + b * (1 - TEXT_TINT_MAX);
+    return { r: over(f.r, s.r), g: over(f.g, s.g), b: over(f.b, s.b) };
+  };
+
+  for (const accent of ACCENTS_UNDER_TEST) {
+    it(`${accent} reads as text on both modes, bare and on its tint`, () => {
+      const text = accentText(accent)!;
+      const fill = accentFill(accent)?.fill ?? accent;
+      for (const [mode, ink] of [["dark", text.onDark], ["light", text.onLight]] as const) {
+        const surface = TEXT_SURFACES[mode];
+        const inkRgb = parseColor(ink)!;
+        expect(contrastRatio(inkRgb, parseColor(surface)!), `${mode} bare`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+        expect(contrastRatio(inkRgb, tintOver(fill, surface)), `${mode} tint`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      }
+    });
+  }
+
+  it("keeps an accent that already reads, byte for byte", () => {
+    expect(accentText("#ffffff")!.onDark).toBe("#ffffff");
+    expect(accentText("#000000")!.onLight).toBe("#000000");
+  });
+
+  it("moves a navy accent toward white on dark and keeps it dark on light", () => {
+    const text = accentText("#14213d")!;
+    expect(luminance(parseColor(text.onDark)!)).toBeGreaterThan(luminance(parseColor("#14213d")!));
+    expect(text.onLight).toBe("#14213d");
+  });
+
+  it("moves a light accent toward black on light", () => {
+    const text = accentText("#ffcc00")!;
+    expect(luminance(parseColor(text.onLight)!)).toBeLessThan(luminance(parseColor("#ffcc00")!));
+    expect(text.onDark).toBe("#ffcc00");
+  });
+
+  it("returns null for a colour it cannot parse", () => {
+    expect(accentText("color-mix(in srgb, red, blue)")).toBeNull();
+  });
+
+  it("the glass defaults of globals.css are accentText of the glass blue, and text-primary reads them", () => {
+    const css = readFileSync(join(__dirname, "../../app/globals.css"), "utf-8");
+    expect(css).toContain(`--primary-text: var(--primary-text-on-dark, ${accentText(GLASS_CC_COLOURS.dark["--cc-primary"]!)!.onDark});`);
+    expect(css).toContain(`--primary-text: var(--primary-text-on-light, ${accentText(GLASS_CC_COLOURS.light["--cc-primary"]!)!.onLight});`);
+    expect(css).toContain("--text-color-primary: var(--primary-text, var(--primary));");
+  });
+});
+
+describe("the glass sandbox pairs read (UI-INK-2, task 4897)", () => {
+  // The agent UI sandbox draws `--cc-primary` as a fill under `--cc-primary-fg`.
+  for (const mode of ["dark", "light"] as const) {
+    it(`glass ${mode}: the sandbox primary ink reads on the sandbox primary fill`, () => {
+      const tokens = GLASS_CC_COLOURS[mode];
+      const ratio = contrast(tokens["--cc-primary-fg"]!, tokens["--cc-primary"]!)!;
+      expect(ratio).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    });
+  }
 });

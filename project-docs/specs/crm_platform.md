@@ -2,6 +2,9 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-02, CRM-U17b-1 (task 1318), not merged:** the shared parts `SaveMark`, `useAction` and `failureWords`, on branch `crm-u17b1-mt-6b2c2bd8` (§20.21). No screen uses them yet. Frontend only.
+> **Built 2026-12-02, CRM-U17b-2a (task 4929), not merged:** Access and Record names use `useAction` and `SaveMark`, on branch `crm-u17b2a-mt-5ff3692a` (§20.21). The two "saved" toasts are gone. Frontend only.
+> **Built 2026-12-02, task 4909, not merged:** Tab reaches each toggle in the Board options panel, and Escape gives the focus back to its button (§21.9). Frontend only.
 > **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). A related list (the address names a record) shows no chip number, because no chip is that list. Frontend only.
 > **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
@@ -2573,7 +2576,7 @@ branch.
 2. The state names each field by path (`` `fields.f7` ``). A question never
    copies a value.
 3. A value that looks like a person's email, phone or name sends its pattern
-   class only, also in step 5.
+   class only, also in step 5 (amended by D247, see `work_plan.md` §3).
 4. Confidence comes from the answer's `probabilities` (`acb_llm/decide.py`).
    No question asks for certainty.
 5. Each module keeps a hash of its schema. An unchanged schema makes no
@@ -9231,7 +9234,7 @@ means that the slice works in Mirror mode with no write-back (CRM-Z9).
 | **CRM-S1** Follow-ups in the one task store | A follow-up is a `pm_tasks` row with a link to its record. It shows in My Tasks and Calendar, and one tick completes it everywhere | AGENT-SAFE (the §6 row) | L | A shape of the entity link that the owners of the task store agree | Y |
 | **CRM-X5** Activities | A rail row with my overdue, today and upcoming activities, each with its record | AGENT-SAFE | M | CRM-S1, for Metorite tasks | Y |
 | **CRM-I1** Pipeline health and "Needs you" | A health strip: stale deals, slipped close dates, no next step, no touch in 14 days, closing this month. My stale deals reach "Needs you". An admin sets idle days for each stage in Mirror mode too (UX-Q5) | AGENT-SAFE in the app. A push or a mail waits for UX-Q4 | M | CRM-X3 | Y |
-| **CRM-X8** A board you can shape | Card fields, a choice of lane sum, "Load more" in a lane, a lane that folds, and one summary lane for won and lost deals | AGENT-SAFE | M | CRM-Q8 (built) | Y |
+| **CRM-X8** A board you can shape | Card fields, a choice of lane sum, "Load more" in a lane, a lane that folds, and one summary lane for won and lost deals. The choice of lane sum stays open (§21.6) | AGENT-SAFE | M | CRM-Q8 (built) | Y |
 | **CRM-U3 and CRM-U4** Fast, and one look | A revisit paints at once. Skeletons, empty states with a way out, the shared lane colours, a flash where a card lands, and undo after a Native move | AGENT-SAFE | M | Nothing | Y |
 | **CRM-X0** Setup, connection and start over (owner report, §19.11) | One setup hub. Reconnect keeps the records. A change that needs an empty CRM offers a download, then drops the records | AGENT-SAFE | M | CRM-Q6a | Y |
 | **CRM-I2** Targets and the forecast by month | A target for each member, the forecast by month against it, "₹X to go", and a Home card | AGENT-SAFE (UX-Q2 answered) | M to L | Nothing | Y |
@@ -13046,7 +13049,7 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 
 ### 20.21 CRM-U17: one way to save, one set of words, and three defects (2026-11-01)
 
-**Status.** CRM-U17a is built on branch `crm-ux-save-words-mt-6b2c2bd8` (2026-11-01), not merged. CRM-U17b is specified and not built. Owner choice, 2026-11-01: point 6 of the CRM UX brainstorm and the three defects come first. Metorite task #1318, under the CRM epic.
+**Status.** PR 1611 merged CRM-U17a on 2026-11-02. CRM-U17b-1, the shared parts, is built on branch `crm-u17b1-mt-6b2c2bd8` (2026-12-02), not merged, and no screen uses them yet. U17b-2a is built on branch `crm-u17b2a-mt-5ff3692a` (2026-12-02), not merged. U17b-2b, U17b-2c and U17b-3 are not built. Owner choice, 2026-11-01: point 6 of the CRM UX brainstorm and the three defects come first. Metorite task #1318, under the CRM epic.
 
 **Gate.** AGENT-SAFE. No flag and no migration. One gateway change: the label of one system field (`routes/crm/core.py:706`). Everything else is frontend.
 
@@ -13058,6 +13061,16 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 |---|---|---|
 | CRM-U17a | The three defects, a refused edit keeps the input, no modal on a modal, one set of words | M |
 | CRM-U17b | `SaveMark` and `useAction` (UXD-5 items 1, 2 and 8, task #908), and the CRM settings use them | M to L |
+
+U17b sits on rung 3 "Work the deal" of §21.1. It has five slices. Each slice after U17b-1 changes only the screens of its row.
+
+| Slice | What | Task | Tier | Review |
+|---|---|---|---|---|
+| CRM-U17b-1 | The shared parts: `SaveMark`, `useAction` and `failureWords`. No screen uses them. ✅ Built 2026-12-02 on `crm-u17b1-mt-6b2c2bd8`, not merged | 1318 | STANDARD, Opus builder | Nothing to see |
+| CRM-U17b-2a | Access and Record names use the parts. The two "saved" toasts go | 4929 | STANDARD | The owner sees a preview first |
+| CRM-U17b-2b | PipelineSettings: the order of stages and lost reasons, the Hidden boxes, Column order "Custom", and the rename of a lost reason | 4930 | STANDARD | D200, after 2a |
+| CRM-U17b-2c | The selects of "When a lead converts", the Sync health boxes, and the field studio order and Restore | 4931 | STANDARD | D200, after 2a |
+| CRM-U17b-3 | Business rules: "Remove" offers Undo | 4932 | STANDARD | D200 |
 
 #### CRM-U17a
 
@@ -13100,19 +13113,32 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 1. **The shared parts.** Build `SaveMark` (`src/components/ui/SaveMark.tsx`) and `useAction` (`src/lib/useAction.ts`) to the contract of `DESIGN_SYSTEM.md` §12, plus the one helper that turns a failure into words (UXD-5 item 8). They are UXD-5 items 1, 2 and 8. The rest of UXD-5 stays in task #908.
    - `SaveMark` shows "Saving…" after 300 ms, then "Saved ✓", and fades. A failure sits in its place with Retry.
    - A reversible change registers its undo in `lib/undo.ts`. Ctrl+Z undoes it, and the SaveMark shows "Undo" while "Saved ✓" shows. This puts Undo where the eye is (§12 beat 3), and no toast rises for a change that is on the screen.
+   - The failure helper is `failureWords` in `src/lib/failureWords.ts`. It never gives a status code, "Gateway error", `String(err)` or a stack. It never gives the message of an error that the platform made, such as a `SyntaxError` from `JSON.parse` or a browser `DOMException`. Its constructor is native code, and an app error such as `CrmError` is not. It never gives database text, a file path, a token or a bare address. Its default is "That did not work. Try again."
+   - The five old helpers. `ruleError` (`lib/rules.ts`) folds into `failureWords` at U17b-3, and it keeps its `CrmError` rule. A `CrmError` shows its message through `failureWords`. Any other error shows the fallback. The message of `errorPart` (`lib/fieldStudio.ts`) folds in at U17b-2c, and its place logic stays. `errorMessage` (`integrations/lib/connections.ts`) stays, because it reads a stored sync code. `describeError` (`src/lib/layoutBoundary.ts`) stays, because it words a page crash. `src/lib/chatTurnFailure.ts` stays, because chat takes its words from a server code. U17b-1 changes none of them.
+   - One label for a failed act: "Try again". Each failure sentence ends with it (`DESIGN_SYSTEM.md` §10), and the CRM uses it. "Retry" in this section means that act.
+   - The failed SaveMark grows with its reason. The reason can have 300 characters, so the mark clamps it to four lines, about 88 px with the button. The `title` and the live region keep the full words. Each screen of slices 2a to 3 lets the row grow, and never fixes its height.
+   - Each undo entry must be idempotent. The SaveMark Undo can run an older entry in place, and a later Ctrl+Z can run it again (`stepBackTo` in `lib/undo.ts`).
+   - `useAction` holds the 300 ms rule. `Button loading` still shows at once, because each caller of `Button` depends on it.
 2. **The CRM settings use them.** Each control that saves on change shows a SaveMark beside it. These are Access, the order of stages and lost reasons, the Hidden boxes, Column order "Custom", the selects of "When a lead converts", the Sync health boxes, the field studio order and Restore, and the rename of a lost reason.
    - A reversible change offers Undo.
    - A failure shows in the SaveMark and keeps the input.
    - The page banner shows only when a page fails to load.
    - The toasts "Access saved" and "Record names saved" go, because the SaveMark shows the result.
+   - Each CRM settings surface calls `useUndoScope("crm:settings")`. No CRM file calls it today, so a stack from Projects or Email stays alive in `/crm`. Slices 2a to 3 repair that.
+   - **Built, U17b-2a (2026-12-02).** The Access select and the Record names Save button each have a `SaveMark`. The write path is unchanged: `saveAccess` and `saveRecordNames`, with one `put` function that the Undo and the redo also call (`lib/saveUndo.ts`). Undo writes the stored value again, so it is safe to run twice. Undo has no conflict check: it overwrites a change that another admin made in between, as in Projects. A failed save shows its reason and keeps the typed names. The Access select shows the stored rule again, because that write is not optimistic. Try again repeats the write. `app/crm/page.tsx` calls `useUndoScope(crmUndoScope(view.tab))` once: the scope is `crm:settings` on the settings tab and `crm` on every other tab (`lib/undoScope.ts`). Leaving the settings tab clears the settings entries, because `UndoProvider` has no unmount effect. A failed Ctrl+Z undo shows a toast from the root, because `useUndo().error` has no other reader. The two saved toasts and their failure toasts are gone. Fence: `crmU17b2a.test.ts`.
 3. **Business rules.** "Remove" deletes a rule at once with no way back (`BusinessRules.tsx:129`). It offers Undo, which writes the rule again.
 
 Left out on purpose. The stage edit Modal and the field dialog stay. The pipeline editor on the board (brainstorm point 3) and the form designer (point 4) replace them later. The two steps of the Field map stay for CRM-U13c.
 
 **Done when (U17b).**
 1. Unit tests for each beat of `useAction`: the 300 ms pending, Saved, Undo through `lib/undo.ts`, the rollback, Retry, the kept input, and one submit for each intent (M3).
-2. Each control of item 2 shows "Saved ✓" after a save and its reason after a failure. Ctrl+Z undoes the last reversible change.
+2. Each control of item 2 shows "Saved ✓" after a save and its reason after a failure. Undo works through the SaveMark Undo button, and through Ctrl+Z when focus is not in a form control.
 3. The `visual-review` captures of the SaveMark in its three states, in the four contexts.
+4. These commands pass in `workbench/control_plane`:
+   - `npx tsc --noEmit -p tsconfig.json`
+   - `npx vitest run src/lib/useAction.test.ts src/components/ui/SaveMark.test.ts src/lib/failureWords.test.ts src/lib/undo.test.ts src/lib/uiGates.test.ts src/lib/theme/conformance.test.ts src/lib/theme/motion.test.ts`
+
+Why done-when 2 names a form control. `isTypingTarget` (`src/lib/keyboard.ts`) is true for each input and select, a checkbox too. After a click on a Hidden box or a select, the focus stays there, and `UndoProvider` ignores Ctrl+Z. We keep `isTypingTarget` as it is. It is a shared seam with 8 calls in 6 files.
 
 Fences (R7): the tests that hold each changed string and each beat. In build mode the slice adds no new fence file (`engineering_practice.md` §7a).
 
@@ -13191,9 +13217,9 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
 | **CRM-UI-4** Related lists ✅ built 2026-12-01 on `crm-ui4-mt-b17cb141`, not merged | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
 | **CRM-UI-5** Timeline and related filters ✅ built 2026-12-02 on `crm-ui5-mt-56431465`, not merged | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4). Built: the task state filter (§21.3a) | `crmUI5.test.ts` |
-| **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
-| **CRM-X8b** Shape the board | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
-| **CRM-X10** Phone | 4603 (phone part X10a built 2026-12-02, not merged, §21.7) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
+| **CRM-U17b** One save mark (U17b-1 ✅ built 2026-12-02 on `crm-u17b1-mt-6b2c2bd8`, not merged) | 1318 | STANDARD | §20.21 states it | §20.21 |
+| **CRM-X8b** Shape the board (built, §21.6) | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
+| **CRM-X10** Phone | 4603 (X10a merged, §21.7. X10b built 2026-12-02, not merged, §21.8) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
 no gateway code. Then build UI-3 and X9.
@@ -13355,6 +13381,47 @@ search result only. Each was read on 2026-11-30.
 Zoho and Odoo. The record page of Odoo. A second read of Z1 failed, so the Z1
 claims rest on one read.
 
+### 21.6 CRM-X8b: a board that a member can shape (task 4602)
+
+**Status.** ✅ Built 2026-12-01 on `crm-x8b-mt-003fe88f`, not merged. The owner
+approves the look before the merge. The slice is frontend only. It has no
+migration, no gateway change and no flag.
+
+**The interaction.** A member changes the board from "Board options" or from a
+lane head. The board changes at once, and it keeps the change after a reload.
+
+**What was built before this slice.** "Sort cards", "Empty stages", the rule for
+a hidden stage, and "Show more" on both boards.
+
+- **Card fields.** "Board options" opens the "Card fields" dialog, on the Deals
+  board and on the Leads board. The standard fields are the card of before. A
+  deal can add the closing date and the next step note. A lead can add the email
+  and the phone. A card can add 4 custom fields at most. The name always shows.
+  An overdue activity and "needs reason" always show.
+  After review: the dialog returns focus to "Board options", a returned retired field cannot lift a card above 4, and the merged lane hides nothing on an empty board.
+- **A folded lane.** Each lane head has a fold button, on both boards. A folded
+  lane shows its name and its deal count, and no money. It still takes a drop.
+- **Won and lost in one lane.** A choice in "Board options", off by default, on
+  the Deals board only. One lane at the end holds a row for each won stage, then
+  for each lost stage. A row shows the count and the figures that the gateway
+  gave for that stage. The lane adds the counts, and it adds no money. A row
+  takes a drop, and "Show deals" opens its cards and its "Show more".
+- **A move to won or lost.** When cards can move, each won stage and each lost
+  stage keeps its row, with or without a deal. A hidden stage keeps its old
+  rule. An "On hold" stage stays a lane.
+- **Where the choice lives.** The browser keeps it, under the key
+  `metorite:crm:board-shape:<entity>:<email>|<organizationId>`. This is the seam
+  of `emptyStages.ts`, `nextActivity.ts` and `boardRail.ts`. So the choice does
+  not follow the member to a second browser. A saved view does not hold it.
+- **Drag.** The drag logic did not change, so rule 5 of §21.4 does not apply.
+  The three drop handlers moved into one function with the same body. A folded
+  lane and each row of the closed lane use it. CRM-U3 still owns the move to
+  `boardDrop.ts`.
+
+**Open.** The choice of lane sum of CRM-X8 is not built.
+
+**Fence.** `app/crm/components/crmX8b.test.ts`.
+
 ### 21.7 CRM-X10a built note (2026-12-02, task 4603)
 
 **Built, not merged.** The phone part of CRM-X10. The lane picker and the stage
@@ -13373,3 +13440,64 @@ move from the lane card wait for CRM-X8b (PR 3374), which changes the board.
 - No gateway change and no migration.
 
 Fence: `src/app/crm/components/crmX10.test.ts`.
+
+### 21.8 CRM-X10b built note (2026-12-02, task 4603)
+
+**Built, not merged.** The board part of CRM-X10. It is frontend only. It has
+no gateway change, no migration and no flag.
+
+**The interaction.** On a phone, a member picks a lane from a list, and the
+board shows that lane alone. The member opens "Move to…" on a card, picks a
+stage, and the card moves at once.
+
+- **Phone width** is `isMobile` of `ViewModeProvider` (under 768 px). The board
+  draws the picker and one lane only then. The tablet and the desktop board
+  draw as before, and a capture at 1440 px shows the same lanes.
+- **The lane picker** is the shared `SelectButton`, as in the Projects filter
+  row. It lists each lane with its name and its count. With "Won and lost in
+  one lane" on, the last choice is that lane, with the sum of its counts.
+- **The pick** lives in the state of the board. No browser store holds it. A
+  lane that leaves the board (a filter, a hidden empty stage) gives the first
+  lane.
+- **A lane on a phone** fills the width (`fullWidth` of `BoardColumn`). It does
+  not fold, and it has no fold button.
+- **"Move to…"** is a `SelectButton` at the foot of each card. It lists every
+  stage on the board except the current one and a hidden one. A won stage and a
+  lost stage are in the list, with their type.
+- **Same path as a drop.** A pick calls `onMove`, as a drop does. So the page
+  runs `moveCard`: the lost-reason dialog and the required-field gate still
+  run. A cancelled dialog moves nothing. A refusal by the gateway puts the card
+  back and shows the error of the board, as a refused drop does.
+- **Mirror mode and a record that Zoho owns** show no "Move to…". The rule is
+  the one that sets `draggable` on the card.
+- A tap on the list does not open the record.
+- The rules are in `app/crm/lib/phoneLane.ts`.
+
+**Open.** A stage that the board hides while it is empty is not in the list.
+The desktop drop has the same limit. Nobody tested touch drag.
+
+Fence: `src/app/crm/components/crmX10.test.ts`.
+
+### 21.9 Task 4909 built note (2026-12-02): Tab reaches the Board options
+
+**Built, not merged.** Frontend only. No gateway change and no migration.
+
+The fault: the Board options panel portals to the end of the page. So Tab
+went from the "Board options" button to "Export", and a keyboard member could
+not reach a toggle in the panel.
+
+- `AnchoredPanel` has a new prop, `containFocus`. It is off by default.
+- With the prop on, the panel takes the focus when it opens. The focus goes
+  to the first control, or to the panel when it has no control.
+- Tab and Shift+Tab move through the controls of the panel and wrap at
+  each end. The focus does not leave the panel while it is open.
+- Escape closes the panel, and the focus goes back to the button.
+- A click outside closes the panel, and the focus stays where the click
+  put it.
+- "Card fields" closes the panel and opens its dialog. The dialog keeps
+  the focus.
+- `src/lib/panelFocus.ts` holds the rules.
+- Only the CRM's Board options sets the prop. The other callers of the
+  panel move the focus themselves, so their behaviour does not change.
+
+Fences: `src/lib/panelFocus.test.ts` and `src/components/ui/AnchoredPanel.test.ts`.

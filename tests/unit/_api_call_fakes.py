@@ -260,6 +260,7 @@ class Rows:
 
     rows: dict[tuple[str, str], tuple[str, SourceCredential, str]] = field(default_factory=dict)
     reads: list[tuple[str, str]] = field(default_factory=list)
+    many: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
 
     def put(self, org: str, cred: SourceCredential, *, provider: str = "api:zoho_books",
             status: str = "connected") -> None:
@@ -284,6 +285,18 @@ class Rows:
             connected_by=ADMIN, last_sync_at=None, last_error=None,
             created_at=None, updated_at=None,
         )
+
+    async def get_many(self, db: Any, org: str, providers: list[str], owning_app: str) -> Any:
+        """``store.get_many``: one read, the rows that exist, by provider."""
+        self.many.append((org, tuple(providers)))
+        kept = len(self.reads)
+        out = {}
+        for provider in providers:
+            row = await self.get(db, org, provider, owning_app)
+            if row is not None:
+                out[provider] = row
+        del self.reads[kept:]  # one batched read is not one read for each name
+        return out
 
     async def fresh(self, org: str, *, provider: str, accept: Any = None, **kw: Any) -> Any:
         found = self.rows.get((org, provider))
@@ -311,6 +324,7 @@ def use_rows(monkeypatch: Any, rows: Rows) -> Rows:
 
     monkeypatch.setattr(routes, "tenant_session", rows.session)
     monkeypatch.setattr(store, "get", rows.get)
+    monkeypatch.setattr(store, "get_many", rows.get_many)
     monkeypatch.setattr(shared_token, "fresh_credential", rows.fresh)
     return rows
 
@@ -479,6 +493,7 @@ class OrgTemplates:
     rows: dict[tuple[str, str], Any] = field(default_factory=dict)
     reads: list[tuple[str, str]] = field(default_factory=list)
     deleted: list[tuple[str, str]] = field(default_factory=list)
+    many: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
 
     def put(self, org: str, template_id: str, body: Any, *, host: str = ORG_HOST_BARE,
             version: int = 1, ops_hash: str | None = None, body_hash: str | None = None) -> None:
@@ -497,6 +512,10 @@ class OrgTemplates:
     async def read(self, db: Any, org: str, template_id: str) -> Any:
         self.reads.append((org, template_id))
         return self.rows.get((org, template_id))
+
+    async def read_many(self, db: Any, org: str, ids: list[str]) -> dict[str, Any]:
+        self.many.append((org, tuple(ids)))
+        return {t: self.rows[(org, t)] for t in ids if (org, t) in self.rows}
 
     async def read_ids(self, db: Any, org: str) -> list[str]:
         self.reads.append((org, "*"))
@@ -529,6 +548,7 @@ def use_org_templates(monkeypatch: Any, templates: OrgTemplates) -> OrgTemplates
 
     monkeypatch.setattr(aot, "_read", templates.read)
     monkeypatch.setattr(aot, "_read_ids", templates.read_ids)
+    monkeypatch.setattr(aot, "_read_many", templates.read_many)
     for name in ("has_room", "save", "delete"):
         monkeypatch.setattr(aot, name, getattr(templates, name))
     return templates
@@ -583,6 +603,21 @@ def org_world(monkeypatch: Any, *, wire: Wire | None = None) -> OrgWorld:
 
 async def call_connect(who: Any, body: Any = None, *, content: bytes | None = None) -> httpx.Response:
     """One request to the connect route of an org template, as *who*."""
+    return await _post_api_connect(ORG_CONNECT, who, body, content=content)
+
+
+ORG_DRAFT = "/integrations/api/org/draft"
+
+
+async def call_draft(who: Any, body: Any = None, *, content: bytes | None = None) -> httpx.Response:
+    """One request to the draft route of an org template (API-8a S4a), as *who*."""
+    return await _post_api_connect(ORG_DRAFT, who, body, content=content)
+
+
+async def _post_api_connect(path: str, who: Any, body: Any = None, *,
+                            content: bytes | None = None) -> httpx.Response:
+    """One POST through the real router of ``integrations_api_connect``, as
+    *who*. The tenant comes from the user, never from the request."""
     from acb_auth import get_current_user
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
     from fastapi import FastAPI
@@ -602,8 +637,8 @@ async def call_connect(who: Any, body: Any = None, *, content: bytes | None = No
             transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
         ) as client:
             if content is not None:
-                return await client.post(ORG_CONNECT, content=content,
+                return await client.post(path, content=content,
                                          headers={"Content-Type": "application/json"})
-            return await client.post(ORG_CONNECT, json=body)
+            return await client.post(path, json=body)
     finally:
         release_tenant(scope)

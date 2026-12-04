@@ -1049,7 +1049,7 @@ class TestTheTenantBindIsLocal:
 
     ⚠️ It asserts on the setting and NOT on an unbound read of
     ``agent_connection``. After a LOCAL ``set_config`` the setting reads back
-    as ``''`` on that connection. Before migration 594 (task 4420) the policy's
+    as ``''`` on that connection. Before migration 597 (task 4420) the policy's
     ``::uuid`` cast then raised (22P02). Now it reads zero rows, which cannot
     tell "no tenant left" from "no row". An empty setting is the honest
     signal: no tenant is left behind.

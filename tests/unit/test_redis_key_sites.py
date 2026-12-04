@@ -7,7 +7,7 @@ org, and Redis has no row policy behind it to catch that.
 
 ``tests/unit/test_tenant_redis.py`` holds two file-level ratchets: a direct
 ``redis`` import, and a hand-written ``cc:`` literal. Neither sees a module
-that borrows a raw client from another module (``steer.py`` borrows
+that borrows a raw client from another module (``run_liveness.py`` borrows
 ``stream_relay._get_client``), nor a key with another root (``session_mem:``).
 This ratchet counts each SITE. The scanner is ``_redis_key_sites.py``, an
 AST taint pass. A site is a raw client that a module builds, a command on a
@@ -26,7 +26,8 @@ class and a reason:
 A NEW site fails with its file, its line and the wrapper to use. A site that
 went away fails until its entry shrinks, so the list never turns into a
 permission. Slice 1 moved ``gateway/room_stream.py`` and
-``acb_memory/session_cache.py``. Their entries are gone.
+``acb_memory/session_cache.py``. Slice 2a (task 4348) moved
+``orchestrator/steer.py``. Their entries are gone.
 
 The scanner does not see a function that takes a client as a plain parameter
 when no caller in the tree passes it a raw client: it does not know the
@@ -69,11 +70,9 @@ _RUN = (
     "(member emails) are keyed by a thread id"
 )
 _OWNER = (
-    "cc:run-owner and cc:recover are keyed by a thread id and sit beside "
+    "cc:runowner and cc:recover are keyed by a thread id and sit beside "
     "cc:active, so they move with stream_relay's keys"
 )
-_STEER = "cc:steer holds a member's typed steer, keyed by a thread id"
-_STOPPED = "cc:steer-stopped marks a member's Stop, keyed by a thread id"
 _INGEST = (
     "the ingestion:{zoho,gmail,dlq} streams hold webhook payloads of a "
     "tenant, and the consumer group 'cc-ingest' is shared. No code maps a "
@@ -87,11 +86,16 @@ ALLOWED: dict[str, Allow] = {
     # ── class a, slice 2: the run relay of the orchestrator ──────────────
     f"{_SR}::_get_client": Allow(
         "a", "2", {"connect:from_url": 1},
-        "the raw pool of every stream_relay, steer and run_liveness key "
-        "below. It goes when the last of them moves",
+        "the raw pool of every stream_relay and run_liveness key below. "
+        "It goes when the last of them moves",
     ),
-    f"{_SR}::push_event": Allow(
-        "a", "2", {"key:xadd": 1, "key:expire": 1, "key:set": 1}, _RUN),
+    f"{_SR}::push_event": Allow("a", "2", {"key:xadd": 1, "key:expire": 1}, _RUN),
+    f"{_SR}::_keep_run_alive": Allow(
+        "a", "2", {"key:set": 1, "key:expire": 1},
+        f"{_RUN}. Slice 2b-1 (task 4348) moved the cc:active refresh of "
+        "push_event and touch_active here, and added the refresh of the "
+        "holder cc:runowner, so the count did not move",
+    ),
     f"{_SR}::replay_events": Allow("a", "2", {"key:xread": 1}, _RUN),
     f"{_SR}::subscribe_events": Allow(
         "a", "2", {"key:get": 1, "key:xread": 2, "key:exists": 1}, _RUN),
@@ -105,7 +109,7 @@ ALLOWED: dict[str, Allow] = {
     f"{_SR}::stream_head_ms": Allow("a", "2", {"key:xrange": 1}, _RUN),
     f"{_SR}::stream_head": Allow("a", "2", {"key:xrange": 1}, _RUN),
     f"{_SR}::is_active": Allow("a", "2", {"key:get": 1}, _RUN),
-    f"{_SR}::touch_active": Allow("a", "2", {"key:set": 1, "key:expire": 1}, _RUN),
+    f"{_SR}::touch_active": Allow("a", "2", {"key:expire": 1}, _RUN),
     f"{_SR}::list_live_runs": Allow(
         "a", "2", {"key:get": 1},
         "reads cc:active of each run of the org's liveruns hash. The hash is "
@@ -173,22 +177,12 @@ ALLOWED: dict[str, Allow] = {
         {"key:smembers": 1, "key:exists": 1, "key:set": 1, "key:hgetall": 1,
          "key:get": 2, "key:delete": 1, "key:srem": 1},
         "the sweep of dead processes. Its process keys are b, and its reads "
-        "of cc:run-owner and cc:active (keyed by a thread id) move in slice 2",
+        "of cc:runowner and cc:active (keyed by a thread id) move in slice 2",
     ),
     "apps/services/orchestrator/orchestrator/pending_ask.py::_run_facts": Allow(
         "b", "", {"key:hget": 1},
         "reads this process's cc:instance-runs:<id>, a process-scoped hash",
     ),
-    # ── steer: class a, slice 2 (borrows stream_relay's raw client) ──────
-    f"{_ST}::mark_stopped": Allow("a", "2", {"key:set": 1}, _STOPPED),
-    f"{_ST}::was_stopped": Allow("a", "2", {"key:get": 1}, _STOPPED),
-    f"{_ST}::clear_stopped": Allow("a", "2", {"key:delete": 1}, _STOPPED),
-    f"{_ST}::persist_signal": Allow(
-        "a", "2", {"key:rpush": 1, "key:ltrim": 1, "key:expire": 1}, _STEER),
-    f"{_ST}::take_pending_steers": Allow(
-        "a", "2", {"key:rename": 1, "key:lrange": 1, "key:delete": 1}, _STEER),
-    f"{_ST}::has_pending_steers": Allow("a", "2", {"key:lrange": 1}, _STEER),
-    f"{_ST}::discard_signal": Allow("a", "2", {"key:lrange": 1, "key:lrem": 1}, _STEER),
     # ── ingestion: class a, but the move needs an org mapping first ──────
     f"{_IC}::_get_client": Allow("a", "decision", {"connect:from_url": 1}, _INGEST),
     f"{_IC}::_ensure_groups": Allow("a", "decision", {"key:xgroup_create": 1}, _INGEST),
@@ -243,11 +237,12 @@ ALLOWED: dict[str, Allow] = {
 }
 
 #: The baseline: the number of raw sites that the tree holds. Main held 131
-#: on 2026-11-29. Slice 1 moved 12, so 119 are left. Lower it when a site
+#: on 2026-11-29. Slice 1 moved 12, so 119 were left. Slice 2a (task 4348)
+#: moved the 12 sites of ``steer.py``, so 107 are left. Lower it when a site
 #: moves. Never raise it: a new raw site goes through the wrapper instead.
 #: ``test_the_baseline_only_goes_down`` fails when the tree and the list
 #: disagree with this figure.
-BASELINE_SITES = 119
+BASELINE_SITES = 107
 
 _WRAPPER_HINT = (
     "Reach Redis through acb_common.tenant_redis: get_tenant_redis(), then "
@@ -351,11 +346,13 @@ def test_each_entry_has_a_class_a_slice_and_a_reason() -> None:
 
 
 def test_the_moved_modules_have_no_raw_site(tree_sites) -> None:
-    """Slice 1 moved these two modules. A raw site in either is a regression."""
+    """Slice 1 moved the first three modules, and slice 2a (task 4348) moved
+    ``steer.py``. A raw site in any of them is a regression."""
     moved = (
         "apps/services/gateway/gateway/room_stream.py",
         "packages/acb_memory/acb_memory/session_cache.py",
         "apps/services/gateway/gateway/memory_preread.py",
+        _ST,
     )
     back = [f"{s.path}:{s.line} {s.method}" for s in tree_sites if s.path in moved]
     assert not back, back
@@ -365,11 +362,12 @@ def test_the_moved_modules_have_no_raw_site(tree_sites) -> None:
 def test_the_scan_sees_the_known_borrowers(tree_sites) -> None:
     """The scan must see a client that one module borrows from another.
 
-    If ``steer.py`` falls out of the scan, the taint across modules broke,
-    and the ratchet passes for the wrong reason.
+    If ``run_liveness.py`` falls out of the scan, the taint across modules
+    broke, and the ratchet passes for the wrong reason. ``steer.py`` was a
+    borrower until slice 2a moved it to the wrapper (task 4348).
     """
     paths = {s.path for s in tree_sites}
-    assert _ST in paths and _RL in paths
+    assert _RL in paths
     assert "apps/services/orchestrator/orchestrator/pending_ask.py" in paths
 
 

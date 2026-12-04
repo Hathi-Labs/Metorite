@@ -37,7 +37,13 @@ import { useAccess } from "@/components/AccessProvider";
 import { ShellJob } from "@/lib/shell/doJob";
 import { focusPageFilter } from "@/lib/shell/pageFilter";
 import { NEW_DEAL_MIRROR, NEW_LEAD_MIRROR, refusalOf } from "./lib/access";
+import { useUndoScope } from "@/components/UndoProvider";
+import { crmUndoScope, undoFailureWords } from "./lib/undoScope";
 import { CrmModeContext } from "./lib/modeContext";
+import FormsSection from "./components/forms/FormsSection";
+import { showFormsRow, useFormsGate } from "./lib/forms/formsFlag";
+import { formsDirty, setFormsDirty } from "./lib/forms/leaveGuard";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import {
   CRM_JOB_IDS,
   afterDialogsClose,
@@ -101,7 +107,9 @@ import {
   type RequireableField,
 } from "./lib/board";
 import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
-import { readShowEmpty, showEmptyStages, visibleLanes, writeShowEmpty } from "./lib/emptyStages";
+import { readShowEmpty, showEmptyStages, writeShowEmpty } from "./lib/emptyStages";
+import { shownLanes } from "./lib/boardShape";
+import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor } from "./lib/filters";
@@ -208,6 +216,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     [searchParams]
   );
 
+  // CRM-U17b-2a: the ONE undo scope of the CRM, and it follows the tab. A
+  // setting entry clears when the member leaves the settings tab (`lib/undoScope.ts`).
+  const undoApi = useUndoScope(crmUndoScope(view.tab));
+  // A Ctrl+Z whose undo failed has no mark to show it, so a toast does.
+  const undoFailed = undoFailureWords(undoApi.error);
+  useEffect(() => {
+    if (undoFailed) toast.show({ key: "crm-undo-failed", variant: "error", title: undoFailed });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `toast` is a new object each render
+  }, [undoFailed]);
+
   const store = useCrmStore();
   // The generic modules, for the rail (CRM-Q6b). Mirror: each mirrored module.
   // Native (CRM-U17a): each module that still holds records. The server
@@ -236,6 +254,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { pipelines, loading: pipelinesLoading } = usePipelines(true);
   // CRM-M3a: "New pipeline" for an admin of a Native CRM on the flag.
   const pipelineCreate = usePipelineCreate(ctx.isAdmin && ctx.mode === "native");
+  // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
+  const { gate: formsGate, flagOn: formsFlag } = useFormsGate(ctx.mode);
+  const formsRow = showFormsRow(ctx.mode, formsFlag);
+  const [formsReload, setFormsReload] = useState(0);
+  // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
+  const [leaveTab, setLeaveTab] = useState<CrmView["tab"] | null>(null);
   // CRM-M4a: the lead pipelines of a Native CRM, for the Lead statuses card
   // of CRM settings. No other tab reads them yet.
   const { pipelines: leadPipelines } = useLeadPipelines(
@@ -495,6 +519,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     else if (view.tab === "settings") void store.loadVocabulary();
     else if (view.tab === "reports") void store.loadReports(loadView);
     else if (view.tab === "module") setModuleReload((n) => n + 1);
+    else if (view.tab === "forms") setFormsReload((n) => n + 1);
     else if (listEntity) void store.loadList(listEntity, loadView);
   }
   // Task #124: the assistant wrote a lead, a deal or an activity. Drop the
@@ -621,10 +646,17 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ctx.mode,
     pickedEmpty && pickedEmpty.scope === memberScope ? pickedEmpty.show : savedEmpty
   );
+  // CRM-X8b: card fields, folded lanes and the won and lost lane.
+  const boardShape = useBoardShape(memberScope, view.tab === "leads" ? "leads" : "deals");
   // The one column order, for this mode (lib/board.ts `orderLanes`, D137).
   // The places come from the pipeline on screen, or from the default one when
   // the board sends no `pipeline_id`. CRM settings orders its list the same way.
-  const dealLanes = visibleLanes(orderLanes(store.lanes, ctx.mode, places), showEmpty);
+  const dealLanes = shownLanes(
+    orderLanes(store.lanes, ctx.mode, places),
+    showEmpty,
+    // A merged board where a card moves keeps each won and lost stage, to drop on.
+    boardShape.shape.mergeClosed && ctx.mode !== "mirror",
+  );
   const dealBoard = boardOn && view.tab === "deals";
   // CRM-UX-3: on the Deals board the rail starts folded at every width, and
   // the member's call is kept per member. Off the board `rail` rules as before.
@@ -796,6 +828,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ? `Settings · ${sectionLabel(settingsSection)}`
           : view.tab === "reports"
             ? "Forecast, funnel, win rate and who is carrying what"
+            : view.tab === "forms"
+            ? "Lead capture forms for your website"
             : view.tab === "module"
               ? moduleLabel(modules, view.module)
               : // A list view names itself. With the rail folded, the four
@@ -815,6 +849,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** A rail row, from the desktop column or the phone's drawer. */
   function chooseView(tab: CrmView["tab"]): void {
+    // CRM-FORMS-UI: an editor with edits that are not saved asks first.
+    if (view.tab === "forms" && tab !== view.tab && formsDirty()) return void setLeaveTab(tab);
     // A click on the view on screen adds no history entry (CRM-C1 review).
     const next = selectTab(view, tab);
     if (next !== view) go(next);
@@ -848,6 +884,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           labels={labels}
           overlays={overlays}
           states={coreStates}
+          forms={formsRow}
         />
       </nav>
     );
@@ -896,7 +933,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // In Mirror mode a record is made in Zoho. The verb stays, greyed out, and
   // says why (spec §3.3, CRM-U15).
   const actions =
-    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" ? (
+    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" ? (
       <Button
         variant="secondary"
         size="sm"
@@ -1002,6 +1039,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               labels={labels}
               overlays={overlays}
               states={coreStates}
+              forms={formsRow}
             />
           </nav>
         ) : null}
@@ -1059,6 +1097,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       }
                     : null
                 }
+                shape={boardOn ? boardShape : null}
+                cardDefs={filterDefs}
                 onColumns={
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
                 }
@@ -1177,6 +1217,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }}
               onMore={(id) => void store.loadLaneMore(id)}
               moreLane={store.moreLane}
+              shape={boardShape}
+              fieldDefs={filterDefs}
               failed={store.error !== null}
             />
           ) : view.tab === "module" && view.module ? (
@@ -1201,6 +1243,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             />
           ) : view.tab === "reports" ? (
             <Reports reports={store.reports} loading={store.loading} />
+          ) : view.tab === "forms" ? (
+            // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
+            <FormsSection
+              gate={formsGate}
+              view={view}
+              reloadToken={formsReload}
+              onNavigate={(next, replace) => (replace ? replaceView(viewHref(next)) : go(next))}
+            />
           ) : view.tab === "settings" && settingsSection === "change-history" ? (
             // WS-CRM CRM-M1: an admin section of its own. `shownSection` sends
             // a member to the default, so only an admin reaches this card.
@@ -1477,6 +1527,22 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           }}
         />
       )}
+      {/* CRM-FORMS-UI: a rail click while the form editor holds edits that are not saved. */}
+      <ConfirmDialog
+        open={leaveTab !== null}
+        title="Leave without saving?"
+        body="You have changes that are not saved. If you leave now, you lose them."
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        icon="LogOut"
+        onConfirm={() => {
+          const to = leaveTab;
+          setLeaveTab(null);
+          setFormsDirty(false);
+          if (to) chooseView(to);
+        }}
+        onCancel={() => setLeaveTab(null)}
+      />
     </div>
     </CrmModeContext.Provider>
   );

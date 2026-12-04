@@ -584,6 +584,9 @@ async def settle_active_run(
     ``foreign`` refuses the edit at once, with a 409 that names nobody. So no
     cancel is sent, no wait runs, and no log line says that a run stopped.
     ``cancel_run`` also gets the org, and refuses such a run too.
+
+    *organization_id* is the session's org. The Stop mark of the run is
+    keyed by it (``stream_relay.cancel_run``, task 4348).
     """
     try:
         from orchestrator.run_liveness import (  # noqa: PLC0415

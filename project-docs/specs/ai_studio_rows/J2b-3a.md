@@ -10,6 +10,8 @@ Gate: AGENT-SAFE. Dark behind `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`
 
 **Card summary (owner decision cc2152c7, 2026-11-29).** The approve card and the reject card show the manifest summary. It is the summary of the publish, save and delete cards (`_package_rows`): the outline, the parts, the structure, the size and the hash. Each move reads it at the move, from the row of `GET /studio/approvals` for the version of the POST. It never comes from the model or from an earlier list.
 
+**Approve rows (J2b-3c, task 4290).** The approve card also shows what the app can do. It lists each action with its class, and each connection with its account and every scope. It adds the roles, the runtime, the consent terms and the skill instructions. The reject card keeps only the bounded summary. Task 4926 (slice B) owns the web approvals screen and the same facts on that screen.
+
 A row whose hash is not the hash of its manifest shows no card (`_APV_SHAPE`). The outline drops each character that no person sees (`_visible`), as the list does. The reject card keeps its title and its note. Each row of the summary has a cap, so the card fits for any manifest. So a reject never gets a refusal for room.
 
 ## Done when

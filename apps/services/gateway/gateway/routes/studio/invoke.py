@@ -293,8 +293,18 @@ The render is in no executor set, so a workflow write never reaches it.
   ``objects_store.ANY_READER``. A hidden title field gives the record id as
   the title. Session B answers 409 ``app_changed`` when a publish came
   between the two sessions. The serve route adds the other half: a viewer
-  reads a file only at the live version, and only a file no older than its
-  publish (``routes/studio/files.py``).
+  reads a file only at the live version, and only a file whose row holds that
+  version (``app_version``, D13c-3, ``routes/studio/files.py``). A row with
+  no version is closed to each viewer.
+* D13c-2 (``ai_studio_rows/D13c-2.md``): the PDF prints the lines of the
+  first lines field in one table. Session A reads them after the parent, as
+  ``objects_store.ANY_READER``, through ``objects_store.read_lines`` with a
+  limit of 501 (:func:`_render_lines`). 501 lines are 413
+  ``render_too_large``, and a line object with ``access`` is 422
+  ``lines_restricted``, each before any child process. Session B reads the
+  lines again after the locks, with a budget of 1 s, before the SAVEPOINT
+  (:func:`_lines_unchanged`). A different stamp is 409 ``record_changed``.
+  The audit row holds ``line_rows`` and ``line_columns`` only.
 
 Fences: ``test_studio_document_render.py``, ``test_studio_document_render_r8.py``
 and ``test_studio_document_render_logs.py``.
@@ -399,10 +409,10 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -852,6 +862,11 @@ NO_LIVE_VERSION_TEXT = (
 NO_LIVE_OBJECT_TEXT = (
     "The published version of this app does not hold this object, so publish the app again, "
     "then make the PDF again.")
+#: D13c-2. The code of a line object with ``access`` rules (owner choice Q1).
+LINES_RESTRICTED = record_document.LINES_RESTRICTED
+#: D13c-2 (hazard c3). Session B reads the lines again under the exclusive
+#: org lock, so that read gets at most this many seconds. A timeout is 503.
+LINES_RECHECK_BUDGET_S = 1.0
 
 #: C13. The codes and the sentences of a refused list of lines.
 TOO_MANY_LINES = "too_many_lines"
@@ -978,6 +993,10 @@ class _Outcome:
     #: D13c-3. The count of the older file rows of the same field that a
     #: render deleted. Set only after the file and the field are written.
     replaced: int | None = None
+    #: D13c-2. The count of the rows and the columns of the lines table of a
+    #: render, for the audit row. ``lines`` stays the C13 count of a save.
+    line_rows: int | None = None
+    line_columns: int | None = None
     #: D13c. The answer of a render that wrote: ``{file, record}``.
     rendered: dict[str, Any] | None = None
     #: F10b-2a. The ``set`` of the declared action, from the manifest of the
@@ -1252,38 +1271,90 @@ RELATION_NAMES_BUDGET_S = studio_query.TIMEOUT_MS / 1000
 
 @dataclasses.dataclass
 class _CorePending:
-    """REL-R4a. The CRM cells of one page, as ``(CRM kind, id)`` pairs in the
-    order of the page, and the deadline of the names budget of the page."""
+    """REL-R4a. The core cells of one page, as ``(ref kind, id)`` pairs in the
+    order of the page, and the deadline of the names budget of the page. A ref
+    kind is a kind of :data:`CORE_NAME_SOURCES`, such as ``company``,
+    ``task`` (REL-R4c-1) or ``project`` (REL-R4c-2)."""
 
     cells: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     deadline: float = 0.0
+
+
+#: REL-R4a, REL-R4c-1 and REL-R4c-2. Each core target that the door names,
+#: mapped to the door key of its source (:func:`_core_source`) and to its ref
+#: kind there. The CRM kinds go to ``crm``, a task to ``tasks``, a person to
+#: ``people`` and a project to ``projects``. ``test_studio_core_names.py``
+#: holds each ref kind equal to the kinds of its source.
+CORE_NAME_SOURCES: Mapping[str, tuple[str, str]] = MappingProxyType({
+    **{t: ("crm", t.partition(".")[2]) for t in CORE_CRM_TARGETS},
+    "task": ("tasks", "task"),
+    "person": ("people", "person"),
+    "project": ("projects", "project"),
+})
+
+
+def _sources_of_kinds(targets: Mapping[str, tuple[str, str]]) -> Mapping[str, str]:
+    """REL-R4c-2. The door key of each ref kind of *targets*. Two targets with
+    one ref kind raise ``ValueError``, so no target overwrites another one."""
+    out: dict[str, str] = {}
+    for target, (key, kind) in targets.items():
+        if kind in out:
+            raise ValueError(f"The core target {target!r} takes the ref kind {kind!r} again.")
+        out[kind] = key
+    return MappingProxyType(out)
+
+
+#: REL-R4c-1. The door key of each ref kind of :data:`CORE_NAME_SOURCES`. The
+#: import fails when two targets share one ref kind (REL-R4c-2).
+_CORE_SOURCE_OF_KIND: Mapping[str, str] = _sources_of_kinds(CORE_NAME_SOURCES)
+
+
+def _core_source(key: str) -> Any:
+    """REL-R4c-2. The source of the door key *key*. ``projects`` is
+    ``retrieval.sources.PROJECTS_OPEN``, which ``REGISTRY`` does not hold (see
+    there). Each other key is ``REGISTRY[key]``. The door reads it at call
+    time, so a test that replaces a source sees its own."""
+    from gateway.retrieval import sources
+
+    if key == "projects":
+        return sources.PROJECTS_OPEN
+    return sources.REGISTRY[key]
+
+
+#: REL-R4c-1. The mark of a core target in a pair of :func:`_relation_ids`. No
+#: object name holds a colon (``NAME_PATTERN``). So a declared object named
+#: ``task`` (pair target ``task``) and the core ``task`` (pair target
+#: ``core:task``) never share a target.
+_CORE_MARK = "core:"
 
 
 def _relation_ids(fields: Any, records: Any, *, core: bool = False,
                   objects: Any = ()) -> list[tuple[str, str]] | None:
     """REL-R1. The cells of *records* that name a record, as ``(target, id)``
     pairs. The target is the object name of a relation field whose ``to`` is a
-    bare name of the same app. REL-R4a: with *core*, it is also the CRM target
-    (``crm.<kind>``, an alias resolved) of a relation to a CRM record. The order
-    is stable: record by record, then field by field. A pair is there once.
-    None when no field is one. A lines relation holds no value.
+    bare name of the same app. REL-R4a: with *core*, it is also ``core:`` and
+    the core target (an alias resolved) of a relation to a core record that
+    :data:`CORE_NAME_SOURCES` names. The order is stable: record by record,
+    then field by field. A pair is there once. None when no field is one. A
+    lines relation holds no value.
 
     With *core* off (the flag is off), each bare ``to`` gets its pairs, as
     before REL-R4a. A bare name that is no declared object gets None later,
     because the door reads no object of that name.
 
     With *core* on, *objects* (the declared objects of the app) decides a bare
-    name. A bare ``task``, ``project`` or ``person`` that it does not hold is
-    a core target (``studio_fields.core_kind_of``), and REL-R4c names it. So
-    it gets no pair, and its ids are no key of ``names``. A dotted target
-    outside the CRM targets gets no pair with the flag on or off."""
+    name. A bare ``task``, ``person`` or ``project`` that it does not hold is
+    a core target (``studio_fields.core_kind_of``), and its pair is
+    ``core:task``, ``core:person`` or ``core:project`` (REL-R4c-1 and
+    REL-R4c-2). A dotted target outside the CRM targets gets no pair with the
+    flag on or off."""
     targets: list[tuple[Any, str]] = []
     for f in fields:
         if f.type != "relation" or f.lines is not None or not isinstance(f.to, str):
             continue
         kind = core_kind_of(f.to, objects) if core else None
-        if kind in CORE_CRM_TARGETS:
-            targets.append((f, str(kind)))
+        if kind in CORE_NAME_SOURCES:
+            targets.append((f, _CORE_MARK + str(kind)))
         elif kind is None and "." not in f.to:
             targets.append((f, str(f.to)))
     if not targets:
@@ -1327,10 +1398,13 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     rest answer None.
 
     REL-R4a: with *core* (the flag holds the org), the ids of a relation to a
-    CRM record count under the same cap, and each answers None here. The kept
-    ones go into *core* with the deadline of the page. The door reads their
-    names after its session closes (:func:`_core_names`), so this function
-    runs no CRM read. For a viewer, ``to`` comes from the installed fields."""
+    core record count under the same cap, and each answers None here. The kept
+    ones go into *core* as ``(ref kind, id)``, with the deadline of the page.
+    The ref kind comes from the core target (:data:`CORE_NAME_SOURCES`),
+    never from the text of ``to``: a bare ``task`` has no dot to split. The
+    door reads their names after its session closes (:func:`_core_names`), so
+    this function runs no read of another app. For a viewer, ``to`` comes
+    from the installed fields."""
     installed = isinstance(package, _viewer.InstalledApp)
     fields = package.project(obj).fields if installed else obj.fields
     cells = _relation_ids(fields, records, core=core is not None,
@@ -1348,9 +1422,9 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     if core is not None:
         core.deadline = deadline
     for target_name, ids in wanted.items():
-        if target_name in CORE_CRM_TARGETS:
+        if target_name.startswith(_CORE_MARK):
             if core is not None:  # REL-R4a: read after the door session closes
-                kind = target_name.partition(".")[2]
+                _, kind = CORE_NAME_SOURCES[target_name.removeprefix(_CORE_MARK)]
                 core.cells.extend((kind, rid) for rid in ids)
             continue
         if not (_installed_object(package, target_name)
@@ -1396,29 +1470,42 @@ async def _target_titles(db: Any, package: _App, target_name: str, ids: list[str
 
 
 async def _core_names(user: UserContext, out: _Outcome) -> None:
-    """REL-R4a. Fill ``out.names`` with the CRM titles of the cells that the read
-    of a get or a list left in ``out.core_pending``.
+    """REL-R4a. Fill ``out.names`` with the core titles of the cells that the
+    read of a get or a list left in ``out.core_pending``.
 
     The door calls it after its session closes, so the door never holds two
-    pool connections. It asks the open reader of the CRM
-    (``retrieval.sources.REGISTRY["crm"].open_refs``), as *user*: the caller, a
-    viewer of an install too, and never the author of the app. That reader
-    checks ``feature:crm``, the kill switch, the access rule and the scope of
-    an outside agent, and it gives no hit for a record that *user* may not
-    open. So each such id keeps None, the same None as a missing id, an id of
-    another org and an id that is no UUID. A sandbox caller runs no read.
+    pool connections. It asks the open reader of the owning app
+    (``open_refs`` of :func:`_core_source`), as *user*: the caller, a viewer
+    of an install too, and never the author of the app.
+    :data:`CORE_NAME_SOURCES` gives the key of each ref kind. A CRM kind goes
+    to ``crm``, a task to ``tasks`` and a person to ``people`` (REL-R4c-1). A
+    project goes to ``projects``, the reader ``sources.PROJECTS_OPEN`` that
+    ``REGISTRY`` does not hold (REL-R4c-2).
+
+    Each reader checks its own gates: the feature, a switch, an access rule
+    and the scope of an outside agent (``Source.reaches``). It gives no hit for
+    a record that *user* may not open. The task reader keeps the visibility of
+    Projects (``task_visibility_clause``), and the person reader keeps active
+    people only. The project reader keeps ``Visibility.project_clause``, the
+    rule of ``load_visible_project``. So each such id keeps None, the same
+    None as a missing id, an id of another org and an id that is no UUID. A
+    sandbox caller runs no read.
 
     **The chunks.** The CRM reader gives at most :data:`CORE_NAMES_CHUNK` rows
     of each kind in one call (``records.open_records`` reads one page of each
     kind). So the door asks in chunks, each with at most that many refs of
-    each kind, one call after the other. Each call opens and closes its own
-    session, so the door holds at most one pool connection at a time.
+    each kind. The task and the project readers take at most
+    ``search.MAX_OPEN`` (150) ids in one call, and the person reader has no
+    cap. Inside a chunk the door calls
+    one source after the other, never two at once. Each call opens and closes
+    its own session, so the door holds at most one pool connection at a time.
 
     The calls share the budget of the page (``RELATION_NAMES_BUDGET_S``). A
     timeout stops the calls that are left, and their ids keep None. An
     ``HTTPException`` and a database error keep None for the ids of that one
-    chunk, and the next chunk still runs. The page still answers. A cancel
-    and a ``ProgrammingError`` are not swallowed."""
+    source in that one chunk. The other sources and the next chunk still run.
+    The page still answers. A cancel and a ``ProgrammingError`` are not
+    swallowed."""
     pending, names = out.core_pending, out.names
     out.core_pending = None
     if pending is None or names is None or not pending.cells or user.sandbox is not None:
@@ -1430,33 +1517,60 @@ async def _core_names(user: UserContext, out: _Outcome) -> None:
         except (ValueError, TypeError, AttributeError):
             continue  # no UUID: None, and no statement
         asked.setdefault(ref, []).append(rid)
-    from gateway.retrieval.sources import REGISTRY
-
     for chunk in _core_chunks(list(asked)):
-        left = pending.deadline - time.monotonic()
-        if left <= 0:
-            return
-        try:
-            hits = await asyncio.wait_for(REGISTRY["crm"].open_refs(user, chunk), timeout=left)
-        except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
-            _stop_if_cancelled(exc)
-            if isinstance(exc, ProgrammingError):
-                raise  # a fault of the statement itself, never a reason for None
-            _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
-                         timeout=isinstance(exc, TimeoutError), refs=len(chunk))
-            if isinstance(exc, TimeoutError):
+        for key, refs in _core_by_source(chunk).items():
+            left = pending.deadline - time.monotonic()
+            if left <= 0:
+                return
+            hits = await _core_read(_core_source(key), user, refs, left, key=key)
+            if hits is None:
                 return  # the budget is spent
-            continue
-        for hit in hits:
-            for rid in asked.get(f"{hit.kind}:{hit.id}", ()):
-                if names.get(rid) is None:
-                    names[rid] = hit.title
+            mine = set(refs)
+            for hit in hits:
+                ref = f"{hit.kind}:{hit.id}"
+                for rid in asked.get(ref, ()) if ref in mine else ():
+                    if names.get(rid) is None:
+                        names[rid] = hit.title
 
 
-#: REL-R4a. The most refs of one CRM kind in one call of the CRM reader. It is
-#: the page cap of the CRM lists (``routes/crm/core.MAX_PAGE_SIZE``), because
+def _core_by_source(chunk: list[str]) -> dict[str, list[str]]:
+    """REL-R4c-1. The refs of *chunk* by the key of their source
+    (:data:`_CORE_SOURCE_OF_KIND`), in the order of the chunk. A ref of a kind
+    that no source opens is left out."""
+    by_source: dict[str, list[str]] = {}
+    for ref in chunk:
+        key = _CORE_SOURCE_OF_KIND.get(ref.partition(":")[0])
+        if key is not None:
+            by_source.setdefault(key, []).append(ref)
+    return by_source
+
+
+async def _core_read(source: Any, user: UserContext, refs: list[str],
+                     left: float, *, key: str) -> list[Any] | None:
+    """REL-R4c-1. The hits of one source for *refs*, as *user*, within *left*
+    seconds. A refusal and a database error give no hit, so only the ids of
+    this source in this chunk keep None. A timeout gives None: the budget is
+    spent. A cancel and a ``ProgrammingError`` are not swallowed. *key* is the
+    door key of the source, for the log line: the project reader has the
+    ``Source.key`` ``tasks`` (REL-R4c-2)."""
+    try:
+        return list(await asyncio.wait_for(source.open_refs(user, refs), timeout=left))
+    except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself, never a reason for None
+        _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
+                     source=key, timeout=isinstance(exc, TimeoutError),
+                     refs=len(refs))
+        return None if isinstance(exc, TimeoutError) else []
+
+
+#: REL-R4a. The most refs of one kind in one call of a core reader. It is the
+#: page cap of the CRM lists (``routes/crm/core.MAX_PAGE_SIZE``), because
 #: ``records.open_records`` reads one page of each kind.
-#: ``test_studio_core_names.py`` holds the two equal.
+#: ``test_studio_core_names.py`` holds the two equal. REL-R4c-1 and REL-R4c-2:
+#: it is also below the cap of the task and the project readers
+#: (``projects/search.MAX_OPEN``, 150), and a test holds that too.
 CORE_NAMES_CHUNK = 100
 
 
@@ -3219,8 +3333,9 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         out.too_large = True
         return
     wants = mode in ("direct", "spend", "preview")
-    # REL-R4a: the read of a get or a list collects the CRM ids while the flag
-    # holds the org. Their names are read after the session below closes.
+    # REL-R4a: the read of a get or a list collects the core ids (the CRM, a
+    # task, a person and a project) while the flag holds the org. Their names
+    # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none.
@@ -3271,12 +3386,12 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                 await _READS[str(ref.op)](db, package, ref, raw, out, _row_viewer(member))
         # B2b-2b: a door op comes here. REL-R4a: a get or a list comes here
         # too. The session of the second check is closed, so the door holds no
-        # connection while the app runs or while the CRM reads the names.
+        # connection while the app runs or while the core readers read the names.
         await _after_session(request, user, door, raw, out)
 
 
 def _collects_core_names(mode: str, org: str) -> bool:
-    """REL-R4a. True when a call of *mode* collects the CRM ids of its page:
+    """REL-R4a. True when a call of *mode* collects the core ids of its page:
     a read, while ``STUDIO_CORE_NAMES_ORGS`` holds the org."""
     return mode == "read" and flags.core_names_allowed(org)
 
@@ -3284,8 +3399,8 @@ def _collects_core_names(mode: str, org: str) -> bool:
 async def _after_session(request: Request, user: UserContext, door: DoorOp | None,
                          raw: bytes, out: _Outcome) -> None:
     """What the door runs after the session of the second check closes, so it
-    holds no pool connection meanwhile: the door op of B2b-2b, or the CRM names
-    of a get or a list (REL-R4a, :func:`_core_names`)."""
+    holds no pool connection meanwhile: the door op of B2b-2b, or the core
+    names of a get or a list (REL-R4a, :func:`_core_names`)."""
     if door is not None:
         await _run_door_op(request, door, raw, out)
     elif out.core_pending is not None:
@@ -3300,13 +3415,29 @@ _FIELD_KEY = re.compile(NAME_PATTERN)
 
 
 @dataclasses.dataclass(frozen=True)
+class _LinesRead:
+    """D13c-2. The lines table that session A built: the line object, its
+    back relation *via*, the heads and the cells as text, and the stamp.
+    It holds no ``Record`` and no value that is not text. *stamp* is
+    ``(id, updated_at)`` of each line in the order of the read. Session B
+    reads the lines again and refuses when the stamp differs."""
+
+    object_id: str
+    via: str
+    columns: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    stamp: tuple[tuple[str, datetime], ...]
+
+
+@dataclasses.dataclass(frozen=True)
 class _RenderRead:
     """What session A of a render read (D13c): the stored object, the record,
     the file field, and what the PDF may show. The PDF shows the fields and
     the values of the LIVE version as a viewer of it reads them (*fields*,
     *data*), less each key that some reader may not see (*hidden*). *names*
     holds the relation titles that every member may read. *version* is the
-    live version, and session B refuses when it moved."""
+    live version, and session B refuses when it moved. *lines* is the lines
+    table (D13c-2), or None when the PDF prints no table."""
 
     obj: objects_store.StudioObject
     record: objects_store.Record
@@ -3316,6 +3447,143 @@ class _RenderRead:
     data: dict[str, Any] = dataclasses.field(default_factory=dict)
     hidden: frozenset[str] = frozenset()
     version: int = 0
+    lines: _LinesRead | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _LineTarget:
+    """D13c-2. The line object of the table, its back relation and its
+    columns, from the live version."""
+
+    child: objects_store.StudioObject
+    via: str
+    columns: tuple[FieldSpec, ...]
+
+
+def _fail_of(exc: Exception, code: str, status: int, outcome: str = "refused") -> _Fail:
+    """A render refusal with *code*, *status* and the sentence of *exc*."""
+    return _Fail(outcome, code, HTTPException(status_code=status, detail={
+        "code": code, "message": str(exc)}))
+
+
+def _query_fail(exc: studio_query.QueryError) -> _Fail:
+    """D13c-2. A refused read of the lines: 422, or 503 with ``Retry-After``
+    for ``query_timeout`` (:func:`_query_refusal`). A timeout is ``failed``."""
+    outcome = "failed" if exc.code == studio_query.TIMEOUT else "refused"
+    return _Fail(outcome, exc.code, _query_refusal(exc))
+
+
+def _record_changed() -> _Fail:
+    """409 ``record_changed``: the record or one of its lines changed after
+    session A read it."""
+    return _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
+        "code": RECORD_CHANGED, "message": RECORD_CHANGED_TEXT}))
+
+
+def _live_access(app: _viewer.InstalledApp, name: str) -> bool:
+    """D13c-2. True when the live version declares ``access`` on the object
+    *name*. The render refuses then, as for a stored object with ``access``."""
+    objects = app.manifest.get("objects") if isinstance(app.manifest, dict) else None
+    return any(isinstance(o, dict) and o.get("name") == name and o.get("access") is not None
+               for o in objects or ())
+
+
+async def _line_target(db: Any, app: _viewer.InstalledApp, package_id: str,
+                       fields: tuple[FieldSpec, ...], hidden: frozenset[str],
+                       out: _Outcome) -> _LineTarget | None:
+    """D13c-2, points 1, 2 and 6. The line object of the first lines field
+    of the parent, or None. A None with no refusal in *out* means that the
+    PDF prints no table. A refusal sets *out*: 404 for a line object that
+    the live version declares and the store does not hold, and 422
+    ``lines_restricted`` for a line object with ``access`` (owner choice Q1)."""
+    field = record_document.lines_field(fields, hidden)
+    if field is None:
+        return None
+    name, via = str(field.to), str(field.lines)
+    if not (_installed_object(app, name) and _reads_declared(app.manifest, name)):
+        return None  # the rules of the relation titles: no read, so no table
+    try:
+        child = await objects_store.get_object_by_name(db, name, package_id=package_id)
+    except objects_store.ObjectStoreError:
+        child = None
+    if child is not None and (child.access is not None or _live_access(app, name)):
+        out.fail = _fail_of(ValueError(record_document.LINES_RESTRICTED_TEXT.format(name=name)),
+                            LINES_RESTRICTED, 422)
+        return None
+    child_hidden = None if child is None else await objects_store.reader_hidden_keys(
+        db, package_id=package_id, object_id=child.id)
+    if child is None or child_hidden is None:
+        out.object_missing = True
+        return None
+    columns = record_document.line_columns(app.project(child).fields, via, child_hidden)
+    # A line object with no column that every reader may see prints no table.
+    return _LineTarget(child, via, columns) if columns else None
+
+
+async def _render_lines(db: Any, app: _viewer.InstalledApp, package_id: str,
+                        parent: _RenderRead, out: _Outcome) -> _LinesRead | None:
+    """D13c-2, points 3 to 7. Session A reads the lines of the parent as
+    :data:`~objects_store.ANY_READER`, with the limit of 500 plus 1, and
+    builds the table as text. A refusal sets *out* and gives None. A None
+    with no refusal means that the PDF prints no table."""
+    target = await _line_target(db, app, package_id, parent.fields, parent.hidden, out)
+    if target is None:
+        return None
+    try:
+        lines = await objects_store.read_lines(
+            db, package_id=package_id, object_id=target.child.id, via=target.via,
+            parent_id=parent.record.id, viewer=objects_store.ANY_READER,
+            limit=record_document.MAX_LINE_ROWS + 1)
+        if lines is None:
+            out.object_missing = True
+            return None
+        if len(lines) > record_document.MAX_LINE_ROWS:
+            raise record_document.RenderTooLarge(record_document.TOO_MANY_LINES_TEXT)
+        stamp = tuple((line.id, line.updated_at) for line in lines)
+        # Only the printed columns of each line, so a hidden column or a column
+        # past the twelfth uses no part of the cap or the budget of the titles.
+        keys = {f.key for f in target.columns}
+        printed = [dataclasses.replace(shown, data={k: v for k, v in shown.data.items()
+                                                    if k in keys})
+                   for shown in (app.project_record(target.child.name, line) for line in lines)]
+        del lines
+        names = await _relation_names(db, app, target.child, printed,
+                                      objects_store.ANY_READER)
+        rows = record_document.line_rows(target.columns, [p.data for p in printed], names)
+    except studio_query.QueryError as exc:
+        out.fail = _query_fail(exc)
+        return None
+    except record_document.RenderTooLarge as exc:
+        out.fail = _fail_of(exc, exc.code, exc.status)
+        return None
+    out.line_rows, out.line_columns = len(rows), len(target.columns)
+    return _LinesRead(target.child.id, target.via,
+                      tuple(record_document.column_heads(target.columns)),
+                      tuple(tuple(r) for r in rows), stamp)
+
+
+async def _lines_unchanged(db: Any, package_id: str, read: _RenderRead, out: _Outcome) -> bool:
+    """D13c-2, point 8. Session B, after ``lock_record`` and the version
+    check, and before the SAVEPOINT of the file. It reads the lines again with
+    the same arguments and a budget of :data:`LINES_RECHECK_BUDGET_S`, and
+    compares the stamp. It takes no lock: each record write takes the org lock
+    first, and session B holds it. A timeout is 503, and a different stamp is
+    409 ``record_changed``. Each refusal sets *out* and gives False."""
+    table = read.lines
+    if table is None:
+        return True
+    try:
+        again = await objects_store.read_lines(
+            db, package_id=package_id, object_id=table.object_id, via=table.via,
+            parent_id=read.record.id, viewer=objects_store.ANY_READER,
+            limit=record_document.MAX_LINE_ROWS + 1, budget_s=LINES_RECHECK_BUDGET_S)
+    except studio_query.QueryError as exc:
+        out.fail = _query_fail(exc)
+        return False
+    if again is None or tuple((line.id, line.updated_at) for line in again) != table.stamp:
+        out.fail = _record_changed()
+        return False
+    return True
 
 
 def _render_input(raw: bytes) -> tuple[str, str] | None:
@@ -3424,8 +3692,14 @@ async def _render_read(db: Any, member: str, package: packages_store.Package, re
     # Relation titles as the narrowest reader: a title of a record that some
     # member may not read stays an id.
     names = await _relation_names(db, app, obj, [shown], objects_store.ANY_READER)
-    return _RenderRead(obj, rec, names, key, fields=app.project(obj).fields,
+    read = _RenderRead(obj, rec, names, key, fields=app.project(obj).fields,
                        data=dict(shown.data), hidden=hidden, version=live.version)
+    # D13c-2: the lines, after the parent, its hidden set and its titles, in
+    # this session and with no lock.
+    lines = await _render_lines(db, app, package.id, read, out)
+    if out.fail is not None or out.object_missing:
+        return None
+    return dataclasses.replace(read, lines=lines)
 
 
 async def _render_pdf(read: _RenderRead, member: str, org: str,
@@ -3433,15 +3707,16 @@ async def _render_pdf(read: _RenderRead, member: str, org: str,
     """Point 5c, with NO session open and NO writer slot held: the layout, the
     logo, the caps, then ``render_pdf``. Answers the title and the bytes, or
     sets the refusal of *out* and gives None."""
+    table = None if read.lines is None else (read.lines.columns, read.lines.rows)
     try:
         layout = record_document.record_layout(
             object_label=read.obj.label, object_name=read.obj.name, fields=read.fields,
-            record_id=read.record.id, data=read.data, names=read.names, hidden=read.hidden)
+            record_id=read.record.id, data=read.data, names=read.names, hidden=read.hidden,
+            table=table)
         logo = await record_document.org_logo()
         source = record_document.render_source(layout, logo)
     except (record_document.RenderTooLarge, record_document.LogoType) as exc:
-        out.fail = _Fail("refused", exc.code, HTTPException(
-            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}))
+        out.fail = _fail_of(exc, exc.code, exc.status)
         return None
     try:
         pdf = await pdf_render.render_pdf("document", source, member=member, org=org)
@@ -3483,14 +3758,15 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     """The lock, the compare and the one SAVEPOINT of the file, the field and
     the sweep. D13c-3: after the write of the field, the sweep deletes each
     older file row of the same record and field. So the new row, the field
-    and the sweep commit together, or nothing does."""
+    and the sweep commit together, or nothing does. The new row holds the
+    live version of the compare (``app_version``), and the serve route gives
+    a viewer the file only at that version."""
     try:
         rec = await objects_store.lock_record(
             db, obj.id, read.record.id, package_id=package.id, viewer=_row_viewer(member),
             updated_at=read.record.updated_at)
     except objects_store.RecordChanged:
-        out.fail = _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
-            "code": RECORD_CHANGED, "message": RECORD_CHANGED_TEXT}))
+        out.fail = _record_changed()
         return
     except objects_store.StoreBusy:
         out.fail = _busy()
@@ -3506,6 +3782,9 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
         out.fail = _Fail("refused", APP_CHANGED, HTTPException(status_code=409, detail={
             "code": APP_CHANGED, "message": APP_CHANGED_TEXT}))
         return
+    # D13c-2: the lines again, under the locks and BEFORE the one SAVEPOINT.
+    if not await _lines_unchanged(db, package.id, read, out):
+        return
     name = record_document.file_name(title)
     update = UsesRef(source="object", object=obj.name, op="update")
     fid: str | None = None
@@ -3513,9 +3792,12 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     try:
         async with db.begin_nested():
             # The file first: D13b-2 refuses a file id with no file row.
+            # D13c-3: the row holds the version that the check above found
+            # live under the apps row lock, so the serve route compares it.
             fid = await files_store.put_file(
                 db, member, package_id=package.id, object_id=obj.id, record_id=rec.id,
-                field_key=read.field, name=name, mime="application/pdf", content=pdf)
+                field_key=read.field, name=name, mime="application/pdf", content=pdf,
+                app_version=read.version)
             body = json.dumps({"id": rec.id, "data": {read.field: {"id": fid}}}).encode("utf-8")
             await _do_object_write(db, member, package, update, body, out)
             if not _wrote(out):
@@ -3732,6 +4014,9 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.replaced is not None:
         # D13c-3: the count of the older file rows that the render deleted.
         detail["replaced"] = out.replaced
+    if out.line_rows is not None:
+        # D13c-2: the size of the lines table, and no value, label or line id.
+        detail["line_rows"], detail["line_columns"] = out.line_rows, out.line_columns
     if out.viewer:
         # J2a: the row of a viewer names the installed version that it read.
         detail["viewer"] = True

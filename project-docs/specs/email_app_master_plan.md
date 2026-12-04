@@ -15280,6 +15280,13 @@ card as after a manual save? This PR keeps it as after a manual save.
    same applies when the send happened and the result write failed. Metorite never sends that
    item again. Reject closes such an item. Reject answers 409 while a send is in progress, and
    it never closes a sent email. Fence: `tests/unit/test_notes_dispatch_once_r8.py`.
+   **Extended by task 4829 (2026-12-01).** A regenerate of the notes never sends an email twice.
+   When an email of the meeting acted, a new email item to the same or an unknown recipient is
+   HELD. An act with no provable address, or an address that changed since, holds each later email.
+   The click checks a regenerated item again, so an attendee edit after the insert cannot
+   send a second mail. The claim stores the
+   address of the act before the send. The member sees a held item with a note, and no path
+   sends it. The rule reads no text. Fence: `tests/unit/test_notes_regenerate_once_r8.py`. The rule is in `note_taker_app.md`.
 2. **G2, a missing settings row.** For a Gmail mailbox, a missing `email_assistant_settings` row
    means `auto_run` OFF. Outlook keeps the current read, so a live Outlook mailbox does not stop.
    Check at dispatch whether the rules step of the connect flow (EM-T6d) writes the row. If it does

@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 209
+-- Tables in this phase: 210
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -1072,6 +1072,13 @@ CREATE POLICY project_tenant_isolation ON project
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE public_doors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS public_doors_tenant_isolation ON public_doors;
+CREATE POLICY public_doors_tenant_isolation ON public_doors
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE summary_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summary_run FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS summary_run_tenant_isolation ON summary_run;
@@ -1930,5 +1937,12 @@ ALTER TABLE pm_agent_dispatch_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pm_agent_dispatch_runs FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispatch_runs;
 CREATE POLICY pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispatch_runs
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE studio_draft_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_draft_revisions FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_draft_revisions_tenant_isolation ON studio_draft_revisions;
+CREATE POLICY studio_draft_revisions_tenant_isolation ON studio_draft_revisions
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

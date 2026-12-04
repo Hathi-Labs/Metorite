@@ -321,6 +321,9 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/chat_thread_tools.py::edit_chat::' '.join(str(name or '').split())[:TITLE_MAX]":
         "One string, not rows: the new name of a chat, cut to 120 characters as the dock "
         "cuts it (SESSION_TITLE_MAX). No row is behind the cut (PAR-11).",
+    "packages/acb_skills/acb_skills/guidance_tools.py::_one_line::text[:cap - 1]":
+        "One string, not rows: the name of a scope or a writer on a card or in a read, "
+        "cut to NAME_MAX with an ellipsis. No row is behind the cut (SW-31c).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -360,7 +363,8 @@ ALLOWED: dict[str, str] = {
 #: counts the rest.
 #: Task 4791 added two: the ranked top-10 piece search, and the Pieces section
 #: of the plan card, which counts the pieces that it does not list (99).
-ALLOWED_CEILING = 99
+#: SW-31c added one: the name of a scope on a guidance card, cut as one string (100).
+ALLOWED_CEILING = 100
 
 
 def _stringy(node: ast.AST) -> bool:

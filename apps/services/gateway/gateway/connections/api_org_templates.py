@@ -51,15 +51,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 from acb_common import get_logger
 from acb_common.api_connections_flag import api_discovery_allowed
-from acb_skills.hidden_text import strip_hidden
 from sqlalchemy import text
 
 from gateway.connections import api as api_templates
@@ -67,22 +64,24 @@ from gateway.connections.api import connect
 from gateway.connections.api.template import (
     MAX_ORG_OPS,
     MAX_ORG_QUERY_KEYS,
-    MAX_TEXT,
     ORG_SIGN_INS,
     TEMPLATE_ID_PATTERN,
-    Limits,
     SignIn,
     Template,
     TemplateError,
     preset_operation,
     validate_org,
 )
+from gateway.connections.api_org_rules import (
+    MAX_SOURCE_URL,
+    ORG_TEMPLATE_LIMITS,
+    REGION,
+    plain_https_url,
+    template_id_of,
+    text_ok,
+)
 
 _log = get_logger("gateway.api_org_templates")
-
-#: The call limits of every org template (§2.14). The stored body holds no
-#: limits. With no daily cap, the daily budget is ``call.DEFAULT_DAILY_BUDGET``.
-ORG_TEMPLATE_LIMITS = Limits(per_minute=60, per_day=None)
 
 #: The most org templates of one org. One more is 409 ``too_many_templates``.
 MAX_ORG_TEMPLATES = 25
@@ -97,14 +96,8 @@ MAX_BODY_BYTES = 64 * 1024
 #: of :data:`MAX_ORG_TEMPLATES` counts under it and no two connects race.
 ORG_LOCK_PREFIX = "api.org_templates:"
 
-#: The longest ``source_url``.
-MAX_SOURCE_URL = 500
-
 #: The sources of a draft: an OpenAPI document (T2) or the model (T3).
 SOURCES: tuple[str, ...] = ("openapi", "ai")
-
-#: The one region of an org template. Its origin is ``https://`` plus the host.
-REGION = "main"
 
 #: The keys of a stored body, and no other. Each one is required.
 BODY_KEYS: frozenset[str] = frozenset({"label", "summary", "sign_in", "operations"})
@@ -127,13 +120,8 @@ _CONNECT_REQUIRED: frozenset[str] = CONNECT_KEYS - {"key"}
 #: The rules of ``validate`` and ``validate_org`` that a host breaks.
 _HOST_RULES: frozenset[str] = frozenset({"http_host", "private_host", "foreign_host"})
 
-#: The control characters of the text rule: Cc, the line and paragraph
-#: separators, and a lone surrogate.
-_CONTROL: frozenset[str] = frozenset({"Cc", "Zl", "Zp", "Cs"})
 
 _ID = re.compile(TEMPLATE_ID_PATTERN)
-_NOT_ID = re.compile(r"[^a-z0-9_]")
-
 _READ_SQL = (
     "SELECT template_id, version, body, ops_hash, body_hash, host "
     "FROM api_org_templates "
@@ -144,6 +132,12 @@ _READ_SQL = (
 _IDS_SQL = (
     "SELECT template_id FROM api_org_templates "
     "WHERE organization_id = CAST(:org AS uuid) ORDER BY template_id"
+)
+_READ_MANY_SQL = (
+    "SELECT template_id, version, body, ops_hash, body_hash, host "
+    "FROM api_org_templates "
+    "WHERE organization_id = CAST(:org AS uuid) "
+    "AND template_id = ANY(CAST(:ids AS text[]))"
 )
 _ROOM_SQL = (
     "SELECT count(*) AS held, "
@@ -228,13 +222,6 @@ class Plan:
 
 
 # ── The text rule and the hashes ────────────────────────────────────────────
-
-
-def text_ok(value: object, most: int = MAX_TEXT) -> bool:
-    """True for a text of at most *most* characters that equals
-    ``strip_hidden(value)`` and holds no control character (§2.14)."""
-    return (isinstance(value, str) and len(value) <= most and strip_hidden(value) == value
-            and not any(unicodedata.category(ch) in _CONTROL for ch in value))
 
 
 def _check_texts(node: object) -> None:
@@ -381,6 +368,45 @@ async def load(db: Any, org: str, name: object) -> Template | None:
     return from_stored(stored) if stored is not None else None
 
 
+async def _read_many(db: Any, org: str, ids: list[str]) -> dict[str, Stored]:
+    """The rows of *ids* in the caller's tenant session, in ONE query, by id."""
+    rows = (await db.execute(text(_READ_MANY_SQL), {"org": str(org), "ids": ids})).fetchall()
+    return {str(r.template_id): Stored(
+        template_id=r.template_id, version=int(r.version), body=r.body,
+        ops_hash=str(r.ops_hash), body_hash=str(r.body_hash), host=str(r.host)) for r in rows}
+
+
+async def load_many(db: Any, org: str, names: list[str]) -> dict[str, Template | None]:
+    """:func:`load` for each of *names*, with ONE read for all the org ids
+    (S3c). The answer holds each name, with the same ``None`` as :func:`load`:
+    a bad name, a flag that does not hold *org*, an unknown id, a row that
+    fails a rule or a hash. No read runs when no org id is left."""
+    out: dict[str, Template | None] = {}
+    wanted: list[str] = []
+    for name in names:
+        if not isinstance(name, str) or not _ID.fullmatch(name):
+            out[str(name)] = None
+        elif name in api_templates.TEMPLATES:
+            out[name] = api_templates.template(name)
+        else:
+            out[name] = None
+            wanted.append(name)
+    if wanted and api_discovery_allowed(org):
+        for tid, stored in (await _read_many(db, org, sorted(set(wanted)))).items():
+            out[tid] = from_stored(stored)
+    return out
+
+
+async def holds(db: Any, org: str, template_id: str) -> bool:
+    """True when *org* holds a template row of *template_id*, in the
+    caller's tenant session. The draft route (S4a) sets
+    ``replaces_existing`` from it. It reads the row only and builds nothing,
+    so a row that fails a rule still counts."""
+    if not isinstance(template_id, str) or not _ID.fullmatch(template_id):
+        return False
+    return await _read(db, org, template_id) is not None
+
+
 async def org_ids(db: Any, org: str) -> list[str]:
     """The ids of the org templates of *org*, in id order, and no T1 id.
     Empty, with no read, while ``API_DISCOVERY_ORGS`` does not hold *org*."""
@@ -431,35 +457,13 @@ async def delete(db: Any, org: str, template_id: str) -> None:
 # ── The connect plan (pure) ─────────────────────────────────────────────────
 
 
-def template_id_of(service_id: object) -> str | None:
-    """The template id of a ``service_id`` (§2.14): lower case, each
-    character outside ``[a-z0-9_]`` changed to ``_``, cut to 32 characters.
-    ``None`` when the result does not start with a letter."""
-    if not isinstance(service_id, str) or not text_ok(service_id):
-        return None
-    candidate = _NOT_ID.sub("_", service_id.lower())[:32]
-    return candidate if _ID.fullmatch(candidate) else None
-
-
 def _source_url(value: object) -> str | None:
     """The ``source_url`` of a draft, exactly as it is stored, or ``None``.
-
-    It starts with exactly ``https://`` (the CHECK of the column is a LIKE
-    that sees case), holds no space and no control character, and is at
-    most :data:`MAX_SOURCE_URL` characters. ``urlsplit`` alone lower-cases
-    the scheme and strips a leading space, so it is only the last check.
-    """
+    A value off :func:`plain_https_url` is 400 ``bad_source_url`` (S3c,
+    task 4876). The route stores the value that it checked, unchanged."""
     if value is None:
         return None
-    if (not isinstance(value, str) or not text_ok(value, MAX_SOURCE_URL)
-            or not value.startswith("https://") or not value.isprintable()
-            or any(ch.isspace() for ch in value)):
-        raise Refused(400, "bad_source_url")
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        raise Refused(400, "bad_source_url") from None
-    if parts.scheme != "https" or not parts.hostname:
+    if not plain_https_url(value):
         raise Refused(400, "bad_source_url")
     return value
 
@@ -604,9 +608,12 @@ __all__ = [
     "delete",
     "from_stored",
     "has_room",
+    "holds",
     "load",
+    "load_many",
     "org_ids",
     "org_lock_key",
+    "plain_https_url",
     "plan_connect",
     "save",
     "stored_size",

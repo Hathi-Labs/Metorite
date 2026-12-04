@@ -42,6 +42,30 @@ The member checks the mailbox and closes the item with the reject button.
 Reject answers 409 on a live claim. ``_claim_refusal`` says which case a
 refused claim is in.
 
+**A regenerate holds a repeat email** (task 4829). A regenerate extracts the
+items again, so one email commitment can come back as a new row, in other
+words. The claim of an email item stores ``payload.acted_to``, the address
+of the act, before any send. When an email row of the meeting acted,
+``generate_notes`` inserts a new email item as a HELD draft in four cases:
+its address is a stored ``acted_to``, its ``email_to`` hint equals the hint
+of an act, ``check_recipient`` does not know its recipient, or an act has
+no provable address now (fail closed). An act to a valid outside address
+(``acted_known`` false) keeps that address and is not unknown. A held row
+carries ``actions.HELD_MARKER``, a stable token and then the text. Each
+gate tests the token, never the text. Apart from an equal hint, the rule
+reads no text and no segment id (``hold_email``). ``_claim`` never takes a
+held row, and approve refuses it, so no click, approve-all, background run
+or chat tool acts on it. The attendees can change between the insert and
+the click. So a regenerate writes ``payload.regen`` on each email item:
+True after an act, and False on a first generate. ``_claim`` applies
+``hold_email`` again to each email row whose flag is not False, under a
+NO KEY UPDATE lock of the meeting row. A legacy row that the old code
+inserted has no flag, so the claim checks it too. On a hold the row gets the
+marker, and nothing acts. The member sees it, checks the Sent folder, and
+closes it with reject. A first-generate row is not checked again (a limit).
+Task and document items are not held: a second task or a draft document
+reaches no person.
+
 ``triggered_by`` is not decoration. ``auto_dispatch`` is reached from notes
 generation, notes generation is reached from ``POST /meetings/{id}/summarize``
 and from the transcription pipeline, and the pipeline is reached from an
@@ -64,17 +88,23 @@ from datetime import UTC, datetime
 
 from acb_audit import AuditEvent, record, refuse_tenantless
 from acb_auth import UserContext, get_current_user
+from acb_common import get_settings
 from acb_common.brand import branded
-from acb_common.db import current_tenant
+from acb_common.db import bind_tenant, current_tenant, release_tenant
 from acb_llm.voice import voice_prompt
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.actions import (
     CLAIM_BUSY,
     CLAIM_PREFIX,
+    DUPLICATE_ITEM,
+    HELD_MARKER,
+    HELD_PARAMS,
+    HELD_SQL,
     ApproveResponse,
     _create_task_from_action,
     _load_action,
     is_claim,
+    is_held,
 )
 from gateway.routes.notes.actions import (
     CLAIM_STALE_SECONDS as _CLAIM_STALE_SECONDS,
@@ -85,6 +115,25 @@ from sqlalchemy import text
 #: Auto-dispatch only fires at or above this confidence — the same bar the
 #: bulk-approve button has always used. Manual dispatch has no floor.
 MIN_AUTO_CONFIDENCE = 0.8
+
+
+def auto_dispatch_allowed(organization_id: str | None) -> bool:
+    """True when ``NOTES_AUTO_DISPATCH_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    The one reader of the flag of the background dispatch (task 4778 slice
+    B2). Off, ``auto_dispatch`` acts on nothing. The org comes from the
+    meeting row through ``live.job_meeting_org``, never from request input
+    (R5). An empty org is off. It reads ``get_settings()`` on each call, so a
+    flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "notes_auto_dispatch_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
 
 #: The agent whose workspace owns generated meeting documents.
 DOC_AGENT = "note-taker"
@@ -281,14 +330,17 @@ async def _segment_texts(db, segment_ids: list) -> list[str]:
                 "SELECT text FROM transcript_segment "
                 "WHERE id = ANY(CAST(:ids AS uuid[])) ORDER BY idx"
             ),
-            {"ids": "{" + ",".join(ids) + "}"},
+            # Task 4829: a list, not a '{...}' text. asyncpg takes only a
+            # sequence for a uuid[] parameter, so the text form failed each
+            # dispatch of an item that cites a segment, on a real database.
+            {"ids": ids},
         )
     ).fetchall()
     return [r.text for r in rows if r.text]
 
 
 def _attendees_list(meeting) -> list:
-    raw = meeting.attendees if meeting is not None else None
+    raw = getattr(meeting, "attendees", None)
     if isinstance(raw, str):
         with contextlib.suppress(ValueError, TypeError):
             raw = json.loads(raw)
@@ -301,6 +353,163 @@ def _payload_dict(action) -> dict:
         with contextlib.suppress(ValueError, TypeError):
             raw = json.loads(raw)
     return raw if isinstance(raw, dict) else {}
+
+
+#: The email rows of a meeting that acted as an email, or can have (task
+#: 4829): a ``sent:`` or ``draft:`` result, or a claim. A rejected row with
+#: such a ref (a closed UNSURE email, a closed draft) acted. An email item
+#: that approve turned into a task has a task id as its ref: it made no mail
+#: and no draft, so it is not an email act (review round 3).
+_ACTED_EMAIL_SQL = (
+    "SELECT payload FROM action_item WHERE meeting_id = :mid "
+    "AND kind = 'email' AND (dispatch_ref LIKE 'sent:%' "
+    "OR dispatch_ref LIKE 'draft:%' OR dispatch_ref LIKE :claim_like) "
+    "AND CAST(id AS text) <> :skip"
+)
+
+
+#: The payload key that the claim writes on an email row (task 4829, review
+#: round 2): the address that the act goes to, as ``check_recipient`` gave
+#: it at the claim, before any send. An empty text means that the act had
+#: no address. It is written once per claim, so a sent, a drafted, a
+#: claimed and an UNSURE row all carry it.
+ACTED_TO = "acted_to"
+
+#: The payload key that the claim writes beside ``acted_to`` (review round
+#: 4): true when the address was an attendee or the owner at the claim,
+#: false for an outside address. An outside act keeps its address when the
+#: attendees change. An attendee act whose address is gone is unknown.
+ACTED_KNOWN = "acted_known"
+
+#: The payload key that notes generation writes on each email item (review
+#: rounds 4 and 5). True: the item came after an email act, and the claim
+#: checks it again, because the attendees can change before the click.
+#: False: a first-generate item, so two emails to one person from one
+#: meeting both send. No key: a legacy row, which the claim checks.
+REGEN = "regen"
+
+
+@dataclass(frozen=True)
+class ActedEmails:
+    """The email acts of one meeting, for the hold rule (task 4829)."""
+
+    #: The address keys (ASCII fold) that an acted email went to.
+    keys: frozenset[str]
+    #: True when one act has no address that can be proved, or its address
+    #: is no attendee or owner address of the meeting now. Every later email
+    #: item of the meeting is then held (fail closed).
+    unknown: bool
+    #: The ``email_to`` hints of the acts, case folded and trimmed. A new
+    #: item with an equal hint is held. No other compare of text is made.
+    hints: frozenset[str] = frozenset()
+
+
+def _hint_key(hint: object) -> str:
+    return str(hint).strip().casefold() if isinstance(hint, str) else ""
+
+
+def _known_keys(attendees: list | None, owner_email: str | None) -> set[str]:
+    """The address keys of the attendees and the owner, as stored now."""
+    keys = {_address_key(str(owner_email))} if owner_email else set()
+    for a in attendees or []:
+        if isinstance(a, dict):
+            email = str(a.get("email") or "").strip()
+            if email and _EMAIL_RX.match(email):
+                keys.add(_address_key(email))
+    return keys
+
+
+async def acted_email_recipients(
+    db, meeting_id: str, attendees: list, owner_email: str | None,
+    *, skip_id: str = "",
+) -> ActedEmails | None:
+    """The email acts of the meeting (task 4829). None when no email row of
+    the meeting acted.
+
+    Each acted row gives the address that its claim stored (``acted_to``).
+    Only a text that is an email address counts. A row from before review
+    round 2 has none, and its hint resolves against the attendees of today.
+    The act counts as ``unknown`` when it has no such address, or when the
+    address is no attendee or owner address of the meeting now: an address
+    change after the act must not free a send to the new address.
+    """
+    rows = (
+        await db.execute(text(_ACTED_EMAIL_SQL),
+                         {"mid": meeting_id, "claim_like": f"{CLAIM_PREFIX}%",
+                          "skip": skip_id})
+    ).fetchall()
+    if not rows:
+        return None
+    known = _known_keys(attendees, owner_email)
+    keys: set[str] = set()
+    hints: set[str] = set()
+    unknown = False
+    for r in rows:
+        payload = _payload_dict(r)
+        if _hint_key(payload.get("email_to")):
+            hints.add(_hint_key(payload.get("email_to")))
+        # Review round 4: an act to a valid OUTSIDE address (``acted_known``
+        # false: no attendee and no owner at the claim) keeps its key. An
+        # act to an attendee or the owner whose address is gone now is
+        # unknown. A row with no ``acted_known`` is held to the strict rule.
+        outside = False
+        if ACTED_TO in payload:
+            raw = payload.get(ACTED_TO)
+            address = raw.strip() if isinstance(raw, str) else ""
+            outside = payload.get(ACTED_KNOWN) is False
+        else:
+            address = check_recipient(
+                payload.get("email_to"), attendees, owner_email).address or ""
+        valid = bool(address) and bool(_EMAIL_RX.match(address))
+        if valid and (outside or _address_key(address) in known):
+            keys.add(_address_key(address))
+        else:
+            unknown = True
+    return ActedEmails(frozenset(keys), unknown, frozenset(hints))
+
+
+def hold_email(
+    email_to: str | None, attendees: list | None, owner_email: str | None,
+    acted: ActedEmails | None,
+) -> bool:
+    """True when a regenerate must insert a new email item HELD (task 4829).
+
+    ``acted`` is the answer of ``acted_email_recipients``. With no acted
+    email row, nothing is held. When an act has no provable address, or one
+    that is no attendee or owner address now, every email item is held.
+    Else the item is held when its ``email_to`` hint equals the hint of an
+    act (case folded, trimmed), when its recipient is an address of an act,
+    or when ``check_recipient`` does not know it (no address, or an address
+    that is not an attendee or the owner).
+    Apart from an equal hint, the rule reads no text and no segment id. A
+    model can word one
+    commitment in many ways, in any language, and a re-transcribe gives new
+    segment ids. So a changed item to the same person is held too. It is
+    never dropped: the member sees it and decides.
+    """
+    if acted is None:
+        return False
+    if acted.unknown:
+        return True
+    if _hint_key(email_to) and _hint_key(email_to) in acted.hints:
+        return True
+    check = check_recipient(email_to, attendees, owner_email)
+    if not check.sendable or not check.address:
+        return True
+    return _address_key(check.address) in acted.keys
+
+
+def acted_to(action, meeting, owner_email: str | None) -> RecipientCheck | None:
+    """The address that a dispatch of ``action`` goes to, for the claim to
+    store (task 4829). None for a task or a document. ``_dispatch_email``
+    makes the same ``check_recipient`` call, with the same meeting row and
+    owner."""
+    if (getattr(action, "kind", None) or "task") != "email":
+        return None
+    return check_recipient(
+        _payload_dict(action).get("email_to"), _attendees_list(meeting),
+        owner_email,
+    )
 
 
 # ── Email dispatch ──────────────────────────────────────────────────────────
@@ -415,8 +624,8 @@ async def _dispatch_email(
     # Task 4778: the session comes from `_dispatch_session(bound)`, never from
     # the unbound `_get_db` of the email package. A member's click
     # (`bound=True`) reads the mailbox in the tenant of the request, under
-    # RLS. The background path (`bound=False`) keeps its unbound session.
-    # Slice B2 of task 4778 owns that path.
+    # RLS. Since slice B2 of task 4778, the background path binds the tenant
+    # of the meeting and passes `bound=True` too.
     # Two sessions, so that no transaction stays open across the model call.
     async with _dispatch_session(bound) as db:
         account_id = await _default_email_account(db, owner_email)
@@ -515,16 +724,17 @@ async def _dispatch_session(bound: bool):
 
     ``bound=True`` is a member request that already checked the owner
     (``POST /actions/{id}/dispatch``, ``POST /meetings/{id}/actions/approve-all``).
-    It opens ``_tenant_session()`` in the tenant of that request.
-    ``bound=False`` is ``auto_dispatch``, which keeps its unbound session.
+    It opens ``_tenant_session()`` in the tenant of that request. Since
+    slice B2 of task 4778, ``auto_dispatch`` binds the tenant of the meeting
+    and passes ``bound=True`` too. No production caller passes False now.
+    The False path stays for the default of the helpers.
     """
     if bound:
         async with _tenant_session() as db:
             yield db
         return
-    # H4: reached from the background summary pipeline (`generate_notes` →
-    # `auto_dispatch`) and the meeting-bot poller — no ambient tenant; derive
-    # it from the meeting/action_item row.
+    # H4: the unbound session. Under FORCE RLS it reads no row. No production
+    # caller takes this path since slice B2 of task 4778.
     async with await _get_db() as db:
         yield db
 
@@ -595,10 +805,17 @@ async def _dispatch_document(
 #: queue on its lock, and the second one sees the claim of the first and
 #: matches no row. A stale claim of a task or a document item is taken again
 #: (see ``CLAIM_STALE_SECONDS``). A claim of an email item never is.
+#: Task 4829: a HELD row (``actions.HELD_SQL``) is never taken, so the claim
+#: cannot clear the marker. On an email row the claim also stores
+#: ``payload.acted_to``, the address of the act, before any send.
 _CLAIM_SQL = (
     "UPDATE action_item SET dispatch_ref = :claim, dispatched_at = now(), "
-    "dispatch_error = NULL "
+    "dispatch_error = NULL, payload = CASE WHEN CAST(:to AS text) IS NULL "
+    "THEN payload ELSE (CASE WHEN jsonb_typeof(payload) = 'object' "
+    "THEN payload ELSE '{}'::jsonb END) || jsonb_build_object("
+    "'acted_to', CAST(:to AS text), 'acted_known', CAST(:known AS boolean)) END "
     "WHERE id = :id AND status = 'draft' AND resulting_task_id IS NULL "
+    f"AND NOT {HELD_SQL} "
     "AND (dispatch_ref IS NULL OR (kind <> 'email' "
     "AND dispatch_ref LIKE :claim_like "
     "AND dispatched_at < now() - CAST(:stale AS integer) * interval '1 second')) "
@@ -606,19 +823,56 @@ _CLAIM_SQL = (
 )
 
 
-async def _claim(action_id: str, *, bound: bool = False) -> str | None:
+async def _claim(
+    action_id: str, *, bound: bool = False, target=None, recheck=None,
+) -> str | None:
     """Claim one action item before any outside act (task 4778).
 
     Returns the claim marker, or None when another dispatch holds the item
     or the item is no longer a draft. The claim commits in a session of its
     own, before the model call and before the send, so a second tab sees it.
+    ``target`` is the ``RecipientCheck`` of an email act, or None. The claim
+    stores its address as ``acted_to`` (task 4829).
+
+    ``recheck`` (review rounds 4 and 5 of task 4829) is ``(meeting_id,
+    email_to, attendees, owner_email)`` for an email row whose ``regen`` flag
+    is not False. That is a row that a regenerate inserted after an email act,
+    or a legacy row that the old code inserted with no flag. The claim locks
+    the meeting row with FOR NO KEY UPDATE, then applies
+    ``hold_email`` again with the attendees that the click loaded and the other acts.
+    The lock makes two claims of one meeting check one after the other, so
+    the second sees the claim of the first. On a hold, the row gets
+    ``HELD_MARKER``, and no claim is made.
     """
     claim = f"{CLAIM_PREFIX}{uuid.uuid4()}"
     async with _dispatch_session(bound) as db:
+        if recheck is not None:
+            meeting_id, email_to, attendees, owner_email = recheck
+            await db.execute(
+                text("SELECT id FROM meeting WHERE id = :mid FOR NO KEY UPDATE"),
+                {"mid": meeting_id},
+            )
+            acted = await acted_email_recipients(
+                db, meeting_id, attendees, owner_email, skip_id=action_id)
+            if hold_email(email_to, attendees, owner_email, acted):
+                await db.execute(
+                    text(
+                        "UPDATE action_item SET dispatch_error = :held "
+                        "WHERE id = :id AND status = 'draft' "
+                        "AND dispatch_ref IS NULL"
+                    ),
+                    {"held": HELD_MARKER, "id": action_id},
+                )
+                # The last statement of the block (no commit before it).
+                await db.commit()
+                return None
         row = (
             await db.execute(
                 text(_CLAIM_SQL),
                 {"claim": claim, "id": action_id,
+                 "to": None if target is None else (target.address or ""),
+                 "known": None if target is None else bool(target.sendable),
+                 **HELD_PARAMS,
                  "claim_like": f"{CLAIM_PREFIX}%",
                  "stale": CLAIM_STALE_SECONDS},
             )
@@ -649,6 +903,8 @@ async def _claim_refusal(action_id: str, *, bound: bool = False) -> str:
         ).fetchone()
         if row is None:
             msg = "This item is gone. Refresh the page."
+        elif row.status == "draft" and is_held(row.dispatch_error):
+            msg = DUPLICATE_ITEM  # Task 4829: a held repeat.
         elif row.status != "draft" or not is_claim(row.dispatch_ref):
             msg = CLAIM_DONE
         elif row.kind == "email" and (row.dispatch_error or row.stale):
@@ -784,7 +1040,8 @@ async def _dispatch(
 
     ``bound`` is True for the two member routes. The task write, the
     document read, the email step and the mark then run in the tenant of the
-    request (task 3966, task 4778 for the email step)."""
+    request (task 3966, task 4778 for the email step). ``auto_dispatch``
+    passes True too, in the tenant of the meeting (task 4778 slice B2)."""
     owner = meeting.owner_email or actor or "anonymous"
     kind = action.kind if action.kind in KINDS else "task"
     ref: str | None = None
@@ -809,7 +1066,17 @@ async def _dispatch(
     # approve-all and auto_dispatch all pass here, so only one acts.
     action_id = str(action.id)
     try:
-        claim = await _claim(action_id, bound=bound)
+        target = acted_to(action, meeting, owner)
+        payload = _payload_dict(action)
+        recheck = (
+            (str(action.meeting_id), payload.get("email_to"),
+             _attendees_list(meeting), owner)
+            # Review round 5: only a first-generate row (regen False) skips
+            # the check. A legacy row with no flag is checked.
+            if target is not None and payload.get(REGEN) is not False else None
+        )
+        claim = await _claim(action_id, bound=bound, target=target,
+                             recheck=recheck)
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:300]}"
         _log.warning("notes.dispatch_claim_failed", action_id=action_id,
@@ -940,48 +1207,86 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
     For the meeting-bot ingest, which nobody clicks, the caller reads the
     meeting's own ``owner_email`` and passes that — authority derived from the
     row rather than asserted by a string.
+
+    Task 4778 slice B2: the function binds the tenant of the meeting. The org
+    comes from ``live.job_meeting_org`` (the SECURITY DEFINER
+    ``notes_meeting_org``), never from request input. A meeting that does not
+    resolve, or an ambient tenant of another org, acts on nothing. Then
+    ``NOTES_AUTO_DISPATCH_ORGS`` must hold the org (``auto_dispatch_allowed``).
+    Off, the function returns ``flag: off`` before it opens a session, so it
+    reads no action item and no settings. On, every session is
+    ``_tenant_session()`` in the org of the meeting, and ``_dispatch`` takes
+    ``bound=True``. So the claim, the recheck of task 4829, the task write,
+    the mailbox read and the mark all run under RLS. Fence:
+    ``tests/unit/test_notes_auto_dispatch_flag_r8.py``.
     """
+    from gateway.routes.notes import live
     from gateway.routes.notes import settings as notes_settings
 
-    # H4: background entry point — called from `generate_notes` (a spawned
-    # task) and the meeting-bot ingest; no ambient tenant. Derive it from the
-    # meeting row (`triggered_by`/`owner_email`) when H4 threads it through.
-    async with await _get_db() as db:
-        meeting = await _load_meeting(db, meeting_id)
-        if meeting is None:
-            return {"dispatched": 0}
-        rows = (
-            await db.execute(
-                text(
-                    _ACTION_COLS
-                    + "WHERE meeting_id=:mid AND status='draft' "
-                    "AND dispatch_ref IS NULL AND resulting_task_id IS NULL "
-                    "AND confidence >= :min ORDER BY created_at"
-                ),
-                {"mid": meeting_id, "min": MIN_AUTO_CONFIDENCE},
-            )
-        ).fetchall()
-
-    cfg = await notes_settings.load(meeting.owner_email or "")
-    allowed = {
-        "task": cfg.auto_dispatch_tasks,
-        "email": cfg.auto_dispatch_emails,
-        "document": cfg.auto_dispatch_docs,
-    }
     done = failed = skipped = 0
-    for action in rows:
-        kind = action.kind if action.kind in KINDS else "task"
-        if not allowed.get(kind, False):
-            skipped += 1
-            continue
-        # Task 4728: nobody clicked, so an email item drafts only, from
-        # every mailbox.
-        ref, error = await _dispatch(
-            action, meeting, triggered_by, background=True)
-        if error is None and ref is not None:
-            done += 1
-        else:
-            failed += 1
+    org = await live.job_meeting_org(meeting_id, "auto_dispatch")
+    if org is None:
+        return {"dispatched": 0, "failed": 0, "skipped": 0}
+    if not auto_dispatch_allowed(org):
+        _log.info("notes.auto_dispatch_flag_off",
+                  meeting_id=str(meeting_id)[:64])
+        return {"dispatched": 0, "failed": 0, "skipped": 0, "flag": "off"}
+    token = bind_tenant(org)
+    try:
+        async with _tenant_session() as db:
+            meeting = await _load_meeting(db, meeting_id)
+            if meeting is None:
+                return {"dispatched": 0, "failed": 0, "skipped": 0}
+            rows = (
+                await db.execute(
+                    text(
+                        _ACTION_COLS
+                        + "WHERE meeting_id=:mid AND status='draft' "
+                        "AND dispatch_ref IS NULL AND resulting_task_id IS NULL "
+                        f"AND NOT {HELD_SQL} "
+                        "AND confidence >= :min ORDER BY created_at"
+                    ),
+                    {"mid": meeting_id, "min": MIN_AUTO_CONFIDENCE,
+                     **HELD_PARAMS},
+                )
+            ).fetchall()
+            # The settings of the owner, read in the same bound session. An
+            # unbound read sees no row under RLS and gives the defaults.
+            # The strict read raises on an error, because the defaults turn
+            # every kind on. A failed read dispatches nothing. An old
+            # meeting can have no owner, so the trigger is the fallback.
+            try:
+                cfg = await notes_settings.load_strict(
+                    meeting.owner_email or triggered_by, db)
+            except Exception as exc:
+                _log.warning(
+                    "notes.auto_dispatch_settings_failed",
+                    meeting_id=str(meeting_id)[:64],
+                    error=f"{type(exc).__name__}: {str(exc)}"[:200])
+                return {"dispatched": 0, "failed": 0, "skipped": 0}
+        allowed = {
+            "task": cfg.auto_dispatch_tasks,
+            "email": cfg.auto_dispatch_emails,
+            "document": cfg.auto_dispatch_docs,
+        }
+        for action in rows:
+            kind = action.kind if action.kind in KINDS else "task"
+            if not allowed.get(kind, False):
+                skipped += 1
+                continue
+            # Task 4728: nobody clicked, so an email item drafts only, from
+            # every mailbox. Slice B2: the tenant is bound above.
+            ref, error = await _dispatch(
+                action, meeting, triggered_by, background=True, bound=True)
+            if error is None and ref is not None:
+                done += 1
+            else:
+                failed += 1
+    except Exception as exc:
+        _log.warning("notes.auto_dispatch_failed", meeting_id=str(meeting_id)[:64],
+                     error=f"{type(exc).__name__}: {str(exc)[:200]}")
+    finally:
+        release_tenant(token)
     _log.info(
         "notes.auto_dispatched",
         meeting_id=meeting_id, dispatched=done, failed=failed, skipped=skipped,

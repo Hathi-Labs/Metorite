@@ -20,11 +20,14 @@ a ``cache_control`` (the caller owns its marks, and Anthropic refuses more than 
 whose stable part is blank gets no mark, because Anthropic refuses an empty text block. Nothing marks
 a request with no system text and no tools.
 
-**The flag.** ``CUSTOMER_CONSOLE_PROMPT_CACHE``, default OFF, read from the process environment at
-each call, so it takes effect when the unit restarts with the new env. With it off this module
-returns its input untouched and the Router behaves as before. The flip is the owner's, because cached
-tokens change what a request bills (the PR of task 2875 and
-``deploy/hostinger/customer_console.env.example`` say how).
+**The switch.** ``CUSTOMER_CONSOLE_PROMPT_CACHE``, default ON (task 4961, the owner on 2026-12-02:
+"It should be on by default for everything"). It is read from the process environment at each call,
+so a change takes effect when the unit restarts with the new env. Only an explicit off value
+(``0``, ``false``, ``no`` or ``off``) turns it off. Then this module returns its input untouched,
+and the Router behaves as it did before task 2875. An unset key, a blank value or any other text
+leaves it on, so a box with no line caches. Production proved it on 2026-12-02: a second Sonnet
+call read 32,324 of 32,837 prompt tokens from the cache. Cached tokens bill at the cached price of
+``tier_rate_card`` (``deploy/hostinger/customer_console.env.example`` says so too).
 
 ⚠️ This package imports no ``acb_*`` package (the Console is the other side of the tenant boundary),
 so this is a COPY of the rule in ``acb_llm/prompt_cache.py``, as ``reasoning.py`` copies the null
@@ -46,7 +49,8 @@ CACHE_BREAK = "<!-- CACHE BREAK -->"
 
 _EPHEMERAL: dict[str, str] = {"type": "ephemeral"}
 _SENTINEL_RE = re.compile(r"\n*" + re.escape(CACHE_BREAK) + r"\n*")
-_TRUE = frozenset({"1", "true", "yes", "on"})
+#: The values that turn the marks OFF. Every other value, and no value, leaves them on (task 4961).
+_OFF = frozenset({"0", "false", "no", "off"})
 
 #: One log line for each (model, outcome) in a process. Never the message text.
 _LOGGED: set[tuple[str, str]] = set()
@@ -54,8 +58,8 @@ _LOGGED_MAX = 64
 
 
 def prompt_cache_on() -> bool:
-    """True when ``CUSTOMER_CONSOLE_PROMPT_CACHE`` is on. Read at each call, so a restart flips it."""
-    return os.environ.get("CUSTOMER_CONSOLE_PROMPT_CACHE", "").strip().lower() in _TRUE
+    """True unless ``CUSTOMER_CONSOLE_PROMPT_CACHE`` holds an off value. Read at each call."""
+    return os.environ.get("CUSTOMER_CONSOLE_PROMPT_CACHE", "").strip().lower() not in _OFF
 
 
 def is_anthropic_model(model: str) -> bool:

@@ -163,6 +163,25 @@ class ParkedStreamGone(SupersedeRefused):
     reads it as a refusal (fail closed)."""
 
 
+class RunOrgMissing(SupersedeRefused):
+    """Task 4348 slice 2b-1: :func:`start_detached` got no server-side org.
+
+    A detached run with no org has no tenant for its keys, its live-run entry
+    or its process record. So the start refuses as its FIRST statement,
+    before any state changes, and the generator never runs. A subclass of
+    :class:`SupersedeRefused`, because each caller already turns that into a
+    refusal answer. Any other exception sends the run routes into the direct
+    stream, and the agent would run anyway. Fence:
+    ``tests/unit/test_run_org_guard.py``."""
+
+    def __init__(self, thread_id: str, actor: str = "") -> None:
+        super().__init__(thread_id, "nobody", actor)
+        self.args = (
+            "A detached run needs the server-side org of its caller. "
+            "The caller gave none, so the run did not start.",
+        )
+
+
 # Shared, process-wide async Redis client with an internal connection pool.
 # A single agent run emits hundreds of events; opening/closing a TCP connection
 # per call (the old behaviour) churns ephemeral ports and can exhaust Redis
@@ -190,7 +209,7 @@ async def _get_client() -> aioredis.Redis:
 _TERMINAL_EVENTS: frozenset[str] = frozenset({"RUN_FINISHED", "RUN_ERROR"})
 
 
-async def _give_back_steers(thread_id: str) -> None:
+async def _give_back_steers(thread_id: str, organization_id: str | None) -> None:
     """Before a run's terminal event lands, return the steers it never read.
 
     Ordered BEFORE the write on purpose: the chat reads the terminal event
@@ -198,27 +217,42 @@ async def _give_back_steers(thread_id: str) -> None:
     hold the steer when the event becomes visible (owner, 2026-10-12). One
     seam for every path that ends a run, because every one of them writes
     its terminal event here. Never raises.
+
+    The steer store is keyed by the org (task 4348). *organization_id* is the
+    caller's server-side org. With none, the bound tenant of the run is used:
+    ``start_detached`` binds it from its server argument, and the auth of a
+    request binds the session's org. With neither, the notes stay buffered
+    for ``steer.end_of_run``, and ``steer`` logs it.
     """
     try:
         from orchestrator.steer import return_unconsumed  # noqa: PLC0415
 
-        await return_unconsumed(thread_id)
+        org = organization_id
+        if not org:
+            from acb_common.db import current_tenant  # noqa: PLC0415
+
+            org = current_tenant()
+        await return_unconsumed(thread_id, organization_id=org)
     except Exception:  # noqa: BLE001 — a run must end whatever happens here
         _log.warning("stream_relay.steer_give_back_failed", thread_id=thread_id[:12])
 
 
-async def push_event(thread_id: str, event: dict[str, Any]) -> str:
+async def push_event(
+    thread_id: str, event: dict[str, Any], *, organization_id: str | None = None,
+) -> str:
     """Append a single event to the per-thread stream.
 
     Args:
         thread_id: Conversation thread ID.
         event:     Dict with at least ``"type"``; serialised as JSON.
+        organization_id: The server-side org of the run, for the steer
+            give-back of a terminal event. ``None`` reads the bound tenant.
 
     Returns:
         The Redis entry ID (e.g. ``"1719123456789-0"``).
     """
     if isinstance(event, dict) and event.get("type") in _TERMINAL_EVENTS:
-        await _give_back_steers(thread_id)
+        await _give_back_steers(thread_id, organization_id)
     r = await _get_client()
     try:
         eid = await r.xadd(
@@ -235,10 +269,29 @@ async def push_event(thread_id: str, event: dict[str, Any]) -> str:
         # reports a still-running agent as finished (synthetic RUN_FINISHED).
         # Only refresh when the flag exists (xx=True): a cancelled/finished
         # run must not be resurrected by a late in-flight push.
-        await r.set(_active_key(thread_id), "1", ex=STREAM_TTL_SECONDS, xx=True)
+        await _keep_run_alive(thread_id)
         return eid
     finally:
         pass  # shared pooled client — never closed per-call
+
+
+async def _keep_run_alive(thread_id: str) -> None:
+    """Push out the life of a live run's ACTIVE flag and of its holder.
+
+    :func:`push_event` and :func:`touch_active` call it. ``xx=True``, so a
+    run that ended is never resurrected. The holder ``cc:runowner:<thread>``
+    (``run_liveness.claim_run``) gets the same life (task 4348 slice 2b-1).
+    It was set once for :data:`STREAM_TTL_SECONDS` and lapsed on a run of
+    more than an hour, while ``cc:active`` lived on. EXPIRE never makes a
+    key, so a holder that ``mark_inactive`` removed stays removed, and the
+    value (the process id) never changes. Fence:
+    ``tests/unit/test_run_org_guard.py`` (``test_the_holder_*``).
+    """
+    from orchestrator.run_liveness import run_owner_key
+
+    r = await _get_client()
+    await r.set(_active_key(thread_id), "1", ex=STREAM_TTL_SECONDS, xx=True)
+    await r.expire(run_owner_key(thread_id), STREAM_TTL_SECONDS)
 
 
 async def replay_events(
@@ -701,11 +754,13 @@ async def touch_active(thread_id: str) -> None:
     TTL), so the flag lapsed mid-park: live subscribers terminated and
     reconnect reported the still-parked run as finished, clearing the question
     card (audit R3). HITL waits heartbeat through here instead. ``xx=True`` so
-    a finished/cancelled run is never resurrected. Best-effort.
+    a finished/cancelled run is never resurrected. Best-effort. The holder
+    ``cc:runowner`` gets the same life (:func:`_keep_run_alive`, task 4348
+    slice 2b-1).
     """
     try:
         r = await _get_client()
-        await r.set(_active_key(thread_id), "1", ex=STREAM_TTL_SECONDS, xx=True)
+        await _keep_run_alive(thread_id)
         await r.expire(_stream_key(thread_id), STREAM_TTL_SECONDS)
     except Exception:  # noqa: BLE001 — heartbeat must never break a wait
         _log.warning("stream_relay.touch_active_failed", thread_id=thread_id[:12])
@@ -1376,16 +1431,21 @@ async def wait_control_ack(
         return False
 
 
-# thread_id → {cmd → applier}.  Present only on the worker that owns the run.
-# Each applier takes the command dict and returns True if it acted on it.
-# Keyed by command so independent subsystems (run cancel in stream_relay, HITL
-# answer in executor) each register their own without clobbering the other.
-_LOCAL_CONTROL_HANDLERS: dict[str, dict[str, "Any"]] = {}
+# thread_id → {cmd → (applier, org)}.  Present only on the worker that owns
+# the run. Each applier takes the command dict and returns True if it acted on
+# it. Keyed by command so independent subsystems (run cancel in stream_relay,
+# HITL answer in executor) each register their own without clobbering the
+# other. The org is the server-side org of the run that registered the
+# applier (task 4348 slice 2b-1). A command applies only when it carries that
+# same org (:func:`_apply_control_local`).
+_LOCAL_CONTROL_HANDLERS: dict[str, dict[str, tuple["Any", str | None]]] = {}
 # thread_id → the pub/sub listener task for that owned run.
 _CONTROL_LISTENERS: dict[str, asyncio.Task[None]] = {}
 
 
-def register_control_command(thread_id: str, cmd: str, applier: "Any") -> None:
+def register_control_command(
+    thread_id: str, cmd: str, applier: "Any", *, organization_id: str | None,
+) -> None:
     """Register a LOCAL *applier* for control command *cmd* on *thread_id*.
 
     Called on the worker that owns the run.  ``applier(command: dict) -> bool``
@@ -1393,8 +1453,19 @@ def register_control_command(thread_id: str, cmd: str, applier: "Any") -> None:
     :func:`dispatch_control`) and for commands relayed from another worker (via
     the pub/sub listener).  It must be idempotent.  Multiple subsystems can
     register different ``cmd`` keys for the same thread.
+
+    *organization_id* is the server-side org of the run (task 4348 slice
+    2b-1): ``start_detached``'s argument, or the executor's run org. It is a
+    required keyword, so a caller that forgets it fails at once. A command of
+    another org never reaches the applier. An applier with no org takes no
+    command, and logs ``stream_relay.no_org``.
     """
-    _LOCAL_CONTROL_HANDLERS.setdefault(thread_id, {})[cmd] = applier
+    if not organization_id:
+        _log.warning("stream_relay.no_org", thread_id=thread_id[:12], cmd=cmd,
+                     where="register_control_command")
+    _LOCAL_CONTROL_HANDLERS.setdefault(thread_id, {})[cmd] = (
+        applier, organization_id or None,
+    )
 
 
 def unregister_control_command(thread_id: str, cmd: str) -> None:
@@ -1412,13 +1483,33 @@ def unregister_control_handler(thread_id: str) -> None:
     _LOCAL_CONTROL_HANDLERS.pop(thread_id, None)
 
 
-def _apply_control_local(thread_id: str, command: dict[str, Any]) -> bool:
-    """Apply *command* via the matching local applier if this worker owns it."""
+def _apply_control_local(
+    thread_id: str, command: dict[str, Any], *, organization_id: str | None,
+) -> bool:
+    """Apply *command* via the matching local applier if this worker owns it.
+
+    *organization_id* is the org of the caller of the command, from the
+    server side (task 4348 slice 2b-1). The applier runs only when the run
+    that registered it has the same org. A command of another org is refused
+    (``stream_relay.control_refused_other_org``), so it never cancels, steers
+    or answers a run of another org. That holds even when the run check of
+    task 4831 reads ``idle``. A command with no org touches nothing and logs
+    ``stream_relay.no_org``. Fence: ``tests/unit/test_run_org_guard.py``.
+    """
     handlers = _LOCAL_CONTROL_HANDLERS.get(thread_id)
     if not handlers:
         return False
-    applier = handlers.get(str(command.get("cmd")))
-    if applier is None:
+    held = handlers.get(str(command.get("cmd")))
+    if held is None:
+        return False
+    applier, run_org = held
+    if not organization_id:
+        _log.warning("stream_relay.no_org", thread_id=thread_id[:12],
+                     cmd=str(command.get("cmd")), where="apply_control")
+        return False
+    if run_org != organization_id:
+        _log.warning("stream_relay.control_refused_other_org",
+                     thread_id=thread_id[:12], cmd=str(command.get("cmd")))
         return False
     try:
         return bool(applier(command))
@@ -1431,16 +1522,33 @@ def _apply_control_local(thread_id: str, command: dict[str, Any]) -> bool:
         return False
 
 
-async def publish_control(thread_id: str, command: dict[str, Any]) -> int:
+#: The field of a relayed command that carries the caller's org. The
+#: listener takes it out before the applier sees the command.
+_CONTROL_ORG_FIELD = "_org"
+
+
+async def publish_control(
+    thread_id: str, command: dict[str, Any], *, organization_id: str | None,
+) -> int:
     """Publish a control *command* to the per-thread channel.
 
     Returns the number of Redis subscribers that received it (0 when no worker
     is currently listening for this thread).
+
+    *organization_id* is the caller's server-side org (task 4348 slice 2b-1).
+    The message carries it, and the owner's listener applies the command only
+    for a run of that org. With no org, nothing is published, and the answer
+    is 0.
     """
+    if not organization_id:
+        _log.warning("stream_relay.no_org", thread_id=thread_id[:12],
+                     cmd=str(command.get("cmd")), where="publish_control")
+        return 0
+    wire = {**command, _CONTROL_ORG_FIELD: organization_id}
     r = await _get_client()
     try:
         return int(
-            await r.publish(_control_channel(thread_id), json.dumps(command))
+            await r.publish(_control_channel(thread_id), json.dumps(wire))
         )
     except Exception:  # noqa: BLE001
         _log.warning(
@@ -1449,8 +1557,17 @@ async def publish_control(thread_id: str, command: dict[str, Any]) -> int:
         return 0
 
 
-async def dispatch_control(thread_id: str, command: dict[str, Any]) -> bool:
+async def dispatch_control(
+    thread_id: str, command: dict[str, Any], *, organization_id: str | None,
+) -> bool:
     """Deliver a control *command* to whichever worker owns the run.
+
+    *organization_id* is the caller's org, from the server side: the
+    session, or the run's own org (task 4348 slice 2b-1). It is a required
+    keyword. The command reaches only a run of that org, on this worker or on
+    another one. With no org, the command goes nowhere: the answer is False,
+    and :func:`delivery_of` says ``"unacked"``, because a command that was
+    not sent proves nothing about the run.
 
     Tries the local handler first (owning run on THIS worker → applied inline,
     no Redis round-trip).  On a local miss, publishes to the control channel
@@ -1475,7 +1592,7 @@ async def dispatch_control(thread_id: str, command: dict[str, Any]) -> bool:
     may hold the command dict, and it must see only what the caller sent
     (``evals/trajectories/test_stream_replay_trajectory.py``).
     """
-    status = await _deliver_control(thread_id, command)
+    status = await _deliver_control(thread_id, command, organization_id)
     if len(_DELIVERY) > 1024:  # a caller that never asked; keep it bounded
         _DELIVERY.clear()
     _DELIVERY[id(command)] = status
@@ -1496,15 +1613,25 @@ def delivery_of(command: dict[str, Any]) -> str:
     return _DELIVERY.pop(id(command), "unacked")
 
 
-async def _deliver_control(thread_id: str, command: dict[str, Any]) -> str:
-    if _apply_control_local(thread_id, command):
+async def _deliver_control(
+    thread_id: str, command: dict[str, Any], organization_id: str | None,
+) -> str:
+    if not organization_id:
+        _log.warning("stream_relay.no_org", thread_id=thread_id[:12],
+                     cmd=str(command.get("cmd")), where="dispatch_control")
+        return "unacked"
+    if _apply_control_local(thread_id, command, organization_id=organization_id):
         return "applied"
     # Not ours — relay to the owner and wait for its applied-ack.
     ack_id = command.setdefault("ack_id", uuid.uuid4().hex)
-    delivered = await publish_control(thread_id, command)
+    delivered = await publish_control(
+        thread_id, command, organization_id=organization_id,
+    )
     if delivered <= 0:
         await asyncio.sleep(0.3)
-        delivered = await publish_control(thread_id, command)
+        delivered = await publish_control(
+            thread_id, command, organization_id=organization_id,
+        )
     if delivered <= 0:
         _log.warning(
             "stream_relay.control_undelivered",
@@ -1542,7 +1669,13 @@ async def _control_listener(thread_id: str) -> None:
             except (json.JSONDecodeError, TypeError):
                 continue
             if isinstance(command, dict):
-                applied = _apply_control_local(thread_id, command)
+                # The sender's org rides beside the command, and the applier
+                # never sees it (task 4348 slice 2b-1).
+                sender_org = command.pop(_CONTROL_ORG_FIELD, None)
+                applied = _apply_control_local(
+                    thread_id, command,
+                    organization_id=sender_org if isinstance(sender_org, str) else None,
+                )
                 ack_id = command.get("ack_id")
                 if applied and ack_id:
                     await _write_control_ack(str(ack_id))
@@ -1597,6 +1730,47 @@ async def _stop_control_listener_wait(thread_id: str) -> None:
 # Prevents garbage collection and enforces one run per thread.
 _DETACHED_TASKS: dict[str, asyncio.Task[None]] = {}
 
+#: The server-side org of each task in ``_DETACHED_TASKS`` (task 4348 slice
+#: 2b-1). It is set and removed with its task, always as a pair. A thread id
+#: carries no org, so :func:`cancel_run` reads this before it touches the
+#: local task: a Stop of another org never cancels it.
+_DETACHED_ORGS: dict[str, str] = {}
+
+
+#: DESIGN G: the starts of this process that passed
+#: :func:`_refuse_start_over_another_org` and have not yet set their task.
+#: thread id -> (org, the keys of those starts). The check sets an entry with
+#: no await after its last read, and :func:`_release_start` removes it in the
+#: ``finally`` of :func:`start_detached`. So two starts of two orgs in ONE
+#: process can never both pass, and a start that fails strands no
+#: reservation. A start cancelled after ``mark_active`` still leaves
+#: ``cc:active``, ``cc:runactor`` and the holder, as main does: the thread
+#: stays stuck for up to ``STREAM_TTL_SECONDS``, because
+#: ``_route_incoming_turn`` sends each new message to steer while
+#: ``cc:active`` holds.
+_STARTING_ORGS: dict[str, tuple[str, set[object]]] = {}
+
+
+def _local_run_org(thread_id: str) -> str | None:
+    """The org of the live local task of *thread_id*, else the org of a start
+    of this process that holds the thread (design G), else None.
+
+    A live task with no org entry answers ``""``. That shape is not made by
+    :func:`start_detached`, and every caller reads it as another org (fail
+    closed)."""
+    task = _DETACHED_TASKS.get(thread_id)
+    if task is not None and not task.done():
+        return _DETACHED_ORGS.get(thread_id, "")
+    starting = _STARTING_ORGS.get(thread_id)
+    return starting[0] if starting else None
+
+
+def _forget_task(thread_id: str, task: Any) -> None:
+    """Remove *task* and its org, only while *task* still holds the thread."""
+    if _DETACHED_TASKS.get(thread_id) is task:
+        _DETACHED_TASKS.pop(thread_id, None)
+        _DETACHED_ORGS.pop(thread_id, None)
+
 #: The run that holds each thread for the org mark of its stream (task 4838,
 #: review round 2). A start sets a new token BEFORE it cancels the run before
 #: it, and ``_DETACHED_TASKS`` changes only after the reset. So a drain that
@@ -1649,6 +1823,85 @@ def get_detached_task(thread_id: str) -> asyncio.Task[None] | None:
     return task
 
 
+async def _refuse_start_over_another_org(
+    thread_id: str, organization_id: str, actor: str | None,
+) -> object:
+    """DESIGN G (task 4348 slice 2b-1, owner answer 70025e60): one live run per
+    thread id across the deployment. Raise :class:`SupersedeRefused` when a
+    live run of another org holds *thread_id*.
+
+    It holds even when ``run_liveness.run_control_verdict`` reads ``idle``,
+    which is the state after slice 2b-2 moves the run keys under the org.
+    Two reads decide:
+
+    * another process: the holder ``cc:runowner`` (a raw class ``b`` key)
+      and the ``"org"`` of its process record. A record with no org counts
+      as the caller's only when the caller's live-run index lists the
+      thread. A holder whose process died refuses too, until the sweep
+      closes its run. A Redis fault skips this read: the start's own writes
+      fail next, and the local read below still runs;
+    * this process: the org of the local task, or of a start of this
+      process that passed this check (:func:`_local_run_org`). It is read
+      after the last await of this check.
+
+    When the check passes, it reserves the thread for *organization_id* in
+    ``_STARTING_ORGS`` with no await between the read and the write, and
+    returns the key of the reservation. :func:`start_detached` releases it
+    in a ``finally`` (:func:`_release_start`). So in ONE process, two starts
+    of two orgs never both pass. A second start of the same org adds its key
+    and passes, as a supersede.
+
+    A holder that THIS process wrote, with no org in its record yet (the gap
+    before ``record_instance_run``), counts as the caller's org only when
+    the local task or start of this process has the caller's org. A holder
+    of another process with no org refuses (fail closed).
+
+    ⚠️ Across processes, the holder read and the holder write of
+    ``mark_active`` are two steps, not one atomic step. So two starts of two
+    orgs in two processes at the same moment can both pass. Fence:
+    ``tests/unit/test_run_org_guard_design_g.py``.
+    """
+    from orchestrator.run_liveness import INSTANCE_ID, _dead_run_snapshot
+
+    holder = ""
+    holder_org: str | None = None
+    try:
+        snap = await _dead_run_snapshot(thread_id, field="org", live_too=True)
+        if snap and snap[0]:
+            holder, holder_org = snap[0], snap[1]
+            if not holder_org and await live_run_listed(organization_id, thread_id):
+                holder_org = organization_id
+    except Exception:  # see the docstring
+        _log.warning("stream_relay.holder_read_failed", thread_id=thread_id[:12])
+        holder_org = None
+    # No await from here to the reservation below.
+    local_org = _local_run_org(thread_id)
+    if holder_org == "" and holder == INSTANCE_ID and local_org == organization_id:
+        holder_org = organization_id
+    for other in (holder_org, local_org):
+        if other is not None and other != organization_id:
+            _log.warning(
+                "stream_relay.supersede_refused_other_org",
+                thread_id=thread_id[:12],
+            )
+            raise SupersedeRefused(thread_id, "a run of another organization", actor or "")
+    key = object()
+    _org, keys = _STARTING_ORGS.setdefault(thread_id, (organization_id, set()))
+    keys.add(key)
+    return key
+
+
+def _release_start(thread_id: str, key: object) -> None:
+    """Drop the reservation *key* of a start that ended, set its task, or
+    failed. The entry goes with its last key."""
+    held = _STARTING_ORGS.get(thread_id)
+    if held is None:
+        return
+    held[1].discard(key)
+    if not held[1]:
+        _STARTING_ORGS.pop(thread_id, None)
+
+
 async def run_detached(
     thread_id: str,
     gen: AsyncIterator[str],
@@ -1658,7 +1911,7 @@ async def run_detached(
     actor: str | None = None,
     source: str | None = None,
     floor: list[str] | None = None,
-    organization_id: str | None = None,
+    organization_id: str | None,
     record: dict[str, Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run *gen* (an SSE-line async generator) in a DETACHED background task
@@ -1690,7 +1943,7 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
     actor: str | None = None,
     source: str | None = None,
     floor: list[str] | None = None,
-    organization_id: str | None = None,
+    organization_id: str | None,
     record: dict[str, Any] | None = None,
     exclusive: bool = False,
     keep_stream: bool = False,
@@ -1738,6 +1991,8 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                    event loop (including the ``on_complete`` persist hook, which
                    runs AFTER the generator's own binding has been released) see
                    the right tenant. WS-29 MT-1d (H4), slice 2 — DARK.
+                   A required keyword (task 4348 slice 2b-1). With no org the
+                   start raises :class:`RunOrgMissing` before anything else.
         record:    What the restart sweep needs to persist this run if its
                    process dies (``orchestrator.run_liveness``): the message
                    row id, the agent, the run id. Server-side facts only.
@@ -1761,6 +2016,10 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                    names no reply row.
 
     Raises:
+        RunOrgMissing: when *organization_id* is empty. It is the FIRST
+            statement, so no key is written and *gen* never runs (task 4348
+            slice 2b-1, ``stream_relay.detached_run_missing_org`` with
+            ``refused=true``).
         SupersedeRefused: when a DIFFERENT party's run is in flight on this
             thread.  Starting would delete a transcript this caller does not
             own, so it does not start. With *exclusive*, when any run is in
@@ -1770,6 +2029,14 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             entry, or when a check fails. It raises before the thread reads
             as active.
     """
+    # Task 4348 slice 2b-1: a detached run has a server-side org, or it does
+    # not start. FIRST, before any read or write.
+    if not organization_id or not isinstance(organization_id, str):
+        _log.warning(
+            "stream_relay.detached_run_missing_org",
+            thread_id=thread_id[:12], source=source, refused=True,
+        )
+        raise RunOrgMissing(thread_id, actor or "")
     # ── §5.2, the inner layer: the destructive reset is UNREACHABLE by anyone
     # but a legitimate superseder. ────────────────────────────────────────────
     #
@@ -1812,230 +2079,244 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
         except Exception:  # fail closed: start nothing
             _busy = True
         # Read the task AFTER the await, so a run that registered during the
-        # await refuses too (RESUME-2a follow-up). No await follows before
-        # the cancel below, so nothing can register between the two.
+        # await refuses too (RESUME-2a follow-up). The design G check below
+        # awaits, so the exclusive case reads the task AGAIN after it, and no
+        # await follows that second read before the cancel below.
         _prev = _DETACHED_TASKS.get(thread_id)
         if _busy or (_prev is not None and not _prev.done()):
             _log.info("stream_relay.exclusive_refused", thread_id=thread_id[:12])
             raise SupersedeRefused(thread_id, "a run in flight", actor or "")
 
-    # Task 4838: from here this start holds the thread for the org mark.
-    _run_token = object()
-    _RUN_TOKENS[thread_id] = _run_token
+    # DESIGN G (task 4348, answer 70025e60): one live run per thread id across
+    # the deployment. A run of another org is never superseded.
+    # The reservation of this start goes in the finally below, so a start
+    # that fails or is cancelled strands no thread.
+    _start_key = await _refuse_start_over_another_org(thread_id, organization_id, actor)
+    try:
+        if exclusive or keep_stream:
+            # The second read of the RESUME-2a rule. A run of this process
+            # that set its task during the design G awaits, or that holds a
+            # reservation of its own start, refuses the continuation. No
+            # await follows this read before the cancel below.
+            _prev = _DETACHED_TASKS.get(thread_id)
+            _others = _STARTING_ORGS.get(thread_id, ("", set()))[1] - {_start_key}
+            if (_prev is not None and not _prev.done()) or _others:
+                _log.info("stream_relay.exclusive_refused", thread_id=thread_id[:12])
+                raise SupersedeRefused(thread_id, "a run in flight", actor or "")
 
-    # One run per thread: cancel any stale run still attached to this thread.
-    prev = _DETACHED_TASKS.get(thread_id)
-    if prev is not None and not prev.done():
-        prev.cancel()
+        # Task 4838: from here this start holds the thread for the org mark.
+        _run_token = object()
+        _RUN_TOKENS[thread_id] = _run_token
+
+        # One run per thread: cancel any stale run still attached to this thread.
+        prev = _DETACHED_TASKS.get(thread_id)
+        if prev is not None and not prev.done():
+            prev.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(prev), timeout=2)
+            except BaseException:  # noqa: BLE001
+                pass
+
+        if _parked_end is not None:
+            # RESUME-2b, case A: delete the parked end BEFORE the thread reads as
+            # active. A subscriber stops at the first RUN_FINISHED, so a tab that
+            # attaches once the run is active must not find it. The XDEL must
+            # delete exactly that one entry (review of 2026-11-17, P2-1). A count
+            # of 0 means that a trim or another party took it after the check,
+            # so the stream is not the parked run's any more. That, and a fault,
+            # refuse before the thread reads as active: the gateway starts a new
+            # reply.
+            try:
+                r = await _get_client()
+                _deleted = await r.xdel(_stream_key(thread_id), _parked_end)
+            except Exception:
+                _deleted = 0
+            if _deleted != 1:
+                _log.info("stream_relay.parked_end_taken", thread_id=thread_id[:12])
+                raise ParkedStreamGone(thread_id, "no parked stream", actor or "")
+            # Review round 3, P2-1: the id of the deleted end goes into the
+            # caller's run record (``parkedEndId``), so the record of the run
+            # below carries it too. Each event of this run has a larger id. The
+            # fold of the run and the restart sweep cut the stream there when no
+            # start of this run landed (``gateway.chat_fold.same_reply_events``).
+            if record is not None:
+                record["parkedEndId"] = _parked_end
+
+        # Fresh run boundary: clear previous events so replay-from-0 is exact.
+        # NOTE this DELETES the previous run's event log — reaching this line means
+        # the guard above has confirmed the caller owns what it is about to erase.
+        # RESUME-2b, case A (*keep_stream*): no reset. The continuation goes on in
+        # the parked run's stream, and the fold reads the whole run from it.
+        await mark_active(
+            thread_id, reset=not keep_stream, actor=actor, source=source, floor=floor,
+        )
+        # The org's live-run index (``/chat/active-sessions``). Server-side org and
+        # actor only. The token lets this run's ``finally`` remove its OWN entry.
+        _live_token = uuid.uuid4().hex
+        await register_live_run(
+            thread_id, organization_id=organization_id, actor=actor,
+            token=_live_token,
+            # The run's own id, written once here. The executor's re-register
+            # keeps it and startedAt (`keep_run_facts`, chat_run_continuity §4.10).
+            run_id=str((record or {}).get("runId") or "") or None,
+            # RESUME-3d: a continuation's live entry names its reply row, from
+            # the run record. A plain run's entry stays as before.
+            message_id=(str((record or {}).get("messageId") or "") or None) if continuation else None,
+        )
+        # What a later process needs to close this run if THIS process dies
+        # (orchestrator.run_liveness, incident 2026-10-09). The executor
+        # re-registers the index entry with the run id as its token, so both
+        # tokens travel. No member email: the sweep reads cc:runactor instead.
+        from orchestrator.run_liveness import (  # noqa: PLC0415
+            forget_instance_run, record_instance_run,
+        )
+
+        _rec = dict(record or {})
+        await record_instance_run(thread_id, {
+            **_rec,
+            "org": organization_id,
+            "source": source,
+            "tokens": [t for t in (_live_token, _rec.get("runId")) if t],
+        })
+
+        # A note buffered for a run that never got to a tool boundary must not leak
+        # into the next one; the durable store (cc:steer:) is what carries anything
+        # still owed forward, and the route replays it into the run's input.
         try:
-            await asyncio.wait_for(asyncio.shield(prev), timeout=2)
-        except BaseException:  # noqa: BLE001
+            from orchestrator.steer import clear_guidance, clear_stopped  # noqa: PLC0415
+            clear_guidance(thread_id)
+            # A Stop of an earlier run says nothing about this one.
+            await clear_stopped(thread_id, organization_id=organization_id)
+        except Exception:  # noqa: BLE001
             pass
 
-    if _parked_end is not None:
-        # RESUME-2b, case A: delete the parked end BEFORE the thread reads as
-        # active. A subscriber stops at the first RUN_FINISHED, so a tab that
-        # attaches once the run is active must not find it. The XDEL must
-        # delete exactly that one entry (review of 2026-11-17, P2-1). A count
-        # of 0 means that a trim or another party took it after the check,
-        # so the stream is not the parked run's any more. That, and a fault,
-        # refuse before the thread reads as active: the gateway starts a new
-        # reply.
-        try:
-            r = await _get_client()
-            _deleted = await r.xdel(_stream_key(thread_id), _parked_end)
-        except Exception:
-            _deleted = 0
-        if _deleted != 1:
-            _log.info("stream_relay.parked_end_taken", thread_id=thread_id[:12])
-            raise ParkedStreamGone(thread_id, "no parked stream", actor or "")
-        # Review round 3, P2-1: the id of the deleted end goes into the
-        # caller's run record (``parkedEndId``), so the record of the run
-        # below carries it too. Each event of this run has a larger id. The
-        # fold of the run and the restart sweep cut the stream there when no
-        # start of this run landed (``gateway.chat_fold.same_reply_events``).
-        if record is not None:
-            record["parkedEndId"] = _parked_end
-
-    # Fresh run boundary: clear previous events so replay-from-0 is exact.
-    # NOTE this DELETES the previous run's event log — reaching this line means
-    # the guard above has confirmed the caller owns what it is about to erase.
-    # RESUME-2b, case A (*keep_stream*): no reset. The continuation goes on in
-    # the parked run's stream, and the fold reads the whole run from it.
-    await mark_active(
-        thread_id, reset=not keep_stream, actor=actor, source=source, floor=floor,
-    )
-    # The org's live-run index (``/chat/active-sessions``). Server-side org and
-    # actor only. The token lets this run's ``finally`` remove its OWN entry.
-    _live_token = uuid.uuid4().hex
-    await register_live_run(
-        thread_id, organization_id=organization_id, actor=actor,
-        token=_live_token,
-        # The run's own id, written once here. The executor's re-register
-        # keeps it and startedAt (`keep_run_facts`, chat_run_continuity §4.10).
-        run_id=str((record or {}).get("runId") or "") or None,
-        # RESUME-3d: a continuation's live entry names its reply row, from
-        # the run record. A plain run's entry stays as before.
-        message_id=(str((record or {}).get("messageId") or "") or None) if continuation else None,
-    )
-    # What a later process needs to close this run if THIS process dies
-    # (orchestrator.run_liveness, incident 2026-10-09). The executor
-    # re-registers the index entry with the run id as its token, so both
-    # tokens travel. No member email: the sweep reads cc:runactor instead.
-    from orchestrator.run_liveness import (  # noqa: PLC0415
-        forget_instance_run, record_instance_run,
-    )
-
-    _rec = dict(record or {})
-    await record_instance_run(thread_id, {
-        **_rec,
-        "org": organization_id,
-        "source": source,
-        "tokens": [t for t in (_live_token, _rec.get("runId")) if t],
-    })
-
-    # A note buffered for a run that never got to a tool boundary must not leak
-    # into the next one; the durable store (cc:steer:) is what carries anything
-    # still owed forward, and the route replays it into the run's input.
-    try:
-        from orchestrator.steer import clear_guidance, clear_stopped  # noqa: PLC0415
-        clear_guidance(thread_id)
-        # A Stop of an earlier run says nothing about this one.
-        await clear_stopped(thread_id)
-    except Exception:  # noqa: BLE001
-        pass
-
-    async def _drain() -> None:
-        # Bind the caller's tenant for the whole life of THIS detached task
-        # (WS-29 MT-1d / H4, slice 2 — DARK). The generator sets its own binding
-        # too, but that is released in the generator's finally BEFORE this task's
-        # finally runs on_complete — so the persist hook, and any other work this
-        # task does around the generator, needs its own binding here. Sourced
-        # ONLY from the server-side ``organization_id`` argument, never the event
-        # payload (R11). No DB write is converted this slice, so this is inert.
-        _tenant_token = None
-        if organization_id:
+        async def _drain() -> None:
+            # Bind the caller's tenant for the whole life of THIS detached task
+            # (WS-29 MT-1d / H4, slice 2 — DARK). The generator sets its own binding
+            # too, but that is released in the generator's finally BEFORE this task's
+            # finally runs on_complete — so the persist hook, and any other work this
+            # task does around the generator, needs its own binding here. Sourced
+            # ONLY from the server-side ``organization_id`` argument, never the event
+            # payload (R11). No DB write is converted this slice, so this is inert.
+            # A start with no org never gets here: the guard at the top of
+            # start_detached refuses it (task 4348 slice 2b-1).
+            _tenant_token = None
             with contextlib.suppress(Exception):
                 from acb_common.db import bind_tenant
                 _tenant_token = bind_tenant(organization_id)
-        else:
-            # No tenant threaded to this detached run. The /copilot/chat surface
-            # runs the MAF agent directly (NOT run_agent_stream, so the
-            # executor's own missing-org warning never fires for it) and does not
-            # resolve org yet (slice 6) — LOG so that plumbing gap is VISIBLE in
-            # logs (WS-29 slice 3, P1). Signal only; org threading is slice 6.
-            _log.warning(
-                "stream_relay.detached_run_missing_org",
-                thread_id=thread_id[:12], source=source,
-            )
-        _live_refreshed = asyncio.get_running_loop().time()
-        # Task 4838: the org mark of this run's stream.
-        _org_mark = _StreamOrgMark(
-            thread_id, organization_id,
-            lambda: _RUN_TOKENS.get(thread_id) is _run_token,
-        )
-        try:
-            async for line in gen:
-                # Keep the org's live-run index alive on a long run, at most
-                # once a minute. One EXPIRE, never one per token delta.
-                _now = asyncio.get_running_loop().time()
-                if organization_id and _now - _live_refreshed >= 60:
-                    _live_refreshed = _now
-                    await refresh_live_runs(organization_id)
-                if tee:
-                    try:
-                        await push_sse_event(thread_id, line)
-                    except Exception:  # noqa: BLE001
-                        pass  # never let Redis issues kill the agent run
-                # Task 4838: mark the stream with the run's org while the run
-                # streams, so the short gap after the executor's own
-                # mark_inactive never reads as unmarked. After the tee push,
-                # so a teed run marks at its first line.
-                await _org_mark.tick(_now)
-        except asyncio.CancelledError:
-            # Do NOT push RUN_ERROR into the stream here.  This task was
-            # cancelled by a new run_detached() call for the same thread
-            # (steer, retry, Quick action).  mark_active(reset=True)
-            # runs in the canceller and wipes the stream — if a RUN_ERROR
-            # lands after that reset, it leaks into the fresh stream and
-            # the frontend treats the new run as a hard failure.
-            #
-            # The canceller already awaits a shielded timeout on this
-            # task, so the `finally` (mark_inactive + pop) will still
-            # execute; the new run takes over cleanly.
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _log.exception(
-                "stream_relay.detached_run_error",
-                thread_id=thread_id[:12],
+            _live_refreshed = asyncio.get_running_loop().time()
+            # Task 4838: the org mark of this run's stream.
+            _org_mark = _StreamOrgMark(
+                thread_id, organization_id,
+                lambda: _RUN_TOKENS.get(thread_id) is _run_token,
             )
             try:
-                # A code from the run-error vocabulary and a ref the log
-                # carries (acb_llm.run_errors, owner report 2026-10-08).
-                from acb_llm.run_errors import run_error_event
-                await push_event(thread_id, run_error_event(
-                    exc, where="stream_relay.detached_run",
-                ))
-            except Exception:  # noqa: BLE001
-                pass
-        finally:
-            # Task 4838: the org of the run stays on its stream after the run
-            # ends. Before mark_inactive, so the stream never reads as idle
-            # and unmarked while it lives.
-            with contextlib.suppress(BaseException):
-                await _org_mark.end()
-            try:
-                await mark_inactive(thread_id)
-            except Exception:  # noqa: BLE001
-                pass
-            with contextlib.suppress(BaseException):
-                await unregister_live_run(
-                    thread_id, organization_id=organization_id,
-                    token=_live_token,
+                async for line in gen:
+                    # Keep the org's live-run index alive on a long run, at most
+                    # once a minute. One EXPIRE, never one per token delta.
+                    _now = asyncio.get_running_loop().time()
+                    if organization_id and _now - _live_refreshed >= 60:
+                        _live_refreshed = _now
+                        await refresh_live_runs(organization_id)
+                    if tee:
+                        try:
+                            await push_sse_event(thread_id, line)
+                        except Exception:  # noqa: BLE001
+                            pass  # never let Redis issues kill the agent run
+                    # Task 4838: mark the stream with the run's org while the run
+                    # streams, so the short gap after the executor's own
+                    # mark_inactive never reads as unmarked. After the tee push,
+                    # so a teed run marks at its first line.
+                    await _org_mark.tick(_now)
+            except asyncio.CancelledError:
+                # Do NOT push RUN_ERROR into the stream here.  This task was
+                # cancelled by a new run_detached() call for the same thread
+                # (steer, retry, Quick action).  mark_active(reset=True)
+                # runs in the canceller and wipes the stream — if a RUN_ERROR
+                # lands after that reset, it leaks into the fresh stream and
+                # the frontend treats the new run as a hard failure.
+                #
+                # The canceller already awaits a shielded timeout on this
+                # task, so the `finally` (mark_inactive + pop) will still
+                # execute; the new run takes over cleanly.
+                raise
+            except Exception as exc:  # noqa: BLE001
+                _log.exception(
+                    "stream_relay.detached_run_error",
+                    thread_id=thread_id[:12],
                 )
-            # Tear down the cross-worker control bus for this run (P1-2).
-            # Await the listener's shutdown so its pub/sub connection closes
-            # before this run boundary returns (no post-loop cleanup dangle).
-            with contextlib.suppress(BaseException):
-                await _stop_control_listener_wait(thread_id)
-            unregister_control_handler(thread_id)
-            # A steer this run never read goes back to the durable store, so
-            # the follow-up turn answers it (owner, 2026-10-12). The terminal
-            # event already did this. This catches a run that sent none.
-            with contextlib.suppress(BaseException):
-                from orchestrator.steer import end_of_run as _steer_end  # noqa: PLC0415
-
-                await asyncio.shield(_steer_end(thread_id))
-            # WS-51 S2: a card this run left open, and no wait settled, is
-            # closed now. A parked card stays open (orchestrator.pending_ask).
-            with contextlib.suppress(BaseException):
-                from orchestrator.pending_ask import end_of_run  # noqa: PLC0415
-
-                await asyncio.shield(end_of_run(thread_id))
-            if on_complete is not None:
-                # Shield: this finally also runs on task cancellation (Stop /
-                # steer), where the first await would otherwise re-raise
-                # CancelledError before persistence gets to run.
+                try:
+                    # A code from the run-error vocabulary and a ref the log
+                    # carries (acb_llm.run_errors, owner report 2026-10-08).
+                    from acb_llm.run_errors import run_error_event
+                    await push_event(thread_id, run_error_event(
+                        exc, where="stream_relay.detached_run",
+                    ))
+                except Exception:  # noqa: BLE001
+                    pass
+            finally:
+                # Task 4838: the org of the run stays on its stream after the run
+                # ends. Before mark_inactive, so the stream never reads as idle
+                # and unmarked while it lives.
                 with contextlib.suppress(BaseException):
-                    await asyncio.shield(on_complete())
-            # The run is persisted, so the restart sweep has nothing to do
-            # for it. After on_complete, so a death before the persist still
-            # leaves the record for the next process.
-            with contextlib.suppress(BaseException):
-                await forget_instance_run(thread_id)
-            # Release this task's tenant binding LAST — after on_complete, which
-            # is the write that most needs it (WS-29 MT-1d / H4).
-            if _tenant_token is not None:
-                with contextlib.suppress(Exception):
-                    from acb_common.db import release_tenant
-                    release_tenant(_tenant_token)
-            if _DETACHED_TASKS.get(thread_id) is task:
-                _DETACHED_TASKS.pop(thread_id, None)
-            if _RUN_TOKENS.get(thread_id) is _run_token:
-                _RUN_TOKENS.pop(thread_id, None)
+                    await _org_mark.end()
+                try:
+                    await mark_inactive(thread_id)
+                except Exception:  # noqa: BLE001
+                    pass
+                with contextlib.suppress(BaseException):
+                    await unregister_live_run(
+                        thread_id, organization_id=organization_id,
+                        token=_live_token,
+                    )
+                # Tear down the cross-worker control bus for this run (P1-2).
+                # Await the listener's shutdown so its pub/sub connection closes
+                # before this run boundary returns (no post-loop cleanup dangle).
+                with contextlib.suppress(BaseException):
+                    await _stop_control_listener_wait(thread_id)
+                unregister_control_handler(thread_id)
+                # A steer this run never read goes back to the durable store, so
+                # the follow-up turn answers it (owner, 2026-10-12). The terminal
+                # event already did this. This catches a run that sent none.
+                with contextlib.suppress(BaseException):
+                    from orchestrator.steer import end_of_run as _steer_end  # noqa: PLC0415
 
-    task = asyncio.create_task(_drain(), name=f"cc-run-{thread_id[:24]}")
-    _DETACHED_TASKS[thread_id] = task
+                    await asyncio.shield(
+                        _steer_end(thread_id, organization_id=organization_id),
+                    )
+                # WS-51 S2: a card this run left open, and no wait settled, is
+                # closed now. A parked card stays open (orchestrator.pending_ask).
+                with contextlib.suppress(BaseException):
+                    from orchestrator.pending_ask import end_of_run  # noqa: PLC0415
+
+                    await asyncio.shield(end_of_run(thread_id))
+                if on_complete is not None:
+                    # Shield: this finally also runs on task cancellation (Stop /
+                    # steer), where the first await would otherwise re-raise
+                    # CancelledError before persistence gets to run.
+                    with contextlib.suppress(BaseException):
+                        await asyncio.shield(on_complete())
+                # The run is persisted, so the restart sweep has nothing to do
+                # for it. After on_complete, so a death before the persist still
+                # leaves the record for the next process.
+                with contextlib.suppress(BaseException):
+                    await forget_instance_run(thread_id)
+                # Release this task's tenant binding LAST — after on_complete, which
+                # is the write that most needs it (WS-29 MT-1d / H4).
+                if _tenant_token is not None:
+                    with contextlib.suppress(Exception):
+                        from acb_common.db import release_tenant
+                        release_tenant(_tenant_token)
+                _forget_task(thread_id, task)
+                if _RUN_TOKENS.get(thread_id) is _run_token:
+                    _RUN_TOKENS.pop(thread_id, None)
+
+        task = asyncio.create_task(_drain(), name=f"cc-run-{thread_id[:24]}")
+        # The task and its org are set together, with no await between them.
+        _DETACHED_TASKS[thread_id] = task
+        _DETACHED_ORGS[thread_id] = organization_id
+    finally:
+        _release_start(thread_id, _start_key)
 
     # Register the cross-worker control bus for this owned run (P1-2): a local
     # applier for the "cancel" command that cancels THIS task (Stop from any
@@ -2048,7 +2329,9 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             live.cancel()
         return True
 
-    register_control_command(thread_id, "cancel", _cancel_apply)
+    register_control_command(
+        thread_id, "cancel", _cancel_apply, organization_id=organization_id,
+    )
 
     # ── The steer applier (§4.6 step 2) ──────────────────────────────────────
     # "A new applier, not new infrastructure": the bus already relays a command
@@ -2099,13 +2382,19 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
         # buffer must survive this process dying.
         return True
 
-    register_control_command(thread_id, "steer", _steer_apply)
+    register_control_command(
+        thread_id, "steer", _steer_apply, organization_id=organization_id,
+    )
     _start_control_listener(thread_id)
     return task
 
 
-#: The default of ``cancel_run(organization_id=...)``: the caller checked
-#: the run itself, or acts for no member (the edit supersede, a bare stop).
+#: The default of ``cancel_run(organization_id=...)``: unchecked. It runs no
+#: run check, and it writes NO Stop mark (task 4348). It is for a caller that
+#: checked the run itself, or that acts for no member. No production caller
+#: passes it: every gateway caller gives the session's org (task 4831, task
+#: 4348), so the run check runs and the Stop mark has its org. Slice 2b-2
+#: (task 4923) deletes it, by the owner's answer 70025e60.
 _ORG_UNCHECKED: Any = object()
 
 
@@ -2129,9 +2418,44 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
     routes answer 503 first for a thread with no row
     (``gateway.rooms.refuse_run_of_another_org``). A saved room has a member
     that the database names, so its Stop still cancels the local task when
-    Redis is down. With no *organization_id*, the function acts as before.
+    Redis is down. With no *organization_id* (the default ``_ORG_UNCHECKED``),
+    the function runs no run check, as before task 4831. Since task 4348 it
+    also writes no Stop mark. An explicit ``None`` is not the default: see
+    the rule of the two meanings below.
+
+    *organization_id* is the org of the session that asks for the Stop, never
+    a request field. The Stop mark is keyed by it (task 4348). With none, no
+    mark is written, and ``steer`` logs it.
+
+    The rule of the two meanings (task 4348 on task 4831):
+
+    * the default ``_ORG_UNCHECKED``: no run check, and NO Stop mark. No
+      production caller passes it. It has no org, so a cancel that it relays
+      to another worker carries none, and that worker refuses it (slice
+      2b-1);
+    * ``None``: checked. A live run reads ``foreign``, so the call returns
+      False, cancels nothing and writes no mark and no terminal event. With
+      no live run it goes on, and writes no mark;
+    * a ``str``: checked. A run that is not ``foreign`` is stopped, and the
+      Stop mark is ``cc:<org>:steer-stopped:<thread>``.
+
+    The local check of task 4348 slice 2b-1: every value except the default
+    also refuses a LOCAL task of another org (``_DETACHED_ORGS``), even when
+    the verdict reads ``idle``. ``None`` never matches a run. A relayed
+    cancel carries the org, and the owner applies it only for a run of that
+    org (:func:`_apply_control_local`).
+
+    The Stop mark and the terminal event's steer give-back take the org only
+    when it is a ``str``. With the default or ``None``, ``steer`` logs
+    ``steer.no_org``, and the give-back reads the bound tenant, as
+    ``push_event`` does with no org. A refused run gets no mark, no cancel
+    and no terminal event. Fences: ``tests/unit/test_run_control_tenant.py``
+    (``test_cancel_run_union_*``), ``tests/unit/test_run_org_guard.py``.
     """
-    if organization_id is not _ORG_UNCHECKED:
+    # The org of the Stop mark and of the terminal give-back: only a real org.
+    mark_org: str | None = organization_id if isinstance(organization_id, str) else None
+    checked = organization_id is not _ORG_UNCHECKED
+    if checked:
         from orchestrator.run_liveness import (  # noqa: PLC0415
             RUN_FOREIGN,
             run_control_verdict,
@@ -2144,15 +2468,32 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
                 thread_id=thread_id[:12], verdict=verdict,
             )
             return False
+        # Task 4348 slice 2b-1: the org of the LOCAL task decides too. Read
+        # before the Stop mark, so a refused Stop writes no mark, and read
+        # again at the cancel below, after the last await.
+        local_org = _local_run_org(thread_id)
+        if local_org is not None and local_org != mark_org:
+            _log.warning(
+                "stream_relay.cancel_refused_other_org",
+                thread_id=thread_id[:12], verdict="local",
+            )
+            return False
     # A Stop asks for no follow-up, from any tab or member. Recorded FIRST:
     # the cancelled run's own end gives its unread steers back, maybe on
     # another worker and later than this (review of #920, round 2).
     with contextlib.suppress(Exception):
         from orchestrator.steer import mark_stopped  # noqa: PLC0415
 
-        await mark_stopped(thread_id)
+        await mark_stopped(thread_id, organization_id=mark_org)
     task = _DETACHED_TASKS.get(thread_id)
     found = task is not None and not task.done()
+    if checked and found and _local_run_org(thread_id) != mark_org:
+        # A run of another org took the thread during the await above.
+        _log.warning(
+            "stream_relay.cancel_refused_other_org",
+            thread_id=thread_id[:12], verdict="local",
+        )
+        return False
 
     if found and task is not None:
         task.cancel()
@@ -2160,7 +2501,7 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
             await asyncio.wait_for(asyncio.shield(task), timeout=3)
         except BaseException:  # noqa: BLE001
             pass
-        _DETACHED_TASKS.pop(thread_id, None)
+        _forget_task(thread_id, task)
     else:
         # Not ours: the run may be owned by another worker (P1-2).  Relay the
         # cancel over the control bus and require the owner's applied-ack —
@@ -2173,7 +2514,9 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
         # below still clears the flag so the UI recovers, but we log it and
         # report found=False so the caller can surface "stop not confirmed"
         # instead of claiming the backend stopped.
-        found = await dispatch_control(thread_id, {"cmd": "cancel"})
+        found = await dispatch_control(
+            thread_id, {"cmd": "cancel"}, organization_id=mark_org,
+        )
         if not found:
             # Diagnostic only — Redis being down must not break the teardown
             # below (every other Redis call here is equally best-effort).
@@ -2209,7 +2552,10 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
     except Exception:  # noqa: BLE001
         pass
     try:
-        await push_event(thread_id, {"type": "RUN_FINISHED", "cancelled": True})
+        await push_event(
+            thread_id, {"type": "RUN_FINISHED", "cancelled": True},
+            organization_id=mark_org,
+        )
     except Exception:  # noqa: BLE001
         pass
 

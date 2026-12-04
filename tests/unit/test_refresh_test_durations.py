@@ -140,12 +140,12 @@ _SCANNERS = {
     "tests/unit/cooled.py", "tests/unit/small.py",
 }
 _OLD = {
-    "tests/unit/new.py::t": 10.0, "tests/unit/old_over.py::t": 35.0,
-    "tests/unit/listed.py::t": 50.0, "tests/unit/cooled.py::t": 40.0,
+    "tests/unit/new.py::t": 10.0, "tests/unit/old_over.py::t": 55.0,
+    "tests/unit/listed.py::t": 70.0, "tests/unit/cooled.py::t": 60.0,
 }
 _NEW = {
-    "tests/unit/new.py::t1": 20.0, "tests/unit/new.py::t2": 22.5,
-    "tests/unit/old_over.py::t": 36.0, "tests/unit/listed.py::t": 55.0,
+    "tests/unit/new.py::t1": 30.0, "tests/unit/new.py::t2": 32.5,
+    "tests/unit/old_over.py::t": 56.0, "tests/unit/listed.py::t": 75.0,
     "tests/unit/cooled.py::t": 5.0, "tests/unit/small.py::t": 3.0,
     "tests/unit/not_a_scanner.py::t": 99.0,
 }
@@ -162,24 +162,24 @@ def test_a_scanner_that_crosses_the_budget_lands_in_the_body_and_the_list() -> N
         _BUDGET_TEXT, _OLD | _PROBES, _NEW | _PROBES, _SCANNERS, "2026-12-01", _ANCHOR
     )
     listed = sb.listed(text)
-    # It crosses 30 s in this refresh, so it is recorded with a task and named in the body.
+    # It crosses the budget in this refresh, so it is recorded with a task and named in the body.
     assert "tests/unit/new.py" in listed and "task " in listed["tests/unit/new.py"]
-    assert "New over budget" in block and "- tests/unit/new.py: 42.5 s" in block
+    assert "New over budget" in block and "- tests/unit/new.py: 62.5 s" in block
     # Over the budget and unlisted, even if it was over in the old file too: it
     # is recorded, so a later full audit of a refresh PR stays green.
-    assert "tests/unit/old_over.py" in listed and "- tests/unit/old_over.py: 36.0 s" in block
+    assert "tests/unit/old_over.py" in listed and "- tests/unit/old_over.py: 56.0 s" in block
     # Not a scanner: never recorded.
     assert "tests/unit/not_a_scanner.py" not in listed and "not_a_scanner" not in block
     assert "tests/unit/listed.py" in listed and "tests/unit/listed.py:" not in block
-    # A listed file under 20 s leaves the list, so the full audit of the PR stays green.
+    # A listed file under LEAVE_BELOW_S leaves the list, so the full audit of the PR stays green.
     assert "tests/unit/cooled.py" not in listed
     assert "Left OVER_BUDGET" in block and "- tests/unit/cooled.py" in block
     assert text.endswith("def test_x() -> None:\n    pass\n")
 
 
 def test_a_refresh_with_no_crossing_leaves_the_list_alone() -> None:
-    old = {"tests/unit/listed.py::t": 50.0, "tests/unit/cooled.py::t": 40.0}
-    new = {"tests/unit/listed.py::t": 51.0, "tests/unit/cooled.py::t": 25.0, "tests/unit/small.py::t": 3.0}
+    old = {"tests/unit/listed.py::t": 70.0, "tests/unit/cooled.py::t": 60.0}
+    new = {"tests/unit/listed.py::t": 71.0, "tests/unit/cooled.py::t": 40.0, "tests/unit/small.py::t": 3.0}
     text, block = mod.update_budget_list(
         _BUDGET_TEXT, old | _PROBES, new | _PROBES, _SCANNERS, "2026-12-01", _ANCHOR
     )
@@ -195,16 +195,16 @@ def test_the_refresh_commits_the_budget_list_with_the_timings() -> None:
 
 def test_an_xdist_refresh_flags_only_the_real_scanner() -> None:
     # CIV-4e-1c. Every file runs 1.7 times slower, as in run 46565190167.
-    # tenant_redis.py-like files cross 30 s by contention alone. They stay off
-    # the list. A real 60 s scanner is still recorded.
+    # tenant_redis.py-like files cross the budget by contention alone. They stay off
+    # the list. A real 100 s scanner is still recorded.
     sb = mod.scanner_budget
-    old = _PROBES | {"tests/unit/contended.py::t": 25.0, "tests/unit/listed.py::t": 50.0}
-    run = {k: 1.7 * v for k, v in old.items()} | {"tests/unit/slow.py::t": 1.7 * 60.0}
+    old = _PROBES | {"tests/unit/contended.py::t": 42.0, "tests/unit/listed.py::t": 70.0}
+    run = {k: 1.7 * v for k, v in old.items()} | {"tests/unit/slow.py::t": 1.7 * 100.0}
     scanners = {"tests/unit/contended.py", "tests/unit/slow.py", "tests/unit/listed.py"}
     text, block = mod.update_budget_list(_BUDGET_TEXT, old, run, scanners, "2026-12-02", _ANCHOR)
     added = set(sb.listed(text)) - set(sb.listed(_BUDGET_TEXT))
     assert added == {"tests/unit/slow.py"}
-    assert "- tests/unit/slow.py: 102.0 s" in block and "contended" not in block
+    assert "- tests/unit/slow.py: 170.0 s" in block and "contended" not in block
     assert "scanner_budget_anchor.json: 1.700" in block and "The basis is 1.7 " in block
     # The fence computes the same basis from the same file, so the full audit passes.
     basis = sb.durations_basis(run, _ANCHOR)

@@ -2,7 +2,7 @@
 
 A connection that bound a tenant once reads the setting as ``''`` after the
 commit, never NULL (``RESET`` and ``set_config(NULL)`` give ``''`` too). Before
-migration 594 every tenant policy cast that ``''`` to uuid and raised 22P02.
+migration 608 every tenant policy cast that ``''`` to uuid and raised 22P02.
 Now it reads ``NULLIF(..., '')::uuid``, so the policy matches no row.
 
 What this file proves, on a real Postgres:

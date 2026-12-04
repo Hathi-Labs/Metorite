@@ -189,7 +189,8 @@ async def test_a_connect_writes_one_admin_row_with_public_facts_only(ns, app_eng
     assert row.connected_by == ADMIN_A
     assert tuple(row.scopes) == connect.ZOHO_BOOKS_SCOPES
     # API-11: client_id is a public key of a client credentials row only.
-    assert set(row.provider_meta) == set(connect.PUBLIC_META_KEYS) - {connect.META_CLIENT_ID}
+    assert set(row.provider_meta) == set(connect.PUBLIC_META_KEYS) - {
+        connect.META_CLIENT_ID, connect.META_SOURCE_ORG_ID}
     assert row.provider_meta["grant"] == "admin"
     assert row.provider_meta["organization_id"] == "60001"
     assert row.credentials_encrypted

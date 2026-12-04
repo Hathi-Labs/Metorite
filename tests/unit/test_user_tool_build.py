@@ -1126,25 +1126,53 @@ def _start_build_sites(tree: Any, entry: str = "start_build") -> list[str]:
 
 
 def _starts_after_the_card(fn: Any) -> bool:
-    """True when each ``start_build`` of *fn* comes after a
-    ``request_confirmation`` call, and an ``if <answer> is not True:`` with a
-    ``return`` sits between them."""
+    """True when each ``start_build`` of *fn* has its OWN card: the nearest
+    ``<answer> = await request_confirmation(...)`` before it. And an ``if
+    <answer> is not True:`` with a ``return``, on that same answer, sits
+    between that card and the start.
+
+    CE-3b-1 review: ``build_tool`` holds two cards, the Studio card and the
+    chat card. The scan pairs each start with its nearest card, so the stop
+    of one card never covers the start of the other. A stop of another
+    shape (``is False``, ``is None``, ``not approved``) does not count,
+    because a card that timed out answers None."""
     import ast
 
-    cards = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
-             and isinstance(n.func, ast.Name) and n.func.id == "request_confirmation"]
+    cards: list[tuple[int, str | None]] = []
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Assign | ast.AnnAssign):
+            continue
+        value = node.value.value if isinstance(node.value, ast.Await) else node.value
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == "request_confirmation"):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        name = targets[0].id if len(targets) == 1 and isinstance(targets[0], ast.Name) else None
+        cards.append((value.lineno, name))
+    bare = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name) and n.func.id == "request_confirmation"]
+    # A card whose answer no name holds can have no stop.
+    cards += [(line, None) for line in bare if line not in {c[0] for c in cards}]
     starts = [n.lineno for n in ast.walk(fn)
               if isinstance(n, ast.Name) and n.id == "start_build"]
-    stops = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.If)
-             and isinstance(n.test, ast.Compare)
-             and any(isinstance(op, ast.IsNot) for op in n.test.ops)
-             and any(isinstance(c, ast.Constant) and c.value is True
-                     for c in n.test.comparators)
+    stops = [(n.lineno, n.test.left.id) for n in ast.walk(fn) if isinstance(n, ast.If)
+             and isinstance(n.test, ast.Compare) and isinstance(n.test.left, ast.Name)
+             and len(n.test.ops) == 1 and isinstance(n.test.ops[0], ast.IsNot)
+             and isinstance(n.test.comparators[0], ast.Constant)
+             and n.test.comparators[0].value is True
              and any(isinstance(b, ast.Return) for b in n.body)]
     if not cards or not starts:
         return False
-    first_card = min(cards)
-    return all(any(first_card < stop < start for stop in stops) for start in starts)
+
+    def own_card_stops(start: int) -> bool:
+        before = [c for c in cards if c[0] < start]
+        if not before:
+            return False
+        line, name = max(before)
+        return name is not None and any(
+            line < stop < start and who == name for stop, who in stops)
+
+    return all(own_card_stops(start) for start in starts)
 
 
 def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
@@ -1255,6 +1283,71 @@ def test_the_engine_scan_turns_red(tmp_path: Path) -> None:
         "    if approved is not True:\n        return 'no'\n"
         "    async with start_build(r):\n        pass\n", encoding="utf-8")
     assert _scan_engine(good) == []
+
+
+#: Two cards in one ``build_tool``, as CE-3b-1 shapes it: the Studio card
+#: first, then the chat card. Each stop guards its own start.
+_TWO_CARDS = (
+    "async def build_tool(g, p):\n"
+    "    if _studio_form(g, p):\n"
+    "        approved = await request_confirmation('studio')\n"
+    "        if approved is not True:\n"
+    "            return 'no'\n"
+    "        return await go(lambda: start_build(s, app_id=p))\n"
+    "    approved = await request_confirmation('chat')\n"
+    "    if approved is not True:\n"
+    "        return 'no'\n"
+    "    return await go(lambda: start_build(s))\n")
+
+
+@pytest.mark.parametrize("mutation", ["none", "chat_stop_removed", "chat_stop_is_false",
+                                      "studio_stop_removed", "chat_card_unnamed"])
+def test_each_start_needs_the_stop_of_its_own_card(mutation: str) -> None:
+    """CE-3b-1 review (the blocker). The stop of the Studio card must not
+    cover the chat start, and the other way round. Mutations: drop the chat
+    stop, change it to ``is False``, drop the Studio stop, or keep the chat
+    answer in no name -> red."""
+    import ast
+
+    chat_stop = "    if approved is not True:\n        return 'no'\n    return await go(lambda: start_build(s))"
+    studio_stop = ("        if approved is not True:\n            return 'no'\n"
+                   "        return await go(lambda: start_build(s, app_id=p))")
+    assert _TWO_CARDS.count(chat_stop) == 1 and _TWO_CARDS.count(studio_stop) == 1
+    src = {
+        "none": _TWO_CARDS,
+        "chat_stop_removed": _TWO_CARDS.replace(
+            chat_stop, "    return await go(lambda: start_build(s))"),
+        "chat_stop_is_false": _TWO_CARDS.replace(
+            chat_stop, chat_stop.replace("is not True", "is False")),
+        "studio_stop_removed": _TWO_CARDS.replace(
+            studio_stop, "        return await go(lambda: start_build(s, app_id=p))"),
+        "chat_card_unnamed": _TWO_CARDS.replace(
+            "    approved = await request_confirmation('chat')",
+            "    await request_confirmation('chat')"),
+    }[mutation]
+    fn = ast.parse(src).body[0]
+    assert _starts_after_the_card(fn) is (mutation == "none"), mutation
+
+
+def test_the_real_chat_stop_mutated_turns_the_scan_red() -> None:
+    """The real ``build_tool``: the chat stop changed to ``is False``, or
+    the Studio stop changed, each gives the finding."""
+    import ast
+
+    src = (REPO_ROOT / ENGINE).read_text(encoding="utf-8")
+    stop = "            if approved is not True:\n"
+    studio = "        if approved is not True:\n"
+    assert src.count(stop) == 1 and src.count(studio) == 2  # the chat line holds it too
+    for mutated in (src.replace(stop, "            if approved is False:\n", 1),
+                    src.replace(studio, "        if approved is False:\n", 1)):
+        assert mutated != src
+        tree = ast.parse(mutated)
+        [fn] = [n for n in ast.walk(tree)
+                if isinstance(n, ast.AsyncFunctionDef) and n.name == "build_tool"]
+        assert not _starts_after_the_card(fn)
+    [fn] = [n for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "build_tool"]
+    assert _starts_after_the_card(fn)
 
 
 def test_the_install_command_is_fixed() -> None:
@@ -3684,7 +3777,7 @@ def test_member_refusal_names_no_run_bound(monkeypatch: pytest.MonkeyPatch) -> N
 #
 # Task 4295, ``agent_sandbox.md`` §12.6 decisions 4, 5, 6, 14, 15 and 17.
 # The fake half runs ``run_tool`` on the fake broker of ``engine`` and the
-# fakes of ``chat``, with a fake ``packages_store.live_tool_files`` that
+# fakes of ``chat``, with a fake ``packages_store.runnable_tool_files`` that
 # keeps the owner and org filter of the SQL. The R8 half of that SQL is
 # ``test_app_versions_files_r8.py::test_the_run_reads_only_the_live_files_of_the_member``.
 # The docker half of done-when 12 and 14 runs ``run_tool`` on a real broker,
@@ -3697,7 +3790,7 @@ OTHER_ORG = "bbbbbbbb-0000-4000-8000-0000000005b4"
 
 def _store_fake(monkeypatch: pytest.MonkeyPatch, w: Any, files: dict[str, str] | None = None,
                 **over: Any) -> None:
-    """A fake ``live_tool_files`` with the filter of its SQL: a session of
+    """A fake ``runnable_tool_files`` with the filter of its SQL: a session of
     another org, or another member, reads no row (R5). ``w.stored`` is the
     row, ``w.owner`` and ``w.store_org`` the filter, and ``w.store_reads``
     each read as (org of the session, member, package id)."""
@@ -3708,17 +3801,17 @@ def _store_fake(monkeypatch: pytest.MonkeyPatch, w: Any, files: dict[str, str] |
                               "version": 1, "files": files,
                               "files_sha256": packages_store.check_files(files)[1]}
     values.update(over)
-    w.stored = packages_store.LiveToolFiles(**values)
+    w.stored = packages_store.RunnableToolFiles(**values)
     w.owner, w.store_org, w.store_reads = ENGINE_MEMBER, ENGINE_ORG, []
 
-    async def live_tool_files(db: Any, member: str, package_id: str) -> Any:
+    async def runnable_tool_files(db: Any, member: str, package_id: str) -> Any:
         org = getattr(db, "org", None)
         w.store_reads.append((org, member, package_id))
         if (org, member, package_id) != (w.store_org, w.owner, w.stored.package_id):
             return None
         return w.stored
 
-    monkeypatch.setattr(packages_store, "live_tool_files", live_tool_files)
+    monkeypatch.setattr(packages_store, "runnable_tool_files", runnable_tool_files)
 
 
 @pytest.fixture
@@ -3928,7 +4021,7 @@ async def test_run_tool_checks_the_files_hash_before_each_run(stored_tool: Any) 
     w = stored_tool
     ute = w.ute
     good = w.stored
-    w.stored = packages_store.LiveToolFiles(**{
+    w.stored = packages_store.RunnableToolFiles(**{
         **vars(good), "files": {**good.files, "main.py": "print('changed')\n"}})
     told = await ute.run_tool(STORED_PKG, INPUTS)
     assert told == ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG,
@@ -3938,7 +4031,7 @@ async def test_run_tool_checks_the_files_hash_before_each_run(stored_tool: Any) 
         (w.broker.tool_data / "pkg").iterdir())
     w.stored = good
     assert (await ute.run_tool(STORED_PKG, INPUTS)).startswith("Version 1 of the package")
-    w.stored = packages_store.LiveToolFiles(**{**vars(good), "files_sha256": "0" * 64})
+    w.stored = packages_store.RunnableToolFiles(**{**vars(good), "files_sha256": "0" * 64})
     told = await ute.run_tool(STORED_PKG, INPUTS)
     assert ute.PKG_FILES_HASH in told and _acquired(w) == 1
 
@@ -3980,7 +4073,7 @@ async def check_run_refusal(w: Any, monkeypatch: pytest.MonkeyPatch, case: str) 
     ref, inputs = f"pkg:{STORED_PKG}", dict(INPUTS)
 
     def row(**over: Any) -> Any:
-        return packages_store.LiveToolFiles(**{**vars(good), **over})
+        return packages_store.RunnableToolFiles(**{**vars(good), **over})
 
     async def broken(db: Any, member: str, package_id: str) -> Any:
         raise ConnectionError("the database is down")
@@ -3998,7 +4091,7 @@ async def check_run_refusal(w: Any, monkeypatch: pytest.MonkeyPatch, case: str) 
             files=tool_files, files_sha256=packages_store.check_files(tool_files)[1])),
         "gate_off": lambda: monkeypatch.setattr(w.engine.settings, "sandbox_door_orgs",
                                                 OTHER_ORG),
-        "store_fault": lambda: monkeypatch.setattr(packages_store, "live_tool_files", broken),
+        "store_fault": lambda: monkeypatch.setattr(packages_store, "runnable_tool_files", broken),
     }
     if case in setups:
         setups[case]()
@@ -4063,7 +4156,7 @@ async def _find_in_new_thread(monkeypatch: pytest.MonkeyPatch, w: Any, package_i
     from tests.unit import _tool_gap_fakes as fk
 
     keep_session = common_db.tenant_session
-    keep_read = packages_store.live_tool_files
+    keep_read = packages_store.runnable_tool_files
     world = fk.install(monkeypatch, hits=[fk.hit(package_id)],
                        picks={"answer": (f"pkg:{package_id}", 0.95),
                               "category": ("documents", 0.95)})
@@ -4078,7 +4171,7 @@ async def _find_in_new_thread(monkeypatch: pytest.MonkeyPatch, w: Any, package_i
         live = ti._as_agent_tools([w.ute.run_tool])
         told = await tgp.gap_hook("count the open leads of my team", live)
     monkeypatch.setattr(common_db, "tenant_session", keep_session)
-    monkeypatch.setattr(packages_store, "live_tool_files", keep_read)
+    monkeypatch.setattr(packages_store, "runnable_tool_files", keep_read)
     assert world.records and world.records[0]["outcome"] == "reuse"
     return str(told or "")
 
@@ -4168,14 +4261,14 @@ async def _docker_run_tool(real: Any, monkeypatch: pytest.MonkeyPatch, files: di
     ute = real.ute
     monkeypatch.setattr(real.settings, "user_tool_find_enabled", True)
     monkeypatch.setattr(real.settings, "sandbox_door_orgs", real.kit.ORG_A)
-    live = packages_store.LiveToolFiles(
+    live = packages_store.RunnableToolFiles(
         package_id=package_id, status="live", paused=False, version=1, files=dict(files),
         files_sha256=packages_store.check_files(files)[1])
 
-    async def live_tool_files(db: Any, member: str, pid: str) -> Any:
+    async def runnable_tool_files(db: Any, member: str, pid: str) -> Any:
         return live if (member, pid) == (real.kit.MEMBER, package_id) else None
 
-    monkeypatch.setattr(packages_store, "live_tool_files", live_tool_files)
+    monkeypatch.setattr(packages_store, "runnable_tool_files", runnable_tool_files)
     out = SimpleNamespace(told="", lines=[])
     thread = str(uuid.uuid4())
     token = bind_tenant(real.kit.ORG_A)

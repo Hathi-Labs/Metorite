@@ -10,10 +10,10 @@ the mailbox and the model are fakes. No mail leaves.
 
 ⚠️ **The two background tests connect as the catalog owner, not the app
 role.** The thing under test is the send rule and the row it writes, not
-tenancy. The background path reads through the unbound ``get_db()`` (H4
-debt). As the app role under FORCE RLS those reads see no rows, so the
-dispatch fails before the mailbox step. Slice B2 of task 4778 owns that path,
-and this suite does not hide it as a pass.
+tenancy. Slice B2 of task 4778 binds the background path to the org of the
+meeting, behind ``NOTES_AUTO_DISPATCH_ORGS``. The fixture turns the flag on.
+``tests/unit/test_notes_auto_dispatch_flag_r8.py`` runs that path as the app
+role under FORCE RLS.
 
 The click test connects as the app role, so FORCE RLS binds. Since task 4778
 the email step of a click opens ``_dispatch_session(bound=True)``, in the
@@ -105,7 +105,9 @@ def _seed(admin, org: str, owner: str, provider: str,
             "confidence, status, kind, payload) VALUES (CAST(:a AS uuid), "
             "CAST(:m AS uuid), CAST(:o AS uuid), 'Send them the price list', 0.95, "
             "'draft', 'email', CAST(:p AS jsonb))"),
-            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": email_to})})
+            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": email_to,
+                                          # Task 4829: a first-generate row.
+                                          "regen": False})})
         acc = str(c.execute(text(
             "INSERT INTO email_accounts (user_id, provider, email_address, "
             "credentials_encrypted, is_default, organization_id) VALUES "
@@ -132,8 +134,10 @@ def _drop(admin, owner: str, mid: str) -> None:
 
 @pytest.fixture
 def rig(monkeypatch):
-    """Fake only the mailbox and the model. Returns a setter for the box."""
+    """Fake only the mailbox and the model. Returns a setter for the box.
+    The flag of ``auto_dispatch`` is on for each org (task 4778 slice B2)."""
     import gateway.routes.email.core as email_core
+    from acb_common import get_settings
 
     state: dict[str, Any] = {"box": _Mailbox(), "accounts": []}
 
@@ -148,6 +152,7 @@ def rig(monkeypatch):
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "*")
     return state
 
 
