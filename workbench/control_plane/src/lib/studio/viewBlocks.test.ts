@@ -15,6 +15,7 @@ import { MAX_TREE_NODES } from "./treeModel";
 import { hideNode } from "./columnModel";
 import { barLens, layoutsFor, type BarField } from "./filterBarModel";
 import { parseGallery } from "./galleryModel";
+import type { PageState } from "./pageState";
 import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 
 const visit = {
@@ -102,21 +103,22 @@ describe("mapView: a card list (LOOK-2c)", () => {
     const cards = view({ id: "c", block: "table", object: "visit", emphasis: "card" });
     const fields = pictured.fields as unknown as BarField[];
     const layouts = layoutsFor(["status"]);
-    const plain = barLens(cards, fields, layouts, { filters: {} }, false);
+    const st = (o: Partial<PageState> = {}): PageState => ({ selected: null, tab: null, filters: {}, ...o });
+    const plain = barLens(cards, fields, layouts, st(), false);
     expect(plain.layout).toBe("table");
     expect(plain.lens.layout).toBeNull();
     const m = mapView(cards, cardCtx({ lens: plain.lens }));
     expect(m?.kind === "node" && m.node.props.name).toBe("gallery");
     // A member's pick of the table in the switch draws the table. A pick of the board draws the board.
-    const picked = barLens(cards, fields, layouts, { filters: {}, layout: "table" }, false);
+    const picked = barLens(cards, fields, layouts, st({ layout: "table" }), false);
     expect(picked.lens.layout).toBe("table");
     const t = mapView(cards, cardCtx({ lens: picked.lens }));
     expect(t?.kind === "node" && t.node.props.name).toBe("dataGrid");
-    const board = barLens(cards, fields, layouts, { filters: {}, layout: "board" }, false);
+    const board = barLens(cards, fields, layouts, st({ layout: "board" }), false);
     const b = mapView(cards, cardCtx({ lens: board.lens }));
     expect(b?.kind === "node" && b.node.props.name).toBe("board");
     // A queue offers the table only: the lens of a board view names the table, as before.
-    const queued = barLens(view({ id: "q", block: "board", object: "visit" }), fields, ["table"], { filters: {} }, true);
+    const queued = barLens(view({ id: "q", block: "board", object: "visit" }), fields, ["table"], st(), true);
     expect(queued.lens.layout).toBe("table");
   });
 
