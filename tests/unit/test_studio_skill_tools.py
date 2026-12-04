@@ -77,6 +77,13 @@ def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 CATALOG_IDS = frozenset(r["id"] for r in ROWS)
+
+
+def _known() -> dict[str, str]:
+    """The route's catalog map of :data:`CATALOG_IDS` (STU-I11a-f1 made it a map)."""
+    return dict.fromkeys(CATALOG_IDS, "A")
+
+
 #: A row of the member's own package. ``GET /studio/actions`` lists it, and
 #: the skill route never serves it (``catalog_rows()`` holds no package row).
 PACKAGE_ROW = {"id": "object:items.list", "title": "List items", "class": "A",
@@ -155,7 +162,7 @@ class Gateway:
         except store.SkillStoreError as exc:
             raise HTTPException(422, str(exc)) from None
         ids = skills._actions_of(body)
-        problem = skills._count_problem(ids) or skills._catalog_problem(ids, CATALOG_IDS)
+        problem = skills._count_problem(ids) or skills._catalog_problem(ids, _known())
         if problem:
             raise HTTPException(422, problem)
 
@@ -209,7 +216,7 @@ class Gateway:
             if newest is None:
                 raise HTTPException(409, skills.ADD_A_VERSION)
             ids = skills._actions_of(newest["body"])
-            problem = (skills._count_problem(ids) or skills._catalog_problem(ids, CATALOG_IDS)
+            problem = (skills._count_problem(ids) or skills._catalog_problem(ids, _known())
                        # the gate of F1b: the body, then the two columns
                        or skills.body_hidden_problem(newest["body"])
                        or skills.hidden_problem(skill["name"], "name")
@@ -1142,7 +1149,7 @@ def test_the_slug_text_of_the_tool_is_the_text_of_the_route() -> None:
 ])
 def test_the_action_check_of_the_tool_gives_the_text_of_the_route(ids) -> None:
     """Mutation: change a text or the order of ``_actions_problem`` -> red."""
-    want = skills._count_problem(ids) or skills._catalog_problem(ids, CATALOG_IDS)
+    want = skills._count_problem(ids) or skills._catalog_problem(ids, _known())
     assert st._actions_problem(ids, {a: "A" for a in CATALOG_IDS}) == want
 
 

@@ -46,6 +46,19 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Who may answer an addressed question (WS-MCP SW-121, D249) ───────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. It acts only where `agent_questions_orgs` also names the
+    # org. On, only the addressee answers a question whose `content.for` names
+    # a person (403 `answer_addressee_only`), and `record_outside_decision`
+    # refuses such a question with 409 `addressed_question`. Off, each rule
+    # stays as it was. The one reader is
+    # `gateway.routes.projects.filters.answer_addressee_only`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Spec: agent_coordination.md §5.13.8. Fence: tests/unit/test_answer_addressee_r8.py.
+    agent_answer_addressee_orgs: str = ""
+
     # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -144,6 +157,8 @@ class FlagRegistry(BaseSettings):
     # `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads
     # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
     # (`enforcement-flip`). Fence: tests/unit/test_agent_limit_alerts_r8.py.
+    # FLEET-3 (task 5083) adds the kind `signed_out` under the same flag: a
+    # lost Claude or Metorite sign-in of a lane, and the wire word `signed_out`.
     agent_limit_alerts_orgs: str = ""
 
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
@@ -285,6 +300,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py, tests/unit/test_flag_flip.py.
     api_discovery_orgs: str = ""
 
+    # ── App Home (navigation_shell.md §4.6, D253, AH-1 task 5128) ───────────
+    #
+    # `app_home_orgs` lists the organization ids whose sidebar opens an app
+    # with a Home on that Home, in the grammar of `crm_orgs`, or `*`. Default
+    # empty means NO organization, and each app opens on its old first page.
+    # It opens no data and no route. The one reader is
+    # `gateway.app_home_flag.app_home_allowed`, and `GET /auth/me/shell`
+    # serves the answer as `app_home`. A `*_ORGS` key, so a SIGHUP reload
+    # applies it (`docs/flag_reload.md`). The flip is the owner's, after the
+    # owner approves the captures (D145, `work_plan.md` §6.0 D4). Fences:
+    # tests/unit/test_auth_me_shell.py, tests/unit/test_flag_reload.py,
+    # tests/unit/test_flag_flip.py.
+    app_home_orgs: str = ""
+
     # ── The app lead acts on a teammate's run (WS-MCP SW-48) ────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -360,6 +389,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_profile_pz32.py.
     assistant_profile_card_writes_orgs: str = ""
 
+    # ── The chat deletes of the assistant profile (PAR-14, task 5117) ───────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On for an org, the chat tool `profile_delete` may forget
+    # the whole profile, reset the interview or one area, and delete the chat
+    # summaries or one summary, each after ONE card that names the count. The
+    # gateway then takes `X-Profile-Via: chat` on those five DELETE routes
+    # only with the yes of the card. Off, the tool refuses, and each route
+    # answers a chat call with 422 as before. The one reader is
+    # `acb_common.assistant_profile.chat_deletes_for`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). Fence:
+    # tests/unit/test_profile_chat_delete.py.
+    assistant_profile_chat_deletes_orgs: str = ""
+
     # ── The concerns of the member profile (WS-63 PZ-54, D235.1) ────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -413,6 +456,15 @@ class FlagRegistry(BaseSettings):
     # change (`gateway/flag_reload.py`). A flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_calendar_uid_match_r8.py.
     calendar_invites_orgs: str = ""
+
+    # CALENDAR_RSVP_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default. On, the member can Accept, Maybe or Decline a synced Outlook
+    # meeting from Metorite, and Microsoft sends the reply to the organizer, a
+    # real person. The org also needs CALENDAR_SYNC_READ. The one reader is
+    # `gateway.calendar_sync.flags.rsvp_allowed`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). The flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_calendar_rsvp_reply.py.
+    calendar_rsvp_orgs: str = ""
 
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────
     #
@@ -895,6 +947,18 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.crm.flags`. 🔴 A flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_fill_rank_r8.py.
     crm_fill_rank_orgs: str = ""
+
+    # `crm_forms_orgs` (CRM-FORMS S2, task 4936, 2026-12-04) lists the
+    # organization ids whose Native CRM has web forms (`crm_conversational.md`
+    # CRM-M10), in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization: each `/crm/forms` route answers 404 before any other
+    # check, and `GET /crm/mode` leaves out `forms`. A form takes posts only
+    # while `public_door_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.forms_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). The flip is the owner's act
+    # (CRM-M10 "Gate"). Fences: tests/unit/test_crm_forms.py,
+    # tests/unit/test_flag_reload.py.
+    crm_forms_orgs: str = ""
 
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
@@ -1591,6 +1655,29 @@ class FlagRegistry(BaseSettings):
     # section 6A.17b. Fence: tests/unit/test_provider_alerts.py.
     provider_alert_orgs: str = ""
 
+    # `public_door_orgs` (CRM-FORMS S1, STU-O1, task 1506, 2026-12-02) lists
+    # the organization ids whose public doors answer (`/f/{token}` and
+    # `/f/{token}/submit`, crm_conversational.md CRM-M10, ai_studio_rows/O1.md),
+    # in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization: the door checks the list AFTER the token resolves, and
+    # an org off the list gets the same flat 404 as a forged token. The one
+    # reader is `gateway.public_door.door_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). It opens a surface
+    # with no sign-in to the internet for the org, so the flip is owner-only.
+    # Fences: tests/unit/test_public_door.py, tests/unit/test_flag_reload.py.
+    public_door_orgs: str = ""
+
+    # PUSH-ASK (task 4960): PUSH_INTERRUPTS_ORGS lists the org ids whose
+    # members get a web push for each bell row of an interrupt kind: an agent
+    # question, a decision, an assignment and a mention. It also opens the
+    # desktop chat card and the "Turn on" of the account switcher. `*` opens
+    # every org. Empty opens none, the default. It reaches a real person, so a
+    # production flip is the owner's. Reader:
+    # `gateway.push.flags.interrupts_allowed`. A SIGHUP reload applies a
+    # change. Spec: calendar_events_reminders.md section 10.5. Fence:
+    # tests/unit/test_interrupt_push.py.
+    push_interrupts_orgs: str = ""
+
     # OB-8: PUSH_PROMPT_ORGS lists the org ids whose phone members see the
     # chat sheet that asks them to turn on push. `*` opens every org. Empty
     # opens none. Reader: `gateway.push.flags.prompt_allowed`. Spec:
@@ -1757,6 +1844,17 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: ai_studio.md section 14 TOF-1a, TOF-1b.
     studio_chat_tools_orgs: str = ""
 
+    # STU-CE-4a (task 5044): STUDIO_CODE_APPROVAL_ORGS lists the org ids where
+    # the owner may ask, and another holder of studio:publish may approve, a
+    # version whose files are all module files (`modules/<name>/<file>`). The
+    # approve must carry the `files_sha256` of the review read. `*` opens
+    # every org. Empty opens none, and such a version keeps the 409
+    # SCREEN_REVIEW_WAITS. No module runs after the approval either. Reader:
+    # `gateway.routes.studio.flags.code_approval_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
+    studio_code_approval_orgs: str = ""
+
     # STU-I1a: STUDIO_CONNECTION_GATE_ORGS lists the org ids where the
     # `connections` of a Studio manifest bind. A missing connection then makes
     # the install `needs_setup`, and the action door refuses each action with
@@ -1815,6 +1913,16 @@ class FlagRegistry(BaseSettings):
     # section 14 B4a.
     studio_logic_orgs: str = ""
 
+    # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
+    # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
+    # row for each module of an approved version that reaches the member.
+    # `*` opens every org. Empty opens none, and the answer is empty. The
+    # default answer never holds such a row, and nothing runs one. Reader:
+    # `gateway.routes.studio.flags.module_actions_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4b.
+    studio_module_actions_orgs: str = ""
+
     # STU-C2c: STUDIO_NUM_F8_ORGS lists the org ids where a number filter of
     # the Studio object query adds a float8 test on `studio_record_hot.
     # v_num_f8`, so the app role can use its index (`numeric` comparisons are
@@ -1832,6 +1940,16 @@ class FlagRegistry(BaseSettings):
     # ai_studio.md section 3.2.
     studio_orgs: str = ""
 
+    # STU-E3-2a: STUDIO_PRESS_ORGS lists the org ids where the Studio action
+    # door checks a form submit against its view and emits
+    # `studio.form.submitted` after the commit. The view id comes signed in a
+    # v2 direct proof. `*` opens every org. Empty opens none, and the door
+    # ignores the view id. Reader: `gateway.routes.studio.flags.press_allowed`,
+    # which also needs STUDIO_ORGS. A run also needs WORKFLOW_UNATTENDED_ORGS.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio_rows/E3.md.
+    studio_press_orgs: str = ""
+
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
     # stays in India. `*` opens every org. Empty opens none (no change for
     # any org). It only adds refusals: a listed org's health app may use a
@@ -1841,6 +1959,16 @@ class FlagRegistry(BaseSettings):
     # Reader: `acb_common.studio_residency.residency_on`.
     # The flip is the owner's (`enforcement-flip`). Spec: ai_studio.md J10.
     studio_residency_orgs: str = ""
+
+    # STU-B6c-3b: STUDIO_RUN_AS_CONSENT_ORGS lists the org ids where a member
+    # reads the installs that name them in `run_as` (GET
+    # /studio/run-as/consent), and gets the run-as rows of the Studio needs
+    # source. `*` opens every org. Empty opens none. It also needs STUDIO_ORGS
+    # and PACKAGE_HOST_ORGS. Reader:
+    # `gateway.routes.studio.flags.run_as_consent_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/B6c-3.md.
+    studio_run_as_consent_orgs: str = ""
 
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
@@ -1879,6 +2007,16 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip is OWNER-ONLY, because it
     # spends credits. Spec: ai_studio_rows/F4.md.
     studio_skill_tests_orgs: str = ""
+
+    # STU-E9c-1: STUDIO_TIMER_BELL_ORGS lists the org ids where the shell bell
+    # names a Studio record whose timer ends soon, to the member that the
+    # person field of the timer names. `*` opens every org. Empty opens none:
+    # the needs source `studio_timers` reads `absent` and sends no SQL.
+    # Reader: `gateway.routes.studio.flags.timer_bell_allowed`, and it also
+    # needs STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # A flip in production is the gate `enforcement-flip`, after the owner
+    # preview. Spec: ai_studio_rows/E9c.md.
+    studio_timer_bell_orgs: str = ""
 
     # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
     #
@@ -2115,9 +2253,11 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_change_access_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
+    app_home_orgs
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
+    calendar_rsvp_orgs
     chat_continue_orgs
     chat_packs_batch_orgs
     chat_paste_frame_orgs
@@ -2126,6 +2266,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
+    crm_forms_orgs
     crm_module_reread_orgs
     crm_note_search_orgs
     decide_feature_modes
@@ -2150,6 +2291,8 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
+    public_door_orgs
+    push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     spawn_subagents_orgs

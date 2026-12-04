@@ -93,6 +93,28 @@ def test_agent_questions_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert not agent_questions_allowed("globex")
 
 
+def test_agent_answer_addressee_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-121, agent_coordination.md §5.13.8. The reload list holds the
+    key, and the one reader sees a change with no restart. It acts only where
+    ``AGENT_QUESTIONS_ORGS`` also names the org."""
+    from gateway.routes.projects.filters import answer_addressee_only
+
+    assert fr.reloadable("AGENT_ANSWER_ADDRESSEE_ORGS")
+    # `setenv` records each key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("AGENT_ANSWER_ADDRESSEE_ORGS", "")
+    monkeypatch.setenv("AGENT_QUESTIONS_ORGS", "")
+    get_settings.cache_clear()
+    assert not answer_addressee_only("acme")
+    env(**{**_START, "AGENT_ANSWER_ADDRESSEE_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_ANSWER_ADDRESSEE_ORGS",)
+    # The questions flag is still off, so the rule stays off.
+    assert not answer_addressee_only("acme")
+    env(**{**_START, "AGENT_ANSWER_ADDRESSEE_ORGS": "acme", "AGENT_QUESTIONS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_QUESTIONS_ORGS",)
+    assert answer_addressee_only("acme")
+    assert not answer_addressee_only("globex")
+
+
 def test_tool_search_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-67 TS-2a, one_assistant_context.md §4.2.9. The reload list holds the
     key, and the one reader sees a change with no restart."""
@@ -204,7 +226,9 @@ _READERS = {
     ),
     "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
     "API_DISCOVERY_ORGS": ("acb_common.api_connections_flag", "api_discovery_allowed"),
+    "APP_HOME_ORGS": ("gateway.app_home_flag", "app_home_allowed"),
     "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
+    "ASSISTANT_PROFILE_CHAT_DELETES_ORGS": ("acb_common.assistant_profile", "chat_deletes_for"),
     "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
     "CALENDAR_INVITES_ORGS": ("gateway.calendar_sync.flags", "invites_allowed"),
     "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
@@ -212,6 +236,7 @@ _READERS = {
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
+    "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
@@ -223,6 +248,7 @@ _READERS = {
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
+    "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
     "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
@@ -231,7 +257,10 @@ _READERS = {
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
+    "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
+    "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
+    "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),

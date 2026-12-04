@@ -88,7 +88,7 @@ NO_REACH: dict[str, str] = {
     "Manifest.studio": "the schema version, always 1",
     "Manifest.name": "display text",
     "Manifest.purpose": "display text",
-    "Manifest.pages": "places views, and each view is counted under views",
+    "Manifest.pages": "places views, counted under views, and `PageDef.bulk` has its own part",
     "Manifest.nav": "places pages, and a row count shows the rows of a counted view",
     "ObjectDef.label": "display text",
     "ObjectDef.append_only": "only refuses an update and a delete of a record, so it takes reach away",
@@ -123,6 +123,31 @@ NO_REACH: dict[str, str] = {
     "ViewDef.text": "display text",
     "ViewDef.icon": "an icon name before a stat title, display only",
     "ViewDef.target": "the number that a stat tile draws a bar against, display only",
+    "ViewDef.emphasis": "draws the rows of a table view as cards, display only",
+    "ViewDef.cover": "a file field of the object that the view already reads, display only",
+    # STU task 4848: a form of a logic action sends what a member types only
+    # through its `submit`, a counted action. These keys add no read and no write.
+    "ViewDef.inputs": "the inputs of a form, sent only through its counted submit action",
+    "ViewDef.lines": "the rows of a form, sent only through its counted submit action",
+    "FormInputDef.key": "a body key of a counted submit action",
+    "FormInputDef.type": "the control of an input, inside the app",
+    "FormInputDef.label": "display text",
+    "FormInputDef.required": "a check on a value that a member types, inside the app",
+    "FormInputDef.options": "the values of a select, inside the app",
+    "FormInputDef.to": "the object that a picker searches with the member's own read access",
+    "FormInputDef.when": "shows or hides an input, inside the app",
+    "FormWhen.field": "names an input of the same form",
+    "FormWhen.values": "the values of a select, inside the app",
+    "LinesDef.key": "a body key of a counted submit action",
+    "LinesDef.label": "display text",
+    "LinesDef.fields": "the inputs of each row, sent only through the counted submit action",
+    "LinesDef.max": "a cap on the rows that a member adds, inside the app",
+    # STU task 4849: a row button runs a declared action, which `actions` counts.
+    # Its args carry values of a row that the member already reads.
+    "RowActionDef.label": "display text",
+    "RowActionDef.args": "values of a row that the member reads, sent only through the counted action",
+    "RowActionDef.confirm": "the button asks before it runs, inside the app",
+    "RowActionDef.fixed": "constant values of the manifest, sent only through the counted action",
     "Card.title": "a field of a counted read",
     "Card.meta": "fields of a counted read",
     "PageDef.id": "layout", "PageDef.title": "layout", "PageDef.cols": "layout",
@@ -185,8 +210,17 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "object": "reads", "fields": "none", "submit": "sends", "group_by": "none",
         "card": "none", "start": "none", "end": "none", "columns": "none",
         "sort": "none", "actions": "sends", "text": "none", "icon": "none",
-        "target": "none",
+        "target": "none", "inputs": "none", "lines": "none", "row_actions": "sends",
+        "emphasis": "none", "cover": "none",
     },
+    # STU task 4849: a row button names an action, as `ViewDef.actions` does.
+    "RowActionDef": {"action": "sends", "label": "none", "args": "none", "fixed": "none",
+                     "confirm": "none"},
+    # STU task 4848: the own inputs of a form of a logic action.
+    "FormInputDef": {"key": "none", "type": "none", "label": "none", "required": "none",
+                     "options": "none", "to": "none", "when": "none"},
+    "FormWhen": {"field": "none", "values": "none"},
+    "LinesDef": {"key": "none", "label": "none", "fields": "none", "max": "none"},
     "Source": {"object": "reads view_sources", "action": "sends view_sources",
                "args": "view_sources"},
     "Card": {"title": "none", "meta": "none"},
@@ -194,6 +228,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "id": "none", "title": "none", "cols": "none", "tabs": "none",
         "cells": "none", "side": "none", "layout": "none", "regions": "none",
         "header": "none", "sections": "none",
+        # STU-LY-2b: the bulk bar names actions, as `ViewDef.actions` does.
+        "bulk": "sends",
     },
     "HeaderDef": {"text": "none", "count": "none"},
     "HeaderCount": {"object": "none", "label": "none"},
@@ -229,6 +265,7 @@ RULE_REACH: dict[str, str] = {
     "rollup": "reads the lines of another object",
     "hierarchy": "a guard on the tree",
     "timer": "runs with no member",
+    "lookup": "reads a row of another object",
 }
 #: The bucket of a rule whose kind is not in :data:`RULE_REACH`.
 UNKNOWN_RULE = "?"
@@ -379,7 +416,7 @@ def _hooks(m: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
-    """Sort each action, and each skill, view, shell and workflow part that
+    """Sort each action, and each skill, view, page, shell and workflow part that
     names an action or an object. Returns the app workflows."""
     actions = _list(m, "actions")
     action_ids = {
@@ -394,7 +431,13 @@ def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
         sink.read(view.get("object"))
         source = view.get("source") if isinstance(view.get("source"), Mapping) else {}
         sink.read(source.get("object"))
-        for name in (source.get("action"), view.get("submit"), *_list(view, "actions")):
+        rows = [ra.get("action") if isinstance(ra, Mapping) else ra
+                for ra in _list(view, "row_actions")]
+        for name in (source.get("action"), view.get("submit"), *_list(view, "actions"), *rows):
+            sink.ref(name, action_ids)
+    # STU-LY-2b: the bulk bar of a page runs the actions that the page names.
+    for page in _list(m, "pages"):
+        for name in _list(page, "bulk"):
             sink.ref(name, action_ids)
     skill = _map(m, "skill")
     for name in _list(skill, "actions"):

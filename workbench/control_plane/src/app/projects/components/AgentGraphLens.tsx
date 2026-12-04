@@ -91,7 +91,7 @@ import {
 } from "../lib/agentGraph";
 import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
 import { limitSpoken } from "../lib/agentMachines";
-import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
+import { pausedLimitText } from "../lib/agentRuns";
 import {
   type LensModel,
   type LensSession,
@@ -666,7 +666,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${PAUSED_LIMIT_TEXT}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
+          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           className={CARD_FACE}
@@ -677,7 +677,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               <ZoomCue state={s.state} />
             ) : namesOnly && s.pausedLimit ? (
               // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
-              <span data-agent-paused={s.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
+              <span data-agent-paused={s.pausedLimit} title={pausedLimitText(s.pausedLimit)} className="shrink-0 text-destructive">
                 <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
               </span>
             ) : (
@@ -1341,13 +1341,19 @@ export const MINIMAP_SIZE = { width: 168, height: 104 } as const;
 export const MINIMAP_TOGGLE = "Minimap";
 /** The space that Fit leaves at the bottom of the box while the minimap shows: the bar or the minimap, then a gap. */
 const MINIMAP_ROOM = `${MINIMAP_SIZE.height + 24}px` as const;
+/**
+ * AMR-24: the space that Fit leaves at the bottom while the minimap is off: the control bar
+ * (about 40 px) and the gap under it. With the old 6 % pad, a short box at 1280 px left the last
+ * machine row behind the bar.
+ */
+const BAR_ROOM = "64px" as const;
 
 /**
  * The fit of the Fit button. AMR-7: with the minimap docked at the bottom left,
  * the fit leaves its height free, so no card fits under it.
  */
 export function fitPadding(minimap: boolean): NonNullable<FitViewOptions["padding"]> {
-  return minimap ? { top: "24px", right: "24px", left: "24px", bottom: MINIMAP_ROOM } : 0.06;
+  return { top: "24px", right: "24px", left: "24px", bottom: minimap ? MINIMAP_ROOM : BAR_ROOM };
 }
 
 function Controls({

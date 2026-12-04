@@ -181,6 +181,11 @@ async def _record_error(org: str, connection_id: str, code: str) -> None:
         _log.warning("calendar_sync.error_record_failed", error=type(exc).__name__)
 
 
+async def mark_reconnect(org: str, connection_id: str, code: str) -> None:
+    """The same mark, for a call outside the sync (CE-19)."""
+    await _mark_reconnect(org, connection_id, code)
+
+
 async def _mark_reconnect(org: str, connection_id: str, code: str) -> None:
     """Mark the row (``shared_token`` already did for a dead refresh token; an
     API 401 with a fresh token comes here)."""

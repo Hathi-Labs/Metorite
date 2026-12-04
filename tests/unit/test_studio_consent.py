@@ -302,6 +302,39 @@ def test_a_skill_a_view_a_shell_and_a_trigger_that_name_an_object_count() -> Non
     assert widens(new, moved) == ["Adds or changes the app workflow `w`."]
 
 
+def test_a_row_action_counts_its_action_and_its_args_add_no_reach() -> None:
+    """STU task 4849. A row button names an action as `ViewDef.actions` does. A
+    declared id is counted through `actions`, so the button adds no reach. A name
+    that is no id is sorted by its `uses` grammar, so it still shows (fail closed).
+    Mutation: drop `*rows` from the `_fill` loop, and the second half turns red."""
+    table = {"id": "t", "block": "table", "object": "order",
+             "row_actions": [{"action": "order_delete", "label": "Remove",
+                              "args": {"id": "row.id"}, "confirm": True}]}
+    declared = _m(views=[table])
+    assert validate_manifest(declared) == []
+    assert widens(_m(), declared) == []
+    raw = _m(views=[{**table, "row_actions": [{"action": "object:note.delete", "label": "Remove",
+                                               "args": {"id": "row.id"}, "confirm": True}]}])
+    assert {"object": "note", "ops": ["delete"]} in consent(raw)["writes"]
+
+
+def test_a_bulk_action_counts_its_action_and_no_bulk_changes_nothing() -> None:
+    """STU-LY-2b. A page names declared actions in `bulk`, which `actions` counts, so it adds no
+    reach and gives no new hash. A name that is no id is sorted by its `uses` grammar, so it
+    still shows (fail closed). Mutation: drop the `pages` loop of `_fill`, and the last two turn red."""
+    table = {"id": "t", "block": "table", "object": "order"}
+    page = {"id": "p", "layout": "table_workspace", "regions": {"main": ["t"]}}
+    plain = _m(views=[table], pages=[page])
+    named = _m(views=[table], pages=[{**page, "bulk": ["order_delete"]}])
+    assert validate_manifest(named) == []
+    assert widens(plain, named) == []
+    assert consent(plain) == consent(_m(views=[table]))
+    assert consent_hash(named) == consent_hash(plain)
+    raw = _m(views=[table], pages=[{**page, "bulk": ["object:note.delete", 5]}])
+    assert {"object": "note", "ops": ["delete"]} in consent(raw)["writes"]
+    assert consent(raw)["sends"]["unknown"] == ["5"]
+
+
 def test_a_link_a_grant_change_knowledge_and_a_hook_widen() -> None:
     linked = _m(objects=[
         {"name": "order", "access": [{"role": "clerk", "read": "all"}],
@@ -375,7 +408,13 @@ _NONE_FIELDS = {
     "ActionDef.id", "ActionDef.title",
     "ViewDef.id", "ViewDef.block", "ViewDef.title", "ViewDef.fields", "ViewDef.group_by",
     "ViewDef.card", "ViewDef.start", "ViewDef.end", "ViewDef.columns", "ViewDef.sort",
-    "ViewDef.text", "ViewDef.icon", "ViewDef.target", "Card.title", "Card.meta",
+    "ViewDef.text", "ViewDef.icon", "ViewDef.target", "ViewDef.emphasis", "ViewDef.cover",
+    "Card.title", "Card.meta",
+    "ViewDef.inputs", "ViewDef.lines", "FormInputDef.key", "FormInputDef.type",
+    "FormInputDef.label", "FormInputDef.required", "FormInputDef.options", "FormInputDef.to",
+    "FormInputDef.when", "FormWhen.field", "FormWhen.values", "LinesDef.key", "LinesDef.label",
+    "LinesDef.fields", "LinesDef.max",
+    "RowActionDef.label", "RowActionDef.args", "RowActionDef.confirm", "RowActionDef.fixed",
     "PageDef.id", "PageDef.title", "PageDef.cols", "PageDef.tabs", "PageDef.cells",
     "PageDef.side", "PageDef.layout", "PageDef.regions", "PageDef.header", "PageDef.sections",
     "HeaderDef.text", "HeaderDef.count", "HeaderCount.object", "HeaderCount.label",

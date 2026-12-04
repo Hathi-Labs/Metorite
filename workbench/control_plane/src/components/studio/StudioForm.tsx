@@ -31,7 +31,9 @@ import {
 } from "@/lib/studio/relationPick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
-  type Drafts, type StoredLinks, afterSend, blurProblem, checkForm, initialDrafts, sendRecord, storedLinks,
+  type Drafts, type LogicFormSpec, type LogicState, type StoredLinks, addRow, afterLogicSend, afterSend, blurProblem,
+  checkForm, checkLogicForm, editInput, editRow, initialDrafts, initialLogicState, removeRow, rowFieldKey, sendArgs,
+  sendRecord, shownFields, storedLinks,
 } from "@/lib/studio/formModel";
 
 type Parts = Record<string, string>;
@@ -458,6 +460,71 @@ function QuantityFlagLine({ field, draft }: { field: FieldSpec; draft: Draft }) 
   );
 }
 
+interface FieldRowProps {
+  field: FieldSpec;
+  draft: Draft;
+  /** The id of the control. */
+  id: string;
+  /** The id of the error sentence under the control. */
+  errId: string;
+  message?: string;
+  fieldAction?: (field: FieldSpec) => ReactNode;
+  linked?: StoredLinks;
+  names?: RelationNames;
+  pick?: RelationPick;
+  onDraft: (d: Draft) => void;
+  onBlur: () => void;
+}
+
+/** One field of a form: its label, its control, its hint and its error. Both forms draw it. */
+function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, names, pick, onDraft, onBlur }: FieldRowProps) {
+  const errorId = message ? errId : undefined;
+  // A picked relation names its records and needs no hint (REL-R3, REL-R4b-2, REL-R4c-3). A named
+  // link has no id to type. A field of many links that no picker serves says how to add one.
+  const hint = pick && pickTarget(f, pick.targets, pick.declared) ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
+    : splitLinks(String(draft), linked.known).kept.length > 0 ? undefined : hintOf(f);
+  const label = (
+    <label htmlFor={id} className="block text-xs font-medium text-foreground">
+      {labelOf(f)}
+      {f.required && <span className="font-normal text-muted-foreground"> (required)</span>}
+    </label>
+  );
+  return (
+    <div className="space-y-1" data-field={f.key} data-type={f.type}>
+      {fieldAction ? (
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          {label}
+          {fieldAction(f)}
+        </div>
+      ) : label}
+      <Control field={f} draft={draft} id={id} errorId={errorId} links={linked} names={names} pick={pick}
+        onChange={onDraft} onBlur={onBlur} />
+      {hint && !message && <p className="text-xs text-muted-foreground">{hint}</p>}
+      <QuantityFlagLine field={f} draft={draft} />
+      {message && (
+        <p id={errorId} role="alert" className="text-xs text-destructive">{message}</p>
+      )}
+    </div>
+  );
+}
+
+/** The submit button and the line beside it. Both forms draw it. */
+function SubmitRow({ submitLabel, submitting, status }: {
+  submitLabel: string; submitting: boolean; status?: { ok: boolean; text: string } | null;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button type="submit" variant="primary" size="md" loading={submitting}>{submitLabel}</Button>
+      {status && (
+        <span role={status.ok ? "status" : "alert"}
+          className={`text-xs ${status.ok ? "text-success" : "text-destructive"}`}>
+          {status.text}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** The form, drawn from props. No state, so a test can draw each case. */
 export function FormView({
   fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction,
@@ -467,48 +534,13 @@ export function FormView({
     <form noValidate aria-label={title ?? "Record form"} className="space-y-3"
       onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
-      {fields.map((f) => {
-        const id = controlId(formId, f.key);
-        const message = errors[f.key];
-        const errorId = message ? errorIdOf(formId, f.key) : undefined;
-        const linked = f.type === "relation" ? links?.[f.key] : undefined;
-        // A picked relation names its records and needs no hint (REL-R3, REL-R4b-2, REL-R4c-3). A named
-        // link has no id to type. A field of many links that no picker serves says how to add one.
-        const hint = pick && pickTarget(f, pick.targets, pick.declared) ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
-          : splitLinks(String(drafts[f.key]), linked.known).kept.length > 0 ? undefined : hintOf(f);
-        const label = (
-          <label htmlFor={id} className="block text-xs font-medium text-foreground">
-            {labelOf(f)}
-            {f.required && <span className="font-normal text-muted-foreground"> (required)</span>}
-          </label>
-        );
-        return (
-          <div key={f.key} className="space-y-1" data-field={f.key} data-type={f.type}>
-            {fieldAction ? (
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                {label}
-                {fieldAction(f)}
-              </div>
-            ) : label}
-            <Control field={f} draft={drafts[f.key]} id={id} errorId={errorId} links={linked} names={names} pick={pick}
-              onChange={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
-            {hint && !message && <p className="text-xs text-muted-foreground">{hint}</p>}
-            <QuantityFlagLine field={f} draft={drafts[f.key]} />
-            {message && (
-              <p id={errorId} role="alert" className="text-xs text-destructive">{message}</p>
-            )}
-          </div>
-        );
-      })}
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" variant="primary" size="md" loading={submitting}>{submitLabel}</Button>
-        {status && (
-          <span role={status.ok ? "status" : "alert"}
-            className={`text-xs ${status.ok ? "text-success" : "text-destructive"}`}>
-            {status.text}
-          </span>
-        )}
-      </div>
+      {fields.map((f) => (
+        <FieldRow key={f.key} field={f} draft={drafts[f.key]} id={controlId(formId, f.key)}
+          errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction}
+          linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick}
+          onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
+      ))}
+      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} />
     </form>
   );
 }
@@ -522,6 +554,11 @@ export interface StudioFormProps {
   initial?: Record<string, unknown>;
   /** Sent with the record, as `{ id }` for an update. */
   extraArgs?: Record<string, unknown>;
+  /**
+   * STU-E3-2a. The id of the form view that draws this form. The submit sends it, so the gateway can
+   * check the call against the view. A dialog has no view, so it passes none.
+   */
+  view?: string;
   title?: string;
   submitLabel?: string;
   /** The names of the linked records of the stored record (REL-R2). */
@@ -544,7 +581,8 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, title, submitLabel, names, targets, declared, savedMessage = "Saved", onSaved,
+  fields, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
@@ -583,7 +621,7 @@ export function StudioForm({
     setErrors({});
     setStatus(null);
     setSubmitting(true);
-    const out = await sendRecord(door, action, check.value, busy, extraArgs);
+    const out = await sendRecord(door, action, check.value, busy, extraArgs, view ? { view } : undefined);
     setSubmitting(false);
     if (out.kind === "busy") return;
     const next = afterSend(fields, drafts, out, { savedMessage, reset: initial === undefined });
@@ -607,6 +645,193 @@ export function StudioForm({
         if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
       }}
       onBlur={(key) => setError(key, blurProblem(fields, drafts, key))}
+      onSubmit={() => { void submit(); }} />
+  );
+}
+
+export interface LogicFormViewProps {
+  spec: LogicFormSpec;
+  state: LogicState;
+  errors: Record<string, string>;
+  formId: string;
+  title?: string;
+  submitLabel?: string;
+  submitting?: boolean;
+  status?: { ok: boolean; text: string } | null;
+  pick?: RelationPick;
+  onInput: (key: string, d: Draft) => void;
+  onRow: (index: number, key: string, d: Draft) => void;
+  onBlur: (key: string) => void;
+  onRowBlur: (index: number, key: string) => void;
+  onAddRow: () => void;
+  onRemoveRow: (index: number) => void;
+  onSubmit: () => void;
+}
+
+/**
+ * STU task 4848. The form of a logic action, drawn from props: its own inputs, then its lines
+ * group, one bordered block for each row. An input with a `when` shows only while its select
+ * holds a listed value. "Add line" stops at the cap of the group, and the last row stays.
+ */
+export function LogicFormView({
+  spec, state, errors, formId, title, submitLabel = "Submit", submitting = false, status, pick,
+  onInput, onRow, onBlur, onRowBlur, onAddRow, onRemoveRow, onSubmit,
+}: LogicFormViewProps) {
+  const lines = spec.lines;
+  return (
+    <form noValidate aria-label={title ?? "Form"} className="space-y-3"
+      onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+      {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
+      {shownFields(spec, state.drafts, state.drafts).map((f) => (
+        <FieldRow key={f.key} field={f} draft={state.drafts[f.key]} id={controlId(formId, f.key)}
+          errId={errorIdOf(formId, f.key)} message={errors[f.key]} pick={pick}
+          onDraft={(d) => onInput(f.key, d)} onBlur={() => onBlur(f.key)} />
+      ))}
+      {lines ? (
+        <fieldset className="min-w-0 space-y-2" data-lines={lines.key}>
+          <legend className="text-xs font-medium text-foreground">{lines.label}</legend>
+          {state.rows.map((row, i) => (
+            <div key={row.id} role="group" aria-label={`${lines.label}, line ${i + 1}`} data-line={i}
+              className="min-w-0 space-y-3 rounded-md border border-border p-3">
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">Line {i + 1}</span>
+                {state.rows.length > 1 ? (
+                  <Button type="button" variant="ghost" size="icon-xs" icon="X"
+                    aria-label={`Remove line ${i + 1}`} onClick={() => onRemoveRow(i)} />
+                ) : null}
+              </div>
+              {shownFields(lines, row.drafts, state.drafts).map((f) => {
+                const k = rowFieldKey(lines.key, i, f.key);
+                return (
+                  <FieldRow key={f.key} field={f} draft={row.drafts[f.key]} id={controlId(formId, k)}
+                    errId={errorIdOf(formId, k)} message={errors[k]} pick={pick}
+                    onDraft={(d) => onRow(i, f.key, d)} onBlur={() => onRowBlur(i, f.key)} />
+                );
+              })}
+            </div>
+          ))}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="button" variant="secondary" size="sm" icon="Plus"
+              disabled={state.rows.length >= lines.max} onClick={onAddRow}>
+              Add line
+            </Button>
+            <span className="text-xs text-muted-foreground">{state.rows.length} of {lines.max} lines</span>
+          </div>
+        </fieldset>
+      ) : null}
+      <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} />
+    </form>
+  );
+}
+
+export interface StudioLogicFormProps {
+  spec: LogicFormSpec;
+  door: StudioDataDoor;
+  /** The id of the declared logic action that the form submits to. */
+  action: string;
+  /** STU-E3-2a. The id of the form view that draws this form. The submit sends it. */
+  view?: string;
+  title?: string;
+  submitLabel?: string;
+  /** REL-R3. The objects of the app that a relation input picks from. */
+  targets?: RelationTargets;
+  declared?: readonly string[];
+  savedMessage?: string;
+  onSaved?: () => void;
+}
+
+/**
+ * STU task 4848. The state of a form of a logic action. It sends one body with the client key
+ * (`formModel.checkLogicForm`). The key stays on a resend after a refusal, a lost answer or a
+ * 503. A success or an edit makes a new key. A refusal shows the `message` of the door.
+ */
+export function StudioLogicForm({
+  spec, door, action, view, title, submitLabel, targets, declared, savedMessage = "Sent", onSaved,
+}: StudioLogicFormProps) {
+  const toast = useToast();
+  const formId = useId().replace(/:/g, "");
+  const [state, setStateRaw] = useState<LogicState>(() => initialLogicState(spec));
+  // The newest state, for the code after the await of a send. An edit while the send is pending
+  // must survive its answer (verifier finding P2), so that code never uses the state of the press.
+  const latest = useRef(state);
+  const setState = (fn: (prev: LogicState) => LogicState) =>
+    setStateRaw((prev) => {
+      const next = fn(prev);
+      latest.current = next;
+      return next;
+    });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const busy = useRef(false);
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!focusKey) return;
+    document.getElementById(controlId(formId, focusKey))?.focus();
+    setFocusKey(null);
+  }, [focusKey, formId]);
+
+  const setError = (key: string, message: string | null) =>
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (message) next[key] = message;
+      else delete next[key];
+      return next;
+    });
+
+  const submit = async () => {
+    const check = checkLogicForm(spec, state);
+    if (!check.ok) {
+      setErrors(check.errors);
+      setStatus(null);
+      setFocusKey(check.first);
+      return;
+    }
+    setErrors({});
+    setStatus(null);
+    setSubmitting(true);
+    const sentKey = state.key;
+    const out = await sendArgs(door, action, check.body, busy, view ? { view } : undefined);
+    setSubmitting(false);
+    if (out.kind === "busy") return;
+    const current = latest.current;
+    const next = afterLogicSend(spec, current, out, { savedMessage, sentKey });
+    // An edit after this line wins: the answer replaces only the state that it read.
+    setState((prev) => (prev === current ? next.state : prev));
+    setErrors(next.errors);
+    setStatus(next.status);
+    setFocusKey(next.focus);
+    if (next.toast) {
+      toast.show({ variant: "success", title: next.toast });
+      onSaved?.();
+    }
+  };
+
+  return (
+    <LogicFormView spec={spec} state={state} errors={errors} formId={formId} title={title}
+      submitLabel={submitLabel} submitting={submitting} status={status}
+      pick={targets ? { door, targets, declared } : undefined}
+      onInput={(key, d) => {
+        setState((prev) => editInput(prev, key, d));
+        if (errors[key]) setError(key, blurProblem(spec.fields, { ...state.drafts, [key]: d }, key));
+      }}
+      onRow={(i, key, d) => {
+        setState((prev) => editRow(prev, i, key, d));
+        const k = spec.lines ? rowFieldKey(spec.lines.key, i, key) : key;
+        if (errors[k] && spec.lines) setError(k, blurProblem(spec.lines.fields, { ...state.rows[i]?.drafts, [key]: d }, key));
+      }}
+      onBlur={(key) => setError(key, blurProblem(spec.fields, state.drafts, key))}
+      onRowBlur={(i, key) => {
+        if (!spec.lines) return;
+        setError(rowFieldKey(spec.lines.key, i, key), blurProblem(spec.lines.fields, state.rows[i]?.drafts ?? {}, key));
+      }}
+      onAddRow={() => setState((prev) => addRow(prev, spec))}
+      onRemoveRow={(i) => {
+        setState((prev) => removeRow(prev, i));
+        // The rows after it move up, so the errors of the rows no longer fit them.
+        setErrors((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !spec.lines || !k.startsWith(`${spec.lines.key}-`))));
+      }}
       onSubmit={() => { void submit(); }} />
   );
 }

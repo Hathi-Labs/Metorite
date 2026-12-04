@@ -63,7 +63,7 @@ function heldTargets(stored: unknown): Set<string> {
 }
 const BLOCKS = new Set([
   "table", "form", "detail", "board", "chart", "stat", "calendar", "timeline", "mindMap", "processFlow",
-  "checklist", "map", "markdown", "tree",
+  "checklist", "map", "markdown", "tree", "recordPdf",
 ]);
 /** What a chat can hold. A draft over it must change in Studio. */
 export const CHAT_CAP = 24_000;
@@ -157,9 +157,15 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
     if (!BLOCKS.has(block)) err(`${at}.block`, `The view block ${block || "(none)"} is not one Studio knows.`);
     const object = text(v.object);
     if (object && !names.has(object)) err(`${at}.object`, `The ${id || "view"} view shows ${object}, and the app has no such object.`);
-    if (!object && !isObject(v.source) && block !== "markdown") {
+    // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
+    const submit = text(v.submit);
+    const logicForm = block === "form" && !!submit && actions.some((a) => text(a.id) === submit && text(a.uses).startsWith("logic:"));
+    if (block === "recordPdf") {
+      checkRecordPdf(at, id, v, objects, actions, err);
+    } else if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
       warn(`${at}.object`, `The ${id || "view"} view has no object or source, so it shows nothing yet.`);
     }
+    checkCard(at, id, block, v, objects, err);
   });
 
   if (objects.length === 0) warn("$.objects", "The app holds no object yet. Ask Mira what it should track.");
@@ -205,6 +211,84 @@ function checkHeaderCounts(
     warn(`$.pages[${i}].header.count.object`,
       `The header count of the ${text(p.id) || "unnamed"} page does not show. Add an action that uses object:${name}.list.`);
   });
+}
+
+/**
+ * STU-D13d. A `recordPdf` view names its object, one `file` field with no `many`, and the object has
+ * an action that uses `object:<object>.render`. These are the five problems of `_check_record_pdf` in
+ * `studio_manifest.py`, at the same paths. An object or a field that the app does not have gets its
+ * own problem, so this check skips it.
+ */
+function checkRecordPdf(
+  at: string,
+  id: string,
+  v: Record<string, unknown>,
+  objects: Record<string, unknown>[],
+  actions: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  const name = text(v.object) || (isObject(v.source) ? text(v.source.object) : "");
+  if (!name) {
+    err(`${at}.object`, `The ${id || "PDF"} view names no object. Name the object of its record.`);
+    return;
+  }
+  const object = objects.find((o) => text(o.name) === name);
+  if (!object) return;
+  const fields = Array.isArray(v.fields) ? v.fields : [];
+  if (fields.length === 0) {
+    err(`${at}.fields`, `The ${id || "PDF"} view names no file field. Name one file field.`);
+  } else if (fields.length > 1) {
+    err(`${at}.fields`, `The ${id || "PDF"} view names ${fields.length} fields. Keep the file field only.`);
+  } else {
+    const field = list(object.fields).find((f) => text(f.key) === text(fields[0]));
+    if (field && text(field.type) !== "file") {
+      err(`${at}.fields[0]`, `The ${text(field.key)} field is not a file field. Name a file field.`);
+    } else if (field && field.many === true) {
+      err(`${at}.fields[0]`, `The ${text(field.key)} field holds many files. Name a file field that holds one.`);
+    }
+  }
+  if (!actions.some((a) => text(a.uses) === `object:${name}.render`)) {
+    err(at, `The ${id || "PDF"} view needs an action that uses object:${name}.render.`);
+  }
+}
+
+/**
+ * STU-LOOK-2c. `emphasis: "card"` sits on a table view. `cover` sits with it and names a file field of
+ * the view's object. These are the problems of `_check_card` in `studio_manifest.py`, at the same paths.
+ * An object that the app does not have gets its own problem, so this check skips it.
+ */
+function checkCard(
+  at: string,
+  id: string,
+  block: string,
+  v: Record<string, unknown>,
+  objects: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  if (v.emphasis !== undefined && v.emphasis !== null && v.emphasis !== "card") {
+    err(`${at}.emphasis`, `The ${id || "view"} view has an emphasis that Studio does not know. The one value is "card".`);
+  } else if (v.emphasis !== undefined && v.emphasis !== null && block !== "table") {
+    err(`${at}.emphasis`, `The ${id || "view"} view is not a table, so it cannot draw cards. Remove emphasis, or use a table view.`);
+  }
+  if (v.cover === undefined || v.cover === null) return;
+  if (v.emphasis !== "card") {
+    err(`${at}.cover`, `A cover sits on a card list. Add emphasis "card" to the ${id || "view"} view, or remove the cover.`);
+    return;
+  }
+  const own = text(v.object);
+  const src = isObject(v.source) ? text(v.source.object) : "";
+  if (own && src && own !== src) return;
+  const name = own || src;
+  if (!name) {
+    err(`${at}.object`, `The ${id || "view"} view has a cover, so it names its object. Add the object.`);
+    return;
+  }
+  const object = objects.find((o) => text(o.name) === name);
+  if (!object) return;
+  const cover = text(v.cover);
+  const field = list(object.fields).find((f) => text(f.key) === cover);
+  if (!field) err(`${at}.cover`, `The cover ${cover || "(none)"} is not a field of ${name}.`);
+  else if (text(field.type) !== "file") err(`${at}.cover`, `The ${cover} field is not a file field. Name a file field for the cover.`);
 }
 
 /** `<field> = $me`, the one row rule of C8a (`studio_access._WHERE_RE`). */

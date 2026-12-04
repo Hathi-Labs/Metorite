@@ -25,8 +25,12 @@ What breaks this fence:
   line of the copy holds a file name, the preflight measures the working dir
   in place of ``<tool-data>``, the tmpfs cannot hold a full ``site/`` or is
   not below ``sandbox_memory``, the tool caps disagree, an idle remote
-  ``tools`` container is not reused, the run token reaches an argv, or a
-  remote ``tools`` handle gets an egress grant before SBX-15b2.
+  ``tools`` container is not reused, or the run token reaches an argv;
+- (SBX-15b2, §12.10 D3, D4, fence SBX-F33) the admit skips a container that
+  is not the one proxy, a remote ``code_task`` gets a grant, a grant opens
+  when its push to the remote proxy fails, a revoke whose push fails leaves
+  the proxy up, the remote proxy takes a bind mount, or a remote egress
+  network that leaked is never removed.
 
 The fair share of D227 is pinned in ``test_sandbox_broker_tenant.py`` and the
 runtime flag in ``test_sandbox_broker_argv.py``. The Docker half at the end
@@ -36,6 +40,7 @@ runs the remote code path against a real daemon, through an explicit
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 import json
 import os
@@ -429,7 +434,9 @@ async def test_the_sweep_and_the_probe_reach_the_remote_daemon(
     await broker.sweep()
     await broker.probe_docker()
     assert seen[0]["argv"][1:] == ["ps", "-aq", "--filter", "label=metorite.sandbox=1"]
-    assert seen[1]["argv"][1:3] == ["version", "--format"]
+    # SBX-15b2 (§12.10 D4): the remote sweep reads the egress networks too.
+    assert seen[1]["argv"][1:] == ["network", "ls", "-q", "--filter", "label=metorite.egress=1"]
+    assert seen[2]["argv"][1:3] == ["version", "--format"]
     assert all(call["env"]["DOCKER_HOST"] == HOST for call in seen)
 
 
@@ -1575,20 +1582,382 @@ async def test_remote_run_token_never_in_argv(
     await broker.release_tool(handle)
 
 
-async def test_remote_tools_egress_stays_refused(
-    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+# ── SBX-15b2: egress for the tools target on the remote backend (§12.10) ────
+
+
+class RemoteEgressDocker(RemoteFakeDocker):
+    """``RemoteFakeDocker`` with the egress path of a remote daemon.
+
+    It keeps the networks, the one proxy and the grants file in the tmpfs of
+    that proxy. ``push_results`` gives the exit code of each grants push in
+    order, and 0 when it is empty. ``proxy_rm_fail`` and ``net_rm_fail``
+    fail that many removals, as a dropped ssh link does. ``extra_lines``
+    are more lines of the admit read.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.networks: dict[str, dict[str, str]] = {}
+        self.proxy_argv: list[str] | None = None
+        self.proxy_file: bytes | None = None
+        self.push_results: list[int] = []
+        self.proxy_rm_fail = 0
+        self.net_rm_fail = 0
+        self.extra_lines: list[str] = []
+
+    async def run(
+        self, args: Sequence[str], *, timeout: float, stdin: bytes | None = None,
+    ) -> sb.DockerResult:
+        argv = list(args)
+        if argv[0] == "network":
+            self.calls.append(argv)
+            return self._network(argv)
+        if argv[:2] == ["container", "inspect"]:
+            self.calls.append(argv)
+            if self.proxy_argv is None:
+                return sb.DockerResult(1, "", "Error: No such container: mtr-egress-proxy")
+            cmd = self.proxy_argv[self.proxy_argv.index("python3"):]
+            return sb.DockerResult(0, f"true|proxy|{json.dumps(cmd)}\n", "")
+        if argv[0] == "run" and sb.EGRESS_PROXY_NAME in argv:
+            self.calls.append(argv)
+            self.proxy_argv, self.proxy_file = argv, None
+            return sb.DockerResult(0, "proxy-id\n", "")
+        if argv[:2] == ["exec", "-i"] and sb.EGRESS_GRANTS_PUSH in argv:
+            self.calls.append(argv)
+            rc = self.push_results.pop(0) if self.push_results else 0
+            if self.proxy_argv is None:
+                return sb.DockerResult(1, "", "Error: No such container: mtr-egress-proxy")
+            if rc:
+                return sb.DockerResult(rc, "", "error during connect: ssh: connection reset")
+            self.proxy_file = stdin
+            return sb.DockerResult(0, "", "")
+        if argv[:2] == ["rm", "-f"] and sb.EGRESS_PROXY_NAME in argv:
+            self.calls.append(argv)
+            if self.proxy_rm_fail:
+                self.proxy_rm_fail -= 1
+                return sb.DockerResult(1, "", "error during connect: ssh: connection reset")
+            self.proxy_argv = self.proxy_file = None
+            return sb.DockerResult(0, "", "")
+        if argv[:1] == ["ps"] and "--format" in argv and sb.LABEL_START not in argv[-1]:
+            self.calls.append(argv)
+            lines = [f"{org}|c|" for org in self.box.values()] + list(self.unknown_orgs)
+            if self.proxy_argv is not None:
+                lines.append(f"|{sb.EGRESS_PROXY_NAME}|proxy")
+            lines += self.extra_lines
+            return sb.DockerResult(0, "".join(f"{line}\n" for line in lines), "")
+        return await super().run(args, timeout=timeout)
+
+    def _network(self, argv: list[str]) -> sb.DockerResult:
+        sub = argv[1]
+        if sub == "inspect":
+            net = self.networks.get(argv[-1])
+            if net is None:
+                return sb.DockerResult(1, "", f"Error: network {argv[-1]} not found")
+            return sb.DockerResult(0, f"true|{net['org']}|{net['run']}\n", "")
+        if sub == "create":
+            labels = dict(v.split("=", 1) for v in flag_values(argv, "--label"))
+            self.networks[argv[-1]] = {
+                "org": labels.get(sb.LABEL_ORG, ""), "run": labels.get(sb.LABEL_EGRESS_RUN, ""),
+            }
+        elif sub == "rm":
+            if self.net_rm_fail:
+                self.net_rm_fail -= 1
+                return sb.DockerResult(1, "", "error during connect: ssh: connection reset")
+            for name in argv[2:]:
+                self.networks.pop(name, None)
+        elif sub == "ls":
+            return sb.DockerResult(0, "".join(f"{n}\n" for n in self.networks), "")
+        return sb.DockerResult(0, "", "")
+
+    def grants_in_proxy(self) -> dict[str, Any]:
+        """The grants of the file that the proxy holds now."""
+        assert self.proxy_file is not None, "the proxy holds no grants file"
+        return dict(json.loads(self.proxy_file.decode("utf-8"))["grants"])
+
+    def sandbox_runs(self) -> list[list[str]]:
+        return [c for c in self.runs() if sb.EGRESS_PROXY_NAME not in c]
+
+
+@pytest.fixture
+def egress_docker() -> RemoteEgressDocker:
+    return RemoteEgressDocker()
+
+
+@pytest.fixture
+def egress_broker(egress_docker: RemoteEgressDocker, remote_tools: dict[str, Any]) -> sb.SandboxBroker:
+    return sb.SandboxBroker(docker=egress_docker)  # type: ignore[arg-type]
+
+
+async def _granted_tool(broker: sb.SandboxBroker) -> tuple[sb.SandboxHandle, sb.EgressGrant]:
+    """A remote ``tools`` handle of the bound run, with a door grant."""
+    handle = await broker.acquire_tool()
+    grant = await broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+    return handle, grant
+
+
+async def test_remote_tools_grant_puts_the_container_on_its_own_network(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker,
 ) -> None:
-    """§12.10 scope of 15b1: egress on the remote backend is SBX-15b2. A
-    grant on a remote ``tools`` handle refuses in plain words, and no
-    network or proxy is made, so a build that needs a grant fails closed."""
+    """§12.10 D3, F3. A grant on a remote ``tools`` handle opens: the
+    container starts again on the network of its own grant, with no mount,
+    and the token reaches it only through ``--env-file``. The remote proxy
+    holds the key of the grant and never the token. Mutation: keep the
+    refusal of ``grant_egress`` or of ``_start`` for the remote backend ->
+    red."""
     with bound_run(ORG, thread=_tool_thread()):
-        handle = await broker.acquire_tool()
-        docker.calls.clear()
-        with pytest.raises(sb.SandboxRefused, match="no egress yet"):
-            await broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
-    assert docker.calls == []
-    assert handle.egress is None
-    await broker.release_tool(handle)
+        handle, grant = await _granted_tool(egress_broker)
+    last = egress_docker.sandbox_runs()[-1]
+    assert flag_values(last, "--network") == [grant.network]
+    assert mounts_of(last) == [] and "--runtime=runsc" in last
+    assert len(flag_values(last, "--env-file")) == 1
+    assert all(grant.token not in part for call in egress_docker.calls for part in call)
+    held = egress_docker.grants_in_proxy()
+    assert list(held) == [grant.key] and held[grant.key]["hosts"] == [sb.DOOR_HOST]
+    assert grant.token.encode() not in (egress_docker.proxy_file or b"")
+    assert egress_docker.networks[grant.network]["org"] == ORG
+    await egress_broker.release_tool(handle)
+
+
+async def test_remote_admit_ignores_only_the_proxy(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker,
+) -> None:
+    """Done-when 10 (§12.10 D3, F5). The admit skips ONE container: the name
+    ``mtr-egress-proxy``, the label ``metorite.egress=proxy`` and no org
+    label. Each other container with no org label still blocks. After org
+    A's run ends, its proxy stays up and org B starts. Mutation: drop the
+    skip, or match on the name alone or on the label alone -> red."""
+    org_b = "22222222-0000-0000-0000-000000000002"
+    with bound_run(ORG, thread=_tool_thread()):
+        handle, _grant = await _granted_tool(egress_broker)
+        await egress_broker.release_tool(handle)
+        assert await egress_broker.end_run() is True
+        await egress_broker.settle()
+    assert egress_docker.box == {} and egress_docker.proxy_argv is not None
+    await egress_broker._remote_org_admit(org_b)
+    with bound_run(org_b, thread=_tool_thread()):
+        other = await egress_broker.acquire_tool()
+    assert other.org == org_b
+    await egress_broker.release_tool(other)
+    for line in (
+        f"|{sb.EGRESS_PROXY_NAME}|",  # the name with no proxy label
+        "|mtr-sbx-1234|proxy",  # the label on another name
+        f"{ORG}|{sb.EGRESS_PROXY_NAME}|proxy",  # an org label on the proxy name
+        f"|{sb.EGRESS_PROXY_NAME}x|proxy",
+        "",  # a container with no label at all
+    ):
+        egress_docker.extra_lines = [line]
+        with pytest.raises(sb.SandboxBusy):
+            await egress_broker._remote_org_admit(org_b)
+
+
+@pytest.mark.parametrize("revoke_push", ["ok", "fails"])
+async def test_remote_grant_push_fails_closed(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker, revoke_push: str,
+) -> None:
+    """Done-when 11 (§12.10 D3), the grant half. The push of the fresh proxy
+    passes and the push of the grant fails. The grant raises, no grant opens,
+    the container stays on ``--network none`` and the network goes. The
+    next push ends the grant in the proxy. When that push fails too, the
+    proxy goes. Mutation: skip the push in ``grant_egress``, or swallow its
+    failure -> red."""
+    egress_docker.push_results = [0, 1, 0 if revoke_push == "ok" else 1]
+    with bound_run(ORG, thread=_tool_thread()):
+        handle = await egress_broker.acquire_tool()
+        with pytest.raises(sb.SandboxUnavailable, match="did not reach the egress proxy"):
+            await egress_broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+    assert handle.egress is None and not egress_broker._grants
+    assert all(flag_values(r, "--network") == ["none"] for r in egress_docker.sandbox_runs())
+    assert len(egress_docker.sandbox_runs()) == 1, "no start on an egress network"
+    assert egress_docker.networks == {}
+    if revoke_push == "ok":
+        assert egress_docker.grants_in_proxy() == {}
+    else:
+        assert egress_docker.proxy_argv is None, "a proxy that may hold the key stays up"
+    assert not egress_broker._grants_stale
+    await egress_broker.release_tool(handle)
+
+
+async def test_remote_grant_push_fails_closed_on_revoke(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker,
+) -> None:
+    """Done-when 11 (§12.10 D3), the revoke half. A revoke whose push fails
+    removes the proxy, so the dead token never stays live, and the revoke
+    still ends clean. When that removal fails too, the proxy goes to the
+    orphan record and the reaper removes it. Mutation: drop the proxy
+    removal of ``_sync_remote_grants``, or the orphan record -> red."""
+    with bound_run(ORG, thread=_tool_thread()):
+        handle, grant = await _granted_tool(egress_broker)
+        assert grant.key in egress_docker.grants_in_proxy()
+        egress_docker.push_results = [1]
+        assert await egress_broker.revoke_egress(handle) is True
+    assert egress_docker.proxy_argv is None, "the proxy kept the dead token"
+    assert flag_values(egress_docker.sandbox_runs()[-1], "--network") == ["none"]
+    assert egress_docker.networks == {}
+    with bound_run(ORG, thread=handle.binding.thread):
+        grant = await egress_broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+        assert list(egress_docker.grants_in_proxy()) == [grant.key], "a fresh proxy gets the file"
+        # Each flush of the revoke tries the push and the removal once.
+        egress_docker.push_results = [1, 1]
+        egress_docker.proxy_rm_fail = 2
+        assert await egress_broker.revoke_egress(handle) is True
+    assert egress_docker.proxy_argv is not None
+    assert sb.EGRESS_PROXY_NAME in egress_broker._remote_orphans
+    await egress_broker.reap_once()
+    assert egress_docker.proxy_argv is None and not egress_broker._remote_orphans
+    await egress_broker.release_tool(handle)
+    await egress_broker.stop()
+
+
+async def test_a_good_push_takes_the_proxy_off_the_orphan_record(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker,
+) -> None:
+    """A revoke that could not push or remove records the proxy. A later grant
+    reuses the proxy and pushes a good file, so the reaper must leave it.
+    Mutation: drop the discard of ``_push_grants`` -> red."""
+    with bound_run(ORG, thread=_tool_thread()):
+        handle, _grant = await _granted_tool(egress_broker)
+        egress_docker.push_results = [1, 1]
+        egress_docker.proxy_rm_fail = 2
+        assert await egress_broker.revoke_egress(handle) is True
+        others = {"cafe0123", "start:abc"}
+        egress_broker._remote_orphans.update(others)
+        # A grant whose push fails keeps the record of the proxy.
+        egress_docker.push_results = [1, 1]
+        egress_docker.proxy_rm_fail = 2
+        with pytest.raises(sb.SandboxUnavailable):
+            await egress_broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+        assert sb.EGRESS_PROXY_NAME in egress_broker._remote_orphans
+        egress_docker.proxy_rm_fail = 0
+        grant = await egress_broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+    assert sb.EGRESS_PROXY_NAME not in egress_broker._remote_orphans
+    assert others <= egress_broker._remote_orphans, "a good push drops only the proxy name"
+    egress_broker._remote_orphans.difference_update(others)
+    await egress_broker.reap_once()
+    assert egress_docker.proxy_argv is not None, "the reaper removed a live proxy"
+    assert list(egress_docker.grants_in_proxy()) == [grant.key]
+    await egress_broker.release_tool(handle)
+    await egress_broker.stop()
+
+
+async def test_remote_proxy_has_no_bind_mount(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker,
+) -> None:
+    """Done-when 12 (§12.10 D3, F4). The remote proxy takes no bind mount. It
+    runs the copy of the image at ``/opt/mtr-egress``, and its grants dir is
+    a tmpfs of uid 65534. The broker writes no proxy dir of this box. The
+    image holds that copy, root owns it, and no uid can change it. Mutation:
+    build the local argv on the remote backend, or drop the COPY -> red."""
+    with bound_run(ORG, thread=_tool_thread()):
+        handle, _grant = await _granted_tool(egress_broker)
+    argv = egress_docker.proxy_argv
+    assert argv is not None
+    assert mounts_of(argv) == []
+    assert not any(a in ("--mount", "--volume", "-v") or a.startswith(("--mount=", "--volume="))
+                   for a in argv)
+    assert flag_values(argv, "--tmpfs") == [sb.EGRESS_REMOTE_GRANTS_TMPFS]
+    assert "uid=65534" in sb.EGRESS_REMOTE_GRANTS_TMPFS and "mode=0700" in sb.EGRESS_REMOTE_GRANTS_TMPFS
+    assert argv[argv.index("python3"):][:3] == ["python3", "-I", "/opt/mtr-egress/egress_proxy.py"]
+    assert flag_values(argv, "--user") == ["65534:65534"] and "--read-only" in argv
+    assert not (egress_broker.state_dir() / "egress" / "bin").exists()
+    push = next(c for c in egress_docker.calls if sb.EGRESS_GRANTS_PUSH in c)
+    assert push[:3] == ["exec", "-i", sb.EGRESS_PROXY_NAME]
+    dockerfile = (
+        Path(sb.__file__).resolve().parents[1] / "Dockerfile.coding-sandbox"
+    ).read_text(encoding="utf-8")
+    lines = dockerfile.splitlines()
+    copy = f"COPY --chmod=0444 sandbox/egress_proxy.py {sb.EGRESS_BIN_TARGET}/egress_proxy.py"
+    made = f"RUN install -d -m 0755 {sb.EGRESS_BIN_TARGET}"
+    assert copy in lines
+    assert made in lines and lines.index(made) < lines.index(copy), (
+        "uid 65534 must be able to open the dir of the proxy"
+    )
+    with pytest.raises(sb.SandboxRefused):
+        sb.build_proxy_argv(image="sha256:" + "a" * 64, bin_dir=Path("/x"), grants_dir=None,
+                            door_read_timeout_s=330, remote=True)
+    with pytest.raises(sb.SandboxRefused):
+        sb.build_proxy_argv(image="sha256:" + "a" * 64, bin_dir=None, grants_dir=None,
+                            door_read_timeout_s=330)
+    await egress_broker.release_tool(handle)
+
+
+async def test_code_task_remote_egress_still_refused(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker, tmp_path: Path,
+) -> None:
+    """Done-when 13 (§12.10 scope). On ``docker-remote`` a ``code_task``
+    handle gets no grant, and no network or proxy is made. ``build_run_argv``
+    refuses a remote ``code_task`` start with a grant, and takes a remote
+    ``tools`` start with one. The card of WS-43g2b keeps its refusal.
+    Mutation: widen ``REMOTE_EGRESS_TARGETS``, or drop the target check of
+    ``grant_egress`` or of ``_check_run_inputs`` -> red."""
+    assert set(sb.REMOTE_EGRESS_TARGETS) == {sb.TOOLS_TARGET}
+    with bound_run(ORG, thread="t-code"):
+        code = await egress_broker.acquire()
+        egress_docker.calls.clear()
+        with pytest.raises(sb.SandboxRefused, match="docker-remote"):
+            await egress_broker.grant_egress(code, "pip", (sb.DOOR_HOST,))
+    assert egress_docker.calls == [] and code.egress is None
+    for target_agent, ok in (("agent-x", False), (sb.USER_TOOL_AGENT, True)):
+        binding = sb.RunBinding(org=ORG, agent=target_agent, thread="t", instance="",
+                                workspace=tmp_path)
+        grant = sb.EgressGrant(
+            token="t" * 43, org=ORG, run="r", agent=target_agent, approver="m",
+            hosts=(sb.DOOR_HOST,), expires_at=0.0, network="",
+        )
+        grant = dataclasses.replace(
+            grant, network=sb.egress_network_name(ORG, binding.name, grant.key),
+        )
+        kwargs: dict[str, Any] = dict(
+            binding=binding, mounts=(), uid=1000, gid=1000, image="sha256:" + "a" * 64,
+            limits=sb.Limits("1", "1g", 64, 64), start_id="1" * 32, runtime=sb.RUNTIME_RUNSC,
+            workspace_tmpfs_mb=512, egress=grant, egress_env_file=tmp_path / "e.env",
+        )
+        if ok:
+            argv = sb.build_run_argv(**kwargs)
+            assert flag_values(argv, "--network") == [grant.network]
+        else:
+            with pytest.raises(sb.SandboxRefused, match="cannot take an egress grant"):
+                sb.build_run_argv(**kwargs)
+    from acb_skills import sandbox_tools
+
+    source = Path(sandbox_tools.__file__).read_text(encoding="utf-8")
+    assert "the docker-remote sandbox has no network" in source, (
+        "the card of WS-43g2b must keep its refusal on docker-remote"
+    )
+    await egress_broker.release(code)
+
+
+async def test_remote_egress_network_orphan_reaped(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker,
+) -> None:
+    """Done-when 14 (§12.10 D4, F9). A remote network whose removal fails
+    goes to the network orphan record, and the next reaper tick removes it.
+    The startup sweep on the remote backend removes each network labelled
+    ``metorite.egress=1`` and empties the record. Mutation: drop the record,
+    drop the reaper step, or keep the remote sweep away from the networks
+    -> red."""
+    with bound_run(ORG, thread=_tool_thread()):
+        handle, grant = await _granted_tool(egress_broker)
+        egress_docker.net_rm_fail = 1
+        assert await egress_broker.revoke_egress(handle) is True
+    assert grant.network in egress_docker.networks, "the failed removal left the network"
+    assert egress_broker._network_orphans == {grant.network}
+    assert egress_broker._reaper is not None and not egress_broker._reaper.done()
+    await egress_broker.reap_once()
+    assert egress_docker.networks == {} and not egress_broker._network_orphans
+    await egress_broker.release_tool(handle)
+    await egress_broker.stop()
+    egress_docker.networks["mtr-egress-leaked"] = {"org": ORG, "run": "r"}
+    egress_broker._network_orphans.add("mtr-egress-leaked")
+    await egress_broker.sweep()
+    assert ["network", "ls", "-q", "--filter", f"label={sb.LABEL_EGRESS}=1"] in egress_docker.calls
+    assert egress_docker.networks == {} and not egress_broker._network_orphans
+    egress_docker.networks["mtr-egress-again"] = {"org": ORG, "run": "r"}
+    egress_docker.net_rm_fail = 1
+    await egress_broker.sweep()
+    assert egress_broker._network_orphans == {"mtr-egress-again"}
+    await egress_broker.reap_once()
+    assert egress_docker.networks == {} and not egress_broker._network_orphans
+    await egress_broker.stop()
 
 
 # ── DockerCLI.transfer with a real process ──────────────────────────────────

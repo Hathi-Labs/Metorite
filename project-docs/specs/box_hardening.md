@@ -1,6 +1,8 @@
 # Box hardening — an app compromise must not become root
 
-**Status: ACTIVE, specified 2026-10-08, built in part. BH-2 full MERGED as
+**Status: ACTIVE, specified 2026-10-08, built in part. Re-dated 2026-12-04:
+BH-3a is built dark (task 5066), and BH-3b to BH-3d are open. The builder of
+BH-3a verified the BH-3 part of this spec against the code on 2026-12-04. BH-2 full MERGED as
 #758 (`762ab5870`) on 2026-10-10.** BH-6a, the value guard, MERGED as #764
 (`373453b83`) on 2026-10-09. **BH-6 MERGED as #825
 (`6912a3431`) and live** on 2026-10-10. Next: the backup checks of BH-6, then
@@ -221,11 +223,15 @@ acb-operator-console, acb-smoke-chat and acb-pull. The box runs systemd 255.
 **Docker.** The gateway runs Docker in-process. There is no separate broker
 unit.
 
-- `gateway/main.py:153-178` starts the Copilot sandbox sweep and
-  `start_sandbox_broker()` at every start.
-- `orchestrator/sandbox_broker.py:880-900` (`DockerCLI`) runs the `docker`
-  binary as a child of the gateway, with no `env=`.
-- `copilot_sandbox.py:94` and `mutation.py:921,1004` run `docker` too.
+- The `lifespan` function of `gateway/main.py` starts the Copilot sandbox
+  sweep (`_sweep_copilot_sandboxes`) and `start_sandbox_broker()` at every
+  start.
+- `DockerCLI._spawn` in `orchestrator/sandbox_broker.py` runs the `docker`
+  binary as a child of the gateway. Its env comes from `docker_env(extra=...)`
+  (verified 2026-12-04).
+- `spawn_copilot_sandbox`, `stop_copilot_sandbox` and
+  `sweep_orphaned_sandboxes` in `copilot_sandbox.py` run `docker` too. So do
+  `_run_mutation_sandbox` and `_docker_kill` in `mutation.py`.
 - On the box, `MAF_CODING_SCOPE` and `SANDBOX_IMAGE` are set (a count of 1
   each, values not read). `COPILOT_SANDBOX_SCOPE` is not set.
 - **No sandbox image exists on the box.** `docker images` lists only
@@ -1066,10 +1072,11 @@ staging on the box comes before the merge.
   `SANDBOX_IMAGE=` and `MAF_CODING_SCOPE=` are empty in `.env`. So OD-2 does
   not block BH-2, and self-mutation and the Copilot sandbox are inert.
 - **The two startup sweeps are non-fatal without Docker.** The Copilot
-  sandbox sweep (`gateway/main.py:152-159`) runs in a background task in a
-  `try` that logs `gateway.copilot_sandbox_sweep_failed`. The broker start
-  (`main.py:161-171`) is in a `try`, and its sweep returns 0 when `docker ps`
-  fails (`sandbox_broker.py:2137-2154`).
+  sandbox sweep (`_sweep_copilot_sandboxes` in the `lifespan` of
+  `gateway/main.py`) runs in a background task in a `try` that logs
+  `gateway.copilot_sandbox_sweep_failed`. The broker start
+  (`start_sandbox_broker()`, same function) is in a `try`, and its sweep
+  returns 0 when `docker ps` fails (`SandboxBroker.sweep`).
 - **The meeting bot is a Docker container,** with restart policy
   `unless-stopped`. The gateway reaches it over HTTP at `127.0.0.1:8095`, and
   the notes routes make no Docker call. The deploy builds it with `docker
@@ -2076,7 +2083,8 @@ They do no harm. The containers recreate one more time.
 ### BH-3 — The sandbox broker gets its own unit and user
 
 **Scope.** This builds the "later hardening" of `maf_coding_engine.md`
-WS43-S2, and it is the gate WS43-G1.
+WS43-S2, and it is the gate WS43-G1. The anchors below are symbol names. They
+were read in the code on 2026-12-04.
 
 - A new system user `acb-sandbox`, in the `docker` group. It is not in
   `sudo`.
@@ -2084,17 +2092,65 @@ WS43-S2, and it is the gate WS43-G1.
   set except the socket line. It listens on a Unix socket under
   `RuntimeDirectory=acb-sandbox` (`/run/acb-sandbox/broker.sock`, mode
   `0660`, group `acb`).
-- The API is the broker's own verbs, not Docker's: acquire, exec, read
-  status, release and sweep. The request carries a binding id and a working
-  dir. The broker builds the `docker run` argv itself
-  (`sandbox_broker.py:723-737`), and it refuses a mount outside the sandbox
-  root. No caller sends a raw Docker argument.
-- `DockerCLI` in the gateway becomes a client of that socket. The startup
-  sweeps of `main.py:153-178` move into the broker unit.
+- The API is the broker's own verbs, not Docker's. No caller sends a raw
+  Docker argument. The broker builds the `docker run` argv itself
+  (`build_run_argv` in `orchestrator/sandbox_broker.py`), and it refuses a
+  mount outside the sandbox root.
+- The gateway becomes a client of that socket. The startup sweep of
+  `start_sandbox_broker()` (called from the `lifespan` of `gateway/main.py`)
+  moves into the broker unit.
 - `copilot_sandbox.py` and `mutation.py` stay OFF. They gain the broker path
   only when someone turns them on, and that is out of scope.
 - `acb` stays in the `docker` group for the deploy until BH-5. BH-2 already
   hides the socket from the gateway.
+
+**Facts that bind the design (verified 2026-12-04).**
+
+1. **The docker-remote credential.** On `docker-remote`, `DockerCLI._spawn`
+   gives `DOCKER_HOST` only to the `docker` child. For `tcp://` it also gives
+   `DOCKER_CERT_PATH` and `DOCKER_TLS_VERIFY`. For `ssh://`, the `ssh` child
+   reads `$HOME/.ssh` of the user that runs the broker. So the broker unit
+   holds that key or that cert dir, and the gateway does not (BH-3c).
+2. **One process holds the start lock and the sweep.** The one-org lock of
+   the remote box (`_start_gate`, `_other_org_on_box`) lives in the memory of
+   one process. In socket mode the gateway must not start a container or
+   sweep. If it did, the one-org lock breaks, and a gateway sweep removes the
+   containers of the broker unit.
+3. **A unit file in `deploy/hostinger/` installs at the next release.** So
+   the PR that adds the unit file is the WS43-G1 act, and BH-3c merges only
+   with that grant.
+
+**The slices.** Each slice is one PR. The sandbox rung is in
+`agent_sandbox.md` §0c.
+
+| Slice | Task | What it builds | Done when | Rung |
+|---|---|---|---|---|
+| BH-3a | 5066 | The broker socket, compute only, dark. `orchestrator/sandbox_broker_server.py` and `orchestrator/sandbox_broker_client.py`. The setting `sandbox_broker_socket` (default `""`) and `sandbox_broker_peer_uids`. The verbs `status` and `compute_run` | **Built dark, 2026-12-04.** `tests/unit/test_sandbox_broker_socket.py` passes, and `test_sandbox_broker_seam.py` holds that the server and the client start no process | 6e (the sandbox rung) |
+| BH-3b | 5067 | The verbs of the `tools` target and of `code_task`: acquire, exec, release, through the socket | The socket fence covers each new verb. The server refuses a frame with a mount outside the sandbox root before any Docker call | 6e (the sandbox rung) |
+| BH-3c | 5068 | The `acb-sandbox-broker` unit and the `acb-sandbox` user. The docker-remote key is only in the env of the broker unit. The BH-F3 lines for the new unit | BH-F3 asserts the unit. Acceptance 1 to 3 below pass on the box. Its merge is the WS43-G1 act | The WS43-G1 install |
+| BH-3d | 5069 | WS43-F1: the gateway imports only the client. The in-process path refuses `docker-remote` in production | `test_sandbox_broker_seam.py` fails when a gateway module imports `sandbox_broker` to start a container. Outside dev, the in-process path refuses `docker-remote` | After BH-3c |
+
+**BH-3a, the built shape.**
+
+- The frame is a 4-byte big-endian length, then one UTF-8 JSON object. One
+  connection carries one request and one reply. The request cap is 12 MiB,
+  and the reply cap is 16 MiB.
+- The server checks the peer uid with `SO_PEERCRED`. The default is the
+  server's own uid. It refuses each other peer, and logs
+  `sandbox_broker_server.peer_refused` with the uid.
+- The server refuses an unknown verb, an extra key, an empty org and the org
+  `*` before any Docker call. It checks `compute_enabled(org)` again with its
+  own settings.
+- The server runs `get_broker().start()` once at its start. That is the
+  sweep of `maf_coding_engine.md` §7.1 rule 13.
+- With the setting set, the gateway sends compute through the client. Then
+  `start_sandbox_broker()` does not sweep. `acquire`, `acquire_tool` and
+  `grant_egress` raise `SandboxUnavailable`, and `covers()` is False.
+- A socket that does not answer gives `SandboxUnavailable`. The gateway never
+  falls back to its own broker.
+- When the client leaves during a run, the server cancels the run, and the
+  broker removes the container.
+- BH-3a adds no unit file, no user and no file under `deploy/`.
 
 **Why this shape (BH-D5).**
 
@@ -2122,10 +2178,12 @@ ssh metorite 'systemctl show acb-sandbox-broker -p User -p ActiveState; ls -l /r
 ssh metorite 'bash /opt/acb/app/scripts/box_hardening_probe.sh acb-gateway'
 ```
 
-**Fences.** WS43-F1 (`tests/unit/test_sandbox_broker_seam.py`) changes:
-the only module that runs `docker` is the broker's server module, and the
-gateway imports only the client. BH-F3 asserts the socket line on the
-gateway unit.
+**Fences.** `tests/unit/test_sandbox_broker_socket.py` (BH-3a) holds the
+frame, the peer check, the refusals, the error kinds, the cleanup and the
+sweep. WS43-F1 (`tests/unit/test_sandbox_broker_seam.py`) holds that the
+server and the client start no process (BH-3a). In BH-3d it changes: the
+gateway imports only the client. BH-F3 asserts the socket line on the gateway
+unit, and in BH-3c the new unit.
 
 **Risks.** A broker that is down stops every covered run. The broker unit
 has `Restart=always`, and the gateway reports `SandboxUnavailable` as it
@@ -2133,11 +2191,12 @@ does today. The broker restart ends every run (§7.1 rule 13 of the WS-43
 spec), as a gateway restart does today.
 
 **Rollback.** Revert the PR. With the socket still hidden by BH-2, the
-sandbox is down again, which is the state of today.
+sandbox is down again, which is the state of today. BH-3a ships dark, so its
+rollback is the empty setting.
 
-**The gate.** OWNER-GATE: WS43-G1 is the owner's gate on the box's Docker
-access, and the owner picks the option (§7, OD-2). The build is
-AGENT-SAFE after that. The deploy, the user and the unit are §3a `deploy`.
+**The gate.** The owner settled the shape (§7 records the answer to OD-2). The build
+of BH-3a, BH-3b and BH-3d is AGENT-SAFE. The install of the unit and the
+user is WS43-G1, and the merge of BH-3c is that act.
 
 ### BH-4 — A write-only backup credential, with retention on the server
 
@@ -2326,7 +2385,8 @@ P1 to P5, and it cannot reach the off-box key.
 
 ## 7. Decisions owed
 
-**The coordinator took four on 2026-10-08.**
+**The coordinator took four on 2026-10-08. The owner answered OD-2 later
+(task 3786).**
 
 | Id | Decision | Result |
 |---|---|---|
@@ -2334,12 +2394,12 @@ P1 to P5, and it cannot reach the off-box key.
 | OD-4 | Make the Supabase half of BH-4: the writer user, the policies, the function and the cron job | No longer an owner gate. The coordinator acts under the owner's choice of Supabase Storage (2026-10-08) |
 | OD-5 | Agent installs go to a separate dir, or the `install_dependency` tool goes | A separate dir (BH-7, BH-D10) |
 | OD-7 | Check the Neo4j password, and stop the exposure | Done. The default password was live. The container is stopped (§2.6) |
+| OD-2 | The shape of the broker's Docker access (WS43-G1) | Answered. Its own unit and user (BH-3). The owner settled the shape on task 3786: "Go ahead with your recommendations" (2026-11-19). On 2026-11-26 the owner waived BH-3 for the compute rung only (answer `c6856b7c`). `work_plan.md` D245.7 says "BH-3 is built, not waived". The install stays WS43-G1 |
 
 **These stay owner gates.**
 
 | Id | Decision | Recommendation | Blocks |
 |---|---|---|---|
-| OD-2 | The shape of the broker's Docker access (WS43-G1) | Its own unit and user (BH-3) | BH-3 |
 | OD-3 | The off-box credential: the Supabase session token, or a second provider with Object Lock | The session token. Only the fallback costs money | the BH-4 fallback |
 | OD-6 | The scope of the GitHub token that the Copilot CLI holds | A fine-grained token, limited to the repos that the agents need | the BH-1 residual |
 | OD-8 | The deploy user and the narrowed sudo (BH-5) | Later, after the first wave | BH-5 |

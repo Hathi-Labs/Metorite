@@ -36,6 +36,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -351,7 +352,7 @@ class TestTheFeatureGate:
                           "sources": {"tasks": "absent", "reminders": "absent", "studio": "absent",
                                       "approvals": "absent", "projects": "absent",
                                       "email": "absent", "providers": "absent",
-                                      "integrations": "absent"}}
+                                      "integrations": "absent", "studio_timers": "absent"}}
         assert fakes.calls == []
 
     def test_a_member_without_approvals_gets_no_pending_action(self, fakes):
@@ -572,7 +573,7 @@ class TestTheAnswer:
         assert answer["sources"] == {"tasks": "ok", "reminders": "absent", "studio": "absent",
                                      "approvals": "absent", "projects": "ok",
                                      "email": "ok", "providers": "absent",
-                                     "integrations": "absent"}
+                                     "integrations": "absent", "studio_timers": "absent"}
 
 
 class TestTheClock:
@@ -842,6 +843,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("providers") == "absent"
         # I8b-1b: `integrations` is absent for a member without the feature.
         assert answer["sources"].pop("integrations") == "absent"
+        # E9c-1: `studio_timers` is absent for a member without `feature:studio`.
+        assert answer["sources"].pop("studio_timers") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
 
     def test_one_deadline_for_all_apps(self, fakes, monkeypatch):
@@ -850,6 +853,7 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("studio") == "absent"
         assert answer["sources"].pop("providers") == "absent"
         assert answer["sources"].pop("integrations") == "absent"
+        assert answer["sources"].pop("studio_timers") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
 
@@ -1183,10 +1187,13 @@ class TestTheStudioApprovalSource:
 
     def _on(self, monkeypatch, rows: list[dict], *, studio: bool = True,
             host: bool = True, truncated: bool = False,
-            skills: list[dict] | None = None, skills_truncated: bool = False) -> list:
-        """The two route lists as fakes. *calls* records each read: the app
+            skills: list[dict] | None = None, skills_truncated: bool = False,
+            run_as: list[dict] | None = None, run_as_truncated: bool = False,
+            run_as_flag: bool = True) -> list:
+        """The three route lists as fakes. *calls* records each read: the app
         list as ``(email, state)``, the skill list (J2d) as ``("skills",
-        email, state)``."""
+        email, state)``, the run-as list (STU-B6c-3b) as ``("run_as",
+        email)``."""
         from gateway.package_host import flags as host_flags
         from gateway.routes.studio import flags as studio_flags
         from gateway.routes.studio import packages
@@ -1203,10 +1210,18 @@ class TestTheStudioApprovalSource:
             return {"state": "pending", "shares": list(skills or []),
                     "truncated": skills_truncated}
 
+        async def read_run_as_named(user, *, pending_only=False):
+            # Review item a: the source asks for pending rows only.
+            assert pending_only is True
+            calls.append(("run_as", user.email))
+            return {"items": list(run_as or []), "truncated": run_as_truncated}
+
         monkeypatch.setattr(studio_flags, "studio_allowed", lambda org: studio)
         monkeypatch.setattr(host_flags, "package_host_allowed", lambda org: host)
+        monkeypatch.setattr(studio_flags, "run_as_consent_allowed", lambda org: run_as_flag)
         monkeypatch.setattr(packages, "list_approvals", list_approvals)
         monkeypatch.setattr(skill_routes, "list_skill_shares", list_skill_shares)
+        monkeypatch.setattr(packages, "read_run_as_named", read_run_as_named)
         return calls
 
     @staticmethod
@@ -1240,14 +1255,26 @@ class TestTheStudioApprovalSource:
         assert row["detail"] == "App p1, version 3. Asked by priya."
         assert "SECRET-MANIFEST" not in repr(row) and "manifest" not in row
 
-    def test_a_member_without_the_right_gets_none_and_the_route_never_runs(
+    def test_a_member_without_the_right_gets_no_approval_and_the_lists_never_run(
         self, fakes, monkeypatch,
     ):
-        calls = self._on(monkeypatch, [self._row("p1", 1)])
+        """STU-B6c-3b: the source runs for each member of Studio, for the
+        run-as rows. The app and skill lists still need ``studio:publish``.
+        Mutation: drop the ``publisher`` check -> the app list runs -> red."""
+        calls = self._on(monkeypatch, [self._row("p1", 1)], skills=[self._skill("s1", 1)])
         user = member("studio")
         answer = run(user)
-        assert answer["sources"]["studio"] == "absent"
+        assert answer["sources"]["studio"] == "ok"
         assert not self._mine(answer)
+        assert calls == [("run_as", ME)]
+
+    def test_with_no_right_and_the_host_off_the_source_is_absent(self, fakes, monkeypatch):
+        """STU-B6c-3b: no row of the source can reach this member, so the
+        answer is the answer of before. Mutation: drop the ``SourceAbsent``
+        of that case -> the source reads ``ok`` -> red."""
+        calls = self._on(monkeypatch, [self._row("p1", 1)], host=False)
+        answer = run(member("studio"))
+        assert answer["sources"]["studio"] == "absent"
         assert calls == []
 
     def test_with_studio_off_the_source_is_absent_and_no_route_runs(
@@ -1343,13 +1370,83 @@ class TestTheStudioApprovalSource:
     def test_a_member_without_the_right_reads_no_skill_list(self, fakes, monkeypatch):
         calls = self._on(monkeypatch, [], skills=[self._skill("s1", 1)])
         answer = run(member("studio"))
+        assert not self._mine(answer)
+        assert ("skills", ME, None) not in calls
+
+    # -- STU-B6c-3b: an install that another person named the member to run as --
+
+    @staticmethod
+    def _wait(pid: str, scope: str = "org", *, set_by: str | None = OTHER,
+              run_as: str = ME, consented: bool = False) -> dict:
+        return {"package_id": pid, "scope": scope, "run_as": run_as, "set_by": set_by,
+                "set_at": NOW.isoformat(), "consented": consented}
+
+    def test_a_plain_member_gets_one_row_for_each_wait_of_another_person(
+        self, fakes, monkeypatch,
+    ):
+        """STU-B6c-3b. A member with no ``studio:publish`` gets the row. It
+        links to the package preview, with the scope of a group install.
+        Mutation: put ``permission=STUDIO_APPROVAL_RIGHT`` back on the
+        registry -> the source reads ``absent`` -> red."""
+        self._on(monkeypatch, [], run_as=[
+            self._wait("p1"), self._wait("p2", "group:ops", set_by="priya@customer.example")])
+        answer = run(member("studio"))
+        rows = sorted(self._mine(answer), key=lambda r: r["id"])
+        assert [(r["id"], r["kind"], r["href"], r["act"]) for r in rows] == [
+            ("studio-run-as:p1:org", "approval", "/studio/package-preview?pkg=p1", None),
+            ("studio-run-as:p2:group:ops", "approval",
+             "/studio/package-preview?pkg=p2&scope=group%3Aops", None)]
+        assert rows[0]["title"] == "An app waits for your consent to run as you"
+        assert rows[1]["detail"] == "Named by priya."
+        assert answer["totals"]["studio"] == 2
+
+    def test_a_self_named_or_consented_install_gives_no_row(self, fakes, monkeypatch):
+        """STU-B6c-3b. Mutation: drop the ``_same_person`` check -> the
+        self-named row shows -> red. Drop the ``consented`` check -> the
+        consented row shows -> red. Drop the ``declined`` check -> the
+        declined row shows -> red."""
+        self._on(monkeypatch, [], run_as=[
+            self._wait("self", set_by=f" {ME.upper()} "),
+            self._wait("done", consented=True),
+            {**self._wait("no"), "declined": True},
+            self._wait("none", set_by=None),
+            self._wait("wait")])
+        rows = self._mine(run(member("studio")))
+        assert [r["id"] for r in rows] == ["studio-run-as:wait:org"]
+
+    def test_with_the_host_off_a_holder_reads_no_run_as_list(self, fakes, monkeypatch):
+        """STU-B6c-3b: ``PACKAGE_HOST_ORGS`` gates the run-as rows, as it
+        gates the route. Mutation: read the run-as list with the host off
+        -> red."""
+        calls = self._on(monkeypatch, [], host=False, run_as=[self._wait("p1")])
+        answer = run(self._holder())
+        assert ("run_as", ME) not in calls
+        assert not self._mine(answer)
+
+    def test_with_the_run_as_flag_off_a_plain_member_reads_absent(self, fakes, monkeypatch):
+        """STU-B6c-3b repair: ``STUDIO_RUN_AS_CONSENT_ORGS`` off gives the
+        answer of before the slice. No run-as list runs, so Reach and the feed
+        send no row. Mutation: drop the flag from ``run_as`` in
+        ``_studio_approvals`` -> the list runs and the source reads ``ok``
+        -> red."""
+        calls = self._on(monkeypatch, [], run_as=[self._wait("p1")], run_as_flag=False)
+        answer = run(member("studio"))
         assert answer["sources"]["studio"] == "absent"
         assert calls == []
+        holder = self._on(monkeypatch, [], run_as=[self._wait("p1")], run_as_flag=False)
+        assert not self._mine(run(self._holder()))
+        assert ("run_as", ME) not in holder
+
+    def test_a_cut_run_as_list_marks_the_source_capped(self, fakes, monkeypatch):
+        self._on(monkeypatch, [], run_as=[self._wait("p1")], run_as_truncated=True)
+        assert "studio" in run(member("studio"))["capped"]
 
     def test_the_source_registers_before_the_reminders_and_approvals_stays_last(self):
         provider = shell.REGISTRY["studio"]
         assert (provider.needs, provider.gated, provider.admin) == (True, False, False)
-        assert provider.permission == self.RIGHT and provider.kinds == {"approval"}
+        # STU-B6c-3b: the right chooses rows inside the run, and gates no source.
+        assert provider.permission is None and provider.hash_permission == self.RIGHT
+        assert provider.kinds == {"approval"}
         order = [p.source for p in shell.needs_providers()]
         assert order[-1] == "approvals"
         assert order.index("studio") < order.index("reminders")
@@ -1494,3 +1591,171 @@ class TestTheConnectionAskSource:
         assert order.index("integrations") == order.index("email") + 1
         assert order.index("integrations") == order.index("studio") - 1
         assert order[-1] == "approvals"
+
+
+class TestTheTimerBell:
+    """STU-E9c-1 (``ai_studio_rows/E9c.md``): the needs source
+    ``studio_timers`` names each Studio record whose timer ends soon, with the
+    kind ``timer_soon`` and the app ``studio``. ``STUDIO_TIMER_BELL_ORGS`` and
+    ``STUDIO_ORGS`` gate it inside. The R8 twin is ``TestTheTimerBell`` in
+    ``test_shell_needs_r8.py``, which holds the visibility rules.
+
+    Mutations, each killed here: drop the flag gate (the flag tests), register
+    the source in another place (the order test), drop the client line of the
+    kind in ``needs.ts`` (the client test, the P1 class of the lost build)."""
+
+    @staticmethod
+    def _member(org: str | None = ORG) -> UserContext:
+        return UserContext(
+            email=ME, role=UserRole.EMPLOYEE, organization_id=org,
+            access=EffectiveAccess(role_granted=frozenset({"feature:studio"})))
+
+    @staticmethod
+    def _on(monkeypatch, rows: list, *, studio: str = "*", bell: str = "*",
+            capped: bool = False, edge: str | None = None) -> list:
+        """The settings, and the read as a fake. *calls* records each read."""
+        from acb_common import get_settings
+        from gateway.studio import objects_store, timer_bell
+
+        calls: list = []
+
+        async def bell_rows(user, *, limit):
+            calls.append((user.organization_id, user.email, limit))
+            return objects_store.TimersSoon(tuple(rows), capped, edge)
+
+        monkeypatch.setattr(get_settings(), "studio_orgs", studio)
+        monkeypatch.setattr(get_settings(), "studio_timer_bell_orgs", bell)
+        monkeypatch.setattr(timer_bell, "bell_rows", bell_rows)
+        return calls
+
+    @staticmethod
+    def _row(rid: str, due: datetime, title: str = "Claim 7") -> object:
+        from gateway.studio.objects_store import TimerSoon
+
+        return TimerSoon(package_id="p-1", object_id="o-1", object_name="claim", rule="sla",
+                         record_id=rid, due_at=due.isoformat(), title=title)
+
+    @staticmethod
+    def _mine(answer: dict) -> list[dict]:
+        return [i for i in answer["items"] if i["kind"] == "timer_soon"]
+
+    @pytest.mark.parametrize(("studio", "bell"), [("*", ""), ("", "*"), ("org-x", "*"),
+                                                  ("*", "org-x")])
+    def test_with_a_flag_off_the_source_is_absent_and_reads_nothing(
+        self, monkeypatch, studio: str, bell: str,
+    ):
+        calls = self._on(monkeypatch, [self._row("r-1", NOW)], studio=studio, bell=bell)
+        answer = run(self._member())
+        assert answer["sources"]["studio_timers"] == "absent"
+        assert "studio_timers" not in answer["totals"]
+        assert self._mine(answer) == [] and answer["total"] == 0
+        assert calls == []
+
+    def test_a_member_without_the_feature_is_absent(self, monkeypatch):
+        calls = self._on(monkeypatch, [self._row("r-1", NOW)])
+        answer = run(member("projects"))
+        assert answer["sources"]["studio_timers"] == "absent"
+        assert calls == []
+
+    def test_with_the_flag_on_each_row_is_a_timer_soon_row(self, monkeypatch):
+        late, soon = NOW + timedelta(minutes=50), NOW + timedelta(minutes=5)
+        edge = (NOW + timedelta(minutes=5)).isoformat()
+        calls = self._on(monkeypatch, [self._row("r-2", late, "Claim 9"), self._row("r-1", soon)],
+                         edge=edge)
+        answer = run(self._member())
+        assert calls == [(ORG, ME, shell.PER_APP)]
+        assert answer["sources"]["studio_timers"] == "ok"
+        assert answer["totals"]["studio_timers"] == 2
+        rows = self._mine(answer)
+        assert [r["id"] for r in rows] == ["studio-timer:p-1:claim:sla:r-1",
+                                           "studio-timer:p-1:claim:sla:r-2"]
+        first = rows[0]
+        assert (first["app"], first["title"], first["act"], first["act_ref"]) == (
+            "studio", "Claim 7", None, None)
+        assert first["detail"] == "Its timer ends soon"
+        assert first["href"] == "/studio/package-preview?pkg=p-1&ro=claim&rec=r-1"
+        assert first["at"] == soon.isoformat()
+
+    def test_the_provider_passes_the_next_edge_and_the_cap(self, monkeypatch):
+        edge = (NOW + timedelta(minutes=7)).isoformat()
+        self._on(monkeypatch, [self._row("r-1", NOW + timedelta(minutes=9))], capped=True,
+                 edge=edge)
+        found = asyncio.run(shell._studio_timers(self._member()))
+        assert found.next_edge == edge
+        assert found.capped is True
+        assert found.signals is None
+
+    def test_the_kind_comes_right_after_overdue_and_does_not_yield(self):
+        order = [k for k, _ in sorted(shell.KIND_ORDER.items(), key=lambda kv: kv[1])]
+        assert order.index("timer_soon") == order.index("overdue") + 1
+        assert "timer_soon" not in shell.YIELDING_KINDS
+        assert shell.NEWEST_FIRST["timer_soon"] is False
+
+    def test_the_source_registers_after_studio_and_before_providers(self):
+        provider = shell.REGISTRY["studio_timers"]
+        assert (provider.needs, provider.gated, provider.admin) == (True, False, False)
+        assert provider.features == ("studio",)
+        assert provider.permission is None
+        assert provider.kinds == {"timer_soon"} and provider.app == "studio"
+        assert provider.handled is None
+        order = [p.source for p in shell.needs_providers()]
+        assert order.index("studio_timers") == order.index("studio") + 1
+        assert order.index("studio_timers") == order.index("providers") - 1
+
+    def test_the_package_check_maps_the_owner_the_install_and_nothing(self):
+        """Review P1: the owner reads the draft, an install reads its version,
+        and any other answer reads nothing (fail closed)."""
+        from acb_common.studio_rules import parse_rules
+        from gateway.package_host.viewer import InstalledApp
+        from gateway.studio import objects_store, packages_store, timer_bell
+
+        app = InstalledApp(id="a", version=1, manifest={"objects": [
+            {"name": "claim", "fields": [{"key": k} for k in ("due", "agent", "state")]},
+            {"name": "slim", "fields": [{"key": k} for k in ("due", "agent")]},
+        ]})
+        owned = packages_store.Package.__new__(packages_store.Package)
+        assert timer_bell.reach(owned) is objects_store.OWNER_READ
+        assert timer_bell.reach(app) is app
+        for other in (None, True, "a", object()):
+            assert timer_bell.reach(other) is None
+        [rule] = parse_rules([{"name": "sla", "kind": "timer", "field": "due",
+                               "pause": {"field": "state", "in": ["waiting"]},
+                               "warn_before": 3600, "person": "agent"}])
+        reach = objects_store._bell_reach
+        assert reach(objects_store.OWNER_READ, "memo", rule) == (True, None)
+        assert reach(app, "claim", rule) == (True, frozenset({"due", "agent", "state"}))
+        assert reach(app, "memo", rule) == (False, None)
+        assert reach(app, "slim", rule)[0] is False
+        assert reach(None, "claim", rule) == (False, None)
+        assert reach(True, "claim", rule) == (False, None)
+
+
+_CONTROL_PLANE = Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src"
+
+
+def _ts_list(path: Path, head: str) -> list[str]:
+    """The quoted names of one TypeScript list or record, from *head* to its end."""
+    text = path.read_text(encoding="utf-8")
+    start = text.index(head)
+    end = text.index("};" if head.rstrip().endswith("{") else "];", start)
+    body = re.sub(r"//[^\n]*", "", text[start + len(head):end])
+    return re.findall(r'^\s*"?([a-z_]+)"?\s*[:,]', body, re.MULTILINE)
+
+
+class TestTheClientKnowsEachKind:
+    """E9c P1: the bell draws a row only for a kind of the client
+    ``KIND_ORDER`` (``needs.ts`` ``isItem``), while the badge counts each row
+    of the server. So a server kind with no client line is a row that the
+    badge counts and the bell never shows. Mutation: take ``timer_soon`` out
+    of the client ``KIND_ORDER``, and this fails."""
+
+    def test_each_server_kind_is_in_the_client_kind_order(self):
+        client = _ts_list(_CONTROL_PLANE / "lib" / "shell" / "needs.ts",
+                          "export const KIND_ORDER: readonly NeedsKind[] = [")
+        server = [k for k, _ in sorted(shell.KIND_ORDER.items(), key=lambda kv: kv[1])]
+        assert client == server
+
+    def test_each_server_kind_has_a_label(self):
+        labels = _ts_list(_CONTROL_PLANE / "lib" / "shell" / "myDay.ts",
+                          "export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {")
+        assert set(shell.KIND_ORDER) <= set(labels)

@@ -630,6 +630,10 @@ class EmailMessage:
     # marker with it deletes a row in ``drafts``. A real message whose
     # subject is "[DELETED]" never has it, so the rule cannot meet its row.
     deletion_marker: bool = False
+    # True when the mail holds a calendar invite part (WS-CAL CE-16b). The
+    # Gmail parse sets it from the MIME tree, and the Outlook parse from the
+    # Graph message type (CE-16c). The part itself is not stored.
+    has_invite_part: bool = False
 
 
 @dataclass

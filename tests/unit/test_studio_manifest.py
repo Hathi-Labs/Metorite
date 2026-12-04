@@ -690,6 +690,55 @@ def test_source_object_is_checked_when_object_is_set():
     assert "$.views[2].source.object" in paths
 
 
+# The recordPdf block (STU-D13d). A view names its object, one file field with
+# no `many`, and the object has a declared render action. `viewBlocks.mapView`
+# and `draftProblems.ts` give the same problems in the browser.
+
+
+def _pdf_doc(**view) -> dict:
+    """The example with a `report` file field, a render action and a recordPdf view as view 3."""
+    d = copy.deepcopy(EXAMPLE)
+    d["objects"][0]["fields"].append({"key": "report", "type": "file"})
+    d["actions"].append({"id": "make_pdf", "uses": "object:visit.render"})
+    d["views"].append({"id": "pdf", "block": "recordPdf", "object": "visit", "fields": ["report"], **view})
+    return d
+
+
+def test_a_valid_record_pdf_view_passes():
+    assert validate_manifest(_pdf_doc()) == []
+    assert validate_manifest(_pdf_doc(title="The visit report")) == []
+
+
+def test_a_record_pdf_view_with_no_object_is_refused():
+    d = _pdf_doc()
+    del d["views"][3]["object"]
+    one(d, "$.views[3].object", contains="Add `object`")
+
+
+def test_a_record_pdf_view_with_no_file_field_is_refused():
+    one(_pdf_doc(fields=[]), "$.views[3].fields", contains="one file field")
+    one(_pdf_doc(fields=["status"]), "$.views[3].fields[0]", contains="is not a file field")
+
+
+def test_a_record_pdf_view_with_two_fields_is_refused():
+    one(_pdf_doc(fields=["report", "photos"]), "$.views[3].fields", contains="exactly one field")
+
+
+def test_a_record_pdf_view_with_a_many_file_field_is_refused():
+    one(_pdf_doc(fields=["photos"]), "$.views[3].fields[0]", contains="holds many files")
+
+
+def test_a_record_pdf_view_with_no_declared_render_action_is_refused():
+    d = _pdf_doc()
+    d["actions"] = [a for a in d["actions"] if a["id"] != "make_pdf"]
+    one(d, "$.views[3]", contains="object:visit.render")
+
+
+def test_a_record_pdf_view_of_an_undeclared_object_gets_one_refusal_only():
+    errs = validate_manifest(_pdf_doc(object="ghost"))
+    assert [e.path for e in errs] == ["$.views[3].object"]
+
+
 # A view source is a READ (STU-B2c-1, fix round 1). A page reads its sources
 # when it opens, on window focus and on refresh, with no click. A source that
 # writes would write a record each time, with no card and no click.
@@ -760,10 +809,14 @@ def test_action_class_reads_the_object_op_and_else_the_catalog(uses, catalog, wa
 
 
 @pytest.mark.parametrize("uses,catalog,want", [c for c in _CLASS_CASES
-                                               if isinstance(c[0], str) and c[0] != "not a uses"])
+                                               if isinstance(c[0], str) and c[0] != "not a uses"
+                                               and not c[0].startswith("logic:")])
 def test_action_class_agrees_with_the_view_source_check(uses, catalog, want):
     """`_check_view_source` keeps its own shape of the rule. With a catalog, a
-    view source is refused exactly when `action_class` gives B or C."""
+    view source is refused exactly when `action_class` gives B or C.
+    A logic action is out of this rule: STU task 4848 refuses it as a view
+    source with or without a catalog, and
+    `test_a_logic_action_is_refused_as_a_view_source_for_each_catalog_class` holds it."""
     refused = any(e.message.startswith(SOURCE_NOT_A_READ)
                   for e in validate_manifest(_sourced(uses), catalog={**CATALOG, **catalog}))
     assert refused == (want in ("B", "C")), (uses, catalog, want)
@@ -1963,6 +2016,100 @@ def test_the_region_table_matches_the_validator_and_the_names():
     assert schema["$defs"]["PageDef"]["properties"]["layout"]["anyOf"][0]["enum"] == list(LAYOUTS)
 
 
+# ── The bulk bar of a table workspace (STU-LY-2b, studio_layouts.md section 4 L2, task 3356) ──
+
+_BULK_ACTIONS = [
+    {"id": "list_all", "uses": "object:visit.list"},
+    {"id": "get_one", "uses": "object:visit.get"},
+    {"id": "mark_done", "uses": "object:visit.update", "set": {"status": "closed"}},
+    {"id": "reopen", "uses": "object:visit.update", "set": {"status": "planned"}},
+    {"id": "park", "uses": "object:visit.update", "set": {"status": "done"}},
+    {"id": "remove_one", "uses": "object:visit.delete"},
+    {"id": "remove_empty", "uses": "object:visit.delete", "set": {}},
+    {"id": "edit_any", "uses": "object:visit.update"},
+    {"id": "edit_empty", "uses": "object:visit.update", "set": {}},
+    {"id": "add_one", "uses": "object:visit.create", "set": {"status": "planned"}},
+    {"id": "render_one", "uses": "object:visit.render"},
+    {"id": "other_object", "uses": "object:note.delete"},
+    {"id": "run_logic", "uses": "logic:stock_check"},
+    {"id": "run_flow", "uses": "workflow:11111111-1111-1111-1111-111111111111"},
+    {"id": "mail", "uses": "integration:zoho"},
+    {"id": "tool", "uses": "mcp:tally.post"},
+    {"id": "door", "uses": "crm.create_deal"},
+]
+_BULK_PATH = "$.pages[0].bulk"
+
+
+def _bulk_doc(*bulk: str, page: dict | None = None) -> dict:
+    d = _ly({**(page or _lp("table_workspace", main=["all_visits"])), "bulk": list(bulk)})
+    d["objects"] = [*d["objects"], {"name": "note", "fields": [{"key": "t", "type": "text"}]}]
+    d["actions"] = [*d["actions"], *_BULK_ACTIONS]
+    return d
+
+
+def test_a_page_with_no_bulk_is_unchanged() -> None:
+    d = _ly(_lp("table_workspace", main=["all_visits"]))
+    assert validate_manifest(d) == []
+    assert Manifest.model_validate(d).pages[0].bulk == []
+
+
+@pytest.mark.parametrize(
+    "bulk",
+    [("mark_done",), ("remove_one",), ("remove_empty",), ("mark_done", "reopen", "remove_one")],
+)
+def test_an_update_with_a_set_and_the_delete_are_bulk_actions(bulk) -> None:
+    assert validate_manifest(_bulk_doc(*bulk)) == []
+
+
+def test_the_main_object_may_come_from_the_source_action() -> None:
+    d = _bulk_doc("remove_one")
+    d["views"] = [{**v, "source": {"action": "list_all"}} if v["id"] == "all_visits" else v
+                  for v in d["views"]]
+    assert validate_manifest(d) == []
+
+
+@pytest.mark.parametrize(
+    "ident",
+    ["list_all", "get_one", "edit_any", "edit_empty", "add_one", "render_one", "other_object",
+     "run_logic", "run_flow", "mail", "tool", "door"],
+)
+def test_an_action_that_one_record_id_cannot_run_is_refused(ident) -> None:
+    """Mutation: accept an update with no `set` in `_runs_in_bulk`, and `edit_any` turns red."""
+    one(_bulk_doc(ident), f"{_BULK_PATH}[0]", contains="updates the `main` object")
+
+
+def test_an_undeclared_and_a_repeated_bulk_action_are_refused() -> None:
+    one(_bulk_doc("ghost"), f"{_BULK_PATH}[0]", contains="ghost")
+    one(_bulk_doc("mark_done", "mark_done"), f"{_BULK_PATH}[1]", contains="used twice")
+
+
+def test_a_fourth_bulk_action_is_refused() -> None:
+    from acb_common.studio_manifest import MAX_BULK_ACTIONS
+
+    assert MAX_BULK_ACTIONS == 3
+    one(_bulk_doc("mark_done", "reopen", "park", "remove_one"), _BULK_PATH, contains="at most 3")
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        _lp("board", main=["board"]),
+        _lp("work_queue", list=["all_visits"], detail=["one_visit"]),
+        {"id": "main", "cells": [{"view": "all_visits"}]},
+        {"id": "main", "cells": [{"view": "board"}], "regions": {"main": ["all_visits"]}},
+    ],
+)
+def test_bulk_needs_a_table_workspace(page) -> None:
+    one(_bulk_doc("remove_one", page=page), _BULK_PATH, contains="`table_workspace`")
+
+
+def test_a_main_table_with_no_object_takes_no_bulk_action() -> None:
+    d = _bulk_doc("remove_one")
+    d["views"] = [{"id": v["id"], "block": "table"} if v["id"] == "all_visits" else v
+                  for v in d["views"]]
+    one(d, _BULK_PATH, contains="names an object")
+
+
 # ── The icon of a stat view (STU-LOOK-2, studio_layouts.md section 11.4) ──────────────────────
 
 
@@ -1996,6 +2143,56 @@ def test_a_target_on_another_block_is_refused_in_one_sentence():
     d = doc()
     d["views"] = [*d["views"], {"id": "all_v", "block": "table", "source": {"object": "visit"}, "target": 10}]
     one(d, f"$.views[{len(d['views']) - 1}].target", contains="stat view")
+
+
+def _card_doc(**patch) -> dict:
+    d = doc()
+    d["views"] = [*d["views"], {"id": "cards", "block": "table", "source": {"object": "visit"}, **patch}]
+    return d
+
+
+def test_a_table_view_may_draw_as_cards_with_a_file_cover():
+    assert validate_manifest(_card_doc(emphasis="card")) == []
+    assert validate_manifest(_card_doc(emphasis="card", cover="photos")) == []
+    assert validate_manifest(_card_doc(emphasis=None, cover=None)) == []
+    # Both keys are optional, so a stored table view with neither stays valid (R6).
+    assert validate_manifest(_card_doc()) == []
+
+
+def test_emphasis_is_card_only():
+    for bad in ("hero", "", 1, True):
+        errs = validate_manifest(_card_doc(emphasis=bad))
+        assert errs and errs[0].path.endswith(".emphasis"), (bad, errs)
+
+
+def test_emphasis_on_another_block_is_refused_in_one_sentence():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "n_open", "block": "stat", "source": {"object": "visit"}, "emphasis": "card"}]
+    one(d, f"$.views[{len(d['views']) - 1}].emphasis", contains="table view")
+
+
+def test_a_cover_without_a_card_list_is_refused():
+    d = _card_doc(cover="photos")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="card list")
+
+
+def test_a_cover_names_a_file_field_of_the_view_object():
+    d = _card_doc(emphasis="card", cover="status")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="not a file field")
+    d = _card_doc(emphasis="card", cover="nope")
+    one(d, f"$.views[{len(d['views']) - 1}].cover", contains="not a field of object")
+
+
+def test_a_cover_needs_the_object_of_its_view():
+    d = doc()
+    d["views"] = [*d["views"], {"id": "cards", "block": "table", "emphasis": "card", "cover": "photos"}]
+    one(d, f"$.views[{len(d['views']) - 1}].object", contains="object")
+
+
+def test_card_keys_carry_no_colour_or_size():
+    schema = Manifest.model_json_schema()["$defs"]["ViewDef"]["properties"]
+    assert schema["emphasis"]["anyOf"][0] == {"const": "card", "type": "string"}
+    assert schema["cover"]["anyOf"][0] == {"type": "string"}
 
 
 def test_an_icon_outside_the_list_is_refused():
@@ -2051,7 +2248,8 @@ _NO_HEADER: dict = {
 #: The hash of `_NO_HEADER` as the store keeps it.
 _NO_HEADER_HASH = "606e95e7f90fb60b8182e4cb147c0e7c5e790e1b554627e67bc4ac193be6ee39"
 #: The hash of the parsed page of `_NO_HEADER`, with each default of `PageDef` and `CellDef` filled in.
-_NO_HEADER_PAGE_HASH = "6e3df06fe5cbbd773fee2edf04c563de5d07458b6fe638b1ea545f17b7ef3f0b"
+#: STU-LY-2b moved it: a page has the new key `bulk`. The stored hash above did not move.
+_NO_HEADER_PAGE_HASH = "705c99cc05f1660b9ca0c905b4496ce2c1d22a645deea890254d7155862dd50e"
 
 
 def test_the_manifest_hash_does_not_change_without_the_new_keys():
@@ -2236,3 +2434,284 @@ def test_an_object_with_a_writer_takes_no_row_or_field_filter() -> None:
                                           access=access))
         assert [e.path for e in errs] == ["$.objects[0].access[0]"], errs
         assert "ops_post_stock" in errs[0].message and "slip" not in errs[0].message
+
+
+# --- STU task 4848: a form that submits to a logic action ---------------------
+
+
+def _logic_form(**view: object) -> dict:
+    """A stock app with one form that submits to the logic module."""
+    form = {
+        "id": "move", "block": "form", "submit": "post",
+        "inputs": [
+            {"key": "kind", "type": "select", "required": True,
+             "options": ["receipt", "issue", "transfer"]},
+            {"key": "source", "type": "text"},
+        ],
+        "lines": {
+            "label": "Lines", "max": 20,
+            "fields": [
+                {"key": "item", "type": "relation", "to": "item", "required": True},
+                {"key": "qty", "type": "number", "required": True},
+                {"key": "rate", "type": "money", "when": {"field": "kind", "values": ["receipt"]}},
+                {"key": "to_location", "type": "relation", "to": "item",
+                 "when": {"field": "kind", "values": ["transfer"]}},
+            ],
+        },
+    }
+    form.update(view)
+    return {"studio": 1, "id": "stock", "name": "Stock", "purpose": "Track stock.",
+            "objects": [{"name": "item", "fields": [{"key": "name", "type": "text"}]}],
+            "actions": [{"id": "items", "uses": "object:item.list"},
+                        {"id": "post", "uses": "logic:ops_post_stock"}],
+            "views": [form]}
+
+
+def _paths(d: dict, catalog=None) -> list[str]:
+    return [e.path for e in validate_manifest(d, catalog=catalog)]
+
+
+def test_a_form_that_submits_to_a_logic_action_takes_its_own_inputs_and_lines() -> None:
+    assert validate_manifest(_logic_form()) == []
+    assert validate_manifest(_logic_form(lines=None)) == []
+    no_when = _logic_form(inputs=[])
+    for f in no_when["views"][0]["lines"]["fields"]:
+        f.pop("when", None)
+    assert validate_manifest(no_when) == []
+    # The catalog check of the action still binds: a module the catalog does not
+    # serve is refused at the action, as before.
+    assert _paths(_logic_form(), catalog={}) == ["$.actions[1].uses"]
+    assert validate_manifest(_logic_form(), catalog={"logic:ops_post_stock": "B"}) == []
+
+
+def test_own_inputs_and_lines_sit_on_a_logic_form_only() -> None:
+    d = copy.deepcopy(EXAMPLE)
+    d["views"][2]["inputs"] = [{"key": "note", "type": "text"}]
+    d["views"][2]["lines"] = {"max": 2, "fields": [{"key": "x", "type": "text"}]}
+    one(d, "$.views[2].inputs", contains="logic action")
+    one(d, "$.views[2].lines", contains="logic action")
+    d = _logic_form()
+    d["views"][0]["block"] = "table"
+    assert sorted(_paths(d)) == ["$.views[0].inputs", "$.views[0].lines"]
+
+
+def test_a_logic_form_reads_no_object_and_needs_inputs() -> None:
+    one(_logic_form(object="item"), "$.views[0].object", contains="reads no object")
+    one(_logic_form(fields=["name"]), "$.views[0].fields", contains="reads no object")
+    one(_logic_form(inputs=[], lines=None), "$.views[0]", contains="needs its own")
+
+
+def test_an_input_is_checked_as_a_field() -> None:
+    bad = _logic_form(inputs=[{"key": "kind", "type": "select"}])
+    assert _paths(bad)[0].startswith("$.views[0].inputs[0].options")
+    bad = _logic_form()
+    bad["views"][0]["lines"]["fields"][0]["to"] = "nothing_here"
+    assert _paths(bad) == ["$.views[0].lines.fields[0].to"]
+    bad = _logic_form(inputs=[{"key": "kind", "type": "autonumber"}])
+    err = one(bad, "$.views[0].inputs[0].type", contains="A form input takes")
+    assert "autonumber" not in err.message.partition(" Got `")[0]
+    bad = _logic_form()
+    bad["views"][0]["lines"]["fields"][0]["type"] = "file"
+    one(bad, "$.views[0].lines.fields[0].type", contains="A form input takes")
+    dupe = _logic_form(inputs=[{"key": "a", "type": "text"}, {"key": "a", "type": "text"}])
+    one(dupe, "$.views[0].inputs[1]", contains="used twice")
+    one(_logic_form(inputs=[{"key": "api_key", "type": "text"}]), "$.views[0].inputs[0].key")
+
+
+def test_the_client_key_name_is_reserved() -> None:
+    one(_logic_form(inputs=[{"key": "key", "type": "text"}]), "$.views[0].inputs[0].key",
+        contains="client key")
+    d = _logic_form()
+    d["views"][0]["lines"]["key"] = "source"
+    one(d, "$.views[0].lines.key", contains="must differ")
+    d["views"][0]["lines"]["key"] = "key"
+    one(d, "$.views[0].lines.key", contains="must differ")
+
+
+def test_a_when_names_a_select_input_and_its_options() -> None:
+    d = _logic_form()
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "source", "values": ["x"]}
+    one(d, "$.views[0].lines.fields[2].when.field", contains="select input")
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "nope", "values": ["x"]}
+    one(d, "$.views[0].lines.fields[2].when.field", contains="select input")
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "kind", "values": ["sale"]}
+    one(d, "$.views[0].lines.fields[2].when.values[0]", contains="not an option")
+    d = _logic_form()
+    d["views"][0]["inputs"][0]["when"] = {"field": "kind", "values": ["receipt"]}
+    one(d, "$.views[0].inputs[0].when.field", contains="another select")
+    d = _logic_form()
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "kind", "values": []}
+    assert _paths(d), "an empty `values` list is refused"
+
+
+def test_a_when_never_names_a_select_that_has_a_when() -> None:
+    """Verifier finding P3. A chain would show an input whose select is hidden."""
+    d = _logic_form()
+    d["views"][0]["inputs"].append({"key": "mode", "type": "select", "options": ["a", "b"],
+                                    "when": {"field": "kind", "values": ["transfer"]}})
+    assert validate_manifest(d) == []
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "mode", "values": ["a"]}
+    one(d, "$.views[0].lines.fields[2].when.field", contains="no `when` of its own")
+
+
+def test_a_form_input_links_to_an_object_of_this_app_only() -> None:
+    """Review should-fix. Consent reads `links` from the objects only, so a form input
+    with a core or system target would link outside the app with no consent."""
+    # `people` is no target at all, and the field parser refuses it at the same path.
+    assert "$.views[0].inputs[0].to" in _paths(
+        _logic_form(inputs=[{"key": "who", "type": "relation", "to": "people"}]))
+    for to in ("crm.contact", "person", "crm.product"):
+        d = _logic_form()
+        d["views"][0]["lines"]["fields"][0]["to"] = to
+        one(d, "$.views[0].lines.fields[0].to", contains="object of this app only")
+        d = _logic_form(inputs=[{"key": "who", "type": "relation", "to": to}])
+        one(d, "$.views[0].inputs[0].to", contains="object of this app only")
+    assert validate_manifest(_logic_form()) == []  # `item` is an object of the app
+
+
+def test_the_lines_cap_is_required_and_bounded() -> None:
+    for cap in (0, 51):
+        d = _logic_form()
+        d["views"][0]["lines"]["max"] = cap
+        assert any(p.startswith("$.views[0].lines.max") for p in _paths(d)), cap
+    d = _logic_form()
+    del d["views"][0]["lines"]["max"]
+    assert any(p.startswith("$.views[0].lines") for p in _paths(d))
+
+
+def test_a_logic_action_is_never_a_view_source_even_with_no_catalog() -> None:
+    d = _logic_form()
+    d["views"].append({"id": "list", "block": "table", "source": {"action": "post"}})
+    one(d, "$.views[1].source.action", contains=SOURCE_NOT_A_READ)
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [None, {"logic:post_stock": ""}, {"logic:post_stock": "Z"},
+     {"logic:post_stock": "A"}, {"logic:post_stock": "B"}],
+)
+def test_a_logic_action_is_refused_as_a_view_source_for_each_catalog_class(catalog) -> None:
+    """STU task 4848. Main's agreement test leaves `logic:` cases out, so this
+    test holds them: no catalog, an empty class, a bad letter, A and B all refuse.
+    Mutation: let class A pass for a logic action -> red."""
+    errors = validate_manifest(_sourced("logic:post_stock"),
+                               catalog=None if catalog is None else {**CATALOG, **catalog})
+    assert any(e.message.startswith(SOURCE_NOT_A_READ) for e in errors), catalog
+
+
+# --- STU task 4849: a row action on a table view ------------------------------
+
+
+def _ledger(*row_actions: dict, **view: object) -> dict:
+    """A ledger app with one table view and the given row actions."""
+    table = {"id": "entries", "block": "table", "object": "entry",
+             "row_actions": list(row_actions)}
+    table.update(view)
+    return {"studio": 1, "id": "ledger", "name": "Ledger", "purpose": "Keep a ledger.",
+            "objects": [{"name": "entry", "fields": [{"key": "posting_id", "type": "text"},
+                                                     {"key": "qty", "type": "number"}]}],
+            "actions": [{"id": "entries", "uses": "object:entry.list"},
+                        {"id": "reverse", "uses": "logic:ops_post_stock"},
+                        {"id": "fetch", "uses": "integration:zoho.deal"}],
+            "views": [table]}
+
+
+_REVERSE = {"action": "reverse", "label": "Reverse", "args": {"reverses": "row.posting_id"},
+            "confirm": True}
+
+
+def test_a_table_takes_a_row_action_with_an_arg_bound_to_a_row_field() -> None:
+    assert validate_manifest(_ledger(_REVERSE)) == []
+    assert validate_manifest(_ledger({**_REVERSE, "args": {"id": "row.id"}})) == []
+    assert validate_manifest(_ledger(_REVERSE), catalog={"logic:ops_post_stock": "B",
+                                                         "integration:zoho.deal": "A"}) == []
+    # The old string form of `actions` still holds.
+    assert validate_manifest(_ledger(_REVERSE, actions=["reverse"])) == []
+
+
+def test_a_row_action_names_a_declared_action() -> None:
+    one(_ledger({**_REVERSE, "action": "undo"}), "$.views[0].row_actions[0].action",
+        contains="not declared")
+
+
+def test_a_row_action_that_can_write_asks_first() -> None:
+    """Mutation: let a logic action pass with no `confirm` -> red."""
+    one(_ledger({**_REVERSE, "confirm": False}), "$.views[0].row_actions[0].confirm",
+        contains="asks first")
+    # With no catalog, the class of a door op is unknown, so it counts as a write.
+    fetch = {"action": "fetch", "label": "Fetch", "args": {"id": "row.id"}}
+    one(_ledger(fetch), "$.views[0].row_actions[0].confirm", contains="asks first")
+    # A known read may run with no question.
+    assert validate_manifest(_ledger(fetch), catalog={"logic:ops_post_stock": "B",
+                                                      "integration:zoho.deal": "A"}) == []
+
+
+def test_a_row_action_arg_is_row_dot_a_field_of_the_object() -> None:
+    """Mutation: drop the field check of the binding -> the unknown field passes, red."""
+    one(_ledger({**_REVERSE, "args": {"reverses": "row.nope"}}),
+        "$.views[0].row_actions[0].args.reverses", contains="not a field of object `entry`")
+    for bad in ("posting_id", "row.", "row.Posting", "record.posting_id", "row.a.b"):
+        one(_ledger({**_REVERSE, "args": {"reverses": bad}}),
+            "$.views[0].row_actions[0].args.reverses", contains="row.<field>")
+    one(_ledger({**_REVERSE, "args": {"Bad-Name": "row.id"}}), "$.views[0].row_actions[0].args",
+        contains="lower case")
+    one(_ledger({**_REVERSE, "args": {}}), "$.views[0].row_actions[0].args",
+        contains="at least one arg")
+
+
+def test_row_actions_sit_on_a_table_of_an_object_only() -> None:
+    d = _ledger(_REVERSE, block="board")
+    one(d, "$.views[0].row_actions", contains="table view")
+    d = _ledger(_REVERSE)
+    del d["views"][0]["object"]
+    d["views"][0]["source"] = {"action": "entries"}
+    one(d, "$.views[0].row_actions", contains="names an object")
+
+
+def test_row_actions_are_capped_and_strict() -> None:
+    four = _ledger(*[{**_REVERSE, "label": f"R{i}"} for i in range(4)])
+    one(four, "$.views[0].row_actions", contains="at most 3")
+    many = _ledger({**_REVERSE, "args": {f"a{i}": "row.id" for i in range(9)}})
+    one(many, "$.views[0].row_actions[0].args")
+    one(_ledger({**_REVERSE, "url": "x"}), "$.views[0].row_actions[0].url", contains="not a v1")
+    one(_ledger({**_REVERSE, "label": " "}), "$.views[0].row_actions[0].label")
+    for e in validate_manifest(_ledger({**_REVERSE, "args": {"reverses": "row.nope"},
+                                        "confirm": False})):
+        assert words(e.message) <= 25, e.message
+
+
+# --- STU task 4849, round 2: constant body values of a row action -------------
+
+_REVERSAL = {"action": "reverse", "label": "Reverse", "args": {"reverses": "row.posting_id"},
+             "fixed": {"kind": "reversal"}, "confirm": True}
+
+
+def test_a_row_action_sends_constants_with_its_bound_args() -> None:
+    """The ledger shape: `kind: "reversal"` is a constant, `reverses` comes from the row."""
+    assert validate_manifest(_ledger(_REVERSAL)) == []
+    mixed = {**_REVERSAL, "fixed": {"kind": "reversal", "n": 2, "dry": False, "rate": 1.5}}
+    assert validate_manifest(_ledger(mixed)) == []
+
+
+def test_a_name_in_args_and_in_fixed_is_refused() -> None:
+    """Mutation: drop the `name in ra.args` check -> red."""
+    d = _ledger({**_REVERSAL, "fixed": {"reverses": "x"}})
+    one(d, "$.views[0].row_actions[0].fixed.reverses", contains="in `args` and in `fixed`")
+
+
+def test_fixed_is_capped_typed_and_named() -> None:
+    five = _ledger({**_REVERSAL, "fixed": {f"c{i}": "x" for i in range(5)}})
+    one(five, "$.views[0].row_actions[0].fixed", contains="at most 4")
+    for bad in ("x" * 81, [1], {"a": 1}, None):
+        one(_ledger({**_REVERSAL, "fixed": {"kind": bad}}),
+            "$.views[0].row_actions[0].fixed.kind", contains="A constant is text")
+    one(_ledger({**_REVERSAL, "fixed": {"Kind": "x"}}), "$.views[0].row_actions[0].fixed",
+        contains="lower case")
+
+
+def test_a_row_action_never_sends_a_tenant_a_member_or_the_form_key() -> None:
+    for name in ("key", "org_id", "organization_id", "tenant_id", "member_email", "user_id"):
+        one(_ledger({**_REVERSAL, "fixed": {name: "x"}}), "$.views[0].row_actions[0].fixed",
+            contains="from the session")
+        one(_ledger({**_REVERSAL, "args": {**_REVERSAL["args"], name: "row.id"}}),
+            "$.views[0].row_actions[0].args", contains="from the session")

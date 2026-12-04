@@ -280,7 +280,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 | WS-41 | Project import by file | ✅ done | `specs/project_import.md` | now in WS-PT |
 | WS-42 | Projects settings | 🟢 open | `specs/projects_settings.md` | now in WS-PT |
 | WS-43 | MAF coding engine and the sandbox terminal | 🟢 open | `specs/maf_coding_engine.md` | now in WS-CHAT |
-| WS-44 | The shell | 🟢 open | `specs/navigation_shell.md` | now in WS-UX |
+| WS-44 | The shell | 🟢 open | `specs/navigation_shell.md` | now in WS-UX · App Home (D253), epic 5126 |
 | WS-45 | AI tier routing | 🟢 open | `specs/ai_tier_routing.md` | now in WS-CHAT |
 | WS-46 | Projects agent parity | 🟢 open | `specs/projects_agent_parity.md` | now in WS-PT |
 | WS-47 | WhatsApp assistant channel | ⏸ parked | `specs/whatsapp_assistant_channel.md` | D115 · now in WS-WA |
@@ -6892,6 +6892,10 @@ Owner directive, 2026-12-02, in chat. Board: task 4933 (CRM-FORMS). Owning spec:
 2. **D246.2: the target is a Lead or a Deal.** A Lead is the default. A Deal finds or makes the contact and the company, then makes the deal in a chosen pipeline and stage.
 3. **D246.3: a form with no campaign closes by its own `closes_at`, or when a CRM admin closes it.** This amends D175.1.
 4. **D246.4: the embed is a hosted page on a cookie-free host.** It has four ways to place it: a script, an iframe, a link and a QR code. The token in a snippet is public. The limits are the guard.
+5. **D246.5: a module registers each form target.** One submit pipeline serves all targets (2026-12-02, metorite-78).
+6. **D246.6: the confirmation mail moves to rung 2, built dark.** The owner flips the send switch.
+7. **D246.7: a Studio app can declare a form target, after the Deal target.**
+8. **D246.8: each submission raises the workflow event `crm.form.submitted`.**
 
 **Not decided here.** The flag flip, the DNS record, the live forms host and the first real submission are owner acts. The lawyer reads the consent wording first (D175.4).
 
@@ -6955,6 +6959,121 @@ Owner directive, 2026-12-03, in chat. It came after a comparison with HelixDB he
 **Revisit.** Only the owner confirms or reopens this.
 
 Fence: each row of `semantic_model.md` §15.8 names its test. Until a row lands, its rule is advisory (R7). The SAFETY fence `test_semantic_shape_only.py` keeps the old rule until SEM-V5 changes it, in the pull request that changes the code. `tests/unit/test_decision_ids.py` fails when two D247 entries exist. **Re-check this number at merge.** On 2026-12-03, main held D246, and no open pull request named D247.
+
+### D248 — A run with no viewer writes only by a parked decision that the `run_as` member answers (DECIDED, owner answer, 2026-12-02)
+
+Owner answer, 2026-12-02, in Metorite (answer `03dcf196`), on task 1413 (STU-B6). The audit of B6 asked five questions and gave a recommendation for each. Owning spec: **`specs/ai_studio.md` §19.2**. Rows: `specs/ai_studio_rows/B6.md`, B6c-2 to B6c-8 (epic task 1413, slice task 5022). It builds on D131, D180.3 and AUTO-7b.
+
+```text
+"Accept all five recommendations"
+```
+
+1. **D248.1: the classes a run with no viewer may write.** The run writes nothing directly. A class B write of the install's own objects parks one AUTO-7b decision (D131.2, level 2). A class C write and the five acts of D131.7 always park. A delete never runs unattended. Class X stays refused.
+2. **D248.2: who approves a parked write.** The `run_as` member approves it. If nobody answers, the decision expires and the run writes nothing.
+3. **D248.3: the member consents.** A named member must consent when another person names that member. A person who names self needs no consent. This adds one nullable column to `package_install` (B6c-2).
+4. **D248.4: door ops as `run_as`.** A run may now use class A catalog reads and reads through org connections. Reads through personal connections wait for D248.3. Logic modules wait for D248.1.
+5. **D248.5: credits.** A model call with no viewer spends the org pool. The cap of each install limits it.
+
+**Not decided here.** Four points stay open. The rows of B6c-4, B6c-6 and B6c-8 name them.
+
+- (a) How a run with no request proves its `run_as` member to a door op. Which fence stops a request from forging that proof?
+- (b) Which path settles a parked write for a caller that is not a workflow? Who decides when the workflow author is not the `run_as` member?
+- (c) What a yes does to a delete. D248.1 says both that class C always parks and that a delete never runs unattended. The row of B6c-6 refuses a delete by default.
+- (d) The column or manifest key of the cap per install, its default and the answer at the cap. Any spend enforcement is OWNER-GATE (`work_plan.md` §6.0 A1 and A2, CLAUDE.md §3a rule 3).
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each row of B6c-2 to B6c-8 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D248 entries exist. Each flag flip of these slices stays an owner act. This is the rule of D218 step 4, and it is not part of the owner answer. **Re-check this number at merge.** On 2026-12-04, main held D247, and no open pull request named D248.
+
+### D249 — Only the addressee answers an addressed agent question, or an admin that the addressee chose as a stand-in (DECIDED, owner answer, 2026-12-01)
+
+Owner answer, 2026-12-01, in Metorite (answer `3ee46df4`), on task 4821 (Q24). Board: **WS-MCP**. Owning spec: **`specs/agent_coordination.md` §5.13.8**. Slices: SW-121 and SW-121a to SW-121f.
+
+```text
+"The main addressee could authorize other admins to answer questions on his
+behalf, without which the main addressee is the only person that can answer
+the question. Figure out this entire mechanism. So again, in the chat itself,
+the addressee would be able to allow other admins to answer questions on
+their behalf, and this gets saved in some setting. Figure out a nice UI/UX
+surface for being able to do this, and also allow the ability to do this via
+the chat surface."
+```
+
+**The label and the text.** The owner picked the option with the label "No change". The text asks for this change. The spec follows the text. The preview before the flag flip asks the owner to confirm this reading.
+
+1. **D249.1: the addressee only.** When an agent question names a person in `for`, only that person answers it. Without a stand-in, nobody else does. A question with no `for` keeps its rule.
+2. **D249.2: a stand-in.** The addressee may let other admins answer for them. A setting stores it. Each answer of a stand-in records both people.
+3. **D249.3: two surfaces.** The addressee sets a stand-in on a settings surface, and in the chat.
+
+**What it amends, for an addressed question only.**
+
+- **D-EA-14 point 2** (`external_agent_access.md` §12.8). The creator, an assignee, the run's member, and an owner, admin or manager who is not named do not answer.
+- **D239.2.** The named person is the whole answer set, plus the stand-ins. D239.2 added that person to the set.
+- **D183.6.** The app lead who is not named does not answer.
+- **D186.10 (SW-75).** A policy never answers an addressed question.
+- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. Q24g of the spec asks the owner how D243.5 goes on. The recommendation is a second named person, `also_for`. SW-121f builds it, and it amends D239.1. The flag does not flip before that answer.
+
+**Not decided here.** Q24a to Q24h of `agent_coordination.md` §5.13.8 stay open. Each has a recommendation.
+
+This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`, and the flip is an owner act (D218 step 4).
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each slice of §5.13.8 names its test. Until SW-121 lands, the rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D249 entries exist. **Re-check this number at merge.** On 2026-12-04, main held D248, and this branch took D249.
+
+### D250 — A tag run of a group bot reads back as far as it needs, to 500 messages or 7 days (DECIDED, owner answer, 2026-12-04)
+
+Owner ask and answer, 2026-12-04, recorded on task 5107. Owning spec: **`specs/whatsapp_assistant_channel.md` §19.3** (CH-TEAM-4). Row: FO-74 of `specs/front_office_apps.md`. It replaces W-CHT-1 and the 50-message limit of CH-TEAM-4 item 4.
+
+```text
+"ingest a history of messages even before the tag message, so that it has context about the tag and the tasks that need to be done. It goes back as much as needed, to some limit in terms of messages."
+```
+
+The accepted limit is 500 messages or 7 days. An admin can change it, never past the retention period of D241.11.
+
+**The order, from the same day.** FO Rung 7 builds now, for Hathi Labs only, on the trial. This amends D241.8 for Rung 7 only.
+
+Fence: `tests/unit/test_team_channel_readback_r8.py` (planned, FO-74). Until FO-74 lands, the rule is advisory (R7). **Re-check this number at merge.**
+
+### D251 — A member can get a summary of the company groups that the member can read, in the member's own run (DECIDED, owner answer, 2026-12-04)
+
+Owner ask and answer, 2026-12-04, recorded on task 5108. Owning spec: **`specs/whatsapp_assistant_channel.md` §19.3** (CH-TEAM-4). Row: FO-75 of `specs/front_office_apps.md`. It amends CH-TEAM-4 item 5 and done-when 7.
+
+```text
+"summarize messages across the company to people asking, so that we're able to understand summaries of what happened on WhatsApp."
+```
+
+The summary reads only the groups whose bound `group:<slug>` the asker can read (D12). It stays in the chat thread of the asker. Memory, Knowledge and a profile get no group message and no summary.
+
+Fence: `tests/unit/test_team_channel_summary_r8.py` (planned, FO-75). Until FO-75 lands, the rule is advisory (R7). **Re-check this number at merge.**
+
+### D252 — The outside orchestrator holds the reach to each machine, and Metorite holds no key and no login (DECIDED, owner answer, 2026-12-04)
+
+Owner ask in chat, 2026-12-04, and an accepted recommendation, recorded on epic 5078. Owning spec: **`specs/agent_coordination.md` §3.14**. It fits D237.5 and D186.6.
+
+1. The outside orchestrator holds the reach to each machine, and it does the connection, the handshake and the logging. Metorite gives the tools and the skills.
+2. Metorite holds no SSH key and no provider login, and it switches nothing by itself.
+3. A login token never leaves its machine.
+4. Metorite stores only the masked account, the provider, the plan, the use and the reset time.
+5. Signing in stays the job of a person.
+6. A customer who gets the switcher gets the switch core only.
+
+Fence: `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8). Until FLEET-8 lands, each rule is advisory (R7). **Re-check this number at merge.**
+
+### D253 — An app with many parts opens on its own Home (DECIDED, owner request, 2026-12-04)
+
+`specs/navigation_shell.md` §4.6 owns the design. It records D253.1 to D253.7 in §4.6.1.
+
+1. **Owner.** An app with many parts gets a Home. Home is the main door to the parts, and it shows the state of each part. It is not the Projects Reports Overview.
+2. **Chosen by metorite-78**, under the owner's "I leave to you". Home is a view, and it computes nothing new. One frame serves core apps and Studio apps.
+3. **Default.** Home is the first page behind `APP_HOME_ORGS`. Each member may choose "Open where I left off" for each app.
+4. **Scope.** §4.6.4 lists the apps that get a Home. Rung 1 is Projects, in epic 5126.
+
+This decision flips no flag. The flip is an owner act (D218 step 4).
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: §4.6.9 names the test of each slice. Until a slice builds its fence, its rule is advisory (R7).
 
 ## 4. Single-owner registry (who owns duplicated work)
 
@@ -7212,6 +7331,18 @@ and one thing that cannot be written until a second person exists.
 > with the flag at `*` and zero runs of the three. `specs/one_assistant_context.md`
 > §10.8 is the authority. No plan-guard rule names this flag, so this text is the
 > only fence.
+>
+> **WS-MCP — `AGENT_ANSWER_ADDRESSEE_ORGS`, who may answer an addressed question.**
+> *(Registered 2026-12-04 with SW-121, task 4825, D249. Gate id `enforcement-flip`.)*
+> With the flag on, only the addressee answers an agent question that names a
+> person in `for`. The run's member, the creator, an assignee and an admin then
+> get 403 `answer_addressee_only`. It acts only where `AGENT_QUESTIONS_ORGS` also
+> names the org. It changes who may answer, so the flip is an owner act. To build
+> SW-121 to SW-121f is AGENT-SAFE, and each slice ships dark. The flip waits for
+> SW-121e and the owner answer to Q24g. It also waits for SW-121f when that answer
+> is (d). The owner approves the flip after a preview (D218 step 4).
+> `specs/agent_coordination.md` §5.13.8 is the authority. No plan-guard rule
+> names this flag, so this text is the only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships

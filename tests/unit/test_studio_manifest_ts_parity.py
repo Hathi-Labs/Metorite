@@ -103,6 +103,7 @@ def test_typed_union_fields_name_their_union_in_ts():
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     unions = {
         "FieldDef.type": "FieldType",
+        "FormInputDef.type": "FormInputType",
         "ViewDef.block": "BlockName",
         "RuntimeDef.kind": "RuntimeKind",
     }
@@ -193,3 +194,49 @@ def test_the_page_presets_equal_the_typescript_twin():
     m = re.search(r"export const LAYOUTS = \[(.*?)\] as const", ts, re.S)
     assert m and re.findall(r'"([a-z_]+)"', m.group(1)) == list(LAYOUTS)
     assert _ts_presets(ts) == PRESET_REGIONS
+
+
+def test_the_logic_form_types_and_caps_equal_the_ts_twin():
+    """STU task 4848. The input types, the caps and the client key name of a form of a
+    logic action are the same in `manifest.ts` and `studio_manifest.py`."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    assert _union("FormInputType") == list(sm.FORM_INPUT_TYPES)
+    assert schema["$defs"]["FormInputDef"]["properties"]["type"]["enum"] == list(sm.FORM_INPUT_TYPES)
+    for name in ("MAX_FORM_INPUTS", "MAX_LINE_FIELDS", "MAX_FORM_LINES", "MAX_WHEN_VALUES"):
+        m = re.search(rf"export const {name} = (\d+);", _ts())
+        assert m and int(m.group(1)) == getattr(sm, name), name
+    assert f'export const FORM_KEY = "{sm.FORM_KEY}";' in _ts()
+    assert schema["$defs"]["LinesDef"]["properties"]["max"]["maximum"] == sm.MAX_FORM_LINES
+    assert _interface_types("ViewDef")["lines"] == "LinesDef | null"
+    assert _interface_types("ViewDef")["inputs"] == "FormInputDef[]"
+
+
+def test_the_row_action_caps_equal_the_ts_twin():
+    """STU task 4849. The caps of the row actions of a table view are the same in
+    `manifest.ts`, `studio_manifest.py` and the schema file."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    for name in ("MAX_ROW_ACTIONS", "MAX_ROW_ARGS", "MAX_ROW_FIXED", "MAX_FIXED_CHARS"):
+        m = re.search(rf"export const {name} = (\d+);", _ts())
+        assert m and int(m.group(1)) == getattr(sm, name), name
+    assert schema["$defs"]["ViewDef"]["properties"]["row_actions"]["maxItems"] == sm.MAX_ROW_ACTIONS
+    assert schema["$defs"]["RowActionDef"]["properties"]["args"]["maxProperties"] == sm.MAX_ROW_ARGS
+    assert _interface_types("ViewDef")["row_actions"] == "RowActionDef[]"
+    assert schema["$defs"]["RowActionDef"]["properties"]["fixed"]["maxProperties"] == sm.MAX_ROW_FIXED
+    m = re.search(r"export const ROW_RESERVED_NAMES = \[(.*?)\]", _ts(), re.S)
+    assert m and set(re.findall(r'"([a-z_]+)"', m.group(1))) == set(sm.ROW_RESERVED_NAMES)
+
+
+def test_the_bulk_cap_equals_the_ts_twin():
+    """STU-LY-2b. The most bulk actions of a page, in `manifest.ts`, `studio_manifest.py` and the
+    schema file."""
+    from acb_common.studio_manifest import MAX_BULK_ACTIONS
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    assert schema["$defs"]["PageDef"]["properties"]["bulk"]["maxItems"] == MAX_BULK_ACTIONS
+    m = re.search(r"export const MAX_BULK_ACTIONS = (\d+);", _ts())
+    assert m and int(m.group(1)) == MAX_BULK_ACTIONS
+    assert _interface_types("PageDef")["bulk"] == "string[]"

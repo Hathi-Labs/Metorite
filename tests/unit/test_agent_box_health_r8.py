@@ -256,6 +256,21 @@ def _limits_migration_path() -> Path:
     return found[0]
 
 
+#: FLEET-3 (task 5083). The migration that raises the bound of ``limits`` to
+#: 3 items, for the kind ``signed_out``. Found by CONTENT (R1).
+_LIMITS_THREE_MARK = "DROP CONSTRAINT IF EXISTS agent_box_health_limits"
+
+
+def _limits_three_migration_path() -> Path:
+    """The FLEET-3 migration, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if _LIMITS_THREE_MARK in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
 def test_the_capacity_migration_adds_the_ten_columns() -> None:
     """MCAP-1: each field of ``agent_oauth.BOX_CAPACITY_KEYS`` is one nullable
     column, with no default and no backfill."""
@@ -387,6 +402,14 @@ def test_one_channel_writes_the_machine_record() -> None:
         # nothing. The write stays in box_health.py.
         "apps/services/gateway/gateway/routes/projects/limit_pause.py",
         _limits_migration_path().relative_to(_REPO).as_posix(),
+        # FLEET-3 (task 5083): the CHECK of the limits takes 3 items. It
+        # changes the CHECK only, and it reads and writes no row.
+        _limits_three_migration_path().relative_to(_REPO).as_posix(),
+        # AROH-1e (task 4420): the NULLIF move of every tenant policy names the
+        # table once in its ALTER POLICY list. It reads and writes no row.
+        # Found by name, so a renumber at merge does not break this line.
+        *(p.relative_to(_REPO).as_posix() for p in
+          (_REPO / "infra" / "postgres").glob("*_tenant_policy_nullif.sql")),
     }, sorted(hits)
 
 
@@ -1057,7 +1080,7 @@ class TestTheTenant:
                 " WHERE oid = to_regclass('agent_box_health')")).one()
             policies = c.execute(text(
                 "SELECT qual IS NOT NULL AS using_, with_check IS NOT NULL AS check_"
-                " FROM pg_policies WHERE tablename = 'agent_box_health'")).all()
+                " FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'agent_box_health'")).all()
         assert (row.relrowsecurity, row.relforcerowsecurity) == (True, True)
         assert policies and all(p.using_ and p.check_ for p in policies)
 
@@ -1504,6 +1527,10 @@ class TestTheCapacityFields:
             assert (name, True) in before, name
         with live.admin.begin() as c:
             _exec_file(c, str(_limits_migration_path()))
+        assert shape() == before
+        # FLEET-3: a second run of the bound file gives the same valid CHECK.
+        with live.admin.begin() as c:
+            _exec_file(c, str(_limits_three_migration_path()))
         assert shape() == before
 
 

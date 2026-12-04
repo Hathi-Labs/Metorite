@@ -70,6 +70,18 @@ the command it copies ``/workspace`` back out, as a tar on the stdout of
 ``docker exec``, and writes each changed file through the safe opener. Only
 the ``code_task`` target runs there. Outside dev (``acb_env``) the remote
 backend refuses ``runc``.
+
+**The broker socket (BH-3a, ``box_hardening.md`` §5 BH-3).** When the setting
+``sandbox_broker_socket`` names a path, this process is a CLIENT of the broker
+unit. Module :func:`run_compute` then sends its request through
+``orchestrator.sandbox_broker_client``, and :func:`start_sandbox_broker` does
+not sweep. ``acquire``, ``acquire_tool`` and ``grant_egress`` raise
+:class:`SandboxUnavailable`, and ``covers`` is False. So this process starts no
+container and removes none. The one-org lock of ``docker-remote`` and the
+sweep live in one process, the server's. The empty value (the default) keeps
+the in-process path. The server module ``orchestrator.sandbox_broker_server``
+marks its own broker with :meth:`SandboxBroker.serve_socket`. Fence:
+``tests/unit/test_sandbox_broker_socket.py``.
 """
 from __future__ import annotations
 
@@ -203,9 +215,9 @@ BACKENDS = frozenset({BACKEND_DOCKER, BACKEND_REMOTE})
 #:
 #: SBX-15b1 (``agent_sandbox.md`` §12.10 D1): ``tools`` runs there too. The
 #: copy carries ``<tool-data>`` through the fixed layout of
-#: :data:`COPY_LAYOUTS`, and never the working dir of the member. Egress on
-#: the remote backend stays refused (``grant_egress``) until SBX-15b2, so a
-#: build that needs a grant fails closed there.
+#: :data:`COPY_LAYOUTS`, and never the working dir of the member. SBX-15b2
+#: (§12.10 D3) gives ``tools`` its grants there, and only ``tools``
+#: (:data:`REMOTE_EGRESS_TARGETS`).
 REMOTE_TARGETS = frozenset({"code_task", TOOLS_TARGET})
 #: SBX-15b1 (§12.10 D5): the remote ``/workspace`` tmpfs of a ``tools``
 #: container holds the largest ``site/`` plus this much for the package, the
@@ -320,6 +332,26 @@ EGRESS_GRANTS_TARGET = "/etc/mtr-egress"
 EGRESS_GRANTS_FILE = "grants.json"
 EGRESS_MAX_HOSTS = 16
 EGRESS_OFF = "Network access is off on this platform."
+#: SBX-15b2 (``agent_sandbox.md`` §12.10 D3): on ``docker-remote`` only the
+#: ``tools`` target gets a grant. ``code_task`` and ``app_builder`` keep the
+#: refusal of WS-43g2b.
+REMOTE_EGRESS_TARGETS = frozenset({TOOLS_TARGET})
+#: SBX-15b2 (D3): a remote daemon cannot see a path of this box, so the
+#: remote proxy takes no bind mount. The image holds the script at
+#: :data:`EGRESS_BIN_TARGET` (``Dockerfile.coding-sandbox``), and the grants
+#: dir is this tmpfs, which only uid 65534 reads.
+EGRESS_REMOTE_GRANTS_TMPFS = (
+    f"{EGRESS_GRANTS_TARGET}:rw,nosuid,nodev,noexec,size=1m,"
+    f"uid={EGRESS_PROXY_UID},gid={EGRESS_PROXY_UID},mode=0700"
+)
+#: SBX-15b2 (D3): the fixed command that writes the grants file in the remote
+#: proxy. ``docker exec -i`` feeds the file on its stdin, and a rename puts it
+#: in place, so the proxy never reads half a file. No value goes in the text.
+EGRESS_GRANTS_PUSH = (
+    f"umask 077 && cat > {EGRESS_GRANTS_TARGET}/.{EGRESS_GRANTS_FILE}.new && "
+    f"mv -f {EGRESS_GRANTS_TARGET}/.{EGRESS_GRANTS_FILE}.new "
+    f"{EGRESS_GRANTS_TARGET}/{EGRESS_GRANTS_FILE}"
+)
 
 _MIB = 1024 * 1024
 _HEALTH_TTL_SECONDS = 60.0
@@ -991,6 +1023,60 @@ def read_tool_binding() -> RunBinding:
     binding = replace(read_run_binding(), agent=USER_TOOL_AGENT)
     _require_thread_slug(binding)
     return binding
+
+
+#: BH-3a: the org of a broker-socket request. An org id is a UUID, so this
+#: refuses no real org, and it refuses ``*``, a space and a control byte.
+_SOCKET_ORG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+#: BH-3a: the longest thread id and member that a socket request may carry.
+_SOCKET_THREAD_MAX = 512
+_SOCKET_MEMBER_MAX = 320
+#: BH-3a: a compute container mounts nothing, so a socket binding names no
+#: working dir. This path is never read, written or mounted.
+_NO_WORKSPACE = Path(os.devnull)
+
+
+def compute_binding_for(org: object, member: object, thread: object) -> RunBinding:
+    """A ``compute`` binding from the keys of a broker-socket request (BH-3a).
+
+    The server process has no run binding. The gateway read the org, the
+    member and the thread from ITS run binding (R5), and the server checks
+    each value here. It never calls :func:`_mount_source_for`, because a
+    compute container mounts nothing. Raises :class:`SandboxRefused`.
+    """
+    if not isinstance(org, str) or not _SOCKET_ORG.fullmatch(org):
+        raise SandboxRefused("A compute run needs one valid organization.")
+    if (
+        not isinstance(thread, str) or not thread or len(thread) > _SOCKET_THREAD_MAX
+        or not thread.isprintable()
+    ):
+        raise SandboxRefused("A compute run needs one valid thread.")
+    if (
+        not isinstance(member, str) or len(member) > _SOCKET_MEMBER_MAX
+        or not member.isprintable()
+    ):
+        raise SandboxRefused("The member of this compute run is not valid.")
+    return RunBinding(
+        org=org, agent=COMPUTE_AGENT, thread=thread, instance="",
+        workspace=_NO_WORKSPACE, member=member,
+    )
+
+
+def broker_socket_path(settings: Any | None = None) -> str:
+    """The socket of the broker unit, or ``""`` for the in-process path (BH-3a).
+
+    A value makes this process a client of the broker unit. It reads the
+    setting on each call. Only the gateway side asks this. The server marks its
+    own broker with :meth:`SandboxBroker.serve_socket`, so the server never
+    becomes a client of itself.
+    """
+    source = settings if settings is not None else get_settings()
+    return str(getattr(source, "sandbox_broker_socket", "") or "").strip()
+
+
+SOCKET_MODE_UNAVAILABLE = (
+    "The sandbox runs in the broker unit, and this process starts no container."
+)
 
 
 def compute_enabled(org: str | None) -> bool:
@@ -1704,7 +1790,8 @@ def write_exec_env_file(folder: Path, values: Mapping[str, str]) -> Path:
 
 
 def build_proxy_argv(
-    *, image: str, bin_dir: Path, grants_dir: Path, door_read_timeout_s: int,
+    *, image: str, bin_dir: Path | None, grants_dir: Path | None, door_read_timeout_s: int,
+    remote: bool = False,
 ) -> list[str]:
     """The ``docker run`` arguments of the proxy (§7.3, "The proxy").
 
@@ -1712,7 +1799,23 @@ def build_proxy_argv(
     default bridge. No ``-p``: only a container on an egress network reaches
     it. Both mounts are read-only: the script, and the grants dir.
     *door_read_timeout_s* is the upstream read of the door (WS-43g2a).
+
+    *remote* (SBX-15b2, §12.10 D3) gives the proxy of ``docker-remote``. It
+    takes no bind mount: the image holds the script, and the grants dir is
+    the tmpfs :data:`EGRESS_REMOTE_GRANTS_TMPFS`. *bin_dir* and *grants_dir*
+    are then ``None``. Any other mix raises :class:`SandboxRefused`.
     """
+    if remote and bin_dir is None and grants_dir is None:
+        sources = ["--tmpfs", EGRESS_REMOTE_GRANTS_TMPFS]
+    elif not remote and bin_dir is not None and grants_dir is not None:
+        sources = [
+            *Mount(bin_dir, EGRESS_BIN_TARGET, readonly=True).args(),
+            *Mount(grants_dir, EGRESS_GRANTS_TARGET, readonly=True).args(),
+        ]
+    else:
+        raise SandboxRefused(
+            "A remote proxy takes no mount, and a local proxy takes both of its mounts."
+        )
     return [
         "run", "-d", "--rm", "--name", EGRESS_PROXY_NAME,
         "--label", f"{LABEL_SANDBOX}=1",
@@ -1731,8 +1834,7 @@ def build_proxy_argv(
         "--memory", "128m",
         "--memory-swap", "128m",
         "--pids-limit", "64",
-        *Mount(bin_dir, EGRESS_BIN_TARGET, readonly=True).args(),
-        *Mount(grants_dir, EGRESS_GRANTS_TARGET, readonly=True).args(),
+        *sources,
         "--env", "PYTHONDONTWRITEBYTECODE=1",
         image,
         "python3", "-I", f"{EGRESS_BIN_TARGET}/egress_proxy.py",
@@ -1762,9 +1864,14 @@ def _check_run_inputs(
     workspace_tmpfs_mb: int | None,
     egress: EgressGrant | None = None,
 ) -> None:
-    """Refuse the inputs of :func:`build_run_argv` that no start may use."""
+    """Refuse the inputs of :func:`build_run_argv` that no start may use.
+
+    SBX-15b2 (§12.10 D3): a remote start (*workspace_tmpfs_mb*) takes a grant
+    only for a target of :data:`REMOTE_EGRESS_TARGETS`.
+    """
     if egress is not None and (
-        binding.target not in EGRESS_TARGETS or workspace_tmpfs_mb is not None
+        binding.target not in EGRESS_TARGETS
+        or (workspace_tmpfs_mb is not None and binding.target not in REMOTE_EGRESS_TARGETS)
         or egress.org != binding.org
         or egress.network != egress_network_name(binding.org, binding.name, egress.key)
     ):
@@ -3090,6 +3197,15 @@ class SandboxBroker:
         #: that was on it. :meth:`_flush_networks` removes each one, so the
         #: live egress networks are never more than the live grants (§7.3).
         self._spent_networks: dict[str, str] = {}
+        #: SBX-15b2 (§12.10 D3): True when the grants file in the remote proxy
+        #: may hold a grant that this broker forgot. :meth:`_sync_remote_grants`
+        #: pushes the file again, or removes the proxy.
+        self._grants_stale = False
+        #: One push of the remote grants file at a time (:meth:`_push_grants`).
+        self._grants_push_lock = asyncio.Lock()
+        #: SBX-15b2 (§12.10 D4): remote egress networks whose removal failed.
+        #: The reaper runs while this holds a name, and removes each one.
+        self._network_orphans: set[str] = set()
         self._live: dict[str, SandboxHandle] = {}
         #: The ``compute`` containers (SBX-18). A separate registry, so the
         #: compute caps and the ``sandbox_max_*`` caps never share a count.
@@ -3120,12 +3236,32 @@ class SandboxBroker:
         #: and the clock time until which the reaper looks for that container.
         #: An empty lookup keeps such an entry until then.
         self._late_starts: dict[str, float] = {}
+        #: BH-3a: True in the broker unit, the server of the broker socket.
+        #: There the socket setting never makes this broker a client.
+        self._serves = False
 
     # ── settings and state ──────────────────────────────────────────────────
 
     @staticmethod
     def _settings() -> Any:
         return get_settings()
+
+    def serve_socket(self) -> None:
+        """Mark this broker as the one of the broker unit (BH-3a).
+
+        Only ``orchestrator.sandbox_broker_server`` calls it. The broker then
+        runs its containers in this process, whatever ``sandbox_broker_socket``
+        holds, because this process IS the end of that socket.
+        """
+        self._serves = True
+
+    def _client_mode(self) -> bool:
+        """True when the broker unit runs the sandbox, and this process may not (BH-3a)."""
+        return not self._serves and bool(broker_socket_path(self._settings()))
+
+    def _refuse_in_client_mode(self) -> None:
+        if self._client_mode():
+            raise SandboxUnavailable(SOCKET_MODE_UNAVAILABLE)
 
     def state_dir(self) -> Path:
         """The broker's own dir. It must lie outside every mount root."""
@@ -3343,6 +3479,9 @@ class SandboxBroker:
         """
         if not agent or not org or org == "*":
             return False
+        if self._client_mode():
+            # BH-3a: the broker unit has no projects verb yet (BH-3b).
+            return False
         if target_for_agent(agent) != PROJECTS_TARGET:
             return False
         if not maf_coding_scope_allows(PROJECTS_TARGET, org):
@@ -3537,7 +3676,10 @@ class SandboxBroker:
         Cancel-safe (review P1-b): an error or a cancel at any step after the
         claim unregisters the new handle, or gives back the lease of a reused
         one. No handle stays ``starting`` and no slot of a cap stays taken.
+
+        BH-3a: in client mode it raises :class:`SandboxUnavailable` first.
         """
+        self._refuse_in_client_mode()
         binding = read_run_binding()
         if binding.target == COMPUTE_TARGET:
             raise SandboxRefused("The compute target starts only through run_compute.")
@@ -3870,7 +4012,10 @@ class SandboxBroker:
         SBX-15b1 (§12.10 D6, D7): outside dev it refuses unless the backend is
         ``docker-remote`` under ``runsc``. On that backend the reuse and the
         claim compare ``remote``, so an idle remote container is reused.
+
+        BH-3a: in client mode it raises :class:`SandboxUnavailable` first.
         """
+        self._refuse_in_client_mode()
         binding = read_tool_binding()
         if not tools_enabled(binding.org):
             raise SandboxRefused(
@@ -4211,8 +4356,11 @@ class SandboxBroker:
         # (the real dir, no `.git` below the root). The container gets none.
         mounts = await self._mounts_for(handle.binding)
         handle.start_id, handle.container_id = uuid.uuid4().hex, ""
-        if handle.egress is not None and remote:
-            raise SandboxRefused("A docker-remote sandbox gets no egress grant.")
+        if (
+            handle.egress is not None and remote
+            and handle.binding.target not in REMOTE_EGRESS_TARGETS
+        ):
+            raise SandboxRefused("A docker-remote sandbox of this target gets no egress grant.")
         env_file = None
         if handle.egress is not None:
             env_file = await asyncio.to_thread(
@@ -4297,6 +4445,11 @@ class SandboxBroker:
         with no org label counts as another org. A read that fails refuses
         the start. This is the control against a gVisor escape that reads the
         data of another org in flight.
+
+        SBX-15b2 (§12.10 D3, F5): it ignores ONE container, the egress proxy:
+        the name :data:`EGRESS_PROXY_NAME`, the label ``metorite.egress=proxy``
+        and no org label, all three. Every other container with no org label
+        still blocks.
         """
         if sandbox_backend(self._settings()) != BACKEND_REMOTE:
             return
@@ -4304,7 +4457,8 @@ class SandboxBroker:
             raise SandboxBusy(ONE_ORG_BUSY)
         found = await self._docker.run(
             ["ps", "-a", "--filter", f"label={LABEL_SANDBOX}=1",
-             "--format", '{{.Label "' + LABEL_ORG + '"}}'],
+             "--format", '{{.Label "' + LABEL_ORG + '"}}|{{.Names}}|{{.Label "'
+             + LABEL_EGRESS + '"}}'],
             timeout=_SMALL_TIMEOUT_SECONDS,
         )
         if found.rc != 0:
@@ -4313,7 +4467,12 @@ class SandboxBroker:
                 "The broker could not read the containers of the sandbox box, so no "
                 "sandbox starts."
             )
-        orgs = {line.strip() or "(none)" for line in found.stdout.splitlines()}
+        orgs: set[str] = set()
+        for line in found.stdout.splitlines():
+            owner, name, egress = [*line.strip().split("|", 2), "", ""][:3]
+            if not owner and name == EGRESS_PROXY_NAME and egress == "proxy":
+                continue  # the one proxy of the box holds no data of an org
+            orgs.add(owner or "(none)")
         if orgs - {org}:
             _log.info("sandbox_broker.box_held", org=org, others=len(orgs - {org}))
             raise SandboxBusy(ONE_ORG_BUSY)
@@ -4587,15 +4746,81 @@ class SandboxBroker:
         """
         path = self._grants_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{EGRESS_GRANTS_FILE}.{uuid.uuid4().hex}")
+        tmp.write_text(self._grants_doc(), encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+
+    def _grants_doc(self) -> str:
+        """The grants file: the SHA-256 of each live token, never a token."""
         doc = {
             "version": 1,
             "door_upstream": egress_door_upstream(self._settings()),
             "grants": {key: grant.record() for key, grant in self._grants.items()},
         }
-        tmp = path.with_name(f".{EGRESS_GRANTS_FILE}.{uuid.uuid4().hex}")
-        tmp.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
+        return json.dumps(doc, sort_keys=True)
+
+    async def _push_grants(self) -> None:
+        """Write the grants file in the remote proxy (SBX-15b2, §12.10 D3).
+
+        ``docker exec -i`` feeds the file to :data:`EGRESS_GRANTS_PUSH`, and a
+        rename inside the container puts it in place. The stale mark goes
+        BEFORE the snapshot, so a grant forgotten during the push marks it
+        again. Raises :class:`SandboxUnavailable` when the push fails, and the
+        mark stays. One push at a time, and each takes its snapshot inside the
+        lock, so the last push to land holds the newest file.
+        """
+        async with self._grants_push_lock:
+            self._grants_stale = False
+            doc = self._grants_doc().encode("utf-8")
+            try:
+                pushed = await self._docker.run(
+                    ["exec", "-i", EGRESS_PROXY_NAME, "sh", "-c", EGRESS_GRANTS_PUSH],
+                    timeout=_SMALL_TIMEOUT_SECONDS, stdin=doc,
+                )
+            except BaseException:
+                self._grants_stale = True
+                raise
+            if pushed.rc != 0:
+                self._grants_stale = True
+        if pushed.rc != 0:
+            _log.warning("sandbox_broker.egress_grants_push_failed", error=pushed.stderr[-300:])
+            raise SandboxUnavailable(
+                "The grants file did not reach the egress proxy, so no grant opens."
+            )
+        # The proxy now holds the newest file, so no dead token lives in it.
+        # An older failed revoke can have recorded it for the reaper by name,
+        # and the reaper must not remove a proxy that serves a live grant.
+        self._remote_orphans.discard(EGRESS_PROXY_NAME)
+
+    async def _sync_remote_grants(self) -> None:
+        """End each forgotten grant in the remote proxy. Never raises.
+
+        SBX-15b2 (§12.10 D3): it pushes the grants file again. When the push
+        fails, the proxy goes, so a dead token never stays live. When that
+        removal fails too, the proxy goes to the orphan record of the reaper.
+        """
+        if not self._grants_stale or not self._is_remote():
+            return
+        try:
+            await self._push_grants()
+            return
+        except Exception as exc:  # a revoke must never fail its caller
+            _log.warning("sandbox_broker.egress_revoke_push_failed", error=str(exc)[:300])
+        try:
+            gone = await self._docker.run(
+                ["rm", "-f", EGRESS_PROXY_NAME], timeout=_SMALL_TIMEOUT_SECONDS,
+            )
+            removed = gone.rc == 0 or "No such container" in gone.stderr
+        except (SandboxError, OSError) as exc:
+            _log.warning("sandbox_broker.egress_proxy_rm_failed", error=str(exc)[:300])
+            removed = False
+        if removed:
+            # A fresh proxy gets the whole file at its start (_ensure_proxy).
+            self._grants_stale = False
+            _log.info("sandbox_broker.egress_proxy_removed", reason="revoke_push_failed")
+        else:
+            self._note_orphans([EGRESS_PROXY_NAME])
 
     def _forget_grant(self, handle: SandboxHandle) -> None:
         """End the grant of *handle* in the file at once. No await, so no race.
@@ -4608,6 +4833,9 @@ class SandboxBroker:
             return
         handle.egress = None
         self._grants.pop(grant.key, None)
+        # SBX-15b2 (§12.10 D3): the remote proxy holds its own copy of the
+        # file. The next flush pushes it, or removes the proxy.
+        self._grants_stale = True
         # WS-43g2a: the network of the grant goes at the next flush. Each
         # removal of a container flushes, so no exit path can skip it.
         self._spend_network(grant.network, handle.container_id or handle.name)
@@ -4622,7 +4850,13 @@ class SandboxBroker:
             self._spent_networks[name] = container or self._spent_networks.get(name, "")
 
     async def _flush_networks(self) -> None:
-        """Remove the network of each spent grant. Best effort. Never raises."""
+        """Remove the network of each spent grant. Best effort. Never raises.
+
+        SBX-15b2 (§12.10 D3): on ``docker-remote`` the token of each forgotten
+        grant dies in the remote proxy first (:meth:`_sync_remote_grants`).
+        Every forget path flushes, so no path skips it.
+        """
+        await self._sync_remote_grants()
         while self._spent_networks:
             name, container = self._spent_networks.popitem()
             try:
@@ -4716,17 +4950,28 @@ class SandboxBroker:
                 await self._docker.run(
                     ["rm", "-f", EGRESS_PROXY_NAME], timeout=_SMALL_TIMEOUT_SECONDS,
                 )
-            bin_dir, grants_dir = await asyncio.to_thread(self._prepare_egress_dirs)
-            started = await self._docker.run(
-                build_proxy_argv(
+            remote = self._is_remote()
+            if remote:
+                # SBX-15b2 (§12.10 D3, F4): no path of this box reaches a
+                # remote daemon. The image holds the script, and the grants
+                # dir is a tmpfs that the push below fills.
+                argv = build_proxy_argv(
+                    image=image, bin_dir=None, grants_dir=None,
+                    door_read_timeout_s=door_s, remote=True,
+                )
+            else:
+                bin_dir, grants_dir = await asyncio.to_thread(self._prepare_egress_dirs)
+                argv = build_proxy_argv(
                     image=image, bin_dir=bin_dir, grants_dir=grants_dir,
                     door_read_timeout_s=door_s,
-                ),
-                timeout=_RUN_TIMEOUT_SECONDS,
-            )
+                )
+            started = await self._docker.run(argv, timeout=_RUN_TIMEOUT_SECONDS)
             if started.rc != 0:
                 _log.warning("sandbox_broker.egress_proxy_failed", error=started.stderr[-300:])
                 raise SandboxUnavailable("The egress proxy did not start.")
+            if remote:
+                # A fresh tmpfs holds no file. A failed push raises: no grant opens.
+                await self._push_grants()
             # A fresh proxy is on no egress network. Join it again to the
             # network of every live grant, or those containers lose their
             # only way out.
@@ -4755,17 +5000,21 @@ class SandboxBroker:
         if failed_own:
             raise SandboxUnavailable("The egress proxy did not join the network.")
 
-    async def _release_network(self, name: str, container: str = "") -> None:
+    async def _release_network(self, name: str, container: str = "") -> bool:
         """Disconnect the proxy, and *container* if named, from the network of
         one grant, and remove the network.
 
         Each forgotten grant does this for its own network, whatever the other
         grants of the org (WS-43g2a). A network that a live grant still names
         stays. Never raises.
+
+        SBX-15b2 (§12.10 D4, F9): returns ``False`` when the removal failed.
+        On ``docker-remote`` the name then goes to the network orphan record,
+        and the reaper tries again (:meth:`_reap_network_orphans`).
         """
         async with self._egress_lock:
             if any(g.network == name for g in self._grants.values()):
-                return
+                return True
             try:
                 for member in (EGRESS_PROXY_NAME, container):
                     if member:
@@ -4778,9 +5027,37 @@ class SandboxBroker:
                 )
             except (SandboxError, OSError) as exc:
                 _log.warning("sandbox_broker.egress_network_rm_failed", error=str(exc)[:300])
-                return
+                self._note_network_orphan(name)
+                return False
             if gone.rc != 0 and "not found" not in gone.stderr:
                 _log.warning("sandbox_broker.egress_network_rm_failed", error=gone.stderr[-300:])
+                self._note_network_orphan(name)
+                return False
+            return True
+
+    def _note_network_orphan(self, name: str) -> None:
+        """SBX-15b2 (§12.10 D4): keep a failed remote network removal for the
+        reaper. No await. On the local backend the startup sweep removes it."""
+        if not name or not self._is_remote():
+            return
+        self._network_orphans.add(name)
+        with contextlib.suppress(RuntimeError):  # no running loop
+            self._ensure_reaper()
+
+    async def _reap_network_orphans(self) -> int:
+        """Remove ONLY the egress networks that a failed removal left. Never raises.
+
+        A name that the removal took leaves the record, and a failed one stays
+        for the next tick. Returns the count removed.
+        """
+        removed = 0
+        for name in sorted(self._network_orphans):
+            if await self._release_network(name):
+                self._network_orphans.discard(name)
+                removed += 1
+        if removed:
+            _log.info("sandbox_broker.network_orphans_removed", count=removed)
+        return removed
 
     def _grant_inputs(self, handle: SandboxHandle) -> tuple[str, str]:
         """The run and the approver of a grant, from the run binding (R5).
@@ -4820,12 +5097,27 @@ class SandboxBroker:
         mount of §7.1 rule 5 comes back. A failed recreate ends the grant. A
         new grant on the same container removes the network of the old one
         (WS-43g2a). WS-43g2b adds the card that calls this.
+
+        SBX-15b2 (§12.10 D3): on ``docker-remote`` only a ``tools`` handle
+        gets a grant. The broker pushes the grants file into the remote proxy,
+        and a failed push raises, so no grant opens.
+
+        BH-3a: in client mode it raises :class:`SandboxUnavailable` first.
         """
+        self._refuse_in_client_mode()
         settings = self._settings()
         if not egress_enabled(settings):
             raise SandboxRefused(EGRESS_OFF)
-        if sandbox_backend(settings) == BACKEND_REMOTE or handle.remote:
-            raise SandboxRefused("The docker-remote sandbox has no egress yet.")
+        remote = sandbox_backend(settings) == BACKEND_REMOTE
+        if (remote or handle.remote) and handle.binding.target not in REMOTE_EGRESS_TARGETS:
+            raise SandboxRefused(
+                f"The docker-remote sandbox gives no network access to the "
+                f"{handle.binding.target} target."
+            )
+        if remote != handle.remote:
+            raise SandboxRefused(
+                "The sandbox backend changed under this container, so no grant opens."
+            )
         if handle.binding.target not in EGRESS_TARGETS:
             raise SandboxRefused(
                 f"The {handle.binding.target} target never gets network access."
@@ -4861,6 +5153,9 @@ class SandboxBroker:
                     handle.egress = grant
                     self._grants[grant.key] = grant
                     await asyncio.to_thread(self._write_grants)
+                    if remote:
+                        # SBX-15b2 (D3): the remote proxy reads its own copy.
+                        await self._push_grants()
             except BaseException:
                 # A found network that is not its own is never touched.
                 if handle.egress is grant:
@@ -4939,16 +5234,24 @@ class SandboxBroker:
                 _log.warning(
                     "sandbox_broker.egress_revoke_failed", name=handle.name, error=str(exc)[:300],
                 )
+        if revoked:
+            # SBX-15b2: a failed revoke forgot its grant with no flush. The
+            # remote proxy must still lose the token now.
+            await asyncio.shield(self._flush_networks())
         return revoked
 
     async def _sweep_egress(self) -> int:
         """Remove every egress network and every grant. The proxy goes with the
         labelled containers. Never raises.
 
-        On ``docker-remote`` it leaves the daemon alone: no grant runs there,
-        and a shared remote daemon holds the networks of other deployments.
+        SBX-15b2 (§12.10 D4): on ``docker-remote`` too. One broker serves one
+        box (§4.6), so each network labelled ``metorite.egress=1`` there is
+        this broker's. The network orphan record empties when the removal
+        succeeds.
         """
         self._grants.clear()
+        # The proxy went with the labelled containers, so it holds no file.
+        self._grants_stale = False
         # The label filter below removes every egress network, spent or not.
         self._spent_networks.clear()
         for handle in self._registered_handles():
@@ -4962,15 +5265,16 @@ class SandboxBroker:
             if env_dir.is_dir():
                 for path in env_dir.iterdir():
                     path.unlink()
-        if self._is_remote():
-            return 0
         try:
             found = await self._docker.run(
                 ["network", "ls", "-q", "--filter", f"label={LABEL_EGRESS}=1"],
                 timeout=_SMALL_TIMEOUT_SECONDS,
             )
             ids = [x.strip() for x in found.stdout.splitlines() if x.strip()]
-            if found.rc != 0 or not ids:
+            if found.rc != 0:
+                return 0
+            if not ids:
+                self._network_orphans.clear()
                 return 0
             gone = await self._docker.run(["network", "rm", *ids], timeout=_RUN_TIMEOUT_SECONDS)
         except (SandboxError, OSError) as exc:
@@ -4978,7 +5282,10 @@ class SandboxBroker:
             return 0
         if gone.rc != 0:
             _log.warning("sandbox_broker.egress_sweep_failed", error=gone.stderr[-300:])
+            for net in ids:  # SBX-15b2 (D4): the reaper tries each one again
+                self._note_network_orphan(net)
             return 0
+        self._network_orphans.clear()
         return len(ids)
 
     # ── exec (§7.1 rules 9, 10 and 11) ──────────────────────────────────────
@@ -5326,6 +5633,21 @@ class SandboxBroker:
         the host.
         """
         binding = read_compute_binding()
+        return await self.run_compute_bound(binding, files, timeout_s=timeout_s)
+
+    async def run_compute_bound(
+        self, binding: RunBinding, files: dict[str, bytes], *, timeout_s: int,
+    ) -> ComputeResult:
+        """:meth:`run_compute` for a *binding* that the caller built (BH-3a).
+
+        The in-process path passes :func:`read_compute_binding`. The broker
+        server passes :func:`compute_binding_for`, from the keys that the
+        gateway sent. It refuses a binding that is not ``compute``, and in
+        client mode it raises :class:`SandboxUnavailable` before any check.
+        """
+        self._refuse_in_client_mode()
+        if binding.target != COMPUTE_TARGET:
+            raise SandboxRefused("Only a compute binding runs here.")
         tar_in = build_compute_tar(files)
         if not compute_enabled(binding.org):
             raise SandboxRefused("Compute is not enabled for this organization.")
@@ -5394,7 +5716,8 @@ class SandboxBroker:
 
         On ``docker-remote`` it then removes each orphan of the remote box
         (:meth:`_reap_remote_orphans`), such as a container whose removal
-        failed when the ssh link dropped (SBX-15 review P2).
+        failed when the ssh link dropped (SBX-15 review P2). SBX-15b2 adds each
+        egress network whose removal failed (:meth:`_reap_network_orphans`).
 
         SBX-6a (§12.7 decision 4): an idle ``tools`` container of an org that
         :func:`tools_enabled` refuses also stops, before its TTL. A held one
@@ -5435,6 +5758,8 @@ class SandboxBroker:
             _log.info("sandbox_broker.reaped", count=len(victims))
         if self._is_remote():
             await self._reap_remote_orphans()
+            # SBX-15b2 (§12.10 D4, F9): a network that leaked on the box.
+            await self._reap_network_orphans()
         return len(victims)
 
     def _reaper_interval(self) -> float:
@@ -5448,7 +5773,7 @@ class SandboxBroker:
 
     async def _reap_loop(self) -> None:
         interval = self._reaper_interval()
-        while self._live or self._compute_live or self._remote_orphans:
+        while self._live or self._compute_live or self._remote_orphans or self._network_orphans:
             await asyncio.sleep(interval)
             try:
                 await self.reap_once()
@@ -5456,7 +5781,8 @@ class SandboxBroker:
                 _log.warning("sandbox_broker.reap_failed", error=str(exc)[:300])
 
     def _ensure_reaper(self) -> None:
-        """Run the reaper while any container lives, or a remote orphan stays."""
+        """Run the reaper while any container lives, or a remote orphan stays:
+        a container or an egress network (SBX-15b2)."""
         if self._reaper is None or self._reaper.done():
             self._reaper = asyncio.get_running_loop().create_task(self._reap_loop())
 
@@ -5627,6 +5953,17 @@ async def run_compute(files: dict[str, bytes], *, timeout_s: int) -> ComputeResu
     Input names are ``main.py`` or ``inputs/tr_<8 hex>.txt``. The tenant comes
     from the run binding only. See :meth:`SandboxBroker.run_compute`.
     """
+    path = broker_socket_path()
+    if path:
+        # BH-3a: the broker unit runs it. A broker that does not answer gives
+        # SandboxUnavailable, and this process never falls back to its own.
+        from orchestrator import sandbox_broker_client
+
+        binding = read_compute_binding()
+        return await sandbox_broker_client.run_compute(
+            path, org=binding.org, member=binding.member, thread=binding.thread,
+            files=files, timeout_s=timeout_s,
+        )
     return await get_broker().run_compute(files, timeout_s=timeout_s)
 
 
@@ -5689,7 +6026,15 @@ async def end_sandbox_run() -> bool:
 
 
 def start_sandbox_broker() -> None:
-    """The gateway lifespan calls this at every startup (§7.1 rule 13)."""
+    """The gateway lifespan calls this at every startup (§7.1 rule 13).
+
+    BH-3a: in client mode the broker unit owns the containers and the sweep.
+    A sweep here would remove the containers of the broker unit, so this
+    process does not sweep.
+    """
+    if broker_socket_path():
+        _log.info("sandbox_broker.startup_skipped_client_mode")
+        return
     get_broker().start()
 
 

@@ -37,6 +37,8 @@ import { useAccess } from "@/components/AccessProvider";
 import { ShellJob } from "@/lib/shell/doJob";
 import { focusPageFilter } from "@/lib/shell/pageFilter";
 import { NEW_DEAL_MIRROR, NEW_LEAD_MIRROR, refusalOf } from "./lib/access";
+import { useUndoScope } from "@/components/UndoProvider";
+import { claimCrmScope, crmUndoScope, leaveCrm, undoFailureWords } from "./lib/undoScope";
 import { CrmModeContext } from "./lib/modeContext";
 import FormsSection from "./components/forms/FormsSection";
 import { showFormsRow, useFormsGate } from "./lib/forms/formsFlag";
@@ -81,6 +83,8 @@ import BusinessRulesCard, { useRules } from "./components/BusinessRules";
 import { openCount, railCount } from "./lib/questions";
 import { suggestionFor } from "./lib/suggestions";
 import * as api from "./lib/api";
+import { ConnectResultCardView } from "../integrations/components/ApiConnect";
+import type { ResultCard } from "../integrations/lib/apiConnect";
 import { CrmError } from "./lib/api";
 import {
   ADMIN_CAPABILITY,
@@ -90,6 +94,7 @@ import {
   NEW_DISABLED_REASON,
   modeLine,
   returnNotice,
+  zohoResultCard,
   startFailureMessage,
   syncFailureMessage,
   type ConnectionInfo,
@@ -203,6 +208,9 @@ type MirrorContext = {
   onConnect: () => void;
   onSyncNow: () => void;
   onDisconnect: () => Promise<void>;
+  /** IN-9d: the result card of a good Zoho return. Null with the flag off. */
+  connectCard: ResultCard | null;
+  onDismissConnectCard: () => void;
 };
 
 function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
@@ -788,6 +796,22 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
+  // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
+  // and the section that the page DRAWS, so an entry clears when its card leaves
+  // the screen (`lib/undoScope.ts`).
+  const undoScope = crmUndoScope(view.tab, settingsSection);
+  const undoApi = useUndoScope(undoScope);
+  // CRM-U17b-3: the claim, for a write that lands late, and the clear when the
+  // CRM unmounts. `setScope` never changes, so the cleanup runs on unmount only.
+  useEffect(() => claimCrmScope(undoScope), [undoScope]);
+  const { setScope } = undoApi;
+  useEffect(() => () => leaveCrm(setScope), [setScope]);
+  // A Ctrl+Z whose undo failed has no mark to show it, so a toast does.
+  const undoFailed = undoFailureWords(undoApi.error);
+  useEffect(() => {
+    if (undoFailed) toast.show({ key: "crm-undo-failed", variant: "error", title: undoFailed });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `toast` is a new object each render
+  }, [undoFailed]);
   // The default section reads the open count, so a bare settings URL waits
   // for the read of the questions too.
   const sectionTrusted =
@@ -1033,6 +1057,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         ) : null}
 
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {ctx.connectCard ? (
+            // IN-9d: not a modal. A CRM row has a built-in app, so no next step.
+            <ConnectResultCardView
+              card={ctx.connectCard}
+              onNext={() => undefined}
+              onDismiss={ctx.onDismissConnectCard}
+            />
+          ) : null}
           {ctx.mode === "mirror" && <MirrorNote />}
           {ctx.mode === "mirror" && mirrorStalled(ctx.connection) && (
             // CRM-X0: the banner leads to the setup hub, which offers the fix.
@@ -1282,7 +1314,6 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               onRemoveStatus={store.removeStatus}
               onSaveLostReason={store.saveLostReason}
               onRemoveLostReason={store.removeLostReason}
-              onReorderLostReasons={store.reorderLostReasons}
             />
           ) : (
             // `listEntity` is non-null here by construction — the branches
@@ -1554,6 +1585,8 @@ function CrmGate(): ReactNode {
   const sync = useSyncStatus(connection !== null && mode === "mirror", watchToken);
   const [busy, setBusy] = useState<"native" | "zoho" | null>(null);
   const [syncing, setSyncing] = useState(false);
+  // IN-9d: the result card of a good Zoho return. Null with the flag off.
+  const [connectCard, setConnectCard] = useState<ResultCard | null>(null);
 
   // A mirror-guard refusal (409 mirrored_record) is a toast, not a banner.
   useEffect(() => {
@@ -1574,6 +1607,8 @@ function CrmGate(): ReactNode {
     }
     if (handled.current === search) return;
     handled.current = search;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setConnectCard(zohoResultCard(notice));
     if (notice.kind === "connected") {
       toast.show({ key: "crm-connect-return", variant: "success", title: "Zoho CRM connected" });
       // The effect follows the URL, an external system, and starts a watch.
@@ -1692,6 +1727,8 @@ function CrmGate(): ReactNode {
         onConnect: connectZoho,
         onSyncNow: syncNow,
         onDisconnect: disconnect,
+        connectCard,
+        onDismissConnectCard: () => setConnectCard(null),
       }}
     />
   );

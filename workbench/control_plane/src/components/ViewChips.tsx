@@ -58,6 +58,8 @@ export type ViewChipsProps<V extends SavedView> = {
   views: readonly V[];
   /** The id of the view in effect, or null. */
   activeId: string | null;
+  /** False when the list holds a filter that no chip shows, so the default chip is not active either. */
+  allActive?: boolean;
   dirty: DirtyState;
   isAdmin: boolean;
   /** The member's email, for the order. Optional: `mine` decides first. */
@@ -129,6 +131,7 @@ export default function ViewChips<V extends SavedView>({
   allLabel,
   views,
   activeId,
+  allActive = true,
   dirty,
   isAdmin,
   me = null,
@@ -146,7 +149,7 @@ export default function ViewChips<V extends SavedView>({
   shareNote,
   counts,
 }: ViewChipsProps<V>) {
-  const chips = chipList(allLabel, views, activeId, me);
+  const chips = chipList(allLabel, views, activeId, me, allActive);
   const active = viewById(views, activeId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [renaming, setRenaming] = useState<V | null>(null);

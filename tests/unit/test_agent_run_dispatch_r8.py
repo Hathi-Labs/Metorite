@@ -76,6 +76,7 @@ from acb_common import get_settings
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit._tenant_ladder import HARNESS_POLICY
 from tests.unit.test_agent_run_exclusive import (
     ORIGIN,
     _agent,
@@ -516,7 +517,9 @@ class TestTheDispatchRecord:
         assert (rel.relrowsecurity, rel.relforcerowsecurity) == (True, True)
         [pol] = _rows(m.p, "SELECT polname, pg_get_expr(polqual, polrelid) AS q,"
                            " pg_get_expr(polwithcheck, polrelid) AS c FROM pg_policy"
-                           " WHERE polrelid = to_regclass('pm_agent_dispatches')")
+                           " WHERE polrelid = to_regclass('pm_agent_dispatches')"
+                           # AROH-1i (task 5058): product policies only.
+                           f" AND polname <> '{HARNESS_POLICY}'")
         assert pol.polname == "pm_agent_dispatches_tenant_isolation"
         for expr in (pol.q, pol.c):
             assert "current_setting('app.tenant_id'" in expr and "organization_id" in expr
@@ -1190,3 +1193,185 @@ class TestTheClaimTakesTheRecord:
         node = {r["run_id"]: r["session_id"] for r in body["runs"]}
         assert node[boss] != node[lane]
         assert (node[boss], node[lane]) in {(x["from"], x["to"]) for x in body["lines"]}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 5019: a dispatcher and a dispatch record of a dead connection
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _kill(w: Any, cid: str, how: str) -> None:
+    """Revoke the connection *cid*, or move its expiry into the past. The
+    write commits at once in a session of its own, as a revoke from the
+    Agent Access page would. The copy of task 4996 (``test_mcp_edge_claim``)."""
+    change = ("revoked_at = now()" if how == "revoked"
+              else "expires_at = now() - interval '1 hour'")
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL lock_timeout = '5s'"))
+        c.execute(text(f"UPDATE agent_connection SET {change} WHERE id = CAST(:c AS uuid)"),
+                  {"c": cid})
+
+
+_SIGNED_OUT = "Authentication required"
+_TASK_RUNS_SQL = "SELECT id FROM pm_agent_runs WHERE task_id = CAST(:t AS uuid)"
+_RUN_SNAPSHOT_SQL = ("SELECT status, last_activity_at, last_agent_activity_at, ended_at,"
+                     " session_key, dispatched_by_run_id FROM pm_agent_runs"
+                     " WHERE id = CAST(:r AS uuid)")
+
+
+@_DB_GATE
+class TestADispatchOfADeadConnection:
+    """Task 5019. The sign-in reads the connection live, but a revoke can
+    commit after that read. Then the dispatcher of a claim or a start, and a
+    dispatch record, must answer the 401 of branch 0. No run, no dispatcher,
+    no record and no activity stays.
+
+    Each test forces the order. "Before" kills the connection before the
+    call (the test app has no branch 0). "After" kills it right before the
+    write, after every check.
+
+    The mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
+
+    * O-M5019e. ``G`` ``_SET_DISPATCHER_SQL``: no live arm (``own`` bound
+      NULL). ``test_a_dispatcher_of_a_dead_connection_writes_nothing``
+      (200 and 201).
+    * O-M5019f. ``G`` ``set_run_dispatcher``: no check of the connection
+      after an UPDATE that changed no row. The same test, and
+      ``test_an_unchanged_dispatcher_of_a_dead_connection_gets_the_401``
+      (200).
+    * O-M5019g. ``G`` ``dispatch_task``: no call of
+      ``_refuse_dead_connection`` before the insert. No test fails alone:
+      the live arm of the insert and the re-check are a second wall.
+    * O-M5019h. ``G`` ``_INSERT_DISPATCH_SQL``: no live arm, a
+      ``WHERE true``. No test fails alone: the activity of the dispatch goes
+      through ``_write_activity``, and its check of the connection gives the
+      401 and rolls the record back.
+    * O-M5019i. ``G`` ``dispatch_task``: no check of the connection after an
+      insert that wrote no row.
+      ``test_a_dispatch_of_a_dead_connection_after_the_checks_writes_nothing``
+      (409 ``DISPATCH_AGAIN``).
+    """
+
+    @pytest.fixture
+    def m(self, w, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_map_orgs", "*")
+        monkeypatch.setattr(get_settings(), "agent_dispatch_record_orgs", "*")
+        return w
+
+    def _agent(self, w: Any) -> tuple[str, Any]:
+        """A fresh live connection of Alice, and its agent in a session of
+        its own. Each test kills its own connection."""
+        cid = _connection(w.p, w.org, ALICE, CLIENT_ID, f"Claude Code {_key()}")
+        return cid, _in_session(_agent(ALICE, w.org, cid, R8_VIA), _key())
+
+    def _kill_at_dispatcher(self, w: Any, monkeypatch: Any, cid: str, how: str) -> None:
+        from gateway.routes.projects import agent_runs
+
+        real = agent_runs.set_run_dispatcher
+
+        async def kill_then_set(db, run_id, dispatched_by, **kw):
+            _kill(w, cid, how)
+            return await real(db, run_id, dispatched_by, **kw)
+
+        monkeypatch.setattr(agent_runs, "set_run_dispatcher", kill_then_set)
+
+    @pytest.mark.parametrize("door", ["claim", "start"])
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_dispatcher_of_a_dead_connection_writes_nothing(
+            self, w, monkeypatch, door, how):
+        """The connection is live at the gate and at the insert of the run,
+        and dies right before the dispatcher is set. The UPDATE's live arm
+        changes no row, and the 401 rolls the run back too."""
+        cid, lane = self._agent(w)
+        task = _fresh(w)
+        async with _session(w.p) as call:
+            boss = await _run_of(call, w)
+            self._kill_at_dispatcher(w, monkeypatch, cid, how)
+            if door == "claim":
+                answer = await call(lane, "POST", f"/projects/tasks/{task}/claim",
+                                    {"dispatched_by": boss})
+            else:
+                answer = await call(lane, "POST", f"/projects/tasks/{task}/agent-runs",
+                                    {"idempotency_key": _key(), "dispatched_by": boss})
+        assert answer.status_code == 401, answer.text
+        assert answer.json()["detail"] == _SIGNED_OUT
+        assert _rows(w.p, _TASK_RUNS_SQL, t=task) == []
+
+    async def test_an_unchanged_dispatcher_of_a_dead_connection_gets_the_401(
+            self, w, monkeypatch):
+        """The lane's own run already names the boss. A start on that run
+        with the same value changes no row even when the connection is
+        live, so the route reads the connection again and answers the 401."""
+        cid, lane = self._agent(w)
+        task = _fresh(w)
+        async with _session(w.p) as call:
+            boss = await _run_of(call, w)
+            first = await call(lane, "POST", f"/projects/tasks/{task}/agent-runs",
+                               {"idempotency_key": _key(), "dispatched_by": boss})
+            assert first.status_code == 201, first.text
+            rid = first.json()["run"]["id"]
+            before = _rows(w.p, _RUN_SNAPSHOT_SQL, r=rid)
+            self._kill_at_dispatcher(w, monkeypatch, cid, "revoked")
+            again = await call(lane, "POST", f"/projects/tasks/{task}/agent-runs",
+                               {"idempotency_key": _key(), "dispatched_by": boss})
+        assert again.status_code == 401, again.text
+        assert _rows(w.p, _RUN_SNAPSHOT_SQL, r=rid) == before
+        assert _dispatcher(w, rid) == boss
+
+    async def test_a_live_unchanged_dispatcher_keeps_the_200(self, w):
+        """A live caller keeps the answer of SW-107: the same value again
+        changes nothing, and the start answers its open run."""
+        _cid, lane = self._agent(w)
+        task = _fresh(w)
+        async with _session(w.p) as call:
+            boss = await _run_of(call, w)
+            for code in (201, 200):
+                answer = await call(lane, "POST", f"/projects/tasks/{task}/agent-runs",
+                                    {"idempotency_key": _key(), "dispatched_by": boss})
+                assert answer.status_code == code, answer.text
+                assert "warning" not in answer.json(), answer.json()
+        assert _dispatcher(w, answer.json()["run"]["id"]) == boss
+
+    async def _boss_of(self, call: Any, m: Any) -> tuple[str, str, Any]:
+        cid, chief = self._agent(m)
+        out = await _claim(call, chief, _fresh(m))
+        assert out["agent_run_id"], out
+        return cid, str(out["agent_run_id"]), chief
+
+    def _nothing_written(self, m: Any, answer: Any, boss: str, before: list[Any]) -> None:
+        assert answer.status_code == 401, answer.text
+        assert answer.json()["detail"] == _SIGNED_OUT
+        assert _records(m, boss) == []
+        assert _rows(m.p, _ACTIONS_SQL, r=boss) == []
+        assert _rows(m.p, _RUN_SNAPSHOT_SQL, r=boss) == before
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_dispatch_of_a_dead_connection_before_the_checks_writes_nothing(
+            self, m, how):
+        async with _session(m.p) as call:
+            cid, boss, chief = await self._boss_of(call, m)
+            before = _rows(m.p, _RUN_SNAPSHOT_SQL, r=boss)
+            _kill(m, cid, how)
+            answer = await _dispatch(call, chief, boss, _fresh(m), "lane-1")
+        self._nothing_written(m, answer, boss, before)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_dispatch_of_a_dead_connection_after_the_checks_writes_nothing(
+            self, m, monkeypatch, how):
+        """The connection is live at every check, and dies at the read of
+        the task, right before the insert. The insert's live arm writes no
+        row, and the route answers the 401."""
+        from gateway.routes.projects import agent_runs
+
+        async with _session(m.p) as call:
+            cid, boss, chief = await self._boss_of(call, m)
+            before = _rows(m.p, _RUN_SNAPSHOT_SQL, r=boss)
+            real = agent_runs.load_visible_task
+
+            async def kill_then_task(db, vis, task_id):
+                _kill(m, cid, how)
+                return await real(db, vis, task_id)
+
+            monkeypatch.setattr(agent_runs, "load_visible_task", kill_then_task)
+            answer = await _dispatch(call, chief, boss, _fresh(m), "lane-2")
+        self._nothing_written(m, answer, boss, before)

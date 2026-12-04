@@ -82,13 +82,21 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: preview and status, the settings and the record counts, and the rename of
 #: the record types (22 to 17). Then the cutover start, the switch, the reset and
 #: the settings PATCH became class X (question 61a5bd20, task 3959) (17 to 13).
-PLANNED_CEILING = 13
+#: CRM-FORMS S2 (task 4936) raised it by the 11 routes of the web forms, each
+#: planned for slice S10 (task 4943) of CRM-M10 (13 to 24). A planned row
+#: needs no tool, and each new route is a row, so the reads count too. This
+#: is the recorded exception of crm_conversational.md CRM-M10, "S2 build
+#: notes", "Route ledger". S10 brings the ceiling down again.
+#: CRM-FORMS S3 (task 4937) raised it by one, for the preview page of a form
+#: (24 to 25), as the "S3 build notes" record ("Page and preview").
+PLANNED_CEILING = 25
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"
 
-#: A planned slice is a row of the slice table of the spec.
-PLANNED_ID = re.compile(r"CRM-M2[c-l]")
+#: A planned slice is a row of the slice table of the spec: a CRM-M2 slice,
+#: or a slice of the CRM-M10 ladder (CRM-FORMS S2, task 4936: ``CRM-M10 S10``).
+PLANNED_ID = re.compile(r"CRM-M2[c-l]|CRM-M10 S(?:[1-9]|1[0-9])")
 
 
 # ── The readers ─────────────────────────────────────────────────────────────
@@ -126,9 +134,13 @@ def _client_actions() -> dict[str, r.Action]:
 
 
 def _slices() -> set[str]:
-    """The slice ids of the table of CRM-M2 in the spec."""
+    """The slice ids of the table of CRM-M2 in the spec, and each slice of the
+    ladder of CRM-M10 as ``CRM-M10 S<n>`` (the rows ``| S<n>. ... |``)."""
     text = SPEC.read_text(encoding="utf-8")
-    return set(re.findall(r"^\| (CRM-M2[a-z]) \|", text, flags=re.MULTILINE))
+    found = set(re.findall(r"^\| (CRM-M2[a-z]) \|", text, flags=re.MULTILINE))
+    m10 = text.split("### CRM-M10.", 1)[1].split("\n### ", 1)[0]
+    found |= {f"CRM-M10 {n}" for n in re.findall(r"^\| (S[0-9]+)\. ", m10, flags=re.MULTILINE)}
+    return found
 
 
 def _shape(path: str) -> str:
@@ -204,8 +216,9 @@ def bad_planned(rows: tuple[Route, ...], slices: set[str]) -> list[str]:
             continue
         where = f"{row.method} {row.path}"
         if not PLANNED_ID.fullmatch(row.planned):
-            out.append(f"{where}: {row.planned!r} is not a slice from CRM-M2c to CRM-M2l")
-        elif f"CRM-M2{row.planned[-1]}" not in slices:
+            out.append(f"{where}: {row.planned!r} is not a slice from CRM-M2c to CRM-M2l, "
+                       "or a CRM-M10 slice")
+        elif row.planned not in slices:
             out.append(f"{where}: {row.planned} is not a row of the slice table of the spec")
     return out
 
@@ -355,6 +368,12 @@ def test_a_planned_slice_must_exist() -> None:
     assert len(bad_planned((row,), _slices())) == 1
     row = Route("GET", "/crm/owners", "", "A", planned="CRM-M2c", off_door="x")
     assert bad_planned((row,), _slices()) == []
+    # CRM-FORMS S2: a slice of the CRM-M10 ladder that the table holds, and one
+    # that it does not hold.
+    row = Route("GET", "/crm/owners", "", "A", planned="CRM-M10 S10", off_door="x")
+    assert bad_planned((row,), _slices()) == []
+    row = Route("GET", "/crm/owners", "", "A", planned="CRM-M10 S19", off_door="x")
+    assert len(bad_planned((row,), _slices())) == 1
 
 
 def test_every_class_x_row_says_why_and_names_no_tool() -> None:

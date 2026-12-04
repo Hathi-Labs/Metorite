@@ -416,6 +416,10 @@ OUTSIDE_TEXTS: dict[str, str] = {
     "selected_refused": (
         "selected must name option ids of the open question, one id unless it"
         " takes more than one. Read the options with get_agent_run."),
+    # SW-121 rule 6: the question names another person in `for`.
+    "addressed_question": (
+        "This question is for another person, so your member cannot decide it."
+        " Do not record it. Wait for that person's answer with get_agent_run."),
 }
 #: A 409 of ``record_outside_decision`` with no code: the key wrote another
 #: activity of the run.
@@ -3409,6 +3413,24 @@ NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stran
 #: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
 #: compares the two.
 ASK_FOR_KEY = "for"
+#: SW-121d (``agent_coordination.md`` §5.13.8, "What the agent reads"). The
+#: values of the stamp ``content.answered_as``: the right by which a person
+#: answered (``agent_runs.answer_right``). A pin test compares them with the
+#: gateway. The agent reads ``steers``, never a value of this list, as the test
+#: of an answer. The keys of a stand-in answer (SW-121a) come with
+#: ``on_behalf_of``. An identity literal may appear only as a key of a dict
+#: display (EA3-9), so the tuple comes from the keys of this map.
+_ANSWERED_AS_MEANS: Mapping[str, str] = {
+    "addressee": "the person that the question named in for",
+    "stand_in": "an admin that the addressee chose (SW-121a)",
+    "member": "the member of the run",
+    "creator": "the creator of the task",
+    "assigned": "an assignee of the task",
+    "role": "an owner, admin or manager",
+}
+ANSWERED_AS: tuple[str, ...] = tuple(_ANSWERED_AS_MEANS)
+_ANSWERED_AS_SCHEMA: dict[str, Any] = {"type": ["string", "null"], "enum": [*ANSWERED_AS, None]}
+_STEERS_SCHEMA: dict[str, Any] = {"type": ["boolean", "null"]}
 
 _OPTION_ID_SCHEMA: dict[str, Any] = {"anyOf": [{"type": "string"}, _UNTRUSTED_SCHEMA]}
 _OPTION_SCHEMA = _object({
@@ -3507,9 +3529,13 @@ _RUN_SCHEMA = _object({
 #: named in ``for``. ``changeable`` is true only for the member's own answer
 #: that may still change. It is OPTIONAL: the
 #: key is there only while ``agent_answer_change_enabled`` is on, so it is not
-#: in ``required`` and not in ``RUN_KEYS``.
+#: in ``required`` and not in ``RUN_KEYS``. SW-121d: ``by`` (who wrote it),
+#: ``answered_as``, ``on_behalf_of`` and ``steers``, the facts of the live
+#: answer (spec §5.13.8). Each is null on a row from before the stamp.
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "changeable": {"type": "boolean"},
+    "by": _SHAPED_OR_NULL, "answered_as": _ANSWERED_AS_SCHEMA,
+    "on_behalf_of": _SHAPED_OR_NULL, "steers": _STEERS_SCHEMA,
 }), {"type": "null"}]}
 _RUN_ACTIVITY_SCHEMA = _object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "type": {"type": "string"},
@@ -3528,6 +3554,13 @@ _RUN_ACTIVITY_SCHEMA = _object({
     # MCP-G4. True only for the prompt that a member's Resume wrote.
     "resume": {"type": "boolean"},
     "archived": {"type": ["boolean", "null"]},
+    # SW-121d (spec §5.13.8, "What the agent reads"). On a person's answer:
+    # the right by which it answered, the addressee of a stand-in answer
+    # (SW-121a), and steers. True or false on an answer that the rule bound,
+    # else null. The agent reads steers and holds no copy of the rule.
+    "answered_as": _ANSWERED_AS_SCHEMA,
+    "on_behalf_of": _SHAPED_OR_NULL,
+    "steers": _STEERS_SCHEMA,
 })
 
 #: The keys of one run and of one activity (§12.1) are the keys of the two
@@ -3665,14 +3698,30 @@ def _member_of(value: Any) -> str | dict[str, str] | None:
     return assignee(value) if isinstance(value, str) else None
 
 
+def _answered_as(value: Any) -> str | None:
+    """SW-121d. A stamp of :data:`ANSWERED_AS`, or ``None`` for any other value."""
+    return value if isinstance(value, str) and value in ANSWERED_AS else None
+
+
+def _steers(value: Any) -> bool | None:
+    """SW-121d. ``steers`` as a boolean, or ``None``. Only a boolean passes."""
+    return value if isinstance(value, bool) else None
+
+
 def _answer(raw: Any) -> dict[str, Any] | None:
     """``answer`` of a run (SW-43): the id, the seq and whether the member
-    may still change it. ``None`` when the run has no live answer."""
+    may still change it. SW-121d: who wrote it (``by``), the stamp
+    ``answered_as``, ``on_behalf_of`` and ``steers``. ``None`` when the run
+    has no live answer."""
     if not isinstance(raw, dict):
         return None
     return {
         "id": str(raw.get("id")), "seq": _int_or_none(raw.get("seq")),
         "changeable": bool(raw.get("changeable")),
+        "by": _member_of(raw.get("by")),
+        "answered_as": _answered_as(raw.get("answered_as")),
+        "on_behalf_of": _member_of(raw.get("on_behalf_of")),
+        "steers": _steers(raw.get("steers")),
     }
 
 
@@ -3778,6 +3827,11 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         # task is archived now. Null on every other activity.
         "archived": archived if isinstance(archived := content.get("archived"), bool)
         else None,
+        # SW-121d: who answered, for whom, and steers (the gateway's own
+        # key, computed from the stamp of the row).
+        "answered_as": _answered_as(content.get("answered_as")),
+        "on_behalf_of": _member_of(content.get("on_behalf_of")),
+        "steers": _steers(row.get("steers")),
     }
 
 
@@ -4406,6 +4460,44 @@ def work_stage(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+#: MCP task 1095. The email thread of a task made from an email: two ids and
+#: no text, or null. The gateway sends it to the mailbox owner only, so a
+#: member who does not own the mailbox reads null. The account is a UUID. A
+#: thread id is visible ASCII with no space (Gmail, Microsoft and IMAP ids), so
+#: it cannot carry a sentence.
+LINKED_EMAIL_KEY = "linked_email"
+LINKED_EMAIL_KEYS: tuple[str, ...] = ("account_id", "thread_id")
+_THREAD_ID_PATTERN = r"^[!-~]{1,500}$"
+_THREAD_ID_RE = re.compile(_THREAD_ID_PATTERN)
+_LINKED_EMAIL_SCHEMA: dict[str, Any] = {"anyOf": [
+    {"type": "null"},
+    _object({"account_id": _ID_SCHEMA,
+             "thread_id": {"type": "string", "pattern": _THREAD_ID_PATTERN}}),
+]}
+
+
+#: The sentence of ``get_task`` and ``get_task_context`` about the key.
+TEXT_LINKED_EMAIL = (
+    "linked_email names the email thread of a task made from an email"
+    " (account_id and thread_id). It is null for any other task, and when"
+    " this member does not own that mailbox.")
+
+
+def linked_email_of(row: Mapping[str, Any]) -> dict[str, str] | None:
+    """``{account_id, thread_id}`` from a task row of the gateway, or ``None``.
+    Two plain ids and nothing else. A value of another shape drops the link,
+    and a key that is not one of :data:`LINKED_EMAIL_KEYS` is never copied."""
+    raw = row.get(LINKED_EMAIL_KEY)
+    if not isinstance(raw, dict):
+        return None
+    account, thread = _id(raw.get("account_id")), raw.get("thread_id")
+    # fullmatch: with ``match``, the ``$`` of the pattern lets a trailing
+    # newline through.
+    if account is None or not isinstance(thread, str) or not _THREAD_ID_RE.fullmatch(thread):
+        return None
+    return {"account_id": account, "thread_id": thread}
+
+
 _GET_TASK_OUTPUT: dict[str, Any] = _object({
     "task": _TASK_SCHEMA,
     "subtasks": {"type": "array", "items": _SUBTASK_SCHEMA},
@@ -4417,6 +4509,8 @@ _GET_TASK_OUTPUT: dict[str, Any] = _object({
     "epic_contract": _EPIC_CONTRACT_SCHEMA,
     # SW-119: where the work is.
     "work_stage": _WORK_STAGE_SCHEMA,
+    # MCP task 1095: the email thread of the task, or null.
+    LINKED_EMAIL_KEY: _LINKED_EMAIL_SCHEMA,
     "rollup": _ROLLUP_SCHEMA,
 })
 # `rollup` is present for an epic only, so it is the one key that is not required.
@@ -4554,6 +4648,8 @@ async def _get_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "epic_contract": epic_contract(row.get("epic_contract")),
         # SW-119: where the work is, from the same task read.
         "work_stage": work_stage(row),
+        # MCP task 1095: the email thread, from the same task read.
+        LINKED_EMAIL_KEY: linked_email_of(row),
     }
     # SP-9. The same read, the same visibility: the gateway counted for this
     # member, and a pin of the agent narrowed it there.
@@ -4595,7 +4691,7 @@ GET_TASK = Tool(
         " waived or na. A verify, a review or a job that an agent reports is a"
         " claim and never passes. stage is the first stage after the furthest"
         " passed stage that is not passed, waived or na. waiting_on_person is true while a question waits on a person, and"
-        " waiting_link opens the task.") + _UNTRUSTED_NOTE
+        " waiting_link opens the task. ") + TEXT_LINKED_EMAIL + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_TASK_ID_INPUT,
@@ -4842,6 +4938,8 @@ CONTEXT_KEYS: tuple[str, ...] = (
     "held_by", "cycle", "refs", "recent_comments", "attachments", "images",
     # SP-8a: the contract of an epic, or null.
     "epic_contract",
+    # MCP task 1095: the email thread of the task, or null.
+    "linked_email",
 )
 
 #: The most attachments that ``get_task_context`` returns (MCP-G18). The
@@ -5303,6 +5401,8 @@ _CONTEXT_OUTPUT: dict[str, Any] = _optional(_object({
     "images": {"type": "integer", "minimum": 0},
     # SP-8a: the contract of an epic, or null.
     "epic_contract": _EPIC_CONTRACT_SCHEMA,
+    # MCP task 1095: the email thread of the task, or null.
+    LINKED_EMAIL_KEY: _LINKED_EMAIL_SCHEMA,
 }), GUIDANCE_KEY, _GUIDANCE_SCHEMA)
 _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, COMMENTS_TRUNCATED_KEY, {"type": "boolean"})
 # SW-25: the affects notes. Each key is absent while the list is empty.
@@ -5612,6 +5712,8 @@ async def _get_task_context(ctx: Context, args: dict[str, Any]) -> dict[str, Any
         "images": files[2],
         # SP-8a: from the task row, so the call ceiling does not move.
         "epic_contract": epic_contract(row.get("epic_contract")),
+        # MCP task 1095: from the task row too.
+        LINKED_EMAIL_KEY: linked_email_of(row),
     })
     # SW-25: what other tasks say about this one, and what this one says.
     for key, direction in ((AFFECTED_BY_KEY, "incoming"), (AFFECTS_KEY, "outgoing")):
@@ -5648,8 +5750,8 @@ GET_TASK_CONTEXT = Tool(
         " oldest 100, and attachments_truncated is true when more exist."
         " images counts the PNG, JPEG, GIF and WebP files of attachments."
         " epic_contract is the contract of an epic, as get_task gives it, or"
-        " null. Its acceptance checks say when the work is done."
-        " " + prompts.IMAGE_RULE +
+        " null. Its acceptance checks say when the work is done. "
+        + TEXT_LINKED_EMAIL + " " + prompts.IMAGE_RULE +
         branded(" A parent that this member cannot"
         " see shows as {\"hidden\": true}, and the parents above it do not"
         " show. Each parent has the first 500 characters of its description."
@@ -6330,6 +6432,10 @@ _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, APP_PROJECT_KEY, _object({
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "pr_number", _NULLABLE_INTEGER)
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "pr_url", _NULLABLE_STRING)
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "age_hours", _NULLABLE_INTEGER)
+# SW-121d (SW-46 item 5): who answered, and for whom. Only on a `run_answered`
+# row, from the run's `answer`. Null while the gateway sends no `answer`.
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "answered_by", _SHAPED_OR_NULL)
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "on_behalf_of", _SHAPED_OR_NULL)
 _MY_WORK_OUTPUT: dict[str, Any] = _optional(_object({
     "rows": {"type": "array", "items": _MY_WORK_ROW_SCHEMA},
 }), PROTOCOL_KEY, _PROTOCOL_SCHEMA)
@@ -6653,6 +6759,18 @@ def _attach_notes(out: list[dict[str, Any]], notes: Mapping[str, Any]) -> None:
             item[NOTES_KEY] = notes[item["task_id"]]
 
 
+def _answered_keys(reason: str, wire: Mapping[str, Any]) -> dict[str, Any]:
+    """SW-121d (SW-46 item 5). ``answered_by`` and ``on_behalf_of`` of a
+    ``run_answered`` row: ``by`` and ``on_behalf_of`` of the run's live
+    ``answer``, shaped by :func:`agent_run`. Null when the gateway sends no
+    ``answer`` (``agent_answer_change_enabled`` off). No key on another row."""
+    if reason != WAITING_REASONS["answered"]:
+        return {}
+    answer = wire.get("answer")
+    answer = answer if isinstance(answer, dict) else {}
+    return {"answered_by": answer.get("by"), "on_behalf_of": answer.get("on_behalf_of")}
+
+
 def _work_row(task_id: str, row: Mapping[str, Any] | None, reason: str,
               run_id: str | None,
               names_by_project: Mapping[str, Mapping[str, str]],
@@ -6663,10 +6781,13 @@ def _work_row(task_id: str, row: Mapping[str, Any] | None, reason: str,
     the run, shaped as on the run wire, or null (CIV-14a). SW-104: the
     machine, its kind and the model of *run*, shaped by :func:`agent_run`,
     or null for a row with no run. SW-107: and its dispatcher, by the same
-    rule. SW-59a: and its role."""
+    rule. SW-59a: and its role. SW-121d (SW-46 item 5): a ``run_answered``
+    row names who answered and for whom, from the run's ``answer``
+    (:func:`_answered_keys`)."""
     shown = _capped(link, _URL_RE, MAX_LINK_CHARS)
     wire = agent_run(run) if run is not None else {}
     place = {key: wire.get(key) for key in _WORK_RUN_KEYS}
+    place.update(_answered_keys(reason, wire))
     if row is None:
         return {"task_id": task_id, "task_number": None, "title": None, "status": None,
                 "project_id": None, "version": None, "reason": reason, "run_id": run_id,
@@ -6970,7 +7091,18 @@ _REVIEW_OUTPUT: dict[str, Any] = _object({
 
 _SET_STATUS_OUTPUT: dict[str, Any] = _optional(_object({
     "id": {"type": "string"}, "status": _STATUS_SCHEMA, "version": _NULLABLE_STRING,
+    # MCP task 1095: the email thread of the task, or null.
+    LINKED_EMAIL_KEY: _LINKED_EMAIL_SCHEMA,
 }), REVIEW_KEY, _REVIEW_OUTPUT)
+
+#: MCP task 1095, owner choice A (2026-11-11). A move through this tool is a
+#: PATCH, and the PATCH route never marks the email thread Done. Only the tick
+#: of ``POST /projects/tasks/{id}/complete`` does. The text says so, and
+#: names the key that lets the agent act on the mail itself.
+TEXT_STATUS_EMAIL_LINK = (
+    "A status move does not mark the email thread Done. For a task made from"
+    " an email, linked_email names that thread (account_id and thread_id), so"
+    " you can act on the mail yourself. It is null for any other task.")
 
 
 def review_note(after: Any) -> dict[str, str] | None:
@@ -7027,6 +7159,9 @@ async def _set_task_status(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
             "name": untrusted(name) if isinstance(name, str) else None,
         },
         "version": _str_or_none(after.get("updated_at")),
+        # MCP task 1095. From the read before the move: an origin never
+        # changes, so the edge makes no second read.
+        LINKED_EMAIL_KEY: linked_email_of(row),
     }
     # SW-18a: say why a done landed in review, or why review did nothing.
     note = review_note(after)
@@ -7044,8 +7179,9 @@ SET_TASK_STATUS = Tool(
         " task changed after that read, the tool refuses, and you read the task"
         " again. Move the task to a done status when the work is finished. A"
         " move into a cancelled status stays a human step, so the tool refuses"
-        " it. A move to done does not close the subtasks.[[REVIEW_DONE]] Returns"
-        " the task id, its status and its new version." + _UNTRUSTED_NOTE
+        " it. A move to done does not close the subtasks.[[REVIEW_DONE]] "
+        + TEXT_STATUS_EMAIL_LINK + " Returns the task id, its status, its new"
+        " version and linked_email." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_SET_STATUS_INPUT,
@@ -13549,14 +13685,23 @@ _BOX_TEXT_KEYS: tuple[str, ...] = ("host_label", "reporter_version")
 #: time that the calendar refuses.
 TEXT_BOX_LIMITS_REFUSED = "The input 'limits' holds a value that is not valid."
 _BOX_LIMIT_TIME = {"type": "string", "pattern": f"^{agent_oauth.BOX_LIMIT_TIME_PATTERN}$"}
+#: FLEET-3 (task 5083). The sign-ins of a ``signed_out`` item: each value of
+#: ``agent_oauth.BOX_LIMIT_SIGN_INS`` at most once.
+_BOX_LIMIT_SIGN_IN: dict[str, Any] = {
+    "type": "array", "minItems": 1, "maxItems": len(agent_oauth.BOX_LIMIT_SIGN_INS),
+    "uniqueItems": True,
+    "items": {"type": "string", "enum": list(agent_oauth.BOX_LIMIT_SIGN_INS)},
+}
 #: LIMIT-1b. One open limit of the box. ``kind``, ``since`` and ``lanes`` are
 #: needed, and null is a value of ``resets_at`` and ``account_masked``.
+#: FLEET-3 adds the kind ``signed_out`` and its optional ``sign_in``.
 _BOX_LIMIT_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "kind": {"type": "string", "enum": list(agent_oauth.BOX_LIMIT_KINDS),
                  "description": "subscription: a usage limit of the coding subscription."
-                                " api_credits: the API credits ran out."},
+                                " api_credits: the API credits ran out."
+                                " signed_out: a sign-in of the box is gone."},
         "since": {**_BOX_LIMIT_TIME, "description": "When the limit started, an ISO time."},
         "resets_at": {**_BOX_LIMIT_TIME, "description": "When the limit resets, or null."},
         "account_masked": {"type": "string",
@@ -13567,6 +13712,9 @@ _BOX_LIMIT_INPUT: dict[str, Any] = {
                             "maxLength": agent_oauth.BOX_LIMIT_LANE_MAX,
                             "pattern": _BOX_LANE_PATTERN},
                   "description": "The lanes that stopped on this limit. No @."},
+        "sign_in": {**_BOX_LIMIT_SIGN_IN,
+                    "description": "signed_out only: the sign-ins that are gone,"
+                                   " claude or metorite."},
     },
     "required": ["kind", "since", "lanes"],
     "additionalProperties": False,
@@ -13667,8 +13815,9 @@ def box_limits_ok(limits: Any) -> bool:
     """LIMIT-1b. The rules of ``limits`` that the schema cannot hold: each
     kind once, each lane by the whole rule of ``host_label`` (above U+FFFF
     too) and with no ``@`` (``agent_oauth.box_lane_refused``), and each time
-    a real date with a UTC time (``agent_oauth.box_limit_time``). The
-    gateway checks them again."""
+    a real date with a UTC time (``agent_oauth.box_limit_time``). FLEET-3:
+    only a ``signed_out`` item holds ``sign_in``, and each word of it comes
+    once. The gateway checks them again."""
     if not isinstance(limits, list):
         return True
     kinds = [item.get("kind") for item in limits if isinstance(item, dict)]
@@ -13676,6 +13825,11 @@ def box_limits_ok(limits: Any) -> bool:
         return False
     for item in limits:
         if not isinstance(item, dict):
+            return False
+        if "sign_in" in item and item.get("kind") != agent_oauth.BOX_LIMIT_SIGNED_OUT:
+            return False
+        signs = item.get("sign_in")
+        if isinstance(signs, list) and len(set(map(str, signs))) != len(signs):
             return False
         for lane in item.get("lanes") or ():
             if isinstance(lane, str) and agent_oauth.box_lane_refused(lane):
@@ -13797,6 +13951,9 @@ _MACHINE_SCHEMA = _object({
         "resets_at": _NULLABLE_STRING,
         "account_masked": _UNTRUSTED_OR_NULL,
         "lanes": {"type": "array", "items": _UNTRUSTED_SCHEMA},
+        # FLEET-3: the sign-ins of a signed_out item, else null.
+        "sign_in": {"anyOf": [{"type": "null"}, {"type": "array", "items": {
+            "type": "string", "enum": list(agent_oauth.BOX_LIMIT_SIGN_INS)}}]},
     })}]},
 })
 # LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
@@ -13846,10 +14003,21 @@ def _box_text(value: Any) -> dict[str, str] | None:
 _BOX_LIMIT_KINDS = frozenset(agent_oauth.BOX_LIMIT_KINDS)
 
 
+def _box_sign_in(item: Mapping[str, Any]) -> list[str] | None:
+    """FLEET-3. The sign-ins of a ``signed_out`` item: the closed words,
+    sorted, each once. ``None`` for any other kind, or for no word."""
+    found = item.get("sign_in")
+    if item.get("kind") != agent_oauth.BOX_LIMIT_SIGNED_OUT or not isinstance(found, list):
+        return None
+    words = sorted({w for w in found if w in agent_oauth.BOX_LIMIT_SIGN_INS})
+    return words or None
+
+
 def _box_limits(value: Any) -> list[dict[str, Any]] | None:
     """LIMIT-1b. The limits of a box with the pinned keys only, at most
     ``BOX_LIMITS_MAX``. An item whose kind is not in the closed list drops
-    out. A time out of the ISO shape reads ``None``."""
+    out. A time out of the ISO shape reads ``None``. FLEET-3 adds
+    ``sign_in`` (:func:`_box_sign_in`)."""
     if not isinstance(value, list):
         return None
     out = []
@@ -13864,6 +14032,7 @@ def _box_limits(value: Any) -> list[dict[str, Any]] | None:
             "account_masked": _box_text(item.get("account_masked")),
             "lanes": [untrusted(lane) for lane in (lanes if isinstance(lanes, list) else ())
                       if isinstance(lane, str)][:agent_oauth.BOX_LIMIT_LANES_MAX],
+            "sign_in": _box_sign_in(item),
         })
     return out[:agent_oauth.BOX_LIMITS_MAX]
 

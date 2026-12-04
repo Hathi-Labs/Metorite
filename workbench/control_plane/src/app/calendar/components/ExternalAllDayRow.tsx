@@ -7,7 +7,7 @@
  */
 import { useState } from "react";
 
-import { allDayRow, type ExternalView } from "../lib/externalEntries";
+import { allDayRow, entryLabel, type ExternalView } from "../lib/externalEntries";
 import { externalLook } from "./externalLook";
 
 export function ExternalAllDayRow({
@@ -37,6 +37,7 @@ export function ExternalAllDayRow({
           type="button"
           onClick={() => onOpen(b.entry.id)}
           title={b.entry.title}
+          aria-label={entryLabel(b.entry)}
           className={`mx-0.5 truncate rounded px-1.5 py-0.5 text-left text-[11px] leading-tight focus-visible:ring-2 focus-visible:ring-ring ${externalLook(b.entry)}`}
           style={{ gridColumn: `${b.from + 2} / ${b.to + 3}`, gridRow: b.lane + 1 }}
         >

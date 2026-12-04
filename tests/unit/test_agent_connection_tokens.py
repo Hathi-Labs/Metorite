@@ -363,7 +363,7 @@ class TestTheCatalogIsPromoted:
                 for r in c.execute(text(
                     "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "
                     "       (SELECT count(*) FROM pg_policies p "
-                    "         WHERE p.tablename = c.relname) "
+                    "         WHERE policyname <> 'r8_owner_parity' AND p.tablename = c.relname) "
                     "  FROM pg_class c "
                     " WHERE c.relname IN ('agent_connection', 'agent_token', "
                     "                     'agent_client', 'apps')"))
@@ -1049,8 +1049,9 @@ class TestTheTenantBindIsLocal:
 
     ⚠️ It asserts on the setting and NOT on an unbound read of
     ``agent_connection``. After a LOCAL ``set_config`` the setting reads back
-    as ``''`` on that connection, and the policy's ``::uuid`` cast then raises
-    (22P02) instead of returning zero rows. An empty setting is the honest
+    as ``''`` on that connection. Before migration 597 (task 4420) the policy's
+    ``::uuid`` cast then raised (22P02). Now it reads zero rows, which cannot
+    tell "no tenant left" from "no row". An empty setting is the honest
     signal: no tenant is left behind.
     """
 

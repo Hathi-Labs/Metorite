@@ -35,11 +35,10 @@ Each reader test asserts three things, so it cannot pass on an empty answer:
 * org B sees its own markers;
 * the whole answer of org B holds no marker of org A, and the reverse.
 
-The one exception is ``dynamic_agents``. The roster reads it through the
-unbound ``get_session()``, so under FORCE RLS no org sees its own row, and the
-roster falls back to the one deployment-wide ``agents.json``. That fallback
-can show the agent of one org to another (task 2956). The test for it is an
-``xfail(strict=True)`` probe. It does NOT prove isolation.
+``dynamic_agents`` (task 2956). The roster and ``GET /agent`` read it through
+``tenant_session`` with the bound tenant. A save with a tenant bound writes
+only the rows of that tenant, and never the deployment ``agents.json``. Only
+the one org of ``AGENT_REGISTRY_ORGS`` imports that file into its own rows.
 
 ``model_config`` has no row policy. Its ``WHERE organization_id = %s`` is the
 only fence of the alias overlay, so this suite is the proof for it.
@@ -51,6 +50,9 @@ Mutations this suite catches (R7). Each was run, and each turned it red:
   ``test_the_agent_alias_blob_reads_only_the_bound_org`` go red.
 * M2: ``observability.runs`` opens the unbound ``get_session()`` and not
   ``tenant_session(org)``. Org A loses its own run: ``test_runs`` goes red.
+* M3 (task 2956): ``_load_dynamic_agents`` or ``_save_dynamic_agents`` opens
+  the unbound ``get_session()``. The save falls back to the shared file, and
+  org B lists the agent of org A: the ``dynamic_agents`` tests go red.
 
 Run::
 
@@ -362,46 +364,144 @@ def test_roster(world):
                      own=["agent", "colour", "alias", "app_slug", "app_name"])
 
 
-@_DB_GATE
-@pytest.mark.xfail(
-    strict=True,
-    reason="task 2956: with no tenant bound on get_session(), the agent that "
-           "one org saves falls back to the shared agents.json and the roster "
-           "of another org reads it. Remove this mark when 2956 is fixed.",
-)
-def test_roster_reads_no_dynamic_agent_of_another_org(world):
-    """``dynamic_agents``: an agent that org A saves must not reach org B.
+def _agent_names(o: _Org, route) -> set[str]:
+    out = _call(o, route)
+    return {e["name"] for e in (out["agents"] if isinstance(out, dict) else out)}
 
-    This drives the REAL save path. ``_save_dynamic_agents`` inserts through
-    the unbound ``get_session()``. Under the app role and FORCE RLS the
-    insert fails, and the ``except`` writes the whole list to the shared
-    ``agents.json``. ``_load_dynamic_agents`` reads that file when no tenant
-    is bound. The roster of org B then lists the agent of org A.
 
-    It is a strict expected failure until task 2956 is fixed. A fix turns it
-    into an XPASS, which fails the run and tells the fixer to drop the mark.
-    The tests above pin the other sources. This one does NOT pin isolation.
-    """
-    from gateway.routes import agent as agent_routes
+def _roster(v):
     from gateway.routes.observability import roster
 
+    return roster(viewer=v)
+
+
+def _list_agents(v):
+    """``GET /agent`` as a member who may run each agent, so no entry drops."""
+    from acb_auth import UserContext
+    from acb_auth.permissions import EffectiveAccess
+    from gateway.routes.agent import list_agents
+
+    runner = UserContext(
+        email=v.email, role=v.role, organization_id=v.organization_id,
+        access=EffectiveAccess(role_granted=frozenset({"agents:run:*"}),
+                               is_active=True))
+    return list_agents(user=runner)
+
+
+@_DB_GATE
+def test_roster_reads_no_dynamic_agent_of_another_org(world, graph_as_app, tmp_path):  # noqa: F811
+    """``dynamic_agents``: an agent that org A saves must not reach org B.
+
+    This drives the REAL save path, as the app role under FORCE RLS. Before
+    task 2956 the save used the unbound ``get_session()``, failed, and wrote
+    the shared ``agents.json``. The roster of org B then listed it.
+    """
+    from gateway.routes import agent as agent_routes
+
     a, b = world
-    # Org A saves with its own tenant bound, as a request would. A fix that
-    # saves under the request tenant then still writes the agent.
+    saved = f"{a.dyn_agent}-saved"
     with _bound(a.org):
         agent_routes._save_dynamic_agents(
-            [{"name": a.dyn_agent, "description": "agent saved by org A"}])
+            [{"name": saved, "description": "agent saved by org A"}])
+    try:
+        for route in (_roster, _list_agents):
+            names_a = _agent_names(a, route)
+            names_b = _agent_names(b, route)
+            # Each org sees its own rows, so an empty answer cannot pass.
+            assert {saved, a.dyn_agent} <= names_a, route
+            assert b.dyn_agent in names_b, route
+            assert saved not in names_b and a.dyn_agent not in names_b, route
+            assert b.dyn_agent not in names_a, route
+        # The save wrote the row of org A, and nothing in the shared file.
+        assert not (tmp_path / "agents.json").exists()
+    finally:
+        with graph_as_app.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM dynamic_agents WHERE name = :n"),
+                      {"n": saved})
 
-    # Positive check: org A sees its own agent. Today it comes from the shared
-    # file. After a fix it comes from the DB row. Either way an empty answer
-    # (a broken loader that the roster swallows) cannot turn this test into a
-    # pass for the wrong reason.
-    names_a = {e["name"] for e in _call(a, lambda v: roster(viewer=v))["agents"]}
-    assert a.dyn_agent in names_a
 
-    names_b = {e["name"] for e in _call(b, lambda v: roster(viewer=v))["agents"]}
+@_DB_GATE
+def test_a_failed_save_with_a_tenant_never_writes_the_shared_file(
+        world, graph_as_app, tmp_path):  # noqa: F811
+    """A name that org B holds answers 409 to org A, says no org, and leaves
+    ``agents.json`` and the row of org B alone."""
+    from fastapi import HTTPException
+    from gateway.routes import agent as agent_routes
 
-    assert a.dyn_agent not in names_b
+    a, b = world
+    # The name of org B is taken. A retry can never work, so it is not a 503.
+    with _bound(a.org), pytest.raises(HTTPException) as err:
+        agent_routes._save_dynamic_agents(
+            [{"name": b.dyn_agent, "description": "org A takes the name of B"}])
+    assert err.value.status_code == 409
+    assert b.org not in str(err.value.detail)
+    assert not (tmp_path / "agents.json").exists()
+    assert b.dyn_agent not in _agent_names(a, _roster)
+    with graph_as_app.admin_engine.connect() as c:
+        row = c.execute(text(
+            "SELECT description, CAST(organization_id AS text) FROM dynamic_agents "
+            "WHERE name = :n"), {"n": b.dyn_agent}).one()
+    assert row == (f"{b.dyn_agent} description", b.org)
+
+
+@_DB_GATE
+def test_only_the_one_registry_org_imports_the_deployment_file(
+        world, graph_as_app, tmp_path, monkeypatch):  # noqa: F811
+    """The file feeds the rows of the one ``AGENT_REGISTRY_ORGS`` org only.
+
+    A naive bind would import the shared file into the rows of EACH org that
+    loads. Org B is not the registry org, so it must not read the file at all.
+    """
+    from acb_common import get_settings
+    from gateway.routes import agent as agent_routes
+
+    a, b = world
+    legacy = f"{a.dyn_agent}-file"
+    (tmp_path / "agents.json").write_text(
+        json.dumps([{"name": legacy, "description": "deployment file"}]),
+        encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "agent_registry_orgs", a.org, raising=False)
+    try:
+        assert legacy not in _agent_names(b, _list_agents)
+        assert legacy in _agent_names(a, _list_agents)
+        assert legacy not in _agent_names(b, _roster)
+        with graph_as_app.admin_engine.connect() as c:
+            orgs = c.execute(text(
+                "SELECT CAST(organization_id AS text) FROM dynamic_agents "
+                "WHERE name = :n"), {"n": legacy}).scalars().all()
+        assert orgs == [a.org]
+
+        # With no tenant bound (startup, a job with no org) the file still
+        # serves, so no deployment agent goes missing there.
+        assert legacy in {e["name"] for e in agent_routes._load_dynamic_agents()}
+
+        # With "*" no org owns the file, so no tenant reads it.
+        monkeypatch.setattr(get_settings(), "agent_registry_orgs", "*", raising=False)
+        with graph_as_app.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM dynamic_agents WHERE name = :n"), {"n": legacy})
+        assert legacy not in _agent_names(a, _roster)
+    finally:
+        with graph_as_app.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM dynamic_agents WHERE name = :n"), {"n": legacy})
+
+
+@_DB_GATE
+def test_a_delete_touches_only_the_rows_of_its_own_org(world, graph_as_app):  # noqa: F811
+    """``DELETE /agent/{name}`` of org A never removes the row of org B."""
+    from fastapi import HTTPException
+    from gateway.routes.agent import remove_agent
+
+    a, b = world
+    with pytest.raises(HTTPException) as err:
+        _call(a, lambda v: remove_agent(name=b.dyn_agent, user=v))
+    assert err.value.status_code == 404
+    assert _call(a, lambda v: remove_agent(name=a.dyn_agent, user=v)) == {
+        "deleted": a.dyn_agent}
+    with graph_as_app.admin_engine.connect() as c:
+        left = set(c.execute(text(
+            "SELECT name FROM dynamic_agents WHERE name IN (:a, :b)"),
+            {"a": a.dyn_agent, "b": b.dyn_agent}).scalars())
+    assert left == {b.dyn_agent}
 
 
 @_DB_GATE

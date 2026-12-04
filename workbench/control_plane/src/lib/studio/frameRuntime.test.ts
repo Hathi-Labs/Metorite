@@ -26,6 +26,9 @@ import * as AppTabs from "@/components/Tabs";
 import * as AppBlockState from "@/components/studio/StudioBlockState";
 import * as AppStat from "@/components/studio/StudioStat";
 import * as AppButton from "@/components/ui/Button";
+import * as AppCheckbox from "@/components/ui/Checkbox";
+import * as AppInput from "@/components/ui/Input";
+import * as AppToast from "@/components/ui/Toast";
 
 import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
 import { THEME } from "@/lib/theme/themes";
@@ -121,12 +124,18 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.Tabs).toBe(AppTabs.default);
     expect(blocks.Button).toBe(AppButton.default);
     expect(blocks.Icon).toBe(AppIcon.default);
-    expect(Object.keys(blocks).sort()).toEqual(["Button", "Icon", "StudioBlockState", "StudioStat", "Tabs"]);
+    expect(blocks.Input).toBe(AppInput.Input);
+    expect(blocks.Textarea).toBe(AppInput.Textarea);
+    expect(blocks.Checkbox).toBe(AppCheckbox.default);
+    expect(blocks.useToast).toBe(AppToast.useToast);
+    expect(Object.keys(blocks).sort()).toEqual([
+      "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioStat", "Tabs", "Textarea", "useToast",
+    ]);
   });
 });
 
 describe("2. the kit closure stays inside the frame", () => {
-  it("holds the four leaf blocks and the link shim, and no file of Next", async () => {
+  it("holds the blocks, the controls and the link shim, and no file of Next", async () => {
     const closure = await kitClosure(ROOT);
     for (const f of [
       KIT_BLOCKS_ENTRY,
@@ -134,6 +143,9 @@ describe("2. the kit closure stays inside the frame", () => {
       "src/components/studio/StudioBlockState.tsx",
       "src/components/Tabs.tsx",
       "src/components/ui/Button.tsx",
+      "src/components/ui/Input.tsx",
+      "src/components/ui/Checkbox.tsx",
+      "src/components/ui/Toast.tsx",
       "src/components/Icon.tsx",
       KIT_LINK_SHIM,
     ]) expect(closure).toContain(f);
@@ -210,7 +222,10 @@ describe("6. tsc emits declaration files for the entry", () => {
     expect(result.emitSkipped).toBe(false);
     const dts = [...written.entries()].find(([name]) => name.endsWith("artifactUiBlocks.d.ts"));
     expect(dts, [...written.keys()].join("\n")).toBeDefined();
-    for (const name of ["StudioStat", "StudioBlockState", "Tabs", "Button", "Icon", "StudioDataDoor"]) {
+    for (const name of [
+      "StudioStat", "StudioBlockState", "Tabs", "Button", "Icon", "StudioDataDoor",
+      "Input", "Textarea", "Checkbox", "useToast", "ToastApi",
+    ]) {
       expect(dts?.[1]).toContain(name);
     }
     expect([...written.keys()].some((n) => n.endsWith("StudioStat.d.ts"))).toBe(true);
@@ -340,6 +355,11 @@ function kitIconLiterals(files: readonly string[]): Set<string> {
       for (const q of m[1].matchAll(/"([A-Z][A-Za-z0-9]+)"/g)) out.add(q[1]);
     }
     for (const m of text.matchAll(/\bicon:\s*"([A-Z][A-Za-z0-9]+)"/g)) out.add(m[1]);
+    // `<Button icon="X">`, and a glyph table as the `ICONS` of `Toast.tsx`.
+    for (const m of text.matchAll(/\bicon="([A-Z][A-Za-z0-9]*)"/g)) out.add(m[1]);
+    for (const m of text.matchAll(/\bICONS\b[^=;]*=\s*\{([^}]*)\}/g)) {
+      for (const q of m[1].matchAll(/"([A-Z][A-Za-z0-9]*)"/g)) out.add(q[1]);
+    }
   }
   return out;
 }

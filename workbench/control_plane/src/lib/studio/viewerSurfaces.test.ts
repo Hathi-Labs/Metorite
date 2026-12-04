@@ -93,8 +93,13 @@ const OWNER_ROUTES = /^\/(draft\?|files$|versions|versions\/\$\{[^}]+\}|delete-p
  * app. A viewer reads their own private views and every shared view, with each hidden part dropped,
  * and the server refuses a viewer a share (403 `read_only`). The strip (STU-AF-10b-2) shows Share
  * only to the owner of the package.
+ * The file of a record (D13b, `routes/studio/files.py`) answers a viewer too, but only at the live
+ * version, and only a file whose row holds that version (D13c round 2). The recordPdf block (D13d)
+ * gives a viewer its "Open PDF" link to that route.
+ * The run_as consent (STU-B6c-2) answers the member that another person named, and that member is
+ * often a viewer of the app. `install/run-as/consent` carries no owner gate on purpose (STU-B6c-3).
  */
-const VIEWER_ROUTES = /^\/views(\?object=|\/\$\{[^}]+\}$|$)/;
+const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$)/;
 
 describe("each workbench caller of a package path", () => {
   it("each reader of the route reads packageAccess", () => {
@@ -113,9 +118,9 @@ describe("each workbench caller of a package path", () => {
       for (const tail of tails.filter((t) => t !== "" && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
     }
   });
-  it("only the views door sends a route that a viewer reaches", () => {
+  it("only the views door, the file link of the recordPdf block and the run_as consent send a route that a viewer reaches", () => {
     const users = [...packagePaths()].filter(([, tails]) => tails.some((t) => VIEWER_ROUTES.test(t))).map(([f]) => f);
-    expect(users).toEqual(["lib/studio/savedViewsDoor.ts"]);
+    expect(users.sort()).toEqual(["lib/studio/installConsent.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts"]);
   });
   it("only the app page mounts the app delete, behind the owner guard", () => {
     const users = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("<DeletePackageButton"))

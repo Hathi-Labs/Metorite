@@ -60,8 +60,10 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
 import os
 import re
+import time
 
 #: Repository root — this file is ``<root>/tests/unit/_tenant_ladder.py``.
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -170,7 +172,182 @@ _IS_EMPTY_SQL = (
 )
 
 
-def apply_ladder(conn) -> None:
+#: Does row level security bind the LOGIN role? A new connection logs in as
+#: ``session_user``, so that role decides, not a ``SET ROLE`` on the caller's.
+_RLS_BINDS_SQL = (
+    "SELECT NOT (rolsuper OR rolbypassrls) FROM pg_catalog.pg_roles "
+    "WHERE rolname = session_user"
+)
+
+#: A lock that the caller's own transaction holds must fail a file, not hang it.
+_PER_FILE_LOCK_TIMEOUT = "SET lock_timeout = '60s'"
+
+
+def _rls_binds_owner(conn) -> bool:
+    """Does RLS bind the LOGIN role (no superuser, no BYPASSRLS)?
+
+    It reports the role's power, not what the role can see. After
+    :func:`owner_parity` the login sees every row of a scratch database, and
+    this still returns True (AROH-1i, task 5058)."""
+    with conn.connection.dbapi_connection.cursor() as cur:
+        cur.execute(_RLS_BINDS_SQL)
+        row = cur.fetchone()
+    return bool(row and row[0])
+
+
+#: Is the LOGIN role a superuser? Only a superuser may replay the 9 lookup
+#: files after migration 550. See :func:`ledger_applies`.
+_SUPERUSER_SQL = (
+    "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user"
+)
+
+
+def ledger_applies(conn) -> bool:
+    """Does :func:`apply_ladder` follow the ledger for this login?
+
+    Yes for every login that is not a superuser, BYPASSRLS or not. The 9 lookup
+    files fail on FUNCTION OWNERSHIP, not on RLS. Migration 550 makes
+    acb_definer the owner of the 9 and grants it WITH INHERIT FALSE to the
+    owner. ``CREATE OR REPLACE`` checks ownership through ``has_privs_of_role``,
+    which needs INHERIT, so the owner may not replace them. A BYPASSRLS owner
+    is refused the same way (``deploy/gcp/db_init.sh`` lets the owner hold
+    BYPASSRLS). A superuser passes every ownership check.
+
+    A suite that proves a REPLAY can ask this and skip: for such a login a
+    second :func:`apply_ladder` runs no file.
+    """
+    with conn.connection.dbapi_connection.cursor() as cur:
+        cur.execute(_SUPERUSER_SQL)
+        row = cur.fetchone()
+    return not (row and row[0])
+
+
+# ⚠️ The rules of the ledger belong to ``scripts/apply_migrations.sh``: the
+# table and the read before its loop (about lines 104-160, ``ledger_state``
+# and ``migration_state``), and the upsert after a file succeeds (about lines
+# 311-319). This code mirrors them. When the two disagree, the runner is the
+# fact and this module is the defect.
+
+#: The runner's ledger, in the shape that ``scripts/apply_migrations.sh``
+#: creates before its loop (and ``153_schema_migrations.sql`` documents). One
+#: shape, so a database that either of them built reads as built to the other.
+_LEDGER_DDL = (
+    "CREATE TABLE IF NOT EXISTS schema_migrations ("
+    " filename text PRIMARY KEY,"
+    " checksum text NOT NULL,"
+    " applied_at timestamptz NOT NULL DEFAULT now(),"
+    " duration_ms integer)"
+)
+
+_LEDGER_READ = "SELECT filename, checksum FROM schema_migrations"
+
+#: The runner's upsert, written after a file succeeds and never before.
+_LEDGER_WRITE = (
+    "INSERT INTO schema_migrations (filename, checksum, duration_ms) "
+    "VALUES (:filename, :checksum, :duration_ms) "
+    "ON CONFLICT (filename) DO UPDATE "
+    "SET checksum = EXCLUDED.checksum, applied_at = now(), "
+    "duration_ms = EXCLUDED.duration_ms"
+)
+
+
+def _checksum(path: str) -> str:
+    """The runner's key: ``sha256sum`` of the RAW bytes of the file.
+
+    Read in binary mode, before :func:`_without_concurrently` changes the
+    text, so a file that carries ``CONCURRENTLY`` keeps the runner's checksum.
+    """
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def _read_ledger(conn) -> dict[str, str]:
+    """Make the ledger if it is absent, then give ``{basename: checksum}``."""
+    from sqlalchemy import text
+
+    conn.execute(text(_LEDGER_DDL))
+    return {name: sum_ for name, sum_ in conn.execute(text(_LEDGER_READ)).all()}
+
+
+def _record(conn, path: str, checksum: str, started: float) -> None:
+    from sqlalchemy import text
+
+    conn.execute(text(_LEDGER_WRITE), {
+        "filename": os.path.basename(path),
+        "checksum": checksum,
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    })
+
+
+def _is_recorded(recorded: dict[str, str] | None, path: str, checksum: str) -> bool:
+    return recorded is not None and recorded.get(os.path.basename(path)) == checksum
+
+
+@contextlib.contextmanager
+def _ledger_txn(engine):
+    """One transaction on a new connection for a ledger read or write.
+
+    It sets the same lock timeout as a file. A row of ``schema_migrations``
+    that the caller's open transaction holds must fail the write, not hang it.
+    """
+    with engine.begin() as led:
+        with led.connection.dbapi_connection.cursor() as cur:
+            cur.execute(_PER_FILE_LOCK_TIMEOUT)
+        yield led
+
+
+def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
+    """Run each file on a NEW connection, in its own transaction.
+
+    That is what ``scripts/apply_migrations.sh`` does: one psql session for
+    each file. A new connection reads ``app.tenant_id`` as NULL. The one
+    connection of :func:`apply_ladder` cannot: once a file binds a tenant
+    (``241_crm_tenancy.sql`` does, and then COMMITs), the setting reads ``''``
+    on that connection for good. ``RESET`` and ``set_config(NULL)`` give ``''``
+    too (measured, PG16). Under an old-form policy ``''::uuid`` raises 22P02,
+    so the template build failed at 282 on Cloud SQL (AROH-1e, task 4420).
+
+    With *ledger*, the ledger is read and written on new connections too, as
+    the runner does. A row on the caller's *conn* would hold a lock that each
+    file connection then waits for. Each row commits after its file commits.
+    Each ledger connection has the lock timeout of a file connection.
+
+    The engine is built from the URL OBJECT: ``str(url)`` hides the password
+    as ``***``. It uses no pool, and it is disposed before this returns, so the
+    template rename of ``test_h3_rls_promotion_rehearsal.py`` meets no session.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    engine = create_engine(conn.engine.url, poolclass=NullPool, future=True)
+
+    def run(path: str) -> None:
+        with engine.begin() as file_conn:
+            with file_conn.connection.dbapi_connection.cursor() as cur:
+                cur.execute(_PER_FILE_LOCK_TIMEOUT)
+            _exec_file(file_conn, path)
+
+    try:
+        if init_schema:
+            run(INIT_SCHEMA)  # init-only: the runner keeps no row for it
+        recorded = None
+        if ledger:
+            with _ledger_txn(engine) as led:
+                recorded = _read_ledger(led)
+        for path in ladder():
+            checksum = _checksum(path)
+            if _is_recorded(recorded, path, checksum):
+                continue
+            started = time.monotonic()
+            run(path)
+            if recorded is not None:
+                with _ledger_txn(engine) as led:
+                    _record(led, path, checksum, started)
+    finally:
+        engine.dispose()
+
+
+def apply_ladder(conn, *, per_file: bool | None = None) -> None:
     """Build the whole tenant schema on an open connection.
 
     Takes a connection rather than an engine so the caller decides the
@@ -185,14 +362,67 @@ def apply_ladder(conn) -> None:
     outright, leaving it to the container's entrypoint), so applying it to a
     database that already carries the schema would fail — and failing there
     would look like a migration bug rather than a fixture one.
+
+    ⚠️ **Two paths (AROH-1e, task 4420).** ``per_file=None`` decides by the
+    login role:
+
+    * **It is a superuser or BYPASSRLS** (CI, the dev stack): every file runs
+      on *conn*, inside the caller's transaction, as before. No policy binds
+      the role, so an empty ``app.tenant_id`` cannot break a file, and CI pays
+      nothing (CIV-9).
+    * **RLS binds it** (Cloud SQL, where no role has BYPASSRLS): each file runs
+      on a new connection and commits on its own, as the shell runner does.
+      See :func:`_apply_per_file`. The files then do not roll back with the
+      caller's transaction.
+
+    ``per_file=True`` forces the second path, so a test can prove it on a
+    superuser. An async driver (asyncpg, reached through ``run_sync``) always
+    keeps the first path: a new asyncpg engine cannot run a file of many
+    statements, and ``test_memory_tenant_guard.py`` needs the ladder to roll
+    back with its outer transaction. So on Cloud SQL an async caller that is
+    the FIRST to build an empty database still stops at 282 (241 leaves
+    ``''`` and 608 has not run yet). On a database that a sync caller built
+    first, it passes.
+
+    ⚠️ **The ledger (AROH-1f, task 4814).** When the login role is not a
+    superuser, both paths follow the runner's ledger, ``schema_migrations``. A file whose
+    basename and sha256 match a row is skipped. A new or changed file runs, and
+    then its row is upserted. ``01_schema.sql`` gets no row, as in the runner.
+    On the first path the rows roll back with the caller's transaction.
+
+    The reason: after migration 550, an owner that is not a superuser may not
+    replay 222, 230, 236, 263, 282, 300, 425, 466 or 540, because acb_definer
+    now owns the 9 lookups. BYPASSRLS does not help: the refusal is on
+    function ownership, not on RLS (see :func:`ledger_applies`). Production
+    never replays them, because of the ledger, and now the harness does not
+    either for such an owner. A superuser login reads and writes no ledger,
+    also with ``per_file=True``. It replays every file on each call, so CI
+    still proves that a replay of the whole ladder is idempotent.
+
+    The two gates differ on purpose. The ledger follows :func:`ledger_applies`
+    (not a superuser). The per-file path follows :func:`_rls_binds_owner` (no
+    superuser and no BYPASSRLS), because only RLS breaks the one connection.
     """
     with conn.connection.dbapi_connection.cursor() as cur:
         cur.execute(_IS_EMPTY_SQL)
         already_built = (cur.fetchone() or (0,))[0] > 0
+    ledger = ledger_applies(conn)
+    if per_file is None:
+        per_file = conn.dialect.is_async is False and _rls_binds_owner(conn)
+    if per_file:
+        _apply_per_file(conn, init_schema=not already_built, ledger=ledger)
+        return
     if not already_built:
         _exec_file(conn, INIT_SCHEMA)
+    recorded = _read_ledger(conn) if ledger else None
     for path in ladder():
+        checksum = _checksum(path)
+        if _is_recorded(recorded, path, checksum):
+            continue
+        started = time.monotonic()
         _exec_file(conn, path)
+        if recorded is not None:
+            _record(conn, path, checksum, started)
 
 
 @contextlib.asynccontextmanager
@@ -404,3 +634,142 @@ def triggers_off(conn, *tables: str):
             restore()
         raise
     restore()
+
+
+# ── Owner parity on a platform with no bypass (AROH-1i, task 5058) ───────────
+#
+# The R8 fixtures seed and read tenant rows through the LOGIN's own engine, with
+# no tenant bound. In CI the login is a superuser, so RLS does not apply to it.
+# On Cloud SQL the login (`postgres`) has no superuser and no BYPASSRLS, and no
+# grant can give it BYPASSRLS. It owns the tables, and FORCE RLS binds the
+# owner, so each unbound seed is refused and each unbound read sees no row.
+#
+# `owner_parity` gives that login the view of a superuser, in an R8 SCRATCH
+# database only: one permissive policy per RLS table, TO the login and to no
+# other role. Policies OR together, so the login sees and writes every row.
+# FORCE stays on and every product policy stays as it is, so a suite app role
+# (acb_app_*) is still bound. For a superuser or BYPASSRLS login it makes
+# nothing, so CI tests the same catalog as before. Decision: Vijay,
+# answer f85b6b99 on task 5058 (plan v2). Fence: tests/unit/test_r8_owner_parity.py.
+
+#: The one harness-only policy name. A test that reads the exact policy set of a
+#: table filters it out with :func:`product_policies`.
+HARNESS_POLICY = "r8_owner_parity"
+
+#: The comment that marks an R8 scratch database. Only the harness writes it,
+#: with :func:`mark_scratch`, on a database that it created.
+SCRATCH_COMMENT = "r8-scratch"
+
+
+class NotScratch(RuntimeError):
+    """owner_parity refused a database that is not an R8 scratch database."""
+
+
+def ladder_base() -> str:
+    """The database name of the R8 ladder DSN: the base of every scratch name.
+
+    It reads the DSN as ``test_h3_rls_promotion_rehearsal`` does: the snapshot
+    taken at launch first, then ``TENANT_LADDER_DATABASE_URL``."""
+    from sqlalchemy.engine import make_url
+
+    snap = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
+    url = (snap if snap is not None else os.environ.get("TENANT_LADDER_DATABASE_URL", "")).strip()
+    return (make_url(url).database or "") if url else ""
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def mark_scratch(conn, database: str) -> None:
+    """Mark ``database`` as an R8 scratch database. Call it right after the
+    CREATE DATABASE of a scratch copy. CREATE DATABASE ... TEMPLATE does not
+    copy a database comment, so each copy needs its own mark."""
+    from sqlalchemy import text
+
+    conn.execute(text(
+        f"COMMENT ON DATABASE {_quote_ident(database)} IS '{SCRATCH_COMMENT}'"))
+
+
+def _guard_scratch(conn, base: str) -> None:
+    from sqlalchemy import text
+
+    db, comment = conn.execute(text(
+        "SELECT d.datname, shobj_description(d.oid, 'pg_database') "
+        "FROM pg_catalog.pg_database d WHERE d.datname = current_database()")).one()
+    why = None
+    if not base:
+        why = "the R8 ladder DSN is unset, so no scratch base is known"
+    elif db == base:
+        why = f"it is the ladder base database {base!r} itself"
+    elif not db.startswith(base + "_"):
+        why = f"its name does not start with {base + '_'!r}"
+    elif comment != SCRATCH_COMMENT:
+        why = f"it has no {SCRATCH_COMMENT!r} comment (mark_scratch)"
+    if why:
+        raise NotScratch(f"owner_parity refuses database {db!r}: {why}.")
+
+
+def owner_parity(conn, *, drop: bool = False, base: str | None = None) -> int:
+    """Give the LOGIN of ``conn`` the RLS view of a superuser, in an R8 scratch
+    database, when RLS binds that login. ``drop=True`` takes it away again.
+
+    Returns the number of policies made (or dropped). It returns 0 and makes
+    nothing for a superuser or BYPASSRLS login. For a bound login it first
+    refuses, with :class:`NotScratch`, a database that is the ladder base, that
+    is not named ``<base>_...``, or that has no :data:`SCRATCH_COMMENT`.
+
+    ``drop=True`` is for a suite that tests an owner path that production runs
+    as the owner (the tenant-bound SECURITY DEFINER functions), so that its
+    owner stays bound as on Cloud SQL. Slice 2b of task 5058 adds those calls.
+    """
+    from sqlalchemy import text
+
+    if not _rls_binds_owner(conn):
+        return 0
+    _guard_scratch(conn, ladder_base() if base is None else base)
+    if drop:
+        rels = conn.execute(text(
+            "SELECT CAST(p.polrelid AS regclass)::text FROM pg_catalog.pg_policy p "
+            "WHERE p.polname = :n ORDER BY 1"), {"n": HARNESS_POLICY}).scalars().all()
+        for rel in rels:
+            conn.execute(text(f"DROP POLICY {HARNESS_POLICY} ON {rel}"))
+        return len(rels)
+    login = conn.execute(text("SELECT session_user")).scalar_one()
+    rows = conn.execute(text(
+        "SELECT CAST(c.oid AS regclass)::text, "
+        "       pg_catalog.pg_get_userbyid(c.relowner) = session_user "
+        "  FROM pg_catalog.pg_class c "
+        "  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        " WHERE c.relrowsecurity AND c.relkind IN ('r', 'p') "
+        "   AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' "
+        " ORDER BY 1")).all()
+    made, not_owned = 0, []
+    for rel, owned in rows:
+        if not owned:
+            not_owned.append(rel)
+            continue
+        conn.execute(text(f"DROP POLICY IF EXISTS {HARNESS_POLICY} ON {rel}"))
+        conn.execute(text(
+            f"CREATE POLICY {HARNESS_POLICY} ON {rel} AS PERMISSIVE FOR ALL "
+            f"TO {_quote_ident(login)} USING (true) WITH CHECK (true)"))
+        made += 1
+    if not_owned:
+        import warnings
+
+        warnings.warn(
+            f"owner_parity: {login} does not own {len(not_owned)} RLS table(s), so "
+            f"they keep the bound view: {', '.join(not_owned[:10])}", stacklevel=2)
+    return made
+
+
+def product_policies(conn, table: str) -> list[str]:
+    """The names of the product policies on ``table``: every policy but
+    :data:`HARNESS_POLICY`. A test that asserts the exact policy set of a table
+    reads it through here, so owner parity on Cloud SQL does not change it."""
+    from sqlalchemy import text
+
+    return list(conn.execute(text(
+        "SELECT policyname FROM pg_catalog.pg_policies "
+        "WHERE tablename = :t AND policyname <> :h ORDER BY 1"),
+        {"t": table, "h": HARNESS_POLICY}).scalars().all())

@@ -29,6 +29,12 @@ interface Props {
    * Not given: the caption, as always.
    */
   caption?: boolean;
+  /**
+   * The words in place of the number, for a share that the 0 to 100 bar cannot
+   * show, for example "130%" past a target (task 4149). Screen readers hear it
+   * too. Not given: the clamped number.
+   */
+  valueText?: string;
 }
 
 const FILL = {
@@ -44,6 +50,7 @@ export default function ProgressBar({
   tone,
   size,
   caption = true,
+  valueText,
 }: Props) {
   const value =
     percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
@@ -54,6 +61,7 @@ export default function ProgressBar({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={value ?? undefined}
+      aria-valuetext={valueText}
       className={`${size === "sm" ? "h-1" : "h-2"} w-full overflow-hidden rounded-full bg-muted`}
     >
       <div
@@ -66,9 +74,9 @@ export default function ProgressBar({
   return (
     <div className="flex flex-col gap-1">
       {bar}
-      <div className="flex justify-between text-[11px] text-muted-foreground">
-        <span>{detail}</span>
-        <span>{value === null ? "Not reported" : `${value}%`}</span>
+      <div className="flex justify-between gap-2 text-[11px] text-muted-foreground">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{detail}</span>
+        <span>{valueText ?? (value === null ? "Not reported" : `${value}%`)}</span>
       </div>
     </div>
   );

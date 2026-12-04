@@ -28,6 +28,9 @@ dependencies = [
     # uv.lock, so this adds an edge and no new package. The floor is 2.10.1
     # because operator_google passes a list of issuers.
     "pyjwt[crypto]>=2.10.1",
+    # Task 4949: the schema budget (task 4367) lives in its own package, so
+    # acb_llm installs the same bound with no import of this service.
+    "acb-schema-budget",
 ]
 
 [build-system]

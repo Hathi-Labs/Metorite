@@ -49,7 +49,6 @@ import {
   guardClose,
   mergeOptions,
   readFieldOptions,
-  revertedOrder,
   sectionFieldCount,
   stepField,
   stepSection,
@@ -309,7 +308,7 @@ describe("reorder by drag (done-when 3)", () => {
     expect(html.match(/draggable="true"/g)?.length).toBe(7);
     const source = SOURCE_OF("./FieldStudio.tsx");
     expect(source).toContain("onDragStart");
-    expect(source).toContain("putFieldLayout(moved, layoutBody(next))");
+    expect(source).toContain("put: (body) => putFieldLayout(entity, body)");
   });
 });
 
@@ -777,12 +776,6 @@ describe("P1: a required field that no member can fill", () => {
 });
 
 describe("P2: a failed drop after a tab switch keeps the new tab", () => {
-  it("reverts only while the admin is on the entity of the drop", () => {
-    expect(revertedOrder("deals", "leads", LAYOUT)).toBeUndefined();
-    expect(revertedOrder("deals", "deals", LAYOUT)).toEqual(studioLayout(LAYOUT));
-    expect(revertedOrder("deals", "deals", null)).toBeNull();
-  });
-
   it("the tabs are off while a write runs", () => {
     const html = renderToStaticMarkup(
       createElement(FieldStudioView, {
@@ -800,7 +793,6 @@ describe("P2: a failed drop after a tab switch keeps the new tab", () => {
     expect(view()).not.toMatch(/<fieldset disabled/);
     const source = SOURCE_OF("./FieldStudio.tsx");
     expect(source).toMatch(/onEntity: \(next\) => \{\s+if \(busy\) return;/);
-    expect(source).toContain("revertedOrder(moved, live.current.entity, live.current.served)");
   });
 });
 

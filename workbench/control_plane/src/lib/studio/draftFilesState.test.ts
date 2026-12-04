@@ -9,9 +9,9 @@
 import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
-import { FILES_CHANGED, type LoadedFiles } from "./draftFiles";
+import { FILES_CHANGED, MODULE_READ_ONLY_LINE, type LoadedFiles } from "./draftFiles";
 import {
-  FILES_START, addStep, clearStep, deleteStep, editLocked, isDirty, loadFailedStep, loadedStep, readOnlyNotice, renameStep,
+  FILES_START, addStep, clearStep, deleteStep, editLocked, isDirty, loadFailedStep, loadedStep, moduleNotice, readOnlyNotice, renameStep,
   revertStep, savedStep, savingStep, selectStep, shownFiles, typeStep, type FilesState,
 } from "./draftFilesState";
 
@@ -154,5 +154,39 @@ describe("no secret in the state", () => {
   it("holds only paths, texts, a hash, a gate code and a notice", () => {
     expect(Object.keys(FILES_START).sort()).toEqual(["edit", "load", "loaded", "notice", "rev", "saving", "selected"]);
     expect(Object.keys(ready().loaded!).sort()).toEqual(["files", "refusal", "sha", "writable"]);
+  });
+});
+
+describe("a module is read only (CE-3a)", () => {
+  const MOD = { "modules/count/main.py": "print(1)\n" };
+  const withModule = () => loadedStep(FILES_START, L({ files: { "a.ts": "A", ...MOD } }));
+  it("an open module file shows one sentence, and its text, delete and rename are refused", () => {
+    const s = selectStep(withModule(), "modules/count/main.py");
+    expect(moduleNotice(s)).toBe(MODULE_READ_ONLY_LINE);
+    expect(moduleNotice(selectStep(s, "a.ts"))).toBeNull();
+    for (const next of [typeStep(s, "modules/count/main.py", "x"), deleteStep(s, "modules/count/main.py"),
+      renameStep(s, "modules/count/main.py", "b.ts"), addStep(s, "modules/new/main.py")]) {
+      expect(next.edit).toBeNull();
+      expect(next.notice).toEqual({ tone: "error", text: MODULE_READ_ONLY_LINE });
+    }
+  });
+  it("a 409 module_read_only keeps the edit and shows the server sentence", () => {
+    const s = savingStep(typeStep(selectStep(withModule(), "a.ts"), "a.ts", "AA"));
+    const next = savedStep(s, { kind: "module_read_only", message: "Keep each module." }, null);
+    expect(next.edit).toEqual({ "a.ts": "AA", ...MOD });
+    expect(next.saving).toBe(false);
+    expect(next.notice).toEqual({ tone: "error", text: "Keep each module." });
+    expect(isDirty(next)).toBe(true);
+  });
+  it("clear all keeps the module files", () => {
+    const s = clearStep(withModule());
+    expect(s.edit).toEqual(MOD);
+  });
+  it("a clear that the gate refuses deletes nothing on screen", () => {
+    const s = savingStep(clearStep(withModule()));
+    const next = savedStep(s, { kind: "refused", code: "code_off", message: STUDIO_CODE_ERRORS.code_off }, null);
+    expect(next.edit).toBeNull();
+    expect(shownFiles(next)).toEqual({ "a.ts": "A", ...MOD });
+    expect(isDirty(next)).toBe(false);
   });
 });

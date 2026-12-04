@@ -20,6 +20,13 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ANSWER_ADDRESSEE_ORGS` lets only the addressee answer an agent question
+that names a person in `for` (`agent_coordination.md` §5.13.8, SW-121). `*`
+lists every org, and the default is empty. It acts only where
+`AGENT_QUESTIONS_ORGS` also names the org. Its one reader is
+`gateway.routes.projects.filters.answer_addressee_only`. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
 the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
 lists every org, and the default is empty. Empty means the edge does not list
@@ -153,11 +160,31 @@ reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
 until the owner approves the walk of S6 (D218).
 
+`APP_HOME_ORGS` lets the sidebar of each listed org open an app with a Home
+on that Home (`navigation_shell.md` §4.6, D253, AH-1). `*` lists every org,
+and the default is empty. Empty opens each app on its old first page. The
+flag opens no data and no route. Its one reader is
+`gateway.app_home_flag.app_home_allowed`, and each shell read asks it.
+`GET /auth/me/shell` serves the answer as `app_home`, so a reload applies at
+the next shell read. The flip is owner-only until the owner approves the
+captures (D145, `work_plan.md` §6.0 D4).
+
 `APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
 Release and Resume an agent run on that project (`agent_coordination.md`
 §3.10.2, SW-48). Its one reader is
 `gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`ASSISTANT_PROFILE_CHAT_DELETES_ORGS` lets the chat tool `profile_delete`
+delete parts of the assistant profile (`chat_parity.md` §6.2, PAR-14). It
+forgets the whole profile, resets the interview or one area, or deletes the
+chat summaries. Each delete shows ONE card that names the count, and only its
+yes sends the route.
+
+`*` lists every org, and the default is empty. Empty keeps each chat call of
+the five routes a 422, as before PAR-14. Its one reader is
+`acb_common.assistant_profile.chat_deletes_for`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
 
 `ASSISTANT_PROFILE_CONCERNS_ORGS` lets the offer card of the chat keep a
 concern (`personalization.md` §20.1, PZ-54). A concern is what the member
@@ -172,10 +199,21 @@ flip stays OWNER-GATE (`enforcement-flip`).
 
 `CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
 (`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
-mailed invite shows, and one event with one iCalendar UID shows once. `*` lists
+mailed invite shows, and one event with one iCalendar UID shows once. The
+Gmail and Outlook sync read the invite of each mail that they store while the
+flag is on.
+That includes the mails of a first import and of "Load older" (CE-16b, CE-16c). `*` lists
 every org, and the default is empty. Empty shows no mailed invite and runs no
 match. Its one reader is `gateway.calendar_sync.flags.invites_allowed`. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`CALENDAR_RSVP_ORGS` lets a member Accept, Maybe or Decline a synced Outlook
+meeting from Metorite (`calendar_events_reminders.md` §8.4 rule 7, CE-19).
+Microsoft then sends the reply to the organizer, a real person. The org also
+needs `CALENDAR_SYNC_READ`. `*` lists every org, and the default is empty. Empty
+shows no answer button, and the route answers 404. Its one reader is
+`gateway.calendar_sync.flags.rsvp_allowed`. A reload applies a change. The flip
+is OWNER-GATE (`enforcement-flip`).
 
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
@@ -584,6 +622,17 @@ list filters and the read of the saved views ask it on each call. A reload
 applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_FORMS_ORGS` turns on the web forms of a Native CRM (`crm_conversational.md`
+CRM-M10, CRM-FORMS S2). For each listed org, the `/crm/forms` routes list, save,
+publish, pause, close and delete forms. `*` lists every org, and the default is
+empty. Empty answers 404 on each route before any other check, and `GET /crm/mode`
+leaves out `forms`. A form takes posts only while `PUBLIC_DOOR_ORGS` holds the org
+too.
+
+Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it on
+each call. A reload applies a change. The flip is the owner's act (CRM-M10
+"Gate").
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -958,6 +1007,14 @@ source ask it on each call, so a reload applies at the next 15-minute bucket.
 It needs `JOB_QUEUE` on, and the deployment key needs `serve`. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`PUBLIC_DOOR_ORGS` opens the one public door of an org (`crm_conversational.md`
+CRM-M10, `ai_studio_rows/O1.md`, STU-O1): `GET /f/{token}` and
+`POST /f/{token}/submit`. `*` lists every org, and the default is empty. The
+door reads the list after the token resolves. An org off the list gets the same
+flat 404 as a forged token. Its one reader is `gateway.public_door.door_allowed`,
+and it reads the settings on each request, so a reload applies a change. The
+flip is owner-only, because it opens a surface with no sign-in to the internet.
+
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
 list and `API_CONNECTIONS_ORGS` hold the org. `*` lists every org, and the
@@ -1077,6 +1134,19 @@ the run base does not hold.
 A row runs nothing itself. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_APPROVAL_ORGS` opens the approval of a version of modules
+(`ai_studio_rows/CE-4.md`, CE-4a). For each listed org, the owner may ask for
+the approval of a version whose files are all module files. Another holder of
+`studio:publish` approves it with the `files_sha256` of the review read. A
+missing or wrong hash is 409, and nothing changes. A version with a screen
+file keeps 409 `SCREEN_REVIEW_WAITS`, and no module runs after the approval.
+
+`*` lists every org, and the default is empty. Empty means each version of
+modules keeps the 409 of today. Its one reader is
+`gateway.routes.studio.flags.code_approval_allowed`, and each request asks it.
+The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the
 install `needs_setup`, and the action door refuses each action with 409
@@ -1145,6 +1215,19 @@ and each request asks it. The registry of modules ships empty, so the flag opens
 nothing until a module registers. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
+catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
+`GET /studio/actions?modules=true` lists one `module:<package>.<name>` row for
+each module of an approved version that reaches the member. The row is
+`runnable: false`, and nothing runs it. The default answer never holds such a
+row.
+
+`*` lists every org, and the default is empty. Empty means the opt-in
+answer is empty. Its one reader is
+`gateway.routes.studio.flags.module_actions_allowed`, and each request asks it.
+The route also needs `STUDIO_ORGS`. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_NUM_F8_ORGS` adds the float8 test to a number filter of the Studio
 object query (`ai_studio.md` §14 C2c). For each listed org, the query tests
 `studio_record_hot.v_num_f8` beside the exact `v_num` test, so the app role
@@ -1152,6 +1235,31 @@ can use the index. `*` lists every org, and the default is empty. Its one
 reader is `acb_common.studio_flags.num_f8_allowed`, and each query asks
 it. The query honours it for an org only after the backfill of migration 433 ends (`_warm_f8`), so the records are right at every step. Runbook: after a restore or any trigger work (`DISABLE TRIGGER`, `session_replication_role = replica`, `pg_restore --disable-triggers`), restart the gateway before you trust the flag, because a ready answer is cached for up to 600 seconds.
 A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_PRESS_ORGS` opens the view check and the form event of the Studio
+action door (`ai_studio_rows/E3.md` E3-2a). For each listed org, the door checks
+a form submit with a `v2` direct proof against its view. A submit that commits
+emits `studio.form.submitted`. `*` lists every org, and the default is empty.
+Empty means the door ignores the view id, and the call stays a direct call as
+before.
+
+The one reader of `STUDIO_PRESS_ORGS` is
+`gateway.routes.studio.flags.press_allowed`, and each request asks it. The door
+also needs `STUDIO_ORGS`, and a workflow run also needs
+`WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_RUN_AS_CONSENT_ORGS` opens the consent of a named member
+(`ai_studio_rows/B6c-3.md`, STU-B6c-3b). For each listed org, a member reads
+`GET /studio/run-as/consent`. The Studio needs source gives that member a row
+for each install that another person named them to run as. `*` lists every
+org, and the default is empty. Empty means the route answers 404, and the
+source gives no run-as row.
+
+Its one reader is `gateway.routes.studio.flags.run_as_consent_allowed`, and
+each request asks it. It also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`, and
+the screen needs `NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
@@ -1195,6 +1303,15 @@ The route also needs `STUDIO_ORGS`, and it refuses each run until the owner
 sets `STUDIO_SKILL_TESTS_CAP_CREDITS`. That cap has no default, and it needs a
 restart, because it is no `*_ORGS` key. A reload applies a change to this
 flag. Any value other than empty is OWNER-ONLY, because it spends credits.
+
+`STUDIO_TIMER_BELL_ORGS` opens the needs source `studio_timers`
+(`ai_studio_rows/E9c.md`, E9c-1). For each listed org, the shell bell names a
+Studio record whose timer ends soon to the member in the person field of the
+timer. `*` lists every org, and the default is empty. Empty means the source
+reads `absent` and sends no SQL. Its one reader is
+`gateway.routes.studio.flags.timer_bell_allowed`, and it also needs
+`STUDIO_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`), after the owner preview.
 
 `TASK_VECTORS_ORGS` turns on the task vectors of each listed org
 (`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task

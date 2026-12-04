@@ -80,6 +80,10 @@ BASE: dict[str, int] = {
     # KIND_ORDER, where it sits before `overdue`.
     "provider_alert": 66,
     "overdue": 63,
+    # STU-E9c-1: a Studio record whose timer ends soon. It sits between
+    # `overdue` and `approval`, as in KIND_ORDER. It gives no feed signal, so
+    # no card holds it today.
+    "timer_soon": 61,
     "approval": 59,
     # WS-STU I8b-1b: a member asks an admin to connect a provider. It sits
     # between `approval` and `due_today`, as in KIND_ORDER. It gives no feed
@@ -274,11 +278,12 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     if kind in ("overdue", "due_today", "approval", "needs_reply", "no_plan_yet",
                 "waiting_quiet", "source_sync_failed", "absent_on_due", "no_answer",
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
-                "provider_alert", "connection_ask", "idle_work"):
+                "provider_alert", "connection_ask", "idle_work", "timer_soon"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
         # WS-STU I8b-1b: a connection ask waits on an admin of the org.
         # IDLE-6d: the idle work of the machines waits on a person.
+        # STU-E9c-1: a timer that ends soon waits on the member it names.
         return "needs_you"
     if kind == "unblocked":
         return "ready"

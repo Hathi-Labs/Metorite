@@ -219,13 +219,18 @@ def test_r3_known_agent_names_with_a_tenant_bound(w, monkeypatch) -> None:
             c.execute(text(
                 "INSERT INTO dynamic_agents (name, description, organization_id) "
                 "VALUES (:n, 'wfc5', CAST(:o AS uuid))"), {"n": name, "o": org})
+    from acb_common.db import bind_tenant, release_tenant
+
     eng = _bind_graph_sessions(monkeypatch, w, w.org_a)
+    # Task 2956: the registry reads the table with the bound tenant of the
+    # request or run. With none bound it reads only the agents.json path.
+    token = bind_tenant(w.org_a)
     try:
-        assert routes_agent._tenant_is_bound(), "the read took the agents.json path"
         dynamic = {a["name"] for a in routes_agent._load_dynamic_agents()}
         assert {ORG_AGENT_A, RETIRED} <= dynamic and ORG_AGENT_B not in dynamic, dynamic
         known = catalog.known_agent_names()
     finally:
+        release_tenant(token)
         eng.dispose()
     assert ORG_AGENT_A in known and catalog.ASK_MIRA_AGENT in known
     assert RETIRED not in known, "a dynamic row named like a retired assistant came back"

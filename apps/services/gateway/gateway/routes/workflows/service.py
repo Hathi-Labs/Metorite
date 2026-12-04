@@ -431,10 +431,11 @@ async def _workflow_organization(db: Any, workflow_id: str) -> str:
 
     ⚠️ **This is the old path (H-328).** A run that carries an organization
     never comes here. Under FORCE RLS an unbound session cannot read this join.
-    A fresh connection reads zero rows, so this function raises. A used
-    connection holds an empty ``app.tenant_id``, so the policy cast raises
-    ``DBAPIError`` (``invalid input syntax for type uuid: ""``). Either way,
-    that run fails its sweep or notify node. H4 slice 6c deletes this function
+    It reads zero rows, so this function raises. Before migration 597 (task
+    4420) a used connection, which holds an empty ``app.tenant_id``, raised
+    ``DBAPIError`` in the policy cast (``invalid input syntax for type uuid:
+    ""``). Now the policy reads that as no tenant too. Either way, that run
+    fails its sweep or notify node. H4 slice 6c deletes this function
     with its last caller.
 
     The owner goes through ``app_user``, as
@@ -686,6 +687,9 @@ def _studio_writer(
             )
         finally:
             release_tenant(token)
+        if result.get("code") == park.RECORD_GONE:
+            # WFC-4a-2b-2: the record went after the park. Plain words.
+            raise NodeExecutionError(_RECORD_GONE_ERROR)
         if not result.get("ok"):
             raise NodeExecutionError(
                 f"the Studio write did not run ({result.get('code') or result.get('outcome')})"
@@ -801,9 +805,10 @@ async def _run_session(organization_id: str | None) -> Any:
     The one exception is the read at the approval door (:func:`resume_run`).
 
     A run with no organization keeps the unbound ``_get_db()`` (the H4 note at
-    the top of this module). Under FORCE RLS that read finds no row on a fresh
-    connection, and raises ``DBAPIError`` on a used one (``invalid input syntax
-    for type uuid: ""``). That write fails on both. Since H-328 part (c), each
+    the top of this module). Under FORCE RLS that read finds no row, on a fresh
+    connection and, since migration 597 (task 4420), on a used one too. Before
+    597 a used one raised ``DBAPIError`` (``invalid input syntax for type uuid:
+    ""``). That write fails on both. Since H-328 part (c), each
     door passes an org, so no door reaches this path.
     """
     if organization_id:
@@ -1652,11 +1657,42 @@ _WRITE_UNRESOLVED_ERROR = (
     "The approval step clears a Studio write that its owner cannot run: the app, "
     "the action or the owner's access is missing. Nothing was written."
 )
+#: WFC-4a-2b-2. The error of a run whose update names a record that is gone,
+#: at the park or at the write.
+_RECORD_GONE_ERROR = (
+    "The record that this step changes is gone. Nothing was written (record_gone)."
+)
+#: WFC-4a-2b-2 fix round. The errors of a run whose node the plan refuses.
+#: The keys are ``invoke.WORKFLOW_NO_DELETE`` and ``invoke.WORKFLOW_VERB_MISMATCH``.
+_DELETE_REFUSED_ERROR = (
+    "This step deletes a record, and a workflow cannot delete. Nothing was written "
+    "(workflow_delete_refused)."
+)
+_VERB_MISMATCH_ERROR = (
+    "This step's action and its record do not match. Nothing was written "
+    "(write_verb_mismatch)."
+)
 
 
-async def _fail_unresolved_write(run_id: str, organization_id: str) -> None:
+def _gate_fail_words(reason: str) -> str | None:
+    """The error of a park refusal that fails the run with no card, or None
+    for a refusal that takes the broker door (fix round 2, WFC-4a-2b-2)."""
+    from gateway.routes.studio.invoke import WORKFLOW_NO_DELETE, WORKFLOW_VERB_MISMATCH
+
+    return {
+        park.WRITE_UNRESOLVED: _WRITE_UNRESOLVED_ERROR,
+        park.RECORD_GONE: _RECORD_GONE_ERROR,
+        WORKFLOW_NO_DELETE: _DELETE_REFUSED_ERROR,
+        WORKFLOW_VERB_MISMATCH: _VERB_MISMATCH_ERROR,
+    }.get(reason)
+
+
+async def _fail_unresolved_write(
+    run_id: str, organization_id: str, error: str = _WRITE_UNRESOLVED_ERROR,
+) -> None:
     """End a paused run as ``failed`` before any pause row or card exists
-    (fix round 2). The guard on ``paused`` changes no other state."""
+    (fix round 2). The guard on ``paused`` changes no other state. *error*
+    comes from :func:`_gate_fail_words`."""
     try:
         async with _run_session(organization_id) as db:
             await db.execute(
@@ -1664,7 +1700,7 @@ async def _fail_unresolved_write(run_id: str, organization_id: str) -> None:
                     "UPDATE workflow_runs SET status = 'failed', error = :error, "
                     "finished_at = now() WHERE id = :id AND status = 'paused'"
                 ),
-                {"id": run_id, "error": _WRITE_UNRESOLVED_ERROR},
+                {"id": run_id, "error": error},
             )
     except Exception as exc:  # pragma: no cover - best effort persistence
         _log.warning("workflows.unresolved_fail_failed", run_id=run_id, error=str(exc)[:160])
@@ -1794,11 +1830,14 @@ async def _park_with_decision(
             run_id=run_id,
             reason=str(getattr(exc, "reason", "") or type(exc).__name__)[:80],
         )
-        if getattr(exc, "reason", "") == park.WRITE_UNRESOLVED:
+        words = _gate_fail_words(str(getattr(exc, "reason", "") or ""))
+        if words is not None:
             # STU-B2c-2d fix round 2: the gate clears a Studio write that the
             # owner cannot run. A broker card could only end in a failed
-            # write, so the run fails here and files no card.
-            await _fail_unresolved_write(run_id, organization_id)
+            # write, so the run fails here and files no card. WFC-4a-2b-2: a
+            # gone record, a delete and a verb mismatch take the same branch,
+            # each with its own words.
+            await _fail_unresolved_write(run_id, organization_id, words)
             return True
         return False
     _log.info("workflows.parked", run_id=run_id, decision_id=parked["decision_id"])

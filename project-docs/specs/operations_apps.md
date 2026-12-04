@@ -269,6 +269,12 @@ The Foundation has three views. "Stock by location" is a table of `stock_balance
 
 The OPM-1e audit (2026-12-01) found three gaps in the shared Studio view blocks. A form submits only to `object:<x>.create` (`viewBlocks.ts`), not to a `logic:` action. A form has no lines group and no field that shows by a condition. A table has no row button. These are capabilities of every app, so WS-STU owns them (D207.8). OPM-1e-2 waits for them.
 
+WS-STU built the form part on 2026-12-02 (task 4848, `ai_studio.md` row D32). A form that submits to a logic action takes `inputs`, a `lines` group and a `when` on an input. It sends a client `key`.
+
+WS-STU built the row button on 2026-12-03 (task 4849, `ai_studio.md` row D33). A table view takes `row_actions`. Each one runs a declared action, with each arg bound to a field of the row as `row.<field>`. An action that can write asks first.
+
+For the ledger, the arg `reverses` takes `row.posting_id`, and `fixed` sends `kind: "reversal"`. The Reverse button needs both, because `ops_post_stock` takes a reversal only with that kind. OPM-1e-2 (task 4729) adds the Reverse button to `operations.json`.
+
 ### 5.8 Opening stock
 
 The pilot loads its items and its opening stock from a CSV file. Until C11 (the Studio CSV import) lands, OPM-1d adds a loader with a dry run. The loader writes products, facets and one `opening` posting for each location, through the same module.

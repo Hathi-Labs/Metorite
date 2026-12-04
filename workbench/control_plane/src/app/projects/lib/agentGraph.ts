@@ -393,6 +393,12 @@ export const COLUMN_GAP = 32;
 /** How far below the top of what it holds a node may sit, so the first view holds it. */
 const ROOT_LOWEST = 140;
 const GAP = 10;
+/** AMR-24: the width of one lane of a dispatch line, the lanes that the gap holds at most, and the room for the turns and the heads. */
+const LANE_PX = 8;
+/** The gap stops at GAP_WIDEN_MAX, so past about 30 lines the lane pitch shrinks to the router's 3px floor. Checked to 40 lines from one card. */
+const GAP_LANES_MAX = 30;
+const GAP_SPARE = 52;
+const GAP_WIDEN_MAX = 300;
 const PERSON_GAP = 24;
 /** AMR-8: the room of the head of a frame (its chip and its count), and the padding inside it. */
 export const TEAM_HEAD = 28;
@@ -785,7 +791,7 @@ function treeOptions(options: PlanOptions & { whole?: WholeInput | null }) {
  * no card, and it stands for them, so a dispatch line still has an end. A
  * find dims each node off the path to a match, and removes none.
  */
-function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, inScope: readonly LensSession[]): Graph {
+function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, inScope: readonly LensSession[], wide = false): Graph {
   const u = options.unit;
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
@@ -810,7 +816,27 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   const lineOf = (from: string, to: string): LineKind | undefined => model.lineKinds?.get(lineKey(from, to));
   const tree: WholeTree = wholeTree(model, treeOptions(options));
   // AMR-20: with no machine level, each card column stands one level left.
-  const X = treeColumns(tree.byMachine);
+  // AMR-24: the gap between the orchestrators and the agents holds the lanes of the dispatch lines.
+  // It grows with their number, so each line gets a lane of LANE_PX, up to GAP_LANES_MAX lines.
+  // Past 30 lines the lane pitch shrinks to the router floor of 3px, and buses bundle.
+  // `dispatches` counts every dispatch line of the whole map, not the lines of one corridor.
+  // So a map with many orchestrators widens the gap more than one corridor needs.
+  // Example: bigFleet(120) gets a gap 198px wider, and the canvas grows from 1254 to 1452px.
+  // Every column right of the gap moves by the same step, so the other gaps stay.
+  const base = treeColumns(tree.byMachine);
+  const dispatches = tree.sessions.reduce((sum, s) => sum + s.dispatchers.length, 0);
+  const need = Math.min(dispatches, GAP_LANES_MAX) * LANE_PX + GAP_SPARE;
+  const widen = Math.min(GAP_WIDEN_MAX, Math.max(0, need - (base.session - base.orch - GRAPH_W.orch)));
+  // With no machine level, a row or a ring starts in the orchestrator column, so the gap left of it holds lanes too.
+  // The gap left of it grows only on the second try (`wide`): a map whose lines already keep apart needs no room there.
+  const early = tree.byMachine || !wide ? 0 : Math.min(GAP_WIDEN_MAX, Math.max(0, need - (base.orch - base.person - GRAPH_W.person)));
+  const X: TreeColumns = {
+    ...base,
+    orch: base.orch + early,
+    session: base.session + early + widen,
+    sub: base.sub + early + widen,
+    rail: base.rail + early + widen,
+  };
   const path: FindPath | null = findPath(tree, options.find, options.nameOf);
   const folded = (id: string) => foldedOnMap(input.folds, path, id);
   /** A node that a find dims: off the path, and no match. */
@@ -1276,6 +1302,17 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
   const byId = new Map(nodes.map((n) => [n.id, n]));
   for (const edge of edges) edge.side = byId.get(edge.to)!.x <= byId.get(edge.from)!.x;
   routeCards(graph, u);
+  // Cost: the second try and `runsNear` make layout 2x to 3.5x slower than the parent on very large open maps.
+  // bigFleet(500,2): 356 to 1247 ms with the machine level off, 1540 to 3155 ms with it on. 250 agents: 111 to 473 ms.
+  // 60 to 120 agents stay under 240 ms. The layout runs in a useMemo keyed on the options, including `find`.
+  // AMR-24: lines of a row or a ring that loop left take the gap left of the orchestrator. When two of them still share a lane, the map tries again with that gap wide.
+  if (!wide && !tree.byMachine) {
+    const faults = laneFaults(graph, u);
+    if (faults > 0) {
+      const again = placeWhole(model, options, input, inScope, true);
+      if (laneFaults(again, u) < faults) return again;
+    }
+  }
   placeLabels(graph, u);
   return graph;
 }
@@ -1285,6 +1322,14 @@ const hits = (a: Box, b: Box): boolean => a.x < b.x + b.w && b.x < a.x + a.w && 
 
 /** AMR-12: the key of the kind of a line. Lines of one kind into one card share one label. */
 const kindKey = (edge: GraphEdge): string => lineLabel(edge.line) ?? `:${edge.kind}`;
+
+/** AMR-24: the dispatch lines of a graph that run closer than a lane to a run of another line. */
+function laneFaults(graph: Graph, u: number): number {
+  const group = (e: GraphEdge) => (e.kind === "tree" ? `tree:${e.from}` : e.id);
+  const routed = graph.edges.filter((e) => e.route);
+  const runs = routed.flatMap((e) => routeRuns(e.route!.points, group(e)));
+  return routed.filter((e) => e.kind === "dispatch" && closeRuns(e.route!.points, runs, group(e), LANE * u) > 0).length;
+}
 
 /**
  * AMR-12. On the whole map, the route of each line between two agent cards
@@ -1336,7 +1381,7 @@ function routeCards(graph: Graph, u: number): void {
     const y0 = Math.min(...ys);
     return nearBlocks(a, { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 });
   };
-  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean };
+  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean; bus: string };
   const lines: Line[] = [];
   for (const edge of graph.edges) {
     const s = byId.get(edge.from);
@@ -1345,7 +1390,7 @@ function routeCards(graph: Graph, u: number): void {
     // line, a baton and a trunk line all route, whatever node stands at each end.
     if (!s || !t) continue;
     const zero = { x: 0, y: 0 };
-    lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false });
+    lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false, bus: "" });
   }
   if (lines.length === 0) return;
   const solve = () => {
@@ -1354,6 +1399,7 @@ function routeCards(graph: Graph, u: number): void {
       else if (l.edge.down) ({ from: l.from, to: l.to } = { from: "bottom", to: "top" });
       else ({ from: l.from, to: l.to } = sidesOf(bearingOf(l.s, l.t)));
       l.joined = false;
+      l.bus = "";
     }
     // ONE list of slots for each side of each card: the lines that leave it and the lines that enter it.
     type Pin = { line: Line; out: boolean; other: GraphNode };
@@ -1395,17 +1441,85 @@ function routeCards(graph: Graph, u: number): void {
         const mean = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
         slots.sort((a, b) => mean(a) - mean(b));
       }
+      // AMR-24: a side holds at most one slot for each 3px, so no two stubs lie closer than that. The lines that
+      // leave beyond that share a slot with their neighbour, and leave as one bus.
+      // Known limit: bus siblings lie on top of each other for most of their route.
+      // They part only about 90px before the heads, because `groupOf` returns `l.bus`,
+      // and `routeLevel` skips the runs of its own group. A bus can mix two kinds of line.
+      // This holds past about 29 out-lines from one card side.
+      const cap = Math.max(1, Math.floor((0.9 * along) / 3));
+      if (slots.length > cap) {
+        const outs = slots.filter((g) => g.every((p) => p.out));
+        const rest = slots.filter((g) => !g.every((p) => p.out));
+        const room = Math.max(1, cap - rest.length);
+        if (outs.length > room) {
+          const per = Math.ceil(outs.length / room);
+          const merged: Pin[][] = [];
+          for (let i = 0; i < outs.length; i += per) merged.push(outs.slice(i, i + per).flat());
+          slots = [...rest, ...merged];
+          const mean2 = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
+          slots.sort((a, b) => mean2(a) - mean2(b));
+        }
+      }
       const fractions = spreadFractions(slots.length, along);
       slots.forEach((slot, i) => {
         const at = sidePoint(card, side, fractions[i]);
         for (const p of slot) {
-          if (p.out) p.line.start = at;
-          else {
+          if (p.out) {
+            p.line.start = at;
+            if (slot.length > 1 && slot.every((q) => q.out)) p.line.bus = `bus:${card.id}|${side}|${i}`;
+          } else {
             p.line.end = at;
             p.line.joined = slot.length > 1;
           }
         }
       });
+    }
+    // AMR-24: the nudge also moves some clean small maps by 4px (chains, swarms, hierarchies, with the machine
+    // level off). It is not a pure no-op on a map with no fault.
+    // Two ends on the left or right side of two cards can stand less than 3px apart in y, when the
+    // cards stand level. Their last runs then lie side by side with no route to part them. Move one end by 4px.
+    {
+      type Port = { card: GraphNode; side: Side; at: Pt; ends: Array<{ line: Line; start: boolean }> };
+      const ports: Port[] = [];
+      for (const l of lines) {
+        for (const start of [true, false]) {
+          const card = start ? l.s : l.t;
+          const side = start ? l.from : l.to;
+          if (side !== "left" && side !== "right") continue;
+          const at = start ? l.start : l.end;
+          const port = ports.find((q) => q.card === card && q.side === side && Math.abs(q.at.y - at.y) < 0.01);
+          if (port) port.ends.push({ line: l, start });
+          else ports.push({ card, side, at, ends: [{ line: l, start }] });
+        }
+      }
+      const same = (a: Port, b: Port) => {
+        const ga = a.ends.map((e) => (e.line.edge.kind === "tree" ? `tree:${e.line.edge.from}` : e.line.edge.id));
+        return b.ends.some((e) => ga.includes(e.line.edge.kind === "tree" ? `tree:${e.line.edge.from}` : e.line.edge.id));
+      };
+      for (const a of ports) {
+        for (const b of ports) {
+          if (a === b || a.card === b.card || Math.abs(a.at.y - b.at.y) >= 3 || same(a, b)) continue;
+          // Only when their lines could run side by side: the x-spans of the two lines overlap. A port with nothing near keeps its y.
+          const span = (port: Port) =>
+            port.ends.map((e) => {
+              const x0 = Math.min(e.line.start.x, e.line.end.x);
+              const x1 = Math.max(e.line.start.x, e.line.end.x);
+              return e.line.from === "left" && e.line.to === "left" ? [x0 - 120, x1] : [x0, x1];
+            });
+          const near = span(a).some(([a0, a1]) => span(b).some(([b0, b1]) => Math.min(a1, b1) - Math.max(a0, b0) > 8));
+          if (!near) continue;
+          if (a.at.y > b.at.y || (a.at.y === b.at.y && a.card.id > b.card.id)) continue;
+          // AMR-23: a lone end on its card side stays on the middle of that side, so it never moves.
+          if (ports.every((q) => q === a || q.card !== a.card || q.side !== a.side)) continue;
+          // `a` is the upper one: it moves up by 4, if its card side keeps 12px from its other ends and stays on the card.
+          const y = a.at.y - 4;
+          const room = ports.every((q) => q === a || q.card !== a.card || q.side !== a.side || Math.abs(q.at.y - y) >= 12);
+          if (!room || y < a.card.y + 0.1 * a.card.h) continue;
+          a.at = { ...a.at, y };
+          for (const e of a.ends) (e.start ? (e.line.start = a.at) : (e.line.end = a.at));
+        }
+      }
     }
     // The short lines route first, and each keeps a lane from the lines before it.
     const first = [...lines].sort(
@@ -1435,11 +1549,15 @@ function routeCards(graph: Graph, u: number): void {
    * AMR-23: the tree lines that leave one node are ONE bus. They may share the
    * run beside the node, so a person with many lanes never bundles its lines.
    */
-  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.edge.kind === "tree" ? `tree:${l.edge.from}` : l.edge.id);
+  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.bus ? l.bus : l.edge.kind === "tree" ? `tree:${l.edge.from}` : l.edge.id);
   /** The faults of one line: a card it crosses, a run beside another line, a card closer than CLEAR. */
   /** The runs that stand near the two cards of a line. A run far away cannot lie beside it. */
   const runsNear = (l: Line, runs: readonly Run[]) => {
-    const near = nearBox(l.s, l.t);
+    const box = nearBox(l.s, l.t);
+    // AMR-24: a line that does not run right to left can run its channel far from its two cards: a loop in the
+    // gap at the left, a line under a card out at the side. It must see the runs out there, or two lines take one lane.
+    const far = !(l.from === "right" && l.to === "left");
+    const near = far ? { x: -1e6, y: -1e6, w: 2e6, h: 2e6 } : box;
     return runs.filter((r) => Math.max(r.a.x, r.b.x) >= near.x && Math.min(r.a.x, r.b.x) <= near.x + near.w && Math.max(r.a.y, r.b.y) >= near.y && Math.min(r.a.y, r.b.y) <= near.y + near.h);
   };
   const faultsOf = (l: Line, runs: readonly Run[]) => {
@@ -1481,7 +1599,8 @@ function routeCards(graph: Graph, u: number): void {
       runs.push(...routeRuns(points, group));
       // A line of one column that crosses a card goes through the gap at the left.
       const bearing = bearingOf(l.s, l.t);
-      const crosses = routeHits(points, near.filter((k) => k.weight >= 10)) > 0;
+      // AMR-24: and a line that crosses the head band of a team frame goes through the gap too.
+      const crosses = routeHits(points, near) > 0;
       if (!l.looped && isCard(l.s) && (bearing === "below" || bearing === "above") && crosses) l.looped = true;
     }
     const all = lines.flatMap((l) => routeRuns(l.edge.route!.points, groupOf(l)));
@@ -1538,7 +1657,9 @@ function placeLabels(graph: Graph, u: number): void {
     const above = at(to.x + to.w / 2, to.y - gap - h / 2);
     const left = at(to.x - gap - w / 2, to.y + to.h / 2);
     const under = at(to.x + to.w / 2, to.y + to.h + gap + h / 2);
-    const spots = edge.route ? [...groupSpots(group, w, h, u), left, above, under] : edge.down ? [above, left, under] : [left, above, under];
+    // AMR-24: then spots on the legs of its own route, nearest the head first, so a crowded gap still has a free spot.
+    const onLegs = edge.route ? legSpots(edge.route.points, w, h) : [];
+    const spots = edge.route ? [...groupSpots(group, w, h, u), left, above, under, ...onLegs] : edge.down ? [above, left, under] : [left, above, under];
     const own = new Set(group);
     // Only the runs of lines near this card can lie under its label.
     const reach = { x: to.x - 300 * u, y: to.y - 300 * u, w: to.w + 600 * u, h: to.h + 600 * u };
@@ -1551,6 +1672,30 @@ function placeLabels(graph: Graph, u: number): void {
     taken.push(free);
     edge.label = { text, ...free };
   }
+}
+
+/**
+ * AMR-24. The spots for a label on the legs of one route, the leg nearest the
+ * head first: at the middle of the leg, then at a quarter and three quarters of it.
+ * A leg that is shorter than the label gives no spot.
+ */
+function legSpots(points: readonly Pt[], w: number, h: number): Box[] {
+  const out: Box[] = [];
+  const legs = cleanRuns(points).reverse();
+  for (const [a, b] of legs) {
+    const level = Math.abs(a.y - b.y) < 0.01;
+    const len = level ? Math.abs(a.x - b.x) : Math.abs(a.y - b.y);
+    if (len < (level ? w : h) + 8) continue;
+    for (const f of [0.5, 0.25, 0.75, 0.35, 0.65, 0.15, 0.85, 0.05, 0.95, 0.4, 0.6, 0.2, 0.8, 0.3, 0.7, 0.1, 0.9]) {
+      const cx = a.x + (b.x - a.x) * f;
+      const cy = a.y + (b.y - a.y) * f;
+      out.push({ x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), w, h });
+      // Beside the leg, clear of its stroke: right or left of an upright leg, above or under a level one.
+      if (level) out.push({ x: Math.round(cx - w / 2), y: Math.round(cy - h - 3), w, h }, { x: Math.round(cx - w / 2), y: Math.round(cy + 3), w, h });
+      else out.push({ x: Math.round(cx + 4), y: Math.round(cy - h / 2), w, h }, { x: Math.round(cx - w - 4), y: Math.round(cy - h / 2), w, h });
+    }
+  }
+  return out;
 }
 
 /** AMR-12: the legs of a route, as pairs of points. */

@@ -17,7 +17,7 @@ a. The gate. ``_tool_injection._studio_member_open()``: ``STUDIO_ORGS``
 b. The facts of the run: the bound tenant, the verified member
    (``executor._verified_run_member``), and the thread and the run of the run
    binding. Never a tool argument (R5). A missing fact gives None.
-c. The compose check. ``routes/studio/actions.catalog_rows()`` runs BEFORE
+c. The compose check. ``routes/studio/actions.catalog_rows`` runs BEFORE
    any session of the hook opens. ``package_search.callable_catalog`` keeps
    the rows that the member can call, and a lexical match on the title keeps
    :data:`CATALOG_LIMIT` at most.
@@ -394,6 +394,25 @@ def inline_build_open(org: str, live: Sequence[Any]) -> bool:
         return False
 
 
+def inline_quiet_names(org: str) -> frozenset[str]:
+    """The chat tools whose step rows the executor drops from the stream,
+    when ``user_tool_build.inline_on`` names *org*, the bound tenant: the
+    names of :data:`BUILD_TOOL`, :data:`RUN_TOOL` and ``find_tools``
+    (SBX-21b, ``agent_sandbox.md`` §12.11 decision 2). Otherwise empty. A
+    fault reads as empty, so each row shows. The executor reaches the flag
+    through this module only, because no other module imports the engine
+    (``test_user_tool_build.py::test_only_build_tool_starts_a_build_after_the_card``)."""
+    try:
+        from acb_skills.tool_packs import FIND_TOOL
+        from acb_skills.user_tool_build import inline_on
+
+        if inline_on(org):
+            return frozenset({BUILD_TOOL, RUN_TOOL, FIND_TOOL})
+    except Exception:  # fail closed: the stream of today
+        pass
+    return frozenset()
+
+
 async def _runnable_or_not(member: str, app_id: str | None) -> bool:
     """:func:`runnable_tool` in its own session, after the gap row commits.
     Each fault reads as not runnable, so the answer is ``SAY_REUSE``, and the
@@ -440,7 +459,8 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     features = await in_app_path.member_features()
     if features is None:
         return None
-    rows = nearest_rows(need, package_search.callable_catalog(features, await catalog_rows()))
+    catalog = await catalog_rows(may_use=await in_app_path.member_permission_check())
+    rows = nearest_rows(need, package_search.callable_catalog(features, catalog))
     # d. The library check, in one session that closes here.
     async with tenant_session() as db:
         hits = await package_search.search_visible(db, viewer=member, query=need)

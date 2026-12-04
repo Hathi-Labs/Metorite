@@ -1,0 +1,17 @@
+# Remove what the broker leaves behind on the sandbox box (task 5057).
+# Stopped containers and unused networks older than one hour, anonymous
+# volumes that no container uses, and dangling images. The pinned sandbox
+# image keeps its tag, so it stays. A running container is never touched.
+[Unit]
+Description=Prune stopped sandbox containers, unused volumes and networks
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker container prune --force --filter until=1h
+ExecStart=/usr/bin/docker volume prune --force
+ExecStart=/usr/bin/docker network prune --force --filter until=1h
+ExecStart=/usr/bin/docker image prune --force
+Nice=10
+IOSchedulingClass=idle

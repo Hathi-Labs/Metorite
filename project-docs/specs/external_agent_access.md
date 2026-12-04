@@ -4,6 +4,8 @@
 
 **Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
 
+**MCP task 1095 is BUILT 2026-12-04 and not merged (branch `t1095-linked-email`). It needs no flag.** `get_task`, `get_task_context` and `set_task_status` return `linked_email`, and only the tick marks the email thread Done (owner choice A, §19.10a.4).
+
 **D-EA-11 is BUILT 2026-10-30 and not merged (branch `mt-8f6a0f39-aroh-first-party`, Metorite task 1109). It ships dark.** A first-party client signs a member in again with no consent click, and a new approval of it replaces the old connection (§10.7). The list `agent_first_party_client_ids` is empty by default, so nothing changes until an operator names a client. The fence is `tests/unit/test_agent_first_party.py`.
 
 **EA-5 is BUILT 2026-11-25 and not merged (branch `sw34d-company-context-code`, Metorite task 1051). It ships dark behind `agent_resources_orgs`.** The tool `get_company_context` and the resource `metorite://company/context` return the organization name and slug only (D-EA-6). The allowlist gets no new pair. The fences are `tests/unit/test_mcp_edge_resources.py` and `tests/unit/test_mcp_edge_company_context_r8.py`.
@@ -2692,6 +2694,20 @@ A clear also needs a change to the CHECK of `cleared_reason` and a second writer
 
 Fence: `tests/unit/test_question_bell_audience_r8.py`.
 
+**Amendment of point 2 by D249 (owner, 2026-12-01, task 4821, answer `3ee46df4`). SW-121 (task 4825) BUILT it, dark, 2026-12-04.** `agent_coordination.md` §5.13.8 holds the whole rule. This part records what SW-121 built.
+
+- **The rule.** With `AGENT_ANSWER_ADDRESSEE_ORGS` on, only the addressee answers a question whose `content.for` names a person. A stand-in of the addressee joins in SW-121a. Each other person gets 403 `answer_addressee_only`: the run's member, the creator, an assignee and an owner, admin or manager. The run stays `awaiting`. The message names the addressee only. A person who cannot open the task still gets 404. The rule sits on the shared write of an activity, so the start of a member on an open run and Resume take it too.
+- **The addressee who is the run's member.** When `for` names the run's member, that member answers as the addressee.
+- **A question with no `for`.** Points 1 to 5 stay as they were, in both states of the flag.
+- **The outside decision.** With the flag on, `record_outside_decision` refuses a question for another person than the run's member, with 409 `addressed_question`.
+- **Withdraw and replace.** With the flag on, the person who wrote the answer to an addressed question may take it back. The run's member has no such right on it. A replace runs `answer_right` again under the lock, and a person with no right gets 403.
+- **The stamp.** The server writes `content.answered_as` on each answer: `addressee`, `member`, `creator`, `assigned`, `role` or null. It writes `content.rule_bound` too: true when the flag binds and the question names a person. It writes both with the flag off too. No request body holds these keys.
+- **`steers`.** Each activity and the run `answer` carry `steers`: true or false on a row that the rule bound, else null. It reads the stamp of the row and not the flag of today. So a row that the server wrote with the flag off keeps `steers` null after the flip. Such a row also keeps the meaning of SW-120 for the live answer, and of SW-43 for its taker. The run `answer` also gives `by`, `answered_as` and `on_behalf_of`.
+- **The one text.** `agent_runs.answer_right` is the write side, and `may_answer_run` reads it. `filters.answerer_sql` is the read side, and `live_answer_sql` reads it. `filters.answer_taker_sql` says who may take an answer back. For me, Waiting on me and the bell stay as on `main` until SW-121e. Analytics waiting names the addressee as `person`, with the flag on.
+- **The flag.** `AGENT_ANSWER_ADDRESSEE_ORGS`, an `*_ORGS` setting, empty by default. It acts only where `AGENT_QUESTIONS_ORGS` also names the organization. Its one reader is `filters.answer_addressee_only`. A reload applies a change (`docs/flag_reload.md`). The flip is OWNER-GATE (`enforcement-flip`), and `work_plan.md` §6 holds the row.
+
+Fences: `tests/unit/test_answer_addressee_r8.py` (R8), `tests/unit/test_answerer_one_text.py` and `tests/unit/test_flag_reload.py`.
+
 `waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
 
 **Amendment of D-EA-10.** Point (1) of D-EA-10 read "Any member who can see the task may answer". D-EA-14 point 2 narrows it, and the §6 row says so. The typed archive approval (§12.1) stays narrower still: only the run's member answers it. D-EA-14 does not touch it.
@@ -4321,7 +4337,17 @@ Why the existing task tools do not serve the first job.
 - `POST /tasks/capture/from-email` calls a model (`routes/tasks/capture_email.py`, `_llm_capture`), so AD-11 keeps it off the door.
 - A task that `create_task` makes with `source_ref` has no thread link. Closing it does not mark the mail Done, and the thread context does not list it.
 
-⚠️ The reverse effect already exists. A Projects door write `set_task_status` to a done status marks the linked thread Done and takes it off the reply queue (`email_link.py`, `propagate_task_done_to_thread`). The Projects door asks no card (MCP-Q5). So the task result must carry `linked_email: {account_id, thread_id}`, and the tool text must say so. Fence: a unit test that a task with an email origin returns the link.
+⚠️ The reverse effect. Only the tick marks the linked thread Done: `POST /projects/tasks/{id}/complete` calls `complete_for_member`, and that calls `propagate_task_done_to_thread` (`email_link.py`). A status move through `PATCH /projects/tasks/{id}` does not mark the thread. `set_task_status` and a board drag use that route. The earlier text of this paragraph said that `set_task_status` marks the thread, and the code never did that.
+
+**Owner choice A, 2026-11-11 (Metorite task 1095).** Do not connect PATCH to the hop. Keep the current behaviour, and make the tool text true.
+
+**BUILT 2026-12-04 and not merged (branch `t1095-linked-email`, Metorite task 1095).**
+- `get_task`, `get_task_context` and `set_task_status` return `linked_email: {account_id, thread_id}` for a task with an email origin. The value is ids only, with no mail text. It is null for any other task. `GET /projects/tasks/{id}` gives the ids to the mailbox owner only (`email_link.linked_email_of`), so another member reads null (D-EM-4). The edge passes a UUID account and a thread id of visible ASCII only (`tools.linked_email_of`).
+- The text of `set_task_status` says that a status move does not mark the email thread Done. It says that `linked_email` names the thread, so the agent can act on the mail itself (`tools.TEXT_STATUS_EMAIL_LINK`).
+- When the tick marks the thread Done, `complete_for_member` writes one `system` line on the task through `record_activity`. The body names the change and the client stamp. `meta` holds `kind` (`email_thread_done`) and `via` only. The timeline route returns `meta` to every member who sees the task, so no mailbox id goes in (D-EM-4). The line runs in a savepoint, and a failed line does not fail the tick. A tick that changes no thread writes no line.
+- Three paths reach the hop, all through `complete_for_member`: the tick, organize do-now (`organize_my_task`), and `item_lens._PmLens.mark_done_by_thread`. A scan of the gateway refuses any other module that names the hop or the helper.
+- `email_link` parses `account_id` as a UUID before any SQL. An origin with another value reads null, so a bad origin cannot fail the task read.
+- Fences: `tests/unit/test_task_linked_email.py` and `tests/unit/test_task_linked_email_r8.py`. The R8 file proves that a PATCH to a done status leaves the thread NEEDS_REPLY.
 
 #### 19.10a.5 What stays off, and why
 

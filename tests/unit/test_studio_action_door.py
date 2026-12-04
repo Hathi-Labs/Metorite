@@ -245,7 +245,7 @@ def world(monkeypatch):
     w = SimpleNamespace(org=None, packages={}, objects=[], records=[], statements=[],
                         log=[], session_args=[], audits=[], catalog=list(CATALOG),
                         catalog_fails=False, queries=[], query_raises=None,
-                        store_says_none=False, viewers=[], aggregates=[])
+                        store_says_none=False, viewers=[], vias=[], aggregates=[])
 
     @asynccontextmanager
     async def _session(*args: Any):
@@ -256,7 +256,7 @@ def world(monkeypatch):
         finally:
             w.log.append("close")
 
-    async def _catalog_rows() -> list[dict[str, Any]]:
+    async def _catalog_rows(**_k: Any) -> list[dict[str, Any]]:
         w.log.append("catalog")
         if w.catalog_fails:
             raise RuntimeError("the catalog session failed")
@@ -1426,8 +1426,9 @@ def dw(world, monkeypatch):
     world.writes, world.audits_in, world.write_raises = [], [], None
     world.audit_in_raises, world.write_gate = None, None
 
-    async def _apply(db, actor, *, package_id, writes, viewer):
+    async def _apply(db, actor, *, package_id, writes, viewer, via=None):
         world.viewers.append(viewer)
+        world.vias.append(via)
         world.log.append("write")
         world.writes.append((db, actor, package_id, list(writes)))
         if world.write_gate is not None:
@@ -2059,6 +2060,8 @@ class TestTheDelegatedWrites:
         assert (step.record_id, step.data) == (BODIES[action].get("id"),
                                                BODIES[action].get("data"))
         assert akw["detail"]["outcome"] == "ran" and akw["detail"]["request_id"] == RID
+        # C4a-1: the history of a delegated write names an agent and its request.
+        assert rw.vias == [("agent", RID)]
 
     def test_a_refused_spend_writes_nothing_and_answers_its_reason(self, rw):
         pid, _, _ = _setup(rw)

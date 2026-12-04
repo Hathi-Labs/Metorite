@@ -53,6 +53,16 @@ describe("checkDraft", () => {
     expect(() => checkDraft({ objects: [null, 4, { fields: [null] }], views: "x", actions: [3] })).not.toThrow();
   });
 
+  it("does not warn that a form of a logic action shows nothing (STU task 4848)", () => {
+    const logic = {
+      ...ok, actions: [...ok.actions, { id: "post", uses: "logic:ops_post_stock" }],
+      views: [...ok.views, { id: "move", block: "form", submit: "post", inputs: [{ key: "n", type: "text" }] }],
+    };
+    expect(only(logic, "warning")).not.toContain("$.views[1].object");
+    const plain = { ...logic, views: [...ok.views, { id: "move", block: "form", submit: "l" }] };
+    expect(only(plain, "warning")).toContain("$.views[1].object");
+  });
+
   it("errors on a missing id, name and purpose, and a wrong version", () => {
     expect(only({}, "error")).toEqual(expect.arrayContaining(["$.studio", "$.id", "$.name", "$.purpose"]));
     expect(only({ ...ok, id: "Bad Id" }, "error")).toEqual(["$.id"]);
@@ -116,6 +126,65 @@ describe("checkDraft", () => {
     const w = checkDraft(big).find((p) => p.severity === "warning" && p.path === "$");
     expect(w).toBeTruthy();
     expect(w!.message).toMatch(/new, smaller app/);
+  });
+});
+
+/**
+ * STU-D13d fence: the draft check takes the `recordPdf` block, and gives the five problems of
+ * `_check_record_pdf` in `studio_manifest.py` at the same paths.
+ */
+describe("checkDraft, the recordPdf block (D13d)", () => {
+  const pdf = (view: Record<string, unknown> = {}, actions = [{ id: "l", uses: "object:m.list" }, { id: "r", uses: "object:m.render" }]) => ({
+    ...ok,
+    objects: [{ name: "m", fields: [{ key: "t", type: "text" }, { key: "f", type: "file" }, { key: "fs", type: "file", many: true }] }],
+    actions,
+    views: [{ id: "doc", block: "recordPdf", object: "m", fields: ["f"], ...view }],
+  });
+
+  it("takes a sound recordPdf view", () => {
+    expect(checkDraft(pdf())).toEqual([]);
+  });
+
+  it("gives one error for each bad view, at the path of the server", () => {
+    expect(only(pdf({ object: undefined }), "error")).toEqual(["$.views[0].object"]);
+    expect(only(pdf({ fields: [] }), "error")).toEqual(["$.views[0].fields"]);
+    expect(only(pdf({ fields: ["t"] }), "error")).toEqual(["$.views[0].fields[0]"]);
+    expect(only(pdf({ fields: ["f", "fs"] }), "error")).toEqual(["$.views[0].fields"]);
+    expect(only(pdf({ fields: ["fs"] }), "error")).toEqual(["$.views[0].fields[0]"]);
+    expect(only(pdf({}, [{ id: "l", uses: "object:m.list" }]), "error")).toEqual(["$.views[0]"]);
+  });
+
+  it("gives no warning of a view with no object, because the error says it", () => {
+    expect(only(pdf({ object: undefined }), "warning")).toEqual([]);
+  });
+});
+
+/**
+ * STU-LOOK-2c fence: the card list keys. The draft check gives the problems of `_check_card` in
+ * `studio_manifest.py` at the same paths.
+ */
+describe("checkDraft, the card list (LOOK-2c)", () => {
+  const cards = (view: Record<string, unknown> = {}) => ({
+    ...ok,
+    objects: [{ name: "m", fields: [{ key: "t", type: "text" }, { key: "f", type: "file" }] }],
+    actions: [{ id: "l", uses: "object:m.list" }],
+    views: [{ id: "c", block: "table", object: "m", emphasis: "card", cover: "f", ...view }],
+  });
+
+  it("takes a table view with emphasis card and a file cover, and one with neither key", () => {
+    expect(checkDraft(cards())).toEqual([]);
+    expect(checkDraft(cards({ cover: undefined }))).toEqual([]);
+    expect(checkDraft(cards({ emphasis: undefined, cover: undefined }))).toEqual([]);
+  });
+
+  it("gives one error for each bad view, at the path of the server", () => {
+    expect(only(cards({ block: "board", cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
+    expect(only(cards({ emphasis: undefined }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ cover: "t" }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ cover: "nope" }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ object: undefined }), "error")).toEqual(["$.views[0].object"]);
+    expect(only(cards({ emphasis: "hero", cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
+    expect(only(cards({ emphasis: 1, cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
   });
 });
 

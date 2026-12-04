@@ -170,14 +170,18 @@ from gateway.routes.projects.filters import (
     AGENT_RUN_OPEN_STATUSES,
     AGENT_RUN_STATE_SQL,
     AGENT_RUN_WAITING_MAX_MIN,
+    ANSWERER_STAMPS,
     ASK_FOR_KEY,
     BOUND_ORG_SQL,
     OPEN_STRANDS_SQL,
+    addressed_answer_sql,
     agent_questions_allowed,
     agent_run_lease_s,
     agent_run_waiting_cap_min,
     agent_runs_enabled,
+    answer_addressee_only,
     answer_change_enabled,
+    answer_taker_sql,
     app_lead_runs_allowed,
     ask_for_is_sql,
     attach_agent_state,
@@ -189,8 +193,10 @@ from gateway.routes.projects.filters import (
     live_answer_sql,
     open_recovery_sql,
     open_strand_sql,
+    rule_bound_sql,
     run_idle_s_sql,
     run_life_at_sql,
+    steers_of,
     stranded_of,
     task_closed_sql,
     waiting_of,
@@ -1272,6 +1278,10 @@ def _activity_out(row: Any) -> dict[str, Any]:
         "pm_activity_id": wire(row.pm_activity_id),
         "idempotency_key": row.idempotency_key,
         "created_at": wire(row.created_at),
+        # SW-121 (spec §5.13.8 item 7). True or false on an answer that the
+        # rule bound, else null. The agent reads it, and holds no copy of the
+        # rule. It reads the stamp of the row, never the flag of today.
+        "steers": steers_of(from_jsonb(row.content)) if row.type == "prompt" else None,
     }
 
 
@@ -1436,11 +1446,15 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
         if answer_change_enabled():
             for found in (await db.execute(
                 text(live_answer_sql("p.run_id = ANY(CAST(:ids AS uuid[]))")),
-                {"ids": ids},
+                {"ids": ids, "addressee_only": _addressee_only_of(rows[0])},
             )).fetchall():
                 answers[str(found.run_id)] = {
                     "id": str(found.id), "seq": int(found.seq),
                     "changeable": bool(found.changeable),
+                    # SW-121 item 5: who answered, as whom, and for whom, with
+                    # `steers` (item 7). Null on a row from before the stamp.
+                    "by": found.by, "answered_as": found.answered_as,
+                    "on_behalf_of": found.on_behalf_of, "steers": found.steers,
                 }
     out: list[dict[str, Any]] = []
     for row in rows:
@@ -1531,7 +1545,7 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             # SW-43. Only with the flag on, so a flag-off wire is unchanged.
             out[-1]["answer"] = answers.get(key)
         if limits_on:
-            # LIMIT-1b: `usage_limit`, `credits_out` or null. Display data
+            # LIMIT-1b: `usage_limit`, `credits_out`, `signed_out` or null. Display data
             # only: no gate, holder rule or visibility helper reads it.
             out[-1]["paused_limit"] = paused.get(key)
     return out
@@ -2150,6 +2164,50 @@ _ASK_FOR_SQL = (
 )
 
 
+async def _stamp_answer(
+    db: Any, run: Any, user: UserContext, content: dict[str, Any], *,
+    kind: str, in_reply_to: str | None,
+) -> None:
+    """SW-121 items 2 and 8. Write ``answered_as`` and ``rule_bound`` into
+    *content* of a person's answer: a ``prompt`` that answers the question
+    *in_reply_to* of *run*. Any other activity gets no stamp.
+
+    It also holds the rule table for EVERY door that writes such a prompt
+    (review P1): the activities route, the member's start on an open run,
+    Resume, and the new answer of a replace. On an ``awaiting`` run, with the
+    flag on, an answer to an addressed question from a person with no right
+    gets 403 ``answer_addressee_only`` before any row is written. The archive
+    approval and a review wake never answer an addressed question: a typed
+    request names nobody in ``for``, and a wake skips a run with an open
+    question (:func:`review_wake_skip`).
+
+    ``answered_as`` is :func:`answer_right`, with the flag off too (item 6).
+    ``rule_bound`` is true when the flag binds and the question names a
+    person, the only case that the rule table changes. ``steers`` reads it,
+    so a row keeps its value after a flip. SW-121a adds ``on_behalf_of`` and
+    ``stand_in_id`` for a stand-in.
+
+    Only the server writes these keys: no request body holds them
+    (``extra="forbid"``), and :func:`_write_activity` calls this after
+    ``extra``. The names are ``filters.ANSWERED_AS_KEY`` and
+    ``filters.RULE_BOUND_KEY``, written out so the content fence of
+    ``test_edge_projection_fence.py`` sees them."""
+    if kind != "prompt" or in_reply_to is None or _agent_via(user) is not None:
+        return
+    question = (await db.execute(
+        text("SELECT * FROM pm_agent_run_activities"
+             " WHERE id = CAST(:qid AS uuid) AND run_id = CAST(:rid AS uuid)"),
+        {"qid": in_reply_to, "rid": str(run.id)},
+    )).fetchone()
+    right = await answer_right(db, run, question, user)
+    bound = addressee_of(question) is not None and answer_addressee_only(
+        getattr(user, "organization_id", None))
+    if bound and right is None and run.status == "awaiting":
+        raise await _addressee_only_refusal(db, question)
+    content["answered_as"] = right
+    content["rule_bound"] = bound
+
+
 def _addressed(addressee: str | None) -> dict[str, str]:
     """AP-16. The ``content`` key of the named person, or nothing."""
     return {ASK_FOR_KEY: addressee} if addressee is not None else {}
@@ -2277,9 +2335,16 @@ async def _write_activity(
     so a refusal is a 422 that writes no row and no bell (V11). The address
     goes into ``content.for``. With ``AGENT_QUESTIONS_ORGS`` on, the
     question's bell reaches that person too.
+
+    Task 5019. An AGENT caller whose own connection is revoked or expired
+    gets the 401 of branch 0 first, before the replay check and before any
+    write (:func:`_refuse_dead_connection`). A revoke that commits after this
+    check meets the live arm of :func:`_move_run`, and that 401 rolls back
+    the activity, its comment and its bells.
     """
     run_id = str(run.id)
     task_id = str(run.task_id)
+    await _refuse_dead_connection(db, _agent_connection(user))
     _refuse_a_marked_prompt(kind, run_id)
     found = await _existing_activity(db, run_id, key)
     if found is not None:
@@ -2335,6 +2400,9 @@ async def _write_activity(
         )
     if extra:
         content.update(extra)
+    # SW-121 item 2: the stamp of an answer. After `extra`, so no caller key
+    # can stand in for it.
+    await _stamp_answer(db, run, user, content, kind=kind, in_reply_to=in_reply_to)
     content.update(_addressed(addressee))
     content.update(images)
     if waiting is not None:
@@ -2554,9 +2622,22 @@ async def _move_run(
     error_body: str | None = None, error_activity: str | None = None, stop: bool = False,
     wait: tuple[str, int] | None = None,
     wait_ref: tuple[str, str] | None = None,
+    own: str | None = None,
 ) -> list[str]:
     """Set the run's status and stamps. Column names are fixed here, and
     only the values are bound.
+
+    Task 5019, the live arm (:data:`OWN_CONNECTION_LIVE_SQL`). ``:own`` is
+    the connection of an AGENT *user*. A person binds NULL, and so does a
+    move that the server makes with no *user*, unless it passes *own*. The
+    two task-side moves pass the connection of the agent that moved the
+    task: the close (:func:`end_runs_of_closed_task`, through
+    :func:`close_closed_task_run`) and the put-back
+    (:func:`reopen_run_of_reopened_task`). The sweep passes none. The arm
+    reads the CALLER's connection, never the run's, so a person's Stop on a
+    run of a dead connection still moves it. A move that changes no row reads the
+    connection again, and a dead one is the 401 of branch 0. So a revoke
+    that commits after the route's checks moves no run.
 
     AP-BUG-3. A move OUT of ``awaiting`` closes the run's questions, so it
     marks their bell rows read for every recipient
@@ -2606,8 +2687,9 @@ async def _move_run(
         "waiting_ref_target = CAST(:wrt AS text)",
     ]
     held = wait_ref if wait is not None else None
+    connection = _agent_connection(user) if user is not None else own
     params: dict[str, Any] = {
-        "rid": str(run.id), "status": new_status, "ts": ts,
+        "rid": str(run.id), "status": new_status, "ts": ts, "own": connection,
         "won": wait[0] if wait is not None else None,
         "wmin": wait[1] if wait is not None else None,
         "wrk": held[0] if held is not None else None,
@@ -2628,7 +2710,8 @@ async def _move_run(
         sets.append("session_key = NULL")
     elif via is not None:
         sets.append(
-            "session_key = CASE WHEN connection_id IS DISTINCT FROM CAST(:cid AS uuid)"
+            "session_key = CASE WHEN pm_agent_runs.connection_id"
+            " IS DISTINCT FROM CAST(:cid AS uuid)"
             " THEN CAST(:sk AS text) ELSE COALESCE(session_key, CAST(:sk AS text)) END")
     # A late summary goes from terminal to terminal, so the end stays.
     if new_status in TERMINAL_STATUSES and run.status not in TERMINAL_STATUSES:
@@ -2642,9 +2725,15 @@ async def _move_run(
     if new_status == "failed":
         sets.append("error_metadata = CAST(:err AS jsonb)")
         params["err"] = _jsonb({"activity_id": error_activity, "body": error_body})
-    update = text(f"UPDATE pm_agent_runs SET {', '.join(sets)} WHERE id = CAST(:rid AS uuid)")
+    # Task 5019: the live arm. The FROM of the arm has a `connection_id`
+    # too, so the CASE above names the run's own column.
+    update = text(
+        f"UPDATE pm_agent_runs SET {', '.join(sets)}{OWN_CONNECTION_LIVE_SQL}"
+        "  AND pm_agent_runs.id = CAST(:rid AS uuid) RETURNING pm_agent_runs.id")
     if not (run.status in TERMINAL_STATUSES and new_status in OPEN_STATUSES):
-        await db.execute(update, params)
+        if (await db.execute(update, params)).fetchone() is None:
+            # Task 5019: the caller's connection died after the checks.
+            await _refuse_dead_connection(db, connection)
         # SW-39: the open children of the run end with it.
         await _end_children(db, str(run.id), new_status, ts)
         return await _close_question_bells(db, run, new_status)
@@ -2657,7 +2746,7 @@ async def _move_run(
     # whole transaction.
     try:
         async with _savepoint(db):
-            await db.execute(update, params)
+            moved = (await db.execute(update, params)).fetchone()
     except IntegrityError:
         holder = (await db.execute(
             text(_HOLDER_SQL), {"tid": str(run.task_id), "open": list(AGENT_RUN_OPEN_STATUSES)},
@@ -2665,6 +2754,9 @@ async def _move_run(
         if holder is None:
             raise HTTPException(status_code=409, detail="Try the call again.") from None
         raise _task_held(holder) from None
+    if moved is None:
+        # Task 5019: the caller's connection died after the checks.
+        await _refuse_dead_connection(db, connection)
     return []
 
 
@@ -2957,6 +3049,58 @@ async def _take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
     return True
 
 
+#: Task 4996. The caller's own connection as a row of the bound org, so
+#: ``filters.connection_gone_sql`` reads it as it reads the connection of a
+#: run. ONE text for the gate check (:data:`_OWN_CONNECTION_GONE_SQL`) and
+#: the live arm of each insert (:data:`OWN_CONNECTION_LIVE_SQL`, task 5005).
+#: ``:own`` is NULL for a person.
+_OWN_CONNECTION_ROW = (
+    f"(SELECT CAST(:own AS uuid) AS connection_id, {BOUND_ORG_SQL} AS organization_id)"
+    " own_conn"
+)
+
+_OWN_CONNECTION_GONE_SQL = (
+    f"SELECT {connection_gone_sql('own_conn')} FROM {_OWN_CONNECTION_ROW}"
+)
+
+#: Task 5005. The live arm of each insert of ``pm_agent_runs``: a FROM and a
+#: WHERE that give no row when the caller's own connection (``:own``) is
+#: revoked or expired. ``:own`` NULL passes: a person, or a Studio request.
+#: ONE text for :data:`_INSERT_RUN_SQL`, :data:`_INSERT_CHILD_SQL` and
+#: ``gateway.app_requests._INSERT_APP_RUN_SQL``, so the three inserts and
+#: :data:`_OWN_CONNECTION_GONE_SQL` read one rule. The predicate is in
+#: parentheses, so an insert can add an arm with AND. Task 5008: the two
+#: updates of a child, :data:`_MOVE_JOB_SQL` and :data:`_STOP_CHILD_SQL`,
+#: read the same text as their FROM and the start of their WHERE.
+OWN_CONNECTION_LIVE_SQL = (
+    f" FROM {_OWN_CONNECTION_ROW}"
+    f" WHERE (own_conn.connection_id IS NULL OR NOT {connection_gone_sql('own_conn')}) "
+)
+
+#: The detail of the default deny. Branch 0 answers it for a revoked or an
+#: expired connection (``deps._agent_user`` step 4), so the gate answers the
+#: same 401 when the connection dies after the sign-in.
+_SIGNED_OUT = "Authentication required"
+
+
+async def _refuse_dead_connection(db: Any, connection: str | None) -> None:
+    """Task 4996. Raise the 401 of branch 0 when the AGENT caller's own
+    *connection* is revoked or expired. A person passes ``None``, and the
+    check does nothing.
+
+    Branch 0 read the connection live, but a revoke can commit after that
+    read. Then a takeover or a new run would act for a connection that the
+    member already ended. The gate calls this before each step that lets the
+    caller write. The insert has the same arm, for a revoke that commits
+    after this check."""
+    if connection is None:
+        return
+    gone = (await db.execute(text(_OWN_CONNECTION_GONE_SQL), {"own": connection})).scalar()
+    if gone is True:
+        _log.warning("agent_runs.connection_gone", connection_id=connection)
+        raise HTTPException(status_code=401, detail=_SIGNED_OUT)
+
+
 def _free(holder: Any) -> bool:
     """True when *holder*, an open run of :data:`_HOLDER_SQL`, keeps its task
     no longer: its lease ended, or its connection is revoked or expired
@@ -2984,10 +3128,19 @@ def _agent_connection(user: UserContext) -> str | None:
 
 async def _own_run(db: Any, args: dict[str, Any], session: str | None) -> Any | None:
     """The caller's own open run (:data:`_OPEN_RUN_SQL`), or None. SW-7: an
-    agent session adopts an own run that has no session key."""
+    agent session adopts an own run that has no session key.
+
+    Task 5019: an adoption that writes no row reads the caller's connection
+    again (:func:`_refuse_dead_connection`). A sibling session that won the
+    race passes, and the read below then finds a holder. A connection that
+    died after the read of the own run is the 401 of branch 0, not the
+    ``task_held`` of a lost race."""
     own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
     if own is not None and session is not None and own.session_key is None:
-        await db.execute(text(_ADOPT_SQL), {"rid": str(own.id), "sk": session})
+        adopted = (await db.execute(text(_ADOPT_SQL), {
+            "rid": str(own.id), "sk": session, "own": args["cid"]})).fetchone()
+        if adopted is None:
+            await _refuse_dead_connection(db, args["cid"])
         own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
     return own
 
@@ -3015,6 +3168,16 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
       read and the read of the holder, because each statement sees new
       commits. Then the holder is the caller's own run, and the gate returns
       it.
+    * Task 4996: an AGENT caller whose own connection is revoked or expired
+      gets the 401 of branch 0 (:func:`_refuse_dead_connection`). The gate
+      checks after each holder read, before it returns None, a 409 or a
+      takeover. So a live holder of another member gives the 401 too, not
+      ``task_held``. The
+      own-run read skips a run of a dead connection, so the caller's own run
+      reads as a free holder. Without the check, the gate took that run
+      over. :data:`_INSERT_RUN_SQL` reads the connection too, so a revoke
+      that commits after the check writes no run. The caller then runs this
+      gate again and gets the 401, and the 401 rolls back the takeover.
 
     There is no task row lock. The arbiter is the partial unique index
     ``pm_agent_runs_one_open_per_task``: two callers that both read "free"
@@ -3032,6 +3195,8 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
         holder = (await db.execute(
             text(_HOLDER_SQL), {"tid": task_id, "open": list(AGENT_RUN_OPEN_STATUSES)},
         )).fetchone()
+        # Task 4996: a dead own connection gets the 401 in each branch below.
+        await _refuse_dead_connection(db, connection)
         if holder is None:
             return None
         if not _free(holder):
@@ -3062,16 +3227,27 @@ async def _clear_for_reopen(db: Any, run: Any, user: UserContext) -> None:
                          session=_agent_session(user))
 
 
+#: Task 4996: the live arm. ``:own`` is the AGENT caller's own connection,
+#: and the insert writes no row when that connection is revoked or expired
+#: (:data:`_OWN_CONNECTION_ROW`). So a revoke that commits after the gate's
+#: check still opens no run. The caller reads "no row" as it reads a lost
+#: race, runs the gate again, and the gate answers the 401. A person binds
+#: NULL, and the arm holds. A SELECT gives no column type to its binds, so
+#: each value has its own CAST.
 _INSERT_RUN_SQL = (
     "INSERT INTO pm_agent_runs "
     "(task_id, member_email, connection_id, client_via, status, started_by, "
     " started_at, external_link, last_activity_at, last_agent_activity_at, "
     " idempotency_key, session_key, agent_label, agent_host, agent_model, "
     " agent_host_kind, role) "
-    "VALUES (CAST(:tid AS uuid), :me, CAST(:cid AS uuid), :via, :status, :by, "
-    "        :started, :link, :ts, :agent_ts, :key, CAST(:sk AS text), "
-    "        CAST(:label AS text), CAST(:host AS text), CAST(:model AS text), "
-    "        CAST(:kind AS text), CAST(:role AS text)) "
+    "SELECT CAST(:tid AS uuid), CAST(:me AS text), CAST(:cid AS uuid), "
+    "       CAST(:via AS text), CAST(:status AS text), CAST(:by AS text), "
+    "       CAST(:started AS timestamptz), CAST(:link AS text), "
+    "       CAST(:ts AS timestamptz), CAST(:agent_ts AS timestamptz), "
+    "       CAST(:key AS text), CAST(:sk AS text), "
+    "       CAST(:label AS text), CAST(:host AS text), CAST(:model AS text), "
+    "       CAST(:kind AS text), CAST(:role AS text) "
+    f"{OWN_CONNECTION_LIVE_SQL}"
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -3163,15 +3339,22 @@ _DISPATCH_CHAIN_SQL = (
 )
 
 #: SW-107. A value replaces the old one. The call writes only on a change.
+#:
+#: Task 5019: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is
+#: the caller's own connection, so a revoke that commits after the gate
+#: writes no dispatcher. :func:`set_run_dispatcher` then reads the
+#: connection again and answers the 401.
 _SET_DISPATCHER_SQL = (
     "UPDATE pm_agent_runs SET dispatched_by_run_id = CAST(:d AS uuid)"
-    " WHERE id = CAST(:rid AS uuid)"
-    "   AND dispatched_by_run_id IS DISTINCT FROM CAST(:d AS uuid)"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND pm_agent_runs.id = CAST(:rid AS uuid)"
+    "   AND pm_agent_runs.dispatched_by_run_id IS DISTINCT FROM CAST(:d AS uuid)"
+    " RETURNING pm_agent_runs.id"
 )
 
 
 async def set_run_dispatcher(db: Any, run_id: str | None,
-                             dispatched_by: str | None) -> str | None:
+                             dispatched_by: str | None, *, own: str | None) -> str | None:
     """SW-107 (``agent_coordination.md`` §3.12.3). Set the dispatcher of a run
     that the caller already owns. Return ``None``, or the code of
     :data:`DISPATCH_DROPS` when the value drops.
@@ -3198,6 +3381,12 @@ async def set_run_dispatcher(db: Any, run_id: str | None,
     Display data only. The run came from the gate, so the value never
     chooses a run, and no authorization check, visibility rule, run slot or
     session key reads it. Fence: ``test_agent_label_fence.py``.
+
+    Task 5019. *own* is the caller's own connection (``None`` for a
+    person). The UPDATE has the live arm, so it changes no row when that
+    connection is revoked or expired. An UPDATE that changes no row reads
+    the connection again, and a dead one is the 401 of branch 0. The 401
+    rolls back the run that the claim or the start opened.
     """
     if dispatched_by is None:
         return None
@@ -3212,10 +3401,15 @@ async def set_run_dispatcher(db: Any, run_id: str | None,
             return "self" if int(row.step) == 1 else "loop"
     try:
         async with _savepoint(db):
-            await db.execute(text(_SET_DISPATCHER_SQL), {"rid": run_id, "d": dispatched_by})
+            changed = (await db.execute(text(_SET_DISPATCHER_SQL), {
+                "rid": run_id, "d": dispatched_by, "own": own})).fetchone()
     except IntegrityError:
         # The dispatcher went after the chain read (23503). Drop, never fail.
         return "unknown"
+    if changed is None:
+        # Task 5019: the same value again, or the caller's connection died
+        # after the gate and the live arm changed no row.
+        await _refuse_dead_connection(db, own)
     return None
 
 
@@ -3362,7 +3556,8 @@ async def _take_dispatch_steps(db: Any, user: UserContext, vis: Any, task_id: st
         return None
     if not await run_seen_by(db, user, vis, dispatcher):
         return None
-    if await set_run_dispatcher(db, run_id, dispatcher) is not None:
+    if await set_run_dispatcher(db, run_id, dispatcher,
+                                own=_agent_connection(user)) is not None:
         return None
     await db.execute(text(_DISPATCH_MARK_SQL), {"rid": run_id, "id": str(row.id)})
     return row
@@ -3396,15 +3591,16 @@ async def resolve_run_dispatcher(db: Any, user: UserContext, vis: Any, task_id: 
     gives no record and no 500 (:func:`_take_dispatch`). Display data
     only: no gate, holder rule, visibility rule or session key reads a
     record."""
+    own = _agent_connection(user)
     if run_id is None or getattr(user, "agent", None) is None or not _dispatch_record_on(user):
-        return await set_run_dispatcher(db, run_id, sent)
+        return await set_run_dispatcher(db, run_id, sent, own=own)
     label = (await db.execute(text(_RUN_LABEL_SQL), {"rid": run_id})).scalar()
     if label is not None:
         taken = await _take_dispatch(db, user, vis, task_id, run_id, label)
         if taken is not None:
             return "replaced" if sent is not None and sent != str(taken.dispatcher_run_id) else None
     if sent is not None:
-        return await set_run_dispatcher(db, run_id, sent)
+        return await set_run_dispatcher(db, run_id, sent, own=own)
     await _take_dispatch(db, user, vis, task_id, run_id, None)
     return None
 
@@ -3480,9 +3676,16 @@ def _open_run_args(task_id: str, me: str, via: str,
 #: SW-7: the adoption of a run with no session key by the first agent
 #: session that the gate finds it for. The guard on NULL makes a race of two
 #: sibling sessions give the run to ONE of them.
+#:
+#: Task 5019: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is
+#: the caller's own connection, so a revoke that commits after the read of
+#: the own run writes no key. :func:`_own_run` then reads the connection
+#: again and answers the 401.
 _ADOPT_SQL = (
-    "UPDATE pm_agent_runs SET session_key = :sk "
-    " WHERE id = CAST(:rid AS uuid) AND session_key IS NULL"
+    "UPDATE pm_agent_runs SET session_key = :sk"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND pm_agent_runs.id = CAST(:rid AS uuid) AND pm_agent_runs.session_key IS NULL"
+    " RETURNING pm_agent_runs.id"
 )
 
 
@@ -3619,9 +3822,11 @@ async def start_agent_run(
                 "started": ts if via is not None else None,
                 "link": link, "ts": ts, "agent_ts": ts if via is not None else None,
                 "key": payload.idempotency_key, "sk": own_session, "label": label,
-                **_place_binds(place),
+                "own": own_connection, **_place_binds(place),
             })).fetchone()
-            if made is None:  # a concurrent start won the open-run or the key index
+            # A concurrent start won the open-run or the key index, or (task
+            # 4996) the agent's own connection died after the gate.
+            if made is None:
                 # A retry with the same key that lost the race replays the
                 # winner, as the key read above would have, and writes nothing.
                 replay = await _replay_start(db, me, payload.idempotency_key, task_id)
@@ -3927,6 +4132,12 @@ NO_REVIEW: dict[str, Any] = {
 #: is a child too, so this statement writes it, with its status, its
 #: ``job_kind`` and its link (:func:`_child_binds`). A sub-agent binds the
 #: status ``in_progress`` and NULL for the two job columns.
+#:
+#: Task 5005: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is the
+#: caller's own connection, so a revoke that commits after
+#: :func:`_check_open_parent` still writes no child. The caller then reads
+#: the connection again and answers the 401. A SELECT gives no column type
+#: to its binds, so each value has its own CAST.
 _INSERT_CHILD_SQL = (
     "INSERT INTO pm_agent_runs "
     "(task_id, app, kind, parent_run_id, member_email, connection_id, client_via,"
@@ -3934,13 +4145,17 @@ _INSERT_CHILD_SQL = (
     " idempotency_key, session_key, agent_label, agent_host, agent_model,"
     " agent_host_kind, job_kind, external_link,"
     " review_verdict, review_round, review_pr) "
-    "VALUES (NULL, NULL, 'child', CAST(:parent AS uuid), :me, CAST(:cid AS uuid), :via,"
-    "        :status, :via, CAST(:started AS timestamptz), CAST(:ended AS timestamptz),"
-    "        :ts, :ts, :key, NULL, CAST(:label AS text),"
-    "        CAST(:host AS text), CAST(:model AS text), CAST(:kind AS text),"
-    "        CAST(:job_kind AS text), CAST(:link AS text),"
-    "        CAST(:review_verdict AS text), CAST(:review_round AS integer),"
-    "        CAST(:review_pr AS text)) "
+    "SELECT CAST(NULL AS uuid), CAST(NULL AS text), 'child', CAST(:parent AS uuid),"
+    "       CAST(:me AS text), CAST(:cid AS uuid), CAST(:via AS text),"
+    "       CAST(:status AS text), CAST(:via AS text), CAST(:started AS timestamptz),"
+    "       CAST(:ended AS timestamptz), CAST(:ts AS timestamptz),"
+    "       CAST(:ts AS timestamptz), CAST(:key AS text), CAST(NULL AS text),"
+    "       CAST(:label AS text),"
+    "       CAST(:host AS text), CAST(:model AS text), CAST(:kind AS text),"
+    "       CAST(:job_kind AS text), CAST(:link AS text),"
+    "       CAST(:review_verdict AS text), CAST(:review_round AS integer),"
+    "       CAST(:review_pr AS text) "
+    f"{OWN_CONNECTION_LIVE_SQL}"
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -4009,11 +4224,17 @@ _OPEN_CHILDREN_SQL = (
 #: SW-114. The stop of one open child: the child of this parent with this
 #: key, of this member. It never ends a run that is not a child of the
 #: parent, and an ended child stays as it is.
+#:
+#: Task 5008: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is
+#: the caller's own connection, so a revoke that commits after the check of
+#: :func:`_stop_child` ends no child. :func:`_stop_under` then reads the
+#: connection again and answers the 401.
 _STOP_CHILD_SQL = (
     "UPDATE pm_agent_runs SET status = :status, ended_at = :ts, last_activity_at = :ts,"
     " waiting_on = NULL, waiting_until = NULL,"
     " waiting_ref_kind = NULL, waiting_ref_target = NULL"
-    " WHERE kind = 'child' AND parent_run_id = CAST(:rid AS uuid)"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND kind = 'child' AND parent_run_id = CAST(:rid AS uuid)"
     "   AND idempotency_key = :key AND member_email = :me"
     "   AND status = ANY(:open)"
     " RETURNING id"
@@ -4113,7 +4334,16 @@ async def _check_open_parent(db: Any, user: UserContext, parent: Any) -> None:
     """SW-39. The rest of the parent check of a start: the parent is open, it
     holds its task, and the caller still sees that task. Any miss is 404
     :data:`CHILD_PARENT_REFUSED`. :func:`_parent_for_child` locked the
-    parent row first. SW-116 calls it apart, for the first report of a job."""
+    parent row first. SW-116 calls it apart, for the first report of a job.
+
+    Task 5005: a caller whose own connection is revoked or expired gets the
+    401 of branch 0 (:func:`_refuse_dead_connection`). The check comes
+    first in this function, so the dead connection gets the 401 and not a
+    start replay, the 404 of a closed parent or the 429 of a cap. A 404 or
+    403 of :func:`_parent_for_child` about the parent's owner comes before
+    this check, and it writes nothing. :data:`_INSERT_CHILD_SQL` reads the
+    connection too, for a revoke that commits after this check."""
+    await _refuse_dead_connection(db, _agent_connection(user))
     refused = HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     if parent.status not in OPEN_STATUSES:
         raise refused
@@ -4156,7 +4386,8 @@ async def start_child_run(
     nothing and answers the first child, 200. The 21st open child is 429.
 
     A ``stop`` ends the open child of that ``agent_id``, 200. A stop of an
-    unknown or ended child changes nothing, and answers 200 too.
+    unknown or ended child changes nothing, and answers 200 too. Task 5008:
+    a stop of a revoked or expired connection is the 401, and ends nothing.
 
     Only a signed agent sends one: a person's call is 422.
 
@@ -4227,10 +4458,14 @@ async def start_child_run(
         ts = await _clock(db)
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
+            "own": _agent_connection(user),
             "via": parent.client_via, "ts": ts, "key": key, "label": label,
             **_place_binds(place), **_child_binds(status="in_progress", ts=ts),
         })).fetchone()
         if made is None:
+            # Task 5005: the connection died after the checks, so the live arm
+            # wrote no row. That is the 401, not a used key.
+            await _refuse_dead_connection(db, _agent_connection(user))
             raise HTTPException(status_code=409, detail=CHILD_KEY_USED)
         row = (await db.execute(text(_CHILDREN_SQL), {
             "rid": parent_id, "child": str(made.id), "limit": 1})).fetchone()
@@ -4255,30 +4490,42 @@ async def _stop_child(user: UserContext, target: _ChildTarget, agent_id: str,
     async with _tenant_session() as db:
         session = await _child_session(db, user, target)
         parent = await _child_parent(db, user, target, start=False)
+        # Task 5008: a dead connection gets the 401 of branch 0, after the
+        # parent lock and before any stop, as a start does.
+        await _refuse_dead_connection(db, _agent_connection(user))
         session = _parent_session(parent, session)
-        ended, row = await _stop_under(db, parent, agent_id)
+        ended, row = await _stop_under(db, user, parent, agent_id)
         if ended is None and session is not None:
             twin = await _open_session_child(db, user, session, agent_id)
             if twin is not None and str(twin.parent_run_id) != str(parent.id):
                 other = await _parent_for_child(db, user, str(twin.parent_run_id),
                                                 start=False, session=session)
-                ended, row = await _stop_under(db, other, agent_id)
+                ended, row = await _stop_under(db, user, other, agent_id)
     response.status_code = 200
     return {"run": child_run_out(row) if row is not None else None,
             "created": False, "ended": ended is not None}
 
 
-async def _stop_under(db: Any, parent: Any, agent_id: str) -> tuple[Any, Any]:
+async def _stop_under(db: Any, user: UserContext, parent: Any,
+                      agent_id: str) -> tuple[Any, Any]:
     """SW-114. End the open child of *agent_id* under the locked *parent*.
     Gives the id that the UPDATE ended, or ``None``, and the child row of the
-    key, or ``None``."""
+    key, or ``None``.
+
+    Task 5008: the UPDATE reads the caller's own connection. When it ends no
+    child, this function reads the connection again. A connection that died
+    after the check of :func:`_stop_child` gets the 401, not ``ended``
+    false."""
     parent_id = str(parent.id)
     key = child_key(parent_id, agent_id)
     ts = await _clock(db)
     ended = (await db.execute(text(_STOP_CHILD_SQL), {
         "rid": parent_id, "key": key, "me": parent.member_email, "ts": ts,
         "status": CHILD_STOPPED_STATUS, "open": list(AGENT_RUN_OPEN_STATUSES),
+        "own": _agent_connection(user),
     })).fetchone()
+    if ended is None:
+        await _refuse_dead_connection(db, _agent_connection(user))
     row = (await db.execute(text(_CHILD_BY_KEY_SQL), {
         "rid": parent_id, "key": key})).fetchone()
     return ended, row
@@ -4469,6 +4716,11 @@ _OPEN_JOBS_SQL = (
 #: report of a lower or equal state, and any report after the end, match no
 #: row and change nothing. The link of the report replaces the old one only
 #: when the report sends one.
+#:
+#: Task 5008: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is
+#: the caller's own connection, so a revoke that commits after the check of
+#: :func:`report_job` moves no job. The route then reads the connection
+#: again and answers the 401.
 _MOVE_JOB_SQL = (
     "UPDATE pm_agent_runs SET status = :status,"
     " started_at = COALESCE(started_at, :ts),"
@@ -4480,7 +4732,8 @@ _MOVE_JOB_SQL = (
     " review_verdict = CAST(:review_verdict AS text),"
     " review_round = CAST(:review_round AS integer),"
     " review_pr = CAST(:review_pr AS text)"
-    " WHERE kind = 'child' AND job_kind IS NOT NULL"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND kind = 'child' AND job_kind IS NOT NULL"
     "   AND parent_run_id = CAST(:rid AS uuid)"
     "   AND idempotency_key = :key AND member_email = :me"
     "   AND status = ANY(:lower)"
@@ -4514,6 +4767,10 @@ async def report_job(
     connection is 403. Every other miss is the one 404 of
     :data:`CHILD_PARENT_REFUSED`. A person gets 422.
 
+    Task 5008: a caller whose own connection is revoked or expired gets the
+    401 of branch 0 for a move and for a replay, and no row changes. So a
+    replay of a job answers as a replayed start of a sub-agent does.
+
     Dark (SW-114): the route answers the one 404 while ``AGENT_MAP_ORGS``
     leaves out the caller's organization, before any read, lock or write.
     A job is display data: no gate, holder rule or merge gate reads it.
@@ -4545,6 +4802,9 @@ async def report_job(
         old = (await db.execute(text(_CHILD_BY_KEY_SQL), {
             "rid": parent_id, "key": key})).fetchone()
         if old is not None:
+            # Task 5008: a dead connection gets the 401 of branch 0 before a
+            # move or a replay, as a replayed start of a sub-agent does.
+            await _refuse_dead_connection(db, _agent_connection(user))
             # SF-10: a move ignores ``kind``, so check the kind that is stored.
             if review is not None and old.job_kind != "review":
                 raise HTTPException(status_code=422, detail=REVIEW_KIND_REFUSED)
@@ -4557,8 +4817,12 @@ async def report_job(
                     "rid": parent_id, "key": key, "me": parent.member_email,
                     "status": status, "ts": ts, "link": link, "lower": lower,
                     "ended": ts if status in TERMINAL_STATUSES else None,
-                    **(review or NO_REVIEW),
+                    "own": _agent_connection(user), **(review or NO_REVIEW),
                 })).fetchone()
+                if moved is None:
+                    # Task 5008: the move was not forward, or the connection
+                    # died after the check and the live arm moved no row.
+                    await _refuse_dead_connection(db, _agent_connection(user))
             if moved is None:
                 return {"run": child_run_out(old), "created": False, "moved": False}
             row = (await db.execute(text(_CHILD_BY_KEY_SQL), {
@@ -4573,12 +4837,15 @@ async def report_job(
         ts = await _clock(db)
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
+            "own": _agent_connection(user),
             "via": parent.client_via, "ts": ts, "key": key, "label": label,
             **_place_binds(None),
             **_child_binds(status=status, ts=ts, job_kind=payload.kind, link=link,
                            review=review),
         })).fetchone()
         if made is None:
+            # Task 5005: as for a sub-agent, a dead connection is the 401.
+            await _refuse_dead_connection(db, _agent_connection(user))
             raise HTTPException(status_code=409, detail=JOB_KEY_USED)
         row = (await db.execute(text(_CHILDREN_SQL), {
             "rid": parent_id, "child": str(made.id), "limit": 1})).fetchone()
@@ -4601,11 +4868,22 @@ DISPATCH_RUN_NOT_OPEN_TEXT = "That run ended. Record a dispatch from an open run
 #: The open status that takes no dispatch: the member asked the run to stop.
 DISPATCH_STOPPING_STATUS = "stopping"
 
+#: Task 5019: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is
+#: the caller's own connection, so a revoke that commits after the checks of
+#: :func:`dispatch_task` writes no record. The route then reads the
+#: connection again and answers the 401. A SELECT gives no column type to
+#: its binds, so each value has its own CAST.
 _INSERT_DISPATCH_SQL = (
     "INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id, agent_label, created_by)"
-    " VALUES (CAST(:tid AS uuid), CAST(:rid AS uuid), CAST(:label AS text), :by)"
-    " RETURNING id, task_id, dispatcher_run_id, agent_label, created_at"
+    " SELECT CAST(:tid AS uuid), CAST(:rid AS uuid), CAST(:label AS text), CAST(:by AS text)"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "RETURNING id, task_id, dispatcher_run_id, agent_label, created_at"
 )
+
+#: Task 5019. The 409 of a record insert that wrote no row while the
+#: caller's connection is live. The insert has no conflict arm, so only a
+#: connection that came back between the two reads gives it.
+DISPATCH_AGAIN = "Record the dispatch again."
 
 
 class DispatchIn(BaseModel):
@@ -4682,7 +4960,13 @@ async def dispatch_task(
     reads the row. SW-108b-1 has no read of the table. SW-108b-2 (task 4579)
     lets a claim take an open row. Fences: ``test_agent_run_dispatch_r8.py``
     (``TestTheDispatchRecord``) and ``test_agent_label_fence.py``
-    (``TestTheDispatchRecordGrantsNothing``)."""
+    (``TestTheDispatchRecordGrantsNothing``).
+
+    Task 5019: an agent whose own connection is revoked or expired gets the
+    401 of branch 0 before the first read, and no record and no activity
+    stay. The insert has the live arm (:data:`_INSERT_DISPATCH_SQL`) for a
+    revoke that commits after the checks. Fence:
+    ``test_agent_run_dispatch_r8.py`` (``TestADispatchOfADeadConnection``)."""
     if not _dispatch_record_on(user):
         raise HTTPException(status_code=404, detail="Agent run not found")
     if getattr(user, "agent", None) is None:
@@ -4693,6 +4977,8 @@ async def dispatch_task(
     run_id = _parse_uuid(run_id, "Agent run")
     task_id = _parse_uuid(payload.task_id, "Task")
     async with _tenant_session() as db:
+        # Task 5019: a dead connection is the 401 of branch 0, first.
+        await _refuse_dead_connection(db, _agent_connection(user))
         await _load_visible_run(db, user, run_id)
         run = await _lock_run(db, run_id)
         if getattr(run, "kind", "run") != "run" or run.task_id is None:
@@ -4701,7 +4987,12 @@ async def dispatch_task(
         task = await load_visible_task(db, await resolve_visibility(db, user), task_id)
         row = (await db.execute(text(_INSERT_DISPATCH_SQL), {
             "tid": str(task.id), "rid": run_id, "label": label, "by": _member(user),
-        })).one()
+            "own": _agent_connection(user),
+        })).fetchone()
+        if row is None:
+            # Task 5019: the connection died after the checks.
+            await _refuse_dead_connection(db, _agent_connection(user))
+            raise HTTPException(status_code=409, detail=DISPATCH_AGAIN)
         await _write_activity(
             db, run, user, kind="action", key=None, body=None,
             action=DISPATCH_ACTION, parameters={},
@@ -4833,9 +5124,11 @@ def _reads_for_member(run: Any, user: UserContext) -> bool:
 _LIVE_PROBE = live_answer_sql("p.run_id = CAST(:rid AS uuid)")
 
 
-async def _live_unread(db: Any, run_id: str) -> Any | None:
-    """The live answer of the run when no agent has read it, else None."""
-    live = (await db.execute(text(_LIVE_PROBE), {"rid": run_id})).fetchone()
+async def _live_unread(db: Any, run: Any) -> Any | None:
+    """The live answer of *run* when no agent has read it, else None."""
+    live = (await db.execute(text(_LIVE_PROBE), {
+        "rid": str(run.id), "addressee_only": _addressee_only_of(run),
+    })).fetchone()
     if live is None or not await _unread(db, str(live.id)):
         return None
     return live
@@ -4852,10 +5145,10 @@ async def _stamp_answer_read(db: Any, run: Any, user: UserContext) -> None:
     answer (the claim path). The plain probe takes no lock. The stamp takes
     the lock of the run, the one that the withdraw route takes, then looks
     again, so a read and a withdraw serialize: one wins."""
-    if not _reads_for_member(run, user) or await _live_unread(db, str(run.id)) is None:
+    if not _reads_for_member(run, user) or await _live_unread(db, run) is None:
         return
     await _lock_run(db, str(run.id))
-    live = await _live_unread(db, str(run.id))
+    live = await _live_unread(db, run)
     if live is not None:
         await _stamp(db, str(live.id))
 
@@ -4867,18 +5160,19 @@ async def _unread(db: Any, answer_id: str) -> bool:
     )).scalar()
 
 
-async def _stamp_returned(db: Any, run_id: str, rows: list[Any], locked: bool) -> list[Any]:
+async def _stamp_returned(db: Any, run: Any, rows: list[Any], locked: bool) -> list[Any]:
     """SW-43. Stamp the live answer when the rows just read hold it, so an
     answer that an agent received is never unstamped. When the answer
     committed after the first probe, the lock is taken now and the probe runs
     again. An answer that a withdraw took back meanwhile is dropped from the
     rows."""
-    live = await _live_unread(db, run_id)
+    run_id = str(run.id)
+    live = await _live_unread(db, run)
     if live is None or str(live.id) not in {str(r.id) for r in rows}:
         return rows
     if not locked:
         await _lock_run(db, run_id)
-        again = await _live_unread(db, run_id)
+        again = await _live_unread(db, run)
         if again is None or str(again.id) != str(live.id):
             return [r for r in rows if str(r.id) != str(live.id)]
     await _stamp(db, str(live.id))
@@ -4896,7 +5190,7 @@ async def _read_run(
         run = await _load_visible_run(db, user, run_id)
         own = _reads_for_member(run, user)
         locked = False
-        if own and await _live_unread(db, run_id) is not None:
+        if own and await _live_unread(db, run) is not None:
             # A live answer waits: lock first, so a withdraw cannot slip in
             # between this read and the stamp.
             await _lock_run(db, run_id)
@@ -4913,7 +5207,7 @@ async def _read_run(
             {"rid": run_id, "after": -1 if after is None else after, "limit": MAX_ACTIVITIES},
         )).fetchall())
         if own:
-            rows = await _stamp_returned(db, run_id, rows, locked)
+            rows = await _stamp_returned(db, run, rows, locked)
         out_run = (await _runs_out(db, [run]))[0]
         # EA-18b. With the flag on, a person's read says if they may answer the
         # open question, from the ONE rule of the write route. The run panel
@@ -5016,6 +5310,11 @@ async def _refuse_an_outside_answer(
     The mark and the replay keep their order. A marked run still gets
     ``no_person_present`` first. A retry of a key that the run already holds
     returns its first row and writes nothing (R5).
+
+    SW-121 (D249). :func:`answer_right` decides. With
+    ``AGENT_ANSWER_ADDRESSEE_ORGS`` on, an addressed question takes the answer
+    of its addressee only, and each other person gets 403
+    ``answer_addressee_only`` (:func:`_addressee_only_refusal`).
     """
     if payload.type != "prompt" or payload.signal == "stop" or run.status != "awaiting":
         return
@@ -5028,10 +5327,15 @@ async def _refuse_an_outside_answer(
     question = await _newest_open_question(db, run_id)
     if question is None or archive_request_of(question) is not None:
         return
-    if await may_answer_run(db, run, user):
+    if await answer_right(db, run, question, user) is not None:
         return
     name = getattr(run, "member_name", None) or run.member_email
     named = (from_jsonb(question.content) or {}).get(ASK_FOR_KEY)
+    if addressee_of(question) is not None and answer_addressee_only(
+            getattr(user, "organization_id", None)):
+        # SW-121 rule 5: the rule table refuses with a code, and the text
+        # names the addressee only.
+        raise await _addressee_only_refusal(db, question)
     if isinstance(named, str) and named:
         # AP-16: the refusal names the person that the question is for.
         shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
@@ -5045,6 +5349,16 @@ async def _refuse_an_outside_answer(
 _DISPLAY_NAME_SQL = (
     "SELECT u.display_name FROM app_user u WHERE lower(u.email) = lower(:e) LIMIT 1"
 )
+
+
+async def _addressee_only_refusal(db: Any, question: Any) -> HTTPException:
+    """SW-121 rule 5. The 403 ``answer_addressee_only`` of an addressed
+    *question*, in the shape of :func:`_refusal`, with the display name of the
+    addressee."""
+    named = addressee_of(question) or ""
+    shown = (await db.execute(text(_DISPLAY_NAME_SQL), {"e": named})).scalar()
+    return _refusal(403, ANSWER_ADDRESSEE_ONLY,
+                    ANSWER_ADDRESSEE_ONLY_TEXT.format(named=shown or named))
 
 
 #: The statuses that a finish leaves: ``completed``, or ``stopped`` when a
@@ -5061,7 +5375,10 @@ async def finish_agent_run(
     A person cannot finish a run. They press Stop. SW-118: ``handoff.to``
     names who takes the work. :func:`handoff_to_of` checks it after the replay
     check and before any write, and a refused taker is 422 with nothing
-    written."""
+    written.
+
+    Task 5019: an agent whose own connection is revoked or expired gets the
+    401 of branch 0 before any write, and the run stays as it was."""
     run_id = _parse_uuid(run_id, "Agent run")
     _require_write_scope(user)
     if _agent_via(user) is None:
@@ -5073,6 +5390,8 @@ async def finish_agent_run(
     async with _tenant_session() as db:
         await _load_visible_run(db, user, run_id)
         run = await _lock_run(db, run_id)
+        # Task 5019: before the replay and before any write.
+        await _refuse_dead_connection(db, _agent_connection(user))
         replay = await _existing_activity(db, run_id, payload.idempotency_key)
         if replay is not None:
             out_run = (await _runs_out(db, [run]))[0]
@@ -5385,23 +5704,104 @@ def holds_answer_role(user: UserContext) -> bool:
     return bool(user.roles & ANSWER_REVIEW_ROLES)
 
 
+#: SW-121 (spec §5.13.8). The rights of :func:`answer_right`, by the reason
+#: of :func:`answer_reason_sql` that gives them. ``stand_in`` joins in SW-121a.
+ANSWER_RIGHT_OF_REASON: dict[str, str] = {
+    "asked_you": "addressee", "created": "creator", "assigned": "assigned",
+    "my_agent": "member",
+}
+
+#: SW-121. The rights that answer an addressed question while the flag binds.
+ADDRESSEE_RIGHTS: frozenset[str] = frozenset(ANSWERER_STAMPS)
+
+#: SW-121 rule 5. The code and the text of the 403 of the rule table. The
+#: text names the addressee only, and never lists the stand-ins.
+ANSWER_ADDRESSEE_ONLY = "answer_addressee_only"
+ANSWER_ADDRESSEE_ONLY_TEXT = (
+    "Only {named} can answer this question, or an admin that {named} chose. "
+    "Add a comment on the task."
+)
+
+
+def addressee_of(question: Any) -> str | None:
+    """SW-121. The address that the elicitation row *question* names in
+    ``for`` (AP-16), in lower case, or ``None``. ``ask_for_of`` wrote it."""
+    if question is None:
+        return None
+    named = (from_jsonb(getattr(question, "content", None)) or {}).get(ASK_FOR_KEY)
+    if not isinstance(named, str) or not named.strip():
+        return None
+    return named.strip().lower()
+
+
+def _addressee_only_of(run: Any) -> bool:
+    """SW-121. The flag for the org of the run's row (R5: never a request
+    input). ``:addressee_only`` of :func:`filters.live_answer_sql` binds it."""
+    return answer_addressee_only(str(getattr(run, "organization_id", "") or ""))
+
+
+async def _answer_right_of(
+    db: Any, run: Any, question: Any, me: str, *, role: bool, addressee_only: bool,
+) -> str | None:
+    """The core of :func:`answer_right` for the address *me* in lower case.
+    *role* is the role test of the session (:func:`holds_answer_role`)."""
+    named = addressee_of(question)
+    if named is not None and named == me:
+        # Rule 1: the addressee answers as the addressee, the run's member too.
+        return "addressee"
+    if named is not None and addressee_only:
+        # The rule table: only the addressee, or a stand-in (SW-121a), answers.
+        return None
+    reason = (await db.execute(
+        text(f"SELECT {answer_reason_sql('r')} FROM pm_agent_runs r"
+             " WHERE r.id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"),
+        {"rid": str(run.id), "me": me},
+    )).scalar()
+    if reason is not None:
+        return ANSWER_RIGHT_OF_REASON.get(str(reason))
+    return "role" if role else None
+
+
+async def answer_right(db: Any, run: Any, question: Any, user: UserContext) -> str | None:
+    """SW-121 (spec §5.13.8, "The one answerer text" item 1). The right by
+    which *user* answers the elicitation *question* of *run*: ``addressee``,
+    ``member``, ``creator``, ``assigned``, ``role``, or ``None`` with no right.
+    SW-121a adds ``stand_in``.
+
+    * The addressee of *question* (``for``) answers as ``addressee`` in both
+      states of the flag (rule 1).
+    * With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on (:func:`answer_addressee_only`),
+      nobody else answers an addressed question.
+    * Else the rule of D-EA-14 as on ``main``: the reason of
+      :func:`answer_reason_sql` (the one text of For me), then the role test.
+
+    The write rule (:func:`_refuse_an_outside_answer`) calls it under the lock
+    of the run, the stamp of :func:`_write_activity` reads it, and
+    :func:`may_answer_run` is its reader, so ``can_answer`` cannot drift from
+    the route. An agent never answers. The caller has passed
+    ``_load_visible_run``, so the reader sees the task (D87 rule 4).
+    """
+    if _agent_via(user) is not None:
+        return None
+    return await _answer_right_of(
+        db, run, question, _member(user), role=holds_answer_role(user),
+        addressee_only=answer_addressee_only(getattr(user, "organization_id", None)),
+    )
+
+
 async def may_answer_run(db: Any, run: Any, user: UserContext) -> bool:
     """True when *user* may answer the open question of *run* (D-EA-14 point
-    2): the role test, or the one text of :func:`person_may_answer_sql`.
+    2). SW-121: the reader of :func:`answer_right` over the newest open
+    question. With the flag off, that is the role test or the one text of
+    :func:`person_may_answer_sql`, as before.
 
     The caller has already passed ``_load_visible_run``, so the reader sees the
     task (D87 rule 4). An agent never answers.
     """
     if _agent_via(user) is not None:
         return False
-    if holds_answer_role(user):
-        return True
-    held = (await db.execute(
-        text(f"SELECT {person_may_answer_sql('r')} FROM pm_agent_runs r"
-             " WHERE r.id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"),
-        {"rid": str(run.id), "me": _member(user)},
-    )).scalar()
-    return bool(held)
+    question = await _newest_open_question(db, str(run.id))
+    return await answer_right(db, run, question, user) is not None
 
 
 async def question_audience(db: Any, run: Any, pool: list[str | None]) -> list[str]:
@@ -5606,9 +6006,14 @@ async def _release_locked(
     after the replay check and before any write, so a refused taker is 422
     with nothing written. It applies only with a *handoff*. The release of a
     session passes none.
+
+    Task 5019: an agent whose own connection is revoked or expired gets the
+    401 of branch 0 before any write (:func:`_refuse_dead_connection`). The
+    move has the live arm (:func:`_move_run`) for a later revoke.
     """
     via = _agent_via(user)
     me = _member(user)
+    await _refuse_dead_connection(db, _agent_connection(user))
     if run.status == "released":
         return _Released(None, [], None, None)
     if handoff is not None and to is not None:
@@ -6028,6 +6433,59 @@ _WITHDRAW_MARK_SQL = (
 )
 
 
+#: SW-121 rule 7. One answer of the run by id, with ``addressed`` and its
+#: ``taker`` under the rule (:func:`filters.answer_taker_sql`). A withdrawn
+#: answer lost ``in_reply_to``, and its ``content_metadata.question_id``
+#: still names the question, so a replay finds the same taker.
+_ANSWER_TAKER_SQL = (
+    f"SELECT p.question_id, {addressed_answer_sql('p')} AS addressed,"
+    f" {rule_bound_sql('p')} AS bound,"
+    f" {answer_taker_sql('p', 'r', 'TRUE')} AS taker"
+    " FROM (SELECT x.id, x.run_id, x.type, x.actor, x.content, q.id AS question_id,"
+    "              q.id AS in_reply_to"
+    "         FROM pm_agent_run_activities x"
+    "         JOIN pm_agent_run_activities q ON q.run_id = x.run_id"
+    "          AND q.id = coalesce(x.in_reply_to,"
+    "                              CAST(x.content_metadata ->> 'question_id' AS uuid))"
+    "        WHERE x.id = CAST(:aid AS uuid) AND x.run_id = CAST(:rid AS uuid)"
+    "          AND x.type = 'prompt') p"
+    " JOIN pm_agent_runs r ON r.id = p.run_id AND r.task_id IS NOT NULL"
+)
+
+
+async def _refuse_a_taker(
+    db: Any, run: Any, user: UserContext, answer_id: str, *, replace: bool,
+) -> None:
+    """SW-121 rule 7 (FM 15), with the flag on, on a LOCKED run. Who may
+    withdraw or replace the answer *answer_id*.
+
+    * An answer that the rule did not bind (a question with no ``for``, or
+      ``rule_bound`` not true), or an id that names no answer: the run's
+      member only, as on ``main`` (SW-43). The stamp decides, not the flag.
+    * An answer that the rule bound: the person who wrote it, with the stamp
+      of the addressee (:func:`filters.answer_taker_sql`). The run's member
+      has no such right. Else 403 ``answer_addressee_only``.
+    * A replace writes a new answer, so *replace* runs :func:`answer_right`
+      again. A person who lost the right gets the 403 of the rule table, and
+      the old answer stays. The shared write (:func:`_stamp_answer`) checks
+      the new answer too, so a replace of an old row cannot pass the rule.
+    """
+    row = (await db.execute(text(_ANSWER_TAKER_SQL),
+                            {"aid": answer_id, "rid": str(run.id)})).fetchone()
+    if row is None or not (row.addressed and row.bound):
+        if run.member_email != _member(user):
+            raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
+        return
+    question = (await db.execute(
+        text("SELECT * FROM pm_agent_run_activities WHERE id = CAST(:qid AS uuid)"),
+        {"qid": str(row.question_id)},
+    )).fetchone()
+    if row.taker != _member(user):
+        raise await _addressee_only_refusal(db, question)
+    if replace and await answer_right(db, run, question, user) not in ADDRESSEE_RIGHTS:
+        raise await _addressee_only_refusal(db, question)
+
+
 def _is_withdraw(row: Any) -> bool:
     """True when *row* is the marker prompt of a withdraw (``content.withdraws``)."""
     return row.type == "prompt" and bool((from_jsonb(row.content) or {}).get("withdraws"))
@@ -6060,14 +6518,19 @@ async def withdraw_agent_answer(
     written: _Written | None = None
     async with _tenant_session() as db:
         seen = await _load_visible_run(db, user, run_id)
-        if seen.member_email != _member(user):
+        addressee_only = _addressee_only_of(seen)
+        if not addressee_only and seen.member_email != _member(user):
             raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
         run = await _lock_run(db, run_id)
+        if addressee_only:
+            # SW-121 rule 7, under the lock: the taker of the answer.
+            await _refuse_a_taker(db, run, user, answer_id, replace=False)
         replay = await _existing_activity(db, run_id, payload.idempotency_key)
         if replay is not None and not _is_withdraw(replay):
             raise HTTPException(status_code=409, detail=_KEY_USED)
         if replay is None:
-            live = (await db.execute(text(_LIVE_ANSWER_ONE_SQL), {"rid": run_id})).fetchone()
+            live = (await db.execute(text(_LIVE_ANSWER_ONE_SQL), {
+                "rid": run_id, "addressee_only": addressee_only})).fetchone()
             if live is None or str(live.id) != answer_id:
                 raise HTTPException(status_code=409, detail=_ANSWER_GONE)
             if not live.changeable:
@@ -6121,14 +6584,20 @@ async def replace_agent_answer(
     written: _Written | None = None
     async with _tenant_session() as db:
         seen = await _load_visible_run(db, user, run_id)
-        if seen.member_email != _member(user):
+        addressee_only = _addressee_only_of(seen)
+        if not addressee_only and seen.member_email != _member(user):
             raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
         run = await _lock_run(db, run_id)
         replay = await _existing_activity(db, run_id, payload.idempotency_key)
+        if addressee_only:
+            # SW-121 rule 7, under the lock: the taker of the answer, and a
+            # new answer runs `answer_right` again. A replay writes nothing.
+            await _refuse_a_taker(db, run, user, answer_id, replace=replay is None)
         if replay is not None and not _is_replace(replay):
             raise HTTPException(status_code=409, detail=_KEY_USED)
         if replay is None:
-            live = (await db.execute(text(_LIVE_ANSWER_ONE_SQL), {"rid": run_id})).fetchone()
+            live = (await db.execute(text(_LIVE_ANSWER_ONE_SQL), {
+                "rid": run_id, "addressee_only": addressee_only})).fetchone()
             if live is None or str(live.id) != answer_id:
                 raise HTTPException(status_code=409, detail=_ANSWER_GONE)
             if not live.changeable:
@@ -6255,7 +6724,8 @@ async def closed_task_runs(db: Any, *, limit: int) -> list[tuple[str, str]]:
 
 
 async def close_closed_task_run(db: Any, run: Any, why: str,
-                                undo: dict[str, Any] | None = None) -> list[str]:
+                                undo: dict[str, Any] | None = None, *,
+                                own: str | None = None) -> list[str]:
     """Close a run whose task is closed (SW-10a fix round). The run moves to
     ``completed`` and gets the line of :data:`CLOSED_TASK_BODIES`. The task is
     never touched. Nobody can claim a closed task, so a nudge would be false,
@@ -6269,10 +6739,17 @@ async def close_closed_task_run(db: Any, run: Any, why: str,
 
     It returns the members whose question bells the move marked read
     (AP-BUG-3), for a caller that moves their My Day after its commit. The
-    sweep and :func:`end_runs_of_closed_task` call it."""
+    sweep and :func:`end_runs_of_closed_task` call it.
+
+    Task 5019. *own* is the connection of an agent that closed the task.
+    The move reads it (the live arm of :func:`_move_run`), so a revoke that
+    commits after the check of :func:`end_runs_of_closed_task` moves no run
+    and writes no line: the move answers the 401 first. The sweep passes
+    none."""
     new_status = transition(run.status, "task_close")
     pending = await _unread_question_bells(db, run) if undo is not None else []
-    cleared = await _move_run(db, run, new_status, ts=await _clock(db), user=None, via=None)
+    cleared = await _move_run(db, run, new_status, ts=await _clock(db), user=None, via=None,
+                              own=own)
     if pending:
         # Fix round 2: the exact rows that THIS close marked read. The bell
         # writer stamps `now()`, the start of this transaction, so a click of
@@ -6364,11 +6841,18 @@ async def end_runs_of_closed_task(db: Any, task_id: str, why: str,
     * Exactly once. The runs are locked first, and only an open run moves. A
       second close of the task finds none.
     * While ``agent_runs_enabled`` is off, no statement runs.
+    * Task 5019: an AGENT *closer* whose own connection is revoked or
+      expired gets the 401 of branch 0 before the lock, and the 401 rolls
+      the close back. Each move reads that connection too (the live arm of
+      :func:`_move_run`), for a revoke that commits after this check. A
+      person binds no connection.
 
     It returns the members whose question bells closed (AP-BUG-3).
     """
     if not agent_runs_enabled():
         return []
+    own = _agent_connection(closer)
+    await _refuse_dead_connection(db, own)
     locked = (await db.execute(
         text(_LOCK_OPEN_TASK_RUNS_SQL),
         {"tid": str(task_id), "open": list(AGENT_RUN_OPEN_STATUSES), **_closer_binds(closer)},
@@ -6383,7 +6867,7 @@ async def end_runs_of_closed_task(db: Any, task_id: str, why: str,
             "waiting_on": run.waiting_on, "waiting_until": wire(run.waiting_until),
             "status_id": status_id,
         }
-        cleared.extend(await close_closed_task_run(db, run, why, undo))
+        cleared.extend(await close_closed_task_run(db, run, why, undo, own=own))
     return sorted(set(cleared))
 
 
@@ -6462,11 +6946,18 @@ _SPEND_CLOSE_LINE_SQL = (
 #: SW-117: the holder of the wait does not come back. The marker keeps no
 #: holder, because the close line shows to each reader of the task, and a
 #: member address must not. So the wait comes back with no holder.
+#:
+#: Task 5019: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is
+#: the connection of the agent that put the task back, so a revoke that
+#: commits after the move of the run restores no wait. The caller then
+#: reads the connection again and answers the 401.
 _RESTORE_WAIT_SQL = (
     "UPDATE pm_agent_runs SET waiting_on = CAST(:won AS text),"
     " waiting_until = CAST(:wun AS timestamptz),"
     " waiting_ref_kind = NULL, waiting_ref_target = NULL"
-    " WHERE id = CAST(:rid AS uuid)"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND pm_agent_runs.id = CAST(:rid AS uuid)"
+    " RETURNING pm_agent_runs.id"
 )
 
 
@@ -6497,7 +6988,8 @@ def _undoes(marker: dict[str, Any], why: str, status_id: str | None) -> bool:
 
 
 async def reopen_run_of_reopened_task(db: Any, task_id: str, *, status_id: str | None,
-                                      task_open: bool) -> list[str]:
+                                      task_open: bool,
+                                      closer: UserContext | None) -> list[str]:
     """H-409 fix rounds 1 and 2 (task 748, spec §12.3). The task left a closed
     state: a status move out of the closing status *status_id*, or an
     unarchive (``None``). *task_open* is true when the task is open after the
@@ -6534,7 +7026,14 @@ async def reopen_run_of_reopened_task(db: Any, task_id: str, *, status_id: str |
     a put-back that undoes another close and leaves the task open. So no later
     put-back reopens the run by surprise. While ``agent_runs_enabled`` is
     off, no statement runs. It returns the members whose question bells came
-    back, for the caller's My Day bump after its commit."""
+    back, for the caller's My Day bump after its commit.
+
+    Task 5019. *closer* is the caller of the door that put the task back. An
+    AGENT closer whose own connection is revoked or expired gets the 401 of
+    branch 0 before any write to the candidate, and the 401 rolls the
+    put-back back. The move of the run and the restore of the wait have the
+    live arm, for a revoke that commits after that check. A person and a
+    door with no caller bind no connection."""
     if not agent_runs_enabled():
         return []
     found = (await db.execute(text(_REOPEN_CANDIDATE_SQL), {
@@ -6542,6 +7041,8 @@ async def reopen_run_of_reopened_task(db: Any, task_id: str, *, status_id: str |
     })).fetchone()
     if found is None:
         return []
+    own = _agent_connection(closer) if closer is not None else None
+    await _refuse_dead_connection(db, own)
     line = from_jsonb(found.line) or {}
     marker = line["task_close"]
     why = str(line.get("server_close") or "")
@@ -6552,15 +7053,18 @@ async def reopen_run_of_reopened_task(db: Any, task_id: str, *, status_id: str |
         return []
     if status_id is not None and not task_open:
         return []
-    reason = await _reopen_refusal(db, run, found, task_id)
+    reason = await _reopen_refusal(db, run, found, task_id, own=own)
     if reason is not None:
         await _refuse_reopen(db, run, why, reason)
         return []
     wait_until = _instant(marker.get("waiting_until"))
     if marker.get("waiting_on") and wait_until is not None:
-        await db.execute(text(_RESTORE_WAIT_SQL), {
-            "rid": str(run.id), "won": marker["waiting_on"], "wun": wait_until,
-        })
+        restored = (await db.execute(text(_RESTORE_WAIT_SQL), {
+            "rid": str(run.id), "won": marker["waiting_on"], "wun": wait_until, "own": own,
+        })).fetchone()
+        if restored is None:
+            # Task 5019: the closer's connection died after the move.
+            await _refuse_dead_connection(db, own)
     bells = (await mark_rows_unread(db, list(marker.get("bells") or []))
              if marker["from"] == "awaiting" else [])
     await db.execute(text(_SPEND_CLOSE_LINE_SQL), {"aid": str(found.line_id), "why": why})
@@ -6569,9 +7073,14 @@ async def reopen_run_of_reopened_task(db: Any, task_id: str, *, status_id: str |
     return bells
 
 
-async def _reopen_refusal(db: Any, run: Any, found: Any, task_id: str) -> str | None:
+async def _reopen_refusal(db: Any, run: Any, found: Any, task_id: str, *,
+                          own: str | None) -> str | None:
     """The rules (b), (c) and (d) of :func:`reopen_run_of_reopened_task`, then
-    the move. None when the run reopened, else the reason that it did not."""
+    the move. None when the run reopened, else the reason that it did not.
+
+    Task 5019: *own* is the connection of an agent closer. The move reads it
+    (the live arm of :func:`_move_run`), and its 401 is not a lost race, so
+    it goes up to the route."""
     if not found.in_window:
         return "window"
     if found.newer:
@@ -6585,8 +7094,10 @@ async def _reopen_refusal(db: Any, run: Any, found: Any, task_id: str) -> str | 
     seen = _instant(marker.get("seen")) or await _clock(db)
     try:
         await _move_run(db, run, transition(run.status, f"task_reopen:{marker['from']}"),
-                        ts=seen, user=None, via=None)
-    except HTTPException:
+                        ts=seen, user=None, via=None, own=own)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            raise  # Task 5019: a dead connection, not a race.
         return "race"
     return None
 
@@ -6846,12 +7357,15 @@ async def _agent_open_run(db: Any, user: UserContext, task_id: str, me: str,
         "tid": task_id, "me": me, "cid": str(user.agent.connection_id),  # type: ignore[union-attr]
         "via": via, "status": "in_progress", "by": via, "started": ts,
         "link": link, "ts": ts, "agent_ts": ts, "key": None,
-        "sk": _agent_session(user), "label": label, **_place_binds(place),
+        "sk": _agent_session(user), "label": label,
+        "own": _agent_connection(user), **_place_binds(place),
     })).fetchone()
     if made is not None:
         return str(made.id), True
     # A concurrent start won the open-run index. Its run is the answer when it
-    # is this caller's own. Another member's run is `task_held`.
+    # is this caller's own. Another member's run is `task_held`. Task 4996:
+    # or the caller's own connection died after the gate, and the gate now
+    # answers the 401.
     existing = await _gate_task(db, task_id, me, via=via,
                                 connection=_agent_connection(user),
                                 session=_agent_session(user))
@@ -7095,9 +7609,12 @@ OUTSIDE_NOT_AWAITING = "run_not_awaiting"
 OUTSIDE_NO_QUESTION = "no_open_question"
 OUTSIDE_TYPED = "typed_request"
 OUTSIDE_SELECTED = "selected_refused"
+#: SW-121 rule 6. With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on, a question that
+#: names another person than the run's member is not the member's to decide.
+OUTSIDE_ADDRESSED = "addressed_question"
 OUTSIDE_CODES: tuple[str, ...] = (
     OUTSIDE_NOT_YOURS, OUTSIDE_NOT_AWAITING, OUTSIDE_NO_QUESTION, OUTSIDE_TYPED,
-    OUTSIDE_SELECTED,
+    OUTSIDE_SELECTED, OUTSIDE_ADDRESSED,
 )
 
 
@@ -7125,6 +7642,21 @@ def outside_comment(where: str, decision: str, labels: list[str]) -> str:
     if not labels or decision.casefold().startswith(picked.casefold()):
         return head + decision
     return f"{head}{picked}. {decision}"
+
+
+async def _addressed_to_another(db: Any, run: Any, question: Any) -> bool:
+    """SW-121 rule 6. True when the flag binds and the run's member may not
+    answer *question*: it names another person in ``for``. The agent records
+    the decision of its own member, so :func:`_answer_right_of` decides for
+    that member, with no role (a connection does not carry its member's rank).
+    With the flag off, or with no ``for``, it is false, as on ``main``."""
+    org = str(getattr(run, "organization_id", "") or "")
+    if addressee_of(question) is None or not answer_addressee_only(org):
+        return False
+    right = await _answer_right_of(
+        db, run, question, str(run.member_email or "").strip().lower(),
+        role=False, addressee_only=True)
+    return right not in ADDRESSEE_RIGHTS
 
 
 def _marked_outside(row: Any) -> bool:
@@ -7211,6 +7743,10 @@ async def record_outside_decision(
         if typed_question(question):
             raise _refusal(409, OUTSIDE_TYPED,
                            branded("Only the member answers this request, on the task in Metorite."))
+        if await _addressed_to_another(db, run, question):
+            raise _refusal(409, OUTSIDE_ADDRESSED, branded(
+                "This question is for another person. Only that person answers it,"
+                " on the task in Metorite."))
         labels = _outside_labels(question, payload.selected)
         record: dict[str, Any] = {
             "where": where, "question_id": str(question.id), "decision": decision,

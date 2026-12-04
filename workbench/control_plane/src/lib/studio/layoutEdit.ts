@@ -11,9 +11,12 @@
  *   region is named in `PRESET_DROPS_NOTE`.
  * - `setRegionViews` sets the views of one region, checked against the cap and the block type.
  * - A change that breaks a rail count row that held is refused (`keepCounts`).
+ * - STU-LY-2b: a change of layout or of the `main` view takes out each `bulk` id that A2 would then
+ *   refuse (`pruneBulk`). `draftEdit.ts` calls it when the object of a view changes.
  * - A page with `sections` takes no change of layout (STU-AF7b). A preset holds no section, and a move
  *   of the views would lose the groups and their titles. `SECTIONS_NOTE` says so in the editor.
  */
+import { pruneBulk } from "./bulkEdit";
 import { isObj } from "./frameEdit";
 import { LAYOUTS, PRESET_REGIONS, type LayoutName } from "./manifest";
 import { PAGE_CAPS } from "./pageModel";
@@ -107,8 +110,8 @@ export function setPageLayout(m: unknown, pageId: string, layout: LayoutName | n
     const ids = Object.values(regions).flatMap((v) => (Array.isArray(v) ? v.map(str).filter(Boolean) : []));
     if (ids.length === 0) return m;
     const cells = ids.slice(0, PAGE_CAPS.cellsPerList).map((view) => ({ view }));
-    const { layout: _l, regions: _r, ...rest } = at.page;
-    void _l; void _r;
+    const { layout: _l, regions: _r, bulk: _b, ...rest } = at.page;
+    void _l; void _r; void _b;
     return keepCounts(m, withPage(at, { ...rest, cells }));
   }
   if (!(LAYOUTS as readonly string[]).includes(layout)) return m;
@@ -116,7 +119,7 @@ export function setPageLayout(m: unknown, pageId: string, layout: LayoutName | n
   const { regions } = fillRegions(layout, presetSource(at.page, current), blocksOf(at.m));
   const { tabs: _t, cells: _c, side: _s, ...rest } = at.page;
   void _t; void _c; void _s;
-  return keepCounts(m, withPage(at, { ...rest, layout, regions }));
+  return keepCounts(m, pruneBulk(withPage(at, { ...rest, layout, regions }), (p) => str(p.id) === pageId));
 }
 
 /** The views of a page that a switch to a preset places: the region views, or the grid views. */
@@ -169,5 +172,6 @@ export function setRegionViews(m: unknown, pageId: string, region: string, ids: 
   if (clean.some((id) => blocks.get(id) !== rule.block)) return m;
   if (new Set(clean).size !== clean.length) return m;
   const regions = { ...(isObj(at.page.regions) ? at.page.regions : {}), [region]: clean };
-  return keepCounts(m, withPage(at, { ...at.page, regions }));
+  const next = withPage(at, { ...at.page, regions });
+  return keepCounts(m, region === "main" ? pruneBulk(next, (p) => str(p.id) === pageId) : next);
 }

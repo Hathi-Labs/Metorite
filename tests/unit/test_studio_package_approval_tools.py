@@ -134,7 +134,8 @@ class _Store:
             package_id=pid, version=v, manifest=None, bundle_sha256="0", release_notes="",
             published_by=self.owner, published_at=WHEN, review_status=state)
 
-    async def ask(self, db: Any, member: str, pid: str, v: int) -> Any:
+    async def ask(self, db: Any, member: str, pid: str, v: int, *,
+                  code_approval: bool = False) -> Any:
         self.calls.append(("ask", member, pid, v))
         self._check()
         current = self.state.get((pid, v))
@@ -160,7 +161,8 @@ class _Store:
         self.state[(pid, v)] = "approved" if move == "approve" else "rejected"
         return self._version(pid, v, self.state[(pid, v)])
 
-    async def approve(self, db: Any, who: str, pid: str, v: int, *, can_publish: Any) -> Any:
+    async def approve(self, db: Any, who: str, pid: str, v: int, *, can_publish: Any,
+                      code_approval: bool = False, files_sha256: str | None = None) -> Any:
         return await self._move("approve", who, pid, v, can_publish)
 
     async def reject(self, db: Any, who: str, pid: str, v: int, *, can_publish: Any) -> Any:
@@ -205,7 +207,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(store, "reject_version", fake.reject)
     monkeypatch.setattr(store, "list_pending_versions", fake.pending)
 
-    async def catalog_rows() -> Any:
+    async def catalog_rows(**_k: Any) -> Any:
         if fake.catalog is None:
             raise HTTPException(status_code=503, detail="down")
         return list(fake.catalog)

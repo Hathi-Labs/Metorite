@@ -399,6 +399,123 @@
       "title": "FieldDef",
       "type": "object"
     },
+    "FormInputDef": {
+      "additionalProperties": false,
+      "description": "STU task 4848. One input that a form of a logic action declares itself.\n`studio_fields.validate_field_spec` checks it as a field, so a select needs\nits options and a relation names its target object.",
+      "properties": {
+        "key": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Options"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "type": {
+          "enum": [
+            "text",
+            "longText",
+            "number",
+            "money",
+            "date",
+            "datetime",
+            "checkbox",
+            "select",
+            "relation",
+            "url",
+            "email",
+            "phone"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FormWhen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "FormInputDef",
+      "type": "object"
+    },
+    "FormWhen": {
+      "additionalProperties": false,
+      "description": "STU task 4848. The input shows only when the select input ``field``\nholds one of ``values``. `_check_form_inputs` holds the rules.",
+      "properties": {
+        "field": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Field",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "field",
+        "values"
+      ],
+      "title": "FormWhen",
+      "type": "object"
+    },
     "HeaderCount": {
       "additionalProperties": false,
       "properties": {
@@ -451,6 +568,52 @@
         "text"
       ],
       "title": "HeaderDef",
+      "type": "object"
+    },
+    "LinesDef": {
+      "additionalProperties": false,
+      "description": "STU task 4848. The lines group of a form of a logic action: a list of\nrows with their own inputs. The body sends it as ``<key>: [{...}]``, at\nmost ``max`` rows.",
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FormInputDef"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "key": {
+          "default": "lines",
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "max": {
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Max",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fields",
+        "max"
+      ],
+      "title": "LinesDef",
       "type": "object"
     },
     "NavRow": {
@@ -666,6 +829,14 @@
     "PageDef": {
       "additionalProperties": false,
       "properties": {
+        "bulk": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 3,
+          "title": "Bulk",
+          "type": "array"
+        },
         "cells": {
           "items": {
             "$ref": "#/$defs/CellDef"
@@ -798,6 +969,65 @@
         "tabs"
       ],
       "title": "RecordDef",
+      "type": "object"
+    },
+    "RowActionDef": {
+      "additionalProperties": false,
+      "description": "STU task 4849. A button on each row of a table view. It runs the declared\naction ``action`` with each arg bound to a field of the row.\n`_check_row_actions` holds the rules.",
+      "properties": {
+        "action": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Action",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 8,
+          "title": "Args",
+          "type": "object"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "fixed": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "maxProperties": 4,
+          "title": "Fixed",
+          "type": "object"
+        },
+        "label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "label"
+      ],
+      "title": "RowActionDef",
       "type": "object"
     },
     "RuntimeDef": {
@@ -1177,7 +1407,8 @@
             "checklist",
             "map",
             "markdown",
-            "tree"
+            "tree",
+            "recordPdf"
           ],
           "title": "Block",
           "type": "string"
@@ -1199,6 +1430,31 @@
           },
           "title": "Columns",
           "type": "array"
+        },
+        "cover": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cover"
+        },
+        "emphasis": {
+          "anyOf": [
+            {
+              "const": "card",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Emphasis"
         },
         "end": {
           "anyOf": [
@@ -1292,6 +1548,25 @@
           "title": "Id",
           "type": "string"
         },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/FormInputDef"
+          },
+          "maxItems": 16,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinesDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "object": {
           "anyOf": [
             {
@@ -1303,6 +1578,14 @@
           ],
           "default": null,
           "title": "Object"
+        },
+        "row_actions": {
+          "items": {
+            "$ref": "#/$defs/RowActionDef"
+          },
+          "maxItems": 3,
+          "title": "Row Actions",
+          "type": "array"
         },
         "sort": {
           "anyOf": [

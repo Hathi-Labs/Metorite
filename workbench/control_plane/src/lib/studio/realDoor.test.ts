@@ -40,15 +40,23 @@ import {
   AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
-  GONE_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
+  GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
+  type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { canRetryRead, rowsMeta, sourceKey } from "./dataDoor";
+import { canRetryRead, recordMeta, rowsMeta, sourceKey } from "./dataDoor";
+import { signedLine } from "./stepPlayerModel";
 import { readRefusal } from "./formModel";
+import { mapView } from "./viewBlocks";
 
 beforeEach(() => clearAll());
 
 const PKG = "123e4567-e89b-12d3-a456-426614174000";
+/** One object with one text field, for the form view of a test. */
+const VISIT_OBJECT = {
+  name: "visit", label: "Visit",
+  fields: [{ key: "site", type: "text", label: "Site", required: true, many: false, options: null, to: null }],
+} as unknown as ObjectRow;
 const ACTIONS = [
   { id: "find", uses: "object:visit.list" },
   { id: "peek", uses: "object:visit.get" },
@@ -261,11 +269,92 @@ describe("a write", () => {
     expect(res.ok).toBe(false);
     expect(calls.length).toBe(1);
   });
+  // STU-E3-2a. A form view sends its id in `X-Studio-View`. Mutation: drop the header in `post`, and
+  // the first case turns red. Mutation: send it with each write, and the second case turns red.
+  it("sends the view id of a form view as X-Studio-View, and only on the grammar", async () => {
+    const { impl, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("object:visit.create", { data: { site: "A" } }, { view: "new_visit" });
+    const sent = spy.mock.calls[0][1]?.headers as Record<string, string>;
+    expect(sent).toEqual({ "Content-Type": "application/json", "X-Studio-View": "new_visit" });
+    for (const bad of ["New", "a b", "", "a".repeat(49)]) {
+      await door.run("object:visit.create", { data: {} }, { view: bad });
+      expect(spy.mock.calls.at(-1)?.[1]?.headers).toEqual({ "Content-Type": "application/json" });
+    }
+  });
+  // STU-E3-2a fix. A form view with a declared submit posts THAT id. The verb map would pick the
+  // first plain create (`add`) and skip an action with a `set`. Mutation: map the form action back
+  // through the verb (`uses`) in `mapView`, and both cases post to `add` and turn red.
+  it("posts the declared submit of a form view, not the first create of its verb", async () => {
+    const actions = [
+      ...ACTIONS,
+      { id: "quick_add", uses: "object:visit.create" },
+      { id: "open_add", uses: "object:visit.create", set: { status: "open" } },
+    ];
+    for (const submit of ["quick_add", "open_add"]) {
+      const { impl, calls, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+      const door = createRealDoor({ packageId: PKG, actions, fetchImpl: impl });
+      const form = mapView({ id: "new_visit", block: "form", object: "visit", submit }, { actions, objects: [VISIT_OBJECT], owner: true });
+      if (form?.kind !== "form") throw new Error("expected a form");
+      expect((await door.run(form.action, { data: { site: "A" } }, { view: form.view })).ok).toBe(true);
+      expect(calls).toEqual([{ url: `/api/studio/apps/${PKG}/actions/${submit}`, body: { data: { site: "A" } } }]);
+      expect(spy.mock.calls[0][1]?.headers).toEqual({ "Content-Type": "application/json", "X-Studio-View": "new_visit" });
+    }
+  });
+  it("sends no view id for a row action, a board move or a dialog", async () => {
+    const { impl, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("close_visit", { id: "a" });
+    await door.run("object:visit.update", { id: "a", data: { status: "done" } });
+    await door.run("object:visit.create", { data: { site: "A" } }, {});
+    expect(spy).toHaveBeenCalledTimes(3);
+    for (const call of spy.mock.calls) {
+      expect(call[1]?.headers).toEqual({ "Content-Type": "application/json" });
+    }
+  });
   it("answers a network failure with a plain sentence", async () => {
     const impl = (async () => { throw new TypeError("fetch failed: ECONNRESET"); }) as unknown as typeof fetch;
     const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
     const res = await door.run("object:visit.create", { data: {} });
     expect(res).toEqual({ ok: false, message: "That did not work. Try again." });
+  });
+  // STU-D13d: the render refusals that the member can act on keep the door's own sentence.
+  // Mutation: drop the code allowlist of `mapAnswer`, and each case below reads ACTION_FAILED.
+  it.each([
+    [413, "render_too_large", "A PDF holds at most 500 lines, and this record has more. Make the PDF from a record with fewer lines."],
+    [409, "not_published", "This app has no published version, so publish it first, then make the PDF again."],
+    [409, "record_changed", "This record changed while its PDF was made, so make the PDF again."],
+    [409, "app_changed", "This app was published while the PDF was made, so make the PDF again."],
+  ])("keeps the sentence of a %i %s", (status, code, message) => {
+    expect(mapAnswer(status, { detail: { code, message } })).toEqual({ ok: false, message });
+    // No sentence, or an empty one: the plain words.
+    expect(mapAnswer(status, { detail: { code, message: " " } })).toEqual({ ok: false, message: ACTION_FAILED });
+    expect(mapAnswer(status, { detail: { code } })).toEqual({ ok: false, message: ACTION_FAILED });
+  });
+  it("answers a 429 with the busy sentence and its wait", () => {
+    expect(mapAnswer(429, { detail: { code: "mcp_rate_limited", message: "x" } }, "4")).toEqual({ ok: false, message: busySentence("4") });
+    expect(mapAnswer(429, {})).toEqual({ ok: false, message: busySentence(null) });
+  });
+  it("keeps the plain words for each other 409 and 413 code", () => {
+    expect(mapAnswer(409, { detail: { code: "conflict", message: "Raw text" } })).toEqual({ ok: false, message: ACTION_FAILED });
+    expect(mapAnswer(413, { detail: { code: "body_too_large", message: "Raw text" } })).toEqual({ ok: false, message: ACTION_FAILED });
+    expect(mapAnswer(409, { detail: { code: "needs_connection" } })).toEqual({ ok: false, message: NEEDS_CONNECTION_SENTENCE });
+  });
+  it("lets a click name object:<name>.render (STU-D13d), and posts the declared id with {id, field}", async () => {
+    const answer = { file: { id: "f1", name: "a.pdf", size_bytes: 10 }, record: { id: "a" } };
+    const { impl, calls } = fakeFetch(200, answer);
+    const actions = [...ACTIONS, { id: "make_pdf", uses: "object:visit.render" }];
+    expect(verbMap(actions)["object:visit.render"]).toBe("make_pdf");
+    const door = createRealDoor({ packageId: PKG, actions, fetchImpl: impl });
+    expect(await door.run("object:visit.render", { id: "a", field: "pdf" })).toEqual({ ok: true, data: answer });
+    expect(calls).toEqual([{ url: `/api/studio/apps/${PKG}/actions/make_pdf`, body: { id: "a", field: "pdf" } }]);
+    // An app with no render action: the door says so, and sends nothing.
+    const none = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    expect(await none.run("object:visit.render", { id: "a", field: "pdf" })).toEqual({ ok: false, message: NOT_DECLARED_SENTENCE });
+    expect(calls.length).toBe(1);
+    // A render is never a read, and a viewer never holds it.
+    expect(isReadSource("object:visit.render")).toBe(false);
+    expect(readActions(actions).some((a) => a.uses === "object:visit.render")).toBe(false);
   });
   it("scopes its cache keys by the package id and ':live'", () => {
     expect(createRealDoor({ packageId: PKG, actions: ACTIONS }).scope).toBe(`${PKG}:live`);
@@ -704,5 +793,57 @@ describe("the history (STU-C4b)", () => {
     const { impl } = fakeFetch(404, { detail: { code: "not_found" } });
     const door = createRealDoor({ packageId: PKG, actions: WITH_HISTORY, fetchImpl: impl });
     await expect(door.read({ action: "object:visit.history", args: { id: "r1" } })).rejects.toThrow(/gone/);
+  });
+});
+
+describe("STU-D14b-1: the rows keep who and when as record meta", () => {
+  const META_ACTIONS = [
+    { id: "find", uses: "object:step.list" },
+    { id: "peek", uses: "object:step.get" },
+    { id: "steps_tree", uses: "object:step.tree" },
+  ];
+  const BY = "asha@example.com";
+  const AT = "2026-11-15T10:20:00Z";
+  // A data key of the same name is a value that a member typed. It must never win.
+  const REC = { id: "s1", data: { title: "Fit", done: true, updated_by: "spoof@example.com", updated_at: "1999-01-01T00:00:00Z" }, updated_by: BY, updated_at: AT };
+  const door = (body: unknown) => createRealDoor({ packageId: PKG, actions: META_ACTIONS, fetchImpl: fakeFetch(200, body).impl });
+
+  it("a list answer gives rows whose meta holds both values", async () => {
+    const rows = await door({ records: [REC], total: 1 }).read({ action: "object:step.list" });
+    expect(recordMeta(rows[0])).toEqual({ updated_by: BY, updated_at: AT });
+  });
+
+  it("a get answer gives a row whose meta holds both values", async () => {
+    const rows = await door({ record: REC }).read({ action: "object:step.get", args: { id: "s1" } });
+    expect(recordMeta(rows[0])).toEqual({ updated_by: BY, updated_at: AT });
+  });
+
+  it("a tree answer gives rows whose meta holds both values", async () => {
+    const rows = await door({ nodes: [{ record: REC, level: 1, parent_id: null }], truncated: false })
+      .read({ action: "object:step.tree" });
+    expect(recordMeta(rows[0])).toEqual({ updated_by: BY, updated_at: AT });
+  });
+
+  it("the data value of the record never wins over the meta", () => {
+    for (const row of [flattenRecords({ records: [REC] })![0], flattenTree({ nodes: [{ record: REC }] })![0]]) {
+      expect(recordMeta(row)).toEqual({ updated_by: BY, updated_at: AT });
+      expect(signedLine(row)).toBe("Signed by asha@example.com at 2026-11-15 10:20 UTC");
+    }
+  });
+
+  it("a record with no stamp still gets a meta of nulls, so a data key cannot stand in", () => {
+    const row = flattenRecords({ records: [{ id: "s2", data: { done: true, updated_by: "spoof@example.com", updated_at: AT } }] })![0];
+    expect(recordMeta(row)).toEqual({ updated_by: null, updated_at: null });
+    expect(signedLine(row)).toBeNull();
+  });
+
+  it("a spread row, Object.keys and JSON hold no meta key", () => {
+    const row = flattenRecords({ records: [{ ...REC, data: { title: "Fit" } }] })![0];
+    expect(Object.keys(row).sort()).toEqual(["id", "title"]);
+    expect(Object.getOwnPropertySymbols({ ...row })).toEqual([]);
+    expect(recordMeta({ ...row })).toBeNull();
+    expect(JSON.parse(JSON.stringify(row))).toEqual({ id: "s1", title: "Fit" });
+    const node = flattenTree({ nodes: [{ record: { ...REC, data: {} }, level: 1, parent_id: null }] })![0];
+    expect(Object.keys({ ...node }).sort()).toEqual(["__level", "__parent", "id"]);
   });
 });

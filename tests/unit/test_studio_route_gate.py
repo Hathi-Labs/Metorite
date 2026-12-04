@@ -152,6 +152,11 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/studio/packages/{package_id}/install"),
     # WS-STU B6a, the member of a run with no viewer.
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
+    # WS-STU B6c-2, the consent of that member and its withdraw.
+    ("POST", "/studio/packages/{package_id}/install/run-as/consent"),
+    ("DELETE", "/studio/packages/{package_id}/install/run-as/consent"),
+    # STU-B6c-3b, the installs that name the session member in run_as.
+    ("GET", "/studio/run-as/consent"),
     # WS-STU J2b-2, the share with people.
     ("POST", "/studio/packages/{package_id}/share"),
     # WS-STU J2b-5, the per-person unshare.

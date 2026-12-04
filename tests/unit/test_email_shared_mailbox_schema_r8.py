@@ -150,7 +150,7 @@ def test_the_four_tables_force_row_level_security(promoted) -> None:  # noqa: F8
                 "WHERE oid = to_regclass(:t)"), {"t": table}).first()
             assert row == (True, True), f"{table} does not FORCE row level security"
             policies = c.execute(text(
-                "SELECT count(*) FROM pg_policies WHERE tablename = :t"),
+                "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t"),
                 {"t": table}).scalar()
             assert policies >= 1, f"{table} has no policy"
 
@@ -311,6 +311,8 @@ def replayed():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
+    # For a non-superuser owner the harness follows the ledger, so this second
+    # call runs no file. CI, as a superuser, proves the replay (AROH-1f).
     with eng.begin() as conn:
         apply_ladder(conn)
     yield eng
@@ -352,5 +354,5 @@ def test_the_migration_runs_twice(promoted) -> None:  # noqa: F811
         assert src.count(f"'{CAPABILITY}'") == 1
         for table in TABLES:
             assert c.execute(text(
-                "SELECT count(*) FROM pg_policies WHERE tablename = :t"),
+                "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t"),
                 {"t": table}).scalar() == 1

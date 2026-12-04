@@ -39,7 +39,7 @@
  *
  * Pure of React, so a test drives it in the node environment.
  */
-import { type ActionResult, type Row, type StudioDataDoor, type StudioSource, withMeta } from "./dataDoor";
+import { type ActionResult, type Row, type RunOptions, type StudioDataDoor, type StudioSource, withMeta, withRecordMeta } from "./dataDoor";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
@@ -55,11 +55,18 @@ export const AGGREGATE_KEYS = ["filter", "group_by", "measures"] as const;
  * `realDoor.test.ts` holds the two equal.
  */
 export const TREE_KEYS = ["root_id", "depth", "limit"] as const;
-/** A write that a click may name. */
-const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
+/**
+ * A write that a click may name. `render` (STU-D13d) makes the PDF of one record in one file field.
+ * The door answers it with `{file, record}`, and the recordPdf block is its one caller.
+ */
+const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete|render)$/;
 /** A declared action id (A2). */
 const ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
+/** STU-E3-2a. A view id of the manifest grammar (`studio_manifest._DASHED`). */
+const VIEW_ID = /^[a-z][a-z0-9_-]{0,47}$/;
+/** STU-E3-2a. The header of the view id of a form submit (`STUDIO_VIEW_HEADER` of `lib/gateway.ts`). */
+export const VIEW_HEADER = "X-Studio-View";
 
 export const NOT_DECLARED_SENTENCE =
   "This app does not declare that action yet, so it cannot run here. Ask Mira to add the action to the app.";
@@ -135,16 +142,29 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 
 /**
- * The rows of a list answer. A record is `{id, data:{...}}` on the wire. A
- * row is `{id, ...data}`, and `id` is the record id even when `data` holds a key `id`.
- * An answer with no `records` list gives `null`, so the caller can fail.
+ * STU-D14b-1. Put the `updated_by` and `updated_at` of a wire record on its row as the record
+ * meta (`withRecordMeta`), never as data keys. Each row of the door gets the meta, with null for a
+ * value that the record lacks. So a data key of the same name never stands in for it.
+ */
+function keepMeta(row: Row, rec: Record<string, unknown>): Row {
+  return withRecordMeta(row, {
+    updated_by: typeof rec.updated_by === "string" ? rec.updated_by : null,
+    updated_at: typeof rec.updated_at === "string" ? rec.updated_at : null,
+  });
+}
+
+/**
+ * The rows of a list answer. A record is `{id, data:{...}, updated_by, updated_at}` on the wire.
+ * A row is `{id, ...data}`, and `id` is the record id even when `data` holds a key `id`.
+ * The row keeps `updated_by` and `updated_at` as its record meta (`recordMeta`), outside the
+ * data keys. An answer with no `records` list gives `null`, so the caller can fail.
  */
 export function flattenRecords(answer: unknown): Row[] | null {
   if (!isObject(answer) || !Array.isArray(answer.records)) return null;
   const rows: Row[] = [];
   for (const rec of answer.records) {
     if (!isObject(rec) || typeof rec.id !== "string") continue;
-    rows.push({ ...(isObject(rec.data) ? rec.data : {}), id: rec.id });
+    rows.push(keepMeta({ ...(isObject(rec.data) ? rec.data : {}), id: rec.id }, rec));
   }
   return rows;
 }
@@ -205,7 +225,8 @@ export const TREE_LEVEL = "__level";
 
 /**
  * The rows of a tree answer, `{nodes:[{record:{id,data}, level, parent_id}], truncated}`.
- * A row is `{...data, id, __parent, __level}`. `__parent` is the `parent_id` of the node, the
+ * A row is `{...data, id, __parent, __level}`, with the record meta as in `flattenRecords`.
+ * `__parent` is the `parent_id` of the node, the
  * parent that the viewer reads (the door cuts a hidden subtree), or null for a root.
  * An answer with no `nodes` list gives `null`, so the caller can fail. A node with no
  * string id is left out.
@@ -217,7 +238,10 @@ export function flattenTree(answer: unknown): Row[] | null {
     if (!isObject(node) || !isObject(node.record) || typeof node.record.id !== "string") continue;
     const data = isObject(node.record.data) ? node.record.data : {};
     const parent = typeof node.parent_id === "string" && node.parent_id !== "" ? node.parent_id : null;
-    rows.push({ ...data, id: node.record.id, [TREE_PARENT]: parent, [TREE_LEVEL]: typeof node.level === "number" ? node.level : 1 });
+    rows.push(keepMeta(
+      { ...data, id: node.record.id, [TREE_PARENT]: parent, [TREE_LEVEL]: typeof node.level === "number" ? node.level : 1 },
+      node.record,
+    ));
   }
   return rows;
 }
@@ -267,6 +291,11 @@ export function busySentence(retryAfter: string | null | undefined): string {
   return `This app is busy now. Try again${wait}.`;
 }
 
+/** The codes of a 409 or a 413 whose `message` the member reads as the door wrote it (STU-D13d). */
+const OWN_SENTENCE_CODES: ReadonlySet<string> = new Set([
+  "record_changed", "app_changed", "not_published", "render_too_large",
+]);
+
 /**
  * The answer of a write, as the blocks read it (`formModel.ts`, THE REFUSAL
  * CONTRACT). `status` is the HTTP status. `body` is the parsed JSON, or `{}`.
@@ -295,6 +324,13 @@ export function mapAnswer(status: number, body: unknown, retryAfter?: string | n
   if (status === 401) return { ok: false, message: SIGN_IN_SENTENCE };
   if (status === 409 && d.code === "needs_connection") return { ok: false, message: NEEDS_CONNECTION_SENTENCE };
   if (status === 404) return { ok: false, message: d.code === "object_missing" ? UNPUBLISHED_SENTENCE : GONE_SENTENCE };
+  // STU-D13d. A render refusal that the member can act on shows the door's own sentence. Each of
+  // these sentences is a constant of the gateway that holds no record value (`invoke.py`,
+  // `record_document.py`). Each other code keeps the plain sentence.
+  if ((status === 409 || status === 413) && typeof d.code === "string" && OWN_SENTENCE_CODES.has(d.code)) {
+    return { ok: false, message: text(d.message) ?? ACTION_FAILED };
+  }
+  if (status === 429) return { ok: false, message: busySentence(retryAfter) };
   return { ok: false, message: ACTION_FAILED };
 }
 
@@ -326,10 +362,15 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
   const declared = new Set((opts.actions ?? []).map((a) => a?.id).filter((x): x is string => typeof x === "string"));
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 
-  async function post(actionId: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown; wait: string | null }> {
+  async function post(
+    actionId: string, body: Record<string, unknown>, view?: string,
+  ): Promise<{ status: number; body: unknown; wait: string | null }> {
+    // STU-E3-2a: a form view sends its id. The BFF signs it into the proof (`studioDirectHeaders`).
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (typeof view === "string" && VIEW_ID.test(view)) headers[VIEW_HEADER] = view;
     const res = await fetchImpl(actionUrl(opts.packageId, actionId), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(body),
     });
     const parsed: unknown = await res.json().catch(() => ({}));
@@ -389,14 +430,14 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       });
     },
 
-    async run(action: string, args?: Record<string, unknown>): Promise<ActionResult> {
+    async run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
       // A write is a verb of an object, or an action that the package declares.
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];
       else if (declared.has(action)) id = action;
       if (!id) return { ok: false, message: WRITE_ACTION.test(action) ? NOT_DECLARED_SENTENCE : NOT_OPEN_SENTENCE };
       try {
-        const out = await post(id, args ?? {});
+        const out = await post(id, args ?? {}, runOpts?.view);
         return mapAnswer(out.status, out.body, out.wait);
       } catch {
         return { ok: false, message: ACTION_FAILED };

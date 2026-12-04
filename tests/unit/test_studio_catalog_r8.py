@@ -375,7 +375,7 @@ def test_r8_the_catalog_rows_hold_no_package_row(pworld):
     async def fn():
         token = bind_tenant(pworld.a)
         try:
-            return await actions.catalog_rows()
+            return await actions.catalog_rows(may_use=lambda _p: True)
         finally:
             release_tenant(token)
 

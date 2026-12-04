@@ -1126,25 +1126,53 @@ def _start_build_sites(tree: Any, entry: str = "start_build") -> list[str]:
 
 
 def _starts_after_the_card(fn: Any) -> bool:
-    """True when each ``start_build`` of *fn* comes after a
-    ``request_confirmation`` call, and an ``if <answer> is not True:`` with a
-    ``return`` sits between them."""
+    """True when each ``start_build`` of *fn* has its OWN card: the nearest
+    ``<answer> = await request_confirmation(...)`` before it. And an ``if
+    <answer> is not True:`` with a ``return``, on that same answer, sits
+    between that card and the start.
+
+    CE-3b-1 review: ``build_tool`` holds two cards, the Studio card and the
+    chat card. The scan pairs each start with its nearest card, so the stop
+    of one card never covers the start of the other. A stop of another
+    shape (``is False``, ``is None``, ``not approved``) does not count,
+    because a card that timed out answers None."""
     import ast
 
-    cards = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
-             and isinstance(n.func, ast.Name) and n.func.id == "request_confirmation"]
+    cards: list[tuple[int, str | None]] = []
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Assign | ast.AnnAssign):
+            continue
+        value = node.value.value if isinstance(node.value, ast.Await) else node.value
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == "request_confirmation"):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        name = targets[0].id if len(targets) == 1 and isinstance(targets[0], ast.Name) else None
+        cards.append((value.lineno, name))
+    bare = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name) and n.func.id == "request_confirmation"]
+    # A card whose answer no name holds can have no stop.
+    cards += [(line, None) for line in bare if line not in {c[0] for c in cards}]
     starts = [n.lineno for n in ast.walk(fn)
               if isinstance(n, ast.Name) and n.id == "start_build"]
-    stops = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.If)
-             and isinstance(n.test, ast.Compare)
-             and any(isinstance(op, ast.IsNot) for op in n.test.ops)
-             and any(isinstance(c, ast.Constant) and c.value is True
-                     for c in n.test.comparators)
+    stops = [(n.lineno, n.test.left.id) for n in ast.walk(fn) if isinstance(n, ast.If)
+             and isinstance(n.test, ast.Compare) and isinstance(n.test.left, ast.Name)
+             and len(n.test.ops) == 1 and isinstance(n.test.ops[0], ast.IsNot)
+             and isinstance(n.test.comparators[0], ast.Constant)
+             and n.test.comparators[0].value is True
              and any(isinstance(b, ast.Return) for b in n.body)]
     if not cards or not starts:
         return False
-    first_card = min(cards)
-    return all(any(first_card < stop < start for stop in stops) for start in starts)
+
+    def own_card_stops(start: int) -> bool:
+        before = [c for c in cards if c[0] < start]
+        if not before:
+            return False
+        line, name = max(before)
+        return name is not None and any(
+            line < stop < start and who == name for stop, who in stops)
+
+    return all(own_card_stops(start) for start in starts)
 
 
 def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
@@ -1257,6 +1285,71 @@ def test_the_engine_scan_turns_red(tmp_path: Path) -> None:
     assert _scan_engine(good) == []
 
 
+#: Two cards in one ``build_tool``, as CE-3b-1 shapes it: the Studio card
+#: first, then the chat card. Each stop guards its own start.
+_TWO_CARDS = (
+    "async def build_tool(g, p):\n"
+    "    if _studio_form(g, p):\n"
+    "        approved = await request_confirmation('studio')\n"
+    "        if approved is not True:\n"
+    "            return 'no'\n"
+    "        return await go(lambda: start_build(s, app_id=p))\n"
+    "    approved = await request_confirmation('chat')\n"
+    "    if approved is not True:\n"
+    "        return 'no'\n"
+    "    return await go(lambda: start_build(s))\n")
+
+
+@pytest.mark.parametrize("mutation", ["none", "chat_stop_removed", "chat_stop_is_false",
+                                      "studio_stop_removed", "chat_card_unnamed"])
+def test_each_start_needs_the_stop_of_its_own_card(mutation: str) -> None:
+    """CE-3b-1 review (the blocker). The stop of the Studio card must not
+    cover the chat start, and the other way round. Mutations: drop the chat
+    stop, change it to ``is False``, drop the Studio stop, or keep the chat
+    answer in no name -> red."""
+    import ast
+
+    chat_stop = "    if approved is not True:\n        return 'no'\n    return await go(lambda: start_build(s))"
+    studio_stop = ("        if approved is not True:\n            return 'no'\n"
+                   "        return await go(lambda: start_build(s, app_id=p))")
+    assert _TWO_CARDS.count(chat_stop) == 1 and _TWO_CARDS.count(studio_stop) == 1
+    src = {
+        "none": _TWO_CARDS,
+        "chat_stop_removed": _TWO_CARDS.replace(
+            chat_stop, "    return await go(lambda: start_build(s))"),
+        "chat_stop_is_false": _TWO_CARDS.replace(
+            chat_stop, chat_stop.replace("is not True", "is False")),
+        "studio_stop_removed": _TWO_CARDS.replace(
+            studio_stop, "        return await go(lambda: start_build(s, app_id=p))"),
+        "chat_card_unnamed": _TWO_CARDS.replace(
+            "    approved = await request_confirmation('chat')",
+            "    await request_confirmation('chat')"),
+    }[mutation]
+    fn = ast.parse(src).body[0]
+    assert _starts_after_the_card(fn) is (mutation == "none"), mutation
+
+
+def test_the_real_chat_stop_mutated_turns_the_scan_red() -> None:
+    """The real ``build_tool``: the chat stop changed to ``is False``, or
+    the Studio stop changed, each gives the finding."""
+    import ast
+
+    src = (REPO_ROOT / ENGINE).read_text(encoding="utf-8")
+    stop = "            if approved is not True:\n"
+    studio = "        if approved is not True:\n"
+    assert src.count(stop) == 1 and src.count(studio) == 2  # the chat line holds it too
+    for mutated in (src.replace(stop, "            if approved is False:\n", 1),
+                    src.replace(studio, "        if approved is False:\n", 1)):
+        assert mutated != src
+        tree = ast.parse(mutated)
+        [fn] = [n for n in ast.walk(tree)
+                if isinstance(n, ast.AsyncFunctionDef) and n.name == "build_tool"]
+        assert not _starts_after_the_card(fn)
+    [fn] = [n for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "build_tool"]
+    assert _starts_after_the_card(fn)
+
+
 def test_the_install_command_is_fixed() -> None:
     """Decision 6: the engine runs pip with a fixed command and index."""
     from acb_skills import user_tool_build as ute
@@ -1367,6 +1460,10 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(tool_gaps, "set_gap_outcome", set_gap_outcome)
     monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)
     monkeypatch.setattr(egress, "session_is_marked", session_is_marked)
+    # SBX-20c: an empty store of run marks, so no other test marks this run.
+    monkeypatch.setattr(egress, "_OUTSIDE_RUNS", egress._RunMarks(egress.RUN_MARK_MAX))
+    # SBX-20c: a direct call stands for a call that the run's seam vouched for.
+    monkeypatch.setattr(egress, "_seam_vouched", lambda: True)
     monkeypatch.setattr(ute, "_build_session", session)
     token = bind_tenant(ENGINE_ORG)
     try:
@@ -1425,7 +1522,7 @@ def _persist_fakes(monkeypatch: pytest.MonkeyPatch, p: Any = None) -> Any:
         p.locks.append(dict(lock))
         return p.verdict
 
-    async def load_catalog() -> dict[str, str]:
+    async def load_catalog(**_k: Any) -> dict[str, str]:
         return {}
 
     async def persist_tool(db: Any, member: str, **kw: Any) -> Any:
@@ -1774,7 +1871,10 @@ async def test_the_build_session_holds_its_own_tools_only(
         assert seen[flag] is value, flag
     pin = seen["middleware"]
     assert [type(m) for m in pin] == [WithholdTools, RefuseTools]
-    assert ute.SESSION_FILE_TOOLS | {"run_command", "smoke_test"} == ute.SESSION_TOOLS
+    # CE-3b-2: the two read-only catalog tools of a Studio build join the list.
+    # A plain build (no ``app_id``) still gets only the two tools above.
+    assert ute.SESSION_FILE_TOOLS | {"run_command", "smoke_test", "studio_describe",
+                                     "studio_list_actions"} == ute.SESSION_TOOLS
 
     async def noop() -> str:
         return "ran"
@@ -1817,12 +1917,18 @@ WHEEL_NAME = "mtrfixture"
 WHEEL_VERSION = "1.0.0"
 
 
-def _docker(*args: str, timeout: float = 180) -> Any:
+def _docker(*args: str, timeout: float = 180, host: str | None = None) -> Any:
+    """The docker CLI. *host* names the daemon (SBX-15b2), else the default."""
+    import os
     import subprocess
 
+    env = None
+    if host:
+        env = {**os.environ, "DOCKER_HOST": host}
+        env.pop("DOCKER_CONTEXT", None)
     return subprocess.run(
         ["docker", *args], capture_output=True, text=True, timeout=timeout,
-        encoding="utf-8", errors="replace", check=False,
+        encoding="utf-8", errors="replace", check=False, env=env,
     )
 
 
@@ -1933,6 +2039,38 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     in a container, and the door kit of ``_sandbox_door_kit`` on a real port
     of the host. The ``sandbox_docker`` job has no database, so ``mint``,
     ``lookup``, ``revoke_step`` and ``record_run`` are stand-ins (8b)."""
+    with build_world(monkeypatch, tmp_path, coding_sandbox_image) as world:
+        yield world
+
+
+def _image_with_proxy(image: str, proxy: Path, host: str, base: str) -> str:
+    """SBX-15b2: *image* with *proxy* at ``/opt/mtr-egress``, built on *host*.
+
+    The remote proxy takes no bind mount (``agent_sandbox.md`` §12.10 D3), so
+    the test copy of the proxy, with its stub index, goes in the image. The
+    answer is the image ID, as the broker needs. BuildKit takes no image ID
+    in FROM, so the tag *base* names it."""
+    folder = proxy.parent
+    tagged = _docker("tag", image, base, host=host)
+    assert tagged.returncode == 0, tagged.stderr[-1000:]
+    (folder / "Dockerfile").write_text(
+        f"FROM {base}\nCOPY egress_proxy.py /opt/mtr-egress/egress_proxy.py\n",
+        encoding="utf-8",
+    )
+    iid = folder / "iid"
+    built = _docker("build", "--iidfile", str(iid), str(folder), timeout=600, host=host)
+    assert built.returncode == 0, built.stderr[-3000:]
+    return iid.read_text(encoding="utf-8").strip()
+
+
+@contextlib.contextmanager
+def build_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, image: str,
+                *, host: str | None = None) -> Any:
+    """The world of :func:`real_build`. *host* (SBX-15b2, §12.10 done-when 15)
+    puts the broker on ``docker-remote`` at that daemon, and the stub index
+    and the proxy image there too. ``SANDBOX_REMOTE_TEST_RUNTIME`` then gives
+    the runtime, ``runc`` by default."""
+    import os
     from types import SimpleNamespace
 
     from acb_auth import agent_tokens, sandbox_capabilities
@@ -1953,9 +2091,16 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     env = configure_env(monkeypatch, tmp_path)
     s = env["settings"]
     monkeypatch.setattr(sb, "_process_ids", real_ids)
-    monkeypatch.setattr(s, "sandbox_image", coding_sandbox_image)
+    monkeypatch.setattr(s, "sandbox_image", image)
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
     monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
+    if host:
+        monkeypatch.setattr(s, "sandbox_backend", "docker-remote")
+        monkeypatch.setattr(s, "sandbox_docker_host", host)
+        monkeypatch.setattr(
+            s, "sandbox_runtime", os.environ.get("SANDBOX_REMOTE_TEST_RUNTIME", "runc"),
+        )
+        monkeypatch.delenv("DOCKER_HOST", raising=False)
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_allow_hosts", STUB_HOST)
     monkeypatch.setattr(ute, "INSTALL_HOSTS", (STUB_HOST,))
@@ -2024,6 +2169,10 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     persist = _persist_fakes(monkeypatch)
     monkeypatch.setattr(sandbox_door_faults, "door_faults", real_faults)
 
+    derived = ""
+    # One tag for each image, named by its ID, so runs add no tags. It stays:
+    # a tag removal deletes the image, which a later test of the session uses.
+    base = "sbx15b2-base:" + image.removeprefix("sha256:")[:12]
     index = tmp_path / "index"
     sha = _stub_index(index)
     port = _free_port()
@@ -2033,15 +2182,16 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--user", "65534:65534",
             "--mount", f"type=bind,source={index},target=/srv,readonly",
-            coding_sandbox_image, "python3", "-I", "-m", "http.server", "80",
-            "--directory", "/srv",
+            image, "python3", "-I", "-m", "http.server", "80",
+            "--directory", "/srv", host=host,
         )  # fmt: skip
         assert started.returncode == 0, started.stderr
         address = _docker(
-            "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", stub,
+            "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", stub, host=host,
         ).stdout.strip()
         gateway_ip = _docker(
             "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", "bridge",
+            host=host,
         ).stdout.strip()
         assert address and gateway_ip, "the bridge network gave no address"
         proxy = tmp_path / "proxy" / "egress_proxy.py"
@@ -2052,33 +2202,40 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
         override = _PROXY_OVERRIDE.replace("__HOST__", STUB_HOST).replace("__ADDRESS__", address)
         proxy.write_text(source.replace(main_guard, override + main_guard), encoding="utf-8")
         monkeypatch.setattr(sb, "egress_proxy_source", lambda: proxy)
+        if host:
+            derived = _image_with_proxy(image, proxy, host, base)
+            monkeypatch.setattr(s, "sandbox_image", derived)
         monkeypatch.setattr(s, "sandbox_egress_door_upstream", f"{gateway_ip}:{port}")
         with _door_server(door.app, port):
             yield SimpleNamespace(broker=broker, ute=ute, sha=sha, rows=rows, mints=mints,
                                   caps=caps, door=door, redis=state.redis, settings=s,
                                   proxy=sb.EGRESS_PROXY_NAME, kit=kit, persist=persist,
-                                  port=port)
+                                  port=port, host=host)
     finally:
         import asyncio as _asyncio
 
         with contextlib.suppress(Exception):
             _asyncio.get_event_loop().run_until_complete(broker.settle())
-        _docker("rm", "-f", stub)
+        _docker("rm", "-f", stub, host=host)
+        if derived:
+            _docker("image", "rm", "-f", derived, host=host)
 
 
-async def _stop(broker: Any) -> None:
+async def _stop(broker: Any, host: str | None = None) -> None:
     from orchestrator import sandbox_broker as sb
+
+    from tests.unit import _sandbox_door_kit as kit
 
     await broker.settle()
     await broker.stop()
     left = _docker("ps", "-aq", "--filter", f"label={sb.LABEL_SANDBOX}=1",
-                   "--filter", f"name={sb.CONTAINER_PREFIX}").stdout.split()
-    _docker("rm", "-f", sb.EGRESS_PROXY_NAME, *left)
-    nets = _docker("network", "ls", "-q", "--filter", f"label={sb.LABEL_EGRESS}=1",
-                   "--filter", f"label={sb.LABEL_ORG}=" + "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                   ).stdout.split()
-    if nets:
-        _docker("network", "rm", *nets)
+                   "--filter", f"name={sb.CONTAINER_PREFIX}", host=host).stdout.split()
+    _docker("rm", "-f", sb.EGRESS_PROXY_NAME, *left, host=host)
+    for org in (kit.ORG_A, kit.ORG_B):
+        nets = _docker("network", "ls", "-q", "--filter", f"label={sb.LABEL_EGRESS}=1",
+                       "--filter", f"label={sb.LABEL_ORG}={org}", host=host).stdout.split()
+        if nets:
+            _docker("network", "rm", *nets, host=host)
 
 
 def _fixture_package(main: str, *, reads: list[str], lock: str = "") -> dict[str, bytes]:
@@ -2117,10 +2274,10 @@ with open("/workspace/outputs/result.json", "w", encoding="utf-8") as fh:
 """
 
 
-def _proxy_lines(proxy: str) -> list[dict[str, Any]]:
+def _proxy_lines(proxy: str, host: str | None = None) -> list[dict[str, Any]]:
     import json
 
-    logs = _docker("logs", proxy).stdout.splitlines()
+    logs = _docker("logs", proxy, host=host).stdout.splitlines()
     return [json.loads(x) for x in logs if x.startswith("{") and '"decision"' in x]
 
 

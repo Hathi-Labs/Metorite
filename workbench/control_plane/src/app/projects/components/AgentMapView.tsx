@@ -29,12 +29,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
+  BaseEdge,
   Handle,
   Position,
   ReactFlow,
   ReactFlowProvider,
+  getBezierPath,
   useReactFlow,
   type Edge,
+  type EdgeProps,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
@@ -86,7 +89,7 @@ import {
 } from "../lib/agentMap";
 import { arrowHead } from "../lib/agentLines";
 import { type MachineLimit, limitSpoken, limitsOfSessions } from "../lib/agentMachines";
-import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
+import { pausedLimitText } from "../lib/agentRuns";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 import {
   MODEL_ICON,
@@ -231,7 +234,7 @@ function nodeLabel(node: MapNode, nowMs: number): string {
     return `${parts.join(". ")}.`;
   }
   if (node.kind === "session" && place) {
-    const paused = node.pausedLimit ? `${PAUSED_LIMIT_TEXT}. ` : "";
+    const paused = node.pausedLimit ? `${pausedLimitText(node.pausedLimit)}. ` : "";
     return `${node.label}. ${paused}${node.detail}. ${placeSentence(place)}`.trim();
   }
   if (node.kind === "machine" && place) {
@@ -350,6 +353,25 @@ const DISPATCH_LINE = "var(--muted-foreground)";
 
 const NODE_TYPES = { agentMap: MapNodeCard };
 
+/**
+ * AMR-24. A dispatch line draws the route that the layout computed: straight
+ * segments with round joins. A line with no route falls back to a curve, so a
+ * stale edge never breaks the map.
+ */
+function DispatchEdge(props: EdgeProps) {
+  const { id, data, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, style } = props;
+  const points = (data as { points?: { x: number; y: number }[] } | undefined)?.points;
+  const path =
+    points && points.length >= 2
+      ? points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")
+      : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
+  return (
+    <BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ ...style, strokeLinejoin: "round", fill: "none" }} />
+  );
+}
+
+const EDGE_TYPES = { dispatch: DispatchEdge };
+
 /** The fit that every map uses. */
 const FIT_OPTIONS = { padding: 0.08, maxZoom: 1 };
 const REFIT_MS = 150;
@@ -450,6 +472,8 @@ function Canvas({
         // A dispatch line is dashed and points at the lane. It uses the same token as the text.
         ...(edge.kind === "line"
           ? {
+              type: "dispatch",
+              data: { points: edge.points },
               style: { strokeDasharray: "4 4", stroke: DISPATCH_LINE },
               // AMR-12: the one head of the Agents map, in the colour of the line.
               markerEnd: arrowHead(DISPATCH_LINE),
@@ -474,6 +498,7 @@ function Canvas({
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           nodesDraggable={false}
           nodesConnectable={false}
           edgesFocusable={false}

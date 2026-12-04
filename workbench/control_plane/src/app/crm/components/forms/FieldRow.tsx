@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * One field of the form being edited (CRM-FORMS-UI, task 4934): label, kind,
+ * One field of the form being edited (CRM-FORMS-UI, task 4934): label, type,
  * Required, placeholder, the options of a dropdown list, and "Saves to". The
  * move buttons are real buttons, so the keyboard reaches them. The repo has
  * no shared sortable list, so there is no drag handle.
@@ -13,12 +13,10 @@ import Button from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton, type SelectOption } from "@/components/ui/SelectButton";
 import Switch from "@/components/ui/Switch";
-import { groupedMappable, KIND_LABELS, KINDS, LABEL_MAX, optionsOfText } from "../../lib/forms/editorState";
-import type { FieldTarget, FormField, FormFieldKind, FormTarget, FormsLists } from "../../lib/forms/types";
+import { groupedMappable, LABEL_MAX, optionsOfText, TYPE_LABELS, TYPES } from "../../lib/forms/editorState";
+import type { FieldMapping, FormField, FormFieldType, FormsLists } from "../../lib/forms/types";
 
 export const NO_MAPPING = "No CRM field (keep on the submission only)";
-
-const keyOf = (t: FieldTarget | null) => (t ? `${t.entity}.${t.field}` : "");
 
 export default function FieldRow({
   field,
@@ -28,7 +26,7 @@ export default function FieldRow({
   lists,
   issues,
   onPatch,
-  onKind,
+  onType,
   onMap,
   onMove,
   onRemove,
@@ -36,32 +34,27 @@ export default function FieldRow({
   field: FormField;
   index: number;
   count: number;
-  target: FormTarget;
+  target: string;
   lists: FormsLists;
   issues: string[];
   onPatch: (patch: Partial<FormField>) => void;
-  onKind: (kind: FormFieldKind) => void;
-  onMap: (target: FieldTarget | null) => void;
+  onType: (type: FormFieldType) => void;
+  onMap: (mapping: FieldMapping | null) => void;
   onMove: (dir: -1 | 1) => void;
   onRemove: () => void;
 }) {
   const uid = useId();
   const [optionsText, setOptionsText] = useState((field.options ?? []).join("\n"));
-  const groups = groupedMappable(lists, field.kind, target);
+  const groups = groupedMappable(lists, field.type, target);
   const name = field.label.trim() || `field ${index + 1}`;
-  const flat = groups.flatMap((g) => g.fields);
   const mapOptions: SelectOption[] = [
     { value: "", label: NO_MAPPING },
     ...groups.flatMap((g) =>
-      g.fields.map((m) => ({
-        value: keyOf(m.target),
-        label: `${m.label}${m.required_by_crm ? " (CRM needs it)" : ""}`,
-        group: g.label,
-      })),
+      g.fields.map((m) => ({ value: m.field_key, label: `${m.label}${m.required ? " (CRM needs it)" : ""}`, group: g.label })),
     ),
   ];
   return (
-    <li className="rounded-lg border border-border bg-background p-3" data-forms-field={field.id}>
+    <li className="rounded-lg border border-border bg-background p-3" data-forms-field={field.key}>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <label htmlFor={`${uid}-label`} className="block text-xs font-medium text-foreground">Label</label>
@@ -75,13 +68,13 @@ export default function FieldRow({
           />
         </div>
         <div className="space-y-1">
-          <label htmlFor={`${uid}-kind`} className="block text-xs font-medium text-foreground">Type</label>
+          <label htmlFor={`${uid}-type`} className="block text-xs font-medium text-foreground">Type</label>
           <SelectButton
-            id={`${uid}-kind`}
+            id={`${uid}-type`}
             label="Type"
-            value={field.kind}
-            options={KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }))}
-            onChange={(v) => onKind(v as FormFieldKind)}
+            value={field.type}
+            options={TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t] }))}
+            onChange={(v) => onType(v as FormFieldType)}
             widthClass="w-full"
           />
         </div>
@@ -90,16 +83,13 @@ export default function FieldRow({
           <SelectButton
             id={`${uid}-map`}
             label="Saves to (CRM field)"
-            value={keyOf(field.maps_to)}
+            value={field.maps_to?.field_key ?? ""}
             options={mapOptions}
-            onChange={(v) => {
-              const hit = flat.find((m) => keyOf(m.target) === v);
-              onMap(hit ? hit.target : null);
-            }}
+            onChange={(v) => onMap(v ? { target_id: target, field_key: v } : null)}
             widthClass="w-full"
           />
         </div>
-        {field.kind !== "checkbox" ? (
+        {field.type !== "checkbox" ? (
           <div className="space-y-1">
             <label htmlFor={`${uid}-ph`} className="block text-xs font-medium text-foreground">Placeholder (optional)</label>
             <Input
@@ -110,7 +100,7 @@ export default function FieldRow({
             />
           </div>
         ) : null}
-        {field.kind === "select" ? (
+        {field.type === "select" ? (
           <div className="space-y-1 sm:col-span-2">
             <label htmlFor={`${uid}-opts`} className="block text-xs font-medium text-foreground">Options (one on each line)</label>
             <Textarea

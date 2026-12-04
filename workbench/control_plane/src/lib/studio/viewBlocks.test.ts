@@ -12,6 +12,11 @@ import type { ViewDef } from "./manifest";
 import { NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, type DeclaredAction, type ObjectRow } from "./realDoor";
 import { CALENDAR_START_SENTENCE, MAX_FILTERS, TREE_RULE_SENTENCE, VIEW_LIMIT, mapView, type ViewMapContext } from "./viewBlocks";
 import { MAX_TREE_NODES } from "./treeModel";
+import { hideNode } from "./columnModel";
+import { barLens, layoutsFor, type BarField } from "./filterBarModel";
+import { parseGallery } from "./galleryModel";
+import type { PageState } from "./pageState";
+import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 
 const visit = {
   name: "visit", label: "Visit", rules: [],
@@ -45,6 +50,119 @@ const ctx = (over: Partial<ViewMapContext> = {}): ViewMapContext => ({
   actions: ACTIONS, objects: [visit], owner: true, ...over,
 });
 const view = (v: Partial<ViewDef> & { id: string; block: ViewDef["block"] }): ViewDef => v;
+
+/**
+ * STU-LOOK-2c fence: a table view with `emphasis: "card"` draws the Gallery block of D19a, and no
+ * second renderer. Mutation: drop the `emphasis` branch of `mapView`. "draws the gallery" turns red.
+ */
+describe("mapView: a card list (LOOK-2c)", () => {
+  const pictured = {
+    ...visit,
+    fields: [
+      ...(visit.fields as unknown as object[]),
+      { key: "photo", type: "file", label: "Photo", required: false, many: false, options: null, to: null, hot: false },
+      { key: "visit_day", type: "date", label: "Visit day", required: false, many: false, options: null, to: null, hot: true },
+    ],
+  } as unknown as ObjectRow;
+  const cardCtx = (over: Partial<ViewMapContext> = {}) => ctx({ objects: [pictured], recordBase: () => "?ro=visit&rec=", ...over });
+
+  it("draws the gallery on the list of the object, with a title, two fields and the cover", () => {
+    const m = mapView(view({ id: "recent", block: "table", object: "visit", emphasis: "card", cover: "photo", title: "Recent" }), cardCtx());
+    expect(m?.kind).toBe("node");
+    if (m?.kind !== "node") return;
+    expect(m.node.props.name).toBe("gallery");
+    expect(m.node.props.source).toEqual({ action: "object:visit.list", args: { limit: VIEW_LIMIT } });
+    const data = m.node.props.data as Record<string, unknown>;
+    expect(data.titleField).toBe("title");
+    expect(data.coverField).toBe("photo");
+    expect(data.cardList).toBe(true);
+    expect(data.cardFields).toEqual(["status", "visit_day"]);
+    expect(data.openBase).toBe("?ro=visit&rec=");
+    expect(data.title).toBe("Recent");
+  });
+
+  it("takes card.title for the title, and draws no image box with no cover", () => {
+    const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card", card: { title: "status" } }), cardCtx());
+    if (m?.kind !== "node") throw new Error("no node");
+    const data = m.node.props.data as Record<string, unknown>;
+    expect(data.titleField).toBe("status");
+    expect(data).not.toHaveProperty("coverField");
+    expect(data.cardFields).toEqual(["title", "visit_day"]);
+  });
+
+  it("keeps the view's own filter and sort", () => {
+    const m = mapView(view({
+      id: "c", block: "table", object: "visit", emphasis: "card",
+      source: { object: "visit", args: { sort: { field: "visit_day", dir: "desc" } } },
+    }), cardCtx());
+    if (m?.kind !== "node") throw new Error("no node");
+    expect(m.node.props.source).toEqual({ action: "object:visit.list", args: { limit: VIEW_LIMIT, sort: { field: "visit_day", dir: "desc" } } });
+  });
+
+  it("draws cards through the lens that the app frame builds when the member has not picked a layout", () => {
+    const cards = view({ id: "c", block: "table", object: "visit", emphasis: "card" });
+    const fields = pictured.fields as unknown as BarField[];
+    const layouts = layoutsFor(["status"]);
+    const st = (o: Partial<PageState> = {}): PageState => ({ selected: null, tab: null, filters: {}, ...o });
+    const plain = barLens(cards, fields, layouts, st(), false);
+    expect(plain.layout).toBe("table");
+    expect(plain.lens.layout).toBeNull();
+    const m = mapView(cards, cardCtx({ lens: plain.lens }));
+    expect(m?.kind === "node" && m.node.props.name).toBe("gallery");
+    // A member's pick of the table in the switch draws the table. A pick of the board draws the board.
+    const picked = barLens(cards, fields, layouts, st({ layout: "table" }), false);
+    expect(picked.lens.layout).toBe("table");
+    const t = mapView(cards, cardCtx({ lens: picked.lens }));
+    expect(t?.kind === "node" && t.node.props.name).toBe("dataGrid");
+    const board = barLens(cards, fields, layouts, st({ layout: "board" }), false);
+    const b = mapView(cards, cardCtx({ lens: board.lens }));
+    expect(b?.kind === "node" && b.node.props.name).toBe("board");
+    // A queue offers the table only: the lens of a board view names the table, as before.
+    const queued = barLens(view({ id: "q", block: "board", object: "visit" }), fields, ["table"], st(), true);
+    expect(queued.lens.layout).toBe("table");
+  });
+
+  it("drops the cover, and keeps the cards, when the member hides the cover column", () => {
+    const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card", cover: "photo" }), cardCtx());
+    if (m?.kind !== "node") throw new Error("no node");
+    const hidden = hideNode(m.node, ["photo"]);
+    const p = parseGallery(hidden.props.data);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+    expect(p.config.showCover).toBe(false);
+    expect(p.config.cardList).toBe(true);
+  });
+
+  it("keeps the cards when the member hides the title or a card field", () => {
+    const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card", cover: "photo" }), cardCtx());
+    if (m?.kind !== "node") throw new Error("no node");
+    const noTitle = parseGallery(hideNode(m.node, ["title"]).props.data);
+    expect(noTitle.ok).toBe(true);
+    // The first column never hides (`visibleFields`), and the title is the first field here, so it stays.
+    if (noTitle.ok) expect(noTitle.config.titleField?.key).toBe("title");
+    // A title that is not the first field can hide. The card then takes the next text field, or "Untitled".
+    const late = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card", fields: ["status", "title", "photo"] }), cardCtx());
+    if (late?.kind !== "node") throw new Error("no node");
+    const lateHidden = parseGallery(hideNode(late.node, ["title"]).props.data);
+    expect(lateHidden.ok && lateHidden.config.titleField).toBeNull();
+    const noStatus = parseGallery(hideNode(m.node, ["status"]).props.data);
+    expect(noStatus.ok && noStatus.config.cardFields.map((f) => f.key)).toEqual(["visit_day"]);
+    expect(noStatus.ok && noStatus.config.showCover).toBe(true);
+  });
+
+  it("draws the table when the member picks the table layout, and a table view with no emphasis stays a table", () => {
+    const lens = { view: "c", layout: "table" as const };
+    const picked = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card" }), cardCtx({ lens }));
+    expect(picked?.kind === "node" && picked.node.props.name).toBe("dataGrid");
+    const plain = mapView(view({ id: "c", block: "table", object: "visit" }), cardCtx());
+    expect(plain?.kind === "node" && plain.node.props.name).toBe("dataGrid");
+  });
+
+  it("refuses an undeclared list as the table does", () => {
+    const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card" }), cardCtx({ actions: [] }));
+    expect(m).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
+  });
+});
 
 describe("mapView: table", () => {
   it("draws the dataGrid on the list of the object, and edits when update is declared", () => {
@@ -127,9 +245,31 @@ describe("mapView: chart and stat read through the aggregate op", () => {
 });
 
 describe("mapView: form and detail", () => {
-  it("gives the form its fields without a computed one, and its create action", () => {
+  it("gives the form its fields without a computed one, and its declared submit action", () => {
     const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "create_visit" }), ctx());
-    expect(m).toMatchObject({ kind: "form", action: "object:visit.create", title: "New Visit" });
+    expect(m).toMatchObject({ kind: "form", action: "create_visit", view: "f", title: "New Visit" });
+  });
+
+  it("gives a form with no submit the typed create verb", () => {
+    const m = mapView(view({ id: "f", block: "form", object: "visit" }), ctx());
+    expect(m).toMatchObject({ kind: "form", action: "object:visit.create", view: "f" });
+  });
+
+  // STU-E3-2a fix. The verb map takes the FIRST plain create, so the typed verb would name
+  // `create_visit` here. The gateway answers 422 when the action is not the submit of the view.
+  it("sends the second of two create actions when the view submits to it", () => {
+    const two = [...ACTIONS, { id: "quick_visit", uses: "object:visit.create" }];
+    const m = mapView(view({ id: "quick", block: "form", object: "visit", submit: "quick_visit" }), ctx({ actions: two }));
+    expect(m).toMatchObject({ kind: "form", action: "quick_visit", view: "quick" });
+  });
+
+  it("sends a submit action that carries a `set`, which the verb map leaves out", () => {
+    const withSet = [
+      ...ACTIONS.filter((a) => a.id !== "create_visit"),
+      { id: "open_visit", uses: "object:visit.create", set: { status: "open" } },
+    ];
+    const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "open_visit" }), ctx({ actions: withSet }));
+    expect(m).toMatchObject({ kind: "form", action: "open_visit", view: "f" });
   });
 
   it("gives a viewer the read-only sentence in place of the form", () => {
@@ -140,6 +280,43 @@ describe("mapView: form and detail", () => {
   it("gives null for a form whose declared submit is not a create, so the not-built card shows", () => {
     const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "update_visit" }), ctx());
     expect(m).toBeNull();
+  });
+
+  // STU task 4848. Mutation: drop the LOGIC_USES branch of `mapView`. These cases turn red.
+  const LOGIC: DeclaredAction[] = [...ACTIONS, { id: "post", uses: "logic:ops_post_stock" }];
+  const moveForm = view({
+    id: "move", block: "form", title: "Move stock", submit: "post",
+    inputs: [{ key: "kind", type: "select", required: true, options: ["receipt", "transfer"] }],
+    lines: {
+      max: 5, fields: [
+        { key: "item", type: "relation", to: "visit", required: true },
+        { key: "to_location", type: "relation", to: "visit", when: { field: "kind", values: ["transfer"] } },
+      ],
+    },
+  });
+
+  it("gives a form whose submit is a logic action its own inputs, lines and conditions", () => {
+    const m = mapView(moveForm, ctx({ actions: LOGIC }));
+    expect(m).toMatchObject({ kind: "form", action: "post", title: "Move stock" });
+    if (m?.kind !== "form" || !m.logic) throw new Error("no logic form");
+    expect(m.fields.map((f) => f.key)).toEqual(["kind"]);
+    expect(m.logic.lines).toMatchObject({ key: "lines", label: "Lines", max: 5 });
+    expect(m.logic.lines?.fields.map((f) => [f.key, f.to])).toEqual([["item", "visit"], ["to_location", "visit"]]);
+    expect(m.logic.lines?.when).toEqual({ to_location: { field: "kind", values: ["transfer"] } });
+  });
+
+  it("gives a viewer the read-only sentence in place of a logic form", () => {
+    expect(mapView(moveForm, ctx({ actions: LOGIC, owner: false }))).toEqual({ kind: "problem", reason: READ_ONLY_SENTENCE });
+  });
+
+  it("keeps the record form a record form: no logic part, and its declared create action", () => {
+    const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "create_visit" }), ctx({ actions: LOGIC }));
+    expect(m).toMatchObject({ kind: "form", action: "create_visit" });
+    expect(m && "logic" in m).toBe(false);
+  });
+
+  it("refuses a logic form whose submit is not declared, as the door guard does", () => {
+    expect(mapView(moveForm, ctx())).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
   });
 
   it("gives the detail the list that holds its record", () => {
@@ -335,6 +512,53 @@ describe("mapView: tree (D18-2b)", () => {
   });
 });
 
+describe("mapView: recordPdf (D13d)", () => {
+  const field = (key: string, type: string, extra: Record<string, unknown> = {}) =>
+    ({ key, type, label: key, required: false, many: false, options: null, to: null, hot: false, ...extra });
+  const report = {
+    name: "report", label: "Report", rules: [],
+    fields: [field("title", "text"), field("pdf", "file"), field("photos", "file", { many: true })],
+  } as unknown as ObjectRow;
+  const PDF_ACTIONS: DeclaredAction[] = [
+    { id: "get_report", uses: "object:report.get" },
+    { id: "make_pdf", uses: "object:report.render" },
+  ];
+  const pctx = (over: Partial<ViewMapContext> = {}): ViewMapContext => ({
+    actions: PDF_ACTIONS, objects: [report], owner: true, ...over,
+  });
+  const pv = (over: Partial<ViewDef> = {}) => view({ id: "pdf", block: "recordPdf", object: "report", fields: ["pdf"], ...over });
+
+  it("maps to the recordPdf model with the get read and the render verb", () => {
+    expect(mapView(pv({ title: "Visit report" }), pctx())).toEqual({
+      kind: "recordPdf", title: "Visit report", object: "report", field: "pdf",
+      get: "object:report.get", render: "object:report.render", owner: true,
+    });
+  });
+
+  it("gives a viewer the model with no render verb", () => {
+    const viewer = mapView(pv(), pctx({ actions: [PDF_ACTIONS[0]], owner: false }));
+    expect(viewer).toMatchObject({ kind: "recordPdf", render: null, owner: false });
+    expect(mapView(pv(), pctx({ owner: false }))).toMatchObject({ render: null, owner: false });
+  });
+
+  it("gives a problem for each bad view", () => {
+    const bad = { kind: "problem", reason: RECORD_PDF_FIELD_SENTENCE };
+    // No object.
+    expect(mapView(pv({ object: undefined }), pctx())).toMatchObject({ kind: "problem" });
+    // No file field, a field that is not a file, two fields, and a file field with many.
+    expect(mapView(pv({ fields: [] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["title"] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["pdf", "photos"] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["photos"] }), pctx())).toEqual(bad);
+    // No declared get: the block cannot read the record.
+    expect(mapView(pv(), pctx({ actions: [PDF_ACTIONS[1]] }))).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
+  });
+
+  it("keeps the model with no render verb when the app declares no render action, so the block says Not open", () => {
+    expect(mapView(pv(), pctx({ actions: [PDF_ACTIONS[0]] }))).toMatchObject({ kind: "recordPdf", render: null, owner: true });
+  });
+});
+
 describe("the ready apps map with no problem view", () => {
   const dir = resolve(__dirname, "../../../../../packages/acb_common/acb_common/studio_templates");
   const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
@@ -421,5 +645,57 @@ describe("mapView: the me token and the own filter of a view (STU-AF3b)", () => 
     expect(m).toEqual({ kind: "loading" });
     expect(list(m)).toBeNull();
     expect(list(mapView(mine, ctx({ objects: [person], email: "Ann@X.io" })))).not.toBeNull();
+  });
+});
+
+describe("mapView: the row actions of a table (STU task 4849)", () => {
+  // Mutation: drop `if (!ctx.owner ...) return []` in `rowActionsFor`. "hides the buttons from a viewer" turns red.
+  const WITH_LOGIC: DeclaredAction[] = [...ACTIONS, { id: "close", uses: "logic:close_visit" }];
+  const table = (rowActions: ViewDef["row_actions"]) =>
+    view({ id: "v", block: "table", object: "visit", row_actions: rowActions });
+  const close = { action: "close", label: "Close", args: { visit: "row.id", note: "row.notes" }, confirm: true };
+  const rowActionsOf = (m: ReturnType<typeof mapView>) =>
+    (m as unknown as { node: { props: { data: { rowActions?: unknown } } } }).node.props.data.rowActions;
+
+  it("puts each row action of the view on the table, with its args bound to row fields", () => {
+    const m = mapView(table([close]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toEqual([{ action: "close", label: "Close", args: { visit: "id", note: "notes" }, fixed: {}, confirm: true }]);
+  });
+
+  it("carries the constants of a row action, and drops one that collides with an arg or is reserved", () => {
+    const m = mapView(table([{ ...close, fixed: { kind: "reversal" } }]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toMatchObject([{ fixed: { kind: "reversal" } }]);
+    const bad: Record<string, string>[] = [{ visit: "x" }, { key: "k" }, { tenant_id: "t" }];
+    for (const fixed of bad) {
+      expect(rowActionsOf(mapView(table([{ ...close, fixed }]), ctx({ actions: WITH_LOGIC })))).toBeUndefined();
+    }
+  });
+
+  it("hides the buttons from a viewer", () => {
+    const m = mapView(table([close]), ctx({ actions: WITH_LOGIC, owner: false }));
+    expect(rowActionsOf(m)).toBeUndefined();
+  });
+
+  it("draws no button for an action that the door of the page does not hold", () => {
+    expect(rowActionsOf(mapView(table([close]), ctx()))).toBeUndefined();
+  });
+
+  it("asks first for an action that writes, also when the manifest forgot confirm", () => {
+    const m = mapView(table([{ ...close, confirm: false }]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toMatchObject([{ action: "close", confirm: true }]);
+  });
+
+  it("drops a row action whose arg names no field of the object, or is not row.<field>", () => {
+    const bad: Record<string, string>[] = [{ visit: "row.nope" }, { visit: "id" }, { Visit: "row.id" }, {}];
+    for (const args of bad) {
+      expect(rowActionsOf(mapView(table([{ ...close, args }]), ctx({ actions: WITH_LOGIC })))).toBeUndefined();
+    }
+  });
+
+  it("keeps a table with no row actions as before", () => {
+    const m = mapView(view({ id: "v", block: "table", object: "visit", actions: ["update_visit"] }), ctx());
+    const data = (m as unknown as { node: { props: { data: Record<string, unknown> } } }).node.props.data;
+    expect("rowActions" in data).toBe(false);
+    expect(data.editable).toBe(true);
   });
 });
