@@ -1102,7 +1102,7 @@ AH-4 adds the deal list filters that these links need. A test proves that each l
 - "My overdue follow-ups" counts the records that My Day shows as overdue. Each record counts by its first open follow-up, as My Day picks it. In a zone behind UTC, a task of today can sort before a call of yesterday. My Day then shows the record as due today, and the count leaves it out.
 - The tiles read the default deal pipeline once, not once for each tile.
 - When a module plays the deal slot, `header.pipelines` and `places.pipelines_total` are null too. The pipelines of the core table name no board of that module.
-- The kind `home` changes the description of `crm_report`. So `tests/unit/golden/specialists_retired_off.json` was written again. Only the three tool hashes changed, and the system hashes stayed.
+- The kind `home` changes the description of `crm_report`. So AH-4 writes `tests/unit/golden/specialists_retired_off.json` again. Only the hash of each tool list changed, and the system hashes stayed.
 
 #### 4.6.10 Open questions, each with the default that an agent builds to
 
