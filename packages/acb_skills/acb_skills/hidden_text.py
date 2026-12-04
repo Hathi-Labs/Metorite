@@ -57,6 +57,14 @@ and a text with many symbols can carry more. The rule bounds the channel to
 these places (no edge, no double, no selector after other punctuation), but
 it cannot close it.
 
+**Strict mode** (G16b, task 4901, ``ai_studio_rows/G16.md`` decision F). With
+``strict=True``, a ZWJ or a ZWNJ next to an ASCII character is hidden too, on
+either side. Code is ASCII, and a joiner inside an identifier or a string can
+make two names look the same. The draft files of a Studio app use it
+(``packages_store.check_draft_files`` and ``studio_tools._changes_hide_text``).
+The joiners of Hindi, Persian and emoji sit between characters that are not
+ASCII, so strict mode keeps them. The skill store keeps the rule above.
+
 **A position** is 1-based and counts code points, as Python indexes a string.
 A client that counts UTF-16 units must convert.
 
@@ -161,8 +169,15 @@ def _joiner_legal(text: str, i: int) -> bool:
     return left and _visible(text[i + 1])
 
 
-def _hits(text: str) -> Iterator[tuple[int, str]]:
-    """Each hidden character of *text*, in order, as (1-based position, char)."""
+def _beside_ascii(text: str, i: int) -> bool:
+    """True when the character before or after *text[i]* is ASCII."""
+    return (i > 0 and ord(text[i - 1]) < 0x80) or (
+        i + 1 < len(text) and ord(text[i + 1]) < 0x80)
+
+
+def _hits(text: str, strict: bool = False) -> Iterator[tuple[int, str]]:
+    """Each hidden character of *text*, in order, as (1-based position, char).
+    With *strict*, a joiner next to an ASCII character is hidden too."""
     first = _CANDIDATE.search(text)
     if first is None:
         return
@@ -172,18 +187,19 @@ def _hits(text: str) -> Iterator[tuple[int, str]]:
             if not _selector_legal(text, i):
                 yield i + 1, ch
         elif ch in _JOINERS:
-            if not _joiner_legal(text, i):
+            if not _joiner_legal(text, i) or (strict and _beside_ascii(text, i)):
                 yield i + 1, ch
         elif _invisible(ch):
             yield i + 1, ch
 
 
-def find_hidden(text: str) -> list[tuple[int, str]]:
+def find_hidden(text: str, *, strict: bool = False) -> list[tuple[int, str]]:
     """Each hidden character of *text*, as (position, character). The position
-    is 1-based and counts code points. A value that is not a string has none."""
+    is 1-based and counts code points. A value that is not a string has none.
+    *strict* is the mode of code files (see the module text)."""
     if not isinstance(text, str):
         return []
-    return list(_hits(text))
+    return list(_hits(text, strict))
 
 
 def strip_hidden(text: str) -> str:
@@ -199,16 +215,17 @@ def strip_hidden(text: str) -> str:
     return "".join(ch for i, ch in enumerate(text) if i not in found)
 
 
-def hidden_problem(value: object, path: str) -> str | None:
+def hidden_problem(value: object, path: str, *, strict: bool = False) -> str | None:
     """THE one refusal of a hidden character, or None.
 
     The sentence is "PATH: This text holds a hidden character at position N
     (U+CODE). Remove it." It names the first hidden character only. It never
     echoes the text. The store, the routes and the chat tools all call it, so
-    the sentence of a chat refusal equals the sentence of the route."""
+    the sentence of a chat refusal equals the sentence of the route. *strict*
+    is the mode of code files (see the module text)."""
     if not isinstance(value, str):
         return None
-    hit = next(_hits(value), None)
+    hit = next(_hits(value, strict), None)
     if hit is None:
         return None
     at, ch = hit

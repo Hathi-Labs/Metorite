@@ -1462,8 +1462,12 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files and studio_file
   the member the sentence of the answer. Do not try again.
 - These tools do not check that a screen compiles. Never say that a screen
   compiles.
-- A chat cannot publish a draft that holds code files yet. After you save
-  files, tell the member to publish in Studio, and do not retry a publish.
+- A save needs an approved plan card of the app with a custom screen or
+  module and its gap. Without it, show the plan card first, with the package
+  id and that custom piece. A publish ends the plan.
+- Before a publish of a draft with files, show the plan card again with the
+  package id. The card names each file. Publish only after the member
+  approves it. After a later save, plan again.
 - Never name a tool to the member. Say what it does in product words.
 """
 

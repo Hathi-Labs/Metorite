@@ -63,6 +63,11 @@ This file proves:
   ``str.isprintable`` or ``_CARD_HIDDEN |= {1}`` in ``studio_tools.py``.
 * M9b. Add ``0x2800`` to the list of ``_CARD_HIDDEN``.
   ``test_the_grandfathered_sets_never_grow`` goes red.
+* M10 (G16b, task 4901, ``ai_studio_rows/G16.md`` decision F). Drop the
+  ``strict`` clause of ``_hits``, and
+  ``test_strict_mode_refuses_a_joiner_beside_ascii`` goes red. Apply it with
+  no ``strict``, and ``test_strict_mode_adds_only_a_joiner_beside_ascii``
+  goes red on the kept case ``hindi_zwj`` of the plain rule.
 """
 
 from __future__ import annotations
@@ -114,6 +119,43 @@ def test_a_refused_case_has_the_hits_and_the_strip_of_the_fixture(case: dict[str
     at, code = case["hits"][0]
     assert ht.hidden_problem(text, "name") == (
         f"name: This text holds a hidden character at position {at} ({code}). Remove it.")
+
+
+@pytest.mark.parametrize("text", [f"a{ZWJ}b", f"a{ZWNJ}b", f"x{ZWJ}\u0915", f"\u0915{ZWNJ}1",
+                                  f"const a{ZWJ}dmin = 1", f"'ok{ZWNJ}'"])
+def test_strict_mode_refuses_a_joiner_beside_ascii(text: str) -> None:
+    """G16b decision F: in code, a joiner next to an ASCII character on either
+    side is hidden. The plain rule takes the first four (a joiner between two
+    visible characters), so only strict mode refuses them."""
+    hits = ht.find_hidden(text, strict=True)
+    assert hits and all(ch in (ZWJ, ZWNJ) for _, ch in hits), hits
+    assert ht.hidden_problem(text, "$.files", strict=True) is not None
+    if text in (f"a{ZWJ}b", f"a{ZWNJ}b"):
+        assert ht.find_hidden(text) == [] and ht.hidden_problem(text, "$.files") is None
+
+
+@pytest.mark.parametrize("case", KEPT, ids=[c["id"] for c in KEPT])
+def test_strict_mode_adds_only_a_joiner_beside_ascii(case: dict[str, Any]) -> None:
+    """Strict mode never refuses less than the plain rule, and each hit that
+    it adds is a joiner next to an ASCII character. So Hindi, Persian and
+    emoji text, with no ASCII next to its joiners, stays legal in code."""
+    text = case["text"]
+    plain = set(ht.find_hidden(text))
+    strict = set(ht.find_hidden(text, strict=True))
+    assert plain <= strict
+    for at, ch in strict - plain:
+        i = at - 1
+        assert ch in (ZWJ, ZWNJ), (case["id"], at)
+        assert ord(text[i - 1]) < 0x80 or (i + 1 < len(text) and ord(text[i + 1]) < 0x80)
+    if not any(ch in (ZWJ, ZWNJ) for ch in text):
+        assert strict == plain
+
+
+def test_strict_mode_keeps_the_joiners_of_hindi_persian_and_emoji() -> None:
+    family = "\U0001F468" + ZWJ + "\U0001F469" + ZWJ + "\U0001F467"
+    for text in ("\u0915\u094d" + ZWJ + "\u0937", "\u0645\u06cc" + ZWNJ + "\u062e\u0648\u0627\u0647\u0645",
+                 family, f"const s = '{family}'"):
+        assert ht.find_hidden(text, strict=True) == [], text
 
 
 def test_the_fixture_holds_the_cases_of_the_acceptance() -> None:
