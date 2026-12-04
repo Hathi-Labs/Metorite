@@ -116,6 +116,9 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `sql-server-ca` | made from `aroh-sql-test` | TLS to Cloud SQL (`verify-ca`) |
 | `auth-google-id` | operator, optional | Google sign-in for the app |
 | `auth-google-secret` | operator, optional | Google sign-in for the app |
+| `auth-microsoft-id` | operator, optional | Microsoft sign-in for the app: the client ID of the Entra app (AROH-8, task 5001) |
+| `auth-microsoft-secret` | operator, optional | Microsoft sign-in for the app: the client secret of the Entra app. Keep the Entra default that removes an email of an unverified domain from the token. The app reads the `email` claim |
+| `resend-api-key` | operator, optional | Email sign-in by a code. It works only when `aroh-email-otp` is `on` (§5) |
 
 To add an operator secret, pipe the value in, so that no shell history holds it:
 
@@ -139,6 +142,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-tls` | `acme` | `internal` makes Caddy sign its own certificate |
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
+| `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.

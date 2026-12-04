@@ -120,9 +120,42 @@ def test_every_staging_off_switch_is_off_here():
     app_off, wb_off = _staging_off_lists()
     app = _names(_read(ENV / "app.env.template"), commented=False)
     wb = _names(_read(ENV / "workbench.env.local.template"), commented=False)
+    # A switch that names a render var is OFF when the var is OFF by default
+    # (AROH-8, task 5001: EMAIL_OTP_ENABLED from the metadata key
+    # aroh-email-otp). Only the vars in RENDER_OFF_BY_DEFAULT may stand in.
+    wb = {k: RENDER_OFF_BY_DEFAULT.get(v, v) for k, v in wb.items()}
     bad = [f"{k}={app.get(k)}" for k, v in app_off.items() if app.get(k) != v]
     bad += [f"{k}={wb.get(k)}" for k, v in wb_off.items() if wb.get(k) != v]
     assert not bad, f"an outbound switch is not OFF as on staging: {bad}"
+
+
+# A render var that stands in for an OFF switch, and the OFF value that the
+# render writes when the metadata does not name it.
+RENDER_OFF_BY_DEFAULT = {"{{var:EMAIL_OTP_ENABLED}}": "false"}
+
+
+def test_email_sign_in_is_off_unless_the_metadata_says_on():
+    """AROH-8 (task 5001). The render writes EMAIL_OTP_ENABLED=true only for
+    aroh-email-otp=on. A missing key is OFF, and any other value stops it."""
+    render = _read(GCP / "render_env.sh")
+    assert 'email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1' in render
+    assert 'case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail' in render
+    assert '[EMAIL_OTP_ENABLED]="$email_otp"' in render
+    assert '[EMAIL_OTP_FROM]="no-reply@$base"' in render
+
+
+def test_microsoft_and_email_sign_in_read_optional_secrets():
+    """AROH-8 (task 5001). A missing secret leaves its value blank, so the
+    deploy and the sign-in page do not break. auth.ts then shows no button."""
+    wb = _names(_read(ENV / "workbench.env.local.template"), commented=False)
+    assert wb["AUTH_MICROSOFT_ENTRA_ID_ID"] == "{{secret?:auth-microsoft-id}}"
+    assert wb["AUTH_MICROSOFT_ENTRA_ID_SECRET"] == "{{secret?:auth-microsoft-secret}}"
+    assert wb["AUTH_MICROSOFT_ENTRA_ID_TENANT"] == "organizations"
+    assert wb["RESEND_API_KEY"] == "{{secret?:resend-api-key}}"
+    assert wb["EMAIL_OTP_FROM"] == "{{var:EMAIL_OTP_FROM}}"
+    infra = _read(GCP / "infra.sh")
+    for sid in ("auth-microsoft-id", "auth-microsoft-secret", "resend-api-key"):
+        assert f'"{sid}:operator"' in infra, f"{sid} must be an operator secret, never generated"
 
 
 SECRETISH = re.compile(r"(TOKEN|SECRET|PASSWORD|_KEY$|MASTER_KEY|ANON_KEY|_PW$)")
@@ -921,6 +954,23 @@ def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf:
     assert "other-project" not in r.stdout
     if conf == "gcp.conf":
         assert "aroh-seed" not in r.stdout
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
+def test_email_sign_in_switch_is_off_in_the_metadata_by_default(tmp_path: Path, conf: str):
+    """AROH-8 (task 5001). Neither settings file turns email sign-in on, and
+    an exported AROH_EMAIL_OTP never reaches the metadata. The key is always
+    written: add-metadata never removes a key, so an absent key would keep
+    an old `on` after a revert (review finding P2)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_EMAIL_OTP": "on"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",")
+    assert "aroh-email-otp=off" in out and "aroh-email-otp=on" not in out
 
 
 # ── AROH-7b (task 4927): the MCP edge, dark, behind mcp.<base> ───────────────
