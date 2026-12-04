@@ -364,6 +364,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   // The list that a tile opens keeps the filter of the tile and the period (STU-LY-7c). The page `to` builds the
   // conditions again from the manifest: the URL names only the tile, its page and the period. `null` means no link.
   const tileRead = useCallback((vid: string, from: string | undefined, periodId: string | null | undefined, to: string) => {
+    // The floor view draws no list bar, so a list there cannot show the chip or take the conditions: no link.
+    if (!parts.filterBar) return null;
     const fromPage = built.pages.find((p) => p.id === from);
     const view = detail.views.find((v) => v.id === vid);
     if (!fromPage || !view || (view.block !== "stat" && view.block !== "chart")) return null;
@@ -387,7 +389,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
     const range = p ? periodRange(p.key, fieldsOf(object).find((f) => f.key === p.key)?.type ?? "", periodId, new Date()) : null;
     const add = tileListFilter(tile, range, ownListArgs(arrival.view, fields, email).filter ?? []);
     return add ? { tile: vid, add, view: arrival.view.id, title: view.title?.trim() || view.id } : null;
-  }, [built.pages, detail.views, detail.objects, manifest, controls.actions, baseCtx, email, objectOfView, linkFrom, periodOf, fieldsOf]);
+  }, [parts.filterBar, built.pages, detail.views, detail.objects, manifest, controls.actions, baseCtx, email, objectOfView, linkFrom, periodOf, fieldsOf]);
   // The page that a tile of this page opens, or `null`: no list page, or a list that cannot keep the tile filter.
   const linkOf = useCallback((vid: string): string | null => {
     const to = linkFrom(vid, built.page.id);
@@ -403,10 +405,10 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   // The tile that opened this list (STU-LY-7c). Its conditions go to the bar's view, and only while the bar shows
   // its chip: on another tab, or in the floor view, the list shows every record.
   const fromTile = useMemo(() => {
-    if (!state.tile || !parts.filterBar) return null;
+    if (!state.tile) return null;
     const t = tileRead(state.tile, state.tpage, state.tperiod, built.page.id);
     return t && target?.view.id === t.view ? t : null;
-  }, [state.tile, state.tpage, state.tperiod, parts.filterBar, tileRead, built.page.id, target]);
+  }, [state.tile, state.tpage, state.tperiod, tileRead, built.page.id, target]);
   const bar = useMemo(() => {
     const object = target ? detail.objects.find((o) => o.name === target.object) : undefined;
     // A dashboard has no list bar: its worklist is one short table, and the bar over the KPIs would push them

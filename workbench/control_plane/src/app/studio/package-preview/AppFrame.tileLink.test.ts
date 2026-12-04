@@ -9,6 +9,7 @@
  * Mutation 3: drop the MAX_FILTERS check. "over MAX_FILTERS" turns red.
  * Mutation 4: drop the bar-target check of the list page. "the bar of the list page reads another object" turns red.
  * Mutation 5: drop `more` from the list. "says that it shows the first rows" turns red.
+ * Mutation 6: drop the floor-view check of `tileRead`. "the floor view" turns red.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -136,7 +137,10 @@ describe("the list keeps the tile filter and the period", () => {
     expect(String(filter![2].value)).toMatch(/Z$/);
     expect(listFilter(draw("page=list&tile=open&tpage=home", detail({ objects })))).toEqual([OPEN]);
   });
-  it("the `me` token of the tile becomes the email, as on the list", () => {
+  // What this covers: only the LIST side. A tile filter with `me` reaches the list as the email. The tile's own
+  // aggregate read still sends a literal `me` (older behaviour), and the server refuses it. So on a live app a
+  // "my" tile does not load, and a tile that does not load draws no link. This test stubs that read as a success.
+  it("the list side only: a `me` in the tile filter reaches the list as the email", () => {
     const views = [
       { id: "open", block: "stat", title: "My visits", source: count({ filter: [{ field: "owner", op: "eq", value: "me" }] }) },
       { id: "all", block: "table", object: "visit", title: "All visits" },
@@ -235,5 +239,16 @@ describe("a list over 100 rows says that it shows the first rows", () => {
     expect(html).toContain("Showing the first 100 of 340 records.");
     // The same list with no tile keeps its count line only, as before.
     expect(draw("page=ws", d)).not.toContain("Showing the first");
+  });
+});
+
+describe("the floor view", () => {
+  it("draws the tile with no link, because the floor list has no bar, and the list ignores the tile keys", () => {
+    const home = draw("page=home&floor=1");
+    expect(home).toContain("object:visit.aggregate");
+    expect(home).not.toContain("Open the list");
+    const list = draw("page=list&floor=1&tile=open&tpage=home&tperiod=7d");
+    expect(list).not.toContain("data-tile-from");
+    expect(listFilter(list)).toEqual([]);
   });
 });
