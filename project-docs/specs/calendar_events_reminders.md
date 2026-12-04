@@ -42,6 +42,9 @@
   **OB-8 (the chat asks a phone member to turn on notifications) is
   BUILT, 2026-10-30, dark** behind `PUSH_PROMPT_ORGS` (§10.4). No box
   has the flag on.
+  **PUSH-ASK (task 4960) is BUILT, 2026-12-04, dark** behind
+  `PUSH_INTERRUPTS_ORGS` (§10.5). An agent question then sends a web push.
+  No box has the flag on.
   **CE-4 (the event store) is BUILT, 2026-10-31, dark** behind
   `CALENDAR_EVENTS` (migration 331, `routes/tasks/entries.py`, the
   `entries` key of `GET /projects/my/calendar`). No box has the flag on.
@@ -1892,6 +1895,7 @@ Every flag is OFF by default. Off gives today's behaviour.
 | `WEB_PUSH_ENABLED` | Gateway. The client has no flag of its own: the Notifications section shows only when `/push/public-key` answers | PN-1, RE-9 | Every `/push` route answers 404, so the section draws nothing, and nothing registers or sends. ✅ ON for every org is approved (D114.8) |
 | `DUE_PUSH_ORGS` | Gateway, a per-org list, or `*` | RX-5 (§5.11) | No morning summary of due tasks. 🔴 A production flip is the owner's |
 | `PUSH_PROMPT_ORGS` | Gateway, a per-org list. The client reads `prompt` in the `/push/public-key` answer | OB-8 (§10.4) | The chat shows no sheet that asks a phone member to turn on notifications |
+| `PUSH_INTERRUPTS_ORGS` | Gateway, a per-org list, or `*`. The client reads `interrupts` in the `/push/public-key` answer | PUSH-ASK (§10.5) | An agent question, a decision, an assignment and a mention make only a bell row and a Needs-you item. The desktop chat shows no card, and the account menu shows no push column. 🔴 A production flip is the owner's: it reaches a real person |
 | `NEXT_PUBLIC_CALENDAR_COMPOSER` | Control plane | CE-3 | No drag to draw. The Gap Filler as today |
 | `CALENDAR_EVENTS` and `NEXT_PUBLIC_CALENDAR_EVENTS` | Both. `events_enabled()` in `routes/tasks/entries.py` is the one reader of the gateway flag. CE-5 reads the client flag | CE-4 to CE-9, CE-12 | No events. Each `/tasks/calendar/entries` route answers 404, and the read has no `entries` key. `/version` carries `calendar_events` |
 | `CALENDAR_SYNC_READ` | Gateway | CE-10 | No sync. 🔴 Owner flip |
@@ -2197,6 +2201,87 @@ pins `prompt` and the flag.
 `uv run pytest tests/unit/test_my_day_prefs.py tests/unit/test_my_day_prefs_r8.py tests/unit/test_push_subscriptions.py`,
 then in `workbench/control_plane`:
 `npx tsc --noEmit && npx vitest run src/lib/push.test.ts src/lib/pushPrompt.test.ts src/components src/app/people`.
+
+### 10.5 PUSH-ASK — a question that needs me reaches my devices
+
+Metorite task 4960. Owner ask, 2026-12-02: an agent question
+(`ask_on_task`) makes only a bell row and a Needs-you item, so no web push
+arrives. No D-number. Tier STANDARD: it edits the reach and push seams and
+the account switcher. No migration. It ships dark behind
+`PUSH_INTERRUPTS_ORGS` (§9).
+
+**BUILT, 2026-12-04, dark.** The build is AGENT-SAFE. The flag flip is
+OWNER-GATE, because a push reaches a real person.
+
+1. **The push of an interrupt bell row.** `notify()` in
+   `routes/projects/notifications.py` calls
+   `reach/interrupt_push.plan_bell_push` for each bell row of the kinds
+   `agent_question`, `decision`, `assigned` and `mention`. It plans ONE
+   `web_push` row through `outbox.plan_push`, in the caller's transaction.
+   The key is `interrupt:<pm_notifications id>`. The send phase of the
+   reminder tick sends it through `push_channel.send_planned`. The outbox
+   kind `interrupt` takes the interrupt cap (`reach.flags.daily_cap()`).
+   It never breaks quiet hours, and its TTL is 4 h. The send reads the bell
+   row again. A read row, a gone row or a member who lost the task sends
+   nothing. The RE-9a builder makes the words: the task title, a fixed
+   phrase and the org name. The outbox holds no title.
+2. **The desktop chat card.** On a desktop, the own assistant chat shows a
+   small card. It has ONE button, Turn on, and the close button. It shows
+   only when every rule holds:
+   - `interrupts` is true.
+   - Push is off for THIS account on THIS browser
+     (`POST /push/subscriptions/status`).
+   - The permission is not `denied`.
+   - The chat holds a message, and no run streams.
+   - The member did not stop the asks on the phone sheet (`never`).
+   - The card did not ask today. A `localStorage` key for each account
+     (`cc-push-desk-ask:<email>`) holds the local date of the last ask.
+
+   The tap runs `enablePush`, the one enable path of OB-8. The OB-8 phone
+   sheet does not change. The rule is `shouldShowDeskCard` in `lib/pushPrompt.ts`, and
+   the check is `checkDesk` in `components/PushPromptSheet.tsx`.
+3. **The push column of the switcher.** The foot menu shows a state for
+   each account (`AccountFootMenu`):
+   - "Notifications on this browser".
+   - "No notifications on this browser", with Turn on.
+   - "Notifications blocked in this browser".
+
+   The column draws
+   only for an account whose org `PUSH_INTERRUPTS_ORGS` holds. Two actions
+   of `/api/accounts` read and save AS the slot account. The proof is the
+   slot's own Auth.js session, as for `remove`:
+   - `push-status {push_endpoint?}` reads `GET /push/public-key` and
+     `POST /push/subscriptions/status` for each account.
+   - `push-enable {slot, subscription}` saves this browser's subscription
+     for the account in a slot. It refuses the active account, which saves
+     as itself.
+
+   No member, org or address comes from the body. `subscriptionOf` keeps
+   the fields of `PushSubscription.toJSON()` by name. Turn on for another
+   account does not switch the account: `enablePush` takes the save step
+   `saveForSlot`. The phone drawer and the classic frame show no column.
+
+**Non-goals.** A WhatsApp send for an interrupt. A change to the service
+worker or the sender. A new table or migration.
+
+**Fence (R7).**
+
+| Rule | Fence |
+|---|---|
+| One push for each bell row, quiet hours, the cap, the TTL and two orgs. A read row, or a row the member cannot see, sends nothing | `tests/unit/test_interrupt_push_r8.py` (R8) |
+| With the flag off, a plan runs no statement and `notify` plans nothing | `tests/unit/test_interrupt_push.py` |
+| `interrupts` follows the flag, and `PUSH_INTERRUPTS_` is a platform prefix | `tests/unit/test_push_platform.py` |
+| The card's show rule and the once-a-day rule for each account | `src/lib/pushPrompt.test.ts` |
+| The card's check: hidden with the flag off, hidden with push on, no request after an ask today | `src/components/PushPromptSheet.test.ts` |
+| The row rule, the read and the save of a slot account | `src/lib/accountPush.test.ts` |
+| The two actions read and save AS the slot account, and drop every other field | `src/app/api/accounts/route.test.ts` |
+| The menu draws each state, and Turn on only beside an account that is off | `src/lib/shell/shellAccount.test.ts` |
+| Only a tap calls `enablePush` | `src/lib/push.test.ts` |
+
+**Verify.** `METORITE_SCRATCH_SLOT=5 bash scripts/dev_db.sh`, then
+`uv run pytest tests/unit/test_interrupt_push.py tests/unit/test_interrupt_push_r8.py tests/unit/test_push_platform.py`,
+then in `workbench/control_plane`:
+`npx tsc --noEmit && npx vitest run src/lib/pushPrompt.test.ts src/components/PushPromptSheet.test.ts src/lib/accountPush.test.ts src/app/api/accounts src/lib/shell/shellAccount.test.ts src/lib/push.test.ts`.
 
 ## 11. Owner questions
 
