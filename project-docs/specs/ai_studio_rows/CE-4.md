@@ -165,7 +165,9 @@ timeout 1800 uv run pytest -q -rs tests/unit/test_studio_catalog_r8.py tests/uni
 **Done when.** These tests pass with `FakeBroker` on a real database (R8), in the new `tests/unit/test_studio_module_action_r8.py`:
 
 - The viewer runs an approved module. The mint and the run row name the viewer, not the author.
-- With `show_cards` false, no watcher starts: `_watch` is never called, and `watch_report` stays None. `FakeBroker` records no approve and no commit of a held row. No card shows, and no row of the store changes.
+- With `show_cards` false, no watcher starts, and `watch_report` stays None.
+- A recorder patched over `sandbox_held.watch_held`, `sandbox_held._act` and `ask_tools.request_confirmation` gets zero calls. `FakeBroker` cannot record a decision, because the watcher decides a held row, not the broker.
+- The faked `mint` got a write scope, so the test is not empty. No row of the store changes.
 - The entry refuses with no install, with a version that is not approved, in another org and with the flag off.
 - A bad hash runs nothing.
 
