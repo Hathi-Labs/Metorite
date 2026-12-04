@@ -4,7 +4,7 @@ Tier: HIGH
 
 Gate: AGENT-SAFE. **The owner decided on 2026-11-11 (task 1201, the recommended defaults).** The cap is 500 credits for each run and for each build. The run cap is the per-run ceiling of the Console (WS-31). A build is one chat session that edits one draft. The cap stays inert until `CUSTOMER_CONSOLE_SPEND_GATE` is on. A cap flip is gate `enforcement-flip`. **J3b-1 (metering fence) is built in this PR.** `test_studio_model_calls_metered.py` fails when a Studio model call skips the metered seam. **J3b-2 is specified below.** The owner chose option A on 2026-12-02 (answer `de82f03d`): a new `X-CC-Build` header and a nullable `usage_event.build_id` column
 
-Status: **J3b-2a is BUILT, dark (2026-12-02, task 1201).** Migration `040_usage_build.sql` adds the column. The cap stays inert until the spend gate is on. **J3b-2b is BUILT, dark (2026-12-04, task 1201):** the `credit_cap` code and its words, the single-question `ask` decide tool carries `build_id`, and the gateway `/v1/embeddings` route forwards `X-CC-Build`.
+Status: **J3b-2a is BUILT, dark (2026-12-02, task 1201, PR 3568).** Migration `040_usage_build.sql` adds the column. The cap stays inert until the spend gate is on. **J3b-2b is BUILT, dark (2026-12-04, task 1201, PR 3573):** the `credit_cap` code and its words, the single-question `ask` decide tool carries `build_id`, and the gateway `/v1/embeddings` route forwards `X-CC-Build`.
 
 ## What
 
