@@ -135,6 +135,7 @@ _FROZEN = frozenset({
     "test_agent_box_token_store.py",
     "test_agent_connection_tokens.py",
     "test_app_user_upserts.py",
+    "test_auth_sql_asyncpg.py",
     "test_background_ai_member.py",
     "test_billing_purchase_capability.py",
     "test_console_bootstrap.py",
@@ -217,14 +218,12 @@ _FROZEN = frozenset({
 #: table through the owner login with no tenant bound. Do not add a file that
 #: seeds or reads tenant rows unbound: it fails on Cloud SQL. Use the template.
 _SAFE_WITHOUT_PARITY: dict[str, str] = {
-    "test_auth_sql_asyncpg.py":
-        "runs statement shapes in a rolled-back transaction that matches no row",
     "test_credential_tenant_threading.py":
-        "seeds through provision_organization, which binds; provider_keys has no RLS",
+        "seeds through provision_organization, which binds; provider_keys and model_config have no RLS",
     "test_deployment_resolve_cache.py":
         "touches only organization, user_identity and org_membership, which have no RLS",
     "test_dev_up.py":
-        "reads the dev_up shell script text only, with no database connection",
+        "reads and runs the dev_up shell script, with no database connection",
     "test_gtd_backfill.py":
         "reads SQL text and the catalog only, after a ladder replay",
     "test_integrations_env_hardening.py":
