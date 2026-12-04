@@ -123,7 +123,7 @@ const { claimCrmScope, crmUndoScope } = await import("../lib/undoScope");
 const { restoreLayout, restoredLayout, withHeld } = await import("../lib/cardSaves");
 const { markLineClass } = await import("../lib/pipelineSaves");
 const { default: ConvertMappingCard } = await import("./ConvertMappingCard");
-const { default: SyncHealthCard } = await import("./SyncHealthCard");
+const { default: SyncHealthCard, SyncHealthCardView } = await import("./SyncHealthCard");
 const { default: FieldStudio } = await import("./FieldStudio");
 
 function undoStack() {
@@ -209,7 +209,7 @@ async function press(words: "Undo" | "Try again") {
 
 const server = {
   writes: [] as string[],
-  fail: null as null | "write" | "all" | "reads",
+  fail: null as null | "write" | "all" | "reads" | "forbid",
   hold: null as null | Promise<void>,
   /** Each GET fails once this many writes landed. */
   readsFailAfter: Infinity,
@@ -281,6 +281,7 @@ async function gateway(input: RequestInfo | URL, init?: RequestInit): Promise<Re
   if (method !== "GET") server.writes.push(`${method} ${path}${body ? ` ${JSON.stringify(body)}` : ""}`);
   if (server.hold && method !== "GET") await server.hold;
   if (method === "GET" && server.writes.length >= server.readsFailAfter) return answer(500, { detail: "Internal Server Error" });
+  if (server.fail === "forbid" && method !== "GET") return answer(403, { detail: "forbidden" });
   if (server.fail === "all" || (server.fail === "write" && method !== "GET") || (server.fail === "reads" && method === "GET")) {
     return answer(500, { detail: "Internal Server Error" });
   }
@@ -454,6 +455,18 @@ describe("When a lead converts", () => {
     expect(select("LEAD2 to Deal").value).toBe("t2");
   });
 
+  it("Set to Auto is off while another cell writes", async () => {
+    server.map["lead1.deal"] = row("lead1", "deal", "gone");
+    await start();
+    const release = gate();
+    select("LEAD2 to Deal").onChange("t1");
+    await settle();
+    expect(buttons("Set to Auto")[0].props.disabled).toBe(true);
+    release();
+    await settle();
+    expect(buttons("Set to Auto")[0].props.disabled).toBe(false);
+  });
+
   it("every select is off while a write or its Undo runs, and sends nothing more", async () => {
     await start();
     let release = gate();
@@ -513,6 +526,9 @@ describe("When a lead converts", () => {
 const box = (name: string) => tag("x-box").find((p) => p["aria-label"] === `Sync ${name}`)!;
 const put = (key: string, sync: boolean) => `PUT sync/modules/${encodeURIComponent(key)} {"sync":${sync}}`;
 const needs = () => labelled("Needs you");
+/** A released entry, as an admin left it: the key has an entry and it syncs. */
+const entry = (key: string, held = false) =>
+  void (server.holds[key] = { held, by: "admin", count: 5, at: null });
 
 describe("Sync health", () => {
   async function start(details = true) {
@@ -528,6 +544,7 @@ describe("Sync health", () => {
   };
 
   it("a box saves, shows its mark, and Undo writes the stored value", async () => {
+    entry("contacts");
     await start();
     await toggle("Contacts", false);
     expect(server.writes).toEqual([put("contacts", false)]);
@@ -539,7 +556,7 @@ describe("Sync health", () => {
   });
 
   it("a release of a held key offers an Undo that holds it again", async () => {
-    server.holds.contacts = { held: true, by: "auto", count: 5, at: null };
+    entry("contacts", true);
     await start();
     await toggle("Contacts", true);
     await press("Undo");
@@ -547,16 +564,78 @@ describe("Sync health", () => {
     expect(box("Contacts").checked).toBe(false);
   });
 
-  it("'Pause syncing this' saves with a mark in its row, and Ctrl+Z releases it", async () => {
+  // A key with no entry: an Undo would write a released entry, and the engine
+  // would then never hold that large module again. So there is none.
+  it("'Pause syncing this' saves with no Undo, and Ctrl+Z writes nothing", async () => {
     await start(false);
     expect(needs()).toBeDefined();
     buttons("Pause syncing this")[0].props.onClick();
     await settle();
     expect(server.writes).toEqual([put("module:Big", false)]);
-    expect(shownMarks()).toEqual(["Saved ✓Undo"]);
+    expect(shownMarks()).toEqual(["Saved ✓"]);
+    expect(h.stack.size()).toBe(0);
+    await h.stack.ctrlZ();
+    await h.stack.ctrlY();
+    await settle();
+    expect(server.writes).toHaveLength(1);
+    expect(server.holds["module:Big"].held).toBe(true);
+  });
+
+  it("the box of a key with no entry offers no Undo, also after Try again", async () => {
+    await start();
+    server.fail = "write";
+    await toggle("Big", false);
+    server.fail = null;
+    await press("Try again");
+    expect(shownMarks()).toEqual(["Saved ✓"]);
+    expect(h.stack.size()).toBe(0);
+    expect(server.writes.every((w) => w === put("module:Big", false))).toBe(true);
+  });
+
+  it("the second write of a key has an entry, so it offers Undo, also with no re-read", async () => {
+    await start();
+    server.fail = "reads";
+    await toggle("Contacts", false);
+    expect(h.stack.size()).toBe(0);
+    await toggle("Contacts", true);
+    expect(h.stack.size()).toBe(1);
+    await toggle("Contacts", false);
+    expect(h.stack.size()).toBe(2);
     await h.stack.ctrlZ();
     await settle();
-    expect(server.writes.at(-1)).toBe(put("module:Big", true));
+    expect(server.writes.at(-1)).toBe(put("contacts", true));
+  });
+
+  it("Answer opens the questions, and starts no sync run", async () => {
+    let answered = 0;
+    const alone: string[] = [];
+    card = () =>
+      createElement(SyncHealthCardView, {
+        health: { ...(health() as any), open_questions: 2 },
+        onSyncNow: () => {},
+        onSyncOnly: (key: string) => void alone.push(key),
+        onAnswer: () => void answered++,
+      });
+    draw();
+    buttons("Answer")[0].props.onClick();
+    expect([answered, alone]).toEqual([1, []]);
+  });
+
+  it("a refusal says its own reason", async () => {
+    await start();
+    server.fail = "forbid";
+    await toggle("Contacts", false);
+    expect(shownMarks()).toEqual(["Only an admin can hold a module.Try again"]);
+  });
+
+  it("Pause stays off while its mark still holds 'Saving…'", async () => {
+    await start(false);
+    server.fail = "write";
+    await intoTheHold(() => buttons("Pause syncing this")[0].props.onClick());
+    expect(buttons("Pause syncing this")[0].props.disabled).toBe(true);
+    await new Promise((r) => setTimeout(r, 450));
+    draw();
+    expect(buttons("Pause syncing this")[0].props.disabled).toBe(false);
   });
 
   it("a failed Pause keeps its row and button, with the reason", async () => {
@@ -570,6 +649,7 @@ describe("Sync health", () => {
   });
 
   it("a failed box save puts the box back, and Try again saves it", async () => {
+    entry("contacts");
     await start();
     server.fail = "all";
     await toggle("Contacts", false);
@@ -592,6 +672,7 @@ describe("Sync health", () => {
   });
 
   it("each hold control is off while a write or its Undo runs", async () => {
+    entry("contacts");
     await start();
     let release = gate();
     box("Contacts").onChange({ currentTarget: { checked: false } });
@@ -619,6 +700,7 @@ describe("Sync health", () => {
   });
 
   it("a write that lands in another section records no Undo", async () => {
+    entry("contacts");
     await start();
     await landElsewhere(() => box("Contacts").onChange({ currentTarget: { checked: false } }));
   });

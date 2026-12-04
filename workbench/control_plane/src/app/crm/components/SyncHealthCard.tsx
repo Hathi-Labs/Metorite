@@ -11,8 +11,8 @@
  * Since WS-53 CRM-Q17b item 8 the card opens with "Needs you" (`needsYou`):
  * the modules that Zoho refuses, the held modules and the large ones, each
  * with one action. Since CRM-U17b-2c each Sync box, and "Pause syncing
- * this", saves through `useAction` and shows a `SaveMark` with Undo
- * (`holdSpec`). A sync run is not a save, so it keeps its toast.
+ * this", saves through `useAction` and shows a `SaveMark` (`holdSpec`). The
+ * mark offers Undo only when the key already had a hold entry. A sync run is not a save, so it keeps its toast.
  * Since CRM-Q32-4 it also names the open questions about
  * the data, and "Answer" opens Settings → Open questions. The table of counts and the list of Zoho modules fold
  * under "Details". The Sync switch of a turned-off module is disabled.
@@ -26,7 +26,7 @@ import ProgressBar from "@/components/ui/ProgressBar";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { useAction } from "@/lib/useAction";
-import { Fragment, useId, useState, type ReactNode } from "react";
+import { Fragment, useId, useRef, useState, type ReactNode } from "react";
 import { pushView } from "../lib/history";
 import { DEFAULT_VIEW, selectSection, viewHref } from "../lib/urlState";
 import * as api from "../lib/api";
@@ -40,6 +40,7 @@ import {
   difference,
   differenceLabel,
   entityLabel,
+  holdsOf,
   isHeld,
   isHoldable,
   isRunning,
@@ -95,9 +96,22 @@ const th = "px-2 py-1.5 text-left text-[10px] font-medium uppercase tracking-wid
 const td = "px-2 py-1.5 text-xs text-foreground tabular-nums";
 
 /** What a hold control needs from the card. */
-export type HoldWrites = { write: CardWrite; onSaved: (key: string, sync: boolean) => void };
+export type HoldWrites = {
+  write: CardWrite;
+  /** The value on screen: the written one, or its rollback. */
+  onSaved: (key: string, sync: boolean) => void;
+  /** The server holds an entry for the key. */
+  hasEntry: (key: string) => boolean;
+  /** A write landed, so the key has an entry from now on. */
+  onStored: (key: string) => void;
+};
 
-const NO_HOLD_WRITES: HoldWrites = { write: async (work) => void (await work()), onSaved: () => {} };
+const NO_HOLD_WRITES: HoldWrites = {
+  write: async (work) => void (await work()),
+  onSaved: () => {},
+  hasEntry: () => false,
+  onStored: () => {},
+};
 
 /**
  * One hold control with its own save: `render` draws the control and the mark
@@ -130,7 +144,11 @@ function HoldControl({
         name,
         before: synced,
         after: sync,
-        onSaved: (value) => writes.onSaved(holdKey, value),
+        stored: writes.hasEntry(holdKey),
+        onSaved: (value) => {
+          writes.onStored(holdKey);
+          writes.onSaved(holdKey, value);
+        },
         optimistic: {
           apply: () => writes.onSaved(holdKey, sync),
           rollback: () => writes.onSaved(holdKey, synced),
@@ -501,6 +519,9 @@ export default function SyncHealthCard() {
   // re-read leaves no old value for the next Undo. Set during the render.
   const [served, setServed] = useState(health);
   const [held, setHeld] = useState<Record<string, boolean>>({});
+  // The keys that this card wrote. The server has an entry for each, also
+  // when the re-read after the write failed. No route removes an entry.
+  const wrote = useRef(new Set<string>());
   if (served !== health) {
     setServed(health);
     setHeld({});
@@ -581,7 +602,13 @@ export default function SyncHealthCard() {
       syncing={syncing}
       onSyncNow={syncNow}
       busyKey={busyKey}
-      holds={{ write, onSaved: (key, sync) => setHeld((was) => ({ ...was, [key]: !sync })) }}
+      holds={{
+        write,
+        onSaved: (key, sync) => setHeld((was) => ({ ...was, [key]: !sync })),
+        // The SERVED health, and not the one with the written values over it.
+        hasEntry: (key) => wrote.current.has(key) || key in holdsOf(health),
+        onStored: (key) => void wrote.current.add(key),
+      }}
       onSyncOnly={syncOnly}
     />
   );

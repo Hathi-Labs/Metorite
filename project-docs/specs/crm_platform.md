@@ -13142,7 +13142,8 @@ U17b sits on rung 3 "Work the deal" of §21.1. It has five slices. Each slice af
      - A change of record type tab clears the undo entries, also those of Record names in the same section. A mark shows only on its own tab.
      - The studio banner stays only for a refusal that comes after its dialog closed. Retire and section delete show their result in the mark, with no Undo.
      - "Sync now" and "Sync only" start a run and save nothing, so they keep their toasts.
-     - Limits. The route has no way to remove a hold entry. After "Pause syncing this" and then Undo, the module syncs, but it does not come back to "Needs you". The next import also does not hold it. A cell mark goes when its section closes. The studio marks are at the foot of a long list.
+     - A hold write offers Undo only when the key had a hold entry before it. With no entry, the mark shows "Saved ✓" alone, and Ctrl+Z writes nothing. So "Pause syncing this" never offers Undo. The reason: the route cannot remove an entry, and the auto-hold of the engine skips each key that has one. An Undo would turn off that protection, and the next run would import the module in full.
+     - Limits. A cell mark goes when its section closes. The studio marks are at the foot of a long list.
      - Fence: `crmU17b2cScreen.test.ts`.
 3. **Business rules.** "Remove" deletes a rule at once with no way back (`BusinessRules.tsx:129`). It offers Undo, which writes the rule again.
    - **Built, U17b-3 (2026-12-04).** "Remove" runs at once through `useAction` (`removeRuleSpec`, `lib/saveUndo.ts`). One `SaveMark` serves the card. It sits in the heading of the list that held the rule, so it stays when the last row goes. It shows the last removal only, and Ctrl+Z steps back through each removal, the newest first. The two Remove toasts are gone, and `ruleError` now cleans a `CrmError` through `failureWords`.

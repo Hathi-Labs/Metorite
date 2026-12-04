@@ -383,7 +383,14 @@ export function mappingSpec(opts: {
 
 export type HoldApi = { setModuleSync: (key: string, sync: boolean) => Promise<unknown> };
 
-/** The Sync box of one module, and "Pause syncing this". `before` is the stored value. */
+/**
+ * The Sync box of one module, and "Pause syncing this". `before` is the stored value.
+ *
+ * `stored`: the key had a hold entry before the write. With none, there is NO
+ * Undo. The route cannot remove an entry, and the auto-hold of the sync engine
+ * skips each key that has one. An Undo would write `held: false`, and the next
+ * run would then import a large module in full.
+ */
 export function holdSpec(opts: {
   api: HoldApi;
   write: CardWrite;
@@ -391,10 +398,11 @@ export function holdSpec(opts: {
   name: string;
   before: boolean;
   after: boolean;
+  stored: boolean;
   onSaved: (sync: boolean) => void;
   optimistic?: ActionSpec["optimistic"];
 }): ActionSpec<void> {
-  const { api, write, key, name, before, after, onSaved, optimistic } = opts;
+  const { api, write, key, name, before, after, stored, onSaved, optimistic } = opts;
   const put = (sync: boolean) =>
     write(async () => {
       try {
@@ -408,7 +416,7 @@ export function holdSpec(opts: {
   return keepInScope({
     write: () => put(after),
     optimistic,
-    undo: putBack(put, before, after, `${after ? "synced" : "held"} ${name}`),
+    undo: stored ? putBack(put, before, after, `${after ? "synced" : "held"} ${name}`) : undefined,
     failure: holdFailureMessage(0, undefined),
   });
 }
