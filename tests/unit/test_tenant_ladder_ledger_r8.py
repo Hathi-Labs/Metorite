@@ -154,6 +154,33 @@ def _drop_database(maint: Any, name: str) -> None:
         c.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
 
 
+#: 550's own statement for the role, with the duplicate of a parallel build
+#: tolerated.
+_MAKE_DEFINER = """
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'acb_definer') THEN
+        CREATE ROLE acb_definer NOLOGIN NOINHERIT;
+    END IF;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN
+    NULL;
+END
+$$"""
+
+
+def _join_definer(c: Any, role: str) -> None:
+    """As the superuser, make ``acb_definer`` if it is missing, and grant it to
+    ``role`` as 550 wants (task 5051).
+
+    550 makes the role once for the server. Under parallel workers another
+    worker's ladder can make it, as the superuser login, at any moment. A
+    NOSUPERUSER owner then holds no ADMIN on it and 550 refuses ("cannot join
+    acb_definer, which another role made"). So the fixture never only checks
+    whether the role exists: it makes it, then grants it, every time."""
+    c.execute(text(_MAKE_DEFINER))
+    c.execute(text(f"GRANT acb_definer TO {role} WITH INHERIT FALSE, SET TRUE"))
+
+
 @pytest.fixture(scope="module")
 def owner() -> Iterator[SimpleNamespace]:
     """A new database, owned by a login that RLS binds."""
@@ -173,12 +200,7 @@ def owner() -> Iterator[SimpleNamespace]:
                     f"CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER "
                     "NOBYPASSRLS CREATEDB CREATEROLE"))
                 c.execute(text(f'CREATE DATABASE "{database}" OWNER {role}'))
-                # 550 makes acb_definer once for the server. When another
-                # owner made it, this owner must be granted it (550's message).
-                if c.execute(text(
-                        "SELECT 1 FROM pg_roles WHERE rolname = 'acb_definer'")).first():
-                    c.execute(text(
-                        f"GRANT acb_definer TO {role} WITH INHERIT FALSE, SET TRUE"))
+                _join_definer(c, role)
             owner_url = admin_url.set(database=database, username=role, password=password)
         elif binds:
             with maint.connect() as c:
@@ -426,10 +448,7 @@ def bypass_owner(owner) -> Iterator[Any]:
                 f"CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER "
                 "BYPASSRLS CREATEDB CREATEROLE"))
             c.execute(text(f'CREATE DATABASE "{database}" OWNER {role}'))
-            if c.execute(text(
-                    "SELECT 1 FROM pg_roles WHERE rolname = 'acb_definer'")).first():
-                c.execute(text(
-                    f"GRANT acb_definer TO {role} WITH INHERIT FALSE, SET TRUE"))
+            _join_definer(c, role)
         setup = create_engine(owner.admin_url.set(database=database),
                               isolation_level="AUTOCOMMIT", poolclass=NullPool)
         try:
