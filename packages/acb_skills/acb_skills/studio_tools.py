@@ -10851,8 +10851,8 @@ async def studio_file_save(package_id: str, based_on: str, changes: list[dict[st
     patch (with find and replace: the find text must occur exactly once) or
     delete. It needs an approved plan card with a custom screen or module.
     The result gives the new based_on, the changed paths and a short
-    diff, never a whole file. In a chat that read outside mail, it shows one
-    card first and waits (decision: approved, revised, stopped or no_card).
+    diff, never a whole file. It always shows one card first and waits
+    (decision: approved, revised, stopped or no_card).
     """
     pid = _files_path(package_id)
     if pid is None:
@@ -10889,8 +10889,8 @@ def _changes_hide_text(changes: list[dict[str, Any]]) -> bool:
 
 
 async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
-    """Read the files, compare the hash, apply the changes, show the card
-    where the chat must, then send the PUT with the hash of the read. Raise
+    """Read the files, compare the hash, apply the changes, show the card,
+    then send the PUT with the hash of the read. Raise
     :class:`_Refused` when the network fails. The plan check (G16b decision
     D) comes before the read of the files."""
     app = await _code_plan(pid)
@@ -10914,15 +10914,17 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
                        note=_FILES_SAME)
     if _holds_key(after, [r["path"] for r in rows]):
         return _refusal(_FILES_SECRET, status=422, package_id=pid)
-    decision = ""
-    if await _must_ask():
-        card = [("package", app), *_card_code(draft.files, after, rows)]
-        context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
-        decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
-                                 "It changes the code files of the draft. Nothing goes live.",
-                                 context)
-        if decision != "approved":
-            return _files_not_done(decision, context, card)
+    # G16b decision E (review R3, fix 1): a card for each save, in every chat,
+    # as ``studio_workflow_module`` does. The session mark misses many reads
+    # of text that other people wrote, and a file can go live at a publish.
+    # ⚠️ The owner answer is open on task 4901: this commit is the one to swap.
+    card = [("package", app), *_card_code(draft.files, after, rows)]
+    context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
+    decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
+                             "It changes the code files of the draft. Nothing goes live.",
+                             context)
+    if decision != "approved":
+        return _files_not_done(decision, context, card)
     # The store compares the hash of this read under its row lock, so a save
     # that lands after the read gives 409 and nothing is lost. Each path starts
     # with a literal, so the chat-parity reader can read the route.
@@ -10932,7 +10934,7 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
     else:
         reply = await _send("PUT", f"/studio/packages/{pid}/files?based_on={draft.based_on}",
                             after, "save", _FILES_MAYBE)
-    extra = {"decision": decision} if decision else {}
+    extra = {"decision": decision}
     if not reply.ok:
         return _files_fail(reply, package_id=pid, **extra)
     data = reply.data if isinstance(reply.data, dict) else {}

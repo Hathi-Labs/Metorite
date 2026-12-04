@@ -48,6 +48,9 @@ and the code came back after each:
   after a publish (skip ``_drop_plan``) -> red.
 * ``test_a_draft_file_with_a_joiner_beside_ascii_is_refused``. Mutation:
   call ``hidden_problem`` with no ``strict`` -> a PUT -> red.
+* ``test_each_file_save_shows_one_card_in_every_chat`` (decision E, the
+  owner answer is open on task 4901). Mutation: put the card back behind
+  ``_must_ask`` -> a clear chat writes with no card -> red.
 """
 from __future__ import annotations
 
@@ -234,9 +237,18 @@ async def _approve(manifest: dict[str, Any], custom: tuple[str, ...] = ("screen"
 
 
 @pytest.fixture
-def gw(monkeypatch, mark) -> Gateway:
+def card(monkeypatch) -> Card:
+    fake = Card()
+    monkeypatch.setattr(ask_tools, "request_confirmation", fake)
+    monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: fake.open)
+    return fake
+
+
+@pytest.fixture
+def gw(monkeypatch, mark, card) -> Gateway:
     """The gateway, and an approved plan of the app with a custom screen
-    (G16b decision D), so a file save may go on."""
+    (G16b decision D), so a file save may go on. Each save shows a card
+    (decision E), and the card answers Approve unless a test says else."""
     g = Gateway()
     monkeypatch.setattr(st, "_current_user_email", lambda: MEMBER)
     monkeypatch.setattr(st.httpx, "AsyncClient", lambda **_kw: _Client(g))
@@ -250,14 +262,6 @@ def gw(monkeypatch, mark) -> Gateway:
     with artifact_context_scope():
         bind_artifact_context(no_egress=False)
         yield g
-
-
-@pytest.fixture
-def card(monkeypatch) -> Card:
-    fake = Card()
-    monkeypatch.setattr(ask_tools, "request_confirmation", fake)
-    monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: fake.open)
-    return fake
 
 
 def _block(text: str) -> str:
@@ -644,7 +648,7 @@ async def test_the_put_carries_the_hash_of_the_read_and_an_empty_draft_sends_non
     gone = await st.studio_file_save(PID, second["based_on"], [
         {"path": "screens/App.tsx", "op": "delete"}])
     assert gone["ok"] is True and gw.files == {} and gone["based_on"] == st.EMPTY_DRAFT
-    assert card.shown == [], "a clear chat shows no card"
+    assert len(card.shown) == 3, "G16b decision E: one card for each save, a clear chat too"
 
 
 async def test_a_stale_based_on_writes_nothing(gw: Gateway, card: Card) -> None:
@@ -936,6 +940,29 @@ async def test_a_plan_read_that_fails_writes_nothing(gw: Gateway, monkeypatch) -
     out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
     assert out["ok"] is False and out["errors"][0]["message"] == st._PLAN_UNREAD
     assert gw.puts() == []
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("answer,decision", [
+    (False, "stopped"), (ask_tools.REVISED, "revised"), (True, "approved")])
+async def test_each_file_save_shows_one_card_in_every_chat(
+    gw: Gateway, card: Card, mark: Mark, held: bool, answer: Any, decision: str,
+) -> None:
+    """G16b decision E (review R3, fix 1). ⚠️ The owner answer is open on
+    task 4901. A save shows ONE card in a clear chat too, and only
+    ``approved`` sends the PUT. The card names the app and each path."""
+    mark.held = held
+    card.answer = answer
+    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
+    [shown] = card.shown
+    lines = shown["context"].split("\n")
+    assert f"App: «Site visits» ({PID})" in lines
+    assert "Write «screens/App.tsx»: new file, 3 lines" in lines
+    assert out["decision"] == decision
+    if decision == "approved":
+        assert out["ok"] is True and len(gw.puts()) == 1
+    else:
+        assert out["ok"] is False and gw.puts() == [] and gw.files == {}
 
 
 def test_the_hidden_sentence_of_the_tool_is_the_sentence_of_the_store() -> None:
