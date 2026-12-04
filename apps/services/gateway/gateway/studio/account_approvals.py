@@ -1,7 +1,7 @@
 """The one store of the approved org ACCOUNT of a Studio version (WS-STU I9b-2).
 
 Spec: ``project-docs/specs/ai_studio_rows/I9b-2.md``. Migration: the file that
-adds ``studio_org_account_approvals`` (614 at build). The callers are
+adds ``studio_org_account_approvals`` (618 at build). The callers are
 ``gateway.package_host.resolve`` (the reads, through ``account_pins``,
 ``install_org_approval`` and ``read_install_pins``) and
 ``gateway.routes.studio.packages`` (``POST
