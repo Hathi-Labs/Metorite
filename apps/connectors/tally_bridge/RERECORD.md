@@ -7,13 +7,13 @@ holds each new or changed request, with the reason and the check. Run them
 all in one session on the Tally PC, then bring the answers back, scrubbed as
 on 2026-12-02.
 
-**How to run them.** The request files are in `fixtures/requests/`. Replace
-`COMPANY NAME`, `LEDGER NAME` and the zero GUID as the table says. The dates
-in the files are those of 2026-12-02: the books from 2026-04-01, as of
-2026-11-30, and the month of November 2026. Send each
-file to `http://127.0.0.1:9000` with POST, and keep the answer and the headers
-(the header `RESPSTATUS` matters). TLR-9 adds a PowerShell recorder that does
-these steps.
+**How to run them.** Run `recorder\record.ps1` on the Tally PC, in Windows
+PowerShell. It needs no Python. Give it the company, a busy ledger and the
+dates. Give it also the GUID, the type and the number of one voucher from
+R09b. The README shows the command.
+
+**What it keeps.** It sends each file of `fixtures/requests/`. It keeps each
+answer, its headers and a run log. The header `RESPSTATUS` matters.
 
 **The scrub.** Keep each date text as it is. The scrub of 2026-12-02 replaced
 the text of `BILLDATE` and `BILLDUE` in R07 and R08 with a pseudonym. So the

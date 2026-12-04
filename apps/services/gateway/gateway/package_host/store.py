@@ -61,6 +61,12 @@ a lower-case address, with no ``system:`` or ``group:`` prefix, as the CHECK
 member may run the app. The route ``PUT /studio/packages/{id}/install/run-as``
 and ``routes/studio/invoke.run_as_read`` own that check.
 
+**A purge clears the leaver (WS-STU B6b).** :func:`clear_run_as_of` finds
+each install of the bound org whose ``run_as`` names one address, and clears
+each one through :func:`set_run_as`. The member purge of
+``routes/admin/members.py`` calls it in its own transaction. A clear may
+stamp a ``system:`` actor, because the operator door purges with no member.
+
 **The disposal.** Each of the three takes the org lock of :func:`install`
 and its two guards, and finds the install in the bound org only. An id of
 another org is :class:`InstallNotFound`, as a missing id is. A pause keeps
@@ -193,6 +199,7 @@ copy. The store adds only the depth cap, because no manifest check runs.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1413,6 +1420,24 @@ def run_as_member(value: object) -> str:
     return member
 
 
+#: WS-STU B6b. A system actor as a clear of ``run_as`` stamps it: the
+#: ``system:`` prefix, then lower-case words. The CHECK
+#: ``package_install_run_as_stamp`` asks only for lower case.
+_SYSTEM_ACTOR = re.compile(r"system:[a-z0-9][a-z0-9:._-]*")
+
+
+def _run_as_setter(set_by: object, *, clear: bool) -> str:
+    """The stamp ``run_as_set_by`` of a change, or :class:`ScopeRefused`.
+
+    A member (:func:`_member`) stamps each change. A clear may also stamp a
+    system actor (B6b), because the operator door purges a member, and the
+    operator is no member. A system actor never names a member."""
+    if (clear and isinstance(set_by, str) and _plain(set_by, limit=MAX_SUBJECT_BYTES)
+            and _SYSTEM_ACTOR.fullmatch(set_by)):
+        return set_by
+    return _member(set_by)
+
+
 async def set_run_as(db: Any, *, install_id: str, run_as: str | None, set_by: str) -> str | None:
     """Set the member of a run with no viewer of the install *install_id*.
 
@@ -1424,16 +1449,77 @@ async def set_run_as(db: Any, *, install_id: str, run_as: str | None, set_by: st
     writes nothing. Answers the old ``run_as``.
 
     The store does not check that the member may run the app, or that the
-    caller may name the member. The route owns both checks."""
+    caller may name the member. The route owns both checks. A clear may name
+    a ``system:`` actor as *set_by* (B6b, :func:`_run_as_setter`)."""
     install = _install_id(install_id)
     member = None if run_as is None else run_as_member(run_as)
-    by = _member(set_by)
+    by = _run_as_setter(set_by, clear=member is None)
     await _lock_org(db, "a run_as change")
     row = (await db.execute(text(_RUN_AS_LOCK_SQL), {"install": install})).first()
     if row is None:
         raise InstallNotFound("install_not_found", "No install has this id.")
     await db.execute(text(_SET_RUN_AS_SQL), {"install": install, "run_as": member, "by": by})
     return None if row[0] is None else str(row[0])
+
+
+#: WS-STU B6b. The installs of the bound org whose ``run_as`` is ``:member``,
+#: with what the audit row of a clear names.
+_RUN_AS_OF_SQL = (
+    "SELECT CAST(id AS text), CAST(app_id AS text), scope_kind, scope_subject, version "
+    f"FROM package_install WHERE organization_id = {_BOUND_ORG} AND run_as = :member "
+    "ORDER BY id"
+)
+
+
+@dataclass(frozen=True)
+class RunAsCleared:
+    """One install whose ``run_as`` a purge cleared (B6b): what its audit row
+    names. ``was`` is the old ``run_as``."""
+
+    install_id: str
+    app_id: str
+    scope_kind: str
+    scope_subject: str
+    version: int | None
+    was: str | None
+
+
+async def clear_run_as_of(db: Any, *, member: str, set_by: str) -> list[RunAsCleared]:
+    """Clear ``run_as`` of each install of the bound org that names *member*
+    (WS-STU B6b). Answers the installs that it cleared.
+
+    *db* is the session of the member purge (``routes/admin/members.py``),
+    opened with ``tenant_session(org)``. *member* is the address of the
+    leaver. *set_by* is the purging actor: a member, or a ``system:`` actor.
+    The function takes the org lock BEFORE its first read, also when no
+    install names *member* (STU-B6c-1). Then it reads the installs, and it
+    clears each one through :func:`set_run_as`, the one writer. Every writer
+    of ``run_as`` takes the org lock first, so the read is the set that the
+    clears change. An install of another org, or one that names another
+    member, stays as it is.
+
+    ⚠️ Do not add a read before the lock. A purge that reads no row and
+    takes no lock does not wait for a ``PUT .../install/run-as`` that holds
+    the lock and has not committed. That PUT then names the leaver after the
+    purge commits. The PUT checks the member again under the lock
+    (``routes/studio/packages.py::set_install_run_as``), so the two halves
+    close the race together.
+
+    A value that is not an address names no install, so it clears nothing
+    and takes no lock."""
+    who = (member or "").strip().lower()
+    if "@" not in who:
+        return []
+    by = _run_as_setter(set_by, clear=True)
+    await _lock_org(db, "a run_as clear")
+    rows = (await db.execute(text(_RUN_AS_OF_SQL), {"member": who})).all()
+    cleared: list[RunAsCleared] = []
+    for r in rows:
+        was = await set_run_as(db, install_id=str(r[0]), run_as=None, set_by=by)
+        cleared.append(RunAsCleared(
+            install_id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]),
+            scope_subject=str(r[3]), version=None if r[4] is None else int(r[4]), was=was))
+    return cleared
 
 
 async def read_run_as(db: Any, *, install_id: str) -> RunAs | None:

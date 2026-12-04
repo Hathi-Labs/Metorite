@@ -340,6 +340,9 @@ async def test_the_attribution_headers_are_forwarded(monkeypatch, spy):
         # AUTO-8b-2b: no `X-CC-Run-Ceiling` came in, so none goes out. The
         # hop forwards it raw when it comes (`test_run_ceiling_header.py`).
         "run_ceiling": None,
+        # STU-J3b-2a: no `X-CC-Build` came in, so none goes out. The hop
+        # forwards it raw when it comes (`test_build_key_header.py`).
+        "build_id": None,
     }
 
 

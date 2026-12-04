@@ -155,6 +155,12 @@ How it copies:
   with no entries answers the note "No entries in this range." A name that
   matches no ledger answers one plain sentence. R06c and R06d prove the
   requests (`RERECORD.md`).
+- TallyPrime keeps each financial year in its own company (recorded R02:
+  BOOKSFROM 2026-04-01). Each dated tool reads BOOKSFROM first, and keeps
+  the company list for 5 minutes. A range that ends before the books start
+  answers one plain sentence that names the open companies the bridge may
+  read. A range that starts before them begins at BOOKSFROM, and the answer
+  holds a `range_note` that says so.
 - `find_ledgers` reads the ledger list with the period of this financial
   year, and keeps it for 5 minutes. An empty `CLOSINGBALANCE` answers
   `closing` as null, never as zero.
@@ -360,17 +366,23 @@ when the recorded one lands.
 
 | # | Request | Why |
 |---|---|---|
-| R01 | `curl -s -i http://127.0.0.1:9000/` (a GET with no body) | `is_up` reads "up" from any 200 answer. Record the exact body, so that the bridge can tell TallyPrime from another program on port 9000 |
-| R02 to R13 | The files that `record-requests` writes (below) | Each tool builds on one of them. `reader/recording.py` says why for each. In R11, put the GUID of one voucher from the R09 answer in place of the zeros. In R12, put the type and the number of that voucher in place of the placeholders. R13b must return the vouchers of the month with an `ALTERID` in each. `RERECORD.md` lists the requests that wait for the next recording |
+| R01 | A GET with no body | `is_up` needs the body "TallyPrime Server is Running" (recorded 2026-12-02) |
+| R02 and on | The files in `fixtures/requests/` | Each tool builds on one of them. `reader/recording.py` says why for each. `RERECORD.md` lists the requests that wait for the next recording |
 
-Write the requests with the real names. Then send each one, and keep the
-answer and its headers:
+Run the recorder on the Tally PC, in Windows PowerShell. It needs no Python.
+It fills in the names and the dates, sends each request, and keeps each
+answer, its headers and a run log:
 
-```bat
-python -m tally_bridge record-requests rec --company "<exact company name>" --ledger "<a busy ledger with a known Dr balance>"
-cd rec
-for %f in (R*.xml) do curl -s -D %~nf.headers.txt -X POST http://127.0.0.1:9000 --data-binary @%f -o %~nf.answer.xml
+```powershell
+powershell -ExecutionPolicy Bypass -File recorder\record.ps1 -Company "<exact company name>" `
+  -Ledger "<a busy ledger>" -YearFrom 2026-04-01 -AsOf 2026-11-30 `
+  -MonthFrom 2026-11-01 -MonthTo 2026-11-30 `
+  -Guid "<a GUID from R09b>" -VoucherType "<its type>" -VoucherNumber "<its number>"
 ```
+
+With Python, `python -m tally_bridge record-requests <folder>` writes the same
+requests with the same inputs (`--company`, `--ledger`, `--year-from`,
+`--as-of`, `--month-from`, `--month-to`).
 
 For each answer, note the encoding in the headers. For R06c, note if the
 amounts of the Dr ledger are negative. That proves the sign rule of brief §5.5.

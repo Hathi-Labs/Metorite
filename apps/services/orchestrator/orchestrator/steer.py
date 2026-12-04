@@ -1053,7 +1053,9 @@ async def send_steer(
     try:
         from orchestrator.stream_relay import dispatch_control  # noqa: PLC0415
 
-        delivered = await dispatch_control(thread_id, command)
+        delivered = await dispatch_control(
+            thread_id, command, organization_id=organization_id,
+        )
     except Exception:  # noqa: BLE001
         _log.warning("steer.dispatch_failed", thread_id=thread_id[:12])
     from orchestrator.stream_relay import delivery_of  # noqa: PLC0415

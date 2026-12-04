@@ -107,13 +107,15 @@ describe("visibleRail: who reads a page (C8, rule 5)", () => {
     expect(pages(visibleRail(rail, { owner: true, objects: OBJECTS, objectOf }))).toEqual(["n", "e", "s", "p", "d"]);
   });
   it("a viewer loses an object with access and no read all", () => {
-    expect(pages(visibleRail(rail, { owner: false, objects: OBJECTS, objectOf }))).toEqual(["n", "e", "s", "d"]);
+    expect(pages(visibleRail(rail, { owner: false, objects: OBJECTS, objectOf }))).toEqual(["n", "e", "d"]);
   });
-  it("an object with no access, and one that grants read all, stay for a viewer", () => {
+  it("only an object with no access stays for a viewer, who holds no role yet", () => {
     expect(objectReadable(null, false)).toBe(true);
     expect(objectReadable(undefined, false)).toBe(true);
     expect(objectReadable([], false)).toBe(true);
-    expect(objectReadable(ALL, false)).toBe(true);
+    // `read: "all"` belongs to the role `hr`, and the viewer does not hold it.
+    expect(objectReadable(ALL, false)).toBe(false);
+    expect(objectReadable(ALL, true)).toBe(true);
     expect(objectReadable(WHERE, false)).toBe(false);
     expect(objectReadable(WHERE, true)).toBe(true);
   });
