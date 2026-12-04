@@ -361,3 +361,16 @@ def test_slow_balance_lookups_stop_inside_the_call_deadline():
     assert result.isError is not True, result.content[0].text
     body = json.loads(result.content[0].text)
     assert body["ledgers"][0]["closing"] is None and body["balances_note"]
+
+
+def test_a_ledger_that_tally_refuses_keeps_not_given_and_the_call_answers():
+    from tally_bridge.reader import TallyRefused
+
+    class Refuses(Recorded):
+        async def post(self, env: bytes):
+            if SafeET.fromstring(env).findtext("HEADER/ID") == "BridgeOneLedger":
+                raise TallyRefused("odd name")
+            return await super().post(env)
+
+    body = _call(_names_reader(Refuses), "find_ledgers", {"query": "n8975"})
+    assert body["row_count"] == 1 and body["ledgers"][0]["closing"] is None
