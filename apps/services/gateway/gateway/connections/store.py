@@ -29,6 +29,13 @@ the column.
   :func:`update_oauth_public` and :func:`set_status`. The hook reads the status
   and the scope from that row, never from the call. Fence:
   ``tests/unit/test_studio_connection_ask.py``.
+* **A break writes a ``broken`` row (WS-STU I10a-1).** Each of the seven
+  writers that can leave an org row not ``connected`` calls :func:`_on_break`
+  with the row that its statement returned: :func:`set_status`,
+  :func:`mark_needs_reconnect`, :func:`mark_needs_reset`, :func:`disconnect`,
+  :func:`delete`, :func:`save_headers` and :func:`update_oauth_public`. A
+  connect clears the row through :func:`_clear_asks`. Fence:
+  ``tests/unit/test_studio_connection_break.py``.
 """
 
 from __future__ import annotations
@@ -224,13 +231,15 @@ _NEEDS_RECONNECT_SQL = (
     "UPDATE integration_connections SET status = 'needs_reconnect', "
     "last_error = :code, updated_at = now() "
     "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
-    "AND status <> 'disconnected'"
+    "AND status <> 'disconnected' "
+    f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
 _NEEDS_RESET_SQL = (
     "UPDATE integration_connections SET status = 'needs_reset', "
     "last_error = :code, updated_at = now() "
-    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid)"
+    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
+    f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
 _FORGET_ACCOUNT_SQL = (
@@ -388,8 +397,10 @@ _HEADERS_REPLACE = (
     "connected_by = EXCLUDED.connected_by, last_error = NULL, updated_at = now()"
 )
 
+#: It returns the public columns of the row that went (WS-STU I10a-1), so the
+#: break hook reads the org, the provider and the scope from the row.
 _DELETE_SQL = (
-    f"DELETE FROM integration_connections WHERE {_KEY_WHERE} RETURNING id"
+    f"DELETE FROM integration_connections WHERE {_KEY_WHERE} RETURNING {_PUBLIC_COLUMNS}"
 )
 
 #: The providers that one member may use now (WS-STU I1a, split by I9a): each
@@ -505,6 +516,34 @@ async def _clear_asks(db: Any, conn: Connection | None) -> None:
             await attention.clear_on_connect(db, conn.organization_id, conn.provider)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("connections.ask_clear_failed", error=type(exc).__name__)
+
+
+async def _on_break(db: Any, conn: Connection | None, *, removed: bool = False) -> None:
+    """Write the ``broken`` row of the provider of *conn* (WS-STU I10a-1,
+    ``ai_studio.md`` §8.1 rule 8).
+
+    It acts only when the row that the writer's statement returned is at org
+    scope, and is not ``connected`` or went (*removed*). A member row waits
+    for a later slice. While ``STUDIO_CONNECTION_GATE_ORGS`` does not hold
+    the org of the row, it sends no SQL. ``attention.on_break`` writes the
+    row only when no ``connected`` org row of the provider is left and a live
+    org install names it. The write runs in a savepoint, as
+    :func:`_clear_asks` does: a failure never fails the write of the
+    connection, which is the act of the member, and the log names the class
+    only."""
+    if conn is None or conn.scope_kind != SCOPE_ORG:
+        return
+    if conn.status == STATUS_CONNECTED and not removed:
+        return
+    if not connection_gate_on(conn.organization_id):
+        return
+    from gateway.connections import attention
+
+    try:
+        async with db.begin_nested():
+            await attention.on_break(db, conn.organization_id, conn.provider)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("connections.break_write_failed", error=type(exc).__name__)
 
 
 def _key(
@@ -889,6 +928,7 @@ async def set_status(
     })).first()
     conn = _connection(row) if row is not None else None
     await _clear_asks(db, conn)
+    await _on_break(db, conn)
     return conn
 
 
@@ -975,11 +1015,15 @@ async def mark_needs_reconnect(db: Any, org: str, connection_id: str, code: str)
     """Set ``needs_reconnect`` and ``last_error`` to the safe *code*.
 
     The caller passes a provider error code. This function keeps only a short
-    word, so a free text can never reach the column.
+    word, so a free text can never reach the column. The row goes to the
+    break hook (I10a-1). With the gate off, the result is not read.
     """
-    await db.execute(text(_NEEDS_RECONNECT_SQL), {
+    result = await db.execute(text(_NEEDS_RECONNECT_SQL), {
         "id": str(connection_id), "org": str(org), "code": safe_error_code(code),
     })
+    if connection_gate_on(str(org)):
+        row = result.first()
+        await _on_break(db, _connection(row) if row is not None else None)
 
 
 async def mark_needs_reset(
@@ -989,11 +1033,15 @@ async def mark_needs_reset(
 
     It keeps the blob and the profile. The blob is the token of the FIRST
     account, so a disconnect still revokes it, and a consent to the first
-    account again still compares with the profile.
+    account again still compares with the profile. The row goes to the
+    break hook (I10a-1). With the gate off, the result is not read.
     """
-    await db.execute(text(_NEEDS_RESET_SQL), {
+    result = await db.execute(text(_NEEDS_RESET_SQL), {
         "id": str(connection_id), "org": str(org), "code": safe_error_code(code),
     })
+    if connection_gate_on(str(org)):
+        row = result.first()
+        await _on_break(db, _connection(row) if row is not None else None)
 
 
 async def forget_account(db: Any, org: str, connection_id: str) -> None:
@@ -1017,7 +1065,9 @@ async def disconnect(db: Any, org: str, connection_id: str) -> Connection | None
     row = (await db.execute(text(_DISCONNECT_SQL), params)).first()
     if row is None:
         row = (await db.execute(text(_DISCONNECT_OTHER_SQL), params)).first()
-    return _connection(row) if row is not None else None
+    conn = _connection(row) if row is not None else None
+    await _on_break(db, conn)
+    return conn
 
 
 async def mark_synced(db: Any, org: str, connection_id: str) -> None:
@@ -1125,6 +1175,7 @@ async def save_headers(
     row = (await db.execute(text(sql), params)).first()
     conn = _connection(row) if row is not None else None
     await _clear_asks(db, conn)
+    await _on_break(db, conn)
     return conn
 
 
@@ -1226,6 +1277,7 @@ async def update_oauth_public(
     })).first()
     updated = _connection(row)
     await _clear_asks(db, updated)
+    await _on_break(db, updated)
     return updated
 
 
@@ -1263,6 +1315,13 @@ async def delete(
 
     For a family such as MCP, where the admin removes the server. A provider
     with a sync keeps its row as a record, so it uses :func:`disconnect`.
+    The row that went goes to the break hook (I10a-1). With the gate off,
+    the row is not read.
     """
     params = _key(org, provider, owning_app, scope_kind, member_email)
-    return (await db.execute(text(_DELETE_SQL), params)).first() is not None
+    row = (await db.execute(text(_DELETE_SQL), params)).first()
+    if row is None:
+        return False
+    if connection_gate_on(params["org"]):
+        await _on_break(db, _connection(row), removed=True)
+    return True

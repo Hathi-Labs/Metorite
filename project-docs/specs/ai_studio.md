@@ -861,7 +861,7 @@ The owner asked on 2026-11-14 (task 3164). Studio apps, workflows and skills bui
 
 A member who may not connect an org connection presses "Ask an admin" on the line of I8a (§8.1 rule 2). I8b-1a builds the store and the two routes, dark. I8b-1b shows the open asks to the admins as Needs-you items, one item for each provider. I8b-2 adds the buttons in the IDE.
 
-**The store.** `integration_attention` holds one row for each item that needs an admin. The kind `ask` is the ask of one member for one provider. The kind `broken` is for I10a, and no code writes it yet. The table has the tenant `organization_id` and FORCE RLS. `connections/attention.py` is the one module that runs SQL on it, and it never names the credential column.
+**The store.** `integration_attention` holds one row for each item that needs an admin. The kind `ask` is the ask of one member for one provider. The kind `broken` is an org connection that broke (I10a-1). `connections/attention.on_break` writes it, and a connect at org scope deletes it. The table has the tenant `organization_id` and FORCE RLS. `connections/attention.py` is the one module that runs SQL on it, and it never names the credential column.
 
 **The routes.** `POST /studio/packages/{id}/connections/ask` takes `{"name": "<connection>"}`. `DELETE` on the same path with `?name=<connection>` withdraws the ask. Both ride `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS`. With either flag off, each route answers 404 and sends no SQL. Only the owner of the draft asks, and the org and the member come from the session.
 
@@ -1443,7 +1443,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
 | **I9b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
-| **I10a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
+| **I10a** | 🔨 I10a-1 BUILT, dark (2026-12-04), task 3300 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
 | **I10c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10c.md) |
 | **I11-0** | 🔨 BUILT, test only (2026-11-14, task 3235) | STD | AGENT-SAFE | [row](ai_studio_rows/I11-0.md) |
