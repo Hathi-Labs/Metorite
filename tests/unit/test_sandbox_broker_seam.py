@@ -248,6 +248,34 @@ def test_the_broker_starts_no_process_but_docker() -> None:
     assert 'which("docker")' in ast.unparse(binary).replace("'", '"')
 
 
+#: BH-3a: the broker socket. Neither end starts a process of its own. The
+#: server wraps the broker, and only ``DockerCLI`` there starts ``docker``.
+SOCKET_MODULES = (
+    "apps/services/orchestrator/orchestrator/sandbox_broker_server.py",
+    "apps/services/orchestrator/orchestrator/sandbox_broker_client.py",
+)
+_ANY_STARTER = _PROCESS_STARTERS - {"run", "call"}
+
+
+@pytest.mark.parametrize("rel", SOCKET_MODULES)
+def test_the_broker_socket_modules_start_no_process(rel: str) -> None:
+    """BH-3a (``box_hardening.md`` §5 BH-3). Mutation: import ``subprocess``
+    in the client or the server, or call ``create_subprocess_exec`` there -> red."""
+    tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert all(
+                a.name.split(".")[0] not in {"subprocess", "pty", "docker"} for a in node.names
+            ), f"{rel}: {ast.unparse(node)}"
+        if isinstance(node, ast.ImportFrom):
+            assert (node.module or "").split(".")[0] not in {"subprocess", "pty", "docker"}, (
+                f"{rel}: {ast.unparse(node)}"
+            )
+        if isinstance(node, ast.Call):
+            assert _call_name(node.func) not in _ANY_STARTER, f"{rel}: {ast.unparse(node)}"
+    assert not docker_sites((REPO / rel).read_text(encoding="utf-8")), rel
+
+
 async def test_the_tools_target_never_falls_back_to_the_host(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:

@@ -11,7 +11,7 @@
  * built, and `encodeURIComponent` runs on each. Every call answers a value
  * and never throws. The detail is the server's own sentence, unchanged.
  */
-import { approvePath, mcpTools, refreshPath, validHash, type McpTool } from "./mcpToolsModel";
+import { approvePath, mcpTools, refreshPath, validHash, type McpTool, unlistedServers } from "./mcpToolsModel";
 
 export type McpReply<T> =
   | { ok: true; status: number; data: T }
@@ -48,15 +48,17 @@ const BAD_NAME = { ok: false, status: 0, detail: "This name cannot be sent." } a
 export interface McpCatalog {
   tools: McpTool[];
   stale: boolean;
+  /** B1b-5: connected servers with no tool list yet. */
+  unlisted: string[];
 }
 
 /** The MCP rows of the catalog. `stale` is true unless the answer says `false`. */
 export async function listMcpTools(): Promise<McpReply<McpCatalog>> {
-  const r = await send<{ actions?: unknown; stale?: unknown }>(() =>
+  const r = await send<{ actions?: unknown; stale?: unknown; servers?: unknown }>(() =>
     fetch("/api/studio/actions", { cache: "no-store" }),
   );
   if (!r.ok) return r;
-  return { ok: true, status: r.status, data: { tools: mcpTools(r.data?.actions), stale: r.data?.stale !== false } };
+  return { ok: true, status: r.status, data: { tools: mcpTools(r.data?.actions), stale: r.data?.stale !== false, unlisted: unlistedServers(r.data?.servers) } };
 }
 
 export interface RefreshAnswer {

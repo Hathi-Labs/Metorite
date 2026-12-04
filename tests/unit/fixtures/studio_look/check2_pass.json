@@ -1,0 +1,103 @@
+{
+  "manifest": {
+    "studio": 1,
+    "id": "field-visits",
+    "name": "Field visits",
+    "purpose": "Plan and log field visits.",
+    "views": [
+      {
+        "id": "s1",
+        "block": "stat",
+        "title": "Visits today",
+        "source": {
+          "object": "visit"
+        }
+      },
+      {
+        "id": "s2",
+        "block": "stat",
+        "title": "Open jobs",
+        "source": {
+          "object": "visit"
+        }
+      },
+      {
+        "id": "visits",
+        "block": "table",
+        "title": "Visits",
+        "object": "visit"
+      }
+    ],
+    "pages": [
+      {
+        "id": "home",
+        "title": "Home",
+        "layout": "app_home",
+        "regions": {
+          "kpis": [
+            "s1",
+            "s2"
+          ],
+          "worklist": [
+            "visits"
+          ]
+        }
+      }
+    ],
+    "nav": [
+      {
+        "title": "App",
+        "rows": [
+          {
+            "page": "home",
+            "icon": "Home",
+            "label": "Home"
+          }
+        ]
+      }
+    ]
+  },
+  "report": {
+    "mobile_390": {
+      "overflow_nodes": 0,
+      "scroll_x": false,
+      "scroll_x_outside_table": false,
+      "stat_tiles": 3,
+      "first_element": {
+        "kind": "text",
+        "text": "Good morning, 4 visits today."
+      },
+      "empty_states_probed": true,
+      "empty_states": [
+        {
+          "view_id": "visits",
+          "sentences": 1,
+          "actions": 1
+        }
+      ]
+    },
+    "desktop": {
+      "overflow_nodes": 0,
+      "scroll_x": false,
+      "scroll_x_outside_table": false,
+      "stat_tiles": 3,
+      "first_element": {
+        "kind": "text",
+        "text": "Good morning, 4 visits today."
+      },
+      "empty_states_probed": true,
+      "empty_states": [
+        {
+          "view_id": "visits",
+          "sentences": 1,
+          "actions": 1
+        }
+      ]
+    }
+  },
+  "audience": null,
+  "expect": {
+    "check": 2,
+    "status": "pass"
+  }
+}

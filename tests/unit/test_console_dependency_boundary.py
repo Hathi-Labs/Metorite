@@ -462,6 +462,22 @@ _THE_RUN_SPEND_CALLER = "apps/services/gateway/gateway/jobs/headless_turn.py"
 #: ``PROVIDER_ALERT_ORGS`` and the job worker, never from a payload (R5). The
 #: entry is NARROWED by ``test_the_vendor_alert_touches_only_its_read`` below.
 _THE_PROVIDER_ALERT_CALLER = "apps/services/gateway/gateway/provider_alerts.py"
+#: ⚠️ **The SIXTEENTH entry — the sandbox meter, SBX-7b, 2026-12-04 — and the
+#: argument.**
+#:
+#: ``acb_skills/sandbox_meter.py`` admits and records each sandbox step at the
+#: two SBX-7a doors (``agent_sandbox.md`` §12.9, ``customer_console.md``
+#: §6A.17c). It **allocates no seat** and never touches ``resolve_for_signin``.
+#: It presents its own ``sandbox_meter`` key, never the Router key.
+#:
+#: **Why it had to be added.** The spend gate is in the Console, and
+#: ``console_resolve`` is the ONE Console client. A second client in the
+#: meter would be the defect this list exists to stop.
+#:
+#: 📌 It is not a route. The member is the PROVEN member of the run binding,
+#: and the org is compared by slug with the bound org (R5). The entry is
+#: NARROWED by ``test_the_sandbox_meter_touches_only_its_doors`` below.
+_THE_SANDBOX_METER_CALLER = "packages/acb_skills/acb_skills/sandbox_meter.py"
 _ALLOWED_CALLERS = (
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
@@ -478,6 +494,7 @@ _ALLOWED_CALLERS = (
     _THE_TRANSCRIBE_CALLER,
     _THE_RUN_SPEND_CALLER,
     _THE_PROVIDER_ALERT_CALLER,
+    _THE_SANDBOX_METER_CALLER,
 )
 
 #: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
@@ -489,6 +506,14 @@ _RUN_SPEND_ALLOWED_NAMES = frozenset({"run_spend_on_console", "ConsoleBillingUna
 _PROVIDER_ALERT_ALLOWED_NAMES = frozenset(
     {"provider_health_on_console", "ConsoleProviderHealthUnavailable"}
 )
+
+#: The ONLY names ``acb_skills/sandbox_meter.py`` may read from
+#: ``console_resolve``: the two sandbox doors, the wiring question of the
+#: sandbox key and their outage type (SBX-7b).
+_SANDBOX_METER_ALLOWED_NAMES = frozenset({
+    "sandbox_admit_on_console", "sandbox_record_on_console",
+    "sandbox_meter_credential", "ConsoleSandboxUnavailable",
+})
 
 #: The ONLY names ``routes/admin/organization.py`` may read from
 #: ``console_resolve``: the rename client and the wiring question. The mirror
@@ -661,6 +686,22 @@ def test_the_vendor_alert_touches_only_its_read() -> None:
         f"provider_alerts.py reads "
         f"{sorted((used | imported) - _PROVIDER_ALERT_ALLOWED_NAMES)} from "
         f"console_resolve, beyond {sorted(_PROVIDER_ALERT_ALLOWED_NAMES)}"
+    )
+
+
+def test_the_sandbox_meter_touches_only_its_doors() -> None:
+    """``acb_skills/sandbox_meter.py`` is on the list for FOUR names (SBX-7b).
+
+    The list admits the FILE. This admits only the two sandbox doors, the
+    wiring question of the sandbox key and their outage type, so a later
+    edit cannot reach a seat write, the resolve or the Router.
+    """
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_SANDBOX_METER_CALLER))
+    assert used or imported, "the sandbox meter no longer reaches console_resolve"
+    assert (used | imported) <= _SANDBOX_METER_ALLOWED_NAMES, (
+        f"sandbox_meter.py reads "
+        f"{sorted((used | imported) - _SANDBOX_METER_ALLOWED_NAMES)} from "
+        f"console_resolve, beyond {sorted(_SANDBOX_METER_ALLOWED_NAMES)}"
     )
 
 

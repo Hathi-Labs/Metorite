@@ -59,7 +59,9 @@ describe("AppConnectCard", () => {
 
   it("both views mount the card, for the owner only", () => {
     const page = read("app/studio/package-preview/page.tsx");
-    expect(page).toContain("above={controls.owner ? <AppConnectCard pkg={pkg} /> : undefined}");
+    // STU-B6c-3: the frame's `above` also holds the run_as consent line, so the card stays inside a fragment.
+    expect(page).toContain("above={controls.owner || RUN_AS_LINE ? <>");
+    expect(page).toContain("{controls.owner ? <AppConnectCard pkg={pkg} /> : null}");
     expect(page).toContain("{controls.owner ? <AppConnectCard pkg={pkg} /> : null}");
     expect(read("app/studio/package-preview/AppFrame.tsx")).toContain("{above ?");
   });

@@ -2,9 +2,9 @@
 
 **Status: DRAFT (2026-11-14, task 3312). The owner answered the three questions of §9 on 2026-11-14, and the spec is not yet ACTIVE. LY-0 is BUILT, dark (2026-11-15, task 3313, PR 2354): the model, the validator and the TS twin, with no renderer.** Board: WS-STU, Metorite task 3312, slices 3313 to 3322. Parent spec: `ai_studio.md` (§5.5 is the app frame, D219). Research note: the lane file `studio_layouts.md` of 2026-11-14. This spec holds the result, and the note is not a source of record.
 
-**§11 status.** §11, the look of an app (LOOK-0, task 3358), is added on 2026-11-26. The owner answered its three questions on 2026-11-15 (§11.8). LOOK-2 slice 1 is BUILT, dark (task 3362, PR 2401): the icon on a stat view. LOOK-2b is BUILT, dark (task 3387, PR 2412): the stat target as a progress bar.
+**§11 status.** §11, the look of an app (LOOK-0, task 3358), is added on 2026-11-26. The owner answered its three questions on 2026-11-15 (§11.8). LOOK-2 slice 1 is BUILT, dark (task 3362, PR 2401): the icon on a stat view. LOOK-2b is BUILT, dark (task 3387, PR 2412): the stat target as a progress bar. LOOK-2c is BUILT, dark (task 3388): the card list and its cover.
 
-**LOOK-1 status.** LOOK-1 part 1 is BUILT, dark (task 3361, 2026-11-29). It adds `app_home` to the validator, the schema and the TS twin, and it draws the greeting, the numbers, "Needs you" and "Recent". These parts are not built yet: the page `header` key (AF-7), the fixture copy of the field-visit template and the default-first-page flag. The quick actions, "See all" and the side-by-side desktop width are not built either. Mira's word table (§7) gets one `app_home` row, because the LY-8 fence wants a row for each preset.
+**LOOK-1 status.** LOOK-1 part 1 is BUILT, dark (task 3361, 2026-11-29). It adds `app_home` to the validator, the schema and the TS twin, and it draws the greeting, the numbers, "Needs you" and "Recent". These parts are not built yet: the fixture copy of the field-visit template and the default-first-page flag. The quick actions, "See all" and the side-by-side desktop width are not built either. Mira's word table (§7) gets one `app_home` row, because the LY-8 fence wants a row for each preset.
 
 **Bottom line.** Studio ships 12 page presets and 2 patterns (record 360 and form wizard). A page preset is one enum value plus named regions. The author and Mira pick a preset, and the app draws it. A page with no preset keeps today's grid, so stored manifests stay valid. Build six first: table workspace, record 360, board, form wizard, work queue with approval, and dashboard. Record 360 and form wizard build as the record page and a Form mode (§6).
 
@@ -27,7 +27,7 @@
 | Sheet of line items | Built dark | D17a |
 | Calendar grids, Timeline core | Built, part | D5, D6 |
 | Rail counts and views in the rail | **Not built** | AF-3 |
-| `header` and `sections` | **Not built** | AF-7 |
+| `header` and `sections` | **Built, dark** (`HeaderDef` and `PageDef.header` in `studio_manifest.py`) | AF-7 |
 | Checklist, Map, Documents, Gallery, Activity feed, Queue board | **Not built** | D9, D10, D13, D19, D22, D30 |
 
 Each frame slice sits behind `NEXT_PUBLIC_STUDIO_APP_FRAME`. The page keys `layout` and `regions` do not exist yet.
@@ -291,7 +291,7 @@ The note read Android canonical layouts, NN/g on data tables, empty states and d
 | G13 (Mira checks her own screens) covers custom code screens only, in wave 3. | `ai_studio_rows/G13.md` |
 | G6 (the build eval) scores function for each shape and has no look rubric. | `ai_studio_rows/G6.md` |
 | In production the frame flag is off and the layouts are dark, so members see the old grid. | `NEXT_PUBLIC_STUDIO_APP_FRAME` |
-| The page `header` key (AF-7) is **not built**. It is open in rung 6. | `ai_studio.md` Group AF |
+| The page `header` key (AF-7) is BUILT, dark (2026-11-29). `PageDef.header` holds a `HeaderDef`, and `PageHeader` draws it. | `ai_studio.md` Group AF |
 | No renderer draws a preset page on main. A layout page says "This page has no views" until LY-2 (PR 2363) merges. The "All clear" state is in LY-6 (PR 2370). | this spec, §8 |
 
 ### 11.2 What was read, and what was not
@@ -328,7 +328,7 @@ A narrow pass read **one docs page for each of five products**. WebFetch gives a
   5. **Recent:** the last records as cards (§11.4), with an "All <objects>" link to the table.
 - **Regions** (the closed enum of §6): `kpis` (stat, at most 4), `worklist` (table, one: needs me) and `recent` (table, one: the cards). `kpis` and `worklist` keep their names from the dashboard (§6), so one role has one name. `recent` is the one new region name. LOOK-1 adds it to the region set of §6. **No region is required.** A Home with none draws the header and the quick actions, and asks the member to add a number. The greeting, the sentence and the quick actions are not regions. They come from the member, the page `header` and the declared create actions. `app_home` is the **13th** value of the enum. This section is the spec change that adds it (§9, decision 2). The value joins in the slice LOOK-1.
 - **Which view goes where.** The author names each view, as for every preset. The rule for Mira: `kpis` takes the stat views of the app, in order. `worklist` takes the table view of the main object that has a filter on the member (the `me` token). When none has one, it takes the view with a filter on an open status. `recent` takes the table view of the main object with the newest records first. The field-visit template has no view with a sort, so LOOK-1 adds a `recent` view to the fixture. LOOK-3 teaches Mira's skeleton to add one. When no view fits a region, the region stays empty and Home leaves its part out. Home has no `charts` region. A chart stays on the Dashboard page of the app, one row away in the rail.
-- **The page `header` (AF-7) is a foundation of this rung.** AF-7 is not built. Rule 5 of `orchestration_playbook.md` §6d says that a foundation rides with the first rung that needs it. So LOOK-1 builds the `header` key with its sentence and its count, and the hero variant of §11.4 comes after it. LOOK-1 also depends on LY-2 (the first renderer of a preset page, PR 2363) and on the "All clear" state of LY-6 (PR 2370). Both are in review now. Task 3315 (LY-2) blocks the demo task 3360.
+- **The page `header` (AF-7) was a foundation of this rung.** AF-7 is now BUILT, dark (2026-11-29). Rule 5 of `orchestration_playbook.md` §6d says that a foundation rides with the first rung that needs it. So LOOK-1 builds the `header` key with its sentence and its count, and the hero variant of §11.4 comes after it. LOOK-1 also depends on LY-2 (the first renderer of a preset page, PR 2363) and on the "All clear" state of LY-6 (PR 2370). Both are in review now. Task 3315 (LY-2) blocks the demo task 3360.
 - **Widths:** desktop: numbers in one row, then needs me and recent side by side. Tablet: two columns. Phone: one column in the reading order above, with the quick actions as a row of icon buttons under the header.
 - **States:** a tile with no data says "No data yet" and keeps its height. An empty "needs me" is a success: "All clear". An empty "recent" says what the app holds and offers the "New <Object>" button.
 - **Quality bar:** (1) the first thing a member reads is a sentence for them, not a column header. (2) At most 4 numbers. (3) One main action. (4) Each number links to its list. (5) No table above the fold. (6) The same page at 390 px, with no horizontal scroll. (7) Light and dark, from tokens only.
@@ -347,8 +347,8 @@ D12 forbids a colour key and a size key. It does not forbid a choice of presenta
 
 | Variant | Key (proposed) | Draws | Uses |
 |---|---|---|---|
-| Card list | `emphasis: "card"` on a table view | Each row as a card: a title, two fields, and an optional cover, avatar or icon | The board card parts, `ValueElement` for a person, `Badge` |
-| Cover | `cover: <file field key>` with `emphasis: "card"` | An image at the top of a card. A failed image shows a plain plate with the icon | An `attachments` image, never a raw id |
+| Card list | `emphasis: "card"` on a table view | Each row as a card: a title, two fields, and an optional cover, avatar or icon. BUILT, dark (task 3388): `mapView` draws the Gallery block of D19a. The title is `card.title`, else the first text field. The card avatar and the card icon are still to come. | The board card parts, `ValueElement` for a person, `Badge` |
+| Cover | `cover: <file field key>` with `emphasis: "card"` | An image at the top of a card. A failed image shows a plain plate with the icon. BUILT, dark (task 3388): the validator takes only a file field of the view's object. A card list with no cover draws no image box. A live card draws the plate until D24 serves the file. | An `attachments` image, never a raw id |
 | Icon | `icon: <name of NAV_ICONS>` on a stat or card view | A small icon before the title. The stat view is BUILT (PR 2401), and the card view is still to come. | `Icon`, the 42 names of the icon list |
 | Stat with trend | exists (D4) | The number and the change against the last period | `StudioStat` |
 | Progress | `target: <number>` on a stat view | A bar for the share of the target, capped at 100 percent. BUILT (PR 2412): above 0, at most 1e12. | `ProgressBar` |
@@ -396,13 +396,62 @@ After a change, the member's browser or the preview route captures the first pag
 
 **G6.** The rubric becomes a column of the build eval: the pass rate of the eight checks for each shape. The replay half runs in the unit suite at no cost. Decision 3 (§11.8) allows one live run, at USD 2.00 at most, after the replay half passes. A second live run needs a new owner OK.
 
+**The text layout report (owner answer d5037b67, task 3365, 2026-11-15: "Text layout report first").** The member's browser measures the first page on the preview route, at 390 px and at desktop width. It builds a report of numbers and flags. A pure function reads that report and the manifest against the rubric. No vision model reads a capture in this path. The browser half is LOOK-4b.
+
+**Place.** The function is `check_look` in `packages/acb_common/acb_common/studio_look.py`. It does no I/O, reads no env var and has no browser code. The unit suite and Mira's tool both import it. The signature is `check_look(manifest, report, audience=None)`. The report may be `None`.
+
+**The report** (`LayoutReport`, Pydantic, strict, extra keys refused). It holds two viewports, `mobile_390` and `desktop`. Each viewport holds these keys:
+
+| Key | Meaning |
+|---|---|
+| `overflow_nodes` | Count of text runs outside their box |
+| `scroll_x` | The page scrolls sideways |
+| `scroll_x_outside_table` | The page scrolls sideways and the scroller is not a table strip |
+| `stat_tiles` | Count of stat tiles on the first page |
+| `first_element` | `kind` (`text`, `number`, `table` or `other`) and `text` |
+| `empty_states_probed` | The browser opened the empty state of each view on the page. LOOK-4b must open them and set this flag |
+| `empty_states` | One row for each empty state that the browser opened: `view_id`, `sentences` and `actions` |
+
+**The verdict** (`LookVerdict`). It holds `checks` and `failed`. Each check has `n` (1 to 8), `name`, `status` (`pass`, `fail` or `not_measured`), `evidence` and `fix`. The `fix` is one plain sentence for a failed check, with no value of the member in it. `failed` lists the numbers of the failed checks.
+
+**The threshold of each check.**
+
+| Check | Reads | Fails when |
+|---|---|---|
+| 1 | Manifest, audience | The first page holds table views only, and the audience is not `clerk`. The first page is the page of the first rail row, else the first page. An app with no page is one page of all its views. |
+| 2 | Report | At either viewport, `first_element` is not `text` or `number`, or its text is blank. |
+| 3 | Report, manifest | A viewport has more than 4 stat tiles. Or a stat view on the first page has no `title`. |
+| 4 | Manifest | A page lists more than 2 distinct action ids, in view `actions` and in a form `submit`. The check is named "At most 2 actions on a page". It does not measure the main action or its place. |
+| 5 | Report | At 390 px, `overflow_nodes` is above 0, or `scroll_x_outside_table` is true. |
+| 6 | Report | An empty state has other than 1 sentence or other than 1 action, at either viewport. The check is `not_measured` when `empty_states_probed` is false at either viewport. An empty list with the flag true passes. |
+| 7 | Manifest | An icon of a view or of a rail row is not in `NAV_ICONS`. |
+| 8 | None | Never. It is always `not_measured`. |
+
+**What the checks do not cover.** The manifest holds no quick actions and no empty-state text.
+
+So check 4 only counts the actions that a page lists. It does not measure the main action, and it does not test that it sits in the same place on each page. LOOK-4b measures that place, from the report. Check 7 reads the icon names only, so the image half is `not_measured`. Check 8 needs a person or a vision model (G9).
+
+No report gives `not_measured` for checks 2, 3, 5 and 6, and never `pass`. Check 3 reads the label from the manifest, and it needs the report first.
+
+**The audience input.** The audience is an argument, never a manifest key. Its values follow the table of §11.5: `field`, `manager`, `clerk`, `pipeline`, `requests` and `record`. It comes from Mira's design step (LOOK-3), which records the answer to question 1. Until LOOK-3 lands, the caller passes `None`, and check 1 then treats the audience as not a table audience.
+
 ### 11.7 Slices and the rung plan (D211)
 
 | Rung | Demo (task) | Slices |
 |---|---|---|
 | **4b** | 3360: a fixture copy of the field-visit app opens on a Home overview in place of its Dashboard grid. An app with no `pages` opens on Home too, from a fixture. Light, dark and 390 px. | LOOK-0 spec (task 3358). LOOK-1 App Home, the `header` key of AF-7, the fixture and the default first page (3361). The shipped template changes after the flip. LOOK-2 presentation variants, first the icon on a stat and the card list for `recent` (3362). Blocked first by LY-2 (task 3315). |
-| **4c** | 3363: Mira builds an app that looks good, names who uses it, and checks her screens. | LOOK-3 the design step, with the stat views and the `recent` view in Mira's skeleton, so that a Mira prompt gives a Home (3364). LOOK-4 G13 for block pages (3365). |
+| **4c** | 3363: Mira builds an app that looks good, names who uses it, and checks her screens. | LOOK-3 the design step, with the stat views and the `recent` view in Mira's skeleton, so that a Mira prompt gives a Home (3364). LOOK-4 G13 for block pages (3365), split in three slices (below). |
 | Later | none | LOOK-1b the shipped field-visit template opens on Home, after the owner flips both flags (3370). LOOK-5 the look rubric in the G6 eval, live run (3366, within the cap of decision 3). |
+
+**The slices of LOOK-4 (task 3365).** All three belong to rung 4c, and their demo is task 3363. Each slice has a gate label.
+
+| Slice | What it builds | Gate label |
+|---|---|---|
+| **4a** | `check_look`, the report and verdict shapes, and the fixtures. BUILT (task 3365, 2026-12-04). No UI. | STANDARD, tests only |
+| **4b** | Task 5073. The browser measures the first page on the preview route and builds the report. A vitest fence holds the shape. | STANDARD, UI gate (task 2855) |
+| **4c** | Task 5074. Mira's tool reads the verdicts and runs the one fix round. The credit cap (J3) binds. Four captures from lane-ui. | HIGH, UI gate (task 2855) |
+
+Check 8, the image half of check 7 and the live G6 run stay in LOOK-5 (task 3366).
 
 **What rung 4b really holds.** It is the smallest path that works end to end. Three foundations ride with it (rule 5 of `orchestration_playbook.md` §6d). They are the `header` key (AF-7), the LY-2 renderer and the "All clear" state (LY-6). It does not need a change to Mira.
 
