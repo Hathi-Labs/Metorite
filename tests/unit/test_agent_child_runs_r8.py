@@ -1844,7 +1844,8 @@ def _update_snapshot(w: Any, parent: str) -> list[tuple[Any, ...]]:
     return [tuple(r) for r in _rows(
         w.p, "SELECT id, status, started_at, ended_at, last_activity_at,"
              " last_agent_activity_at, external_link, review_verdict, review_round,"
-             " review_pr, waiting_on FROM pm_agent_runs"
+             " review_pr, waiting_on, waiting_until, waiting_ref_kind,"
+             " waiting_ref_target FROM pm_agent_runs"
              " WHERE parent_run_id = CAST(:parent AS uuid) ORDER BY created_at",
         parent=parent)]
 
