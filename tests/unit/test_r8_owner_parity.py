@@ -118,6 +118,7 @@ def bound() -> Iterator[SimpleNamespace]:
     _clone_promoted_database(admin_url, dedicated)
     url = admin_url.set(database=dedicated)
     admin = _engine(url)
+    owner = None
     with admin.connect() as c:
         is_free = not _rls_binds_owner(c)
     try:
@@ -158,8 +159,9 @@ def bound() -> Iterator[SimpleNamespace]:
             admin=admin, owner=owner, url=url, dedicated=dedicated, base=admin_url.database,
             org_a=org_a, org_b=org_b, forced=forced, product=product, login=login,
             is_free=is_free)
-        owner.dispose()
     finally:
+        if owner is not None:
+            owner.dispose()  # before the DROP DATABASE, even after a failure
         admin.dispose()
         maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
         with maint.connect() as c:

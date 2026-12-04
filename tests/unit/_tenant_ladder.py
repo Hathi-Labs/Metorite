@@ -719,9 +719,9 @@ def owner_parity(conn, *, drop: bool = False, base: str | None = None) -> int:
     refuses, with :class:`NotScratch`, a database that is the ladder base, that
     is not named ``<base>_...``, or that has no :data:`SCRATCH_COMMENT`.
 
-    A suite that tests an owner path that production runs as the owner (the
-    tenant-bound SECURITY DEFINER functions) calls it with ``drop=True`` on its
-    copy, so that its owner stays bound as on Cloud SQL.
+    ``drop=True`` is for a suite that tests an owner path that production runs
+    as the owner (the tenant-bound SECURITY DEFINER functions), so that its
+    owner stays bound as on Cloud SQL. Slice 2b of task 5058 adds those calls.
     """
     from sqlalchemy import text
 
