@@ -239,7 +239,8 @@ def _admin(p: Any, org: str, sql: str, **params: Any) -> Any:
     managed database is not BYPASSRLS, so the bind keeps the seed honest."""
     with p.admin_engine.begin() as c:
         c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
-        return c.execute(text(sql), {"o": org, **params}).first()
+        result = c.execute(text(sql), {"o": org, **params})
+        return result.first() if result.returns_rows else None
 
 
 def _member(p: Any, org: str, name: str, status: str = "active") -> str:
