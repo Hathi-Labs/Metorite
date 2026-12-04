@@ -77,7 +77,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
@@ -241,7 +241,9 @@ def member_check(user: Any) -> Callable[[str], bool] | None:
     return check if callable(check) else None
 
 
-async def _mcp_rows(may_use: Callable[[str], bool] | None) -> tuple[list[dict[str, Any]], bool]:
+async def _mcp_rows(may_use: Callable[[str], bool] | None,
+                    states: list[dict[str, Any]] | None = None,
+                    ) -> tuple[list[dict[str, Any]], bool]:
     """The MCP tools of the bound org from the cache (B1b-2), and ``stale``.
 
     ``mcp_tools.catalog_tools`` reads the cache and the server list of the
@@ -252,16 +254,7 @@ async def _mcp_rows(may_use: Callable[[str], bool] | None) -> tuple[list[dict[st
     org = current_tenant()
     if not org:
         return [], True
-    return await mcp_tools.catalog_tools(str(org), may_use=may_use)
-
-
-async def _mcp_server_states(may_use: Callable[[str], bool] | None) -> list[dict[str, Any]]:
-    """B1b-5: the MCP servers of the bound org that the member may use. With no
-    bound org it gives none."""
-    org = current_tenant()
-    if not org:
-        return []
-    return await mcp_tools.server_states(str(org), may_use=may_use)
+    return await mcp_tools.catalog_tools(str(org), may_use=may_use, states=states)
 
 
 class CatalogRows(list):
@@ -272,6 +265,8 @@ class CatalogRows(list):
     a list as before."""
 
     stale: bool = True
+    #: B1b-5: the MCP servers of the member, with no tool data.
+    servers: Sequence[dict[str, Any]] = ()
 
 
 async def catalog_rows(*, may_use: Callable[[str], bool] | None) -> CatalogRows:
@@ -288,10 +283,12 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None) -> CatalogRows:
     ⚠️ It opens its own ``_tenant_session()`` for the workflows. A caller runs
     it BEFORE it opens a session of its own, so no request holds two. The MCP
     read opens a session for the server list of the org."""
-    mcp, stale = await _mcp_rows(may_use)
+    servers: list[dict[str, Any]] = []
+    mcp, stale = await _mcp_rows(may_use, servers)
     rows = CatalogRows([*_manifest_rows(), *_integration_rows(), *await _workflow_rows(),
                         *_logic_rows(), *mcp, *_chat_tool_rows()])
     rows.stale = stale
+    rows.servers = servers
     return rows
 
 
@@ -423,8 +420,7 @@ async def list_actions(
             only = str(uuid.UUID(app))
         except ValueError:
             raise HTTPException(status_code=422, detail="app must be a UUID") from None
-    may_use = member_check(user)
-    base = await catalog_rows(may_use=may_use)
+    base = await catalog_rows(may_use=member_check(user))
     mine = await package_rows(
         user.email, {str(r["id"]): str(r["class"]) for r in base}, app=only)
     if only is not None:
@@ -432,7 +428,7 @@ async def list_actions(
     # B1b-2: ``stale`` is true when the cache may not hold every MCP tool.
     # B1b-5: ``servers`` names each MCP server of the member, with no tool data.
     return {"actions": [*base, *mine], "stale": bool(getattr(base, "stale", True)),
-            "servers": await _mcp_server_states(may_use)}
+            "servers": list(getattr(base, "servers", ()))}
 
 
 #: The words of a failed refresh. They never hold the text of an exception.
