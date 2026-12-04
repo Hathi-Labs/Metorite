@@ -6985,6 +6985,42 @@ Owner answer, 2026-12-02, in Metorite (answer `03dcf196`), on task 1413 (STU-B6)
 
 Fence: each row of B6c-2 to B6c-8 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D248 entries exist. Each flag flip of these slices stays an owner act. This is the rule of D218 step 4, and it is not part of the owner answer. **Re-check this number at merge.** On 2026-12-04, main held D247, and no open pull request named D248.
 
+### D249 — Only the addressee answers an addressed agent question, or an admin that the addressee chose as a stand-in (DECIDED, owner answer, 2026-12-01)
+
+Owner answer, 2026-12-01, in Metorite (answer `3ee46df4`), on task 4821 (Q24). Board: **WS-MCP**. Owning spec: **`specs/agent_coordination.md` §5.13.8**. Slices: SW-121 and SW-121a to SW-121e.
+
+```text
+"The main addressee could authorize other admins to answer questions on his
+behalf, without which the main addressee is the only person that can answer
+the question. Figure out this entire mechanism. So again, in the chat itself,
+the addressee would be able to allow other admins to answer questions on
+their behalf, and this gets saved in some setting. Figure out a nice UI/UX
+surface for being able to do this, and also allow the ability to do this via
+the chat surface."
+```
+
+**The label and the text.** The owner picked the option with the label "No change". The text asks for this change. The spec follows the text. The preview before the flag flip asks the owner to confirm this reading.
+
+1. **D249.1: the addressee only.** When an agent question names a person in `for`, only that person answers it. Without a stand-in, nobody else does. A question with no `for` keeps its rule.
+2. **D249.2: a stand-in.** The addressee may let other admins answer for them. A setting stores it. Each answer of a stand-in records both people.
+3. **D249.3: two surfaces.** The addressee sets a stand-in on a settings surface, and in the chat.
+
+**What it amends, for an addressed question only.**
+
+- **D-EA-14 point 2** (`external_agent_access.md` §12.8). The creator, an assignee, the run's member, and an owner, admin or manager who is not named do not answer.
+- **D239.2.** The named person is the whole answer set, plus the stand-ins. D239.2 added that person to the set.
+- **D183.6.** The app lead who is not named does not answer.
+- **D186.10 (SW-75).** A policy never answers an addressed question.
+- **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. Q24g of the spec asks the owner how D243.5 goes on. The flag does not flip before that answer.
+
+**Not decided here.** Q24a to Q24h of `agent_coordination.md` §5.13.8 stay open. Each has a recommendation.
+
+This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`, and the flip is an owner act (D218 step 4).
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each slice of §5.13.8 names its test. Until SW-121 lands, the rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D249 entries exist. **Re-check this number at merge.** On 2026-12-04, main held D248, and this branch took D249.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
