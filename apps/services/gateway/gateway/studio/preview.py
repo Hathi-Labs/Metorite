@@ -72,7 +72,8 @@ STUDIO_EVENT_SOURCES = (RECORD_EVENT_SOURCE, FORM_EVENT_SOURCE)
 _PREVIEW: ContextVar[bool] = ContextVar("studio_preview", default=False)
 
 #: The package and the record of the record event that is in emit (D22c-1).
-_RECORD_LINK: ContextVar[tuple[str, str] | None] = ContextVar("studio_record_link", default=None)
+#: Fix round 3: a third item is the history row of the write, or None.
+_RECORD_LINK: ContextVar[tuple[Any, ...] | None] = ContextVar("studio_record_link", default=None)
 
 
 def in_preview() -> bool:
@@ -92,7 +93,7 @@ def preview_scope(on: bool = True) -> Iterator[None]:
         _PREVIEW.reset(token)
 
 
-def take_record_link() -> tuple[str, str] | None:
+def take_record_link() -> tuple[Any, ...] | None:
     """The package and the record of the record event in emit, or None
     (D22c-1). It clears the value in this context, so a run that the caller
     starts after it copies no link. The emit resets the value when it ends."""
@@ -103,14 +104,16 @@ def take_record_link() -> tuple[str, str] | None:
 
 
 async def emit_record_event(event_type: str, payload: dict[str, Any], *,
-                            link: tuple[str, str] | None = None) -> bool:
+                            link: tuple[Any, ...] | None = None) -> bool:
     """Emit one record event (C3), and answer True. Inside a preview it emits
     nothing, logs ``studio.preview.event_held`` and answers False. The import
     is late, as in ``routes/projects/core.py``, so the gateway loads without
     the ingestion package.
 
     *link* is the package and the record of the event (D22c-1). The door
-    passes them from its own payload. They bind for the emit only."""
+    passes them from its own payload, and the history row id of the write
+    from ``objects_store.collect_change_ids`` (fix round 3), never from the
+    payload. They bind for the emit only."""
     if in_preview():
         _log.info("studio.preview.event_held", event_type=event_type)
         return False

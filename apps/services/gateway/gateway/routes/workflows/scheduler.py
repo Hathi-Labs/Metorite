@@ -635,6 +635,8 @@ async def scan_due_timers(org: str) -> int:
                     # STU-D22c-1: the record of the breach, from this scan's own read.
                     package_id=str(timer.package_id),
                     record_id=str(item.record_id),
+                    # Fix round 3: the last history row in the same read.
+                    change_id=item.change_id,
                 )
                 started += 1
             except DuplicateDelivery:

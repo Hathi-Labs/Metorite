@@ -274,3 +274,69 @@ def test_a_bad_link_raises_before_the_insert(monkeypatch, pkg, rec) -> None:
 def test_the_link_is_stored_in_lower_case() -> None:
     assert service._record_link(PKG.upper(), REC.upper()) == (PKG, REC)
     assert service._record_link(None, None) == (None, None)
+
+
+# --- fix round 3: the history row of the write ------------------------------------
+
+
+@pytest.mark.parametrize("rec,change", [
+    (None, 5), (REC, 0), (REC, -1), (REC, True), (REC, "5"), (REC, 5.0),
+])
+def test_a_bad_change_raises_before_the_insert(monkeypatch, rec, change) -> None:
+    opened: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def session(org: str | None = None):
+        opened.append(org)
+        yield None
+
+    monkeypatch.setattr(service, "_run_session", session)
+    with pytest.raises(ValueError):
+        asyncio.run(service.start_run(
+            workflow_id="wf-1", workflow_name="n", version=1, serialized={},
+            trigger_kind="event", trigger_payload={}, organization_id=ORG,
+            package_id=None if rec is None else PKG, record_id=rec, change_id=change))
+    assert opened == []
+
+
+def test_the_checked_link_carries_the_change_or_drops_the_whole_link() -> None:
+    assert triggers._checked_link((PKG, REC, 9)) == (PKG, REC, 9)
+    assert triggers._checked_link((PKG, REC, None)) == (PKG, REC, None)
+    assert triggers._checked_link((PKG, REC)) == (PKG, REC, None)
+    for bad in ((PKG, REC, "9"), (PKG, REC, 0), (PKG,), (PKG, REC, 9, 9)):
+        assert triggers._checked_link(bad) is None
+
+
+def test_a_door_emit_passes_its_change_to_the_run(door) -> None:
+    async def flow() -> None:
+        await preview.emit_record_event(
+            "studio.record.updated", {"package_id": PKG, "record_id": REC}, link=(PKG, REC, 42))
+
+    asyncio.run(flow())
+    assert [(s["package_id"], s["record_id"], s["change_id"]) for s in door.starts] == [
+        (PKG, REC, 42)]
+
+
+def test_only_two_callers_pass_a_change_to_start_run() -> None:
+    assert _calls_with("start_run", frozenset({"change_id"})) == {
+        ("routes/workflows/scheduler.py", "scan_due_timers"),
+        ("routes/workflows/triggers.py", "dispatch_event"),
+    }
+
+
+def test_only_the_door_and_the_logic_step_collect_change_ids() -> None:
+    """The change id of a run comes from the store's own write, through
+    ``collect_change_ids``. No other code collects one, and no code reads a
+    change id from a payload."""
+    found: set[tuple[str, str]] = set()
+    for path in _sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in _functions(tree):
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Call) and _callee(node) == "collect_change_ids":
+                    found.add((path.relative_to(_GATEWAY).as_posix(), fn.name))
+    assert found == {("routes/studio/invoke.py", "_do_object_write"),
+                     ("studio/logic/apply.py", "apply_proposed_writes")}
+    for path in _sources():
+        text = path.read_text(encoding="utf-8")
+        assert 'get("change_id")' not in text and '["change_id"]' not in text, path

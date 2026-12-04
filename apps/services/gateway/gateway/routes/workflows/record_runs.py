@@ -76,22 +76,37 @@ class RunPage:
     next: str | None
 
 
-#: The runs that one viewer reads (D22c-1): the two cuts of the history.
-#: With ``:cut`` true, a create and a delete show, an update shows only when its
-#: ``changed`` list names a key of ``:keys``, and a breach only when its rule is
-#: in ``:timers``. A missing or malformed ``changed`` and each other event type
-#: show nothing (fail closed). ``:since`` is the scope start of a viewer that a
-#: row rule binds. The cursor and the page share it, so an ``after`` that the
-#: viewer cannot read answers as a run of another record.
+#: The runs that one viewer reads (D22c-1, fix round 3): the two cuts of the
+#: history, on the history row of the write that caused the run.
+#: With ``:cut`` true (a strict viewer of ``objects_store.record_gate``):
+#: * A create, an update or a delete run shows only when its ``change_id``
+#:   names a history row of this record that the history shows to the viewer:
+#:   the predicate of ``objects_store._CHANGES_PAGE_SQL`` (a create and a
+#:   delete always, an update only with a key of ``:keys``), from the scope
+#:   start ``:since`` on. An update that changed no value has no row, as the
+#:   history has none, so its run is cut.
+#: * A breach run shows only when its rule is in ``:timers`` and its
+#:   ``change_id`` (the last row at the scan) is at or after ``:since``.
+#: * Each other run, and each run with no ``change_id``, is cut (fail closed).
+#: The cursor and the page share it, so an ``after`` that the viewer cannot
+#: read answers as a run of another record. ``payload->'changed'`` is never
+#: read: it names each key of the write body, also an unchanged one.
 _VISIBLE = """
    AND (CAST(:cut AS boolean) IS NOT TRUE
-        OR trigger_payload->>'event_type' IN ('studio.record.created', 'studio.record.deleted')
-        OR (trigger_payload->>'event_type' = 'studio.record.updated'
-            AND jsonb_typeof(trigger_payload->'changed') = 'array'
-            AND jsonb_exists_any(trigger_payload->'changed', CAST(:keys AS text[])))
+        OR (trigger_payload->>'event_type' IN
+                ('studio.record.created', 'studio.record.updated', 'studio.record.deleted')
+            AND EXISTS (
+                SELECT 1 FROM studio_record_changes c
+                 WHERE c.organization_id = CAST(:org AS uuid)
+                   AND c.record_id = CAST(:rec AS uuid)
+                   AND c.id = workflow_runs.change_id
+                   AND (CAST(:since AS bigint) IS NULL OR c.id >= CAST(:since AS bigint))
+                   AND (c.op <> 'update'
+                        OR jsonb_exists_any(c.changes, CAST(:keys AS text[])))))
         OR (trigger_payload->>'event_type' = 'studio.record.breached'
-            AND trigger_payload->>'rule' = ANY(CAST(:timers AS text[]))))
-   AND (CAST(:since AS timestamptz) IS NULL OR started_at >= CAST(:since AS timestamptz))
+            AND trigger_payload->>'rule' = ANY(CAST(:timers AS text[]))
+            AND change_id IS NOT NULL
+            AND (CAST(:since AS bigint) IS NULL OR change_id >= CAST(:since AS bigint))))
 """
 
 # The cursor run must be a run of the same record of the same package, that
@@ -129,16 +144,17 @@ def _canon(value: str, what: str) -> str:
 async def read_record_runs(db: Any, *, organization_id: str, package_id: str,
                            record_id: str, after: str | None = None,
                            limit: int | None = None,
-                           shown: Collection[str] | None = None,
+                           strict: bool = False,
+                           shown: Collection[str] = (),
                            timers: Collection[str] = (),
-                           since: datetime | None = None) -> RunPage:
+                           since: int | None = None) -> RunPage:
     """One page of the runs of the record *record_id* of the package
     *package_id*, oldest first, with at most *limit* runs past the run
     *after*. The caller checked the gate of the record first. *db* is a
     session bound to *organization_id*.
 
-    *shown*, *timers* and *since* are the cuts of ``objects_store.record_gate``
-    for the viewer. *shown* None means no cut by keys.
+    *strict*, *shown*, *timers* and *since* are the cuts of
+    ``objects_store.record_gate`` for the viewer. *strict* False means no cut.
 
     Raises :class:`UnknownCursor` when *after* is not a run of this record,
     and ``ValueError`` for an id that is not a UUID or a limit out of range.
@@ -153,8 +169,8 @@ async def read_record_runs(db: Any, *, organization_id: str, package_id: str,
         "after": None,
         "after_at": None,
         "n": size + 1,
-        "cut": shown is not None,
-        "keys": sorted(shown or ()),
+        "cut": bool(strict),
+        "keys": sorted(shown),
         "timers": sorted(timers),
         "since": since,
     }

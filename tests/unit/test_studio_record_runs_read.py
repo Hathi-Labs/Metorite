@@ -73,17 +73,7 @@ RUN_2 = "11111111-0000-4000-8000-0000000022c2"
 
 
 class _GateDb(_DB):
-    """The statements of the history, and the time of one change (D22c-1)."""
-
-    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
-        if str(stmt) == store._CHANGE_AT_SQL:
-            self.calls.append((str(stmt), dict(params or {})))
-
-            class _At:
-                def scalar(self) -> Any:
-                    return NOW
-            return _At()
-        return await super().execute(stmt, params)
+    """The statements of the history (D22c-1)."""
 
 
 def _gate(db: _DB, viewer: Viewer, **kw: Any) -> store.RecordGate | None:
@@ -112,27 +102,25 @@ def test_the_owner_and_a_reader_of_all_get_no_cut() -> None:
     run leaves their page."""
     for viewer in (AS_OWNER, AS_HR):
         gate = _gate(_live(), viewer)
-        assert (gate.shown, gate.timers, gate.since) == (None, frozenset(), None), viewer
+        assert gate == store.RecordGate(True), viewer
 
 
 def test_a_viewer_with_a_hidden_key_gets_the_shown_keys_of_the_history() -> None:
     """``bonus`` and the formula ``total`` are hidden from an employee. The
     shown keys are the keys of the history page of that viewer."""
-    db = _live()
-    gate = _gate(db, AS_E1)
+    gate = _gate(_live(), AS_E1)
     hist = asyncio.run(store.list_record_changes(_live(), OID, RID, package_id=PID,
                                                  viewer=AS_E1))
+    assert gate.strict is True
     assert gate.shown == {"employee", "amount", "note"}
     assert set().union(*(c.changes for c in hist.changes)) <= gate.shown
-    # The scope start of the row rule: the time of the last change of ``employee``.
-    assert gate.since == NOW
-    [(_, at)] = [(sql, p) for sql, p in db.calls if sql == store._CHANGE_AT_SQL]
-    assert at["id"] == 1
+    # The scope start of the row rule: the id of the last change of ``employee``.
+    assert gate.since == 1
 
 
 def test_only_narrows_the_shown_keys() -> None:
     gate = _gate(_live(), AS_OWNER, only={"amount", "bonus"})
-    assert gate.shown == {"amount", "bonus"}
+    assert (gate.strict, gate.shown) == (True, {"amount", "bonus"})
 
 
 def test_the_gate_refuses_a_bad_id_before_any_statement() -> None:
@@ -305,8 +293,8 @@ def test_the_runs_are_class_a_and_they_run(rw: Any) -> None:
     assert gate == {"object_id": oid, "record_id": rid, "package_id": pid, "viewer": Viewer(ANA)}
     [call] = rw.run_calls
     assert call == {"organization_id": ORG, "package_id": pid, "record_id": rid,
-                    "after": RUN_2, "limit": 2, "shown": None, "timers": frozenset(),
-                    "since": None}
+                    "after": RUN_2, "limit": 2, "strict": False, "shown": frozenset(),
+                    "timers": frozenset(), "since": None}
     assert rw.audits[0]["detail"] == {**_R_OUTCOME, "outcome": "ran"}
 
 
@@ -400,20 +388,26 @@ def test_the_cursor_and_the_page_share_one_visibility_rule() -> None:
     assert record_runs._VISIBLE in record_runs._CURSOR_SQL
     assert record_runs._VISIBLE in record_runs._PAGE_SQL
     flat = " ".join(record_runs._VISIBLE.split())
-    assert "jsonb_typeof(trigger_payload->'changed') = 'array'" in flat
-    assert "jsonb_exists_any(trigger_payload->'changed', CAST(:keys AS text[]))" in flat
+    # Fix round 3: the cut reads the history row of the run, never the
+    # ``changed`` of the payload, and it uses the predicate of the history.
+    assert "trigger_payload->'changed'" not in flat
+    assert "c.id = workflow_runs.change_id" in flat
+    assert "(c.op <> 'update' OR jsonb_exists_any(c.changes, CAST(:keys AS text[])))" in flat
+    assert ("(op <> 'update' OR jsonb_exists_any(changes, CAST(:keys AS text[])))"
+            in store._CHANGES_PAGE_SQL)
+    assert "c.id >= CAST(:since AS bigint)" in flat
+    assert "change_id >= CAST(:since AS bigint)" in flat
     assert "trigger_payload->>'rule' = ANY(CAST(:timers AS text[]))" in flat
-    assert "started_at >= CAST(:since AS timestamptz)" in flat
 
 
 def test_the_reader_binds_the_cuts_of_the_gate() -> None:
     db = _RunDb(_rows(1), cursor=(NOW, RUN_1))
     asyncio.run(record_runs.read_record_runs(
         db, organization_id=ORG, package_id=PID, record_id=RID, after=RUN_1,
-        shown={"site", "amount"}, timers={"sla"}, since=NOW))
+        strict=True, shown={"site", "amount"}, timers={"sla"}, since=7))
     for _sql, binds in db.calls:
         assert (binds["cut"], binds["keys"], binds["timers"], binds["since"]) == (
-            True, ["amount", "site"], ["sla"], NOW)
+            True, ["amount", "site"], ["sla"], 7)
     asyncio.run(record_runs.read_record_runs(db, organization_id=ORG, package_id=PID,
                                              record_id=RID))
     assert (db.calls[-1][1]["cut"], db.calls[-1][1]["keys"]) == (False, [])

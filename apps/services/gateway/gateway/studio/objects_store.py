@@ -346,8 +346,17 @@ import json
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from datetime import UTC, datetime
@@ -915,8 +924,32 @@ _CHANGE_SQL = (
     "INSERT INTO studio_record_changes "
     "(object_id, record_id, op, actor, via_kind, via_id, changes) "
     "VALUES (CAST(:oid AS uuid), CAST(:rid AS uuid), :op, :actor, :via_kind, :via_id, "
-    "CAST(:changes AS jsonb))"
+    "CAST(:changes AS jsonb)) RETURNING id"
 )
+
+#: D22c-1 fix round 3. The sink of :func:`collect_change_ids`, or None.
+_CHANGE_IDS: ContextVar[list[int | None] | None] = ContextVar("studio_change_ids",
+                                                               default=None)
+
+
+@contextmanager
+def collect_change_ids() -> Iterator[list[int | None]]:
+    """D22c-1 fix round 3. Collect the history row id of each write of the
+    batches that commit in this block, one item for each write, in order. A
+    write with no history row (an update that changes no value) gives None.
+    A batch that rolls back adds nothing.
+
+    The door (``routes/studio/invoke.py``) and the logic apply step use it, so
+    the run of a record event names the change that caused it. The id never
+    comes from a payload or a request. A fake ``apply_writes`` adds nothing,
+    so its events carry no change id, and the runs read fails closed."""
+    found: list[int | None] = []
+    token = _CHANGE_IDS.set(found)
+    try:
+        yield found
+    finally:
+        _CHANGE_IDS.reset(token)
+
 
 #: C4a-2. The rows of the change history of one record. The index
 #: ``(organization_id, object_id, record_id, id)`` serves each statement below.
@@ -945,9 +978,6 @@ _CHANGES_SCOPE_START_SQL = (
     "AND jsonb_exists_any(changes, CAST(:wkeys AS text[]))"
 )
 
-#: D22c-1. The time of one change of the history: the scope start of
-#: :func:`_scope_start`, as a time, for the runs of the record.
-_CHANGE_AT_SQL = f"SELECT at {_CHANGES_OF_RECORD} AND id = :id"
 
 #: The kinds of a ``via`` (C4a-1). The CHECK ``studio_record_changes_via_kind``
 #: holds the same two.
@@ -2661,19 +2691,21 @@ async def _read_record(db: Any, object_id: str, record_id: str, *, package_id: s
 @dataclass(frozen=True)
 class RecordGate:
     """D22c-1. What a viewer reads of the runs of one record: the two cuts of
-    :func:`list_record_changes`, for a read that holds no value.
+    :func:`list_record_changes`, for a read that holds no value. A run is cut
+    by the history row of the write that caused it (fix round 3).
 
     ``live`` is False for a deleted record, which only the owner reads.
-    ``shown`` is None when no key is hidden from the viewer, so no run is cut
-    by its keys. Else it holds the keys that the history shows to the viewer:
-    an update shows only when it changed one of them, and a breach only when
-    its timer is in ``timers``. ``since`` is the time of the scope start of a
-    viewer that a row rule binds, or None."""
+    ``strict`` is False for the owner and for a viewer with no hidden key and
+    no row rule: that viewer reads each run. For a strict viewer, ``shown``
+    holds the keys that the history shows, ``timers`` the timers whose fields
+    are shown, and ``since`` the id of the scope start change of a row rule,
+    or None."""
 
     live: bool
-    shown: frozenset[str] | None = None
+    strict: bool = False
+    shown: frozenset[str] = frozenset()
     timers: frozenset[str] = frozenset()
-    since: datetime | None = None
+    since: int | None = None
 
 
 async def record_gate(db: Any, object_id: str, record_id: str, *, package_id: str,
@@ -2686,34 +2718,34 @@ async def record_gate(db: Any, object_id: str, record_id: str, *, package_id: st
     the viewer may not read the record. A bad id raises
     :class:`ObjectStoreError` before the first statement.
 
-    **The hide.** The same hidden set and the same shown keys as the history
-    (``maybe_hidden``, ``hidden`` and :func:`_history_shown`). The cut runs only
-    for a viewer with a hidden key or with *only*, so the owner reads each run.
-    A timer shows when its due field and its pause field are shown.
+    **Strict.** A viewer with a hidden key, with *only*, or that a row rule
+    binds. The owner and each other viewer read each run.
 
-    **The scope start.** For a viewer that a row rule binds, the time of the
-    change of :func:`_scope_start`."""
+    **The hide.** The same hidden set and the same shown keys as the history
+    (``maybe_hidden``, ``hidden`` and :func:`_history_shown`). The reader
+    applies them to the history row of the run, with the predicate of
+    ``_CHANGES_PAGE_SQL``. A timer shows when its due field and its pause
+    field are shown.
+
+    **The scope start.** The change id of :func:`_scope_start`. The reader
+    shows a run only when its change id is at or after it, as the history
+    shows each row from that id on."""
     view, rec = await _read_record(db, object_id, record_id, package_id=package_id,
                                    viewer=viewer)
     if view is None or (rec is None and not view.owner):
         return None
     oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
     hidden = view.maybe_hidden() | (frozenset() if rec is None else view.hidden(rec.data))
-    shown: frozenset[str] | None = None
-    timers: frozenset[str] = frozenset()
-    if hidden or only is not None:
-        shown = _history_shown(await _fields(db, oid), hidden)
-        if only is not None:
-            shown &= frozenset(only)
-        timers = frozenset(
-            r.name for r in view.rules if r.kind == TIMER and r.field in shown
-            and (r.pause is None or r.pause.field in shown))
-    since = None
+    if not hidden and only is None and not view.scope.row_bound:
+        return RecordGate(rec is not None)
+    shown = _history_shown(await _fields(db, oid), hidden)
+    if only is not None:
+        shown &= frozenset(only)
+    timers = frozenset(
+        r.name for r in view.rules if r.kind == TIMER and r.field in shown
+        and (r.pause is None or r.pause.field in shown))
     boundary = await _scope_start(db, view, oid, rid)
-    if boundary is not None:
-        since = (await db.execute(text(_CHANGE_AT_SQL), {
-            "oid": oid, "rid": rid, "id": boundary})).scalar()
-    return RecordGate(rec is not None, shown, timers, since)
+    return RecordGate(rec is not None, True, shown, timers, boundary)
 
 
 async def lock_record(db: Any, object_id: str, record_id: str, *, package_id: str,
@@ -4301,6 +4333,8 @@ class _Batch:
         self.objects: dict[str, _Held] = {}
         self.marks: dict[tuple[str, str], _Mark] = {}
         self.index = 0
+        #: D22c-1 fix round 3. The history row id of each write, by its index.
+        self.change_ids: dict[int, int] = {}
         #: The roll-ups that read an object of this batch (C7b): the object id of
         #: the parent, its name and the rule.
         self.rollups: list[tuple[str, str, Rule]] = []
@@ -5256,10 +5290,15 @@ async def _record_change(db: Any, batch: _Batch, op: str, oid: str, rid: str,
     Its one caller is :func:`_apply_write`. A derived write of a roll-up
     parent (:func:`_derive_parent`) writes no row."""
     kind, ident = batch.via if batch.via is not None else (None, None)
-    await db.execute(text(_CHANGE_SQL), {
+    made = await db.execute(text(_CHANGE_SQL), {
         "oid": oid, "rid": rid, "op": op, "actor": batch.who, "via_kind": kind,
         "via_id": ident,
         "changes": json.dumps(dict(changes), ensure_ascii=False, allow_nan=False)})
+    # D22c-1 fix round 3: the id of the row, for the run of the event. A
+    # hermetic fake of the session may answer no row, so its write has none.
+    found = made.scalar() if hasattr(made, "scalar") else None
+    if isinstance(found, int):
+        batch.change_ids[batch.index] = found
 
 
 def _derived_moves(rule: Rule, mark: _Mark) -> bool:
@@ -5704,6 +5743,9 @@ async def _apply_batch(db: Any, who: str, pid: str, steps: list[Write],
             # The cause would carry the text that the mask hides.
             raise BatchError(batch.index, shown) from None
         raise BatchError(batch.index, exc) from exc
+    sink = _CHANGE_IDS.get()
+    if sink is not None:
+        sink.extend(batch.change_ids.get(i) for i in range(len(steps)))
     return answers
 
 
@@ -6132,7 +6174,9 @@ _TIMER_TIMEOUT_MESSAGE = "The breaches of this timer took too long to read."
 #: holds the head of the list. The due time is the hot ``v_ts``, in UTC, with
 #: microseconds. Each table names the bound org.
 _TIMER_DUE_SQL = (
-    "SELECT h.record_id::text, d.due_at FROM studio_record_hot h "
+    "SELECT h.record_id::text, d.due_at, (SELECT max(c.id) FROM studio_record_changes c "
+    f"WHERE c.{_OF_ORG} AND c.object_id = h.object_id AND c.record_id = h.record_id) "
+    "FROM studio_record_hot h "
     "CROSS JOIN LATERAL (SELECT to_char(h.v_ts AT TIME ZONE 'UTC', "
     "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS due_at) d "
     f"WHERE h.{_OF_ORG} AND h.object_id = CAST(:oid AS uuid) "
@@ -6167,6 +6211,10 @@ class TimerDue:
 
     record_id: str
     due_at: str
+    #: D22c-1 fix round 3. The last history row of the record in the snapshot
+    #: of the read, so the breach is of the state after that change. None
+    #: when the record has no history row.
+    change_id: int | None = None
 
 
 async def timer_of(db: Any, *, package_id: Any, object_name: Any,
@@ -6228,7 +6276,9 @@ async def due_timer_records(db: Any, timer: Timer, *, armed_at: datetime, workfl
     deadline = _clock() + TIMER_READ_TIMEOUT_MS / 1000
     async with _time_limit(db, deadline, _TIMER_TIMEOUT_MESSAGE) as timed:
         rows = (await timed.execute(text(_TIMER_DUE_SQL), binds)).all()
-    return [TimerDue(record_id=str(r[0]), due_at=str(r[1])) for r in rows]
+    return [TimerDue(record_id=str(r[0]), due_at=str(r[1]),
+                     change_id=r[2] if len(r) > 2 and isinstance(r[2], int) else None)
+            for r in rows]
 
 
 def timer_print(rule: Rule) -> dict[str, Any]:

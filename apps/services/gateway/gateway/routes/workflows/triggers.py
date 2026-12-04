@@ -35,6 +35,7 @@ from gateway.routes.workflows import unattended
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb
 from gateway.routes.workflows.service import (
     RunRejected,
+    _change_link,
     _member_blind_write_nodes,
     _record_link,
     load_version_serialized,
@@ -145,14 +146,19 @@ async def _author_may_hear(
     return False
 
 
-def _checked_link(link: tuple[str, str] | None) -> tuple[str, str] | None:
-    """*link* in the form of ``service.start_run``, or None when it is not two
-    UUIDs (STU-D22c-1). A bad link logs one line and starts the run with no
-    link, so one bad value never stops the other runs."""
+def _checked_link(link: tuple[Any, ...] | None) -> tuple[str, str, int | None] | None:
+    """*link* in the form of ``service.start_run``: the package, the record
+    and the history row of the write, or None when it is not two UUIDs and a
+    change id or None (STU-D22c-1). A link of two items has no change id. A
+    bad link logs one line and starts the run with no link, so one bad value
+    never stops the other runs."""
     if link is None:
         return None
     try:
-        return _record_link(*link)
+        if len(link) not in (2, 3):
+            raise ValueError("a link holds two or three items")
+        pkg, rec = _record_link(link[0], link[1])
+        return pkg, rec, _change_link(rec, link[2] if len(link) == 3 else None)  # type: ignore[return-value]
     except ValueError:
         _log.warning("workflows.event_record_link_dropped")
         return None
@@ -269,6 +275,7 @@ async def dispatch_event(
                     organization_id=org,
                     package_id=None if link is None else link[0],
                     record_id=None if link is None else link[1],
+                    change_id=None if link is None else link[2],
                 )
                 started.append({"workflow_id": str(row.workflow_id), "run_id": run_id})
             except RunRejected as exc:

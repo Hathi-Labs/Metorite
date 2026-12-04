@@ -916,6 +916,19 @@ async def load_version_serialized(
     return parse_jsonb(row.serialized, None) if row is not None else None
 
 
+def _change_link(link_record: str | None, change_id: Any) -> int | None:
+    """The history row of the write that caused a run (D22c-1 fix round 3),
+    or None. It raises ``ValueError`` for a change with no record link, or for
+    a value that is not a positive int (a bool is refused). Pure."""
+    if change_id is None:
+        return None
+    if link_record is None:
+        raise ValueError("a run names a change only with its record")
+    if type(change_id) is not int or change_id <= 0:
+        raise ValueError("the change of a run must be a positive whole number")
+    return change_id
+
+
 def _record_link(package_id: str | None, record_id: str | None) -> tuple[str | None, str | None]:
     """The link of a run to a Studio record (STU-D22c-1): both ids in their
     lower-case UUID form, or ``(None, None)``. It raises ``ValueError`` for
@@ -953,6 +966,7 @@ async def start_run(
     test_run: bool = False,
     package_id: str | None = None,
     record_id: str | None = None,
+    change_id: int | None = None,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -983,9 +997,14 @@ async def start_run(
     ``triggers.dispatch_event`` (from the ContextVar of ``studio/preview.py``).
     ``tests/unit/test_workflow_runs_record_link.py`` names them. A bad link
     raises ``ValueError`` before the INSERT.
+
+    *change_id* is the history row of the write that caused the run (fix
+    round 3), from the same two callers: the door's write, or the last row
+    that the timer scan read. It needs the record link.
     """
     global _ACTIVE_TOTAL
     link_package, link_record = _record_link(package_id, record_id)
+    link_change = _change_link(link_record, change_id)
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
         raise RunRejected("the platform run concurrency limit is reached — retry shortly")
     if _ACTIVE_BY_WORKFLOW.get(workflow_id, 0) >= MAX_CONCURRENT_RUNS_PER_WORKFLOW:
@@ -998,10 +1017,11 @@ async def start_run(
                 """INSERT INTO workflow_runs
                    (id, workflow_id, workflow_name, version, trigger_kind,
                     trigger_payload, status, started_by, delivery_key,
-                    package_id, record_id)
+                    package_id, record_id, change_id)
                    VALUES (:id, :wid, :name, :v, :tk,
                            :tp ::jsonb, 'running', :by, :dk,
-                           CAST(:pkg AS uuid), CAST(:rec AS uuid))
+                           CAST(:pkg AS uuid), CAST(:rec AS uuid),
+                           CAST(:chg AS bigint))
                    ON CONFLICT DO NOTHING
                    RETURNING id"""
             ),
@@ -1016,6 +1036,7 @@ async def start_run(
                 "dk": delivery_key,
                 "pkg": link_package,
                 "rec": link_record,
+                "chg": link_change,
             },
         )
         # Only a set key can conflict: the partial unique index of migration

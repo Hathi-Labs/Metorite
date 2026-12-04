@@ -1025,7 +1025,11 @@ class _Outcome:
     #: apply), in order. None for each other call.
     logic_writes: list[logic_apply.AppliedWrite] | None = None
     #: B4a. The record events of a real logic batch, emitted after the commit.
-    logic_events: list[tuple[str, dict[str, Any]]] = dataclasses.field(default_factory=list)
+    #: Each event with the history row id of its write (D22c-1 fix round 3).
+    #: D22c-1 fix round 3. The history row id of the write of ``event``.
+    event_change: int | None = None
+    logic_events: list[tuple[str, dict[str, Any], int | None]] = dataclasses.field(
+        default_factory=list)
     #: OPM-1e-1. The reply of a logic run that applied, checked by
     #: ``logic_apply.unwrap``: ids, names and flags, never a record value.
     logic_reply: dict[str, str | bool] = dataclasses.field(default_factory=dict)
@@ -1958,8 +1962,8 @@ async def _run_object_runs(db: Any, package: _App, ref: UsesRef,
     """Read one page of the workflow runs of one record of the object *ref*
     (D22c-1). The body is checked first. ``objects_store.record_gate`` is the
     gate of a get, with the row rules of *viewer*, and the two cuts of the
-    history: an update of only hidden keys and the time before the scope start
-    of a row rule leave the page. Only the owner of the package reads the runs
+    history on the history row that caused each run: a row that the history
+    of the viewer hides, or no row, leaves the page. Only the owner of the package reads the runs
     of a deleted record. A viewer of an install (J2a) reads with the keys of
     the installed version, as for the history."""
     from gateway.routes.workflows import record_runs
@@ -1985,8 +1989,8 @@ async def _run_object_runs(db: Any, package: _App, ref: UsesRef,
             return
         page = await record_runs.read_record_runs(
             db, organization_id=org, package_id=package.id, record_id=rid,
-            after=after, limit=limit, shown=gate.shown, timers=gate.timers,
-            since=gate.since)
+            after=after, limit=limit, strict=gate.strict, shown=gate.shown,
+            timers=gate.timers, since=gate.since)
     except studio_query.QueryError as exc:
         out.query_error = exc
         return
@@ -2391,13 +2395,16 @@ def _record_payload(package: packages_store.Package, obj: Any, op: str, record_i
             "record_id": record_id, "op": op, "actor": member, "changed": changed}
 
 
-def _record_link(payload: dict[str, Any]) -> tuple[str, str] | None:
+def _record_link(payload: dict[str, Any],
+                 change_id: int | None = None) -> tuple[str, str, int | None] | None:
     """The package and the record of a payload of :func:`_record_payload`, as
-    canonical UUIDs, or None (D22c-1). The write ran, so each id names a row
-    of this package. ``emit_record_event`` binds the link for the emit only."""
+    canonical UUIDs, and *change_id*, or None (D22c-1). The write ran, so each
+    id names a row of this package. *change_id* is the history row of the
+    write, from ``objects_store.collect_change_ids`` (fix round 3), never from
+    the payload. ``emit_record_event`` binds the link for the emit only."""
     pkg = _uuid_or_none(str(payload.get("package_id")))
     rec = _uuid_or_none(str(payload.get("record_id")))
-    return None if pkg is None or rec is None else (pkg, rec)
+    return None if pkg is None or rec is None else (pkg, rec, change_id)
 
 
 async def _emit_record_event(out: _Outcome, org: str) -> None:
@@ -2409,7 +2416,7 @@ async def _emit_record_event(out: _Outcome, org: str) -> None:
     event_type, payload = out.event
     try:
         await emit_record_event(event_type, {**payload, "organization_id": org},
-                                link=_record_link(payload))
+                                link=_record_link(payload, out.event_change))
     except Exception as exc:
         _log.warning("studio.invoke.record_event_failed", error=type(exc).__name__)
 
@@ -2456,8 +2463,12 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     # delegated write names its request (``agent``), and a workflow node its run.
     how: dict[str, Any] = {} if via is None else {"via": via}
     try:
-        answers = await objects_store.apply_writes(
-            db, member, package_id=package.id, writes=[write, *line_writes], viewer=viewer, **how)
+        # D22c-1 fix round 3: the history row of the record's write, for its run.
+        with objects_store.collect_change_ids() as change_ids:
+            answers = await objects_store.apply_writes(
+                db, member, package_id=package.id, writes=[write, *line_writes], viewer=viewer,
+                **how)
+        out.event_change = change_ids[0] if change_ids else None
     except objects_store.BatchError as exc:
         # The SAVEPOINT of the batch rolled back, so the session is usable.
         line = lines[exc.index - 1] if 0 < exc.index <= len(lines) else None
@@ -2588,7 +2599,7 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
                 if w.record_id is not None:
                     out.logic_events.append((RECORD_EVENT_TYPES[w.op], _record_payload(
                         package, SimpleNamespace(name=w.object_name, id=w.object_id), w.op,
-                        w.record_id, member, list(w.changed))))
+                        w.record_id, member, list(w.changed)), w.change_id))
         return
     await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
                               detail=_audit_detail(out))
@@ -2613,10 +2624,10 @@ async def _other_source(db: Any, member: str, package: _App, ref: UsesRef, raw: 
 async def _emit_logic_events(out: _Outcome, org: str) -> None:
     """Emit the record events of a logic batch that committed (B4a): once for
     each applied write, through the one path of C3. It never raises."""
-    for event_type, payload in out.logic_events:
+    for event_type, payload, change_id in out.logic_events:
         try:
             await emit_record_event(event_type, {**payload, "organization_id": org},
-                                    link=_record_link(payload))
+                                    link=_record_link(payload, change_id))
         except Exception as exc:
             _log.warning("studio.invoke.record_event_failed", error=type(exc).__name__)
 
