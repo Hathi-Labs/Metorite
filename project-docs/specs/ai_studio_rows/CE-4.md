@@ -162,12 +162,18 @@ timeout 1800 uv run pytest -q -rs tests/unit/test_studio_catalog_r8.py tests/uni
 5. **The gate.** `STUDIO_MODULE_ACTIONS_ORGS` and `build_tool_open(org)`.
 6. **The fences.** The `_scan_engine` fence in `test_user_tool_build.py` also accepts `run_module` as a caller of `start_run`. Nothing changes in `sandbox_broker.py` or `sandbox_held.py`.
 
+7. **The meter (gcp-sbx, 2026-12-04 19:30 UTC).** gcp-sbx owns `user_tool_build.py`, and it gave its OK with three conditions:
+   - **(a) One lease, metered.** `run_module` takes its container only through `start_run`. So the lease is `step.lease(broker.acquire_tool())` inside `sandbox_meter.metered_step("run", ...)`. A refusal returns `MeterRefused.text`. The run row waits for the record and takes `credits=step.billed`. `run_module` adds no second call of `acquire_tool`, so `test_every_lease_call_is_inside_metered_step` in `test_sandbox_metering.py` holds as it is. `start_run` gets a keyword `show_cards: bool = True`, and passes it to `ToolBuild`.
+   - **(b) The member from the binding.** The member comes from the proven run binding only, never from an argument, or the meter refuses.
+   - **(c) No held write runs.** With `show_cards` false, no held write runs. It expires. A test proves it (see Done when).
+
 **Done when.** These tests pass with `FakeBroker` on a real database (R8), in the new `tests/unit/test_studio_module_action_r8.py`:
 
 - The viewer runs an approved module. The mint and the run row name the viewer, not the author.
 - With `show_cards` false, no watcher starts, and `watch_report` stays None.
 - A recorder patched over `sandbox_held.watch_held`, `sandbox_held._act` and `ask_tools.request_confirmation` gets zero calls. `FakeBroker` cannot record a decision, because the watcher decides a held row, not the broker.
 - The faked `mint` got a write scope, so the test is not empty. No row of the store changes.
+- The run goes through `start_run`: one `acquire_tool` inside `metered_step("run")`, and the run row takes `step.billed`. `run_module` takes no member argument.
 - The entry refuses with no install, with a version that is not approved, in another org and with the flag off.
 - A bad hash runs nothing.
 
@@ -176,7 +182,7 @@ The expiry of a held row at the batch deadline is the behaviour of `sandbox_batc
 **Verify (CE-4c-2).** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
 
 ```
-timeout 1800 uv run pytest -q -rs tests/unit/test_studio_module_action_r8.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_studio_module_actions_r8.py tests/unit/test_sandbox_broker_seam.py tests/unit/test_sandbox_held_card.py tests/unit/test_studio_catalog.py
+timeout 1800 uv run pytest -q -rs tests/unit/test_studio_module_action_r8.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_studio_module_actions_r8.py tests/unit/test_sandbox_broker_seam.py tests/unit/test_sandbox_held_card.py tests/unit/test_studio_catalog.py tests/unit/test_sandbox_metering.py
 python3 scripts/ai_studio_rows.py check
 ```
 
