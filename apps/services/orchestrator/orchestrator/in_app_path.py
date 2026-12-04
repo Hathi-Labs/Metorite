@@ -30,6 +30,7 @@ The member comes from the run binding, never from the tool's arguments.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
@@ -185,6 +186,27 @@ def chat_first_tools_enabled() -> bool:
         return getattr(get_settings(), "chat_first_tools", False) is True
     except Exception:
         return False
+
+
+async def member_permission_check() -> Callable[[str], bool] | None:
+    """The permission check of the run's VERIFIED member, for
+    ``actions.catalog_rows`` (STU-I11a-f1). The same member and the same
+    resolver as :func:`member_features`. None when nobody is known or the
+    read fails, and the catalog then holds no MCP row."""
+    try:
+        from orchestrator.executor import _verified_run_member
+
+        member = _verified_run_member()
+        if not member:
+            return None
+        from acb_auth import resolve_access
+
+        access = await resolve_access(member)
+    except Exception:
+        return None
+    if not getattr(access, "is_active", False):
+        return None
+    return access.has
 
 
 async def member_features() -> frozenset[str] | None:

@@ -369,8 +369,9 @@ def test_a_cold_cache_gives_no_row_and_stale(world) -> None:
     body = _get(world).json()
     assert _mcp(body) == [] and body["stale"] is True
     assert world.calls == []
-    # An empty index opens no database read either.
-    assert world.registry_reads == []
+    # STU-I11a-f1: the catalog reads the server list first, to drop the
+    # servers that the member may not use. It reads no credential.
+    assert world.registry_reads == [("enabled_meta", ORG_A)]
 
 
 def test_the_get_is_not_stale_when_each_server_is_cached(world) -> None:
@@ -425,7 +426,7 @@ async def test_catalog_rows_keep_the_rows_after_300_seconds(world) -> None:
     _give(world, ORG_A, "github", [_tool("a", READ)])
     _refresh(world, "github")
     world.raw.now += 3600
-    rows = await actions.catalog_rows()
+    rows = await actions.catalog_rows(may_use=lambda _p: True)
     assert "mcp:github.a" in {r["id"] for r in rows} and rows.stale is True
 
 

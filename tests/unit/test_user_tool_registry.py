@@ -393,7 +393,7 @@ def _hook_fakes(monkeypatch: Any, pick: Callable[[list[Any]], str]) -> list[str]
     async def _features() -> frozenset[str]:
         return fk.holder_features()
 
-    async def _catalog() -> Any:
+    async def _catalog(**_k: Any) -> Any:
         return actions.CatalogRows([])
 
     async def _ask(context: str, items: list[Any], *, purpose: str) -> list[Any]:

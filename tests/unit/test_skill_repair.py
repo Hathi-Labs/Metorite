@@ -891,7 +891,7 @@ def repairs(monkeypatch) -> _Repairs:  # noqa: C901 - one fake world
     async def session(*_a: Any, **_k: Any) -> Any:
         yield SimpleNamespace()
 
-    async def catalog_rows() -> list[dict[str, Any]]:
+    async def catalog_rows(**_k: Any) -> list[dict[str, Any]]:
         w.catalog_reads += 1
         return [dict(r) for r in R_CATALOG]
 

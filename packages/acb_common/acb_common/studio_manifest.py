@@ -118,6 +118,14 @@ OBJECT_OP_CLASSES: dict[str, str] = {
 #: other source. A test reads this text, so keep it stable.
 SOURCE_NOT_A_READ = "A view source must read data."
 
+#: STU-I11a-f1: the value that a member's catalog gives an ``mcp:`` action of a
+#: server that the member may not use. It is no class. `_check_uses` answers it
+#: with :data:`CONNECTION_NOT_ALLOWED`, and names no tool and no server.
+CONNECTION_REFUSED = "connection_refused"
+#: The sentence of that refusal. The skill route uses it too, so keep it stable.
+CONNECTION_NOT_ALLOWED = (
+    "You may not use the connection of that action. Ask an admin to give you access to it.")
+
 #: The 13 contribution points of package_host.md section 4.
 CONTRIBUTION_POINTS: tuple[str, ...] = (
     "nav", "page", "jobs", "search", "needs", "cards", "skill", "actions",
@@ -1144,6 +1152,8 @@ def _check_uses(
             path,
             "That action is not in the catalog. Pick one that the catalog serves." + _got(a.uses),
         )
+    if cls == CONNECTION_REFUSED:
+        return _err(path, CONNECTION_NOT_ALLOWED)
     if cls not in CLASSES:
         return _err(path, f"That action has the unknown class `{_short(cls)}`.{_got(a.uses)}")
     if cls == "X":
