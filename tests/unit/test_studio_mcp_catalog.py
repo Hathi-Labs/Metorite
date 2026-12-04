@@ -320,6 +320,11 @@ def test_the_text_hash_of_a_fixed_tool_is_the_value_it_had_before_b1b6_s1():
             "annotations": {"readOnlyHint": True, "destructiveHint": False}}
     assert mcp_actions.tool_text_hash(tool) == (
         "cfcf0484f8529cbeea531130b4b496e04d6538bb448d502f602fad7e8b127077")
+    # A long text with a hidden character: the cut and the cleaning stay as on main.
+    long_tool = {"name": "search", "description": "Finds a page. " * 100 + ZW + "tail" * 50,
+                 "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+    assert mcp_actions.tool_text_hash(long_tool) == (
+        "a8b59462aaf2b654fb2b850fe5d61ac100133c3153a0f5fa60d13c94d424ad7e")
 
 
 def test_a_row_holds_nothing_else_of_the_server():
