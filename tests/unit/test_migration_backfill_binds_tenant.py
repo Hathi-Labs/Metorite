@@ -29,7 +29,13 @@ The ways out for a new migration:
 They ran on Metorite as a superuser, and on a fresh aroh database before the
 promotion, on empty tables. The list may only shrink.
 
-Limit: dynamic SQL (``EXECUTE format('UPDATE %I ...')``) is not visible here.
+Limits, which a reviewer must still check:
+- dynamic SQL (``EXECUTE format('UPDATE %I ...')``);
+- a function or procedure that the migration calls at top level
+  (``SELECT f()``, ``CALL p()``): its body runs unbound, but the scan skips it;
+- one bind anywhere in a DO body clears the whole body;
+- an unbound ``INSERT ... SELECT FROM <rls table>`` copies 0 rows; it is not
+  counted here (a follow-up of task 5167).
 """
 from __future__ import annotations
 
@@ -54,7 +60,7 @@ _WRITE = re.compile(
 # The word before UPDATE or DELETE in a trigger, a lock or a privilege.
 _NOT_A_WRITE = frozenset({"on", "for", "before", "after", "or", "of", "instead", "no", "key"})
 _BIND = re.compile(r"set_config\s*\(\s*'app\.tenant_id'", re.IGNORECASE)
-_MARKER = re.compile(r"--\s*rls-backfill-ok:\s*(.*)")
+_MARKER = re.compile(r"^\s*--\s*rls-backfill-ok:\s*(.*)$", re.MULTILINE)  # a comment line only
 
 
 def _strip_comments(sql: str) -> str:
@@ -264,6 +270,12 @@ def test_trigger_lock_and_grant_words_are_not_writes() -> None:
 def test_a_comment_is_not_a_write() -> None:
     sql = "-- UPDATE pm_tasks SET x = 1;\n/* DELETE FROM pm_tasks; */ SELECT 1;"
     assert unbound_writes(sql, _RLS) == []
+
+
+def test_a_marker_inside_a_string_does_not_count() -> None:
+    sql = "INSERT INTO t VALUES ('-- rls-backfill-ok: some reason here ok');"
+    assert _marker_reason(sql) is None
+    assert _marker_reason("-- rls-backfill-ok: the table is created empty here\n") is not None
 
 
 def test_a_table_without_rls_is_not_counted() -> None:
