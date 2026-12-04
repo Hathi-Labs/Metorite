@@ -1214,6 +1214,18 @@ reader is `acb_common.studio_flags.num_f8_allowed`, and each query asks
 it. The query honours it for an org only after the backfill of migration 433 ends (`_warm_f8`), so the records are right at every step. Runbook: after a restore or any trigger work (`DISABLE TRIGGER`, `session_replication_role = replica`, `pg_restore --disable-triggers`), restart the gateway before you trust the flag, because a ready answer is cached for up to 600 seconds.
 A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_RUN_AS_CONSENT_ORGS` opens the consent of a named member
+(`ai_studio_rows/B6c-3.md`, STU-B6c-3b). For each listed org, a member reads
+`GET /studio/run-as/consent`. The Studio needs source gives that member a row
+for each install that another person named them to run as. `*` lists every
+org, and the default is empty. Empty means the route answers 404, and the
+source gives no run-as row.
+
+Its one reader is `gateway.routes.studio.flags.run_as_consent_allowed`, and
+each request asks it. It also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`, and
+the screen needs `NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the

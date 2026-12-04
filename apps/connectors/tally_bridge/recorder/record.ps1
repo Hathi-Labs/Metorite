@@ -62,6 +62,12 @@ $fills = [ordered]@{
   'LEDGER NAME'  = (Escape $Ledger)
 }
 foreach ($k in $dates.Keys) { $fills[$k] = $dates[$k] }
+# The same dates as TDL date text (01-Nov-2026), for the FILTER formula of a
+# voucher collection. The month names are English under every Windows locale.
+$tdl = @{ 'TDL-YEARSTART' = 'YEAR-FROM'; 'TDL-ASOF' = 'AS-OF'; 'TDL-MONTHSTART' = 'MONTH-FROM'; 'TDL-MONTHEND' = 'MONTH-TO' }
+foreach ($k in $tdl.Keys) {
+  $fills[$k] = [datetime]::ParseExact($dates[$tdl[$k]], 'yyyyMMdd', $null).ToString('dd-MMM-yyyy', [System.Globalization.CultureInfo]::InvariantCulture)
+}
 if ($Guid) { $fills[$sampleGuid] = (Escape $Guid) }
 if ($VoucherType) { $fills['VOUCHER TYPE'] = (Escape $VoucherType) }
 if ($VoucherNumber) { $fills['>NUMBER<'] = '>' + (Escape $VoucherNumber) + '<' }
@@ -93,7 +99,26 @@ try {
   throw "TallyPrime does not answer on $Url. Open TallyPrime, and turn on its port (F1 Help > Settings > Connectivity)."
 }
 
+# Wait until TallyPrime answers R01 again, up to $seconds. A heavy request can
+# leave port 9000 silent (run 5: R03b hung Tally for 300 s), and then every
+# later request fails. Returns $true when Tally answers.
+function Wait-Tally([int]$seconds) {
+  $end = (Get-Date).AddSeconds($seconds)
+  while ((Get-Date) -lt $end) {
+    try {
+      $up = Invoke-WebRequest -Uri $Url -Method Get -UseBasicParsing -TimeoutSec 10
+      if ($up.Content -match 'Server is Running') { return $true }
+    } catch { }
+    Start-Sleep -Seconds 5
+  }
+  return $false
+}
+
 foreach ($file in Get-ChildItem -Path $Requests -Filter 'R*.xml' | Sort-Object Name) {
+  if (-not (Wait-Tally 300)) {
+    "$($file.Name)  SKIPPED  TallyPrime did not answer R01 for 300 s" | Add-Content -Encoding UTF8 $log
+    throw "TallyPrime stopped answering on $Url. Restart it (pick 'Use License From Network'), then run this script again."
+  }
   $name = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
   $body = [System.IO.File]::ReadAllText($file.FullName, [System.Text.Encoding]::UTF8)
   # One pass: an input that holds a token text (a company named
