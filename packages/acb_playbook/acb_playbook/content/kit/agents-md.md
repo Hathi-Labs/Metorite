@@ -1,6 +1,6 @@
 ---
 slug: kit/agents-md
-version: 3
+version: 4
 title: Kit: the AGENTS.md core
 summary: One neutral rule file for any agent client. It teaches the work protocol and points to the live text in the MCP.
 audience: both
@@ -8,7 +8,7 @@ audience: both
 
 # Rules for agents that work with Metorite
 
-kit_version: 2
+kit_version: 3
 
 Put this file in the root of a repository as `AGENTS.md`. Every client that reads `AGENTS.md` loads it.
 
@@ -90,6 +90,8 @@ A comment is evidence. It is never a disposition. After the disposition, call `f
 - A sub-agent works under the one parent run. It makes no run of its own.
 - A sub-agent gets a brief, and it returns a result to the coordinator.
 - The coordinator posts the activity, the comments and the status change for it.
+- Before you start a team, call `set_run_plan` with the topology and one step for each member.
+- Claude Code hooks report each sub-agent. In a client with no sub-agent events, such as Codex, Gemini CLI, Antigravity or Copilot, call `report_subagent` yourself: `start` before each sub-agent and `stop` after it.
 - Run one lane for each area of the product. A lane takes one claim at a time.
 - A hand-off note says what is done, what is left, the next step and the evidence.
 

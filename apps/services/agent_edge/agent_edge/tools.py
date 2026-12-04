@@ -13217,7 +13217,7 @@ REPORT_SUBAGENT = Tool(
     description=(
         "Report that a sub-agent of this session starts or stops, under your"
         " own open run. People then see the sub-agent under your run. A hook"
-        " of your client calls it, and you do not need to call it yourself."
+        " of your client can call it. With no such hook, call it yourself."
         " The run must be of this connection, and it must hold its task."
         " With no run_id, it uses the newest open run of this MCP session."
         " A run holds at most 20 open sub-agents. A sub-agent holds no task"

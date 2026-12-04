@@ -35,7 +35,7 @@ This page does not copy the kit or the MCP text. It points to them.
 
 Open Integrations, then **AI agents**. In the card **Connect an AI agent**, below **Setup for your agent**, choose the tab **Claude Code**. Select **Download the kit for Claude Code**.
 
-The button **Copy the install steps** gives the same steps as text. The control appears only for organizations on the early list. The zip holds an install note, `METORITE_KIT.md`. It also adds a `CLAUDE.md` that holds the single line `@AGENTS.md`. If you already have a `CLAUDE.md` or `AGENTS.md`, merge the kit text into it.
+The button **Copy the install steps** gives the same steps as text. The control appears only for organizations on the early list. The zip holds an install note, `METORITE_KIT.md`. It also adds a `CLAUDE.md` that holds the single line `@AGENTS.md`. If you already have a `CLAUDE.md` or `AGENTS.md`, merge the kit text into it. Merge `.claude/settings.json.example` into your Claude Code settings, so the Agents map shows each sub-agent.
 
 ### Check it works
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sys
 import zipfile
@@ -105,7 +106,7 @@ def test_per_client_install_paths():
         "copilot": {".github/copilot-instructions.md", ".vscode/mcp.json.example", "coding-agent-mcp.json.example"},
         "gemini": {"GEMINI.md", ".gemini/settings.json.example"},
         "antigravity": {"GEMINI.md", ".agents/mcp_config.json.example"},
-        "claude": {"CLAUDE.md"},
+        "claude": {"CLAUDE.md", ".claude/settings.json.example"},
         "generic": {"mcp.json.example"},
     }
     for client, paths in expect.items():
@@ -152,3 +153,16 @@ def test_the_claude_instruction_file_is_one_import_line():
 def test_a_command_in_the_note_has_no_trailing_period_after_the_address():
     text = _entries("claude", "https://mcp.example.test/mcp")["METORITE_KIT.md"].decode("utf-8")
     assert "https://mcp.example.test/mcp." not in text
+
+
+def test_the_claude_zip_ships_both_sub_agent_hooks_with_a_checksum():
+    """KIT-SUB (task 5139). Each hook calls the MCP tool, so an OAuth session reports too."""
+    files = _entries("claude")
+    path = ".claude/settings.json.example"
+    hooks = json.loads(files[path])["hooks"]
+    assert set(hooks) == {"SubagentStart", "SubagentStop"}
+    for event, word in (("SubagentStart", "start"), ("SubagentStop", "stop")):
+        [one] = hooks[event][0]["hooks"]
+        assert (one["type"], one["tool"], one["onFailure"]) == ("mcp_tool", "report_subagent", "continue")
+        assert one["input"]["event"] == word
+    assert f"  {path}" in files["SHA256SUMS"].decode()

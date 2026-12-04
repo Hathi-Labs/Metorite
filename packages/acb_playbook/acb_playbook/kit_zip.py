@@ -33,6 +33,7 @@ _STAMP = (1980, 1, 1, 0, 0, 0)
 
 #: ``{client: {zip path: file name in packs/<client>/}}``. README.md never ships as is.
 PACK_PATHS: dict[str, dict[str, str]] = {
+    "claude": {".claude/settings.json.example": "settings.json.example"},
     "codex": {".codex/config.toml.example": "config.toml.example"},
     "copilot": {
         ".github/copilot-instructions.md": "copilot-instructions.md",
@@ -48,7 +49,7 @@ PACK_PATHS: dict[str, dict[str, str]] = {
 
 #: The third line of the README: the one step that is special to the client.
 _STEP = {
-    "claude": "CLAUDE.md imports AGENTS.md. Then run this command: claude mcp add --transport http {server} {url}",
+    "claude": "Merge .claude/settings.json.example into .claude/settings.json. Then run: claude mcp add --transport http {server} {url}",
     "codex": "Add .codex/config.toml.example to .codex/config.toml, then run: codex mcp login {server}.",
     "copilot": "Rename .vscode/mcp.json.example to .vscode/mcp.json. For GitHub.com, use coding-agent-mcp.json.example.",
     "gemini": "Merge .gemini/settings.json.example into .gemini/settings.json, then run: /mcp auth {server}.",
