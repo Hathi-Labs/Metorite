@@ -137,7 +137,11 @@ const LOCALE = "en-IN";
 /** One value of measure `j` as words: a count whole, an amount in its currency. */
 export function formatMeasure(agg: AggData, j: number, v: number | null): string {
   const x = scaled(agg, j, v);
-  if (x === null) return "—";
+  return x === null ? "—" : formatAmount(agg, j, x);
+}
+
+/** A number already in the unit a reader sees, such as a target, in the words of measure `j`. */
+export function formatAmount(agg: AggData, j: number, x: number): string {
   const cur = agg.currencies[j];
   if (cur) {
     try {

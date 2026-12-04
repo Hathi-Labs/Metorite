@@ -43,12 +43,13 @@ export const KIT_ICON_SHIM = "src/lib/studio/kitIcon.tsx";
 
 /**
  * The icon names that the kit blocks draw by themselves: the spinner of `Button`,
- * the arrows of `StudioStat` and the states of `StudioBlockState`. The parent
- * adds them to the icon map of each screen. `frameRuntime.test.ts` holds the list
+ * the arrows of `StudioStat`, the states of `StudioBlockState`, the arrow of the
+ * `Select` in `Input.tsx` and the glyphs of a toast. The parent adds them to the icon map of each screen. `frameRuntime.test.ts` holds the list
  * equal to the names in the kit closure.
  */
 export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
   "Loader2", "ArrowUp", "ArrowDown", "CircleCheck", "CalendarX", "Inbox", "SearchX", "Lock", "TriangleAlert",
+  "ChevronDown", "CheckCircle2", "AlertCircle", "X",
 ]);
 
 const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
