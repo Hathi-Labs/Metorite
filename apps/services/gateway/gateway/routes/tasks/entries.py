@@ -678,12 +678,17 @@ async def read_new_invites(db: Any, me: str) -> list[dict[str, Any]]:
 
 
 #: CE-16f: my choice on one waiting invite of a stranger. ``invite_list``
-#: stays ``new``, so the UID match still does not trust the invite. One choice
+#: stays ``new``, so the UID match still does not trust the invite. The choice
+#: takes each waiting date of the same UID from the same sender. One choice
 #: only: a second call finds no waiting row.
 _CHOOSE_INVITE_SQL = (
     "UPDATE calendar_entries SET member_choice = :choice, updated_at = now() "
+    "WHERE owner_email = :me AND kind = 'invite' "
+    "AND invite_list = 'new' AND member_choice IS NULL "
+    "AND (id = CAST(:id AS uuid) OR (ical_uid, invite_sender) IN ("
+    "SELECT ical_uid, invite_sender FROM calendar_entries "
     "WHERE id = CAST(:id AS uuid) AND owner_email = :me AND kind = 'invite' "
-    "AND invite_list = 'new' AND member_choice IS NULL RETURNING id"
+    "AND invite_list = 'new' AND member_choice IS NULL)) RETURNING id"
 )
 
 

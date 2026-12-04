@@ -1967,7 +1967,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - The chat has no tool for **Add to calendar** or **Dismiss** (task 5050).
 - An added invite of a stranger reaches the calendar read of the chat. Check its framing (§6.7) before the flip.
 - An added invite keeps its place when the stranger changes the title or the link. No act takes it back yet.
-- A dismissed invite stays dismissed when the sender changes it. No act brings it back yet.
+- A dismissed invite stays dismissed when the sender changes it or one date of it. No act brings it back yet.
 - The chat does not read the "New invites" list yet (CE-16e, task 5050).
 - The list holds 50 invites at most, by start time. Many invites of strangers can push a later one off it.
 - A repeating invite shows only its first start until CE-8.

@@ -76,7 +76,7 @@ _KNOWN_SQL = (
 
 #: The entries of one UID that one sender made.
 _FIND_SQL = (
-    "SELECT id, ical_sequence, ical_dtstamp, recurrence_id, status "
+    "SELECT id, ical_sequence, ical_dtstamp, recurrence_id, status, member_choice "
     "FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND owner_email = :owner AND kind = 'invite' AND ical_uid = :uid "
     "AND invite_sender = :sender ORDER BY id FOR UPDATE")
@@ -88,11 +88,11 @@ _INSERT_SQL = (
     "INSERT INTO calendar_entries (organization_id, owner_email, kind, source, "
     f"{', '.join(_FIELDS)}, status, cancelled_at, ical_uid, recurrence_id, "
     "organizer_email, invite_sender, ical_sequence, ical_dtstamp, invite_list, "
-    "mail_message_id, mail_account_id) "
+    "mail_message_id, mail_account_id, member_choice) "
     "VALUES (CAST(:org AS uuid), :owner, 'invite', 'email', "
     f"{', '.join(':' + f for f in _FIELDS)}, :status, "
     "CASE WHEN :status = 'cancelled' THEN now() END, :uid, :rid, :organizer, "
-    ":sender, :sequence, :stamp, :list, CAST(:message AS uuid), CAST(:account AS uuid)) "
+    ":sender, :sequence, :stamp, :list, CAST(:message AS uuid), CAST(:account AS uuid), :choice) "
     "ON CONFLICT DO NOTHING RETURNING id")
 
 _UPDATE_SQL = (
@@ -208,7 +208,10 @@ async def _write(
     over = new_only_ahead and _is_over(invite)
     if over and not cancel:
         return "skipped"
-    made = await _insert(db, org, box, account_id, invite, sender, message_id)
+    # CE-16f: a new date of one series from one sender keeps my choice.
+    choice = next((r.member_choice for r in sorted(rows, key=lambda r: r.recurrence_id is not None)
+                   if r.member_choice), None)
+    made = await _insert(db, org, box, account_id, invite, sender, message_id, choice)
     if made is None:
         return None
     if over:
@@ -220,7 +223,7 @@ async def _write(
 
 async def _insert(
     db: Any, org: str, box: Any, account_id: str, invite: Invite, sender: str,
-    message_id: str | None,
+    message_id: str | None, choice: str | None,
 ) -> Any:
     cancel = invite.method == "CANCEL"
     organizer = invite.organizer or sender
@@ -233,7 +236,7 @@ async def _insert(
         "sender": sender,
         "sequence": invite.sequence, "stamp": invite.stamp,
         "list": "grid" if known else "new",
-        "message": message_id, "account": account_id})).first()
+        "message": message_id, "account": account_id, "choice": choice})).first()
     if made is None:
         return None
     await db.execute(text(_ATTENDEE_SQL), {

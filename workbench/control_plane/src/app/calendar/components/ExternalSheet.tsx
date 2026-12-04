@@ -40,6 +40,7 @@ export function SheetBody({
       {f.location && <p className="text-foreground">{f.location}</p>}
       {f.note && <p className="text-xs text-muted-foreground">{f.note}</p>}
       {f.answerHere && <AnswerButtons current={current} busy={busy} error={error} onAnswer={onAnswer} />}
+      {f.joinHost && <p className="text-xs text-muted-foreground">Call link: {f.joinHost}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {f.joinUrl && (
           <Button variant="secondary" size="sm" href={f.joinUrl} target="_blank" rel="noopener noreferrer">

@@ -460,6 +460,26 @@ async def test_r8_add_and_dismiss_are_mine_only_and_stay_after_a_change(mail) ->
     assert await grid() == [str(add)]
     assert await listed() == []
     assert [r.invite_list for r in _stored(mail)] == ["new", "new"]
+    # One moved date of each series keeps the choice, and none waits again.
+    for uid in ("add@x.test", "drop@x.test"):
+        await _apply(mail, ics(uid=uid, seq=3, host=STRANGER,
+                               extra=f"RECURRENCE-ID:{start:%Y%m%dT%H%M%SZ}",
+                               **when(4)), sender=STRANGER)
+    assert await listed() == []
+    assert len(await grid()) == 2
+    assert sorted(r.invite_list for r in _stored(mail)) == ["new"] * 4
+    # Migration 613 applies twice.
+    path = next(p for p in _INFRA.glob("*.sql")
+                if "calendar_entries_member_choice" in p.read_text(encoding="utf-8"))
+    raw = mail.p.admin_engine.raw_connection()
+    try:
+        for _ in range(2):
+            with raw.cursor() as cur:
+                cur.execute(path.read_text(encoding="utf-8"))
+            raw.commit()
+    finally:
+        raw.close()
+
 
 
 @pytest.mark.asyncio

@@ -91,17 +91,29 @@ export function NewInvites({
   const [open, setOpen] = useState(false);
   const on = calendarEventsOn() && served;
   const res = useCachedResource<unknown>(on ? "calendar/invites/new" : null, () => fetchNewInvites());
-  const invites = useMemo(() => (on ? readNewInvites(res.data) : []), [on, res.data]);
+  // A saved choice leaves the list at once, so a second click cannot follow.
+  const [chosen, setChosen] = useState<string[]>([]);
+  const invites = useMemo(
+    () => (on ? readNewInvites(res.data).filter((i) => !chosen.includes(i.entry.id)) : []),
+    [on, res.data, chosen],
+  );
   const label = newInvitesWords(invites.length);
   async function choose(id: string, choice: InviteChoice) {
     setBusy(id);
     setError(null);
     const ok = await chooseInvite(id, choice);
     setBusy(null);
-    if (!ok) setError(CHOICE_FAILED_WORDS);
+    if (ok) setChosen((ids) => [...ids, id]);
+    else setError(CHOICE_FAILED_WORDS);
     // Also after a failure: a read shows what the server holds.
     res.refresh();
     onChanged();
+  }
+
+  // With the last invite gone, the sheet must not open by itself later.
+  if (!label && open) {
+    setOpen(false);
+    setError(null);
   }
 
   if (!label) {
@@ -122,7 +134,10 @@ export function NewInvites({
       {open && (
         <Modal
           open
-          onClose={() => setOpen(false)}
+          onClose={() => {
+            setOpen(false);
+            setError(null);
+          }}
           size="sm"
           icon="Mail"
           title="New invites"
