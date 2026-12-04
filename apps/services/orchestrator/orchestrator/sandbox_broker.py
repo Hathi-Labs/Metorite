@@ -4693,6 +4693,10 @@ class SandboxBroker:
             raise SandboxUnavailable(
                 "The grants file did not reach the egress proxy, so no grant opens."
             )
+        # The proxy now holds the newest file, so no dead token lives in it.
+        # An older failed revoke can have recorded it for the reaper by name,
+        # and the reaper must not remove a proxy that serves a live grant.
+        self._remote_orphans.discard(EGRESS_PROXY_NAME)
 
     async def _sync_remote_grants(self) -> None:
         """End each forgotten grant in the remote proxy. Never raises.

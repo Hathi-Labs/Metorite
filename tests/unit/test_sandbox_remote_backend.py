@@ -1808,6 +1808,27 @@ async def test_remote_grant_push_fails_closed_on_revoke(
     await egress_broker.stop()
 
 
+async def test_a_good_push_takes_the_proxy_off_the_orphan_record(
+    egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker,
+) -> None:
+    """A revoke that could not push or remove records the proxy. A later grant
+    reuses the proxy and pushes a good file, so the reaper must leave it.
+    Mutation: drop the discard of ``_push_grants`` -> red."""
+    with bound_run(ORG, thread=_tool_thread()):
+        handle, _grant = await _granted_tool(egress_broker)
+        egress_docker.push_results = [1, 1]
+        egress_docker.proxy_rm_fail = 2
+        assert await egress_broker.revoke_egress(handle) is True
+        assert sb.EGRESS_PROXY_NAME in egress_broker._remote_orphans
+        grant = await egress_broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+    assert sb.EGRESS_PROXY_NAME not in egress_broker._remote_orphans
+    await egress_broker.reap_once()
+    assert egress_docker.proxy_argv is not None, "the reaper removed a live proxy"
+    assert list(egress_docker.grants_in_proxy()) == [grant.key]
+    await egress_broker.release_tool(handle)
+    await egress_broker.stop()
+
+
 async def test_remote_proxy_has_no_bind_mount(
     egress_broker: sb.SandboxBroker, egress_docker: RemoteEgressDocker,
 ) -> None:
