@@ -1644,3 +1644,190 @@ class TestTheSessionRunOf2026Carriers:
             w.p, "SELECT id, session_key FROM pm_agent_runs WHERE id = ANY(CAST(:i AS uuid[]))",
             i=[run_a, run_b])}
         assert keys == {run_a: key_a, run_b: key_b}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 5005: a child of a dead connection writes no row
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _kill(w: Any, cid: str, how: str) -> None:
+    """Revoke the connection *cid*, or move its expiry into the past. The
+    write commits at once in a session of its own, as a revoke from the
+    Agent Access page would. The copy of task 4996 (``test_mcp_edge_claim``)."""
+    change = ("revoked_at = now()" if how == "revoked"
+              else "expires_at = now() - interval '1 hour'")
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL lock_timeout = '5s'"))
+        c.execute(text(f"UPDATE agent_connection SET {change} WHERE id = CAST(:c AS uuid)"),
+                  {"c": cid})
+
+
+def _activities(w: Any, run_id: str) -> int:
+    return len(_rows(w.p, "SELECT id FROM pm_agent_run_activities"
+                          " WHERE run_id = CAST(:r AS uuid)", r=run_id))
+
+
+async def _job(call: Any, user: Any, parent: str, job_id: str,
+               state: str = "running") -> Any:
+    return await call(user, "POST", f"/projects/agent-runs/{parent}/jobs",
+                      {"job_id": job_id, "kind": "github_action", "name": "pr-check",
+                       "state": state})
+
+
+_SIGNED_OUT = "Authentication required"
+
+
+@_DB_GATE
+class TestAChildOfADeadConnection:
+    """Task 5005. The sign-in reads the connection live, but a revoke can
+    commit after that read. Then a start of a sub-agent or the first report
+    of a job must answer the 401 of branch 0 and write nothing: no child
+    row, and no change to the parent or its activity.
+
+    Each test forces the order: it wraps one step of the route and kills
+    the connection there, in a session that commits at once. "Before" kills
+    it before the route's own checks. "After" kills it at the clock read
+    that comes after every check and right before the insert.
+
+    The mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
+
+    * O-M5005a. ``G`` ``_check_open_parent``: no call of
+      ``_refuse_dead_connection``. The insert writes no row, and the check
+      after the insert answers the 401, so the "before" tests stay green.
+      ``test_a_replayed_start_of_a_dead_connection_gets_the_401`` (200) and
+      ``test_a_job_of_a_dead_connection_at_the_cap_gets_the_401`` (429).
+    * O-M5005b. ``G`` ``_INSERT_CHILD_SQL``: no live arm, a ``WHERE true``.
+      ``test_a_revoke_after_the_checks_writes_no_child`` and
+      ``test_a_revoke_after_the_checks_writes_no_job`` (201).
+    * O-M5005c. ``G`` ``start_child_run`` and ``report_job``: no check of
+      the connection after an insert that wrote no row. The same two tests
+      (409 ``CHILD_KEY_USED`` and ``JOB_KEY_USED``).
+    """
+
+    async def _parent(self, w: Any, name: str) -> tuple[str, Any, str]:
+        """A fresh live connection of Alice, its user, and an open run of it
+        on a fresh task. Each test kills its own connection, so no other
+        test loses the shared one."""
+        cid = _connection(w.p, w.org, ALICE, CLIENT_ID, f"Claude Code {name}")
+        user = _agent(ALICE, w.org, cid, R8_VIA)
+        async with _session(w.p) as call:
+            parent = await _claim(call, user, _fresh(w))
+        return cid, user, parent
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_dead_connection_before_the_checks_writes_no_child(
+            self, w, monkeypatch, how):
+        from gateway.routes.projects import agent_runs
+
+        cid, user, parent = await self._parent(w, f"before-{how}")
+        acts = _activities(w, parent)
+        real = agent_runs._child_session
+
+        async def kill_then_session(db, caller, target):
+            _kill(w, cid, how)
+            return await real(db, caller, target)
+
+        monkeypatch.setattr(agent_runs, "_child_session", kill_then_session)
+        async with _session(w.p) as call:
+            made = await _child(call, user, parent)
+        assert made.status_code == 401, made.text
+        assert made.json()["detail"] == _SIGNED_OUT
+        assert _child_rows(w, parent) == []
+        assert _status(w, parent) == "in_progress"
+        assert _activities(w, parent) == acts
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_revoke_after_the_checks_writes_no_child(self, w, monkeypatch, how):
+        """The connection is live at every check, and dies right before the
+        insert. The insert's live arm writes no row, and the route answers
+        the 401, not the 409 of a used key."""
+        from gateway.routes.projects import agent_runs
+
+        cid, user, parent = await self._parent(w, f"after-{how}")
+        acts = _activities(w, parent)
+        real = agent_runs._clock
+
+        async def kill_then_clock(db):
+            _kill(w, cid, how)
+            return await real(db)
+
+        monkeypatch.setattr(agent_runs, "_clock", kill_then_clock)
+        async with _session(w.p) as call:
+            made = await _child(call, user, parent)
+        assert made.status_code == 401, made.text
+        assert made.json()["detail"] == _SIGNED_OUT
+        assert _child_rows(w, parent) == []
+        assert _status(w, parent) == "in_progress"
+        assert _activities(w, parent) == acts
+
+    async def test_a_replayed_start_of_a_dead_connection_gets_the_401(self, w):
+        """The first start wrote the child. The connection then dies, and a
+        replay of the same ``agent_id`` gets the 401, not the first child.
+        The child stays as it was."""
+        cid, user, parent = await self._parent(w, "replay")
+        async with _session(w.p) as call:
+            first = await _child(call, user, parent, agent_id="sub-dead-replay")
+            assert first.status_code == 201, first.text
+            _kill(w, cid, "revoked")
+            again = await _child(call, user, parent, agent_id="sub-dead-replay")
+        assert again.status_code == 401, again.text
+        assert again.json()["detail"] == _SIGNED_OUT
+        [row] = _child_rows(w, parent)
+        assert (str(row.id), row.status) == (first.json()["run"]["id"], "in_progress")
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_job_of_a_dead_connection_before_the_checks_writes_nothing(
+            self, w, monkeypatch, how):
+        from gateway.routes.projects import agent_runs
+
+        cid, user, parent = await self._parent(w, f"job-before-{how}")
+        acts = _activities(w, parent)
+        real = agent_runs._parent_for_child
+
+        async def kill_then_parent(db, caller, parent_id, **kw):
+            _kill(w, cid, how)
+            return await real(db, caller, parent_id, **kw)
+
+        monkeypatch.setattr(agent_runs, "_parent_for_child", kill_then_parent)
+        async with _session(w.p) as call:
+            made = await _job(call, user, parent, "dead-job-before")
+        assert made.status_code == 401, made.text
+        assert made.json()["detail"] == _SIGNED_OUT
+        assert _child_rows(w, parent) == []
+        assert _status(w, parent) == "in_progress"
+        assert _activities(w, parent) == acts
+
+    async def test_a_revoke_after_the_checks_writes_no_job(self, w, monkeypatch):
+        from gateway.routes.projects import agent_runs
+
+        cid, user, parent = await self._parent(w, "job-after")
+        acts = _activities(w, parent)
+        real = agent_runs._clock
+
+        async def kill_then_clock(db):
+            _kill(w, cid, "revoked")
+            return await real(db)
+
+        monkeypatch.setattr(agent_runs, "_clock", kill_then_clock)
+        async with _session(w.p) as call:
+            made = await _job(call, user, parent, "dead-job-after")
+        assert made.status_code == 401, made.text
+        assert made.json()["detail"] == _SIGNED_OUT
+        assert _child_rows(w, parent) == []
+        assert _status(w, parent) == "in_progress"
+        assert _activities(w, parent) == acts
+
+    async def test_a_job_of_a_dead_connection_at_the_cap_gets_the_401(self, w):
+        """The parent holds 20 open jobs. The connection then dies. A new job
+        gets the 401 of a dead connection, not the 429 of the cap."""
+        cid, user, parent = await self._parent(w, "job-cap")
+        async with _session(w.p) as call:
+            for n in range(20):
+                made = await _job(call, user, parent, f"cap-{n}")
+                assert made.status_code == 201, made.text
+            _kill(w, cid, "revoked")
+            over = await _job(call, user, parent, "cap-over")
+        assert over.status_code == 401, over.text
+        assert over.json()["detail"] == _SIGNED_OUT
+        assert len(_child_rows(w, parent)) == 20
