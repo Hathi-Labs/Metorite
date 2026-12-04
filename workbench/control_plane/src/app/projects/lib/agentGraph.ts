@@ -1510,6 +1510,8 @@ function routeCards(graph: Graph, u: number): void {
           const near = span(a).some(([a0, a1]) => span(b).some(([b0, b1]) => Math.min(a1, b1) - Math.max(a0, b0) > 8));
           if (!near) continue;
           if (a.at.y > b.at.y || (a.at.y === b.at.y && a.card.id > b.card.id)) continue;
+          // AMR-23: a lone end on its card side stays on the middle of that side, so it never moves.
+          if (ports.every((q) => q === a || q.card !== a.card || q.side !== a.side)) continue;
           // `a` is the upper one: it moves up by 4, if its card side keeps 12px from its other ends and stays on the card.
           const y = a.at.y - 4;
           const room = ports.every((q) => q === a || q.card !== a.card || q.side !== a.side || Math.abs(q.at.y - y) >= 12);
