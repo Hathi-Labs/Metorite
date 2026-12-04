@@ -123,7 +123,18 @@ def world():
                        f"IN SCHEMA public TO {_APP_ROLE}"))
         c.execute(text(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {_APP_ROLE}"))
         c.execute(text(f"GRANT SELECT ON organization TO {_OWNER_ROLE}"))
+        # AROH-1j (task 5059): the helpers below read and write user_settings
+        # as this login. A superuser needs no right for that, but Cloud SQL's
+        # ``postgres`` is not one, and after the hand-over it is not the owner.
+        # So it takes its table rights BEFORE the hand-over (a no-op for a
+        # superuser), and it joins the owner role to run ALTER TABLE on it.
+        c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON user_settings"
+                       " TO CURRENT_USER"))
+        # A new owner needs CREATE on the schema, which a superuser's ALTER skips.
+        c.execute(text(f"GRANT CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
         c.execute(text(f"ALTER TABLE user_settings OWNER TO {_OWNER_ROLE}"))
+        c.execute(text(f"REVOKE CREATE ON SCHEMA public FROM {_OWNER_ROLE}"))
+        c.execute(text(f"GRANT {_OWNER_ROLE} TO CURRENT_USER"))
 
     org, org_b = str(uuid.uuid4()), str(uuid.uuid4())
     with eng.begin() as c:
@@ -183,6 +194,9 @@ def _set(world, state: Any, *, org: str | None = None, email: str = CHOOSER,
 def _stored(world, *, org: str | None = None, email: str = CHOOSER) -> Any:
     """The stored value, or ``NONE`` when the member has no row."""
     with world.admin.begin() as c:
+        # Bound to the organization: a login with no BYPASSRLS sees no other row.
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                  {"o": org or world.org})
         row = c.execute(text("SELECT agent_delete_enabled FROM user_settings"
                              " WHERE organization_id = CAST(:o AS uuid) AND user_id = :u"),
                         {"o": org or world.org, "u": email}).first()
@@ -190,9 +204,15 @@ def _stored(world, *, org: str | None = None, email: str = CHOOSER) -> Any:
 
 
 def _all(world) -> dict[tuple[str, str], Any]:
+    out: dict[tuple[str, str], Any] = {}
     with world.admin.begin() as c:
-        return {(str(r[0]), r[1]): r[2] for r in c.execute(text(
-            "SELECT organization_id, user_id, agent_delete_enabled FROM user_settings"))}
+        # One pass for each organization of the world: a login with no
+        # BYPASSRLS sees only the rows of the tenant it is bound to.
+        for oid in (world.org, world.org_b):
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": oid})
+            out.update({(str(r[0]), r[1]): r[2] for r in c.execute(text(
+                "SELECT organization_id, user_id, agent_delete_enabled FROM user_settings"))})
+    return out
 
 
 async def _read(world, email: str = CHOOSER, *, org: str | None = None) -> bool:
@@ -376,8 +396,10 @@ class TestTheCaseOfTheAddress:
 def _back_to_295(world) -> None:
     """Put the column back in the shape of 295, as the admin (a superuser)."""
     with world.admin.begin() as c:
-        c.execute(text("UPDATE user_settings SET agent_delete_enabled = false"
-                       " WHERE agent_delete_enabled IS NULL"))
+        for oid in (world.org, world.org_b):
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": oid})
+            c.execute(text("UPDATE user_settings SET agent_delete_enabled = false"
+                           " WHERE agent_delete_enabled IS NULL"))
         c.execute(text("ALTER TABLE user_settings"
                        " ALTER COLUMN agent_delete_enabled SET DEFAULT false,"
                        " ALTER COLUMN agent_delete_enabled SET NOT NULL"))
