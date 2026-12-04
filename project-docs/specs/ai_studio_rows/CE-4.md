@@ -91,16 +91,18 @@ No R8 test may skip.
 
 ## CE-4b decisions (audit of 2026-12-04, task 5045)
 
-**Status.** Checked against main `21c2912503` and CE-4a `48864f4216` on 2026-12-04. The audit gave NO-GO for the bare row, because four choices were open. These decisions close them, and they bind the build. The slice is backend only, and it adds no migration.
+**Status.** Checked against main `0a54c0361e`, with CE-4a merged as `d66298b5b`, on 2026-12-04. The audit gave NO-GO for the bare row, because four choices were open. These decisions close them, and they bind the build. The slice is backend only, and it adds no migration.
 
 **What exists.** `catalog_rows` (`routes/studio/actions.py`) feeds the door, the skill check, publish and the tool gap. A module row there would leak into each of them. The UI picker (`skillForm.ts` `pickableActions`) and the chat tool `studio_list_actions` read the default catalog answer. `package_rows` already builds rows for the route only, behind `?app=`.
 
 1. **Opt in, never the default answer.** `GET /studio/actions?modules=true` returns only module rows, as `?app=` does for package rows. A call with both `modules` and `app` gets 422. The default answer does not change, so no UI renders a module row and no owner preview is needed (D145). `catalog_rows` gets no module row.
 2. **Reach.** The route calls `reaching_installs(db, viewer=user.email)`, then `widest_per_app`. It keeps an install only when its `version` is set and its `review_status` is `approved`. It does not copy the reach SQL. The owner sees no row without an install.
-3. **The store reader.** A new `approved_module_names(db, member, pairs)` in `packages_store.py` reads the file paths of the chosen `(app_id, version)` pairs in one statement. It names the bound org on `apps` and on `app_versions`. A module counts only when `modules/<name>/tool.json` passes `is_module_path`. It returns at most 200 rows, sorted by package id and then by name.
+
+   `INSTALLS_SQL` already drops a paused or archived package, a paused or archived install and an ended install. The reader adds no second filter. The widest install is chosen first, and the `approved` filter comes after. So a narrower approved install gives no row when the widest install is not approved. This is on purpose: it fails closed, and it matches the version that resolve serves to the viewer.
+3. **The store reader.** A new `approved_module_names(db, member, pairs)` in `packages_store.py` reads the file paths of the chosen `(app_id, version)` pairs in one statement. It names the bound org on `apps` and on `app_versions`. A module counts only when `modules/<name>/tool.json` passes `is_module_path`. It returns at most 200 module rows, not packages, sorted by package id and then by name. The SQL reads `LIMIT 201`, and the answer carries `truncated: true` when a row was cut.
 4. **The row.** `id` is `module:<package uuid>.<name>`, at most 84 characters. The row has `title` = the name, `source` = `module`, `class` = `B`, `app` = the package uuid, `version` = the version, and `runnable` = false. `input_schema`, `output_schema`, `connection` and `tool` are null. The row reads no text from `tool.json` or `SKILL.md`, because a model wrote them. So CE-4c gets no new injection surface.
 5. **No run.** `runnable: false` marks the row. `module:` does not go into `_USES_RE`, because CE-4c owns that change. A fence shows that `catalog_rows` and `_skill_classes` hold no `module:` row.
-6. **Dark.** A new org flag, `STUDIO_MODULE_ACTIONS_ORGS`, read as `module_actions_allowed` in `routes/studio/flags.py`, is off by default. It is separate from `STUDIO_CODE_APPROVAL_ORGS`, so an org can review code before a row shows. With the flag off, `?modules=true` answers `{"actions": []}`. The flag goes into `flag_registry.py` (sorted) and `docs/flag_reload.md`.
+6. **Dark.** A new org flag, `STUDIO_MODULE_ACTIONS_ORGS`, read as `module_actions_allowed` in `routes/studio/flags.py`, is off by default. It is separate from `STUDIO_CODE_APPROVAL_ORGS`, so an org can review code before a row shows. With the flag off, `?modules=true` answers `{"actions": []}`. The flag goes into `flag_registry.py` (sorted) and `docs/flag_reload.md`. The flag flip is OWNER-GATE (`enforcement-flip`).
 7. **R5.** The org comes from the bound session, and the viewer from `user.email`. The route opens its session only after `package_rows` closes its own. RLS binds `package_install`, `apps` and `app_versions`.
 
 **Non-goals.** No run, no `_USES_RE` change, no `catalog_rows` change, no UI, no chat tool change and no migration.
@@ -111,7 +113,9 @@ No R8 test may skip.
 
 - With the flag on, an org install of an approved version of modules shows the row.
 - No row shows for an install with no version, or for a `pending` or `auto` version.
-- No row shows for another org, for a group that the viewer is not in, or for a paused package.
+- No row shows for another org, for a group that the viewer is not in, for a paused package or for a paused install.
+- No row shows when the widest install of a package is not approved, even beside a narrower approved install.
+- Past 200 module rows, the answer holds 200 rows and `truncated: true`.
 - With the flag off, the answer is empty.
 - The default answer holds no `module:` row.
 
