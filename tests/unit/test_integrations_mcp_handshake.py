@@ -90,6 +90,29 @@ async def test_a_status_names_its_fault(
     assert await _code(monkeypatch, lambda _r: httpx.Response(status)) == code
 
 
+@pytest.mark.parametrize(("response", "code"), [
+    (httpx.Response(400, json={"error": "invalid_token"}), "unauthorized"),
+    (httpx.Response(400, text="bad request: invalid_token"), "unauthorized"),
+    (httpx.Response(400, headers={"www-authenticate": 'Bearer error="invalid_token"'}),
+     "unauthorized"),
+    (httpx.Response(400, json={"error": "invalid_request"}), "not_mcp"),
+])
+async def test_a_400_for_a_bad_token_reads_unauthorized(
+        monkeypatch: pytest.MonkeyPatch, response: httpx.Response, code: str) -> None:
+    """Task 4721: GitHub answers a bad token with 400, and not with 401."""
+    assert await _code(monkeypatch, lambda _r: response) == code
+
+
+async def test_a_streamed_400_body_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real server streams its body, so the handshake must read it."""
+    async def _body() -> Any:
+        yield b'{"error":"invalid_'
+        yield b'token"}'
+
+    assert await _code(
+        monkeypatch, lambda _r: httpx.Response(400, content=_body())) == "unauthorized"
+
+
 @pytest.mark.parametrize(("fault", "code"), [
     (httpx.ConnectError("boom"), "connect_failed"),
     (httpx.ConnectTimeout("slow"), "timeout"),
