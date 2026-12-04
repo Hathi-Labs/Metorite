@@ -1086,6 +1086,7 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   overdue: "Overdue",
   due_today: "Due today",
   approval: "Waiting for your approval",
+  timer_soon: "Timer ends soon",
   notification: "New activity",
   needs_reply: "Waiting for your reply",
   block_soon: "Starts soon",
