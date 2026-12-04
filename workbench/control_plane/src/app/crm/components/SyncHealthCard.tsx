@@ -108,6 +108,7 @@ function HoldControl({
   name,
   synced,
   writes,
+  markClass,
   render,
 }: {
   holdKey: string;
@@ -115,6 +116,8 @@ function HoldControl({
   /** The stored value. */
   synced: boolean;
   writes: HoldWrites;
+  /** Layout only: the side of the mark. */
+  markClass?: string;
   render: (set: (sync: boolean) => void, running: boolean, mark: ReactNode) => ReactNode;
 }) {
   const action = useAction();
@@ -134,7 +137,7 @@ function HoldControl({
         },
       }),
     );
-  return <>{render(set, writeBusy(false, action.phase), <MarkLine action={action} at="bare" />)}</>;
+  return <>{render(set, writeBusy(false, action.phase), <MarkLine action={action} at="bare" className={markClass} />)}</>;
 }
 
 /** The card, drawn from a health answer that the caller already holds. */
@@ -365,6 +368,9 @@ export function SyncHealthCardView({
                           name={label(entity.key)}
                           synced={!heldRow}
                           writes={holds}
+                          // The table scrolls sideways on a phone. The box is in the last
+                          // column, so its mark sits at that end.
+                          markClass="justify-end"
                           render={(set, running_, mark) => (
                         <Fragment>
                           <tr aria-label={label(entity.key)}>

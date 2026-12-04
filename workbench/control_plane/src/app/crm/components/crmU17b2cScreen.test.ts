@@ -640,8 +640,12 @@ describe("Sync health", () => {
 
   it("an idle mark row takes no room", async () => {
     await start();
-    expect(lines().map((l) => l.props.className)).toEqual(Array(lines().length).fill("h-0 overflow-hidden"));
-    expect(lines().length).toBe(3);
+    // The Pause row, then the two table rows. A table mark sits at the end of the Sync box.
+    expect(lines().map((l) => l.props.className)).toEqual([
+      "h-0 overflow-hidden",
+      "h-0 overflow-hidden justify-end",
+      "h-0 overflow-hidden justify-end",
+    ]);
     const cells = all((n) => n.tag === "td" && n.props.colSpan === 5);
     expect(cells.map((c) => c.props.className)).toEqual(["p-0", "p-0"]);
   });
