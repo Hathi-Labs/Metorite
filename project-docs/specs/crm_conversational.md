@@ -730,7 +730,7 @@ Answers of the submit route:
 
 **Owner and board points.** None blocks the dark build.
 
-- The owner flips `CRM_FORMS_ORGS` after the preview (D218). The owner adds the DNS record and the Caddy block of the forms host. Proposed names: `forms.metorite.com` and `forms.aroh.si`.
+- The owner flips `CRM_FORMS_ORGS` after the preview (D218). The owner adds the DNS record and the Caddy block of the forms host. The host name comes from the brand (S5, task 4938). A customer of the Aroh build reads Aroh.
 - OPEN-3 stays open: go live with wording v1 marked "Not read by a lawyer", or wait for the lawyer.
 - The board links S1 to task 1506 and S4 to task 1439.
 
@@ -786,7 +786,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 
 #### Forms UX: the three flows and the edge cases (task 4963)
 
-**Status 2026-12-02. Docs only. It adds slices and cases. It changes no decision.** The owner asked for a proper path from "build a form" to "see the lead in the app", with every edge case named.
+**Status 2026-12-04. Docs only. It adds slices and cases.** metorite-78 decided the open points on 2026-12-02 (task 4963, UX is delegated). Those decisions are in "Decisions" and "Settled points" below. The owner asked for a proper path from "build a form" to "see the lead in the app", with every edge case named.
 
 **Legend.** **BUILT** means code exists on `main`. The builder client of task 4934 (merge `2d5c372809`) is BUILT on a mock API, so "BUILT (UI)" does not mean a live route. **PLANNED** names a slice or task. **GAP** has no slice yet.
 
@@ -806,10 +806,10 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 1.6 | Sees a live preview that matches the embed | BUILT in part | `FormPreview.tsx` is inert and local. The hosted page is PLANNED (S3). A parity test is a GAP (CRM-M10-UX-3) |
 | 1.7 | Sends a test submit that makes no real record | GAP | CRM-M10-UX-4. The record carries `is_test` and shows a "Test" tag |
 | 1.8 | Publishes. The first go-live asks once | BUILT (UI) | `FormEditor.tsx` status control. The route is PLANNED (S2, task 4936) |
-| 1.9 | Pauses a form for a while | BUILT (UI) as a row action. No route | `FormsList.tsx` `pause`. The spec has `close` only. See Open point 4 |
+| 1.9 | Pauses a form for a while | BUILT (UI) as a row action. No route | `FormsList.tsx` `pause`. S2 adds the `paused` status (Decision 4) |
 | 1.10 | Closes a form on a date | PLANNED in the API (`closes_at`). UI GAP | `FormIn.closes_at`. The editor has no date field (CRM-M10-UX-3) |
 | 1.11 | Clones a form | GAP | CRM-M10-UX-3 |
-| 1.12 | Deletes a form | BUILT (UI) | `FormsSection.tsx` confirm. See Open point 3 |
+| 1.12 | Deletes a form | BUILT (UI), to change | A live form cannot be deleted (Decision 3). The client confirm must follow |
 
 ##### Flow 2. Connect it to a website
 
@@ -889,11 +889,12 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
 | FX-17 | The daily cap is reached | Visitor: "This form is full today. Please try again tomorrow." | 429 `form_full`. Tells the owner once per day | `test_crm_public_form.py` | PLANNED (S3). The owner notice is a GAP (CRM-M10-UX-1) |
-| FX-18 | One address posts too fast | Visitor: "Too many tries. Wait a minute and send again." | 429 `rate_limited` with `Retry-After`. Keeps the typed answers on the page | `test_public_door.py` | PLANNED (S1) |
-| FX-19 | The form is closed, past `closes_at`, or paused | The page shows "This form is closed." | The page answers 200 with that text. The submit route stays a flat 404 | `test_crm_public_form.py` | GAP. See Open point 1 |
+| FX-18 | One address posts too fast | Visitor: "We could not send this. Please try again in a minute, or write to {contact}." | 429 `rate_limited` with `Retry-After`. Keeps the typed answers on the page | `test_public_door.py` | PLANNED (S1) |
+| FX-19 | The form is closed or past `closes_at` | The page shows "This form is closed." | The page answers 200 with that text. The submit route stays a flat 404 | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
+| FX-63 | The form is paused | The page shows "This form is not taking answers right now." The owner sets it back at once | The page answers 200 with that text. The submit route stays a flat 404. S2 adds the `paused` status | `test_crm_public_form.py` | GAP (S2 and CRM-M10-UX-1) |
 | FX-20 | The form is deleted, or the token was rotated | The page shows "This form is not available." Never a broken frame | The same page for both. The script keeps the iframe at a small height | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
 | FX-21 | The org is suspended or off `CRM_FORMS_ORGS` | The page shows "This form is not available." | Flat 404 on submit. Stores nothing | `test_public_door_r8.py` | PLANNED (S1). The page text is a GAP |
-| FX-22 | The org is over its plan limit (seats or credits) | Owner banner: "Your plan is at its limit. Forms keep taking leads." | A form never drops a lead for a credit limit. The thank-you mail waits | `test_crm_forms_plan.py` | GAP. See Open point 5 |
+| FX-22 | The org is over its plan limit (seats or credits) | Owner banner: "Your plan is at its limit. Forms keep taking leads." | A form never drops a lead for a credit limit. The submission is stored and the owner is told. The thank-you mail waits | `test_crm_forms_plan.py` | GAP (CRM-M10-UX-8) |
 
 **Visitor side**
 
@@ -905,12 +906,12 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-26 | The network fails or is slow on send | "No connection. We keep your answers. Try again." The Send button shows "Sending" | Retries with one idempotency key. A retry never makes a second lead | `test_crm_public_form_idem_r8.py` | GAP (CRM-M10-UX-1) |
 | FX-27 | The visitor presses Send twice | Nothing extra | Disables the button. The idempotency key of FX-26 covers the rest | same file | GAP (CRM-M10-UX-1) |
 | FX-28 | The visitor uses Back after sending | The thank-you shows again. The form does not refill | The page sets `no-store`. The thank-you state sits in the page | Browser test | GAP (CRM-M10-UX-6) |
-| FX-29 | A spam rule blocks a real person (honeypot, fast fill, a cookie-less autofill) | "We could not send this. Email {privacy_contact} instead." | Today the door answers 200 and writes nothing (CRM-M10). See Open point 2 | `test_crm_public_form.py` | GAP |
+| FX-29 | A spam rule blocks a real person (fast fill or rate limit) | "We could not send this. Please try again in a minute, or write to {contact}." A honeypot hit gets a silent 200 | The fast fill gets an honest answer and writes nothing. `{contact}` is the org contact address | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
 | FX-35 | Right-to-left text (Arabic, Urdu) | The form and the labels mirror | Sets `dir="auto"` on inputs and `lang` on the page | Browser test | GAP (CRM-M10-UX-6) |
 | FX-36 | A very long answer | "Keep this under 2000 letters." A counter shows | 413 over 16 KiB. A field cap of 2000 letters | `test_public_door.py` | PLANNED (S1). The field cap is a GAP |
 | FX-37 | A date field in another time zone | Nothing | Stores the date as typed (`YYYY-MM-DD`). It never converts a time zone | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
 | FX-38 | Browser autofill fills the honeypot or the phone with a country code | Nothing | The honeypot name is not a common autofill name. A phone keeps `+91` and digits | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
-| FX-39 | A file upload field | Not offered in v1 | The door caps the body at 16 KiB, so no file goes through. A later design is needed | none | GAP. See Open decision 5 |
+| FX-39 | A file upload field | Not offered in v1 | The door caps the body at 16 KiB, so no file goes through. A later design is needed | none | Not in v1 (Decision 5) |
 
 **Embed and website**
 
@@ -975,30 +976,29 @@ These slices are proposals. Task 4933 holds the epic. The orchestrator makes the
 | CRM-M10-UX-7 | Delete a submission, DPDP erasure of a person, form audit history | HIGH (personal data, deletes) | FX-53 to FX-55 | Both |
 | CRM-M10-UX-8 | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway |
 
-##### Open UX decisions
+##### Decisions (metorite-78, 2026-12-02, task 4963)
 
-| # | Question | Recommendation | Reason |
+| # | Question | Decision |
+|---|---|---|
+| 1 | A closed or past-date form | The page shows "This form is closed". The submit route stays a flat 404 |
+| 2 | A spam rule fires | A honeypot hit gets a silent 200. A fast fill and a rate limit get an honest message with the org contact address |
+| 3 | Delete a live form | Blocked with 409 `form_live`. The owner closes the form first. The client confirm follows this |
+| 4 | Pause and Close | Two states. Pause is temporary ("This form is not taking answers right now"). Close is final and can have a date. S2 adds the `paused` status |
+| 5 | Files and plan limits in v1 | No file upload. The 16 KiB cap stays. A lead is never dropped for a credit or plan limit |
+
+##### Settled points: older text and the winner
+
+| # | Point | What wins | Who changes |
 |---|---|---|---|
-| 1 | A closed or past-date form: show "This form is closed" or a flat 404? | The page shows "This form is closed". The submit route stays a flat 404 | A visitor must never see a broken frame. The token is public, so the page leaks nothing new |
-| 2 | A spam rule fires: stay silent (200) or tell the visitor? | Stay silent for a honeypot hit. Tell the visitor for a fast fill and a rate limit, with an email address to write to | A bot learns nothing from a honeypot hit. A real person must have a way out |
-| 3 | Delete a live form: block it or allow it? | Block it. The owner must close it first, then delete | It matches the route rule 409 `form_live`. It stops a deleted form from breaking a live site |
-| 4 | Pause and Close: one state or two? | Two. Pause is "Paused", the owner sets it back at once. Close is final for the date | The row menu has both. The route needs a `paused` status in S2, so decide before S2 builds |
-| 5 | Files and plan limits in v1? | No file upload in v1. A form never drops a lead for a credit limit | The door caps at 16 KiB. A lead is worth more than a credit |
+| 1 | Query keys | The spec names `page_url` and `referrer` | `public/embed/form.js` |
+| 2 | Allowed sites | The spec's `allowed_origins` (https with the scheme). The UI takes a host and stores `https://<host>` | The client |
+| 3 | Script path | The spec's `/f/embed.js` | The client |
+| 4 | Preview | The server preview route from the one renderer. The client preview calls it | The client, so "matches the embed" becomes testable |
+| 5 | Domain | The forms host comes from the brand. A customer reads Aroh | S5 and this spec |
+| 6 | Failed write | FX-57: store the submission first, then write, and retry | The server |
+| 7 | Delete, pause, spam, closed | Decisions 1 to 4 above | Client and server |
 
-##### Open points: where this section and older text disagree
-
-I changed no decision. The owner or the spec owner decides each point.
-
-1. **Query keys.** CRM-M10 says the page takes `page_url` and `referrer`. `public/embed/form.js` sends `page` and `ref`. One side must change. The code is the fact today.
-2. **Allowed sites.** The spec names `allowed_origins` (https, with the scheme). The client uses `allowed_domains` (a host, no scheme). S2 must map one to the other.
-3. **Script path.** The spec says `/f/embed.js`. The client builds `/embed/form.js` from `FormsHost.script_path`.
-4. **Delete of a live form.** The spec gives 409 `form_live`. The client confirm says "the embed code stops working", so it deletes a live form. The route wins (Open decision 3).
-5. **Pause.** The client has a `pause` action. The spec has publish and close only. See Open decision 4.
-6. **Preview.** The spec has `GET /crm/forms/{id}/preview` from the one renderer. The client preview is local and inert, so "the same as the embed" is not tested.
-7. **Silent spam answer.** CRM-M10 says a honeypot hit and a fast fill get 200 and write nothing. The owner's ask is an honest message and a way out. See Open decision 2.
-8. **Closed form.** The spec gives a flat 404 for a closed token. The owner's ask is "This form is closed". See Open decision 1.
-9. **Domain names.** The spec's "Proposed names" fix `forms.metorite.com`. A customer must read the Aroh brand, so S5 must read the host from `brand.py` and `brand.ts`. No file may fix a domain.
-10. **Failed write.** The spec states that a submission makes a lead. It has no rule for a failed write. FX-57 adds one: store first, then write.
+Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4933. UX-2 and UX-3 go to the builder UI lane after the walkthrough. UX-4, UX-5, UX-7 and UX-8 are HIGH and keep the full review loop.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 
