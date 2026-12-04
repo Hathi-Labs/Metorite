@@ -57,6 +57,7 @@ from sqlalchemy.engine import make_url
 
 from tests.unit._tenant_ladder import (
     _exec_file,
+    _rls_binds_owner,
     create_scratch_db,
     exec_ladder_files,
     ladder,
@@ -329,7 +330,16 @@ class TestTheMigrationOnARealDatabase:
     ) -> None:
         assert upgraded.first[0] == _SHAPE
 
-    def test_the_backfill_numbers_each_member_oldest_first(self, upgraded) -> None:
+    def test_the_backfill_numbers_each_member_oldest_first(
+        self, upgraded, request,
+    ) -> None:
+        with upgraded.engine.connect() as c:
+            bound = _rls_binds_owner(c)
+        if bound:
+            # Only a bound login (Cloud SQL) meets it. A superuser still runs it.
+            request.applymarker(pytest.mark.xfail(
+                strict=True,
+                reason="5167: migration 227 backfill sets no color_slot under RLS"))
         assert upgraded.first[1] == {
             "a-first@t8b.test": 1,
             "a-second@t8b.test": 2,

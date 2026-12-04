@@ -314,6 +314,11 @@ def exec_ladder_files(conn, paths, *, init_schema: bool = False) -> None:
     connection and commits on its own (:func:`_apply_per_file` gives the
     reason: after 241 the setting reads ``''`` on one connection, and 282 then
     fails with 22P02). ``init_schema=True`` runs ``01_schema.sql`` first.
+
+    On that bound branch the files cannot see uncommitted work on *conn*, and
+    they wait on its locks until the lock timeout. So commit each earlier
+    write on *conn* (a seed, or ``owner_parity(conn, drop=True)``) in its own
+    transaction before the call.
     """
     from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool

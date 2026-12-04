@@ -113,6 +113,9 @@ def before():
             f"END IF; END $$;"))
         alter_role(c, f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
             f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
+        # PG16 gives the maker of a role ADMIN but no SET right. A login with no
+        # superuser needs SET for the ALTER TABLE ... OWNER TO below.
+        c.execute(text(f'GRANT "{_OWNER_ROLE}" TO CURRENT_USER WITH SET TRUE'))
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_OWNER_ROLE}'))
         # CREATE, so the owner can write the function of the migration.
         c.execute(text(f"GRANT USAGE, CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
@@ -120,7 +123,7 @@ def before():
                        f"IN SCHEMA public TO {_OWNER_ROLE}"))
         c.execute(text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public "
                        f"TO {_OWNER_ROLE}"))
-        c.execute(text(f"ALTER TABLE pm_tasks OWNER TO {_OWNER_ROLE}"))
+        c.execute(text(f'ALTER TABLE pm_tasks OWNER TO "{_OWNER_ROLE}"'))
 
     org_a, org_b = str(uuid.uuid4()), str(uuid.uuid4())
     with eng.begin() as c:
