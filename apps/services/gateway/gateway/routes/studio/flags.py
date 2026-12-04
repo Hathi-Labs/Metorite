@@ -82,6 +82,12 @@ and module files then approves with ``STUDIO_CODE_APPROVAL_ORGS`` too.
 :func:`code_screens_allowed` is its one reader. A flip in production is the
 gate ``enforcement-flip``.
 
+``STUDIO_MODULE_ACTIONS_ORGS`` (CE-4b) has the same grammar and the same
+default. It opens ``GET /studio/actions?modules=true``: one row for each
+module of an approved version that reaches the member. With the org off the
+list, that answer is empty. No row runs. :func:`module_actions_allowed` is its
+one reader. A flip in production is the gate ``enforcement-flip``.
+
 ``STUDIO_CORE_NAMES_ORGS`` (REL-R4a) has the same grammar and the same
 default. It opens the CRM names of a relation in the action door: a relation
 to ``crm.lead``, ``crm.contact``, ``crm.company`` or ``crm.deal`` gets the
@@ -326,6 +332,17 @@ def code_screens_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_code_screens_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def module_actions_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_MODULE_ACTIONS_ORGS`` holds the org, or holds ``*``
+    (CE-4b). Default OFF. The one reader of the setting. With it on, the
+    catalog lists the modules of approved versions on ``?modules=true``. The
+    org comes from the session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_module_actions_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

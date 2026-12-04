@@ -1896,6 +1896,16 @@ class FlagRegistry(BaseSettings):
     # section 14 B4a.
     studio_logic_orgs: str = ""
 
+    # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
+    # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
+    # row for each module of an approved version that reaches the member.
+    # `*` opens every org. Empty opens none, and the answer is empty. The
+    # default answer never holds such a row, and nothing runs one. Reader:
+    # `gateway.routes.studio.flags.module_actions_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4b.
+    studio_module_actions_orgs: str = ""
+
     # STU-C2c: STUDIO_NUM_F8_ORGS lists the org ids where a number filter of
     # the Studio object query adds a float8 test on `studio_record_hot.
     # v_num_f8`, so the app role can use its index (`numeric` comparisons are

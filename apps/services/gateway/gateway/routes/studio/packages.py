@@ -2154,6 +2154,7 @@ async def withdraw_run_as_consent(
 
 @router.get("/run-as/consent")
 async def list_run_as_consent(
+    package: str | None = Query(default=None, max_length=64),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The active org and group installs that name the session member in
@@ -2165,15 +2166,18 @@ async def list_run_as_consent(
     still the one who consents. Each item holds ``package_id``, ``scope``
     (``org`` or ``group:<slug>``), ``run_as``, ``set_by``, ``set_at``,
     ``consented`` and ``declined``. ``truncated`` is True only when more than
-    ``RUN_AS_NAMED_LIMIT`` installs name the member. The
+    ``RUN_AS_NAMED_LIMIT`` installs name the member. The optional ``package``
+    query keeps the installs of one app, before the cap (STU-B6c-3c). The
     Studio needs row (``routes/shell/needs.py``) calls this function. A
     read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    return await read_run_as_named(user)
+    # A direct call (the needs source, a test) leaves the default, which is a Query object.
+    return await read_run_as_named(user, package=package if isinstance(package, str) else None)
 
 
-async def read_run_as_named(user: UserContext, *, pending_only: bool = False) -> dict[str, Any]:
+async def read_run_as_named(user: UserContext, *, pending_only: bool = False,
+                            package: str | None = None) -> dict[str, Any]:
     """The body of :func:`list_run_as_consent`, with its three switches.
 
     The Studio needs source calls it with *pending_only* True, so a consented
@@ -2198,7 +2202,8 @@ async def read_run_as_named(user: UserContext, *, pending_only: bool = False) ->
         seen, _groups = await host_resolve.reaching_installs(db, viewer=member)
         # One row more than the cap, so `truncated` is True only when more exist.
         rows = await host_store.runs_named(db, member=member, seen=[i.id for i in seen],
-                                           limit=cap + 1, pending_only=pending_only)
+                                           limit=cap + 1, pending_only=pending_only,
+                                           app_id=package)
     return {"items": [{"package_id": r.app_id, "scope": r.scope, "run_as": r.run_as,
                        "set_by": r.set_by,
                        "set_at": None if r.set_at is None else r.set_at.isoformat(),

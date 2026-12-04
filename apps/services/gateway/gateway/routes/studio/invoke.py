@@ -436,6 +436,7 @@ from acb_common.studio_fields import (
     FieldSpec,
     RecordError,
     core_kind_of,
+    title_key_of,
 )
 from acb_common.studio_flags import connection_gate_on, live_preview_on
 from acb_common.studio_manifest import OBJECT_OP_CLASSES, RENDER_OP, UsesRef, parse_uses
@@ -2702,6 +2703,23 @@ WORKFLOW_NO_FEATURE = "no_feature"
 WORKFLOW_MISMATCH = "write_mismatch"
 #: The verb of each object write, as the parked question names it.
 WORKFLOW_VERBS = {"create": "add", "update": "change", "delete": "delete"}
+#: WFC-4a-2b-2. A workflow node never deletes a record. The park refuses it
+#: (:func:`plan_workflow_write`), and the write refuses it too, for a park
+#: that an older build approved. A workflow delete needs a row of its own.
+WORKFLOW_NO_DELETE = "workflow_delete_refused"
+#: WFC-4a-2b-2 fix round. The verb and the record id of a node disagree: a
+#: create with a record id, or an update with no UUID record id.
+WORKFLOW_VERB_MISMATCH = "write_verb_mismatch"
+
+
+class WorkflowPlanRefused(Exception):
+    """WFC-4a-2b-2 fix round. :func:`plan_workflow_write` refuses a node for
+    a reason that the run names: :data:`WORKFLOW_NO_DELETE` or
+    :data:`WORKFLOW_VERB_MISMATCH`. The park fails the run with no card."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def workflow_write_digest(*, package_id: str, action: str, uses: str, record_id: Any,
@@ -2730,16 +2748,80 @@ class WorkflowWritePlan:
     #: F10b-2a. The data that the digest binds: the node data with the
     #: declared ``set`` merged in. The parked question shows this data.
     data: Any = None
+    #: WFC-4a-2b-2. The title of the record of an update, as the member reads
+    #: it at the park. None for a create. It never enters :attr:`digest`.
+    title: str | None = None
+    #: WFC-4a-2b-2. True when the title key holds a secret word, so the card
+    #: shows ``(hidden)`` and the id.
+    title_hidden: bool = False
+    #: WFC-4a-2b-2. True when the member cannot read the record of the
+    #: update now: it is gone, it is of another org, or a rule hides it.
+    record_gone: bool = False
+
+
+def _verb_refusal(op: str, record_id: Any) -> str | None:
+    """WFC-4a-2b-2. None when the verb and the record id agree: a create
+    holds no record id, and an update holds a UUID one. A delete gives
+    :data:`WORKFLOW_NO_DELETE`, because the engine refuses a workflow delete.
+    Any other disagreement gives :data:`WORKFLOW_VERB_MISMATCH`."""
+    if op == "delete":
+        return WORKFLOW_NO_DELETE
+    if op == "create" and (record_id is None or record_id == ""):
+        return None
+    if op == "update" and isinstance(record_id, str) and _uuid_or_none(record_id) is not None:
+        return None
+    return WORKFLOW_VERB_MISMATCH
+
+
+async def _plan_title(db: Any, member: str, package: _App, object_name: str,
+                      record_id: str) -> tuple[str | None, bool, bool]:
+    """WFC-4a-2b-2. ``(title, hidden, gone)`` of the record *record_id* as
+    *member* reads it, on the caller's session.
+
+    ``objects_store.record_titles`` applies the view, the row rule and the
+    hide of the member, in a SAVEPOINT. Its None is a gone record or a title
+    field that the hide of the member covers (fix round). So a None asks
+    ``objects_store.get_record`` with the same viewer and row rule. A record
+    that it reads keeps the card, with the title hidden. A record that it
+    does not read (gone, of another org, or outside the row rule) is gone.
+    *hidden* is True too when the title key holds a secret word. A store
+    error raises, so the park fails and no card names a guess."""
+    from gateway.routes.workflows.park import secret_key
+
+    target = await objects_store.get_object_by_name(db, object_name, package_id=package.id)
+    if target is None:
+        return None, False, True
+    only = (package.field_keys(target.name)
+            if isinstance(package, _viewer.InstalledApp) else None)
+    fields = [f for f in target.fields if only is None or f.key in only]
+    key = title_key_of(fields)
+    viewer = _row_viewer(member)
+    titles = await objects_store.record_titles(
+        db, target.id, [record_id], package_id=package.id, viewer=viewer, only_keys=only)
+    title = titles.get(record_id)
+    if title is None:
+        rec = await objects_store.get_record(db, target.id, record_id, package_id=package.id,
+                                             viewer=viewer)
+        return None, rec is not None, rec is None
+    return title, key is not None and secret_key(key), False
 
 
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
                               data: Any, record_id: Any) -> WorkflowWritePlan | None:
     """The plan of a write of a workflow node, read at the park, or None.
+    Raises :class:`WorkflowPlanRefused` when the verb and the record id
+    disagree.
 
     It runs :func:`_check` as *member* on the caller's session, which binds
     the run's org. None when the package is not the member's, the action is
     not declared, or the action is no object write of
-    :data:`DELEGATED_EXECUTORS`. It writes nothing."""
+    :data:`DELEGATED_EXECUTORS`. It writes nothing.
+
+    WFC-4a-2b-2: a create with a record id, an update with no UUID record
+    id, and each delete raise :class:`WorkflowPlanRefused` with the reason of
+    :func:`_verb_refusal`. An update reads the title of its record as
+    *member* (:func:`_plan_title`). A record that the member cannot read sets
+    ``record_gone``, and the park then refuses."""
     pid = _uuid_or_none(str(package_id or ""))
     if pid is None or not _ACTION_ID.fullmatch(str(action or "")):
         return None
@@ -2750,17 +2832,25 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         return None
     if out.refusal is not None or ref is None or (ref.source, ref.op) not in DELEGATED_EXECUTORS:
         return None
+    verb_refusal = _verb_refusal(str(ref.op), record_id)
+    if verb_refusal is not None:
+        raise WorkflowPlanRefused(verb_refusal)
     # F10b-2a: the park merges the declared set as the write merges it, so the
     # two digests agree. A key in both refuses the park.
     data, clash = _merge_set(data, out.set_values)
     if clash:
         return None
+    title, hidden, gone = None, False, False
+    if ref.op == "update":
+        title, hidden, gone = await _plan_title(db, member, package, str(ref.object),
+                                                str(record_id))
     uses = str(out.uses)
     return WorkflowWritePlan(
         package_name=str(package.name), object=str(ref.object), op=str(ref.op), uses=uses,
         digest=workflow_write_digest(package_id=pid, action=str(action), uses=uses,
                                      record_id=record_id, data=data),
-        data=data)
+        data=data, title=title, title_hidden=hidden,
+        record_gone=gone)
 
 
 async def _holds_studio(member: str, org: str) -> bool:
@@ -2831,6 +2921,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
         return {"ok": False, "outcome": "not_found", "code": WORKFLOW_NO_PACKAGE}
     if not await _holds_studio(member, org):
         return {"ok": False, "outcome": "refused", "code": WORKFLOW_NO_FEATURE}
+    ref: UsesRef | None = None
     with _writer_slot(org, True) as admitted:
         if not admitted:
             return {"ok": False, "outcome": "failed", "code": STORE_BUSY}
@@ -2850,6 +2941,12 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                         package_id=pid, action=action, uses=str(out.uses),
                         record_id=record_id, data=data) != str(expected_digest or ""):
                     out.refusal = WORKFLOW_MISMATCH
+                # WFC-4a-2b-2: the engine never deletes, even for a park that
+                # an older build approved. After the digest, so a changed
+                # manifest still reads as write_mismatch.
+                if out.refusal is None and out.fail is None and ref is not None \
+                        and ref.op == "delete":
+                    out.refusal = WORKFLOW_NO_DELETE
                 if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
@@ -2864,7 +2961,14 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
             return {"ok": False, "outcome": "not_found", "code": WORKFLOW_NO_PACKAGE}
     # C3: after the commit of the write, so no event names a rolled back change.
     await _emit_record_event(out, org)
-    return _workflow_result(out)
+    result = _workflow_result(out)
+    if out.missing and ref is not None and ref.op == "update":
+        # WFC-4a-2b-2: the record went after the park. Nothing was written,
+        # and the run names the same code as a park that found it gone.
+        from gateway.routes.workflows.park import RECORD_GONE
+
+        result["code"] = RECORD_GONE
+    return result
 
 
 # ── A run with no viewer (B6a) ────────────────────────────────────────────
