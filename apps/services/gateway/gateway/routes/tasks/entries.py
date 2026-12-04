@@ -6,6 +6,7 @@ Spec: ``project-docs/specs/calendar_events_reminders.md`` §3.3, §3.4, §4.1,
     POST   /tasks/calendar/entries              → make one event, with my organizer row
     PATCH  /tasks/calendar/entries/{entry_id}   → change one of my events
     DELETE /tasks/calendar/entries/{entry_id}   → delete one of my events
+    GET    /tasks/calendar/invites/new          → the invites of strangers (CE-16d)
 
 **The read is not here.** ``GET /projects/my/calendar`` stays the one read of
 the Calendar (§3.4). It calls :func:`read_my_entries` inside its own tenant
@@ -57,6 +58,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
 from acb_common.pg_text import storable
 from fastapi import Depends, HTTPException, Response
+from gateway.calendar_sync.flags import invites_allowed
 from gateway.routes.tasks.core import _tenant_session, router
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -648,6 +650,29 @@ async def read_my_entries(
     return found
 
 
+#: Rule 8 of §8.4: the invites of strangers that still wait. The same two arms
+#: as each read, and only MY rows. A past or cancelled invite is not listed.
+_NEW_INVITES_SQL = (
+    _select_sql((
+        "e.kind = 'invite' AND e.invite_list = 'new' AND e.status <> 'cancelled' "
+        "AND (e.ends_at > now() OR e.starts_at > now() OR e.end_date > CURRENT_DATE)",
+    ))
+    + " WHERE e.owner_email = :me AND " + _NOT_SHADOWED_INVITE
+    + _ORDER_SQL + " LIMIT :limit"
+)
+NEW_INVITES_MAX = 50
+
+
+async def read_new_invites(db: Any, me: str) -> list[dict[str, Any]]:
+    """My "New invites" list, in the shape of the read, with ``sender``: the
+    address that mailed the invite. Every text field is a stranger's text."""
+    rows = (await db.execute(
+        text(_NEW_INVITES_SQL), {"me": me, "limit": NEW_INVITES_MAX},
+    )).fetchall()
+    return [{**_out(row, me), "sender": row.invite_sender or row.organizer_email}
+            for row in rows]
+
+
 def _utc_day(when: datetime, slack: int) -> date:
     """The UTC date of *when*, moved by *slack* days, inside the range of
     ``date``. A window at the edge of the calendar (year 1 or year 9999)
@@ -723,6 +748,20 @@ async def _require_my_series(db: Any, series_id: str, me: str, *, entry_id: str 
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────
+
+
+@router.get("/calendar/invites/new", dependencies=_ON)
+async def list_new_invites(
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The invites of strangers (CE-16d). Empty while ``CALENDAR_INVITES_ORGS``
+    does not name the org. A dispatched run reads no calendar entry (H-444)."""
+    me = _member(user)
+    if getattr(user, "run_agent", None) or not invites_allowed(
+            str(user.organization_id or "") or None):
+        return {"invites": []}
+    async with _tenant_session() as db:
+        return {"invites": await read_new_invites(db, me)}
 
 
 @router.post("/calendar/entries", status_code=201, dependencies=_ON)
