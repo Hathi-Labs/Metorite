@@ -1960,3 +1960,10 @@ DROP POLICY IF EXISTS studio_draft_revisions_tenant_isolation ON studio_draft_re
 CREATE POLICY studio_draft_revisions_tenant_isolation ON studio_draft_revisions
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE studio_org_account_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_org_account_approvals FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_org_account_approvals_tenant_isolation ON studio_org_account_approvals;
+CREATE POLICY studio_org_account_approvals_tenant_isolation ON studio_org_account_approvals
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

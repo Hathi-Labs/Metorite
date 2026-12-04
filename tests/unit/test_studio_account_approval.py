@@ -1,0 +1,262 @@
+"""WS-STU I9b-2 — the approval of the org ACCOUNT, with no database.
+
+Spec: ``project-docs/specs/ai_studio_rows/I9b-2.md``. The R8 twin is
+``tests/unit/test_studio_account_approval_r8.py``, which runs the SQL.
+
+a. One module runs SQL on ``studio_org_account_approvals``.
+b. Each read of the approvals names the bound org and ONE version.
+c. Four writers of ``integration_connections`` write a new ``consent_id``.
+   The token refresh and each status writer keep it.
+d. The one read of the connections reads the id and the consent id of a row,
+   and never the blob.
+e. The pure rule: an org need is met only by the org row whose id AND consent
+   id equal the pin. Each other case says ``org_approval``. A bool True holds
+   no pin. ``org_approval`` gives the pins only to an approved ORG install.
+f. The migration holds FORCE RLS, the two keys that start with
+   ``organization_id`` and cascade, and an expand-only ``consent_id``.
+g. The route refuses a member with no ``studio:publish`` before any
+   statement, and the store refuses each other value of the right.
+
+**R7.** Mutations, run on 2026-12-04:
+
+* H1. ``account_approvals._PINS_SQL``: drop the ``organization_id`` filter.
+  ``test_each_read_of_the_approvals_names_the_bound_org_and_one_version`` goes
+  red. The R8 twin stays green, because FORCE RLS still binds the read.
+* H2. ``resolve._pinned_rows``: drop the ``consent_id`` test.
+  ``test_the_pin_needs_the_id_and_the_consent_id`` goes red.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from gateway.connections import store as connections_store
+from gateway.connections.store import OrgAccount
+from gateway.package_host import resolve
+from gateway.studio import account_approvals, packages_store
+
+ROOT = Path(__file__).resolve().parents[2]
+TABLE = "studio_org_account_approvals"
+ROW = OrgAccount(id="row-1", consent_id="consent-1", scopes=frozenset({"read", "write"}))
+PIN = {"zoho": resolve.AccountPin("row-1", "consent-1")}
+ORG_NEED = {"connections": [{"name": "zoho", "as": "org", "scopes": ["read"]}]}
+
+
+def _migration() -> str:
+    found = [p for p in (ROOT / "infra" / "postgres").glob("*.sql")
+             if f"CREATE TABLE IF NOT EXISTS {TABLE}" in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    return found[0].read_text(encoding="utf-8")
+
+
+# ── a, b. The store ───────────────────────────────────────────────────────
+
+
+def test_one_module_runs_sql_on_the_table() -> None:
+    hits = sorted(p.relative_to(ROOT).as_posix()
+                  for base in ("apps", "packages") for p in (ROOT / base).rglob("*.py")
+                  if TABLE in p.read_text(encoding="utf-8"))
+    assert hits == ["apps/services/gateway/gateway/studio/account_approvals.py"], hits
+
+
+def test_each_read_of_the_approvals_names_the_bound_org_and_one_version() -> None:
+    bound = "organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+    assert bound in account_approvals._PINS_SQL
+    assert "AND version = :v" in account_approvals._PINS_SQL
+    assert "AND app_id = CAST(:app AS uuid)" in account_approvals._PINS_SQL
+    assert bound in account_approvals._PINS_MANY_SQL
+    assert "w.version = a.version" in account_approvals._PINS_MANY_SQL
+    assert bound in account_approvals._UPSERT_SQL
+    # The writer never names the org: the DEFAULT reads the bound tenant.
+    assert "organization_id," not in account_approvals._UPSERT_SQL.split("VALUES")[0]
+
+
+def test_a_bad_app_id_reads_nothing() -> None:
+    class Db:
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            raise AssertionError("no statement")
+
+    assert asyncio.run(account_approvals.pins_of(Db(), app_id="not-a-uuid", version=1)) == {}
+    assert asyncio.run(account_approvals.pins_of_many(Db(), [("x", 1)])) == {}
+
+
+# ── c, d. The consent id of a connection ──────────────────────────────────
+
+
+_REGENERATE = "consent_id = gen_random_uuid()"
+
+
+def test_four_writers_write_a_new_consent_id_and_a_refresh_keeps_it() -> None:
+    writers = ("_UPSERT_SQL", "_UPSERT_NO_SECRET_SQL", "_HEADERS_REPLACE", "_ATTACH_OAUTH_SQL")
+    for name in writers:
+        assert _REGENERATE in getattr(connections_store, name), name
+    keeps = ("_UPDATE_TOKENS_SQL", "_SET_STATUS_SQL", "_NEEDS_RECONNECT_SQL", "_NEEDS_RESET_SQL",
+             "_UPDATE_OAUTH_PUBLIC_SQL", "_MERGE_META_SQL", "_MERGE_META_BY_KEY_SQL",
+             "_DISCONNECT_SQL", "_DISCONNECT_OTHER_SQL", "_FORGET_ACCOUNT_SQL")
+    for name in keeps:
+        assert "consent_id" not in getattr(connections_store, name), name
+    tree = ast.parse(Path(connections_store.__file__).read_text(encoding="utf-8"))
+    named = sorted(t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                   for t in n.targets if isinstance(t, ast.Name)
+                   and _REGENERATE in ast.unparse(n.value))
+    assert named == sorted(writers), named
+
+
+def test_the_met_read_reads_the_id_and_the_consent_id_and_no_blob() -> None:
+    sql = connections_store._MET_SQL
+    assert "CAST(id AS text)" in sql and "CAST(consent_id AS text)" in sql
+    assert "credentials" not in sql
+    account = connections_store._ORG_ACCOUNT_SQL
+    assert "credentials" not in account and "FOR KEY SHARE" in account
+    assert "scope_kind = 'org'" in account and "status = 'connected'" in account
+    assert "organization_id = CAST(:org AS uuid)" in account
+
+
+# ── e. The pure rule ──────────────────────────────────────────────────────
+
+
+def _reason(met: resolve.Met, approval: Any) -> Any:
+    found = resolve.first_unmet_need(ORG_NEED, met, approval)
+    return None if found is None else found[2]
+
+
+def test_the_pin_needs_the_id_and_the_consent_id() -> None:
+    met = resolve.Met(org={"zoho": (ROW,)})
+    assert _reason(met, PIN) is None
+    assert _reason(met, {"zoho": resolve.AccountPin("row-2", "consent-1")}) == "org_approval"
+    assert _reason(met, {"zoho": resolve.AccountPin("row-1", "consent-2")}) == "org_approval"
+    assert _reason(met, {"github": resolve.AccountPin("row-1", "consent-1")}) == "org_approval"
+    no_consent = OrgAccount(id="row-1", consent_id=None, scopes=frozenset({"read"}))
+    assert _reason(resolve.Met(org={"zoho": (no_consent,)}),
+                   {"zoho": resolve.AccountPin("row-1", "None")}) == "org_approval"
+
+
+def test_a_bool_or_an_empty_approval_holds_no_pin() -> None:
+    met = resolve.Met(org={"zoho": (ROW,)})
+    for approval in (True, False, {}, None):
+        assert _reason(met, approval) == "org_approval", approval
+
+
+def test_a_second_org_row_never_meets_the_pin_of_the_first() -> None:
+    other = OrgAccount(id="row-2", consent_id="consent-2", scopes=frozenset({"read"}))
+    assert _reason(resolve.Met(org={"zoho": (other,)}), PIN) == "org_approval"
+    assert _reason(resolve.Met(org={"zoho": (other, ROW)}), PIN) is None
+
+
+def test_the_pinned_row_holds_the_scopes() -> None:
+    fewer = OrgAccount(id="row-1", consent_id="consent-1", scopes=frozenset({"write"}))
+    assert _reason(resolve.Met(org={"zoho": (fewer,)}), PIN) == "reconnect"
+    # A second row with the scopes does not help: only the approved row counts.
+    wide = OrgAccount(id="row-2", consent_id="consent-2", scopes=frozenset({"read"}))
+    assert _reason(resolve.Met(org={"zoho": (fewer, wide)}), PIN) == "reconnect"
+
+
+def test_a_member_need_reads_no_pin() -> None:
+    need = {"connections": [{"name": "zoho", "as": "member"}]}
+    met = resolve.Met(member=frozenset({"zoho"}))
+    assert resolve.first_unmet_need(need, met, False) is None
+    assert resolve.first_unmet_need(need, resolve.Met(org={"zoho": (ROW,)}), PIN) == (
+        "zoho", "member", "missing")
+
+
+@pytest.mark.parametrize(("kind", "review", "want"), [
+    ("org", "approved", PIN), ("org", "pending", False), ("org", "auto", False),
+    ("org", None, False), ("group", "approved", False), ("private", "approved", False)])
+def test_org_approval_gives_the_pins_only_to_an_approved_org_install(
+        kind: str, review: Any, want: Any) -> None:
+    assert resolve.org_approval(kind, review, PIN) == want
+    assert resolve.org_approval("org", "approved", None) == {}
+
+
+def test_the_resolve_reads_the_pins_of_the_install() -> None:
+    row = resolve.InstallRow(id="i", app_id="a", scope_kind="org", scope_subject="org",
+                             created_at=datetime(2026, 12, 1, tzinfo=UTC), manifest={
+                                 "id": "m", "connections": ["zoho"]},
+                             version=1, review_status="approved")
+    claims = [resolve.ClaimRow(install_id="i", point="jobs", key="k", payload={})]
+    met = resolve.Met(org={"zoho": (ROW,)})
+
+    def setup(pins: Any) -> bool:
+        out = resolve.resolve({}, [row], claims, lambda _f: True, met, "ben@x.test", pins)
+        return bool(out["jobs"][0]["needs_setup"])
+
+    assert setup({"i": PIN}) is False
+    assert setup({"other": PIN}) is True
+    assert setup(None) is True
+
+
+# ── f. The migration ──────────────────────────────────────────────────────
+
+
+def test_the_migration_holds_the_keys_the_rls_and_an_expand_only_column() -> None:
+    sql = _migration()
+    flat = re.sub(r"\s+", " ", sql)
+    assert "SET LOCAL lock_timeout" in sql
+    assert "ADD COLUMN IF NOT EXISTS consent_id UUID;" in flat
+    assert "ALTER COLUMN consent_id SET DEFAULT gen_random_uuid()" in flat
+    assert flat.index("ADD COLUMN IF NOT EXISTS consent_id UUID;") < flat.index(
+        "SET DEFAULT gen_random_uuid()") < flat.index("UPDATE integration_connections")
+    assert ("FOREIGN KEY (organization_id, app_id, version) REFERENCES app_versions "
+            "(organization_id, app_id, version) ON DELETE CASCADE") in flat
+    assert ("FOREIGN KEY (organization_id, connection_id) REFERENCES integration_connections "
+            "(organization_id, id) ON DELETE CASCADE") in flat
+    assert "PRIMARY KEY (organization_id, app_id, version, provider)" in flat
+    assert "ON app_versions (organization_id, app_id, version)" in flat
+    assert f"ALTER TABLE {TABLE} FORCE ROW LEVEL SECURITY" in flat
+    assert "NULLIF(current_setting('app.tenant_id', true), '')::uuid" in flat
+    assert "REFERENCES organization (id) ON DELETE CASCADE DEFAULT" in flat
+
+
+def test_the_generated_phases_carry_the_table() -> None:
+    gen = ROOT / "infra" / "postgres" / "generated"
+    assert f"ALTER TABLE {TABLE}\n    ADD COLUMN IF NOT EXISTS organization_id" in (
+        gen / "01_add_columns.sql").read_text(encoding="utf-8")
+    assert f"ALTER TABLE {TABLE} FORCE  ROW LEVEL SECURITY" in (
+        gen / "04_policies.sql").read_text(encoding="utf-8")
+
+
+# ── g. The right ──────────────────────────────────────────────────────────
+
+
+class _NoDb:
+    async def execute(self, *_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no statement before the right")
+
+
+@pytest.mark.parametrize("can", [False, None, 1, "yes"])
+def test_the_store_refuses_each_value_of_the_right_but_true(can: Any) -> None:
+    with pytest.raises(packages_store.ApprovalRefused):
+        asyncio.run(account_approvals.approve_account(
+            _NoDb(), "ada@x.test", "11111111-2222-3333-4444-555555555555", 1,
+            org="11111111-2222-3333-4444-555555555555", provider="zoho",
+            connection_id="11111111-2222-3333-4444-555555555555", can_publish=can))
+
+
+@pytest.mark.parametrize(("provider", "connection_id"), [
+    ("", "11111111-2222-3333-4444-555555555555"), (3, "11111111-2222-3333-4444-555555555555"),
+    ("x" * 61, "11111111-2222-3333-4444-555555555555"), (" zoho", "11111111-2222-3333-4444-555555555555"),
+    ("zoho", "not-a-uuid"), ("zoho", None), ("zoho", 7)])
+def test_a_bad_body_is_refused_before_any_statement(provider: Any, connection_id: Any) -> None:
+    with pytest.raises(packages_store.PackageStoreError):
+        asyncio.run(account_approvals.approve_account(
+            _NoDb(), "ada@x.test", "11111111-2222-3333-4444-555555555555", 1,
+            org="11111111-2222-3333-4444-555555555555", provider=provider,
+            connection_id=connection_id, can_publish=True))
+
+
+def test_the_route_passes_the_share_verb_to_the_store() -> None:
+    from gateway.routes.studio import packages
+
+    src = ast.parse(Path(packages.__file__).read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(src) if isinstance(n, ast.AsyncFunctionDef)
+              and n.name == "approve_account_approval")
+    body = ast.unparse(fn)
+    assert "user.has_permission(SHARE_RIGHT)" in body
+    assert "can_publish=can" in body and "account_approvals.approve_account(" in body
+    assert "_review_errors()" in body and "_store_errors()" in body

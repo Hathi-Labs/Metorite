@@ -29,6 +29,16 @@ the column.
   :func:`update_oauth_public` and :func:`set_status`. The hook reads the status
   and the scope from that row, never from the call. Fence:
   ``tests/unit/test_studio_connection_ask.py``.
+* **A connect writes a new consent id (WS-STU I9b-2).** ``consent_id`` gets a
+  new value from the column default on an insert, and from
+  ``gen_random_uuid()`` in the update of four writers: :data:`_UPSERT_SQL`,
+  :data:`_UPSERT_NO_SECRET_SQL`, :data:`_HEADERS_REPLACE` (the update of
+  :data:`_UPSERT_HEADERS_SQL`) and :data:`_ATTACH_OAUTH_SQL`. A token refresh
+  (:data:`_UPDATE_TOKENS_SQL`) and each status writer keep it. An approval of
+  an org account pins the id and the consent id of the row
+  (``gateway/studio/account_approvals.py``), so a connect of another account,
+  or of the same account again, asks the admin again. Fences:
+  ``tests/unit/test_studio_account_approval.py`` and its R8 twin.
 """
 
 from __future__ import annotations
@@ -162,7 +172,7 @@ _UPSERT_SQL = (
     "provider_meta = EXCLUDED.provider_meta, "
     "credentials_encrypted = EXCLUDED.credentials_encrypted, "
     "scopes = EXCLUDED.scopes, connected_by = EXCLUDED.connected_by, "
-    "last_error = NULL, updated_at = now() "
+    "last_error = NULL, consent_id = gen_random_uuid(), updated_at = now() "
     f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
@@ -181,7 +191,7 @@ _UPSERT_NO_SECRET_SQL = (
     "(COALESCE(member_email, ''))) DO UPDATE SET status = 'connected', "
     "provider_meta = EXCLUDED.provider_meta, credentials_encrypted = NULL, "
     "scopes = EXCLUDED.scopes, connected_by = EXCLUDED.connected_by, "
-    "last_error = NULL, updated_at = now() "
+    "last_error = NULL, consent_id = gen_random_uuid(), updated_at = now() "
     f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
@@ -350,7 +360,7 @@ _ATTACH_OAUTH_SQL = (
     "provider_meta = provider_meta || CAST(:provider_meta AS jsonb), "
     "scopes = :scopes, connected_by = :connected_by, last_error = NULL, "
     "status = CASE WHEN status = 'disconnected' THEN 'disconnected' "
-    "ELSE 'connected' END, updated_at = now() "
+    "ELSE 'connected' END, consent_id = gen_random_uuid(), updated_at = now() "
     "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
     f"RETURNING {_PUBLIC_COLUMNS}"
 )
@@ -385,7 +395,8 @@ _HEADERS_REPLACE = (
     "UPDATE SET status = EXCLUDED.status, "
     "provider_meta = EXCLUDED.provider_meta, "
     "credentials_encrypted = EXCLUDED.credentials_encrypted, "
-    "connected_by = EXCLUDED.connected_by, last_error = NULL, updated_at = now()"
+    "connected_by = EXCLUDED.connected_by, last_error = NULL, "
+    "consent_id = gen_random_uuid(), updated_at = now()"
 )
 
 _DELETE_SQL = (
@@ -395,12 +406,25 @@ _DELETE_SQL = (
 #: The providers that one member may use now (WS-STU I1a, split by I9a): each
 #: ``connected`` org row, and each ``connected`` member row of that member.
 #: The row of another member never counts. It reads the provider, the kind and
-#: the granted ``scopes`` of the row only (WS-STU I9b-1), never the blob.
+#: the granted ``scopes`` of the row (WS-STU I9b-1), and the ``id`` and the
+#: ``consent_id`` of the row (WS-STU I9b-2), never the blob.
 _MET_SQL = (
-    "SELECT DISTINCT provider, scope_kind, scopes FROM integration_connections "
+    "SELECT provider, scope_kind, scopes, CAST(id AS text), CAST(consent_id AS text) "
+    "FROM integration_connections "
     f"WHERE organization_id = CAST(:org AS uuid) AND status = '{STATUS_CONNECTED}' "
     f"AND (scope_kind = '{SCOPE_ORG}' OR (scope_kind = '{SCOPE_MEMBER}' "
     "AND member_email = :member))"
+)
+
+#: WS-STU I9b-2. One ``connected`` ORG row of one provider, by its id, for the
+#: approval of its account. It reads the id, the ``consent_id`` and the
+#: ``scopes`` of the row, never the blob. ``FOR KEY SHARE`` holds the row, so a
+#: delete waits until the approval commits.
+_ORG_ACCOUNT_SQL = (
+    "SELECT CAST(id AS text), CAST(consent_id AS text), scopes FROM integration_connections "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid) "
+    f"AND provider = :provider AND scope_kind = '{SCOPE_ORG}' "
+    f"AND status = '{STATUS_CONNECTED}' FOR KEY SHARE"
 )
 
 #: The table that holds the connection of an owning app OUTSIDE this
@@ -675,23 +699,45 @@ def _by_provider(found: list[tuple[str, frozenset[str]]]) -> dict[str, tuple[fro
     return {p: tuple(v) for p, v in out.items()}
 
 
+@dataclass(frozen=True)
+class OrgAccount:
+    """One ``connected`` org row as the account rule reads it (WS-STU I9b-2):
+    its id, its ``consent_id`` and its granted scopes. It holds no blob."""
+
+    id: str
+    consent_id: str | None
+    scopes: frozenset[str]
+
+
+def _org_rows(found: list[tuple[str, OrgAccount]]) -> dict[str, tuple[OrgAccount, ...]]:
+    """Each provider with EACH of its org rows, never merged."""
+    out: dict[str, list[OrgAccount]] = {}
+    for provider, row in found:
+        out.setdefault(provider, []).append(row)
+    return {p: tuple(v) for p, v in out.items()}
+
+
 async def met_providers(
     db: Any, org: str, member: str,
-) -> tuple[dict[str, tuple[frozenset[str], ...]], dict[str, tuple[frozenset[str], ...]]]:
+) -> tuple[dict[str, tuple[OrgAccount, ...]], dict[str, tuple[frozenset[str], ...]]]:
     """The providers that *member* may use now in *org*, as
-    ``(org_met, member_met)`` (WS-STU I1a, split by I9a, scopes by I9b-1).
+    ``(org_met, member_met)`` (WS-STU I1a, split by I9a, scopes by I9b-1, the
+    account by I9b-2).
 
-    Each map holds a provider as key, and as value the granted scope set of
-    EACH ``connected`` row of it (a tuple of frozensets, one for each row).
-    The rows are never merged: a need with scopes is met only when one row
-    holds all of them, so no union appears that no single account has.
-    ``org_met`` holds the org rows. ``member_met`` holds the member rows of
-    *member* itself. The member row of another member never counts, and
-    ``needs_reconnect``, ``needs_reset`` and ``disconnected`` never count. The
-    two maps stay apart, because a need that asks for the member's own account
-    is never met by an org row, and an org need is never met by a member row.
-    It reads the ``provider``, ``scope_kind`` and ``scopes`` columns only,
-    never the blob.
+    ``member_met`` holds a provider as key, and as value the granted scope set
+    of EACH ``connected`` member row of *member* itself (a tuple of frozensets,
+    one for each row). ``org_met`` holds a provider as key, and as value an
+    :class:`OrgAccount` for EACH ``connected`` org row: its id, its
+    ``consent_id`` and its scopes. An org need is met only by the row that an
+    admin approved (``package_host/resolve.need_reason``), so the rule needs
+    the id. The rows are never merged: a need with scopes is met only when one
+    row holds all of them, so no union appears that no single account has. The
+    member row of another member never counts, and ``needs_reconnect``,
+    ``needs_reset`` and ``disconnected`` never count. The two maps stay apart,
+    because a need that asks for the member's own account is never met by an
+    org row, and an org need is never met by a member row. It reads the
+    ``provider``, ``scope_kind``, ``scopes``, ``id`` and ``consent_id``
+    columns only, never the blob.
 
     The registry holds ``mcp:<server>``, ``zoho``, ``github``,
     ``google_calendar``, ``outlook_calendar`` and ``google_drive``. A mailbox
@@ -703,11 +749,31 @@ async def met_providers(
     who = (member or "").strip().lower()
     params = {"org": str(uuid.UUID(str(org))), "member": who}
     rows = (await db.execute(text(_MET_SQL), params)).all()
+    org_rows = [(str(r[0]), OrgAccount(id=str(r[3]), consent_id=None if r[4] is None else str(r[4]),
+                                       scopes=_granted(r[2])))
+                for r in rows if r[1] == SCOPE_ORG]
     # An empty member never matches a member row: the CHECK allows
     # ``member_email = ''``, so the SQL alone would let it match.
-    return (_by_provider([(str(r[0]), _granted(r[2])) for r in rows if r[1] == SCOPE_ORG]),
+    return (_org_rows(org_rows),
             _by_provider([(str(r[0]), _granted(r[2])) for r in rows
                           if r[1] == SCOPE_MEMBER and who]))
+
+
+async def org_account(db: Any, org: str, connection_id: str, provider: str) -> OrgAccount | None:
+    """The ``connected`` org row *connection_id* of *provider* in *org*, or
+    None (WS-STU I9b-2). The approval of an org account reads it, in the
+    transaction of the approval, and holds the row with ``FOR KEY SHARE``. A
+    malformed id is None. It reads no blob."""
+    try:
+        params = {"org": str(uuid.UUID(str(org))), "id": str(uuid.UUID(str(connection_id))),
+                  "provider": provider}
+    except ValueError:
+        return None
+    row = (await db.execute(text(_ORG_ACCOUNT_SQL), params)).first()
+    if row is None:
+        return None
+    return OrgAccount(id=str(row[0]), consent_id=None if row[1] is None else str(row[1]),
+                      scopes=_granted(row[2]))
 
 
 async def get_by_id(db: Any, org: str, connection_id: str) -> Connection | None:
