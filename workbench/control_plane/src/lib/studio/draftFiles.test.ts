@@ -12,9 +12,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import {
-  FILES_BIG, FILES_CHANGED, FILE_EXISTS, FILE_MISSING, addFile, deleteFile, filesBranchShown, filesBytes, limitRefusal,
+  FILES_BIG, FILES_CHANGED, FILE_EXISTS, FILE_MISSING, MODULE_READ_ONLY_LINE, addFile, moduleEntries, deleteFile, filesBranchShown, filesBytes, limitRefusal,
   loadFiles, readOnlyLine, renameFile, safeSentence, saveFiles, setText, sortedPaths, type LoadedFiles,
 } from "./draftFiles";
+import { MODULE_PATH_TEXT } from "./filePaths";
 
 const PKG = "11111111-2222-3333-4444-555555555555";
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -176,5 +177,32 @@ describe("safeSentence", () => {
     expect(safeSentence("A path is relative.", { "a.ts": "hello world" })).toBe("A path is relative.");
     expect(safeSentence("It has hello world in it", { "a.ts": "hello world" })).not.toContain("hello world");
     expect(safeSentence(null, {})).toContain("Studio refused");
+  });
+});
+
+describe("a module is read only (CE-3a)", () => {
+  const MOD = { "modules/count/main.py": "print(1)\n", "modules/count/tool.json": "{}" };
+  const files = { "a.ts": "A", ...MOD };
+  it("refuses an edit, a delete, a rename and an add of a module file", () => {
+    expect(setText(files, "modules/count/main.py", "x")).toEqual({ ok: false, message: MODULE_READ_ONLY_LINE });
+    expect(deleteFile(files, "modules/count/main.py")).toEqual({ ok: false, message: MODULE_READ_ONLY_LINE });
+    expect(renameFile(files, "modules/count/main.py", "lib/main.ts")).toEqual({ ok: false, message: MODULE_READ_ONLY_LINE });
+    expect(renameFile(files, "a.ts", "modules/count/smoke.json")).toEqual({ ok: false, message: MODULE_READ_ONLY_LINE });
+    expect(addFile(files, "modules/other/main.py")).toEqual({ ok: false, message: MODULE_READ_ONLY_LINE });
+  });
+  it("refuses a TS file under modules/ with the module sentence", () => {
+    expect(addFile(files, "modules/count/helper.ts")).toEqual({ ok: false, message: MODULE_PATH_TEXT });
+  });
+  it("keeps an edit of a TS file beside a module", () => {
+    expect(setText(files, "a.ts", "AA")).toEqual({ ok: true, files: { ...files, "a.ts": "AA" } });
+    expect(moduleEntries(files)).toEqual(MOD);
+  });
+  it("a 409 module_read_only is its own result with the server sentence, not stale", async () => {
+    const said = "A save must keep each file under modules/<name>/ as it is. Nothing was saved.";
+    const fetchImpl = vi.fn(async () => json(409, { detail: { code: "module_read_only", message: said } }));
+    const r = await saveFiles(PKG, { "a.ts": "AA" }, "h1", fetchImpl as unknown as typeof fetch);
+    expect(r).toEqual({ kind: "module_read_only", message: said });
+    const stale = vi.fn(async () => json(409, { detail: { code: "draft_changed", message: "x" } }));
+    expect(await saveFiles(PKG, { "a.ts": "AA" }, "h1", stale as unknown as typeof fetch)).toEqual({ kind: "stale", message: FILES_CHANGED });
   });
 });

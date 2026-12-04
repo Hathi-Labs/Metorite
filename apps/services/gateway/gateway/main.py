@@ -1255,6 +1255,16 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # published workflows with an enabled webhook trigger. See
     # routes/workflows/hooks.py.
     "/workflows/hooks/{hook_token}",
+
+    # STU-O1 (task 1506, CRM-FORMS S1) — the one public door. The door token
+    # IS the credential: gateway.public_door looks up its SHA-256 through the
+    # SECURITY DEFINER `public_door_for_token` (migration 607), then binds
+    # the org of the row with tenant_session. Every failure is the same flat
+    # 404, and an org off PUBLIC_DOOR_ORGS gets it too. A 16 KiB body cap,
+    # the Origin check and the shared limiter run before any handler. It
+    # reads no cookie and sets none. routes/public_door.py.
+    "/f/{token}",
+    "/f/{token}/submit",
 })
 
 def docs_enabled(env: str) -> bool:
@@ -2011,7 +2021,10 @@ if _HAS_MAF:
                     get_detached_task,
                     run_detached,
                 )
-                from orchestrator.stream_relay import SupersedeRefused
+                from orchestrator.stream_relay import (
+                    RunOrgMissing,
+                    SupersedeRefused,
+                )
                 try:
                     # `actor` is not decoration: run_detached's reset DELETES the
                     # thread's event log, and without a recorded owner this
@@ -2031,6 +2044,20 @@ if _HAS_MAF:
                         organization_id=_organization_id,
                     ):
                         yield f"data: {_json.dumps(evt)}\n\n"
+                except RunOrgMissing:
+                    # Task 4348 slice 2b-1: the session has no org. The start
+                    # refused before any state changed, and the generator
+                    # never ran. A refusal, never the direct stream below.
+                    _log.warning("copilot_chat.run_org_missing")
+                    yield "data: " + _json.dumps({
+                        "type": "RUN_ERROR",
+                        "code": "run_org_missing",
+                        "message": (
+                            "This session has no organization, so the "
+                            "assistant cannot run here."
+                        ),
+                    }) + "\n\n"
+                    return
                 except SupersedeRefused:
                     _log.warning("copilot_chat.supersede_refused")
                     yield "data: " + _json.dumps({
@@ -2188,6 +2215,16 @@ try:
     from gateway.routes.releases import router as _releases_router
 
     app.include_router(_releases_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # STU-O1 (task 1506) — GET /f/{token} and POST /f/{token}/submit, in
+    # PUBLIC_ROUTES above. The door token authenticates each request, and
+    # PUBLIC_DOOR_ORGS keeps the door dark: an org off the list gets 404.
+    from gateway.routes.public_door import router as _public_door_router
+
+    app.include_router(_public_door_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -3043,7 +3080,7 @@ class EmbeddingRequest(BaseModel):
         return value
 
 
-def _embedding_attribution(user: UserContext) -> dict[str, Any]:
+def _embedding_attribution(user: UserContext, build_id: str | None = None) -> dict[str, Any]:
     """Who the call is for: the SESSION's member, and whether it proved it.
 
     🔴 **The member is ``user.email``, never a body field or a header** (R11).
@@ -3061,18 +3098,24 @@ def _embedding_attribution(user: UserContext) -> dict[str, Any]:
     proven = bool(member) and found.get("member") == member and bool(
         found.get("member_proven")
     )
-    return {
+    out: dict[str, Any] = {
         "member": member,
         "member_proven": proven,
         "agent": found.get("agent"),
         "module_slug": found.get("module_slug"),
         "run_id": found.get("run_id"),
     }
+    # STU-J3b-2b: ``X-CC-Build`` EXACTLY as sent (as v1_compat `_build_id`
+    # does). The Console parses it. Added only with a value.
+    if build_id:
+        out["build_id"] = build_id
+    return out
 
 
 @app.post("/v1/embeddings", tags=["openai"], response_model=None)
 async def embeddings(
     req: EmbeddingRequest,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> Any:
     """OpenAI-compatible embeddings, served by OUR Router (task 3553, 2449 S2).
@@ -3098,7 +3141,10 @@ async def embeddings(
     texts = [req.input] if isinstance(req.input, str) else list(req.input)
     started = time.monotonic()
     try:
-        status, body = await relay(texts, **_embedding_attribution(user))
+        status, body = await relay(
+            texts,
+            **_embedding_attribution(user, request.headers.get("x-cc-build")),
+        )
     except EmbedUnavailable as exc:
         _log.error(
             "gateway.embeddings_router_unavailable",

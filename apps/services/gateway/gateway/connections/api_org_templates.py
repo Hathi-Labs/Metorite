@@ -133,6 +133,12 @@ _IDS_SQL = (
     "SELECT template_id FROM api_org_templates "
     "WHERE organization_id = CAST(:org AS uuid) ORDER BY template_id"
 )
+_READ_MANY_SQL = (
+    "SELECT template_id, version, body, ops_hash, body_hash, host "
+    "FROM api_org_templates "
+    "WHERE organization_id = CAST(:org AS uuid) "
+    "AND template_id = ANY(CAST(:ids AS text[]))"
+)
 _ROOM_SQL = (
     "SELECT count(*) AS held, "
     "coalesce(bool_or(template_id = :id), false) AS mine "
@@ -362,6 +368,35 @@ async def load(db: Any, org: str, name: object) -> Template | None:
     return from_stored(stored) if stored is not None else None
 
 
+async def _read_many(db: Any, org: str, ids: list[str]) -> dict[str, Stored]:
+    """The rows of *ids* in the caller's tenant session, in ONE query, by id."""
+    rows = (await db.execute(text(_READ_MANY_SQL), {"org": str(org), "ids": ids})).fetchall()
+    return {str(r.template_id): Stored(
+        template_id=r.template_id, version=int(r.version), body=r.body,
+        ops_hash=str(r.ops_hash), body_hash=str(r.body_hash), host=str(r.host)) for r in rows}
+
+
+async def load_many(db: Any, org: str, names: list[str]) -> dict[str, Template | None]:
+    """:func:`load` for each of *names*, with ONE read for all the org ids
+    (S3c). The answer holds each name, with the same ``None`` as :func:`load`:
+    a bad name, a flag that does not hold *org*, an unknown id, a row that
+    fails a rule or a hash. No read runs when no org id is left."""
+    out: dict[str, Template | None] = {}
+    wanted: list[str] = []
+    for name in names:
+        if not isinstance(name, str) or not _ID.fullmatch(name):
+            out[str(name)] = None
+        elif name in api_templates.TEMPLATES:
+            out[name] = api_templates.template(name)
+        else:
+            out[name] = None
+            wanted.append(name)
+    if wanted and api_discovery_allowed(org):
+        for tid, stored in (await _read_many(db, org, sorted(set(wanted)))).items():
+            out[tid] = from_stored(stored)
+    return out
+
+
 async def holds(db: Any, org: str, template_id: str) -> bool:
     """True when *org* holds a template row of *template_id*, in the
     caller's tenant session. The draft route (S4a) sets
@@ -575,6 +610,7 @@ __all__ = [
     "has_room",
     "holds",
     "load",
+    "load_many",
     "org_ids",
     "org_lock_key",
     "plain_https_url",

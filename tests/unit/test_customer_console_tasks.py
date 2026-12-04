@@ -90,11 +90,14 @@ def conn():
 
 class TestTheTaskAllowlist:
     def test_the_nine_tasks_are_seeded(self, conn):
+        # The name stays, because `customer_console.md` cites it. The ladder
+        # seeds ten tasks now.
         # video and music joined in 015 (D67's slate), priced in seconds.
         # decide joined in 033 (D75, CP-13a), priced in tokens.
+        # sandbox joined in 039 (SBX-7a), priced in seconds of a lease.
         slugs = {r[0] for r in conn.execute(text("SELECT slug FROM task_catalog"))}
         assert slugs == {"chat", "embed", "vision", "transcribe", "speak",
-                         "image", "video", "music", "decide"}
+                         "image", "video", "music", "decide", "sandbox"}
 
     def test_each_task_records_the_unit_it_is_priced_in(self, conn):
         """An operator must not be able to price `transcribe` per 1k tokens."""
