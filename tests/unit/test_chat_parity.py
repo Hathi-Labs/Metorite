@@ -575,6 +575,35 @@ def test_par13a_the_push_rows_are_exempt_as_device(monkeypatch: pytest.MonkeyPat
     ]
 
 
+#: PAR-13c (task 5006, owner answer 5072291e on task 4920): the seven rows whose
+#: bytes come from the member's device, and the app of each.
+UPLOAD_ROWS = {
+    "POST /api/people/{}/avatar": "people",
+    "DELETE /api/people/{}/avatar": "people",
+    "POST /api/people/{}/resume": "people",
+    "POST /api/tasks/people/{}/resume": "people",
+    "POST /api/email/signature/images": "email",
+    "POST /api/agent/artifacts/upload": "chat",
+    "POST /api/agent/workspace/{}/upload": "chat",
+}
+
+
+def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: drop ``file-upload`` from EXEMPT_KINDS -> the seven rows fail by name."""
+    assert "file-upload" in cp.EXEMPT_KINDS
+    for key, app in UPLOAD_ROWS.items():
+        assert cp.EXEMPT[key][0] == "file-upload" and key not in cp.DEBT, key
+        assert key not in cp.COVERED, key
+        assert cp.app_of(key.split(" ", 1)[1]) == app, key
+    ceilings = (cp.DEBT_CEILING["people"], cp.DEBT_CEILING["email"], cp.DEBT_CEILING["chat"])
+    assert ceilings == (1, 1, 1)
+    kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "file-upload"}
+    monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
+    assert bad_exemptions(_tables()) == [
+        f"{key}: 'file-upload' is not a kind of EXEMPT_KINDS" for key in sorted(UPLOAD_ROWS)
+    ]
+
+
 def test_every_debt_names_a_wave_of_its_app() -> None:
     acts, _ = _read()
     bad = bad_debt(acts, _tables())
