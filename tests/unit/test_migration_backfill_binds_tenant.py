@@ -17,9 +17,10 @@ What counts:
   ``generated/04_policies.sql`` or in a numbered migration.
 - Code at migration time: each top-level statement and each ``DO`` block body.
   A function or procedure body runs later, in a bound session, so it is skipped.
-- A unit is bound when it calls ``set_config('app.tenant_id', ...)``, or when
-  it runs ``DISABLE ROW LEVEL SECURITY`` around the statement, as 206 does. A
-  top-level statement is never bound.
+- A unit is bound when it calls ``set_config('app.tenant_id', ...)``. A DO
+  body that runs ``ALTER TABLE <t> DISABLE ROW LEVEL SECURITY`` and later
+  ``ENABLE`` on the same table is free for that table only, as 206 and 233 are.
+  A top-level statement is never bound.
 
 The ways out for a new migration:
 - loop per organization with the bind, as 221 and 297 do;
@@ -35,7 +36,11 @@ Limits, which a reviewer must still check:
 - a function or procedure that the migration calls at top level
   (``SELECT f()``, ``CALL p()``): its body runs unbound, but the scan skips it;
 - one bind anywhere in a DO body clears the whole body;
-- a read hidden in a view, a function or a ``USING`` clause is not seen.
+- a read hidden in a view, a function or a ``USING`` clause is not seen;
+- the DISABLE way out does not check the order of the statements, nor FORCE;
+- ``SELECT ... INTO <new table>``, ``REFRESH MATERIALIZED VIEW`` and
+  ``UPDATE <plain table> ... FROM <rls table>`` (183 has one) are not counted;
+- a ``;`` inside a string literal splits a statement.
 
 Task 5184 adds the read side. An unbound ``INSERT ... SELECT``, or a
 ``CREATE TABLE ... AS SELECT``, that reads an RLS table at migration time reads
@@ -65,10 +70,12 @@ _WRITE = re.compile(
     re.IGNORECASE)
 # The word before UPDATE or DELETE in a trigger, a lock or a privilege.
 _NOT_A_WRITE = frozenset({"on", "for", "before", "after", "or", "of", "instead", "no", "key"})
-# A DO body is bound when it binds the tenant, or when it turns RLS off for
-# the copy, as 206 does (the owner may, and FORCE then does not apply).
-_BIND = re.compile(r"set_config\s*\(\s*'app\.tenant_id'|\bDISABLE\s+ROW\s+LEVEL\s+SECURITY\b",
-                   re.IGNORECASE)
+_BIND = re.compile(r"set_config\s*\(\s*'app\.tenant_id'", re.IGNORECASE)
+# The other way out of a DO body: the owner turns RLS off on the very table,
+# runs the statement and turns RLS on again, as 206 and 233 do.
+_RLS_TOGGLE = re.compile(
+    r"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?"
+    r"\s+(DISABLE|ENABLE)\s+ROW\s+LEVEL\s+SECURITY", re.IGNORECASE)
 _MARKER = re.compile(r"^\s*--\s*rls-backfill-ok:\s*(.*)$", re.MULTILINE)  # a comment line only
 
 
@@ -109,10 +116,25 @@ def _units(sql: str) -> list[tuple[str, bool]]:
 
 
 _COPY_HEAD = re.compile(
-    r"\bINSERT\s+INTO\b|\bCREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\b.*?\bAS\b",
+    r"\bINSERT\s+INTO\b|\bCREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?(?:TABLE|MATERIALIZED\s+VIEW)\b.*?\bAS\b",
     re.IGNORECASE | re.DOTALL)
 _SOURCE = re.compile(
     r"\b(?:FROM|JOIN)\s+(?:ONLY\s+)?(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?", re.IGNORECASE)
+_FROM_LIST = re.compile(
+    r"\bFROM\s+(.*?)(?=\bWHERE\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|\bHAVING\b|\bUNION\b|\bON\b"
+    r"|\bRETURNING\b|\b(?:LEFT|RIGHT|FULL|INNER|CROSS|NATURAL)\b|\bJOIN\b|[()]|$)",
+    re.IGNORECASE | re.DOTALL)
+_LIST_ITEM = re.compile(r"^\s*(?:ONLY\s+)?(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?", re.IGNORECASE)
+
+
+def _sources(stmt: str) -> list[str]:
+    """Each table read with FROM or JOIN, and each later table of a comma join."""
+    names = [m.group(1) for m in _SOURCE.finditer(stmt)]
+    for m in _FROM_LIST.finditer(stmt):
+        for item in m.group(1).split(",")[1:]:
+            if (t := _LIST_ITEM.match(item)):
+                names.append(t.group(1))
+    return names
 
 
 def _copies(code: str) -> list[str]:
@@ -122,7 +144,7 @@ def _copies(code: str) -> list[str]:
     for stmt in code.split(";"):
         if not _COPY_HEAD.search(stmt) or not re.search(r"\bSELECT\b", stmt, re.IGNORECASE):
             continue
-        out.extend(dict.fromkeys(m.group(1).lower() for m in _SOURCE.finditer(stmt)))
+        out.extend(dict.fromkeys(n.lower() for n in _sources(stmt)))
     return out
 
 
@@ -154,26 +176,34 @@ def _marker_reason(sql: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
-def unbound_writes(sql: str, rls: frozenset[str]) -> list[str]:
-    """The RLS tables that this migration writes at migration time with no
-    tenant bound, in order, one entry per statement."""
+def _toggled_off(code: str) -> frozenset[str]:
+    """The tables that this DO body turns RLS off for and on again."""
+    seen: dict[str, set[str]] = {}
+    for m in _RLS_TOGGLE.finditer(code):
+        seen.setdefault(m.group(1).lower(), set()).add(m.group(2).upper())
+    return frozenset(t for t, acts in seen.items() if acts == {"DISABLE", "ENABLE"})
+
+
+def _unbound(sql: str, rls: frozenset[str], pick) -> list[str]:
     found = []
     for code, is_do in _units(sql):
         if is_do and _BIND.search(code):
             continue
-        found.extend(t for t in _writes(code) if t in rls)
+        off = _toggled_off(code) if is_do else frozenset()
+        found.extend(t for t in pick(code) if t in rls and t not in off)
     return found
+
+
+def unbound_writes(sql: str, rls: frozenset[str]) -> list[str]:
+    """The RLS tables that this migration writes at migration time with no
+    tenant bound, in order, one entry per statement."""
+    return _unbound(sql, rls, _writes)
 
 
 def unbound_copies(sql: str, rls: frozenset[str]) -> list[str]:
     """The RLS tables that this migration reads into a copy at migration time
     with no tenant bound (task 5184)."""
-    found = []
-    for code, is_do in _units(sql):
-        if is_do and _BIND.search(code):
-            continue
-        found.extend(t for t in _copies(code) if t in rls)
-    return found
+    return _unbound(sql, rls, _copies)
 
 
 @functools.cache
@@ -385,6 +415,21 @@ def test_a_bound_copy_and_a_plain_insert_pass() -> None:
 def test_a_copy_inside_an_if_branch_is_caught() -> None:
     sql = "DO $$ BEGIN IF true THEN INSERT INTO a SELECT id FROM pm_tasks; END IF; END $$;"
     assert unbound_copies(sql, _RLS) == ["pm_tasks"]
+
+
+def test_a_comma_join_and_a_matview_are_caught() -> None:
+    assert unbound_copies("INSERT INTO a SELECT 1 FROM organization o, pm_tasks t;", _RLS) == ["pm_tasks"]
+    assert unbound_copies("CREATE MATERIALIZED VIEW v AS SELECT * FROM pm_tasks;", _RLS) == ["pm_tasks"]
+
+
+def test_the_disable_way_out_needs_the_same_table_and_a_restore() -> None:
+    other = """DO $$ BEGIN ALTER TABLE organization DISABLE ROW LEVEL SECURITY;
+      UPDATE pm_tasks SET x = 1; ALTER TABLE organization ENABLE ROW LEVEL SECURITY; END $$;"""
+    assert unbound_writes(other, _RLS) == ["pm_tasks"]
+    no_restore = "DO $$ BEGIN ALTER TABLE pm_tasks DISABLE ROW LEVEL SECURITY; UPDATE pm_tasks SET x = 1; END $$;"
+    assert unbound_writes(no_restore, _RLS) == ["pm_tasks"]
+    text = "DO $$ BEGIN RAISE NOTICE 'DISABLE ROW LEVEL SECURITY'; UPDATE pm_tasks SET x = 1; END $$;"
+    assert unbound_writes(text, _RLS) == ["pm_tasks"]
 
 
 def test_a_do_block_that_turns_rls_off_passes() -> None:
