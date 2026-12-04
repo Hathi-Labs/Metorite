@@ -9907,6 +9907,9 @@ def _upstream_refusal(failed: router_mod.UpstreamFailed) -> HTTPException:
     status = failed.status
     _log_refusal("router.provider_error", failed)
     rule = vertex_identity.public_refusal(failed.__cause__)
+    if rule is None and isinstance(failed.__cause__, schema_budget.SchemaTooLarge):
+        # AROH 4946: OUR rule text, and no part of the request.
+        rule = str(failed.__cause__)
     if status == 400 and rule is not None:
         return HTTPException(status_code=400, detail=rule)
     if isinstance(status, int) and 400 <= status < 600:
@@ -10639,8 +10642,9 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
         )
         # Task 2875: an Anthropic step caches only what its request marks, and
         # only this step knows its model. The marks go on the stable system
-        # block and the last tool, behind CUSTOMER_CONSOLE_PROMPT_CACHE (off:
-        # the same dict comes back). Per step, because a chain may mix vendors.
+        # block and the last tool. On by default (task 4961). The off switch is
+        # CUSTOMER_CONSOLE_PROMPT_CACHE=0, and then the same dict comes back.
+        # Per step, because a chain may mix vendors.
         passthrough = prompt_cache_for_step(passthrough, step.model)
         # Task 1128: a thinking parameter reaches only a step whose model
         # takes it. litellm here runs with no `drop_params`, so a step that

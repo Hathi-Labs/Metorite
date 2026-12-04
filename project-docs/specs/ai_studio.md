@@ -1087,6 +1087,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B1b-1** | 🔨 BUILT (2026-11-14, task 3278) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-1.md) |
 | **B1b-2** | 🔨 BUILT (2026-11-14, task 3279) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-2.md) |
 | **B1b-3** | 🔨 BUILT (2026-11-15, task 3280) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-3.md) |
+| **B1b-4** | 🔨 BUILT (2026-11-15, task 3374) | STD | UI D145 | [row](ai_studio_rows/B1b-4.md) |
 | **B2a** | 🔨 BUILT, dark (2026-11-01) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2a.md) |
 | **B2b-1** | 🔨 BUILT, dark (2026-11-02) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-1.md) |
 | **B2b-2** | 🔨 BUILT, dark (2026-11-11) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-2.md) |
@@ -1206,7 +1207,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
 | **D13b-2** | 🔨 BUILT, dark (2026-11-30, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
 | **D13c** | 🔨 BUILT, dark (2026-12-01, task 1421) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
-| **D13c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
+| **D13c-2** | 🔨 BUILT, dark (2026-12-02, defaults Q1 A, Q2 A, Q3 A) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
 | **D13c-3** | 🔨 4771a and 4771b BUILT, dark (2026-12-01, task 4771, migration 595) | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
 | **D13d** | open | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
@@ -2006,7 +2007,7 @@ Kind `none` for the whole app. K5 ships it as a first-party template, so the HR 
 | 5. It shows everywhere | Approved leave appears in Calendar and in Out today | A People door that writes `people_absences` | **I4** and MCP-P4 |
 | 6. Pay run | HR opens the month, and each person gets a pay line | Schedule trigger (E3), formulas and roll-ups (C7), statutory rates as data | E3 and H-328, C7 with exact money rounding, **E8** (a batch), **B6** (no viewer) |
 | 7. Pay review | HR sees totals and each line, and approves once | State machine (C6), one card for the run | STU-Q14 |
-| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c** (built, dark): `object:<name>.render` makes one PDF of one record, with no template and no lines. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store, and D13c is its first writer. D13d adds the template, and D13c-2 adds the lines |
+| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c** (built, dark): `object:<name>.render` makes one PDF of one record, with no template and no lines. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store, and D13c is its first writer. D13d adds the template. **D13c-2** (built, dark) prints the lines of the first lines field in the one table |
 | 9. Email | Each person gets one mail with one attachment | The Email door, the throttle of `whatsapp.broadcast` | **I3**: no bulk send, no merge, no org sender, no send limit. STU-Q13 |
 | 10. Self-service | An employee asks "show my last slip", and only their slip shows | Row rule, a chat card | **C8**, **C9**. STU-Q12 for a person with no seat |
 | 11. Native | Sidebar, ⌘K, the bell ("3 leaves wait"), a Home card | PKG-8, H1, H2 | PKG-5b part 2, PKG-6, PKG-7, PKG-8 |

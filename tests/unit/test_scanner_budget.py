@@ -1,4 +1,4 @@
-"""CIV-33d (task 3074): no scanner test file costs more than 30 s in total.
+"""CIV-33d (task 3074): no scanner test file costs more than ``BUDGET_S`` in total.
 
 ``affected_tests.scanning_tests`` adds every scanner file to each selection
 that holds a Python change. A scanner file is any file with one scan fence
@@ -88,14 +88,14 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_service_identity_and_webhook_auth.py": "task 4037, dated 2026-11-26, 39 s",
     # Over the budget in the refresh of 2026-12-01 (CIV-4e-1).
     "tests/unit/test_aroh_sql_test_script.py": "task 4495, new in the refresh of 2026-12-01, 41 s",
-    "tests/unit/test_email_html_hot_only.py": "task 4495, new in the refresh of 2026-12-01, 32 s",
     "tests/unit/test_fold_keeps_frames_whole.py": "task 4495, new in the refresh of 2026-12-01, 43 s",
     "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-01, 42 s",
     "tests/unit/test_no_direct_ai_vendor_calls_web.py": "task 4495, new in the refresh of 2026-12-01, 39 s",
     "tests/unit/test_person_asks_r8.py": "task 4495, new in the refresh of 2026-12-01, 37 s",
     "tests/unit/test_probe_present_tests.py": "task 4495, new in the refresh of 2026-12-01, 30 s",
-    "tests/unit/test_projects_nudge_attach_r8.py": "task 4495, new in the refresh of 2026-12-01, 32 s",
     "tests/unit/test_task_refs_text_links.py": "task 4495, new in the refresh of 2026-12-01, 31 s",
+    # Over the budget in the refresh of 2026-12-03 (CIV-4e-1).
+    "tests/unit/test_child_env_seam.py": "task 4495, new in the refresh of 2026-12-03, 51 s",
 }
 
 
@@ -223,7 +223,7 @@ def test_a_timing_refresh_alone_never_asks_to_shrink_the_list() -> None:
 
 
 def test_a_listed_file_near_the_budget_stays_listed() -> None:
-    durations = {"tests/unit/a.py::t": 28.0, "tests/unit/b.py::t": 19.0}
+    durations = {"tests/unit/a.py::t": 47.0, "tests/unit/b.py::t": 32.0}
     assert stale_entries(durations, {"tests/unit/a.py", "tests/unit/b.py"}) == {"tests/unit/b.py"}
 
 
@@ -234,11 +234,11 @@ def test_every_listed_file_exists_and_names_a_task() -> None:
 
 
 def test_the_check_counts_a_file_over_the_budget() -> None:
-    durations = {"tests/unit/a.py::t1": 20.0, "tests/unit/a.py::t2": 11.0, "tests/unit/b.py::t": 5.0}
+    durations = {"tests/unit/a.py::t1": 40.0, "tests/unit/a.py::t2": 11.0, "tests/unit/b.py::t": 5.0}
     scanners = {"tests/unit/a.py", "tests/unit/b.py"}
     assert over_budget(durations, scanners) == {"tests/unit/a.py"}
     assert over_budget(durations, {"tests/unit/b.py"}) == set()
-    assert file_costs(durations)["tests/unit/a.py"] == 31.0
+    assert file_costs(durations)["tests/unit/a.py"] == 51.0
 
 
 def test_a_timing_refresh_alone_passes() -> None:
@@ -248,7 +248,7 @@ def test_a_timing_refresh_alone_passes() -> None:
 
 
 def test_a_changed_scanner_over_the_budget_fails() -> None:
-    durations = {"tests/unit/a.py::t": 45.0, "tests/unit/b.py::t": 45.0}
+    durations = {"tests/unit/a.py::t": 75.0, "tests/unit/b.py::t": 75.0}
     changed = {".test_durations", "tests/unit/a.py"}
     assert new_over_budget(durations, {"tests/unit/a.py", "tests/unit/b.py"}, changed) == {"tests/unit/a.py"}
     listed = next(iter(OVER_BUDGET))
@@ -256,7 +256,7 @@ def test_a_changed_scanner_over_the_budget_fails() -> None:
 
 
 def test_an_edit_of_the_budget_file_audits_every_scanner() -> None:
-    durations = {"tests/unit/a.py::t": 45.0, "tests/unit/b.py::t": 45.0}
+    durations = {"tests/unit/a.py::t": 75.0, "tests/unit/b.py::t": 75.0}
     scanners = {"tests/unit/a.py", "tests/unit/b.py"}
     for path in AUDIT_PATHS:
         assert new_over_budget(durations, scanners, {path}) == scanners
@@ -305,7 +305,7 @@ def test_a_uniform_xdist_slowdown_flags_no_scanner() -> None:
     # the serial runs of the same days. A noisy 2x run flags no small scanner.
     true = _true_costs()
     anchor = _anchor(true)
-    scanners = {f for f, c in true.items() if 15.0 <= c <= 25.0}
+    scanners = {f for f, c in true.items() if 25.0 <= c <= 42.0}
     serial, xdist = _noisy_run(true, 1.0, seed=1), _noisy_run(true, 2.0, seed=1)
     basis = durations_basis(xdist, anchor)
     assert basis == pytest.approx(2.0, rel=0.1)
@@ -319,13 +319,13 @@ def test_a_uniform_xdist_slowdown_flags_no_scanner() -> None:
     assert new_over_budget(xdist, scanners, {TEST_FILE}, basis) == flagged
 
 
-def test_a_real_60_s_scanner_is_still_flagged_under_xdist() -> None:
-    # The case of CIV-4e-1: a new scanner of 60 s (test_auto_revert.py, 61 s).
+def test_a_real_slow_scanner_is_still_flagged_under_xdist() -> None:
+    # The case of CIV-4e-1: a new slow scanner (test_auto_revert.py, 61 s serial).
     # It has no anchor cost, so it does not move the basis.
     true = _true_costs()
     anchor = _anchor(true)
     for speed in (1.0, 1.35, 2.0):  # serial, run 46565190167, the fence case
-        run = _noisy_run(true, speed, seed=2) | {"tests/unit/slow.py::t": speed * 60.0}
+        run = _noisy_run(true, speed, seed=2) | {"tests/unit/slow.py::t": speed * 100.0}
         basis = durations_basis(run, anchor)
         assert basis == pytest.approx(speed, rel=0.1), speed
         assert "tests/unit/slow.py" in over_budget(run, {"tests/unit/slow.py"}, basis), speed
@@ -346,6 +346,15 @@ def test_the_basis_is_never_under_one() -> None:
     true = _true_costs()
     run = _noisy_run(true, 0.8, seed=4)
     assert durations_basis(run, _anchor(true)) == 1.0
+
+
+def test_a_serial_run_passes_the_band_and_a_halved_file_does_not() -> None:
+    # CIV-4e-1d. Against the xdist anchor a serial run reads about 0.6. A hand
+    # edit that halves the file reads 0.5, and it must never be a quiet green.
+    anchor = _anchor(_true_costs())
+    assert durations_basis({f"{f}::t": 0.6 * c for f, c in anchor.items()}, anchor) == 1.0
+    with pytest.raises(BasisError, match="outside"):
+        durations_basis({f"{f}::t": 0.5 * c for f, c in anchor.items()}, anchor)
 
 
 def test_a_basis_outside_the_band_fails_loud() -> None:

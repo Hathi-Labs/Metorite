@@ -649,7 +649,7 @@ def test_a_bad_author_is_refused_before_the_db(author: Any) -> None:
 
 @pytest.mark.parametrize("message", [
     "x" * (store.MAX_MESSAGE_CHARS + 1), "a\x00b", 7, "\ud800",
-    "token ghp_" + "A" * 36])
+    pytest.param("token ghp_" + "A" * 36, id="text-with-github-token")])
 def test_a_bad_message_is_refused_before_the_db(message: Any) -> None:
     db = _FakeDb()
     with pytest.raises(store.PackageStoreError) as exc:

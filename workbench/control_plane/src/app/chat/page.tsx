@@ -61,6 +61,7 @@ import { openAssistant, useAssistant } from "@/lib/shell/assistant";
 import { reminderParam } from "@/lib/shell/reminderOpen";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { productName } from "@/lib/brand";
+import { companyName } from "@/lib/brandText";
 
 // Agent names that receive the Metorite persona (general-purpose brain).
 // All agents get persistent Mem0 memory — conversations are saved to Mem0
@@ -70,7 +71,7 @@ const PERSONA_AGENTS = new Set(["orchestrator", "default"]);
 // Metorite persona injected as system context for the default agent.
 // AROH-3: the self-name is this build's product name (`lib/brand.ts`).
 const METORITE_PERSONA =
-  `You are ${productName()}, the AI operations brain for Fracktal Works. You help the team ` +
+  `You are ${productName()}, the AI operations brain for ${companyName()}. You help the team ` +
   "with tasks, project tracking, the sales pipeline, and company intelligence. You have " +
   "access to memories from past conversations — use them for continuity. When you take " +
   "actions that modify company data, confirm before proceeding. Be concise and direct.";

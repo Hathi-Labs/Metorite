@@ -623,6 +623,13 @@ The first real submission from an outside person waits for the lawyer's read of 
 
 A form with no campaign has no end date to close it. It carries its own `closes_at`, and a CRM admin can close it at any time. This amends D175.1 ("closes when the campaign ends").
 
+**Second amendment of 2026-12-02 (metorite-78, UX delegated by the owner, task 4933).** Four rules join the section. It also fixes the shapes that the builder of task 4934 uses.
+
+1. **A form target registry.** A module registers each target as `{target_id, fields, dedupe_keys, owner_rule, create}`. `fields` use the `studio_fields` types. The CRM registers `lead` and `deal`. One submit pipeline does the bot limits, the consent record, the submission row and the mail. Only "find or make the record" is code of a target. A later target needs no migration.
+2. **The confirmation mail moves to rung 2** (CRM-M12, task 1440). It is built dark. The send switch stays an owner act.
+3. **A Studio target** follows S7 (S12, task 5010). An app declares the target in its manifest, beside `surfaces`, and names one action. The action runs as the install's service identity. An admin turns the surface on, for the org scope only.
+4. **A "form submitted" workflow trigger** ships with S3 (S3b, task 5009). The event `crm.form.submitted` holds the record id, the target and the source tag.
+
 **The door (owned by STU-O1, task 1506).**
 
 - The one public door is O1. CRM-M10 is a CRM form on that door (`ai_studio_rows/O1.md`, `building_blocks.md:72`). The door code sits in a shared module. It never sits under `routes/crm/`.
@@ -634,13 +641,13 @@ A form with no campaign has no end date to close it. It carries its own `closes_
 **The form.**
 
 - A CRM admin publishes, closes and rotates the token. A member with CRM access drafts.
-- Each field passes `studio_fields.validate_field_spec` and maps to a lead column or to a `crm_field_defs` key.
+- Each field passes `studio_fields.validate_field_spec`. Its `maps_to` is `{target_id, field_key}`, or null. A null answer stays on the submission only.
 - A source tag for each link, so one form serves a stall, a poster and a website.
 - An owner by rule: one member, or round robin with its cursor on the form row under `FOR UPDATE`.
 - A first task for the owner (a `crm_activities` task due today, shown in My Day). The bell notice is a later slice (S8), through the shell needs feed, never a CRM bell (D89).
 - Dedupe by email (`lower(email)`) and by phone (digits only, the last 10 digits when the number has 10 or more).
 - A consent record: a notice and an unticked marketing box (CRM-M11).
-- A thank-you message or a redirect URL. The thank-you mail is CRM-M12, and it stays owner-gated.
+- `thank_you` is `{kind:"message",text}` or `{kind:"redirect",url}` with an https URL. The confirmation mail is CRM-M12.
 - Bot limits: a honeypot, a minimum fill time of 2 seconds, a per-minute limit and a daily cap for each form. A honeypot hit gets the same 200 answer and writes nothing. A fast fill writes nothing and gets an honest message (Forms UX, Decision 2). The log line names the reason.
 - A duplicate and a new submission get the same answer, byte for byte. The answer never says who is a contact.
 - Submitted text is outside data for Mira (an untrusted marker on every field).
@@ -661,6 +668,7 @@ A `form` value needs a migration on the `source` CHECK of four tables (`crm_comp
 | Route | Answer |
 |---|---|
 | `GET /crm/forms?status=&cursor=` | 200 `{items:[FormSummary], next_cursor}` |
+| `GET /crm/forms/targets` | 200 `{items:[{target_id,label,fields:[{field_key,label,types,required}]}]}` |
 | `POST /crm/forms` (`FormIn`) | 201 `Form` |
 | `GET /crm/forms/{id}` | 200 `Form` |
 | `PATCH /crm/forms/{id}` (`FormIn` fields and `version`) | 200 `Form`, 409 `version_conflict`, 409 `form_live` for a change of target or pipeline on a live form |
@@ -676,7 +684,32 @@ A `form` value needs a migration on the `source` CHECK of four tables (`crm_comp
 
 `FormSummary` is `{id, name, target, status, submissions_7d, updated_at}`. `status` is `draft`, `live`, `paused` or `closed` (Forms UX, Decision 4).
 
-`FormIn` is `name`, `target` (`lead` or `deal`), `lead_pipeline_id`, `deal_pipeline_id`, `deal_stage_id`, `fields` (`[{key,label,type,required,options,maps_to}]`), `owner_rule`, `source_tags`, `allowed_origins`, `daily_cap` (default 500), `thank_you_message`, `privacy_contact`, `campaign_id` (null for now) and `closes_at`. `Form` is `FormIn` plus `{id, status, version, token (live only), created_by, created_at, updated_at}`. A save gives 422 with a code: `invalid_field_spec` (with `problems`), `pipeline_not_found`, `stage_not_in_pipeline`, `bad_origin` (not https, or has a path), `owner_not_member`.
+`FormIn` holds these keys:
+
+- `name`, `target` (a registered `target_id`), `lead_pipeline_id`, `deal_pipeline_id` and `deal_stage_id`.
+- `fields`: `[{key,label,type,required,placeholder,options,maps_to}]`. `type` is `text`, `email`, `phone`, `textarea`, `select`, `checkbox`, `number` or `date`. The server stores `textarea` as the `studio_fields` type `longText`.
+- `owner_rule`: `{"kind":"member","email":"a@b.example"}` or `{"kind":"round_robin","emails":[...]}` with two members or more.
+- `allowed_origins`: https origins with no path and no wildcard. Example: `https://www.shop.example`.
+- `thank_you`, `show_marketing_box` (default true), `source_tags`, `daily_cap` (default 500), `privacy_contact`, `campaign_id` (null for now) and `closes_at`.
+
+A `field_key` of the `lead` target is a lead column, for example `email`, or `custom.<key>` for a `crm_field_defs` field. A `field_key` of the `deal` target names the record first: `contact.email`, `company.name`, `deal.amount`, `deal.custom.<key>`.
+
+`Form` is `FormIn` plus `{id, status, version, token (live only), submissions_total, created_by, created_at, updated_at}`. A save gives 422 with a code: `invalid_field_spec` (with `problems`), `unknown_target`, `unknown_field_key`, `pipeline_not_found`, `stage_not_in_pipeline`, `bad_origin`, `bad_redirect` or `owner_not_member`. The owner list comes from the existing CRM owners list. `GET /crm/mode` carries `forms: true` while the org is on `CRM_FORMS_ORGS`.
+
+**Where the built client differs (task 4934).** The server shapes above win. S9 (task 4942) changes the client:
+
+| Client today | Server shape |
+|---|---|
+| `target: {kind, pipeline_id, stage_id}` | `target` (a `target_id`), `deal_pipeline_id`, `deal_stage_id`, `lead_pipeline_id` |
+| Field `id` and `kind` | Field `key` and `type` |
+| `maps_to: {entity, field, custom}` | `maps_to: {target_id, field_key}` |
+| `allowed_domains`: host names, with `*.` | `allowed_origins`: https origins, no wildcard |
+| `setStatus` with any status | The publish and close routes. A form never goes back to draft |
+| `MappableField {target, label, kinds, required_by_crm}` | `GET /crm/forms/targets` |
+| No `source_tags`, `privacy_contact`, `campaign_id`, `closes_at` | The `FormIn` keys above |
+| `/embed/form.js` with `page`, `ref` and `?src=` | `/f/embed.js` with `page_url`, `referrer`, `origin`, `tag`, `embed=1` and `utm_*` |
+
+S6 (task 4939) serves `/f/embed.js`. It starts from `public/embed/form.js`.
 
 Public routes, on the forms host:
 
@@ -688,7 +721,7 @@ Public routes, on the forms host:
 
 Answers of the submit route:
 
-- 200 `{ok:true, message}` for a new person, a duplicate and a honeypot hit. A fast fill gets the honest message of Forms UX Decision 2.
+- 200 `{ok:true, message}` or `{ok:true, redirect_url}`, from `thank_you`. A new person, a duplicate and a honeypot hit get the same body. A fast fill gets the honest message of Forms UX Decision 2.
 - 400 `{error:"invalid", fields}`.
 - 403 `{error:"origin"}`.
 - 404 `{error:"not_found"}` for every bad, closed, flag-off or Mirror token, flat and the same each time.
@@ -696,13 +729,24 @@ Answers of the submit route:
 - 429 `{error:"rate_limited"}` with `Retry-After`.
 - 429 `{error:"form_full"}` at the daily cap.
 
+**Edge cases the backend owns** (CRM-FORMS-UX, task 4963).
+
+- A page load keeps the parent origin as an install check. It sets no cookie and stores the origin only, in a bounded list (S6).
+- A target write that fails keeps the submission with the outcome `failed`. A job tries again, and the form owner gets a CRM task to check it (S3). The bell notice is S8.
+- A mapping whose field no longer exists never loses the submission. The answer stays on the row, and the form owner gets a CRM task to check it (S3).
+- A disconnected mailbox leaves the mail in the queue (S13).
+- `GET /f/{token}` for a deleted or unknown token answers 404 with one plain page, "This form is not available" (S3). A closed or paused form shows its own page text (Forms UX, Decisions 1 and 4).
+
+**Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
+
 **Slice ladder (D211).** Each slice ships dark behind `CRM_FORMS_ORGS` (read in `routes/crm/flags.py`). Each slice has one task under task 4933. The slice tasks are in the table.
 
 | Slice | Task | Rung | Tier | Scope |
 |---|---|---|---|---|
 | S1. The public door (O1) | 1506 | 1 | HIGH | Token table, definer lookup, shared limiter, Origin check, 16 KiB cap, flat 404, no cookie |
-| S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the routes above |
-| S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, dedupe, owner rule, first task, bot limits |
+| S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the routes above |
+| S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits |
+| S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6) |
 | S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG |
@@ -711,6 +755,8 @@ Answers of the submit route:
 | S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. The owner previews it |
 | S10. Chat tools | 4943 | 3 | STANDARD | One tool for each route. It clears the chat debt in `test_chat_parity.py` |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
+| S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
+| S13. Confirmation mail (CRM-M12) | 1440 | 2 | HIGH | `confirmation_mail {enabled,subject,body}` on a form, the queue, the checks, and items 3 and 4 of CRM-M11. Dark: it needs `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` |
 
 **Done when (S1 to S7).**
 
@@ -731,7 +777,7 @@ Answers of the submit route:
 
 **Owner and board points.** None blocks the dark build.
 
-- The owner flips `CRM_FORMS_ORGS` after the preview (D218). The owner adds the DNS record and the Caddy block of the forms host. The host name comes from the brand (S5, task 4938). A customer of the Aroh build reads Aroh.
+- The owner flips `CRM_FORMS_ORGS` after the preview (D218). `PUBLIC_DOOR_ORGS` must hold the org too. `CRM_FORMS_MAIL_ORGS` turns the mail on, and only the owner flips it. The owner adds the DNS record and the Caddy block of the forms host. The host name comes from the brand (S5, task 4938). A customer of the Aroh build reads Aroh.
 - OPEN-3 stays open: go live with wording v1 marked "Not read by a lawyer", or wait for the lawyer.
 - The board links S1 to task 1506 and S4 to task 1439.
 
@@ -773,13 +819,13 @@ Browser Back from an edited form is not guarded. A router-level leave guard is a
 
 1. Script, the recommended one line.
 2. iframe.
-3. Link. An optional tag for the source adds `?src=` to the iframe and the link.
+3. Link. An optional tag for the source adds `?tag=` to the iframe and the link.
 4. QR code of the link, with a Download PNG button.
 
 **Seams.**
 
 - `lib/forms/formsApi.ts` gives the `FormsApi`. Task 4933 replaces the mock with the gateway client under `/api/crm/forms`.
-- `lib/forms/formsHost.ts` gives the host of the script and the hosted page. Task 4933 owns the real origin, taken from the brand.
+- `lib/forms/formsHost.ts` gives the host of the script and the hosted page. Task 4933 owns the real origin, taken from the brand. The script is `/f/embed.js` on that host, and it sends `page_url`, `referrer`, `origin`, `tag`, `embed=1` and the `utm_*` keys.
 - `lib/forms/formsFlag.ts` reads `forms: true` from `GET /crm/mode`, as `pipeline_create` does. Task 4933 adds the key to the mode body.
 - `lib/forms/embedBridge.ts` is the one import of the embed library of task 4933 slice A.
 
@@ -1068,7 +1114,13 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 
 **Today.** No path sends an unattended mail to an outside person. Rule actions make drafts only.
 
-**Build.** The first send comes from the form owner's mailbox, through a queue that claims each row. `routes/email/automation/send_later.py` is the model. Meeting follow-ups are the precedent. Sending from sales@ waits for the shared mailbox work (SM-3 to SM-9).
+**Moved to rung 2, 2026-12-02** (slice S13 of CRM-M10). The code ships dark behind `CRM_FORMS_MAIL_ORGS`.
+
+**Build.** One template for each form, with merge fields. The first send comes from the form owner's mailbox, through a queue that claims each row. `routes/email/automation/send_later.py` is the model. Meeting follow-ups are the precedent.
+
+A send never uses a platform address (D205.2). Sending from sales@ waits for the shared mailbox work (SM-3 to SM-9).
+
+Before each send, the queue checks the org switch, the suppression list and a named privacy contact. An address that is already a contact gets the same mail as a new address, so the mail shows nothing about contacts. One address gets at most one confirmation from one form in 24 hours (a working default). The limit counts sends only. It never reads whether the address is a contact. This limit stops a person who uses a form to flood the mailbox of another person.
 
 "Connect it to our email" has three meanings.
 
@@ -1078,9 +1130,9 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 
 **Done when.**
 
-1. A submission queues one thank-you mail from the form owner's mailbox. The queue claims each row once.
+1. A submission queues one thank-you mail from the form owner's mailbox. The queue claims each row once. A second submission of the same address in 24 hours queues none.
 2. A suppressed address gets no mail.
-3. The mail names the campaign and carries an unsubscribe link.
+3. The mail names the org, and the campaign when the form has one. It carries an unsubscribe link.
 4. No mail goes out while the org's switch is off.
 
 **Fence.** `tests/unit/test_crm_thank_you_queue.py` (planned).
