@@ -439,12 +439,16 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
             expect(overlap(a.box, b.box), `${a.id} and ${b.id}`).toBe(false);
         }
       // D1: a line never leaves from the point where another line ends, or where another leaves.
+      // AMR-25: the lines of one trunk leave from its one exit point.
       const pts = new Map<string, string>();
+      const fanAt = new Map<string, string>();
       for (const e of routed) {
         const p = e.route!.points;
         const start = `${p[0].x},${p[0].y}`;
-        expect(pts.has(start), `${e.id} starts at ${pts.get(start)}`).toBe(false);
+        const shares = e.route!.fan !== undefined && fanAt.get(start) === e.route!.fan;
+        expect(pts.has(start) && !shares, `${e.id} starts at ${pts.get(start)}`).toBe(false);
         pts.set(start, `start of ${e.id}`);
+        if (e.route!.fan) fanAt.set(start, e.route!.fan);
       }
       for (const e of routed) {
         const p = e.route!.points;
@@ -458,7 +462,8 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
           const q = f.route!.points[f.route!.points.length - 1];
           return Math.abs(q.x - p.x) < 0.01 && Math.abs(q.y - p.y) < 0.01;
         });
-        // AMR-23: the tree lines that leave one node are one bus.
+        // AMR-23: the tree lines that leave one node are one bus. AMR-25: so are the lines of one trunk.
+        if (e.route!.fan) return e.route!.fan;
         return shared.length > 1 ? `join:${p.x},${p.y}` : e.kind === "tree" ? `tree:${e.from}` : e.id;
       };
       for (const e of routed) {

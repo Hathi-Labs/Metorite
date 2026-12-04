@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { flowEdges, litForLines } from "../components/AgentGraphLens";
 import { type Graph, type GraphEdge, type GraphNode, type GraphOptions, layoutGraph } from "./agentGraph";
 import { buildLensModel } from "./agentLenses";
 import { type AgentMap, parseAgentMap } from "./agentMap";
@@ -113,11 +114,12 @@ function crosses(s: Seg, n: { x: number; y: number; w: number; h: number }): boo
 
 /**
  * Two routed lines may share a run when they are ONE bus by the rule of
- * `routeCards`: tree lines that leave one node, or lines that end on one point
- * (they join into one head). Every other pair keeps 3px.
+ * `routeCards`: tree lines that leave one node, lines of one AMR-25 trunk, or
+ * lines that end on one point (they join into one head). Every other pair keeps 3px.
  */
 const sameGroup = (p: GraphEdge, q: GraphEdge): boolean => {
   if (p.kind === "tree" && q.kind === "tree" && p.from === q.from) return true;
+  if (p.route!.fan !== undefined && p.route!.fan === q.route!.fan) return true;
   // Lines that leave one card from one point are one bus: a card side holds one slot for each 3px.
   // This exemption is why the 31, 40 and 60-star cases pass. Bus siblings do overlap until the fork.
   // The real guarantee holds up to the slot cap, about 29 out-lines for each card side.
@@ -236,6 +238,86 @@ describe.each([[true, 40], [false, 40], [true, 60]] as const)("one orchestrator,
     expect(m.overlaps, JSON.stringify({ minGap: m.minGap, pairs: m.pairs.slice(0, 3) })).toBe(0);
     expect(m.minGap, JSON.stringify({ pairs: m.pairs.slice(0, 3) })).toBeGreaterThanOrEqual(3);
     expect(m.hits, JSON.stringify(m.hitList.slice(0, 3))).toBe(0);
+  });
+});
+
+/** The first upright run of a route: its trunk. */
+const trunkX = (e: GraphEdge): number | null => segmentsOf(e).find((s) => s.a.x === s.b.x)?.a.x ?? null;
+
+/** AMR-25: one exit point and one trunk for each dispatcher and kind. */
+function expectTrunks(graph: Graph) {
+  const lines = graph.edges.filter((e) => e.route?.fan);
+  const fans = new Map<string, GraphEdge[]>();
+  for (const e of lines) fans.set(e.route!.fan!, [...(fans.get(e.route!.fan!) ?? []), e]);
+  const lanes = new Map<number, string>();
+  const exits = new Set<string>();
+  for (const [fan, list] of fans) {
+    const from = list[0].from;
+    expect(list.length, fan).toBeGreaterThanOrEqual(2);
+    expect(new Set(list.map((e) => e.from)).size, fan).toBe(1);
+    expect(new Set(list.map((e) => e.line ?? "dispatched_by")).size, fan).toBe(1);
+    const starts = new Set(list.map((e) => `${e.route!.points[0].x},${e.route!.points[0].y}`));
+    expect(starts.size, fan).toBe(1);
+    const start = [...starts][0];
+    expect(exits.has(start), `${fan} shares an exit point`).toBe(false);
+    exits.add(start);
+    const card = graph.nodes.find((n) => n.id === from)!;
+    const p = list[0].route!.points[0];
+    expect(p.x, fan).toBe(card.x + card.w);
+    expect(p.y, fan).toBeGreaterThan(card.y + card.h / 2);
+    const xs = new Set(list.map(trunkX).filter((x) => x !== null));
+    expect(xs.size, `${fan} trunks ${[...xs]}`).toBe(1);
+    const x = [...xs][0]!;
+    expect(lanes.get(x), `lane ${x} of ${fan}`).toBeUndefined();
+    lanes.set(x, fan);
+    for (const e of list) expect(e.route!.dot?.x, e.id).toBe(x);
+  }
+  return fans;
+}
+
+describe.each([true, false])("one trunk for each dispatcher and kind (AMR-25), byMachine %s", (byMachine) => {
+  it.each([12, 24, 48])("%i agents", (n) => {
+    const graph = layoutGraph(buildLensModel(fleetOf(n), new Map(), { email: "ana@x.test" }), options(byMachine));
+    expect(expectTrunks(graph).size).toBeGreaterThanOrEqual(1);
+  });
+
+  it("draws one exit point and one trunk for a dispatcher of 10 agents, and one of each for each kind", () => {
+    const kinds = ["dispatched_by", "hands_off_to", "verifies", "reviews"];
+    for (const mixed of [false, true]) {
+      const kindOf = (i: number) => (mixed ? kinds[i < 4 ? 0 : i < 6 ? 1 : i < 8 ? 2 : 3] : kinds[0]);
+      const sessions = [
+        session("o", { name: "Orchestrator", role: "orchestrator", person: PEOPLE[0], host: HOSTS[0], host_kind: "server", host_source: "checked" }),
+        ...Array.from({ length: 10 }, (_, i) =>
+          session(`a${i}`, { name: `Agent ${i}`, role: "builder", person: PEOPLE[0], host: HOSTS[i % 3], host_kind: "server", host_source: "checked" }),
+        ),
+      ];
+      const runs = sessions.map((x) => run(`r-${x.id}`, x.id as string));
+      const lines = Array.from({ length: 10 }, (_, i) => ({ from: "o", to: `a${i}`, kind: kindOf(i) }));
+      const map = parseAgentMap({ sessions, runs, lines, count: runs.length, truncated: false, viewer: "admin" }) as AgentMap;
+      const graph = layoutGraph(buildLensModel(map, new Map(), { email: "ana@x.test" }), options(byMachine));
+      const fans = expectTrunks(graph);
+      expect([...fans.values()].map((l) => l.length).sort()).toEqual(mixed ? [2, 2, 2, 4] : [10]);
+      expect(measure(graph).hits).toBe(0);
+    }
+  });
+});
+
+describe("what a branch and a pick light (AMR-25)", () => {
+  const graph = layoutGraph(buildLensModel(fleetOf(12), new Map(), { email: "ana@x.test" }), options(true));
+  const branch = graph.edges.find((e) => e.route?.fan)!;
+  it("lights the pair of a branch, and dims its sibling lines", () => {
+    const lit = litForLines(graph, branch.id, null, null)!;
+    expect([...lit].sort()).toEqual([branch.from, branch.to].sort());
+    const drawn = flowEdges(graph, lit);
+    for (const e of graph.edges.filter((x) => x.route?.fan === branch.route!.fan)) {
+      expect(drawn.find((d) => d.id === e.id)!.style!.opacity, e.id).toBe(e.to === branch.to ? 1 : 0.2);
+    }
+    // The lit line draws last, over the dimmed lines of its trunk.
+    expect(drawn[drawn.length - 1].id).toBe(branch.id);
+  });
+  it("lights the chain of a picked agent on a trunk, and nothing with no pick", () => {
+    expect(litForLines(graph, null, null, branch.to)!.has(branch.from)).toBe(true);
+    expect(litForLines(graph, null, null, null)).toBeNull();
   });
 });
 

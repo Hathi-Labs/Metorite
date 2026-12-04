@@ -980,6 +980,30 @@ interface LineData extends Record<string, unknown> {
   label: GraphEdge["label"] | null;
   loop: boolean;
   points?: Pt[] | null;
+  /** AMR-25: the trunk of the line, and the dot where its branch leaves it. */
+  fan?: string | null;
+  dot?: Pt | null;
+}
+
+/** AMR-25: the radius of the dot where a branch leaves its trunk. */
+const BRANCH_DOT_R = 2.5;
+
+/**
+ * AMR-25: the nodes that the lines light. A branch under the pointer lights its
+ * own two ends. Else a hovered node lights its chain. Else a picked node that
+ * stands on a trunk lights its chain, so a pick shows its one branch.
+ */
+export function litForLines(
+  graph: Graph,
+  edgeId: string | null,
+  lit: ReadonlySet<string> | null,
+  selectedId: string | null,
+): ReadonlySet<string> | null {
+  const branch = graph.edges.find((e) => e.id === edgeId && e.route?.fan);
+  if (branch) return new Set([branch.from, branch.to]);
+  if (lit !== null) return lit;
+  const picked = graph.edges.some((e) => e.route?.fan && (e.from === selectedId || e.to === selectedId));
+  return picked ? relatedNodes(graph, selectedId!) : null;
 }
 
 /** The stroke width of a line at rest, and lit. A trunk line is wider. The head never changes. */
@@ -998,8 +1022,11 @@ function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): 
  * `arrowHead`, in the colour of its stroke, at rest, lit and on a trunk.
  */
 export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> | null): Edge[] {
-  return graph.edges.map((edge) => {
-    const on = lit !== null && lit.has(edge.from) && lit.has(edge.to);
+  const isLit = (e: { from: string; to: string }) => lit !== null && lit.has(e.from) && lit.has(e.to);
+  // AMR-25: the lit lines draw last, so no dimmed sibling lies on a shared trunk over them.
+  const ordered = lit === null ? graph.edges : [...graph.edges].sort((a, b) => Number(isLit(a)) - Number(isLit(b)));
+  return ordered.map((edge) => {
+    const on = isLit(edge);
     // A dispatch line into a card that waits on that dispatcher takes the baton style.
     const toned = edge.kind === "baton" || edge.kind === "trunk" || edge.waits === true;
     const dashed = edge.kind === "baton" || edge.waits === true;
@@ -1022,10 +1049,12 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
       target: edge.to,
       ...handles,
       ...(custom
-        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null } }
+        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points: route?.points ?? null, fan: route?.fan ?? null, dot: route?.dot ?? null } }
         : {}),
       focusable: false,
       selectable: false,
+      // AMR-25: React Flow turns the pointer off on an edge that nothing selects. A branch turns it on again.
+      ...(route?.fan ? { className: "![pointer-events:visibleStroke]" } : {}),
       style: {
         stroke,
         strokeWidth: (on ? LINE_WIDTH.lit : LINE_WIDTH.rest) + (edge.kind === "trunk" ? LINE_WIDTH.trunk : 0),
@@ -1056,8 +1085,9 @@ const LOOP_BEND = 44;
  */
 function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, data }: EdgeProps<Edge<LineData>>) {
   // AMR-12: a routed line draws the points of `layoutGraph`, so the screen draws what the test checks.
+  // AMR-25: a line of a trunk turns square, so its shared run is one stroke and the dot sits on the turn.
   const path = data?.points
-    ? roundedPath(data.points)
+    ? roundedPath(data.points, data.fan ? 0 : undefined)
     : data?.loop
       ? `M ${sourceX},${sourceY} C ${sourceX - LOOP_BEND},${sourceY} ${targetX - LOOP_BEND},${targetY} ${targetX},${targetY}`
       : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
@@ -1065,6 +1095,9 @@ function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetP
   return (
     <>
       <BaseEdge path={path} style={style} markerEnd={markerEnd} />
+      {data?.dot ? (
+        <circle data-branch-dot="" cx={data.dot.x} cy={data.dot.y} r={BRANCH_DOT_R} fill={style?.stroke} opacity={style?.opacity} />
+      ) : null}
       {label ? (
         <EdgeLabelRenderer>
           <span
@@ -1546,6 +1579,8 @@ export function AgentGraphLens({
   const [legend, setLegend] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
   const [namesOnly, setNamesOnly] = useState(false);
+  // AMR-25: the branch under the pointer.
+  const [hoverEdge, setHoverEdge] = useState<string | null>(null);
   const graph = useMemo(() => layoutGraph(model, { ...options, unit, subs }), [model, options, unit, subs]);
   const whole = Boolean(options.whole);
   const { onPick, onFold, onRest, onBucket, onToggleSubs, onPickSession, onStation, onPersonRow, onMachine } = actions;
@@ -1624,7 +1659,7 @@ export function AgentGraphLens({
         data: {
           node,
           selected: selectedId === node.id || (selectedIds?.has(node.id) ?? false),
-          dim: isDimmed(node.id, lit, selectedIds),
+          dim: isDimmed(node.id, litForLines(graph, hoverEdge, lit, null), selectedIds),
           nowMs,
           nameOf: options.nameOf,
           onPick,
@@ -1649,9 +1684,12 @@ export function AgentGraphLens({
         selectable: false,
         focusable: false,
       })),
-    [graph, selectedId, selectedIds, lit, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
+    [graph, selectedId, selectedIds, lit, hoverEdge, nowMs, options.nameOf, onPick, foldKeep, subs, namesOnly, onToggleSubs, onRest, onBucket, onPickSession, pickId, onStation, onPersonRow, onMachine],
   );
-  const edges: Edge[] = useMemo(() => flowEdges(graph, lit), [graph, lit]);
+  const edges: Edge[] = useMemo(
+    () => flowEdges(graph, litForLines(graph, hoverEdge, lit, selectedId)),
+    [graph, hoverEdge, lit, selectedId],
+  );
   return (
     <div
       ref={box}
@@ -1673,6 +1711,8 @@ export function AgentGraphLens({
         <ReactFlow
           nodes={readingFlow([...frames, ...nodes] as Node[])}
           edges={edges}
+          onEdgeMouseEnter={(_, edge) => setHoverEdge(edge.id)}
+          onEdgeMouseLeave={() => setHoverEdge(null)}
           edgeTypes={EDGE_TYPES}
           nodeTypes={NODE_TYPES}
           nodesDraggable={false}

@@ -622,7 +622,7 @@ export function curvePoints(a: Pt, b: Pt, n = 24): Pt[] {
 }
 
 /** The SVG path of a route, with a round turn of radius `r` at each corner. */
-export function roundedPath(points: readonly Pt[], r = ROUTE.radius): string {
+export function roundedPath(points: readonly Pt[], r: number = ROUTE.radius): string {
   const p = cleanPoints(points);
   const n = (v: number) => Math.round(v * 10) / 10;
   if (p.length === 0) return "";

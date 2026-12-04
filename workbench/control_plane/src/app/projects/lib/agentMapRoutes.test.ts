@@ -1,10 +1,12 @@
 /**
  * AMR-24. The dispatch lines of the Agents map are orthogonal routes. This test
- * measures them: no two lines run on top of each other, no line runs through a
- * card, and each card has one clear entry point for each dispatcher.
+ * measures them: no line runs through a card, and each card has one clear entry
+ * point for each dispatcher. AMR-25: the lines of one dispatcher and kind share
+ * one exit point and one trunk. Lines of two trunks never run on each other.
  */
 import { describe, expect, it } from "vitest";
 
+import { litLines } from "../components/AgentMapView";
 import { type AgentMap, type MapEdge, type MapNode, layoutAgentMap, parseAgentMap } from "./agentMap";
 
 const NOW = Date.parse("2026-11-21T12:00:00Z");
@@ -91,6 +93,38 @@ function sharedLength(p: Seg, q: Seg): number {
   return 0;
 }
 
+/** One line, or two lines of one trunk. */
+function sameTrunk(lines: MapEdge[], p: string, q: string): boolean {
+  const fan = (id: string) => lines.find((e) => e.id === id)!.fan;
+  return p === q || (fan(p) !== undefined && fan(p) === fan(q));
+}
+
+/** AMR-25: one exit point and one lane for each trunk, and one trunk for each dispatcher. */
+function expectTrunks(layout: { nodes: MapNode[]; edges: MapEdge[] }) {
+  const fans = new Map<string, MapEdge[]>();
+  for (const e of layout.edges.filter((x) => x.kind === "line")) fans.set(e.fan!, [...(fans.get(e.fan!) ?? []), e]);
+  const lanes = new Set<number>();
+  const exits = new Set<string>();
+  const dispatchers = new Set<string>();
+  for (const [fan, list] of fans) {
+    expect(new Set(list.map((e) => e.from)).size, fan).toBe(1);
+    const starts = new Set(list.map((e) => `${e.points![0].x},${e.points![0].y}`));
+    expect(starts.size, fan).toBe(1);
+    expect(exits.has([...starts][0]), `${fan} shares an exit point`).toBe(false);
+    exits.add([...starts][0]);
+    const card = layout.nodes.find((n) => n.id === list[0].from)!;
+    expect(list[0].points![0].y, fan).toBeGreaterThan(card.y + card.h / 2);
+    const xs = new Set(list.map((e) => e.points![1].x));
+    expect(xs.size, fan).toBe(1);
+    expect(lanes.has([...xs][0]), `${fan} shares a lane`).toBe(false);
+    lanes.add([...xs][0]);
+    for (const e of list) expect(e.dot, e.id).toEqual(list.length > 1 ? e.points![2] : undefined);
+    dispatchers.add(list[0].from);
+  }
+  // The fixtures hold one kind, so one dispatcher has one trunk.
+  expect(fans.size).toBe(dispatchers.size);
+}
+
 /** True when the segment crosses the inside of the card, which is shrunk by half a pixel. */
 function hits(s: Seg, n: MapNode): boolean {
   const left = n.x + 0.5;
@@ -136,11 +170,13 @@ describe.each([false, true])("dispatch line routes, grouped by machine: %s", (gr
       }
     });
 
-    it("never runs two lines on top of each other", () => {
+    it("gives each dispatcher and kind one exit point and one trunk, and no two share a lane", () => expectTrunks(layout));
+
+    it("never runs two lines of two trunks on top of each other", () => {
       const segs = lines.flatMap(segmentsOf);
       for (let i = 0; i < segs.length; i++) {
         for (let j = i + 1; j < segs.length; j++) {
-          if (segs[i].edge === segs[j].edge) continue;
+          if (sameTrunk(lines, segs[i].edge, segs[j].edge)) continue;
           expect(sharedLength(segs[i], segs[j]), `${segs[i].edge} with ${segs[j].edge}`).toBeLessThanOrEqual(0);
         }
       }
@@ -188,7 +224,7 @@ function smallestGap(lines: MapEdge[]): number {
     for (let j = i + 1; j < segs.length; j++) {
       const p = segs[i];
       const q = segs[j];
-      if (p.edge === q.edge) continue;
+      if (sameTrunk(lines, p.edge, q.edge)) continue;
       if (horizontal(p) && horizontal(q)) {
         const run = Math.min(Math.max(p.a.x, p.b.x), Math.max(q.a.x, q.b.x)) - Math.max(Math.min(p.a.x, p.b.x), Math.min(q.a.x, q.b.x));
         if (run > 0) gap = Math.min(gap, Math.abs(p.a.y - q.a.y));
@@ -206,7 +242,7 @@ function expectClean(layout: { nodes: MapNode[]; edges: MapEdge[] }) {
   const segs = lines.flatMap(segmentsOf);
   for (let i = 0; i < segs.length; i++) {
     for (let j = i + 1; j < segs.length; j++) {
-      if (segs[i].edge !== segs[j].edge) expect(sharedLength(segs[i], segs[j])).toBeLessThanOrEqual(0);
+      if (!sameTrunk(lines, segs[i].edge, segs[j].edge)) expect(sharedLength(segs[i], segs[j])).toBeLessThanOrEqual(0);
     }
   }
   for (const s of segs) for (const node of layout.nodes) expect(hits(s, node), `${s.edge} through ${node.id}`).toBe(false);
@@ -284,5 +320,42 @@ describe.each([false, true])("20 sub-agents open, a chain, and 4 dispatches from
     expect(layout.nodes.filter((n) => n.kind === "child")).toHaveLength(20);
     expectClean(layout);
     expect(smallestGap(layout.edges.filter((e) => e.kind === "line"))).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe.each([false, true])("a dispatcher of 10 agents with four kinds, grouped: %s", (grouped) => {
+  const ids = Array.from({ length: 11 }, (_, i) => `m${i}`);
+  const kinds = ["dispatched_by", "hands_off_to", "verifies", "reviews"];
+  const map = build(
+    ids.map(plainSession),
+    ids.map(plainRun),
+    ids.slice(1).map((to, i) => ({ from: "m0", to, kind: kinds[i < 4 ? 0 : i < 6 ? 1 : i < 8 ? 2 : 3] })),
+  );
+  const layout = layoutAgentMap(map, NOW, { groupByMachine: grouped });
+  const lines = layout.edges.filter((e) => e.kind === "line");
+  it("draws one exit point, one trunk and one lane for each kind", () => {
+    const of = (pick: (e: MapEdge) => string) => new Set(lines.map(pick)).size;
+    expect(lines).toHaveLength(10);
+    expect(of((e) => e.fan!)).toBe(4);
+    expect(of((e) => `${e.points![0].x},${e.points![0].y}`)).toBe(4);
+    expect(of((e) => String(e.points![1].x))).toBe(4);
+    expectClean(layout);
+    expect(smallestGap(lines)).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("what a hover or a pick lights (AMR-25)", () => {
+  const edges = [
+    { id: "a~b", from: "a", to: "b", kind: "line" },
+    { id: "a~c", from: "a", to: "c", kind: "line" },
+    { id: "p>a", from: "p", to: "a", kind: "tree" },
+  ];
+  it("lights one pair for a branch and for its agent, and each line of a dispatcher", () => {
+    expect([...litLines(edges, "a~c", null)!.edges]).toEqual(["a~c"]);
+    expect([...litLines(edges, null, "b")!.edges]).toEqual(["a~b"]);
+    expect([...litLines(edges, null, "b")!.nodes]).toEqual(["a", "b"]);
+    expect([...litLines(edges, null, "a")!.edges]).toEqual(["a~b", "a~c"]);
+    expect(litLines(edges, null, "p")).toBeNull();
+    expect(litLines(edges, null, null)).toBeNull();
   });
 });

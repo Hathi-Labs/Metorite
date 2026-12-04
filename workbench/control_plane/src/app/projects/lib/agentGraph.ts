@@ -89,6 +89,8 @@ import {
   nearBoxes,
   routeHits,
   routeLine,
+  END_RUN,
+  cleanPoints,
   routeRuns,
   sidePoint,
   sidesOf,
@@ -240,7 +242,17 @@ export interface GraphEdge {
    * `from` and `to` are the sides it leaves and enters. Absent: React Flow
    * draws the line between the handles.
    */
-  route?: { from: Side; to: Side; points: Pt[] };
+  route?: {
+    from: Side;
+    to: Side;
+    points: Pt[];
+    /**
+     * AMR-25: the trunk of a dispatch line. The lines of one dispatcher and one
+     * kind share one exit point and one trunk. `dot`: where this branch leaves it.
+     */
+    fan?: string;
+    dot?: Pt;
+  };
 }
 
 /**
@@ -1325,7 +1337,7 @@ const kindKey = (edge: GraphEdge): string => lineLabel(edge.line) ?? `:${edge.ki
 
 /** AMR-24: the dispatch lines of a graph that run closer than a lane to a run of another line. */
 function laneFaults(graph: Graph, u: number): number {
-  const group = (e: GraphEdge) => (e.kind === "tree" ? `tree:${e.from}` : e.id);
+  const group = (e: GraphEdge) => e.route?.fan ?? (e.kind === "tree" ? `tree:${e.from}` : e.id);
   const routed = graph.edges.filter((e) => e.route);
   const runs = routed.flatMap((e) => routeRuns(e.route!.points, group(e)));
   return routed.filter((e) => e.kind === "dispatch" && closeRuns(e.route!.points, runs, group(e), LANE * u) > 0).length;
@@ -1345,10 +1357,17 @@ function laneFaults(graph: Graph, u: number): number {
  * The lines route one by one, the short ones first. A run keeps `LANE` from
  * the runs of the lines before it, and `CLEAR` from each card it does not
  * join. A line in one column with no clear route goes left edge to left
- * edge, through the gap. A tree line into a card keeps the curve of React
+ * edge, through the gap. AMR-25: two or more dispatch lines of one kind that
+ * run right from one card share one exit point, below the middle of its side,
+ * and one trunk, with a level branch to each agent. A tree line into a card
+ * keeps the curve of React
  * Flow, unless that curve passes closer than `CLEAR` to another card. A line
  * to the rail keeps the line of React Flow.
  */
+/** AMR-25: the exit point of the first trunk of a card, as a part of its height. */
+const FAN_FROM = 0.66;
+/** AMR-25: the most places that one trunk tries. */
+const FAN_TRIES = 40;
 /** AMR-12: a map with at most this many routed lines tries the order of the routes again. */
 const RETRY_LINES = 120;
 
@@ -1381,7 +1400,7 @@ function routeCards(graph: Graph, u: number): void {
     const y0 = Math.min(...ys);
     return nearBlocks(a, { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 });
   };
-  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean; bus: string };
+  type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean; bus: string; fan: string; dot?: Pt };
   const lines: Line[] = [];
   for (const edge of graph.edges) {
     const s = byId.get(edge.from);
@@ -1390,7 +1409,7 @@ function routeCards(graph: Graph, u: number): void {
     // line, a baton and a trunk line all route, whatever node stands at each end.
     if (!s || !t) continue;
     const zero = { x: 0, y: 0 };
-    lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false, bus: "" });
+    lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false, bus: "", fan: "" });
   }
   if (lines.length === 0) return;
   const solve = () => {
@@ -1400,7 +1419,15 @@ function routeCards(graph: Graph, u: number): void {
       else ({ from: l.from, to: l.to } = sidesOf(bearingOf(l.s, l.t)));
       l.joined = false;
       l.bus = "";
+      l.dot = undefined;
+      // AMR-25: a dispatch line that runs right from a card can share the trunk of its dispatcher and kind.
+      const right = l.edge.kind === "dispatch" && !l.edge.down && !l.looped && l.from === "right" && l.to === "left" && isCard(l.s);
+      l.fan = right ? `fan:${l.edge.from}|${kindKey(l.edge)}${l.edge.waits ? `|${l.edge.tone}` : ""}` : "";
     }
+    // A lone line keeps its own port and route.
+    const members = new Map<string, number>();
+    for (const l of lines) if (l.fan) members.set(l.fan, (members.get(l.fan) ?? 0) + 1);
+    for (const l of lines) if (l.fan && members.get(l.fan)! < 2) l.fan = "";
     // ONE list of slots for each side of each card: the lines that leave it and the lines that enter it.
     type Pin = { line: Line; out: boolean; other: GraphNode };
     const pins = new Map<string, { card: GraphNode; side: Side; list: Pin[] }>();
@@ -1411,8 +1438,21 @@ function routeCards(graph: Graph, u: number): void {
       pins.set(key, at);
     };
     for (const l of lines) {
-      pin(l.s, l.from, { line: l, out: true, other: l.t });
+      if (!l.fan) pin(l.s, l.from, { line: l, out: true, other: l.t });
       pin(l.t, l.to, { line: l, out: false, other: l.s });
+    }
+    // AMR-25: one exit point for each trunk, on the right side below the middle, where the tree handle sits.
+    const exits = new Map<string, string[]>();
+    for (const l of lines) {
+      if (!l.fan) continue;
+      const list = exits.get(l.s.id) ?? [];
+      if (!list.includes(l.fan)) exits.set(l.s.id, [...list, l.fan]);
+    }
+    for (const [id, fans] of exits) {
+      const card = byId.get(id)!;
+      fans.sort();
+      const step = Math.min(0.12, 0.3 / fans.length);
+      for (const l of lines) if (l.fan && l.s === card) l.start = sidePoint(card, "right", FAN_FROM + fans.indexOf(l.fan) * step);
     }
     for (const { card, side, list } of pins.values()) {
       const across = side === "left" || side === "right";
@@ -1461,7 +1501,14 @@ function routeCards(graph: Graph, u: number): void {
           slots.sort((a, b) => mean2(a) - mean2(b));
         }
       }
-      const fractions = spreadFractions(slots.length, along);
+      // AMR-25: the other lines of a side with a trunk stay above the exit points. A tree line keeps the
+      // middle. Another line leaves above it, so no level branch of the trunk lies on its stub.
+      const fractions =
+        side === "right" && exits.has(card.id)
+          ? slots.map((slot, i) =>
+              slots.length === 1 ? (slot.every((p) => p.line.edge.kind === "tree") ? 0.5 : 0.3) : 0.15 + (i * 0.35) / (slots.length - 1),
+            )
+          : spreadFractions(slots.length, along);
       slots.forEach((slot, i) => {
         const at = sidePoint(card, side, fractions[i]);
         for (const p of slot) {
@@ -1486,7 +1533,7 @@ function routeCards(graph: Graph, u: number): void {
         for (const start of [true, false]) {
           const card = start ? l.s : l.t;
           const side = start ? l.from : l.to;
-          if (side !== "left" && side !== "right") continue;
+          if ((side !== "left" && side !== "right") || (start && l.fan)) continue;
           const at = start ? l.start : l.end;
           const port = ports.find((q) => q.card === card && q.side === side && Math.abs(q.at.y - at.y) < 0.01);
           if (port) port.ends.push({ line: l, start });
@@ -1549,7 +1596,7 @@ function routeCards(graph: Graph, u: number): void {
    * AMR-23: the tree lines that leave one node are ONE bus. They may share the
    * run beside the node, so a person with many lanes never bundles its lines.
    */
-  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.bus ? l.bus : l.edge.kind === "tree" ? `tree:${l.edge.from}` : l.edge.id);
+  const groupOf = (l: Line) => (l.fan ? l.fan : l.joined ? `join:${l.end.x},${l.end.y}` : l.bus ? l.bus : l.edge.kind === "tree" ? `tree:${l.edge.from}` : l.edge.id);
   /** The faults of one line: a card it crosses, a run beside another line, a card closer than CLEAR. */
   /** The runs that stand near the two cards of a line. A run far away cannot lie beside it. */
   const runsNear = (l: Line, runs: readonly Run[]) => {
@@ -1567,11 +1614,80 @@ function routeCards(graph: Graph, u: number): void {
       .map((k, i) => ({ ...k, id: String(i) }));
     return closeRuns(points, runs, groupOf(l), LANE * u) + nearBoxes(points, cards, CLEAR * u).length;
   };
+  /**
+   * AMR-25: the trunks route first, so each other line keeps a lane from them.
+   * One trunk takes the free x nearest its dispatcher at which no branch
+   * crosses a card. Two trunks never take one lane. A line that no trunk can
+   * reach without a card crossing routes alone from the same exit point.
+   */
+  const routeFans = (runs: Run[]) => {
+    const fans = new Map<string, Line[]>();
+    for (const l of lines) {
+      if (!l.fan) continue;
+      l.edge.route = undefined;
+      fans.set(l.fan, [...(fans.get(l.fan) ?? []), l]);
+    }
+    const taken: Array<{ x: number; lo: number; hi: number }> = [];
+    const shape = (l: Line, x: number): Pt[] => cleanPoints([l.start, { x, y: l.start.y }, { x, y: l.end.y }, l.end]);
+    for (const [key, list] of [...fans].sort((a, b) => a[1][0].start.x - b[1][0].start.x || a[0].localeCompare(b[0]))) {
+      const sx = list[0].start.x;
+      const nearest = Math.min(...list.map((l) => l.end.x)) - END_RUN;
+      const ys = list.flatMap((l) => [l.start.y, l.end.y]);
+      const lo = Math.min(...ys);
+      const hi = Math.max(...ys);
+      const first = sx + (ROUTE.offset * u) / 2;
+      const xs: number[] = [];
+      const step = Math.max(LANE * u, (nearest - first) / FAN_TRIES);
+      for (let x = first; x <= nearest; x += step) xs.push(x);
+      if (xs.length === 0) xs.push((sx + nearest + END_RUN) / 2);
+      // Only the boxes of the corridor of the trunk can lie on a branch. A large map stays fast.
+      const right = Math.max(...list.map((l) => l.end.x));
+      const clear = CLEAR * u;
+      const local = blocks.filter((k) => k.x - clear < right && k.x + k.w + clear > sx && k.y - clear < hi && k.y + k.h + clear > lo);
+      const solid = local.filter((k) => k.weight >= 10);
+      const frameHeads = local.filter((k) => k.weight < 10);
+      const cards = local.filter((k) => k.card).map((k, i) => ({ ...k, id: String(i) }));
+      const same = (a: Box, b: Box) => a.x === b.x && a.y === b.y;
+      /** True when a branch crosses a node, or comes closer than CLEAR to a card that it does not join. */
+      const faults = (l: Line, points: readonly Pt[]) => {
+        const hit = routeHits(points, solid);
+        const others = cards.filter((k) => k.y - clear < Math.max(l.start.y, l.end.y) && k.y + k.h + clear > Math.min(l.start.y, l.end.y) && !same(k, l.s) && !same(k, l.t));
+        return hit + nearBoxes(points, others, clear).length;
+      };
+      let best = xs[0];
+      let bestScore = Infinity;
+      for (const x of xs) {
+        let score = (x - sx) / 1000;
+        for (const t of taken) {
+          if (Math.abs(t.x - x) < LANE * u - 0.01) score += t.hi >= lo - LANE * u && t.lo <= hi + LANE * u ? 1e6 : 1e3;
+        }
+        for (const l of list) {
+          if (score >= bestScore) break;
+          const points = shape(l, x);
+          score += faults(l, points) * 100 + routeHits(points, frameHeads);
+        }
+        if (score < bestScore) {
+          best = x;
+          bestScore = score;
+        }
+      }
+      taken.push({ x: best, lo, hi });
+      for (const l of list) {
+        const points = shape(l, best);
+        if (faults(l, points) > 0) continue;
+        l.dot = { x: best, y: l.end.y };
+        l.edge.route = { from: l.from, to: l.to, points, fan: key, dot: l.dot };
+        runs.push(...routeRuns(points, key));
+      }
+    }
+  };
   let wasLooped = new Set<Line>();
   const routeAll = (ordered: readonly Line[]): { faults: number; bad: Line[] } => {
     for (const l of lines) l.looped = wasLooped.has(l);
     const runs: Run[] = [];
+    routeFans(runs);
     for (const l of ordered) {
+      if (l.fan && l.edge.route) continue;
       let near = nearBlocks(l.s, l.t);
       const group = groupOf(l);
       // A target at the left: under the cards. A line of one column that loops keeps to the gap.
@@ -1595,7 +1711,7 @@ function routeCards(graph: Graph, u: number): void {
         near = seen;
         points = route(near);
       }
-      l.edge.route = { from: l.from, to: l.to, points };
+      l.edge.route = { from: l.from, to: l.to, points, ...(l.fan ? { fan: l.fan } : {}) };
       runs.push(...routeRuns(points, group));
       // A line of one column that crosses a card goes through the gap at the left.
       const bearing = bearingOf(l.s, l.t);

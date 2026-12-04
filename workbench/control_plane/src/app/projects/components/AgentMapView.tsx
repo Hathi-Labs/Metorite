@@ -14,6 +14,10 @@
  * each sub-agent draws to the right of its task, with its state, its own
  * model and its age. The phone outline lists them under their task.
  *
+ * AMR-25 (task 5125): the lines of one dispatcher and kind share one exit point
+ * and one trunk, with a dot where each branch leaves it. Pointing at an agent or
+ * a branch, or picking an agent, lights its lines and dims the rest.
+ *
  * LIMIT-1c (task 4704): a session that waits on the Claude limit of its
  * machine says "Paused: limit". With "Group by machine", a machine node reads
  * the machine record and shows the red badge of its limit. No field from the
@@ -360,17 +364,46 @@ const NODE_TYPES = { agentMap: MapNodeCard };
  */
 function DispatchEdge(props: EdgeProps) {
   const { id, data, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, style } = props;
-  const points = (data as { points?: { x: number; y: number }[] } | undefined)?.points;
+  const { points, dot } = (data ?? {}) as { points?: { x: number; y: number }[]; dot?: { x: number; y: number } };
   const path =
     points && points.length >= 2
       ? points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")
       : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
   return (
-    <BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ ...style, strokeLinejoin: "round", fill: "none" }} />
+    <>
+      <BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ ...style, strokeLinejoin: "round", fill: "none" }} />
+      {dot ? <circle data-branch-dot="" cx={dot.x} cy={dot.y} r={DOT_R} fill={DISPATCH_LINE} opacity={style?.opacity} /> : null}
+    </>
   );
 }
 
+/** AMR-25: the radius of the dot where a branch leaves its trunk. */
+const DOT_R = 2.5;
+/** The opacity of what a hover or a pick does not light. */
+const DIM = 0.2;
+
 const EDGE_TYPES = { dispatch: DispatchEdge };
+
+const LINE_WIDTH_LIT = 2.25;
+/** AMR-25: React Flow turns the pointer off on an edge that nothing selects. A branch turns it on again. */
+const BRANCH_POINTER = "![pointer-events:visibleStroke]";
+
+/**
+ * AMR-25. What a hover or a pick lights. A branch lights its own line and its
+ * two ends. An agent lights each dispatch line that starts or ends on it. With
+ * no dispatch line under it, nothing dims.
+ */
+export function litLines(
+  edges: readonly { id: string; from: string; to: string; kind: string }[],
+  edgeId: string | null,
+  nodeId: string | null,
+): { edges: ReadonlySet<string>; nodes: ReadonlySet<string> } | null {
+  const lines = edges.filter((e) => e.kind === "line");
+  const byEdge = lines.filter((e) => e.id === edgeId);
+  const on = byEdge.length > 0 ? byEdge : lines.filter((e) => e.from === nodeId || e.to === nodeId);
+  if (on.length === 0) return null;
+  return { edges: new Set(on.map((e) => e.id)), nodes: new Set(on.flatMap((e) => [e.from, e.to])) };
+}
 
 /** The fit that every map uses. */
 const FIT_OPTIONS = { padding: 0.08, maxZoom: 1 };
@@ -427,7 +460,9 @@ function Canvas({
   byMachine,
   expanded,
   limitsOf,
+  pickedId,
 }: {
+  pickedId: string | null;
   map: AgentMap;
   onPick: (id: string) => void;
   onToggle: (sessionId: string) => void;
@@ -444,6 +479,10 @@ function Canvas({
     [map, nowMs, byMachine, expanded, limitsOf],
   );
   const width = useMemo(() => layout.nodes.reduce((m, n) => Math.max(m, n.x + n.w), 0), [layout]);
+  // AMR-25: what the pointer stands on. A branch wins over a card, and a card over the pick.
+  const [overNode, setOverNode] = useState<string | null>(null);
+  const [overEdge, setOverEdge] = useState<string | null>(null);
+  const lit = useMemo(() => litLines(layout.edges, overEdge, overNode ?? pickedId), [layout, overEdge, overNode, pickedId]);
   const nodes: Node<NodeData>[] = useMemo(
     () =>
       layout.nodes.map((node) => ({
@@ -457,31 +496,37 @@ function Canvas({
         connectable: false,
         selectable: false,
         focusable: false,
+        style: lit && !lit.nodes.has(node.id) ? { opacity: DIM + 0.1 } : undefined,
       })),
-    [layout, onPick, onToggle, nowMs],
+    [layout, onPick, onToggle, nowMs, lit],
   );
-  const edges: Edge[] = useMemo(
-    () =>
-      layout.edges.map((edge) => ({
-        id: edge.id,
-        source: edge.from,
-        target: edge.to,
-        focusable: false,
-        selectable: false,
-        animated: false,
-        // A dispatch line is dashed and points at the lane. It uses the same token as the text.
-        ...(edge.kind === "line"
-          ? {
-              type: "dispatch",
-              data: { points: edge.points },
-              style: { strokeDasharray: "4 4", stroke: DISPATCH_LINE },
-              // AMR-12: the one head of the Agents map, in the colour of the line.
-              markerEnd: arrowHead(DISPATCH_LINE),
-            }
-          : {}),
-      })),
-    [layout],
-  );
+  const edges: Edge[] = useMemo(() => {
+    const drawn = layout.edges.map((edge) => ({
+      id: edge.id,
+      source: edge.from,
+      target: edge.to,
+      focusable: false,
+      selectable: false,
+      animated: false,
+      // A dispatch line is dashed and points at the lane. It uses the same token as the text.
+      ...(edge.kind === "line"
+        ? {
+            type: "dispatch",
+            className: BRANCH_POINTER,
+            data: { points: edge.points, dot: edge.dot },
+            style: {
+              strokeDasharray: "4 4",
+              stroke: DISPATCH_LINE,
+              ...(lit ? (lit.edges.has(edge.id) ? { strokeWidth: LINE_WIDTH_LIT } : { opacity: DIM }) : {}),
+            },
+            // AMR-12: the one head of the Agents map, in the colour of the line.
+            markerEnd: arrowHead(DISPATCH_LINE),
+          }
+        : { style: lit ? { opacity: DIM } : undefined }),
+    }));
+    // AMR-25: the lit lines draw last, so no dimmed sibling lies on a shared trunk over them.
+    return lit ? drawn.sort((a, b) => Number(lit.edges.has(a.id)) - Number(lit.edges.has(b.id))) : drawn;
+  }, [layout, lit]);
   return (
     <div
       ref={box}
@@ -508,6 +553,10 @@ function Canvas({
           style={{ "--xy-background-color": "transparent" } as React.CSSProperties}
           fitView
           fitViewOptions={FIT_OPTIONS}
+          onNodeMouseEnter={(_, node) => setOverNode(node.id)}
+          onNodeMouseLeave={() => setOverNode(null)}
+          onEdgeMouseEnter={(_, edge) => setOverEdge(edge.id)}
+          onEdgeMouseLeave={() => setOverEdge(null)}
           // An event means the member moved the map. A fit by code has none.
           onMoveStart={(event) => {
             if (event) moved.current = true;
@@ -902,6 +951,7 @@ export function AgentMapView({
         ) : (
           <Canvas
             map={map}
+            pickedId={pickedId}
             onPick={setPickedId}
             onToggle={toggle}
             nowMs={nowMs}
