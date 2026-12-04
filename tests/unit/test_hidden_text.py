@@ -65,9 +65,9 @@ This file proves:
   ``test_the_grandfathered_sets_never_grow`` goes red.
 * M10 (G16b, task 4901, ``ai_studio_rows/G16.md`` decision F). Drop the
   ``strict`` clause of ``_hits``, and
-  ``test_strict_mode_refuses_a_joiner_beside_ascii`` goes red. Apply it with
-  no ``strict``, and ``test_strict_mode_adds_only_a_joiner_beside_ascii``
-  goes red on the kept case ``hindi_zwj`` of the plain rule.
+  ``test_strict_mode_refuses_a_joiner_beside_ascii`` goes red. Apply the
+  clause with no ``strict``, and the same test goes red, because the plain
+  rule must still take ``a`` + ZWJ + ``b``.
 """
 
 from __future__ import annotations
