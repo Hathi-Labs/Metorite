@@ -641,7 +641,7 @@ A form with no campaign has no end date to close it. It carries its own `closes_
 - Dedupe by email (`lower(email)`) and by phone (digits only, the last 10 digits when the number has 10 or more).
 - A consent record: a notice and an unticked marketing box (CRM-M11).
 - A thank-you message or a redirect URL. The thank-you mail is CRM-M12, and it stays owner-gated.
-- Bot limits: a honeypot, a minimum fill time of 2 seconds, a per-minute limit and a daily cap for each form. A honeypot hit or a fast fill gets the same 200 answer and writes nothing. The log line names the reason.
+- Bot limits: a honeypot, a minimum fill time of 2 seconds, a per-minute limit and a daily cap for each form. A honeypot hit gets the same 200 answer and writes nothing. A fast fill writes nothing and gets an honest message (Forms UX, Decision 2). The log line names the reason.
 - A duplicate and a new submission get the same answer, byte for byte. The answer never says who is a contact.
 - Submitted text is outside data for Mira (an untrusted marker on every field).
 
@@ -687,7 +687,7 @@ Public routes, on the forms host:
 
 Answers of the submit route:
 
-- 200 `{ok:true, message}` for a new person, a duplicate, a honeypot hit and a fast fill.
+- 200 `{ok:true, message}` for a new person, a duplicate and a honeypot hit. A fast fill gets the honest message of Forms UX Decision 2.
 - 400 `{error:"invalid", fields}`.
 - 403 `{error:"origin"}`.
 - 404 `{error:"not_found"}` for every bad, closed, flag-off or Mirror token, flat and the same each time.
@@ -718,7 +718,7 @@ Answers of the submit route:
 3. The public routes set no cookie and read none.
 4. A post with a valid token makes one lead in the right org and pipeline. The lead has its owner from the rule, one first task and one submission row.
 5. A second post with the same email or phone links to the same person. The answer is the same byte for byte.
-6. A honeypot hit and a fill under 2 seconds write nothing and answer 200.
+6. A honeypot hit and a fill under 2 seconds write nothing. The honeypot hit answers 200. The fast fill answers with the honest message.
 7. A post from an Origin that is not on the list gives 403. A form with `allowed_origins` sets `frame-ancestors` to that list.
 8. The daily cap gives 429 `form_full`. A closed form, and a form past `closes_at`, give a flat 404.
 9. A Mirror org gives 409 on a form write. The flag off gives 404.
@@ -960,6 +960,38 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-60 | A bot burst of 500 posts | Owner notice once: "Spam burst blocked on {form}." | The limiter counts by form and by address. The daily cap stops the rest | `test_public_door_r8.py` | PLANNED (S1). The notice is a GAP |
 | FX-61 | A visitor types an email of a member of the org | Nothing different | The answer is the same byte for byte as for a new person | `test_crm_public_form.py` | PLANNED (S3) |
 | FX-62 | A visitor writes an instruction for Mira in a field | Nothing | The text carries the untrusted marker on every read by Mira | `test_crm_public_form.py` | PLANNED (S3) |
+
+##### Cases from the missing-case review (proposed, 2026-12-04)
+
+An Opus reviewer added these. Nobody has decided them. "Must" marks a case to settle before the door opens to a real site.
+
+| ID | Trigger | Proposed behaviour | Weight |
+|---|---|---|---|
+| FX-64 | The embedded page posts from the forms host | The `Origin` header never names the customer site. Use `frame-ancestors` or a signed parent origin. The "Seen on" beacon has the same limit | must |
+| FX-65 | The spec body and Decision 2 differ on a fast fill | Repaired in this change | done |
+| FX-66 | An attacker types the address of a stranger | Cap thank-you mails for each address. An unconfirmed address is never marketing consent | must |
+| FX-67 | A post uses the email of a real contact | A public post never overwrites a contact, company or deal field. It adds a note | must |
+| FX-68 | Two posts with one new email arrive together | A lock or a unique key for each org and email stops two leads | must |
+| FX-69 | Text or a label holds HTML, or an export cell starts with `=` | Escape on every render. Neutralise formulas on export | must |
+| FX-70 | A DPDP erasure removes the suppression row | Keep a hashed suppression entry. Erase notes, activities, Mira memory and the search index too | must |
+| FX-71 | A bot fills the daily cap just after the reset | Add a challenge step before the cap. Name the reset time zone | must |
+| FX-72 | The submission store itself fails | Answer 503 and keep the typed answers. Never show the thank-you | must |
+| FX-73 | A site builder wraps the embed in its own frame | `frame-ancestors` sees the builder domain. Name those domains, or tell the person | should |
+| FX-74 | The site uses `www.` or `http://` | Say if `www.` is allowed with the bare domain. Explain the refusal of `http` | should |
+| FX-75 | A single-page site re-renders or changes route | Give a mount call, and remove old message listeners | should |
+| FX-76 | `page_url` holds personal data in its query | Keep only `utm_*` from the query. Drop the fragment | should |
+| FX-77 | Old submissions stay for ever | Set a retention period and purge after it | should |
+| FX-78 | The visitor is in the EU, or is a child | A notice for that law. Parental consent for a child | should |
+| FX-79 | The form is in Hindi or Arabic | Set a form language. Translate the system text and the notice | should |
+| FX-80 | An international phone number | Check the country code. Match on the full number, not the last 10 digits | should |
+| FX-81 | A person has one name only | One name field is enough for Last name | should |
+| FX-82 | The form changes while a visitor fills it | Check against the version that the page showed. Keep the answers and say what happened | should |
+| FX-83 | A page stays open for hours | Set an age limit for the signed issue time, and refuse a replay | should |
+| FX-84 | A redirect address as the thank-you, inside a frame | Move the top window or tell the parent. Put no answer in the address | should |
+| FX-85 | A lead pipeline is deleted, or the fallback owner leaves too | Fall back to the default pipeline and to a CRM admin. Tell the admin | should |
+| FX-86 | A test submit uses a real address | A test moves no turn order, gives no other member a task and is purged | should |
+| FX-87 | An event form takes hundreds of sign-ups | Above a set rate, send one digest in place of many tasks | should |
+| FX-88 | The status words have no rule | Define each status. A honeypot hit writes nothing, so "Blocked as spam" needs a counter. Send the retry key in the submit body | should |
 
 ##### Gaps and proposed slices
 
