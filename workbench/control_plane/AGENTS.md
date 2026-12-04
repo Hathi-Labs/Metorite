@@ -334,6 +334,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the rules of the `dataGrid` template. A status is its chip, and the rows
    stack in a narrow box. A category column that the data names hides beside
    a status. Fence: `dataGridLayout.test.ts`.
+   The grid is `components/genui/DataGrid.tsx`, and its title row is
+   `genui/templateFrame.tsx`. The Table of a custom screen draws them too, so
+   they and `ValueChip.tsx` import no chat renderer, router or fetch. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
    ⚠️ **The BOM trap binds at every hop, and "keep it a `Blob` in the client" is only
    half of it.** `Response.text()` is a UTF-8 *decode* and a UTF-8 decode strips a
    leading byte order mark, so **a BFF proxy that does `await res.text()` and rebuilds

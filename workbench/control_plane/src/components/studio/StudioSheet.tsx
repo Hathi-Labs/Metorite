@@ -16,7 +16,7 @@
  */
 import { useMemo, useRef, useState } from "react";
 
-import { DataGrid, type GridEdit } from "@/components/genUITemplates";
+import { DataGrid, type GridEdit } from "@/components/genui/DataGrid";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import { cellEditor } from "@/components/studio/StudioCellEditors";
 import Button from "@/components/ui/Button";
