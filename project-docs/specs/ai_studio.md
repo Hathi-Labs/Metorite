@@ -1108,7 +1108,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B6a** | 🔨 BUILT, dark (2026-11-13, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6a.md) |
 | **B6b** | 🔨 BUILT, dark (2026-12-02, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6b.md) |
 | **B6c-1** | 🔨 BUILT, dark (2026-12-04, PR 3577, task 5023) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-1.md) |
-| **B6c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-2.md) |
+| **B6c-2** | 🔨 BUILT, dark (2026-12-04, migration 610 at build, task 5024) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-2.md) |
 | **B6c-3** | open | STANDARD UI | AGENT-SAFE | [row](ai_studio_rows/B6c-3.md) |
 | **B6c-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-4.md) |
 | **B6c-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-5.md) |

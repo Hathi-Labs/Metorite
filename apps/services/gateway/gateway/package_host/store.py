@@ -18,7 +18,8 @@ and :func:`resume_install`. :func:`set_version` (PKG-8a) holds the UPDATE of
 :func:`keep_install`, :func:`restore_install` and :func:`expire_due`. The
 promotion of §6.2 (PKG-11a) holds the UPDATE of the scope:
 :func:`promote_to_group`. :func:`set_run_as` (WS-STU B6a) holds the UPDATE of the three ``run_as``
-columns. The hermetic suite scans ``apps/`` and
+columns, and :func:`set_run_as_consent` (B6c-2) the UPDATE of the consent
+alone. The hermetic suite scans ``apps/`` and
 ``packages/`` for a write outside this module. The member purge deletes rows,
 and that stays legal.
 
@@ -66,6 +67,12 @@ each install of the bound org whose ``run_as`` names one address, and clears
 each one through :func:`set_run_as`. The member purge of
 ``routes/admin/members.py`` calls it in its own transaction. A clear may
 stamp a ``system:`` actor, because the operator door purges with no member.
+
+**The consent of the member (WS-STU B6c-2, D248.3).** :func:`set_run_as`
+stamps ``run_as_consented_at`` with now() when the setter names self, and
+sets NULL for each other write. :func:`set_run_as_consent` writes only that
+column, for the named member, under the org lock. ``read_run_as`` answers
+it, and the run fails closed with no consent.
 
 **The disposal.** Each of the three takes the org lock of :func:`install`
 and its two guards, and finds the install in the bound org only. An id of
@@ -1371,17 +1378,21 @@ _RUN_AS_LOCK_SQL = (
 
 #: The new ``run_as`` of one install of the bound org, with its stamp. A clear
 #: (``:run_as`` NULL) stamps too, so the row names who cleared it.
+#: WS-STU B6c-2 (D248.3): the consent is now() only when ``:consented`` (the
+#: setter names self), and NULL for each other change, a clear included.
 _SET_RUN_AS_SQL = (
     "UPDATE package_install SET run_as = :run_as, run_as_set_by = :by, "
-    "run_as_set_at = now(), updated_at = now() "
+    "run_as_set_at = now(), run_as_consented_at = "
+    "CASE WHEN CAST(:consented AS boolean) THEN now() ELSE NULL END, updated_at = now() "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:install AS uuid)"
 )
 
-#: The member of a run with no viewer of one install of the bound org. A plain
-#: read: no lock and no write.
+#: The member of a run with no viewer of one install of the bound org, the
+#: setter and the consent. A plain read: no lock and no write.
 _READ_RUN_AS_SQL = (
-    "SELECT CAST(app_id AS text), run_as, state FROM package_install "
-    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:install AS uuid)"
+    "SELECT CAST(app_id AS text), run_as, state, run_as_set_by, run_as_consented_at "
+    f"FROM package_install WHERE organization_id = {_BOUND_ORG} "
+    "AND id = CAST(:install AS uuid)"
 )
 
 
@@ -1391,12 +1402,23 @@ class RunAs:
 
     ``state`` is the state of the install. The run does not trust it: it
     reads the install again through the resolve, which shows an active
-    install only."""
+    install only. ``set_by`` and ``consented_at`` (WS-STU B6c-2) are the
+    setter and the consent of the member. With no ``consented_at``, the run
+    fails closed (:attr:`consented`)."""
 
     install_id: str
     app_id: str
     run_as: str | None
     state: str
+    set_by: str | None = None
+    consented_at: datetime | None = None
+
+    @property
+    def consented(self) -> bool:
+        """True when the member in ``run_as`` consented (D248.3). A member who
+        named self has the stamp of :func:`set_run_as`. A row with no stamp
+        fails closed, also a row set before migration 610 (at build)."""
+        return self.run_as is not None and self.consented_at is not None
 
 
 def run_as_member(value: object) -> str:
@@ -1450,7 +1472,14 @@ async def set_run_as(db: Any, *, install_id: str, run_as: str | None, set_by: st
 
     The store does not check that the member may run the app, or that the
     caller may name the member. The route owns both checks. A clear may name
-    a ``system:`` actor as *set_by* (B6b, :func:`_run_as_setter`)."""
+    a ``system:`` actor as *set_by* (B6b, :func:`_run_as_setter`).
+
+    **The consent (WS-STU B6c-2, D248.3).** The write stamps
+    ``run_as_consented_at`` with now() when *set_by* is the member that it
+    names, because a person who names self needs no consent. Each other
+    write sets it NULL: a set by another person, a change of member and a
+    clear. A purge clears through this function, so it drops the consent
+    too. The named member then consents through :func:`set_run_as_consent`."""
     install = _install_id(install_id)
     member = None if run_as is None else run_as_member(run_as)
     by = _run_as_setter(set_by, clear=member is None)
@@ -1458,8 +1487,47 @@ async def set_run_as(db: Any, *, install_id: str, run_as: str | None, set_by: st
     row = (await db.execute(text(_RUN_AS_LOCK_SQL), {"install": install})).first()
     if row is None:
         raise InstallNotFound("install_not_found", "No install has this id.")
-    await db.execute(text(_SET_RUN_AS_SQL), {"install": install, "run_as": member, "by": by})
+    await db.execute(text(_SET_RUN_AS_SQL), {
+        "install": install, "run_as": member, "by": by,
+        "consented": member is not None and member == by})
     return None if row[0] is None else str(row[0])
+
+
+#: WS-STU B6c-2. The consent, or its withdraw, of the member of one install
+#: of the bound org. Only a row whose ``run_as`` is ``:member`` changes, so a
+#: consent never lands on another member. It writes no other column.
+_SET_RUN_AS_CONSENT_SQL = (
+    "UPDATE package_install SET run_as_consented_at = "
+    "CASE WHEN CAST(:consent AS boolean) THEN now() ELSE NULL END "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:install AS uuid) "
+    "AND run_as = :member RETURNING 1"
+)
+
+
+async def set_run_as_consent(db: Any, *, install_id: str, member: str, consent: bool) -> bool:
+    """Record or withdraw the consent of *member* to be the member of a run
+    with no viewer of the install *install_id* (WS-STU B6c-2, D248.3).
+
+    *db* is a session that the caller opened with ``tenant_session(org)``.
+    *member* is the session member. *consent* True stamps now(), and False
+    sets NULL. The function checks the address before the first statement,
+    then takes the org lock, then writes the one column. True when the
+    install of the bound org names *member* in ``run_as``. False for each
+    other install, and for an id that no install of the bound org has: it
+    then writes nothing. It never writes ``run_as`` or ``run_as_set_by``.
+
+    The store does not check that the member may run the app. The routes of
+    ``routes/studio/packages.py`` own that check. The compare of *member*
+    with ``run_as`` is in the UPDATE, under the org lock, so a change of
+    member that committed first makes this write nothing."""
+    install = _install_id(install_id)
+    who = run_as_member(member)
+    if not isinstance(consent, bool):
+        raise TypeError("consent must be a bool")
+    await _lock_org(db, "a run_as consent")
+    done = (await db.execute(text(_SET_RUN_AS_CONSENT_SQL), {
+        "install": install, "member": who, "consent": consent})).first()
+    return done is not None
 
 
 #: WS-STU B6b. The installs of the bound org whose ``run_as`` is ``:member``,
@@ -1533,7 +1601,8 @@ async def read_run_as(db: Any, *, install_id: str) -> RunAs | None:
     if row is None:
         return None
     return RunAs(install_id=install, app_id=str(row[0]),
-                 run_as=None if row[1] is None else str(row[1]), state=str(row[2]))
+                 run_as=None if row[1] is None else str(row[1]), state=str(row[2]),
+                 set_by=None if row[3] is None else str(row[3]), consented_at=row[4])
 
 
 def notice_times(ends_at: datetime | None,

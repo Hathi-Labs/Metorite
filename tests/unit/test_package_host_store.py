@@ -463,6 +463,8 @@ def test_only_the_store_writes_an_install_or_a_claim() -> None:
     # And the UPDATE of the member of a run with no viewer (WS-STU B6a).
     assert _WRITE.search(store._SET_RUN_AS_SQL)
     assert "FOR UPDATE" in store._RUN_AS_LOCK_SQL
+    # And the UPDATE of the consent of that member (WS-STU B6c-2).
+    assert _WRITE.search(store._SET_RUN_AS_CONSENT_SQL)
 
 
 def test_the_store_reads_apps_and_never_writes_it() -> None:
