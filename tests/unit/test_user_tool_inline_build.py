@@ -1360,7 +1360,12 @@ async def _docker_inline(real: Any, monkeypatch: pytest.MonkeyPatch,
     """``_docker_chat`` with the inline flag on for the org of the door kit,
     a recorder of each grant, and the proxy log read before the stop."""
     from acb_common import failure_log
+    from acb_skills import egress
 
+    # The test calls build_tool with no agent turn, so no seam vouches for the
+    # frame. As in the `inline` fixture, the frame is vouched (SBX-20c).
+    _fresh_run_marks(monkeypatch)
+    monkeypatch.setattr(egress, "_seam_vouched", lambda: True)
     monkeypatch.setattr(real.settings, "user_tool_inline_orgs", real.kit.ORG_A)
     monkeypatch.setattr(real.ute, "_INLINE_RUNS", {})
     failures: list[Any] = []
