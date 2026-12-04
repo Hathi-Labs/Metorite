@@ -17,7 +17,7 @@ module keeps no second copy of the checks.
 **The callers.** No caller exists in SEM-12. SEM-13 (the profiler) and
 SEM-16 (an admin's edit) call :func:`save_draft`. SEM-16 calls
 :func:`accept_part` and :func:`approve`, behind ``integrations:manage``.
-SEM-15 calls :func:`read_approved`. Only the profiler calls
+SEM-14b and SEM-15 call :func:`read_approved`. Only the profiler calls
 :func:`read_shape` (SEM-13e-1, §10.10) and :func:`read_model_row`
 (SEM-13e-2), so no read of a draft reaches the chat (D-SEM-11). Fence:
 ``test_semantic_shape_only.py``.
