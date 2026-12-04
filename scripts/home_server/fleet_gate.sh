@@ -31,7 +31,8 @@
 #   - Each newline becomes a space, so the lane sees one line.
 #   - The first non-space character must not be "!", "/" or "#". In the
 #     Claude Code input these start a shell command, a slash command or a
-#     memory write.
+#     memory write. It must not be "-" either. tmux send-keys reads that as a
+#     flag and drops the message with no error.
 #   - "@" with a non-space character after it is refused anywhere. In the
 #     Claude Code input that attaches a file. An email address is refused too.
 #   - The message goes into a mktemp file of mode 0600 in $HOME/lanes.
@@ -67,13 +68,15 @@
 # Fence: tests/unit/test_fleet_gate.py.
 
 export LC_ALL=C
-export PATH=/usr/local/bin:/usr/bin:/bin
+: "${HOME:?}"
+# $HOME/.local/bin holds claude. wake_box.sh starts it in a tmux pane, so the
+# pane needs it on PATH. The directory belongs to this user.
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 unset TMPDIR CDPATH ENV BASH_ENV
 set -u
 set -o pipefail
 umask 077
 
-: "${HOME:?}"
 HUB="$HOME/.local/bin/hub"
 WAKE="$HOME/lanes/wake_box.sh"
 STATE="$HOME/lanes/limit-state.json"
@@ -113,7 +116,8 @@ escape() {
 }
 
 client_ip() {
-  local ip="${SSH_CONNECTION%% *}"
+  local ip="${SSH_CONNECTION-}"
+  ip="${ip%% *}"
   if [[ -n "$ip" && "$ip" =~ ^[0-9A-Fa-f.:]+$ ]]; then
     printf '%s' "$ip"
   else
@@ -171,7 +175,7 @@ run_wake() {
   first="${text#"${text%%[! ]*}"}"
   first="${first:0:1}"
   case "$first" in
-    '!' | '/' | '#') refuse "message starts with $first" ;;
+    '!' | '/' | '#' | '-') refuse "message starts with $first" ;;
     '') refuse "blank message" ;;
   esac
   [[ "$text" =~ @[^\ ] ]] && refuse "message has @ before a path"

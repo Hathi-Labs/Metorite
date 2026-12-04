@@ -136,6 +136,8 @@ WAKE_REFUSED = [
     b"!rm -rf ~",
     b"   !id",
     b"/clear",
+    b"-t other pane",
+    b"  --help",
     b" /model opus",
     b"# remember this",
     b"read @/home/vj/.ssh/id_ed25519 now",
@@ -278,6 +280,27 @@ def test_the_script_is_executable_and_has_no_eval_or_bash_c():
     assert "eval" not in code
     assert "bash -c" not in code
     assert "export LC_ALL=C" in code
-    assert "export PATH=/usr/local/bin:/usr/bin:/bin" in code
+    assert 'export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"' in code
     assert "LC_" not in code.replace("LC_ALL=C", "")
     assert "scripts/home_server/fleet_gate.sh" in Path(__file__).read_text(encoding="utf-8")
+
+
+def test_wake_can_find_a_binary_in_home_local_bin(home):
+    probe = home / ".local" / "bin" / "fleet-probe"
+    probe.write_text('#!/bin/bash\necho found > "$HOME/probe.out"\n', encoding="utf-8")
+    probe.chmod(0o755)
+    (home / "lanes" / "wake_box.sh").write_text(
+        FAKE_WAKE.replace("exit 5", "fleet-probe\nexit 5"), encoding="utf-8"
+    )
+    p, _ = run(home, "wake_box.sh abcdef12", stdin=b"go on")
+    assert p.returncode == 5
+    assert (home / "probe.out").read_text(encoding="utf-8") == "found\n"
+
+
+def test_a_log_line_without_ssh_connection_says_ip_dash(home):
+    p, line = run(home, "hub verify", extra={"SSH_CONNECTION": ""})
+    assert p.returncode == 0
+    assert b" ip=- " in line
+    env = {"HOME": str(home), "PATH": os.environ["PATH"], "SSH_ORIGINAL_COMMAND": "hub verify"}
+    subprocess.run([BASH, str(SCRIPT)], env=env, capture_output=True, timeout=60)
+    assert b" ip=- " in _log(home)[-1]
