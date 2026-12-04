@@ -1626,6 +1626,7 @@ _RUN_AS_NAMED_SQL = (
     "AND scope_kind IN ('org', 'group') AND id = ANY(CAST(:seen AS uuid[])) "
     "AND (NOT CAST(:pending AS boolean) "
     "OR (run_as_consented_at IS NULL AND run_as_declined_at IS NULL)) "
+    "AND (CAST(:app AS text) IS NULL OR CAST(app_id AS text) = :app) "
     "ORDER BY run_as_set_at DESC NULLS LAST, id LIMIT :limit"
 )
 
@@ -1648,7 +1649,8 @@ class RunAsNamed:
 
 async def runs_named(db: Any, *, member: str, seen: Sequence[str],
                      limit: int = RUN_AS_NAMED_LIMIT,
-                     pending_only: bool = False) -> list[RunAsNamed]:
+                     pending_only: bool = False,
+                     app_id: str | None = None) -> list[RunAsNamed]:
     """The active org and group installs of the bound org whose ``run_as``
     is *member*, newest first, at most *limit* (STU-B6c-3b).
 
@@ -1666,14 +1668,17 @@ async def runs_named(db: Any, *, member: str, seen: Sequence[str],
     ``resolve`` imports it. An install outside *seen* never shows, so a
     member who left the group of an install gets no row. *pending_only*
     keeps only the rows with no consent and no refusal, before the cap
-    (review item a)."""
+    (review item a). *app_id* keeps the installs of one app, before the cap
+    (STU-B6c-3c), so the page of an app finds its install past the newest
+    :data:`RUN_AS_NAMED_LIMIT`."""
     who = run_as_member(member)
     ids = sorted({str(i) for i in seen})
     if not ids:
         return []
     size = max(1, min(int(limit), RUN_AS_NAMED_LIMIT + 1))
     rows = (await db.execute(text(_RUN_AS_NAMED_SQL), {
-        "member": who, "limit": size, "seen": ids, "pending": bool(pending_only)})).all()
+        "member": who, "limit": size, "seen": ids, "pending": bool(pending_only),
+        "app": None if app_id is None else str(app_id)})).all()
     return [RunAsNamed(app_id=str(r[0]), scope=str(r[1]), run_as=str(r[2]),
                        set_by=None if r[3] is None else str(r[3]), set_at=r[4],
                        consented=bool(r[5]), declined=bool(r[6]))

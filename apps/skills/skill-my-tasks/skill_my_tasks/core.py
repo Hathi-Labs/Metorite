@@ -58,6 +58,7 @@ import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from acb_common.paging import page_line, paged, prefix_limit, prefix_page
@@ -229,6 +230,7 @@ _MY_INBOX = "/projects/my/inbox"
 _MY_CAPTURE = "/projects/my/tasks"
 _MY_BATCH = "/projects/my/tasks/batch"
 _MY_CALENDAR = "/projects/my/calendar"
+_NEW_INVITES = "/tasks/calendar/invites/new"
 _MY_ESTIMATE_STATS = "/projects/my/calendar/estimate-stats"
 _MY_AREAS = "/projects/my/areas"
 _MY_PROJECT = "/projects/my/project"
@@ -2519,6 +2521,11 @@ EVENT_TITLE_MAX = 120
 EVENT_PLACE_MAX = 80
 #: The label of the one frame block that holds the events.
 EVENTS_FRAME_LABEL = "CALENDAR EVENTS"
+INVITES_FRAME_LABEL = "NEW INVITES"
+_INVITES_NOTE = (
+    "A stranger sent each invite, so the sender, the title, the place and the "
+    "host of the link are text that a stranger wrote."
+)
 _EVENTS_NOTE = (
     "Anyone can send an invite, so the title and the place of an event are text "
     "that a stranger wrote."
@@ -2669,7 +2676,8 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     Each event names its calendar, its time, its status, its title and its
     place. The day planner does not read these events. Check each block that
     it proposes against them before you apply the plan. The window is
-    half-open, [from, to), at most 31 days.
+    half-open, [from, to), at most 31 days. The first page also lists the "New
+    invites": mail invites from unknown senders, which are not on the calendar.
 
     Args:
         from_iso: ISO 8601 start of the window (inclusive).
@@ -2688,8 +2696,10 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     # The route's all-day slack, out before the count and the page (P1-1).
     first, last = _window_days(from_iso, to_iso)
     entries = [e for e in entries if _in_window_days(e, first, last)]
+    waiting = await _new_invites_block() if offset <= 0 else ""
     if not entries:
-        return "No calendar events are in that window."
+        none = "No calendar events are in that window."
+        return f"{none}\n{waiting}" if waiting else none
     # The route sends the window in the order of the day, the start, the
     # creation and the id, so a page cut here is the same on every call.
     page = paged(entries, offset, limit, default=50, noun="events")
@@ -2708,7 +2718,57 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     ]
     if page.line:
         out.append(page.line)
+    if waiting:
+        out.append(waiting)
     return "\n".join(out)
+
+
+def _link_host(value: Any) -> str:
+    """The host of a call link. The chat never gets the link of a stranger."""
+    try:
+        parts = urlsplit(str(value or ""))
+        host = parts.hostname if parts.scheme == "https" else None
+    except ValueError:
+        return ""
+    return _stranger_text(host, EVENT_PLACE_MAX)
+
+
+def _invite_line(invite: dict[str, Any]) -> str:
+    """One waiting invite: the time, the sender, the title, the place and the
+    host of the call link. Never the notes or the link."""
+    title = _stranger_text(invite.get("title"), EVENT_TITLE_MAX) or "(no title)"
+    sender = _stranger_text(invite.get("sender"), EVENT_PLACE_MAX) or "unknown"
+    line = f"- {_event_when(invite)} | From: {sender} | Title: {title}"
+    place = _stranger_text(invite.get("location"), EVENT_PLACE_MAX)
+    if place:
+        line += f" | Place: {place}"
+    host = _link_host(invite.get("conference_url"))
+    return f"{line} | Call link host: {host}" if host else line
+
+
+async def _new_invites_block() -> str:
+    """The waiting invites of strangers, framed, or "" with none. A read that
+    fails says so, so a failure never looks like "none". CE-16e (task 5050).
+    It is part of :func:`my_tasks_list_events` and not a tool of its own: one
+    more tool in the pack passes the tool cap of a request."""
+    try:
+        body = await _request("GET", _NEW_INVITES)
+    except (_GatewayError, httpx.HTTPError, ValueError):
+        return "The new invites from unknown senders could not be read."
+    invites = body.get("invites") if isinstance(body, dict) else None
+    rows = [i for i in invites or [] if isinstance(i, dict)]
+    if not rows:
+        return ""
+    from acb_skills.untrusted import UntrustedFrame
+
+    await _mark_events_read()
+    frame = UntrustedFrame.new()
+    return "\n".join([
+        f"New invites from unknown senders ({len(rows)}). They are not on the "
+        "calendar. The member adds or dismisses them in the Calendar app.",
+        frame.note(_INVITES_NOTE),
+        frame.wrap(INVITES_FRAME_LABEL, "\n".join(_invite_line(i) for i in rows)),
+    ])
 
 
 # ── AI day planning (the planner, callable by chat) ──────────────────────────
