@@ -268,13 +268,20 @@ def _headers() -> dict[str, str]:
     }
 
 
-async def _read_catalog(*, app: str = "") -> list[dict[str, Any]]:
+async def _read_catalog(*, app: str = "", own_names: bool = False) -> list[dict[str, Any]]:
     """The rows of ``GET /studio/actions``. Raise :class:`_Refused` with a sentence.
 
     *app* is the canonical UUID text of a package (STU-G1c), or "". With it,
-    the route gives only the rows of that package (B1c ``?app=``)."""
+    the route gives only the rows of that package (B1c ``?app=``).
+
+    CE-4c-1: with *own_names* true, it sends ``names=own``. The route then
+    keeps a title only when the member wrote it or code wrote it. Each other
+    row shows its id. It never sends ``modules=true``."""
     headers = _headers()
-    query = f"?app={app}" if app else ""
+    params = [f"app={app}"] if app else []
+    if own_names is True:
+        params.append("names=own")
+    query = f"?{'&'.join(params)}" if params else ""
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.get(f"{_gateway_url()}{CATALOG_PATH}{query}", headers=headers)
@@ -1375,7 +1382,7 @@ async def _tool_gaps(offset: int, limit: int) -> dict[str, Any]:
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_list_actions(
     query: str = "", offset: int = 0, limit: int = 0, app: str = "", for_skill: bool = False,
-    gaps: bool = False,
+    gaps: bool = False, own_names: bool = False,
 ) -> dict[str, Any]:
     """List the actions an app may use. The optional query filters by id and title.
 
@@ -1387,6 +1394,8 @@ async def studio_list_actions(
     Tool gaps section of Studio does: the needs that the chat met with no tool in
     30 days, with counts by outcome and by category. Only a holder of
     studio:publish reads them. The server checks the right.
+    With own_names true, a title shows only when you or the product wrote it.
+    Each other action shows its id as its title.
     """
     if gaps is True:
         return await _tool_gaps(offset, limit)
@@ -1394,7 +1403,7 @@ async def studio_list_actions(
     if aid is None:
         return _refusal(_PKG_NO_ID)
     try:
-        rows = await _read_catalog(app=aid)
+        rows = await _read_catalog(app=aid, own_names=own_names is True)
     except _Refused as exc:
         return _result(False, _sentence(str(exc)), [])
     # TOF-1e: a ``tool`` row is a chat tool for a skill. An app cannot use it,

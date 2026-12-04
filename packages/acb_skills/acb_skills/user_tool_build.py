@@ -3154,7 +3154,7 @@ def _studio_session_tools(build: ToolBuild) -> list[Any]:
         return await _studio_read(build, "studio_list_actions",
                                   lambda: st.studio_list_actions(
                                       query=query, offset=offset, limit=limit, app=app,
-                                      for_skill=False, gaps=False))
+                                      for_skill=False, gaps=False, own_names=True))
 
     return [tool(studio_describe, name="studio_describe", approval_mode="never_require"),
             tool(studio_list_actions, name="studio_list_actions",
