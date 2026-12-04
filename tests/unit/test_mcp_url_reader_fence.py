@@ -14,8 +14,9 @@ a response value:
 * a local name that the same function set from one of the above;
 * a whole object that holds the URL, as the whole value of a sink:
   ``<x>.provider_meta``, ``**<x>.provider_meta``, ``dict(<x>.provider_meta)``,
-  ``asdict(server)``, ``jsonable_encoder(server)``, ``server.model_dump()``
-  and ``server.__dict__``. A copy, a dump and ``__dict__`` read a server
+  ``asdict(server)``, ``replace(server)``, ``jsonable_encoder(server)``,
+  ``Model.model_validate(server)``, ``server.model_dump()`` and
+  ``server.__dict__``. A copy, a dump and ``__dict__`` read a server
   under each local name of :data:`_SERVER_NAME`, under an attribute of
   :data:`_SERVER_OBJECT_NAME`, and under the loop name of a comprehension
   over a server-like name (``[asdict(x) for x in servers]``). A bare
@@ -108,8 +109,11 @@ _NOT_TEXT_METHODS = frozenset({
     "isalnum", "isalpha", "isascii", "isdigit", "islower", "isspace", "isupper",
 })
 #: A call that copies a whole object, with the object as its first argument.
+#: ``model_validate`` counts as a function and as a method
+#: (``Model.model_validate(server)``).
 _COPY_CALLS = frozenset({
-    "asdict", "astuple", "copy", "deepcopy", "dict", "jsonable_encoder", "vars",
+    "asdict", "astuple", "copy", "deepcopy", "dict", "jsonable_encoder",
+    "model_validate", "replace", "vars",
 })
 #: A method that returns a whole object as data.
 _DUMP_METHODS = frozenset({"copy", "dict", "json", "model_dump", "model_dump_json"})
@@ -432,6 +436,12 @@ def test_each_allowed_function_exists_in_a_scanned_file() -> None:
     "def f(server):\n    return server.__dict__\n",
     "def f(stored):\n    return {'server': stored.model_dump()}\n",
     "def f(self):\n    return asdict(self.mcp_server)\n",
+    # Review round 5: ``dataclasses.replace`` and ``model_validate`` copy a
+    # whole server.
+    "def f(server):\n    return {'server': replace(server, headers={})}\n",
+    "def f(server):\n    return {'server': dataclasses.replace(server)}\n",
+    "def f(server):\n    return Model.model_validate(server)\n",
+    "def f(server):\n    return model_validate(server)\n",
 ])
 def test_the_detector_finds_a_raw_read(source: str) -> None:
     assert raw_reads(source), source

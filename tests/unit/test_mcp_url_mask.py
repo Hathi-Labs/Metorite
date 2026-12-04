@@ -31,6 +31,8 @@ Mutations that turn this file red (R7):
    ``test_a_secret_query_value_is_masked`` (review round 3). A name check
    that strips ``[...]`` first, or a long value of letters only or digits
    only that stays under an allowed name: the same test (review round 4). A
+   long value under an allowed name that stays with a mark such as ``;``:
+   ``test_a_plain_name_masks_a_value_with_another_mark`` (review round 5). A
    mask that hides a plain value under an allowed name:
    ``test_a_plain_query_value_is_unchanged``.
 10. A Zoho rule that needs ``/mcp/`` first and a segment after the key, or
@@ -266,6 +268,37 @@ def test_a_secret_query_value_is_masked(query: str, masked: str) -> None:
     """Review G1: each secret name, and each key-like value, is still masked."""
     assert mask_server_url(f"https://mcp.example.com/mcp?{query}") == (
         f"https://mcp.example.com/mcp?{masked}")
+
+
+#: Review round 5: a long value under a plain name, with a mark outside
+#: ``A-Z a-z 0-9 . _ : -``. Each showed in clear at 5e24ff5a41, because the
+#: pairs split only on ``&``.
+_ROUND_5_MASKED = [
+    "mode=read;sig=abcd",
+    "lang=en;auth=xyz",
+    "version=a-b;api_key=q",
+    "version=x;token=abcde",
+    "version=r;pwd=hunter",
+    "mode=x;pwd=hunter",
+    "mode=abcd+efgh",
+    "mode=abcd%20efgh",
+    "mode=ab/cdefgh",
+    "mode=abc~defgh",
+    "mode=a,b,c,d,e",
+    "mode=abcd efgh",
+    "mode=abcd=efgh",
+]
+
+
+@pytest.mark.parametrize("query", _ROUND_5_MASKED)
+@pytest.mark.parametrize("mark", ["?", "#"])
+def test_a_plain_name_masks_a_value_with_another_mark(mark: str, query: str) -> None:
+    """Review round 5: under a plain name, a long value stays only when it is
+    made of ``A-Z a-z 0-9 . _ : -``. The mask hides each other value, in the
+    query and in the fragment."""
+    name = query.partition("=")[0]
+    assert mask_server_url(f"https://mcp.example.com/mcp{mark}{query}") == (
+        f"https://mcp.example.com/mcp{mark}{name}={MASK}")
 
 
 @pytest.mark.parametrize("query", [

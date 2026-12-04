@@ -14,15 +14,17 @@ The rules, in order:
    catalog URL ``/mcp/message`` stays. Empty segments do not count.
 2. **Each path segment** that :func:`key_like` finds is masked.
 3. **Each query value** (:func:`_masked_value`). Protection wins over
-   display. A value is masked when its whole name holds a secret word
+   display. The mask hides a value when its whole name holds a secret word
    (:data:`_SECRET_NAME_WORDS`, as a part of the name, brackets included).
-   A value of :data:`HELD_MIN` characters or more is masked too, under any
-   name. Only a whole name on :data:`_PLAIN_NAMES` keeps a long value in
-   clear. It keeps the value only when :func:`key_like` does not find it and
-   the value holds a character that is not a letter or a digit, such as
-   ``-``, ``.``, ``:`` or ``_``. So ``?version=2025-03-26`` stays, and
-   ``?page=12345678`` is masked. A name with brackets is never plain. A part
-   with no ``=`` is a value with no name. The name stays.
+   It hides a value of :data:`HELD_MIN` characters or more too, under any
+   name. A part with no ``=`` is a value with no name. The name stays.
+
+   Only a whole name on :data:`_PLAIN_NAMES` keeps a long value in clear. A
+   name with brackets is never plain. The value must be made of
+   ``A-Z a-z 0-9 . _ : -`` only (:data:`_PLAIN_VALUE_SHAPE`). It must hold
+   one of ``. _ : -``, and :func:`key_like` must not find it. So
+   ``?version=2025-03-26`` stays. The mask hides ``?page=12345678`` and
+   ``?mode=read;sig=abcd``.
 4. **The user info** (a user and a password) is dropped.
 5. **The fragment** follows the query rule.
 
@@ -88,8 +90,8 @@ _SECRET_NAME_WORDS = (
     "auth", "sig", "credential", "session", "code", "bearer", "jwt", "sid", "hmac",
 )
 #: The plain query names. Only a whole name on this list keeps a value of
-#: :data:`HELD_MIN` characters or more in clear. A key-like value, and a
-#: value of letters only or digits only, is masked under each of them too.
+#: :data:`HELD_MIN` characters or more in clear. The value must have the
+#: rule 3 shape. The mask hides each other long value under these names too.
 #: Add a name only when it can never name a secret. Each name has the shape
 #: of :data:`_PLAIN_NAME_SHAPE`.
 _PLAIN_NAMES = frozenset({
@@ -100,6 +102,12 @@ _PLAIN_NAMES = frozenset({
 #: The only shape of a plain name. A name with brackets, a dot or any other
 #: mark is never plain.
 _PLAIN_NAME_SHAPE = re.compile(r"[a-z0-9_-]+")
+#: The only shape of a long value that stays under a plain name. The pairs
+#: split on ``&`` only. So any other mark masks the value, such as ``;``,
+#: ``%``, ``+``, ``/``, ``~``, ``,``, ``=`` or a space.
+_PLAIN_VALUE_SHAPE = re.compile(r"[A-Za-z0-9._:-]+")
+#: A long value under a plain name must hold one of these marks.
+_PLAIN_VALUE_MARKS = frozenset("._:-")
 _ZOHO_HOST = re.compile(r"(?:^|\.)zohomcp\.[a-z]{2,}(?:\.[a-z]{2,})?$")
 #: A segment after ``mcp`` on a Zoho host that is an endpoint, not a key.
 _ZOHO_ENDPOINT_WORDS = frozenset({"message", "sse", "mcp", "stream"})
@@ -128,9 +136,10 @@ def _masked_value(name: str, value: str) -> bool:
 
     1. A name that holds a secret word masks the value, whatever its length.
     2. A value under :data:`HELD_MIN` characters stays.
-    3. A longer value stays only under a name on :data:`_PLAIN_NAMES`. It
-       stays only when :func:`key_like` does not find it and it holds a
-       character that is not a letter or a digit."""
+    3. A longer value stays only under a name on :data:`_PLAIN_NAMES`. The
+       raw value must fully match :data:`_PLAIN_VALUE_SHAPE` and hold a mark
+       of :data:`_PLAIN_VALUE_MARKS`. :func:`key_like` must not find it. The
+       mask hides each other value."""
     whole = unquote(name).lower()
     if any(word in whole for word in _SECRET_NAME_WORDS):
         return True
@@ -138,9 +147,11 @@ def _masked_value(name: str, value: str) -> bool:
     if len(text) < HELD_MIN:
         return False
     plain = bool(_PLAIN_NAME_SHAPE.fullmatch(whole)) and whole in _PLAIN_NAMES
-    if not plain or key_like(text):
+    if not plain or not _PLAIN_VALUE_SHAPE.fullmatch(value):
         return True
-    return all(c.isalnum() for c in text)
+    if not any(c in _PLAIN_VALUE_MARKS for c in value):
+        return True
+    return key_like(value)
 
 
 def _masked_pairs(text: str) -> str:

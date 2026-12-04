@@ -13,14 +13,14 @@
 > 🔨 **LNK-5 is BUILT** (2026-12-04, task 3662) and dark behind `LINK_DOWNLOAD_ON`.
 > The agent edge serves the download and the signed update file of the program.
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
-> 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154, repair round 4), with no
+> 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154, repair round 5), with no
 > flag and no migration. The MCP list and the test error show only the mask of
 > an MCP server URL. So does each stdlib log record at a root handler. The mask
 > hides a query value of 8 or more characters, or a value under a secret name.
 > The name check reads the whole name, brackets included. Only a short list of
 > plain names keeps a long value in clear. It keeps it only when the value is
-> not key-like and holds a mark that is not a letter or a digit, such as `-`.
-> §3.4 names the gaps.
+> made of `A-Z a-z 0-9 . _ : -` only, holds one of `. _ : -`, and is not
+> key-like. §3.4 names the gaps.
 > 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
 > 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
 > one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
@@ -419,10 +419,11 @@ integration resolvers. IN-5 removes the old writes.
     host, except an endpoint word such as `message`. It hides a query value
     under a name that holds a secret word, and a value of 8 or more
     characters. The name check reads the whole name, brackets included.
-  - A plain name such as `version` keeps a long value only when the value is
-    not key-like and holds a mark that is not a letter or a digit. So
-    `version=2025-03-26` stays, and `page=12345678` is masked. A name with
-    brackets is never plain. `acb_common/url_mask.py` names the list.
+  - A plain name such as `version` keeps a long value only when three things
+    are true. The value is made of `A-Z a-z 0-9 . _ : -` only. It holds one
+    of `. _ : -`. And it is not key-like. So `version=2025-03-26` stays.
+    `page=12345678` and `mode=read;sig=abcd` are masked. A name with brackets
+    is never plain. `acb_common/url_mask.py` names the list.
   - A save that sends the mask back keeps the stored URL. A save of any other
     URL that holds the mask gets 409, and the row stays.
   - Gaps that stay open: a structlog event of our own code does not pass the
