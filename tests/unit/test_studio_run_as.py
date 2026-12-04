@@ -1098,6 +1098,12 @@ def test_the_package_query_reaches_the_store_before_the_cap(monkeypatch) -> None
     sql = " ".join(host_store._RUN_AS_NAMED_SQL.split())
     assert "CAST(:app AS text) IS NULL OR CAST(app_id AS text) = :app" in sql
     assert sql.index(":app") < sql.index("LIMIT")
+    # A direct call of the handler leaves `package` a Query object. It reads as no filter.
+    import asyncio
+    user = UserContext(email=MIA, role=UserRole.EMPLOYEE, organization_id=ORG,
+                       access=build_access(["feature:studio"]))
+    asyncio.run(packages.list_run_as_consent(user=user))
+    assert client.apps[-1] is None  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize("flag", ["", "other-org"])

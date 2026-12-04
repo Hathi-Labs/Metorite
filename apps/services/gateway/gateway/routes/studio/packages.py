@@ -2123,7 +2123,8 @@ async def list_run_as_consent(
     read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    return await read_run_as_named(user, package=package)
+    # A direct call (the needs source, a test) leaves the default, which is a Query object.
+    return await read_run_as_named(user, package=package if isinstance(package, str) else None)
 
 
 async def read_run_as_named(user: UserContext, *, pending_only: bool = False,
