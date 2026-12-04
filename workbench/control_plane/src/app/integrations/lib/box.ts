@@ -24,6 +24,7 @@ import { OFFLINE_ACCESS, READ_SCOPE, scopeRows, type ScopeRow } from "@/app/conn
 
 import { MCP_URL, type AgentConnection } from "./agents";
 import { brand, DEFAULT_BRAND, productName, type Brand } from "@/lib/brand";
+import { MACHINE_HEALTH_MAC_LOGS, MACHINE_HEALTH_WIN_DIR, MACHINE_HEALTH_WIN_TASK } from "@/lib/machineHealthNames";
 
 /** The default and the largest lifetime of a box token, in days (§10.9 q. 4). */
 export const BOX_DAYS_DEFAULT = 90;
@@ -336,14 +337,14 @@ export function machineHealthCommand(os: MachineOs, input: MachineCommandInput):
   ];
   if (os === "windows") {
     return [
-      '$d="$env:APPDATA\\Metorite"; $l="$env:LOCALAPPDATA\\Metorite"',
+      `$d="$env:APPDATA\\${MACHINE_HEALTH_WIN_DIR}"; $l="$env:LOCALAPPDATA\\${MACHINE_HEALTH_WIN_DIR}"`,
       "New-Item -ItemType Directory -Force $d,$l | Out-Null",
       'icacls $d /inheritance:r /grant:r "${env:USERDOMAIN}\\${env:USERNAME}:(OI)(CI)F" | Out-Null',
       `[IO.File]::WriteAllText("$d\\machine-health.env", (${env.map((l) => `'${l}'`).join(",")}) -join "\`n", (New-Object Text.UTF8Encoding $false))`,
       "$env:PIP_USER=1; py -3 -m pip install psutil",
       `Invoke-WebRequest ${sourceBase}/machine_health_report.py -OutFile "$l\\machine_health_report.py"`,
       `$x=(Invoke-WebRequest ${sourceBase}/metorite-machine-health.xml).Content.Replace('METORITE_CURRENT_USER',"$env:USERDOMAIN\\$env:USERNAME")`,
-      'Register-ScheduledTask -TaskName "Metorite machine health" -Xml $x -Force',
+      `Register-ScheduledTask -TaskName "${MACHINE_HEALTH_WIN_TASK}" -Xml $x -Force`,
       'py -3 "$l\\machine_health_report.py"',
     ].join("\n");
   }
@@ -372,7 +373,7 @@ export function machineHealthCommand(os: MachineOs, input: MachineCommandInput):
   } else {
     lines.push(
       "PIP_USER=1 /usr/bin/python3 -m pip install psutil",
-      'mkdir -p "$HOME/Library/Logs/Metorite" "$HOME/Library/LaunchAgents"',
+      `mkdir -p "$HOME/${MACHINE_HEALTH_MAC_LOGS}" "$HOME/Library/LaunchAgents"`,
       `curl -fsSL ${sourceBase}/com.metorite.machine-health.plist | sed "s#METORITE_HOME#$HOME#g" > "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist"`,
       'launchctl unload "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist" 2>/dev/null || true',
       'launchctl load "$HOME/Library/LaunchAgents/com.metorite.machine-health.plist"',

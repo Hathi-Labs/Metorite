@@ -27,3 +27,13 @@ export const MACHINE_HEALTH_PATHS: readonly string[] = MACHINE_HEALTH_NAMES.map(
 export function isMachineHealthName(name: string): name is MachineHealthName {
   return Object.prototype.hasOwnProperty.call(MACHINE_HEALTH_FILES, name);
 }
+
+/**
+ * The fixed install names that scripts/machine_health_report.py and its unit
+ * files use on every brand. They are folder and task names on the machine,
+ * not product text, so they stay the same under BRAND=aroh. The brand fence
+ * keeps this file by name (tests/unit/test_brand_in_app.py _TREE_KEPT).
+ */
+export const MACHINE_HEALTH_WIN_DIR = "Metorite";
+export const MACHINE_HEALTH_WIN_TASK = "Metorite machine health";
+export const MACHINE_HEALTH_MAC_LOGS = "Library/Logs/Metorite";
