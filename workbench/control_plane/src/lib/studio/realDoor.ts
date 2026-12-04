@@ -55,8 +55,11 @@ export const AGGREGATE_KEYS = ["filter", "group_by", "measures"] as const;
  * `realDoor.test.ts` holds the two equal.
  */
 export const TREE_KEYS = ["root_id", "depth", "limit"] as const;
-/** A write that a click may name. */
-const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete)$/;
+/**
+ * A write that a click may name. `render` (STU-D13d) makes the PDF of one record in one file field.
+ * The door answers it with `{file, record}`, and the recordPdf block is its one caller.
+ */
+const WRITE_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update|delete|render)$/;
 /** A declared action id (A2). */
 const ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;

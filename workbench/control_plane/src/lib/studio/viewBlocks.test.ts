@@ -12,6 +12,7 @@ import type { ViewDef } from "./manifest";
 import { NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, type DeclaredAction, type ObjectRow } from "./realDoor";
 import { CALENDAR_START_SENTENCE, MAX_FILTERS, TREE_RULE_SENTENCE, VIEW_LIMIT, mapView, type ViewMapContext } from "./viewBlocks";
 import { MAX_TREE_NODES } from "./treeModel";
+import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 
 const visit = {
   name: "visit", label: "Visit", rules: [],
@@ -332,6 +333,53 @@ describe("mapView: tree (D18-2b)", () => {
     const m = mapView(tv({ source: { args: { filter } } }), tctx({ email: null }));
     expect(m).toMatchObject({ kind: "tree", source: { action: "object:part.tree", args: { limit: MAX_TREE_NODES } } });
     expect(JSON.stringify(m)).not.toContain("filter");
+  });
+});
+
+describe("mapView: recordPdf (D13d)", () => {
+  const field = (key: string, type: string, extra: Record<string, unknown> = {}) =>
+    ({ key, type, label: key, required: false, many: false, options: null, to: null, hot: false, ...extra });
+  const report = {
+    name: "report", label: "Report", rules: [],
+    fields: [field("title", "text"), field("pdf", "file"), field("photos", "file", { many: true })],
+  } as unknown as ObjectRow;
+  const PDF_ACTIONS: DeclaredAction[] = [
+    { id: "get_report", uses: "object:report.get" },
+    { id: "make_pdf", uses: "object:report.render" },
+  ];
+  const pctx = (over: Partial<ViewMapContext> = {}): ViewMapContext => ({
+    actions: PDF_ACTIONS, objects: [report], owner: true, ...over,
+  });
+  const pv = (over: Partial<ViewDef> = {}) => view({ id: "pdf", block: "recordPdf", object: "report", fields: ["pdf"], ...over });
+
+  it("maps to the recordPdf model with the get read and the render verb", () => {
+    expect(mapView(pv({ title: "Visit report" }), pctx())).toEqual({
+      kind: "recordPdf", title: "Visit report", object: "report", field: "pdf",
+      get: "object:report.get", render: "object:report.render", owner: true,
+    });
+  });
+
+  it("gives a viewer the model with no render verb", () => {
+    const viewer = mapView(pv(), pctx({ actions: [PDF_ACTIONS[0]], owner: false }));
+    expect(viewer).toMatchObject({ kind: "recordPdf", render: null, owner: false });
+    expect(mapView(pv(), pctx({ owner: false }))).toMatchObject({ render: null, owner: false });
+  });
+
+  it("gives a problem for each bad view", () => {
+    const bad = { kind: "problem", reason: RECORD_PDF_FIELD_SENTENCE };
+    // No object.
+    expect(mapView(pv({ object: undefined }), pctx())).toMatchObject({ kind: "problem" });
+    // No file field, a field that is not a file, two fields, and a file field with many.
+    expect(mapView(pv({ fields: [] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["title"] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["pdf", "photos"] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["photos"] }), pctx())).toEqual(bad);
+    // No declared get: the block cannot read the record.
+    expect(mapView(pv(), pctx({ actions: [PDF_ACTIONS[1]] }))).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
+  });
+
+  it("keeps the model with no render verb when the app declares no render action, so the block says Not open", () => {
+    expect(mapView(pv(), pctx({ actions: [PDF_ACTIONS[0]] }))).toMatchObject({ kind: "recordPdf", render: null, owner: true });
   });
 });
 

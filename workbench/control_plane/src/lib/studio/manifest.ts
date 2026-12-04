@@ -46,7 +46,8 @@ export type BlockName =
   | "checklist"
   | "map"
   | "markdown"
-  | "tree";
+  | "tree"
+  | "recordPdf";
 
 export type NavIcon =
   | "Home"

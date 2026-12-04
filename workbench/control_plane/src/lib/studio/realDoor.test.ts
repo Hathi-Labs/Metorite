@@ -267,6 +267,22 @@ describe("a write", () => {
     const res = await door.run("object:visit.create", { data: {} });
     expect(res).toEqual({ ok: false, message: "That did not work. Try again." });
   });
+  it("lets a click name object:<name>.render (STU-D13d), and posts the declared id with {id, field}", async () => {
+    const answer = { file: { id: "f1", name: "a.pdf", size_bytes: 10 }, record: { id: "a" } };
+    const { impl, calls } = fakeFetch(200, answer);
+    const actions = [...ACTIONS, { id: "make_pdf", uses: "object:visit.render" }];
+    expect(verbMap(actions)["object:visit.render"]).toBe("make_pdf");
+    const door = createRealDoor({ packageId: PKG, actions, fetchImpl: impl });
+    expect(await door.run("object:visit.render", { id: "a", field: "pdf" })).toEqual({ ok: true, data: answer });
+    expect(calls).toEqual([{ url: `/api/studio/apps/${PKG}/actions/make_pdf`, body: { id: "a", field: "pdf" } }]);
+    // An app with no render action: the door says so, and sends nothing.
+    const none = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    expect(await none.run("object:visit.render", { id: "a", field: "pdf" })).toEqual({ ok: false, message: NOT_DECLARED_SENTENCE });
+    expect(calls.length).toBe(1);
+    // A render is never a read, and a viewer never holds it.
+    expect(isReadSource("object:visit.render")).toBe(false);
+    expect(readActions(actions).some((a) => a.uses === "object:visit.render")).toBe(false);
+  });
   it("scopes its cache keys by the package id and ':live'", () => {
     expect(createRealDoor({ packageId: PKG, actions: ACTIONS }).scope).toBe(`${PKG}:live`);
   });

@@ -690,6 +690,55 @@ def test_source_object_is_checked_when_object_is_set():
     assert "$.views[2].source.object" in paths
 
 
+# The recordPdf block (STU-D13d). A view names its object, one file field with
+# no `many`, and the object has a declared render action. `viewBlocks.mapView`
+# and `draftProblems.ts` give the same problems in the browser.
+
+
+def _pdf_doc(**view) -> dict:
+    """The example with a `report` file field, a render action and a recordPdf view as view 3."""
+    d = copy.deepcopy(EXAMPLE)
+    d["objects"][0]["fields"].append({"key": "report", "type": "file"})
+    d["actions"].append({"id": "make_pdf", "uses": "object:visit.render"})
+    d["views"].append({"id": "pdf", "block": "recordPdf", "object": "visit", "fields": ["report"], **view})
+    return d
+
+
+def test_a_valid_record_pdf_view_passes():
+    assert validate_manifest(_pdf_doc()) == []
+    assert validate_manifest(_pdf_doc(title="The visit report")) == []
+
+
+def test_a_record_pdf_view_with_no_object_is_refused():
+    d = _pdf_doc()
+    del d["views"][3]["object"]
+    one(d, "$.views[3].object", contains="Add `object`")
+
+
+def test_a_record_pdf_view_with_no_file_field_is_refused():
+    one(_pdf_doc(fields=[]), "$.views[3].fields", contains="one file field")
+    one(_pdf_doc(fields=["status"]), "$.views[3].fields[0]", contains="is not a file field")
+
+
+def test_a_record_pdf_view_with_two_fields_is_refused():
+    one(_pdf_doc(fields=["report", "photos"]), "$.views[3].fields", contains="exactly one field")
+
+
+def test_a_record_pdf_view_with_a_many_file_field_is_refused():
+    one(_pdf_doc(fields=["photos"]), "$.views[3].fields[0]", contains="holds many files")
+
+
+def test_a_record_pdf_view_with_no_declared_render_action_is_refused():
+    d = _pdf_doc()
+    d["actions"] = [a for a in d["actions"] if a["id"] != "make_pdf"]
+    one(d, "$.views[3]", contains="object:visit.render")
+
+
+def test_a_record_pdf_view_of_an_undeclared_object_gets_one_refusal_only():
+    errs = validate_manifest(_pdf_doc(object="ghost"))
+    assert [e.path for e in errs] == ["$.views[3].object"]
+
+
 # A view source is a READ (STU-B2c-1, fix round 1). A page reads its sources
 # when it opens, on window focus and on refresh, with no click. A source that
 # writes would write a record each time, with no card and no click.

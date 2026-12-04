@@ -1177,7 +1177,8 @@
             "checklist",
             "map",
             "markdown",
-            "tree"
+            "tree",
+            "recordPdf"
           ],
           "title": "Block",
           "type": "string"
