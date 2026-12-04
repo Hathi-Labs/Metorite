@@ -1557,21 +1557,26 @@ def test_fleet_3_a_metorite_sign_out_stays_after_a_good_answer(keeper):
     assert _limit_pass(mod, home, [("lane-m", "s-m")], NOW + 1200) == []
 
 
-def test_fleet_3_a_newest_turn_with_no_metorite_error_clears_it(keeper):
+def test_fleet_3_only_a_good_metorite_result_clears_it(keeper):
     mod, home = keeper
     _lanes(home, "lane-m")
     turn = [_prompt(), _tool_use(), _mcp_result(MCP_GONE, True), _said(), *END]
     _write(home, "s-m", turn, 60)
     assert _limit_pass(mod, home, [("lane-m", "s-m")])[0]["sign_in"] == ["metorite"]
-    # A new turn whose answer holds no Metorite error.
-    _write(home, "s-m", [*turn, _prompt("Go on."), _said("On it."), *END], 60)
-    assert _limit_pass(mod, home, [("lane-m", "s-m")], NOW + 600) == []
+    # A new turn with no Metorite call proves nothing, so the item stays.
+    turn += [_prompt("Go on."), _said("On it."), *END]
+    _write(home, "s-m", turn, 60)
+    assert _limit_pass(mod, home, [("lane-m", "s-m")], NOW + 600)[0]["sign_in"] == ["metorite"]
+    # A good result of a Metorite tool clears it.
+    good = [_prompt("Go on."), _tool_use(), _mcp_result("ok", False), _said("Done."), *END]
+    _write(home, "s-m", [*turn, *good], 60)
+    assert _limit_pass(mod, home, [("lane-m", "s-m")], NOW + 900) == []
 
 
 def test_fleet_3_a_bash_result_that_quotes_the_text_is_no_sign_out(keeper):
     mod, _ = keeper
     turn = _tail(_prompt(), _tool_use("Bash"), _tool_result(MCP_GONE, True), _said(), *END)
-    assert mod.metorite_signout_of(turn) == ("in", None)
+    assert mod.metorite_signout_of(turn) == ("unknown", None)
     assert mod.metorite_signout_of("") == ("unknown", None)
     assert mod.metorite_signout_of(_tail(_prompt(mod.NOTE), NO_ANSWER)) == ("unknown", None)
     # Another error of a Metorite tool keeps the sign-out of the turn.

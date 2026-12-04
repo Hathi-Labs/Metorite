@@ -586,9 +586,9 @@ def metorite_signout_of(tail: str) -> tuple[str, float | None]:
     ``("out", at)``: an error result of a ``mcp__metorite__*`` tool says the
     sign-in is gone, and no later result of a Metorite tool in the turn is
     good. ``at`` is the time of that result, or None. ``("in", None)``: a
-    later good result of a Metorite tool, or a turn with an answer and no
-    such error. ``("unknown", None)``: no turn, or a turn with no answer yet,
-    such as a wake. A good answer of the model alone never clears it."""
+    later good result of a Metorite tool. ``("unknown", None)``: each other
+    turn. A good answer of the model alone never clears it, and a turn with
+    no Metorite call proves nothing."""
     turn = _newest_turn(tail)
     ids: set = set()
     state, at = "", None
@@ -607,7 +607,7 @@ def metorite_signout_of(tail: str) -> tuple[str, float | None]:
                 state, at = "out", _epoch(rec.get("timestamp"))
     if state == "out":
         return "out", at
-    if state == "in" or any(_answers(rec) for rec in turn):
+    if state == "in":
         return "in", None
     return "unknown", None
 
