@@ -1825,7 +1825,9 @@ def check_draft_files(files: object) -> tuple[str, str]:
     encoded, sha = check_files(files)
     if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
         raise _bad_files("$.files", FILE_SECRET_TEXT)
-    if any(hidden_problem(body, "$.files") is not None for body in files.values()):
+    # G16b decision F: code files take the strict mode, so a joiner next to an
+    # ASCII character is refused too. The skill store keeps the plain rule.
+    if any(hidden_problem(body, "$.files", strict=True) is not None for body in files.values()):
         raise _bad_files("$.files", FILE_HIDDEN_TEXT)
     return encoded, sha
 
