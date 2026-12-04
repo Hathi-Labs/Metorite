@@ -67,7 +67,7 @@ const OUTLINE_DEBT: Record<string, number> = {
   "app/projects/components/TaskList.tsx": 1,
   "app/settings/groups/page.tsx": 6,
   "app/settings/members/[email]/page.tsx": 1,
-  "app/settings/organization/OrganizationAdmin.tsx": 5,
+  "app/settings/organization/OrganizationAdmin.tsx": 2,
   "app/settings/roles/page.tsx": 2,
   "app/tasks/components/AttachmentComposer.tsx": 1,
   "app/tasks/components/CaptureBar.tsx": 1,
