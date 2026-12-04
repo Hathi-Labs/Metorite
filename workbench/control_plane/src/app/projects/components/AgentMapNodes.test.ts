@@ -720,6 +720,63 @@ describe("a paused session on the whole map (LIMIT-1c)", () => {
   });
 });
 
+/* ── FLEET-3 (task 5083, §3.12.20 D252): the kind signed_out ────────────── */
+
+const SIGN_IN = "Paused: needs a sign-in";
+
+describe("a session that waits on a sign-in (FLEET-3)", () => {
+  const g = whole(limited("signed_out"), true);
+  const of = (id: string) => g.nodes.find((n) => n.id === `s:${id}`)!;
+
+  it("says 'Paused: needs a sign-in' on the cards, the glyph tip and the label, never 'Paused: limit'", () => {
+    for (const id of ["chief", "worker"]) {
+      const out = card(of(id));
+      expect(text(out), id).toContain(SIGN_IN);
+      expect(text(out), id).not.toContain(PAUSED);
+      expect(out, id).toContain('data-agent-paused="signed_out"');
+      expect(out, id).toMatch(/aria-label="[^"]*Paused: needs a sign-in\./);
+    }
+    // The chip keeps the one look of the paused chip: only the words change.
+    expect(card(of("worker"))).toContain("bg-destructive/10 text-destructive");
+  });
+  it("says it on the phone card, the outline and the details, with its own tip", () => {
+    const model = buildLensModel(limited("signed_out"), new Map(), { email: "ana@x.test" });
+    const phone = renderToStaticMarkup(createElement(SessionCard, { session: model.byId.get("worker")!, nowMs: NOW, onOpen: () => {} }));
+    expect(text(phone)).toContain(SIGN_IN);
+    expect(phone).toContain('title="A sign-in of this machine is gone. A person must sign in again."');
+    const outline = renderToStaticMarkup(
+      createElement(AgentsOutline, {
+        tree: wholeTree(model, { person: "", ended: { ids: new Set(), open: true } }), folds: OPEN_TREE, subs: null, find: "",
+        onFind: () => {}, onFold: () => {}, onCollapseAll: () => {}, onExpandAll: () => {}, onOpenSession: () => {}, nameOf: (e: string) => e,
+      }),
+    );
+    expect(outline.split('data-agent-paused="signed_out"').length - 1).toBe(2);
+    expect(text(outline)).toContain(SIGN_IN);
+    const details = renderToStaticMarkup(
+      createElement(AgentDetails, {
+        model, selection: { kind: "session", id: "worker" }, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW,
+      }),
+    );
+    expect(text(details)).toContain(SIGN_IN);
+  });
+  it("needs its own member only, and the two limit kinds need nobody (D7)", () => {
+    const mine = buildLensModel(limited("signed_out"), new Map(), { email: "Ana@x.test" });
+    expect(mine.byId.get("worker")!.state).toBe("you");
+    const other = buildLensModel(limited("signed_out"), new Map(), { email: "ben@x.test" });
+    expect(other.byId.get("worker")!.state).toBe("working");
+    expect(buildLensModel(limited("signed_out")).byId.get("worker")!.state).toBe("working");
+    for (const word of ["usage_limit", "credits_out"]) {
+      const model = buildLensModel(limited(word), new Map(), { email: "ana@x.test" });
+      expect(model.byId.get("worker")!.state, word).toBe("working");
+    }
+    expect(mine.byId.get("away")!.state).toBe("working");
+  });
+  it("reads the third word of the wire", () => {
+    expect(pausedLimitOf("signed_out")).toBe("signed_out");
+    expect(pausedLimitOf("Signed_out")).toBeNull();
+  });
+});
+
 describe("a machine node of the whole map with a Claude limit (LIMIT-1c)", () => {
   const g = whole(limited(), true);
   const plain = whole(limited(), false);

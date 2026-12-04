@@ -280,7 +280,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 | WS-41 | Project import by file | ✅ done | `specs/project_import.md` | now in WS-PT |
 | WS-42 | Projects settings | 🟢 open | `specs/projects_settings.md` | now in WS-PT |
 | WS-43 | MAF coding engine and the sandbox terminal | 🟢 open | `specs/maf_coding_engine.md` | now in WS-CHAT |
-| WS-44 | The shell | 🟢 open | `specs/navigation_shell.md` | now in WS-UX |
+| WS-44 | The shell | 🟢 open | `specs/navigation_shell.md` | now in WS-UX · App Home (D253), epic 5126 |
 | WS-45 | AI tier routing | 🟢 open | `specs/ai_tier_routing.md` | now in WS-CHAT |
 | WS-46 | Projects agent parity | 🟢 open | `specs/projects_agent_parity.md` | now in WS-PT |
 | WS-47 | WhatsApp assistant channel | ⏸ parked | `specs/whatsapp_assistant_channel.md` | D115 · now in WS-WA |
@@ -7046,6 +7046,34 @@ Owner ask and answer, 2026-12-04, recorded on task 5108. Owning spec: **`specs/w
 The summary reads only the groups whose bound `group:<slug>` the asker can read (D12). It stays in the chat thread of the asker. Memory, Knowledge and a profile get no group message and no summary.
 
 Fence: `tests/unit/test_team_channel_summary_r8.py` (planned, FO-75). Until FO-75 lands, the rule is advisory (R7). **Re-check this number at merge.**
+
+### D252 — The outside orchestrator holds the reach to each machine, and Metorite holds no key and no login (DECIDED, owner answer, 2026-12-04)
+
+Owner ask in chat, 2026-12-04, and an accepted recommendation, recorded on epic 5078. Owning spec: **`specs/agent_coordination.md` §3.14**. It fits D237.5 and D186.6.
+
+1. The outside orchestrator holds the reach to each machine, and it does the connection, the handshake and the logging. Metorite gives the tools and the skills.
+2. Metorite holds no SSH key and no provider login, and it switches nothing by itself.
+3. A login token never leaves its machine.
+4. Metorite stores only the masked account, the provider, the plan, the use and the reset time.
+5. Signing in stays the job of a person.
+6. A customer who gets the switcher gets the switch core only.
+
+Fence: `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8). Until FLEET-8 lands, each rule is advisory (R7). **Re-check this number at merge.**
+
+### D253 — An app with many parts opens on its own Home (DECIDED, owner request, 2026-12-04)
+
+`specs/navigation_shell.md` §4.6 owns the design. It records D253.1 to D253.7 in §4.6.1.
+
+1. **Owner.** An app with many parts gets a Home. Home is the main door to the parts, and it shows the state of each part. It is not the Projects Reports Overview.
+2. **Chosen by metorite-78**, under the owner's "I leave to you". Home is a view, and it computes nothing new. One frame serves core apps and Studio apps.
+3. **Default.** Home is the first page behind `APP_HOME_ORGS`. Each member may choose "Open where I left off" for each app.
+4. **Scope.** §4.6.4 lists the apps that get a Home. Rung 1 is Projects, in epic 5126.
+
+This decision flips no flag. The flip is an owner act (D218 step 4).
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: §4.6.9 names the test of each slice. Until a slice builds its fence, its rule is advisory (R7).
 
 ## 4. Single-owner registry (who owns duplicated work)
 

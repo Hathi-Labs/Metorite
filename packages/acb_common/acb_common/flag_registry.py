@@ -157,6 +157,8 @@ class FlagRegistry(BaseSettings):
     # `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads
     # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
     # (`enforcement-flip`). Fence: tests/unit/test_agent_limit_alerts_r8.py.
+    # FLEET-3 (task 5083) adds the kind `signed_out` under the same flag: a
+    # lost Claude or Metorite sign-in of a lane, and the wire word `signed_out`.
     agent_limit_alerts_orgs: str = ""
 
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
@@ -297,6 +299,20 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_api_org_templates.py,
     # tests/unit/test_flag_reload.py, tests/unit/test_flag_flip.py.
     api_discovery_orgs: str = ""
+
+    # ── App Home (navigation_shell.md §4.6, D253, AH-1 task 5128) ───────────
+    #
+    # `app_home_orgs` lists the organization ids whose sidebar opens an app
+    # with a Home on that Home, in the grammar of `crm_orgs`, or `*`. Default
+    # empty means NO organization, and each app opens on its old first page.
+    # It opens no data and no route. The one reader is
+    # `gateway.app_home_flag.app_home_allowed`, and `GET /auth/me/shell`
+    # serves the answer as `app_home`. A `*_ORGS` key, so a SIGHUP reload
+    # applies it (`docs/flag_reload.md`). The flip is the owner's, after the
+    # owner approves the captures (D145, `work_plan.md` §6.0 D4). Fences:
+    # tests/unit/test_auth_me_shell.py, tests/unit/test_flag_reload.py,
+    # tests/unit/test_flag_flip.py.
+    app_home_orgs: str = ""
 
     # ── The app lead acts on a teammate's run (WS-MCP SW-48) ────────────────
     #
@@ -2237,6 +2253,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_change_access_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
+    app_home_orgs
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
