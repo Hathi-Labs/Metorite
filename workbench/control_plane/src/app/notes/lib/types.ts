@@ -243,6 +243,8 @@ export interface CopilotEvent {
     consulted?: string[];
     /** The question a `fact` event answered. */
     question?: string;
+    /** A `status` event of a run that stopped at its start reads (task 5060). */
+    stopped?: boolean;
   };
   token_cost: number;
   ts: number | null;
