@@ -140,12 +140,18 @@ No R8 test may skip. Drop a named file that does not exist, and say so.
 
 ### CE-4c-1, the injection guard
 
-1. `_WORKFLOWS_SQL` in `routes/studio/actions.py` reads `owner_email`.
+1. `_WORKFLOWS_SQL` in `routes/studio/actions.py` reads `owner_email`. The compare is in lower case on both sides.
 2. `list_actions` takes `?names=own`. A `workflow:` row then shows its title only when its owner is `user.email`. Each other row shows its id as its title. No email goes onto the wire.
 3. `studio_list_actions` in `studio_tools.py` takes `own_names: bool = False`, and `_read_catalog` sends the query. The build session in `user_tool_build.py` passes `own_names=True`.
 4. `studio_list_actions` never asks for `?modules=true`, because the author picks the module name in the path.
 
-**Done when.** A scan in `tests/unit/test_user_tool_build_studio.py` shows that the build session asks for own names. A route test shows that the workflow of another member gives its id as the title, and that an own workflow keeps its title. The default answer does not change.
+**Done when.** A scan in `tests/unit/test_user_tool_build_studio.py` shows that the build session asks for own names. An R8 route test goes in `tests/unit/test_studio_catalog_r8.py`. It shows that the workflow of another member gives its id as the title. An own workflow keeps its title. The default answer does not change.
+
+**Verify (CE-4c-1).** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1800 uv run pytest -q -rs tests/unit/test_studio_catalog_r8.py tests/unit/test_studio_catalog.py tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_studio_module_actions_r8.py
+```
 
 ### CE-4c-2, the run entry
 
@@ -159,11 +165,13 @@ No R8 test may skip. Drop a named file that does not exist, and say so.
 **Done when.** These tests pass with `FakeBroker` on a real database (R8), in the new `tests/unit/test_studio_module_action_r8.py`:
 
 - The viewer runs an approved module. The mint and the run row name the viewer, not the author.
-- The rows are held and expire. No record is written, and no card shows.
+- With `show_cards` false, no watcher starts: `_watch` is never called, and `watch_report` stays None. `FakeBroker` records no approve and no commit of a held row. No card shows, and no row of the store changes.
 - The entry refuses with no install, with a version that is not approved, in another org and with the flag off.
 - A bad hash runs nothing.
 
-**Verify.** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+The expiry of a held row at the batch deadline is the behaviour of `sandbox_batch.py` today, and its own tests fence it. This slice proves only that no watcher approves a row. So it needs no real Redis and no call to the batch route. `user_tool_runs.writes_held` is not written by any code today, so it is not evidence.
+
+**Verify (CE-4c-2).** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
 
 ```
 timeout 1800 uv run pytest -q -rs tests/unit/test_studio_module_action_r8.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_studio_module_actions_r8.py tests/unit/test_sandbox_broker_seam.py tests/unit/test_sandbox_held_card.py tests/unit/test_studio_catalog.py
