@@ -1300,7 +1300,6 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               onRemoveStatus={store.removeStatus}
               onSaveLostReason={store.saveLostReason}
               onRemoveLostReason={store.removeLostReason}
-              onReorderLostReasons={store.reorderLostReasons}
             />
           ) : (
             // `listEntity` is non-null here by construction — the branches

@@ -104,6 +104,15 @@ COPY --chmod=0444 sandbox/data_engine.py /opt/sandbox/data_engine.py
 # owns it, mode 0444. It is not a pip package, so it is not in SANDBOX_MODULES.
 COPY --chmod=0444 sandbox/metorite_door.py /usr/local/lib/python3.12/site-packages/metorite_door.py
 
+# The egress proxy of maf_coding_engine.md §7.3, for the docker-remote backend
+# (agent_sandbox.md §12.10 D3, SBX-15b2). A remote daemon cannot see a path of
+# the gateway box, so the broker runs the proxy from this copy with no bind
+# mount. A local proxy mounts its own copy over this path. Root owns it.
+# The RUN makes the dir first: a COPY --chmod=0444 that makes the dir gives
+# the dir that mode too, and then uid 65534 cannot open the file.
+RUN install -d -m 0755 /opt/mtr-egress
+COPY --chmod=0444 sandbox/egress_proxy.py /opt/mtr-egress/egress_proxy.py
+
 # A uid with no /etc/passwd entry gets HOME=/, which --read-only makes
 # unwritable. /tmp is the broker's tmpfs, so matplotlib, pip and npm write there.
 ENV HOME=/tmp

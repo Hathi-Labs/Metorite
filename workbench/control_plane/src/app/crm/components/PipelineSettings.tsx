@@ -26,6 +26,11 @@
  * order of `orderLanes`, the function the board calls. A move saves at once
  * through the order route. Edit opens one `Modal` for the rest.
  *
+ * **One way to save** (CRM-U17b-2b, crm_platform.md §20.21). Each control that
+ * saves on change runs through `useAction` and shows a `SaveMark`: the stage
+ * order, "Column order", the lost reason order, each Hidden box and a rename.
+ * The writes and their Undo are in `../lib/saveUndo.ts`.
+ *
  * Gated on `feature:crm` like the rest of the app (D-CRM-3 — the sales team
  * manages its own pipeline). The one control that needs more is the Zoho pull,
  * which is floored on `admin:access:manage` server-side; hiding it here is the
@@ -54,9 +59,11 @@ import Checkbox from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import SaveMark, { type SaveMarkProps } from "@/components/ui/SaveMark";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import Tabs, { type TabDef } from "@/components/Tabs";
-import { useEffect, useId, useState } from "react";
+import { useAction } from "@/lib/useAction";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   orderLanes,
   REQUIREABLE_FIELD_LABELS,
@@ -64,10 +71,25 @@ import {
   stageAccent,
   stageIcon,
 } from "../lib/board";
+import * as api from "../lib/api";
 import { TRY_AGAIN } from "../lib/api";
 import { colorOptions } from "../lib/colorOptions";
 import { defaultDealName, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
+import {
+  markLineClass,
+  revealFailedMark,
+  hideSave,
+  reasonDraftKey,
+  reasonDrop,
+  renameSave,
+  rowMark,
+  stageOrderView,
+  stageSave,
+  writeBusy,
+  type MovedOrder,
+  type WrittenReason,
+} from "../lib/pipelineSaves";
 import {
   CLAMPED_PROBABILITY,
   changedFields,
@@ -80,7 +102,6 @@ import {
   validateOverlayProbability,
   validateStatusDraft,
   vocabularyShows,
-  type PositionPatch,
   type VocabularyState,
 } from "../lib/settings";
 import type { SettingsSectionId } from "../lib/settingsSections";
@@ -197,7 +218,6 @@ export default function PipelineSettings({
   onRemoveStatus,
   onSaveLostReason,
   onRemoveLostReason,
-  onReorderLostReasons,
   setup,
   access,
   pipelines = null,
@@ -277,7 +297,6 @@ export default function PipelineSettings({
     body: Record<string, unknown>
   ) => Promise<boolean>;
   onRemoveLostReason: (reasonId: string) => Promise<boolean>;
-  onReorderLostReasons: (patches: PositionPatch[]) => Promise<void>;
 }) {
   const several = showPicker(pipelines);
   // In the store, so the dialog stays open when the page mounts its phone tree.
@@ -304,8 +323,6 @@ export default function PipelineSettings({
     </Button>
   ) : undefined;
   const leadSections = leadPipelines && leadPipelines.length > 0 ? leadPipelines : null;
-  const orderStatuses = useCrmStore((state) => state.orderStatuses);
-  const resetStatusOrder = useCrmStore((state) => state.resetStatusOrder);
   const addStage = useCrmStore((state) => state.addStageBeforeClosed);
   /** Does the section on screen hold this card? With no section, each does. */
   const show = (id: SettingsSectionId) => !section || section === id;
@@ -339,8 +356,6 @@ export default function PipelineSettings({
                 pipelineId={pipelineId}
                 saving={saving}
                 onSave={onSaveStatus}
-                onOrder={orderStatuses}
-                onResetOrder={resetStatusOrder}
               />
             )}
           {show("lead-statuses") &&
@@ -353,15 +368,13 @@ export default function PipelineSettings({
                 statuses={leadStatuses}
                 saving={saving}
                 onSave={onSaveStatus}
-                onOrder={orderStatuses}
-                onResetOrder={resetStatusOrder}
               />
             )}
           {show("lost-reasons") &&
             held(
               "Lost reasons",
               lostReasons.length,
-              <MirrorReasonGrid reasons={lostReasons} saving={saving} onSave={onSaveLostReason} />
+              <MirrorReasonGrid reasons={lostReasons} saving={saving} />
             )}
         </>
       ) : readOnly ? (
@@ -414,7 +427,6 @@ export default function PipelineSettings({
                   pipelines={pipelines}
                   saving={saving}
                   onSave={onSaveStatus}
-                  onOrder={orderStatuses}
                   onRemove={onRemoveStatus}
                   onAdd={addStage}
                   action={newPipeline}
@@ -461,7 +473,6 @@ export default function PipelineSettings({
                   statuses={leadStatuses}
                   saving={saving}
                   onSave={onSaveStatus}
-                  onOrder={orderStatuses}
                   onRemove={onRemoveStatus}
                   onAdd={addStage}
                   action={newLeadPipeline}
@@ -478,7 +489,6 @@ export default function PipelineSettings({
                 saving={saving}
                 onSave={onSaveLostReason}
                 onRemove={onRemoveLostReason}
-                onReorder={onReorderLostReasons}
               />
             )}
         </>
@@ -602,7 +612,9 @@ const laneOf = (status: Status) => ({ status, pipeline_position: null });
  * The list orders the stages with `orderLanes`, the function the board calls,
  * with the places of the pipeline on screen. So a move here shows the same
  * order on the board. A move saves at once, every id of the kind, through the
- * order route. On a failure the row goes back and the page shows the error.
+ * order route. The `SaveMark` under the list shows the result and offers
+ * Undo. On a failure the row goes back and the mark shows the reason. One mark
+ * serves the list, so it stays when a row moves.
  *
  * Mirror mode serves any count of pipelines. Native mode edits the one
  * pipeline on screen, and `PipelineSections` lists the stages of each pipeline
@@ -616,8 +628,6 @@ export function StageList({
   pipelineId = null,
   saving,
   onSave,
-  onOrder,
-  onResetOrder,
   onRemove,
   onAdd,
   action,
@@ -638,10 +648,6 @@ export function StageList({
     statusId: string | null,
     body: Record<string, unknown>
   ) => Promise<boolean>;
-  /** Every id of the kind, in the new order. */
-  onOrder: (kind: StatusKind, ids: string[]) => Promise<boolean>;
-  /** Mirror mode: "Same as Zoho" clears the saved order. */
-  onResetOrder?: (kind: StatusKind) => Promise<boolean>;
   /** Native mode: Delete in the Edit dialog. */
   onRemove?: (kind: StatusKind, statusId: string) => Promise<boolean>;
   /** Native mode: "Add stage". The id of the new stage, or null. */
@@ -650,8 +656,8 @@ export function StageList({
   const words = LIST_WORDS[kind];
   const mirror = mode === "mirror";
   const [served, setServed] = useState<Status[]>(statuses);
-  // The full order after a move, until the re-read brings the server's.
-  const [moved, setMoved] = useState<string[] | null>(null);
+  // The order that the list wrote, until the re-read brings the server's.
+  const [moved, setMoved] = useState<MovedOrder>(null);
   const [dragging, setDragging] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(pipelineId);
   const [editing, setEditing] = useState<string | null>(null);
@@ -681,7 +687,12 @@ export function StageList({
     kind === "deal" && pipelines && pipelines.length > 0
       ? new Set(pipelines.flatMap((p) => p.stages.map((stage) => stage.id)))
       : null;
-  const fullIds = moved ?? orderLanes(statuses.map(laneOf), mode, places).map((l) => l.status.id);
+  const { fullIds, stored, saved } = stageOrderView({
+    mode,
+    moved,
+    adminOrder: statuses.some((status) => status.admin_order),
+    servedIds: orderLanes(statuses.map(laneOf), mode, places).map((l) => l.status.id),
+  });
   const byId = new Map(statuses.map((status) => [status.id, status]));
   // With two pipelines the list is a part: the stages of the pipeline on
   // screen, and the stages that no pipeline lists.
@@ -691,12 +702,12 @@ export function StageList({
       (status): status is Status =>
         !!status && (!several || places.has(status.id) || !listed?.has(status.id))
     );
-  const saved = statuses.some((status) => status.admin_order);
-  const custom = saved || moved !== null;
+  const order = useAction();
+  // One write at a time. The controls are off, so no click is lost unseen.
+  const busy = writeBusy(saving, order.phase);
 
-  async function saveOrder(ids: string[]) {
-    setMoved(ids);
-    if (!(await onOrder(kind, ids))) setMoved(null);
+  async function saveOrder(ids: string[] | null) {
+    await order.run(stageSave({ kind, mode, stored, ids, moved, setMoved }));
   }
 
   async function move(from: number, to: number) {
@@ -706,21 +717,21 @@ export function StageList({
 
   async function drop(to: number) {
     // A drop while a save runs would send a second order call (verifier F1).
-    if (dragging === null || saving) return;
+    if (dragging === null || busy) return;
     const from = dragging;
     setDragging(null);
     await move(from, to);
   }
 
   function chooseOrder(choice: string) {
-    if (saving) return;
+    if (busy) return;
     if (choice === "zoho") {
       // With no saved order the list is the Zoho order already.
       if (saved) setConfirmingReset(true);
       return;
     }
     // "Custom" keeps the order on screen as the saved order.
-    if (!custom) void saveOrder(fullIds);
+    if (!saved) void saveOrder(fullIds);
   }
 
   const close = () => {
@@ -743,13 +754,15 @@ export function StageList({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-foreground">Column order</span>
-              <Tabs
-                tabs={ORDER_TABS}
-                activeTab={custom ? "custom" : "zoho"}
-                onTabChange={chooseOrder}
-                variant="segmented"
-                chrome="inline"
-              />
+              <fieldset disabled={busy} className="min-w-0 disabled:opacity-60">
+                <Tabs
+                  tabs={ORDER_TABS}
+                  activeTab={saved ? "custom" : "zoho"}
+                  onTabChange={chooseOrder}
+                  variant="segmented"
+                  chrome="inline"
+                />
+              </fieldset>
             </div>
             <p className="text-xs text-muted-foreground">{words.zoho}</p>
           </div>
@@ -782,7 +795,7 @@ export function StageList({
               status={status}
               index={index}
               count={shown.length}
-              saving={saving}
+              saving={busy}
               notInPipeline={mirror && listed !== null && !places.has(status.id)}
               onMove={(to) => void move(index, to)}
               onDragStart={(e) => {
@@ -812,16 +825,17 @@ export function StageList({
           </Button>
         </div>
       )}
+      <MarkLine action={order} at="list" />
       <ConfirmDialog
         open={confirmingReset}
         title="Use the Zoho order again?"
         body="Your custom order will be lost."
         confirmLabel="Use the Zoho order"
-        busy={saving}
+        busy={busy}
         onCancel={() => setConfirmingReset(false)}
         onConfirm={async () => {
           setConfirmingReset(false);
-          await onResetOrder?.(kind);
+          await saveOrder(null);
         }}
       />
       <ConfirmDialog
@@ -1561,6 +1575,22 @@ export function MirrorStageForm({
   );
 }
 
+/**
+ * The result of a save, on its own line under its row or its list. Idle, the
+ * line takes no room (`markLineClass`). The `SaveMark` stays mounted, so a
+ * screen reader hears each change of its live region. A failure scrolls the
+ * line into view, once (`revealFailedMark`).
+ */
+function MarkLine({ action, at }: { action: SaveMarkProps["action"]; at: "row" | "list" }) {
+  const line = useRef<HTMLDivElement>(null);
+  useEffect(() => revealFailedMark(action.phase, line.current), [action.phase]);
+  return (
+    <div ref={line} data-mark-line={at} className={markLineClass(action.phase, at)}>
+      <SaveMark action={action} className="w-full" />
+    </div>
+  );
+}
+
 /** The "hidden" box of a row (CRM-C3). No picker offers a hidden row. */
 function HideBox({
   checked,
@@ -1591,11 +1621,9 @@ function HideBox({
 export function MirrorReasonGrid({
   reasons,
   saving,
-  onSave,
 }: {
   reasons: LostReason[];
   saving: boolean;
-  onSave: (reasonId: string | null, body: Record<string, unknown>) => Promise<boolean>;
 }) {
   return (
     <Card
@@ -1609,23 +1637,48 @@ export function MirrorReasonGrid({
           {[...reasons]
             .sort((a, b) => a.position - b.position)
             .map((reason) => (
-              <li
-                key={reason.id}
-                className="flex items-center gap-2 border-b border-border/60 px-4 py-2 last:border-b-0"
-              >
-                <span className="min-w-32 flex-1 truncate text-sm text-foreground">
-                  {reason.label}
-                </span>
-                <HideBox
-                  checked={Boolean(reason.hidden)}
-                  disabled={saving}
-                  onChange={(hidden) => void onSave(reason.id, { hidden })}
-                />
-              </li>
+              <MirrorReasonRow key={reason.id} reason={reason} saving={saving} />
             ))}
         </ul>
       )}
     </Card>
+  );
+}
+
+/**
+ * One lost reason row: what it wrote over the served row, and its one mark. A
+ * re-read brings a new row and ends the override.
+ */
+function useReasonSave(reason: LostReason, saving: boolean) {
+  const action = useAction();
+  const [served, setServed] = useState(reason);
+  const [written, setWritten] = useState<WrittenReason>({});
+  if (served !== reason) {
+    setServed(reason);
+    setWritten({});
+  }
+  const current: LostReason = { ...reason, ...written };
+  return {
+    action,
+    current,
+    written,
+    setWritten,
+    busy: writeBusy(saving, action.phase),
+    checked: Boolean(current.hidden),
+    hide: (hidden: boolean) => void action.run(hideSave({ current, hidden, written, setWritten })),
+  };
+}
+
+function MirrorReasonRow({ reason, saving }: { reason: LostReason; saving: boolean }) {
+  const { action, busy, checked, hide } = useReasonSave(reason, saving);
+  return (
+    <li className="border-b border-border/60 last:border-b-0">
+      <div className="flex items-center gap-2 px-4 py-2">
+        <span className="min-w-32 flex-1 truncate text-sm text-foreground">{reason.label}</span>
+        <HideBox checked={checked} disabled={busy} onChange={hide} />
+      </div>
+      <MarkLine action={action} at="row" />
+    </li>
   );
 }
 
@@ -1636,7 +1689,6 @@ function ReasonGrid({
   saving,
   onSave,
   onRemove,
-  onReorder,
 }: {
   reasons: LostReason[];
   saving: boolean;
@@ -1645,25 +1697,25 @@ function ReasonGrid({
     body: Record<string, unknown>
   ) => Promise<boolean>;
   onRemove: (reasonId: string) => Promise<boolean>;
-  onReorder: (patches: PositionPatch[]) => Promise<void>;
 }) {
-  const [rows, setRows] = useState<LostReason[]>(reasons);
+  // The order after a drag, until the re-read brings the server's.
+  const [moved, setMoved] = useState<LostReason[] | null>(null);
+  const rows = moved ?? reasons;
+  const order = useAction();
+  const busy = writeBusy(saving, order.phase);
   const [served, setServed] = useState<LostReason[]>(reasons);
   const [dragging, setDragging] = useState<number | null>(null);
   const [newLabel, setNewLabel] = useSettingsDraft("new-reason", "");
   const [error, setError] = useState<string | null>(null);
   if (served !== reasons) {
     setServed(reasons);
-    setRows(reasons);
+    setMoved(null);
   }
 
   async function drop(to: number) {
-    if (dragging === null) return;
-    const plan = reorder(rows, dragging, to);
+    const spec = reasonDrop({ rows, moved, from: dragging, to, busy, setMoved });
     setDragging(null);
-    if (plan.patches.length === 0) return;
-    setRows(plan.items);
-    await onReorder(plan.patches);
+    if (spec) await order.run(spec);
   }
 
   async function add() {
@@ -1715,15 +1767,13 @@ function ReasonGrid({
           >
             <ReasonRow
               reason={reason}
-              saving={saving}
+              saving={busy}
               onDragStart={(e) => {
                 e.dataTransfer.setData("text/plain", reason.id);
                 e.dataTransfer.effectAllowed = "move";
                 setDragging(index);
               }}
               onDragEnd={() => setDragging(null)}
-              onSave={(label) => onSave(reason.id, { label })}
-              onHide={(hidden) => onSave(reason.id, { hidden })}
               onRemove={() => onRemove(reason.id)}
             />
           </li>
@@ -1734,6 +1784,7 @@ function ReasonGrid({
           </li>
         )}
       </ul>
+      <MarkLine action={order} at="list" />
     </section>
   );
 }
@@ -1743,89 +1794,97 @@ function ReasonRow({
   saving,
   onDragStart,
   onDragEnd,
-  onSave,
-  onHide,
   onRemove,
 }: {
   reason: LostReason;
   saving: boolean;
   onDragStart: (e: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
-  onSave: (label: string) => Promise<boolean>;
-  onHide: (hidden: boolean) => Promise<boolean>;
   onRemove: () => Promise<boolean>;
 }) {
   // In the store, as in `StatusRow`, so a section change keeps it (CRM-C1).
   const [refused, setRefused] = useState(false);
-  const [label, setLabel, clearDraft] = useSettingsDraft(`reason:${reason.id}`, reason.label, refused);
+  // One mark for the row: the rename and the Hidden box.
+  const { action, current, written, setWritten, busy, checked, hide } = useReasonSave(reason, saving);
+  const [label, setLabel] = useSettingsDraft(reasonDraftKey(reason.id), current.label, refused);
   const [invalid, setInvalid] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const storeError = useCrmStore((state) => state.error);
-  const reasonText = invalid ?? (refused ? (storeError ?? TRY_AGAIN) : null);
+  // Which act the mark shows.
+  const [renamed, setRenamed] = useState(false);
 
   async function save() {
     const message = validateLostReasonDraft(label);
     setInvalid(message);
     setRefused(false);
-    if (message) return;
-    if (await onSave(label.trim())) clearDraft();
-    else setRefused(true);
+    if (message || busy) return;
+    setRenamed(true);
+    const result = await action.run(renameSave({ current, next: label.trim(), written, setWritten }));
+    // The typed text stays, also when the re-read brings another name.
+    if (result.status === "failed") setRefused(true);
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2 px-4 py-2">
-      <span
-        draggable
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
-        className="cursor-grab text-muted-foreground hover:text-foreground"
-        title="Drag to reorder"
-      >
-        <Icon name="GripVertical" className="w-4 h-4" />
-      </span>
-      <Input
-        inputSize="sm"
-        value={label}
-        onChange={(e) => setLabel(e.target.value)}
-        className="min-w-32 flex-1"
-      />
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        icon="Check"
-        aria-label="Save"
-        disabled={label === reason.label || saving}
-        onClick={() => void save()}
-      />
-      <HideBox
-        checked={Boolean(reason.hidden)}
-        disabled={saving}
-        onChange={(hidden) => void onHide(hidden)}
-      />
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        icon="Trash2"
-        aria-label="Delete"
-        disabled={saving}
-        onClick={() => setConfirming(true)}
-      />
-      {reasonText && (
-        <p role="alert" className="w-full text-xs text-destructive">
-          {reasonText}
-        </p>
-      )}
-      <DeleteReasonDialog
-        open={confirming}
-        reason={reason}
-        saving={saving}
-        onCancel={() => setConfirming(false)}
-        onConfirm={async () => {
-          setConfirming(false);
-          await onRemove();
-        }}
-      />
-    </div>
+    <>
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+        <span
+          draggable={!saving}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          className="cursor-grab text-muted-foreground hover:text-foreground"
+          title="Drag to reorder"
+        >
+          <Icon name="GripVertical" className="w-4 h-4" />
+        </span>
+        <Input
+          inputSize="sm"
+          value={label}
+          readOnly={busy}
+          aria-label={`Name of ${current.label}`}
+          onChange={(e) => setLabel(e.target.value)}
+          className="min-w-32 flex-1"
+        />
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          icon="Check"
+          aria-label="Save"
+          disabled={label === current.label || busy}
+          onClick={() => void save()}
+        />
+        <HideBox
+          checked={checked}
+          disabled={busy}
+          onChange={(hidden) => {
+            setRenamed(false);
+            hide(hidden);
+          }}
+        />
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          icon="Trash2"
+          aria-label="Delete"
+          disabled={busy}
+          onClick={() => setConfirming(true)}
+        />
+        {invalid && (
+          <p role="alert" className="w-full text-xs text-destructive">
+            {invalid}
+          </p>
+        )}
+        <DeleteReasonDialog
+          open={confirming}
+          reason={reason}
+          saving={saving}
+          onCancel={() => setConfirming(false)}
+          onConfirm={async () => {
+            setConfirming(false);
+            await onRemove();
+          }}
+        />
+      </div>
+      <MarkLine action={rowMark(action, renamed, () => void save())} at="row" />
+    </>
   );
 }
 

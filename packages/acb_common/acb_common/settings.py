@@ -1570,7 +1570,8 @@ class Settings(FlagRegistry):
     # (`ssh://user@10.x.x.x` or `tcp://`). Only the broker's own `docker`
     # child gets that value, as DOCKER_HOST. On `docker-remote` a start
     # outside dev (ACB_ENV) refuses `runc`, so production runs `runsc` only.
-    # The remote backend runs the `code_task` target only. To set it on
+    # The remote backend runs `code_task` and `tools`, and only `tools` gets
+    # egress there (agent_sandbox.md §12.10). To set it on
     # production is the owner gate SBX-G11.
     sandbox_backend: str = "docker"
     sandbox_docker_host: str = ""
