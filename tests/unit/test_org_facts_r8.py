@@ -443,3 +443,64 @@ async def test_sem7_flag_off_keeps_a_semantic_item_byte_for_byte(
             "AND e ->> 'key' = 'odd'"), {"o": p.org_a}).scalar()
     assert raw == odd
     assert _semantic(await facts_of(p, _user(p.org_a, admin=False))) == {}
+
+
+# ── SEM-15a: the connections provider (semantic_model.md §10.11) ────────────
+
+
+async def test_a_connection_fact_needs_the_grant_and_stays_in_its_org(
+    q_env, app_engine, monkeypatch,
+) -> None:
+    import uuid
+
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common import get_settings
+    from acb_common.db import tenant_session
+    from acb_skills import org_facts_tools
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import semantic_model as sm
+
+    p = q_env
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    name = f"sem15-{uuid.uuid4().hex[:8]}"
+    meta = {"url": "https://mcp.example.test/mcp", "transport": "http-sse",
+            "agent_scope": ["*"], "label": name}
+    with p.admin_engine.begin() as c:
+        cid = c.execute(text(
+            "INSERT INTO integration_connections "
+            "(organization_id, provider, owning_app, provider_meta, status) VALUES "
+            "(CAST(:o AS uuid), :p, :a, CAST(:m AS jsonb), 'connected') RETURNING id::text"),
+            {"o": p.org_a, "p": mcp_registry.provider_for(name),
+             "a": mcp_registry.OWNING_APP, "m": json.dumps(meta)}).scalar_one()
+    try:
+        body = {"v": 1, "code": {"entities": [{"key": "Sales", "label": "Sales vouchers",
+                                               "records": 987654}]},
+                "ai": {}, "admin": {}}
+        async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+            async with tenant_session(p.org_a) as s:
+                version = await sm.save_draft(s, cid, body, "0123456789abcdef" * 4, False)
+            async with tenant_session(p.org_a) as s:
+                await sm.approve(s, cid, version, "admin")
+
+        def _member(org: str, email: str, *perms: str) -> Any:
+            return UserContext(email=email, role=UserRole.EMPLOYEE,
+                               access=build_access(list(perms)), organization_id=org)
+
+        grant = f"integrations:use:mcp-{name}"
+        granted = _member(p.org_a, "granted@sem15-r8.test", grant)
+        got = await facts_of(p, granted, "?app=connections")
+        assert got.status_code == 200, got.text
+        assert [f["subject"] for f in got.json()["facts"]] == [f"connection:{name}:Sales"]
+        assert "Sales vouchers" in got.text and "987654" not in got.text
+        for other in (_member(p.org_a, "none@sem15-r8.test"),
+                      _member(p.org_b, "b@sem15-r8.test", grant)):
+            res = await facts_of(p, other, "?app=connections")
+            assert res.status_code == 200 and res.json()["facts"] == [], res.text
+        fn = org_facts_tools.org_facts
+        shown = await through_the_tool(p, granted, monkeypatch,
+                                       lambda: fn(app="connections"))
+        assert "Sales vouchers" not in shown
+    finally:
+        with p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM integration_connections WHERE id = CAST(:c AS uuid)"),
+                      {"c": cid})

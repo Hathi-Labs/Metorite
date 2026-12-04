@@ -66,8 +66,18 @@ AROH_BASE_HOST="${AROH_BASE_HOST:-}"
 AROH_DEMO_EMAIL="${AROH_DEMO_EMAIL:-}"
 AROH_SEED="${AROH_SEED:-}"
 AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
+AROH_ACB_ENV="${AROH_ACB_ENV:-}"
+AROH_ORG_NAME="${AROH_ORG_NAME:-}"
+AROH_ORG_DOMAIN="${AROH_ORG_DOMAIN:-}"
+AROH_ORG_ADMINS="${AROH_ORG_ADMINS:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
+case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be staging or prod" ;; esac
+# A metadata value may hold no comma: gcloud --metadata splits on it. A list
+# of admins uses ";" (lib.sh org_admins).
+for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL"; do
+  case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
+done
 
 cmd="${1:-plan}"
 shift || true
@@ -154,6 +164,10 @@ vm_metadata() {  # SQL_IP [REF]
   [ -z "$AROH_DEMO_EMAIL" ] || m="$m,aroh-demo-email=$AROH_DEMO_EMAIL"
   [ -z "$AROH_SEED" ] || m="$m,aroh-seed=$AROH_SEED"
   [ -z "$AROH_DEPLOYMENT_LABEL" ] || m="$m,aroh-deployment-label=$AROH_DEPLOYMENT_LABEL"
+  [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
+  [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
+  [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"
+  [ -z "$AROH_ORG_ADMINS" ] || m="$m,aroh-org-admins=$AROH_ORG_ADMINS"
   printf '%s' "$m"
 }
 

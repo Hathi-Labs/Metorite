@@ -622,7 +622,8 @@ No Projects agent exists to hand a task to.
   my_tasks_plan_day. my_tasks_day_digest reads the day at a glance.
 - my_tasks_rollover carries unfinished work forward. my_tasks_set_one_thing
   sets the One Thing. The planner protects it.
-- "Block an hour" is my_tasks_schedule for one task. my_tasks_unschedule
+- "Block an hour" is my_tasks_schedule for one task, with minutes=60. For
+  "the next hour", pass start="now". my_tasks_unschedule
   releases a block. my_tasks_list_schedule reads what is on the calendar.
 - my_tasks_list_events reads the member's calendar events. The planner does not
   see them, so check each proposed block against them before apply=True.
@@ -686,7 +687,18 @@ No Projects agent exists to hand a task to.
 _CALENDAR_DAY_WORDS = (
     "rebuild my day", "rebuild the day", "start my day", "plan my day",
     "plan the day", "fit what's left", "fit what is left", "i fell behind",
-    "i'm behind", "block an hour", "block time", "my calendar", "day planner",
+    "i'm behind", "block an hour", "block time",
+    # CAL-6b (task 1680): "block the next hour". Phrases with a length, as a
+    # bare "block the next" would load the pack in a mail turn.
+    "block the next hour", "block the next half hour", "block the next 30 minutes",
+    "block the next 2 hours", "block the next two hours", "my calendar", "day planner",
+    # CAL-6c (task 1680): three requests of the scripted eval loaded no pack:
+    # a block of some hours, "move my 3pm block" and the buffer between
+    # meetings. Phrases again: a bare "block", "hours" or "buffer" would load
+    # the pack in a mail turn. Fence: test_calendar_chat_eval.py.
+    *(f"block {hours} hours" for hours in (2, 3, 4, "two", "three", "four")),
+    *(f"my {hour}{half} block" for hour in range(1, 13) for half in ("am", "pm")),
+    "buffer between meetings",
     "one thing for today", "roll over my tasks", "rollover",
     # CAL-2 (task 1676): the calendar settings. Each is a phrase, as a bare
     # "settings" or "hours" would load the pack in a mail or a CRM turn.

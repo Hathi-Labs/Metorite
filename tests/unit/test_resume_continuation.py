@@ -1400,7 +1400,9 @@ def test_start_detached_exclusive_refuses_any_live_run(liveness, monkeypatch):
 
     async def go() -> None:
         with pytest.raises(stream_relay.SupersedeRefused):
-            await stream_relay.start_detached("t-ex", _gen(), actor=_ALICE, exclusive=True)
+            await stream_relay.start_detached(
+                "t-ex", _gen(), actor=_ALICE, exclusive=True, organization_id=_ORG_A,
+            )
         assert liveness.store.get("cc:active:t-ex") == "1"
 
     asyncio.run(go())
@@ -1412,7 +1414,9 @@ def test_start_detached_exclusive_refuses_any_live_run(liveness, monkeypatch):
 
     async def go_down() -> None:
         with pytest.raises(stream_relay.SupersedeRefused):
-            await stream_relay.start_detached("t-ex2", _gen(), actor=None, exclusive=True)
+            await stream_relay.start_detached(
+                "t-ex2", _gen(), actor=None, exclusive=True, organization_id=_ORG_A,
+            )
 
     asyncio.run(go_down())
 
@@ -1438,7 +1442,9 @@ def test_start_detached_exclusive_reads_the_task_after_its_await(liveness, monke
         monkeypatch.setattr(stream_relay, "is_active", _registers_during_the_await)
         try:
             with pytest.raises(stream_relay.SupersedeRefused):
-                await stream_relay.start_detached(tid, _gen(), actor=None, exclusive=True)
+                await stream_relay.start_detached(
+                    tid, _gen(), actor=None, exclusive=True, organization_id=_ORG_A,
+                )
             assert not other.done(), "the other run goes on"
             assert stream_relay._DETACHED_TASKS.get(tid) is other
         finally:
