@@ -2977,7 +2977,9 @@ _OWN_CONNECTION_GONE_SQL = (
 #: ONE text for :data:`_INSERT_RUN_SQL`, :data:`_INSERT_CHILD_SQL` and
 #: ``gateway.app_requests._INSERT_APP_RUN_SQL``, so the three inserts and
 #: :data:`_OWN_CONNECTION_GONE_SQL` read one rule. The predicate is in
-#: parentheses, so an insert can add an arm with AND.
+#: parentheses, so an insert can add an arm with AND. Task 5008: the two
+#: updates of a child, :data:`_MOVE_JOB_SQL` and :data:`_STOP_CHILD_SQL`,
+#: read the same text as their FROM and the start of their WHERE.
 OWN_CONNECTION_LIVE_SQL = (
     f" FROM {_OWN_CONNECTION_ROW}"
     f" WHERE (own_conn.connection_id IS NULL OR NOT {connection_gone_sql('own_conn')}) "
@@ -4094,11 +4096,17 @@ _OPEN_CHILDREN_SQL = (
 #: SW-114. The stop of one open child: the child of this parent with this
 #: key, of this member. It never ends a run that is not a child of the
 #: parent, and an ended child stays as it is.
+#:
+#: Task 5008: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is
+#: the caller's own connection, so a revoke that commits after the check of
+#: :func:`_stop_child` ends no child. :func:`_stop_under` then reads the
+#: connection again and answers the 401.
 _STOP_CHILD_SQL = (
     "UPDATE pm_agent_runs SET status = :status, ended_at = :ts, last_activity_at = :ts,"
     " waiting_on = NULL, waiting_until = NULL,"
     " waiting_ref_kind = NULL, waiting_ref_target = NULL"
-    " WHERE kind = 'child' AND parent_run_id = CAST(:rid AS uuid)"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND kind = 'child' AND parent_run_id = CAST(:rid AS uuid)"
     "   AND idempotency_key = :key AND member_email = :me"
     "   AND status = ANY(:open)"
     " RETURNING id"
@@ -4250,7 +4258,8 @@ async def start_child_run(
     nothing and answers the first child, 200. The 21st open child is 429.
 
     A ``stop`` ends the open child of that ``agent_id``, 200. A stop of an
-    unknown or ended child changes nothing, and answers 200 too.
+    unknown or ended child changes nothing, and answers 200 too. Task 5008:
+    a stop of a revoked or expired connection is the 401, and ends nothing.
 
     Only a signed agent sends one: a person's call is 422.
 
@@ -4353,30 +4362,42 @@ async def _stop_child(user: UserContext, target: _ChildTarget, agent_id: str,
     async with _tenant_session() as db:
         session = await _child_session(db, user, target)
         parent = await _child_parent(db, user, target, start=False)
+        # Task 5008: a dead connection gets the 401 of branch 0, after the
+        # parent lock and before any stop, as a start does.
+        await _refuse_dead_connection(db, _agent_connection(user))
         session = _parent_session(parent, session)
-        ended, row = await _stop_under(db, parent, agent_id)
+        ended, row = await _stop_under(db, user, parent, agent_id)
         if ended is None and session is not None:
             twin = await _open_session_child(db, user, session, agent_id)
             if twin is not None and str(twin.parent_run_id) != str(parent.id):
                 other = await _parent_for_child(db, user, str(twin.parent_run_id),
                                                 start=False, session=session)
-                ended, row = await _stop_under(db, other, agent_id)
+                ended, row = await _stop_under(db, user, other, agent_id)
     response.status_code = 200
     return {"run": child_run_out(row) if row is not None else None,
             "created": False, "ended": ended is not None}
 
 
-async def _stop_under(db: Any, parent: Any, agent_id: str) -> tuple[Any, Any]:
+async def _stop_under(db: Any, user: UserContext, parent: Any,
+                      agent_id: str) -> tuple[Any, Any]:
     """SW-114. End the open child of *agent_id* under the locked *parent*.
     Gives the id that the UPDATE ended, or ``None``, and the child row of the
-    key, or ``None``."""
+    key, or ``None``.
+
+    Task 5008: the UPDATE reads the caller's own connection. When it ends no
+    child, this function reads the connection again. A connection that died
+    after the check of :func:`_stop_child` gets the 401, not ``ended``
+    false."""
     parent_id = str(parent.id)
     key = child_key(parent_id, agent_id)
     ts = await _clock(db)
     ended = (await db.execute(text(_STOP_CHILD_SQL), {
         "rid": parent_id, "key": key, "me": parent.member_email, "ts": ts,
         "status": CHILD_STOPPED_STATUS, "open": list(AGENT_RUN_OPEN_STATUSES),
+        "own": _agent_connection(user),
     })).fetchone()
+    if ended is None:
+        await _refuse_dead_connection(db, _agent_connection(user))
     row = (await db.execute(text(_CHILD_BY_KEY_SQL), {
         "rid": parent_id, "key": key})).fetchone()
     return ended, row
@@ -4567,6 +4588,11 @@ _OPEN_JOBS_SQL = (
 #: report of a lower or equal state, and any report after the end, match no
 #: row and change nothing. The link of the report replaces the old one only
 #: when the report sends one.
+#:
+#: Task 5008: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is
+#: the caller's own connection, so a revoke that commits after the check of
+#: :func:`report_job` moves no job. The route then reads the connection
+#: again and answers the 401.
 _MOVE_JOB_SQL = (
     "UPDATE pm_agent_runs SET status = :status,"
     " started_at = COALESCE(started_at, :ts),"
@@ -4578,7 +4604,8 @@ _MOVE_JOB_SQL = (
     " review_verdict = CAST(:review_verdict AS text),"
     " review_round = CAST(:review_round AS integer),"
     " review_pr = CAST(:review_pr AS text)"
-    " WHERE kind = 'child' AND job_kind IS NOT NULL"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND kind = 'child' AND job_kind IS NOT NULL"
     "   AND parent_run_id = CAST(:rid AS uuid)"
     "   AND idempotency_key = :key AND member_email = :me"
     "   AND status = ANY(:lower)"
@@ -4612,6 +4639,10 @@ async def report_job(
     connection is 403. Every other miss is the one 404 of
     :data:`CHILD_PARENT_REFUSED`. A person gets 422.
 
+    Task 5008: a caller whose own connection is revoked or expired gets the
+    401 of branch 0 for a move and for a replay, and no row changes. So a
+    replay of a job answers as a replayed start of a sub-agent does.
+
     Dark (SW-114): the route answers the one 404 while ``AGENT_MAP_ORGS``
     leaves out the caller's organization, before any read, lock or write.
     A job is display data: no gate, holder rule or merge gate reads it.
@@ -4643,6 +4674,9 @@ async def report_job(
         old = (await db.execute(text(_CHILD_BY_KEY_SQL), {
             "rid": parent_id, "key": key})).fetchone()
         if old is not None:
+            # Task 5008: a dead connection gets the 401 of branch 0 before a
+            # move or a replay, as a replayed start of a sub-agent does.
+            await _refuse_dead_connection(db, _agent_connection(user))
             # SF-10: a move ignores ``kind``, so check the kind that is stored.
             if review is not None and old.job_kind != "review":
                 raise HTTPException(status_code=422, detail=REVIEW_KIND_REFUSED)
@@ -4655,8 +4689,12 @@ async def report_job(
                     "rid": parent_id, "key": key, "me": parent.member_email,
                     "status": status, "ts": ts, "link": link, "lower": lower,
                     "ended": ts if status in TERMINAL_STATUSES else None,
-                    **(review or NO_REVIEW),
+                    "own": _agent_connection(user), **(review or NO_REVIEW),
                 })).fetchone()
+                if moved is None:
+                    # Task 5008: the move was not forward, or the connection
+                    # died after the check and the live arm moved no row.
+                    await _refuse_dead_connection(db, _agent_connection(user))
             if moved is None:
                 return {"run": child_run_out(old), "created": False, "moved": False}
             row = (await db.execute(text(_CHILD_BY_KEY_SQL), {
