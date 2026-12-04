@@ -282,7 +282,9 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       const method = (init?.method ?? "GET").toUpperCase();
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       fetches.push({ method, body });
-      const merged = method === "GET" ? layout : { ...layout, ...body, ...(body?.tour_seen_at ? { tour_seen_at: SEEN } : {}) };
+      // The gateway merges "Open on" one app at a time (AH-1), as it does here.
+      const openOn = body?.openOn ? { openOn: { ...(layout.openOn ?? {}), ...body.openOn } } : {};
+      const merged = method === "GET" ? layout : { ...layout, ...body, ...openOn, ...(body?.tour_seen_at ? { tour_seen_at: SEEN } : {}) };
       return new Response(JSON.stringify(merged), { status: 200 });
     });
 
@@ -475,7 +477,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     expect(appHomeAllowed()).toBe(false);
   });
 
-  it("Open on: Home is the default, and the save sends openOn alone (AH-1, §4.6.5)", async () => {
+  it("Open on: Home is the default, and the save sends the one app's choice alone (AH-1, §4.6.5)", async () => {
     expect(openOnOf(undefined, "/projects")).toBe("home");
     expect(openOnOf(NEVER, "/projects")).toBe("home");
     expect(openOnOf({ openOn: { "/crm": "last" } }, "/projects")).toBe("home");
@@ -483,7 +485,9 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     put(SHELL_PREFS_PATH, { ...NEVER, pins: ["/tasks"], openOn: { "/crm": "last" } });
     vi.stubGlobal("fetch", server({ ...NEVER, pins: ["/tasks"], openOn: { "/crm": "last" } }));
     const saved = await saveOpenOn("/projects", "last");
-    expect(fetches).toEqual([{ method: "PUT", body: { openOn: { "/crm": "last", "/projects": "last" } } }]);
+    // The body names this app only. A choice that another tab saved for
+    // another app stays, because the server merges the entry.
+    expect(fetches).toEqual([{ method: "PUT", body: { openOn: { "/projects": "last" } } }]);
     expect(saved?.openOn).toEqual({ "/crm": "last", "/projects": "last" });
     expect(peek<StoredShell>(SHELL_PREFS_PATH)?.data?.pins).toEqual(["/tasks"]);
     // A layout save never names it, so an older bundle and this one keep it alike.

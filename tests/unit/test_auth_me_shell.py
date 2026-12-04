@@ -1093,6 +1093,25 @@ class TestOpenOn:
         assert json.loads(params["shell_prefs"]) == {"openOn": {"/projects": "last"}}
         assert "|| EXCLUDED.shell_prefs" in sql
 
+    def test_open_on_alone_merges_entry_by_entry(self, fake: _FakeDB) -> None:
+        """A save names one app. The stored map keeps the other apps, in the
+        one statement. Mutation: send the plain ``stamp`` -> red. The R8 twin
+        proves the value against Postgres."""
+        fake.stored = json.dumps({"answered": "skipped", "openOn": {"/crm": "last"}})
+        res = _client(_user()).put("/auth/me/shell", json={"openOn": {"/projects": "last"}})
+        assert res.status_code == 200, res.text
+        [(sql, _)] = _writes(fake)
+        assert ("ARRAY['openOn'], CASE WHEN jsonb_typeof(user_settings.shell_prefs->'openOn') "
+                "= 'object' THEN user_settings.shell_prefs->'openOn' ELSE CAST('{}' AS jsonb) END "
+                "|| (EXCLUDED.shell_prefs->'openOn'), true)") in sql
+
+    def test_open_on_null_alone_clears_every_choice(self, fake: _FakeDB) -> None:
+        res = _client(_user()).put("/auth/me/shell", json={"openOn": None})
+        assert res.status_code == 200, res.text
+        [(sql, params)] = _writes(fake)
+        assert json.loads(params["shell_prefs"]) == {"openOn": None}
+        assert "ARRAY['openOn']" not in sql
+
     def test_a_layout_save_that_omits_open_on_keeps_it_in_sql(self, fake: _FakeDB) -> None:
         """An older bundle knows no `openOn`, so its layout save omits it.
         The stored choice survives, in the one statement. The R8 twin proves

@@ -511,7 +511,13 @@ async def test_open_on_merges_alone_and_an_older_layout_save_keeps_it(db) -> Non
         third = await _put(db.org_a, user, {"preset": "engineer", "answered": "answered",
                                             "pins": ["/tasks"], "openOn": {"/projects": "home"}})
         assert third["openOn"] == {"/projects": "home"}
+        # A save of one app changes that entry only. The other app stays,
+        # and a second save of the same app replaces its entry.
+        fourth = await _put(db.org_a, user, {"openOn": {"/crm": "last"}})
+        assert fourth["openOn"] == {"/projects": "home", "/crm": "last"}
+        fifth = await _put(db.org_a, user, {"openOn": {"/projects": "last"}})
+        assert (fifth["pins"], fifth["openOn"]) == (["/tasks"], {"/projects": "last", "/crm": "last"})
         other = await _get(db.org_b, user)
     assert other["openOn"] is None
     [(_, raw)] = _stored(db, email)
-    assert raw["openOn"] == {"/projects": "home"}
+    assert raw["openOn"] == {"/projects": "last", "/crm": "last"}

@@ -614,11 +614,22 @@ for _k in _FIRST_MARKS:
         f"COALESCE(NULLIF(user_settings.shell_prefs->'{_k}', CAST('null' AS jsonb)), "
         f"EXCLUDED.shell_prefs->'{_k}', CAST('null' AS jsonb)), true)"
     )
+#: ``stamp-open-on``: a ``stamp`` whose ``openOn`` merges entry by entry
+#: (AH-1). ``saveOpenOn`` sends the one app it changes, so a choice that
+#: another tab saved for another app stays. A stored value that is not an
+#: object reads as an empty map.
+_SET_STAMP_OPEN_ON = (
+    f"jsonb_set({_SET_STAMP}, ARRAY['openOn'], "
+    "CASE WHEN jsonb_typeof(user_settings.shell_prefs->'openOn') = 'object' "
+    "THEN user_settings.shell_prefs->'openOn' ELSE CAST('{}' AS jsonb) END "
+    "|| (EXCLUDED.shell_prefs->'openOn'), true)"
+)
 _SET_BY_MODE = {
     "layout": _SET_LAYOUT,
     "layout-keep": _SET_LAYOUT_KEEP,
     "stamp": _SET_STAMP,
     "stamp-first": _SET_STAMP_FIRST,
+    "stamp-open-on": _SET_STAMP_OPEN_ON,
 }
 
 #: Fields of the ANSWER that are facts of the server, not of the layout. A
@@ -868,8 +879,9 @@ def _write_plan(model: ShellPrefs) -> tuple[dict[str, Any], str, tuple[str, ...]
 
     Marks alone (``markChatFirstMessage``, ``markTourSeen``), or "Open on"
     alone (``saveOpenOn``, AH-1), are a ``stamp``: they merge into the stored
-    layout and keep the rest. Any other body is the whole layout
-    (``layout-keep``). A mark the body did not name keeps its stored value
+    layout and keep the rest. An ``openOn`` map merges entry by entry
+    (``stamp-open-on``), so a save changes only the apps it names. Any other
+    body is the whole layout (``layout-keep``). A mark the body did not name keeps its stored value
     (CF-2). ``tour_seen_at`` is kept even when named: an old tab copies the
     whole answer back, so a layout save never writes the tour mark. Only the
     key-only stamp sets it (WS-OB GD-5a). A body that omits ``openOn`` keeps
@@ -881,6 +893,9 @@ def _write_plan(model: ShellPrefs) -> tuple[dict[str, Any], str, tuple[str, ...]
         prefs = {k: getattr(model, k) for k in KEPT_KEYS if k in named}
         if "open_on" in named:
             prefs["openOn"] = model.open_on
+            # A map merges entry by entry. A null clears every choice.
+            if model.open_on is not None:
+                return prefs, "stamp-open-on", ()
         return prefs, "stamp", ()
     prefs = model.model_dump(by_alias=True)
     keep = tuple(k for k in KEPT_KEYS if k not in named or k in _FIRST_MARKS)

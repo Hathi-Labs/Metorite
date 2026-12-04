@@ -102,7 +102,7 @@ export interface HomePlace {
   detail?: ReactNode;
 }
 
-/** One row of Needs you or Recent. */
+/** One row of Needs me or Recent. */
 export interface HomeRow {
   key: string;
   title: string;
@@ -119,7 +119,7 @@ export interface HomeEmpty {
   action?: { label: string; icon?: string; onClick: () => void };
 }
 
-/** The words of an empty Needs you, by default (§4.6.3 rule 7). */
+/** The words of an empty Needs me, by default (§4.6.3 rule 7). */
 export const NEEDS_CLEAR: HomeEmpty = Object.freeze({
   message: "All clear",
   hint: "Nothing in this app waits for you now.",

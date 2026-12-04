@@ -103,7 +103,7 @@ export function shownDelta(stat: StatData): number | null {
   // triangle. The sign of that text is the sign of the change. The marks
   // are escapes, so the glyph fence of the chat cards reads no glyph here.
   const delta = typeof stat.delta === "string"
-    ? num(stat.delta.trim().replace(/^[−▼]\s*/, "-").replace(/^[▲+]\s*/, ""))
+    ? num(stat.delta.trim().replace(/^[\u2212\u25BC]\s*/, "-").replace(/^[\u25B2+]\s*/, ""))
     : num(stat.delta);
   const labelled = str(stat.deltaLabel).trim() !== "" || str(stat.period).trim() !== "";
   if (!labelled && delta !== 0 && Math.abs(delta) === Math.abs(num(stat.value, NaN))) return null;
@@ -118,7 +118,7 @@ export function deltaWords(stat: StatData): string {
   if (typeof stat.delta !== "string") return "";
   const t = stat.delta.trim();
   if (/^[+-]?\d+(?:\.\d+)?$/.test(t)) return "";
-  return t.replace(/^[+\-−▲▼\s]+/, "");
+  return t.replace(/^[+\-\u2212\u25B2\u25BC\s]+/, "");
 }
 
 /**

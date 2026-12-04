@@ -12,7 +12,7 @@
  *
  * `?state=` picks the states of the regions, so a capture can open each one:
  *
- * - none, or `mixed`: numbers and places ready, Needs you clear, Recent failed.
+ * - none, or `mixed`: numbers and places ready, Needs me clear, Recent failed.
  * - `ready`: every region ready, with more rows than each limit.
  * - `loading`: every region loads.
  * - `empty`: every region is empty, as for a new organization.

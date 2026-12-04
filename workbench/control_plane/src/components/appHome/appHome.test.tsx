@@ -152,7 +152,7 @@ describe("each region has its own state, and fails alone (§4.6.3 rules 4 and 7)
     expect(count(m, /data-card-tile=/g)).toBe(2);
   });
 
-  it("an empty region teaches, and an empty Needs you says All clear", () => {
+  it("an empty region teaches, and an empty Needs me says All clear", () => {
     const m = html(
       frame({
         numbers: { read: ready([]), empty: { message: "No numbers yet.", hint: "Add a project to see its numbers." } },
@@ -165,6 +165,8 @@ describe("each region has its own state, and fails alone (§4.6.3 rules 4 and 7)
     expect(region(m, "numbers")).not.toContain("data-stat-tile");
     expect(region(m, "places")).toContain("No spaces yet.");
     expect(region(m, "needs")).toContain("All clear");
+    // §4.6.2 names this region "Needs me". "Needs you" is the shell's bell.
+    expect(region(m, "needs")).toContain(">Needs me<");
     expect(region(m, "recent")).toContain("Nothing changed lately.");
   });
 
@@ -191,6 +193,15 @@ describe("the layout (§4.6.2 and §4.6.3 rule 9)", () => {
   it("the numbers scroll in one row on a phone, and the title is an h2 under the app bar", () => {
     const m = html(frame());
     expect(region(m, "numbers")).toMatch(/class="flex[^"]*overflow-x-auto/);
+    // A tile takes less than half of a narrow row and never shrinks, so a
+    // phone shows a part of the next tile, and the member sees the row scroll.
+    const cells = region(m, "numbers").match(/class="[^"]*basis-\[(\d+)%\][^"]*"/g) ?? [];
+    expect(cells.length).toBe(count(region(m, "numbers"), /data-stat-tile=/g));
+    expect(cells.length).toBeGreaterThan(1);
+    for (const c of cells) {
+      expect(c).toContain("shrink-0");
+      expect(Number(/basis-\[(\d+)%\]/.exec(c)?.[1])).toBeLessThan(50);
+    }
     expect(count(m, /<h1/g)).toBe(0);
     expect(count(m, /<h2/g)).toBe(1);
   });

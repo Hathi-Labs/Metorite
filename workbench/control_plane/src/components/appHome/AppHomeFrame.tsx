@@ -14,7 +14,7 @@
  * - **Each region fails alone.** Each has its own loading, empty and error
  *   state, and its own error boundary. One failed read never blanks the page.
  * - **An empty region teaches.** It says what is empty and gives one next act.
- *   An empty Needs you says "All clear".
+ *   An empty Needs me says "All clear".
  * - **The phone shows one column, in the spec order.** The numbers scroll in
  *   one row there.
  * - **One look.** Parts from `components/ui/`, and the tokens only.
@@ -181,7 +181,7 @@ export function HomeNumbers({ read, empty }: { read: RegionRead<HomeNumber>; emp
     body = (
       <div role="status" aria-busy="true" aria-label="Loading numbers" className={NUMBERS_ROW}>
         {Array.from({ length: HOME_LIMITS.numbers }, (_, i) => (
-          <Skeleton key={i} className="h-20 min-w-28 flex-1" />
+          <Skeleton key={i} className={`h-20 ${NUMBER_CELL}`} />
         ))}
       </div>
     );
@@ -193,7 +193,7 @@ export function HomeNumbers({ read, empty }: { read: RegionRead<HomeNumber>; emp
     body = (
       <div data-home-numbers="" className={NUMBERS_ROW}>
         {view.shown.map((n) => (
-          <div key={n.key} className="min-w-28 flex-1 snap-start @2xl:min-w-0">
+          <div key={n.key} className={NUMBER_CELL}>
             <StatTile
               href={n.href}
               countUp={false}
@@ -226,6 +226,10 @@ export function HomeNumbers({ read, empty }: { read: RegionRead<HomeNumber>; emp
  * takes room (DESIGN_SYSTEM §6).
  */
 const NUMBERS_ROW = "flex min-w-0 snap-x gap-3 overflow-x-auto pb-1 @2xl:grid @2xl:grid-cols-4 @2xl:overflow-visible @2xl:pb-0";
+// One tile in the row. A narrow row shows two tiles and a part of the third,
+// so the member sees that the row scrolls (§4.6.3 rule 9). A wide row is a
+// grid of four, and the basis then has no effect.
+const NUMBER_CELL = "min-w-0 shrink-0 basis-[40%] snap-start @2xl:basis-auto";
 
 // ── Places ──────────────────────────────────────────────────────────────────
 
@@ -276,7 +280,7 @@ export function HomePlaces({
 
 const PLACES_GRID = "grid min-w-0 grid-cols-1 gap-3 @lg:grid-cols-2 @4xl:grid-cols-3";
 
-// ── Needs you and Recent ────────────────────────────────────────────────────
+// ── Needs me and Recent ────────────────────────────────────────────────────
 
 function Rows({ rows, name }: { rows: readonly HomeRow[]; name: string }) {
   return (
@@ -328,7 +332,7 @@ function RowRegion({
 }
 
 export function HomeNeeds({ read, all, empty = NEEDS_CLEAR }: { read: RegionRead<HomeRow>; all: string; empty?: HomeEmpty }) {
-  return <RowRegion id="needs" title="Needs you" read={read} limit={HOME_LIMITS.needs} all={all} empty={empty} tone="success" />;
+  return <RowRegion id="needs" title="Needs me" read={read} limit={HOME_LIMITS.needs} all={all} empty={empty} tone="success" />;
 }
 
 export function HomeRecent({ read, all, empty }: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty }) {

@@ -502,20 +502,21 @@ export function openOnOf(layout: Pick<StoredShell, "openOn"> | undefined, paneHr
 }
 
 /**
- * Save "Open on" for one app. It shows at once. The body names `openOn`
- * ALONE, so the server merges it into the stored layout and a star that
- * another device saved is never written over. A refusal puts back what the
+ * Save "Open on" for one app. It shows at once. The body is `openOn` with
+ * this one app ALONE. The server merges that entry into the stored map, so a
+ * star or a choice for another app that another device saved stays. A refusal puts back what the
  * server last confirmed, and throws, so the caller can say so.
  */
 export async function saveOpenOn(paneHref: string, choice: OpenOnChoice): Promise<StoredShell | undefined> {
   const latest = latestShell() ?? confirmed;
-  const openOn = { ...(latest?.openOn ?? {}), [paneHref]: choice };
-  if (latest) put(SHELL_PREFS_PATH, { ...latest, openOn });
+  if (latest) put(SHELL_PREFS_PATH, { ...latest, openOn: { ...(latest.openOn ?? {}), [paneHref]: choice } });
   try {
+    // The body names this one app. The gateway merges the entry into the
+    // stored map, so a choice that another tab saved for another app stays.
     const res = await fetch(SHELL_PREFS_PATH, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ openOn }),
+      body: JSON.stringify({ openOn: { [paneHref]: choice } }),
     });
     if (!res.ok) throw new Error(`shell layout ${res.status}`);
     const saved = asLayout(await res.json());
