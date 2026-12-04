@@ -33,6 +33,14 @@ d. A publish holds the module, and ``runnable_tool_files`` runs none. A
    request and an approve of that version fail closed.
 e. A package whose live version is a tool version refuses a merge. A package
    of another member or of another org answers None.
+
+**Done when (CE-3c, task 5021).**
+
+f. A revert and a rollback restore the module set of their target. A
+   rollback to a version from before CE-3a with ``modules/x/a.ts`` writes
+   nothing, on both author paths. A revert that adds a module under a live
+   tool version writes nothing. The save path refuses ``modules`` in another
+   case.
 """
 
 from __future__ import annotations
@@ -270,3 +278,200 @@ def test_r8_a_stored_tool_and_a_package_of_another_member_refuse_a_merge(
     assert tool_after == tool_before
     assert by_bob is None and in_b is None
     assert after == before
+
+
+# ── f. CE-3c: a revert and a rollback restore the module set ───────────────
+
+
+def _last_seq(w: Any, pid: str) -> int:
+    return int(_revs(w, pid)[-1][0])
+
+
+async def _revert(org: str, member: str, pid: str, seq: int) -> Any:
+    """A revert in ONE ``tenant_session(org)``. It answers the result, or the
+    exception."""
+    try:
+        async with tenant_session(org) as db:
+            return await store.revert_to_revision(
+                db, member, pid, seq, author=store.member_author(member), studio_held=True)
+    except Exception as exc:
+        return exc
+
+
+async def _rollback(org: str, member: str, pid: str, version: int, author: Any) -> Any:
+    """A rollback in ONE ``tenant_session(org)``. It answers the result, or the
+    exception."""
+    try:
+        async with tenant_session(org) as db:
+            return await store.rollback(db, member, pid, version, catalog={}, author=author,
+                                        studio_held=True)
+    except Exception as exc:
+        return exc
+
+
+def test_r8_f_a_revert_drops_the_module_and_a_second_revert_brings_it_back(
+        world, app_engine) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    ana = _user("ana", world.a)
+    held = {**APP, **_under("count", MODULE)}
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        plain = _last_seq(world, pid)
+        merged = await _merge(world.a, ana.email, pid, based_on=saved["draft_files_sha256"])
+        with_module = _last_seq(world, pid)
+        dropped = await _revert(world.a, ana.email, pid, plain)
+        after_drop = (_draft(world, pid), _revs(world, pid))
+        back = await _revert(world.a, ana.email, pid, with_module)
+        return pid, plain, merged, with_module, dropped, after_drop, back
+
+    pid, plain, merged, with_module, dropped, after_drop, back = _run(world, go)
+    assert isinstance(merged, store.DraftFiles), merged
+    assert not isinstance(dropped, Exception), dropped
+    assert dropped[1].restores == plain and dropped[1].files == APP
+    assert after_drop[0] == (APP, _sha(APP))
+    assert after_drop[1][-1][1:] == ("member", ana.email, APP, _sha(APP))
+    assert not isinstance(back, Exception), back
+    assert back[1].restores == with_module and back[1].files == held
+    assert _draft(world, pid) == (held, _sha(held))
+    assert _revs(world, pid)[-1][3:] == (held, _sha(held))
+
+
+def test_r8_f_a_rollback_to_a_version_with_a_module_restores_it(world) -> None:  # noqa: F811
+    ana = _user("ana", world.a)
+    held = {**APP, **_under("count", MODULE)}
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        plain = _last_seq(world, pid)
+        merged = await _merge(world.a, ana.email, pid, based_on=saved["draft_files_sha256"])
+        first = await _publish(ana, pid, files_based_on=merged.sha256)
+        await _revert(world.a, ana.email, pid, plain)
+        second = await _publish(ana, pid, files_based_on=_sha(APP))
+        before = len(_revs(world, pid))
+        back = await _rollback(world.a, ana.email, pid, 1, store.member_author(ana.email))
+        return pid, first, second, before, back
+
+    pid, first, second, before, back = _run(world, go)
+    assert not isinstance(first, HTTPException), first.detail
+    assert not isinstance(second, HTTPException), second.detail
+    assert isinstance(back, store.PackageVersion), back
+    assert back.version == 3
+    assert _draft(world, pid) == (held, _sha(held))
+    revs = _revs(world, pid)
+    assert len(revs) == before + 1 and revs[-1][3:] == (held, _sha(held))
+    assert _versions(world, pid)[-1][1:3] == (held, _sha(held))
+
+
+def test_r8_f_a_rollback_to_a_version_from_before_ce3a_writes_nothing(
+        world, app_engine) -> None:  # noqa: F811
+    """A version row that holds ``modules/x/a.ts``, the shape that the rule
+    of G8a took before CE-3a. A trigger keeps the files of a stored version
+    fixed, so the test inserts version 3 straight, as the superuser, with the
+    columns of version 1. Version 2 stays live. Both author paths refuse a
+    rollback to version 3 and write nothing."""
+    _assert_non_priv(app_engine)
+    ana = _user("ana", world.a)
+    old = {**APP, "modules/x/a.ts": "export const a = 1\n"}
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        first = await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        second = await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        with world.p.admin_engine.begin() as c:
+            cols = ", ".join(r[0] for r in c.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = 'app_versions' "
+                "AND column_name NOT IN ('id', 'version', 'files', 'files_sha256') "
+                "ORDER BY ordinal_position")).all())
+            c.execute(text(f"INSERT INTO app_versions ({cols}, version, files, files_sha256) "
+                           f"SELECT {cols}, 3, CAST(:f AS jsonb), :s FROM app_versions "
+                           "WHERE app_id = CAST(:p AS uuid) AND version = 1"),
+                      {"f": store.files_text(old), "s": _sha(old), "p": pid})
+        before = (_draft(world, pid), _revs(world, pid), _versions(world, pid))
+        authored = await _rollback(world.a, ana.email, pid, 3, store.member_author(ana.email))
+        bare = await _rollback(world.a, ana.email, pid, 3, store.NO_HISTORY)
+        after = (_draft(world, pid), _revs(world, pid), _versions(world, pid))
+        return first, second, before, authored, bare, after
+
+    first, second, before, authored, bare, after = _run(world, go)
+    assert not isinstance(first, HTTPException), first.detail
+    assert not isinstance(second, HTTPException), second.detail
+    assert [v[0] for v in before[2]] == [1, 2, 3] and before[2][2][1] == old
+    for got in (authored, bare):
+        assert isinstance(got, store.PackageStoreError), got
+        assert got.errors[0].message == store.MODULE_PATH_TEXT
+    assert after == before
+
+
+def test_r8_f_a_revert_that_adds_a_module_under_a_live_tool_writes_nothing(
+        world) -> None:  # noqa: F811
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        plain = _last_seq(world, pid)
+        await _merge(world.a, ana.email, pid, based_on=saved["draft_files_sha256"])
+        with_module = _last_seq(world, pid)
+        await _revert(world.a, ana.email, pid, plain)
+        tool = await _store_publish(world.a, ana.email, pid, TOOL)
+        before = (_draft(world, pid), _revs(world, pid), _versions(world, pid))
+        refused = await _revert(world.a, ana.email, pid, with_module)
+        after = (_draft(world, pid), _revs(world, pid), _versions(world, pid))
+        return tool, before, refused, after
+
+    tool, before, refused, after = _run(world, go)
+    assert isinstance(tool, store.PackageVersion), tool
+    assert isinstance(refused, store.ToolPublishRefused), refused
+    assert str(refused) == store.TOOL_MODULE_REFUSED_TEXT
+    assert after == before
+
+
+def test_r8_f_a_rollback_that_restores_a_module_under_a_live_tool_writes_nothing(
+        world) -> None:  # noqa: F811
+    """Version 1 holds a merged module. Version 2 is a stored tool, and it is
+    live. A direct store call (``_store_publish``, ``publish_version`` with
+    ``files=TOOL``) makes version 2. No member can reach this state today:
+    ``persist_tool`` makes version 1 of a new package, and the route passes
+    no files. Both author paths refuse a rollback to version 1."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        merged = await _merge(world.a, ana.email, pid, based_on=saved["draft_files_sha256"])
+        first = await _publish(ana, pid, files_based_on=merged.sha256)
+        tool = await _store_publish(world.a, ana.email, pid, TOOL)
+        before = (_draft(world, pid), _revs(world, pid), _versions(world, pid))
+        authored = await _rollback(world.a, ana.email, pid, 1, store.member_author(ana.email))
+        bare = await _rollback(world.a, ana.email, pid, 1, store.NO_HISTORY)
+        after = (_draft(world, pid), _revs(world, pid), _versions(world, pid))
+        return first, tool, before, authored, bare, after
+
+    first, tool, before, authored, bare, after = _run(world, go)
+    assert not isinstance(first, HTTPException), first.detail
+    assert isinstance(tool, store.PackageVersion) and tool.version == 2, tool
+    for got in (authored, bare):
+        assert isinstance(got, store.ToolPublishRefused), got
+        assert str(got) == store.TOOL_MODULE_REFUSED_TEXT
+    assert after == before
+
+
+@pytest.mark.parametrize("path", ["Modules/x.ts", "MODULES/count/helper.ts",
+                                  "Modules/count/main.py"])
+def test_r8_f_the_save_path_refuses_modules_in_another_case(world, path: str) -> None:  # noqa: F811
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        got = await _put(ana, pid, {path: "export const a = 1\n"})
+        return pid, got
+
+    pid, got = _run(world, go)
+    assert isinstance(got, HTTPException), got
+    assert store.MODULE_PATH_TEXT in str(got.detail)
+    assert _draft(world, pid) == (None, None)

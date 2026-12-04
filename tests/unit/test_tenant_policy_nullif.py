@@ -231,7 +231,41 @@ def test_the_nullif_migration_lists_every_generated_policy() -> None:
     sql = (_GENERATED / "04_policies.sql").read_text(encoding="utf-8")
     made = {(t, p) for p, t in _NAME.findall(sql)}
     listed = set(_LISTED.findall(_NULLIF_MIGRATION.read_text(encoding="utf-8")))
-    assert made and made <= listed, sorted(made - listed)
+    # A table that a LATER migration makes cannot be in the list of 608, which
+    # is applied and frozen. Its policy must be in the NULLIF form in both
+    # places: the generated file and the numbered migration after 608.
+    first = int(_NULLIF_MIGRATION.name.split("_")[0])
+    later = "".join(
+        _COMMENT.sub("", f.read_text(encoding="utf-8"))
+        for f in sorted(_LADDER.glob("[0-9]*.sql"))
+        if int(f.name.split("_")[0]) > first
+    )
+    unlisted = {
+        (t, p) for t, p in made - listed
+        if not (_nullif_form_only(sql, t, p) and _nullif_form_only(later, t, p))
+    }
+    assert made and not unlisted, sorted(unlisted)
+
+
+def _nullif_form_only(sql: str, table: str, policy: str) -> bool:
+    """``policy`` of ``table`` is in ``sql``, and every copy uses NULLIF in
+    USING and in WITH CHECK."""
+    found = re.findall(
+        rf"CREATE POLICY {policy} ON (?:public\.)?{table}\b[^;]*;", sql)
+    want = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
+    return bool(found) and all(
+        s.count(want) == 2 and s.count("current_setting(") == 2 for s in found)
+
+
+def test_a_later_table_must_use_the_nullif_form() -> None:
+    good = ("CREATE POLICY p ON t USING (organization_id = NULLIF(current_setting("
+            "'app.tenant_id', true), '')::uuid) WITH CHECK (organization_id = NULLIF("
+            "current_setting('app.tenant_id', true), '')::uuid);")
+    old = good.replace("NULLIF(", "(").replace(", '')", ")")
+    assert _nullif_form_only(good, "t", "p")
+    assert not _nullif_form_only(old, "t", "p")
+    assert not _nullif_form_only(good + old, "t", "p")
+    assert not _nullif_form_only("", "t", "p")
 
 
 def test_the_nullif_migration_takes_one_table_lock_at_a_time() -> None:

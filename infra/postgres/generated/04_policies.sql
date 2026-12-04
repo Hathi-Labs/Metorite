@@ -6,7 +6,7 @@
 --
 -- ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no scan. ⚠️ AND IT IS A CLIFF: the moment this applies, any connection that has not bound app.tenant_id reads ZERO ROWS. That is the fail-closed property working (§0.1). MT-1c must be deployed AND VERIFIED first, or the product goes dark.
 --
--- Tables in this phase: 210
+-- Tables in this phase: 212
 --
 -- ⚠️ NOT a numbered migration. `apply_migrations.sh` does not replay this
 -- directory. Promoting it is a deliberate act taken against a database in a
@@ -1076,6 +1076,20 @@ ALTER TABLE public_doors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS public_doors_tenant_isolation ON public_doors;
 CREATE POLICY public_doors_tenant_isolation ON public_doors
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_forms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_forms FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_forms_tenant_isolation ON crm_forms;
+CREATE POLICY crm_forms_tenant_isolation ON crm_forms
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_form_submissions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_form_submissions FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_form_submissions_tenant_isolation ON crm_form_submissions;
+CREATE POLICY crm_form_submissions_tenant_isolation ON crm_form_submissions
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

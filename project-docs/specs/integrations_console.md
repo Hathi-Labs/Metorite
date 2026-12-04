@@ -407,8 +407,9 @@ integration resolvers. IN-5 removes the old writes.
 **The Test of an MCP server** (task 4625, 2026-11-30). It is an MCP
 `initialize` and `tools/list` through the pinned client of the egress guard,
 with the stored headers. It answers the tool count, or a short code. The
-deadline is hard, and the MCP SDK logs nothing during a Test. Fence:
-`tests/unit/test_integrations_mcp_handshake.py`.
+deadline is hard, and the MCP SDK logs nothing during a Test. A 400 that
+names `invalid_token` reads `unauthorized`, because GitHub answers a bad token
+so (task 4721). Fence: `tests/unit/test_integrations_mcp_handshake.py`.
 
 ### 3.6 MCP OAuth for an org connection (IN-8)
 

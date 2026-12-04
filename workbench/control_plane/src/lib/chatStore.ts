@@ -134,6 +134,9 @@ export interface ChatMessage {
    *  not save it until the answer comes, so a send that the run cap refuses
    *  (WS-51 D-3) leaves no row. Cleared on every other answer. */
   awaitingServer?: boolean;
+  /** On an error card: the id of the reply of the turn that failed (task
+   *  4207). Client only. `chatOrder.ts` reads it. */
+  turnReplyId?: string;
   /** A message sent while a run was live, which steers it (owner,
    *  2026-10-12, `lib/chatSteer.ts`). "sending" until the server answers,
    *  then "added" once the server folded it into the run. Never saved: the

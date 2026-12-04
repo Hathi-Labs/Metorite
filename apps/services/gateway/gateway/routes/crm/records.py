@@ -616,14 +616,18 @@ async def delete_record(
 #: The most owners one answer holds.
 MAX_OWNERS = 500
 
+#: The member rule of the owner list: an ``app_user`` row that is active. The
+#: owner check of a web form reads the same rule (``forms.py``, CRM-FORMS S2).
+ACTIVE_MEMBER_RULE = "COALESCE(status, 'active') = 'active'"
+
 #: The active members of the tenant, then each record owner that no active
 #: member holds. ``app_user`` and the four CRM tables force row level
 #: security, so the bound session reads the caller's tenant only. The member
 #: rule is the one ``rooms._directory`` uses.
-_OWNERS_SQL = """
+_OWNERS_SQL = f"""
 WITH members AS (
     SELECT email, display_name AS name FROM app_user
-    WHERE COALESCE(status, 'active') = 'active'
+    WHERE {ACTIVE_MEMBER_RULE}
 ),
 record_owners AS (
     SELECT DISTINCT lower(owner_email) AS email FROM (

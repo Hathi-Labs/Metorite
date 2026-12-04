@@ -89,8 +89,10 @@ router = APIRouter(
 
 #: The `source` vocabulary, mirrored from the CHECK constraint in migration 144.
 #: Kept here so a bad value is a 422 at the boundary rather than an IntegrityError
-#: 500 from the driver.
-SOURCES: tuple[str, ...] = ("manual", "import", "email", "agent")
+#: 500 from the driver. CRM-FORMS S2 (task 4936): migration 612 widens the CHECK
+#: of the four record tables with `form`, the source of a record that a web
+#: form makes (S3). Fence: ``tests/unit/test_crm_forms_r8.py``.
+SOURCES: tuple[str, ...] = ("manual", "import", "email", "agent", "form")
 
 #: `crm_*_statuses.type` — the machine-readable class the pipeline rules key off.
 STATUS_TYPES: tuple[str, ...] = ("open", "ongoing", "on_hold", "won", "lost")
@@ -3836,9 +3838,13 @@ RESET_TABLES: tuple[str, ...] = (
 #: amounts net of GST"), never the old Zoho account.
 #: CRM-M1: the Change history too. It is the record of what changed, and a
 #: start over does not erase it. The Undo of a row whose thing went refuses.
+#: CRM-FORMS S2 (task 4936): the web forms and their submissions too. A form is
+#: the capture of the business, not of the old account. Its live door stays,
+#: so a start over never breaks a snippet on a site. A pipeline or stage that
+#: went reads as gone (FX-9), and a submission keeps its answers.
 RESET_KEEPS: tuple[str, ...] = (
     "crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
-    "crm_business_rules", "crm_change_log",
+    "crm_business_rules", "crm_change_log", "crm_forms", "crm_form_submissions",
 )
 
 

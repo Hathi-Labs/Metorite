@@ -34,18 +34,19 @@ meeting bot, Reach and the workflow scheduler are OFF.
 | `infra.sh` | The operator's machine | The gcloud commands. `plan` runs none of them |
 | `startup.sh` | The VM, as root, at each boot | Makes two clones at `aroh-ref`: a root clone in `/usr/local/lib/aroh/src` and the app clone in `/opt/acb/app`. Runs the three scripts below from the root clone |
 | `bootstrap.sh` | The VM, as root | Firewall, swap, Docker, Caddy, Node, the user `acb`, the units |
-| `render_env.sh` | The VM, as root | Writes the four env files from `env/*.template` and Secret Manager |
+| `render_env.sh` | The VM, as root | Writes the five env files from `env/*.template` and Secret Manager |
 | `deploy.sh` | The VM, as root | Redis, `uv sync`, the databases, the builds, the services, the seed |
 | `db_init.sh` | The VM, as `acb` | The steps of `build_database` in `dev_up.sh`, over libpq |
-| `units/` | The VM | The metadata guard, and three drop-ins for the Hostinger units |
-| `caddy/Caddyfile.template` | The VM | Three hosts: `app.`, `api.` and `operator.` |
+| `units/` | The VM | The metadata guard, and four drop-ins for the Hostinger units |
+| `caddy/Caddyfile.template` | The VM | Four hosts: `app.`, `api.`, `operator.` and `mcp.` |
 | `env/*.template` | The VM | The env files, with placeholders and no value of a secret |
 
 The VM installs the Hostinger unit files as they are. A GCP drop-in
-(`60-aroh-*.conf`) changes three things only:
+(`60-aroh-*.conf`) changes these things only:
 
 - `acb.service` starts Redis only, because the database is Cloud SQL.
 - `acb-workbench` and `acb-operator-console` start the root-owned Node 20.20.2.
+- `acb-agent-edge` cannot reach the metadata server (§7a).
 
 ## 3. The steps, in order
 
@@ -115,6 +116,9 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `sql-server-ca` | made from `aroh-sql-test` | TLS to Cloud SQL (`verify-ca`) |
 | `auth-google-id` | operator, optional | Google sign-in for the app |
 | `auth-google-secret` | operator, optional | Google sign-in for the app |
+| `auth-microsoft-id` | operator, optional | Microsoft sign-in for the app: the client ID of the Entra app (AROH-8, task 5001) |
+| `auth-microsoft-secret` | operator, optional | Microsoft sign-in for the app: the client secret of the Entra app. Keep the Entra default that removes an email of an unverified domain from the token. The app reads the `email` claim |
+| `resend-api-key` | operator, optional | Email sign-in by a code. It works only when `aroh-email-otp` is `on` (§5) |
 
 To add an operator secret, pipe the value in, so that no shell history holds it:
 
@@ -138,6 +142,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-tls` | `acme` | `internal` makes Caddy sign its own certificate |
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
+| `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
@@ -190,6 +195,56 @@ AROH-5 (task 4242) owns Google sign-in for real members.
   production. The fence compares the two lists.
 - **No key file.** The VM uses its attached service account.
 
+## 7a. The MCP edge, dark (AROH-7b, task 4927)
+
+The VM runs `acb-agent-edge`, the MCP server for outside agents, on
+`127.0.0.1:8091`. Caddy serves it as `mcp.<base>`, so Caddy gets the
+certificate of that host. On production, the host is `mcp.aroh.si`.
+
+**The edge is dark.** Its env file sets no `AGENT_ACCESS_ENABLED`, so every
+route answers 404 (`external_agent_access.md` §15.3). The root `.env` does not
+set it either. To turn agent access on is a separate owner act, and these
+files do not do it.
+
+- **The unit.** `bootstrap.sh` installs the Hostinger unit and its sandbox
+  `50-hardening.conf` as they are. The edge runs as a systemd `DynamicUser`,
+  never as `acb`, so it cannot open a 0600 file of `acb`.
+- **The metadata server.** The metadata guard refuses the user `acb` only. So
+  the GCP drop-in `60-aroh-no-metadata.conf` adds `IPAddressDeny` for
+  `169.254.169.254` and `fd20:ce::254`. Code in the edge cannot take the VM's
+  Google token.
+- **The env file.** `render_env.sh` writes
+  `/opt/acb/app/apps/services/agent_edge/.env` from
+  `env/agent_edge.env.template`, as `acb`, mode 0600. systemd reads it as root.
+  It holds the database DSN and role of the gateway, `DB_POOL_SIZE=1`,
+  `DB_MAX_OVERFLOW=0`, the CA path, the public URLs of this stack and `BRAND`.
+  It holds no bearer, no signing key and no provider key. The edge reuses the
+  secret `db-app-password`, so it needs no new secret.
+- **The checks.** Step 4b of `deploy.sh` runs before the migrations and the
+  restarts. It stops the deploy when the venv Python is under `/home` (the
+  sandbox hides `/home`), or when the unit does not deny both metadata
+  addresses. A probe then runs `curl` as a `DynamicUser` with the deny. An
+  answer from the metadata server stops the deploy.
+- **The restart.** Step 7 restarts the edge last, after the operator console.
+  It waits up to 60 seconds for an HTTP answer on
+  `http://127.0.0.1:8091/.well-known/oauth-authorization-server`, and a 404
+  counts. While the edge is dark, a failure does not stop the deploy. The
+  step prints `AROH-EDGE state=failed` and the journal, and the deploy goes on.
+  When agent access turns on, the edge must restart right after the gateway
+  again, and its failure must stop the deploy again.
+- **The spec checks.** On this box, four deploy checks stand in for the
+  pre-enable checks 1 and 3 of `external_agent_access.md` §15.3. They are the
+  `/home` Python check, the metadata deny, its probe and the wait on
+  `/.well-known`. So the box enables the unit dark.
+- **The gateway.** `app.env.template` sets the same `AGENT_ISSUER`,
+  `AGENT_RESOURCE` and `AGENT_AUTHORIZE_URL` as the edge. Without them, the
+  gateway takes the brand host `mcp.aroh.si`, and on a test stack it then
+  refuses each consent.
+- **The evidence.** Step 7 prints `AROH-EDGE state=active http=404`.
+  `AROH-DEPLOYED` also gives the code of
+  `https://mcp.<base>/.well-known/oauth-authorization-server` through Caddy.
+  A 404 there proves the certificate and the route.
+
 ## 8. Blockers, each with its owner
 
 | # | Blocker | Owner | What clears it |
@@ -215,8 +270,8 @@ Cloud SQL is on AROH-1. A stopped VM pays for its disk and nothing more.
 
 ## 10. What this box does not run
 
-The backup timer, the health watchdog, the WhatsApp bridge, the MCP edge, the
-meeting bot, the smoke timer and the release timer. Cloud SQL keeps its own
+The backup timer, the health watchdog, the WhatsApp bridge, the meeting bot,
+the smoke timer and the release timer. The MCP edge runs, dark (§7a). Cloud SQL keeps its own
 backups. The release timer stays on the home server, and this box must never
 hold it.
 
@@ -239,7 +294,7 @@ Task 4257 holds the describe output of each resource.
 
 | Setting | Production |
 |---|---|
-| Hosts | `app.aroh.si`, `api.aroh.si`, `operator.aroh.si`, on the static IP `aroh-prod-ip` |
+| Hosts | `app.aroh.si`, `api.aroh.si`, `operator.aroh.si`, `mcp.aroh.si`, on the static IP `aroh-prod-ip` |
 | Network | `aroh-prod-vpc`, subnet `aroh-prod` (`10.44.0.0/20`), Cloud NAT `aroh-prod-nat` |
 | Database | `aroh-sql-prod`, through the PSC endpoint `aroh-sql-prod-psc` (`10.44.0.10`) |
 | Secrets | `aroh-prod-*` in `aroh-prod`. `sa-aroh-prod` reads them through its project role |
@@ -264,8 +319,8 @@ Task 4257 holds the describe output of each resource.
    not start the VM. REF is `main` by default. On production, `configure` and
    `redeploy` write the commit SHA of REF, never a branch name. So a reboot
    deploys the same commit again, and never a newer one.
-6. Check that the three host names resolve to the static IP:
-   `getent hosts app.aroh.si api.aroh.si operator.aroh.si`. Caddy needs this
+6. Check that the four host names resolve to the static IP:
+   `getent hosts app.aroh.si api.aroh.si operator.aroh.si mcp.aroh.si`. Caddy needs this
    for its certificates.
 7. Start the VM on purpose:
    `gcloud compute instances start aroh-prod-1 --zone=asia-south1-a --project=aroh-prod`.
@@ -273,9 +328,10 @@ Task 4257 holds the describe output of each resource.
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <ref>`.
 
 **The evidence** is in the serial port:
-`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|ORG|PROBE)'`.
+`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|PROBE)'`.
 
 - `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
+- `AROH-EDGE` gives the state of the MCP edge. `http=404` is the dark edge (§7a).
 - `AROH-PROBE` gives the database read: `ssl=t`, the count of migrations,
   `orgs` (each organization except the ladder's `default`) and `default_org`.
   With `aroh-seed=none`, a new database reads `orgs=0 default_org=1`.

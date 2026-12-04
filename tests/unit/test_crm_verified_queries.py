@@ -785,6 +785,18 @@ def test_two_questions_with_the_same_words_get_two_keys() -> None:
     assert (one["key"], two["key"]) == ("net_value__customer", "net_value__month")
 
 
+def test_two_questions_of_another_script_get_two_keys() -> None:
+    """Task 4281: the words of a key are ASCII, so a digest tells these apart."""
+    fee = vq._key_of("शुल्क कितना है {customer}", ["customer"])
+    rent = vq._key_of("किराया कितना है {customer}", ["customer"])
+    assert fee != rent
+    assert fee == vq._key_of("शुल्क  कितना है {month}", ["customer"])
+    for key in (fee, rent, vq._key_of("net value of the very long शुल्क {customer}", ["customer"])):
+        assert key.isascii() and len(key) <= 40 and key.endswith("__customer")
+    # An ASCII question keeps the key that it had.
+    assert vq._key_of("Net value for {customer}", ["customer"]) == "net_value__customer"
+
+
 def test_a_where_on_a_fixed_filter_field_never_overwrites_it() -> None:
     """P3-1: one list of pairs for the route and for compute. A condition
     on the field of a fixed filter is refused, never written over it."""
