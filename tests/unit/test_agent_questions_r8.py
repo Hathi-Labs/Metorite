@@ -235,9 +235,14 @@ class TestTheOneText:
         assert agent_runs.person_may_answer_sql("r") in listed
         assert agent_runs.answer_reason_sql("r") in listed
         assert agent_runs.question_reason_sql("r") in listed
-        source = inspect.getsource(agent_runs.may_answer_run)
-        assert "person_may_answer_sql('r')" in source
-        assert "holds_answer_role(user)" in source
+        # SW-121 (task 4825): the route reads `answer_right`, and with the
+        # flag off its core reads the text of `person_may_answer_sql`, the
+        # reason of `answer_reason_sql`, then the role test.
+        assert "answer_right(" in inspect.getsource(agent_runs.may_answer_run)
+        assert agent_runs.person_may_answer_sql("r") == (
+            f"({agent_runs.answer_reason_sql('r')} IS NOT NULL)")
+        assert "answer_reason_sql('r')" in inspect.getsource(agent_runs._answer_right_of)
+        assert "holds_answer_role(user)" in inspect.getsource(agent_runs.answer_right)
         assert "person_may_answer_sql" in inspect.getsource(filters.agent_focus_clause)
 
     def test_the_list_names_the_status_for_the_partial_index(self) -> None:

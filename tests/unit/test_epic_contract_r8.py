@@ -73,6 +73,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit._tenant_ladder import product_policies
 from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
@@ -782,10 +783,11 @@ class TestThePinAndTheTenant:
             row = c.execute(text(
                 "SELECT relrowsecurity, relforcerowsecurity FROM pg_class"
                 " WHERE oid = to_regclass('pm_epic_contracts')")).one()
-            policies = c.execute(text(
-                "SELECT count(*) FROM pg_policies WHERE tablename = 'pm_epic_contracts'")).scalar()
+            # AROH-1i (task 5058): product policies only. On Cloud SQL the
+            # template carries the harness-only owner-parity policy too.
+            policies = product_policies(c, "pm_epic_contracts")
         assert (row.relrowsecurity, row.relforcerowsecurity) == (True, True)
-        assert policies == 1
+        assert len(policies) == 1
 
 
 def _off(monkeypatch: Any, orgs: str = "") -> None:

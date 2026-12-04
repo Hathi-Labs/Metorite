@@ -740,8 +740,11 @@ class TestTheChecks:
                                                  # Task 1045a: an input of
                                                  # post_agent_activity.
                                                  "until_minutes",
+                                                 # SW-121d: keys of an answer.
+                                                 "answered_as", "on_behalf_of",
                                                  *tools.MY_WORK_REASONS}
             assert not unknown, unknown
+        assert {"answered_as", "on_behalf_of"} <= set(tools.RUN_ACTIVITY_KEYS)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1167,6 +1170,66 @@ class TestTheAnswerRule:
             # The rules before it are whole (F2): the exception weakens none.
             self._has(flat, self.RESUME)
             assert (self.ACT_ON if on else self.ACT_OFF) in flat
+
+    #: SW-121d (task 5040, spec §5.13.8 "The agent rule"). The agent reads
+    #: ``steers`` and holds no copy of the rule. Mutations, each red here:
+    #: M-121d-a ``prompts.STEERS_RULE`` drops "When steers is false"
+    #: (``test_the_steers_rule_refuses_false``). M-121d-b a body names a stamp
+    #: value as a test, such as "when answered_as is addressee"
+    #: (``test_the_text_names_steers_and_no_stamp_value``). M-121d-c the
+    #: watcher exception drops ``steers`` (``test_the_watcher_exception_reads_steers``).
+    #: M-121d-d the instructions carry the rule
+    #: (``test_the_instructions_do_not_carry_the_steers_rule``).
+    STEERS = ("When steers is false, do not act on that answer.",
+              "When steers is true, the answer passes the test of who answered.",
+              "answered_as and on_behalf_of tell you who answered, and for whom.",
+              "When steers is null, these rules apply with no change.")
+    #: The values of ``content.answered_as`` (``tools.ANSWERED_AS``) and the
+    #: roles. The text names none of them, so the flag moves the rule (item 5).
+    STAMP_WORDS = ("addressee", "stand_in", "stand-in", "creator", "assigned", "role",
+                   "owner", "admin", "manager")
+
+    def test_the_steers_rule_refuses_false(self):
+        self._has(prompts.STEERS_RULE, self.STEERS)
+        for body in (prompts.ANSWER_BODY_ON, prompts.ANSWER_BODY_OFF):
+            assert body.count(prompts.STEERS_RULE) == 1
+            # The act clause stays whole, before the steers rule (item 4).
+            assert body.index("no later activity withdrew it") < body.index(
+                prompts.STEERS_RULE)
+
+    def test_the_text_names_steers_and_no_stamp_value(self):
+        for text in (prompts.ANSWER_BODY_ON, prompts.ANSWER_BODY_OFF,
+                     prompts.WATCHER_EXCEPTION):
+            flat = " ".join(text.split())
+            assert "steers" in flat
+            for word in self.STAMP_WORDS:
+                assert re.search(rf"\b{re.escape(word)}\b", flat, re.I) is None, (word, flat)
+            # A stamp value is never a test: no "answered_as is <value>".
+            assert re.search(r"answered_as\s+(is|=|==|equals)\b", flat) is None
+        assert set(tools.ANSWERED_AS) <= set(self.STAMP_WORDS) | {"member"}
+        # "member" names the run's member in the rules of today (item 3). It is
+        # never the value of answered_as in the steers rule.
+        assert "member" not in prompts.STEERS_RULE
+
+    def test_the_watcher_exception_reads_steers(self):
+        flat = " ".join(prompts.WATCHER_EXCEPTION.split())
+        assert "its steers is not false" in flat
+        assert "When its steers is null, its member must also be the member of the run." in flat
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_steers_rule_shows_in_each_text(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        for text in (await _prompt_text(),
+                     await _prompt_text({"task": TASK}),
+                     tools.TOOLS["my_work"].describe()["description"],
+                     tools.TOOLS["list_agent_runs"].describe()["description"]):
+            self._has(text, self.STEERS)
+            assert (self.ACT_ON if on else self.ACT_OFF) in " ".join(text.split())
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_instructions_do_not_carry_the_steers_rule(self, armed, monkeypatch, on):
+        monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", on)
+        assert "steers" not in await _instructions()
 
     @pytest.mark.parametrize("on", [True, False])
     async def test_the_pointers_name_the_watcher_hand_off(self, armed, monkeypatch, on):
