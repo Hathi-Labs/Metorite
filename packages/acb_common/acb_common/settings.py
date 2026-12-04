@@ -1600,6 +1600,17 @@ class Settings(FlagRegistry):
     sandbox_egress_door_upstream: str = ""
     # The longest life of a grant. The run's end revokes it first.
     sandbox_egress_grant_ttl_seconds: int = 1800
+    # BH-3a (box_hardening.md §5 BH-3) — the broker socket. It ships DARK.
+    # Empty (the default) keeps the in-process broker. A path makes the
+    # gateway a client of the broker unit (`python -m
+    # orchestrator.sandbox_broker_server`): compute goes through the socket,
+    # and the gateway starts no container and sweeps none. The server listens
+    # on the same path. Fence: tests/unit/test_sandbox_broker_socket.py.
+    sandbox_broker_socket: str = ""
+    # The uids that the server takes a connection from, by SO_PEERCRED. A
+    # comma or space list of numbers. Empty (the default) is the server's own
+    # uid only. A value that does not parse refuses every connection.
+    sandbox_broker_peer_uids: str = ""
 
     # Agent dependency installs (packages/acb_skills/acb_skills/loader.py
     # _install_agent_deps) — RCE guard (BO-7 fast pass). Agent repos'
