@@ -46,7 +46,19 @@ export function deleteCopy(title: string | null | undefined): {
   };
 }
 
+/** The same store, for an act that is not a delete. */
+export type AskFlow = DeleteFlow;
+
 export function createDeleteFlow(door: StudioDataDoor, action: string, id: string): DeleteFlow {
+  return createAskFlow(door, action, { id });
+}
+
+/**
+ * The ask-first run of one action with fixed args. The delete of a record and the row action of
+ * a table (STU task 4849, `StudioRowAction.tsx`) use it. `ask` sends nothing. `confirm` sends one
+ * `door.run(action, args)`, and a refusal keeps the dialog open with the words of the door.
+ */
+export function createAskFlow(door: StudioDataDoor, action: string, args: Record<string, unknown>): AskFlow {
   let state: DeleteState = { open: false, busy: false, error: null };
   const listeners = new Set<() => void>();
   const busy = { current: false };
@@ -70,7 +82,7 @@ export function createDeleteFlow(door: StudioDataDoor, action: string, id: strin
       await pressOnce(busy, async () => {
         set({ busy: true, error: null });
         try {
-          const res = await door.run(action, { id });
+          const res = await door.run(action, args);
           if (res && res.ok === true) {
             invalidate(doorPrefix(door));
             gone = true;

@@ -789,13 +789,15 @@ _ROWS = {
 }
 
 
-def test_the_seven_rows_are_covered_and_the_code_row_stays_debt() -> None:
+def test_the_seven_rows_are_covered_and_the_code_row_is_member_only() -> None:
     """The link code binds a phone to a member, so no tool sends it."""
     for action, tool in _ROWS.items():
         assert parity.COVERED[action] == tool and action not in parity.DEBT, action
-    assert "POST /api/me/whatsapp-link/code" in parity.DEBT
+    # PAR-13b (task 4948) exempted the link code as `member-only` (6 to 5).
+    assert parity.EXEMPT["POST /api/me/whatsapp-link/code"][0] == "member-only"
+    assert "POST /api/me/whatsapp-link/code" not in parity.DEBT
     left = [a for a in parity.DEBT if parity.app_of(a.split(" ", 1)[1]) == "whatsapp"]
-    assert parity.DEBT_CEILING["whatsapp"] == len(left) == 6
+    assert parity.DEBT_CEILING["whatsapp"] == len(left) == 5
     source = (AGENT_DIR / "agents.py").read_text(encoding="utf-8")
     assert "/me/whatsapp-link/code" not in source
 

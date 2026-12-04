@@ -19,6 +19,17 @@ keys and no ``create``. S3 adds the lead ``create`` and S7 the deal
 now. S2 sets it for ``lead`` only, so a deal form gives 422
 ``target_not_ready`` on publish until S7.
 
+**The create contract (S3).** The submit pipeline
+(``routes/crm/public_form.py``) calls ``create(ctx)`` with one
+:class:`SubmitContext`, inside a savepoint. ``create`` finds or makes the
+record of one post and returns a :class:`Made`. It never commits. The
+pipeline gives it three callbacks, so a target holds no SQL of the form
+store: ``owner`` (the owner by the form's rule, with ``advance`` for a new
+record only), ``active`` (is an address an active member) and ``recent``
+(did the same answers reach the same record within 10 minutes). An error
+that ``create`` raises makes the outcome ``failed``. The submission row
+stays, and the visitor still gets the thank-you.
+
 **The field types.** A form field has one of :data:`FORM_TYPES`. Each type
 is a ``studio_fields`` type (``acb_common.studio_fields.FIELD_TYPES``), and
 :data:`STUDIO_TYPE` names the one that differs: ``textarea`` is
@@ -34,7 +45,7 @@ Fence: ``tests/unit/test_crm_forms.py``.
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -100,6 +111,51 @@ class FormTarget:
     create: Callable[..., Awaitable[Any]] | None = None
     #: A form of this target may go live now.
     publish_ready: bool = False
+    #: Publish needs a required form field mapped to one of these keys, so
+    #: each post names the person (S3). Empty means no such rule.
+    name_keys: tuple[str, ...] = ()
+
+
+#: The outcomes of one post (``crm_form_submissions.outcome``).
+OUTCOMES: tuple[str, ...] = ("created", "linked", "duplicate", "failed", "needs_fix")
+
+
+@dataclass(frozen=True, slots=True)
+class Made:
+    """What ``create`` did with one post."""
+
+    outcome: str
+    record_kind: str | None = None
+    record_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SubmitContext:
+    """One post to a form, for the ``create`` of its target (S3).
+
+    ``values`` holds the checked answers by target ``field_key``, for the
+    mappings that the target still has. ``broken`` is True when a mapping
+    names a field that the target no longer has (FX-7): that answer stays on
+    the submission only. ``summary`` is each answer as ``label: value``, one
+    to a line. ``org`` is the org of the door row, never request input."""
+
+    db: Any
+    org: str
+    form_id: str
+    form_name: str
+    values: Mapping[str, Any]
+    summary: str
+    tag: str | None
+    pipeline_id: str | None
+    broken: bool
+    #: ``owner(advance)``: the owner of a record by the form's rule. Only a
+    #: new record passes ``advance=True``, which moves a round robin.
+    owner: Callable[[bool], Awaitable[str | None]]
+    #: ``active(email)``: True when the address is an active member.
+    active: Callable[[str | None], Awaitable[bool]]
+    #: ``recent(kind, record_id)``: the same answers reached this record
+    #: from this form within 10 minutes.
+    recent: Callable[[str, str], Awaitable[bool]]
 
 
 _TARGETS: dict[str, FormTarget] = {}
@@ -127,9 +183,12 @@ def targets() -> tuple[FormTarget, ...]:
 __all__ = [
     "FORM_TYPE",
     "FORM_TYPES",
+    "OUTCOMES",
     "STUDIO_TYPE",
     "FieldsReader",
     "FormTarget",
+    "Made",
+    "SubmitContext",
     "TargetField",
     "form_type",
     "register_target",

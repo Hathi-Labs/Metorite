@@ -30,13 +30,20 @@ each register a surface handler here.
    ``{"error":"rate_limited"}`` with ``Retry-After``. A Redis fault: 503
    ``{"error":"unavailable"}`` (it fails closed).
 7. **The handler.** It runs in ``tenant_session(org)`` and gets a
-   :class:`DoorRequest`. Any error in it: the flat 404, and a log line.
+   :class:`DoorRequest`. The org of the row is bound for the time of the
+   handler (``bind_tenant``), so ``current_tenant()`` names it. Any error in
+   it: the flat 404, and a log line.
 
-**The flat 404.** Every failure of steps 2 to 4 and 7 gives the same status
-and the same body, ``{"error":"not_found"}``: an unknown token, a forged
-token, a closed row, an org off the flag, a kind with no handler and a bad
-shape. A token of org A never reaches org B, because the org comes only from
-the token row. The browser never names the org (R5, contract R11).
+**The flat 404.** Every failure of steps 0, 2 to 4 and 7 gives the same status
+and the same bytes: an unknown token, a forged token, a closed row, an org
+off the flag, a kind with no handler and a bad shape. A post gets the JSON
+body ``{"error":"not_found"}``. A page read gets one static HTML page,
+:data:`NOT_FOUND_PAGE` ("This page is not available"), that names no org and
+no form (CRM-M10 "S3 build notes", "Plain pages"). A handler that refuses a
+request calls :func:`not_found` with its action, so it gives the same bytes.
+An origin refusal, a rate limit and a server fault keep their JSON answers.
+A token of org A never reaches org B, because the org comes only from the
+token row. The browser never names the org (R5, contract R11).
 
 **The Origin rule.** A post from the hosted page or from its iframe carries
 the Origin of the host that serves the door, not the Origin of the parent
@@ -53,7 +60,8 @@ header, so the check guards browsers only. The same list is the
 
 **Notes for a handler (S3 and later).** A handler must return a response.
 An ``HTTPException`` that a handler raises becomes the flat 404, as any other
-error does. ``GET /f/embed.js`` (S6) must register before ``GET /f/{token}``,
+error does, and the transaction rolls back. A handler that refuses returns
+``not_found(req.action)``. ``GET /f/embed.js`` (S6) must register before ``GET /f/{token}``,
 or the token route takes the path.
 
 **The writes of a door row.** Only this module runs SQL on ``public_doors``.
@@ -93,11 +101,11 @@ from urllib.parse import urlsplit
 
 from acb_common import door_limiter, get_logger, get_settings
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import text
 from starlette.responses import Response
 
-from gateway.db import get_db, tenant_session
+from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
 
 _log = get_logger("gateway.public_door")
 
@@ -112,8 +120,22 @@ TOKEN_RE = re.compile(r"\A[A-Za-z0-9_-]{43}\Z")
 VIEW = "view"
 SUBMIT = "submit"
 
-#: The answer of every failure that must not say why.
+#: The answer of every failure of a post that must not say why.
 NOT_FOUND_BODY: dict[str, str] = {"error": "not_found"}
+
+#: The answer of every failure of a page read that must not say why. Static
+#: bytes: no org, no form, no product name. A frame may show it, so it sets
+#: no ``frame-ancestors``.
+NOT_FOUND_PAGE: bytes = (
+    b'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    b'<meta name="viewport" content="width=device-width, initial-scale=1">'
+    b'<meta name="robots" content="noindex">'
+    b"<title>Not available</title></head>"
+    b"<body><p>This page is not available</p></body></html>"
+)
+
+#: The CSP of :data:`NOT_FOUND_PAGE`: the page loads nothing and runs nothing.
+NOT_FOUND_PAGE_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'"
 
 #: Headers on every door answer.
 DOOR_HEADERS: dict[str, str] = {
@@ -381,8 +403,12 @@ def finish(resp: Response) -> Response:
     return resp
 
 
-def not_found() -> Response:
-    """The flat 404. The same status and body for every failure."""
+def not_found(action: str = SUBMIT) -> Response:
+    """The flat 404. The same status and bytes for every failure of one
+    action: the JSON body for a post, the static page for a page read."""
+    if action == VIEW:
+        return finish(HTMLResponse(NOT_FOUND_PAGE, status_code=404,
+                                   headers={"Content-Security-Policy": NOT_FOUND_PAGE_CSP}))
     return finish(JSONResponse(NOT_FOUND_BODY, status_code=404))
 
 
@@ -493,7 +519,7 @@ def client_address(request: Request) -> str:
 async def serve(request: Request, token: str, action: str) -> Response:
     """Run one door request through steps 1 to 7 of the module docstring."""
     if not _any_door_open():
-        return not_found()
+        return not_found(action)
     body = b""
     if action == SUBMIT:
         try:
@@ -503,10 +529,10 @@ async def serve(request: Request, token: str, action: str) -> Response:
 
     door = await resolve(token)
     if door is None or not door_allowed(door.organization_id):
-        return not_found()
+        return not_found(action)
     handler = surface_for(door.kind)
     if handler is None:
-        return not_found()
+        return not_found(action)
 
     origin = request.headers.get("origin")
     if not origin_ok(origin, door.allowed_origins, own_origins(request)):
@@ -522,6 +548,7 @@ async def serve(request: Request, token: str, action: str) -> Response:
     if not verdict.allowed:
         return _error(429, "rate_limited", {"Retry-After": str(verdict.retry_after)})
 
+    bound = bind_tenant(door.organization_id)
     try:
         async with tenant_session(door.organization_id) as db:
             req = DoorRequest(
@@ -534,7 +561,9 @@ async def serve(request: Request, token: str, action: str) -> Response:
     except Exception as exc:
         _log.warning("public_door.handler_failed", kind=door.kind, action=action,
                      error=type(exc).__name__)
-        return not_found()
+        return not_found(action)
+    finally:
+        release_tenant(bound)
     return finish(resp)
 
 
@@ -542,6 +571,8 @@ __all__ = [
     "BODY_MAX_BYTES",
     "DOOR_HEADERS",
     "NOT_FOUND_BODY",
+    "NOT_FOUND_PAGE",
+    "NOT_FOUND_PAGE_CSP",
     "SUBMIT",
     "TOKEN_RE",
     "VIEW",

@@ -108,6 +108,7 @@ acb-skills     = { workspace = true }
 acb-memory     = { workspace = true }
 acb-auth       = { workspace = true }
 acb-playbook   = { workspace = true }
+acb-schema-budget = { workspace = true }
 gateway        = { workspace = true }
 orchestrator  = { workspace = true }
 ingestion     = { workspace = true }

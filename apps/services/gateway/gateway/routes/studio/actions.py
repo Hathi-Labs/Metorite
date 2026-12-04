@@ -77,6 +77,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
@@ -86,6 +87,7 @@ from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
 from acb_common.studio_manifest import (
+    CONNECTION_REFUSED,
     OBJECT_OP_CLASSES,
     OBJECT_OPS,
     RENDER_OP,
@@ -101,7 +103,7 @@ from gateway.routes.agent_apps import args_schema
 from gateway.routes.studio import flags
 from gateway.routes.workflows.engine.tool_args import parse_args_schema
 from gateway.routes.workflows.tools import list_tools
-from gateway.studio import chat_tool_actions, mcp_actions, packages_store
+from gateway.studio import chat_tool_actions, packages_store
 from gateway.studio import logic as _logic
 from sqlalchemy import text
 
@@ -226,16 +228,31 @@ def _chat_tool_rows() -> list[dict[str, Any]]:
     return chat_tool_actions.chat_tool_rows(defer_cold=True)  # TOF-1e: never a cold build here
 
 
-async def _mcp_rows() -> tuple[list[dict[str, Any]], bool]:
+def member_check(user: Any) -> Callable[[str], bool] | None:
+    """The permission check of the member *user*, for :func:`catalog_rows`
+    (STU-I11a-f1). It is ``UserContext.has_permission``, the seam that the
+    agent run and the live read use. A caller with no member (no ``@`` in
+    the email: the anonymous context, or ``system:internal`` of a job) gets
+    None, so it sees no ``mcp`` row."""
+    email = getattr(user, "email", None)
+    if not isinstance(email, str) or "@" not in email:
+        return None
+    check = getattr(user, "has_permission", None)
+    return check if callable(check) else None
+
+
+async def _mcp_rows(may_use: Callable[[str], bool] | None) -> tuple[list[dict[str, Any]], bool]:
     """The MCP tools of the bound org from the cache (B1b-2), and ``stale``.
 
     ``mcp_tools.catalog_tools`` reads the cache and the server list of the
     org (``enabled_meta``). It NEVER calls a server. With no bound org it
-    gives no row. The rows come from ``mcp_actions.mcp_rows``."""
+    gives no row. The rows come from ``mcp_actions.mcp_rows``. STU-I11a-f1:
+    *may_use* is the member's check, and a server that the member may not
+    use gives no row and no ``stale``."""
     org = current_tenant()
     if not org:
         return [], True
-    return await mcp_tools.catalog_tools(str(org))
+    return await mcp_tools.catalog_tools(str(org), may_use=may_use)
 
 
 class CatalogRows(list):
@@ -248,21 +265,55 @@ class CatalogRows(list):
     stale: bool = True
 
 
-async def catalog_rows() -> CatalogRows:
-    """Every row of the catalog: the door ops, the integration tools, the
-    published workflows of the bound org, the logic modules (B4a), the MCP
-    tools (B1b-1, from the cache of B1b-2) and the chat tools of the packs
-    (TOF-1a). The one source of the catalog.
+async def catalog_rows(*, may_use: Callable[[str], bool] | None) -> CatalogRows:
+    """Every row of the catalog for ONE member: the door ops, the integration
+    tools, the published workflows of the bound org, the logic modules (B4a),
+    the MCP tools (B1b-1, from the cache of B1b-2) and the chat tools of the
+    packs (TOF-1a). The one source of the catalog.
     ``routes/studio/skills.py`` checks a skill's actions against it.
+
+    STU-I11a-f1: *may_use* is :func:`member_check` of the caller, and it has
+    no default. The MCP rows hold only the servers that the member may use.
+    None gives no MCP row.
 
     ⚠️ It opens its own ``_tenant_session()`` for the workflows. A caller runs
     it BEFORE it opens a session of its own, so no request holds two. The MCP
-    read opens a session only when the cache of the org names a server."""
-    mcp, stale = await _mcp_rows()
+    read opens a session for the server list of the org."""
+    mcp, stale = await _mcp_rows(may_use)
     rows = CatalogRows([*_manifest_rows(), *_integration_rows(), *await _workflow_rows(),
                         *_logic_rows(), *mcp, *_chat_tool_rows()])
     rows.stale = stale
     return rows
+
+
+class MemberClasses(Mapping[str, str]):
+    """``{id: class}`` of the catalog of one member, for a publish check
+    (STU-I11a-f1).
+
+    An ``mcp:`` id that is not a row, and whose server the member may not
+    use (``mcp_tools.grant_refused``), maps to ``CONNECTION_REFUSED``. So
+    ``validate_manifest`` gives the plain sentence of a missing right, and
+    not the sentence of a missing action. The answer does not depend on
+    whether the server exists. Iteration gives the rows only."""
+
+    def __init__(self, rows: Iterable[Mapping[str, Any]],
+                 may_use: Callable[[str], bool] | None) -> None:
+        self._rows = {str(r["id"]): str(r["class"]) for r in rows}
+        self._may_use = may_use
+
+    def __getitem__(self, key: str) -> str:
+        found = self._rows.get(key)
+        if found is not None:
+            return found
+        if isinstance(key, str) and mcp_tools.grant_refused(key, self._may_use):
+            return CONNECTION_REFUSED
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._rows)
+
+    def __len__(self) -> int:
+        return len(self._rows)
 
 
 #: A stored object name that A2 would refuse gives no row. Only a write past the
@@ -363,7 +414,7 @@ async def list_actions(
             only = str(uuid.UUID(app))
         except ValueError:
             raise HTTPException(status_code=422, detail="app must be a UUID") from None
-    base = await catalog_rows()
+    base = await catalog_rows(may_use=member_check(user))
     mine = await package_rows(
         user.email, {str(r["id"]): str(r["class"]) for r in base}, app=only)
     if only is not None:

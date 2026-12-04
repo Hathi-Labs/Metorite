@@ -16,8 +16,12 @@ FX-51 and FX-56. Task 4936, epic 4933. migration 612.
     POST   /crm/forms/{form_id}/rotate-token    {token}
     DELETE /crm/forms/{form_id}                 204
     GET    /crm/forms/{form_id}/submissions     {items:[...], next_cursor}
+    GET    /crm/forms/{form_id}/preview         text/html (S3)
 
-S3 adds ``/preview``. S6 adds ``/embed`` and ``/qr.svg``.
+S3 (task 4937) adds ``/preview``: the page of ``form_page.render_form`` with
+submit off, no script, and a CSP with ``sandbox``. S6 adds ``/embed`` and
+``/qr.svg``. The hosted page and the submit route are
+``routes/crm/public_form.py``.
 
 **The gates, in order.** The CRM router runs the kill switch (404),
 ``feature:crm`` (403) and the access rule (403). Then the route dependency
@@ -86,6 +90,7 @@ import base64
 import binascii
 import json
 import re
+import secrets
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -96,8 +101,9 @@ from acb_common import get_logger
 from acb_common.studio_fields import validate_field_spec
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags
+from gateway.routes.crm import flags, form_page
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -617,7 +623,19 @@ async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         raise _refused("required_unmapped",
                        f"Add a required field for {names}. Your CRM needs it.",
                        fields=[tf.field_key for tf in missing])
+    if target.name_keys and not names_the_person(target, body.fields):
+        labels = ", ".join(by_key[k].label for k in target.name_keys if k in by_key)
+        raise _refused("required_unmapped",
+                       f"Add a required field that saves to one of: {labels}.",
+                       fields=list(target.name_keys))
     return values
+
+
+def names_the_person(target: form_targets.FormTarget, fields: list[FormFieldIn]) -> bool:
+    """A required form field maps to a ``name_keys`` field of the target, so
+    each post names the person (S3 publish rule)."""
+    return any(f.required and f.maps_to is not None and f.maps_to.field_key in target.name_keys
+               for f in fields)
 
 
 # ── The SQL ─────────────────────────────────────────────────────────────────
@@ -989,3 +1007,21 @@ async def list_submissions(
     more = len(rows) > PAGE_SIZE
     return {"items": items,
             "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
+
+
+@router.get("/forms/{form_id}/preview", dependencies=_GATE)
+async def preview_form(form_id: str, user: UserContext = Depends(get_current_user)) -> Response:
+    """The page of one form, as a visitor sees it, with submit off (S3). The
+    renderer is the one of the hosted page. The page runs no script, and its
+    CSP is a ``sandbox`` that shows only inside the product. A member with
+    CRM access reads it, in any state."""
+    fid = _form_id(form_id)
+    async with _tenant_session() as db:
+        row = await _load(db, fid)
+    nonce = secrets.token_urlsafe(16)
+    page = form_page.render_form(row.name, list(_json(row.fields) or []), nonce, None)
+    return HTMLResponse(page, headers={
+        "Content-Security-Policy": form_page.page_csp(nonce, (), script=False, preview=True),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    })

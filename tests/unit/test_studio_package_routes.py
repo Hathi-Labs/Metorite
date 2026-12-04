@@ -245,7 +245,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             fields=tuple(objects_store.parse_field_spec(f) for f in o.get("fields", [])))
             for o in w.objects.get(package_id, {}).values()]
 
-    async def catalog_rows():
+    async def catalog_rows(**_k):
         w.log.append("catalog")
         if w.catalog_fail:
             raise RuntimeError("the catalog is down")

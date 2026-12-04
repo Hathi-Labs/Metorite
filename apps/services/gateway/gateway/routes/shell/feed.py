@@ -1399,6 +1399,11 @@ def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         when = _when(at, tz, today)
         return "proposed", f"Proposed by {facts.get('proposer') or 'an agent'}" + (
             f" {when}." if when else ".")
+    if kind == "timer_soon":
+        # STU-E9c-1: the row's `at` is the end of the timer, read by the DB clock.
+        if _instant(at) is None:
+            return "timer_soon", "Its timer ends soon."
+        return "timer_ends", f"Its timer ends {_when(at, tz, today)} at {_clock(at, tz)}."
     if kind == "needs_reply":
         if _instant(at) is None:
             return "waiting", "It waits for your reply."

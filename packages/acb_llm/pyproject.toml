@@ -18,6 +18,9 @@ dependencies = [
     # or the import is green in the root venv and broken in an image whose
     # closure lacks acb-auth. acb_auth does not import acb_llm, so no cycle.
     "acb-auth",
+    # Task 4949: `acb_llm` installs the litellm bound of the schema budget when
+    # it loads, so the gateway /v1 door and every direct arm get it too.
+    "acb-schema-budget",
 ]
 
 [build-system]

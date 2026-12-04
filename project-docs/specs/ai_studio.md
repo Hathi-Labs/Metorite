@@ -1218,7 +1218,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13c** | 🔨 BUILT, dark (2026-12-01, task 1421) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
 | **D13c-2** | 🔨 BUILT, dark (2026-12-02, defaults Q1 A, Q2 A, Q3 A) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
 | **D13c-3** | 🔨 4771a and 4771b BUILT, dark (2026-12-01, task 4771, migration 595) | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
-| **D13d** | open | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
+| **D13d** | 🔨 BUILT, dark (2026-12-03, task 1421) | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
 | **D14c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14c.md) |
@@ -1253,6 +1253,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D30** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D30.md) |
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
 | **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
+| **D33** | 🔨 BUILT, dark (2026-12-03, task 4849) | STD | AGENT-SAFE | [row](ai_studio_rows/D33.md) |
 
 ### Group AF — The app frame (D219, §5.5)
 
@@ -1303,7 +1304,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **E8c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E8c.md) |
 | **E9a** | 🔨 BUILT, dark (2026-11-13, task 2376) | HIGH | OWNER-GATE | [row](ai_studio_rows/E9a.md) |
 | **E9b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9b.md) |
-| **E9c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E9c.md) |
+| **E9c** | 🔨 BUILT, dark (2026-12-04, task 3123) | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9c.md) |
 | **E9d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9d.md) |
 | **E10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E10.md) |
 | **E11** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E11.md) |
@@ -1445,6 +1446,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I10c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10c.md) |
 | **I11-0** | 🔨 BUILT, test only (2026-11-14, task 3235) | STD | AGENT-SAFE | [row](ai_studio_rows/I11-0.md) |
 | **I11a** | 🔨 BUILT (2026-11-15, task 3236) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a.md) |
+| **I11a-f1** | 🔨 BUILT (2026-11-15, task 3351) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I11a-f1.md) |
 | **I11b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I11b.md) |
 
 ### Group J — Governance
@@ -2025,7 +2027,7 @@ Kind `none` for the whole app. K5 ships it as a first-party template, so the HR 
 | 5. It shows everywhere | Approved leave appears in Calendar and in Out today | A People door that writes `people_absences` | **I4** and MCP-P4 |
 | 6. Pay run | HR opens the month, and each person gets a pay line | Schedule trigger (E3), formulas and roll-ups (C7), statutory rates as data | E3 and H-328, C7 with exact money rounding, **E8** (a batch), **B6** (no viewer) |
 | 7. Pay review | HR sees totals and each line, and approves once | State machine (C6), one card for the run | STU-Q14 |
-| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c** (built, dark): `object:<name>.render` makes one PDF of one record, with no template and no lines. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store, and D13c is its first writer. D13d adds the template. **D13c-2** (built, dark) prints the lines of the first lines field in the one table |
+| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c** (built, dark): `object:<name>.render` makes one PDF of one record, with no template and no lines. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store, and D13c is its first writer. **D13d** (built, dark) adds the `recordPdf` block: one button makes the PDF of the picked record, and one link opens it. No template exists. **D13c-2** (built, dark) prints the lines of the first lines field in the one table |
 | 9. Email | Each person gets one mail with one attachment | The Email door, the throttle of `whatsapp.broadcast` | **I3**: no bulk send, no merge, no org sender, no send limit. STU-Q13 |
 | 10. Self-service | An employee asks "show my last slip", and only their slip shows | Row rule, a chat card | **C8**, **C9**. STU-Q12 for a person with no seat |
 | 11. Native | Sidebar, ⌘K, the bell ("3 leaves wait"), a Home card | PKG-8, H1, H2 | PKG-5b part 2, PKG-6, PKG-7, PKG-8 |

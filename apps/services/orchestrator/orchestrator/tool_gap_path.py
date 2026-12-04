@@ -17,7 +17,7 @@ a. The gate. ``_tool_injection._studio_member_open()``: ``STUDIO_ORGS``
 b. The facts of the run: the bound tenant, the verified member
    (``executor._verified_run_member``), and the thread and the run of the run
    binding. Never a tool argument (R5). A missing fact gives None.
-c. The compose check. ``routes/studio/actions.catalog_rows()`` runs BEFORE
+c. The compose check. ``routes/studio/actions.catalog_rows`` runs BEFORE
    any session of the hook opens. ``package_search.callable_catalog`` keeps
    the rows that the member can call, and a lexical match on the title keeps
    :data:`CATALOG_LIMIT` at most.
@@ -440,7 +440,8 @@ async def gap_hook(query: str, live: Sequence[Any]) -> str | None:
     features = await in_app_path.member_features()
     if features is None:
         return None
-    rows = nearest_rows(need, package_search.callable_catalog(features, await catalog_rows()))
+    catalog = await catalog_rows(may_use=await in_app_path.member_permission_check())
+    rows = nearest_rows(need, package_search.callable_catalog(features, catalog))
     # d. The library check, in one session that closes here.
     async with tenant_session() as db:
         hits = await package_search.search_visible(db, viewer=member, query=need)

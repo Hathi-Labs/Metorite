@@ -256,7 +256,7 @@ def world(monkeypatch):
         finally:
             w.log.append("close")
 
-    async def _catalog_rows() -> list[dict[str, Any]]:
+    async def _catalog_rows(**_k: Any) -> list[dict[str, Any]]:
         w.log.append("catalog")
         if w.catalog_fails:
             raise RuntimeError("the catalog session failed")
