@@ -484,3 +484,93 @@ describe("the worker bundle", () => {
     expect(posted.some((m) => m.ready === true)).toBe(false);
   }, 60_000);
 });
+
+/**
+ * G16b-2 (task 5072): a draft screen names its entry, and the draft text stays in
+ * the memory of the page. Mutations, each turns a case red:
+ *   - drop `entry` from `compileKey` -> "the entry is part of the cache key".
+ *   - post no `entry` to the worker -> "the worker gets the entry".
+ *   - write the result or the files to a storage API or the console -> "no draft text leaves memory".
+ */
+describe("the entry of a draft screen (G16b-2)", () => {
+  const DRAFT: ScreenFiles = {
+    "screens/A.tsx": 'export default function A() { return "draft-secret-a"; }\n',
+    "screens/B.tsx": 'export default function B() { return "draft-secret-b"; }\n',
+  };
+
+  /** A worker over node esbuild that compiles the entry of each request. */
+  function entryWorker(seen: { entry: unknown }[]): () => WorkerLike {
+    return () => {
+      let announced = false;
+      const w: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        postMessage(msg) {
+          const req = msg as { id: number; files: ScreenFiles; entry: string };
+          seen.push({ entry: req.entry });
+          if (!announced) {
+            announced = true;
+            queueMicrotask(() => w.onmessage?.({ data: { ready: true } }));
+          }
+          void compileWithEsbuild(node, req.files, req.entry).then((r) => w.onmessage?.({ data: { id: req.id, ...r } }));
+        },
+        terminate() {},
+      };
+      return w;
+    };
+  }
+
+  it("the entry is part of the cache key, and the fixture keeps index.tsx", async () => {
+    const a = await compileKey(DRAFT, "v1", "screens/A.tsx");
+    expect(await compileKey(DRAFT, "v1", "screens/B.tsx")).not.toBe(a);
+    expect(await compileKey(DRAFT, "v1", "screens/A.tsx")).toBe(a);
+    expect(await compileKey(screen(OK), "v1")).toBe(await compileKey(screen(OK), "v1", "index.tsx"));
+    expect(sourceRefusal(DRAFT)?.problems?.[0].file).toBe("index.tsx");
+    expect(sourceRefusal(DRAFT, "screens/A.tsx")).toBeNull();
+  });
+
+  it("the worker gets the entry, and two screens of one draft are two jobs", async () => {
+    const seen: { entry: unknown }[] = [];
+    const c = createScreenCompiler({ workerFactory: entryWorker(seen) });
+    const [a, b] = await Promise.all([c.compile(DRAFT, "rt", "screens/A.tsx"), c.compile(DRAFT, "rt", "screens/B.tsx")]);
+    expect(seen).toEqual([{ entry: "screens/A.tsx" }, { entry: "screens/B.tsx" }]);
+    expect(a.ok && a.js.includes("draft-secret-a") && !a.js.includes("draft-secret-b")).toBe(true);
+    expect(b.ok && b.js.includes("draft-secret-b")).toBe(true);
+    await c.compile(DRAFT, "rt", "screens/A.tsx");
+    expect(c.stats()).toEqual({ jobs: 2, hits: 1 });
+  });
+
+  it("no draft text leaves memory: no storage API and no console line", async () => {
+    const touched: string[] = [];
+    const store = (name: string) =>
+      new Proxy({}, { get: (_t, k) => { touched.push(`${name}.${String(k)}`); return () => null; } });
+    const g = globalThis as Record<string, unknown>;
+    const saved = { localStorage: g.localStorage, sessionStorage: g.sessionStorage, indexedDB: g.indexedDB };
+    g.localStorage = store("localStorage");
+    g.sessionStorage = store("sessionStorage");
+    g.indexedDB = store("indexedDB");
+    const lines: unknown[][] = [];
+    const methods = ["log", "info", "warn", "error", "debug"] as const;
+    const real = methods.map((m) => console[m]);
+    methods.forEach((m) => { console[m] = (...a: unknown[]) => { lines.push(a); }; });
+    try {
+      const c = createScreenCompiler({ workerFactory: entryWorker([]) });
+      expect((await c.compile(DRAFT, "rt", "screens/A.tsx")).ok).toBe(true);
+      const bad = await c.compile({ ...DRAFT, "screens/C.tsx": 'import x from "left-pad";\nexport default () => x;\n' }, "rt", "screens/C.tsx");
+      expect(bad.ok).toBe(false);
+    } finally {
+      methods.forEach((m, i) => { console[m] = real[i]; });
+      Object.assign(g, saved);
+    }
+    expect(touched).toEqual([]);
+    expect(JSON.stringify(lines)).not.toMatch(/draft-secret/);
+    expect(lines).toEqual([]);
+    // The source holds no storage API and no console line either.
+    for (const f of ["screenCompile.ts", "draftScreens.ts"]) {
+      const src = readFileSync(path.join(__dirname, f), "utf8").replace(/^\s*(\*|\/\/).*$/gm, "");
+      expect(src, f).not.toMatch(/localStorage|sessionStorage|indexedDB|console\./);
+    }
+    const page = readFileSync(path.join(ROOT, "src", "app", "studio", "screen-preview", "page.tsx"), "utf8");
+    expect(page).not.toMatch(/localStorage|sessionStorage|indexedDB|console\.|router\.(push|replace)\(`[^`]*\$\{(map|loaded|held)/);
+  });
+});

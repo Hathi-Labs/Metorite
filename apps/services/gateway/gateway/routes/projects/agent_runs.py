@@ -1545,7 +1545,7 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
             # SW-43. Only with the flag on, so a flag-off wire is unchanged.
             out[-1]["answer"] = answers.get(key)
         if limits_on:
-            # LIMIT-1b: `usage_limit`, `credits_out` or null. Display data
+            # LIMIT-1b: `usage_limit`, `credits_out`, `signed_out` or null. Display data
             # only: no gate, holder rule or visibility helper reads it.
             out[-1]["paused_limit"] = paused.get(key)
     return out
