@@ -873,12 +873,13 @@ async def test_a_hidden_character_is_refused_in_every_chat(gw: Gateway, card: Ca
 
 
 @pytest.mark.parametrize("text", ["const a\u200db = 1\n", "const x = 'ok\u200c'\n",
-                                  "// \u200dnote\n"])
+                                  "// \u200dnote\n", 'const q = "\u200d"\n',
+                                  "const d = '-\u200d-'\n"])
 async def test_a_draft_file_with_a_joiner_beside_ascii_is_refused(gw: Gateway, card: Card,
                                                                   text: str) -> None:
     """G16b decision F: code takes the strict mode of ``hidden_text``. A ZWJ
-    or a ZWNJ next to an ASCII identifier character is refused before any
-    call. The joiner of a Hindi word in a string stays legal, and so does a
+    or a ZWNJ next to any ASCII character is refused before any call, a
+    joiner between two quotes too. The joiner of a Hindi word in a string stays legal, and so does a
     Malayalam chillu before the closing quote (G16b review)."""
     out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/J.tsx", text)])
     assert out["ok"] is False and out["status"] == 422, out

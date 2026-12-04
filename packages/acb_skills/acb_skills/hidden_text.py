@@ -58,14 +58,17 @@ these places (no edge, no double, no selector after other punctuation), but
 it cannot close it.
 
 **Strict mode** (G16b, task 4901, ``ai_studio_rows/G16.md`` decision F). With
-``strict=True``, a ZWJ or a ZWNJ next to an ASCII identifier character (a
-letter, a digit, ``_`` or ``$``) is hidden too, on either side. A joiner
-inside a TypeScript identifier can make two names look the same. The draft
-files of a Studio app use it (``packages_store.check_draft_files`` and
-``studio_tools._changes_hide_text``). A space or a punctuation mark next to a
-joiner is no identifier, so a legal word-end joiner of Hindi or Malayalam
-inside a string stays legal. So do the joiners of Persian and emoji. The
-skill store keeps the rule above.
+``strict=True``, a ZWJ or a ZWNJ next to any ASCII character is hidden too,
+on either side. A joiner inside a TypeScript identifier can make two names
+look the same, and a joiner between two ASCII marks (``"‍"``, ``-‍-``) hides
+a character in a string. ONE exception: a word-end joiner directly after a
+virama (canonical combining class 9), when the next character is the end
+of the text, white space or an ASCII mark that is not an identifier
+character. So a Hindi halant or a Malayalam chillu before a space or a
+closing quote stays legal. The joiners of Persian and emoji sit between
+characters that are not ASCII, so strict mode keeps them. The draft files of
+a Studio app use it (``packages_store.check_draft_files`` and
+``studio_tools._changes_hide_text``). The skill store keeps the rule above.
 
 **A position** is 1-based and counts code points, as Python indexes a string.
 A client that counts UTF-16 units must convert.
@@ -177,16 +180,31 @@ _ASCII_IDENTIFIER = frozenset(
 
 
 def _beside_ascii(text: str, i: int) -> bool:
-    """True when the character before or after *text[i]* is an ASCII
-    identifier character (:data:`_ASCII_IDENTIFIER`)."""
-    return (i > 0 and text[i - 1] in _ASCII_IDENTIFIER) or (
-        i + 1 < len(text) and text[i + 1] in _ASCII_IDENTIFIER)
+    """True when the character before or after *text[i]* is ASCII."""
+    return (i > 0 and ord(text[i - 1]) < 0x80) or (
+        i + 1 < len(text) and ord(text[i + 1]) < 0x80)
+
+
+def _virama_end(text: str, i: int) -> bool:
+    """True when the joiner at *text[i]* follows a visible virama and ends a
+    word: the end of the text, white space, or an ASCII mark that is not an
+    identifier character (a quote, a comma). The one exception of strict
+    mode."""
+    if i == 0:
+        return False
+    prev = text[i - 1]
+    if not (_visible(prev) and unicodedata.combining(prev) == 9):
+        return False
+    if i + 1 >= len(text):
+        return True
+    nxt = text[i + 1]
+    return nxt.isspace() or (ord(nxt) < 0x80 and nxt not in _ASCII_IDENTIFIER)
 
 
 def _hits(text: str, strict: bool = False) -> Iterator[tuple[int, str]]:
     """Each hidden character of *text*, in order, as (1-based position, char).
-    With *strict*, a joiner next to an ASCII identifier character is hidden
-    too."""
+    With *strict*, a joiner next to an ASCII character is hidden too, but
+    for a word-end joiner after a virama (:func:`_virama_end`)."""
     first = _CANDIDATE.search(text)
     if first is None:
         return
@@ -196,7 +214,8 @@ def _hits(text: str, strict: bool = False) -> Iterator[tuple[int, str]]:
             if not _selector_legal(text, i):
                 yield i + 1, ch
         elif ch in _JOINERS:
-            if not _joiner_legal(text, i) or (strict and _beside_ascii(text, i)):
+            if not _joiner_legal(text, i) or (
+                    strict and _beside_ascii(text, i) and not _virama_end(text, i)):
                 yield i + 1, ch
         elif _invisible(ch):
             yield i + 1, ch

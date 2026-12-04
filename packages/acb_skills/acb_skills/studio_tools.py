@@ -10923,7 +10923,7 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
     # as ``studio_workflow_module`` does. The session mark misses many reads
     # of text that other people wrote, and a file can go live at a publish.
     # The owner answer is fix 1: answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494 on task
-    # 4901, 2026-12-04 15:43 UTC, given by ishaanpilar@hathilabs.com.
+    # 4901, 2026-12-04 15:43 UTC.
     card = [("package", app), *_card_code(draft.files, after, rows)]
     context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
     decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
