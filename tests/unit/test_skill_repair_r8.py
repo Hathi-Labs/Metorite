@@ -139,7 +139,7 @@ def world(promoted, monkeypatch):  # noqa: F811
     async def meter(org: str, member: str, run_id: str) -> Decimal:
         return Decimal("0.25")
 
-    async def catalog_rows() -> list[dict[str, Any]]:
+    async def catalog_rows(**_k: Any) -> list[dict[str, Any]]:
         return [dict(r) for r in CATALOG]
 
     monkeypatch.setattr(skill_tests, "agent_runner", run)

@@ -221,9 +221,11 @@ function BoundSource({
       ? <StudioChart data={rest.data} rows={rows} />
       : <StudioStat data={rest.data} rows={rows} />;
   }
-  // A Table with inline edit needs the door to write a cell (STU-D2b).
+  // A Table with inline edit needs the door to write a cell (STU-D2b). A Table with row actions
+  // needs it to run an action (STU task 4849).
   const gridProps = (rest.data ?? {}) as Record<string, unknown>;
-  if (s(node.type) === "template" && props.name === "dataGrid" && gridProps.editable === true && source) {
+  const needsDoor = gridProps.editable === true || (Array.isArray(gridProps.rowActions) && gridProps.rowActions.length > 0);
+  if (s(node.type) === "template" && props.name === "dataGrid" && needsDoor && source) {
     return <StudioTable data={gridProps} rows={rows} door={door} source={source} />;
   }
   const bound: GenUINode = s(node.type) === "template"

@@ -542,11 +542,13 @@ def test_r8_an_approve_of_a_ts_version_is_409_review_conflict(world) -> None:
         with world.p.admin_engine.begin() as c:
             c.execute(text("UPDATE app_versions SET review_status = 'pending' "
                            "WHERE app_id = CAST(:p AS uuid) AND version = 1"), {"p": pid})
-        approve = await _call(admin, packages.approve_approval, package_id=pid, version="1")
+        approve = await _call(admin, packages.approve_approval, request=_Request(),
+                              package_id=pid, version="1")
         plain = await _create(ana)
         await _publish(ana, plain)
         await _call(ana, packages.request_approval, package_id=plain, version="1")
-        control = await _call(admin, packages.approve_approval, package_id=plain, version="1")
+        control = await _call(admin, packages.approve_approval, request=_Request(),
+                              package_id=plain, version="1")
         return pid, approve, plain, control
 
     pid, approve, plain, control = _run(world, go)

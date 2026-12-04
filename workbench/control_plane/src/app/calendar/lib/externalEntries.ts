@@ -13,8 +13,9 @@
  * pins use. An all-day entry is a DATE range. It uses no zone at all, so it
  * keeps its date for every member. `end_date` is EXCLUSIVE.
  *
- * **What is dropped.** A cancelled entry. Any kind but `external` (Metorite
- * events are another slice). An external entry with a `task_id` stays: the id
+ * **What is dropped.** A cancelled synced event. Any kind but `external` and
+ * `invite` (Metorite events are another slice). A cancelled mailed invite
+ * stays, struck. An external entry with a `task_id` stays: the id
  * is a link ("Make a task from this"), not a copy (§3.3).
  *
  * Fence (R7): `externalEntries.test.ts` beside this file.
@@ -23,7 +24,8 @@ import { clockText, dateText, wallParts } from "@/lib/reminderClock";
 
 import { ANSWERS, type Answer } from "./answerMeeting";
 
-export type ExternalSource = "google" | "outlook";
+/** `email` is a mailed invite (CE-16d). The others are synced events. */
+export type ExternalSource = "google" | "outlook" | "email";
 
 /** One external entry, as the grid draws it. */
 export interface ExternalView {
@@ -45,6 +47,8 @@ export interface ExternalView {
   pending: boolean;
   /** I declined it. Hidden until "Show declined" is on. */
   declined: boolean;
+  /** The organizer cancelled a mailed invite. Struck for 24 hours (CE-16d). */
+  cancelled: boolean;
   /** Where I answer it (CE-19): in this app, at the provider, or nowhere (null). */
   answer: "here" | "provider" | null;
   /** The answer I gave, or null while it is open. */
@@ -56,6 +60,14 @@ export interface ExternalView {
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Control and direction characters. A stranger writes the text of an invite,
+ *  and a direction override can make it read as something else. */
+const HIDDEN_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+
+export function cleanText(v: unknown): string | null {
+  return str(str(v)?.replace(HIDDEN_CHARS, " ").trim());
+}
 
 /** `YYYY-MM-DD` plus `n` days, with no zone. */
 export function addDateDays(date: string, n: number): string {
@@ -73,24 +85,31 @@ export function dayKey(day: Date): string {
 export function readExternal(value: unknown): ExternalView | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
-  if (v.kind !== "external") return null;
-  if (v.status === "cancelled") return null;
+  const invite = v.kind === "invite";
+  if (!invite && v.kind !== "external") return null;
+  const cancelled = v.status === "cancelled";
+  // A cancelled synced event is gone. A cancelled invite shows struck: the
+  // server drops it after 24 hours (§8.4 rule 4).
+  if (cancelled && !invite) return null;
   const id = str(v.id);
-  const source: ExternalSource | null = v.source === "google" || v.source === "outlook" ? v.source : null;
+  const source: ExternalSource | null = invite
+    ? v.source === "email" ? "email" : null
+    : v.source === "google" || v.source === "outlook" ? v.source : null;
   if (!id || !source) return null;
   const base = {
     id,
     source,
-    title: str(v.title) ?? "Busy",
+    title: cleanText(v.title) ?? (invite ? "Invite" : "Busy"),
     free: v.busy === false,
     tentative: v.status === "tentative",
-    pending: v.my_rsvp === "needs_action" || v.my_rsvp === "tentative",
+    pending: !cancelled && (v.my_rsvp === "needs_action" || v.my_rsvp === "tentative"),
     declined: v.my_rsvp === "declined",
+    cancelled,
     answer: v.answer === "here" && source === "outlook" ? ("here" as const)
       : v.answer === "provider" && source === "google" ? ("provider" as const)
         : null,
     myAnswer: ANSWERS.find((a) => a.value === v.my_rsvp)?.value ?? null,
-    location: str(v.location),
+    location: cleanText(v.location),
     conferenceUrl: str(v.conference_url),
     externalUrl: str(v.external_url),
   };
@@ -317,6 +336,7 @@ export interface ExternalChip {
   tentative: boolean;
   pending: boolean;
   declined: boolean;
+  cancelled: boolean;
 }
 
 /** The chips of one Month cell: all-day first, then by start. */
@@ -330,6 +350,7 @@ export function externalChips(views: readonly ExternalView[], day: Date, zone: s
     tentative: v.tentative,
     pending: v.pending,
     declined: v.declined,
+    cancelled: v.cancelled,
   }));
   for (const { entry } of segmentsForDay(views, day, zone)) {
     chips.push({
@@ -340,6 +361,7 @@ export function externalChips(views: readonly ExternalView[], day: Date, zone: s
       tentative: entry.tentative,
       pending: entry.pending,
       declined: entry.declined,
+      cancelled: entry.cancelled,
     });
   }
   return chips;
@@ -350,6 +372,7 @@ export function externalChips(views: readonly ExternalView[], day: Date, zone: s
 const PROVIDER: Record<ExternalSource, { name: string; open: string }> = {
   google: { name: "Google Calendar", open: "Open in Google Calendar" },
   outlook: { name: "Outlook", open: "Open in Outlook" },
+  email: { name: "a mailed invite", open: "" },
 };
 
 /** The link of the provider, only when it is an https URL. */
@@ -385,6 +408,8 @@ export function whenWords(v: ExternalView, zone: string): string {
   return sameDate ? `${start} to ${clockText(v.endMs, zone)}` : `${start} to ${fmt(v.endMs)}, ${clockText(v.endMs, zone)}`;
 }
 
+const hostOf = (url: string | null): string | null => (url ? new URL(url).host : null);
+
 /** The words of the sheet. */
 export interface SheetFacts {
   title: string;
@@ -392,6 +417,8 @@ export interface SheetFacts {
   zone: string | null;
   location: string | null;
   joinUrl: string | null;
+  /** The host of a call link that came by mail. The member sees it before Join. */
+  joinHost: string | null;
   note: string | null;
   source: string;
   openLabel: string;
@@ -407,8 +434,11 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     when: whenWords(v, zone),
     zone: v.allDay ? null : zone,
     location: v.location,
-    joinUrl: safeHttps(v.conferenceUrl),
-    note: v.declined
+    joinUrl: v.cancelled ? null : safeHttps(v.conferenceUrl),
+    joinHost: v.source === "email" && !v.cancelled ? hostOf(safeHttps(v.conferenceUrl)) : null,
+    note: v.cancelled
+      ? "The organizer cancelled this."
+      : v.declined
       ? "You declined this."
       : v.pending
         ? "You have not accepted this yet."
@@ -417,14 +447,16 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
           : v.tentative
             ? "Not confirmed yet."
             : null,
-    source: v.answer === "here" ? `From ${p.name}.` : `From ${p.name}, read only.`,
+    source: v.source === "email" ? "From an invite in your mail."
+      : v.answer === "here" ? `From ${p.name}.` : `From ${p.name}, read only.`,
     openLabel: v.answer === "provider" ? `Answer in ${p.name}` : p.open,
     openUrl: safeHttps(v.externalUrl),
     answerHere: v.answer === "here",
   };
 }
 
-/** The provider name, for a title or a label. */
-export function providerName(source: ExternalSource): string {
-  return PROVIDER[source].name;
+/** The words a screen reader says for one block. */
+export function entryLabel(v: ExternalView): string {
+  if (v.source !== "email") return `${v.source === "google" ? "Google" : "Outlook"} event: ${v.title}`;
+  return `${v.cancelled ? "Cancelled invite" : "Invite"}: ${v.title}`;
 }

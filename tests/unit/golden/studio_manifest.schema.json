@@ -963,6 +963,65 @@
       "title": "RecordDef",
       "type": "object"
     },
+    "RowActionDef": {
+      "additionalProperties": false,
+      "description": "STU task 4849. A button on each row of a table view. It runs the declared\naction ``action`` with each arg bound to a field of the row.\n`_check_row_actions` holds the rules.",
+      "properties": {
+        "action": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Action",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 8,
+          "title": "Args",
+          "type": "object"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "fixed": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "maxProperties": 4,
+          "title": "Fixed",
+          "type": "object"
+        },
+        "label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "label"
+      ],
+      "title": "RowActionDef",
+      "type": "object"
+    },
     "RuntimeDef": {
       "additionalProperties": false,
       "description": "Where member code runs (STU-B7a, ai_studio.md 19.3). Four kinds. It has no\n`hosts` key on purpose, so `_Strict` refuses one.",
@@ -1340,7 +1399,8 @@
             "checklist",
             "map",
             "markdown",
-            "tree"
+            "tree",
+            "recordPdf"
           ],
           "title": "Block",
           "type": "string"
@@ -1485,6 +1545,14 @@
           ],
           "default": null,
           "title": "Object"
+        },
+        "row_actions": {
+          "items": {
+            "$ref": "#/$defs/RowActionDef"
+          },
+          "maxItems": 3,
+          "title": "Row Actions",
+          "type": "array"
         },
         "sort": {
           "anyOf": [

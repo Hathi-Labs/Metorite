@@ -234,8 +234,8 @@ files of its target back into the draft in SQL, after the gate for a target
 with TS files. :func:`is_tool_version` is the one predicate of a tool
 version: a publish refuses TS files on a stored tool, and
 :func:`runnable_tool_files` hides a version that is not a tool version.
-:func:`approve_version` refuses a version with TS files until a reader shows
-them to the approver (decision 5). Only :func:`get_draft_files`,
+:func:`approve_version` refuses a version with TS files (decision 5). CE-4a
+opens a version of modules only, with the flag and ``files_sha256``. Only :func:`get_draft_files`,
 ``_write_draft_files``, :func:`publish_version`, :func:`rollback` and
 :func:`revert_to_revision` name the gate.
 
@@ -246,6 +246,14 @@ files into the draft under ``based_on``, as a ``mira`` revision. A member
 save must keep each module file byte-equal (:class:`ModuleReadOnly`).
 Publish copies a module into the version as inert source, and
 :func:`runnable_tool_files` runs none.
+
+**Approve with code (CE-4a, task 5044).** ``ai_studio_rows/CE-4.md``,
+section CE-4a decisions. With *code_approval* True, :func:`request_org_approval`
+and :func:`approve_version` take a version whose files are all module files
+(:func:`only_module_files`). The approve then needs the ``files_sha256`` that
+:func:`tool_version_for_review` gives, compared under the row lock. The route
+reads the flag ``STUDIO_CODE_APPROVAL_ORGS``, and this store reads no flag.
+A version with any other file keeps :data:`SCREEN_REVIEW_WAITS`.
 
 **The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decisions
 7 and 11).** :func:`lock_for_install` also reads the review state of the
@@ -542,8 +550,10 @@ _DRAFT_FILES_ROLLBACK_SQL = (
 #: G8b decision 5. The paths of the files of ONE version for an approve. It
 #: does not filter on the member, because an approver is not the owner. RLS
 #: and the bound org scope it. The caller holds the lock of the review read.
+#: CE-4a: the second column is the stored ``files_sha256``, the hash that
+#: :func:`tool_version_for_review` gives the approver.
 _REVIEW_FILE_PATHS_SQL = (
-    f"SELECT {_FILE_PATHS} "
+    f"SELECT {_FILE_PATHS}, v.files_sha256 "
     "FROM app_versions v JOIN apps a ON a.id = v.app_id "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.id = CAST(:id AS uuid) AND v.version = :v"
@@ -1701,6 +1711,20 @@ def module_entries(files: Mapping[Any, Any]) -> dict[Any, Any]:
     return {k: v for k, v in files.items() if is_module_path(k)}
 
 
+def only_module_files(paths: object) -> bool:
+    """True when *paths* hold one file or more, and each path is a module file
+    (:func:`is_module_path`, CE-4a decision 1). A screen file, a tool file
+    at the top level or an empty set gives False. :func:`holds_screen_files`
+    keeps its meaning for its other callers."""
+    if paths is None or isinstance(paths, str | bytes):
+        return False
+    try:
+        listed = list(paths)  # type: ignore[call-overload]
+    except TypeError:
+        return False
+    return len(listed) > 0 and all(is_module_path(p) for p in listed)
+
+
 def check_file_paths(files: object) -> None:
     """Refuse a draft file path that is not safe (G8a). Raises
     :class:`PackageStoreError` at ``$.files``. The refusal names the rule,
@@ -2531,11 +2555,21 @@ SELF_APPROVAL = ("The member who published this version, or the owner of the pac
                  "cannot approve it. Another holder of studio:publish approves.")
 #: G8b decision 5. The refusal of an approve of a version with TS files. The
 #: route answers 409 ``review_conflict`` with it. SBX-6c built the reader
-#: (:func:`tool_version_for_review`), and it shows each file of a version. It
-#: did not lift this refusal: a later slice does that, with L1b.
+#: (:func:`tool_version_for_review`), and it shows each file of a version.
+#: CE-4a lifts the refusal only for a version of modules, behind its flag.
+#: The screen lift waits for L1b. The text is true in each case.
 SCREEN_REVIEW_WAITS = branded(
-    "This version holds code files, and Metorite cannot show them to an "
-    "approver yet. Nothing was written. Approve a version with no code files.")
+    "This version holds code files. A version with screen files cannot be "
+    "approved yet, and a version of modules needs Studio code approval. "
+    "Nothing was written.")
+
+
+#: CE-4a decision 2. The refusal of an approve of a version of modules that
+#: names no ``files_sha256``, or another hash than the stored one. The route
+#: answers 409 ``review_conflict`` with it, and nothing is written.
+FILES_NOT_READ = (
+    "Read the files of this version, then approve it with their files_sha256. "
+    "The hash is missing or the files changed. Nothing was written.")
 
 
 class ApprovalConflict(Exception):
@@ -2602,8 +2636,35 @@ async def _move_review(db: Any, actor: str, pid: str, current: _ReviewRow, move:
     return _version(rows[0])
 
 
-async def request_org_approval(db: Any, member: str, package_id: str,
-                               version: int) -> PackageVersion | None:
+def _review_waits(paths: object, code_approval: bool) -> bool:
+    """True when a version with *paths* must keep :data:`SCREEN_REVIEW_WAITS`.
+    A version with TS files waits. CE-4a: a version whose files are all
+    module files opens only when *code_approval* is exactly True."""
+    if not holds_screen_files(paths):
+        return False
+    return not (code_approval is True and only_module_files(paths))
+
+
+def _check_code_approve(found: Any, state: str, code_approval: bool,
+                        files_sha256: str | None) -> None:
+    """The file rules of an approve, under the row lock (G8b, CE-4a).
+
+    *found* is the row of :data:`_REVIEW_FILE_PATHS_SQL`. A version that
+    must wait raises :data:`SCREEN_REVIEW_WAITS`. A version of modules needs
+    *files_sha256* equal to the stored hash, or :data:`FILES_NOT_READ` raises.
+    A tool version and a version with no files pass."""
+    paths = found[0]
+    if _review_waits(paths, code_approval):
+        raise ApprovalConflict(SCREEN_REVIEW_WAITS, state)
+    if not holds_screen_files(paths):
+        return
+    stored = None if found[1] is None else str(found[1])
+    if stored is None or not isinstance(files_sha256, str) or files_sha256 != stored:
+        raise ApprovalConflict(FILES_NOT_READ, state)
+
+
+async def request_org_approval(db: Any, member: str, package_id: str, version: int, *,
+                               code_approval: bool = False) -> PackageVersion | None:
     """Ask for the approval of *version* for the org: ``auto`` to ``pending``.
 
     Only the owner of the package asks. Answers None when the bound org holds
@@ -2618,7 +2679,12 @@ async def request_org_approval(db: Any, member: str, package_id: str,
     state, and nothing is written. The route answers 409 ``review_conflict``.
     :func:`approve_version` refuses such a version, so a
     request would only put a row in ``GET /approvals`` that no approver can
-    move (G8b review, P3)."""
+    move (G8b review, P3).
+
+    CE-4a: with *code_approval* True, a version whose files are all module
+    files (:func:`only_module_files`) is asked as any other version. The
+    route reads the flag and passes it. A version with a screen file keeps
+    the refusal."""
     m = _member(member)
     pid = _package_id(package_id)
     v = _version_number(version)
@@ -2626,7 +2692,7 @@ async def request_org_approval(db: Any, member: str, package_id: str,
     if current is None or not _same(current.owner_email, m):
         return None
     found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
-    if found is not None and holds_screen_files(found[0]):
+    if found is not None and _review_waits(found[0], code_approval):
         # current None: the refusal does not hang on the state. The route
         # answers 404 for an ``auto`` state, and the owner must get the 409.
         raise ApprovalConflict(SCREEN_REVIEW_WAITS, None)
@@ -2643,7 +2709,8 @@ async def _requester(db: Any, pid: str, current: _ReviewRow) -> str:
 
 
 async def approve_version(db: Any, approver: str, package_id: str, version: int, *,
-                          can_publish: bool) -> PackageVersion | None:
+                          can_publish: bool, code_approval: bool = False,
+                          files_sha256: str | None = None) -> PackageVersion | None:
     """Approve *version* for the org: ``pending`` to ``approved``.
 
     *can_publish* is the check of ``studio:publish`` that the caller made for
@@ -2655,8 +2722,14 @@ async def approve_version(db: Any, approver: str, package_id: str, version: int,
 
     G8b decision 5: a ``pending`` version that holds TS files
     (:func:`holds_screen_files`) raises :class:`ApprovalConflict` with
-    :data:`SCREEN_REVIEW_WAITS`, and nothing is written. No reader shows
-    those files to the approver yet, so the approve fails closed."""
+    :data:`SCREEN_REVIEW_WAITS`, and nothing is written. The reader of SBX-6c
+    shows the files, but the screen lift waits for L1b.
+
+    CE-4a: with *code_approval* True, a ``pending`` version whose files are
+    all module files approves only when *files_sha256* equals the stored
+    hash, read under the row lock. A missing or another hash raises
+    :class:`ApprovalConflict` with :data:`FILES_NOT_READ`, and nothing is
+    written. Each other version ignores *files_sha256*."""
     a = _member(approver)
     pid = _package_id(package_id)
     v = _version_number(version)
@@ -2668,8 +2741,8 @@ async def approve_version(db: Any, approver: str, package_id: str, version: int,
         raise ApprovalRefused(SELF_APPROVAL)
     if current.review_status == "pending":
         found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
-        if found is not None and holds_screen_files(found[0]):
-            raise ApprovalConflict(SCREEN_REVIEW_WAITS, current.review_status)
+        if found is not None:
+            _check_code_approve(found, current.review_status, code_approval, files_sha256)
     return await _move_review(db, a, pid, current, "approve", await _requester(db, pid, current))
 
 

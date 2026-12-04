@@ -310,7 +310,13 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
     raw = RawRedis()
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(actions, "current_tenant", lambda: "org-a")
-    assert await actions._mcp_rows() == ([], True)
+    # STU-I11a-f1: the member check. A cold cache reads the server list only.
+    async def _no_meta(_org):
+        return []
+
+    from gateway.connections import mcp as _mcp
+    monkeypatch.setattr(_mcp, "enabled_meta", _no_meta)
+    assert await actions._mcp_rows(lambda _p: True) == ([], False)
     # A warm cache still reads no server: the rows come from the cache.
     index = f"cc:org-a:{mcp_tools.NAMESPACE}:index"
     raw.data[index] = {"github": "1"}
@@ -320,7 +326,8 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
             {"name": "get_issue", "description": "", "annotations": {"readOnlyHint": True}}]}))
 
     async def _meta(_org):
-        return [SimpleNamespace(name="github", enabled=True, always_confirm=False)]
+        return [SimpleNamespace(name="github", enabled=True, always_confirm=False,
+                                agent_scope=("*",))]
 
     from gateway.connections import mcp
     from gateway.studio import mcp_actions
@@ -333,7 +340,7 @@ async def test_the_mcp_source_of_the_real_catalog_reads_only_the_cache(no_outbou
 
     monkeypatch.setattr(mcp, "enabled_meta", _meta)
     monkeypatch.setattr(mcp_tools, "_approvals", _approvals)
-    rows, stale = await actions._mcp_rows()
+    rows, stale = await actions._mcp_rows(lambda _p: True)
     assert [(r["id"], r["class"]) for r in rows] == [("mcp:github.get_issue", "A")]
     assert stale is False
     assert no_outbound == []

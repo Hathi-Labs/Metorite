@@ -12,6 +12,7 @@ import type { ViewDef } from "./manifest";
 import { NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, type DeclaredAction, type ObjectRow } from "./realDoor";
 import { CALENDAR_START_SENTENCE, MAX_FILTERS, TREE_RULE_SENTENCE, VIEW_LIMIT, mapView, type ViewMapContext } from "./viewBlocks";
 import { MAX_TREE_NODES } from "./treeModel";
+import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 
 const visit = {
   name: "visit", label: "Visit", rules: [],
@@ -372,6 +373,53 @@ describe("mapView: tree (D18-2b)", () => {
   });
 });
 
+describe("mapView: recordPdf (D13d)", () => {
+  const field = (key: string, type: string, extra: Record<string, unknown> = {}) =>
+    ({ key, type, label: key, required: false, many: false, options: null, to: null, hot: false, ...extra });
+  const report = {
+    name: "report", label: "Report", rules: [],
+    fields: [field("title", "text"), field("pdf", "file"), field("photos", "file", { many: true })],
+  } as unknown as ObjectRow;
+  const PDF_ACTIONS: DeclaredAction[] = [
+    { id: "get_report", uses: "object:report.get" },
+    { id: "make_pdf", uses: "object:report.render" },
+  ];
+  const pctx = (over: Partial<ViewMapContext> = {}): ViewMapContext => ({
+    actions: PDF_ACTIONS, objects: [report], owner: true, ...over,
+  });
+  const pv = (over: Partial<ViewDef> = {}) => view({ id: "pdf", block: "recordPdf", object: "report", fields: ["pdf"], ...over });
+
+  it("maps to the recordPdf model with the get read and the render verb", () => {
+    expect(mapView(pv({ title: "Visit report" }), pctx())).toEqual({
+      kind: "recordPdf", title: "Visit report", object: "report", field: "pdf",
+      get: "object:report.get", render: "object:report.render", owner: true,
+    });
+  });
+
+  it("gives a viewer the model with no render verb", () => {
+    const viewer = mapView(pv(), pctx({ actions: [PDF_ACTIONS[0]], owner: false }));
+    expect(viewer).toMatchObject({ kind: "recordPdf", render: null, owner: false });
+    expect(mapView(pv(), pctx({ owner: false }))).toMatchObject({ render: null, owner: false });
+  });
+
+  it("gives a problem for each bad view", () => {
+    const bad = { kind: "problem", reason: RECORD_PDF_FIELD_SENTENCE };
+    // No object.
+    expect(mapView(pv({ object: undefined }), pctx())).toMatchObject({ kind: "problem" });
+    // No file field, a field that is not a file, two fields, and a file field with many.
+    expect(mapView(pv({ fields: [] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["title"] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["pdf", "photos"] }), pctx())).toEqual(bad);
+    expect(mapView(pv({ fields: ["photos"] }), pctx())).toEqual(bad);
+    // No declared get: the block cannot read the record.
+    expect(mapView(pv(), pctx({ actions: [PDF_ACTIONS[1]] }))).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
+  });
+
+  it("keeps the model with no render verb when the app declares no render action, so the block says Not open", () => {
+    expect(mapView(pv(), pctx({ actions: [PDF_ACTIONS[0]] }))).toMatchObject({ kind: "recordPdf", render: null, owner: true });
+  });
+});
+
 describe("the ready apps map with no problem view", () => {
   const dir = resolve(__dirname, "../../../../../packages/acb_common/acb_common/studio_templates");
   const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
@@ -458,5 +506,57 @@ describe("mapView: the me token and the own filter of a view (STU-AF3b)", () => 
     expect(m).toEqual({ kind: "loading" });
     expect(list(m)).toBeNull();
     expect(list(mapView(mine, ctx({ objects: [person], email: "Ann@X.io" })))).not.toBeNull();
+  });
+});
+
+describe("mapView: the row actions of a table (STU task 4849)", () => {
+  // Mutation: drop `if (!ctx.owner ...) return []` in `rowActionsFor`. "hides the buttons from a viewer" turns red.
+  const WITH_LOGIC: DeclaredAction[] = [...ACTIONS, { id: "close", uses: "logic:close_visit" }];
+  const table = (rowActions: ViewDef["row_actions"]) =>
+    view({ id: "v", block: "table", object: "visit", row_actions: rowActions });
+  const close = { action: "close", label: "Close", args: { visit: "row.id", note: "row.notes" }, confirm: true };
+  const rowActionsOf = (m: ReturnType<typeof mapView>) =>
+    (m as unknown as { node: { props: { data: { rowActions?: unknown } } } }).node.props.data.rowActions;
+
+  it("puts each row action of the view on the table, with its args bound to row fields", () => {
+    const m = mapView(table([close]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toEqual([{ action: "close", label: "Close", args: { visit: "id", note: "notes" }, fixed: {}, confirm: true }]);
+  });
+
+  it("carries the constants of a row action, and drops one that collides with an arg or is reserved", () => {
+    const m = mapView(table([{ ...close, fixed: { kind: "reversal" } }]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toMatchObject([{ fixed: { kind: "reversal" } }]);
+    const bad: Record<string, string>[] = [{ visit: "x" }, { key: "k" }, { tenant_id: "t" }];
+    for (const fixed of bad) {
+      expect(rowActionsOf(mapView(table([{ ...close, fixed }]), ctx({ actions: WITH_LOGIC })))).toBeUndefined();
+    }
+  });
+
+  it("hides the buttons from a viewer", () => {
+    const m = mapView(table([close]), ctx({ actions: WITH_LOGIC, owner: false }));
+    expect(rowActionsOf(m)).toBeUndefined();
+  });
+
+  it("draws no button for an action that the door of the page does not hold", () => {
+    expect(rowActionsOf(mapView(table([close]), ctx()))).toBeUndefined();
+  });
+
+  it("asks first for an action that writes, also when the manifest forgot confirm", () => {
+    const m = mapView(table([{ ...close, confirm: false }]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toMatchObject([{ action: "close", confirm: true }]);
+  });
+
+  it("drops a row action whose arg names no field of the object, or is not row.<field>", () => {
+    const bad: Record<string, string>[] = [{ visit: "row.nope" }, { visit: "id" }, { Visit: "row.id" }, {}];
+    for (const args of bad) {
+      expect(rowActionsOf(mapView(table([{ ...close, args }]), ctx({ actions: WITH_LOGIC })))).toBeUndefined();
+    }
+  });
+
+  it("keeps a table with no row actions as before", () => {
+    const m = mapView(view({ id: "v", block: "table", object: "visit", actions: ["update_visit"] }), ctx());
+    const data = (m as unknown as { node: { props: { data: Record<string, unknown> } } }).node.props.data;
+    expect("rowActions" in data).toBe(false);
+    expect(data.editable).toBe(true);
   });
 });

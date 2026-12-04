@@ -1189,10 +1189,14 @@ def _door_op_of(ref: UsesRef, user: UserContext) -> tuple[str | None, DoorOp | N
     return None, door
 
 
-async def _catalog_class(uses: str) -> str | None:
-    """The class that the B1 catalog gives *uses*, or None. It opens its own
-    session, so the caller runs it after its own session closes."""
-    for row in await actions.catalog_rows():
+async def _catalog_class(uses: str, user: UserContext) -> str | None:
+    """The class that the B1 catalog of the member *user* gives *uses*, or
+    None. It opens its own session, so the caller runs it after its own
+    session closes. STU-I11a-f1: the catalog holds only the MCP servers that
+    the member may use. So an ``mcp:`` action of another server is None,
+    and the door answers ``not_in_catalog``, as for a server that does not
+    exist."""
+    for row in await actions.catalog_rows(may_use=actions.member_check(user)):
         if row.get("id") == uses:
             return str(row.get("class"))
     return None
@@ -4218,7 +4222,7 @@ async def invoke_action(
                        and not no_person_present())
         if ref is not None and out.uses is not None and ref.source not in ("object", "logic"):
             try:
-                out.cls = await _catalog_class(out.uses)
+                out.cls = await _catalog_class(out.uses, user)
             except Exception as exc:
                 _log.warning("studio.invoke.catalog_failed", error=type(exc).__name__)
                 out.catalog_down = True

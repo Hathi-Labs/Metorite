@@ -347,8 +347,9 @@ def test_a_server_whose_key_the_grammar_refuses_gives_no_row():
 
 
 async def test_the_real_catalog_gives_no_mcp_row_and_reads_no_server(monkeypatch):
-    """B1b-2: the catalog reads the cache only. With no bound org, and with an
-    empty cache, it gives no row, reads no registry and calls no server."""
+    """B1b-2: the catalog reads the cache only. With no bound org, and with no
+    member check (STU-I11a-f1), it gives no row and reads no registry. With
+    an empty cache, it reads the server list only, and calls no server."""
     from acb_common.tenant_redis import TenantRedis
     from gateway import outbound_guard
     from gateway.connections import mcp, mcp_tools
@@ -364,9 +365,17 @@ async def test_the_real_catalog_gives_no_mcp_row_and_reads_no_server(monkeypatch
     monkeypatch.setattr(outbound_guard, "mcp_client", _boom)
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(RawRedis()))
     monkeypatch.setattr(actions, "current_tenant", lambda: None)
-    assert await actions._mcp_rows() == ([], True)
+    assert await actions._mcp_rows(lambda _p: True) == ([], True)
     monkeypatch.setattr(actions, "current_tenant", lambda: "org-a")
-    assert await actions._mcp_rows() == ([], True)
+    # STU-I11a-f1: no member check is no row, no stale and no read.
+    assert await actions._mcp_rows(None) == ([], False)
+
+    async def _meta(_org):
+        return [SimpleNamespace(name="github", enabled=True, always_confirm=False,
+                                agent_scope=("*",))]
+
+    monkeypatch.setattr(mcp, "enabled_meta", _meta)
+    assert await actions._mcp_rows(lambda _p: True) == ([], True)
 
 
 def test_the_mcp_module_reaches_no_store_and_no_network():

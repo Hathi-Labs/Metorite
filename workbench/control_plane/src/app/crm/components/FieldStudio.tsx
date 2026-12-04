@@ -23,17 +23,23 @@
  *   `refresh` of `useFieldLayout`. A write re-reads what is on screen, also
  *   after a refusal (`workbench/AGENTS.md`, CRM rule 2).
  * - A retire and a section delete ask first, in a `ConfirmDialog`.
+ * - An order, a Restore, a retire and a section delete run through
+ *   `useAction` and show a `SaveMark` at the foot of the card (CRM-U17b-2c).
+ *   The order and Restore offer Undo. A change of tab clears the entries.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import type { SaveMarkProps } from "@/components/ui/SaveMark";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { useUndo } from "@/components/UndoProvider";
 import { invalidate } from "@/lib/dataCache";
+import { IDLE_ACTION, useAction, type ActionSpec } from "@/lib/useAction";
 import type { FieldDef } from "../lib/fields";
 import type { FieldLayout, FieldSection } from "../lib/fieldLayout";
 import {
@@ -41,7 +47,6 @@ import {
   createField,
   createSection,
   deleteSection,
-  errorPart,
   layoutBody,
   moveField,
   moveSection,
@@ -51,7 +56,6 @@ import {
   renameSection,
   restoreField,
   retireField,
-  revertedOrder,
   sectionDeleteBody,
   sectionFieldCount,
   stepField,
@@ -62,7 +66,11 @@ import {
   type StudioLayout,
 } from "../lib/fieldStudio";
 import type { EntitySlug } from "../lib/types";
-import { useFieldLayout } from "../lib/useCrmMode";
+import { readFieldLayout, useFieldLayout } from "../lib/useCrmMode";
+import { restoredLayout, retiredLayout } from "../lib/cardSaves";
+import { writeBusy } from "../lib/pipelineSaves";
+import { fieldOrderSpec, fieldRestoreSpec, type CardWrite } from "../lib/saveUndo";
+import MarkLine from "./MarkLine";
 import FieldStudioFieldDialog, { type FieldForm } from "./FieldStudioFieldDialog";
 import FieldStudioSectionDialog, { type SectionForm } from "./FieldStudioSectionDialog";
 
@@ -100,6 +108,7 @@ export function FieldStudioView({
   readError,
   busy,
   notice,
+  marks = [],
   handlers,
 }: {
   entities: readonly StudioEntity[];
@@ -109,8 +118,10 @@ export function FieldStudioView({
   loading: boolean;
   readError: string | null;
   busy: boolean;
-  /** The refusal of the last write, at the top of the card. */
+  /** A refusal that came after its dialog closed, at the top of the card. */
   notice: string | null;
+  /** The saves of the list: order, Restore, and retire or delete. Each has a mark at the foot. */
+  marks?: SaveMarkProps["action"][];
   handlers: StudioHandlers;
 }) {
   const [drag, setDrag] = useState<Drag>(null);
@@ -343,6 +354,9 @@ export function FieldStudioView({
           ) : null}
         </div>
       )}
+      {marks.map((action, i) => (
+        <MarkLine key={i} action={action} at="list" />
+      ))}
     </section>
   );
 }
@@ -477,6 +491,10 @@ type Confirm =
   | { kind: "delete-section"; section: FieldSection; count: number }
   | null;
 
+type MarkKind = "order" | "restore" | "remove";
+
+export const REMOVE_FIELD_FAILED = "That was not removed. Try again.";
+
 /** The studio with its read and its writes. */
 export default function FieldStudio({ entities }: { entities: readonly StudioEntity[] }) {
   const [entity, setEntity] = useState<EntitySlug>(entities[0]?.slug ?? "leads");
@@ -508,15 +526,16 @@ export default function FieldStudio({ entities }: { entities: readonly StudioEnt
   }
   const [sectionForm, setSectionForm] = useState<SectionForm | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
-  const [busy, setBusy] = useState(false);
+  const [writes, setWrites] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
-
-  // The tab and the served layout NOW, for the end of a write that started in
-  // an earlier render. Written in an effect, never during render.
-  const live = useRef({ entity, served });
-  useEffect(() => {
-    live.current = { entity, served };
-  });
+  const undoStack = useUndo();
+  const orderSave = useAction();
+  const restoreSave = useAction();
+  const removeSave = useAction();
+  // Off while a write runs (its Undo and Ctrl+Z too), and while a mark holds "Saving…".
+  const busy = [orderSave, restoreSave, removeSave].some((a) => writeBusy(writes > 0, a.phase));
+  // The tab of the last act of each mark. A mark of one tab never shows on another.
+  const [markAt, setMarkAt] = useState<Partial<Record<MarkKind, EntitySlug>>>({});
 
   /** After each write: the layout, and the field definitions that the records read. */
   const reread = () => {
@@ -524,21 +543,28 @@ export default function FieldStudio({ entities }: { entities: readonly StudioEnt
     invalidate(`crm:fields:${entity}`);
   };
 
-  /** A write from the list. A refusal shows at the top of the card. */
-  async function run(act: () => Promise<unknown>): Promise<boolean> {
-    setBusy(true);
-    setNotice(null);
+  /** A write from the list, its Undo or its redo. The controls are off while it runs. */
+  const listWrite: CardWrite = async (work) => {
+    setWrites((n) => n + 1);
     try {
-      await act();
-      return true;
-    } catch (err) {
-      setNotice(errorPart(err).message);
-      return false;
+      await work();
     } finally {
-      setBusy(false);
+      setWrites((n) => n - 1);
       reread();
     }
+  };
+
+  /** Run one act of the list, with its mark on this tab. */
+  function save(kind: MarkKind, spec: ActionSpec<void>): void {
+    const action = { order: orderSave, restore: restoreSave, remove: removeSave }[kind];
+    setNotice(null);
+    setMarkAt((was) => ({ ...was, [kind]: entity }));
+    void action.run(spec);
   }
+
+  /** A retire or a section delete: no Undo, and the mark shows the result. */
+  const remove = (act: () => Promise<unknown>) =>
+    save("remove", { write: () => listWrite(act), failure: REMOVE_FIELD_FAILED });
 
   /** A write from a dialog. A refusal goes back to the dialog, beside its control. */
   async function write(act: () => Promise<unknown>): Promise<void> {
@@ -554,22 +580,46 @@ export default function FieldStudio({ entities }: { entities: readonly StudioEnt
     onEntity: (next) => {
       if (busy) return;
       setNotice(null);
+      // Undo never rewrites the fields of a tab that is off the screen.
+      if (next !== entity) undoStack.clear();
       setEntity(next);
     },
     onNewField: (section) => openForm({ mode: "create", section }),
     onEdit: (def) => openForm({ mode: "edit", def }),
-    onRestore: (def) => void run(() => restoreField(entity, def.key)),
+    onRestore: (def) => {
+      if (busy) return;
+      const change = (to: typeof restoredLayout) => setShown((was) => (was ? to(was, def.key) : was));
+      save(
+        "restore",
+        fieldRestoreSpec({
+          api: { restore: () => restoreField(entity, def.key), retire: () => retireField(entity, def.key) },
+          write: listWrite,
+          def,
+          onRestored: () => change(restoredLayout),
+          onRetired: () => change(retiredLayout),
+        }),
+      );
+    },
     onNewSection: () => setSectionForm({ mode: "create" }),
     onRenameSection: (section) => setSectionForm({ mode: "rename", section }),
     onDeleteSection: (section, count) => setConfirm({ kind: "delete-section", section, count }),
     onMove: (next) => {
-      const moved = entity;
-      setShown(next);
-      void run(() => putFieldLayout(moved, layoutBody(next))).then((ok) => {
-        if (ok) return;
-        const back = revertedOrder(moved, live.current.entity, live.current.served);
-        if (back !== undefined) setShown(back);
-      });
+      if (busy || !shown) return;
+      const before = shown;
+      save(
+        "order",
+        fieldOrderSpec({
+          api: { read: () => readFieldLayout(entity), put: (body) => putFieldLayout(entity, body) },
+          write: listWrite,
+          before: layoutBody(before),
+          after: layoutBody(next),
+          current: (read) => layoutBody(studioLayout(read)),
+          // The answer of the write is the stored order, so a failed re-read
+          // leaves no old order for the next Undo.
+          onLayout: (stored) => setShown(studioLayout(stored)),
+          optimistic: { apply: () => setShown(next), rollback: () => setShown(before) },
+        }),
+      );
     },
     onRetry: refresh,
   };
@@ -584,6 +634,11 @@ export default function FieldStudio({ entities }: { entities: readonly StudioEnt
         readError={error}
         busy={busy}
         notice={notice}
+        marks={(["order", "restore", "remove"] as const).map((kind) =>
+          markAt[kind] === entity
+            ? { order: orderSave, restore: restoreSave, remove: removeSave }[kind]
+            : IDLE_ACTION,
+        )}
         handlers={handlers}
       />
       <FieldStudioFieldDialog
@@ -640,7 +695,7 @@ export default function FieldStudio({ entities }: { entities: readonly StudioEnt
           const def = confirm.def;
           setConfirm(null);
           setFieldForm(null);
-          void run(() => retireField(entity, def.key));
+          remove(() => retireField(entity, def.key));
         }}
       />
       <ConfirmDialog
@@ -655,7 +710,7 @@ export default function FieldStudio({ entities }: { entities: readonly StudioEnt
           if (confirm?.kind !== "delete-section") return;
           const section = confirm.section;
           setConfirm(null);
-          void run(() => deleteSection(entity, section.id));
+          remove(() => deleteSection(entity, section.id));
         }}
       />
     </>

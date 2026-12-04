@@ -137,7 +137,7 @@ Verified on 2026-11-11 at `83e9e8b23`.
 | Piece | Where | State |
 |---|---|---|
 | `/agents` page | `workbench/control_plane/src/app/agents/page.tsx` | `nav.ts` entry "Agent Registry", `feature: "agents"`, `launch: "preview"`, comment "operator concern". The page holds no reference to `AGENT_REGISTRY_ORGS`. A customer admin sees the register wizard. The server then refuses with 403. |
-| Registry reads | `GET /agent` in `apps/services/gateway/gateway/routes/agent.py` | Code registry plus `dynamic_agents`. |
+| Registry reads | `GET /agent` in `apps/services/gateway/gateway/routes/agent.py` | Code registry plus the `dynamic_agents` rows of the bound tenant (task 2956, 2026-12-04). With no tenant, the loader reads the deployment `agents.json`. Only the one org of `AGENT_REGISTRY_ORGS` imports that file. Fence: `tests/unit/test_observability_two_org_r8.py`. |
 | Registry writes | `POST /agent`, `DELETE /agent/{name}`, `PATCH /agent/{name}`, `POST /agent/{name}/pull` | Each needs `agents:manage` and `_require_registry_operator`. The org must be in `AGENT_REGISTRY_ORGS`. Empty means none. Fences: `tests/unit/test_agent_registry_operator_only.py`, `tests/unit/test_mutation_queue_operator_only.py`. |
 | `/inbox` | `workbench/control_plane/src/app/inbox/page.tsx` | A client redirect to `/agents`. The comment is stale. |
 | Observability gateway | `apps/services/gateway/gateway/routes/observability.py` | Tenant-scoped. Each reader takes `viewer.organization_id` from the session. Readers: `/activity/recent`, `/active`, `/roster`, `/cost`, `/runs`, `/activity/stream`. `/avatars` is the alias read. `/runs` reads the durable `agent_run` table, lean rows. |

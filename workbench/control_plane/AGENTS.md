@@ -343,6 +343,9 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    non-JSON route. *(The previous version of that fence asserted
    `toContain("await res.text()")` and claimed `res.text()` "keeps the bytes" — it
    pinned the defect in place. A fence that holds a bug still is worse than none.)*
+   The studio proxy is not on that list. Its one non-JSON answer is the file of a record
+   (STU-D13d), not a CSV. `app/api/studio/[[...path]]/route.test.ts` is its fence.
+
    The same rule again, off the visual axis: **`src/lib/emailOtp.ts` is the one
    outbound-email seam** — `resendSender` (the transport, and the only place in
    this app that builds a Resend bearer) and `emailOtpFrom` (the one verified

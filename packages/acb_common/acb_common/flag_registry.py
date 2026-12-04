@@ -46,6 +46,19 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Who may answer an addressed question (WS-MCP SW-121, D249) ───────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. It acts only where `agent_questions_orgs` also names the
+    # org. On, only the addressee answers a question whose `content.for` names
+    # a person (403 `answer_addressee_only`), and `record_outside_decision`
+    # refuses such a question with 409 `addressed_question`. Off, each rule
+    # stays as it was. The one reader is
+    # `gateway.routes.projects.filters.answer_addressee_only`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Spec: agent_coordination.md §5.13.8. Fence: tests/unit/test_answer_addressee_r8.py.
+    agent_answer_addressee_orgs: str = ""
+
     # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1801,6 +1814,17 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: ai_studio.md section 14 TOF-1a, TOF-1b.
     studio_chat_tools_orgs: str = ""
 
+    # STU-CE-4a (task 5044): STUDIO_CODE_APPROVAL_ORGS lists the org ids where
+    # the owner may ask, and another holder of studio:publish may approve, a
+    # version whose files are all module files (`modules/<name>/<file>`). The
+    # approve must carry the `files_sha256` of the review read. `*` opens
+    # every org. Empty opens none, and such a version keeps the 409
+    # SCREEN_REVIEW_WAITS. No module runs after the approval either. Reader:
+    # `gateway.routes.studio.flags.code_approval_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4a.
+    studio_code_approval_orgs: str = ""
+
     # STU-I1a: STUDIO_CONNECTION_GATE_ORGS lists the org ids where the
     # `connections` of a Studio manifest bind. A missing connection then makes
     # the install `needs_setup`, and the action door refuses each action with
@@ -1923,6 +1947,16 @@ class FlagRegistry(BaseSettings):
     # applies a change (docs/flag_reload.md). A flip is OWNER-ONLY, because it
     # spends credits. Spec: ai_studio_rows/F4.md.
     studio_skill_tests_orgs: str = ""
+
+    # STU-E9c-1: STUDIO_TIMER_BELL_ORGS lists the org ids where the shell bell
+    # names a Studio record whose timer ends soon, to the member that the
+    # person field of the timer names. `*` opens every org. Empty opens none:
+    # the needs source `studio_timers` reads `absent` and sends no SQL.
+    # Reader: `gateway.routes.studio.flags.timer_bell_allowed`, and it also
+    # needs STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # A flip in production is the gate `enforcement-flip`, after the owner
+    # preview. Spec: ai_studio_rows/E9c.md.
+    studio_timer_bell_orgs: str = ""
 
     # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
     #

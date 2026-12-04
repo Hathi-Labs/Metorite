@@ -197,3 +197,38 @@ def test_an_unbound_pack_never_answers_or_replaces_a_bound_read(monkeypatch) -> 
     assert asyncio.run(cc.get(mid, db=session)).brief == "bound"
     assert built == [False, True]
     assert cc._CACHE[("", mid)][1] is True
+
+
+# ── the route answer (task 5061) ─────────────────────────────────────────────
+
+def _route_answer(monkeypatch, pack: cc.ContextPack) -> dict:
+    """Run ``get_context`` with a fake session and a fake pack."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _session():
+        yield object()
+
+    async def _owned(*_a, **_kw):
+        return object()
+
+    async def _get(meeting_id, *, deep=False, db=None):
+        return pack
+
+    monkeypatch.setattr(cc, "_tenant_session", _session)
+    monkeypatch.setattr(cc, "load_owned_meeting", _owned)
+    monkeypatch.setattr(cc, "get", _get)
+    user = type("U", (), {"email": "o@c.test"})()
+    return asyncio.run(cc.get_context("m1", user=user))
+
+
+def test_the_route_answers_failed_for_a_failed_build(monkeypatch) -> None:
+    got = _route_answer(monkeypatch, cc.ContextPack(failed=True))
+    assert got["failed"] is True
+    assert got["is_empty"] is True
+
+
+def test_the_route_answers_not_failed_for_a_real_pack(monkeypatch) -> None:
+    got = _route_answer(monkeypatch, cc.ContextPack(brief="b"))
+    assert got["failed"] is False
+    assert got["is_empty"] is False

@@ -179,7 +179,8 @@ class TestAHitSendsNoSql:
         assert first.status_code == 200, first.text
         body = first.json()
         assert body["sources"] == {"tasks": "ok", "projects": "ok", "email": "absent",
-                                   "reminders": "absent", "studio": "absent", "providers": "absent",
+                                   "reminders": "absent", "studio": "absent",
+                                   "studio_timers": "absent", "providers": "absent",
                                    "approvals": "absent", "calendar": "ok",
                                    "integrations": "absent"}
         assert f"tasks:{seeded['task']}" in [c["signal_id"] for c in body["cards"]]

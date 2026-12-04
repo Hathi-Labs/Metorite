@@ -435,7 +435,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -454,7 +454,7 @@ from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
 from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_organization_id
-from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
+from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import catalog as studio_catalog
@@ -493,6 +493,9 @@ MAX_DELETE_BODY_BYTES = 4 * 1024
 DELETE_BUDGET_SECONDS = 8.0
 #: The most bytes of the body of an install (4 KiB). It holds the scope only.
 MAX_INSTALL_BODY_BYTES = 4 * 1024
+#: The most bytes of the body of an approve (1 KiB, CE-4a). It holds
+#: ``files_sha256`` only.
+MAX_APPROVE_BODY_BYTES = 1024
 #: The right of an org or a group install: the share verb (D180.3,
 #: ``package_host.md`` §6.1). The install, the uninstall, and the list,
 #: the approve and the reject of J2b-1 read it, and no other handler of
@@ -569,6 +572,9 @@ NOT_LIVE = ("This app has no published version, so nothing can be installed. Pub
 CONSENT_CHANGED = "consent_changed"
 CONSENT_MOVED = ("This install asks for more than you agreed to, so nothing was installed. "
                  "Read the consent of the install, then send its consent_hash.")
+#: CE-4a: the 422 of a ``files_sha256`` that is not 64 hexadecimal digits.
+BAD_FILES_SHA = ("files_sha256 is the hash of the files that you read: 64 hexadecimal "
+                 "digits. Send it, or leave it out.")
 BAD_CONSENT_HASH = ("consent_hash is the hash of the consent that you read: 64 hexadecimal "
                     "digits. Send it, or leave it out.")
 #: B6a: the one refusal of each member that cannot be the member of a run
@@ -766,12 +772,14 @@ async def _require_owned(member: str, pid: str) -> None:
             raise _not_found()
 
 
-async def _catalog() -> dict[str, str]:
-    """The catalog as ``{id: class}``, for the publish check. It opens its own
-    session, so the caller runs it BEFORE the store session. A failure is 503.
-    The loader is ``gateway/studio/catalog.py`` (SBX-5b3, §12.6 decision 18)."""
+async def _catalog(user: UserContext) -> Mapping[str, str]:
+    """The catalog of the member *user* as ``{id: class}``, for the publish
+    check. It opens its own session, so the caller runs it BEFORE the store
+    session. A failure is 503. The loader is ``gateway/studio/catalog.py``
+    (SBX-5b3, §12.6 decision 18). STU-I11a-f1: the MCP rows hold only the
+    servers that the member may use (``actions.MemberClasses``)."""
     try:
-        return await studio_catalog.load_catalog()
+        return await studio_catalog.load_catalog(may_use=actions.member_check(user))
     except studio_catalog.CatalogUnavailable:
         raise HTTPException(status_code=503, detail={
             "code": CATALOG_UNAVAILABLE, "message": CATALOG_DOWN}) from None
@@ -1008,7 +1016,7 @@ async def create_from_template(
     if manifest is None:
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
     # The catalog first: a catalog that is down answers 503 and writes nothing.
-    known = await _catalog()
+    known = await _catalog(user)
     created = await _create_checked(user, manifest, resume=True)
     pid = created["package"]["id"]
     published = await _publish_draft(user, pid, "", None, ORIGIN_IDE, known=known,
@@ -1188,7 +1196,7 @@ async def save_draft_files(
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
-                         origin: str, *, known: dict[str, str] | None = None,
+                         origin: str, *, known: Mapping[str, str] | None = None,
                          first_of: str | None = None,
                          template_manifest: dict[str, Any] | None = None,
                          files_expected: str | None = None) -> dict[str, Any]:
@@ -1214,7 +1222,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     the read. A stale value is 409 ``draft_changed``, and a gate refusal is
     403 ``code_off`` or ``code_paused``. Each refusal writes nothing."""
     if known is None:
-        known = await _catalog()
+        known = await _catalog(user)
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
@@ -1557,6 +1565,18 @@ def _approved(raw: object) -> int | None:
     raise _unprocessable(BAD_VERSION, [{"path": "$.version", "message": BAD_VERSION}])
 
 
+def _files_sha_sent(raw: object) -> str | None:
+    """The ``files_sha256`` that the approver read, or None when the body
+    names none (CE-4a). Any other value than 64 hex digits is 422. It says
+    nothing about the package."""
+    if raw is None:
+        return None
+    if isinstance(raw, str) and _HASH.fullmatch(raw.strip().lower()):
+        return raw.strip().lower()
+    raise _unprocessable(BAD_FILES_SHA, [{"path": "$.files_sha256",
+                                          "message": BAD_FILES_SHA}])
+
+
 def _consent_sent(raw: object) -> str | None:
     """The ``consent_hash`` that the caller agreed to, or None when the body
     names none (J6b-1). Any other value than 64 hex digits is 422. It says
@@ -1627,7 +1647,9 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     if version.review_status == "approved":
         return None
     with _review_errors():
-        asked = await store.request_org_approval(db, user.email, pid, version.version)
+        asked = await store.request_org_approval(
+            db, user.email, pid, version.version,
+            code_approval=flags.code_approval_allowed(user.organization_id))
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
@@ -1642,9 +1664,9 @@ def _approval_gate(pid: str, target: store.InstallTarget) -> None:
     call it after their row lock and before any write, so the refusal writes
     no install, no grant and no audit row. A declarative package passes.
 
-    A live version of the TS files of a screen gets the text
-    ``store.SCREEN_REVIEW_WAITS``: no approver can approve it before L1b, so
-    "ask for the approval" would name a step that cannot succeed. The code
+    A live version with code files gets the text ``store.SCREEN_REVIEW_WAITS``.
+    It names the approval, and it says that a screen cannot be approved
+    before L1b. CE-4a opens only a version of modules, behind its flag. The code
     stays :data:`APPROVAL_REQUIRED` (G8.md decision 1, fail closed)."""
     if not target.approval_required:
         return
@@ -2350,9 +2372,10 @@ async def request_approval(
     ask of a ``pending`` version writes nothing and answers the same 202. An
     ``approved`` or a ``rejected`` version is 409 ``review_conflict``. G8b
     decision 5: a version that holds TS files is 409 ``review_conflict`` with
-    ``store.SCREEN_REVIEW_WAITS``, and nothing is written. Another member,
-    another org and a version that does not exist get 404. The handler takes
-    no body."""
+    ``store.SCREEN_REVIEW_WAITS``, and nothing is written. CE-4a: with
+    ``STUDIO_CODE_APPROVAL_ORGS`` on, a version whose files are all module
+    files is asked. Another member, another org and a version that does not
+    exist get 404. The handler takes no body."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -2361,7 +2384,9 @@ async def request_approval(
     v = _path_version(version)
     async with _tenant_session() as db:
         with _store_errors(), _review_errors():
-            found = await store.request_org_approval(db, user.email, pid, v)
+            found = await store.request_org_approval(
+                db, user.email, pid, v,
+                code_approval=flags.code_approval_allowed(user.organization_id))
         if found is None:
             raise _not_found()
     _log.info("studio.packages.approval_asked", package_id=pid, version=v)
@@ -2444,15 +2469,24 @@ async def read_approval(
 
 
 async def _decide(user: UserContext, package_id: str, version: str, move: str,
-                  can: bool) -> dict[str, Any]:
+                  can: bool, sent: str | None = None) -> dict[str, Any]:
     """One approve or reject of J2b-1. *can* is the check of the share verb
-    that the handler made. The store refuses each other value first."""
+    that the handler made. The store refuses each other value first.
+
+    CE-4a: an approve also passes the flag ``STUDIO_CODE_APPROVAL_ORGS`` of
+    the bound org and *sent*, the ``files_sha256`` of the body. The store
+    compares the hash under its row lock."""
     pid = _package_id(package_id)
     v = _path_version(version)
-    decide = store.approve_version if move == "approve" else store.reject_version
     async with _tenant_session() as db:
         with _store_errors(), _review_errors():
-            found = await decide(db, user.email, pid, v, can_publish=can)
+            if move == "approve":
+                found = await store.approve_version(
+                    db, user.email, pid, v, can_publish=can,
+                    code_approval=flags.code_approval_allowed(user.organization_id),
+                    files_sha256=sent)
+            else:
+                found = await store.reject_version(db, user.email, pid, v, can_publish=can)
         if found is None:
             raise _not_found()
     _log.info("studio.packages.reviewed", package_id=pid, version=v, move=move)
@@ -2463,18 +2497,27 @@ async def _decide(user: UserContext, package_id: str, version: str, move: str,
 async def approve_approval(
     package_id: str,
     version: str,
+    request: Request,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """A holder of ``studio:publish`` approves one ``pending`` version for the
     org (J2b-1). The publisher and the owner get 403 (PKG-Q10). A version
     that nobody asked for, another org and an id that names nothing get 404.
-    A version that is not ``pending`` is 409 ``review_conflict``."""
+    A version that is not ``pending`` is 409 ``review_conflict``.
+
+    CE-4a: the body may be empty, or ``{"files_sha256": "<hex>"}`` from
+    ``GET /approvals/{id}/versions/{n}``. A version of modules needs it when
+    ``STUDIO_CODE_APPROVAL_ORGS`` is on. A missing or wrong hash is 409
+    ``review_conflict``, and nothing is written. The handler reads the body
+    after the switches, before any session (``_raw_body``)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
         raise _not_found()
+    body = _parse_json(await _raw_body(request, MAX_APPROVE_BODY_BYTES), empty_ok=True)
+    sent = _files_sha_sent(body.get("files_sha256"))
     return await _decide(user, package_id, version, "approve",
-                         user.has_permission(SHARE_RIGHT))
+                         user.has_permission(SHARE_RIGHT), sent)
 
 
 @router.post("/packages/{package_id}/versions/{version}/approval/reject")

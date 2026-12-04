@@ -623,5 +623,6 @@ def test_the_parity_rows_name_the_tools_and_the_ceiling_went_down() -> None:
     assert not {k for k in cp.DEBT if k.startswith(("GET /api/agent-guidance",
                                                      "POST /api/agent-guidance"))}
     # Task 4662 paid two rows (10 to 8), and this slice paid two more (8 to 6).
-    assert cp.DEBT_CEILING["settings"] == 6
+    # PAR-13b (task 4948) exempted the agent-access switch as `member-only` (6 to 5).
+    assert cp.DEBT_CEILING["settings"] == 5
     assert "packages/acb_skills/acb_skills/guidance_tools.py" in cp.TOOL_SOURCES

@@ -138,6 +138,7 @@ ACTIVITY_DROPPED: dict[str, str] = {
     "signal_metadata": "Projected as options and allow_multiple.",
     "pm_activity_id": "The timeline row of a comment. get_task_timeline reads it.",
     "idempotency_key": "The writer's own key. A reader has no use for it.",
+    "steers": "SW-121 builds it on the gateway. SW-121d (task 5040) passes it at the edge.",
 }
 
 #: A key of ``content`` -> the edge key that carries it.
@@ -170,6 +171,8 @@ CONTENT_DROPPED: dict[str, str] = {
     "agent_finished": "A marker on a server line after a late finish. The body says it.",
     "review_changes": "The body holds the review request. SW-124 decides the wake kinds.",
     "read_at": "When the agent's read returned the answer. The run's state says it.",
+    "answered_as": "The stamp of SW-121. SW-121d (task 5040) passes it at the edge.",
+    "rule_bound": "The stamp of SW-121. steers reads it, and SW-121d passes steers.",
 }
 
 

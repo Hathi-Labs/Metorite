@@ -631,6 +631,32 @@ async def test_a_healthy_start_runs_with_the_strict_sensitivity(
     assert _warnings(rig) == []
 
 
+async def test_the_context_route_says_when_the_read_failed(
+        rig, monkeypatch) -> None:
+    """Task 5061. A failed build answers ``failed: true`` on the owner route.
+    The next read answers the real pack with ``failed: false``."""
+    fail = {"on": True}
+    real_read = rig.ctx._read_local_context
+
+    async def _read(db: Any, meeting_id: str):
+        if fail["on"]:
+            await _time_out(db)
+        return await real_read(db, meeting_id)
+
+    monkeypatch.setattr(rig.ctx, "_read_local_context", _read)
+    user = SimpleNamespace(email=rig.owner_a)
+    mid = rig.a["meeting"]
+    async with _app_role(rig, rig.org_a):
+        bad = await rig.ctx.get_context(mid, user=user)
+        fail["on"] = False
+        good = await rig.ctx.get_context(mid, user=user)
+    assert bad["failed"] is True
+    assert bad["is_empty"] is True
+    assert good["failed"] is False
+    assert good["brief"] == "Brief alpha"
+    assert good["is_empty"] is False
+
+
 # ── notes-copilot-tenant-released ────────────────────────────────────────────
 
 
