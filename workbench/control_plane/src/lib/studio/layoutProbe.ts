@@ -55,7 +55,8 @@ const POLL_MS = 250;
 const STABLE_POLLS = 3;
 const TIMEOUT_MS = 20_000;
 
-/** The real opener: a hidden frame of the same page at `width`. It waits until the text holds still. */
+/** The real opener: a hidden frame of the same page at `width`.
+ * The root is the page body of the app (`data-page-scroller`), so the sidebar and the app bar of the shell stay out of the report. It waits until the text holds still. */
 export function openFrame(width: number, href: string = window.location.href): Promise<OpenPage> {
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
@@ -70,7 +71,7 @@ export function openFrame(width: number, href: string = window.location.href): P
     let stable = 0;
     const tick = () => {
       const doc = frame.contentDocument;
-      const root = doc?.querySelector("main") ?? doc?.body ?? null;
+      const root = doc?.querySelector("[data-page-scroller]") ?? doc?.querySelector("main") ?? doc?.body ?? null;
       const text = root?.textContent?.trim() ?? "";
       const busy = !!doc?.querySelector("[aria-busy='true']");
       stable = text !== "" && !busy && text === last ? stable + 1 : 0;
