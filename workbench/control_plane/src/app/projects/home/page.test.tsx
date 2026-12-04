@@ -46,7 +46,7 @@ const SUMMARY: NodeSummary = {
   overdue: 37,
   by_category: { todo: 150, done: 61 },
   projects: 3,
-  children: [{ id: "s1", name: "Engineering", tasks: 90, overdue: 13, by_category: { todo: 50, done: 40 } }],
+  children: [{ id: "s1", name: "Engineering", kind: "project", archived: false, tasks: 90, overdue: 13, by_category: { todo: 50, done: 40 } }],
   project_rows: [
     { id: "a", name: "Website", space_id: "s1", parent_id: "s1", status: "active", lead: null, tasks: 40, overdue: 6, due_next_7d: 9, by_category: { todo: 40 } },
     { id: "b", name: "Hiring", space_id: "s1", parent_id: "s1", status: "active", lead: null, tasks: 20, overdue: 0, due_next_7d: 2, by_category: { todo: 20 }, latest_update: { health: "at_risk", posted_at: "2026-12-03T10:00:00Z" } },
@@ -68,7 +68,7 @@ function frame(over: Partial<AppHomeFrameProps> = {}): AppHomeFrameProps {
       empty: { message: "No spaces yet." },
     },
     list: { title: "Need attention", read: ready(attentionRows(SUMMARY)), limit: ATTENTION_LIMIT, all: "/projects/home?attention=all", empty: { message: "No project needs attention." } },
-    needs: { read: ready(needsRows([], [])), all: "/projects?app=my-tasks" },
+    needs: { read: ready(needsRows({ items: [] })), all: "/projects?app=my-tasks" },
     recent: { read: ready(recentRows(SUMMARY, Date.parse("2026-12-03T10:00:00Z"))), all: "/projects?app=reports", empty: { message: "Nothing changed lately." } },
     ...over,
   };
@@ -92,8 +92,8 @@ describe("/projects/home: the gate (§4.6.6)", () => {
     expect(PAGE).toContain('const on = gate === "on";');
     // Every read of the page takes a null key until the gate opens.
     const reads = PAGE.match(/useCachedResource(<[^>]*>)?\(/g) ?? [];
-    expect(reads.length).toBe(3);
-    expect(PAGE.match(/useCachedResource(<[^>]*>)?\(on \?/g)?.length).toBe(3);
+    expect(reads.length).toBe(2);
+    expect(PAGE.match(/useCachedResource(<[^>]*>)?\(on \?/g)?.length).toBe(2);
     expect(PAGE).toMatch(/if \(gate === "off"\) router\.replace\(PANE\)/);
     expect(PAGE).toContain("const appHome = useAppHomeOn();");
   });

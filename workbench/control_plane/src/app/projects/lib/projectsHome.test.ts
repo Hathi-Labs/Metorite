@@ -14,7 +14,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import type { NodeSummary, NotificationRow, PortfolioProjectRow } from "./api";
+import type { NeedsItem } from "@/lib/shell/needs";
+
+import type { NodeSummary, PortfolioProjectRow } from "./api";
 import { completionPercent } from "./progressWheel";
 import {
   ATTENTION_HREF,
@@ -27,8 +29,8 @@ import {
   homeNumbers,
   homeSentence,
   needAttention,
+  needsHasMore,
   needsRows,
-  needsTasksQuery,
   recentRows,
   spaceTiles,
 } from "./projectsHome";
@@ -56,8 +58,8 @@ function summary(rows: PortfolioProjectRow[] | undefined, over: Partial<NodeSumm
     by_category: { todo: 100, done: 37 },
     projects: rows?.length ?? 0,
     children: [
-      { id: "s1", name: "Engineering", tasks: 80, overdue: 11, by_category: { todo: 40, done: 30, cancelled: 10 } },
-      { id: "s2", name: "Sales", tasks: 0, overdue: 0, by_category: {} },
+      { id: "s1", name: "Engineering", kind: "project", archived: false, tasks: 80, overdue: 11, by_category: { todo: 40, done: 30, cancelled: 10 } },
+      { id: "s2", name: "Sales", kind: "project", archived: false, tasks: 0, overdue: 0, by_category: {} },
     ],
     project_rows: rows,
     ...over,
@@ -158,36 +160,35 @@ describe("Recent and Needs me (§4.6.7)", () => {
     expect(rows[3].meta).toBeUndefined();
   });
 
-  it("Needs me: my overdue and due-today tasks, then my unread notifications, newest first", () => {
-    const now = new Date(2026, 11, 4, 12, 0, 0).getTime();
-    const notes: NotificationRow[] = [
-      { id: "n1", kind: "comment", task_id: "t9", actor: "ben@kite.test", created_at: "2026-12-04T08:00:00Z", task_title: "Plan" },
-      { id: "n2", kind: "mention", task_id: "t8", actor: "ana@kite.test", created_at: "2026-12-04T10:00:00Z", task_title: "Launch" },
-      { id: "n3", kind: "assigned", task_id: "t7", actor: "ana@kite.test", created_at: "2026-12-04T11:00:00Z", read_at: "2026-12-04T11:30:00Z" },
-    ];
-    const rows = needsRows(
-      [
-        { id: "t1", title: "Send the quote", due_at: new Date(2026, 11, 2).toISOString() },
-        { id: "t2", title: "Review the plan", due_at: new Date(2026, 11, 4, 17).toISOString() },
+  it("Needs me: my overdue and due-today tasks, then my notifications, from the shell's needs feed", () => {
+    const item = (id: string, app: NeedsItem["app"], kind: NeedsItem["kind"], title: string): NeedsItem => ({
+      id, app, kind, title, detail: null, href: `/projects?task=${id}`, at: "2026-12-04T10:00:00Z", act: null, act_ref: null,
+    });
+    const feed = {
+      items: [
+        item("t1", "tasks", "overdue", "Send the quote"),
+        item("a1", "approvals", "approval", "Approve the spend"),
+        item("t2", "tasks", "due_today", "Review the plan"),
+        item("n1", "projects", "notification", "ana mentioned you on Launch"),
+        item("e1", "email", "needs_reply", "Reply to Ben"),
       ],
-      notes,
-      now,
-    );
-    expect(rows.map((r) => [r.title, r.meta?.startsWith("Overdue") || r.meta?.startsWith("Due") ? r.meta : "time"])).toEqual([
+    };
+    const rows = needsRows(feed, Date.parse("2026-12-04T12:00:00Z"));
+    expect(rows.map((r) => [r.title, r.meta])).toEqual([
       ["Send the quote", "Overdue"],
       ["Review the plan", "Due today"],
-      ["ana mentioned you on Launch", "time"],
-      ["ben commented on Plan", "time"],
+      ["ana mentioned you on Launch", "2h ago"],
     ]);
     expect(rows[0].href).toBe("/projects?task=t1");
     expect(MY_TASKS_HREF).toBe("/projects?app=my-tasks");
   });
 
-  it("the tasks read asks for my open work due before the end of my day", () => {
-    const q = needsTasksQuery(new Date(2026, 11, 4, 12).getTime());
-    expect(q.scope).toBe("mine");
-    expect(q.due_before).toBe(new Date(2026, 11, 5).toISOString());
-    expect(String(q.status_category).split(",")).not.toContain("done");
+  it("Needs me links to My tasks when the feed holds more of mine than it shows", () => {
+    expect(needsHasMore({ totals: { tasks: 2, projects: 1 }, capped: [] }, 3)).toBe(false);
+    expect(needsHasMore({ totals: { tasks: 6, projects: 1 }, capped: [] }, 5)).toBe(true);
+    expect(needsHasMore({ totals: {}, capped: ["tasks"] }, 5)).toBe(true);
+    // Another app's rows never make Needs me say there is more.
+    expect(needsHasMore({ totals: { email: 40 }, capped: ["email"] }, 0)).toBe(false);
   });
 });
 

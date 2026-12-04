@@ -1001,7 +1001,9 @@ Each member chooses, for each app with a Home, "Home" or "Where I left off". The
 
 **Built (AH-3, task 5130, dark).** `app/projects/home/page.tsx` draws the page, and `app/projects/lib/projectsHome.ts` holds each rule. Each figure is a field of `GET /projects/summary`, or a count or a sum of its `project_rows`. Those rows are the whole set that the member may open, so a count of them is exact.
 
-Need attention sits under Places, in the frame's optional list region. Its tile opens it at `#app-home-list`, and "See all" shows every row in place. Needs me takes two reads: my open tasks due by the end of today, and my unread notifications. With `APP_HOME_ORGS` off, the page reads nothing and sends the member to `/projects`. Fences: `projectsHome.test.ts` and `home/page.test.tsx`.
+Need attention sits under Places, in the frame's optional list region. Its tile opens it at `#app-home-list`, and "See all" shows every row in place.
+
+Needs me reads the shell's needs feed (`lib/shell/needs.ts`), the one read that My Day and the bell share. It keeps the overdue, due-today and notification rows. Home reads no notification list of its own (`seams.test.ts`). With `APP_HOME_ORGS` off, the page reads nothing and sends the member to `/projects`. Fences: `projectsHome.test.ts` and `home/page.test.tsx`.
 
 **Health, measured 2026-12-04.** `PROJECTS_UPDATES_ORGS=*` is on in production, but `pm_project_updates` holds one row. So Rung 1 shows the update health where an update exists, and the facts above everywhere else. The health rule of LP-1 (task 988, the open part of its row) computes health later. Home then shows that value, and computes none of its own.
 

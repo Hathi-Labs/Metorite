@@ -30,10 +30,11 @@ import { HOME_LIST_ANCHOR, type HomeNumber, type HomeRow } from "@/components/ap
 import { relativeTime } from "@/lib/taskCard";
 import { projectHealth } from "@/lib/statusAccent";
 
-import type { NodeSummary, NotificationRow, PortfolioProjectRow, SummaryChild, TaskRow } from "./api";
+import type { NeedsApp, NeedsFeed, NeedsKind } from "@/lib/shell/needs";
+
+import type { NodeSummary, PortfolioProjectRow, SummaryChild } from "./api";
 import { personLabel } from "./grouping";
 import { myTasksHref } from "./myTasks";
-import { describe as describeNotification, linkTo as notificationHref } from "./notifications";
 import { completionPercent } from "./progressWheel";
 
 // ── Where each part goes ────────────────────────────────────────────────────
@@ -287,62 +288,41 @@ export function recentRows(summary: NodeSummary, nowMs: number = Date.now()): Ho
   return [...updates, ...done];
 }
 
-/** The start of the member's day on this device, for "Overdue" or "Due today". */
-export function startOfDay(nowMs: number): number {
-  const d = new Date(nowMs);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-}
+/** The kinds of the needs feed that Needs me shows, in the feed's order. */
+const NEEDS_KINDS: ReadonlySet<NeedsKind> = new Set<NeedsKind>(["overdue", "due_today", "notification"]);
 
-/** The end of the member's day on this device: the bound of the tasks read. */
-export function endOfDayIso(nowMs: number): string {
-  const d = new Date(startOfDay(nowMs));
-  d.setDate(d.getDate() + 1);
-  return d.toISOString();
-}
-
-/** The query of Needs me: my open tasks due before the end of today, oldest due first. */
-export function needsTasksQuery(nowMs: number): Record<string, string | number> {
-  return {
-    scope: "mine",
-    due_before: endOfDayIso(nowMs),
-    status_category: "backlog,todo,in_progress",
-    sort: "due_at",
-    direction: "asc",
-    page_size: 6,
-  };
-}
+/** The sources of those kinds: my due tasks, and my Projects notifications. */
+const NEEDS_FROM: ReadonlySet<NeedsApp> = new Set<NeedsApp>(["tasks", "projects"]);
 
 /**
  * Needs me (§4.6.7): my overdue tasks and my tasks due today, then my newest
- * unread notifications. Each row opens its task.
+ * unread notifications. The rows come from the shell's needs feed
+ * (`lib/shell/needs.ts`), the one read that My Day and the bell share, in the
+ * feed's own order. Home reads no notification list of its own
+ * (`seams.test.ts`: only the bell reads it).
  */
-export function needsRows(
-  tasks: readonly Pick<TaskRow, "id" | "title" | "due_at">[],
-  notifications: readonly NotificationRow[],
-  nowMs: number = Date.now(),
-): HomeRow[] {
-  const today = startOfDay(nowMs);
-  const taskRows = tasks.map((t): HomeRow => {
-    const due = t.due_at ? new Date(t.due_at).getTime() : Number.NaN;
-    const overdue = Number.isFinite(due) && due < today;
-    return {
-      key: `task-${t.id}`,
-      title: t.title,
-      meta: overdue ? "Overdue" : "Due today",
-      icon: overdue ? "AlertCircle" : "Clock",
-      href: taskHref(t.id),
-    };
-  });
-  const notes = [...notifications]
-    .filter((n) => !n.read_at)
-    .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""))
-    .map((n): HomeRow => ({
-      key: `note-${n.id}`,
-      title: describeNotification(n),
-      meta: relativeTime(n.created_at, nowMs) || undefined,
-      icon: n.kind === "mention" ? "AtSign" : "Bell",
-      href: notificationHref(n),
-    }));
-  return [...taskRows, ...notes];
+export function needsRows(feed: Pick<NeedsFeed, "items">, nowMs: number = Date.now()): HomeRow[] {
+  return feed.items
+    .filter((i) => NEEDS_FROM.has(i.app) && NEEDS_KINDS.has(i.kind))
+    .map((i): HomeRow => {
+      const meta = i.kind === "overdue" ? "Overdue" : i.kind === "due_today" ? "Due today" : relativeTime(i.at, nowMs);
+      return {
+        key: i.id,
+        title: i.title,
+        sub: i.detail || undefined,
+        meta: meta || undefined,
+        icon: i.kind === "overdue" ? "AlertCircle" : i.kind === "due_today" ? "Clock" : "Bell",
+        href: i.href,
+      };
+    });
+}
+
+/**
+ * True when the feed holds more of my tasks or notifications than Needs me
+ * shows, so the region links to My tasks. It draws no count.
+ */
+export function needsHasMore(feed: Pick<NeedsFeed, "totals" | "capped">, shown: number): boolean {
+  const from = ["tasks", "projects"] as const;
+  if (from.some((s) => feed.capped.includes(s))) return true;
+  return from.reduce((n, s) => n + (feed.totals[s] ?? 0), 0) > shown;
 }
