@@ -200,10 +200,35 @@ def test_firewall_reuses_the_ws43g1_host_rule() -> None:
     assert "-j DROP" not in _read(BOX / "egress_firewall.sh").split("readonly HOST_PORTS")[0].split("host_firewall.sh")[-1]
 
 
-def test_firewall_unit_reapplies_after_docker() -> None:
-    unit = _read(UNITS / "metorite-sandbox-firewall.service")
-    assert "After=docker.service" in unit and "PartOf=docker.service" in unit
-    assert "egress_firewall.sh --apply" in unit
+def test_firewall_drop_in_fails_closed() -> None:
+    dropin = _read(UNITS / "docker-firewall.conf")
+    assert "ExecStartPre=/bin/bash /opt/metorite-sandbox-box/firewall/egress_firewall.sh --apply" in dropin
+    assert "ExecStartPost=/bin/bash /opt/metorite-sandbox-box/firewall/egress_firewall.sh --apply" in dropin
+    assert "ExecStartPre=-" not in dropin, "a '-' prefix would ignore a failed apply"
+    assert not (UNITS / "metorite-sandbox-firewall.service").exists()
+
+
+def test_firewall_runs_from_a_dir_that_only_the_gated_apply_writes() -> None:
+    text = _read(BOX / "egress_firewall.sh")
+    apply = text.split("apply() {", 1)[1].split("\n}\n", 1)[0]
+    assert apply.index("need_gate WS43-G1") < apply.index('install -m 0755 "$here/egress_firewall.sh"')
+    assert '$SANDBOX_BOX_LIB/firewall' in apply
+    assert "/opt/metorite-sandbox-box/firewall" not in _read(BOX / "push.sh").split("ssh")[-1]
+
+
+def test_firewall_swaps_the_chain_with_no_open_moment() -> None:
+    body = _read(BOX / "egress_firewall.sh").split("apply_rules() {", 1)[1].split("\n}\n", 1)[0]
+    assert body.index('fill_chain "$TMP_CHAIN"') < body.index('fill_chain "$CHAIN"')
+    assert body.index('-j "$TMP_CHAIN"') < body.index('fill_chain "$CHAIN"')
+
+
+def test_firewall_input_rule_on_ipv6_too() -> None:
+    assert "ip6tables -I INPUT -i docker0 -p tcp -m multiport --dports 22,2375,2376 -m comment --comment metorite-sandbox-box -j DROP" in _rules()
+
+
+def test_firewall_check_reads_the_recorded_door() -> None:
+    text = _read(BOX / "egress_firewall.sh")
+    assert '. "$SANDBOX_BOX_ETC/firewall.env"' in text
 
 
 # ── daemon.json ───────────────────────────────────────────────────────────────
@@ -355,7 +380,27 @@ def test_image_smoke_matches_the_broker() -> None:
 
 def test_push_sends_no_secret() -> None:
     text = _read(BOX / "push.sh")
-    assert ".env" not in text.replace("no .env", "")
-    assert "git -C \"$repo\" archive" in text
+    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    assert ".env" not in code
+    assert 'git -C "$repo" archive "$sha" scripts/sandbox_box' in code
+    assert "cp -r" not in code, "the working tree must never reach the box"
     for v in ("SANDBOX_BOX_GATE_OK", "SANDBOX_DOOR_UPSTREAM", "SANDBOX_DOCKER_CLIENT_CIDR", "SANDBOX_BOX_ADDR"):
         assert v in text
+
+
+def test_push_runs_in_a_new_dir_and_refuses_a_dirty_tree() -> None:
+    text = _read(BOX / "push.sh")
+    assert 'run="/opt/metorite-sandbox-box/runs/' in text
+    assert "rm -rf /opt/metorite-sandbox-box &&" not in text and "mv /opt/metorite-sandbox-box" not in text
+    assert "status --porcelain -- scripts/sandbox_box" in text
+
+
+def test_check_external_ip_needs_a_404() -> None:
+    text = _read(BOX / "check.sh")
+    assert "access-configs/0/external-ip" in text
+    assert '404) echo "PASS' in text
+
+
+def test_tls_apply_replaces_the_old_source() -> None:
+    body = _read(BOX / "docker_tls.sh").split("apply() {", 1)[1]
+    assert body.index("drop_ufw_rules") < body.index("ufw allow from")

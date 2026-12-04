@@ -12,9 +12,15 @@ run() { "$@" || fail=1; }
 
 # The box: no public address, no Docker port other than TLS on 2376,
 # ufw on with deny incoming.
-pub="$(curl -s -m 3 -H 'Metadata-Flavor: Google' \
-  'http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/' || true)"
-if [[ -z "$pub" ]]; then echo "PASS no external IP (no access config)"; else echo "FAIL the box has an access config" >&2; fail=1; fi
+# 404 on the first access config means no external IP. 200 means one, and any
+# other answer (a timeout, 000) proves nothing, so it fails.
+code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 -H 'Metadata-Flavor: Google' \
+  'http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip' || true)"
+case "$code" in
+  404) echo "PASS no external IP (no access config)" ;;
+  200) echo "FAIL the box has an external IP" >&2; fail=1 ;;
+  *) echo "FAIL the metadata server gave '$code', so the external IP is unknown" >&2; fail=1 ;;
+esac
 if ss -ltnH '( sport = :2375 )' | grep -q .; then echo "FAIL dockerd listens on 2375" >&2; fail=1; else echo "PASS nothing on 2375"; fi
 if ufw status verbose | grep -q 'Default: deny (incoming)'; then echo "PASS ufw denies incoming by default"; else echo "FAIL ufw default is not deny incoming" >&2; fail=1; fi
 docker info --format '{{json .Runtimes}}' | grep -q runsc && echo "PASS runsc registered" || { echo "FAIL runsc not registered" >&2; fail=1; }

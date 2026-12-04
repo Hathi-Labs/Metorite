@@ -228,7 +228,9 @@ To check it: `gcloud compute routers nats describe aroh-nat --router=aroh-router
 `scripts/sandbox_box/` holds every change to this box. Each script has the
 modes `--print` (the default), `--check` and `--apply`. Run a step from a dev
 machine with `push.sh`. It sends the scripts and the image context of the
-current commit. It sends no key, no `.env` file and no token.
+current commit to a new run dir on the box. It sends no key, no `.env` file
+and no token. A push never changes the files that the firewall drop-in runs.
+Only the gated firewall step copies them to `/opt/metorite-sandbox-box/firewall`.
 
 ```bash
 bash scripts/sandbox_box/push.sh check                 # read-only, every item
@@ -238,7 +240,7 @@ SANDBOX_BOX_GATE_OK=WS43-G2 bash scripts/sandbox_box/push.sh build_image --apply
 
 | Step | Script | What it does | Gate |
 |---|---|---|---|
-| Egress firewall | `egress_firewall.sh` | It adds the host rule of `host_firewall.sh` (WS-43g1) and the chain `METORITE-SBX` in `DOCKER-USER`. An egress bridge reaches only itself. From `docker0`, the proxy reaches DNS on the metadata server, the door upstream and public addresses. It reaches no private range, and no port 22, 2375 or 2376 of the box. A unit applies the rules again after each Docker start | WS43-G1, WS43-G4 |
+| Egress firewall | `egress_firewall.sh` | It adds the host rule of `host_firewall.sh` (WS-43g1) and the chain `METORITE-SBX` in `DOCKER-USER`. An egress bridge forwards to no other interface. From `docker0`, the proxy reaches DNS on the metadata server, the door upstream and public addresses. It reaches no private range, and no port 22, 2375 or 2376 of the box. A `docker.service` drop-in applies the rules before dockerd starts and again after. If the rules fail, Docker does not start | WS43-G1, WS43-G4 |
 | Image | `build_image.sh` | It builds `Dockerfile.coding-sandbox` as `metorite-sandbox:<commit12>`. A smoke test runs the image under `runsc` with no network. The image id goes to `/etc/metorite-sandbox/image.env` | WS43-G2 |
 | Runtime | `docker_daemon.sh` | It sets `default-runtime` to `runsc`, live-restore, `icc` off and no-new-privileges, and bounds the logs. `metorite-sandbox.slice` caps the sum of all containers at 1.8 CPU, 6 GB and 4096 tasks | WS43-G5 |
 | Prune | `prune.sh` | An hourly timer removes stopped containers and unused networks after one hour. It also removes unused anonymous volumes and dangling images | none |

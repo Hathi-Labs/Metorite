@@ -2,7 +2,7 @@
 # Build the sandbox image ON the sandbox box (task 5057, WS-43b, WS-43y1a).
 #
 # The context is a copy of apps/services/orchestrator (Dockerfile.coding-sandbox
-# and sandbox/), which push.sh sends to $SANDBOX_BOX_LIB/context with the git
+# and sandbox/), which push.sh sends to <run dir>/context with the git
 # commit in context/SOURCE_SHA. The image gets the name and tag
 #   metorite-sandbox:<first 12 of the commit>
 # and the broker runs it by its image id (sandbox_image=sha256:<id>), never by
@@ -22,7 +22,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 . "$here/common.sh"
 
-readonly CONTEXT="${SANDBOX_IMAGE_CONTEXT:-$SANDBOX_BOX_LIB/context}"
+readonly CONTEXT="${SANDBOX_IMAGE_CONTEXT:-$here/context}"
 readonly NAME=metorite-sandbox
 readonly RECORD="$SANDBOX_BOX_ETC/image.env"
 

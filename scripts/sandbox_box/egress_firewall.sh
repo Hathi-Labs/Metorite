@@ -8,7 +8,8 @@
 # 2. INPUT: a packet from the default bridge (docker0, where the broker puts
 #    the proxy mtr-egress-proxy) to the SSH port or the Docker port drops.
 # 3. FORWARD, chain METORITE-SBX, jumped from DOCKER-USER:
-#    - a sandbox egress bridge forwards to nothing but its own bridge,
+#    - a sandbox egress bridge forwards only to an mtr-eg-* bridge. Docker's
+#      own isolation of --internal networks keeps one bridge from another,
 #    - from docker0, only DNS to the metadata resolver, the door upstream
 #      (SANDBOX_DOOR_UPSTREAM=<ip>:<port>, optional), and public addresses
 #      go out. Private ranges, CGNAT and link-local drop. So the proxy can
@@ -24,14 +25,17 @@
 #   egress_firewall.sh --apply    add the rules (root, gates WS43-G1 and WS43-G4)
 #   egress_firewall.sh --remove   remove the rules (root, gate WS43-G1)
 #
-# metorite-sandbox-firewall.service runs --apply after each Docker start,
-# because dockerd rebuilds its own chains at start.
+# --apply installs the drop-in docker.service.d/metorite-firewall.conf. It runs
+# the copy in /opt/metorite-sandbox-box/firewall as ExecStartPre (so Docker
+# does not start when the rules fail) and again as ExecStartPost.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 . "$here/common.sh"
 
 readonly CHAIN=METORITE-SBX
+readonly TMP_CHAIN=METORITE-SBX-NEW
+readonly DROPIN=/etc/systemd/system/docker.service.d/metorite-firewall.conf
 readonly COMMENT=metorite-sandbox-box
 readonly BRIDGE=docker0
 readonly EGRESS_IFACE='mtr-eg-+'
@@ -94,52 +98,82 @@ print_rules() {
   chain_rules | sed "s/^/iptables -A $CHAIN /"
   echo "iptables -I $(jump_rule)"
   echo "iptables -I $(input_rule)"
+  echo "ip6tables -I $(input_rule)"
   bash "$(host_firewall)" --print
+}
+
+fill_chain() {
+  local chain="$1" line
+  iptables -N "$chain" 2>/dev/null || iptables -F "$chain"
+  while IFS= read -r line; do
+    # shellcheck disable=SC2086
+    iptables -A "$chain" $line
+  done < <(chain_rules)
+}
+
+# The rules change with no open moment: a temporary chain with the new rules
+# takes the top of DOCKER-USER first, then METORITE-SBX is refilled, then the
+# temporary chain goes. dockerd never flushes DOCKER-USER, so this also runs
+# before dockerd starts (ExecStartPre of the drop-in), and makes the chain if
+# it is missing.
+apply_rules() {
+  iptables -N DOCKER-USER 2>/dev/null || true
+  fill_chain "$TMP_CHAIN"
+  iptables -I DOCKER-USER -m comment --comment "$COMMENT" -j "$TMP_CHAIN"
+  fill_chain "$CHAIN"
+  # shellcheck disable=SC2046
+  iptables -C $(jump_rule) 2>/dev/null || iptables -I DOCKER-USER 2 $(jump_rule | cut -d' ' -f2-)
+  while iptables -D DOCKER-USER -m comment --comment "$COMMENT" -j "$TMP_CHAIN" 2>/dev/null; do :; done
+  iptables -F "$TMP_CHAIN"
+  iptables -X "$TMP_CHAIN"
+  local tool
+  for tool in iptables ip6tables; do
+    # shellcheck disable=SC2046
+    "$tool" -C $(input_rule) 2>/dev/null || "$tool" -I $(input_rule)
+  done
+  bash "$(host_firewall)" --apply
 }
 
 apply() {
   need_gate WS43-G1
   need_gate WS43-G4
   need_root --apply
-  iptables -S DOCKER-USER >/dev/null 2>&1 || {
-    echo "DOCKER-USER chain missing: start Docker first" >&2; exit 6; }
-  iptables -N "$CHAIN" 2>/dev/null || iptables -F "$CHAIN"
-  local line
-  while IFS= read -r line; do
-    # shellcheck disable=SC2086
-    iptables -A "$CHAIN" $line
-  done < <(chain_rules)
-  # shellcheck disable=SC2046
-  iptables -C $(jump_rule) 2>/dev/null || iptables -I $(jump_rule)
-  # shellcheck disable=SC2046
-  iptables -C $(input_rule) 2>/dev/null || iptables -I $(input_rule)
-  bash "$(host_firewall)" --apply
-  # Outside the unit, install the unit and its env once, so a Docker restart
-  # puts the rules back. systemd sets INVOCATION_ID inside the unit.
-  if [[ -z "${INVOCATION_ID:-}" && -f "$here/units/metorite-sandbox-firewall.service" ]]; then
-    install -d -m 0755 "$SANDBOX_BOX_ETC"
-    printf 'SANDBOX_DOOR_UPSTREAM=%s\n' "${SANDBOX_DOOR_UPSTREAM:-}" >"$SANDBOX_BOX_ETC/firewall.env"
-    install -m 0644 "$here/units/metorite-sandbox-firewall.service" \
-      /etc/systemd/system/metorite-sandbox-firewall.service
-    systemctl daemon-reload
-    systemctl enable metorite-sandbox-firewall.service >/dev/null
-  fi
+  apply_rules
+  # Inside the drop-in (systemd sets INVOCATION_ID) the rules are all.
+  [[ -n "${INVOCATION_ID:-}" ]] && return 0
+  # Outside it: copy this script and its parts to a fixed dir that only this
+  # gated step writes, and make Docker depend on it. A failed apply in
+  # ExecStartPre stops Docker from starting (fail closed).
+  local dir="$SANDBOX_BOX_LIB/firewall"
+  install -d -m 0755 "$dir" "$SANDBOX_BOX_ETC" /etc/systemd/system/docker.service.d
+  install -m 0644 "$here/common.sh" "$dir/common.sh"
+  install -m 0755 "$here/egress_firewall.sh" "$dir/egress_firewall.sh"
+  install -m 0755 "$(host_firewall)" "$dir/host_firewall.sh"
+  printf 'SANDBOX_DOOR_UPSTREAM=%s\n' "${SANDBOX_DOOR_UPSTREAM:-}" >"$SANDBOX_BOX_ETC/firewall.env"
+  install -m 0644 "$here/units/docker-firewall.conf" "$DROPIN"
+  rm -f /etc/systemd/system/metorite-sandbox-firewall.service
+  systemctl daemon-reload
 }
 
 remove() {
   need_gate WS43-G1
   need_root --remove
+  local tool
+  rm -f "$DROPIN"
+  systemctl daemon-reload
   # shellcheck disable=SC2046
   while iptables -C $(jump_rule) 2>/dev/null; do iptables -D $(jump_rule); done
-  # shellcheck disable=SC2046
-  while iptables -C $(input_rule) 2>/dev/null; do iptables -D $(input_rule); done
+  for tool in iptables ip6tables; do
+    # shellcheck disable=SC2046
+    while "$tool" -C $(input_rule) 2>/dev/null; do "$tool" -D $(input_rule); done
+  done
   iptables -F "$CHAIN" 2>/dev/null || true
   iptables -X "$CHAIN" 2>/dev/null || true
   bash "$(host_firewall)" --remove
 }
 
 check() {
-  local line want have fail=0
+  local line want have tool fail=0
   want="$(chain_rules | wc -l)"
   have="$(iptables -S "$CHAIN" 2>/dev/null | grep -c "^-A $CHAIN " || true)"
   if [[ "$want" != "$have" ]]; then
@@ -151,13 +185,20 @@ check() {
   done < <(chain_rules)
   # shellcheck disable=SC2046
   iptables -C $(jump_rule) 2>/dev/null || { echo "FAIL no DOCKER-USER jump" >&2; fail=1; }
-  # shellcheck disable=SC2046
-  iptables -C $(input_rule) 2>/dev/null || { echo "FAIL no docker0 INPUT rule" >&2; fail=1; }
+  for tool in iptables ip6tables; do
+    # shellcheck disable=SC2046
+    "$tool" -C $(input_rule) 2>/dev/null || { echo "FAIL no docker0 $tool INPUT rule" >&2; fail=1; }
+  done
+  [[ -f "$DROPIN" ]] || { echo "FAIL no $DROPIN: Docker can start with no firewall" >&2; fail=1; }
   bash "$(host_firewall)" --check || fail=1
   (( fail == 0 )) && echo "PASS egress firewall"
   return "$fail"
 }
 
+if [[ "${1:-}" == --check && -z "${SANDBOX_DOOR_UPSTREAM:-}" && -f "$SANDBOX_BOX_ETC/firewall.env" ]]; then
+  # shellcheck disable=SC1091
+  . "$SANDBOX_BOX_ETC/firewall.env"
+fi
 door >/dev/null
 case "${1:---print}" in
   --print) print_rules ;;

@@ -62,7 +62,8 @@ PLAN
 }
 
 make_certs() {
-  local addr="$1" tmp
+  local addr="$1" tmp old_umask
+  old_umask="$(umask)"
   umask 077
   install -d -m 0700 "$TLS_DIR" "$CLIENT_DIR"
   tmp="$(mktemp -d)"
@@ -85,6 +86,15 @@ make_certs() {
   rm -rf "$tmp" "$TLS_DIR/ca.srl"
   chmod 0600 "$TLS_DIR"/*.pem "$CLIENT_DIR"/*.pem
   chown -R root:root "$TLS_DIR" "$CLIENT_DIR"
+  umask "$old_umask"
+}
+
+# Delete every ufw rule of this script, so a new source replaces the old one.
+drop_ufw_rules() {
+  local n
+  while n="$(ufw status numbered | grep -F "# $UFW_COMMENT" | head -1 | sed -E 's/^\[ *([0-9]+)\].*/\1/')" && [[ -n "$n" ]]; do
+    ufw --force delete "$n" >/dev/null
+  done
 }
 
 apply() {
@@ -104,6 +114,7 @@ apply() {
   rm -f "$tmp"
   install -d -m 0755 "$(dirname "$DROPIN")"
   install -m 0644 "$here/units/docker-tls.conf" "$DROPIN"
+  drop_ufw_rules
   ufw allow from "$src" to "$addr" port "$PORT" proto tcp comment "$UFW_COMMENT" >/dev/null
   systemctl daemon-reload
   systemctl restart docker

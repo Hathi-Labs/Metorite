@@ -32,12 +32,17 @@ need_root() {
   fi
 }
 
-# The internal IPv4 address of the box (aroh-sandbox-1: 10.40.32.2).
+# The internal IPv4 address of the box (aroh-sandbox-1: 10.40.32.2), on the
+# interface of the default route.
 # SANDBOX_BOX_ADDR overrides it. A public address refuses.
 box_addr() {
   local addr="${SANDBOX_BOX_ADDR:-}"
   if [[ -z "$addr" ]]; then
-    addr="$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1)"
+    # The address of the default-route interface: docker0 and the mtr-eg-*
+    # bridges have global addresses too.
+    local dev
+    dev="$(ip -4 route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}' | head -1)"
+    addr="$(ip -4 -o addr show dev "$dev" scope global | awk '{print $4}' | cut -d/ -f1 | head -1)"
   fi
   if ! is_private_v4 "$addr"; then
     echo "refused: '$addr' is not a private IPv4 address" >&2
