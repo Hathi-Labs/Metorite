@@ -17,6 +17,7 @@ import { productName } from "@/lib/brand";
 import { type StatusAccent, accentForHue } from "@/lib/statusAccent";
 
 import { ageWords } from "./agentBaton";
+import { PAUSED_LIMIT_TEXT, type PausedLimit } from "./agentRuns";
 import type { LensSession } from "./agentLenses";
 import { NO_MACHINE_WORD, type MachineTone, sessionsOfMachine } from "./agentTree";
 
@@ -272,6 +273,24 @@ export function resetClock(iso: string | null, nowMs: number, timeZone?: string)
   const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone }).format(at);
   const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
   return day.format(at) === day.format(nowMs) ? clock : `${day.format(at)} ${clock}`;
+}
+
+/**
+ * FLEET-4 (task 5084). The words of the chip on a task card and on the task
+ * page: what the person must wait for or do. The time is on the viewer's own
+ * clock, by `resetClock`. A subscription limit with no known reset keeps
+ * `PAUSED_LIMIT_TEXT`.
+ */
+export function pausedTaskText(
+  limit: PausedLimit,
+  resetsAt?: string | null,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+): string {
+  if (limit === "credits_out") return "Needs credits";
+  if (limit === "signed_out") return NEEDS_SIGN_IN_TEXT;
+  const resets = resetClock(resetsAt ?? null, nowMs, timeZone);
+  return resets === null ? PAUSED_LIMIT_TEXT : `Resumes at ${resets}`;
 }
 
 /** The words of the badge of one limit. */

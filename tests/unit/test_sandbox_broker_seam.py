@@ -276,6 +276,32 @@ def test_the_broker_socket_modules_start_no_process(rel: str) -> None:
     assert not docker_sites((REPO / rel).read_text(encoding="utf-8")), rel
 
 
+#: BH-3b: the names of the broker that run Docker. The client sends verbs,
+#: never a Docker argument, so it reads none of them.
+_DOCKER_SIDE = frozenset({
+    "_docker", "DockerCLI", "build_run_argv", "build_proxy_argv", "_exec_argv",
+    "_start", "_restart", "_remove", "_remove_all", "sweep", "startup", "reap_once",
+    "_ensure_reaper", "_push", "_pull", "_push_wire", "_pull_wire",
+})
+
+
+def test_the_broker_client_reaches_no_docker_side_of_the_broker() -> None:
+    """BH-3b (``box_hardening.md`` §5 BH-3). The gateway half of the tools
+    verbs builds and applies the archives, and sends verbs. It never names a
+    part of the broker that runs Docker, starts, sweeps or reaps. Mutation:
+    call ``broker._docker.transfer`` or ``broker._restart`` in
+    ``sandbox_broker_client.py`` -> red."""
+    rel = SOCKET_MODULES[1]
+    tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            assert node.attr not in _DOCKER_SIDE, f"{rel}: {ast.unparse(node)}"
+        if isinstance(node, ast.Name):
+            assert node.id not in _DOCKER_SIDE, f"{rel}: {ast.unparse(node)}"
+        if isinstance(node, ast.alias):
+            assert node.name not in _DOCKER_SIDE, f"{rel}: import {node.name}"
+
+
 async def test_the_tools_target_never_falls_back_to_the_host(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:

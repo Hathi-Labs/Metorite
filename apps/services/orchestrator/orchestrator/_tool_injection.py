@@ -5889,7 +5889,12 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
     same session reads the skill of each approved org install that the member
     sees and does not own (:func:`_viewer_app_skill_rows`), after the owner
     apps. Each named viewer app goes in :data:`_VIEWER_APPS_NAMED` before its
-    build, and its build keeps reads only."""
+    build, and its build keeps reads only.
+
+    WS-STU I1c: for an org on ``STUDIO_CONNECTION_GATE_ORGS``, the same
+    session drops each skill whose body names a connection that the member of
+    the turn may not use (:func:`_connection_gated`). It runs before the MCP
+    lookahead, so a dropped skill reaches no server."""
     from acb_common.db import current_tenant
     from acb_skills import skill_packs, tool_packs
     from acb_skills.skill_dry_run import current_dry_run
@@ -5927,6 +5932,8 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
                 named, named_apps, flag = _named_by_description(words, heads, apps)
             pairs = (await skills_store.loadable_versions(
                 db, member, named[:cap]) if named else [])
+            # I1c: a skill with a missing connection does not load.
+            pairs = await _connection_gated(db, org, member, pairs)
             # TOF-5a-1: the flags, then the approvals in THIS session, only
             # for a turn whose skills name an ``mcp:`` action.
             mcp_ids = _skill_mcp_ids(pairs)
@@ -5975,6 +5982,41 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None) -> Any:
         if app_pack is not None:
             packs.append(app_pack)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
+
+
+async def _connection_gated(db: Any, org: str, member: str,
+                            pairs: Sequence[tuple[Any, Any]]) -> list[tuple[Any, Any]]:
+    """WS-STU I1c. The *pairs* whose connections the member of the turn may
+    use. Each other pair writes one ``executor.skill_refused`` line with the
+    reason ``needs_connection`` and the code of the first unmet need.
+
+    *org* is the bound tenant of the turn, and *member* is the verified member
+    of the run, never request input (R5). With ``STUDIO_CONNECTION_GATE_ORGS``
+    off for *org* (``studio_flags.connection_gate_on``), the pairs come back
+    as they were, and no statement runs. With it on, the met set comes from
+    ``package_host/resolve.met_connections`` in the tenant session *db*, ONCE
+    a turn, and only when a body names ``connections``. The rule is
+    ``resolve.first_unmet_need``, the one rule of a connection need. A skill
+    is no approved org install, so an ``org`` need fails closed until I9b-2.
+    A fault of the read propagates, so the caller loads no skill."""
+    from acb_common.studio_flags import connection_gate_on
+
+    if not pairs or not connection_gate_on(org):
+        return list(pairs)
+    if not any(isinstance(v.body, Mapping) and "connections" in v.body for _s, v in pairs):
+        return list(pairs)
+    from gateway.package_host import resolve
+
+    met = await resolve.met_connections(db, viewer=member)
+    kept: list[tuple[Any, Any]] = []
+    for skill, version in pairs:
+        unmet = resolve.first_unmet_need(version.body, met, org_approved=False)
+        if unmet is None:
+            kept.append((skill, version))
+            continue
+        _log.info("executor.skill_refused", skill=skill.id, version=version.version,
+                  reason="needs_connection", unmet=unmet[2])
+    return kept
 
 
 async def _app_skill_rows(db: Any, member: str) -> list[Any]:

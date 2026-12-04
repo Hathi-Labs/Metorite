@@ -19,22 +19,23 @@
  *    wears ListChecks, a space Layers, a folder Folder, a project
  *    FolderKanban, a person their initials, an agent Bot, a tag Tag. A status
  *    is the shared `StatusChip`, dot and name.
- * 2. **Only an in-app path links**, and it is a real anchor (`ControlLink`):
- *    a plain click navigates in this tab with `router.push`, and a modified
- *    click opens a tab as a link does everywhere else. A pill with no `href`
- *    is a plain chip and does not click.
+ * 2. **Only an in-app path links**, and it is a real anchor (`next/link`):
+ *    a plain click navigates in this tab, and a modified click opens a tab as
+ *    a link does everywhere else. A pill with no `href` is a plain chip and
+ *    does not click. The pill reads no router, so the kit of a custom screen
+ *    can hold it (task 4883). There `next/link` is a plain `<a>`.
  * 3. **A long name truncates**, and the whole name is the tooltip.
  */
 
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { createContext, useContext } from "react";
 
-import { ControlLink } from "@/components/ControlLink";
 import Icon from "@/components/Icon";
 import { StatusChip } from "@/components/StatusChip";
 import { PersonAvatar } from "@/components/room/Identity";
 import { BADGE_BASE, BADGE_SHAPE, badgeTone } from "@/components/ui/Badge";
 import { categoricalAccent } from "@/lib/categorical";
+import { shouldIntercept } from "@/lib/controlLink";
 import { isInAppPath } from "@/lib/inAppLink";
 import type { StatusAccent } from "@/lib/statusAccent";
 
@@ -210,23 +211,31 @@ function toneOf(props: EntityPillProps, linked: boolean): string {
  */
 export const PillNavigateContext = createContext<((href: string) => void) | null>(null);
 
-/** The linked pill. Its own component, so only a link asks for the router. */
+/**
+ * The linked pill. `next/link` navigates a plain click in this tab, and it
+ * leaves a modified click to the browser. The anchor keeps what `ControlLink`
+ * gave it: the `cc-link` focus ring, no drag, and a click that stops here, so
+ * a row around the pill does not act too. It prefetches nothing: a long answer
+ * holds many pills.
+ */
 function LinkedPill(props: EntityPillProps & { href: string }) {
-  const router = useRouter();
   const before = useContext(PillNavigateContext);
   return (
-    <ControlLink
+    <Link
       href={props.href}
-      onActivate={() => {
-        before?.(props.href);
-        router.push(props.href);
+      prefetch={false}
+      draggable={false}
+      onClick={(event) => {
+        event.stopPropagation();
+        // Only a click that navigates this tab. A new tab leaves the surface as it is.
+        if (shouldIntercept(event)) before?.(props.href);
       }}
       aria-label={pillLinkName(props.kind, props.label, props.number, props.statusName, props.app)}
       title={tooltip(props)}
-      className={`${BADGE_BASE} ${toneOf(props, true)} ${SHAPE} ${widthOf(props.fit)} no-underline`}
+      className={`cc-link ${BADGE_BASE} ${toneOf(props, true)} ${SHAPE} ${widthOf(props.fit)} no-underline`}
     >
       <PillBody {...props} linked />
-    </ControlLink>
+    </Link>
   );
 }
 
