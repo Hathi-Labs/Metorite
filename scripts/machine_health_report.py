@@ -58,7 +58,9 @@ state S1 to S7 and UNKNOWN, how many lines `would` or `did`. A file that is
 absent, damaged or older than 2.5 hours adds no field. The rule equals the one
 of ``scripts/home_server/box_health.sh`` (a test holds them equal). The route
 sets every column from the newest report, so ONE script sends for a box.
-``box_health.sh`` sends nothing when ``machine-health.env`` exists. A fresh
+``box_health.sh`` sends nothing when ``machine-health.env`` exists and the
+sent-stamp ``machine-health.sent`` (beside the state file) is under 5 minutes
+old. The script writes the stamp after each accepted send. A fresh
 limit file also sets ``quota_state`` to ``ok`` when no limit is open.
 
 **Sessions.** The count of the processes named ``claude`` or ``claude.exe``.
@@ -1462,6 +1464,26 @@ def _redacted_url(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname or ''}{parts.path}"
 
 
+SENT_STAMP_NAME = "machine-health.sent"
+
+
+def sent_stamp_path(state_file: Path) -> Path:
+    """The sent-stamp lies beside the state file. box_health.sh reads its
+    mtime to know that this script sends for the box (MCAP-5b)."""
+    return state_file.parent / SENT_STAMP_NAME
+
+
+def write_sent_stamp(state_file: Path, now: float) -> None:
+    """The UTC time of an accepted send. No token and no payload."""
+    try:
+        path = sent_stamp_path(state_file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.fromtimestamp(now, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        path.write_text(stamp + "\n", encoding="utf-8")
+    except OSError:
+        _say(logging.WARNING, "The sent-stamp could not be written.")
+
+
 def run(
     *,
     debug: bool = False,
@@ -1503,7 +1525,11 @@ def run(
         declared=(host_reader or read_machine_host)(),
     )
     limits = read_limits(limit_state_path(settings), now)
-    idle = read_idle_counts(idle_report_path(settings), now)
+    try:
+        idle = read_idle_counts(idle_report_path(settings), now)
+    except Exception:
+        _say(logging.WARNING, "The idle report could not be read. The report goes without idle_counts.")
+        idle = None
     payload = collect(reading, state, now=now, label=label, limits=limits, idle_counts=idle)
     if dry_run:
         print(json.dumps(rpc_body(payload)["params"]["arguments"], indent=2, sort_keys=True))
@@ -1513,6 +1539,7 @@ def run(
     save_state(state_file, next_state)
     _say(logging.DEBUG, f"POST {_redacted_url(url)} {json.dumps(rpc_body(payload))}")
     reported = sender(url, token, payload)
+    write_sent_stamp(state_file, now)
     _say(logging.INFO, f"Metorite stored the report at {reported or 'an unknown time'}.")
     return EXIT_OK
 

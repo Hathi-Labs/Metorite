@@ -81,8 +81,13 @@ and the idle counts, with the token in `~/.config/metorite/machine-health.env`.
 It reads `~/lanes/idle-work.tsv` as `box_health.sh` does, and sends no
 `idle_counts` when the file is absent or older than 2.5 hours.
 
-When `machine-health.env` exists, `box_health.sh` still writes its TSV line,
-but it sends nothing. With no such file, `box_health.sh` sends as before.
+When `machine-health.env` exists, `box_health.sh` still writes its TSV line.
+It sends nothing while the sent-stamp is fresh, and it logs one line.
+The stamp is `~/.local/state/metorite/machine-health.sent`, and fresh means under 5 minutes old.
+The skip needs that fresh stamp, so install and enable the reporter timer first.
+A box with a stopped reporter falls back to `box_health.sh`.
+With no `machine-health.env`, `box_health.sh` sends as before.
+
 Do not mint a second token for one box, because the Agents map then shows two
 machines. The fence is `test_one_box_sends_one_report_when_machine_health_env_exists`.
 

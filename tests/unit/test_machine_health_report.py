@@ -1813,3 +1813,48 @@ class TestTheIdleCounts:
         (payload,) = sent
         assert payload["idle_counts"]["S2"] == {"did": 0, "would": 1}
         assert payload["mem_free_mb"] is not None
+
+    def test_a_bad_idle_file_never_loses_the_report(self, tmp_path: Path, monkeypatch) -> None:
+        def boom(path: Path, now: float) -> Any:
+            raise ValueError("bad tsv")
+
+        monkeypatch.setattr(mhr, "read_idle_counts", boom)
+        sent: list[Any] = []
+        env = _env_file(tmp_path / "cfg")
+        code = mhr.run(
+            word="linux", env=env, state_file=tmp_path / "state" / "s.json",
+            clock=time.time, reader=lambda word: _reading(),
+            env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+            sender=lambda url, token, payload: sent.append(payload) or "now",
+            host_reader=lambda: None,
+        )
+        assert code == mhr.EXIT_OK
+        (payload,) = sent
+        assert "idle_counts" not in payload and payload["mem_free_mb"] is not None
+
+
+class TestTheSentStamp:
+    """MCAP-5b: box_health.sh skips only while this stamp is fresh."""
+
+    def _run(self, tmp_path: Path, sender: Any) -> None:
+        env = _env_file(tmp_path / "cfg")
+        mhr.run(
+            word="linux", env=env, state_file=tmp_path / "state" / "s.json",
+            clock=time.time, reader=lambda word: _reading(),
+            env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+            sender=sender, host_reader=lambda: None,
+        )
+
+    def test_an_accepted_send_writes_the_stamp_and_no_token(self, tmp_path: Path) -> None:
+        self._run(tmp_path, lambda url, token, payload: "now")
+        text = (tmp_path / "state" / "machine-health.sent").read_text(encoding="utf-8")
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n", text)
+        assert TOKEN not in text
+
+    def test_a_failed_send_writes_no_stamp(self, tmp_path: Path) -> None:
+        def fail(url: str, token: str, payload: Any) -> str:
+            raise mhr.SendFailed("Metorite answered HTTP 500.")
+
+        with pytest.raises(mhr.SendFailed):
+            self._run(tmp_path, fail)
+        assert not (tmp_path / "state" / "machine-health.sent").exists()
