@@ -56,13 +56,15 @@ The audit chose this guard over two others. A code review before the first run d
 Reach is already private before an approval. An org install needs `approved` (`_org_gate`). A group install and a share of a code package need `approved` (`_approval_gate`). No version that is not a tool runs, because `_tool_files` gives no files. So CE-4a only lifts the refusal in `request_org_approval` and `approve_version`.
 
 1. **Only a version of modules opens.** A version can hold screen files and modules together. A new predicate keeps the refusal (409 `SCREEN_REVIEW_WAITS`) for each version that holds any file outside `modules/`. Only a version whose files are all module files may be requested and approved. The screen lift stays with L1b.
-2. **No blind approval.** The approve body carries `files_sha256`, which the approver reads from the review reader (`tool_version_for_review`, `GET /approvals/{id}/versions/{n}`). The pattern is that of `consent_hash` in J6b-1. A missing or wrong hash gives 409, and the store writes nothing. The approval page sends no hash today, so it fails closed with no UI change. A file view in the approval page is a later slice, and it needs the owner preview (D145).
-3. **Dark.** A new org flag in `routes/studio/flags.py`, default off, gates the lift. With the flag off, a version of modules keeps the 409 of today.
+2. **No blind approval.** For a version whose files are all module files, the approve body carries `files_sha256`. The approver reads it from the review reader (`tool_version_for_review`, `GET /approvals/{id}/versions/{n}`). The pattern is that of `consent_hash` in J6b-1. The store compares the hash under the `FOR UPDATE` lock of `_review_row`. A missing or wrong hash gives 409, and the store writes nothing. The route reads a capped body (`_raw_body`), because `_decide` reads no body today.
+
+   Each other version approves as it does today, with no hash: a tool version, a manifest-only version. The approval page sends no hash, so a version of modules fails closed with no UI change. A file view in the approval page is a later slice, and it needs the owner preview (D145).
+3. **Dark.** A new org flag, `STUDIO_CODE_APPROVAL_ORGS`, read as `code_approval_allowed` in `routes/studio/flags.py`, gates the lift. It is off by default. The route reads the flag, and it passes the result to `request_org_approval` and `approve_version` as an argument. The store reads no flag. With the flag off, a version of modules keeps the 409 of today.
 4. **A module still runs nowhere.** `runnable_tool_files` gives no files after the approval too.
 
 **Non-goals.** No screen lift (L1b), no run (CE-4c), no catalog row (CE-4b), no UI and no migration.
 
-**Files.** `apps/services/gateway/gateway/studio/packages_store.py`, `apps/services/gateway/gateway/routes/studio/packages.py`, `apps/services/gateway/gateway/routes/studio/flags.py`, the new `tests/unit/test_studio_code_approval_r8.py`, and the tests that assert the old 409 (`test_studio_module_merge.py`, `test_studio_module_merge_r8.py`).
+**Files.** `apps/services/gateway/gateway/studio/packages_store.py`, `apps/services/gateway/gateway/routes/studio/packages.py`, `apps/services/gateway/gateway/routes/studio/flags.py`, `packages/acb_common/acb_common/flag_registry.py` (sorted), `docs/flag_reload.md`, the new `tests/unit/test_studio_code_approval_r8.py`, and the tests that assert the old 409 (`test_studio_module_merge.py`, `test_studio_module_merge_r8.py`).
 
 **Done when.** These tests pass on a real database (R8):
 
@@ -70,6 +72,7 @@ Reach is already private before an approval. An org install needs `approved` (`_
 - A version with a screen file, alone or beside modules, keeps 409 `SCREEN_REVIEW_WAITS`.
 - With the flag off, a version of modules keeps the 409.
 - A missing or wrong `files_sha256` gives 409, and nothing changes.
+- A tool version still approves with no hash.
 - A self-approval gives 403. Another org gives 404.
 - `runnable_tool_files` gives no files after the approval.
 
