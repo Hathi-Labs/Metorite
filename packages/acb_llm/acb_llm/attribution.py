@@ -33,6 +33,7 @@ took it from the signed-in session. A cap may key on a proven member alone
 from __future__ import annotations
 
 import contextlib
+import hashlib
 from collections.abc import Iterator
 from contextvars import ContextVar
 from decimal import ROUND_DOWN, Decimal
@@ -41,9 +42,13 @@ from typing import Any
 import httpx
 
 __all__ = [
+    "BUILD",
     "attributed_copilot_provider",
     "attributed_openai",
     "attribution_headers",
+    "build_key",
+    "build_scope",
+    "current_build",
     "in_run_ceiling",
     "run_ceiling_scope",
     "run_ceiling_text",
@@ -59,6 +64,11 @@ AGENT = "X-CC-Agent"
 #: The ceiling of one run, in credits (AUTO-8b-2b). It can only LOWER the
 #: Router's fixed tripwire. The Console parses it and takes the min.
 RUN_CEILING = "X-CC-Run-Ceiling"
+#: The key of one Studio build (STU-J3b-2a, ``ai_studio_rows/J3b.md``). The
+#: Console sums the spend of the build and stops it at its cap.
+#: ``acb_auth.console_resolve.BUILD_HEADER`` spells the same name, and
+#: ``tests/unit/test_build_key_header.py`` pins the two.
+BUILD = "X-CC-Build"
 
 #: The places of a ceiling on the wire. The Console refuses a fifth place.
 _CEILING_PLACES = Decimal("0.0001")
@@ -67,6 +77,11 @@ _CEILING_PLACES = Decimal("0.0001")
 #: ⚠️ A ContextVar, not a run-context key. So it never reaches a log line, no
 #: request can set it, and a task or ``asyncio.to_thread`` inherits it.
 _RUN_CEILING: ContextVar[str | None] = ContextVar("acb_run_ceiling", default=None)
+
+#: The build key that :func:`build_scope` bound on this task, or None. The
+#: same shape as ``_RUN_CEILING``, for the same reasons: no request can set
+#: it, and it reaches no log line.
+_BUILD: ContextVar[str | None] = ContextVar("acb_build_key", default=None)
 
 
 def run_ceiling_text(credits: Decimal) -> str:
@@ -117,6 +132,61 @@ def in_run_ceiling() -> bool:
     the one caller. A chat call is never inside it. A tool reads this to
     keep within the time cap of the round (CRM-Q25e: no long CRM read)."""
     return _RUN_CEILING.get() is not None
+
+
+def build_key(thread_id: str | None) -> str | None:
+    """The build key of the chat session *thread_id*, or None (STU-J3b-2a).
+
+    The key is ``b-`` and the first 32 hex characters of
+    ``sha256(<tenant org id> + "\\x1f" + <thread id>)``. The org id is the
+    BOUND tenant of the run (``acb_common.db.current_tenant``), never an
+    argument, so a caller cannot choose the org (R5). The key never names
+    the session, and two orgs never share a key.
+
+    None with no bound tenant or no thread id. Then no build key travels,
+    and the run ceiling still covers the call.
+    """
+    thread = str(thread_id or "").strip()
+    if not thread:
+        return None
+    try:
+        from acb_common.db import current_tenant
+
+        org = str(current_tenant() or "").strip()
+    except Exception:
+        return None
+    if not org:
+        return None
+    digest = hashlib.sha256(f"{org}\x1f{thread}".encode()).hexdigest()
+    return f"b-{digest[:32]}"
+
+
+@contextlib.contextmanager
+def build_scope(key: str | None) -> Iterator[str | None]:
+    """Send ``X-CC-Build: <key>`` on each model call in this block.
+
+    The executor's stream path is the one caller. It opens the scope only for
+    a turn of the ``studio`` pack, for a member that Studio admits
+    (``ai_studio_rows/J3b.md`` decision 4). Fence:
+    ``tests/unit/test_build_key_header.py::test_only_the_executor_binds_the_build_scope``.
+
+    A *key* of None binds nothing, so the block sends no header. Scoped: the
+    value before the block comes back on exit.
+    """
+    held = _BUILD.get()
+    token = _BUILD.set(key)
+    try:
+        yield key
+    finally:
+        try:
+            _BUILD.reset(token)
+        except ValueError:  # a token from another context
+            _BUILD.set(held)
+
+
+def current_build() -> str | None:
+    """The build key that :func:`build_scope` bound on this task, or None."""
+    return _BUILD.get()
 
 
 def _proof_for(member: str) -> str | None:
@@ -189,6 +259,11 @@ def attribution_headers(ctx: dict[str, str] | None = None) -> dict[str, str]:
     ceiling = _RUN_CEILING.get()
     if ceiling is not None:
         out[RUN_CEILING] = ceiling
+    # STU-J3b-2a. Only :func:`build_scope` sets it, from a key that the
+    # executor derived on the server.
+    build = _BUILD.get()
+    if build:
+        out[BUILD] = build
     return out
 
 

@@ -765,7 +765,7 @@ async def test_a_token_with_no_org_id_stops_with_its_own_code_and_keeps_the_copy
     state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
     step = state.json()["run"]["next_step"]
     assert step == salesforce_mirror.NEXT_STEPS[salesforce_mirror.ORG_ID_UNKNOWN]
-    assert "Sync once more" in step and "Do not delete the copy" in step
+    assert "If this stays after a sync" in step and "Do not delete the copy" in step
 
 
 async def test_an_unreadable_blob_stops_with_the_reconnect_step_and_keeps_the_copy(

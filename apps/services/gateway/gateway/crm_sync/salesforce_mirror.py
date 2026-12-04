@@ -196,8 +196,9 @@ NEXT_STEPS: dict[str, str] = {
         "org, because an older build made it. To read the copy again, an "
         "admin deletes the copy, then syncs again."),
     ORG_ID_UNKNOWN: (
-        "The Salesforce connection does not name its Salesforce org yet. Sync "
-        "once more to read the org id. Do not delete the copy."),
+        "The Salesforce connection does not name its Salesforce org yet. A sync "
+        "asks Salesforce for a new token that names it. If this stays after a "
+        "sync, an admin connects Salesforce again. Do not delete the copy."),
 }
 
 #: The codes of a stop of the adapter that end the whole run. Any other code
@@ -262,7 +263,8 @@ class TooManyRuns(Exception):
 class SourceChanged(Exception):
     """The credential of the run names another source than the copy (MS2,
     MR5). *code* says why: :data:`SOURCE_CHANGED`,
-    :data:`CREDENTIAL_UNREADABLE` or :data:`ORG_ID_UNKNOWN`."""
+    :data:`CREDENTIAL_UNREADABLE`, :data:`ORG_ID_UNKNOWN` or
+    :data:`COPY_ORG_UNKNOWN`."""
 
     def __init__(self, code: str = SOURCE_CHANGED) -> None:
         super().__init__(code)

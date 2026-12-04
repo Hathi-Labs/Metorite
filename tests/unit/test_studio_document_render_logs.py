@@ -24,6 +24,7 @@ five cases of ``test_no_log_and_no_audit_row_holds_a_value``.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import uuid
@@ -40,6 +41,7 @@ from tests.unit.test_studio_document_render import (  # noqa: F401
     NOW,
     _obj,
     _render,
+    _with_lines,
     rw,
 )
 
@@ -143,3 +145,77 @@ def test_no_log_and_no_audit_row_holds_a_value(rw, monkeypatch, caplog, capfd,  
     for line in seen:
         assert set(line) <= {"event", "log_level", "app_id", "record_id", "file_id",
                              "size_bytes", "status", "duration_ms"}, line
+
+
+# ── D13c-2: no log record and no audit row holds a value of a line ─────────
+#
+# The line object holds one field of each type (less ``file``, which gives no
+# column), each with its marker, in two parts of at most 12 columns, so each
+# marker prints in the table. The audit row holds ``line_rows`` and
+# ``line_columns`` only.
+
+_LINE_SPECS = [s for s in _SPECS if s[0].type != "file"]
+_PARTS = (_LINE_SPECS[:12], _LINE_SPECS[12:])
+
+
+def test_the_line_markers_cover_each_field_type_but_file() -> None:
+    assert {spec.type for part in _PARTS for spec, _v, _m in part} == set(FIELD_TYPES) - {"file"}
+    assert all(len(part) <= 12 for part in _PARTS)
+
+
+@pytest.mark.parametrize("path", ["writes", "write_refused", "changed", "lines_changed"])
+@pytest.mark.parametrize("part", [0, 1])
+def test_no_log_and_no_audit_row_holds_a_value_of_a_line(rw, monkeypatch, caplog, capfd,  # noqa: F811
+                                                         part, path) -> None:
+    specs = _PARTS[part]
+    fields = (FieldSpec(key="invoice", type="relation", to="invoice"),
+              *(spec for spec, _v, _m in specs))
+    _with_lines(rw, fields)
+    lines = []
+    for _n in range(2):
+        data: dict[str, Any] = {"invoice": {"id": rw.rid}}
+        for spec, value, _m in specs:
+            data[spec.key] = {"id": rw.cid} if spec.type == "relation" else value
+        lines.append(objects_store.Record(str(uuid.uuid4()), rw.objects["line"].id, data,
+                                          ANA, ANA, NOW, NOW))
+    moved = [dataclasses.replace(lines[0], updated_at=NOW.replace(year=2027)), lines[1]]
+    reads = [lines, moved if path == "lines_changed" else lines]
+
+    async def read_lines(db: Any, **_k: Any) -> Any:
+        return reads.pop(0) if len(reads) > 1 else reads[0]
+
+    async def titles(db: Any, object_id: str, ids: Any, **_k: Any) -> Any:
+        return {i: ("MARKRELTITLE Ltd" if i == rw.cid else None) for i in ids}
+
+    monkeypatch.setattr(objects_store, "read_lines", read_lines)
+    monkeypatch.setattr(objects_store, "record_titles", titles)
+    if path == "write_refused":
+        rw.write_raises = objects_store.BatchError(0, objects_store.AccessDenied("refused"))
+    elif path == "changed":
+        def _changed(_at: Any) -> Any:
+            raise objects_store.RecordChanged("changed")
+        rw.lock = _changed
+    markers = [m for _s, _v, marks in specs for m in marks]
+    caplog.set_level(logging.DEBUG)
+    with structlog.testing.capture_logs() as events:
+        r = _render(rw)
+    out, err = capfd.readouterr()
+    assert r.status_code in (200, 409, 422), r.text
+    # The table holds the markers (non-vacuity).
+    table = json.dumps(rw.renders[0]["source"]["rows"], ensure_ascii=False)
+    for spec, _v, marks in specs:
+        assert not marks or any(m in table for m in marks), spec.key
+    seen = [e for e in events if e.get("event") == "studio.invoke.render"]
+    assert seen
+    texts = [json.dumps(e, default=str, ensure_ascii=False) for e in events]
+    texts += [rec.getMessage() + json.dumps(getattr(rec, "__dict__", {}), default=str)
+              for rec in caplog.records]
+    texts += [out, err]
+    texts += [json.dumps(a, default=str, ensure_ascii=False) for a in rw.audits + rw.audits_in]
+    blob = "\n".join(texts)
+    for marker in markers:
+        assert marker not in blob, (path, marker)
+    for line in lines:
+        assert line.id not in blob, path
+    (row,) = rw.audits_in
+    assert (row["detail"]["line_rows"], row["detail"]["line_columns"]) == (2, len(specs))

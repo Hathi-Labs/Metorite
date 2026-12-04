@@ -13,7 +13,7 @@
  * one PUT here, and no message of this file holds the text of a file.
  */
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "./codeErrors";
-import { checkFilePaths } from "./filePaths";
+import { checkFilePaths, isModulePath } from "./filePaths";
 import { STUDIO_LIMITS } from "./limits";
 import { serverMessage } from "./draftSave";
 
@@ -39,6 +39,9 @@ export const FILES_READ_FAILED = "The files could not be read. Press Reload to t
 export const FILES_REFUSED = "Studio refused the files. Nothing was saved, and your edit is still here.";
 export const FILE_EXISTS = "A file with this path is already here. Pick another path.";
 export const FILE_MISSING = "That file is not in the draft.";
+/** CE-3a. A module file is read only in the Files tab. Only a build writes it, after its smoke test. */
+export const MODULE_READ_ONLY_LINE =
+  "This file is part of a module under modules/. Only a build changes it, so you cannot edit, rename or delete it here.";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -79,9 +82,17 @@ function checked(files: FilesMap): FileEdit {
   return bad ? refuse(bad) : { ok: true, files };
 }
 
-/** Add an empty file. The path is trimmed. */
+/** The module files of `files` (CE-3a): the entries that a save must carry as they are. */
+export function moduleEntries(files: FilesMap): FilesMap {
+  const out: FilesMap = {};
+  for (const [p, t] of Object.entries(files)) if (isModulePath(p)) out[p] = t;
+  return out;
+}
+
+/** Add an empty file. The path is trimmed. A module path is refused: only a build adds a module. */
 export function addFile(files: FilesMap, rawPath: string, text = ""): FileEdit {
   const path = rawPath.trim();
+  if (isModulePath(path)) return refuse(MODULE_READ_ONLY_LINE);
   if (Object.prototype.hasOwnProperty.call(files, path)) return refuse(FILE_EXISTS);
   return checked({ ...files, [path]: text });
 }
@@ -90,6 +101,7 @@ export function addFile(files: FilesMap, rawPath: string, text = ""): FileEdit {
 export function renameFile(files: FilesMap, from: string, rawTo: string): FileEdit {
   const to = rawTo.trim();
   if (!Object.prototype.hasOwnProperty.call(files, from)) return refuse(FILE_MISSING);
+  if (isModulePath(from) || isModulePath(to)) return refuse(MODULE_READ_ONLY_LINE);
   if (to === from) return { ok: true, files };
   if (Object.prototype.hasOwnProperty.call(files, to)) return refuse(FILE_EXISTS);
   const next: FilesMap = {};
@@ -99,6 +111,7 @@ export function renameFile(files: FilesMap, from: string, rawTo: string): FileEd
 
 export function deleteFile(files: FilesMap, path: string): FileEdit {
   if (!Object.prototype.hasOwnProperty.call(files, path)) return refuse(FILE_MISSING);
+  if (isModulePath(path)) return refuse(MODULE_READ_ONLY_LINE);
   const next = { ...files };
   delete next[path];
   return { ok: true, files: next };
@@ -106,6 +119,7 @@ export function deleteFile(files: FilesMap, path: string): FileEdit {
 
 export function setText(files: FilesMap, path: string, text: string): FileEdit {
   if (!Object.prototype.hasOwnProperty.call(files, path)) return refuse(FILE_MISSING);
+  if (isModulePath(path)) return refuse(MODULE_READ_ONLY_LINE);
   return checked({ ...files, [path]: text });
 }
 
@@ -155,6 +169,8 @@ export type SaveFilesResult =
   | { kind: "saved"; loaded: LoadedFiles }
   | { kind: "refused"; code: CodeRefusal; message: string }
   | { kind: "stale"; message: string }
+  /** CE-3a. The save touched a module file. Nothing was saved, and the edit stays. */
+  | { kind: "module_read_only"; message: string }
   | { kind: "invalid"; message: string }
   | { kind: "failed"; message: string }
   | { kind: "off" };
@@ -197,7 +213,11 @@ export async function saveFiles(
     const code: CodeRefusal = detail.code === "code_paused" ? "code_paused" : "code_off";
     return { kind: "refused", code, message: STUDIO_CODE_ERRORS[code] };
   }
-  if (res.status === 409) return { kind: "stale", message: FILES_CHANGED };
+  if (res.status === 409) {
+    const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
+    if (detail.code === "module_read_only") return { kind: "module_read_only", message: safeSentence(serverMessage(body), files) };
+    return { kind: "stale", message: FILES_CHANGED };
+  }
   if (res.status === 422) return { kind: "invalid", message: safeSentence(firstError(body), files) };
   if (res.status === 413) return { kind: "failed", message: FILES_BIG };
   if (res.status === 503) return { kind: "failed", message: FILES_BUSY };

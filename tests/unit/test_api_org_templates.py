@@ -34,6 +34,8 @@ test failed.
 | M18 | the connect or the disconnect skips the org lock, or takes it second (review P2-2) | ``test_p2_2_the_org_lock_comes_before_the_provider_lock`` |
 | M19 | the size rule drops ``stored_size`` (review P2-1) | ``test_p2_1_the_size_rule_uses_the_stored_size`` |
 | M20 | ``plain_https_url`` drops the test of ``\\?#@`` and the tests of the netloc, the query and the fragment (S3c, task 4876) | ``test_s3c_a_source_url_with_a_user_name_a_port_a_query_or_a_fragment_is_400`` |
+| M21 | ``chat_connections`` reads the connection row or the template row of each name again (S3c, task 4876) | ``test_s3c_the_chat_list_reads_in_a_constant_number_of_queries`` |
+| M22 | ``load_many`` reads an org row with the flag off, or keeps a row with a bad ``ops_hash`` | ``test_s3c_load_many_gives_the_none_of_load`` |
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ pytest.importorskip("gateway.routes.integrations_api_connect", reason="gateway n
 from gateway import outbound_guard
 from gateway.connections import api as api_templates
 from gateway.connections import api_org_templates as aot
+from gateway.connections import store
 from gateway.connections.api import connect
 from gateway.connections.api.template import TemplateError
 from gateway.routes import api_connections as routes
@@ -746,8 +749,15 @@ def test_p2_1_the_size_rule_uses_the_stored_size(monkeypatch) -> None:
     "https://example.com\\@evil.example/openapi.json",
     "https://[::1]/openapi.json",
     "https://ex\u00e4mple.com/openapi.json",
+    "https://example.com:99999/openapi.json",
+    "https://example.com:0/openapi.json",
+    "https://:443/openapi.json",
+    "https://",
+    "https:///openapi.json",
+    "https://a.example/" + "x" * 483,
 ], ids=["user", "user_pw", "empty_user", "port_8443", "port_443", "empty_port", "query",
-        "empty_query", "fragment", "empty_fragment", "backslash", "ipv6", "idn"])
+        "empty_query", "fragment", "empty_fragment", "backslash", "ipv6", "idn",
+        "port_99999", "port_0", "empty_host_port", "no_host", "empty_host_path", "len_501"])
 async def test_s3c_a_source_url_with_a_user_name_a_port_a_query_or_a_fragment_is_400(
         monkeypatch, source_url) -> None:
     """Acceptance 19 of the S4 audit (OT46): a key in an address hides in a
@@ -767,7 +777,67 @@ def test_s3c_the_plan_stores_exactly_the_value_it_checked() -> None:
     """The plan keeps the checked value unchanged: no case change, no
     trailing slash, no normal form."""
     for url in ("https://Example.COM/Docs/OpenAPI.json", "https://api.example.com",
-                "https://api.example.com/", "https://a-b.example.com/x/y%20z.yaml"):
+                "https://api.example.com/", "https://a-b.example.com/x/y%20z.yaml",
+                "https://H.EXAMPLE/x", "https://h.example./x", "https://a.example/" + "x" * 482):
         plan = aot.plan_connect(json.dumps(f.connect_body(f.org_draft(source_url=url))).encode())
         assert plan.source_url == url
         assert aot.plain_https_url(url) is True
+
+
+# ── S3c (task 4876): the chat list reads in a constant number of queries ─────
+
+
+def _many(world: f.OrgWorld, count: int) -> list[str]:
+    """*count* org templates of org A, each with a connected row."""
+    ids = [f"svc_{i:02d}" for i in range(count)]
+    for tid in ids:
+        world.templates.put(f.ORG_A, tid, _body())
+        template = aot.template_from_body(tid, 1, f.ORG_HOST_BARE, _body())
+        cred = f.org_credential("")
+        cred.provider_meta.update({connect.META_OPS_HASH: connect.ops_hash(template),
+                                   connect.META_GRANT: connect.GRANT_ADMIN,
+                                   connect.META_TEMPLATE_VERSION: "1"})
+        world.rows.put(f.ORG_A, cred, provider=f"api:{tid}")
+    return ids
+
+
+@pytest.mark.parametrize("count", [1, 5, 20])
+async def test_s3c_the_chat_list_reads_in_a_constant_number_of_queries(
+        monkeypatch, count) -> None:
+    """Each count of org connections costs the same reads: one id read, one
+    batched read of the connection rows and one batched read of the template
+    rows. The one-by-one reads (``store.get``, ``aot._read``) never run.
+    Mutation M21: read each name again, and the counts grow with *count*."""
+    world = f.org_world(monkeypatch)
+    ids = _many(world, count)
+
+    async def _never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a one-by-one read ran")
+
+    monkeypatch.setattr(aot, "_read", _never)
+    monkeypatch.setattr(store, "get", _never)
+    world.templates.reads.clear()
+    listed = await routes.chat_connections(f.user())
+    assert {c.name for c in listed} >= set(ids) and all(c.usable for c in listed if c.name in ids)
+    assert world.rows.reads == []
+    assert len(world.rows.many) == 1 and len(world.templates.many) == 1
+    assert world.templates.reads == [(f.ORG_A, "*")]
+
+
+async def test_s3c_load_many_gives_the_none_of_load(monkeypatch) -> None:
+    """Each name answers as :func:`load` answers it, and with the flag off no
+    org row is read. Mutation M22: skip the flag test, or the hash test."""
+    world = f.org_world(monkeypatch)
+    world.templates.put(f.ORG_A, TID, _body())
+    world.templates.put(f.ORG_A, "bad_hash", _body(), ops_hash="sha256:other")
+    names = [TID, "bad_hash", "no_such_id", "zoho_books", "Bad Name"]
+    got = await aot.load_many(object(), f.ORG_A, names)
+    assert {n: (await aot.load(object(), f.ORG_A, n)) is None for n in names} == {
+        n: got[n] is None for n in names}
+    assert got[TID] is not None and got["zoho_books"] is api_templates.TEMPLATES["zoho_books"]
+    assert got["bad_hash"] is None and got["no_such_id"] is None and got["Bad Name"] is None
+    f.discovery_flag(monkeypatch, "")
+    world.templates.many.clear()
+    off = await aot.load_many(object(), f.ORG_A, names)
+    assert off[TID] is None and off["zoho_books"] is not None
+    assert world.templates.many == []

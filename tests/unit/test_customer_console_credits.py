@@ -800,3 +800,69 @@ class TestTheChargeFloor:
         for bad in ("banana", "-5", ""):
             monkeypatch.setenv(c.MIN_CHARGE_ENV, bad)
             assert c.min_charge() == 0, bad
+
+
+class TestTheBuildCap:
+    """STU-J3b-2a: the cap of one Studio build (``ai_studio_rows/J3b.md``
+    decisions 6 and 7). Hermetic. The HTTP cases are R8, in
+    ``test_customer_console_router.py::TestTheBuildCap``.
+
+    Mutation (R7), run by hand on 2026-12-02:
+
+    * ``decide_build_cap`` compares with ``>`` in place of ``>=``:
+      ``test_the_cap_refuses_at_500_and_above`` goes red at 500.
+    """
+
+    KEY = "b-" + "0123456789abcdef" * 2
+
+    def test_the_cap_is_500_credits(self):
+        from customer_console.credits import BuildCap
+
+        assert BuildCap().max_credits == Decimal(500)
+
+    def test_a_build_below_the_cap_passes(self):
+        from customer_console.credits import decide_build_cap
+
+        assert decide_build_cap(Decimal("499.9999")).allowed is True
+
+    @pytest.mark.parametrize("spent", ["500", "500.0000", "500.0001", "9000"])
+    def test_the_cap_refuses_at_500_and_above(self, spent):
+        from customer_console.credits import BUILD_CAP_EXCEEDED, decide_build_cap
+
+        decision = decide_build_cap(Decimal(spent))
+        assert decision.allowed is False
+        assert decision.status == 403
+        assert decision.reason == BUILD_CAP_EXCEEDED == "build_cap_exceeded"
+
+    def test_a_cap_object_moves_the_line(self):
+        from customer_console.credits import BuildCap, decide_build_cap
+
+        assert decide_build_cap(Decimal(5), BuildCap(Decimal(5))).allowed is False
+        assert decide_build_cap(Decimal(4), BuildCap(Decimal(5))).allowed is True
+
+    def test_a_good_key_parses_and_no_header_is_none(self):
+        from customer_console.credits import parse_build_id
+
+        assert parse_build_id(self.KEY) == self.KEY
+        assert parse_build_id(None) is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "",                                    # empty
+            "b-" + "0123456789ABCDEF" * 2,         # upper case
+            "b-" + "0123456789abcdef" * 2 + "0",   # too long
+            "b-" + "0123456789abcdef" * 2 + "\n",  # a trailing newline
+            "b-" + "0123456789abcde",              # too short
+            "b-" + "0123456789abcde０" + "0123456789abcdef",  # full-width 0
+            "B-" + "0123456789abcdef" * 2,         # the prefix in upper case
+            "0123456789abcdef" * 2,                # no prefix
+            " b-" + "0123456789abcdef" * 2,        # a space
+        ],
+    )
+    def test_a_bad_key_is_refused_never_dropped(self, raw):
+        from customer_console.credits import BUILD_ID_INVALID, BuildIdInvalid, parse_build_id
+
+        assert BUILD_ID_INVALID == "build_id_invalid"
+        with pytest.raises(BuildIdInvalid):
+            parse_build_id(raw)

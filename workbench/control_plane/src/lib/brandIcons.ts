@@ -10,8 +10,9 @@
  * `next.config.ts` calls `brandIconRewrites()` at `next build` (and at
  * `next dev` start). For each brand file that exists, it adds a `beforeFiles`
  * rewrite from the Metorite path to the brand file. The default brand gets no
- * rewrite. A brand with no files (Aroh today) gets none either, so the
- * Metorite icons serve until the designer sends the real ones.
+ * rewrite. A brand with no files gets none either, so the Metorite icons
+ * serve. Aroh has its ten files since AROH-3e (task 4689):
+ * `brand/make_icons.py aroh` writes them.
  *
  * The rewrite keeps the page head the same: `<link rel="icon">` still names
  * `/icon.svg`, and the server answers it with the brand file. `proxy.ts`

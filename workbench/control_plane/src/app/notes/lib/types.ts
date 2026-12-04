@@ -137,6 +137,8 @@ export interface ActionItem {
   dispatch_ref: string | null;
   /** Why the last dispatch failed (item stays draft so it can be retried). */
   dispatch_error: string | null;
+  /** Task 4829: a regenerate held this email item. No click acts on it. The route sets it. */
+  held?: boolean;
 }
 
 export interface NoteDoc {
