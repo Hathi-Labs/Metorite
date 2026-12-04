@@ -89,7 +89,7 @@ router = APIRouter(
 
 #: The `source` vocabulary, mirrored from the CHECK constraint in migration 144.
 #: Kept here so a bad value is a 422 at the boundary rather than an IntegrityError
-#: 500 from the driver. CRM-FORMS S2 (task 4936): migration 608 widens the CHECK
+#: 500 from the driver. CRM-FORMS S2 (task 4936): migration 610 widens the CHECK
 #: of the four record tables with `form`, the source of a record that a web
 #: form makes (S3). Fence: ``tests/unit/test_crm_forms_r8.py``.
 SOURCES: tuple[str, ...] = ("manual", "import", "email", "agent", "form")

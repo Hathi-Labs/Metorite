@@ -12,7 +12,7 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 **Task 1506 (STU-O1, CRM-FORMS slice S1) is built (2026-12-02, in review, migration 607, dark behind `PUBLIC_DOOR_ORGS`).** It builds the one public door of CRM-M10, with the token table `public_doors` and the SECURITY DEFINER lookup `public_door_for_token`. The shared limiter is `acb_common.door_limiter`. The Origin check, the 16 KiB cap, the flat 404 and the rule of no cookie are in `gateway/public_door.py`. `GET /f/{token}` and `POST /f/{token}/submit` answer the flat 404 until a surface registers a handler. No CRM form uses the door yet: S2 and S3 add the form.
 
-**Task 4936 (CRM-FORMS slice S2) is built (2026-12-04, in review, migration 608, dark behind `CRM_FORMS_ORGS`).** It builds the form store: the tables `crm_forms` and `crm_form_submissions`, and the source `form` on the four record tables. The registry of form targets is `gateway/form_targets.py`, with `lead` and `deal`. The member routes are in `routes/crm/forms.py`, and `GET /crm/mode` carries `forms`. A publish opens the form's row of `public_doors`. No post reaches a form until S3 registers the handler.
+**Task 4936 (CRM-FORMS slice S2) is built (2026-12-04, in review, migration 610, dark behind `CRM_FORMS_ORGS`).** It builds the form store: the tables `crm_forms` and `crm_form_submissions`, and the source `form` on the four record tables. The registry of form targets is `gateway/form_targets.py`, with `lead` and `deal`. The member routes are in `routes/crm/forms.py`, and `GET /crm/mode` carries `forms`. A publish opens the form's row of `public_doors`. No post reaches a form until S3 registers the handler.
 
 Verified against code on 2026-11-02 at `main` `930839f2e`. The research notes are the comment "Research notes, 2026-11-02" on Metorite epic #477. They were made at `fc1b5edb6`.
 
@@ -798,7 +798,7 @@ Publish, pause, close and rotate need the permission `admin:access:manage`. Othe
 | Slice | Task | Rung | Tier | Scope |
 |---|---|---|---|---|
 | S1. The public door (O1) | 1506 | 1 | HIGH | Token table, definer lookup, shared limiter, Origin check, 16 KiB cap, flat 404, no cookie |
-| S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the member routes (see S2 build notes). BUILT 2026-12-04, in review, migration 608 |
+| S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the member routes (see S2 build notes). BUILT 2026-12-04, in review, migration 610 |
 | S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits |
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6) |

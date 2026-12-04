@@ -1,5 +1,5 @@
 -- ============================================================================
--- 608_crm_forms.sql — the form store of CRM-M10 (CRM-FORMS slice S2, task
+-- 610_crm_forms.sql — the form store of CRM-M10 (CRM-FORMS slice S2, task
 -- 4936): the forms, their submissions and the source `form` on four CRM tables.
 --
 -- What:
@@ -156,8 +156,8 @@ BEGIN
         ALTER TABLE crm_forms FORCE  ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS crm_forms_tenant_isolation ON crm_forms;
         CREATE POLICY crm_forms_tenant_isolation ON crm_forms
-            USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
-            WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+            USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
     END IF;
 END
 $rls$;
@@ -225,8 +225,8 @@ BEGIN
         ALTER TABLE crm_form_submissions FORCE  ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS crm_form_submissions_tenant_isolation ON crm_form_submissions;
         CREATE POLICY crm_form_submissions_tenant_isolation ON crm_form_submissions
-            USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
-            WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+            USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+            WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
     END IF;
 END
 $rls$;

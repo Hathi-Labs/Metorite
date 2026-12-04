@@ -1083,15 +1083,15 @@ ALTER TABLE crm_forms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_forms FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_forms_tenant_isolation ON crm_forms;
 CREATE POLICY crm_forms_tenant_isolation ON crm_forms
-    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
-    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
 ALTER TABLE crm_form_submissions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_form_submissions FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_form_submissions_tenant_isolation ON crm_form_submissions;
 CREATE POLICY crm_form_submissions_tenant_isolation ON crm_form_submissions
-    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
-    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
 ALTER TABLE summary_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summary_run FORCE  ROW LEVEL SECURITY;
