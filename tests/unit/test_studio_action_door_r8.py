@@ -1593,6 +1593,13 @@ def test_r8_a_delegated_write_runs_only_after_the_card_and_runs_the_stored_call(
     assert got["again"][0] == 409 and got["again"][1][0]["code"] == "request_spent"
     assert _record_count(w, w.obj) == got["after_ran"]
     assert got["final"] == "done"
+    # C4a-1: one history row for the one write. It names an agent and the request.
+    rec = ran["record"]["id"] if action != "remove" else w.rec
+    with w.p.admin_engine.connect() as c:
+        history = c.execute(text(
+            "SELECT actor, via_kind, via_id FROM studio_record_changes "
+            "WHERE record_id = CAST(:r AS uuid) AND via_kind IS NOT NULL"), {"r": rec}).all()
+    assert [tuple(h) for h in history] == [(ANA, "agent", rid)]
     rows = _ran(w, w.pkg, action)
     assert [(r["outcome"], r.get("reason"), r.get("request_id"), r["class"]) for r in rows] == [
         ("asked", None, rid, cls), ("refused", "request_awaiting", rid, cls),

@@ -565,6 +565,8 @@ REQUEST_APP = "studio"
 REQUEST_VIA = "studio:door"
 DOOR_TEMPLATE = "/studio/apps/{app_id}/actions/{action}"
 
+#: The kind of ``via`` of a history row of a delegated write (C4a-1).
+AGENT_VIA = "agent"
 #: The modes of a delegated call: ``ask`` opens a card, and ``spend`` runs the
 #: stored call of an approved request.
 _DELEGATED_MODES = ("ask", "spend")
@@ -2311,8 +2313,9 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     ``apply_writes`` call. The record is the first write, and each of its
     lines (C13) follows it, so the record and its lines are saved all or none.
     It sets *out* and never raises an ``HTTPException``. The caller writes the
-    audit row. *via* goes to the change history of the store (C4a-1). Only
-    :func:`run_workflow_write` sets it, from its own arguments."""
+    audit row. *via* goes to the change history of the store (C4a-1). Two
+    callers set it: :func:`run_workflow_write`, from its own arguments, and
+    :func:`_run_spend`, for the request that it spent."""
     op = str(ref.op)
     body = _write_input(op, raw)
     if body is None:
@@ -2341,7 +2344,8 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     # C8a: the viewer comes from the session, in this session, so a spend
     # resolves it again at its own time.
     viewer = _row_viewer(member)
-    # C4a-1: a direct or delegated write names no via, so its call stays as it was.
+    # C4a-1: a direct write names no via, so its call stays as it was. A
+    # delegated write names its request (``agent``), and a workflow node its run.
     how: dict[str, Any] = {} if via is None else {"via": via}
     try:
         answers = await objects_store.apply_writes(
@@ -2732,8 +2736,13 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
                                       member=member, binding=binding, digest=digest)
             if spent is None:
                 raise _Undo
+            # C4a-1: the history names an agent. A delegated call is the contract
+            # of an agent: the chat tools are the senders of ``ask=1``, and a Save
+            # of the member is a direct call. The id is the request that this
+            # spend matched to its stored row.
             await _do_object_write(db, member, package, ref,
-                                   store.body_bytes(spent.call.get("body")), out)
+                                   store.body_bytes(spent.call.get("body")), out,
+                                   via=(AGENT_VIA, str(out.request_id)))
             if not _wrote(out):
                 raise _Undo
     except _Undo:
