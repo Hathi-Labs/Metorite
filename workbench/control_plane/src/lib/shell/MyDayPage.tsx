@@ -308,12 +308,13 @@ export default function MyDay() {
       </div>
       )}
 
-      {/* The Get started card (OB-1b): the open setup steps of the member. It
-          draws nothing until its reads answer, and nothing once it is hidden. */}
-      {getStartedOn && !accessLoading ? <GetStartedCard className="mt-4" /> : null}
-
       {/* The capture box (CC-1): the door to the one capture flow. */}
       <MyDayCapture className="mt-4" />
+
+      {/* The Get started card (OB-1b): the open setup steps of the member. It sits
+          BELOW the capture box, so the box never moves under the cursor when the
+          card appears. It draws nothing until its reads answer, and nothing once hidden. */}
+      {getStartedOn && !accessLoading ? <GetStartedCard className="mt-4" /> : null}
 
       {/* The brief card (BR-2c-2): a component of its own above both
           layouts, outside the feed flag. It draws nothing on a 404. */}

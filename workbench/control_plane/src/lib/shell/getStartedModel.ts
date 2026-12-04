@@ -232,7 +232,41 @@ export function putBody(pref: SetupPref): { key: string; value: SetupPref } {
 }
 
 /** The words of the one toast after "Hide this list". */
-export const HIDE_TOAST = "Hidden. Help, then Get started opens it again.";
+export const HIDE_TOAST = "Get started list hidden.";
+/** The label of the one action of that toast. It brings the card back. */
+export const UNDO_LABEL = "Undo";
+
+/** The pref after Undo on the hide toast: the card comes back. */
+export function unhide(pref: SetupPref): SetupPref {
+  return { ...pref, hidden_at: null };
+}
+
+const later = (a: string | null, b: string | null): string | null => {
+  if (!a) return b;
+  if (!b) return a;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isNaN(ta)) return b;
+  if (Number.isNaN(tb)) return a;
+  return tb > ta ? b : a;
+};
+
+/**
+ * Join the state of this tab with a fresh read of the server (two tabs). The
+ * newest non-null `hidden_at` and `done_seen_at` win, and the skip marks join.
+ * A tab with a stale pref then cannot wipe what another tab saved.
+ */
+export function mergePref(local: SetupPref, remote: SetupPref): SetupPref {
+  const skipped: Record<string, string> = { ...remote.skipped };
+  for (const [id, at] of Object.entries(local.skipped)) {
+    skipped[id] = later(skipped[id] ?? null, at) as string;
+  }
+  return {
+    hidden_at: later(local.hidden_at, remote.hidden_at),
+    done_seen_at: later(local.done_seen_at, remote.done_seen_at),
+    skipped,
+  };
+}
 
 /**
  * One queue for every save of the `setup` key. Each save sends the whole
@@ -246,16 +280,22 @@ export const HIDE_TOAST = "Hidden. Help, then Get started opens it again.";
 export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
   let latest: SetupPref = EMPTY_PREF;
   let tail: Promise<void> = Promise.resolve();
+  let pending = 0;
   return {
+    /** True when no save waits or runs. A read of the server is safe to merge then. */
+    idle: () => pending === 0,
     /** Note the new state and queue one save. The caller never waits on it. */
     push(next: SetupPref): Promise<void> {
       latest = next;
+      pending += 1;
       tail = tail.then(
         async () => {
           try {
             await save(latest);
           } catch {
             // A failed save keeps the screen as it is. The chain goes on.
+          } finally {
+            pending -= 1;
           }
         },
       );

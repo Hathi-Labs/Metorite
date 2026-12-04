@@ -480,7 +480,7 @@ class TestSetup:
         assert _put({"key": "setup", "value": {"skipped": marks}}).status_code == 422
 
     def test_a_stored_value_of_the_wrong_shape_drops_from_the_read(self, fake: _FakeDB) -> None:
-        for bad in ("yes", {"hidden_at": "2026-11-02T10:00:00"}, {"evil": 1}):
+        for bad in ("yes", {"hidden_at": "2026-11-02T10:00:00"}):
             fake.row = {"setup": bad}
             assert _client(_user()).get("/shell/feed/prefs").json() == {}
 
@@ -490,3 +490,15 @@ class TestSetup:
         got = _client(_user()).get("/shell/feed/prefs").json()
         assert got == {"setup": {"hidden_at": None, "done_seen_at": None,
                                  "skipped": {"first_project": self._AT}}}
+
+    def test_the_read_drops_an_unknown_field_and_keeps_the_known_ones(self, fake: _FakeDB) -> None:
+        fake.row = {"setup": {"hidden_at": self._AT, "done_seen_at": None,
+                              "skipped": {"first_project": self._AT}, "later_field": 1}}
+        got = _client(_user()).get("/shell/feed/prefs").json()
+        assert got == {"setup": {"hidden_at": self._AT, "done_seen_at": None,
+                                 "skipped": {"first_project": self._AT}}}
+
+    def test_the_write_stays_strict_on_an_unknown_field(self, fake: _FakeDB) -> None:
+        res = _put({"key": "setup", "value": {"hidden_at": self._AT, "later_field": 1}})
+        assert res.status_code == 422, res.text
+        assert fake.sql == []

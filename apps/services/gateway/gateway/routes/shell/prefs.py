@@ -328,7 +328,9 @@ def stored_prefs(raw: Any) -> dict[str, Any]:
         # shows again. An unknown step id in a stored mark drops alone.
         ids = setup_step_ids()
         stored = raw["setup"]
-        clean = dict(stored)
+        # The read drops a field that it does not know, so a later slice may add
+        # one and an older gateway still shows the known fields. The write stays strict.
+        clean = {k: stored[k] for k in ("hidden_at", "done_seen_at") if k in stored}
         if isinstance(stored.get("skipped"), dict):
             clean["skipped"] = {k: v for k, v in stored["skipped"].items() if k in ids}
         with contextlib.suppress(ValueError):

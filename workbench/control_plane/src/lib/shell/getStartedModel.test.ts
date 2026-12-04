@@ -31,6 +31,9 @@ import {
   createSaveQueue,
   hide,
   markDoneSeen,
+  mergePref,
+  unhide,
+  UNDO_LABEL,
   parsePref,
   parseSteps,
   putBody,
@@ -178,18 +181,26 @@ describe("Hide this list (§6)", () => {
     expect(next.hidden_at).toBe(NOW.toISOString());
     expect(cardView([step("connect_email")], next)).toBeNull();
   });
-  it("shows one toast that names Help and Get started", () => {
-    expect(HIDE_TOAST).toMatch(/Help.*Get started/);
+  it("shows one toast with an Undo, and names no Help entry (HLP-1 is not built)", () => {
+    expect(HIDE_TOAST).not.toMatch(/Help/);
+    expect(UNDO_LABEL).toBe("Undo");
     const text = code(src("GetStartedCard.tsx"));
     expect(text.match(/toast\.show\(/g)).toHaveLength(1);
-    expect(text).toContain("HIDE_TOAST");
+    expect(text).toMatch(/action: \{ label: UNDO_LABEL/);
+  });
+  it("Undo clears hidden_at and keeps the rest, so the card comes back", () => {
+    const hidden = hide(skip(EMPTY_PREF, "invite_team", NOW), NOW);
+    const back = unhide(hidden);
+    expect(back.hidden_at).toBeNull();
+    expect(back.skipped).toEqual(hidden.skipped);
+    expect(cardView([step("connect_email")], back)?.mode).toBe("steps");
   });
 });
 
 describe("every way out is optimistic (§6, P3)", () => {
   it("draws before it saves, and never awaits the save", () => {
     const text = code(src("GetStartedCard.tsx"));
-    expect(text).toMatch(/const commit = useCallback\(\(next: SetupPref\) => \{\s*prefRef\.current = next;\s*setPref\(next\);\s*void queue\.current\.push\(next\);/);
+    expect(text).toMatch(/const commit = useCallback\(\(next: SetupPref\) => \{\s*prefRef\.current = next;\s*setPref\(next\);\s*void queue\.current\?\.push\(next\);/);
     expect(text).not.toMatch(/await saveFeedPref/);
   });
   it("sends the whole object under the `setup` key", () => {
@@ -293,8 +304,62 @@ describe("the save queue", () => {
   });
   it("is the only path of a save in the card", () => {
     const text = code(src("GetStartedCard.tsx"));
-    expect(text).toContain("queue.current.push(next)");
+    expect(text).toContain("queue.current?.push(next)");
     expect(text.match(/saveFeedPref\(/g)).toHaveLength(1);
     expect(text).toContain("setUpWritten.current");
+  });
+});
+
+describe("two tabs: the merge of a fresh read", () => {
+  const T1 = "2026-11-02T10:00:00Z";
+  const T2 = "2026-11-02T11:00:00Z";
+  it("keeps a hide that another tab saved", () => {
+    const stale = EMPTY_PREF;
+    const remote = { hidden_at: T1, done_seen_at: null, skipped: {} };
+    expect(mergePref(stale, remote).hidden_at).toBe(T1);
+  });
+  it("keeps the newest time of each field", () => {
+    const m = mergePref(
+      { hidden_at: T2, done_seen_at: null, skipped: {} },
+      { hidden_at: T1, done_seen_at: T1, skipped: {} },
+    );
+    expect(m).toEqual({ hidden_at: T2, done_seen_at: T1, skipped: {} });
+  });
+  it("joins the skip marks of both sides", () => {
+    const m = mergePref(
+      { hidden_at: null, done_seen_at: null, skipped: { a: T1, b: T1 } },
+      { hidden_at: null, done_seen_at: null, skipped: { b: T2, c: T1 } },
+    );
+    expect(m.skipped).toEqual({ a: T1, b: T2, c: T1 });
+  });
+  it("is read on window focus, and only when no save runs", () => {
+    const text = code(src("GetStartedCard.tsx"));
+    expect(text).toContain("mergePref(prefRef.current");
+    expect(text).toContain("queue.current?.idle()");
+  });
+  it("the queue is idle only when every save has ended", async () => {
+    let release: () => void = () => {};
+    const q = createSaveQueue(() => new Promise<void>((r) => (release = r)));
+    expect(q.idle()).toBe(true);
+    const p = q.push(EMPTY_PREF);
+    expect(q.idle()).toBe(false);
+    await Promise.resolve();
+    release();
+    await p;
+    expect(q.idle()).toBe(true);
+  });
+});
+
+describe("the place of the card (no layout shift)", () => {
+  it("sits below the capture box and above the brief card", () => {
+    const text = code(src("MyDayPage.tsx"));
+    const at = (needle: string) => text.indexOf(needle);
+    expect(at("<MyDayCapture")).toBeGreaterThan(-1);
+    expect(at("<GetStartedCard")).toBeGreaterThan(at("<MyDayCapture"));
+    expect(at("<GetStartedCard")).toBeLessThan(at("<BriefCard"));
+  });
+  it("fades in with a motion token, and only without reduced motion", () => {
+    const css = fs.readFileSync(path.join(__dirname, "../../app/globals.css"), "utf8");
+    expect(css).toMatch(/prefers-reduced-motion: no-preference\) \{\s*\.get-started-in \{\s*animation: chat-fade-in var\(--sheet-duration\)/);
   });
 });

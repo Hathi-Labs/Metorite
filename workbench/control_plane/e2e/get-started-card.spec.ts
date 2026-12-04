@@ -115,7 +115,7 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await page.getByRole("menuitem", { name: "Hide this list" }).click();
     // The save takes 3 seconds. The card goes before it ends.
     await expect(card(page)).toHaveCount(0, { timeout: 1_500 });
-    await expect(page.getByText("Help, then Get started opens it again.")).toHaveCount(1);
+    await expect(page.getByText("Get started list hidden.")).toHaveCount(1);
     await expect.poll(() => held.puts.length).toBe(1);
     await expect.poll(() => (held.prefs.setup as { hidden_at?: string } | undefined)?.hidden_at ?? null, { timeout: 8_000 }).not.toBeNull();
     await page.reload();
@@ -181,5 +181,44 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(page.getByTestId("my-day")).toBeVisible();
     await expect(page.getByTestId("get-started-set-up")).toHaveCount(0);
     await expect(card(page)).toHaveCount(0);
+  });
+
+  test("Undo on the hide toast brings the card back, and it stays after a reload", async ({ page }) => {
+    const held: Held = { prefs: {}, puts: [] };
+    await setup(page, held);
+    await page.goto("/");
+    await card(page).getByRole("button", { name: "More for Get started" }).click();
+    await page.getByRole("menuitem", { name: "Hide this list" }).click();
+    await expect(card(page)).toHaveCount(0);
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(card(page)).toBeVisible();
+    await expect.poll(() => held.puts.length).toBe(2);
+    await expect.poll(() => (held.prefs.setup as { hidden_at?: string | null }).hidden_at ?? "unset").toBe("unset");
+    await page.reload();
+    await expect(card(page)).toBeVisible();
+  });
+
+  test("focus lands on the next act after Skip, and on the capture box after Hide", async ({ page }) => {
+    await setup(page, { prefs: {}, puts: [] });
+    await page.goto("/");
+    await card(page).getByRole("button", { name: "More for Connect your email" }).click();
+    await page.getByRole("menuitem", { name: "Skip" }).click();
+    await expect(page.getByTestId("get-started-act-invite_team")).toBeFocused();
+    await card(page).getByRole("button", { name: "More for Invite your team" }).click();
+    await page.getByRole("menuitem", { name: "Skip" }).click();
+    await expect(page.getByTestId("get-started-act-first_project")).toBeFocused();
+    await card(page).getByRole("button", { name: "More for Start your first project" }).click();
+    await page.getByRole("menuitem", { name: "Skip" }).click();
+    // No open row is left, so the card says "You're set up", and focus goes to its Close button.
+    await expect(page.getByTestId("get-started-set-up-close")).toBeFocused();
+  });
+
+  test("Hide this list moves focus to the capture box", async ({ page }) => {
+    await setup(page, { prefs: {}, puts: [] });
+    await page.goto("/");
+    await card(page).getByRole("button", { name: "More for Get started" }).click();
+    await page.getByRole("menuitem", { name: "Hide this list" }).click();
+    await expect(card(page)).toHaveCount(0);
+    await expect(page.getByTestId("my-day-capture").locator("input, textarea").first()).toBeFocused();
   });
 });

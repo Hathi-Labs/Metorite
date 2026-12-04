@@ -434,8 +434,7 @@ and we run a split only with enough volume.
 
 ### 12.10 Decisions
 
-The owner accepted each default on 2026-11-02, recorded as **D153**. OB-1b is built dark (2026-12-04): the Get started card
-behind `NEXT_PUBLIC_GET_STARTED_CARD`, and the `setup` prefs key.
+The owner accepted each default on 2026-11-02, recorded as **D153**.
 
 1. **D-OB-5. `company_context` is the founder's first step.** The list of §12.3
    replaces D-OB-3. *Why:* the owner asked that a new admin set up context first.

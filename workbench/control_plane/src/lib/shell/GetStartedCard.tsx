@@ -32,9 +32,12 @@ import {
   createSaveQueue,
   hide,
   markDoneSeen,
+  mergePref,
   parsePref,
   parseSteps,
   skip,
+  unhide,
+  UNDO_LABEL,
   type SetupPref,
   type SetupStep,
 } from "./getStartedModel";
@@ -125,6 +128,14 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const prefRef = useRef<SetupPref | null>(null);
   const [setUp, setSetUp] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  // Where focus goes after the next render. A menu pick drops its own row or
+  // the whole card, and the menu would hand focus to a button that is gone.
+  const focusNext = useRef<{ kind: "act"; id: string } | { kind: "heading" } | { kind: "capture" } | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  // One queue for all saves of the key, so an older save never lands last.
+  const queue = useRef<ReturnType<typeof createSaveQueue> | null>(null);
+  if (queue.current === null) queue.current = createSaveQueue((value) => saveFeedPref(SETUP_KEY, value));
+  const setUpWritten = useRef(false);
 
   useEffect(() => {
     let live = true;
@@ -140,22 +151,32 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       });
     readSteps();
     // A step ticks when its real row exists, so read again when the member returns.
-    window.addEventListener("focus", readSteps);
+    // The pref is read again too, and joined with this tab's state, so a tab with
+    // a stale pref never wipes what another tab saved. A read that comes while a
+    // save is in flight is not joined: the save is the newer word.
+    const readPref = () =>
+      void loadFeedPrefs().then((prefs) => {
+        if (!live || prefs === null || !prefRef.current || !queue.current?.idle()) return;
+        const merged = mergePref(prefRef.current, parsePref(prefs[SETUP_KEY]));
+        prefRef.current = merged;
+        setPref(merged);
+      });
+    const onFocus = () => {
+      readSteps();
+      readPref();
+    };
+    window.addEventListener("focus", onFocus);
     return () => {
       live = false;
-      window.removeEventListener("focus", readSteps);
+      window.removeEventListener("focus", onFocus);
     };
   }, []);
-
-  // One queue for all saves of the key, so an older save never lands last.
-  const queue = useRef(createSaveQueue((value) => saveFeedPref(SETUP_KEY, value)));
-  const setUpWritten = useRef(false);
 
   /** The screen first, then the save. A failed save changes nothing on screen. */
   const commit = useCallback((next: SetupPref) => {
     prefRef.current = next;
     setPref(next);
-    void queue.current.push(next);
+    void queue.current?.push(next);
   }, []);
 
   const view = steps !== null && pref !== null ? cardView(steps, pref) : null;
@@ -172,35 +193,72 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     commit(markDoneSeen(prefRef.current, new Date()));
   }, [sayingSetUp, commit]);
 
+  // Runs after each render. It moves focus once, after a menu pick has changed the DOM.
+  useEffect(() => {
+    const want = focusNext.current;
+    if (!want) return;
+    let target: HTMLElement | null | undefined;
+    if (want.kind === "act") {
+      target = document.querySelector<HTMLElement>(`[data-testid="get-started-act-${want.id}"]`);
+    } else if (want.kind === "heading") {
+      // The last open step may leave the "You're set up" line, which has no heading.
+      // That line draws one render later, so the want stays until a target exists.
+      target = headingRef.current ?? document.querySelector<HTMLElement>('[data-testid="get-started-set-up-close"]');
+    } else {
+      target = document.querySelector<HTMLElement>(
+        '[data-testid="my-day-capture"] input, [data-testid="my-day-capture"] textarea',
+      );
+    }
+    if (!target) return;
+    focusNext.current = null;
+    target.focus();
+  });
+
   if (setUp) {
     return (
       <div
         role="status"
         data-testid="get-started-set-up"
-        className={`flex min-w-0 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 ${className}`}
+        className={`get-started-in flex min-w-0 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 ${className}`}
       >
         <Icon name="Check" size={16} className="shrink-0 text-muted-foreground" />
         <p className="min-w-0 flex-1 text-sm text-foreground">You&apos;re set up</p>
-        <Button size="icon-sm" variant="ghost" icon="X" aria-label="Close" onClick={() => setSetUp(false)} />
+        <Button size="icon-sm" variant="ghost" icon="X" aria-label="Close" data-testid="get-started-set-up-close" onClick={() => setSetUp(false)} />
       </div>
     );
   }
   if (!view || view.mode !== "steps" || !pref) return null;
 
   const hideList = () => {
+    focusNext.current = { kind: "capture" };
     commit(hide(prefRef.current ?? EMPTY_PREF, new Date()));
-    toast.show({ key: "get-started-hidden", title: HIDE_TOAST });
+    // Undo brings the card back through the same queue. The toast says nothing of Help
+    // until the Help entry exists (HLP-1).
+    toast.show({
+      key: "get-started-hidden",
+      title: HIDE_TOAST,
+      action: { label: UNDO_LABEL, onClick: () => commit(unhide(prefRef.current ?? EMPTY_PREF)) },
+    });
   };
-  const skipStep = (id: string) => commit(skip(prefRef.current ?? EMPTY_PREF, id, new Date()));
+  const skipStep = (id: string) => {
+    // Focus goes to the act of the next open row, else the one before it, else the heading.
+    const open = [...view.shown, ...view.more].map((s) => s.id);
+    const at = open.indexOf(id);
+    const target = open[at + 1] ?? open[at - 1];
+    focusNext.current = target ? { kind: "act", id: target } : { kind: "heading" };
+    commit(skip(prefRef.current ?? EMPTY_PREF, id, new Date()));
+  };
 
   return (
     <section
       aria-label="Get started"
       data-testid="get-started"
-      className={`min-w-0 rounded-xl border border-border bg-card px-4 py-3 ${className}`}
+      className={`get-started-in min-w-0 rounded-xl border border-border bg-card px-4 py-3 ${className}`}
     >
       <header className="flex min-w-0 items-center gap-2">
-        <h2 className="text-sm font-semibold text-foreground">Get started</h2>
+        <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-foreground outline-none">
+          Get started
+        </h2>
         <span className="text-xs text-muted-foreground" data-testid="get-started-count">
           {countLabel(view)}
         </span>
