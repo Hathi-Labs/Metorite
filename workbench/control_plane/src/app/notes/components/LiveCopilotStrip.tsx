@@ -16,11 +16,12 @@
  * suggestion you never see is the same as no copilot.
  */
 
+import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { getLiveSession, setCopilot } from "../lib/api";
-import { isStopEvent, stripLine } from "../lib/copilotStrip";
+import { isStopEvent, stripFrame, stripLine, takeNew } from "../lib/copilotStrip";
 import type { CopilotEvent, LiveSession } from "../lib/types";
 
 export default function LiveCopilotStrip({ meetingId }: { meetingId: string }) {
@@ -31,6 +32,8 @@ export default function LiveCopilotStrip({ meetingId }: { meetingId: string }) {
   // The stream replays its ring, so the LAST status event decides.
   const [stopped, setStopped] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Task 5132: the stream replays its ring on a reconnect. Count each event once.
+  const seen = useRef<Set<string>>(new Set());
 
   // Presence changes on human timescales — polling beats a second stream.
   useEffect(() => {
@@ -50,6 +53,8 @@ export default function LiveCopilotStrip({ meetingId }: { meetingId: string }) {
   // Only subscribed while it's actually on, so an off copilot costs nothing.
   useEffect(() => {
     if (!session?.copilot_enabled) return;
+    seen.current = new Set();
+    setCount(0);
     const es = new EventSource(`/api/notes/meetings/${meetingId}/copilot/stream`);
     es.onmessage = (ev) => {
       try {
@@ -58,7 +63,7 @@ export default function LiveCopilotStrip({ meetingId }: { meetingId: string }) {
           setStopped(isStopEvent(e));
         } else if (e?.text) {
           setLatest(e);
-          setCount((n) => n + 1);
+          if (takeNew(seen.current, e)) setCount((n) => n + 1);
         }
       } catch {
         /* keepalive */
@@ -88,13 +93,13 @@ export default function LiveCopilotStrip({ meetingId }: { meetingId: string }) {
 
   return (
     <div
-      className={`rounded-xl border p-3 ${
-        on ? "border-primary/35 bg-primary/[0.06]" : "border-border bg-card"
-      }`}
+      className={`rounded-xl border p-3 ${stripFrame(on, stopped)}`}
     >
       <div className="flex items-center gap-2.5">
-        <Icon name="Sparkles"
-          className={`h-4 w-4 shrink-0 ${on ? "text-primary" : "text-muted-foreground"}`}
+        <Icon name={on && stopped ? "AlertTriangle" : "Sparkles"}
+          className={`h-4 w-4 shrink-0 ${
+            !on ? "text-muted-foreground" : stopped ? "text-warning" : "text-primary"
+          }`}
         />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium">Meeting copilot</p>
@@ -102,13 +107,15 @@ export default function LiveCopilotStrip({ meetingId }: { meetingId: string }) {
             {stripLine(on, stopped, count)}
           </p>
         </div>
-        <button
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={toggle}
           disabled={busy}
-          className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs font-medium hover:bg-secondary disabled:opacity-50"
+          className="shrink-0"
         >
           {busy ? "…" : on ? "Turn off" : "Turn on"}
-        </button>
+        </Button>
       </div>
 
       {on && !stopped && latest && (
