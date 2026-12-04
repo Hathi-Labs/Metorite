@@ -273,3 +273,120 @@ async def test_the_list_keeps_only_the_newest_steers(real_steer) -> None:
     taken = await steer.take_pending_steers(THREAD, organization_id=ORG_A)
     assert len(taken) == steer.MAX_PENDING_STEERS
     assert taken[0]["text"] == "n3" and taken[-1]["text"] == f"n{steer.MAX_PENDING_STEERS + 2}"
+
+
+# ---------------------------------------------------------------------------
+# Task 4348 slice 2b-1 (task 4922): the control bus and the holder, on the wire
+# ---------------------------------------------------------------------------
+#
+# ADVISORY (R7), as above. Two processes share one pub/sub channel per thread.
+# This process holds a real run of org A, with its real listener. The other
+# "process" is the wire itself: ``publish_control`` with no local handler, as
+# a sibling worker sends it, and ``wait_control_ack`` for the owner's answer.
+# The verdict of task 4831 reads ``idle``, the state after slice 2b-2. The
+# hermetic fence is ``test_run_org_guard.py``.
+
+RELAY_THREAD = "thread-real-4922"
+
+
+@pytest.fixture
+async def real_relay(monkeypatch) -> Any:
+    """The relay's raw pool on the private Redis, and empty process maps."""
+    import redis.asyncio as aioredis
+    from orchestrator import run_liveness, steer, stream_relay
+
+    short = aioredis.from_url(URL, decode_responses=True)
+    await short.flushdb()
+
+    async def _client() -> Any:
+        return short
+
+    async def _idle(_tid: str, _org: Any) -> str:
+        return run_liveness.RUN_IDLE
+
+    monkeypatch.setattr(stream_relay, "_get_client", _client)
+    monkeypatch.setattr(steer, "get_tenant_redis", lambda **_k: TenantRedis(short))
+    for name in ("_DETACHED_TASKS", "_DETACHED_ORGS", "_RUN_TOKENS",
+                 "_LOCAL_CONTROL_HANDLERS", "_CONTROL_LISTENERS"):
+        monkeypatch.setattr(stream_relay, name, {})
+    monkeypatch.setattr(run_liveness, "ensure_heartbeat", lambda: None)
+    monkeypatch.setattr(run_liveness, "run_control_verdict", _idle)
+    steer._PENDING_GUIDANCE.clear()
+    try:
+        yield short, stream_relay, steer
+    finally:
+        for task in list(stream_relay._CONTROL_LISTENERS.values()):
+            task.cancel()
+        steer._PENDING_GUIDANCE.clear()
+        await short.flushdb()
+        await short.aclose()
+
+
+async def _subscribed(short: Any, channel: str) -> None:
+    for _ in range(100):
+        counts = dict(await short.pubsub_numsub(channel))
+        if counts.get(channel):
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"no listener on {channel}")
+
+
+async def test_relay_a_command_of_another_org_on_the_wire_never_reaches_the_run(real_relay) -> None:
+    """Org B's cancel and steer reach the owner's real listener and get no
+    ack. The run of org A goes on, and its buffer stays empty. Org A's own
+    cancel on the same wire stops it. Red when the listener drops the org."""
+    short, relay, steer = real_relay
+    gate = asyncio.Event()
+
+    async def _gen():
+        yield 'data: {"type": "RUN_STARTED", "runId": "r-4922"}\n\n'
+        await gate.wait()
+
+    task = await relay.start_detached(
+        RELAY_THREAD, _gen(), tee=True, actor="a@x.test", source="chat",
+        organization_id=ORG_A, record={"runId": "r-4922"},
+    )
+    channel = relay._control_channel(RELAY_THREAD)
+    await _subscribed(short, channel)
+
+    heard = await relay.publish_control(
+        RELAY_THREAD, {"cmd": "cancel", "ack_id": "ack-b"}, organization_id=ORG_B)
+    assert heard == 1, "the owner's listener did not hear the command"
+    assert await relay.wait_control_ack("ack-b", timeout=1.0) is False
+    await relay.publish_control(
+        RELAY_THREAD, {"cmd": "steer", "text": "B's words", "author": "b@x.test",
+                       "ack_id": "ack-s"}, organization_id=ORG_B)
+    assert await relay.wait_control_ack("ack-s", timeout=1.0) is False
+    assert not task.done(), "a cancel of org B stopped the run of org A"
+    assert steer.has_guidance(RELAY_THREAD) is False, "a steer of org B reached org A"
+    assert await relay.cancel_run(RELAY_THREAD, organization_id=ORG_B) is False
+    assert not task.done()
+
+    await relay.publish_control(
+        RELAY_THREAD, {"cmd": "cancel", "ack_id": "ack-a"}, organization_id=ORG_A)
+    assert await relay.wait_control_ack("ack-a", timeout=2.0) is True
+    for _ in range(250):
+        if task.done():
+            break
+        await asyncio.sleep(0.02)
+    assert task.done(), "org A's own cancel on the wire did not stop its run"
+
+
+async def test_relay_the_holder_lives_as_long_as_the_active_flag(real_relay) -> None:
+    """The real EXPIRE of ``_keep_run_alive`` pushes the holder out with the
+    flag, and makes no holder after the run ends."""
+    short, relay, _steer = real_relay
+    from orchestrator import run_liveness
+
+    owner = run_liveness.run_owner_key(RELAY_THREAD)
+    await relay.mark_active(RELAY_THREAD, reset=True, actor="a@x.test")
+    await short.expire(owner, 5)
+    await relay.push_event(RELAY_THREAD, {"type": "TEXT_MESSAGE_CONTENT"})
+    assert await short.ttl(owner) > relay.STREAM_TTL_SECONDS - 10
+    await short.expire(owner, 5)
+    await relay.touch_active(RELAY_THREAD)
+    assert await short.ttl(owner) > relay.STREAM_TTL_SECONDS - 10
+    await relay.mark_inactive(RELAY_THREAD)
+    await relay.push_event(RELAY_THREAD, {"type": "RUN_FINISHED"})
+    assert await short.exists(owner) == 0
+    assert await short.exists(relay._active_key(RELAY_THREAD)) == 0

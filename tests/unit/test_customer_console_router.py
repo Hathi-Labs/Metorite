@@ -3571,8 +3571,8 @@ class TestPromptCachePerStep:
     """Task 2875. An Anthropic step carries the cache marks and a DeepSeek step behind it does not.
 
     The gateway cannot name the model of a routed call, so the Router marks each step itself
-    (`customer_console.prompt_cache`, behind CUSTOMER_CONSOLE_PROMPT_CACHE). With the flag off the
-    request goes out as it came."""
+    (`customer_console.prompt_cache`). Task 4961: the marks are ON by default, so a box with no
+    CUSTOMER_CONSOLE_PROMPT_CACHE line marks. Only an off value (`0`) sends the request as it came."""
 
     CLAUDE = "anthropic/claude-haiku-5-5"
     DEEPSEEK = "deepseek/deepseek-chat"
@@ -3621,9 +3621,13 @@ class TestPromptCachePerStep:
         assert [k["model"] for k in seen] == [self.CLAUDE, self.DEEPSEEK]
         return seen
 
+    @pytest.mark.parametrize("switch", [None, "1"], ids=["unset-default-on", "on"])
     def test_each_step_is_marked_for_its_own_vendor(
-            self, client, org_key, bound_tier, creds, monkeypatch):
-        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", "1")
+            self, client, org_key, bound_tier, creds, monkeypatch, switch):
+        if switch is None:
+            monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+        else:
+            monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", switch)
         _, key = org_key
         tier = bound_tier([self.CLAUDE, self.DEEPSEEK], reads_images=None)
         claude, deepseek = self._walk(client, key, tier)
@@ -3639,9 +3643,9 @@ class TestPromptCachePerStep:
         assert self.BREAK not in text_of_deepseek and "MEMORY of the member" in text_of_deepseek
         assert "cache_control" not in str(deepseek)
 
-    def test_with_the_flag_off_the_request_goes_out_as_it_came(
+    def test_with_the_switch_off_the_request_goes_out_as_it_came(
             self, client, org_key, bound_tier, creds, monkeypatch):
-        monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", "0")
         _, key = org_key
         tier = bound_tier([self.CLAUDE, self.DEEPSEEK], reads_images=None)
         claude, deepseek = self._walk(client, key, tier)

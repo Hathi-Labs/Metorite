@@ -128,7 +128,7 @@ Four records make a bot. Only the number is a WhatsApp table.
 - A record answer goes only as the signed link of that one contact (O4), after the sender check (O18 rule 2).
 - So the run never reads the CRM with the rights of the `run_as` member.
 
-**The principal.** The run holds the rights of the `run_as` member, cut down to the `uses` of the package (`ai_studio.md` B6). The audit names the install, the member and the route. A bot never gets a user of its own (D140.2).
+**The principal.** The run holds the rights of the `run_as` member, cut down to the `uses` of the package (`ai_studio.md` B6a, built dark). The audit names the install, the member and the route. A bot never gets a user of its own (D140.2).
 
 ---
 
@@ -567,8 +567,8 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-1d-2 | 2 | Media, the rest: the move to the Files seam (blocked on task 701), the plan cap (PLN-14) and the voice transcript (blocked on a named principal and credit payer) | WB-1d-1 | Blocked | 4892 |
 | WB-5a | 2 | ✅ Built dark, on `main` (`c348fd1fd5`, migration 587). The hand-over setting: the migration, `GET` and `PUT /whatsapp/org/handover`, and `whatsapp` in `SERVER_INTAKE_SOURCES` | WB-1a | AGENT-SAFE | 2656 |
 | WB-5b | 2 | Part 1 (the consumer, migration 590) is built dark. Part 2 (the acts, no migration) reached `main` dark (`6c6c4f2d87`). The hand-over: the consumer sweep, one task in a named project, the fixed reply, the caps, and take, hand back and resolve through dark routes | WB-5a, WB-1c | AGENT-SAFE build. OWNER-GATE: the flag on production (Q-WB-5) | 2656 |
-| O6 | 3 | The point `channels` and the bound claim | WB-1, O5, B6, task 1439 | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
-| WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6 | AGENT-SAFE. The demo org flag is an owner act | 4560 |
+| O6 | 3 | The point `channels` and the bound claim | WB-1, O5, task 1439. Of B6, B6a at most | AGENT-SAFE build. OWNER-GATE: a live number | 1511 |
+| WB-46 | 3 | O7: channel events and the conversation run | O6, H-328, B6a | AGENT-SAFE. The demo org flag is an owner act | 4560 |
 | WB-47 | 3 | O8: conversation steps, with the template outside the window | WB-46, O9 | AGENT-SAFE | 4561 |
 | O9 | 3 | Sends to outside people: templates, consent, suppression and quiet hours | FO-57, task 1439. The WhatsApp adapter needs WB-1 | AGENT-SAFE build. OWNER-GATE: a live send | 1514 |
 | WB-2 | 3 | The bot registry: install, `run_as`, allow list, the read limit of §4 | WB-46, KS-11, B6, O4 | AGENT-SAFE | 2653 |

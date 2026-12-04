@@ -146,7 +146,7 @@ export function CalendarView() {
   const remZone = gridZone(browserTimeZone());
   // Google and Outlook events (CE-5a). Flag off: no read, an empty list.
   const [externalId, setExternalId] = useState<string | null>(null);
-  const { views: externals, note: externalNote } = useExternalEntries(
+  const { views: externals, note: externalNote, declined } = useExternalEntries(
     mode === "month"
       ? visibleWindow(startOfMonthGrid(anchor), addDays(startOfMonthGrid(anchor), 42))
       : mode === "week"
@@ -836,6 +836,14 @@ export function CalendarView() {
               setStartupOffered(false);
             }} className="shrink-0 rounded-md px-2 py-1">
             Skip
+          </Button>
+        </div>
+      )}
+
+      {declined && (
+        <div className="flex justify-end border-b border-border px-4 py-1">
+          <Button variant="ghost" size="sm" onClick={declined.toggle}>
+            {declined.label}
           </Button>
         </div>
       )}

@@ -170,6 +170,13 @@ needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
+(`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
+mailed invite shows, and one event with one iCalendar UID shows once. `*` lists
+every org, and the default is empty. Empty shows no mailed invite and runs no
+match. Its one reader is `gateway.calendar_sync.flags.invites_allowed`. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -950,6 +957,14 @@ admins must never get our vendor alerts. Its one reader is
 source ask it on each call, so a reload applies at the next 15-minute bucket.
 It needs `JOB_QUEUE` on, and the deployment key needs `serve`. A flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`PUBLIC_DOOR_ORGS` opens the one public door of an org (`crm_conversational.md`
+CRM-M10, `ai_studio_rows/O1.md`, STU-O1): `GET /f/{token}` and
+`POST /f/{token}/submit`. `*` lists every org, and the default is empty. The
+door reads the list after the token resolves. An org off the list gets the same
+flat 404 as a forged token. Its one reader is `gateway.public_door.door_allowed`,
+and it reads the settings on each request, so a reload applies a change. The
+flip is owner-only, because it opens a surface with no sign-in to the internet.
 
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
