@@ -159,6 +159,15 @@ describe("the chart kinds", () => {
     expect(note).toBeNull();
   });
 
+  it("draws no false Other step for large money sums", () => {
+    const paise = [123456789017, 123456789033, 123456789051, 123456789079, 123456789093];
+    const data = wire(paise.map((v, i) => group(`g${i}`, 1, v)), {
+      measures: [{ op: "sum", field: "amount" }], currencies: ["INR"],
+      total: group(null, 5, paise.reduce((a, b) => a + b, 0)),
+    });
+    expect(steps(data).steps.map((x) => x.label)).toEqual(["g0", "g1", "g2", "g3", "g4", "Total"]);
+  });
+
   it("draws no waterfall of an average, because averages do not add", () => {
     const data = wire([group("a", 1, 4), group("b", 1, 2)],
       { measures: [{ op: "average", field: "score" }], currencies: [null], total: group(null, 2, 3) });

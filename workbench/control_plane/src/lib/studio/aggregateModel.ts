@@ -204,16 +204,18 @@ const unitOf = (agg: AggData, j: number): string | undefined => agg.currencies[j
 function waterfall(agg: AggData): ChartResult {
   if (agg.measures[0].op === "average") return fail("A waterfall chart needs a count or a sum.");
   if (agg.groups.length === 0 && !agg.other) return fail("No data");
-  const total = tidy(val(agg, agg.total, 0));
-  const apart = (list: AggGroup[]) => tidy(total - list.reduce((sum, g) => sum + val(agg, g, 0), 0));
+  // The sum runs on the wire values, so money stays in whole minor units and adds exactly.
+  const total = agg.total.values[0] ?? 0;
+  const noise = Math.abs(total) * 1e-14 + 1e-9;
+  const apart = (list: AggGroup[]) => total - list.reduce((sum, g) => sum + (g.values[0] ?? 0), 0);
   const cap = CAP.waterfall ?? MAX_GROUPS;
-  const whole = !agg.other && agg.groups.length <= cap && Math.abs(apart(agg.groups)) < 1e-6;
+  const whole = !agg.other && agg.groups.length <= cap && Math.abs(apart(agg.groups)) <= noise;
   const kept = pick(agg, whole ? cap : cap - 1, false).groups;
   const steps: Record<string, unknown>[] = kept.map((g) => ({ label: keyLabel(g.key), value: tidy(val(agg, g, 0)) }));
-  if (!whole) steps.push({ label: "Other", value: apart(kept) });
+  if (!whole) steps.push({ label: "Other", value: tidy(scaled(agg, 0, apart(kept)) ?? 0) });
   steps.push({ label: "Total", total: true });
   const cut = agg.groups.length - kept.length + agg.folded;
-  const note = cut > 0 ? `Showing the ${kept.length} largest groups. ${cut} more are in Other.` : null;
+  const note = cut > 0 ? `Showing the ${kept.length} largest groups. ${cut} more ${cut === 1 ? "is" : "are"} in Other.` : null;
   return { ok: true, spec: { steps }, note };
 }
 
