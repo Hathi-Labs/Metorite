@@ -39,6 +39,7 @@ Run::
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from collections.abc import Iterator
@@ -162,6 +163,8 @@ def _seed(admin: Any) -> SimpleNamespace:
             "drive": f"drive-{i}-{org[:8]}@defl.test",
             "meeting": str(uuid.uuid4()),
             "waba": f"77000000{i}{i}{i}{i}",
+            # STU-O1: the SHA-256 of a door token of this org.
+            "door": hashlib.sha256(f"defl-door-{org}".encode()).hexdigest(),
         }
         keys[org] = k
         with admin.begin() as c:
@@ -205,6 +208,9 @@ def _seed(admin: Any) -> SimpleNamespace:
             c.execute(text(
                 "INSERT INTO meeting (id, organization_id, platform, start_at, status) "
                 "VALUES (CAST(:meeting AS uuid), CAST(:o AS uuid), 'meet', now(), 'ready')"), p)
+            c.execute(text(
+                "INSERT INTO public_doors (organization_id, kind, ref_id, token_hash) "
+                "VALUES (CAST(:o AS uuid), 'defl_form', CAST(:meeting AS uuid), :door)"), p)
             c.execute(text(
                 "INSERT INTO failure_org_days (organization_id, fingerprint, day) "
                 "VALUES (CAST(:o AS uuid), :fp, (now() AT TIME ZONE 'UTC')::date)"),
@@ -277,6 +283,10 @@ def _lookups(seed: SimpleNamespace) -> dict[str, tuple[str, dict[str, Any], Any]
         "wa_org_accounts_for_waba_id(text)": (
             "SELECT organization_id::text FROM public.wa_org_accounts_for_waba_id(:x)",
             {"x": k["waba"]}, b),
+        # STU-O1: a later lookup whose table has its own policy (LATER_POLICY_TABLES).
+        "public_door_for_token(text)": (
+            "SELECT organization_id::text FROM public.public_door_for_token(:x)",
+            {"x": k["door"]}, b),
     }
 
 
@@ -324,7 +334,7 @@ def test_the_app_role_reads_no_row_of_a_definer_table_unbound(catalog) -> None:
     eng = _engine(catalog.app_url)
     try:
         with eng.connect() as c:
-            for t in dl.POLICY_TABLES:
+            for t in dl.ALL_POLICY_TABLES:
                 assert c.execute(text(f"SELECT count(*) FROM public.{t}")).scalar() == 0, t
     finally:
         eng.dispose()
@@ -368,7 +378,7 @@ def _violations(c: Any) -> list[str]:
         out.append(f"{dl.ROLE} owns {sorted(owned)}, not the 9 lookups and the later ones")
     restrictive = [r[0] for r in c.execute(text(
         "SELECT c.relname FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
-        "WHERE NOT p.polpermissive AND c.relname = ANY (:t)"), {"t": list(dl.POLICY_TABLES)})]
+        "WHERE NOT p.polpermissive AND c.relname = ANY (:t)"), {"t": list(dl.ALL_POLICY_TABLES)})]
     out += [f"{t}: a RESTRICTIVE policy, which the guard does not read" for t in restrictive]
     power = c.execute(text(
         "SELECT rolsuper OR rolbypassrls OR rolreplication OR rolcanlogin "
@@ -436,8 +446,8 @@ def test_the_definer_role_is_narrow(catalog) -> None:
         app_member = c.execute(text(
             "SELECT pg_has_role(:a, :r, 'MEMBER')"), {"a": _APP, "r": dl.ROLE}).scalar()
     assert writes == []
-    assert reads == set(dl.SELECT_TABLES)
-    assert [tuple(p) for p in policies] == [(t, "r", "true", True) for t in dl.POLICY_TABLES]
+    assert reads == set(dl.ALL_SELECT_TABLES)
+    assert [tuple(p) for p in policies] == [(t, "r", "true", True) for t in dl.ALL_POLICY_TABLES]
     assert app_member is False
 
 
@@ -480,10 +490,10 @@ def _emulate_cloud_sql_owner(admin: Any, database: str) -> None:
                        ELSE 'FUNCTION' END, r.n);
               END LOOP;
             END $$;"""))
-        for t in dl.POLICY_TABLES:
+        for t in dl.ALL_POLICY_TABLES:
             c.execute(text(f"DROP POLICY IF EXISTS {t}_definer_read ON public.{t}"))
         c.execute(text(
-            f"REVOKE ALL ON {', '.join('public.' + t for t in dl.SELECT_TABLES)} "
+            f"REVOKE ALL ON {', '.join('public.' + t for t in dl.ALL_SELECT_TABLES)} "
             f"FROM {dl.ROLE}"))
         c.execute(text(f"REVOKE ALL ON SCHEMA public FROM {dl.ROLE}"))
         c.execute(text(
@@ -573,7 +583,7 @@ def test_a_cloud_sql_owner_applies_550_and_the_lookups_work(cloudsql) -> None:
     owner = _engine(cloudsql.owner_url)
     try:
         with owner.connect() as c:
-            for t in dl.POLICY_TABLES:
+            for t in dl.ALL_POLICY_TABLES:
                 assert c.execute(text(f"SELECT count(*) FROM public.{t}")).scalar() == 0, t
             rows = c.execute(text(
                 "SELECT m.inherit_option, m.set_option FROM pg_auth_members m "

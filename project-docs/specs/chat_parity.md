@@ -54,6 +54,11 @@ with no flag and no migration.** `studio_install_package` joins the dark pack
 `studio-approvals`. It pays the install row, so the AI Studio ceiling goes from
 1 to 0. §6.4 holds the row.
 
+**PAR-13a (task 4928, the `device` kind) is BUILT, 2026-12-02, with no tool,
+no pack, no flag and no migration.** The owner answer cb7b2e30 added the
+exempt kind `device` (§2). The four push rows of the shell are `device`
+exemptions, so the shell ceiling goes from 9 to 5. §6.4 holds the row.
+
 The tool reads the install terms of the consent screen first. It always shows
 them on one card, in every chat. Then it sends the POST with the
 `consent_hash` and the `version` of that read. An org install of a version
@@ -829,14 +834,16 @@ says how many rows exist, and how to see the rest.
   words drops `calendar-day` (107 to 92 tools). P-1a grew that pack, so this case
   is new. The other 13 cases keep their packs. Fence:
   `test_with_the_flag_on_three_cases_of_the_matrix_drop_a_pack`.
-- **Decide (b): five rows wait for a ruling on their kind.** No kind of §2
-  fits them, so they stay debt. `POST /api/shell/intent` is the model step of
-  the command bar, and in the chat the turn of the member does that job. Four
-  push routes subscribe, check or remove the browser of one device, and only
-  that browser holds the push address. A `device` kind and a ruling on the
-  intent row would take the shell debt to 2.
+- **Decide (b): one row waits for a ruling on its kind.** PAR-8b left five
+  rows that no kind of §2 fitted. Four push routes subscribe, check or remove
+  the browser of one device, and only that browser holds the push address.
+  The owner answer cb7b2e30 (task 4928) added the kind `device`. PAR-13a
+  exempts the four push rows as `device`, so the shell debt goes from 9 to 5.
+  Only `POST /api/shell/intent` still waits. It is the model step of the
+  command bar, and in the chat the turn of the member does that job. A ruling
+  on the intent row would take the shell debt to 4.
 - **Decide (a): two rows wait for §7, item 6.** They are the approval queue
-  and its decision. With (a) and (b), the shell debt goes to 0. The safety
+  and its decision. With (a), (b) and AP-10, the shell debt goes to 0. The safety
   fence `test_no_person_present.py` refuses a tool that names
   `/actions/pending`, a read too. The decision waits for §7, item 6.
   `pending_actions` has no requester column, so a tool cannot tell an action
@@ -895,12 +902,18 @@ sense. `EXEMPT_KINDS` holds the kinds:
 | `session` | Sign-in, sign-up, sign-out or a switch of account |
 | `chat` | The chat's own transport: a turn, a stop, an answer to a card |
 | `secret` | The member types a password, a key or a token |
+| `device` | An act of one device. Only the browser holds the push address and its key |
 
 A new kind needs the owner. Do not add a kind to make a row pass.
 
 **Secrets stay in the UI** (owner decision, 2026-11-01). A member types a
 password, a key or a token only in the form of the app. No chat tool takes
 one. So the `secret` kind stays, and its rows are not debt.
+
+**The `device` kind** (owner answer cb7b2e30, task 4928, 2026-12-02). A chat
+turn runs on the server. It cannot subscribe the browser of a device to push,
+because only that browser holds the push address and its key. The four push
+rows of the shell are `device` exemptions.
 
 ## 3. The fence and the ratchet (R7)
 
@@ -951,9 +964,9 @@ Section 6 sets the order of the waves. Each wave moves its rows from
 `WAVES` lists the board tasks that build it, and a wave with no task fails.
 `P0_CEILING` keeps the debt of each app at P-0. A ceiling above its baseline
 names the task that pays it in its comment, as "Paid by task N", and N is a
-task of the wave of that app. Three ceilings are above P-0 now (calendar,
-settings, studio), and each one names its
-task. PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
+task of the wave of that app. On 2026-12-03 the calendar went one above P-0
+with the meeting answer of CE-19, and task 5000 pays it.
+PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
 so task 3678 is its task. Fence: `tests/unit/test_chat_parity.py`.
 
 P-6 (Workflows) paid its first parity rows through `ai_studio.md` rows E13a
@@ -1008,7 +1021,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | apps | 29 | 28 | P-6 | 3115, 3950 (PAR-9 built) |
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 28 | P-7 | 3115 |
-| shell | 15 | 9 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them |
+| shell | 15 | 5 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them. PAR-13a exempted four push rows as `device` |
 | settings | 21 | 30 | P-8 | 3108, 4662 |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
@@ -1447,10 +1460,11 @@ J6b-2 took studio to 1, and PAR-9b took it back to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` is 99, the sum of its rows on
-2026-12-02 at the merge of PAR-10b-2a (task 4834), after task 4727, task 4018,
-task 4816 (PAR-9b) and task 1531 (SW-31c). The code of main summed to 102 then.
-PAR-10b-2a took agents from 9 to 6, so its rows take 3 off. The "Today" column above does not show all of these changes.
+from 11 to 9. The total of `DEBT_CEILING` is 97, the sum of its rows on
+2026-12-04 after task 4727, task 4018, task 4816 (PAR-9b), task 1531 (SW-31c),
+task 4834 (PAR-10b-2a) and task 4928 (PAR-13a). The code of main summed to 101
+before PAR-13a, and PAR-13a takes 4 more. PAR-10b-2a took agents from 9 to 6.
+The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 
@@ -1468,6 +1482,10 @@ J6b-2 (task 1426) raised studio from 0 to 1. The Install button of the consent s
 click of the member, and no kind of exemption fits it. The consent read is a `stream`
 exemption. PAR-9b (task 4816) paid the install row with `studio_install_package`.
 Its card shows the same terms, and the ceiling went from 1 to 0.
+
+J7-UI (task 4868) raised studio from 4 to 8: the read, the save, the pause and the
+resume of the code right. J7 says that an agent never writes that list. A chat tool
+for the writes waits for an owner decision.
 
 ### 6.3 Rungs 0 to 3, slice by slice
 
@@ -1954,6 +1972,10 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   `TOOL_PACKS` (§7, item 1).
 - **Rung 8, PAR-9b (task 4816).** It pays the install row of AI Studio with
   the dark pack `studio-approvals`. The block below holds it.
+- **PAR-13a (task 4928) is BUILT, 2026-12-02, with no tool, no pack, no flag
+  and no migration.** The owner answer cb7b2e30 added the exempt kind
+  `device`. The four push rows of the shell are `device` exemptions, and the
+  shell ceiling goes from 9 to 5. Fence: `test_chat_parity.py`.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **The P-4g slice (rung 6, task 4727).** The demo is task 3906. The owner

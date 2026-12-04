@@ -2538,6 +2538,11 @@ def router_is_wired() -> bool:
 #: pins the two (``tests/unit/test_run_ceiling_header.py``).
 RUN_CEILING_HEADER = "X-CC-Run-Ceiling"
 
+#: The key of one Studio build (STU-J3b-2a). ``acb_llm.attribution.BUILD``
+#: spells the same name, and ``tests/unit/test_build_key_header.py`` pins the
+#: two.
+BUILD_HEADER = "X-CC-Build"
+
 
 def _attribution_headers(
     *,
@@ -2547,6 +2552,7 @@ def _attribution_headers(
     run_id: str | None,
     member_proven: bool = False,
     run_ceiling: str | None = None,
+    build_id: str | None = None,
 ) -> dict[str, str]:
     """The ``X-CC-*`` headers that let a ``usage_event`` answer *who burned it*.
 
@@ -2564,6 +2570,11 @@ def _attribution_headers(
     parses nothing. The Console parses it, takes the min with its own ceiling,
     and answers 400 ``run_ceiling_invalid`` to a bad value. Dropping a bad
     value here would serve the call at the default ceiling.
+
+    🔴 **``build_id`` travels the same way** (STU-J3b-2a). It is the key of a
+    cap, so only ``None`` omits it. The Console parses it and answers 400
+    ``build_id_invalid`` to a bad value. Dropping it here would serve the
+    call with no build cap.
     """
     pairs = (
         ("X-CC-Member", member),
@@ -2585,6 +2596,8 @@ def _attribution_headers(
     headers = {name: value for name, value in pairs if value}
     if run_ceiling is not None:
         headers[RUN_CEILING_HEADER] = run_ceiling
+    if build_id is not None:
+        headers[BUILD_HEADER] = build_id
     return headers
 
 
@@ -2628,6 +2641,8 @@ async def chat_completion_on_console(
     agent: str | None = None,
     module_slug: str | None = None,
     run_id: str | None = None,
+    #: STU-J3b-2a: ``X-CC-Build`` as the caller sent it. Not parsed here.
+    build_id: str | None = None,
     #: ``X-CC-Run-Ceiling`` as the caller sent it (AUTO-8b-2b). Not parsed
     #: here. :func:`_attribution_headers` states why.
     run_ceiling: str | None = None,
@@ -2672,7 +2687,7 @@ async def chat_completion_on_console(
     headers.update(
         _attribution_headers(
             member=member, agent=agent, module_slug=module_slug, run_id=run_id,
-            member_proven=member_proven, run_ceiling=run_ceiling,
+            member_proven=member_proven, run_ceiling=run_ceiling, build_id=build_id,
         )
     )
 
@@ -2723,6 +2738,8 @@ async def decide_on_console(
     agent: str | None = None,
     module_slug: str | None = None,
     run_id: str | None = None,
+    #: STU-J3b-2a: ``X-CC-Build`` as the caller sent it. Not parsed here.
+    build_id: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Ask the Console's ``POST /v1/decide`` door one set of typed questions.
 
@@ -2767,7 +2784,7 @@ async def decide_on_console(
     headers.update(
         _attribution_headers(
             member=member, agent=agent, module_slug=module_slug, run_id=run_id,
-            member_proven=member_proven,
+            member_proven=member_proven, build_id=build_id,
         )
     )
 
@@ -2803,6 +2820,8 @@ async def embeddings_on_console(
     agent: str | None = None,
     module_slug: str | None = None,
     run_id: str | None = None,
+    #: STU-J3b-2a: ``X-CC-Build`` as the caller sent it. Not parsed here.
+    build_id: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Ask the Console's ``POST /v1/embeddings`` door for vectors.
 
@@ -2840,7 +2859,7 @@ async def embeddings_on_console(
     headers.update(
         _attribution_headers(
             member=member, agent=agent, module_slug=module_slug, run_id=run_id,
-            member_proven=member_proven,
+            member_proven=member_proven, build_id=build_id,
         )
     )
 
@@ -2889,6 +2908,8 @@ async def transcribe_on_console(
     member_proven: bool = False,
     agent: str | None = None,
     module_slug: str | None = None,
+    #: STU-J3b-2a: ``X-CC-Build`` as the caller sent it. Not parsed here.
+    build_id: str | None = None,
     #: VLANG-2 (task 4554): the member's own voice language, read on the
     #: server from their profile (``auto``, ``hi-IN``, ``hinglish`` and so
     #: on). None sends no field, and the door answers as before.
@@ -2945,7 +2966,7 @@ async def transcribe_on_console(
     headers.update(
         _attribution_headers(
             member=member, agent=agent, module_slug=module_slug, run_id=None,
-            member_proven=member_proven,
+            member_proven=member_proven, build_id=build_id,
         )
     )
 
@@ -3004,6 +3025,8 @@ async def stream_completion_on_console(
     agent: str | None = None,
     module_slug: str | None = None,
     run_id: str | None = None,
+    #: STU-J3b-2a: ``X-CC-Build`` as the caller sent it. Not parsed here.
+    build_id: str | None = None,
     #: ``X-CC-Run-Ceiling`` as the caller sent it (AUTO-8b-2b). Not parsed
     #: here. :func:`_attribution_headers` states why.
     run_ceiling: str | None = None,
@@ -3048,7 +3071,7 @@ async def stream_completion_on_console(
     headers.update(
         _attribution_headers(
             member=member, agent=agent, module_slug=module_slug, run_id=run_id,
-            member_proven=member_proven, run_ceiling=run_ceiling,
+            member_proven=member_proven, run_ceiling=run_ceiling, build_id=build_id,
         )
     )
 

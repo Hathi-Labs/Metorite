@@ -117,7 +117,7 @@ _OWN_MASTERS_SQL = (
 
 #: CE-18. The member's own answer at the provider, as the member's seat on the
 #: copy. The owner comes from the connection row, never from the provider.
-_ANSWER_SQL = (
+ANSWER_SQL = (
     "INSERT INTO calendar_entry_attendees "
     "(organization_id, entry_id, member_email, role, rsvp) "
     "VALUES (CAST(:org AS uuid), :entry, :owner, 'attendee', :rsvp) "
@@ -190,7 +190,7 @@ async def apply_changes(
             added += row.inserted
             updated += not row.inserted
             if ev.my_rsvp:
-                await db.execute(text(_ANSWER_SQL), {
+                await db.execute(text(ANSWER_SQL), {
                     "org": org, "entry": row.id, "owner": owner, "rsvp": ev.my_rsvp})
             elif not row.inserted:
                 await db.execute(text(_NO_ANSWER_SQL), {

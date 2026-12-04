@@ -98,6 +98,7 @@ sql_ip="$(sql_host)"
 email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1
 case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail "aroh-email-otp must be on or off" ;; esac
 label="$(deployment_label)"
+env_name="$(acb_env)"
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -113,6 +114,7 @@ declare -A var=(
   [DEPLOYMENT_LABEL]="$label"
   [EMAIL_OTP_ENABLED]="$email_otp"
   [EMAIL_OTP_FROM]="no-reply@$base"
+  [ACB_ENV]="$env_name"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

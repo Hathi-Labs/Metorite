@@ -92,7 +92,7 @@ export type FormCheck =
  * Check the whole form. `first` is the first bad field in form order.
  * A field with no control (`manyUnsupported`) is skipped. With `initial` (an
  * edit), a field that held a value and is now blank is sent as `null`, so a
- * merge on the server clears it.
+ * merge on the server clears it. An unchanged `file` field is left out (D13d).
  */
 export function checkForm(
   fields: readonly FieldSpec[],
@@ -103,7 +103,16 @@ export function checkForm(
   const r = validateRecord(drawn, recordOf(drawn, drafts, initial));
   if (r.ok) {
     const value = { ...r.value };
-    if (initial) for (const f of drawn) if (initial[f.key] != null && !(f.key in value)) value[f.key] = null;
+    if (initial) {
+      for (const f of drawn) {
+        if (initial[f.key] == null) continue;
+        // D13d point 7: a render deletes the old file row, so the stored id can be stale.
+        // An unchanged file leaves the written record, and a merge keeps it on the server.
+        if (f.type === "file" && sameDraft(drafts[f.key] ?? emptyDraft(f), valueToDraft(f, initial[f.key]))) {
+          delete value[f.key];
+        } else if (!(f.key in value)) value[f.key] = null;
+      }
+    }
     return { ok: true, value };
   }
   const errors: Record<string, string> = {};
