@@ -26,6 +26,10 @@
  * and the column. Fences: `lib/studio/customScreenFrame.test.ts` and
  * `e2e/studio-custom-screen.spec.ts`.
  *
+ * G16b-2 (task 5072). A draft screen names its `entry`, such as
+ * `screens/Visits.tsx`, and the compile cache key holds it. `onResult` gets the
+ * verdict of each compile of a live job, and never the output text.
+ *
  * A frame that leaves its document is dead (L1a fix round, P1-1). The block
  * counts the `load` events of the frame (`lib/studio/frameWatch.ts`): a srcdoc
  * frame loads once. At the second load, or at the `left` event of the SDK, the
@@ -50,14 +54,16 @@ import {
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import { createFrameWatch } from "@/lib/studio/frameWatch";
-import type { ScreenCodeError, ScreenFiles } from "@/lib/studio/screenCompile";
+import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
 import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS } from "@/lib/studio/screenErrors";
 
 export interface CustomScreenProps {
   /** The id of the screen. The broker answers only a message that names it. */
   screenId: string;
-  /** The source of the screen: each path to its text. `index.tsx` holds the default export. */
+  /** The source of the screen: each path to its text. `entry` holds the default export. */
   files: ScreenFiles;
+  /** The file whose default export is the screen. Default: `index.tsx` (`SCREEN_ENTRY`). */
+  entry?: string;
   /** The door of the viewer. Each `cc.door.read` of the screen runs on it. */
   door: StudioDataDoor;
   /** Opens an in-app href in this page, such as `router.push`. The broker passes nothing else. */
@@ -66,6 +72,8 @@ export interface CustomScreenProps {
   author?: boolean;
   /** Each console error of the frame, for the author. */
   onConsoleEvent?: (e: CcConsoleEvent) => void;
+  /** The verdict of each compile. A compile of an older job never reports. */
+  onResult?: (outcome: ScreenCompileOutcome) => void;
 }
 
 type ScreenState =
@@ -76,6 +84,7 @@ type ScreenState =
 /** One compile: the inputs that start it. A state of an older job reads as compiling. */
 interface ScreenJob {
   files: ScreenFiles;
+  entry: string;
   screenId: string;
   nonce: string;
   attempt: number;
@@ -141,10 +150,15 @@ function createDispatcherSlot() {
   };
 }
 
-export default function CustomScreen({ screenId, files, door, onNavigate, author = false, onConsoleEvent }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
-  const job = useMemo<ScreenJob>(() => ({ files, screenId, nonce, attempt }), [files, screenId, nonce, attempt]);
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, attempt }), [files, entry, screenId, nonce, attempt]);
+  // The callback of the render that started a job. A layout effect sets it before the compile effect runs.
+  const resultRef = useRef(onResult);
+  useLayoutEffect(() => {
+    resultRef.current = onResult;
+  });
   const [done, setDone] = useState<{ job: ScreenJob; state: ScreenState } | null>(null);
   const state: ScreenState = done && done.job === job ? done.state : { phase: "compiling" };
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -188,10 +202,14 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
 
   useEffect(() => {
     let live = true;
+    const { files, entry, screenId, nonce } = job;
+    const report = resultRef.current;
     const setState = (next: ScreenState) => {
       if (live) setDone({ job, state: next });
     };
-    const { files, screenId, nonce } = job;
+    const tell = (compiler: string, runtime: string | null, error: ScreenCodeError | null) => {
+      if (live) report?.({ entry, compiler, runtime, error });
+    };
     (async () => {
       // The compiler loads only when a code block mounts (D2).
       const mod = await import("@/lib/studio/screenCompile");
@@ -201,10 +219,13 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
       } catch (err) {
         // A load failure is not a fact of the source: the viewer gets a second try (P2-1).
         const text = err instanceof Error ? err.message : String(err);
-        setState({ phase: "failed", error: mod.codeError("compiler_unavailable", [{ file: mod.SCREEN_ENTRY, line: 1, column: 1, text }]) });
+        const error = mod.codeError("compiler_unavailable", [{ file: entry, line: 1, column: 1, text }]);
+        tell(mod.COMPILER_VERSION, null, error);
+        setState({ phase: "failed", error });
         return;
       }
-      const result = await mod.screenCompiler().compile(files, runtime.version);
+      const result = await mod.screenCompiler().compile(files, runtime.version, entry);
+      tell(mod.COMPILER_VERSION, runtime.version, result.ok ? null : result.error);
       if (!result.ok) {
         setState({ phase: "failed", error: result.error });
         return;

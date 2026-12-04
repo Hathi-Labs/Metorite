@@ -6,7 +6,7 @@ Board: WS-STU, Metorite task 3312, slices 3313 to 3322. Parent spec: `ai_studio.
 
 **LY-5a status (task 3318, 2026-12-04).** BUILT: the optional `steps` key of a form view, with its validator and the TS twin (§6.1). No renderer draws it. LY-5b and LY-5c are not built.
 
-**§11 status.** §11, the look of an app (LOOK-0, task 3358), is added on 2026-11-26. The owner answered its three questions on 2026-11-15 (§11.8). LOOK-2 slice 1 is BUILT, dark (task 3362, PR 2401): the icon on a stat view. LOOK-2b is BUILT, dark (task 3387, PR 2412): the stat target as a progress bar. LOOK-2c is BUILT, dark (task 3388): the card list and its cover.
+**§11 status.** §11, the look of an app (LOOK-0, task 3358), is added on 2026-11-26. The owner answered its three questions on 2026-11-15 (§11.8). LOOK-2 slice 1 is BUILT, dark (task 3362, PR 2401): the icon on a stat view. LOOK-2b is BUILT, dark (task 3387, PR 2412): the stat target as a progress bar. LOOK-2c is BUILT, dark (task 3388): the card list and its cover. Task 4149 is BUILT, dark: a value past its target shows its true share and an "Over target by" line.
 
 **LOOK-1 status.** LOOK-1 part 1 is BUILT, dark (task 3361, 2026-11-29). It adds `app_home` to the validator, the schema and the TS twin, and it draws the greeting, the numbers, "Needs you" and "Recent". These parts are not built yet: the fixture copy of the field-visit template and the default-first-page flag. The quick actions, "See all" and the side-by-side desktop width are not built either. Mira's word table (§7) gets one `app_home` row, because the LY-8 fence wants a row for each preset.
 
