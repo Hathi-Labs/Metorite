@@ -415,6 +415,7 @@ _NONE_FIELDS = {
     "FormInputDef.when", "FormWhen.field", "FormWhen.values", "LinesDef.key", "LinesDef.label",
     "LinesDef.fields", "LinesDef.max",
     "RowActionDef.label", "RowActionDef.args", "RowActionDef.confirm", "RowActionDef.fixed",
+    "RowActionDef.subject", "RowActionDef.confirm_text",
     "PageDef.id", "PageDef.title", "PageDef.cols", "PageDef.tabs", "PageDef.cells",
     "PageDef.side", "PageDef.layout", "PageDef.regions", "PageDef.header", "PageDef.sections",
     "HeaderDef.text", "HeaderDef.count", "HeaderCount.object", "HeaderCount.label",

@@ -359,7 +359,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       }
       const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
       // STU task 4849: a button on each row, for a member who may run it. A viewer sees none.
-      const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key));
+      const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key), specs);
       // STU-LY-2b: the bulk bar, on the main table of a table workspace only.
       const bulk = ctx.bulk?.view === view.id ? bulkActionsFor(ctx.bulk.ids, ctx, name) : [];
       return {

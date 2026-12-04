@@ -282,6 +282,9 @@ export const ROW_RESERVED_NAMES = [
   "member", "member_email", "user", "user_id", "actor", "email",
 ] as const;
 
+// OPM-1e-4: the longest question text of a row action. studio_manifest.py holds the same number.
+export const MAX_CONFIRM_TEXT_CHARS = 160;
+
 // STU task 4849: a button on each row of a table view. It runs the declared action `action`.
 export interface RowActionDef {
   action: string;
@@ -292,6 +295,10 @@ export interface RowActionDef {
   fixed?: Record<string, string | number | boolean>;
   // The button asks before it runs. An action that writes must set it.
   confirm?: boolean;
+  // OPM-1e-4. The field that names the row in the question, as `row.<field>`. A relation shows its title.
+  subject?: string | null;
+  // OPM-1e-4. The question text in place of the default sentence: what the act changes. Plain text.
+  confirm_text?: string | null;
 }
 
 export interface ViewDef {
