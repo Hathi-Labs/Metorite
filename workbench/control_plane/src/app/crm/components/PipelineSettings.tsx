@@ -1842,7 +1842,7 @@ function ReasonRow({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2">
       <span
         draggable={!saving}
         onDragStart={onDragStart}
