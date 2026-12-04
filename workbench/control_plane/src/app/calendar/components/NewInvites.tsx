@@ -12,12 +12,38 @@ import { calendarEventsOn } from "@/lib/shell/calendarEventsFlag";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { whenWords } from "../lib/externalEntries";
-import { fetchNewInvites, newInvitesWords, readNewInvites, type NewInvite } from "../lib/newInvites";
+import {
+  CHOICE_FAILED_WORDS,
+  chooseInvite,
+  fetchNewInvites,
+  newInvitesWords,
+  readNewInvites,
+  type InviteChoice,
+  type NewInvite,
+} from "../lib/newInvites";
 
 /** The list, with no state, so a test can draw it. */
-export function NewInviteList({ invites, zone }: { invites: NewInvite[]; zone: string }) {
+export function NewInviteList({
+  invites,
+  zone,
+  busy = null,
+  error = null,
+  onChoose,
+}: {
+  invites: NewInvite[];
+  zone: string;
+  /** The id that is being saved. */
+  busy?: string | null;
+  error?: string | null;
+  onChoose: (id: string, choice: InviteChoice) => void;
+}) {
   return (
     <div className="flex min-h-0 flex-col gap-2 overflow-y-auto p-3 text-sm">
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
       <ul className="flex flex-col gap-2">
         {invites.map(({ entry, sender, link, host }) => (
           <li key={entry.id} className="rounded-md border border-border p-2">
@@ -33,6 +59,14 @@ export function NewInviteList({ invites, zone }: { invites: NewInvite[]; zone: s
                 </Button>
               </div>
             )}
+            <div className="mt-2 flex flex-wrap justify-end gap-2">
+              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => onChoose(entry.id, "dismissed")}>
+                Dismiss
+              </Button>
+              <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => onChoose(entry.id, "added")}>
+                Add to calendar
+              </Button>
+            </div>
           </li>
         ))}
       </ul>
@@ -42,12 +76,34 @@ export function NewInviteList({ invites, zone }: { invites: NewInvite[]; zone: s
 
 /** `served`: the server sends events. Without it the route answers 404, and a
  *  call would leave an error in the console of each member. */
-export function NewInvites({ zone, served }: { zone: string; served: boolean }) {
+export function NewInvites({
+  zone,
+  served,
+  onChanged,
+}: {
+  zone: string;
+  served: boolean;
+  /** Read the grid again after a choice. */
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const on = calendarEventsOn() && served;
   const res = useCachedResource<unknown>(on ? "calendar/invites/new" : null, () => fetchNewInvites());
   const invites = useMemo(() => (on ? readNewInvites(res.data) : []), [on, res.data]);
   const label = newInvitesWords(invites.length);
+  async function choose(id: string, choice: InviteChoice) {
+    setBusy(id);
+    setError(null);
+    const ok = await chooseInvite(id, choice);
+    setBusy(null);
+    if (!ok) setError(CHOICE_FAILED_WORDS);
+    // Also after a failure: a read shows what the server holds.
+    res.refresh();
+    onChanged();
+  }
+
   if (!label) {
     // A failed read must not look like "no invites".
     return on && res.error && res.data === undefined ? (
@@ -72,7 +128,13 @@ export function NewInvites({ zone, served }: { zone: string; served: boolean }) 
           title="New invites"
           description="From senders you do not know. They are not on your calendar."
         >
-          <NewInviteList invites={invites} zone={zone} />
+          <NewInviteList
+            invites={invites}
+            zone={zone}
+            busy={busy}
+            error={error}
+            onChoose={(id, choice) => void choose(id, choice)}
+          />
         </Modal>
       )}
     </>

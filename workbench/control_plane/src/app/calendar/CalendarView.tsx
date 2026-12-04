@@ -841,7 +841,7 @@ export function CalendarView() {
         </div>
       )}
 
-      <NewInvites zone={remZone} served={invitesServed} />
+      <NewInvites zone={remZone} served={invitesServed} onChanged={readExternals} />
       {declined && (
         <div className="flex justify-end border-b border-border px-4 py-1">
           <Button variant="ghost" size="sm" onClick={declined.toggle}>

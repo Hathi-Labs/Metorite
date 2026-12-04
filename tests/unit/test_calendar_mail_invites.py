@@ -34,6 +34,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.invite import SIZE_MAX, parse_invite
+from fastapi import HTTPException
 from gateway.calendar_sync import google, outlook_graph
 from gateway.calendar_sync.invites import apply_invite
 from gateway.calendar_sync.provider import RemoteEvent
@@ -398,7 +399,7 @@ async def test_r8_the_new_invites_list_holds_only_my_waiting_strangers(mail) -> 
 
 
 @pytest.mark.asyncio
-async def test_the_new_invites_route_reads_nothing_with_the_flag_off_or_in_a_run(
+async def test_the_new_invites_routes_do_nothing_with_the_flag_off_or_in_a_run(
     monkeypatch,
 ) -> None:
     from gateway.routes.tasks import entries
@@ -411,6 +412,54 @@ async def test_the_new_invites_route_reads_nothing_with_the_flag_off_or_in_a_run
         monkeypatch.setattr(entries, "invites_allowed", lambda org, a=allowed: a)
         user = SimpleNamespace(email="ana@x.test", organization_id="o", run_agent=run_agent)
         assert await entries.list_new_invites(user=user) == {"invites": []}
+        with pytest.raises(HTTPException) as refused:
+            await entries.choose_invite(
+                uuid4(), entries.InviteChoice(choice="added"), user=user)
+        assert refused.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_add_and_dismiss_are_mine_only_and_stay_after_a_change(mail) -> None:
+    from acb_common.db import tenant_session
+    from gateway.routes.tasks.entries import choose_new_invite, read_new_invites
+
+    async def choose(me: str, entry: Any, choice: str, org: str | None = None) -> bool:
+        async with tenant_engine_scope(_dsn(mail.p)), tenant_session(org or mail.org) as db:
+            return await choose_new_invite(db, me, entry, choice)
+
+    async def listed() -> list[Any]:
+        async with tenant_engine_scope(_dsn(mail.p)), tenant_session(mail.org) as db:
+            return await read_new_invites(db, ANA)
+
+    start = (datetime.now(UTC) + timedelta(days=3)).replace(microsecond=0)
+
+    def when(hours: int = 0) -> dict[str, str]:
+        at = start + timedelta(hours=hours)
+        return {"start": f"DTSTART:{at:%Y%m%dT%H%M%SZ}",
+                "end": f"DTEND:{at + timedelta(hours=1):%Y%m%dT%H%M%SZ}"}
+
+    async def grid() -> list[str]:
+        window = (start - timedelta(days=1), start + timedelta(days=2))
+        return [str(r["id"]) for r in await _read(mail, ANA, window=window)]
+
+    for uid in ("add@x.test", "drop@x.test"):
+        await _apply(mail, ics(uid=uid, host=STRANGER, **when()), sender=STRANGER)
+    add, drop = [r.id for r in _stored(mail)]
+    assert await choose("bob@x.test", add, "added") is False
+    assert await choose(ANA, add, "added", str(uuid4())) is False
+    assert await choose(ANA, add, "added") is True
+    assert await choose(ANA, add, "dismissed") is False  # one choice only
+    assert await choose(ANA, drop, "dismissed") is True
+    assert await listed() == []
+
+    assert await grid() == [str(add)]
+    # A later change from the same sender keeps both choices, and stays untrusted.
+    for uid in ("add@x.test", "drop@x.test"):
+        await _apply(mail, ics(uid=uid, seq=2, host=STRANGER, **when(2)), sender=STRANGER)
+    assert await grid() == [str(add)]
+    assert await listed() == []
+    assert [r.invite_list for r in _stored(mail)] == ["new", "new"]
 
 
 @pytest.mark.asyncio

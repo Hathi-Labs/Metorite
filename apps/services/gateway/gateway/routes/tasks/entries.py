@@ -7,6 +7,7 @@ Spec: ``project-docs/specs/calendar_events_reminders.md`` §3.3, §3.4, §4.1,
     PATCH  /tasks/calendar/entries/{entry_id}   → change one of my events
     DELETE /tasks/calendar/entries/{entry_id}   → delete one of my events
     GET    /tasks/calendar/invites/new          → the invites of strangers (CE-16d)
+    POST   /tasks/calendar/invites/{id}/choice  → Add to calendar, or Dismiss (CE-16f)
 
 **The read is not here.** ``GET /projects/my/calendar`` stays the one read of
 the Calendar (§3.4). It calls :func:`read_my_entries` inside its own tenant
@@ -596,7 +597,9 @@ _LINKED_MAIL = (
 #: A mailed invite of a stranger waits in "New invites", and never on the grid
 #: or in the chat (rule 8). A cancelled invite shows struck for 24 hours.
 _ON_THE_GRID = (
-    "NOT (e.kind = 'invite' AND (e.invite_list IS NOT DISTINCT FROM 'new' "
+    "NOT (e.kind = 'invite' AND (e.member_choice IS NOT DISTINCT FROM 'dismissed' "
+    "OR (e.invite_list IS NOT DISTINCT FROM 'new' "
+    "AND e.member_choice IS DISTINCT FROM 'added') "
     "OR (e.status = 'cancelled' AND e.cancelled_at < now() - interval '24 hours')))"
 )
 
@@ -654,7 +657,8 @@ async def read_my_entries(
 #: as each read, and only MY rows. A past or cancelled invite is not listed.
 _NEW_INVITES_SQL = (
     _select_sql((
-        "e.kind = 'invite' AND e.invite_list = 'new' AND e.status <> 'cancelled' "
+        "e.kind = 'invite' AND e.invite_list = 'new' AND e.member_choice IS NULL "
+        "AND e.status <> 'cancelled' "
         "AND (e.ends_at > now() OR e.starts_at > now() OR e.end_date > CURRENT_DATE)",
     ))
     + " WHERE e.owner_email = :me AND " + _NOT_SHADOWED_INVITE
@@ -671,6 +675,23 @@ async def read_new_invites(db: Any, me: str) -> list[dict[str, Any]]:
     )).fetchall()
     return [{**_out(row, me), "sender": row.invite_sender or row.organizer_email}
             for row in rows]
+
+
+#: CE-16f: my choice on one waiting invite of a stranger. ``invite_list``
+#: stays ``new``, so the UID match still does not trust the invite. One choice
+#: only: a second call finds no waiting row.
+_CHOOSE_INVITE_SQL = (
+    "UPDATE calendar_entries SET member_choice = :choice, updated_at = now() "
+    "WHERE id = CAST(:id AS uuid) AND owner_email = :me AND kind = 'invite' "
+    "AND invite_list = 'new' AND member_choice IS NULL RETURNING id"
+)
+
+
+async def choose_new_invite(db: Any, me: str, entry_id: Any, choice: str) -> bool:
+    """True when *choice* is stored on my waiting invite *entry_id*."""
+    return (await db.execute(text(_CHOOSE_INVITE_SQL), {
+        "id": str(entry_id), "me": me, "choice": choice,
+    })).fetchone() is not None
 
 
 def _utc_day(when: datetime, slack: int) -> date:
@@ -762,6 +783,30 @@ async def list_new_invites(
         return {"invites": []}
     async with _tenant_session() as db:
         return {"invites": await read_new_invites(db, me)}
+
+
+class InviteChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    choice: Literal["added", "dismissed"]
+
+
+@router.post("/calendar/invites/{entry_id}/choice", dependencies=_ON)
+async def choose_invite(
+    entry_id: UUID, payload: InviteChoice,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Add to calendar, or Dismiss (CE-16f). Neither sends anything to the
+    sender. A flag-off org, a dispatched run and a row that is not my waiting
+    invite all answer 404."""
+    me = _member(user)
+    if getattr(user, "run_agent", None) or not invites_allowed(
+            str(user.organization_id or "") or None):
+        raise HTTPException(status_code=404, detail="Not Found")
+    async with _tenant_session() as db:
+        if not await choose_new_invite(db, me, entry_id, payload.choice):
+            raise HTTPException(status_code=404, detail="Invite not found")
+    return {"ok": True, "choice": payload.choice}
 
 
 @router.post("/calendar/entries", status_code=201, dependencies=_ON)

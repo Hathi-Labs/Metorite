@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { externalViews, sheetFacts } from "./externalEntries";
-import { newInvitesWords, readNewInvites } from "./newInvites";
+import { chooseInvite, newInvitesWords, readNewInvites } from "./newInvites";
 
 const row = {
   id: "1",
@@ -44,5 +44,17 @@ describe("mailed invites (CE-16d)", () => {
     expect(readNewInvites(null)).toEqual([]);
     expect(newInvitesWords(0)).toBeNull();
     expect(newInvitesWords(2)).toBe("New invites (2)");
+  });
+
+  it("posts one choice, and a failure is false", async () => {
+    const calls: Array<[string, string]> = [];
+    const ok = await chooseInvite("a/b", "added", async (url, init) => {
+      calls.push([String(url), String(init?.body)]);
+      return new Response("{}", { status: 200 });
+    });
+    expect(ok).toBe(true);
+    expect(calls).toEqual([["/api/tasks/calendar/invites/a%2Fb/choice", '{"choice":"added"}']]);
+    expect(await chooseInvite("a", "dismissed", async () => new Response("", { status: 404 }))).toBe(false);
+    expect(await chooseInvite("a", "dismissed", async () => Promise.reject(new Error("net")))).toBe(false);
   });
 });

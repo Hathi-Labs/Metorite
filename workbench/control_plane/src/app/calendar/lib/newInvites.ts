@@ -1,7 +1,8 @@
 /**
  * The "New invites" list (WS-CAL CE-16d, `calendar_events_reminders.md` §8.4
- * rule 8). An invite of a stranger waits here, and never on the grid. This
- * slice reads the list only: the actions are an open owner question.
+ * rule 8). An invite of a stranger waits here, and never on the grid until I
+ * add it. I can add it to my calendar or dismiss it (CE-16f). Neither act sends
+ * anything to the sender.
  *
  * Every text of an item is a stranger's text. `readExternal` cleans it, and a
  * call link shows its host before it opens.
@@ -46,4 +47,22 @@ export async function fetchNewInvites(fetchImpl: typeof fetch = fetch): Promise<
   if (res.status === 404) return { invites: [] }; // events are off on the server
   if (!res.ok) throw new Error(`New invites: ${res.status}`);
   return res.json();
+}
+
+export type InviteChoice = "added" | "dismissed";
+
+export const CHOICE_FAILED_WORDS = "Could not save your choice. Try again.";
+
+/** True when the server stored the choice. */
+export async function chooseInvite(id: string, choice: InviteChoice, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const res = await fetchImpl(`/api/tasks/calendar/invites/${encodeURIComponent(id)}/choice`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ choice }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
