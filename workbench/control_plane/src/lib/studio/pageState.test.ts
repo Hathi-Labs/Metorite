@@ -152,3 +152,29 @@ describe("the floor view key (STU-D23a)", () => {
     expect(encodePageState(s)).not.toContain("floor");
   });
 });
+
+/** STU-LY-7c: the tile that opened a list. Mutation: keep `tile` with no `tpage`. "stand or fall together" turns red. */
+describe("the tile keys", () => {
+  it("round-trip the tile, its page and the period", () => {
+    const s = decodePageState("page=list&tile=open&tpage=home&tperiod=30d");
+    expect(s).toMatchObject({ page: "list", tile: "open", tpage: "home", tperiod: "30d" });
+    expect(decodePageState(encodePageState(s))).toEqual(s);
+  });
+  it("stand or fall together, and a period needs a tile", () => {
+    expect(decodePageState("tile=open").tile).toBeUndefined();
+    expect(decodePageState("tpage=home").tpage).toBeUndefined();
+    expect(decodePageState("tperiod=7d").tperiod).toBeUndefined();
+  });
+  it("drop a hostile id and a period that is not one of the three", () => {
+    expect(decodePageState(`tile=${"a".repeat(49)}&tpage=home`).tile).toBeUndefined();
+    expect(decodePageState("tile=__proto__&tpage=home").tile).toBeUndefined();
+    expect(decodePageState("tile=open&tpage=Home%00").tile).toBeUndefined();
+    expect(decodePageState("tile=open&tpage=home&tperiod=365d")).toMatchObject({ tile: "open", tpage: "home" });
+    expect(decodePageState("tile=open&tpage=home&tperiod=365d").tperiod).toBeUndefined();
+  });
+  it("carry no condition: an f. key with the same name is a chip of the bar, not the tile", () => {
+    const s = decodePageState("tile=open&tpage=home&f.tile=x");
+    expect(s.filters).toEqual({ tile: "x" });
+    expect(s.tile).toBe("open");
+  });
+});

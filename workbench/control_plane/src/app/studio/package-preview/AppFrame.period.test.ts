@@ -183,12 +183,12 @@ describe("rule 3: a cut stat has no trend and no target", () => {
 });
 
 describe("rule 4: the link of a tile", () => {
-  it("opens the list page, with its own name, and says that the period does not carry over", () => {
+  it("opens the list page, with its own name, and draws no note: the list keeps the period (STU-LY-7c)", () => {
     const html = draw("page=home&period=7d");
     expect(html).toContain('aria-label="Open the list: Open visits"');
     expect(html).toContain('aria-label="Open the list: By day"');
-    expect(html).toContain("Open the list does not keep this period.");
-    expect(html).toContain('aria-describedby="dashboard-period-note"');
+    expect(html).not.toContain("does not keep this period");
+    expect(html).not.toContain("data-period-note");
   });
   it("under all time it says nothing of the period", () => {
     const html = draw("page=home");
