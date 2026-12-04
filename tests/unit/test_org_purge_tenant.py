@@ -299,6 +299,64 @@ class TestTheCrmPurge:
                 _cleanup(conn, slug=bystander, org=b_org)
 
 
+_TEAM_TABLES = ("team_channels", "team_channel_participants")
+
+
+def _seed_team_channel(conn, org: str) -> None:
+    """One WhatsApp group channel with one participant (CH-TEAM-1a, migration
+    615). The provider id is unique for each call, because one provider id
+    binds one org only, across tenants."""
+    cid = str(conn.execute(text(
+        "INSERT INTO team_channels (organization_id, kind, provider_id, title, "
+        "created_by) VALUES (CAST(:o AS uuid), 'whatsapp_group', :g, 'Team', "
+        "'a@x.test') RETURNING id"),
+        {"o": org, "g": f"grp-{uuid.uuid4().hex}"}).scalar_one())
+    conn.execute(text(
+        "INSERT INTO team_channel_participants (organization_id, channel_id, "
+        "address_kind, address, source) VALUES (CAST(:o AS uuid), "
+        "CAST(:c AS uuid), 'wa_id', '919800000001', 'event')"),
+        {"o": org, "c": cid})
+
+
+def _team_counts(conn, org: str) -> dict[str, int]:
+    return {
+        t: conn.execute(
+            text(f"SELECT count(*) FROM {t} WHERE organization_id = "
+                 "CAST(:o AS uuid)"), {"o": org},
+        ).scalar_one()
+        for t in _TEAM_TABLES
+    }
+
+
+class TestTheTeamChannelPurge:
+    async def test_an_org_with_a_team_channel_purges_whole(self, eng):
+        """CH-TEAM-1a (task 2442). Both team tables cascade from the tenant,
+        and the participant also cascades from its channel. The purge of one
+        org takes its channel and participant. The neighbour keeps both."""
+        from acb_auth.offboard import purge_tenant_organization
+
+        victim = f"purge-{uuid.uuid4().hex[:8]}"
+        bystander = f"stays-{uuid.uuid4().hex[:8]}"
+        with eng.begin() as conn:
+            v_org = _seed_org(conn, slug=victim)
+            b_org = _seed_org(conn, slug=bystander)
+            _seed_team_channel(conn, v_org)
+            _seed_team_channel(conn, b_org)
+        try:
+            async with tenant_engine_scope(_URL):
+                receipt = await purge_tenant_organization(slug=victim)
+            assert receipt["already_absent"] is False
+            with eng.begin() as conn:
+                gone = _team_counts(conn, v_org)
+                kept = _team_counts(conn, b_org)
+            assert gone == {t: 0 for t in _TEAM_TABLES}, gone
+            assert kept == {t: 1 for t in _TEAM_TABLES}, kept
+        finally:
+            with eng.begin() as conn:
+                _cleanup(conn, slug=victim, org=v_org)
+                _cleanup(conn, slug=bystander, org=b_org)
+
+
 class TestTheExclusionCannotGoStale:
     def test_every_organization_id_cascades_to_the_tenant(self, eng):
         """Every column NAMED ``organization_id`` must cascade to the tenant

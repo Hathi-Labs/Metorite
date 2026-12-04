@@ -1093,6 +1093,20 @@ CREATE POLICY crm_form_submissions_tenant_isolation ON crm_form_submissions
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE team_channels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channels FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channels_tenant_isolation ON team_channels;
+CREATE POLICY team_channels_tenant_isolation ON team_channels
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_participants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_participants FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_participants_tenant_isolation ON team_channel_participants;
+CREATE POLICY team_channel_participants_tenant_isolation ON team_channel_participants
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE summary_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summary_run FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS summary_run_tenant_isolation ON summary_run;

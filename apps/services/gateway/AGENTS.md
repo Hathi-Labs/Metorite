@@ -971,6 +971,12 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - ⚠️ `failure_due_v2` gives the watched rows first. A row that waits or is muted writes its total as seen. The rows with no task run before any git read, and the git reads of one run stop at `GIT_BUDGET_S`. A rewrite replaces only the Counts and Seen blocks of a task. Only a count that names a release moves `last_release_at`, so a NULL release never reopens a task.
    - `prune_hook` is a hook of `jobs/worker.prune_hooks`. The tenant deletes and `failure_prune_daily` each run in their own savepoint, and the hook never raises. `build_info.build_committed_at` runs `git show` for this job only, never for a request.
    - Fences: `test_tool_failure_tasks_r8.py`, `test_failure_no_tenant_text.py` (P1), `test_failure_store_r8.py` (P9), `test_github_merge_r8.py` (D13), `test_failure_capture_sites.py` (P6).
+22i. team_channels/ -- **The team channel record and its audience** (WS-47 CH-TEAM-1a, `whatsapp_assistant_channel.md` §19.3, migration 615). `store.py` is the ONE writer of `team_channel_participants` and of `team_channels.participants_version`.
+   - Each function runs in the caller's `tenant_session`. The package opens no connection, and it takes no org from an argument (R5).
+   - A channel of another org never resolves. Each add or remove that changes the list raises `participants_version` in the same transaction.
+   - `audience.channel_audience` maps each participant to an active member of the channel's org at read time. It copies no link. A `wa_id` maps only through an `active` row of `whatsapp_member_links`.
+   - ⚠️ One outsider pauses the channel, and so does the archived state. The read computes the pause, and no column stores it. Do not add a `member_email` column to a participant.
+   - Fence: `test_team_channel_audience.py` (R8 and hermetic).
 
 ## Work Guidance
 
