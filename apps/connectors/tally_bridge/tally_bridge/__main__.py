@@ -106,6 +106,10 @@ def main(argv: list[str] | None = None) -> int:
         help="setup-link: write the address to this file and print nothing (the installer)",
     )
     parser.add_argument(
+        "--status-file",
+        help="serve: write the tray status file here every few seconds (TLY-3). Off by default",
+    )
+    parser.add_argument(
         "--windows",
         action="store_true",
         help="The product stores of a customer's machine: the settings, the DPAPI hashes"
@@ -551,6 +555,16 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
         controller.dispatch = McpDispatcher(app.inner, settings.bind_port)
         link = controller.run
     server = uvicorn.Server(uvicorn.Config(app, **_server_options(settings)))
+    status = None
+    if getattr(args, "status_file", None):
+        from tally_bridge.tray.status import status_loop
+
+        def link_mode() -> str:
+            return str(controller.state().get("mode", "off")) if controller is not None else "off"
+
+        def status(stop_event: Any) -> Any:
+            return status_loop(Path(args.status_file), reader.is_up, link_mode, stop_event)
+
     _awake_while(
         settings.keep_awake,
         lambda: asyncio.run(
@@ -562,6 +576,7 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
                 stop,
                 link,
                 controller.copy_allowed if controller is not None else None,
+                status,
             )
         ),
         awake=awake,
@@ -612,6 +627,7 @@ async def _serve_with_copy(
     stop: Any = None,
     link: Any = None,
     copy_allowed: Any = None,
+    status: Any = None,
 ) -> None:
     """Run the server, and the copy loop beside it when the copy is on. With
     *stop* (a ``threading.Event``), the server ends when it is set: the
@@ -625,10 +641,18 @@ async def _serve_with_copy(
         asyncio.create_task(_stop_when(stop, server, link_stop.set)) if stop is not None else None
     )
     link_task = asyncio.create_task(link(link_stop)) if link else None
+    status_task = asyncio.create_task(status(link_stop)) if status else None
     try:
         await server.serve()
     finally:
         link_stop.set()
+        if status_task is not None:
+            try:
+                await asyncio.wait_for(status_task, 5)
+            except (TimeoutError, asyncio.CancelledError):
+                pass
+            except Exception:
+                logging.getLogger("tally_bridge.tray").exception("the status loop failed")
         for task in (loop_task, stop_task):
             if task is not None:
                 task.cancel()
