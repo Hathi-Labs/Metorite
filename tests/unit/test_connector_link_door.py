@@ -1172,3 +1172,212 @@ async def test_a_read_fault_logs_once_for_each_hold(door, redis):
     assert redis.calls["xrange"] >= 8
     lines = [e for e in logs if e["event"] == "connector_link.read_failed"]
     assert len(lines) == 2
+
+
+# ── LNK-4a: the slots of the door (row (i) of §3.8.12) ─────────────────────
+
+#: The Redis acts of the door. Each one runs its commands under
+#: ``door_slots``. The gateway acts take the gateway slots instead
+#: (``link_transport.redis_slots``, fenced in ``test_connector_link_transport.py``).
+_DOOR_ACTS = frozenset({"look", "claim", "answer", "note_health", "first_use_this_hour"})
+_GATEWAY_ACTS = frozenset({"enqueue", "take_reply", "read_health", "forget"})
+
+
+def _link_tree() -> Any:
+    import ast
+
+    source = (REPO / "packages/acb_auth/acb_auth/connector_link.py").read_text(encoding="utf-8")
+    return ast.parse(source)
+
+
+def _client_commands(fn: Any) -> list[Any]:
+    """Each call ``client.<command>(...)`` in *fn*: one Redis command."""
+    import ast
+
+    return [node for node in ast.walk(fn)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "client"]
+
+
+def _under_door_slots(fn: Any, call: Any) -> bool:
+    """True when *call* sits inside ``async with door_slots():`` of *fn*."""
+    import ast
+
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.AsyncWith):
+            continue
+        if not any(isinstance(item.context_expr, ast.Call)
+                   and isinstance(item.context_expr.func, ast.Name)
+                   and item.context_expr.func.id == "door_slots" for item in node.items):
+            continue
+        if any(inner is call for stmt in node.body for inner in ast.walk(stmt)):
+            return True
+    return False
+
+
+def test_the_door_takes_8_slots_of_the_main_pool() -> None:
+    """The main pool of the wrapper holds 16, and the edge MCP path shares it."""
+    assert link.DOOR_REDIS_SLOTS == 8
+
+
+def test_each_redis_act_of_the_door_runs_under_a_door_slot() -> None:
+    """R7 (LNK-4a): each Redis command of a door act sits inside
+    ``async with door_slots()``. Each function of the module that sends a
+    Redis command is a door act or a gateway act, so a new act must take a
+    side here. The model is the gateway fence on ``redis_slots``."""
+    import ast
+
+    acts: dict[str, Any] = {}
+    for node in _link_tree().body:
+        if isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef) and _client_commands(node):
+            acts[node.name] = node
+    assert set(acts) == _DOOR_ACTS | _GATEWAY_ACTS
+    for name in sorted(_DOOR_ACTS):
+        fn = acts[name]
+        calls = _client_commands(fn)
+        assert calls, name
+        loose = [c.func.attr for c in calls if not _under_door_slots(fn, c)]
+        assert loose == [], f"{name} sends {loose} with no door slot"
+    for name in sorted(_GATEWAY_ACTS):
+        assert "door_slots" not in ast.unparse(acts[name]), name
+
+
+def test_no_door_act_takes_a_second_slot() -> None:
+    """One ``door_slots`` block in each act, and no act calls another act
+    under it. So the slots cannot deadlock."""
+    import ast
+
+    for node in _link_tree().body:
+        if not isinstance(node, ast.AsyncFunctionDef) or node.name not in _DOOR_ACTS:
+            continue
+        blocks = [n for n in ast.walk(node) if isinstance(n, ast.AsyncWith)]
+        assert len(blocks) == 1, node.name
+        called = {n.func.id for n in ast.walk(node)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        assert not called & (_DOOR_ACTS | _GATEWAY_ACTS), node.name
+
+
+async def test_the_door_slots_belong_to_the_running_loop() -> None:
+    """A semaphore belongs to one loop: each loop gets its own slots."""
+    here = link.door_slots()
+    assert link.door_slots() is here
+
+    def _other() -> Any:
+        return asyncio.run(_in_loop())
+
+    async def _in_loop() -> Any:
+        return link.door_slots()
+
+    other = await asyncio.to_thread(_other)
+    assert other is not here
+
+
+async def test_a_burst_of_door_acts_runs_at_most_the_cap_at_once(monkeypatch, door, redis):
+    """However many polls and replies come at once, the door runs at most
+    ``DOOR_REDIS_SLOTS`` Redis acts at once. Each one waits for a slot and
+    then runs: none is refused (LNK-4a)."""
+    now = [0]
+    most = [0]
+
+    def _counted(real: Any) -> Any:
+        async def _cmd(*a: Any, **k: Any) -> Any:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+            try:
+                await asyncio.sleep(0.005)  # a command that holds its connection a while
+                return await real(*a, **k)
+            finally:
+                now[0] -= 1
+        return _cmd
+
+    for name in ("xrange", "xdel", "get", "set", "getdel", "hget", "hset", "expire"):
+        monkeypatch.setattr(redis, name, _counted(getattr(redis, name)))
+    monkeypatch.setattr(link, "HOLD_S", 0.2)
+    rids = [await _enqueue() for _ in range(10)]
+    polls = [_call("/connectors/link/poll", POLL) for _ in range(30)]
+    answers = await asyncio.gather(*polls)
+    assert all(a.status_code == 200 for a in answers)
+    got = sorted(i["id"] for a in answers for i in a.json()["requests"])
+    assert got == sorted(rids)
+    replies = await asyncio.gather(*(_call("/connectors/link/reply", _reply(r)) for r in rids))
+    assert [r.status_code for r in replies] == [200] * len(rids)
+    assert 1 < most[0] <= link.DOOR_REDIS_SLOTS
+
+
+@pytest.mark.parametrize("act", sorted(_DOOR_ACTS))
+async def test_a_door_act_waits_for_a_full_slot_and_then_runs(act, redis):
+    """A full slot waits and never refuses: the act sends no command until
+    a slot is free, and then it runs to its end."""
+    sent: list[str] = []
+    real_check = redis._check
+
+    def _seen(name: str = "") -> None:
+        sent.append(name)
+        real_check(name)
+
+    redis._check = _seen  # type: ignore[method-assign]
+    rid = await _enqueue()
+    entries = await link.look(ORG, CONN)
+    sent.clear()
+    fields = link.PollFields(tally="up", version="0.1.0", copy_at=None)
+    start = {
+        "look": lambda: link.look(ORG, CONN),
+        "claim": lambda: link.claim(ORG, CONN, entries),
+        "answer": lambda: link.answer(ORG, CONN, rid, link.Reply(200, {}, "{}")),
+        "note_health": lambda: link.note_health(ORG, CONN, fields),
+        "first_use_this_hour": lambda: link.first_use_this_hour(ORG, CRED_ID),
+    }[act]
+    slots = link.door_slots()
+    for _ in range(link.DOOR_REDIS_SLOTS):
+        await slots.acquire()
+    task = asyncio.create_task(start())
+    try:
+        for _ in range(20):  # many turns of the loop: the act must still wait
+            await asyncio.sleep(0)
+        assert sent == [] and not task.done()
+        slots.release()
+        async with asyncio.timeout(30):  # a hang guard only
+            await task
+        assert sent, act
+        assert task.exception() is None
+    finally:
+        task.cancel()
+        for _ in range(link.DOOR_REDIS_SLOTS - 1):
+            slots.release()
+    assert slots._value == link.DOOR_REDIS_SLOTS  # every slot came back
+
+
+async def test_a_held_poll_holds_no_slot_while_it_sleeps(monkeypatch, door, redis):
+    """R7 (LNK-4a): the sleep between two short reads of a held poll holds
+    no door slot. So 500 held polls never fill the slots while they wait."""
+    real_sleep = asyncio.sleep
+    free_at_sleep: list[int] = []
+
+    async def _sleep(delay: float, *a: Any, **k: Any) -> Any:
+        if delay >= link.READ_STEP_S / 2:  # a step of the hold, not a yield
+            free_at_sleep.append(link.door_slots()._value)
+        return await real_sleep(delay, *a, **k)
+
+    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    res = await _call("/connectors/link/poll", POLL)
+    assert res.status_code == 200 and res.json() == {"requests": []}
+    assert len(free_at_sleep) >= 2
+    assert set(free_at_sleep) == {link.DOOR_REDIS_SLOTS}
+
+
+def test_the_load_script_refuses_a_redis_that_is_not_on_this_machine() -> None:
+    """``scripts/link_load.py`` floods its Redis, so it takes a local one only."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("link_load", REPO / "scripts/link_load.py")
+    assert spec is not None and spec.loader is not None
+    load = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(load)
+    assert load.local_redis_url("redis://127.0.0.1:6391/0")
+    assert load.local_redis_url("redis://localhost:6379/0")
+    for url in ("redis://10.0.0.5:6379/0", "rediss://127.0.0.1:6379/0",
+                "redis://127.0.0.1.example.com/0", "redis://metorite-redis:6379/0", "nonsense"):
+        assert not load.local_redis_url(url), url
+    assert load.main(["--connectors", "1", "--redis-url", "redis://10.0.0.5/0"]) == 2
+    assert all(load.credential(i).startswith("mlc_") and len(load.credential(i)) == 47
+               for i in (0, 499))

@@ -45,16 +45,25 @@ calls :func:`enqueue` and :func:`take_reply`. The run read of
 ``gateway/connections/mcp.py`` calls :func:`read_health` for the 60 s filter
 (:data:`HEALTH_FRESH_S`), and ``mcp.remove`` calls :func:`forget` (D12).
 
+**The slots of the door (LNK-4a).** Each Redis act of the door (:func:`look`,
+:func:`claim`, :func:`answer`, :func:`note_health` and
+:func:`first_use_this_hour`) takes a slot of :func:`door_slots` for its
+commands only. A held poll sleeps between two short reads with no slot. A
+full slot waits and never refuses. The gateway acts take the slots of the
+gateway (``link_transport.redis_slots``) instead.
+
 **No secret and no body in a log.** No line of this module holds a body, a
 header value or a credential. A line names a connection id or a count only.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
 import secrets
 import time
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -129,6 +138,16 @@ USED_EVERY_S = 60 * 60
 #: (§3.8.3, D9, LNK-3b). The door writes the health key at each poll, and a
 #: poll comes at least every :data:`HOLD_S`.
 HEALTH_FRESH_S = 60
+
+#: The most Redis acts of the door that one edge process runs at once
+#: (LNK-4a, row (i) of §3.8.12). The main pool of the tenant wrapper holds 16
+#: connections and refuses a 17th at once, and the MCP path of the edge
+#: shares it. So the door takes half of it at most, and an act waits for a
+#: slot in place of a refusal. The idiom of ``LINK_REDIS_SLOTS`` of the
+#: gateway (``gateway/connections/link_transport.py``).
+DOOR_REDIS_SLOTS = 8
+_DOOR_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary())
 
 #: The cap of the body of one request and of one reply, after the JSON
 #: decode (D7). The program cuts a body at 1,000,000 bytes (§3.8.14).
@@ -424,6 +443,19 @@ def _client() -> tenant_redis.TenantRedis:
     return tenant_redis.get_tenant_redis()
 
 
+def door_slots() -> asyncio.Semaphore:
+    """The door slots of the running event loop (LNK-4a). One loop serves an
+    edge process, and each test loop gets its own, because a semaphore
+    belongs to one loop. Each Redis act of the door takes one slot for its
+    commands only, never for the sleep of a held poll. No act takes a second
+    slot, so the slots cannot deadlock."""
+    loop = asyncio.get_running_loop()
+    sem = _DOOR_SLOTS.get(loop)
+    if sem is None:
+        sem = _DOOR_SLOTS[loop] = asyncio.Semaphore(DOOR_REDIS_SLOTS)
+    return sem
+
+
 async def enqueue(organization_id: str, connection_id: str, *, method: str,
                   headers: Mapping[str, Any], body: str,
                   deadline_s: float = DEADLINE_S, now: float | None = None) -> str:
@@ -477,8 +509,9 @@ async def look(organization_id: str, connection_id: str) -> list[tuple[str, str]
     """The waiting entries of a connection: ``(entry id, item JSON)``, at
     most :data:`READ_COUNT`. One ``xrange`` with no block. It takes nothing."""
     client = _client()
-    with tenant_redis.organization_scope(str(organization_id)):
-        rows = await client.xrange(queue_key(connection_id), "-", "+", count=READ_COUNT)
+    async with door_slots():
+        with tenant_redis.organization_scope(str(organization_id)):
+            rows = await client.xrange(queue_key(connection_id), "-", "+", count=READ_COUNT)
     out: list[tuple[str, str]] = []
     for entry_id, fields in rows or []:
         out.append((str(entry_id), str((fields or {}).get("item", ""))))
@@ -499,25 +532,26 @@ async def claim(organization_id: str, connection_id: str,
     taken: list[Item] = []
     dropped = 0
     failed = False
-    with tenant_redis.organization_scope(str(organization_id)):
-        stream = queue_key(connection_id)
-        for entry_id, raw in entries:
-            try:
-                won = int(await client.xdel(stream, entry_id) or 0) == 1
-            except tenant_redis.OUTAGE_ERRORS as exc:
-                # Keep what this poll took already: each of those is gone
-                # from the stream, so it must reach the program now.
-                _log.warning("connector_link.claim_failed", connection=str(connection_id),
-                             error=type(exc).__name__)
-                failed = True
-                break
-            if not won:
-                continue
-            item = decode_item(raw)
-            if item is None or item.deadline_at <= at:
-                dropped += 1
-                continue
-            taken.append(item)
+    async with door_slots():
+        with tenant_redis.organization_scope(str(organization_id)):
+            stream = queue_key(connection_id)
+            for entry_id, raw in entries:
+                try:
+                    won = int(await client.xdel(stream, entry_id) or 0) == 1
+                except tenant_redis.OUTAGE_ERRORS as exc:
+                    # Keep what this poll took already: each of those is gone
+                    # from the stream, so it must reach the program now.
+                    _log.warning("connector_link.claim_failed", connection=str(connection_id),
+                                 error=type(exc).__name__)
+                    failed = True
+                    break
+                if not won:
+                    continue
+                item = decode_item(raw)
+                if item is None or item.deadline_at <= at:
+                    dropped += 1
+                    continue
+                taken.append(item)
     if dropped:
         _log.info("connector_link.items_dropped", connection=str(connection_id), count=dropped)
     return Claimed(items=taken, failed=failed)
@@ -545,26 +579,27 @@ async def answer(organization_id: str, connection_id: str, request_id: str, repl
         return False
     at = time.time() if now is None else float(now)
     client = _client()
-    with tenant_redis.organization_scope(str(organization_id)):
-        marker_key = pending_key(connection_id, request_id)
-        marker = await client.get(marker_key)
-        if marker is None:
-            return False
-        try:
-            deadline_at = float(marker)
-        except (TypeError, ValueError):
-            return False
-        left = deadline_at - at
-        if not math.isfinite(left) or left <= 0:
-            return False
-        reply_at = reply_key(connection_id, request_id)
-        value = encode_reply(reply)
-        if not await client.set(reply_at, value, nx=True,
-                                ex=max(1, min(PENDING_TTL_S, math.ceil(left)))):
-            return False
-        if await client.getdel(marker_key) is None:
-            await client.delete_if(reply_at, value)
-            return False
+    async with door_slots():
+        with tenant_redis.organization_scope(str(organization_id)):
+            marker_key = pending_key(connection_id, request_id)
+            marker = await client.get(marker_key)
+            if marker is None:
+                return False
+            try:
+                deadline_at = float(marker)
+            except (TypeError, ValueError):
+                return False
+            left = deadline_at - at
+            if not math.isfinite(left) or left <= 0:
+                return False
+            reply_at = reply_key(connection_id, request_id)
+            value = encode_reply(reply)
+            if not await client.set(reply_at, value, nx=True,
+                                    ex=max(1, min(PENDING_TTL_S, math.ceil(left)))):
+                return False
+            if await client.getdel(marker_key) is None:
+                await client.delete_if(reply_at, value)
+                return False
     return True
 
 
@@ -582,13 +617,14 @@ async def note_health(organization_id: str, connection_id: str, fields: PollFiel
     before it: ``up``, ``down``, or ``None`` when no key was there."""
     at = time.time() if now is None else float(now)
     client = _client()
-    with tenant_redis.organization_scope(str(organization_id)):
-        k = health_key(connection_id)
-        before = await client.hget(k, "tally")
-        await client.hset(k, mapping={"at": f"{at:.3f}", "tally": fields.tally,
-                                      "version": fields.version,
-                                      "copy_at": fields.copy_at or ""})
-        await client.expire(k, HEALTH_TTL_S)
+    async with door_slots():
+        with tenant_redis.organization_scope(str(organization_id)):
+            k = health_key(connection_id)
+            before = await client.hget(k, "tally")
+            await client.hset(k, mapping={"at": f"{at:.3f}", "tally": fields.tally,
+                                          "version": fields.version,
+                                          "copy_at": fields.copy_at or ""})
+            await client.expire(k, HEALTH_TTL_S)
     return str(before) if before in TALLY_STATES else None
 
 
@@ -648,13 +684,15 @@ async def first_use_this_hour(organization_id: str, credential_id: str) -> bool:
     """True once in each :data:`USED_EVERY_S` for one credential (D10). One
     ``SET NX EX``, so two pollers in two processes write the column once."""
     client = _client()
-    with tenant_redis.organization_scope(str(organization_id)):
-        return bool(await client.set(used_key(credential_id), "1", nx=True, ex=USED_EVERY_S))
+    async with door_slots():
+        with tenant_redis.organization_scope(str(organization_id)):
+            return bool(await client.set(used_key(credential_id), "1", nx=True, ex=USED_EVERY_S))
 
 
 __all__ = [
     "BODY_READ_TIMEOUT_S",
     "DEADLINE_S",
+    "DOOR_REDIS_SLOTS",
     "HEADER_VALUE_MAX",
     "HEALTH_FRESH_S",
     "HEALTH_TTL_S",
@@ -693,6 +731,7 @@ __all__ = [
     "decode_health",
     "decode_item",
     "decode_reply",
+    "door_slots",
     "encode_item",
     "encode_reply",
     "enqueue",
