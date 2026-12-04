@@ -604,6 +604,29 @@ def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.Mo
     ]
 
 
+#: PAR-13b (task 4948, ruling 2 of the owner answer 144a6c64 on task 4920): the
+#: two rows that only the member does, and the app of each.
+MEMBER_ONLY_ROWS = {
+    "PUT /api/auth/me/agent-access": "settings",
+    "POST /api/me/whatsapp-link/code": "whatsapp",
+}
+
+
+def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: drop ``member-only`` from EXEMPT_KINDS -> the two rows fail by name."""
+    assert "member-only" in cp.EXEMPT_KINDS
+    for key, app in MEMBER_ONLY_ROWS.items():
+        assert cp.EXEMPT[key][0] == "member-only" and key not in cp.DEBT, key
+        assert key not in cp.COVERED, key
+        assert cp.app_of(key.split(" ", 1)[1]) == app, key
+    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (5, 5)
+    kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "member-only"}
+    monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
+    assert bad_exemptions(_tables()) == [
+        f"{key}: 'member-only' is not a kind of EXEMPT_KINDS" for key in sorted(MEMBER_ONLY_ROWS)
+    ]
+
+
 def test_every_debt_names_a_wave_of_its_app() -> None:
     acts, _ = _read()
     bad = bad_debt(acts, _tables())
