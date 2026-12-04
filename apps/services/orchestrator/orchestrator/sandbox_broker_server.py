@@ -299,6 +299,10 @@ class _Lease:
     #: The boot id of the gateway process that took the lease.
     boot: str = ""
     busy: int = 0
+    #: BH-3b2 fix round 1: the member of the acquire that took THIS lease.
+    #: A reused container keeps the binding of its first member, so a grant
+    #: compares with this value, not with ``handle.binding.member``.
+    member: str = ""
 
 
 def _int_value(value: object) -> int:
@@ -671,6 +675,7 @@ class BrokerServer:
         lease_id = secrets.token_urlsafe(32)
         self._leases[lease_id] = _Lease(
             org=binding.org, handle=handle, seen=self.broker._clock(), boot=boot,
+            member=binding.member.strip(),
         )
         await _reply(writer, {"ok": True, "result": {
             "lease": lease_id, "name": handle.name, "remote": handle.remote,
@@ -688,8 +693,10 @@ class BrokerServer:
         )
         # BH-3b2 (P3 d): in process the approver is the member of the run
         # binding (``_grant_inputs``). Here it must be the member of the
-        # binding that took the lease.
-        if inputs[1] != entry.handle.binding.member.strip():
+        # acquire that took THIS lease. A shared container keeps the binding
+        # of its first member (fix round 1). The gateway sends both values,
+        # so this proves only that its frames agree. It is not an authorization.
+        if inputs[1] != entry.member:
             _log.warning("sandbox_broker_server.approver_refused", org=entry.org)
             raise SandboxRefused(_APPROVER_REFUSED)
         reason = _text(request["reason"], _REASON_MAX, what="reason", empty=True)

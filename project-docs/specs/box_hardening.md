@@ -2234,6 +2234,10 @@ were read in the code on 2026-12-04.
   first answer, and after a failed probe, it is False. The gateway checks
   condition 3 (the D85 seam) itself. `lifts_shell_block` stays False for
   the `projects` target.
+- So in socket mode `covers()` is never True today. Off `docker-remote` the
+  server answers False, and on `docker-remote` the `projects` target does not
+  run (`REMOTE_TARGETS` is `code_task` and `tools`). The verb stays, and
+  `covers()` fails closed until `projects` can run on the remote box.
 - The gateway keeps each leased handle in `_leased`. `writes_refused` reads
   it, and two leases of one working dir share one lock.
 - The four P3s of task 5138. (a) `end_run` releases a lease only when the
@@ -2241,8 +2245,11 @@ were read in the code on 2026-12-04.
   the client still sends, then closes, so the client reads `busy`. (c) A
   fence reads the gateway unit and its drop-ins, and fails on more than one
   worker. (d) The server refuses a grant when its approver is not the member
-  of the binding that took the lease. In process, the approver is always the
-  member of the run binding (`_grant_inputs`).
+  of the acquire that took this lease. In process, the approver is always the
+  member of the run binding (`_grant_inputs`). Each lease keeps its own
+  member, because a reused container keeps the binding of its first member.
+  The gateway sends both values, so this check proves only that the frames
+  of the gateway agree. It is not an authorization.
 - What BH-3c must give the `acb-sandbox` user. In socket mode the server
   reads the gateway's view of the state root. For `code_task` it reads the
   working dir: `_mount_source_for` checks each path part, `mount_list` walks
@@ -2252,6 +2259,9 @@ were read in the code on 2026-12-04.
   reads the free space of the state root. So BH-3c gives `acb-sandbox` read
   and traverse access to the state root, and write access to `.run-data/`.
   The other choice is to move these steps to the gateway.
+- For BH-3c and BH-3d: `covers()` stays False in socket mode, so the
+  `projects` file tools stay off. A slice that runs `projects` on the remote
+  box makes it True.
 
 **Why this shape (BH-D5).**
 

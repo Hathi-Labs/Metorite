@@ -3695,7 +3695,15 @@ class SandboxBroker:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._cover_probes[key] = loop.create_task(self.probe_socket_covers(*key))
+        probe = loop.create_task(self.probe_socket_covers(*key))
+        self._cover_probes[key] = probe
+
+        def _forget(done: asyncio.Task[bool]) -> None:
+            # Fix round 1: keep no task that is done, one per (agent, org).
+            if self._cover_probes.get(key) is done:
+                del self._cover_probes[key]
+
+        probe.add_done_callback(_forget)
 
     async def probe_socket_covers(self, agent: str, org: str) -> bool:
         """Ask the broker unit for its ``covers`` answer. Records and returns it.

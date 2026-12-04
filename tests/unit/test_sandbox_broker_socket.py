@@ -1518,3 +1518,52 @@ async def test_a_grant_whose_approver_is_not_the_member_of_the_lease_is_refused(
     ok = await _raw(tools_served.path, _frame({**frame, "approver": "member@example.com"}))
     assert ok["ok"] is True
     await gateway.release_tool(handle)
+
+
+async def test_two_members_of_one_shared_container_each_get_their_grant(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+) -> None:
+    """BH-3b2 fix round 1, P2. Two members of one room thread build in turn.
+    The second build reuses the idle ``user-tool`` container, so its binding
+    still names the first member. Each lease keeps the member of its own
+    acquire, and the grant compares with that. Mutation: compare with
+    ``entry.handle.binding.member`` again -> red (B's grant is refused)."""
+    import uuid
+
+    thread = str(uuid.uuid4())
+    with bound_run(ORG, thread=thread, member="a@example.com"):
+        _seed_tool_data(sb.read_tool_binding())
+        first = await gateway.acquire_tool()
+        grant = await gateway.grant_egress(first, "user_tool_smoke", (sb.DOOR_HOST,))
+        assert grant.approver == "a@example.com"
+        assert await gateway.revoke_egress(first) is True
+        shared = tools_served._leases[first.lease].handle
+        await gateway.release_tool(first)
+    with bound_run(ORG, thread=thread, member="b@example.com"):
+        second = await gateway.acquire_tool()
+        entry = tools_served._leases[second.lease]
+        assert entry.handle is shared, "the second build must reuse the container"
+        assert entry.handle.binding.member == "a@example.com" and entry.member == "b@example.com"
+        grant = await gateway.grant_egress(second, "user_tool_smoke", (sb.DOOR_HOST,))
+        assert grant.approver == "b@example.com"
+        assert await gateway.revoke_egress(second) is True
+        before = list(tools_docker.calls)
+        reply = await _raw(tools_served.path, _frame({
+            "verb": "grant_egress", "org": ORG, "lease": second.lease, "run": "r",
+            "approver": "a@example.com", "reason": "", "hosts": [sb.DOOR_HOST]}))
+        assert reply["error"] == "refused" and "approver" in reply["message"]
+        assert tools_docker.calls == before
+        await gateway.release_tool(second)
+
+
+async def test_a_cover_probe_that_ended_leaves_no_task(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer,
+) -> None:
+    """BH-3b2 fix round 1, P3. The map of probes holds only a probe that
+    runs. Mutation: drop the done callback -> red."""
+    assert gateway.covers(sb.PROJECTS_AGENT, ORG) is False
+    probe = gateway._cover_probes[(sb.PROJECTS_AGENT, ORG)]
+    await probe
+    await asyncio.sleep(0)  # the done callback runs on the next loop pass
+    assert gateway._cover_probes == {}
+    assert (sb.PROJECTS_AGENT, ORG) in gateway._cover_answers
