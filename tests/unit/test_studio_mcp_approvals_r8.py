@@ -49,6 +49,12 @@ hermetic file names the full counts.
 * (e) ``tool_text_hash`` of the name only. Red: the ``description`` and
   ``hint`` cases, the live test and ``test_r8_a_second_approval_replaces_the_row``.
 
+**B1b-6 S2 (task 5176).** The column ``hash_version``: an old row reads 1,
+an approval writes 2, a version 1 row reads changed, org B cannot read or
+write it, the CHECK refuses another version, and the migration applies
+twice with no change. The S2 mutations ran on 2026-12-04, then were
+restored. The report of task 5176 names the counts.
+
 Run (one R8 suite at a time on the shared scratch database)::
 
     eval "$(bash scripts/dev_db.sh --export)"
@@ -407,3 +413,113 @@ async def test_r8_a_hash_of_another_tool_or_org_writes_nothing(world) -> None:
     assert (await _approve(w, p.org_a, SHARED, "get_issue"))["changed"] is False
     assert (await _state(p.org_b, SHARED))["get_issue"] == (True, "B")
     assert [r[0] for r in _rows(w)] == [str(p.org_a)]
+
+
+# ── B1b-6 S2: the hash version ─────────────────────────────────────────────
+
+
+def _versions(w: Any) -> dict[tuple[str, str, str], int]:
+    """``hash_version`` of each approval of the two orgs, read as the admin."""
+    with w.p.admin_engine.connect() as c:
+        return {(str(r[0]), r[1], r[2]): int(r[3]) for r in c.execute(text(
+            f"SELECT organization_id, server, tool, hash_version FROM {TABLE} "
+            "WHERE organization_id IN (CAST(:a AS uuid), CAST(:b AS uuid))"),
+            {"a": w.p.org_a, "b": w.p.org_b})}
+
+
+def _old_row(w: Any, org: str, server: str, tool: str, text_hash: str) -> None:
+    """A row as the code before S2 wrote it: no ``hash_version``."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            f"INSERT INTO {TABLE} (organization_id, server, tool, text_hash, approved_by) "
+            "VALUES (CAST(:o AS uuid), :s, :t, :h, 'old@example.test')"),
+            {"o": org, "s": server, "t": tool, "h": text_hash})
+
+
+def _version_sql() -> str:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "infra" / "postgres"
+    found = [p for p in root.glob("*.sql")
+             if "ADD COLUMN IF NOT EXISTS hash_version" in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    return found[0].read_text(encoding="utf-8")
+
+
+async def test_r8_an_old_row_reads_version_1_and_an_approval_writes_2(world) -> None:
+    w, org, server = world, world.p.org_a, world.names["reg_a"]
+    _old_row(w, org, server, "delete_repo", "b" * 64)
+    assert _versions(w) == {(str(org), server, "delete_repo"): 1}
+    await _refresh(w, org, server)
+    assert (await _approve(w, org, server, "get_issue"))["changed"] is False
+    assert _versions(w) == {(str(org), server, "delete_repo"): 1,
+                            (str(org), server, "get_issue"): 2}
+
+
+async def test_r8_a_version_1_row_reads_changed_with_either_hash(world) -> None:
+    """A version 1 row with the matching version 1 hash reads changed, and so
+    does a version 1 row that holds the version 2 hash of the tool now.
+    Mutation: ignore ``hash_version`` in ``approved_hashes``."""
+    from gateway.studio import mcp_actions
+
+    w, org, server = world, world.p.org_a, world.names["reg_a"]
+    await _refresh(w, org, server)
+    get_issue, delete_repo = _base_tools()
+    _old_row(w, org, server, "get_issue", mcp_actions.tool_text_hash(get_issue))
+    _old_row(w, org, server, "delete_repo", mcp_actions.tool_text_hash_v2(delete_repo))
+    assert await _state(org, server) == {"get_issue": (True, "B"), "delete_repo": (True, "B")}
+    # A new approval writes version 2 over the old row, and opens the tool.
+    assert (await _approve(w, org, server, "get_issue"))["changed"] is False
+    assert _versions(w)[(str(org), server, "get_issue")] == 2
+    assert (await _state(org, server))["get_issue"] == (False, "A")
+
+
+async def test_r8_org_b_cannot_read_or_write_the_version_of_org_a(world) -> None:
+    from gateway.studio import mcp_approvals
+
+    w, p = world, world.p
+    await _refresh(w, p.org_a, SHARED)
+    await _approve(w, p.org_a, SHARED, "get_issue")
+    [before] = _rows(w)
+    async with tenant_session(p.org_b) as db:
+        assert await mcp_approvals.approved_hashes(db) == {}
+        moved = await db.execute(text(
+            f"UPDATE {TABLE} SET hash_version = 1 WHERE server = :s"), {"s": SHARED})
+        assert moved.rowcount == 0
+        await mcp_approvals.upsert(db, server=SHARED, tool="get_issue", text_hash="c" * 64,
+                                   member="b@example.test")
+    assert _versions(w) == {(str(p.org_a), SHARED, "get_issue"): 2,
+                            (str(p.org_b), SHARED, "get_issue"): 2}
+    assert [r for r in _rows(w) if r[0] == str(p.org_a)] == [before]
+
+
+async def test_r8_the_check_refuses_another_version(world) -> None:
+    with (pytest.raises(Exception, match="studio_mcp_tool_approvals_hash_version"),
+          world.p.admin_engine.begin() as c):
+        c.execute(text(
+            f"INSERT INTO {TABLE} (organization_id, server, tool, text_hash, "
+            "approved_by, hash_version) VALUES (CAST(:o AS uuid), 'srv', 't', "
+            "repeat('a', 64), 'x@y.test', 3)"), {"o": world.p.org_a})
+
+
+async def test_r8_the_version_migration_applies_twice(world) -> None:
+    def shape() -> tuple[Any, ...]:
+        with world.p.admin_engine.connect() as c:
+            col = c.execute(text(
+                "SELECT data_type, is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name = :t AND column_name = 'hash_version'"), {"t": TABLE}).one()
+            checks = sorted(tuple(r) for r in c.execute(text(
+                "SELECT conname, convalidated FROM pg_constraint "
+                "WHERE conrelid = to_regclass(:t) AND conname LIKE '%hash_version'"),
+                {"t": TABLE}))
+        return tuple(col), checks
+
+    before = shape()
+    assert before == (("smallint", "NO", "1"),
+                      [("studio_mcp_tool_approvals_hash_version", True)])
+    sql = _version_sql()
+    for _ in range(2):
+        with world.p.admin_engine.connect().execution_options(
+                isolation_level="AUTOCOMMIT") as c:
+            c.exec_driver_sql(sql.replace("%", "%%"))
+    assert shape() == before
