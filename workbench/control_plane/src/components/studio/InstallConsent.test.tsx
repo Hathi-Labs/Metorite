@@ -185,7 +185,7 @@ describe("the source", () => {
 });
 
 describe("RunAsConsent (STU-B6c-3)", () => {
-  const wait = { package_id: "p1", scope: "org", run_as: "m@x.io", set_by: "admin@x.io", consented: false };
+  const wait = { package_id: "p1", scope: "org", run_as: "m@x.io", set_by: "admin@x.io", consented: false, declined: false };
   const rv = (over: Partial<RunAsView> = {}): RunAsView => ({ ...INITIAL_RUN_AS_VIEW, phase: "ready", wait, ...over });
   const drawRunAs = (v: RunAsView) =>
     renderToStaticMarkup(createElement(RunAsConsentView, { view: v, onConsent: () => {}, onWithdraw: () => {} }));
@@ -199,7 +199,12 @@ describe("RunAsConsent (STU-B6c-3)", () => {
     const named = drawRunAs(rv());
     expect(named).toContain("admin@x.io named you to run this app as you.");
     expect(named).toContain("Consent");
+    // STU-B6c-3b: a named member can decline, so both buttons clear the item.
+    expect(named).toContain("Decline");
     expect(named).not.toContain("Withdraw");
+    const declined = drawRunAs(rv({ wait: { ...wait, declined: true }, done: "declined" }));
+    expect(declined).toContain("You declined.");
+    expect(declined).not.toContain("Decline<");
     const consented = drawRunAs(rv({ wait: { ...wait, consented: true }, done: "consented" }));
     expect(consented).toContain("Withdraw");
     expect(consented).toContain("You consented.");

@@ -1305,8 +1305,11 @@ async def _studio_skill_rows(user: UserContext) -> tuple[list[Item], bool]:
 # row for each install that another person named the member to run as, while
 # the member has not consented. The provider calls the route's own list
 # (``packages.list_run_as_consent``), so it writes no SQL. The member is the
-# session member. A member who named self, or who consented, gets no row.
-# ``PACKAGE_HOST_ORGS`` gates these rows, as it gates the route. They need NO
+# session member. A member who named self, consented, withdrew or declined
+# gets no row (``run_as_declined_at``, migration 613 at build).
+# ``PACKAGE_HOST_ORGS`` and ``STUDIO_RUN_AS_CONSENT_ORGS`` gate these rows, as
+# they gate the route. So Reach and the feed send no row while the screen is
+# dark. They need NO
 # ``studio:publish``: the named member consents, and that member need not
 # publish. So ``studio:publish`` is a ``hash_permission`` of the source, and
 # the provider reads it inside to choose the app and skill rows. The row reuses
@@ -1336,7 +1339,8 @@ async def _studio_run_as_rows(user: UserContext) -> tuple[list[Item], bool]:
     out = []
     for row in answer.get("items") or []:
         set_by = row.get("set_by")
-        if row.get("consented") or not set_by or _same_person(set_by, row.get("run_as")):
+        if (row.get("consented") or row.get("declined") or not set_by
+                or _same_person(set_by, row.get("run_as"))):
             continue
         pid, scope = str(row.get("package_id") or ""), str(row.get("scope") or "")
         if not pid or not scope:
@@ -1359,9 +1363,10 @@ async def _studio_approvals(user: UserContext) -> Found:
         raise SourceAbsent("STUDIO_ORGS does not hold the org")
     host = host_flags.package_host_allowed(org)
     publisher = user.has_permission(STUDIO_APPROVAL_RIGHT)
-    if not publisher and not host:
+    run_as = host and studio_flags.run_as_consent_allowed(org)
+    if not publisher and not run_as:
         # No row of the source can reach this member (STU-B6c-3b).
-        raise SourceAbsent("no studio:publish, and PACKAGE_HOST_ORGS does not hold the org")
+        raise SourceAbsent("no studio:publish, and no run-as row is open for the org")
     out: list[Item] = []
     cut = skills_cut = run_as_cut = False
     if publisher:
@@ -1370,7 +1375,7 @@ async def _studio_approvals(user: UserContext) -> Found:
             out += rows
         rows, skills_cut = await _studio_skill_rows(user)
         out += rows
-    if host:
+    if run_as:
         rows, run_as_cut = await _studio_run_as_rows(user)
         out += rows
     shown = _sort(out)[:PER_APP]

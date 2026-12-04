@@ -25,7 +25,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
                                          viewer, or clear it (200)
 ``POST /packages/{id}/install/run-as/``  the named member consents (200)
 ``consent``
-``DELETE .../install/run-as/consent``    the named member withdraws it (200)
+``DELETE .../install/run-as/consent``    the named member withdraws it, or
+                                         declines (200)
 ``GET /run-as/consent``                  the installs that name the session
                                          member in ``run_as`` (STU-B6c-3b)
 ``POST /packages/{id}/keep``             keep the private install (200)
@@ -2049,7 +2050,9 @@ async def withdraw_run_as_consent(
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The member that the org or group install of a package runs as
-    withdraws the consent (``ai_studio_rows/B6c-2.md``, D248.3). A run with
+    withdraws the consent, or declines before a consent (``ai_studio_rows/B6c-2.md``,
+    D248.3). STU-B6c-3b: both stamp ``run_as_declined_at``, so the needs row
+    of the member goes. A run with
     no viewer then fails closed with ``run_as_unconsented``.
 
     The body is that of :func:`consent_run_as`. A withdraw only removes a
@@ -2069,28 +2072,35 @@ async def list_run_as_consent(
     """The active org and group installs that name the session member in
     ``run_as`` (``ai_studio_rows/B6c-3.md``, STU-B6c-3b, D248.3).
 
-    The member comes from the session only (R5). The route reads no right
-    past the router gate: a member who does not hold ``studio:publish`` is
+    The member comes from the session only (R5). Three switches gate it:
+    ``STUDIO_ORGS``, ``PACKAGE_HOST_ORGS`` and ``STUDIO_RUN_AS_CONSENT_ORGS``.
+    Each one off answers 404. The route reads no right past the router gate: a member who does not hold ``studio:publish`` is
     still the one who consents. Each item holds ``package_id``, ``scope``
-    (``org`` or ``group:<slug>``), ``run_as``, ``set_by``, ``set_at`` and
-    ``consented``. ``truncated`` is True when the read reached its cap. The
+    (``org`` or ``group:<slug>``), ``run_as``, ``set_by``, ``set_at``,
+    ``consented`` and ``declined``. ``truncated`` is True only when more than
+    ``RUN_AS_NAMED_LIMIT`` installs name the member. The
     Studio needs row (``routes/shell/needs.py``) calls this function. A
     read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
         raise _not_found()
+    if not flags.run_as_consent_allowed(user.organization_id):
+        raise _not_found()
     try:
         member = host_store.run_as_member(user.email)
     except host_store.InstallError:
         return {"items": [], "truncated": False}
+    cap = host_store.RUN_AS_NAMED_LIMIT
     async with _tenant_session() as db:
-        rows = await host_store.runs_named(db, member=member)
+        # One row more than the cap, so `truncated` is True only when more exist.
+        rows = await host_store.runs_named(db, member=member, limit=cap + 1)
     return {"items": [{"package_id": r.app_id, "scope": r.scope, "run_as": r.run_as,
                        "set_by": r.set_by,
                        "set_at": None if r.set_at is None else r.set_at.isoformat(),
-                       "consented": r.consented} for r in rows],
-            "truncated": len(rows) >= host_store.RUN_AS_NAMED_LIMIT}
+                       "consented": r.consented, "declined": r.declined}
+                      for r in rows[:cap]],
+            "truncated": len(rows) > cap}
 
 
 # ── The share with people (WS-STU J2b-2) ───────────────────────────────────

@@ -2,6 +2,8 @@
  * STU-B6c-3 fence: the consent of the named member (`installConsent.ts`).
  * Mutation 1: drop the `namedByOther` test in `load`. "a member who named self sees no line" turns red.
  * Mutation 2: send POST for a withdraw. "withdraw sends DELETE" turns red.
+ * STU-B6c-3b. Mutation 3: drop `!w.declined` from `pendingWaits`. "a declined install gives no item"
+ * turns red. Mutation 4: drop the `done` of `load`. "a page that loads after a consent" turns red.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -26,6 +28,33 @@ describe("the consent of the named member", () => {
     ] });
     expect(waits).toHaveLength(3);
     expect(pendingWaits(waits).map((w) => w.package_id)).toEqual(["p1"]);
+  });
+
+  it("a declined install gives no item, and an older gateway reads as not declined", () => {
+    const waits = parseRunAsWaits({ items: [row({ declined: true }), row({ package_id: "p2" })] });
+    expect(waits.map((w) => w.declined)).toEqual([true, false]);
+    expect(pendingWaits(waits).map((w) => w.package_id)).toEqual(["p2"]);
+  });
+
+  it("a page that loads after a consent or a decline says so", async () => {
+    for (const [over, done] of [[{ consented: true }, "consented"], [{ declined: true }, "declined"], [{}, null]] as const) {
+      const f = vi.fn(async () => reply({ items: [row(over)] }));
+      const flow = createRunAsFlow("p1", "org", { onChange: () => {}, fetchImpl: f as never });
+      await flow.load();
+      expect(flow.view().done).toBe(done);
+    }
+  });
+
+  it("decline sends DELETE before a consent, and the item goes", async () => {
+    const f = vi.fn(async (_u: string, init?: RequestInit) => (init ? reply({ ok: true }) : reply({ items: [row()] })));
+    const done = vi.fn();
+    const flow = createRunAsFlow("p1", "org", { onChange: () => {}, onDone: done, fetchImpl: f as never });
+    await flow.load();
+    await flow.withdraw();
+    expect(f.mock.calls[1][1]?.method).toBe("DELETE");
+    expect(flow.view().done).toBe("declined");
+    expect(flow.view().wait?.declined).toBe(true);
+    expect(done).toHaveBeenCalledTimes(1);
   });
 
   it("names who set the run_as in one line", () => {

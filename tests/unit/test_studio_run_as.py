@@ -1030,3 +1030,55 @@ def test_the_spec_names_the_fence() -> None:
     assert "🔨 **BUILT, dark" in row
     spec = (_ROOT / "project-docs/specs/ai_studio.md").read_text(encoding="utf-8")
     assert "`tests/unit/test_studio_run_as_r8.py` for the reads (B6a)" in spec
+
+
+# ── STU-B6c-3b: the list of the named member (GET /studio/run-as/consent) ────
+
+
+def _list_client(monkeypatch, rows: int, *, flag: str = "*") -> tuple[Any, list[int]]:
+    """The route with a fake session and a fake ``runs_named`` that gives
+    *rows* installs. *limits* records the limit that the route asked for."""
+    limits: list[int] = []
+
+    @asynccontextmanager
+    async def session() -> Any:
+        yield object()
+
+    async def runs_named(db: Any, *, member: str, limit: int) -> list[Any]:
+        limits.append(limit)
+        return [host_store.RunAsNamed(app_id=f"p{i}", scope="org", run_as=member,
+                                      set_by=OWEN, set_at=None, consented=False,
+                                      declined=i == 0)
+                for i in range(min(rows, limit))]
+
+    monkeypatch.setattr(packages, "_tenant_session", session)
+    monkeypatch.setattr(host_store, "runs_named", runs_named)
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_run_as_consent_orgs", flag)
+    app = FastAPI()
+    app.include_router(actions.router)
+    app.dependency_overrides[get_current_user] = lambda: UserContext(
+        email=MIA, role=UserRole.EMPLOYEE, organization_id=ORG,
+        access=build_access(["feature:studio"]))
+    return TestClient(app), limits
+
+
+@pytest.mark.parametrize(("rows", "cut"), [(50, False), (51, True)])
+def test_the_list_says_truncated_only_past_the_cap(monkeypatch, rows: int, cut: bool) -> None:
+    """Review V4. The route reads one row more than the cap. Mutation: read
+    ``limit=cap`` and test ``>= cap`` -> 50 rows read as cut -> red."""
+    client, limits = _list_client(monkeypatch, rows)
+    body = client.get("/studio/run-as/consent").json()
+    assert limits == [host_store.RUN_AS_NAMED_LIMIT + 1]
+    assert (len(body["items"]), body["truncated"]) == (50, cut)
+    assert body["items"][0]["declined"] is True and body["items"][1]["declined"] is False
+
+
+@pytest.mark.parametrize("flag", ["", "other-org"])
+def test_the_list_answers_404_with_the_run_as_flag_off(monkeypatch, flag: str) -> None:
+    """STU-B6c-3b repair. ``STUDIO_RUN_AS_CONSENT_ORGS`` gates the route.
+    Mutation: drop the flag check of the route -> 200 -> red."""
+    client, limits = _list_client(monkeypatch, 1, flag=flag)
+    assert client.get("/studio/run-as/consent").status_code == 404
+    assert limits == []

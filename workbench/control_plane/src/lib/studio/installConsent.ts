@@ -344,14 +344,15 @@ export function createInstallFlow(
 //
 // Another person can name a member as `run_as` of an install (B6c-2). That member must consent
 // before a run uses their name. One read answers "which installs name me": the same read feeds the
-// Studio needs item and the line on the J6 screen. The gateway has NO such read today. This
-// module holds the contract that the read must meet, and the page draws nothing while it is absent.
+// Studio needs item (`routes/shell/needs.py`) and the line on the J6 screen. The gateway serves it
+// (STU-B6c-3b, `packages.list_run_as_consent`), behind STUDIO_RUN_AS_CONSENT_ORGS.
 //
-//   GET /api/studio/run-as/consent  ->  { items: [{ package_id, scope, run_as, set_by, consented }] }
+//   GET /api/studio/run-as/consent  ->  { items: [{ package_id, scope, run_as, set_by, consented, declined }] }
 //
 // `run_as` is the session member. `set_by` is the address of the person who named them.
 // Consent and withdraw are the B6c-2 routes: `POST` and `DELETE`
-// `/api/studio/packages/<id>/install/run-as/consent` with the body `{scope}`.
+// `/api/studio/packages/<id>/install/run-as/consent` with the body `{scope}`. The DELETE is also
+// the decline of a member who never consented. It stamps `declined`, so the needs item goes.
 // Fence: `installConsent.test.ts` and `InstallConsent.test.tsx`.
 
 /** One install that names the session member. */
@@ -361,11 +362,14 @@ export interface RunAsWait {
   run_as: string;
   set_by: string | null;
   consented: boolean;
+  /** The member withdrew or declined (STU-B6c-3b). An older gateway leaves it out: false. */
+  declined: boolean;
 }
 
 export const RUN_AS_FAILED_LINE = "The consent did not save. Try again.";
 export const RUN_AS_CONSENTED_LINE = "You consented. A run of this app can use your name.";
 export const RUN_AS_WITHDRAWN_LINE = "You withdrew your consent. A run of this app cannot use your name.";
+export const RUN_AS_DECLINED_LINE = "You declined. A run of this app cannot use your name.";
 
 /** The flag of the slice. It is off unless the build sets it to 1. */
 export const runAsConsentOn = (value: string | undefined): boolean => value === "1";
@@ -380,7 +384,10 @@ export function parseRunAsWaits(body: unknown): RunAsWait[] {
     const scope = text(row.scope);
     const runAs = text(row.run_as);
     if (!pkg || !scope || !runAs) continue;
-    out.push({ package_id: pkg, scope, run_as: runAs, set_by: text(row.set_by), consented: row.consented === true });
+    out.push({
+      package_id: pkg, scope, run_as: runAs, set_by: text(row.set_by),
+      consented: row.consented === true, declined: row.declined === true,
+    });
   }
   return out;
 }
@@ -388,9 +395,9 @@ export function parseRunAsWaits(body: unknown): RunAsWait[] {
 /** The members named by another person. A member who named self has no item. */
 export const namedByOther = (w: RunAsWait): boolean => w.set_by !== null && w.set_by !== w.run_as;
 
-/** The items of the needs list: named by another person, and not yet consented. */
+/** The items of the needs list: named by another person, with no consent and no refusal. */
 export const pendingWaits = (waits: RunAsWait[]): RunAsWait[] =>
-  waits.filter((w) => namedByOther(w) && !w.consented);
+  waits.filter((w) => namedByOther(w) && !w.consented && !w.declined);
 
 /** The wait that holds this install, or null. */
 export const waitAt = (waits: RunAsWait[], pkg: string, scope: string): RunAsWait | null =>
@@ -436,8 +443,11 @@ export interface RunAsView {
   wait: RunAsWait | null;
   busy: boolean;
   problem: string | null;
-  /** What the last write did. The item leaves the needs list after either one. */
-  done: "consented" | "withdrawn" | null;
+  /**
+   * What the last write did, or the state that the page loaded in. The item leaves the needs list
+   * after each one. A load of a consented install reads `consented`, and a declined one `declined`.
+   */
+  done: "consented" | "withdrawn" | "declined" | null;
 }
 
 export const INITIAL_RUN_AS_VIEW: RunAsView = { phase: "loading", wait: null, busy: false, problem: null, done: null };
@@ -445,6 +455,7 @@ export const INITIAL_RUN_AS_VIEW: RunAsView = { phase: "loading", wait: null, bu
 export interface RunAsFlow {
   load: () => Promise<void>;
   consent: () => Promise<void>;
+  /** The DELETE. After a consent it is a withdraw, and before one it is a decline. */
   withdraw: () => Promise<void>;
   dispose: () => void;
   view: () => RunAsView;
@@ -473,7 +484,8 @@ export function createRunAsFlow(
     set({ busy: true, problem: null });
     const out = await writeRunAsConsent(pkg, scope, consent, fetchImpl);
     if (!out.ok) { set({ busy: false, problem: out.message }); return; }
-    set({ busy: false, wait: { ...w, consented: consent }, done: consent ? "consented" : "withdrawn" });
+    const done = consent ? "consented" : w.consented ? "withdrawn" : "declined";
+    set({ busy: false, wait: { ...w, consented: consent, declined: !consent }, done });
     opts.onDone?.();
   };
   return {
@@ -482,7 +494,8 @@ export function createRunAsFlow(
     async load() {
       const w = waitAt(await getRunAsWaits(fetchImpl), pkg, scope);
       if (!w || !namedByOther(w)) set({ phase: "hidden", wait: null });
-      else set({ phase: "ready", wait: w });
+      // A page that loads after an answer says the answer (review P3).
+      else set({ phase: "ready", wait: w, done: w.consented ? "consented" : w.declined ? "declined" : null });
     },
     consent: () => write(true),
     withdraw: () => write(false),

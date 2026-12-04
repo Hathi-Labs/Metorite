@@ -19,7 +19,7 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import CollapsibleSection from "@/components/ui/Collapsible";
 import {
-  INITIAL_RUN_AS_VIEW, RUN_AS_CONSENTED_LINE, RUN_AS_WITHDRAWN_LINE, type RunAsFlow, type RunAsView,
+  INITIAL_RUN_AS_VIEW, RUN_AS_CONSENTED_LINE, RUN_AS_DECLINED_LINE, RUN_AS_WITHDRAWN_LINE, type RunAsFlow, type RunAsView,
   createRunAsFlow, runAsConsentOn, runAsLine,
   CHANGED_LINE, GONE_LINE, INITIAL_VIEW, PENDING_LINE, type ConsentSection, type InstallFlow, type InstallView,
   actionOf, createInstallFlow, emptyLineOf, scopeTitle, sectionsOf,
@@ -177,13 +177,19 @@ export function RunAsConsentView({ view, onConsent, onWithdraw }: {
           {wait.consented ? (
             <Button type="button" variant="secondary" size="sm" loading={busy} onClick={onWithdraw}>Withdraw</Button>
           ) : (
-            <Button type="button" variant="primary" size="sm" loading={busy} onClick={onConsent}>Consent</Button>
+            <>
+              {wait.declined ? null : (
+                <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onWithdraw}>Decline</Button>
+              )}
+              <Button type="button" variant="primary" size="sm" loading={busy} onClick={onConsent}>Consent</Button>
+            </>
           )}
         </div>
       </div>
       {done ? (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
-          {done === "consented" ? RUN_AS_CONSENTED_LINE : RUN_AS_WITHDRAWN_LINE}
+          {done === "consented" ? RUN_AS_CONSENTED_LINE
+            : done === "declined" ? RUN_AS_DECLINED_LINE : RUN_AS_WITHDRAWN_LINE}
         </p>
       ) : null}
       {problem ? <p role="alert" className="mt-2 text-xs text-destructive">{problem}</p> : null}

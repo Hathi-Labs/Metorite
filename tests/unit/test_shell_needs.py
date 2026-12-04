@@ -1184,7 +1184,8 @@ class TestTheStudioApprovalSource:
     def _on(self, monkeypatch, rows: list[dict], *, studio: bool = True,
             host: bool = True, truncated: bool = False,
             skills: list[dict] | None = None, skills_truncated: bool = False,
-            run_as: list[dict] | None = None, run_as_truncated: bool = False) -> list:
+            run_as: list[dict] | None = None, run_as_truncated: bool = False,
+            run_as_flag: bool = True) -> list:
         """The three route lists as fakes. *calls* records each read: the app
         list as ``(email, state)``, the skill list (J2d) as ``("skills",
         email, state)``, the run-as list (STU-B6c-3b) as ``("run_as",
@@ -1211,6 +1212,7 @@ class TestTheStudioApprovalSource:
 
         monkeypatch.setattr(studio_flags, "studio_allowed", lambda org: studio)
         monkeypatch.setattr(host_flags, "package_host_allowed", lambda org: host)
+        monkeypatch.setattr(studio_flags, "run_as_consent_allowed", lambda org: run_as_flag)
         monkeypatch.setattr(packages, "list_approvals", list_approvals)
         monkeypatch.setattr(skill_routes, "list_skill_shares", list_skill_shares)
         monkeypatch.setattr(packages, "list_run_as_consent", list_run_as_consent)
@@ -1395,10 +1397,12 @@ class TestTheStudioApprovalSource:
     def test_a_self_named_or_consented_install_gives_no_row(self, fakes, monkeypatch):
         """STU-B6c-3b. Mutation: drop the ``_same_person`` check -> the
         self-named row shows -> red. Drop the ``consented`` check -> the
-        consented row shows -> red."""
+        consented row shows -> red. Drop the ``declined`` check -> the
+        declined row shows -> red."""
         self._on(monkeypatch, [], run_as=[
             self._wait("self", set_by=f" {ME.upper()} "),
             self._wait("done", consented=True),
+            {**self._wait("no"), "declined": True},
             self._wait("none", set_by=None),
             self._wait("wait")])
         rows = self._mine(run(member("studio")))
@@ -1412,6 +1416,20 @@ class TestTheStudioApprovalSource:
         answer = run(self._holder())
         assert ("run_as", ME) not in calls
         assert not self._mine(answer)
+
+    def test_with_the_run_as_flag_off_a_plain_member_reads_absent(self, fakes, monkeypatch):
+        """STU-B6c-3b repair: ``STUDIO_RUN_AS_CONSENT_ORGS`` off gives the
+        answer of before the slice. No run-as list runs, so Reach and the feed
+        send no row. Mutation: drop the flag from ``run_as`` in
+        ``_studio_approvals`` -> the list runs and the source reads ``ok``
+        -> red."""
+        calls = self._on(monkeypatch, [], run_as=[self._wait("p1")], run_as_flag=False)
+        answer = run(member("studio"))
+        assert answer["sources"]["studio"] == "absent"
+        assert calls == []
+        holder = self._on(monkeypatch, [], run_as=[self._wait("p1")], run_as_flag=False)
+        assert not self._mine(run(self._holder()))
+        assert ("run_as", ME) not in holder
 
     def test_a_cut_run_as_list_marks_the_source_capped(self, fakes, monkeypatch):
         self._on(monkeypatch, [], run_as=[self._wait("p1")], run_as_truncated=True)
