@@ -213,6 +213,55 @@ describe("local rows that the server does not know keep their place at the end",
   });
 });
 
+describe("a settled local row keeps its place above rows from somewhere else (task 4207)", () => {
+  const p1 = msg("p1", "user");
+  const p2 = msg("p2", "user");
+  const r2 = msg("r2", "assistant");
+  const card = msg("card", "system", '__ERROR__{"code":"ai_unavailable"}');
+  const notice = msg("answered-once-q1", "system", '__ERROR__{"code":"answered"}');
+
+  it("an error card stays above another member's turn", () => {
+    expect(ids(mergePolledRows([p1, card], [p1, p2, r2]))).toEqual(["p1", "card", "p2", "r2"]);
+  });
+
+  it("a notice row stays above another member's turn", () => {
+    expect(ids(mergePolledRows([p1, notice], [p1, p2, r2])))
+      .toEqual(["p1", "answered-once-q1", "p2", "r2"]);
+  });
+
+  it("a server-posted row with no prompt goes after the card", () => {
+    const brief = msg("brief", "assistant", "Your morning brief");
+    expect(ids(mergePolledRows([p1, card], [p1, brief]))).toEqual(["p1", "card", "brief"]);
+  });
+
+  it("an unsent row and the turn in flight stay below the new row", () => {
+    const waiting = msg("mine", "user", "mine", { pendingDelivery: true });
+    expect(ids(mergePolledRows([p1, card, waiting], [p1, p2]))).toEqual(["p1", "card", "p2", "mine"]);
+    const asked = msg("asked", "user");
+    const live = msg("live", "assistant", "", { streaming: true });
+    expect(ids(mergePolledRows([p1, card, asked, live], [p1, p2])))
+      .toEqual(["p1", "card", "p2", "asked", "live"]);
+  });
+
+  it("fuzz: no lost row, no duplicate row, and the server's order holds", () => {
+    let seed = 4207;
+    const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let round = 0; round < 2000; round++) {
+      const server = Array.from({ length: 1 + rand(6) }, (_, i) => msg(`s${i}`, rand(2) ? "user" : "assistant"));
+      const local: ChatMessage[] = server.filter(() => rand(2) === 0);
+      for (let k = rand(4); k > 0; k--) {
+        const extra = [{}, { pendingDelivery: true }, { streaming: true }][rand(3)];
+        local.splice(rand(local.length + 1), 0, msg(`l${k}`, rand(2) ? "user" : "system", "", extra));
+      }
+      const out = ids(mergeServerRows(local, server, { noAnchor: rand(2) ? "end" : "start" }));
+      expect(new Set(out).size).toBe(out.length);
+      expect(out.length).toBe(new Set([...ids(local), ...ids(server)]).size);
+      expect(out.filter((id) => id.startsWith("s"))).toEqual(ids(server));
+      expect(out.filter((id) => id.startsWith("l"))).toEqual(ids(local).filter((id) => id.startsWith("l")));
+    }
+  });
+});
+
 describe("every merge of server rows goes through this seam", () => {
   const read = (...p: string[]) => readFileSync(join(__dirname, "..", ...p), "utf8");
 
