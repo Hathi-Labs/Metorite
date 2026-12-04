@@ -250,7 +250,7 @@ export function unlistedServers(servers: unknown): string[] {
 }
 
 export const NOT_READ_YET = "Not read yet";
-export const NOT_READ_NOTE = "Metorite has no tool list for this server. Refresh the server to read its tools.";
+export const NOT_READ_NOTE = "This server has no tool list yet. Refresh the server to read its tools.";
 
 /** The plain state of a tool. */
 export const stateWords = (t: Pick<McpTool, "changed">): string => (t.changed ? WAITS : APPROVED);
