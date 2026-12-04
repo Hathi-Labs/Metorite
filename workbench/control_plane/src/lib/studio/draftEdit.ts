@@ -14,6 +14,7 @@
  * delete, because that field is the member's data model to change.
  * What happens at publish is in `publishEffect`.
  */
+import { mainViewOf, pruneBulk } from "./bulkEdit";
 import { PRESET_REGIONS, type FieldType, type LayoutName } from "./manifest";
 
 /** Every string inside a rule, for a scan. */
@@ -457,10 +458,14 @@ export function addView(m: unknown, block: ViewBlock, object: string, title: str
   return { manifest: { ...m, views: [...(Array.isArray(m.views) ? m.views : []), view] }, id };
 }
 
-/** Change the title or the object of a view. A new object resets the fields that name the old one. */
+/**
+ * Change the title or the object of a view. A new object resets the fields that name the old one, and
+ * a page that shows the view as its `main` table drops each `bulk` id that no longer fits (STU-LY-2b).
+ */
 export function updateView(m: unknown, id: string, patch: { title?: string; object?: string }): unknown {
   if (!isObj(m) || !Array.isArray(m.views)) return m;
-  return {
+  let moved = false;
+  const next = {
     ...m,
     views: m.views.map((v) => {
       if (!isObj(v) || str(v.id) !== id) return v;
@@ -472,10 +477,12 @@ export function updateView(m: unknown, id: string, patch: { title?: string; obje
       }
       if (patch.object !== undefined && patch.object !== viewObject(v) && objectsFor(m, str(v.block)).includes(patch.object)) {
         next = viewShape(m, str(v.block), patch.object, next);
+        moved = true;
       }
       return next;
     }),
   };
+  return moved ? pruneBulk(next, (p) => mainViewOf(p) === id) : next;
 }
 
 /** Delete a view, and the page cells that show it. */

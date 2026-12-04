@@ -58,7 +58,7 @@ vi.mock("@/components/ui/ConfirmDialog", () => ({
 }));
 
 import GenerativeUINode from "@/components/GenerativeUINode";
-import { DataGrid, type GridSelect } from "@/components/genUITemplates";
+import { DataGrid, GridCurrentRow, type GridSelect } from "@/components/genUITemplates";
 import StudioBulkBar, { BulkBarRow, BulkReport, hiddenCount } from "@/components/studio/StudioBulkBar";
 import StudioTable from "@/components/studio/StudioTable";
 import { clearAll, put } from "@/lib/dataCache";
@@ -292,6 +292,14 @@ describe("a tick and the row", () => {
       for (const m of html.matchAll(/<(a|button)[\s>][\s\S]*?<\/\1>/g)) expect(m[0]).not.toContain("data-row-select");
       expect(html).toContain(`href="/x?record=${ID}"`);
       expect(html).toContain('aria-label="Edit Qty"');
+    });
+
+    // STU-LY-6c marks the open row, and STU-LY-2b adds the tick. One grid may hold both.
+    it(`the mark of the open row stays beside the tick, in the ${layout} layout`, () => {
+      const html = renderToStaticMarkup(createElement(GridCurrentRow.Provider, { value: ID },
+        createElement(DataGrid, { data, layout, select })));
+      expect(html).toContain('aria-current="true"');
+      expect(html).toContain("data-row-select");
     });
 
     it(`a grid with no select draws no tick, in the ${layout} layout`, () => {

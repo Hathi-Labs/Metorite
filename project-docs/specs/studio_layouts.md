@@ -187,7 +187,9 @@ page: { id, title,
 
 **The selection.** The "Filter rows" box keeps the selection of the rows that it hides, and the bar and the question count them. A read drops each selected record that it no longer holds. A change of a server filter can reload the table, and then the whole selection goes. Fences: `bulkAction.test.ts` and `StudioBulkBar.test.ts`.
 
-**Not built.** The table has no "select all", and no IDE control writes `bulk`. A change of layout or of the `main` view in the IDE keeps `bulk`, so the validator can refuse the draft.
+**Edits in the IDE.** A change of layout, of the `main` view or of its object takes out each `bulk` id that no longer fits (`lib/studio/bulkEdit.ts`). Fence: `bulkEdit.test.ts`.
+
+**Not built.** The table has no "select all", and no IDE control writes `bulk`.
 
 **Two patterns are not page layouts.** Record 360 (L6) is the quality bar of the AF-5 record page and the `record` key (task 3254). A page in `pages` has no record context. Form wizard (L9) is a step mode of the Form block that the AF-6 dialog opens. LY-3 and LY-5 build them there.
 
