@@ -110,6 +110,9 @@ describe("the answer of a mailed invite (CE-19b)", () => {
     const src = readFileSync(new URL("./ExternalSheet.tsx", import.meta.url), "utf8");
     expect(src).toContain('if (f.replyTo || a === "declined") setConfirming(a);');
     expect(src).toContain('defaultFocus={f.replyTo ? "cancel" : undefined}');
+    expect(src).toContain('icon={f.replyTo ? "Send" : undefined}');
+    // A long address wraps, so the member can read the whole domain.
+    expect(draw(mail)).toContain("[overflow-wrap:anywhere]");
   });
 
   it("sends the answer and the shown address once, and says when it does not know", async () => {

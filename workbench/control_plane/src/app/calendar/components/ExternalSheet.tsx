@@ -115,6 +115,7 @@ export function ExternalSheet({
         subject={f.title}
         body={f.replyTo ? replyBody(label, f.replyTo) : DECLINE_BODY}
         confirmLabel={f.replyTo ? "Send" : "Decline"}
+        icon={f.replyTo ? "Send" : undefined}
         confirmVariant={f.replyTo ? "primary" : "destructive"}
         defaultFocus={f.replyTo ? "cancel" : undefined}
         busy={busy}

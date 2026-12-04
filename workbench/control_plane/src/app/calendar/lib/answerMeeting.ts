@@ -56,7 +56,7 @@ export async function answerMeeting(
 }
 
 /** The words of the mail path (CE-19b). The words of Outlook do not fit it. */
-export const MAIL_UNKNOWN_LINE = "We cannot tell if your reply went. Check your Sent mail before you answer again.";
+export const MAIL_UNKNOWN_LINE = "We cannot tell if your reply went. Ask the organizer before you answer again.";
 
 const MAIL_LINES: Record<string, string> = {
   needs_reconnect: "Connect your mailbox again, then answer.",

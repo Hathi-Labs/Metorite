@@ -37,7 +37,7 @@ export function AnswerButtons({
           </Button>
         ))}
       </div>
-      <p className="text-xs text-muted-foreground">{note}</p>
+      <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{note}</p>
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}

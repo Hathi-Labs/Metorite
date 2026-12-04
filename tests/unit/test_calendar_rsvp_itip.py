@@ -42,6 +42,7 @@ from tests.unit.test_calendar_mail_invites import (  # noqa: F401
     STRANGER,
     UID,
     _apply,
+    _connect,
     _stored,
     ics,
     mail,
@@ -143,6 +144,48 @@ async def test_with_a_flag_off_or_in_a_run_the_route_is_404(monkeypatch) -> None
         with pytest.raises(HTTPException) as refused:
             await invite_reply._require_mail_rsvp(user=user)
         assert refused.value.status_code == 404
+
+
+def test_the_route_carries_its_flag_gate_and_the_week_read_passes_the_flag() -> None:
+    from pathlib import Path
+
+    from gateway.routes.tasks import invite_reply
+    from gateway.routes.tasks.core import router
+
+    [route] = [r for r in router.routes
+               if getattr(r, "path", "").endswith("/calendar/invites/{entry_id}/reply")]
+    assert invite_reply._require_mail_rsvp in [d.call for d in route.dependant.dependencies]
+    week = (Path(__file__).resolve().parents[2]
+            / "apps/services/gateway/gateway/routes/projects/personal.py")
+    assert "mail_rsvp=mail_rsvp_allowed(org, email)" in week.read_text(encoding="utf-8")
+
+
+def test_the_imap_part_names_the_type_and_the_method(monkeypatch) -> None:
+    import asyncio
+
+    from email_ingestion.providers import imap
+
+    sent: list[Any] = []
+
+    class Server:
+        def __init__(self, *a: Any, **kw: Any) -> None: ...
+        def starttls(self) -> None: ...
+        def login(self, *a: Any) -> None: ...
+        def send_message(self, msg: Any, **kw: Any) -> dict:
+            sent.append(msg)
+            return {}
+        def quit(self) -> None: ...
+
+    monkeypatch.setattr(imap, "pinned_public_address", lambda h, p: "203.0.113.9")
+    monkeypatch.setattr(imap, "_PinnedSMTP", Server)
+    provider = imap.IMAPProvider.__new__(imap.IMAPProvider)
+    provider.credentials = {"smtp_host": "smtp.example.test", "smtp_username": ANA}
+    asyncio.run(provider.send_message(
+        to=[HOST], subject="s", body_text="s", attachments=[{
+            "filename": "reply.ics", "mime_type": "text/calendar",
+            "content": b"BEGIN:VCALENDAR", "calendar_method": "REPLY"}]))
+    part = sent[0].get_payload()[1]
+    assert part.get_content_type() == "text/calendar" and part.get_param("method") == "REPLY"
 
 
 # ── R8: the route ──────────────────────────────────────────────────────────
@@ -296,3 +339,91 @@ async def test_r8_the_read_offers_the_answer_only_with_the_flag(box) -> None:
     assert off["answer"] is None and off["reply_to"] is None
     [on] = await read(mail_rsvp=True)
     assert (on["answer"], on["reply_to"]) == ("mail", HOST)
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+@pytest.mark.parametrize("change", [
+    "UPDATE email_accounts SET shared_since = now() WHERE id = CAST(:box AS uuid)",
+    "UPDATE email_accounts SET user_id = 'bob@cal-sync.test' WHERE id = CAST(:box AS uuid)",
+    "UPDATE calendar_entries SET owner_email = 'bob@cal-sync.test' WHERE id = :entry",
+])
+async def test_r8_a_mailbox_or_a_row_that_is_not_mine_sends_nothing(box, change: str) -> None:
+    await _apply(box, ics())
+    entry = _stored(box)[0].id
+    with box.p.admin_engine.begin() as c:
+        c.execute(text(change), {"box": box.boxes["ana"], "entry": entry})
+    try:
+        assert (await _status(box, entry))[0] == 404
+        assert box.provider.sent == []
+    finally:
+        with box.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM calendar_entries WHERE id = :i"), {"i": entry})
+            c.execute(text("UPDATE email_accounts SET user_id = :u, shared_since = NULL "
+                           "WHERE id = CAST(:box AS uuid)"), {"u": ANA, "box": box.boxes["ana"]})
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_an_invite_with_a_synced_copy_is_not_answered_by_mail(box) -> None:
+    from tests.unit.test_calendar_uid_match_r8 import _event, _write
+
+    await _apply(box, ics())
+    entry = _stored(box)[0].id
+    conn = await _connect(box, ANA)
+    await _write(box, conn, _event(
+        ical_uid=UID, organizer_email=HOST,
+        starts_at=datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 11, 20, 10, 0, tzinfo=UTC)))
+    assert (await _status(box, entry))[0] == 404
+    assert box.provider.sent == []
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_meeting_that_changed_during_the_send_stays_open(box) -> None:
+    await _apply(box, ics(seq=1))
+    entry = _stored(box)[0].id
+
+    async def send_message(**kw: Any) -> str:
+        with box.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE calendar_entries SET ical_sequence = 2 WHERE id = :i"),
+                      {"i": entry})
+        return "m1"
+
+    box.provider.send_message = send_message
+    assert (await _answer(box, entry))["status"] == "sent"
+    assert _mine(box) == ["needs_action"]
+
+
+@pytest.mark.asyncio
+async def test_a_second_press_sends_nothing_and_a_dead_sign_in_asks_to_reconnect(
+    monkeypatch,
+) -> None:
+    from uuid import uuid4
+
+    from gateway.routes.email import core
+    from gateway.routes.tasks import invite_reply
+
+    user = SimpleNamespace(email=ANA, organization_id="o", run_agent=None)
+    entry = uuid4()
+    monkeypatch.setattr(invite_reply, "_answering", {("o", ANA, str(entry))})
+    with pytest.raises(HTTPException) as second:
+        await invite_reply.reply_to_invite(
+            entry, invite_reply.ReplyIn(answer="accepted", to=HOST), user=user)
+    assert (second.value.status_code, second.value.detail) == (409, "in_progress")
+
+    @asynccontextmanager
+    async def dead(*a: Any, **kw: Any):
+        raise HTTPException(status_code=401, detail="auth")
+        yield
+
+    @asynccontextmanager
+    async def no_db():
+        yield None
+
+    monkeypatch.setattr(core, "provider_session", dead)
+    monkeypatch.setattr(invite_reply, "_tenant_session", no_db)
+    with pytest.raises(HTTPException) as refused:
+        await invite_reply._send(user, ANA, str(uuid4()), HOST, "s", "c")
+    assert (refused.value.status_code, refused.value.detail) == (409, "needs_reconnect")
