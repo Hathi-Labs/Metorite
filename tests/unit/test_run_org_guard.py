@@ -200,39 +200,75 @@ def test_row1_the_org_is_a_required_keyword_of_each_threaded_function():
             f"{fn.__name__} has a default org, which hides a missing caller")
 
 
+_RELAY_MODULES = {"orchestrator.stream_relay": "stream_relay.py",
+                  "orchestrator.run_liveness": "run_liveness.py"}
+
+
+def _relay_bindings(tree: ast.AST, names: set[str], own: bool) -> tuple[set[str], dict[str, str]]:
+    """Review P2-3 of slice 2b-2a: the local names of *tree* that reach a
+    relay module or one of its functions in *names*.
+
+    A module base: ``stream_relay`` and ``run_liveness`` themselves,
+    ``import orchestrator.stream_relay as X``, ``from orchestrator import
+    stream_relay as X``, the dotted ``orchestrator.stream_relay``, and a
+    plain ``X = stream_relay``. A function: ``from orchestrator.stream_relay
+    import f as Y``, a plain ``Y = stream_relay.f``, and the bare name inside
+    the module itself (*own*)."""
+    bases = {"stream_relay", "run_liveness", *_RELAY_MODULES}
+    funcs = {n: n for n in names} if own else {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _RELAY_MODULES and alias.asname:
+                    bases.add(alias.asname)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                full = f"{node.module}.{alias.name}"
+                if full in _RELAY_MODULES:
+                    bases.add(alias.asname or alias.name)
+                elif node.module in _RELAY_MODULES and alias.name in names:
+                    funcs[alias.asname or alias.name] = alias.name
+    for _ in range(2):  # an alias of an alias
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)):
+                continue
+            target, value = node.targets[0].id, node.value
+            if ast.unparse(value) in bases:
+                bases.add(target)
+            elif (isinstance(value, ast.Attribute) and ast.unparse(value.value) in bases
+                  and value.attr in names):
+                funcs[target] = value.attr
+            elif isinstance(value, ast.Name) and value.id in funcs:
+                funcs[target] = funcs[value.id]
+    return bases, funcs
+
+
 def _production_calls(names: set[str]) -> list[tuple[str, int, str, ast.Call]]:
     """Each call under ``apps/`` and ``packages/`` of a function in *names*
-    of ``orchestrator.stream_relay`` or ``orchestrator.run_liveness``: by
-    the module name (``stream_relay.is_active``), by an imported name (with
-    its alias), or by the bare name inside the module itself."""
-    mods = {"orchestrator.stream_relay": "stream_relay.py",
-            "orchestrator.run_liveness": "run_liveness.py"}
+    of ``orchestrator.stream_relay`` or ``orchestrator.run_liveness``.
+    :func:`_relay_bindings` resolves the aliases, so ``import
+    orchestrator.stream_relay as _sr`` does not go around the fence."""
     out: list[tuple[str, int, str, ast.Call]] = []
     for root in ("apps", "packages"):
         for path in (_REPO / root).rglob("*.py"):
             rel = path.relative_to(_REPO).as_posix()
             text = path.read_text(encoding="utf-8-sig")
-            own = next((m for m, f in mods.items()
-                        if rel.endswith(f"orchestrator/orchestrator/{f}")), None)
-            if own is None and "stream_relay" not in text and "run_liveness" not in text:
+            own = any(rel.endswith(f"orchestrator/orchestrator/{f}")
+                      for f in _RELAY_MODULES.values())
+            if not own and "stream_relay" not in text and "run_liveness" not in text:
                 continue
             tree = ast.parse(text)
-            local = {n: n for n in names} if own else {}
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module in mods:
-                    for alias in node.names:
-                        if alias.name in names:
-                            local[alias.asname or alias.name] = alias.name
+            bases, funcs = _relay_bindings(tree, names, own)
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
                 f = node.func
                 name = None
-                if isinstance(f, ast.Name) and f.id in local:
-                    name = local[f.id]
-                elif (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
-                      and f.value.id in ("stream_relay", "run_liveness")
-                      and f.attr in names):
+                if isinstance(f, ast.Name) and f.id in funcs:
+                    name = funcs[f.id]
+                elif (isinstance(f, ast.Attribute) and f.attr in names
+                      and ast.unparse(f.value) in bases):
                     name = f.attr
                 if name:
                     out.append((rel, node.lineno, name, node))
