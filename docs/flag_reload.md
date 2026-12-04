@@ -166,6 +166,17 @@ Release and Resume an agent run on that project (`agent_coordination.md`
 `gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`ASSISTANT_PROFILE_CHAT_DELETES_ORGS` lets the chat tool `profile_delete`
+delete parts of the assistant profile (`chat_parity.md` §6.2, PAR-14). It
+forgets the whole profile, resets the interview or one area, or deletes the
+chat summaries. Each delete shows ONE card that names the count, and only its
+yes sends the route.
+
+`*` lists every org, and the default is empty. Empty keeps each chat call of
+the five routes a 422, as before PAR-14. Its one reader is
+`acb_common.assistant_profile.chat_deletes_for`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `ASSISTANT_PROFILE_CONCERNS_ORGS` lets the offer card of the chat keep a
 concern (`personalization.md` §20.1, PZ-54). A concern is what the member
 worries about, or asks Metorite to watch, in the member's own words. Only the

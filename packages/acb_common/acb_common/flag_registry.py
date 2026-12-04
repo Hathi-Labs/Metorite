@@ -373,6 +373,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_profile_pz32.py.
     assistant_profile_card_writes_orgs: str = ""
 
+    # ── The chat deletes of the assistant profile (PAR-14, task 5117) ───────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On for an org, the chat tool `profile_delete` may forget
+    # the whole profile, reset the interview or one area, and delete the chat
+    # summaries or one summary, each after ONE card that names the count. The
+    # gateway then takes `X-Profile-Via: chat` on those five DELETE routes
+    # only with the yes of the card. Off, the tool refuses, and each route
+    # answers a chat call with 422 as before. The one reader is
+    # `acb_common.assistant_profile.chat_deletes_for`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). Fence:
+    # tests/unit/test_profile_chat_delete.py.
+    assistant_profile_chat_deletes_orgs: str = ""
+
     # ── The concerns of the member profile (WS-63 PZ-54, D235.1) ────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
