@@ -181,6 +181,8 @@
       "tests/unit/test_tenancy_boundary.py",
       "tests/unit/test_tenancy_insert_fence.py",
       "tests/unit/test_tenant_coverage.py",
+      "tests/unit/test_tenant_policy_empty_setting_r8.py",
+      "tests/unit/test_tenant_policy_nullif.py",
       "tests/unit/test_worktree_remove.py",
       "tests/unit/test_xlsx_export.py"
     ],
@@ -611,6 +613,7 @@
       "tests/unit/test_task_vectors_r8.py",
       "tests/unit/test_team_scope_isolation_r8.py",
       "tests/unit/test_teams_read_model_r8.py",
+      "tests/unit/test_tenant_policy_empty_setting_r8.py",
       "tests/unit/test_tool_failure_tasks_r8.py",
       "tests/unit/test_triage_github_r8.py",
       "tests/unit/test_triage_verdict_r8.py",

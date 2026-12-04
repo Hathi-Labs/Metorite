@@ -65,9 +65,16 @@ summary row comes after every reminder row, and *summaries_over* of
 :func:`send_planned` stops the summaries, so a morning of them leaves a reminder
 its 90 s. A later tick sends the rest.
 
+**An interrupt** (PUSH-ASK, task 4960). ``reach/interrupt_push.py`` plans a
+row of the kind ``interrupt`` for one bell row of an interrupt kind, such as an
+agent question. It takes this send step too, with no ledger row. Its cap is the
+interrupt cap (:func:`cap_of`), it never breaks quiet hours, and its read and
+its words are in ``interrupt_push.read_facts``.
+
 Fence: ``tests/unit/test_reach_push.py`` (R8, frozen clock, two orgs, a fake
 push service at ``outbound_guard.request_https``), and
-``tests/unit/test_due_push_r8.py`` for the summary.
+``tests/unit/test_due_push_r8.py`` for the summary, and
+``tests/unit/test_interrupt_push_r8.py`` for an interrupt.
 """
 
 from __future__ import annotations
@@ -155,7 +162,7 @@ def cap_of(kind: str) -> int | None:
     """The daily cap of *kind* for one member, or None for no cap."""
     if kind == "reminder_due":
         return DUE_CAP
-    if kind == "reminder_check":
+    if kind in ("reminder_check", push_message.INTERRUPT):
         from gateway.reach import flags as reach_flags
 
         return reach_flags.daily_cap()
@@ -285,7 +292,8 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
     """The claim read: on the claim's own session, in its transaction. The
     TTL comes first, so an old row ends even when a later read fails."""
     summary = row.kind == push_message.DUE_SUMMARY
-    if row.kind not in push_message.KINDS and not summary:
+    interrupt = row.kind == push_message.INTERRUPT
+    if row.kind not in push_message.KINDS and not summary and not interrupt:
         return Facts("unknown_kind")
     if row.age_s > push_message.ttl_of(row.kind):
         return Facts("expired")
@@ -294,6 +302,11 @@ async def read_facts(db: Any, row: outbox.PushRow, now: datetime) -> Facts:
 
         why = await _held_back(db, row, now)
         return Facts(why) if why is not None else await due_push.read_facts(db, row, now)
+    if interrupt:
+        from gateway.reach import interrupt_push
+
+        why = await _held_back(db, row, now)
+        return Facts(why) if why is not None else await interrupt_push.read_facts(db, row, now)
     ids = parse_key(row.key)
     if ids is None:
         return Facts("bad_key")

@@ -144,13 +144,17 @@ def _subscription(body: SubscriptionBody) -> store.Subscription:
 
 @router.get("/public-key")
 async def push_public_key(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
-    """The VAPID public key that the browser subscribes with, and ``prompt``:
-    true when ``PUSH_PROMPT_ORGS`` holds the session's org (OB-8)."""
+    """The VAPID public key that the browser subscribes with, ``prompt``:
+    true when ``PUSH_PROMPT_ORGS`` holds the session's org (OB-8), and
+    ``interrupts``: true when ``PUSH_INTERRUPTS_ORGS`` holds it (PUSH-ASK).
+    The desktop chat card and the push column of the account switcher draw
+    only on ``interrupts``."""
     org, _ = _scope(user)
     key = flags.public_key()
     if key is None or flags.subject() is None:
         raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
-    return {"public_key": key, "prompt": flags.prompt_allowed(org)}
+    return {"public_key": key, "prompt": flags.prompt_allowed(org),
+            "interrupts": flags.interrupts_allowed(org)}
 
 
 @router.post("/subscriptions")
