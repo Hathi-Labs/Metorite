@@ -86,6 +86,7 @@ import type {
   Role,
 } from "@/app/settings/members/types";
 import { AppTopBar } from "@/components/AppTopBar";
+import { emailPlaceholder } from "@/lib/brandText";
 
 const STATUS_STYLES: Record<Member["status"], string> = {
   active: "text-success",
@@ -1440,7 +1441,7 @@ function InviteDialog({
           autoFocus
           value={email}
           onChange={(e) => setEmail(e.target.value)}
-          placeholder="person@fracktal.in"
+          placeholder={emailPlaceholder()}
           className="mb-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary/50"
         />
 

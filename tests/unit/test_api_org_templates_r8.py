@@ -36,6 +36,8 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | R6 | ``_source_url`` takes an upper-case scheme or a space (review P2-1) | ``test_p2_1_nothing_the_plan_accepts_breaks_a_check_of_the_table`` |
 | R7 | the connect skips the org lock (review P2-2) | ``test_p2_2_two_connects_at_24_rows_end_with_25_and_one_409`` |
 | R8 | ``_IDS_SQL`` keeps ``LIMIT 25`` (review P2-2) | ``test_p2_2_a_row_past_the_cap_still_lists`` |
+| R9 | ``MAX_BODY_BYTES`` moves by one, or ``stored_size`` counts one byte too few or too many (S3c) | ``test_s3c_the_stored_size_edge_65536_is_saved_and_65537_is_refused`` |
+| R10 | ``load_many`` skips the flag test or the hash test (S3c). The org predicate of ``_READ_MANY_SQL`` is defence in depth: RLS alone hides the row of another org, so no test can fail without it | ``test_s3c_the_batched_read_gives_the_rows_and_the_nones_of_the_one_by_one_read`` |
 """
 
 from __future__ import annotations
@@ -436,3 +438,117 @@ async def test_p2_2_a_row_past_the_cap_still_lists(ns) -> None:
     async with tenant_engine_scope(_app_dsn(ns)), tenant_session(ns.org_a) as db:
         listed = await aot.org_ids(db, ns.org_a)
     assert listed == names
+
+
+# ── S3c (task 4876): the stored-size edge and the batched read ───────────────
+
+
+def _edge_draft(target: int) -> dict[str, Any]:
+    """A draft of 50 ops whose stored body is exactly *target* bytes. Each op
+    holds a path of 200 characters with 0 to 3 path keys of 30 to 31
+    characters, and 10 query keys of 64 characters. Text only: one title
+    takes the odd bytes."""
+    words = ("abc " * 100)[:199] + "e"
+
+    def build(first_title: int) -> dict[str, Any]:
+        ops = []
+        for i in range(50):
+            keys = {"p" * 30 + (str(j) if j else ""): "id" for j in range(i % 4)}
+            path = "/a" + "".join(f"/{{{k}}}" for k in keys)
+            while 200 - len(path) > 24:
+                path += "/item"
+            path += "/" + "x" * (200 - len(path) - 1)
+            n = first_title if i == 0 else 190
+            ops.append({"name": f"op_{i:02d}", "path": path, "title": words[:n - 1] + "e",
+                        "path_keys": keys,
+                        "query_keys": {"q" * 63 + chr(97 + k): "number" for k in range(10)}})
+        return f.org_draft(label=words, summary=words, operations=ops)
+
+    def size(draft: dict[str, Any]) -> int:
+        from gateway.connections import api_org_templates as aot
+
+        return aot.stored_size({k: draft[k] for k in ("label", "summary", "sign_in", "operations")})
+
+    first = 190 + target - size(build(190))
+    assert 1 <= first <= 200, first
+    draft = build(first)
+    assert size(draft) == target
+    return draft
+
+
+@pytest.mark.parametrize(("target", "status"), [(65536, 200), (65537, 400)])
+async def test_s3c_the_stored_size_edge_65536_is_saved_and_65537_is_refused(
+        ns, target, status) -> None:
+    """The cap is on the bytes that Postgres writes for ``body::text``. A body
+    of exactly 65536 saves, and ``octet_length`` in the real table says 65536.
+    A body of 65537 is 400 ``bad_template`` ``over_cap`` and writes nothing.
+    The request itself stays under the 65536 bytes of the raw cap, so the 413
+    never comes first. Mutation R9: move the limit by one, or change
+    ``stored_size`` by one byte, and a case here fails."""
+    draft = _edge_draft(target)
+    names = [op["name"] for op in draft["operations"]]
+    raw = json.dumps(f.connect_body(draft, approved=names, test_op=names[0]),
+                     separators=(",", ":")).encode()
+    assert len(raw) <= 65536, len(raw)
+    async with tenant_engine_scope(_app_dsn(ns)):
+        r = await f.call_connect(_admin(ADMIN_A, ns.org_a), content=raw)
+    rows = _template_rows(ns, ns.org_a)
+    if status == 200:
+        assert r.status_code == 200, r.text
+        with ns.admin_engine.connect() as c:
+            size = c.execute(text(
+                "SELECT octet_length(body::text) FROM api_org_templates "
+                "WHERE organization_id = CAST(:o AS uuid)"), {"o": ns.org_a}).scalar()
+        assert size == target and len(rows) == 1
+    else:
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"] == {"code": "bad_template", "rule": "over_cap"}
+        assert rows == [] and ns.wire.sent == []
+
+
+async def test_s3c_the_batched_read_gives_the_rows_and_the_nones_of_the_one_by_one_read(
+        ns, monkeypatch) -> None:
+    """``load_many`` and ``store.get_many`` give what ``load`` and
+    ``store.get`` give for each name, on the real tables under RLS: a row of
+    org A, a row with a bad ``ops_hash``, an unknown id, a T1 id and the row
+    of org B (that org A must not see). With the flag off, no org row loads.
+    Mutation R10: skip the flag test or the hash test (the org predicate is defence in depth under RLS)."""
+    from acb_common.db import tenant_session
+    from gateway.connections import api_org_templates as aot
+    from gateway.connections import store
+    from gateway.routes import api_connections as routes
+
+    for draft, org, who in ((f.org_draft(), ns.org_a, ADMIN_A),
+                            (f.org_draft(service_id="Alpha"), ns.org_a, ADMIN_A),
+                            (f.org_draft(service_id="Broken"), ns.org_a, ADMIN_A),
+                            (f.org_draft(service_id="Beta"), ns.org_b, ADMIN_B)):
+        assert (await _connect(ns, org, who, f.connect_body(draft))).status_code == 200
+    with ns.admin_engine.begin() as c:
+        c.execute(text("UPDATE api_org_templates SET ops_hash = 'sha256:other' "
+                       "WHERE template_id = 'broken'"))
+    names = [TID, "alpha", "broken", "beta", "no_such_id", "zoho_books"]
+    async with tenant_engine_scope(_app_dsn(ns)):
+        async with tenant_session(ns.org_a) as db:
+            many = await aot.load_many(db, ns.org_a, names)
+            one = {n: await aot.load(db, ns.org_a, n) for n in names}
+            conns = await store.get_many(db, ns.org_a, [f"api:{n}" for n in names],
+                                         routes.OWNING_APP)
+            ones = {n: await routes.read_row(db, ns.org_a, n) for n in names}
+            listed = await routes.chat_connections(_admin(ADMIN_A, ns.org_a))
+        f.discovery_flag(monkeypatch, "")
+        async with tenant_session(ns.org_a) as db:
+            off_many = await aot.load_many(db, ns.org_a, names)
+            off_one = {n: await aot.load(db, ns.org_a, n) for n in names}
+    assert set(many) == set(names)
+    assert {n: t.id if t else None for n, t in many.items()} == {
+        n: t.id if t else None for n, t in one.items()}
+    assert many[TID] is not None and many["alpha"] is not None
+    assert many["broken"] is None and many["beta"] is None and many["no_such_id"] is None
+    assert many["zoho_books"] is not None
+    assert {f"api:{n}" for n in names if ones[n] is not None} == set(conns)
+    assert all(conns[f"api:{n}"] == ones[n] for n in names if ones[n] is not None)
+    assert "api:beta" not in conns and "api:no_such_id" not in conns
+    assert {c.name for c in listed} >= {TID, "alpha"} and "beta" not in {c.name for c in listed}
+    assert "broken" not in {c.name for c in listed if c.usable}
+    assert {n: t is None for n, t in off_many.items()} == {n: t is None for n, t in off_one.items()}
+    assert off_many[TID] is None and off_many["alpha"] is None and off_many["zoho_books"] is not None

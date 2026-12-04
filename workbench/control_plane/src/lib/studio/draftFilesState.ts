@@ -8,8 +8,9 @@
  * draft. Nothing here overwrites a newer draft: a 409 loads the stored files and drops the edit,
  * and the notice says so.
  */
+import { isModulePath } from "./filePaths";
 import {
-  FILES_CHANGED, addFile, deleteFile, renameFile, sameFiles, setText, readOnlyLine,
+  FILES_CHANGED, MODULE_READ_ONLY_LINE, addFile, deleteFile, moduleEntries, renameFile, sameFiles, setText, readOnlyLine,
   type CodeRefusal, type FileEdit, type FilesMap, type LoadedFiles, type SaveFilesResult,
 } from "./draftFiles";
 
@@ -43,6 +44,10 @@ export const refusalOf = (s: FilesState): CodeRefusal | null => s.loaded?.refusa
 
 /** The plain sentence of the refusal, or null. The branch is read only when it is not null. */
 export const readOnlyNotice = (s: FilesState): string | null => readOnlyLine(refusalOf(s));
+
+/** CE-3a. The sentence for an open module file, which is read only, or null. */
+export const moduleNotice = (s: FilesState): string | null =>
+  s.selected !== null && isModulePath(s.selected) ? MODULE_READ_ONLY_LINE : null;
 
 /** True when text, add and rename are off: the gate refuses, or a save is in flight. */
 export const editLocked = (s: FilesState): boolean => s.saving || refusalOf(s) !== null;
@@ -104,10 +109,14 @@ export function typeStep(s: FilesState, path: string, text: string): FilesState 
 
 /**
  * Clear every file. A clear needs no code right (G8 decision D4), so the gate does not stop it here.
- * The page saves the empty map at once, and the server decides.
+ * The page saves the map at once, and the server decides. CE-3a: the module files stay, because a
+ * save must carry them as they are.
  */
 export function clearStep(s: FilesState): FilesState {
-  return s.saving ? s : { ...s, edit: {}, selected: null, notice: null, rev: s.rev + 1 };
+  if (s.saving) return s;
+  const kept = moduleEntries(shownFiles(s));
+  const selected = s.selected !== null && Object.prototype.hasOwnProperty.call(kept, s.selected) ? s.selected : null;
+  return { ...s, edit: kept, selected, notice: null, rev: s.rev + 1 };
 }
 
 /** Drop the edit and show the stored files. */
@@ -136,10 +145,14 @@ export function savedStep(s: FilesState, r: SaveFilesResult, reloaded: LoadedFil
     case "refused": {
       // The gate closed after the read. The edit stays, and the branch turns read only.
       const loaded = s.loaded ? { ...s.loaded, writable: false, refusal: r.code } : { files: {}, sha: null, writable: false, refusal: r.code };
-      // A refused clear leaves no edit behind: the stored files are the truth.
-      const edit = s.edit && Object.keys(s.edit).length === 0 ? null : s.edit;
+      // A refused clear leaves no edit behind: the stored files are the truth. CE-3a: a clear keeps
+      // the module files, so an edit of module files only is a clear too.
+      const edit = s.edit && Object.keys(s.edit).every(isModulePath) ? null : s.edit;
       return { ...s, saving: false, loaded, edit, notice: { tone: "error", text: r.message } };
     }
+    case "module_read_only":
+      // CE-3a. The server keeps each module. The edit stays, so the member loses no TS edit.
+      return { ...s, saving: false, notice: { tone: "error", text: r.message } };
     case "off":
       return { ...s, saving: false, load: s.loaded ? s.load : "off", notice: null };
     default:

@@ -465,3 +465,16 @@ def test_a_closing_that_tally_did_not_give_stays_not_given_in_the_copy():
     back = from_json(to_json(snap)).ledgers
     assert [(x.name, x.closing_given) for x in back] == [("A", False), ("B", True)]
     assert back[1].closing.text == "5.00" and back[1].closing.side == "Dr"
+
+
+def test_with_tally_closed_list_vouchers_asks_tally_once_then_reads_the_copy(copied):
+    # TLR-7: each dated tool reads BOOKSFROM first. On Windows a closed port
+    # waits for the whole timeout, so a second request to a closed Tally
+    # would pass the call deadline before the copy answers.
+    books, store = copied
+    books.sent.clear()
+    body = _ok(
+        _call(books, store, "list_vouchers", {"from_date": "2026-01-01", "to_date": "2026-01-31"})
+    )
+    assert body["source"]["from"] == "local_copy"
+    assert [r.findtext("HEADER/ID") for r in books.sent] == ["BridgeCompanies"]

@@ -722,13 +722,18 @@ def test_the_prod_settings_keep_the_epic_fences():
     assert psc in own and env["AROH_SQL_PSC_ADDRESS"].startswith(env["AROH_SQL_ADDRESS_PREFIX"])
 
 
-def test_prod_seeds_nothing_and_names_no_admin():
-    """Ishaan, answer 145bd028: no demo seed on production. The admin is not
-    decided, so the settings name no person (task 4257, 2026-12-02)."""
+def test_prod_seeds_nothing_and_names_only_the_decided_people():
+    """Ishaan, answer 145bd028: no demo seed on production. Ishaan decided the
+    first org in chat on 2026-12-02 (task 4927): Dewin (dewin.in), with
+    ishaan.pilar@dewin.in as its owner and vijay.v@dewin.in as an admin. No
+    other address may appear in the production settings."""
     env = _prod_env()
     assert env["AROH_SEED"] == "none"
-    assert "AROH_DEMO_EMAIL" not in env
-    assert "@" not in _read(GCP / "gcp.prod.conf").split("# Fence:")[1]
+    assert env["AROH_DEMO_EMAIL"] == "ishaan.pilar@dewin.in"
+    assert env["AROH_ORG_ADMINS"] == "vijay.v@dewin.in"
+    assert env["AROH_ORG_NAME"] == "Dewin" and env["AROH_ORG_DOMAIN"] == "dewin.in"
+    body = _read(GCP / "gcp.prod.conf").split("# Fence:")[1]
+    assert set(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", body)) == {"ishaan.pilar@dewin.in", "vijay.v@dewin.in"}
     render = _read(GCP / "render_env.sh")
     # The dev_up.sh default applies to the demo seed only.
     assert 'if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi' in render
@@ -782,7 +787,8 @@ def test_prod_plan_calls_no_gcloud_and_targets_aroh_prod(tmp_path: Path):
     out = r.stdout.replace("\\,", ",")
     assert "--project=aroh-prod" in out and "metorite-513907" not in out
     assert "aroh-seed=none" in out and "aroh-base-host=aroh.si" in out
-    assert "aroh-deployment-label=aroh-prod" in out and "aroh-demo-email" not in out
+    assert "aroh-deployment-label=aroh-prod" in out and "aroh-acb-env=prod" in out
+    assert "aroh-org-name=Dewin" in out and "aroh-org-domain=dewin.in" in out
     assert "aroh-ref=main" not in out, "production never gets a branch name as aroh-ref"
 
 
@@ -914,3 +920,54 @@ def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf:
     assert "other-project" not in r.stdout
     if conf == "gcp.conf":
         assert "aroh-seed" not in r.stdout
+
+
+# ── AROH-7b (task 4927): the first org of production, and its env label ──────
+
+
+def test_the_env_label_is_a_setting_and_production_says_prod():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert app["ACB_ENV"] == "{{var:ACB_ENV}}"
+    assert '[ACB_ENV]="$env_name"' in _read(GCP / "render_env.sh")
+    lib = _read(GCP / "lib.sh")
+    assert 'case "${e:-staging}" in staging|prod)' in lib, "the test stack keeps staging; dev is refused"
+    assert _prod_env()["AROH_ACB_ENV"] == "prod"
+    assert "AROH_ACB_ENV" not in _gcp_env()
+
+
+def test_the_first_org_step_uses_the_gateway_and_one_guarded_sql_write():
+    deploy = _read(GCP / "deploy.sh")
+    step = deploy[deploy.index("# ── 8c. The first organization"):deploy.index("# ── 9. The evidence")]
+    assert 'if [ "$SEED" = none ] && [ -n "$org_name_v$org_domain_v$org_admins_v" ]; then' in step
+    # Each member write goes through the gateway's own routes, as the owner.
+    for call in ('gw PATCH /admin/organization', 'gw POST /admin/members', 'gw PATCH "/admin/members/$admin"'):
+        assert call in step, call
+    # First setup only: a person's later change in the app is never undone
+    # (diff-review P1, task 4927). No role is re-granted at a later boot.
+    assert "/roles" not in step
+    assert 'if [ -n "$org_name_v" ] && [ "$current" = "Fracktal Works" ]; then' in step
+    assert "(domain IS NULL OR domain IN ('', 'fracktal.in'))" in step
+    assert 'if [ "$status" != "invited" ] || ! [[ ",$roles," =~ ,admin, ]]; then' in step
+    assert "curl -sS -K - " in step and '"http://127.0.0.1:8080$2"' in step
+    # The one SQL write: the domain, one row, only while it is the one org.
+    writes = re.findall(r"\b(?:INSERT INTO|UPDATE [a-z_]+ SET|DELETE FROM) ?[a-z_]*", step)
+    assert writes == ["UPDATE organization SET domain"], writes
+    assert "AND (SELECT count(*) FROM organization) = 1;" in step
+    assert "AROH-ORG slug=default" in step
+    assert _names(_read(ENV / "app.env.template"), commented=False)["MEMBER_INVITE_EMAIL_ENABLED"] == "false"
+
+
+def test_a_comma_in_a_metadata_value_stops_infra():
+    text = _read(GCP / "infra.sh")
+    assert 'case "$v" in *,*) fail "the setting' in text
+    for key in ("AROH_ORG_NAME", "AROH_ORG_DOMAIN", "AROH_ORG_ADMINS", "AROH_DEMO_EMAIL"):
+        assert "," not in _prod_env()[key], key
+
+def test_the_build_heap_scales_with_the_box():
+    """The fixed 3072 MB heap ran out on aroh-prod-1 on 2026-12-02 (task 4927)."""
+    deploy = _read(GCP / "deploy.sh")
+    assert "--max-old-space-size=3072" not in deploy
+    builds = [ln for ln in deploy.splitlines() if "npm run build" in ln]
+    assert builds and all("NODE_OPTIONS=--max-old-space-size=$heap_mb" in ln for ln in builds)
+    assert "heap_mb=$(( mem_mb * 6 / 10 ))" in deploy
+    assert '[ "$heap_mb" -ge 3072 ] || heap_mb=3072' in deploy and '[ "$heap_mb" -le 8192 ] || heap_mb=8192' in deploy

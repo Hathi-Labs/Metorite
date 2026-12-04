@@ -296,6 +296,19 @@ async def test_a_decided_item_is_refused_before_the_card(gw, card, name, change)
     assert card.shown == [] and gw.writes() == []
 
 
+async def test_a_held_item_gets_no_approve_card_and_keeps_reject(gw, card) -> None:
+    """Task 4862: the route marks a held email item with ``held``. Approve
+    refuses it before the card. Reject still shows its card.
+    Mutation: drop the held check -> red."""
+    gw.actions[0].update(kind="email", held=True)
+    out = await lt.notes_approve_action(MID, AID)
+    assert out["ok"] is False and "possible repeat" in out["error"], out
+    assert card.shown == [] and gw.writes() == []
+    out = await lt.notes_reject_action(MID, AID)
+    assert out["ok"] is True and len(card.shown) == 1
+    assert gw.writes() == [("POST", f"/notes/actions/{AID}/reject", None)]
+
+
 # ── 6. The approve card ─────────────────────────────────────────────────────
 
 
