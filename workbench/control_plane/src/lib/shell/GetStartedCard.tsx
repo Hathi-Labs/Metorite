@@ -10,6 +10,9 @@
  * until BOTH reads answer, and nothing when a read fails, so a fault never
  * shows a card that the member hid.
  *
+ * The `invite_team` act is the shared `InviteForm`, opened under its row. The
+ * form sends, then the card reads the steps again, so the step ticks.
+ *
  * Each way out (Hide this list, Skip, "You're set up") changes the screen at
  * once. The save follows, with `saveFeedPref`. A failed save keeps the screen
  * as it is and throws nothing, so the card never comes back by a fault.
@@ -18,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import Icon from "@/components/Icon";
+import InviteForm from "@/components/InviteForm";
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 
@@ -89,22 +93,51 @@ function MenuButton({ label, items }: { label: string; items: CtxItem[] }) {
   );
 }
 
-function OpenRow({ step, onSkip }: { step: SetupStep; onSkip: (id: string) => void }) {
+/** The step whose act is a form in the card (OB-1c). Every other act is a link. */
+const INVITE_STEP = "invite_team";
+
+function OpenRow({
+  step,
+  onSkip,
+  formOpen,
+  onToggleForm,
+}: {
+  step: SetupStep;
+  onSkip: (id: string) => void;
+  formOpen: boolean;
+  onToggleForm: (open: boolean) => void;
+}) {
   const copy = STEP_COPY[step.id];
+  const hasForm = step.id === INVITE_STEP;
   return (
-    <li className="flex min-w-0 items-start gap-3 py-2.5" data-testid={`get-started-step-${step.id}`}>
-      <Icon name={copy.icon} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium text-foreground">{copy.title}</div>
-        <p className="text-xs text-muted-foreground">{copy.why}</p>
+    <li className="min-w-0 py-2.5" data-testid={`get-started-step-${step.id}`}>
+      <div className="flex min-w-0 items-start gap-3">
+        <Icon name={copy.icon} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium text-foreground">{copy.title}</div>
+          <p className="text-xs text-muted-foreground">{copy.why}</p>
+        </div>
+        {hasForm ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-expanded={formOpen}
+            aria-controls="get-started-invite"
+            data-testid={`get-started-act-${step.id}`}
+            onClick={() => onToggleForm(!formOpen)}
+          >
+            {copy.act}
+          </Button>
+        ) : (
+          <Button size="sm" variant="secondary" href={copy.href} data-testid={`get-started-act-${step.id}`}>
+            {copy.act}
+          </Button>
+        )}
+        <MenuButton
+          label={`More for ${copy.title}`}
+          items={[{ kind: "item", label: "Skip", onSelect: () => onSkip(step.id) }]}
+        />
       </div>
-      <Button size="sm" variant="secondary" href={copy.href} data-testid={`get-started-act-${step.id}`}>
-        {copy.act}
-      </Button>
-      <MenuButton
-        label={`More for ${copy.title}`}
-        items={[{ kind: "item", label: "Skip", onSelect: () => onSkip(step.id) }]}
-      />
     </li>
   );
 }
@@ -129,6 +162,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const prefRef = useRef<SetupPref | null>(null);
   const [setUp, setSetUp] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const alive = useRef(true);
   // Where focus goes after the next render. A menu pick drops its own row or
   // the whole card, and the menu would hand focus to a button that is gone.
   const focusNext = useRef<{ kind: "act"; id: string } | { kind: "heading" } | { kind: "capture" } | null>(null);
@@ -137,6 +172,20 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const queue = useRef<ReturnType<typeof createSaveQueue> | null>(null);
   if (queue.current === null) queue.current = createSaveQueue((value) => saveFeedPref(SETUP_KEY, value));
   const setUpWritten = useRef(false);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  /** Read the steps again, and give them back so the caller may see what ticked. */
+  const refreshSteps = useCallback(async (): Promise<SetupStep[] | null> => {
+    const next = await loadSteps();
+    if (next !== null && alive.current) setSteps(next);
+    return next;
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -193,13 +242,13 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     // The ref stops a second write when React runs this effect twice (StrictMode).
     // A failed save may show the line again after a reload, because the server
     // never learned it. That is fine, so no retry is built.
-    if (!sayingSetUp || !prefRef.current || setUpWritten.current) return;
+    if (!sayingSetUp || inviteOpen || !prefRef.current || setUpWritten.current) return;
     setUpWritten.current = true;
     // "You're set up" shows once: the pref is written as it shows, and the
     // latch keeps the line on screen until the member closes it.
     setSetUp(true);
     commit(markDoneSeen(prefRef.current, new Date()));
-  }, [sayingSetUp, commit]);
+  }, [sayingSetUp, inviteOpen, commit]);
 
   // Runs after each render. It moves focus once, after a menu pick has changed the DOM.
   useEffect(() => {
@@ -222,7 +271,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     target.focus();
   });
 
-  if (setUp) {
+  if (setUp && !inviteOpen) {
     return (
       <div
         role="status"
@@ -235,10 +284,16 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       </div>
     );
   }
-  if (!view || view.mode !== "steps" || !pref) return null;
+  // A form with a result to read keeps the card on screen, even with no open step.
+  const stepsView = view?.mode === "steps" ? view : null;
+  // A hidden list shows nothing, even with the form open. Hide acts at once.
+  if (!pref || pref.hidden_at || (!stepsView && !inviteOpen)) return null;
 
   const hideList = () => {
     focusNext.current = { kind: "capture" };
+    // The form goes with the card. A send in flight may end after this: its
+    // late result changes nothing on screen, and Undo brings the card back with no form.
+    setInviteOpen(false);
     commit(hide(prefRef.current ?? EMPTY_PREF, new Date()));
     // Undo brings the card back through the same queue. The toast says nothing of Help
     // until the Help entry exists (HLP-1).
@@ -248,16 +303,40 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       action: { label: UNDO_LABEL, onClick: () => commit(unhide(prefRef.current ?? EMPTY_PREF)) },
     });
   };
+  const toggleInvite = (open: boolean) => {
+    setInviteOpen(open);
+    if (open) return;
+    // Close hands focus back to the act that opened the form. When the step
+    // ticked, that act is gone, and focus goes to the heading.
+    const stillOpen = [...(stepsView?.shown ?? []), ...(stepsView?.more ?? [])].some((s) => s.id === INVITE_STEP);
+    focusNext.current = stillOpen ? { kind: "act", id: INVITE_STEP } : stepsView || sayingSetUp ? { kind: "heading" } : null;
+  };
+  /**
+   * A send made a member. Read the steps. A clean send closes the form. A send
+   * with a refusal or a failed mail keeps the form, so the member reads the
+   * result. The form is drawn at the card level, so the step may tick and its
+   * row may leave with the form still on screen.
+   */
+  const inviteSent = async ({ clean }: { clean: boolean }) => {
+    const next = await refreshSteps();
+    // The member hid the list while the send ran. Focus is the capture box's now.
+    if (prefRef.current?.hidden_at) return;
+    if (clean && next !== null && !next.some((s) => s.id === INVITE_STEP && s.status === "open")) {
+      focusNext.current = { kind: "heading" };
+      setInviteOpen(false);
+    }
+  };
   const skipStep = (id: string) => {
+    if (id === INVITE_STEP) setInviteOpen(false);
     // Focus goes to the act of the next open row, else the one before it, else the heading.
-    const open = [...view.shown, ...view.more].map((s) => s.id);
+    const open = [...(stepsView?.shown ?? []), ...(stepsView?.more ?? [])].map((s) => s.id);
     const at = open.indexOf(id);
     const target = open[at + 1] ?? open[at - 1];
     // With no row left, focus has a target only when a done step keeps the card
     // on screen ("You're set up"). With none, the card goes, and no want is set.
     focusNext.current = target
       ? { kind: "act", id: target }
-      : view.finished.length > 0
+      : view && view.finished.length > 0
         ? { kind: "heading" }
         : null;
     commit(skip(prefRef.current ?? EMPTY_PREF, id, new Date()));
@@ -273,22 +352,30 @@ export default function GetStartedCard({ className = "" }: { className?: string 
         <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
           Get started
         </h2>
-        <span className="text-xs text-muted-foreground" data-testid="get-started-count">
-          {countLabel(view)}
-        </span>
+        {stepsView ? (
+          <span className="text-xs text-muted-foreground" data-testid="get-started-count">
+            {countLabel(stepsView)}
+          </span>
+        ) : null}
         <span className="flex-1" />
         <MenuButton
           label="More for Get started"
           items={[{ kind: "item", label: "Hide this list", onSelect: hideList }]}
         />
       </header>
+      {stepsView ? (
+        <>
       <ul className="mt-1 divide-y divide-border">
-        {view.shown.map((s) => (
-          <OpenRow key={s.id} step={s} onSkip={skipStep} />
+        {stepsView.shown.map((s) => (
+          <OpenRow key={s.id} step={s} onSkip={skipStep} formOpen={inviteOpen} onToggleForm={toggleInvite} />
         ))}
-        {moreOpen ? view.more.map((s) => <OpenRow key={s.id} step={s} onSkip={skipStep} />) : null}
+        {moreOpen
+          ? stepsView.more.map((s) => (
+              <OpenRow key={s.id} step={s} onSkip={skipStep} formOpen={inviteOpen} onToggleForm={toggleInvite} />
+            ))
+          : null}
       </ul>
-      {view.more.length > 0 && !moreOpen ? (
+      {stepsView.more.length > 0 && !moreOpen ? (
         <Button
           size="sm"
           variant="ghost"
@@ -300,12 +387,32 @@ export default function GetStartedCard({ className = "" }: { className?: string 
           More steps
         </Button>
       ) : null}
-      {view.finished.length > 0 ? (
+      {stepsView.finished.length > 0 ? (
         <ul className="mt-1 border-t border-border pt-1">
-          {view.finished.map((s) => (
+          {stepsView.finished.map((s) => (
             <DoneRow key={s.id} step={s} />
           ))}
         </ul>
+      ) : null}
+        </>
+      ) : null}
+      {/* The form sits at the card level, so a step that ticks never unmounts a result that is on screen. */}
+      {inviteOpen ? (
+        <div
+          id="get-started-invite"
+          className="mt-3 border-t border-border pt-3"
+          data-testid="get-started-invite-form"
+        >
+          <InviteForm
+            multi
+            stayOpen
+            closeOnEscape
+            submitLabel="Send"
+            closeLabel="Close"
+            onSent={inviteSent}
+            onClose={() => toggleInvite(false)}
+          />
+        </div>
       ) : null}
     </section>
   );
