@@ -11,10 +11,14 @@
 #   push.sh <step> [--print|--check|--apply|--remove|--rotate]
 #   push.sh check
 #
-# Steps: egress_firewall, docker_daemon, build_image, prune, docker_tls.
-# SANDBOX_BOX_SSH (default aroh-sandbox-1-iap) names the SSH host. The env
-# SANDBOX_BOX_GATE_OK, SANDBOX_DOOR_UPSTREAM, SANDBOX_DOCKER_CLIENT_CIDR and
-# SANDBOX_BOX_ADDR pass through. The box refuses a gated step without its
+# Steps: egress_firewall, docker_daemon, build_image, prune, docker_tls, wireguard.
+# SANDBOX_BOX_SSH (default aroh-sandbox-1-iap) names the SSH host. The value
+# "gcloud" runs `gcloud compute ssh dev@aroh-sandbox-1 --tunnel-through-iap`
+# (project metorite-513907, zone asia-south1-a; SANDBOX_BOX_GCLOUD overrides
+# the gcloud path). The env SANDBOX_BOX_GATE_OK, SANDBOX_DOOR_UPSTREAM,
+# SANDBOX_DOCKER_CLIENT_CIDR, SANDBOX_DOCKER_CLIENT_IFACE, SANDBOX_BOX_ADDR,
+# SANDBOX_WG_PEER_PUBKEY and SANDBOX_WG_PEER_ENDPOINT pass through. None is a
+# secret: the WireGuard values are a public key and a public address. The box refuses a gated step without its
 # gate, so this script adds no check of its own.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,23 +28,24 @@ step="${1:?usage: push.sh <step> [mode] | push.sh check}"
 mode="${2:---print}"
 
 case "$step" in
-  egress_firewall|docker_daemon|build_image|prune|docker_tls|check) ;;
+  egress_firewall|docker_daemon|build_image|prune|docker_tls|wireguard|check) ;;
   *) echo "unknown step '$step'" >&2; exit 64 ;;
 esac
 case "$mode" in
-  --print|--check|--apply|--remove|--rotate) ;;
+  --print|--check|--apply|--remove|--rotate|--keygen|--pubkey|--render) ;;
   *) echo "unknown mode '$mode'" >&2; exit 64 ;;
 esac
 
 sha="$(git -C "$repo" rev-parse HEAD)"
-if [[ "$mode" != --print && "$mode" != --check ]] \
+if [[ "$mode" != --print && "$mode" != --check && "$mode" != --pubkey && "$mode" != --render ]] \
    && [[ -n "$(git -C "$repo" status --porcelain -- scripts/sandbox_box apps/services/orchestrator/Dockerfile.coding-sandbox apps/services/orchestrator/sandbox)" ]]; then
   echo "refused: uncommitted changes; a box change runs only committed files" >&2
   exit 4
 fi
 
 envs=()
-for v in SANDBOX_BOX_GATE_OK SANDBOX_DOCKER_CLIENT_CIDR SANDBOX_BOX_ADDR; do
+for v in SANDBOX_BOX_GATE_OK SANDBOX_DOCKER_CLIENT_CIDR SANDBOX_DOCKER_CLIENT_IFACE SANDBOX_BOX_ADDR \
+         SANDBOX_WG_PEER_PUBKEY SANDBOX_WG_PEER_ENDPOINT; do
   [[ -n "${!v:-}" ]] && envs+=("$v=$(printf '%q' "${!v}")")
 done
 # The door goes over when it is set, even empty: an empty value clears the
@@ -63,7 +68,15 @@ target=check.sh
 run="/opt/metorite-sandbox-box/runs/${sha:0:12}-$(date -u +%Y%m%dT%H%M%SZ)"
 # Old run dirs go after one day. The firewall dir is not under runs/.
 # shellcheck disable=SC2029
-tar -C "$stage/box" -czf - . | ssh "$host" \
+remote() {
+  if [[ "$host" == gcloud ]]; then
+    "${SANDBOX_BOX_GCLOUD:-/snap/bin/gcloud}" compute ssh dev@aroh-sandbox-1 --project metorite-513907 \
+      --zone asia-south1-a --tunnel-through-iap --quiet --command "$1"
+  else
+    ssh "$host" "$1"
+  fi
+}
+tar -C "$stage/box" -czf - . | remote \
   "sudo install -d -m 0755 /opt/metorite-sandbox-box/runs \
    && sudo find /opt/metorite-sandbox-box/runs -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + \
    && sudo install -d -m 0755 $run && sudo tar -xzf - -C $run --no-same-owner \
