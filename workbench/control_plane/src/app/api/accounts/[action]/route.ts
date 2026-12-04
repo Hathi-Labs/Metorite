@@ -94,6 +94,7 @@ async function sameSession(email: string): Promise<boolean> {
  */
 async function pushReachOf(email: string, endpoint: string | null): Promise<{ interrupts: boolean; registered: boolean }> {
   const off = { interrupts: false, registered: false };
+  if (!(await currentIdentity())) return off;
   try {
     const key = await gatewayFetch(`${GATEWAY_URL}/push/public-key`, {
       headers: headersActingAs(email),
@@ -124,6 +125,7 @@ async function pushReachOf(email: string, endpoint: string | null): Promise<{ in
  * org from the identity, never from the body. Answers the gateway status.
  */
 async function saveSlotDevice(email: string, subscription: Record<string, unknown>): Promise<number> {
+  if (!(await currentIdentity())) return 401;
   try {
     const res = await gatewayFetch(`${GATEWAY_URL}/push/subscriptions`, {
       method: "POST",

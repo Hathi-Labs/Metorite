@@ -255,6 +255,19 @@ export async function checkDesk(c: DeskCheck): Promise<DeskVerdict> {
   return show ? "show" : "hide";
 }
 
+/**
+ * Act on the desktop card's verdict. A card that shows marks today's ask for
+ * this account first (`markDeskAsked`), then draws the `desk` kind.
+ */
+export function applyDeskVerdict(
+  verdict: DeskVerdict,
+  f: { email: string | null; store: DeskStore | null; now: Date; show: (kind: SheetKind) => void },
+): void {
+  if (verdict !== "show" || !f.email) return;
+  markDeskAsked(f.store, f.email, f.now);
+  f.show("desk");
+}
+
 export interface PushPromptSheetProps {
   /** The member's own assistant: `isOrchestrator && !isRoom`. */
   ownChat: boolean;
@@ -329,10 +342,7 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
         // "wait": the session or the prefs did not answer. The next run asks again.
         if (cancelled || verdict === "wait") return;
         decided.current = true;
-        if (verdict === "show" && email) {
-          markDeskAsked(store, email, new Date());
-          setKind("desk");
-        }
+        applyDeskVerdict(verdict, { email, store, now: new Date(), show: setKind });
         return;
       }
       const key = await fetchPublicKey();

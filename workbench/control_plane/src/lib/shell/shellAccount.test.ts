@@ -53,7 +53,16 @@ vi.mock("next-auth/react", () => ({
   signOut: vi.fn(async () => undefined),
 }));
 
-import { AccountFoot, AccountFootMenu, OrglessAccounts, PushTurnOn, footBox, type AccountPushView } from "@/components/AccountSwitcher";
+import {
+  AccountFoot,
+  AccountFootMenu,
+  BLOCKED_STEP,
+  OrglessAccounts,
+  PushTurnOn,
+  footBox,
+  pushViewRow,
+  type AccountPushView,
+} from "@/components/AccountSwitcher";
 import { PANES, visibleSections } from "@/lib/nav";
 import type { Accounts } from "@/lib/accountSwitch";
 import { ShellBarRow } from "./ShellBar";
@@ -457,5 +466,42 @@ describe("the push column of the foot menu (PUSH-ASK, task 4960)", () => {
     const busy = renderToStaticMarkup(createElement(PushTurnOn, { email: "ops@acme.com", slot: 0, push: { ...push, busy: "ops@acme.com" } }));
     const idle = renderToStaticMarkup(createElement(PushTurnOn, { email: "ops@acme.com", slot: 0, push }));
     expect(busy).not.toBe(idle);
+  });
+
+  it("AccountFoot passes the push view to its menu", () => {
+    const src = footSource();
+    expect(src).toMatch(/const push = useAccountPush\(open, accounts\.enabled\);/);
+    // The one element that `AccountFoot` mounts, up to its own close.
+    const mount = /<AccountFootMenu\b[\s\S]*?\/>/.exec(src)?.[0] ?? "";
+    expect(mount).toContain("push={push}");
+  });
+
+  it("the state words never cut, and sit outside the switch button", () => {
+    const html = menu(view({ "asha@fracktal.in": "off" }));
+    const line = html.slice(html.indexOf('data-account-push="off"'));
+    expect(line.slice(0, line.indexOf("data-account-turn-on"))).not.toContain("truncate");
+    expect(html).not.toMatch(/<button(?:(?!<\/button>)[\s\S])*data-account-push=/);
+  });
+
+  it("a blocked browser gets one line of steps, and no other state does", () => {
+    const html = menu(view({ "asha@example.com": "blocked", "asha@fracktal.in": "blocked" }));
+    expect(html.split("data-account-push-help").length - 1).toBe(1);
+    expect(text(html)).toContain(BLOCKED_STEP.replace("'", "&#x27;"));
+    expect(menu(view({ "asha@example.com": "off", "asha@fracktal.in": "on" }))).not.toContain("data-account-push-help");
+  });
+
+  it("keeps the line's space while the read runs, only when a column is expected", () => {
+    const at = (expected: boolean, permission: NotificationPermission = "default") =>
+      pushViewRow(undefined, expected, ACTIVE.email, "supported", permission);
+    expect(at(true)).toBe("loading");
+    expect(at(true, "denied")).toBe("blocked");
+    expect(at(false)).toBe("hidden");
+    expect(pushViewRow(null, true, ACTIVE.email, "supported", "default")).toBe("hidden");
+    const loading = menu(view({ "asha@example.com": "loading" }));
+    const on = menu(view({ "asha@example.com": "on" }));
+    const classes = (html: string) => /data-account-push="[a-z]+" class="([^"]+)"/.exec(html)?.[1];
+    expect(classes(loading)).toContain("min-h-9");
+    expect(classes(loading)).toBe(classes(on));
+    expect(turnOns(loading)).toEqual([]);
   });
 });

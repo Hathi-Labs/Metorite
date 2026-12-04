@@ -2246,6 +2246,11 @@ OWNER-GATE, because a push reaches a real person.
    - "No notifications on this browser", with Turn on.
    - "Notifications blocked in this browser".
 
+   Each state has its own full-width line, so the words never cut. The line
+   keeps its space while the read runs. The menu does that only when the
+   active account's `GET /push/public-key` says `interrupts`. A blocked
+   browser also gets one line of steps (`BLOCKED_STEP`).
+
    The column draws
    only for an account whose org `PUSH_INTERRUPTS_ORGS` holds. Two actions
    of `/api/accounts` read and save AS the slot account. The proof is the

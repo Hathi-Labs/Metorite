@@ -3,12 +3,15 @@
  * denied variant. `PushPromptPanel` holds no hook, so the test calls it and
  * walks the element tree it returns. No DOM is needed.
  */
+import { readFileSync } from "node:fs";
+
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   PushPromptPanel,
+  applyDeskVerdict,
   checkDesk,
   closeAndNotify,
   mayCheck,
@@ -250,5 +253,30 @@ describe("checkDesk", () => {
     expect(await checkDesk(loading.c)).toBe("wait");
     expect(loading.c.fetchKey).not.toHaveBeenCalled();
     expect(await checkDesk(deskFakes({ loadState: vi.fn(async () => null) }).c)).toBe("wait");
+  });
+});
+
+describe("applyDeskVerdict", () => {
+  it("marks today's ask for this account, then draws the desk card", () => {
+    const { c, m } = deskFakes();
+    const show = vi.fn();
+    applyDeskVerdict("show", { email: "asha@example.com", store: c.store, now: NOW, show });
+    expect(m.get(deskAskKey("asha@example.com"))).toBe(localDay(NOW));
+    expect(show.mock.calls).toEqual([["desk"]]);
+  });
+
+  it("does nothing for another verdict, or with no account", () => {
+    const { c, m } = deskFakes();
+    const show = vi.fn();
+    applyDeskVerdict("hide", { email: "asha@example.com", store: c.store, now: NOW, show });
+    applyDeskVerdict("wait", { email: "asha@example.com", store: c.store, now: NOW, show });
+    applyDeskVerdict("show", { email: null, store: c.store, now: NOW, show });
+    expect(m.size).toBe(0);
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("the sheet acts on its check through this one function", () => {
+    const src = readFileSync(new URL("./PushPromptSheet.tsx", import.meta.url), "utf8");
+    expect(src).toContain("applyDeskVerdict(verdict, { email, store, now: new Date(), show: setKind });");
   });
 });

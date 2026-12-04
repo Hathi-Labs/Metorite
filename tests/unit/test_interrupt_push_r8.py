@@ -36,12 +36,17 @@ Run (one R8 suite at a time, because the ``promoted`` fixture drops
   ``test_r8_a_row_that_reaches_the_send_in_quiet_hours_is_skipped``.
 * M8. ``interrupt_push.read_facts``: drop the ``deliverable`` check.
   ``test_r8_a_member_who_lost_the_task_gets_no_push``.
+* M9. ``interrupt_push.read_facts``: pass ``hide_details=False``.
+  ``test_r8_hide_details_keeps_the_task_title_off_the_lock_screen``.
+* M10. ``interrupt_push.plan_bell_push``: drop ``begin_nested``.
+  ``test_r8_a_planning_fault_keeps_the_bell_row``.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -52,7 +57,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
 from acb_common.db import tenant_session
-from gateway.reach import interrupt_push, push_message
+from gateway.reach import interrupt_push, outbox, push_message
 from gateway.routes.projects import notifications
 from sqlalchemy import text
 
@@ -293,3 +298,31 @@ def test_r8_a_member_who_lost_the_task_gets_no_push(ask, monkeypatch) -> None:
     _send(ask, ask.p.org_b, _utc(10, 10, 1))
     [row] = _interrupts(ask, ALICE.lower())
     assert (row.state, row.reason) == ("skipped", "hidden")
+
+
+def test_r8_hide_details_keeps_the_task_title_off_the_lock_screen(ask, monkeypatch) -> None:
+    """A member who hides push details gets the fixed title and the org only."""
+    with ask.p.admin_engine.begin() as c:
+        assert c.execute(text(
+            "UPDATE user_settings SET my_day_prefs = CAST(:v AS jsonb) WHERE user_id = :u"),
+            {"v": json.dumps({"hide_push_details": True}), "u": ALICE}).rowcount >= 1
+    _notify(ask, ask.p.org_b, ask.task_b, [ALICE], _utc(10, 10), monkeypatch)
+    _send(ask, ask.p.org_b, _utc(10, 10, 1))
+    [payload] = _payloads(ask, ALICE)
+    assert payload["title"] == push_message.HIDDEN_INTERRUPT_TITLE
+    assert payload["body"] == _org_name(ask, ask.p.org_b)
+    assert "Acme deal" not in str(payload)
+
+
+def test_r8_a_planning_fault_keeps_the_bell_row(ask, monkeypatch) -> None:
+    """A failed statement in the plan rolls back to its savepoint. The
+    transaction of the bell row still commits."""
+    async def broken(db: Any, *a: Any, **k: Any) -> str:
+        await db.execute(text("SELECT 1 FROM zz_no_such_table"))
+        return "never"
+
+    monkeypatch.setattr(outbox, "plan_push", broken)
+    got = _notify(ask, ask.p.org_b, ask.task_b, [ALICE], _utc(10, 10), monkeypatch)
+    assert got["notified"] == [ALICE.lower()]
+    assert _bell(ask, ALICE.lower(), ask.task_b)
+    assert _interrupts(ask, ALICE.lower()) == []
