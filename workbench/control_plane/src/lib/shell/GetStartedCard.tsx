@@ -10,6 +10,9 @@
  * until BOTH reads answer, and nothing when a read fails, so a fault never
  * shows a card that the member hid.
  *
+ * The `invite_team` act is the shared `InviteForm`, opened under its row. The
+ * form sends, then the card reads the steps again, so the step ticks.
+ *
  * Each way out (Hide this list, Skip, "You're set up") changes the screen at
  * once. The save follows, with `saveFeedPref`. A failed save keeps the screen
  * as it is and throws nothing, so the card never comes back by a fault.
@@ -18,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import Icon from "@/components/Icon";
+import InviteForm from "@/components/InviteForm";
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 
@@ -89,22 +93,68 @@ function MenuButton({ label, items }: { label: string; items: CtxItem[] }) {
   );
 }
 
-function OpenRow({ step, onSkip }: { step: SetupStep; onSkip: (id: string) => void }) {
+/** The step whose act is a form in the card (OB-1c). Every other act is a link. */
+const INVITE_STEP = "invite_team";
+
+function OpenRow({
+  step,
+  onSkip,
+  formOpen,
+  onToggleForm,
+  onFormSent,
+}: {
+  step: SetupStep;
+  onSkip: (id: string) => void;
+  formOpen: boolean;
+  onToggleForm: (open: boolean) => void;
+  onFormSent: () => Promise<void>;
+}) {
   const copy = STEP_COPY[step.id];
+  const hasForm = step.id === INVITE_STEP;
   return (
-    <li className="flex min-w-0 items-start gap-3 py-2.5" data-testid={`get-started-step-${step.id}`}>
-      <Icon name={copy.icon} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium text-foreground">{copy.title}</div>
-        <p className="text-xs text-muted-foreground">{copy.why}</p>
+    <li className="min-w-0 py-2.5" data-testid={`get-started-step-${step.id}`}>
+      <div className="flex min-w-0 items-start gap-3">
+        <Icon name={copy.icon} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium text-foreground">{copy.title}</div>
+          <p className="text-xs text-muted-foreground">{copy.why}</p>
+        </div>
+        {hasForm ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-expanded={formOpen}
+            aria-controls="get-started-invite"
+            data-testid={`get-started-act-${step.id}`}
+            onClick={() => onToggleForm(!formOpen)}
+          >
+            {copy.act}
+          </Button>
+        ) : (
+          <Button size="sm" variant="secondary" href={copy.href} data-testid={`get-started-act-${step.id}`}>
+            {copy.act}
+          </Button>
+        )}
+        <MenuButton
+          label={`More for ${copy.title}`}
+          items={[{ kind: "item", label: "Skip", onSelect: () => onSkip(step.id) }]}
+        />
       </div>
-      <Button size="sm" variant="secondary" href={copy.href} data-testid={`get-started-act-${step.id}`}>
-        {copy.act}
-      </Button>
-      <MenuButton
-        label={`More for ${copy.title}`}
-        items={[{ kind: "item", label: "Skip", onSelect: () => onSkip(step.id) }]}
-      />
+      {hasForm && formOpen ? (
+        <div
+          id="get-started-invite"
+          className="mt-3 pl-7"
+          data-testid="get-started-invite-form"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              onToggleForm(false);
+            }
+          }}
+        >
+          <InviteForm multi stayOpen submitLabel="Send" closeLabel="Close" onSent={onFormSent} onClose={() => onToggleForm(false)} />
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -129,6 +179,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const prefRef = useRef<SetupPref | null>(null);
   const [setUp, setSetUp] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const alive = useRef(true);
   // Where focus goes after the next render. A menu pick drops its own row or
   // the whole card, and the menu would hand focus to a button that is gone.
   const focusNext = useRef<{ kind: "act"; id: string } | { kind: "heading" } | { kind: "capture" } | null>(null);
@@ -137,6 +189,20 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const queue = useRef<ReturnType<typeof createSaveQueue> | null>(null);
   if (queue.current === null) queue.current = createSaveQueue((value) => saveFeedPref(SETUP_KEY, value));
   const setUpWritten = useRef(false);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  /** Read the steps again, and give them back so the caller may see what ticked. */
+  const refreshSteps = useCallback(async (): Promise<SetupStep[] | null> => {
+    const next = await loadSteps();
+    if (next !== null && alive.current) setSteps(next);
+    return next;
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -248,7 +314,21 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       action: { label: UNDO_LABEL, onClick: () => commit(unhide(prefRef.current ?? EMPTY_PREF)) },
     });
   };
+  const toggleInvite = (open: boolean) => {
+    setInviteOpen(open);
+    // Close hands focus back to the act that opened the form.
+    if (!open) focusNext.current = { kind: "act", id: INVITE_STEP };
+  };
+  /** A send made a member. Read the steps, and when the step ticked, the form goes. */
+  const inviteSent = async () => {
+    const next = await refreshSteps();
+    if (next !== null && !next.some((s) => s.id === INVITE_STEP && s.status === "open")) {
+      focusNext.current = { kind: "heading" };
+      setInviteOpen(false);
+    }
+  };
   const skipStep = (id: string) => {
+    if (id === INVITE_STEP) setInviteOpen(false);
     // Focus goes to the act of the next open row, else the one before it, else the heading.
     const open = [...view.shown, ...view.more].map((s) => s.id);
     const at = open.indexOf(id);
@@ -284,9 +364,13 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       </header>
       <ul className="mt-1 divide-y divide-border">
         {view.shown.map((s) => (
-          <OpenRow key={s.id} step={s} onSkip={skipStep} />
+          <OpenRow key={s.id} step={s} onSkip={skipStep} formOpen={inviteOpen} onToggleForm={toggleInvite} onFormSent={inviteSent} />
         ))}
-        {moreOpen ? view.more.map((s) => <OpenRow key={s.id} step={s} onSkip={skipStep} />) : null}
+        {moreOpen
+          ? view.more.map((s) => (
+              <OpenRow key={s.id} step={s} onSkip={skipStep} formOpen={inviteOpen} onToggleForm={toggleInvite} onFormSent={inviteSent} />
+            ))
+          : null}
       </ul>
       {view.more.length > 0 && !moreOpen ? (
         <Button

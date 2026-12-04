@@ -95,9 +95,10 @@ describe("each step (§6)", () => {
       expect(c.href, id).toMatch(/^\/[a-z]/);
     }
   });
-  it("opens the invite place in Settings, Organization, and builds no form", () => {
+  it("draws the shared InviteForm for the invite step, and builds no field of its own", () => {
     expect(STEP_COPY.invite_team.href).toBe("/settings/organization");
-    expect(code(src("GetStartedCard.tsx"))).not.toMatch(/InviteForm|<input|<textarea/i);
+    expect(code(src("GetStartedCard.tsx"))).toMatch(/import InviteForm from "@\/components\/InviteForm"/);
+    expect(code(src("GetStartedCard.tsx"))).not.toMatch(/<input|<textarea|<select/i);
   });
   it("has a copy row for every step that the server registry holds", () => {
     const registry = fs.readFileSync(
