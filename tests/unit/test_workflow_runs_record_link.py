@@ -1,7 +1,7 @@
 """STU-D22c-1: only server code links a workflow run to a Studio record. No database.
 
 Spec: ``project-docs/specs/ai_studio_rows/D22.md`` (D22c-1, decision M of task
-5064). Migration 616 adds ``workflow_runs.package_id`` and ``record_id``. The
+5064). Migration 619 adds ``workflow_runs.package_id`` and ``record_id``. The
 R8 half is ``test_studio_record_runs_read_r8.py``.
 
 **The fences, by name (R7).**

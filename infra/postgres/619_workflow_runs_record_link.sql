@@ -1,11 +1,12 @@
 -- ============================================================================
--- 616_workflow_runs_record_link.sql - a workflow run names the Studio record
+-- 619_workflow_runs_record_link.sql - a workflow run names the Studio record
 -- that started it (WS-STU D22c-1, Metorite task 2366)
 -- ============================================================================
 -- Spec: project-docs/specs/ai_studio_rows/D22.md (D22c-1, decision M of
 --   task 5064) · R1 · R5 · R6.
 --
--- R1: the lane booked 616 for task 2366. On 2026-12-04 origin/main held 614
+-- R1: booked as 616, then 619, because STU-C23b-1 merged 616 first.
+--   On 2026-12-04 origin/main held 616
 --   as its highest file. Check the number again at merge (premerge.sh).
 --
 -- Why: the Activity tab of a record shows the runs that the record started.
