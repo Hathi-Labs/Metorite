@@ -255,6 +255,29 @@ async def test_r8_org_b_never_sees_org_a_and_org_a_never_sees_org_b(grant_world)
     assert "closed" not in json.dumps(b)
 
 
+async def test_r8_servers_name_a_server_with_no_list_to_its_members_only(grant_world) -> None:
+    """STU-B1b-5. A connected server with no cached list is named with no tool
+    data. BEN never sees github, and org B never sees a server of org A."""
+    from gateway.connections import mcp
+
+    w = grant_world
+    new = f"fresh-{TAG}"
+    await mcp.save(w.p.org_a, name=new, url=f"https://{new}.example.com/mcp", headers={},
+                   connected_by="r8-seed", always_confirm=False, agent_scope=("*",))
+    seen = len(w.calls)
+    ana = {s["server"]: s for s in (await _catalog(w.p.org_a, ANA))["servers"]}
+    ben = {s["server"]: s for s in (await _catalog(w.p.org_a, BEN))["servers"]}
+    other = (await _catalog(w.p.org_b, ANA))["servers"]
+    assert ana[new] == {"server": new, "listed": False, "fetched_at": None, "stale": True}
+    assert ana["github"]["listed"] is True and ana["github"]["stale"] is False
+    assert set(ana["github"]) == {"server", "listed", "fetched_at", "stale"}
+    assert new in ben and "github" not in ben
+    assert "closed" not in ana and "named" not in ana
+    names = {s["server"] for s in other}
+    assert "github" in names and new not in names and w.mine[0] not in names
+    assert len(w.calls) == seen, "the catalog never calls a server"
+
+
 async def test_r8_a_denied_publish_and_skill_save_get_the_plain_sentence(grant_world) -> None:
     from gateway.routes.studio import packages, skills
 

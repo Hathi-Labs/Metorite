@@ -253,7 +253,8 @@ def test_1_the_table_has_force_rls_one_policy_and_its_checks(world) -> None:
         assert tuple(rls) == (True, True)
         policies = c.execute(text(
             "SELECT polname, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid) "
-            "FROM pg_policy WHERE polrelid = 'tool_gaps'::regclass")).all()
+            "FROM pg_policy WHERE polrelid = 'tool_gaps'::regclass "
+            "AND polname <> 'r8_owner_parity'")).all()
     assert [p[0] for p in policies] == ["tool_gaps_tenant_isolation"]
     assert "app.tenant_id" in policies[0][1] and "app.tenant_id" in policies[0][2]
     good = {"o": world.a, "m": ANA, "t": world.chat_ana, "need": "a need", "cat": "other",
@@ -574,7 +575,8 @@ def test_user_tool_runs_rls(runs_world) -> None:
         assert tuple(rls) == (True, True)
         policies = c.execute(text(
             "SELECT polname, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid) "
-            "FROM pg_policy WHERE polrelid = 'user_tool_runs'::regclass")).all()
+            "FROM pg_policy WHERE polrelid = 'user_tool_runs'::regclass "
+            "AND polname <> 'r8_owner_parity'")).all()
     assert [p[0] for p in policies] == ["user_tool_runs_tenant_isolation"]
     assert "app.tenant_id" in policies[0][1] and "app.tenant_id" in policies[0][2]
 
@@ -639,6 +641,53 @@ def test_user_tool_runs_rls(runs_world) -> None:
     with auto.connect() as c, c.connection.dbapi_connection.cursor() as cur:
         cur.execute(_runs_migration().read_text(encoding="utf-8"))
     assert shape() == before and len(before) >= 10
+
+
+def test_sbx7b_the_run_row_holds_the_billed_credits(runs_world) -> None:
+    """SBX-7b done-when 8 (§12.9 decision 6), as the NOBYPASSRLS role.
+
+    ``record_run`` writes the figure that the Console meter billed into
+    ``user_tool_runs.credits``, exactly, on a build row and a run row. With
+    no figure the column stays NULL. A float, a negative figure and a figure
+    that is not finite raise :class:`ToolRunError` before any statement.
+
+    The meter reads the slug of the bound org through ``tenant_session`` to
+    compare it with the Console's answer (decision 2). On the real database
+    it is the slug of the row, and an org with no row reads as ``None``.
+
+    Mutation: drop ``credits`` from the INSERT -> the column reads NULL -> red.
+    Mutation: let ``_credits`` take a float -> no ToolRunError -> red."""
+    from decimal import Decimal
+
+    from acb_skills import sandbox_meter
+    from gateway.studio import user_tool_runs as runs_store
+
+    w = runs_world
+
+    async def go() -> tuple[Any, ...]:
+        build = await _record_run(w.a, ANA, w.chat_ana, phase="build",
+                                  credits=Decimal("12.5000"))
+        run = await _record_run(w.a, ANA, w.chat_ana, phase="run", credits=Decimal("0"))
+        none = await _record_run(w.a, ANA, w.chat_ana, phase="smoke")
+        slug = await sandbox_meter._bound_slug(w.a)
+        missing = await sandbox_meter._bound_slug(str(uuid.uuid4()))
+        return build, run, none, slug, missing
+
+    build, run, none, slug, missing = _run(w, go)
+    assert None not in (build, run, none)
+    rows = _run_rows(w, ANA)
+    assert [(r.phase, r.credits) for r in rows] == [
+        ("build", Decimal("12.5000")), ("run", Decimal("0")), ("smoke", None)]
+    with w.p.admin_engine.connect() as c:
+        want = c.execute(text("SELECT slug FROM organization WHERE id = CAST(:o AS uuid)"),
+                         {"o": w.a}).scalar_one()
+    assert slug == want and missing is None
+    base = {"member": ANA, "run_id": "r", "thread_id": w.chat_ana, "phase": "build",
+            "backend": "docker-runc", "outcome": "succeeded"}
+    for bad in (1.5, Decimal("-0.0001"), Decimal("NaN"), Decimal("Infinity"), "3"):
+        with pytest.raises(runs_store.ToolRunError) as exc:
+            runs_store.check_row(**base, credits=bad)
+        assert exc.value.code == "credits"
 
 
 def test_a_chat_delete_keeps_the_run_row(runs_world) -> None:

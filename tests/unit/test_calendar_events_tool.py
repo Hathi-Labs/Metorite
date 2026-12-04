@@ -76,6 +76,10 @@ class Gateway:
         return self.body
 
 
+#: CE-16e (task 5050): with events on, the first page also reads the new invites.
+READS = ["/projects/my/calendar", "/tasks/calendar/invites/new"]
+
+
 def _gateway(monkeypatch: pytest.MonkeyPatch, body: Any) -> Gateway:
     gw = Gateway(body)
     monkeypatch.setattr(core, "_request", gw)
@@ -120,7 +124,7 @@ async def test_an_empty_entries_list_is_not_the_off_line(monkeypatch) -> None:
     gw = _gateway(monkeypatch, {"rows": [], "total": 0, "entries": []})
     out = await core.my_tasks_list_events(FROM, TO)
     assert out == "No calendar events are in that window."
-    assert len(gw.calls) == 1
+    assert [c[1] for c in gw.calls] == READS
 
 
 # ── (b) The lines ─────────────────────────────────────────────────────────────
@@ -201,7 +205,7 @@ async def test_the_slack_of_the_route_leaves_before_the_count(
     out = await core.my_tasks_list_events(start, end)
     assert _titles(out) == ON_16
     assert out.splitlines()[0].startswith("Calendar events (4 in the window).")
-    assert "Showing" not in out and len(gw.calls) == 1
+    assert "Showing" not in out and [c[1] for c in gw.calls] == READS
 
 
 async def test_a_two_day_window_keeps_its_second_day(monkeypatch, fixed_token) -> None:
@@ -343,7 +347,7 @@ async def test_a_window_of_31_days_is_read(monkeypatch, fixed_token) -> None:
     """The cap is a bound, not a cut. Mutation: refuse at 31 days -> red."""
     gw = _gateway(monkeypatch, {"entries": FOUR})
     out = await core.my_tasks_list_events("2026-11-01T00:00:00+05:30", "2026-12-02T00:00:00+05:30")
-    assert len(_block(out)) == 4 and len(gw.calls) == 1
+    assert len(_block(out)) == 4 and [c[1] for c in gw.calls] == READS
 
 
 async def test_the_events_page_with_the_one_helper(monkeypatch, fixed_token) -> None:

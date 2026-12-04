@@ -1353,7 +1353,8 @@ export const OWN_HEAD_TEMPLATES: ReadonlySet<string> = new Set([
  * the row the template always drew. With no title, a chat card still gets
  * the toggle while it folds, and draws nothing while it is open.
  */
-function TemplateHead({ icon, title, href = null, rich = false, aside, end, actions, foldOnly = false, gap = 8 }: {
+/** The title row of a template. A Studio card list (STU-LOOK-2c) draws it too, so it matches its table. */
+export function TemplateHead({ icon, title, href = null, rich = false, aside, end, actions, foldOnly = false, gap = 8 }: {
   icon: string;
   /** The title's words, or null for a template with no title. */
   title: string | null;
@@ -1697,6 +1698,22 @@ export interface GridRowEnd {
 }
 
 /**
+ * The row selection of a Studio Table with a bulk bar (STU-LY-2b). A grid with no `select`
+ * draws as it always did. A row with no `id` takes no checkbox. The "Filter rows" box hides rows
+ * and keeps their ticks, so `bar` gets the ids that the rows show now and can count the hidden ones.
+ */
+export interface GridSelect {
+  selected(rowId: string): boolean;
+  toggle(rowId: string): void;
+  /** No tick may change now, because a run is in flight. */
+  disabled?: boolean;
+  /** The words of the checkbox of a row. */
+  label(rowId: string): string;
+  /** The part above the rows. */
+  bar(shown: ReadonlySet<string>): React.ReactNode;
+}
+
+/**
  * The `dataGrid` template. It draws a table where the box is wide enough,
  * and stacked rows where it is not (`lib/dataGridLayout.ts`). `layout` fixes
  * one of the two, for a test. The data may also carry `kinds`, one card kind
@@ -1715,7 +1732,7 @@ const CURRENT_ROW = {
   boxShadow: "inset 3px 0 0 var(--primary)",
 } as const;
 
-export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; layout?: GridLayout; edit?: GridEdit; nested?: boolean; rowEnd?: GridRowEnd }) {
+export function DataGrid({ data, layout, edit, nested, rowEnd, select }: { data: Data; layout?: GridLayout; edit?: GridEdit; nested?: boolean; rowEnd?: GridRowEnd; select?: GridSelect }) {
   const kinds = Array.isArray(data.kinds)
     ? data.kinds.map((k) => (typeof k === "string" ? k : undefined))
     : undefined;
@@ -1818,6 +1835,19 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
     return primary ? withEdit(r, primary, plain) : plain;
   };
   const lead = shown.find((c) => c.role === "lead");
+  // STU-LY-2b: the tick of one row. It sits outside the title link and the cell edit button, so a
+  // press selects only. On touch the label is a target of 44 px.
+  const tick = (r: Data) => {
+    const id = str(r.id);
+    if (!select || !id) return null;
+    return (
+      <label data-row-select="" className="inline-flex cursor-pointer items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11">
+        <Checkbox checked={select.selected(id)} disabled={select.disabled}
+          onChange={() => select.toggle(id)} aria-label={select.label(id)} />
+      </label>
+    );
+  };
+  const extraCols = (rowEnd ? 1 : 0) + (select ? 1 : 0);
   return (
     <div ref={boxRef} data-grid-layout={mode} className={`${nested ? G_NESTED : G_FRAME} ${T_BLUE}`} style={CARD_BOX}>
       <TemplateHead icon="table-2" title={data.title != null ? str(data.title) : null} />
@@ -1828,14 +1858,13 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
             aria-label="Filter rows" onChange={(e) => setFilter(e.target.value)} />
         </div>
       )}
+      {select ? select.bar(new Set(kept.map((r) => str(r.id)).filter(Boolean))) : null}
       {mode === "stacked" ? (
         <div style={{ maxHeight: 420, overflowY: "auto" }}>
           {kept.map((r, i) => {
             const facts = shown.filter((c) => c.role === "secondary" && !isEmptyCell(arr(r.cells)[c.index]));
-            return (
-              <div key={str(r.id) || i} data-grid-row="" aria-current={isCurrent(r) ? "true" : undefined}
-                style={{ padding: "6px 0", borderBottom: i < kept.length - 1 ? "1px solid var(--border)" : "none",
-                  ...(isCurrent(r) ? { ...CURRENT_ROW, paddingLeft: 8 } : {}) }}>
+            const body = (
+              <>
                 <div style={{ ...CELL, overflowWrap: "anywhere" }}>
                   {lead && <span style={{ ...MUTED, marginRight: 4 }}>{cellText(arr(r.cells)[lead.index])}</span>}
                   {titleOf(r)}
@@ -1860,6 +1889,14 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
                     {rowEnd.render(str(r.id))}
                   </div>
                 ) : null}
+              </>
+            );
+            return (
+              <div key={str(r.id) || i} data-grid-row="" aria-current={isCurrent(r) ? "true" : undefined}
+                style={{ padding: "6px 0", borderBottom: i < kept.length - 1 ? "1px solid var(--border)" : "none",
+                  ...(isCurrent(r) ? { ...CURRENT_ROW, paddingLeft: 8 } : {}),
+                  ...(select ? { display: "flex", gap: 8, alignItems: "flex-start" } : {}) }}>
+                {select ? <>{tick(r)}<div style={{ flex: 1, minWidth: 0 }}>{body}</div></> : body}
               </div>
             );
           })}
@@ -1871,6 +1908,12 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr>
+                  {select && (
+                    <th style={{ ...MUTED, width: 1, padding: "4px 6px", borderBottom: "1px solid var(--border)", position: "sticky",
+                      top: 0, zIndex: 1, background: "var(--card)" }}>
+                      <span className="sr-only">Select</span>
+                    </th>
+                  )}
                   {shown.map((c) => (
                     <th key={c.index} onClick={sortable ? () => setSort((s) =>
                       s && s.col === c.index ? { col: c.index, dir: s.dir === 1 ? -1 : 1 } : { col: c.index, dir: 1 }) : undefined}
@@ -1892,6 +1935,9 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
                 {sorted.map((r, i) => (
                   <tr key={str(r.id) || i} aria-current={isCurrent(r) ? "true" : undefined}
                     style={{ borderBottom: "1px solid var(--border)", ...(isCurrent(r) ? CURRENT_ROW : {}) }}>
+                    {select && (
+                      <td data-row-select-cell="" style={{ ...CELL, padding: "5px 6px", verticalAlign: "top" }}>{tick(r)}</td>
+                    )}
                     {shown.map((c) => {
                       const cell = arr(r.cells)[c.index];
                       const nowrap = c.role === "lead" || NOWRAP.has(c.kind) || isDateCell(cell);
@@ -1911,7 +1957,7 @@ export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; l
                   </tr>
                 ))}
                 {sorted.length === 0 && (
-                  <tr><td colSpan={Math.max(1, shown.length + (rowEnd ? 1 : 0))} style={{ ...MUTED, padding: 8 }}>{query ? "No rows match." : "No rows."}</td></tr>
+                  <tr><td colSpan={Math.max(1, shown.length + extraCols)} style={{ ...MUTED, padding: 8 }}>{query ? "No rows match." : "No rows."}</td></tr>
                 )}
               </tbody>
             </table>
