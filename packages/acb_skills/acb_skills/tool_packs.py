@@ -1433,10 +1433,10 @@ _STUDIO_VIEWS_WORDS = (
     "view in the studio app", "views in the studio app",
 )
 
-#: The rules of the ``studio-code`` pack (WS-STU G16a, task 4787,
-#: ``ai_studio_rows/G16.md``). The two tools that it names are the tools of
-#: this pack.
-_STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files and studio_file_save, the tools that read and change the TS and TSX code files of the draft of a Studio app. Use them yourself.
+#: The rules of the ``studio-code`` pack (WS-STU G16a, task 4787, and G16c-1,
+#: task 4902, ``ai_studio_rows/G16.md``). The three tools that it names are
+#: the tools of this pack.
+_STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_file_save and studio_check_screen, the tools that read, change and check the TS and TSX code files of the draft of a Studio app. Use them yourself.
 - Blocks first. Write a file only where no block fits, and say its gap in one
   sentence.
 - The kit has 9 blocks: StudioStat, StudioBlockState, StudioDetail, Tabs,
@@ -1464,8 +1464,10 @@ _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files and studio_file
   answer in words.
 - When writable is false, or a save says that code is off or paused, tell
   the member the sentence of the answer. Do not try again.
-- These tools do not check that a screen compiles. Never say that a screen
-  compiles.
+- studio_check_screen gives the compile result of the browser of the
+  member. Never say that a screen compiles unless its answer is ok. For
+  unchecked, ask the member to open the app in Studio. For errors, fix and
+  check again. With 0 rounds left, stop and tell the member the errors.
 - A save needs an approved plan card of the app with a custom screen or
   module and its gap. Without it, show the plan card first, with the package
   id and that custom piece. A publish ends the plan.

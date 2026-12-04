@@ -277,6 +277,9 @@ ALLOWED: dict[str, str] = {
         "Text: the first letter of a name, upper-cased. Not rows.",
     "packages/acb_skills/acb_skills/studio_tools.py::_shown_diff::diff[:MAX_DIFF_LINES]":
         "The cut list ends with one line that counts the rest ('... N more'). Each patch call returns the diff again.",
+    "packages/acb_skills/acb_skills/studio_tools.py::_check_lines::lines[:MAX_CHECK_LINES - 1]":
+        "The cut list ends with one line that counts the rest ('and N more lines'). The cap of 20 "
+        "is G16c acceptance 9, and each check after a fix gives the errors again.",
     "packages/acb_skills/acb_skills/studio_tools.py::_shown_errors::errors[:MAX_ERRORS]":
         "The cut list ends with one line that counts the rest ('... N more'). The errors come back after each patch, so none is lost for good.",
     "packages/acb_skills/acb_skills/studio_tools.py::_looks_like_a_card::one_line(sent)[:40]":
@@ -364,7 +367,9 @@ ALLOWED: dict[str, str] = {
 #: Task 4791 added two: the ranked top-10 piece search, and the Pieces section
 #: of the plan card, which counts the pieces that it does not list (99).
 #: SW-31c added one: the name of a scope on a guidance card, cut as one string (100).
-ALLOWED_CEILING = 100
+#: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
+#: with a last line that counts the rest (101).
+ALLOWED_CEILING = 101
 
 
 def _stringy(node: ast.AST) -> bool:

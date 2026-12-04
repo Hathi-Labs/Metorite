@@ -122,6 +122,8 @@ interface MarkdownMessageProps {
   firstLine?: boolean;
   /** CS-3b: the fixed words of the server's phase (see `ChatMessage.phaseWord`). */
   phaseWord?: string;
+  /** SBX-21c: a quiet step runs (see `ChatMessage.quietStep`). */
+  quietStep?: boolean;
   /** Sequential reasoning blocks — each its own timeline entry. */
   reasoningBlocks?: string[];
   /** Real assistant-message segments (Phase 3b, message-id-native). When
@@ -643,6 +645,7 @@ export default function MarkdownMessage({
   isThinkingActive,
   firstLine,
   phaseWord,
+  quietStep,
   reasoningBlocks,
   segments,
   onChoice,
@@ -709,6 +712,7 @@ export default function MarkdownMessage({
             isActive={!!isThinkingActive}
             firstLine={firstLine}
             phaseWord={phaseWord}
+            quietStep={quietStep}
             answerStarted={!!content?.trim() || (segments ?? []).some((s) => s.text.trim().length > 0)}
             evidenceFor={evidenceFor}
             notice={progressNotice}

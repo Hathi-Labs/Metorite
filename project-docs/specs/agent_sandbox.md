@@ -41,8 +41,8 @@
   sends one hold beat each minute, so the idle watchdog of the native run
   does not stop it. The Tier 2 shim does not cut it either
   (`chat_run_continuity.md` §4.11). The rest of SBX-20 is not built.
-  SBX-21a is merged dark (PR 3434), and SBX-21b is built dark on a branch
-  (2026-12-04, §12.11).
+  SBX-21a is merged dark (PR 3434), and SBX-21b is merged dark (PR 3673).
+  SBX-21c is built dark on a branch (2026-12-04, §12.11).
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12 is not built. Its entry and its
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
@@ -6255,10 +6255,12 @@ copy of record, so CE-3 works the same on both backends.
 
 ### 12.11 SBX-21 — the progress-line contract
 
-**Status:** SBX-21a is merged dark (PR 3434). SBX-21b is built dark on a
-branch (2026-12-04, task 3982). The executor filter `_quiet_pack_calls` takes
-its names from `_quiet_names`. It covers the native, Copilot and Tier 2 paths.
-SBX-21c and SBX-21d are not built. The spec audit of 2026-12-02 (Opus, task
+**Status:** SBX-21a is merged dark (PR 3434). SBX-21b is merged dark (PR
+3673). The executor filter `_quiet_pack_calls` takes its names from
+`_quiet_names`. It covers the native, Copilot and Tier 2 paths. SBX-21c is
+built dark on a branch (2026-12-04, task 3982, branch `sbx21c`). The run row
+shows `QUIET_STEP_WORDS` while `quietStep` is set, and the fence is
+`src/lib/quietStep.test.ts`. SBX-21d is not built. The spec audit of 2026-12-02 (Opus, task
 3982) wrote this section. Tier HIGH. Every part ships dark behind `USER_TOOL_INLINE_ORGS`
 (§12.8 decision 9), and SBX-21 adds no flag. §12.12 and later are free for
 SBX-12.
@@ -6296,6 +6298,14 @@ that is on seamless and off inline (STL-7 owns those).
    client ignores each other key and never draws a server string. **Member
    copy:** "Working on your request. This can take a few minutes." An open card
    shows `WAITING_LABEL` first, and a terminal event or a Stop clears the line.
+   **No second line in the trail (SBX-21c verify, 2026-12-04).** While a
+   quiet step runs, the header of the thinking trail says only "Thinking…".
+   It shows no step label, no reasoning tail and no phase words. The flag is
+   `ChatMessage.quietStep`, live only and never saved. The trail starts
+   closed, so the member sees no body without a click. With no quiet step,
+   the header does not change. The status row keeps the spec words. At
+   390 px it cuts them, with the full words in its `title`. A wrap would
+   change the shared row, so this slice leaves it.
 4. **No second line.** Inside `quiet_step`, the §4.11 timer of the call stops,
    as `member_wait` does. The quiet call takes the "showing" slot and sends no
    event, so a parallel slow call gets its line only after "off". The PR writes
@@ -6379,7 +6389,9 @@ for task 4230 (a model key on a dev stack).
 `chat_run_continuity.md` §4.11 and the new test file (21a). `executor.py`,
 `test_seamless_tools.py` (21b). `lib/runStep.ts`, `lib/runStatus.ts`,
 `hooks/useAgentChat.ts`, `lib/chatStream.ts`, `app/api/agent/chat/route.ts`,
-`lib/toolSteps.ts` and `src/lib/quietStep.test.ts` (21c). `sandbox_batch.py` and
+`lib/toolSteps.ts`, `lib/chatStore.ts`, `components/ThinkingContainer.tsx`,
+`components/MarkdownMessage.tsx`, `components/MessageBubble.tsx` and
+`src/lib/quietStep.test.ts` (21c). `sandbox_batch.py` and
 `test_sandbox_held_card.py` (21d).
 
 ```bash

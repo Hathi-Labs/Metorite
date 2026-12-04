@@ -460,10 +460,13 @@ class FlagRegistry(BaseSettings):
     # CALENDAR_RSVP_ORGS: a comma list of organization ids, or `*`. Empty: off,
     # the default. On, the member can Accept, Maybe or Decline a synced Outlook
     # meeting from Metorite, and Microsoft sends the reply to the organizer, a
-    # real person. The org also needs CALENDAR_SYNC_READ. The one reader is
-    # `gateway.calendar_sync.flags.rsvp_allowed`. A SIGHUP reload applies a
+    # real person. That path also needs CALENDAR_SYNC_READ (`rsvp_allowed`).
+    # CE-19b: with CALENDAR_INVITES_ORGS too, a mailed invite takes my answer,
+    # and one reply mail goes from my mailbox (`mail_rsvp_allowed`). Both
+    # readers are in `gateway.calendar_sync.flags`. A SIGHUP reload applies a
     # change (`gateway/flag_reload.py`). The flip is OWNER-GATE
-    # (`enforcement-flip`). Fence: tests/unit/test_calendar_rsvp_reply.py.
+    # (`enforcement-flip`). Fence: tests/unit/test_calendar_rsvp_reply.py and
+    # tests/unit/test_calendar_rsvp_itip.py.
     calendar_rsvp_orgs: str = ""
 
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────

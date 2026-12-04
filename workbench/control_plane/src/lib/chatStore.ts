@@ -94,6 +94,12 @@ export interface ChatMessage {
    * re-attach clears it, a real step takes the header over, and no save names it. Never saved.
    */
   phaseWord?: string;
+  /**
+   * SBX-21c (`agent_sandbox.md` §12.11 decision 3): a quiet step runs now. The header of the
+   * thinking trail then shows no step, no reasoning tail and no phase, so the run row holds the one
+   * line. Live only: the replay of a re-attach sets it again, in order. Never saved.
+   */
+  quietStep?: boolean;
   /** Sequential reasoning blocks — each displayed as a separate timeline entry. */
   reasoningBlocks?: string[];
   /** Real assistant-message segments (Phase 3a, message-id-native): one entry
