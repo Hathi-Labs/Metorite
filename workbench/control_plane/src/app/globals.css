@@ -3913,6 +3913,11 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent {
 aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
   color: inherit;
 }
+/* The classic sidebar puts a note under each item. On the accent fill of the
+   active row, the note takes the accent's own ink at full strength, so it passes AA. */
+aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+  color: var(--primary-foreground);
+}
 aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
   background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
   color: var(--primary-foreground);
@@ -3956,6 +3961,11 @@ html[data-refresh] [data-chat-sessions] [data-chat-session] .text-xs {
 }
 html[data-refresh] [data-chat-sessions] [data-chat-session] .text-\[10px\] {
   font-size: 0.8125rem;
+}
+/* The faded meta (relative time, message count) is ink-3 at full strength,
+   so it passes AA on the accent tint of the active row too. */
+html[data-refresh] [data-chat-sessions] [data-chat-session] .text-muted-foreground\/70 {
+  color: var(--rf-ink-3);
 }
 html[data-refresh] [data-chat-sessions] [data-chat-session="active"] {
   background: color-mix(in srgb, var(--primary) 12%, transparent);
