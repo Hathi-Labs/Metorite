@@ -6,7 +6,7 @@
 // runs against it through `stub.fetch`, and the browser rig calls `handle`.
 // It holds only what the builder needs. It is no second server.
 
-import type { Form, FormEmbed, FormIn, FormStatus, FormSummary, FormTargetDef } from "../types";
+import type { Form, FormIn, FormStatus, FormSummary, FormTargetDef } from "../types";
 import type { DealPipeline } from "../../types";
 import type { CrmOwner } from "../../filterBar";
 
@@ -73,8 +73,6 @@ export const TARGETS: FormTargetDef[] = [
     ],
   },
 ];
-
-const HOST = "https://forms.example.test";
 
 const base: FormIn = {
   name: "",
@@ -146,7 +144,7 @@ export function seedForms(): Form[] {
 export type StubReply = { status: number; contentType: string; body: string };
 export type StubOptions = {
   forms?: Form[];
-  /** False: publish, close and rotate answer 403 `not_crm_admin`. */
+  /** False: publish, pause and close answer 403 `not_crm_admin`. */
   admin?: boolean;
   /** True: each write answers 409 `mirror_mode_create`. */
   mirror?: boolean;
@@ -159,7 +157,6 @@ const refuse = (status: number, code: string, extra: Record<string, unknown> = {
   json(status, { detail: { code, ...extra } });
 const NOT_FOUND = () => json(404, { detail: "Not found" });
 const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** The 422 of a save, or null. */
 function check(input: FormIn): StubReply | null {
@@ -189,7 +186,6 @@ export function createFormsStub(options: StubOptions = {}) {
   const pageSize = options.pageSize ?? 50;
   const calls: { method: string; path: string; body: unknown }[] = [];
   let next = 1;
-  let rotations = 0;
   const now = () => new Date().toISOString();
   const tokenOf = (id: string) => `demo_form_${id.replace(/-/g, "_")}`;
 
@@ -201,24 +197,6 @@ export function createFormsStub(options: StubOptions = {}) {
     submissions_7d: Math.min(x.submissions_total, 12),
     updated_at: x.updated_at,
   });
-
-  function embedOf(x: Form): FormEmbed {
-    const url = `${HOST}/f/${x.token ?? tokenOf(x.id)}`;
-    const tags: (string | null)[] = [null, ...x.source_tags];
-    const withTag = (tag: string | null) => (tag ? `${url}?tag=${tag}` : url);
-    return {
-      hosted_url: url,
-      script_snippet: `<script async src="${HOST}/f/embed.js" data-form="${x.token ?? tokenOf(x.id)}"></script>`,
-      iframe_snippet: `<iframe src="${url}?embed=1" title="${esc(x.name)}" width="100%" height="560" style="border:0"></iframe>`,
-      links: tags.map((tag) => ({ tag, url: withTag(tag) })),
-      qr: tags.map((tag) => ({ tag, svg_url: `/crm/forms/${x.id}/qr.svg${tag ? `?tag=${tag}` : ""}` })),
-    };
-  }
-
-  const previewOf = (x: Form): string =>
-    `<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;margin:16px"><h3>${esc(x.name)}</h3>${x.fields
-      .map((field) => `<p><label>${esc(field.label)}${field.required ? " *" : ""}<br><input disabled style="width:100%"></label></p>`)
-      .join("")}<button disabled>Send</button></body>`;
 
   /** `path` is the address after the origin, for example `/api/crm/forms?cursor=2`. */
   function handle(method: string, path: string, body?: unknown): StubReply {
@@ -254,7 +232,7 @@ export function createFormsStub(options: StubOptions = {}) {
       const end = start + pageSize;
       return json(200, { items: rows.slice(start, end).map(summary), next_cursor: end < rows.length ? String(end) : null });
     }
-    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close|rotate-token|embed|preview|qr\.svg))?$/.exec(p);
+    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close))?$/.exec(p);
     if (!hit) return NOT_FOUND();
     const form = forms.find((x) => x.id === decodeURIComponent(hit[1]));
     if (!form) return NOT_FOUND();
@@ -265,26 +243,15 @@ export function createFormsStub(options: StubOptions = {}) {
       return json(200, form);
     };
     if (method === "POST" && action) {
-      if (!admin && action !== "pause") return refuse(403, "not_crm_admin");
-      if (action === "rotate-token") {
-        if (form.status === "draft") return refuse(409, "form_not_live");
-        const token = `${tokenOf(form.id)}_${++rotations}`;
-        if (form.status === "live") form.token = token;
-        return json(200, { token });
-      }
+      if (!admin) return refuse(403, "not_crm_admin");
       if (form.status === "closed") return refuse(409, "form_closed");
-      if (action === "publish") return move("live");
+      if (action === "publish") {
+        if (form.status === "live") return json(200, form);
+        return form.target === "deal" ? refuse(422, "target_not_ready") : move("live");
+      }
+      if (form.status === "draft") return refuse(409, "form_not_live");
       if (action === "close") return move("closed");
-      return form.status === "draft" ? refuse(409, "form_not_live") : move("paused");
-    }
-    if (method === "GET" && action === "embed") return form.status === "draft" ? refuse(409, "form_not_live") : json(200, embedOf(form));
-    if (method === "GET" && action === "preview") return { status: 200, contentType: "text/html", body: previewOf(form) };
-    if (method === "GET" && action === "qr.svg") {
-      return {
-        status: 200,
-        contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 5 5"><rect width="5" height="5" fill="white"/><path d="M1 1h1v1H1zM3 1h1v1H3zM2 2h1v1H2zM1 3h1v1H1zM3 3h1v1H3z"/></svg>',
-      };
+      return form.status === "paused" ? json(200, form) : move("paused");
     }
     if (action) return NOT_FOUND();
     if (method === "GET") return json(200, form);

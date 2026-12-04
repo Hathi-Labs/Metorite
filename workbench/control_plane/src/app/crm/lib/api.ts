@@ -145,7 +145,7 @@ export async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-/** The one reading of a refused answer. `call` and `callText` both throw it. */
+/** The one reading of a refused answer. `call` throws it. */
 async function refusalOf(res: Response): Promise<CrmError> {
   const body = (await res.json().catch(() => ({}))) as {
     detail?: unknown;
@@ -158,16 +158,6 @@ async function refusalOf(res: Response): Promise<CrmError> {
     fieldOf(body),
     objectDetailOf(body)
   );
-}
-
-/**
- * A GET whose body is text and not JSON: the HTML preview of a form (CRM-M10).
- * A refusal still reads as a `CrmError`, as `call` gives it.
- */
-export async function callText(path: string): Promise<string> {
-  const res = await fetch(`/api/crm${path}`);
-  if (!res.ok) throw await refusalOf(res);
-  return res.text();
 }
 
 /**

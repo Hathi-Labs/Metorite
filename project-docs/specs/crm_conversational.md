@@ -817,7 +817,7 @@ Publish, pause, close and rotate need the permission `admin:access:manage`. Othe
 
 #### The builder (UI), tasks 4934 and 4942
 
-Tasks 4934 and 4942 built the Forms section of the CRM. It is client only and dark behind `CRM_FORMS_ORGS`. It calls the member routes of this section through the BFF. The gateway routes are not built (S2, task 4936), so the tests and the browser rig answer them with a contract stub.
+Tasks 4934 and 4942 built the Forms section of the CRM. It is client only and dark behind `CRM_FORMS_ORGS`. It calls the member routes of this section through the BFF. S2 (task 4936) builds the gateway routes. The tests and the browser rig answer them with a contract stub.
 
 **Tab and URL.** The tab is `?tab=forms`. It shows the list. `&form=<id>` opens the editor of one form, and `&form=new` opens a new form, and it always opens on Edit. `&ftab=edit` or `&ftab=embed` picks the tab inside the editor, and an unknown value opens Edit.
 
@@ -849,11 +849,11 @@ The editor keeps `lead_pipeline_id`, `campaign_id` and `closes_at` as the server
 
 **Rules the editor enforces** (`lib/forms/editorState.ts`). A form has at least one field, and every field has a label. A Lead needs a mapped name, email or phone. A Deal needs a mapped contact name or email. Two fields may not save to one CRM field. A required CRM field that a form field saves to needs a required form field. A mapping fits the type and the target. A change of type or target clears a mapping that no longer fits. The check of a required CRM field with no form field (FX-1) is not built.
 
-**Refusals.** `lib/forms/formsErrors.ts` holds one plain line for `not_crm_admin`, `version_conflict`, `form_live`, `form_closed`, `form_not_live`, `mirror_mode_create` and each 422 code. A save that gets `version_conflict` opens a Reload dialog. Reload reads the form again and drops the edits.
+**Refusals.** `lib/forms/formsErrors.ts` holds one plain line for `not_crm_admin`, `version_conflict`, `form_live`, `form_closed`, `form_not_live`, `mirror_mode_create` and each 422 code, with `duplicate_mapping`, `required_unmapped` and `target_not_ready`. A save that gets `version_conflict` opens a Reload dialog. Reload reads the form again and drops the edits.
 
-**The preview rule.** A saved form with no unsaved edit shows `GET /crm/forms/{id}/preview` in an iframe with an empty `sandbox`, so no script runs and nothing submits. A new form, or one with edits, shows a local drawing of `lib/forms/previewModel.ts`, and a line says that it is local. "Preview the thank-you" is local and follows no address.
+**The preview rule.** Each form shows a local drawing of `lib/forms/previewModel.ts`, and a line says that it is local. "Preview the thank-you" is local and follows no address. S3 brings the server preview.
 
-**The Embed tab.** A new form cannot open it. A draft and a closed form show one line and no code. A live and a paused form show the answer of `GET /crm/forms/{id}/embed`: the script, the iframe, and for each tag a link, a QR image and an SVG download. The client builds no snippet. The QR image and the download use `GET /crm/forms/{id}/qr.svg?tag=` through the BFF, not `svg_url`. "Make new code" asks first, then calls rotate-token.
+**The Embed tab.** A new form cannot open it. A saved form shows its status and one line, and no code. A closed form says that it cannot open again. Each other form says that the embed code, link and QR code are not available yet. The tab has no "Make new code" action, because the person has no code to replace. S6 restores the finished Embed tab and that action from commit `aa0021d995`.
 
 **The script.** `public/embed/form.js` is the source of `/f/embed.js` (S6 serves it). It sends `page_url`, `referrer`, `origin`, `tag` (from `data-tag`), `embed=1` and the `utm_*` keys. The iframe has a title. The script is under 3072 bytes.
 
@@ -862,7 +862,6 @@ The editor keeps `lead_pipeline_id`, `campaign_id` and `closes_at` as the server
 - `lib/forms/formsApi.ts` `getFormsApi()` is the one gateway client. It has no mock and no environment switch.
 - `lib/forms/__fixtures__/formsStub.ts` is the contract stub, for tests and the browser rig only. It reads a target type `longText` as the client does: `textarea`.
 - `lib/forms/formsFlag.ts` reads `forms: true` from `GET /crm/mode`.
-- `lib/api.ts` `callText` reads the HTML preview with the refusal rules of `call`.
 
 **What S2 and S3 must hold to,** because the client assumes it. A refusal sends its code as `detail.code` or as a string `detail`. `invalid_field_spec` puts `problems` in `detail`. `PATCH` takes the full `FormIn` with `version`.
 

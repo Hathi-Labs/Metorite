@@ -2,10 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { createFormsStub, OWNERS, PIPELINES, seedForms, TARGETS } from "../../lib/forms/__fixtures__/formsStub";
-import type { FormEmbed, FormStatus, FormSummary, FormsLists } from "../../lib/forms/types";
+import { OWNERS, PIPELINES, seedForms, TARGETS } from "../../lib/forms/__fixtures__/formsStub";
+import type { FormStatus, FormSummary, FormsLists } from "../../lib/forms/types";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
-import EmbedTab, { copyText, EmbedCodes, STATUS_LINES } from "./EmbedTab";
+import EmbedTab, { CLOSED_LINE, NO_CODE_YET } from "./EmbedTab";
 import FormEditor, { CLOSED_NOTE } from "./FormEditor";
 import FormPreview, { LOCAL_PREVIEW_NOTE } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
@@ -47,7 +47,7 @@ describe("FormsList", () => {
   });
 });
 
-const editor = { lists, tab: "edit" as const, onTab: noop, onSave: vi.fn(), onStatus: vi.fn(), onReload: vi.fn(), onRotate: vi.fn(), onBack: noop };
+const editor = { lists, tab: "edit" as const, onTab: noop, onSave: vi.fn(), onStatus: vi.fn(), onReload: vi.fn(), onBack: noop };
 /** The words of the status buttons in the header. */
 const moves = (out: string) => {
   const header = out.slice(out.indexOf("data-forms-status"), out.indexOf("</header>"));
@@ -92,10 +92,8 @@ describe("FormEditor", () => {
     expect(moves(at("closed"))).toEqual([]);
     expect(at("closed")).toContain(CLOSED_NOTE);
   });
-  it("shows the server preview for a saved form with no edit, and no local one", () => {
-    const out = html(createElement(FormEditor, { ...editor, form: of("live") }));
-    expect(out).toContain("Loading the preview");
-    expect(out).not.toContain(LOCAL_PREVIEW_NOTE);
+  it("shows the local preview for a saved form too", () => {
+    expect(html(createElement(FormEditor, { ...editor, form: of("live") }))).toContain(LOCAL_PREVIEW_NOTE);
   });
   it("draws a Deal form with the pipeline, the stage and the sentence", () => {
     const out = html(createElement(FormEditor, { ...editor, form: of("draft") }));
@@ -130,49 +128,16 @@ describe("FormPreview", () => {
     expect(b).not.toContain("marketing opt-in");
     expect(b).toContain('type="email"');
   });
-  it("keeps the server page in an iframe with an empty sandbox", async () => {
-    const { readFileSync } = await import("node:fs");
-    const source = readFileSync(new URL("./FormPreview.tsx", import.meta.url), "utf8");
-    expect(source).toContain('sandbox="" srcDoc=');
-    expect(source).not.toContain("allow-scripts");
-    expect(source).not.toContain("dangerouslySetInnerHTML");
-  });
 });
 
 describe("EmbedTab", () => {
-  const tab = (status: FormStatus) => html(createElement(EmbedTab, { form: of(status), dirty: false, onRotate: async () => {} }));
-  it("shows no code for a draft or a closed form", () => {
-    for (const status of ["draft", "closed"] as const) {
-      const out = tab(status);
-      expect(out).toContain(STATUS_LINES[status]);
+  it("shows no code and no button, only a plain line", () => {
+    for (const status of ["draft", "live", "paused", "closed"] as const) {
+      const out = html(createElement(EmbedTab, { status }));
+      expect(out).toContain(status === "closed" ? CLOSED_LINE : NO_CODE_YET);
       expect(out).not.toContain("<" + "textarea");
-      expect(out).not.toContain("Make new code");
-      expect(out).not.toContain("Loading the code");
+      expect(out).not.toContain("<" + "button");
     }
-  });
-  it("loads the code of a live and a paused form", () => {
-    for (const status of ["live", "paused"] as const) expect(tab(status)).toContain("Loading the code");
-  });
-  it("draws the server codes, a link and an SVG download for each tag", () => {
-    const stub = createFormsStub();
-    const embed = JSON.parse(stub.handle("GET", "/api/crm/forms/form-live/embed").body) as FormEmbed;
-    const out = html(createElement(EmbedCodes, { formId: "form-live", name: "Website contact form", embed }));
-    expect(out).toContain("/f/embed.js");
-    expect(out).toContain("data-form=&quot;demo_form_live&quot;");
-    for (const label of ["No tag", "website", "poster"]) expect(out).toContain(`Download SVG: ${label}`);
-    expect(out).toContain('href="/api/crm/forms/form-live/qr.svg?tag=poster"');
-    expect(out).toContain('download="Website-contact-form-poster-qr.svg"');
-    const labels = [...out.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]);
-    expect(new Set(labels).size).toBe(labels.length);
-  });
-  it("copies, and says a failure plainly", async () => {
-    const write = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("navigator", { clipboard: { writeText: write } });
-    expect(await copyText("abc")).toBeNull();
-    expect(write).toHaveBeenCalledWith("abc");
-    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("no")) } });
-    expect(await copyText("abc")).toBe("Could not copy. Select the text and copy it by hand.");
-    vi.unstubAllGlobals();
   });
 });
 

@@ -3,51 +3,24 @@
 /**
  * The preview of a form (CRM-M10, tasks 4934 and 4942).
  *
- * A saved form with no unsaved edit shows the page of the server renderer
- * (`GET /crm/forms/{id}/preview`) in a sandboxed iframe. The iframe has no
- * `allow-` token, so no script runs in it and nothing submits.
- *
- * A new form, or one with unsaved edits, shows a local drawing of
- * `previewModel(form)`, and a line says that it is local.
+ * It is a local drawing of `previewModel(form)`, for a new form and a saved one,
+ * and a line says that it is local. The server preview comes with slice S3.
  * "Preview the thank-you" shows the message, or the web page as text. It never
  * follows the address.
  */
 
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
-import { getFormsApi } from "../../lib/forms/formsApi";
-import { formsErrorMessage } from "../../lib/forms/formsErrors";
 import { previewModel, type PreviewField } from "../../lib/forms/previewModel";
 import type { FormIn } from "../../lib/forms/types";
 
 type PreviewSource = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "thank_you">;
 
-export const LOCAL_PREVIEW_NOTE = "Local preview of your changes. Save the form to see the real page.";
-
-/** The page of the server renderer, as inert HTML. */
-function ServerPreview({ id, version, title }: { id: string; version: number; title: string }) {
-  const key = `${id}:${version}`;
-  const [page, setPage] = useState<{ key: string; html: string | null; error: string | null } | null>(null);
-  useEffect(() => {
-    let live = true;
-    getFormsApi()
-      .preview(id)
-      .then((html) => live && setPage({ key, html, error: null }))
-      .catch((e: unknown) => live && setPage({ key, html: null, error: formsErrorMessage(e, "The preview did not load.") }));
-    return () => {
-      live = false;
-    };
-  }, [id, key]);
-  if (page?.key !== key) {
-    return <p className="px-4 py-6 text-xs text-muted-foreground" role="status">Loading the preview…</p>;
-  }
-  if (page.error !== null) return <p className="px-4 py-6 text-xs text-destructive" role="alert">{page.error}</p>;
-  return <iframe title={`Preview of ${title}`} sandbox="" srcDoc={page.html ?? ""} className="block h-[32rem] w-full rounded-b-xl border-0 bg-white" />;
-}
+export const LOCAL_PREVIEW_NOTE = "Local preview. The page that visitors see may look different.";
 
 /** A dropdown list. The preview keeps the pick in memory and sends nothing. */
 function PreviewChoice({ id, label, placeholder, options }: { id: string; label: string; placeholder: string; options: string[] }) {
@@ -97,14 +70,7 @@ function PreviewInput({ field, uid }: { field: PreviewField; uid: string }) {
   );
 }
 
-export default function FormPreview({
-  form,
-  saved,
-}: {
-  form: PreviewSource;
-  /** The saved form, only when it has no unsaved edit. */
-  saved?: { id: string; version: number } | null;
-}) {
+export default function FormPreview({ form }: { form: PreviewSource }) {
   const uid = useId();
   const [thanks, setThanks] = useState(false);
   const model = previewModel(form);
@@ -130,8 +96,6 @@ export default function FormPreview({
             </>
           )}
         </div>
-      ) : saved ? (
-        <ServerPreview id={saved.id} version={saved.version} title={model.title} />
       ) : (
         // Inert: a form that never submits. Enter in an input does nothing.
         <form className="space-y-3 px-4 py-4" onSubmit={(e) => e.preventDefault()} noValidate>
@@ -142,8 +106,8 @@ export default function FormPreview({
           ))}
           {model.fields.length === 0 ? <p className="text-xs text-muted-foreground">Add a field to see it here.</p> : null}
           {model.marketing ? (
-            <label className="flex items-start gap-2 text-xs text-muted-foreground">
-              <Checkbox className="mt-0.5" />
+            <label htmlFor={`${uid}-marketing`} className="flex items-start gap-2 text-xs text-muted-foreground">
+              <Checkbox id={`${uid}-marketing`} className="mt-0.5" />
               <span>{model.marketing.label}</span>
             </label>
           ) : null}

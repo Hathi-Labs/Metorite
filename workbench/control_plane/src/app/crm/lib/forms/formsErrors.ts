@@ -3,11 +3,14 @@
 import { CrmError, TRY_AGAIN } from "../api";
 
 export const FORM_ERROR_WORDS: Record<string, string> = {
-  not_crm_admin: "Only a CRM admin can publish, close or replace the code of a form. Ask a CRM admin.",
+  not_crm_admin: "Only a CRM admin can publish, pause or close a form. Ask a CRM admin.",
   version_conflict: "Someone else saved this form after you opened it.",
-  form_live: "This form is live or paused. Close it first. To send answers somewhere else, make a new form.",
+  form_live: "This form is in use. Close a live form before you delete it. To send answers somewhere else, make a new form.",
   form_closed: "This form is closed. A closed form cannot open again.",
   form_not_live: "This form is a draft. Publish it first.",
+  duplicate_mapping: "Two fields save to the same CRM field. Change one of them.",
+  required_unmapped: "A required CRM field has no required form field. Add one, or mark the field Required. Then publish.",
+  target_not_ready: "You cannot publish a Deal form yet. It stays a draft.",
   mirror_mode_create: "Your CRM is synced from Zoho, so it takes no new form or change.",
   invalid_field_spec: "A field is not valid. Check its label, type and choices.",
   unknown_target: "This kind of record is not available for forms. Pick another one.",

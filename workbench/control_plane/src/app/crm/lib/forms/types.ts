@@ -100,15 +100,6 @@ export type TargetField = {
 /** One registered target, from `GET /crm/forms/targets`. */
 export type FormTargetDef = { target_id: string; label: string; fields: TargetField[] };
 
-/** The answer of `GET /crm/forms/{id}/embed`. */
-export type FormEmbed = {
-  hosted_url: string;
-  script_snippet: string;
-  iframe_snippet: string;
-  links: { tag: string | null; url: string }[];
-  qr: { tag: string | null; svg_url: string }[];
-};
-
 export type FormsLists = {
   pipelines: DealPipeline[];
   owners: CrmOwner[];
@@ -124,13 +115,7 @@ export interface FormsApi {
   publish(id: string): Promise<Form>;
   pause(id: string): Promise<Form>;
   close(id: string): Promise<Form>;
-  rotateToken(id: string): Promise<{ token: string }>;
   remove(id: string): Promise<void>;
-  embed(id: string): Promise<FormEmbed>;
-  /** The HTML of the server renderer, with submit off. */
-  preview(id: string): Promise<string>;
-  /** The BFF address of the QR image of one source tag. */
-  qrUrl(id: string, tag: string | null): string;
   lists(): Promise<FormsLists>;
 }
 
