@@ -43,7 +43,8 @@ import {
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { canRetryRead, rowsMeta, sourceKey } from "./dataDoor";
+import { canRetryRead, recordMeta, rowsMeta, sourceKey } from "./dataDoor";
+import { signedLine } from "./stepPlayerModel";
 import { readRefusal } from "./formModel";
 
 beforeEach(() => clearAll());
@@ -742,5 +743,57 @@ describe("the history (STU-C4b)", () => {
     const { impl } = fakeFetch(404, { detail: { code: "not_found" } });
     const door = createRealDoor({ packageId: PKG, actions: WITH_HISTORY, fetchImpl: impl });
     await expect(door.read({ action: "object:visit.history", args: { id: "r1" } })).rejects.toThrow(/gone/);
+  });
+});
+
+describe("STU-D14b-1: the rows keep who and when as record meta", () => {
+  const META_ACTIONS = [
+    { id: "find", uses: "object:step.list" },
+    { id: "peek", uses: "object:step.get" },
+    { id: "steps_tree", uses: "object:step.tree" },
+  ];
+  const BY = "asha@example.com";
+  const AT = "2026-11-15T10:20:00Z";
+  // A data key of the same name is a value that a member typed. It must never win.
+  const REC = { id: "s1", data: { title: "Fit", done: true, updated_by: "spoof@example.com", updated_at: "1999-01-01T00:00:00Z" }, updated_by: BY, updated_at: AT };
+  const door = (body: unknown) => createRealDoor({ packageId: PKG, actions: META_ACTIONS, fetchImpl: fakeFetch(200, body).impl });
+
+  it("a list answer gives rows whose meta holds both values", async () => {
+    const rows = await door({ records: [REC], total: 1 }).read({ action: "object:step.list" });
+    expect(recordMeta(rows[0])).toEqual({ updated_by: BY, updated_at: AT });
+  });
+
+  it("a get answer gives a row whose meta holds both values", async () => {
+    const rows = await door({ record: REC }).read({ action: "object:step.get", args: { id: "s1" } });
+    expect(recordMeta(rows[0])).toEqual({ updated_by: BY, updated_at: AT });
+  });
+
+  it("a tree answer gives rows whose meta holds both values", async () => {
+    const rows = await door({ nodes: [{ record: REC, level: 1, parent_id: null }], truncated: false })
+      .read({ action: "object:step.tree" });
+    expect(recordMeta(rows[0])).toEqual({ updated_by: BY, updated_at: AT });
+  });
+
+  it("the data value of the record never wins over the meta", () => {
+    for (const row of [flattenRecords({ records: [REC] })![0], flattenTree({ nodes: [{ record: REC }] })![0]]) {
+      expect(recordMeta(row)).toEqual({ updated_by: BY, updated_at: AT });
+      expect(signedLine(row)).toBe("Signed by asha@example.com at 2026-11-15 10:20 UTC");
+    }
+  });
+
+  it("a record with no stamp still gets a meta of nulls, so a data key cannot stand in", () => {
+    const row = flattenRecords({ records: [{ id: "s2", data: { done: true, updated_by: "spoof@example.com", updated_at: AT } }] })![0];
+    expect(recordMeta(row)).toEqual({ updated_by: null, updated_at: null });
+    expect(signedLine(row)).toBeNull();
+  });
+
+  it("a spread row, Object.keys and JSON hold no meta key", () => {
+    const row = flattenRecords({ records: [{ ...REC, data: { title: "Fit" } }] })![0];
+    expect(Object.keys(row).sort()).toEqual(["id", "title"]);
+    expect(Object.getOwnPropertySymbols({ ...row })).toEqual([]);
+    expect(recordMeta({ ...row })).toBeNull();
+    expect(JSON.parse(JSON.stringify(row))).toEqual({ id: "s1", title: "Fit" });
+    const node = flattenTree({ nodes: [{ record: { ...REC, data: {} }, level: 1, parent_id: null }] })![0];
+    expect(Object.keys({ ...node }).sort()).toEqual(["__level", "__parent", "id"]);
   });
 });
