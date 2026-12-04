@@ -299,6 +299,13 @@ def _tokens_used(resp: object) -> int:
 
 _RUNNING: dict[str, asyncio.Task] = {}
 
+#: The status line of a run that stopped at its start reads (task 5060). The
+#: event carries ``refs.stopped``, so the recording screen can show the stop.
+STOPPED_TEXT = (
+    "Copilot stopped. It could not read the data for this meeting. "
+    "Turn it off and on to try again."
+)
+
 
 async def _deep_context(meeting_id: str, db: Any) -> bool:
     """Whether this session may fan out to the business agents at session
@@ -333,27 +340,30 @@ async def _read_start(
     reads in ONE ``_tenant_session()``, closes the session and releases the
     tenant before it returns. So no session stays open across the live loop.
 
-    A meeting that does not resolve, or an ambient tenant of another org,
-    gives the defaults, no agenda and an empty pack. The resolver logs its
-    own warning.
+    It returns ``None``, and ``_run`` stops, in each case where it cannot
+    read the settings of the member (task 5060, owner decision 2026-12-04):
 
-    A failed read returns ``None``, and ``_run`` stops (task 5060, owner
-    decision 2026-12-04). One failed statement aborts the shared
-    transaction. Each read helper here raises on an error, so no read turns
-    a failure into the default sensitivity and instructions. A failed read
-    logs ``notes.copilot_start_read_failed``. Never raises.
+    * the org lookup fails, the meeting does not resolve, or an ambient
+      tenant of another org is bound. ``live.job_meeting_org`` logs its own
+      warning. A meeting with no org has no settings to read, so a stop
+      loses nothing.
+    * a read fails. One failed statement aborts the shared transaction.
+      Each read helper here raises on an error, so no read turns a failure
+      into the default sensitivity and instructions.
+
+    Each stop logs one ``notes.copilot_start_read_failed``. Never raises.
     Fence: ``tests/unit/test_notes_copilot_bound_r8.py``.
     """
     from acb_common.db import bind_tenant, release_tenant
     from gateway.routes.notes import copilot_agenda, copilot_context, live
     from gateway.routes.notes import settings as notes_settings
 
-    def _empty() -> tuple[ContextPack, list[dict], NotesSettings, str | None]:
-        return copilot_context.ContextPack(), [], notes_settings.NotesSettings(), None
-
     org = await live.job_meeting_org(meeting_id, "copilot")
     if org is None:
-        return _empty()
+        _log.warning("notes.copilot_start_read_failed",
+                     meeting_id=str(meeting_id)[:64],
+                     error="the org of the meeting did not resolve")
+        return None
     token = bind_tenant(org)
     try:
         async with _tenant_session() as db:
@@ -402,9 +412,7 @@ async def _run(meeting_id: str) -> None:
         # Task 5060: a failed read stops the run. The defaults could be
         # looser than the sensitivity of the member, so the copilot does
         # not guess. The next start reads again.
-        emit(meeting_id, "status",
-             "Copilot stopped. It could not read your settings for this "
-             "meeting. Turn it off and on to try again.")
+        emit(meeting_id, "status", STOPPED_TEXT, refs={"stopped": True})
         return
     pack, agenda, cfg, template_key = start
     instructions = notes_settings.effective_instructions(cfg, template_key)
@@ -545,6 +553,13 @@ def start(meeting_id: str) -> bool:
     """Spawn the orchestrator for a meeting (idempotent)."""
     if is_running(meeting_id):
         return False
+    bus = _BUSES.get(meeting_id)
+    if bus is not None:
+        # Task 5060: a new run replaces the stop of an earlier run. The ring
+        # replays to each new subscriber, so an old stop must not show again.
+        kept = [ev for ev in bus.ring if not (ev.get("refs") or {}).get("stopped")]
+        bus.ring.clear()
+        bus.ring.extend(kept)
     task = asyncio.create_task(_run(meeting_id))
     _RUNNING[meeting_id] = task
     task.add_done_callback(lambda _t: _RUNNING.pop(meeting_id, None))

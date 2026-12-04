@@ -176,6 +176,13 @@ _MEETING_CFG_SQL = (
     "SELECT owner_email, template_key FROM meeting WHERE id = CAST(:id AS UUID)"
 )
 
+#: The member who started the live session of a meeting (task 5060).
+_LIVE_STARTER_SQL = (
+    "SELECT owner_email FROM live_session "
+    "WHERE meeting_id = CAST(:id AS UUID) AND status = 'live' "
+    "ORDER BY started_at DESC LIMIT 1"
+)
+
 
 async def load(owner_email: str, db: Any = None) -> NotesSettings:
     """Settings for a user — defaults when they've never saved any. Never
@@ -255,12 +262,23 @@ async def load_for_meeting_strict(
     ``load_for_meeting`` turns each of these into the defaults, so a copilot
     run could get the default sensitivity and not the strict one of the
     member. ``db`` is the bound session of ``copilot._read_start``.
+
+    A legacy meeting from before migration 95 has no owner. Then the
+    settings of the member who started the live session apply, as
+    ``auto_dispatch`` reads the member who started its run. A meeting with
+    no owner and no started live session raises.
     Fence: ``tests/unit/test_notes_copilot_bound_r8.py``.
     """
     row = (await db.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})).fetchone()
     if row is None:
         raise LookupError("the meeting has no row in this tenant")
-    return await load_strict(row.owner_email or "", db), row.template_key
+    owner = str(row.owner_email or "").strip()
+    if not owner:
+        live = (
+            await db.execute(text(_LIVE_STARTER_SQL), {"id": meeting_id})
+        ).fetchone()
+        owner = str(live.owner_email or "").strip() if live is not None else ""
+    return await load_strict(owner, db), row.template_key
 
 
 # ── API ─────────────────────────────────────────────────────────────────────

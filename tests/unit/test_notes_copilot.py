@@ -129,4 +129,30 @@ def test_a_failed_start_read_stops_the_run(monkeypatch) -> None:
     copilot._BUSES.pop(mid, None)
     assert subscribed == []
     assert [e["kind"] for e in ring] == ["status"]
-    assert ring[0]["text"].startswith("Copilot stopped.")
+    assert ring[0]["text"] == copilot.STOPPED_TEXT
+    assert ring[0]["refs"] == {"stopped": True}
+
+
+def test_a_new_start_drops_the_stop_of_an_earlier_run(monkeypatch) -> None:
+    """Task 5060. The ring replays to each new subscriber. After a new
+    start, the screen must not show the stop of the run before it."""
+    started: list[str] = []
+
+    async def _run(mid: str) -> None:
+        started.append(mid)
+
+    monkeypatch.setattr(copilot, "_run", _run)
+    mid = "cop-restart"
+    copilot._BUSES.pop(mid, None)
+    copilot.emit(mid, "status", "Copilot is listening.")
+    copilot.emit(mid, "status", copilot.STOPPED_TEXT, refs={"stopped": True})
+
+    async def _start() -> None:
+        assert copilot.start(mid)
+        await asyncio.sleep(0)
+
+    asyncio.run(_start())
+    ring = list(copilot._bus(mid).ring)
+    copilot._BUSES.pop(mid, None)
+    assert started == [mid]
+    assert [e["text"] for e in ring] == ["Copilot is listening."]

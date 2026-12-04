@@ -25,15 +25,21 @@ Fences (R7):
   (brief, attendees, a past meeting, an open action) of org A.
 * ``notes-copilot-no-cross-org``: the settings and the agenda of org B never
   reach a run for a meeting of org A, and the reverse.
-* ``notes-copilot-unresolved-defaults``: a meeting that does not resolve, or
-  an ambient tenant of another org, gives the defaults, no agenda and an
-  empty pack. The run logs one warning and raises nothing.
+* ``notes-copilot-unresolved-stops`` (task 5060): a failed org lookup, a
+  meeting that does not resolve, or an ambient tenant of another org gives
+  no start, and the run stops. It opens no session, makes no model call and
+  never subscribes to the transcript. The resolver logs its warning, and
+  the copilot logs ``notes.copilot_start_read_failed``. Nothing raises.
+* ``notes-copilot-legacy-owner`` (task 5060): a meeting with no owner, from
+  before migration 95, reads the settings of the member who started its
+  live session. With no such member, the run stops.
 * ``notes-copilot-failed-read-stops`` (task 5060): a failed start read
   returns no start, and ``_run`` stops. A real statement timeout at the
   deep flag, the settings, the agenda or the pack read makes no model call,
   no suggestion and no ``copilot_event``. It logs
-  ``notes.copilot_start_read_failed``. A healthy start runs with the strict
-  sensitivity and the instructions of the member.
+  ``notes.copilot_start_read_failed``. The stop status carries
+  ``refs.stopped``. A healthy start runs with the strict sensitivity and
+  the instructions of the member.
 * ``notes-copilot-failed-read-no-cache`` (task 5004): a statement that
   fails in the shared transaction leaves no pack in the cache. The next
   bound read, as the owner ``/context`` route makes it, builds the full pack.
@@ -273,12 +279,6 @@ def _warnings(rig: Any) -> list[str]:
     return [event for event, _kw in rig.log.warnings]
 
 
-def _is_default(rig: Any, got: Any) -> bool:
-    pack, agenda, cfg, template_key = got
-    return (pack.is_empty and pack.attendees == [] and agenda == []
-            and cfg == rig.settings.NotesSettings() and template_key is None)
-
-
 # ── notes-copilot-reads-own-org ──────────────────────────────────────────────
 
 
@@ -323,24 +323,27 @@ async def test_org_b_values_never_reach_a_run_of_org_a(rig) -> None:
     assert rig.calls["unbound"] == []
 
 
-# ── notes-copilot-unresolved-defaults ────────────────────────────────────────
+# ── notes-copilot-unresolved-stops ───────────────────────────────────────────
 
 
 @pytest.mark.parametrize("meeting_id", ["not-a-uuid", "missing"],
                          ids=["non-uuid", "no-row"])
-async def test_an_unresolved_meeting_gives_the_defaults(rig, meeting_id) -> None:
+async def test_an_unresolved_meeting_stops_the_start(rig, meeting_id) -> None:
+    """Task 5060. Before the fix, it gave the defaults and the run went on."""
     mid = str(uuid.uuid4()) if meeting_id == "missing" else meeting_id
     got = await _start(rig, mid)
-    assert _is_default(rig, got)
-    assert _warnings(rig) == ["notes.job_org_unresolved"]
+    assert got is None, "an unresolved meeting gave a start with the defaults"
+    assert _warnings(rig) == ["notes.job_org_unresolved",
+                              "notes.copilot_start_read_failed"]
     assert rig.calls["open"] == [], "an unresolved meeting opened a session"
     assert rig.calls["unbound"] == []
 
 
-async def test_an_ambient_tenant_of_another_org_gives_the_defaults(rig) -> None:
+async def test_an_ambient_tenant_of_another_org_stops_the_start(rig) -> None:
     got = await _start(rig, rig.a["meeting"], ambient=rig.org_b)
-    assert _is_default(rig, got)
-    assert _warnings(rig) == ["notes.job_org_mismatch"]
+    assert got is None, "a tenant mismatch gave a start with the defaults"
+    assert _warnings(rig) == ["notes.job_org_mismatch",
+                              "notes.copilot_start_read_failed"]
     assert rig.calls["open"] == []
 
 
@@ -469,9 +472,10 @@ def _drive_loop(rig: Any, monkeypatch: Any) -> SimpleNamespace:
     import acb_llm.context as llm_context
     from gateway.routes.notes import copilot_policy, live_transcript
 
-    seen = SimpleNamespace(model=[], gate=[])
+    seen = SimpleNamespace(model=[], gate=[], subscribed=[])
 
-    async def _subscribe(_mid: str):
+    async def _subscribe(mid: str):
+        seen.subscribed.append(mid)
         yield {"text": "What price did we agree for the pilot last week?",
                "speaker_label": "S1"}
 
@@ -534,12 +538,80 @@ async def test_a_timed_out_start_read_stops_the_run(
     ring = await _run_loop(rig, mid)
     assert seen.model == [], "the run called the model after a failed read"
     assert seen.gate == [], "the run reached the gate after a failed read"
+    assert seen.subscribed == [], "the run subscribed after a failed read"
     assert [e["kind"] for e in ring] == ["status"]
-    assert ring[0]["text"].startswith("Copilot stopped.")
+    assert ring[0]["text"] == rig.copilot.STOPPED_TEXT
+    assert ring[0]["refs"] == {"stopped": True}
     assert _events(rig, mid) == [], "the run wrote a copilot_event"
     assert _warnings(rig) == ["notes.copilot_start_read_failed"]
     assert rig.ctx._CACHE == {}
     assert rig.calls["unbound"] == []
+
+
+async def test_a_failed_org_lookup_stops_the_run(rig, monkeypatch) -> None:
+    """Task 5060. ``live.job_meeting_org`` turns a failed lookup into None.
+    Before the fix, ``_read_start`` then gave the defaults, and the run
+    called the model with the "normal" sensitivity and no instructions."""
+    from gateway.routes.notes import live
+
+    async def _down(_mid: str) -> str:
+        raise RuntimeError("the database is down")
+
+    seen = _drive_loop(rig, monkeypatch)
+    monkeypatch.setattr(live, "_meeting_org", _down)
+    mid = rig.b["meeting"]
+    ring = await _run_loop(rig, mid)
+    assert seen.model == [], "the run called the model after a failed lookup"
+    assert seen.gate == []
+    assert seen.subscribed == [], "the run subscribed after a failed lookup"
+    assert [(e["kind"], e["refs"]) for e in ring] == [
+        ("status", {"stopped": True})]
+    assert _events(rig, mid) == []
+    assert _warnings(rig) == ["notes.job_org_lookup_failed",
+                              "notes.job_org_unresolved",
+                              "notes.copilot_start_read_failed"]
+    assert rig.calls["open"] == [], "a failed lookup opened a session"
+
+
+# ── notes-copilot-legacy-owner ───────────────────────────────────────────────
+
+
+def _clear_owner(rig: Any, meeting_id: str, starter: str | None) -> None:
+    """A legacy meeting with no owner. ``starter`` started its live session."""
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE meeting SET owner_email = NULL "
+                       "WHERE id = CAST(:m AS uuid)"), {"m": meeting_id})
+        c.execute(text("UPDATE live_session SET owner_email = :o "
+                       "WHERE meeting_id = CAST(:m AS uuid)"),
+                  {"m": meeting_id, "o": starter})
+
+
+async def test_a_meeting_with_no_owner_reads_the_member_who_started_it(
+        rig, monkeypatch) -> None:
+    """Task 5060. Before the fix, ``load_strict("")`` raised, so a legacy
+    meeting could never start the copilot."""
+    _clear_owner(rig, rig.a["meeting"], rig.owner_a)
+    _pack, agenda, cfg, template_key = await _start(rig, rig.a["meeting"])
+    assert cfg.copilot_sensitivity == "high"
+    assert rig.settings.effective_instructions(cfg, template_key) == (
+        "I sell alpha\nFlag the alpha discount")
+    assert [i["title"] for i in agenda] == ["Price alpha", "Dates alpha"]
+    assert _warnings(rig) == []
+
+    # The whole run: the gate gets the strict sensitivity of that member.
+    seen = _drive_loop(rig, monkeypatch)
+    ring = await _run_loop(rig, rig.a["meeting"])
+    assert seen.gate == [rig.settings.SENSITIVITY_LEVELS["high"]]
+    for kw in seen.model:
+        assert "I sell alpha" in kw["messages"][0]["content"]
+    assert [e["kind"] for e in ring] == ["status", "suggestion"]
+
+
+async def test_a_meeting_with_no_owner_and_no_starter_stops(rig) -> None:
+    _clear_owner(rig, rig.a["meeting"], None)
+    got = await _start(rig, rig.a["meeting"])
+    assert got is None, "a meeting with no owner gave the defaults"
+    assert _warnings(rig) == ["notes.copilot_start_read_failed"]
 
 
 async def test_a_healthy_start_runs_with_the_strict_sensitivity(
@@ -596,10 +668,14 @@ async def test_run_releases_the_tenant_before_the_loop(rig, monkeypatch) -> None
     rig.copilot._BUSES.pop(mid, None)
 
 
-async def test_run_of_an_unresolved_meeting_still_listens(rig, monkeypatch) -> None:
+async def test_run_of_an_unresolved_meeting_stops(rig, monkeypatch) -> None:
+    """Task 5060. Before the fix, the run listened with the defaults."""
     from gateway.routes.notes import live_transcript
 
-    async def _subscribe(_mid: str):
+    subscribed: list[str] = []
+
+    async def _subscribe(mid: str):
+        subscribed.append(mid)
         return
         yield
 
@@ -607,9 +683,12 @@ async def test_run_of_an_unresolved_meeting_still_listens(rig, monkeypatch) -> N
     mid = str(uuid.uuid4())
     async with _app_role(rig):
         await rig.copilot._run(mid)
-    [status] = [e["text"] for e in rig.copilot._bus(mid).ring]
-    assert "no background for this meeting" in status
-    assert _warnings(rig) == ["notes.job_org_unresolved"]
+    [status] = list(rig.copilot._bus(mid).ring)
+    assert subscribed == [], "an unresolved run subscribed to the transcript"
+    assert status["text"] == rig.copilot.STOPPED_TEXT
+    assert status["refs"] == {"stopped": True}
+    assert _warnings(rig) == ["notes.job_org_unresolved",
+                              "notes.copilot_start_read_failed"]
     rig.copilot._BUSES.pop(mid, None)
 
 
