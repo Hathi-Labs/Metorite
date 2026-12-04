@@ -137,7 +137,7 @@ The chat tools call the gateway as that member. So the route applies the checks 
 
 **Non-goals.** No write tool, no store change, no `_tool_injection` change, no broker or sandbox change, no UI and no migration.
 
-**Files.** `packages/acb_skills/acb_skills/user_tool_build.py`, `tests/unit/test_user_tool_build_studio.py`, `tests/unit/test_user_tool_build_studio_r8.py`, `tests/unit/test_user_tool_build.py` (the list of `SESSION_TOOLS`), and this row.
+**Files.** `packages/acb_skills/acb_skills/user_tool_build.py`, `tests/unit/test_user_tool_build_studio.py`, `tests/unit/test_user_tool_build_studio_r8.py`, `tests/unit/test_user_tool_build.py` (the list of `SESSION_TOOLS`), `packages/acb_skills/AGENTS.md`, the CE-3 line of `ai_studio.md` §14, and this row.
 
 **Done when.** A Studio build session with a fake model calls both tools and gets a framed read with the member's data. Another member's package is not visible through `studio_list_actions`, and the model cannot turn on `gaps` or `for_skill`. A plain tool build has neither tool. The read-only scan is green, and its twin proves that it can fail. R8: one case runs the wrapper against the real catalog route.
 

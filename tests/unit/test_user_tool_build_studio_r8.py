@@ -33,7 +33,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_common.db import bind_tenant, release_tenant
+from acb_common.db import bind_tenant, release_tenant, tenant_session
 from gateway.studio import packages_store as store
 from sqlalchemy import text
 
@@ -303,3 +303,118 @@ def test_r8_a_stored_tool_refuses_the_module(world, builder) -> None:  # noqa: F
     # The review of CE-3b-1 moved the refusal before the card.
     assert builder.cards == [] and builder.sessions == []
     assert (_draft(world, pid), _revs(world, pid)) == before
+
+
+# ── e. CE-3b-2: the catalog read of the session, on the real route ─────────
+
+
+def test_r8_the_session_catalog_read_shows_only_the_members_packages(
+        world, builder, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """CE-3b-2 (task 5020). Inside a Studio build of Ana, the session tool
+    ``studio_list_actions`` reads the REAL route ``GET /studio/actions`` on
+    the database, as the member of the chat tools. The fake transport passes
+    only the ``X-User-Email`` header and the bound org to the handler, as the
+    auth layer does. Ana sees the rows of her package. Bob's package is not
+    visible, by ``app`` or in the whole list.
+
+    Mutation: let the wrapper read as another member, or drop the owner
+    bound of ``packages_store._ACTIONS_SQL`` -> red."""
+    import json
+
+    import httpx
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common import get_settings
+    from acb_common.db import current_tenant
+    from acb_common.tool_refusals import data
+    from acb_skills import memory_tools
+    from acb_skills import studio_tools as st
+    from gateway.routes.studio import actions
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    ana, bob = _user("ana", world.a), _user("bob", world.a)
+    anas = _run(world, lambda: _create(ana))
+    # Bob's package has an object name of its own, so a leak of one row shows.
+    secret = f"bobonly{uuid.uuid4().hex[:8]}"
+    bob_row = f"object:{secret}.list"
+
+    async def bob_package() -> str:
+        token = bind_tenant(world.a)
+        try:
+            async with tenant_session(world.a) as db:
+                made = await store.create_package(db, bob.email, {
+                    "studio": 1, "id": f"{secret}-app", "name": "Bob", "purpose": "Bob only.",
+                    "objects": [{"name": secret, "fields": [{"key": "t", "type": "text"}]}],
+                    "actions": []}, author=store.NO_HISTORY)
+            return str(made.id)
+        finally:
+            release_tenant(token)
+
+    async def as_bob() -> list[str]:
+        token = bind_tenant(world.a)
+        try:
+            body = await actions.list_actions(bob, app=None)
+            return [r["id"] for r in body["actions"]]
+        finally:
+            release_tenant(token)
+
+    bobs = _run(world, bob_package)
+    assert bob_row in _run(world, as_bob), "non-vacuity: Bob sees his own row"
+    sent: list[str] = []
+
+    class _Route:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *a: Any) -> bool:
+            return False
+
+        async def get(self, url: str, headers: Any = None) -> Any:
+            email = dict(headers or {})["X-User-Email"]
+            sent.append(email)
+            app = url.split("?app=", 1)[1] if "?app=" in url else None
+            user = UserContext(email=email, role=UserRole.EMPLOYEE,
+                               access=build_access(["feature:studio"]),
+                               organization_id=current_tenant())
+            body = await actions.list_actions(user, app=app)
+            return httpx.Response(200, json=body, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(st.httpx, "AsyncClient", _Route)
+    seen: dict[str, Any] = {}
+
+    def rows(answer: str) -> list[str]:
+        head = builder.ute.STUDIO_READ_DATA.format(tool="studio_list_actions", result="")
+        assert answer.startswith(head), answer
+        framed = answer[len(head):]
+        assert data(framed[1:-1]) == framed
+        return [r["id"] for r in json.loads(framed[1:-1])["actions"]]
+
+    async def reading(build: Any) -> None:
+        tools = {t.name: t for t in builder.ute._studio_session_tools(build)}
+
+        async def call(**kw: Any) -> list[str]:
+            return rows(await tools["studio_list_actions"].invoke(arguments=kw,
+                                                                   skip_parsing=True))
+
+        seen["own"] = await call(app=anas)
+        seen["bobs"] = await call(app=bobs, member=bob.email)
+        seen["all"] = await call(limit=30, query=secret)
+        seen["visit"] = await call(limit=30, query="visit")
+        passing(builder.broker)
+        write_package(build.tool_data / "pkg", package_files())
+        await build.run_smoke()
+
+    token = memory_tools._memory_user_id.set(ana.email)
+    try:
+        told = builder.drive(ana.email, world.a, script=reading, package_id=anas,
+                             based_on="empty")
+    finally:
+        memory_tools._memory_user_id.reset(token)
+    assert told.startswith(f"The module {MODULE} passed its smoke test"), told
+    assert "object:visit.list" in seen["own"] and "find" in seen["own"]
+    assert seen["bobs"] == [], "Bob's package is not visible to Ana"
+    assert seen["all"] == [], "no row of Bob's package is in Ana's whole list"
+    assert "object:visit.list" in seen["visit"], "non-vacuity: the query reads Ana's rows"
+    assert sent and set(sent) == {ana.email}
