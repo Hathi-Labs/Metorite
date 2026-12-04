@@ -2130,39 +2130,52 @@ def _amount_line(row: dict[str, Any]) -> str:
 
 
 def _home_lines(data: dict[str, Any]) -> list[str]:
-    """The lines of ``GET /crm/home`` (AH-4). Each number is the route's."""
+    """The lines of ``GET /crm/home`` (AH-4). Each number is the route's. A
+    part that the route hides (``hidden``) is never a zero: a line says that
+    it is not known, and why."""
     numbers = data.get("numbers") or {}
     places = data.get("places") or {}
     needs = data.get("needs_me") or {}
-    opened = numbers.get("open") or {}
-    lines = [
-        f"Open pipeline: {int(opened.get('count') or 0)} deals · {_amount_line(opened)}"
-        f" · weighted {_code(opened)} {float(opened.get('weighted') or 0):,.0f}"
-        + "".join(f" · plus weighted {_code(o)} {float(o.get('weighted') or 0):,.0f}"
-                  for o in opened.get("others") or [] if isinstance(o, dict)),
-    ]
-    closing = numbers.get("closing_this_month") or {}
-    lines.append(f"Closing this month (from {data.get('month_start')}): "
-                 f"{int(closing.get('count') or 0)} deals · {_amount_line(closing)}")
+    overlays = data.get("overlays") or {}
+    lines: list[str] = []
+    for slot, module in overlays.items():
+        lines.append(
+            f"The {slot} records of this CRM come from the Zoho module {module}, so "
+            f"this read does not count them. Call crm_aggregate with entity "
+            f"'module:{module}', or crm_report with kind 'pipeline' for deals.")
+    opened = numbers.get("open")
+    if isinstance(opened, dict):
+        lines.append(
+            f"Open pipeline: {int(opened.get('count') or 0)} deals · {_amount_line(opened)}"
+            f" · weighted {_code(opened)} {float(opened.get('weighted') or 0):,.0f}"
+            + "".join(f" · plus weighted {_code(o)} {float(o.get('weighted') or 0):,.0f}"
+                      for o in opened.get("others") or [] if isinstance(o, dict)))
+    closing = numbers.get("closing_this_month")
+    if isinstance(closing, dict):
+        lines.append(f"Closing this month (from {data.get('month_start')}): "
+                     f"{int(closing.get('count') or 0)} deals · {_amount_line(closing)}")
     won = numbers.get("won_this_month")
     if isinstance(won, dict):
         lines.append(f"Won this month: {int(won.get('count') or 0)} deals · "
                      f"{_amount_line(won)}. Won with no close date: "
                      f"{int(won.get('closed_without_date') or 0)}.")
-    else:
+    elif data.get("mode") == "mirror" and "deal" not in overlays:
         lines.append("Won this month: not known, because the Zoho sync writes no "
                      "close time.")
     lines.append(f"My overdue follow-ups: {int(numbers.get('my_overdue_followups') or 0)}")
-    for tile in places.get("pipelines") or []:
+    tiles = places.get("pipelines")
+    for tile in tiles or []:
         lines.append(f"- Pipeline {tile.get('name')}: {int(tile.get('open_count') or 0)} "
                      f"open deals · {_amount_line(tile)}")
-    shown = len(places.get("pipelines") or [])
+    shown = len(tiles or [])
     if int(places.get("pipelines_total") or 0) > shown > 1:
         lines.append(f"{int(places['pipelines_total']) - shown} more pipelines are not "
                      "shown.")
-    lines.append(f"Leads: {int(places.get('leads') or 0)} · Contacts: "
-                 f"{int(places.get('contacts') or 0)} · Companies: "
-                 f"{int(places.get('companies') or 0)}")
+    counts = [f"{word}: {int(places[key])}" for key, word in (
+        ("leads", "Leads"), ("contacts", "Contacts"), ("companies", "Companies"))
+        if places.get(key) is not None]
+    if counts:
+        lines.append(" · ".join(counts))
     more = needs.get("more") or {}
     for key, words in (("overdue_deals", "my deals past their stage limit"),
                        ("close_passed_deals", "my deals past their close date"),

@@ -710,8 +710,11 @@ _MY_OPEN_FOLLOWUPS = (
 #: role, so this is defence in depth. The inner filter reads through
 #: ``idx_crm_activities_due_at`` (``144_crm.sql``), a partial index on the
 #: open rows, by ``:upper``, the later of the two bounds.
-_MY_DUE_SQL = (
-    "SELECT record_kind, record_id, label, due_at, subject, all_day, fresh FROM ("
+#: The first open follow-up of each record of mine, due by the end of my
+#: local today, with ``fresh``. :data:`_MY_DUE_SQL` and
+#: :data:`_MY_OVERDUE_COUNT_SQL` both read it, so the list and its count
+#: pick the same row of each record.
+_MY_DUE_FIRSTS = (
     " SELECT DISTINCT ON (record_kind, record_id)"
     "  record_kind, record_id, label, due_at, subject, all_day, fresh, activity_id"
     "  FROM ("
@@ -745,28 +748,25 @@ _MY_DUE_SQL = (
     "                       ELSE CAST(:before AS timestamptz) END"
     " ) mine"
     " ORDER BY record_kind, record_id, due_at, activity_id"
+)
+
+_MY_DUE_SQL = (
+    "SELECT record_kind, record_id, label, due_at, subject, all_day, fresh FROM ("
+    f"{_MY_DUE_FIRSTS}"
     ") firsts ORDER BY fresh DESC, due_at, record_kind, record_id LIMIT :limit"
 )
 
 
 #: The count form of :data:`_MY_DUE_SQL` for the CRM Home
 #: (``navigation_shell.md`` §4.6.9a, "My overdue follow-ups"): the records
-#: with an open follow-up of mine that was due before my local today, by the
-#: one CRM day rule. It counts the rows that My Day shows with ``fresh``
-#: false, with no LIMIT. It names the tenant and the member, as the list does.
+#: that My Day shows with ``fresh`` false, with no LIMIT. Each record counts
+#: by its first follow-up, as My Day shows it. So a record whose first
+#: follow-up is due today does not count, also in a zone behind UTC where
+#: a call of yesterday sorts after a task of today.
 _MY_OVERDUE_COUNT_SQL = (
     "SELECT count(*) AS total FROM ("
-    " SELECT DISTINCT"
-    "  CASE WHEN a.deal_id IS NOT NULL THEN 'deal'"
-    "       WHEN a.lead_id IS NOT NULL THEN 'lead'"
-    "       WHEN a.contact_id IS NOT NULL THEN 'contact'"
-    "       ELSE 'organization' END AS record_kind,"
-    "  COALESCE(a.deal_id, a.lead_id, a.contact_id, a.company_id) AS record_id"
-    "  FROM crm_activities a"
-    f"  WHERE{_MY_OPEN_FOLLOWUPS}"
-    "   AND a.due_at < CASE WHEN a.type = 'task' THEN CAST(:today_day AS timestamptz)"
-    "                       ELSE CAST(:today_start AS timestamptz) END"
-    ") overdue"
+    f"{_MY_DUE_FIRSTS}"
+    ") firsts WHERE NOT firsts.fresh"
 )
 
 
@@ -819,19 +819,19 @@ async def my_due_activities(
 async def my_overdue_followup_count(
     db: Any, user: UserContext, *, today: date, tz: ZoneInfo,
 ) -> int:
-    """How many records hold an open follow-up of mine that was due before my
-    local ``today`` (the CRM Home, ``navigation_shell.md`` §4.6.9a). The
-    count form of :func:`my_due_activities`: the same filter, the same day
-    rule (:func:`due_bounds`) and the same "my" (``lower(created_by)``). The
+    """How many records My Day shows as overdue for me: the records whose
+    first open follow-up was due before my local ``today`` (the CRM Home,
+    ``navigation_shell.md`` §4.6.9a). The count form of
+    :func:`my_due_activities`: the same rows, the same day rule
+    (:func:`due_bounds`) and the same "my" (``lower(created_by)``). The
     tenant is the bound one, never a request value."""
     org = current_tenant()
     member = (getattr(user, "email", None) or "").strip().lower()
     if not org or not member:
         return 0
-    bounds = due_bounds(today, tz)
     row = (await db.execute(text(_MY_OVERDUE_COUNT_SQL), {
         "org": str(org), "member": member, "skip": list(NOT_FOLLOWUP_TYPES),
-        "today_day": bounds["today_day"], "today_start": bounds["today_start"],
+        **due_bounds(today, tz),
     })).first()
     return int(getattr(row, "total", 0) or 0) if row is not None else 0
 

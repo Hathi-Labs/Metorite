@@ -38,6 +38,12 @@ So the read sets ``won_this_month`` and ``needs_me.overdue_deals`` to null,
 leaves out the stage moves and the won and lost rows of Recent, and names
 each in ``hidden``. It never shows a false zero.
 
+**An overlaid slot** (CRM-Q20-3). In Mirror mode an approved plan can say
+that a Zoho module plays a core slot. The core table of that slot then holds
+no record, so each count of it would be a false zero. The read names the slot
+and its module in ``overlays``, sets each part of :data:`OVERLAY_HIDDEN` to
+null, and names it in ``hidden``.
+
 No email timeline and no change log: Recent reads ``crm_status_changes`` and
 ``crm_leads`` only (rule 5).
 """
@@ -59,12 +65,13 @@ from gateway.routes.crm.core import (
     CLOSING_TYPES,
     DEALS,
     OPEN_LEAD_SQL,
+    WEIGHTED_TYPES,
     _tenant_session,
     current_tenant,
+    default_pipeline_id,
     is_mirror_mode,
     now,
     pipeline_scope_sql,
-    pipeline_takes_unset,
     router,
 )
 from gateway.routes.crm.currency import (
@@ -74,6 +81,7 @@ from gateway.routes.crm.currency import (
     ordered_currencies,
 )
 from gateway.routes.crm.field_sql import crm_zone
+from gateway.routes.crm.mapping_plans import approved_overlays
 from gateway.routes.crm.pipeline import _LANE_SQL, _board_lanes
 from gateway.routes.crm.records import list_query
 from gateway.routes.crm.reports import MoneyTotals, pipeline_totals
@@ -96,6 +104,19 @@ MIRROR_HIDDEN: tuple[str, ...] = (
     "recent.stage_moves",
     "recent.won_lost",
 )
+
+#: An approved overlay (CRM-Q20-3, ``crm_platform.md`` §18.13.5) says that a
+#: Zoho module plays a core slot, so the core table of that slot holds no
+#: record. The read then hides each part that counts that table, and never
+#: shows its zero. The keys of each slot.
+OVERLAY_HIDDEN: dict[str, tuple[str, ...]] = {
+    "deal": ("header.open_deals", "numbers.open", "numbers.closing_this_month",
+             "numbers.won_this_month", "places.pipelines", "needs_me.overdue_deals",
+             "needs_me.close_passed_deals", "recent.stage_moves", "recent.won_lost"),
+    "lead": ("places.leads", "needs_me.new_leads", "recent.leads"),
+    "contact": ("places.contacts",),
+    "company": ("places.companies",),
+}
 
 #: The 404 of an org outside ``APP_HOME_ORGS``. A named code, so the chat
 #: tool does not read it as the bare 404 of the CRM kill switch.
@@ -142,8 +163,9 @@ class WonNumber(DealCount):
 
 
 class Numbers(BaseModel):
-    open: OpenNumber
-    closing_this_month: DealCount
+    #: Null when the deal slot is overlaid. Each null key is in ``hidden``.
+    open: OpenNumber | None
+    closing_this_month: DealCount | None
     #: Null in Mirror mode (rule 6).
     won_this_month: WonNumber | None
     my_overdue_followups: int
@@ -167,7 +189,9 @@ class PipelineTile(BaseModel):
     #: True when the tile counts by ``pipeline_id`` (2 or more pipelines), so
     #: its link names the pipeline. False: the tile is the whole board.
     scoped: bool
-    #: Deals whose stage type is not won and not lost.
+    #: Deals whose stage type is not won and not lost, as the deal list
+    #: ``state=open`` counts them. So it holds an ``on_hold`` deal, and
+    #: ``header.open_deals`` (the pipeline report) does not.
     open_count: int
     currency: str = DEFAULT_CURRENCY
     amount: float
@@ -177,11 +201,15 @@ class PipelineTile(BaseModel):
 
 
 class Places(BaseModel):
-    pipelines: list[PipelineTile]
+    #: Null when the deal slot is overlaid.
+    pipelines: list[PipelineTile] | None
     pipelines_total: int
-    leads: int
-    contacts: int
-    companies: int
+    #: The stage types that a tile's ``open_count`` leaves out.
+    open_count_excludes: list[str] = list(CLOSING_TYPES)
+    #: Each count is null when its slot is overlaid.
+    leads: int | None
+    contacts: int | None
+    companies: int | None
 
 
 class NeedsItem(BaseModel):
@@ -198,11 +226,12 @@ class NeedsItem(BaseModel):
 
 
 class NeedsMe(BaseModel):
-    #: Null in Mirror mode (rule 6).
+    #: Null in Mirror mode (rule 6), and when the deal slot is overlaid.
     overdue_deals: list[NeedsItem] | None
-    close_passed_deals: list[NeedsItem]
+    close_passed_deals: list[NeedsItem] | None
     due_today: list[NeedsItem]
-    new_leads: list[NeedsItem]
+    #: Null when the lead slot is overlaid.
+    new_leads: list[NeedsItem] | None
     #: True for a kind with more rows than :data:`NEEDS_ME_ROWS`.
     more: dict[str, bool]
 
@@ -225,15 +254,21 @@ class Recent(BaseModel):
 
 
 class Header(BaseModel):
-    open_deals: int
+    #: The count of ``numbers.open``, the pipeline report: deals in a stage
+    #: of the types of ``open_deals_types``. Null when the deal slot is overlaid.
+    open_deals: int | None
+    open_deals_types: list[str] = list(WEIGHTED_TYPES)
     pipelines: int
 
 
 class CrmHome(BaseModel):
     #: ``native`` or ``mirror``.
     mode: str
-    #: The keys that the page hides (rule 6). Empty in Native mode.
+    #: The keys that the page hides (rule 6, and each overlaid slot). Each
+    #: hidden value is null or left out, never a zero. Empty in Native mode.
     hidden: list[str]
+    #: Each core slot that a Zoho module plays, and the module.
+    overlays: dict[str, str] = {}
     #: The member's zone, which names ``today``.
     zone: str
     #: The CRM zone, which names the month.
@@ -384,13 +419,16 @@ async def _list_money(db: Any, user: UserContext, org: str, **filters: Any) -> D
     return _deal_count([(r.currency, r.count, r.amount) for r in rows])
 
 
-async def _tile(db: Any, org: str, row: Any | None, *, scoped: bool) -> PipelineTile:
-    """One pipeline tile from the lanes of the board."""
+async def _tile(db: Any, org: str, row: Any | None, *, scoped: bool,
+                takes_unset: bool = False) -> PipelineTile:
+    """One pipeline tile from the lanes of the board. *takes_unset* is the
+    answer of ``core.pipeline_takes_unset`` for this pipeline, which the
+    caller reads once for all tiles."""
     pipeline_id = str(row.id) if row is not None else None
     params: dict[str, Any] = {}
     scope = ""
     if scoped and pipeline_id:
-        scope = " AND " + pipeline_scope_sql(await pipeline_takes_unset(db, pipeline_id))
+        scope = " AND " + pipeline_scope_sql(takes_unset)
         params["pipeline_id"] = pipeline_id
     lanes = await _board_lanes(
         db, pipeline_id if scoped else None, _LANE_SQL + scope, params,
@@ -423,15 +461,28 @@ async def _tile(db: Any, org: str, row: Any | None, *, scoped: bool) -> Pipeline
     )
 
 
-async def _places(db: Any, org: str) -> Places:
+#: The slot of each count of Places.
+_COUNT_SLOT = {"leads": "lead", "contacts": "contact", "companies": "company"}
+
+
+async def _places(db: Any, org: str, overlays: dict[str, str]) -> Places:
     pipelines = (await db.execute(text(_PIPELINES_SQL), {"org": org})).fetchall()
-    if len(pipelines) < 2:
+    tiles: list[PipelineTile] | None = None
+    if "deal" in overlays:
+        tiles = None
+    elif len(pipelines) < 2:
         # One board with no pipeline filter, as the user asked for (§4.6.9a).
         tiles = [await _tile(db, org, pipelines[0] if pipelines else None, scoped=False)]
     else:
-        tiles = [await _tile(db, org, row, scoped=True) for row in pipelines[:PLACE_TILES]]
+        # `core.pipeline_takes_unset`, read once: with 2 or more pipelines, a
+        # deal with no pipeline is on the board of the default one only.
+        default = str(await default_pipeline_id(db) or "").lower()
+        tiles = [await _tile(db, org, row, scoped=True,
+                             takes_unset=str(row.id).lower() == default)
+                 for row in pipelines[:PLACE_TILES]]
     counts = {
-        key: int((await db.execute(text(sql), {"org": org})).scalar() or 0)
+        key: (None if _COUNT_SLOT[key] in overlays
+              else int((await db.execute(text(sql), {"org": org})).scalar() or 0))
         for key, sql in _COUNT_SQL.items()
     }
     return Places(pipelines=tiles, pipelines_total=len(pipelines), **counts)
@@ -443,22 +494,26 @@ def _capped(items: list[NeedsItem]) -> tuple[list[NeedsItem], bool]:
 
 async def _needs_me(
     db: Any, user: UserContext, org: str, *, today: date, tz: ZoneInfo, mirror: bool,
-    since: datetime, member: str,
+    since: datetime, member: str, overlays: dict[str, str] | None = None,
 ) -> NeedsMe:
     wanted = NEEDS_ME_ROWS + 1
     more: dict[str, bool] = {}
+    overlays = overlays or {}
     overdue: list[NeedsItem] | None = None
-    if not mirror:
+    passed: list[NeedsItem] | None = None
+    leads: list[NeedsItem] | None = None
+    if not mirror and "deal" not in overlays:
         overdue, more["overdue_deals"] = _capped([
             NeedsItem(kind="deal", record_id=r["id"], name=r["name"], stage=r["stage"],
                       at=_iso(r["status_changed_at"]), limit_days=r["limit_days"])
             for r in await my_overdue_deals(db, user, limit=wanted)
         ])
-    passed, more["close_passed_deals"] = _capped([
-        NeedsItem(kind="deal", record_id=r["id"], name=r["name"], stage=r["stage"],
-                  at=_iso(r["expected_close_date"]))
-        for r in await my_close_passed_deals(db, user, today=today, limit=wanted)
-    ])
+    if "deal" not in overlays:
+        passed, more["close_passed_deals"] = _capped([
+            NeedsItem(kind="deal", record_id=r["id"], name=r["name"], stage=r["stage"],
+                      at=_iso(r["expected_close_date"]))
+            for r in await my_close_passed_deals(db, user, today=today, limit=wanted)
+        ])
     due, more["due_today"] = _capped([
         NeedsItem(kind=r["record_kind"], record_id=r["record_id"], name=r["label"],
                   subject=r["subject"], at=_iso(r["due_at"]))
@@ -466,21 +521,25 @@ async def _needs_me(
                                                     limit=wanted)
         if r["fresh"]
     ])
-    rows = (await db.execute(text(_MY_NEW_LEADS_SQL), {
-        "org": org, "member": member, "since": since, "limit": wanted,
-    })).fetchall()
-    leads, more["new_leads"] = _capped([
-        NeedsItem(kind="lead", record_id=str(r.id), name=r.lead_name, at=_iso(r.created_at))
-        for r in rows
-    ])
+    if "lead" not in overlays:
+        rows = (await db.execute(text(_MY_NEW_LEADS_SQL), {
+            "org": org, "member": member, "since": since, "limit": wanted,
+        })).fetchall()
+        leads, more["new_leads"] = _capped([
+            NeedsItem(kind="lead", record_id=str(r.id), name=r.lead_name,
+                      at=_iso(r.created_at))
+            for r in rows
+        ])
     return NeedsMe(overdue_deals=overdue, close_passed_deals=passed, due_today=due,
                    new_leads=leads, more=more)
 
 
-async def _recent(db: Any, org: str, *, since: datetime, mirror: bool) -> Recent:
+async def _recent(db: Any, org: str, *, since: datetime, mirror: bool,
+                  overlays: dict[str, str] | None = None) -> Recent:
     wanted = RECENT_ROWS + 1
     items: list[RecentItem] = []
-    if not mirror:
+    overlays = overlays or {}
+    if not mirror and "deal" not in overlays:
         for r in (await db.execute(text(_RECENT_MOVES_SQL), {
             "org": org, "since": since, "limit": wanted,
         })).fetchall():
@@ -490,9 +549,10 @@ async def _recent(db: Any, org: str, *, since: datetime, mirror: bool) -> Recent
                 record_id=str(r.entity_id), name=r.name, from_=r.from_status,
                 to=r.to_status, at=r.changed_at.isoformat(),
             ))
-    for r in (await db.execute(text(_RECENT_LEADS_SQL), {
+    lead_rows = [] if "lead" in overlays else (await db.execute(text(_RECENT_LEADS_SQL), {
         "org": org, "since": since, "limit": wanted,
-    })).fetchall():
+    })).fetchall()
+    for r in lead_rows:
         items.append(RecentItem(kind="lead", record_id=str(r.id), name=r.lead_name,
                                 at=r.created_at.isoformat()))
     items.sort(key=lambda i: i.at, reverse=True)
@@ -530,13 +590,20 @@ async def crm_home(user: UserContext = Depends(get_current_user)) -> CrmHome:
         month_end = crm_today.replace(
             day=calendar.monthrange(crm_today.year, crm_today.month)[1])
 
-        report = await pipeline_totals(db)
-        open_number = OpenNumber(count=report.count, currency=report.currency,
-                                 amount=report.amount, weighted=report.weighted,
-                                 others=report.others)
-        closing = await _list_money(
-            db, user, org, state="open",
-            close_from=month_start.isoformat(), close_to=month_end.isoformat())
+        # One read of the approved roles: empty in Native mode (CRM-Q20-2).
+        overlays = {slot: module for slot, module in
+                    (await approved_overlays(db, org)).items() if slot in OVERLAY_HIDDEN}
+        deals_here = "deal" not in overlays
+        open_number: OpenNumber | None = None
+        closing: DealCount | None = None
+        if deals_here:
+            report = await pipeline_totals(db)
+            open_number = OpenNumber(count=report.count, currency=report.currency,
+                                     amount=report.amount, weighted=report.weighted,
+                                     others=report.others)
+            closing = await _list_money(
+                db, user, org, state="open",
+                close_from=month_start.isoformat(), close_to=month_end.isoformat())
         won: WonNumber | None = None
         if not mirror:
             got = await _list_money(
@@ -547,15 +614,19 @@ async def crm_home(user: UserContext = Depends(get_current_user)) -> CrmHome:
             won = WonNumber(**got.model_dump(), closed_without_date=no_date)
         overdue_followups = await activities.my_overdue_followup_count(
             db, user, today=today, tz=tz)
-        places = await _places(db, org)
+        places = await _places(db, org, overlays)
         needs = await _needs_me(db, user, org, today=today, tz=tz, mirror=mirror,
-                                since=since, member=member)
-        recent = await _recent(db, org, since=since, mirror=mirror)
+                                since=since, member=member, overlays=overlays)
+        recent = await _recent(db, org, since=since, mirror=mirror, overlays=overlays)
+    hidden = list(MIRROR_HIDDEN) if mirror else []
+    for slot in overlays:
+        hidden += [key for key in OVERLAY_HIDDEN[slot] if key not in hidden]
     return CrmHome(
         mode="mirror" if mirror else "native",
-        hidden=list(MIRROR_HIDDEN) if mirror else [],
+        hidden=hidden, overlays=overlays,
         zone=zone, crm_zone=month_zone, today=today, month_start=month_start,
-        header=Header(open_deals=open_number.count, pipelines=places.pipelines_total),
+        header=Header(open_deals=open_number.count if open_number else None,
+                      pipelines=places.pipelines_total),
         numbers=Numbers(open=open_number, closing_this_month=closing,
                         won_this_month=won, my_overdue_followups=overdue_followups),
         places=places, needs_me=needs, recent=recent,

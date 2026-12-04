@@ -1689,6 +1689,17 @@ async def extra_filters(
             continue
         if not name.startswith("close_") and ZONE_PARAM not in bound:
             bound[ZONE_PARAM] = await crm_zone(db, current_tenant())
+        if name.startswith("closed_"):
+            # AH-4: the Zoho sync writes no `closed_at`, so in Mirror mode a
+            # range on it would answer with no deal. Refused, as `created_*`.
+            if mirror is None:
+                mirror = await is_mirror_mode(db, current_tenant())
+            if mirror:
+                raise HTTPException(status_code=422, detail={
+                    "code": "closed_range_mirror",
+                    "message": "The close time of a synced deal is not kept. "
+                               "Filter by the close date instead.",
+                })
         if name.startswith("created_"):
             # ⚠️ In Mirror mode `created_at` is the import time:
             # `upsert_from_source` refuses to write it. A range on it would

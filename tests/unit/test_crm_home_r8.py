@@ -54,6 +54,8 @@ pytestmark = _DB_GATE
 
 TAG = uuid.uuid4().hex[:8]
 ME = f"home-me-{TAG}@ah4.test"
+#: A member in New York, a zone behind UTC.
+NYC = f"home-ny-{TAG}@ah4.test"
 COLL = f"home-coll-{TAG}@ah4.test"
 
 #: The one instant of the suite. ``home._now`` reads it.
@@ -68,7 +70,7 @@ _TABLES = (
     "crm_status_changes", "crm_deal_contacts", "crm_activities", "crm_deals",
     "crm_leads", "crm_contacts", "crm_companies", "crm_pipeline_stages",
     "crm_pipelines", "crm_settings", "crm_deal_statuses", "crm_lead_statuses",
-    "user_settings",
+    "user_settings", "crm_mapping_plans", "crm_source_profiles",
 )
 
 
@@ -298,10 +300,33 @@ def seeded(promoted):  # noqa: F811
         task(a, due=_task_day(TODAY - timedelta(days=1)), by=ME, contact_id=ids["a_contact"])
         task(a, due=_task_day(TODAY), by=ME, contact_id=ids["a_contact"])
         move(a, ids["a_won"], "Negotiation", "Closed Won", timedelta(minutes=30))
+
+        # ── NYC: a task of today sorts before a call of yesterday ─────────
+        c.execute(text(
+            "INSERT INTO user_settings (user_id, timezone, organization_id) VALUES "
+            "(:e, 'America/New_York', CAST(:o AS uuid))"), {"e": NYC, "o": b})
+        ny_today = NOW.astimezone(ZoneInfo("America/New_York")).date()
+        ids["c_ny"] = contact(b, "New York")
+        task(b, due=_task_day(ny_today), by=NYC, contact_id=ids["c_ny"])
+        c.execute(text(
+            "INSERT INTO crm_activities (organization_id, type, subject, due_at, "
+            "created_by, contact_id) VALUES (CAST(:o AS uuid), 'call', 'late call', "
+            ":due, :by, CAST(:c AS uuid))"),
+            {"o": b, "by": NYC, "c": ids["c_ny"],
+             "due": datetime.combine(ny_today, time.min,
+                                     tzinfo=ZoneInfo("America/New_York"))
+             - timedelta(hours=1)})
     yield ids
     with p.admin_engine.begin() as c:
         for org in (p.org_a, p.org_b):
             for table in _TABLES:
+                if table == "crm_source_profiles":
+                    c.execute(text("DELETE FROM crm_source_profiles WHERE organization_id "
+                                   "= CAST(:o AS uuid)"), {"o": org})
+                    c.execute(text("DELETE FROM integration_connections WHERE "
+                                   "organization_id = CAST(:o AS uuid) AND provider = "
+                                   "'zoho' AND owning_app = 'crm'"), {"o": org})
+                    continue
                 c.execute(text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
                           {"o": org})
 
@@ -408,7 +433,7 @@ class TestTheNumbers:
         assert await total("/crm/deals", state="won", closed_from=MONTH_START.isoformat(),
                            closed_to=TODAY.isoformat()) == n["won_this_month"]["count"]
         assert await total("/crm/leads") == places["leads"] == 3
-        assert await total("/crm/contacts") == places["contacts"] == 3
+        assert await total("/crm/contacts") == places["contacts"] == 4
         assert await total("/crm/organizations") == places["companies"] == 1
         assert places["pipelines_total"] == 2
         tiles = {t["id"]: t for t in places["pipelines"]}
@@ -552,8 +577,128 @@ class TestTheOwnerRole:
             free = await self._new_reads(user, p.org_b, seeded["sales"])
         assert seen == 2, "the owner session must see both orgs, or this proves nothing"
         assert free == held
-        assert held["counts"] == {"leads": 3, "contacts": 3, "companies": 1}
+        assert held["counts"] == {"leads": 3, "contacts": 4, "companies": 1}
         assert (held["won"]["count"], held["no_date"], held["followups"]) == (1, 1, 1)
         assert held["pipelines"] == 2
         # Sales with the deal of no pipeline: 8 deals in its lanes.
         assert sum(n for _, _, n, _ in held["lanes"]) == 8
+
+
+class TestTheExport:
+    async def test_the_export_rows_equal_the_list(self, promoted, seeded):  # noqa: F811
+        """P1 of the review: the export takes `state` and `closed_*`, so the
+        file of a Home link holds the rows of the list."""
+        p = promoted
+        me = _me(p.org_b)
+        for params in (
+            {"state": "open", "close_from": MONTH_START.isoformat(),
+             "close_to": MONTH_END.isoformat()},
+            {"state": "won", "closed_from": MONTH_START.isoformat(),
+             "closed_to": TODAY.isoformat()},
+            {"state": "open", "pipeline_id": seeded["sales"]},
+        ):
+            listed = await _call(p, me, "/crm/deals", {**params, "page_size": 100})
+            exported = await _call(p, me, "/crm/export/deals.csv", params)
+            assert exported.status_code == 200, exported.text
+            rows = [line for line in exported.text.splitlines() if line.strip()][1:]
+            assert len(rows) == listed.json()["total"], params
+            names = {r["name"] for r in listed.json()["rows"]}
+            assert all(any(name in row for name in names) for row in rows)
+
+
+class TestMirrorRefusals:
+    async def test_a_closed_range_in_mirror_mode_is_a_422(self, promoted, seeded):  # noqa: F811
+        p = promoted
+        _set(p, p.org_b, "mode", "mirror")
+        try:
+            resp = await _call(p, _me(p.org_b), "/crm/deals",
+                               {"closed_from": MONTH_START.isoformat()})
+        finally:
+            _set(p, p.org_b, "mode", "native")
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["code"] == "closed_range_mirror"
+
+
+def _overlay(p: Any, org: str) -> None:
+    """Org *org* mirrors the module Commercials, and an approved role says
+    that it plays Deals (CRM-Q20-3)."""
+    import json
+
+    module = {"api_name": "Commercials", "tab": "Commercials", "label": "Commercials",
+              "singular_label": "Commercial", "custom": False,
+              "generated_type": "default", "api_supported": True, "visible": True,
+              "mirrored": True, "generic": True,
+              "scope": "ZohoCRM.modules.commercials.READ", "display_field": "Name"}
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_settings SET mode = 'mirror' "
+                       "WHERE organization_id = CAST(:o AS uuid)"), {"o": org})
+        conn = c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app) "
+            "VALUES (CAST(:o AS uuid), 'zoho', 'crm') RETURNING id"), {"o": org}).scalar()
+        c.execute(text(
+            "INSERT INTO crm_source_profiles (organization_id, connection_id, version, "
+            "profile, profile_hash) VALUES (CAST(:o AS uuid), :c, 1, CAST(:p AS jsonb), :h)"),
+            {"o": org, "c": conn, "p": json.dumps({"modules": [module]}),
+             "h": uuid.uuid4().hex})
+        c.execute(text(
+            "INSERT INTO crm_mapping_plans (organization_id, version, state, rules, "
+            "created_by, approved_by, approved_at) VALUES (CAST(:o AS uuid), 1, "
+            "'approved', CAST(:r AS jsonb), 'r8', 'r8', now())"),
+            {"o": org, "r": json.dumps([{"kind": "role", "slot": "deal",
+                                         "module": "Commercials",
+                                         "profile_version": 1}])})
+
+
+def _no_overlay(p: Any, org: str) -> None:
+    with p.admin_engine.begin() as c:
+        for sql in ("DELETE FROM crm_mapping_plans WHERE organization_id = CAST(:o AS uuid)",
+                    "DELETE FROM crm_source_profiles WHERE organization_id = CAST(:o AS uuid)",
+                    "DELETE FROM integration_connections WHERE organization_id = "
+                    "CAST(:o AS uuid) AND provider = 'zoho' AND owning_app = 'crm'",
+                    "UPDATE crm_settings SET mode = 'native' "
+                    "WHERE organization_id = CAST(:o AS uuid)"):
+            c.execute(text(sql), {"o": org})
+
+
+class TestAnOverlaidDealSlot:
+    async def test_the_deal_parts_are_hidden_and_never_zero(self, promoted, seeded):  # noqa: F811
+        p = promoted
+        _overlay(p, p.org_b)
+        try:
+            body = await _home(p, p.org_b)
+            refused = await _call(p, _me(p.org_b), "/crm/aggregate",
+                                  {"entity": "deals", "group_by": "owner", "state": "open"})
+        finally:
+            _no_overlay(p, p.org_b)
+        assert body["overlays"] == {"deal": "Commercials"}
+        for key in ("header.open_deals", "numbers.open", "numbers.closing_this_month",
+                    "places.pipelines", "needs_me.close_passed_deals"):
+            assert key in body["hidden"], key
+        assert body["header"]["open_deals"] is None
+        assert body["numbers"]["open"] is None
+        assert body["numbers"]["closing_this_month"] is None
+        assert body["places"]["pipelines"] is None
+        assert body["needs_me"]["close_passed_deals"] is None
+        # The lead slot is not overlaid, so its count stays.
+        assert body["places"]["leads"] == 3
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["code"] == "overlay_filter"
+
+
+class TestAZoneBehindUtc:
+    async def test_the_overdue_count_equals_what_my_day_shows(self, promoted, seeded):  # noqa: F811
+        """P3 of the review: in New York a task of today sorts before a call
+        of yesterday, so My Day shows the record as due today. The count
+        follows My Day."""
+        from gateway.db import tenant_session
+        from gateway.routes.crm import activities
+
+        p = promoted
+        ny = ZoneInfo("America/New_York")
+        today = NOW.astimezone(ny).date()
+        user = _principal(NYC, p.org_b, "feature:crm")
+        async with _as(p, p.org_b), tenant_session() as db:
+            rows = await activities.my_due_activities(db, user, today=today, tz=ny, limit=50)
+            count = await activities.my_overdue_followup_count(db, user, today=today, tz=ny)
+        assert [r["record_id"] for r in rows] == [seeded["c_ny"]]
+        assert count == sum(1 for r in rows if not r["fresh"])

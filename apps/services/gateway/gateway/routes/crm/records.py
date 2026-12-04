@@ -284,7 +284,7 @@ async def list_query(
     )
     extra = (*extra, *related_where)
     extra_params.update(related_params)
-    # AH-4: an export's params carry no `state` and no `closed_*`.
+    # AH-4: `getattr` keeps a caller whose params predate `state` and `closed_*`.
     state_where, state_params = deal_state_filter(entity, getattr(params, "state", None))
     extra = (*extra, *state_where)
     extra_params.update(state_params)

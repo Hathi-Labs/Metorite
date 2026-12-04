@@ -1092,6 +1092,16 @@ AH-4 adds the deal list filters that these links need. A test proves that each l
 - The R8 fence runs as the app role and as a role that RLS does not hold. It proves that each list count equals its tile.
 - Limit: in mirror mode, `created_at` of a lead is the time of its first import. So in the first week after an import, "my new leads" shows imported leads.
 
+**AH-4 review repairs (2026-12-04).**
+
+- The CSV export takes `state`, `closed_from` and `closed_to`, so the file of a Home link holds the rows of the list.
+- In mirror mode, a `closed_*` range answers 422 `closed_range_mirror`, as a `created_*` range does. The sync writes no `closed_at`.
+- When a module plays the deal slot, the read refuses `state` and the `closed_*` range with 422 `overlay_filter` (`field_sql.OVERLAY_REFUSED`).
+- In mirror mode, an approved plan can make a Zoho module play a core slot (CRM-Q20-3). The core table of that slot then holds no record. So the read names the slot in `overlays`, and it sets each part that counts that slot to null. `hidden` names each of those parts, and AH-5 shows no zero for them. The chat answer of the kind `home` names the module and states no zero.
+- Two open counts differ, and the answer names the rule of each. `header.open_deals` is the count of the pipeline report: the stage types of `header.open_deals_types`, open and ongoing. A tile `open_count` is the deal list with `state=open`: each stage type except those of `places.open_count_excludes`, won and lost. So a tile counts an on-hold deal, and the header does not.
+- "My overdue follow-ups" counts the records that My Day shows as overdue. Each record counts by its first open follow-up, as My Day picks it. In a zone behind UTC, a task of today can sort before a call of yesterday. My Day then shows the record as due today, and the count leaves it out.
+- The tiles read the default deal pipeline once, not once for each tile.
+
 #### 4.6.10 Open questions, each with the default that an agent builds to
 
 1. **AH-Q1. Is Home the default for every member?** Default: yes, behind the flag, with "Open on" for each member (D253.6).
