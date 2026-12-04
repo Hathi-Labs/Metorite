@@ -1819,9 +1819,19 @@ async def test_a_good_push_takes_the_proxy_off_the_orphan_record(
         egress_docker.push_results = [1, 1]
         egress_docker.proxy_rm_fail = 2
         assert await egress_broker.revoke_egress(handle) is True
+        others = {"cafe0123", "start:abc"}
+        egress_broker._remote_orphans.update(others)
+        # A grant whose push fails keeps the record of the proxy.
+        egress_docker.push_results = [1, 1]
+        egress_docker.proxy_rm_fail = 2
+        with pytest.raises(sb.SandboxUnavailable):
+            await egress_broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
         assert sb.EGRESS_PROXY_NAME in egress_broker._remote_orphans
+        egress_docker.proxy_rm_fail = 0
         grant = await egress_broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
     assert sb.EGRESS_PROXY_NAME not in egress_broker._remote_orphans
+    assert others <= egress_broker._remote_orphans, "a good push drops only the proxy name"
+    egress_broker._remote_orphans.difference_update(others)
     await egress_broker.reap_once()
     assert egress_docker.proxy_argv is not None, "the reaper removed a live proxy"
     assert list(egress_docker.grants_in_proxy()) == [grant.key]
