@@ -32,6 +32,10 @@ named test went red.
 * M3. ``add_favourite`` skips ``_FAV_LOCK_SQL``:
   ``test_r8_the_cap_holds_under_two_concurrent_adds`` goes red, because both
   adds read 199.
+* M4. ``_FAV_SEARCH_SQL`` reads ``lower(f.member_email)``:
+  ``test_r8_the_favourite_join_reads_by_index_under_the_app_role`` goes red,
+  because ``lower()`` is not leakproof and ``member_email`` leaves the index
+  condition. The test checks the plain index shape and the bitmap shape.
 """
 
 from __future__ import annotations
@@ -462,35 +466,97 @@ def _nodes(plan: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _bitmap_children(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """The Bitmap Index Scan nodes under a Bitmap Heap Scan, through any
+    BitmapAnd or BitmapOr."""
+    out: list[dict[str, Any]] = []
+    todo = list(node.get("Plans", []))
+    while todo:
+        child = todo.pop()
+        if child.get("Node Type") == "Bitmap Index Scan":
+            out.append(child)
+        elif child.get("Node Type") in ("BitmapAnd", "BitmapOr"):
+            todo.extend(child.get("Plans", []))
+    return out
+
+
+def _reads(plan: Any, relation: str) -> list[tuple[str, str, str]]:
+    """Each read of *relation* in *plan*, as (node type, index name, index
+    condition). A Bitmap Heap Scan holds only a Recheck Cond, and its child
+    Bitmap Index Scan names no relation. So the read of a bitmap heap scan
+    is each child index scan, with its index and its condition."""
+    out: list[tuple[str, str, str]] = []
+    for node in _nodes(plan):
+        if node.get("Relation Name") != relation:
+            continue
+        kind = node.get("Node Type", "")
+        if kind == "Bitmap Heap Scan":
+            children = _bitmap_children(node)
+            out += [(kind, c.get("Index Name", ""), c.get("Index Cond", ""))
+                    for c in children] or [(kind, "", "")]
+        else:
+            out.append((kind, node.get("Index Name", ""), node.get("Index Cond", "")))
+    return out
+
+
+#: The planner settings of each plan shape. Each shape turns the sequential
+#: scan off. ``bitmap`` forces the bitmap heap scan, and ``index`` forces the
+#: plain index scan, so the test checks both shapes on each run.
+_SHAPES = {
+    "planner": (),
+    "bitmap": ("enable_indexscan", "enable_indexonlyscan"),
+    "index": ("enable_bitmapscan",),
+}
+
+
 def test_r8_the_favourite_join_reads_by_index_under_the_app_role(world) -> None:
     """Each comparison on the keys is leakproof, so the app role may read
-    both tables by index under FORCE RLS. With the sequential scan off, the
-    plan holds no Seq Scan. With the planner free, it never scans the 50,000
-    codes."""
-    with world.p.admin_engine.connect() as c:
+    both tables by index under FORCE RLS. The test runs ANALYZE first, so
+    the statistics do not change under it. With the sequential scan off,
+    each read of both tables is an index read, in the plain index shape and
+    in the bitmap shape. The favourites are read by
+    ``studio_code_favourites_pkey`` with ``member_email`` in the index
+    condition. With the planner free, it never scans the 50,000 codes."""
+    with world.p.admin_engine.begin() as c:
         bypass = c.execute(text(
             "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = :r"),
             {"r": world.p.app_url.username}).scalar_one()
+        c.execute(text("ANALYZE studio_codes"))
+        c.execute(text("ANALYZE studio_code_favourites"))
     assert bypass is False
     binds = {"lid": world.head.id, "p": "x-0424", "q": store.escape_like("x-0424"),
              "n": 20, "member": ANA_LOW}
     sql = "EXPLAIN (FORMAT JSON) " + store._FAV_SEARCH_SQL
 
-    async def plan(seqscan: bool) -> Any:
+    async def plan(off: tuple[str, ...]) -> Any:
         async with tenant_session(world.a) as db:
-            if not seqscan:
-                await db.execute(text("SET LOCAL enable_seqscan = off"))
+            for setting in off:
+                await db.execute(text(f"SET LOCAL {setting} = off"))
             value = (await db.execute(text(sql), binds)).scalar_one()
         return json.loads(value) if isinstance(value, str) else value
 
-    forced = _run(world, lambda: plan(False))
-    free = _run(world, lambda: plan(True))
-    nodes = _nodes(forced)
-    assert not [n for n in nodes if n.get("Node Type") == "Seq Scan"], forced
-    fav = [n for n in nodes if n.get("Relation Name") == "studio_code_favourites"]
-    assert fav and all("member_email" in n.get("Index Cond", "") for n in fav), forced
-    codes = [n for n in nodes if n.get("Relation Name") == "studio_codes"]
-    assert codes and all("Index Cond" in n for n in codes), forced
+    kinds: dict[str, set[str]] = {}
+    for shape, extra in _SHAPES.items():
+        forced = _run(world, lambda extra=extra: plan(("enable_seqscan", *extra)))
+        assert not [n for n in _nodes(forced) if n.get("Node Type") == "Seq Scan"], (
+            shape, forced)
+        fav = _reads(forced, "studio_code_favourites")
+        assert fav, (shape, forced)
+        for kind, index, cond in fav:
+            assert index == "studio_code_favourites_pkey", (shape, kind, forced)
+            assert "member_email" in cond, (shape, kind, forced)
+        codes = _reads(forced, "studio_codes")
+        assert codes, (shape, forced)
+        for kind, index, cond in codes:
+            assert index in ("studio_codes_pkey", "studio_codes_prefix_idx"), (
+                shape, kind, forced)
+            assert cond, (shape, kind, forced)
+        kinds[shape] = {kind for kind, _, _ in fav}
+    print(f"\nplan shapes of the favourite read: {kinds}")
+    # Each forced shape gave the shape it asked for.
+    assert kinds["bitmap"] == {"Bitmap Heap Scan"}, kinds
+    assert "Bitmap Heap Scan" not in kinds["index"], kinds
+    free = _run(world, lambda: plan(()))
     assert not [n for n in _nodes(free) if n.get("Node Type") == "Seq Scan"
                 and n.get("Relation Name") == "studio_codes"], free
 
