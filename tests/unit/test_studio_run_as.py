@@ -565,17 +565,21 @@ def test_each_consent_switch_answers_404_with_no_session(world: _World, monkeypa
 @pytest.mark.parametrize(("method", "consent"), [("POST", True), ("DELETE", False)])
 def test_the_named_member_consents_and_withdraws_in_one_session(
         world: _World, method: str, consent: bool) -> None:
-    """The member is not the owner, so no owner read runs. The checks of
-    B6c-1 run under the org lock, then the one store write, then one audit
-    row. A body value names no member and no org (R5)."""
+    """The member is not the owner, so no owner read runs. A consent runs the
+    checks of B6c-1 under the org lock, then the one store write, then one
+    audit row. A withdraw skips the three access checks (review P2). A body
+    value names no member and no org (R5)."""
     r = _consent(method, {"scope": "GROUP:Ops", "organization_id": OTHER_ORG,
                           "run_as": OWEN, "member": OWEN}, email="Mia@B6a.Test")
     assert r.status_code == 200, r.text
     assert r.json() == {"install": {"id": INSTALL, "app_id": PID, "version": 3,
                                     "scope_kind": "group", "scope_subject": "group:ops"},
                         "run_as": MIA, "consented": consent}
-    assert world.calls == [f"may:{MIA}:{ORG}", "find:group:group:ops", f"org:{MIA}",
-                           f"seen:{MIA}:{INSTALL}", f"consent:{MIA}:{consent}", "audit"]
+    if consent:
+        assert world.calls == [f"may:{MIA}:{ORG}", "find:group:group:ops", f"org:{MIA}",
+                               f"seen:{MIA}:{INSTALL}", f"consent:{MIA}:{consent}", "audit"]
+    else:
+        assert world.calls == ["find:group:group:ops", f"consent:{MIA}:{consent}", "audit"]
     assert world.sessions == 1
     (row,) = world.audits
     assert (row["app_id"], row["user_email"], row["kind"], row["app_version"]) == (
@@ -586,8 +590,9 @@ def test_the_named_member_consents_and_withdraws_in_one_session(
     assert not any(c.startswith("set:") for c in world.calls)
 
 
-@pytest.mark.parametrize("method", ["POST", "DELETE"])
-@pytest.mark.parametrize("miss", ["may", "found", "in_org", "seen", "named"])
+@pytest.mark.parametrize(("method", "miss"), [
+    ("POST", "may"), ("POST", "found"), ("POST", "in_org"), ("POST", "seen"),
+    ("POST", "named"), ("DELETE", "found"), ("DELETE", "named")])
 def test_each_consent_miss_is_the_same_422_with_no_write(world: _World, method: str,
                                                          miss: str) -> None:
     """Another person, a member not named, no member named, a member who does
@@ -599,6 +604,18 @@ def test_each_consent_miss_is_the_same_422_with_no_write(world: _World, method: 
     assert world.audits == []
     if miss != "named":
         assert not any(c.startswith("consent:") for c in world.calls)
+
+
+@pytest.mark.parametrize("lost", ["may", "in_org", "seen"])
+def test_a_member_who_lost_access_can_still_withdraw(world: _World, lost: str) -> None:
+    """Review P2. A withdraw only removes a right, so it asks no access
+    check. The store still writes only when ``run_as`` is the member."""
+    setattr(world, lost, False)
+    r = _consent("DELETE", {"scope": "org"})
+    assert r.status_code == 200, r.text
+    assert r.json()["consented"] is False
+    assert world.calls == ["find:org:org", f"consent:{MIA}:False", "audit"]
+    assert world.audits[0]["detail"]["consent"] is False
 
 
 def test_a_bad_consent_scope_is_422_and_opens_no_session(world: _World) -> None:

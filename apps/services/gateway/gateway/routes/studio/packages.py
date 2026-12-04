@@ -250,7 +250,8 @@ address, ``invoke.may_run_as``, then one session. In it,
 ``install_at_scope`` takes the org lock, then ``_member_in_org`` and
 ``install_seen_by`` check the member again, then
 ``host_store.set_run_as_consent`` writes the stamp only when ``run_as`` is
-that member. Each miss is the same 422 ``run_as_refused`` with one text
+that member. A withdraw skips ``may_run_as``, ``_member_in_org`` and
+``install_seen_by``, because it only removes a right. Each miss is the same 422 ``run_as_refused`` with one text
 (``NO_RUN_AS_CONSENT``): another person, a member not named, a member who
 does not see the install, no member named and no install at the scope. One
 ``app_audit`` row (op ``package.run_as_consent``) commits with the stamp. The
@@ -1959,12 +1960,14 @@ async def _run_as_consent(package_id: str, request: Request, user: UserContext, 
     ``STUDIO_ORGS`` (B6c-2, D248.3). *consent* True records the consent, and
     False withdraws it.
 
-    The caller is the session member, never a body value (R5). The member
+    The caller is the session member, never a body value (R5). A consent
     must pass ``invoke.may_run_as``, then, under the org lock of
-    ``install_at_scope``, ``_member_in_org`` and ``install_seen_by``. The
-    store then writes the stamp only when the install names that member in
-    ``run_as``. Each miss is the same 422, and writes nothing. The stamp and
-    its audit row commit together."""
+    ``install_at_scope``, ``_member_in_org`` and ``install_seen_by``. A
+    withdraw skips these three gates, because it only removes a right: a
+    member who lost access can still withdraw, so a later grant of access
+    does not start the runs again. The store then writes the stamp only when
+    the install names that member in ``run_as``. Each miss is the same 422,
+    and writes nothing. The stamp and its audit row commit together."""
     if not package_host_allowed(user.organization_id):
         raise _not_found()
     pid = _package_id(package_id)
@@ -1980,7 +1983,8 @@ async def _run_as_consent(package_id: str, request: Request, user: UserContext, 
     except host_store.InstallError:
         raise _run_as_consent_refused() from None
     # Each read of the access opens its own session, so it runs before ours.
-    if not await invoke.may_run_as(member, org):
+    # A withdraw skips the gates of access (B6c-2 review P2).
+    if consent and not await invoke.may_run_as(member, org):
         raise _run_as_consent_refused()
     async with _tenant_session() as db:
         try:
@@ -1988,9 +1992,11 @@ async def _run_as_consent(package_id: str, request: Request, user: UserContext, 
             # a PUT that changes the member commits before or after this call.
             found = await host_store.install_at_scope(
                 db, app_id=pid, scope_kind=kind, scope_subject=subject)
-            if found is None or not await _member_in_org(db, member, org):
+            if found is None:
                 raise _run_as_consent_refused()
-            if await host_resolve.install_seen_by(
+            if consent and not await _member_in_org(db, member, org):
+                raise _run_as_consent_refused()
+            if consent and await host_resolve.install_seen_by(
                     db, viewer=member, install_id=found.id) is None:
                 raise _run_as_consent_refused()
             # The store compares the member with run_as under the lock.
@@ -2036,8 +2042,10 @@ async def withdraw_run_as_consent(
     withdraws the consent (``ai_studio_rows/B6c-2.md``, D248.3). A run with
     no viewer then fails closed with ``run_as_unconsented``.
 
-    The body and the checks are those of :func:`consent_run_as`. 200 with the
-    install, the member and ``consented: false``."""
+    The body is that of :func:`consent_run_as`. A withdraw only removes a
+    right, so it skips the access checks: a member who lost access can still
+    withdraw. The install must still name the session member in ``run_as``.
+    200 with the install, the member and ``consented: false``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return await _run_as_consent(package_id, request, user, consent=False)

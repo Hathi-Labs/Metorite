@@ -98,6 +98,12 @@ z. Another admin, a member not named, the named member who does not see the
 aa. A withdraw clears the stamp and writes its row. ``run_as`` stays.
 ab. A consent that waits for the lock of a PUT that names Ned gets 422.
 ac. Migration 610 (at build): the CHECK refuses a stamp with no member.
+ad. Review P2: Mia consents, then leaves ``ops``, loses ``feature:studio``
+    or is suspended. Her withdraw still clears the stamp and writes its row.
+    Her access comes back, and the run stays ``run_as_unconsented``.
+ae. A withdraw by Owen, by Ned, or on an install that names nobody gets the
+    same 422, and the stamp stays.
+af. A withdraw that waits for the lock of a PUT that names Ned gets 422.
 
 **J2b-1 (path A).** An org install needs an approved live version, so
 ``_install`` asks and approves it first, with Amy as the approver
@@ -161,6 +167,10 @@ scratch slot of ``r8run``.
 * C3. ``invoke.run_as_read`` and ``_run_as_session``: drop the refusal
   ``run_as_unconsented``. Cases v, x and aa go red, and 2 tests of the twin
   (5 failed of 246).
+* C4 (review P2, 2026-12-04). ``packages._run_as_consent``: put
+  ``may_run_as``, ``_member_in_org`` and ``install_seen_by`` back on the
+  withdraw. The 3 tests of case ad go red, and 4 tests of the twin (7
+  failed of 253).
 """
 
 from __future__ import annotations
@@ -1450,7 +1460,9 @@ def test_r8_z_only_the_named_member_consents(world, who: str) -> None:
                u=world.users[MIA])
     email, grants = {"owen": (OWEN, PUBLISHER), "ned": (NED, STUDIO),
                      "mia-unseen": (MIA, STUDIO), "nobody-named": (MIA, STUDIO)}[who]
-    for withdraw in (False, True):
+    # Review P2: a withdraw of the named member skips the sight check, so
+    # Mia's withdraw is case ad. The consent stays refused.
+    for withdraw in (False,) if who == "mia-unseen" else (False, True):
         got = _run(world, lambda w=withdraw: _consent(world, scope, email, grants=grants,
                                                       withdraw=w))
         assert got == _CONSENT_REFUSED, (who, withdraw, got)
@@ -1535,3 +1547,129 @@ def test_r8_ac_the_check_refuses_a_stamp_with_no_member(world) -> None:
     code = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("--"))
     assert "ADD COLUMN IF NOT EXISTS run_as_consented_at TIMESTAMPTZ NULL;" in code
     assert "DEFAULT" not in code.upper() and "UPDATE PACKAGE_INSTALL" not in code.upper()
+
+
+# ── ad to ag. B6c-2 review P2: a withdraw skips the access gates ───────────
+
+
+def _deny_studio(world: Any, email: str, effect: str) -> None:
+    _admin(world, "UPDATE user_permission_override SET effect = :e "
+           "WHERE permission = 'feature:studio' AND user_id = CAST(:u AS uuid)",
+           e=effect, u=world.users[email])
+
+
+def _ops_member(world: Any, email: str, keep: bool) -> None:
+    if keep:
+        _admin(world, "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+               "SELECT id, CAST(:u AS uuid), organization_id FROM org_group WHERE slug = :s",
+               u=world.users[email], s=OPS.removeprefix("group:"))
+    else:
+        _admin(world, "DELETE FROM org_group_member WHERE user_id = CAST(:u AS uuid)",
+               u=world.users[email])
+
+
+def _suspend(world: Any, email: str, status: str) -> None:
+    _admin(world, "UPDATE app_user SET status = :s WHERE id = CAST(:u AS uuid)",
+           s=status, u=world.users[email])
+
+
+#: How Mia loses access, and how she gets it back.
+_LOSS: dict[str, tuple[Callable[[Any], None], Callable[[Any], None]]] = {
+    "left-group": (lambda w: _ops_member(w, MIA, False), lambda w: _ops_member(w, MIA, True)),
+    "feature-denied": (lambda w: _deny_studio(w, MIA, "deny"),
+                       lambda w: _deny_studio(w, MIA, "allow")),
+    "suspended": (lambda w: _suspend(w, MIA, "suspended"),
+                  lambda w: _suspend(w, MIA, "active")),
+}
+
+
+@pytest.mark.parametrize("loss", sorted(_LOSS))
+def test_r8_ad_a_member_who_lost_access_still_withdraws(world, loss: str) -> None:
+    """Review P2 (1) and (2). Mia consents, then loses access. Her withdraw
+    still clears the stamp and writes its row, and ``run_as`` stays. When
+    her access comes back, the run stays ``run_as_unconsented`` (mutation
+    C4 puts the gates back on the withdraw). The handler runs with no router
+    gate here: over HTTP, ``require_feature_router("studio")`` still answers
+    403 to a member with no ``feature:studio``."""
+    lose, regain = _LOSS[loss]
+    status, got = _run(world, lambda: _set(world, OPS, MIA))
+    assert status == 200, got
+    assert _stamp(world, world.ops) is not None
+    before = _run_as_of(world, world.ops)
+    lose(world)
+    gone = _run(world, lambda: _consent(world, OPS, MIA, withdraw=True))
+    assert gone[0] == 200, gone
+    assert gone[1]["consented"] is False and gone[1]["run_as"] == MIA_LOW
+    assert _stamp(world, world.ops) is None
+    assert _run_as_of(world, world.ops) == before
+    assert [r["consent"] for r in _consent_rows(world, MIA)] == [True, False]
+    regain(world)
+    got = _run(world, lambda: _read(world.a, world.ops, "find", {}))
+    assert (got["ok"], got["code"]) == (False, invoke.RUN_AS_UNCONSENTED), got
+
+
+@pytest.mark.parametrize("who", ["owen", "ned", "nobody-named"])
+def test_r8_ae_a_withdraw_by_another_caller_is_the_same_422(world, who: str) -> None:
+    """Review P2 (3). Mia consents to the org install. A withdraw by Owen,
+    who named her, or by Ned, or by Mia on an install that names nobody,
+    gets the same 422. The stamp stays, and no row is written."""
+    status, got = _run(world, lambda: _set(world, "org", MIA))
+    assert status == 200, got
+    if who == "nobody-named":
+        install, scope, email, grants = world.ops, OPS, MIA, STUDIO
+    else:
+        install, scope = world.org_install, "org"
+        email, grants = {"owen": (OWEN, PUBLISHER), "ned": (NED, STUDIO)}[who]
+    before = _stamp(world, install)
+    rows = len(_consent_rows(world, email))
+    got = _run(world, lambda: _consent(world, scope, email, grants=grants, withdraw=True))
+    assert got == _CONSENT_REFUSED, got
+    assert _stamp(world, install) == before
+    assert _stamp(world, world.org_install) is not None
+    assert len(_consent_rows(world, email)) == rows
+
+
+def test_r8_af_a_withdraw_after_a_change_of_member_is_refused(world, monkeypatch) -> None:
+    """Review P2 (4). Mia consents to the org install. A PUT that names Ned
+    holds the org lock with its change not committed. Mia's withdraw waits
+    for that lock, then finds Ned in ``run_as``: the same 422, no error and
+    no row. The change already set the stamp NULL."""
+    status, got = _run(world, lambda: _set(world, "org", MIA))
+    assert status == 200, got
+    key = f"package_install:{world.a}"
+    real_audit = packages.record_app_audit_in
+    hold = asyncio.Event()
+    holding = asyncio.Event()
+
+    async def held_audit(db: Any, **kw: Any) -> Any:
+        if kw.get("detail", {}).get("op") == "package.run_as":
+            holding.set()
+            await hold.wait()
+        return await real_audit(db, **kw)
+
+    monkeypatch.setattr(packages, "record_app_audit_in", held_audit)
+
+    def waiting() -> int:
+        with world.p.admin_engine.connect() as c:
+            return int(c.execute(text(_WAITING_SQL), {"key": key}).scalar_one())
+
+    async def go() -> tuple[Any, Any, int]:
+        put = asyncio.create_task(_set(world, "org", NED, consent=False))
+        await asyncio.wait_for(holding.wait(), 30)
+        late = asyncio.create_task(_consent(world, "org", MIA, withdraw=True))
+        waiters = 0
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            waiters = waiting()
+            if waiters or late.done():
+                break
+        hold.set()
+        return (await asyncio.wait_for(put, 30), await asyncio.wait_for(late, 30), waiters)
+
+    put, late, waiters = _run(world, go)
+    assert put[0] == 200, put
+    assert waiters == 1
+    assert late == _CONSENT_REFUSED
+    assert _run_as_of(world, world.org_install)[0] == NED
+    assert _stamp(world, world.org_install) is None
+    assert [r["consent"] for r in _consent_rows(world, MIA)] == [True]
