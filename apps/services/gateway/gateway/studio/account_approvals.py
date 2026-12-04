@@ -14,7 +14,7 @@ Postgres.
 ``test_studio_account_approval.py::test_one_module_runs_sql_on_the_table``.
 
 **What a row pins.** One row for each org, app, version and provider: the id
-of the org row of ``integration_connections`` that an admin approved, and the
+of the org row of the connections store that an admin approved, and the
 ``consent_id`` of that row at the approval. ``resolve.need_reason`` meets an
 ``org`` need only when a connected org row of now has both values. Each
 connect of a row writes a new ``consent_id`` (``connections/store.py``), so a
