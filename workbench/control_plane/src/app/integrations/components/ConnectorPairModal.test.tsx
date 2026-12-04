@@ -62,6 +62,30 @@ describe("the code step", () => {
   });
 });
 
+describe("the Download button (LNK-5)", () => {
+  const code = (extra: Record<string, unknown>) =>
+    renderToStaticMarkup(
+      createElement(CodeStep, { code: "", error: null, busy: false, onCode: noop, onLookup: noop, onCancel: noop, ...extra }),
+    );
+  it("shows no Download button while the signal is off", () => {
+    expect(code({})).not.toContain("Download");
+    expect(code({ downloadHref: null })).not.toContain("Download");
+  });
+  it("shows a link to the address when the signal gives one", () => {
+    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer" });
+    expect(html).toContain("Download the program");
+    expect(html).toContain('href="https://link.example.test/connectors/download/installer"');
+  });
+  it("takes the signal from the page, so the box never appears after the dialog opens", () => {
+    const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");
+    expect(src).not.toMatch(/getLinkDownloadFlag/);
+    expect(src).toMatch(/download\?: boolean/);
+    const page = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+    expect(page).toMatch(/useCachedResource\([^)]*getLinkDownloadFlag/);
+    expect(page).toMatch(/<ConnectorPairModal[\s\S]*?download=\{/);
+  });
+});
+
 describe("the approval step", () => {
   it("shows what the program sent", () => {
     const html = approve();

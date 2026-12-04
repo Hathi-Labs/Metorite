@@ -56,6 +56,7 @@ import {
   reconnectLine,
   recallStarted,
   refreshConnections,
+  calendarResultCard,
   returnNotice,
   rowState,
   showsPrompt,
@@ -68,6 +69,7 @@ import {
   type Provider,
   type ReturnNotice,
 } from "../lib/calendarConnections";
+import { ConnectResultCardView } from "../../integrations/components/ApiConnect";
 import {
   ADMIN_NOTE,
   ALSO_SYNC_STEPS,
@@ -306,6 +308,7 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
   const list = p.list;
   const offer = connectable(list);
   const err = p.notice?.kind === "error" ? errorCopy(p.notice.code, p.notice.provider) : null;
+  const card = calendarResultCard(p.notice);
   return (
     <section aria-label="Connected calendars">
       <p className={SECTION_CLS}>Connected calendars</p>
@@ -314,6 +317,11 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
           {PROVIDER_NAME[p.notice.provider]} is connected. Your events appear in about a minute.
         </Banner>
       )}
+      {card ? (
+        // IN-9d: the result card under the banner. Not a modal. Dark by flag.
+        // A calendar row has a built-in app, so the card has no next step.
+        <ConnectResultCardView card={card} onNext={() => undefined} onDismiss={p.onDismissNotice} className="mb-2" />
+      ) : null}
       {err && (
         <Banner tone="error" onDismiss={p.onDismissNotice}>
           {err.text}

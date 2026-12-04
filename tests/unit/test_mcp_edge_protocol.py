@@ -2321,9 +2321,11 @@ class TestGetTask:
         # WS-39 SP-5a: `cycle` is always there, and null while the flag is off.
         # SP-8a: `epic_contract`, null for a task that is not an epic.
         # SW-119: `work_stage`, empty while the gateway keeps the read dark.
+        # MCP task 1095: `linked_email`, null for a task not made from an email.
         assert set(body) == {"task", "subtasks", "links", "refs", "agent_runs", "cycle",
-                             "epic_contract", "work_stage"}
+                             "epic_contract", "work_stage", "linked_email"}
         assert body["cycle"] is None
+        assert body["linked_email"] is None
         assert body["epic_contract"] is None
         assert body["work_stage"] == {
             **dict.fromkeys(tools.WORK_STAGE_KEYS), "stages": [], "waiting_on_person": False}
