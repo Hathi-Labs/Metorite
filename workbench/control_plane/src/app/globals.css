@@ -3988,8 +3988,11 @@ html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day]:not([data-
 /* The grid: 12 px hour labels in the quiet ink, and soft sage hour lines.
    Each hour row keeps the height that JS gives it. */
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-hours] > div {
-  font-size: 0.75rem;
   color: var(--rf-ink-3);
+}
+/* The label only: the row keeps its inline HOUR_PX height. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-hours] > div > span {
+  font-size: 0.75rem;
 }
 html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-col] {
   border-left-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
