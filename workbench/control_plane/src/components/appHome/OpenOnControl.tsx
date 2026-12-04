@@ -45,6 +45,7 @@ export function OpenOnControl({
         prefix="Open on:"
         value={value}
         defaultValue="home"
+        widthClass="w-56"
         options={OPTIONS}
         disabled={disabled}
         onChange={(v) => onChange(v === "last" ? "last" : "home")}

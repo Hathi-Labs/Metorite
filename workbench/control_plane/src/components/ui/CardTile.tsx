@@ -44,7 +44,7 @@ export function CardTile({ href, title, line, icon, detail }: CardTileProps) {
         <span className="min-w-0 truncate text-sm font-medium text-foreground">{title}</span>
       </span>
       {line ? <span className="min-w-0 break-words text-xs text-muted-foreground">{line}</span> : null}
-      {detail ? <span className="block min-w-0">{detail}</span> : null}
+      {detail ? <div className="min-w-0">{detail}</div> : null}
     </Link>
   );
 }

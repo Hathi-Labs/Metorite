@@ -145,7 +145,9 @@ export interface HomeHeaderProps {
 
 export function HomeHeader({ title, sentence, loading = false, error = null, job, aside }: HomeHeaderProps) {
   let subtitle: ReactNode = sentence;
-  if (sentence === undefined && loading) subtitle = <Skeleton className="mt-1 h-3 w-48" />;
+  // Words, not a skeleton bar: `PageHeader` draws the subtitle in a `<p>`,
+  // and a bar is a `<div>`, which a `<p>` may not hold.
+  if (sentence === undefined && loading) subtitle = "Loading the summary…";
   else if (sentence === undefined && error) subtitle = regionError("the summary");
   return (
     <div data-home-region="header">

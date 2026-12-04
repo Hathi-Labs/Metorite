@@ -56,7 +56,7 @@ const SPACES: HomePlace[] = SPACE_NAMES.map((name, i) => {
     key: `space-${i}`,
     title: name,
     icon: "Layers",
-    line: `${[8, 5, 3, 6, 2, 4, 7, 1, 3, 2, 1, 4, 2, 3][i]} projects · ${[2, 0, 1, 4, 0, 0, 3, 0, 1, 0, 0, 2, 0, 1][i]} overdue`,
+    line: `${[8, 5, 3, 6, 2, 4, 7, 2, 3, 2, 3, 4, 2, 3][i]} projects · ${[2, 0, 1, 4, 0, 0, 3, 0, 1, 0, 0, 2, 0, 1][i]} overdue`,
     href: "/projects",
     detail: <ProgressBar percent={done} label={`${name}: share done`} size="sm" />,
   };
