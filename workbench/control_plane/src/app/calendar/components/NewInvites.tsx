@@ -8,12 +8,15 @@ import { useMemo, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import { useToast } from "@/components/ui/Toast";
 import { calendarEventsOn } from "@/lib/shell/calendarEventsFlag";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { whenWords } from "../lib/externalEntries";
 import {
   CHOICE_FAILED_WORDS,
+  CHOSEN_WORDS,
+  UNDO_FAILED_WORDS,
   chooseInvite,
   fetchNewInvites,
   newInvitesWords,
@@ -35,7 +38,7 @@ export function NewInviteList({
   /** The id that is being saved. */
   busy?: string | null;
   error?: string | null;
-  onChoose: (id: string, choice: InviteChoice) => void;
+  onChoose: (id: string, choice: Exclude<InviteChoice, "waiting">) => void;
 }) {
   return (
     <div className="flex min-h-0 flex-col gap-2 overflow-y-auto p-3 text-sm">
@@ -98,13 +101,30 @@ export function NewInvites({
     [on, res.data, chosen],
   );
   const label = newInvitesWords(invites.length);
-  async function choose(id: string, choice: InviteChoice) {
+  const toast = useToast();
+
+  async function undo(id: string) {
+    const ids = await chooseInvite(id, "waiting");
+    if (ids) setChosen((hidden) => hidden.filter((x) => !ids.includes(x)));
+    else toast.show({ key: `invite-${id}`, variant: "error", title: UNDO_FAILED_WORDS });
+    res.refresh();
+    onChanged();
+  }
+
+  async function choose(id: string, choice: Exclude<InviteChoice, "waiting">) {
     setBusy(id);
     setError(null);
-    const ok = await chooseInvite(id, choice);
+    const ids = await chooseInvite(id, choice);
     setBusy(null);
-    if (ok) setChosen((ids) => [...ids, id]);
-    else setError(CHOICE_FAILED_WORDS);
+    if (ids) {
+      setChosen((hidden) => [...hidden, ...ids]);
+      toast.show({
+        key: `invite-${id}`,
+        title: CHOSEN_WORDS[choice],
+        action: { label: "Undo", onClick: () => void undo(id) },
+        timeout: 10000,
+      });
+    } else setError(CHOICE_FAILED_WORDS);
     // Also after a failure: a read shows what the server holds.
     res.refresh();
     onChanged();

@@ -48,13 +48,14 @@ describe("mailed invites (CE-16d)", () => {
 
   it("posts one choice, and a failure is false", async () => {
     const calls: Array<[string, string]> = [];
-    const ok = await chooseInvite("a/b", "added", async (url, init) => {
+    const ids = await chooseInvite("a/b", "added", async (url, init) => {
       calls.push([String(url), String(init?.body)]);
-      return new Response("{}", { status: 200 });
+      return new Response('{"ids":["a/b","c"]}', { status: 200 });
     });
-    expect(ok).toBe(true);
+    // Each date of the series leaves the list, not only the clicked one.
+    expect(ids).toEqual(["a/b", "c"]);
     expect(calls).toEqual([["/api/tasks/calendar/invites/a%2Fb/choice", '{"choice":"added"}']]);
-    expect(await chooseInvite("a", "dismissed", async () => new Response("", { status: 404 }))).toBe(false);
-    expect(await chooseInvite("a", "dismissed", async () => Promise.reject(new Error("net")))).toBe(false);
+    expect(await chooseInvite("a", "dismissed", async () => new Response("", { status: 404 }))).toBeNull();
+    expect(await chooseInvite("a", "dismissed", async () => Promise.reject(new Error("net")))).toBeNull();
   });
 });

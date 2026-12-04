@@ -49,20 +49,31 @@ export async function fetchNewInvites(fetchImpl: typeof fetch = fetch): Promise<
   return res.json();
 }
 
-export type InviteChoice = "added" | "dismissed";
+export type InviteChoice = "added" | "dismissed" | "waiting";
 
 export const CHOICE_FAILED_WORDS = "Could not save your choice. Try again.";
+export const UNDO_FAILED_WORDS = "Could not undo your choice. Try again.";
 
-/** True when the server stored the choice. */
-export async function chooseInvite(id: string, choice: InviteChoice, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+/** The words of the toast that carries Undo. */
+export const CHOSEN_WORDS = { added: "Added to your calendar", dismissed: "Invite dismissed" } as const;
+
+/** The ids that the server changed (each date of one series), or null on failure. */
+export async function chooseInvite(
+  id: string,
+  choice: InviteChoice,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string[] | null> {
   try {
     const res = await fetchImpl(`/api/tasks/calendar/invites/${encodeURIComponent(id)}/choice`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ choice }),
     });
-    return res.ok;
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => null)) as { ids?: unknown } | null;
+    const ids = Array.isArray(body?.ids) ? body.ids.filter((x): x is string => typeof x === "string") : [];
+    return ids.length ? ids : [id];
   } catch {
-    return false;
+    return null;
   }
 }

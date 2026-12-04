@@ -426,7 +426,7 @@ async def test_r8_add_and_dismiss_are_mine_only_and_stay_after_a_change(mail) ->
 
     async def choose(me: str, entry: Any, choice: str, org: str | None = None) -> bool:
         async with tenant_engine_scope(_dsn(mail.p)), tenant_session(org or mail.org) as db:
-            return await choose_new_invite(db, me, entry, choice)
+            return bool(await choose_new_invite(db, me, entry, choice))
 
     async def listed() -> list[Any]:
         async with tenant_engine_scope(_dsn(mail.p)), tenant_session(mail.org) as db:
@@ -468,6 +468,13 @@ async def test_r8_add_and_dismiss_are_mine_only_and_stay_after_a_change(mail) ->
     assert await listed() == []
     assert len(await grid()) == 2
     assert sorted(r.invite_list for r in _stored(mail)) == ["new"] * 4
+    # Undo takes a choice back, for each date, and only for its member.
+    assert await choose("bob@x.test", add, "waiting") is False
+    assert await choose(ANA, add, "waiting", str(uuid4())) is False
+    assert await choose(ANA, add, "waiting") is True
+    assert await choose(ANA, add, "waiting") is False
+    assert len(await grid()) == 0
+    assert len(await listed()) == 2
     # Migration 613 applies twice.
     path = next(p for p in _INFRA.glob("*.sql")
                 if "calendar_entries_member_choice" in p.read_text(encoding="utf-8"))

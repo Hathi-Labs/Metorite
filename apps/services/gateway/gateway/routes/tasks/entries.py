@@ -692,11 +692,26 @@ _CHOOSE_INVITE_SQL = (
 )
 
 
-async def choose_new_invite(db: Any, me: str, entry_id: Any, choice: str) -> bool:
-    """True when *choice* is stored on my waiting invite *entry_id*."""
-    return (await db.execute(text(_CHOOSE_INVITE_SQL), {
-        "id": str(entry_id), "me": me, "choice": choice,
-    })).fetchone() is not None
+#: The Undo of a choice: the same rows wait again.
+_UNCHOOSE_INVITE_SQL = (
+    "UPDATE calendar_entries SET member_choice = NULL, updated_at = now() "
+    "WHERE owner_email = :me AND kind = 'invite' "
+    "AND invite_list = 'new' AND member_choice IS NOT NULL "
+    "AND (id = CAST(:id AS uuid) OR (ical_uid, invite_sender) IN ("
+    "SELECT ical_uid, invite_sender FROM calendar_entries "
+    "WHERE id = CAST(:id AS uuid) AND owner_email = :me AND kind = 'invite' "
+    "AND invite_list = 'new' AND member_choice IS NOT NULL)) RETURNING id"
+)
+
+
+async def choose_new_invite(db: Any, me: str, entry_id: Any, choice: str) -> list[str]:
+    """Store *choice* on my invite *entry_id*, and return the ids that changed.
+    ``waiting`` takes a choice back. An empty list: no row of mine was there."""
+    sql = _UNCHOOSE_INVITE_SQL if choice == "waiting" else _CHOOSE_INVITE_SQL
+    params = {"id": str(entry_id), "me": me}
+    if choice != "waiting":
+        params["choice"] = choice
+    return [str(r.id) for r in (await db.execute(text(sql), params)).fetchall()]
 
 
 def _utc_day(when: datetime, slack: int) -> date:
@@ -793,7 +808,7 @@ async def list_new_invites(
 class InviteChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    choice: Literal["added", "dismissed"]
+    choice: Literal["added", "dismissed", "waiting"]
 
 
 @router.post("/calendar/invites/{entry_id}/choice", dependencies=_ON)
@@ -801,17 +816,18 @@ async def choose_invite(
     entry_id: UUID, payload: InviteChoice,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Add to calendar, or Dismiss (CE-16f). Neither sends anything to the
-    sender. A flag-off org, a dispatched run and a row that is not my waiting
-    invite all answer 404."""
+    """Add to calendar, Dismiss, or ``waiting`` for their Undo (CE-16f). None
+    sends anything to the sender. A flag-off org, a dispatched run and a row
+    that is not mine in the right state all answer 404."""
     me = _member(user)
     if getattr(user, "run_agent", None) or not invites_allowed(
             str(user.organization_id or "") or None):
         raise HTTPException(status_code=404, detail="Not Found")
     async with _tenant_session() as db:
-        if not await choose_new_invite(db, me, entry_id, payload.choice):
+        ids = await choose_new_invite(db, me, entry_id, payload.choice)
+        if not ids:
             raise HTTPException(status_code=404, detail="Invite not found")
-    return {"ok": True, "choice": payload.choice}
+    return {"ok": True, "choice": payload.choice, "ids": ids}
 
 
 @router.post("/calendar/entries", status_code=201, dependencies=_ON)
