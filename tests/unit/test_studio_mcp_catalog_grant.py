@@ -393,3 +393,18 @@ async def test_the_run_member_check(monkeypatch, who, active, expected) -> None:
     monkeypatch.setattr(acb_auth, "resolve_access", _resolve)
     found = await in_app_path.member_permission_check()
     assert (found is access.has) if expected else (found is None)
+
+
+@pytest.mark.parametrize("holder,move,kept", [
+    (True, ("paused", "published"), ["mcp:github.gone_op"]),
+    (False, ("paused", "published"), ["mcp:github.get_issue", "mcp:github.gone_op"]),
+    (True, ("draft", "published"), ["mcp:github.get_issue", "mcp:github.gone_op"]),
+])
+def test_a_holder_resume_skips_only_the_refused_connection(holder, move, kept) -> None:
+    """The resume of a stop does not ask for the holder's server grant. An id
+    that the catalog does not know stays in the check."""
+    from gateway.routes.studio import skills
+
+    known = {"mcp:github.get_issue": skills.CONNECTION_REFUSED}
+    ids = ["mcp:github.get_issue", "mcp:github.gone_op"]
+    assert skills._resume_ids(ids, known, holder=holder, move=move) == kept

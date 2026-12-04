@@ -294,6 +294,20 @@ def _catalog_problem(ids: Sequence[str], known: Mapping[str, str]) -> str | None
     return None
 
 
+def _resume_ids(ids: Sequence[str], known: Mapping[str, str], *,
+                holder: bool, move: tuple[str, str]) -> list[str]:
+    """The ids that the catalog check of a move to ``published`` reads.
+
+    A holder who resumes the skill of another member (STU-J3c-2) undoes a
+    stop. The owner passed the connection check when the owner saved the
+    version. So an action of a server that the HOLDER may not use does not
+    block the resume (STU-I11a-f1). A run checks the grant again. Each other
+    move, and each other id, keeps the check."""
+    if not (holder and move == ("paused", "published")):
+        return list(ids)
+    return [a for a in ids if known.get(a) != CONNECTION_REFUSED]
+
+
 async def _catalog_ids(user: UserContext) -> Mapping[str, str]:
     """The catalog of the member *user* for the bound org, as ``{id: class}``.
     It opens its own session. The MCP rows hold only the servers that the
@@ -642,7 +656,9 @@ async def set_skill_state(
                 # The store refuses a hidden character since F1b. A body or a
                 # column that an older store kept stops here, so it never
                 # goes live.
-                problem = (_count_problem(ids) or _catalog_problem(ids, known)
+                checked = _resume_ids(ids, known, move=move,
+                                      holder=owner != user.email.strip().lower())
+                problem = (_count_problem(ids) or _catalog_problem(checked, known)
                            or body_hidden_problem(newest.body)
                            or hidden_problem(skill.name, "name")
                            or hidden_problem(skill.description, "description"))
@@ -996,7 +1012,7 @@ _LOAD_CODES = frozenset({"unresolved_variable", "too_long"})
 
 
 def _the_proposal(base: dict[str, Any], req: _Repair | _Approve,
-                  classes: dict[str, str], skill: Any, org: str) -> tuple[dict[str, Any], str]:
+                  classes: Mapping[str, str], skill: Any, org: str) -> tuple[dict[str, Any], str]:
     """Check 7: the proposal from the base body, its contract, the body
     checks and the load check of the skill pack. Answers the proposal and its
     repair key. A refusal is 422, spends nothing and writes no row. The load
