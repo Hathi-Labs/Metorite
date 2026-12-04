@@ -2157,7 +2157,9 @@ STUDIO_CAP = ("The module does not fit in the draft: the draft would pass its si
               "or the draft smaller.")
 STUDIO_WRITE_FAILED = "The module could not be saved in the draft. Nothing was written."
 #: The ``based_on`` of a draft with no files, as ``studio_files`` gives it
-#: (``studio_tools.EMPTY_DRAFT``).
+#: (``studio_tools.EMPTY_DRAFT``). A copy, so the engine does not import the
+#: large Studio tool module at load. Fence:
+#: ``test_user_tool_build_studio.py::test_the_empty_draft_value_is_the_studio_files_value``.
 STUDIO_EMPTY_DRAFT = "empty"
 _STUDIO_HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
 
@@ -2255,7 +2257,12 @@ async def _studio_draft_refusal(target: _StudioTarget) -> str | None:
     right, and *target.based_on* is the hash of the draft now. Else the
     fixed refusal. ONE ``tenant_session(org)`` reads the draft through
     ``packages_store.get_draft_files`` (R5). Another member's package, a
-    package of another org and an App Workshop app all read as None."""
+    package of another org and an App Workshop app all read as None.
+
+    A package whose live version is a stored tool refuses here too, with
+    ``TOOL_MODULE_REFUSED_TEXT`` (review of CE-3b-1). The owner branch of
+    ``runnable_tool_files`` gives files only for a tool version. The merge
+    keeps its own refusal under the row lock as the backstop."""
     from acb_common.db import tenant_session
     from gateway.studio import packages_store
 
@@ -2264,11 +2271,15 @@ async def _studio_draft_refusal(target: _StudioTarget) -> str | None:
         async with tenant_session(target.org) as db:
             draft = await packages_store.get_draft_files(
                 db, target.member, target.package_id, studio_held=held)
+            live = None if draft is None else await packages_store.runnable_tool_files(
+                db, target.member, target.package_id)
     except Exception as exc:
         _log.warning("user_tool_build.studio_read_failed", error=type(exc).__name__)
         return STUDIO_UNREADABLE
     if draft is None:
         return STUDIO_NOT_YOURS
+    if live is not None and packages_store.is_tool_version(live.files):
+        return packages_store.TOOL_MODULE_REFUSED_TEXT
     if draft.refusal is not None:
         return STUDIO_CODE.format(why=_studio_code_text(draft.refusal))
     if draft.sha256 != target.based_on:

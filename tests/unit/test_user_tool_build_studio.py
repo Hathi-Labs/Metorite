@@ -21,6 +21,7 @@ What this proves, on the fake broker and the fake model of
 from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -75,6 +76,8 @@ def studio(chat: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
     w.held_calls, w.draft_reads, w.merges = [], [], []
     w.merge_error = None
     w.merge_none = False
+    #: The live files of a package whose live version is a stored tool.
+    w.live_tool, w.live_reads = {}, []
 
     async def members_holding_studio(members: Any, org: str) -> dict[str, bool]:
         w.held_calls.append((list(members), org))
@@ -88,6 +91,11 @@ def studio(chat: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
             return None
         refusal = w.code if studio_held is True else "code_off"
         return packages_store.DraftFiles(files=dict(found[0]), sha256=found[1], refusal=refusal)
+
+    async def runnable_tool_files(db: Any, member: str, package_id: str) -> Any:
+        w.live_reads.append((db.org, member, package_id))
+        files = w.live_tool.get((db.org, member, package_id))
+        return SimpleNamespace(files=files)
 
     async def merge_module_files(db: Any, member: str, package_id: str, module: str,
                                  files: Any, *, based_on: Any, studio_held: Any) -> Any:
@@ -121,6 +129,7 @@ def studio(chat: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
     monkeypatch.setattr(access, "members_holding_studio", members_holding_studio)
     monkeypatch.setattr(packages_store, "get_draft_files", get_draft_files)
     monkeypatch.setattr(packages_store, "merge_module_files", merge_module_files)
+    monkeypatch.setattr(packages_store, "runnable_tool_files", runnable_tool_files)
     monkeypatch.setattr(ask_tools, "request_confirmation", card)
     monkeypatch.setattr(w.broker, "acquire_tool", acquire)
     return w
@@ -483,3 +492,32 @@ def test_the_studio_texts_hold_no_semicolon() -> None:
 
     texts = [v for k, v in vars(ute).items() if k.startswith("STUDIO_") and isinstance(v, str)]
     assert texts and all(";" not in t for t in texts)
+
+
+async def test_a_stored_tool_package_is_refused_before_the_card(studio: Any) -> None:
+    """Review of CE-3b-1. A package whose live version is a stored tool
+    refuses before the card, with the text of the store. No card shows and
+    nothing starts. The merge keeps its own refusal as the backstop."""
+    from gateway.studio import packages_store as store
+
+    w = studio
+    w.live_tool[(ENGINE_ORG, ENGINE_MEMBER, PKG)] = _files()
+    told = await _studio_call(w)
+    assert told == store.TOOL_MODULE_REFUSED_TEXT
+    assert w.cards == [] and w.live_reads == [(ENGINE_ORG, ENGINE_MEMBER, PKG)]
+    _nothing_started(w)
+
+
+async def test_a_screen_version_is_not_a_stored_tool(studio: Any) -> None:
+    """A live version of TS files is no tool version, so the build goes on."""
+    w = studio
+    w.live_tool[(ENGINE_ORG, ENGINE_MEMBER, PKG)] = dict(APP)
+    told = await _studio_call(w)
+    assert told.startswith(f"The module {MODULE} passed"), told
+
+
+def test_the_empty_draft_value_is_the_studio_files_value() -> None:
+    from acb_skills import studio_tools
+    from acb_skills import user_tool_build as ute
+
+    assert ute.STUDIO_EMPTY_DRAFT == studio_tools.EMPTY_DRAFT

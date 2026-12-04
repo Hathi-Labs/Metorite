@@ -300,5 +300,6 @@ def test_r8_a_stored_tool_refuses_the_module(world, builder) -> None:  # noqa: F
     before = (_draft(world, pid), _revs(world, pid))
     told = builder.drive(ana.email, world.a, package_id=pid, based_on="empty")
     assert told == store.TOOL_MODULE_REFUSED_TEXT
-    assert builder.cards == [builder.ute.STUDIO_CARD_TITLE]
+    # The review of CE-3b-1 moved the refusal before the card.
+    assert builder.cards == [] and builder.sessions == []
     assert (_draft(world, pid), _revs(world, pid)) == before

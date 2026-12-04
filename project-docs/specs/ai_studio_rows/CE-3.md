@@ -84,7 +84,7 @@ The audit of CE-3b decides these five points before a build. The audit of 2026-1
 
 **R5.** The org, the member and the thread come from `_chat_turn` and `_member_refusal`, never from a model argument. The build asks `members_holding_studio([member], org)` before it opens a session, and passes `studio_held`.
 
-**The checks before the card.** The package must exist and be the member's. The member must hold the code right, and `based_on` must be fresh. The build checks the draft again after the card. So no stale call starts a build of 600 s.
+**The checks before the card.** The package must exist and be the member's. The member must hold the code right, and `based_on` must be fresh. A package whose live version is a stored tool refuses with `TOOL_MODULE_REFUSED_TEXT` (review of 2026-12-04), and the merge keeps its own refusal. The build checks the draft again after the card. So no stale call starts a build of 600 s.
 
 **The seam.** `start_build` gets an `app_id` keyword for the `user_tool_runs` row. The store calls use the seam of `_persist`: `gateway.studio.packages_store` in `tenant_session(org)`. The slice adds no seam.
 
@@ -103,7 +103,7 @@ A failed smoke run and a stale `based_on` write nothing.
 - The new `tests/unit/test_user_tool_build_studio.py` uses a fake model and a fake broker. Its R8 part, `tests/unit/test_user_tool_build_studio_r8.py`, runs the real store merge on a scratch database. The R8 part is a file of its own, as each R8 suite of the repo is. `tests/fences.json` names it in `must_run`, beside the CE-3a R8 file.
 - The SBX-F27 scan (`test_user_tool_inline_build.py`) takes the one Studio `start_build` in the body of `if _studio_form(...)`, beside its card. That start names `app_id` and no `image_only`. Each other start still takes `image_only=inline`.
 - `test_only_the_merge_writes_a_module` (`tests/unit/test_studio_code_right.py`) lets `user_tool_build.py` call the merge, as the one caller outside the store.
-- The SBX-F12 scan stays green, so `build_tool` stays the only caller of `start_build`.
+- The SBX-F12 scan stays green, so `build_tool` stays the only caller of `start_build`. The review of 2026-12-04 made the scan pair each start with its own nearest card. The stop `if <answer> is not True:` on that answer must sit between them. So the Studio stop never covers the chat start.
 
 **Non-goals.** No catalog tools, no store change, no `_tool_injection` change, no UI, no migration, no module run and no broker change.
 
