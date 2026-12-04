@@ -220,7 +220,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
       const door = keeper(pkg, detail.data.actions);
       const { map, sha } = held;
       body = (
-        <div className="grid gap-3 sm:gap-4 lg:grid-cols-2">
+        <div className="grid gap-3 sm:gap-4 lg:grid-cols-2" data-read={sha ?? ""}>
           {state.screens.map((entry) => {
             const check = shown.results[entry];
             return (

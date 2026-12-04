@@ -140,6 +140,8 @@ interface Seen {
 
 interface Mock {
   files?: { status: number; body: unknown };
+  /** The answer of each later files read. The first read gets `files`. */
+  later?: { status: number; body: unknown };
   access?: "viewer";
 }
 
@@ -154,6 +156,7 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
     }
     seen.push({ method: r.method(), path: new URL(r.url()).pathname, fromFrame });
   });
+  let filesReads = 0;
   await page.setViewportSize({ width: 1200, height: 1000 });
   await page.route(`${ORIGIN}/**`, async (route) => {
     const req = route.request();
@@ -171,7 +174,9 @@ async function open(page: Page, query: string, mock: Mock = {}): Promise<Seen[]>
       return json(200, mock.access ? { ...PACKAGE, package: { ...PACKAGE.package, access: mock.access } } : PACKAGE);
     }
     if (u.pathname === `/api/studio/packages/${PKG}/files` && req.method() === "GET") {
-      const f = mock.files ?? { status: 200, body: { files: DRAFT, draft_files_sha256: "a".repeat(64), writable: true, refusal: null } };
+      filesReads += 1;
+      const first = mock.files ?? { status: 200, body: { files: DRAFT, draft_files_sha256: "a".repeat(64), writable: true, refusal: null } };
+      const f = filesReads > 1 && mock.later ? mock.later : first;
       return json(f.status, f.body);
     }
     if (u.pathname === `/api/studio/apps/${PKG}/actions/visits_list` && req.method() === "POST") {
@@ -279,3 +284,50 @@ for (const [name, files, sentence] of [
     expect(seen.some((s) => s.path.startsWith("/studio/screen/"))).toBe(false);
   });
 }
+
+/**
+ * Acceptance 10: a focus read after the fresh window (`FRESH_MS` of `dataCache.ts`,
+ * 5 s) brings a new `draft_files_sha256`. The cells compile the new files, and the
+ * results of the old read are gone at the commit that draws the new read.
+ *
+ * An observer on `data-read` runs in the microtask after that commit. No worker
+ * answer can land before it, because an answer is a task. So the check is exact.
+ * Mutations of `page.tsx`, each turns this test red:
+ *   - `const shown = checks` -> the cells still show the old results at that commit.
+ *   - `if (loaded && !held)` -> the page keeps the old files, and nothing redraws.
+ */
+test("10: a re-read with a new hash compiles again and drops the old results", async ({ page }) => {
+  const FIXED: Record<string, string> = { ...DRAFT, "screens/Broken.tsx": "export default function Broken() { return <p data-fixed=\"\">Fixed</p>; }\n" };
+  FIXED["screens/Plain.tsx"] = 'export default function Plain() { return <p data-plain="two" className="p-3 text-sm">Plain screen two</p>; }\n';
+  const seen = await open(page, `?pkg=${PKG}`, {
+    later: { status: 200, body: { files: FIXED, draft_files_sha256: "d".repeat(64), writable: true, refusal: null } },
+  });
+  const grid = page.locator("[data-read]");
+  await expect(grid).toHaveAttribute("data-read", "a".repeat(64), { timeout: 20_000 });
+  const brokenCell = page.locator('[data-screen-entry="screens/Broken.tsx"]');
+  await expect(brokenCell).toHaveAttribute("data-check", "failed", { timeout: 30_000 });
+  await expect(page.locator('[data-screen-entry="screens/Visits.tsx"]')).toHaveAttribute("data-check", "ok", { timeout: 30_000 });
+
+  // Record the checks of each cell at the commit that draws a new read.
+  await page.evaluate(() => {
+    const w = window as unknown as { __atNewRead: (string | null)[] | null };
+    w.__atNewRead = null;
+    const g = document.querySelector("[data-read]") as HTMLElement;
+    new MutationObserver(() => {
+      if (w.__atNewRead) return;
+      w.__atNewRead = Array.from(document.querySelectorAll("[data-screen-entry]"), (e) => e.getAttribute("data-check"));
+    }).observe(g, { attributes: true, attributeFilter: ["data-read"] });
+  });
+  // Past the fresh window, a focus reads again.
+  await page.waitForTimeout(5_500);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+  await expect(grid).toHaveAttribute("data-read", "d".repeat(64), { timeout: 10_000 });
+  const atNewRead = await page.evaluate(() => (window as unknown as { __atNewRead: (string | null)[] | null }).__atNewRead);
+  expect(atNewRead, "the checks at the commit of the new read").toEqual(["none", "none", "none", "none"]);
+  // The cells redraw from the new files, and the check of Broken changes.
+  await expect(brokenCell).toHaveAttribute("data-check", "ok", { timeout: 30_000 });
+  await expect(page.frameLocator('[data-screen-entry="screens/Broken.tsx"] iframe').locator("[data-fixed]")).toBeVisible();
+  await expect(page.frameLocator('[data-screen-entry="screens/Plain.tsx"] iframe').locator('[data-plain="two"]')).toBeVisible();
+  expect(seen.filter((s) => s.path === `/api/studio/packages/${PKG}/files`)).toHaveLength(2);
+});
