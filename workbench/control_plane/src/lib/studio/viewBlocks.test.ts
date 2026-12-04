@@ -143,6 +143,43 @@ describe("mapView: form and detail", () => {
     expect(m).toBeNull();
   });
 
+  // STU task 4848. Mutation: drop the LOGIC_USES branch of `mapView`. These cases turn red.
+  const LOGIC: DeclaredAction[] = [...ACTIONS, { id: "post", uses: "logic:ops_post_stock" }];
+  const moveForm = view({
+    id: "move", block: "form", title: "Move stock", submit: "post",
+    inputs: [{ key: "kind", type: "select", required: true, options: ["receipt", "transfer"] }],
+    lines: {
+      max: 5, fields: [
+        { key: "item", type: "relation", to: "visit", required: true },
+        { key: "to_location", type: "relation", to: "visit", when: { field: "kind", values: ["transfer"] } },
+      ],
+    },
+  });
+
+  it("gives a form whose submit is a logic action its own inputs, lines and conditions", () => {
+    const m = mapView(moveForm, ctx({ actions: LOGIC }));
+    expect(m).toMatchObject({ kind: "form", action: "post", title: "Move stock" });
+    if (m?.kind !== "form" || !m.logic) throw new Error("no logic form");
+    expect(m.fields.map((f) => f.key)).toEqual(["kind"]);
+    expect(m.logic.lines).toMatchObject({ key: "lines", label: "Lines", max: 5 });
+    expect(m.logic.lines?.fields.map((f) => [f.key, f.to])).toEqual([["item", "visit"], ["to_location", "visit"]]);
+    expect(m.logic.lines?.when).toEqual({ to_location: { field: "kind", values: ["transfer"] } });
+  });
+
+  it("gives a viewer the read-only sentence in place of a logic form", () => {
+    expect(mapView(moveForm, ctx({ actions: LOGIC, owner: false }))).toEqual({ kind: "problem", reason: READ_ONLY_SENTENCE });
+  });
+
+  it("keeps the record form as before: no logic part, and the create action", () => {
+    const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "create_visit" }), ctx({ actions: LOGIC }));
+    expect(m).toMatchObject({ kind: "form", action: "object:visit.create" });
+    expect(m && "logic" in m).toBe(false);
+  });
+
+  it("refuses a logic form whose submit is not declared, as the door guard does", () => {
+    expect(mapView(moveForm, ctx())).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
+  });
+
   it("gives the detail the list that holds its record", () => {
     const m = mapView(view({ id: "d", block: "detail", object: "visit" }), ctx());
     expect(m).toMatchObject({ kind: "detail", source: { action: "object:visit.list" } });

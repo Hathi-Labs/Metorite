@@ -219,6 +219,58 @@ export interface Card {
   meta?: string[];
 }
 
+// STU task 4848: the field types that a form of a logic action may declare as its own inputs.
+// `FORM_INPUT_TYPES` of studio_manifest.py holds the same list, and the parity test checks it.
+export type FormInputType =
+  | "text"
+  | "longText"
+  | "number"
+  | "money"
+  | "date"
+  | "datetime"
+  | "checkbox"
+  | "select"
+  | "relation"
+  | "url"
+  | "email"
+  | "phone";
+
+// STU task 4848: the caps of a form of a logic action. studio_manifest.py holds the same numbers.
+export const MAX_FORM_INPUTS = 16;
+export const MAX_LINE_FIELDS = 12;
+export const MAX_FORM_LINES = 50;
+export const MAX_WHEN_VALUES = 16;
+// The body key of the client idempotency key. No input and no lines group takes it.
+export const FORM_KEY = "key";
+
+// STU task 4848: the input shows only when the select input `field` holds one of `values`.
+export interface FormWhen {
+  field: string;
+  values: string[];
+}
+
+// STU task 4848: one input that a form of a logic action declares itself.
+export interface FormInputDef {
+  key: string;
+  type: FormInputType;
+  label?: string | null;
+  required?: boolean;
+  options?: string[] | null;
+  // A relation names its target object, so the picker of the form works.
+  to?: string | null;
+  when?: FormWhen | null;
+}
+
+// STU task 4848: the lines group of a form of a logic action. The body sends `<key>: [{...}]`.
+export interface LinesDef {
+  // Default "lines".
+  key?: string;
+  label?: string | null;
+  fields: FormInputDef[];
+  // The most rows, 1 to MAX_FORM_LINES.
+  max: number;
+}
+
 export interface ViewDef {
   id: string;
   block: BlockName;
@@ -239,6 +291,9 @@ export interface ViewDef {
   icon?: NavIcon | null;
   // STU-LOOK-2b: a target for a stat tile (above 0). The tile draws the share of it as a bar. A stat view only.
   target?: number | null;
+  // STU task 4848: the own inputs and the lines group of a form whose `submit` is a logic action.
+  inputs?: FormInputDef[];
+  lines?: LinesDef | null;
 }
 
 // STU-D11a: how the views sit on a page. A view stays one block.

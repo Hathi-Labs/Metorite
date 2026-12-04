@@ -77,6 +77,7 @@ import {
   updateWorkflow,
   validateWorkflow,
 } from "@/app/workflows/lib/api";
+import { refusalNotice } from "@/app/workflows/lib/refusalNotice";
 import { agentLabel } from "@/app/workflows/lib/types";
 import { readOnlyNote } from "@/app/workflows/lib/humanStep";
 import { studioWriteSummary, writerRole } from "@/app/workflows/lib/studioWrite";
@@ -354,6 +355,9 @@ function EditorInner({ id }: { id: string }) {
   // The message of a refused save, shown in full inside the Trigger panel. The
   // top bar truncates `notice`, and a 403 for a Studio trigger needs its words.
   const [saveError, setSaveError] = useState<string | null>(null);
+  // WS-STU I1b: the sentences of a refused rollback or enable. The top bar
+  // truncates `notice`, so they show in full on the notice line under it.
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [leftTab, setLeftTab] = useState<"palette" | "copilot">("palette");
   const [undoGraph, setUndoGraph] = useState<WorkflowGraph | null>(null);
   /** Edge armed by its "+": the next block picked is spliced into it. */
@@ -425,6 +429,7 @@ function EditorInner({ id }: { id: string }) {
   const save = useCallback(async (): Promise<boolean> => {
     setSaving(true);
     setNotice(null);
+    setRefusal(null);
     setSaveError(null);
     try {
       const wf = await updateWorkflow(id, {
@@ -809,6 +814,7 @@ function EditorInner({ id }: { id: string }) {
   const onValidate = useCallback(async () => {
     setBusy("validate");
     setNotice(null);
+    setRefusal(null);
     try {
       if (!(await save())) return;
       const res = await validateWorkflow(id);
@@ -875,6 +881,7 @@ function EditorInner({ id }: { id: string }) {
   const onTest = useCallback(async () => {
     setBusy("test");
     setNotice(null);
+    setRefusal(null);
     setRunEvents([]);
     setConsoleCollapsed(false);
     setNodes((ns) =>
@@ -939,6 +946,7 @@ function EditorInner({ id }: { id: string }) {
     async (version: number) => {
       setBusy("rollback");
       setNotice(null);
+      setRefusal(null);
       try {
         const res = await rollbackWorkflow(id, version);
         const wf = await getWorkflow(id);
@@ -951,7 +959,9 @@ function EditorInner({ id }: { id: string }) {
               : "."),
         );
       } catch (e) {
-        setNotice(String(e instanceof Error ? e.message : e));
+        // WS-STU I1b: a 422 issue list reads as plain sentences, in full. The
+        // issues belong to the old version, so they never go on the canvas.
+        setRefusal(refusalNotice(e));
       } finally {
         setBusy(null);
       }
@@ -964,6 +974,7 @@ function EditorInner({ id }: { id: string }) {
   const onDisable = useCallback(async () => {
     setBusy("disable");
     setNotice(null);
+    setRefusal(null);
     try {
       await disableWorkflow(id);
       const wf = await getWorkflow(id);
@@ -983,6 +994,7 @@ function EditorInner({ id }: { id: string }) {
   const onEnable = useCallback(async () => {
     setBusy("enable");
     setNotice(null);
+    setRefusal(null);
     try {
       const res = await enableWorkflow(id);
       setDetail((d) =>
@@ -996,7 +1008,8 @@ function EditorInner({ id }: { id: string }) {
           : `Re-enabled — v${res.version} is live again.`,
       );
     } catch (e) {
-      setNotice(String(e instanceof Error ? e.message : e));
+      // WS-STU I1b: the same plain sentences in full, and none on the canvas.
+      setRefusal(refusalNotice(e));
     } finally {
       setBusy(null);
     }
@@ -1005,6 +1018,7 @@ function EditorInner({ id }: { id: string }) {
   const onPublish = useCallback(async () => {
     setBusy("publish");
     setNotice(null);
+    setRefusal(null);
     try {
       if (!(await save())) return;
       const res = await publishWorkflow(id);
@@ -1274,10 +1288,14 @@ function EditorInner({ id }: { id: string }) {
         </div>
       </div>
 
-      {/* A phone has no room for the notice in the toolbar, so it shows on its own line (E7a). */}
-      {phone && notice && (
-        <p role="status" className="px-3 py-1.5 border-b border-border text-xs text-muted-foreground break-words shrink-0">
-          {notice}
+      {/* A phone has no room for the notice in the toolbar, so it shows on its own line (E7a).
+          A refused rollback or enable (WS-STU I1b) uses the same line at each width, in full. */}
+      {(refusal || (phone && notice)) && (
+        <p
+          role="status"
+          className={`px-3 py-1.5 border-b border-border text-xs break-words shrink-0 ${refusal ? "text-destructive" : "text-muted-foreground"}`}
+        >
+          {refusal ?? notice}
         </p>
       )}
 
@@ -1531,7 +1549,8 @@ export default function WorkflowEditorPage({
       }
     >
       <ReactFlowProvider>
-        <EditorInner id={id} />
+        {/* WS-STU I1b: a new id mounts a new editor, so no state (a refusal too) carries over. */}
+        <EditorInner key={id} id={id} />
       </ReactFlowProvider>
     </Suspense>
   );

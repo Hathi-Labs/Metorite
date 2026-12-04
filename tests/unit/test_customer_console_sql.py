@@ -212,6 +212,51 @@ class TestSchema:
         )
 
 
+class TestTheSandboxTask:
+    """SBX-7a (`agent_sandbox.md` §12.9 decision 10, done-when 6).
+
+    The ladder seeds the task `sandbox` in seconds and the hidden tier
+    `tier-sandbox`, and NO rate row. The price is the owner's act (SBX-G6),
+    so with the ladder alone the admit door answers 409 `sandbox_unpriced`.
+    The test reads the applied ladder, never a file by number (R1).
+    """
+
+    def test_the_task_is_seeded_in_seconds(self, conn):
+        assert conn.execute(text(
+            "SELECT natural_unit FROM task_catalog WHERE slug = 'sandbox'"
+        )).scalar_one() == "seconds"
+
+    def test_the_tier_is_hidden_and_prices_the_sandbox_task(self, conn):
+        row = conn.execute(text(
+            "SELECT task, customer_visible FROM tier_catalog "
+            "WHERE slug = 'tier-sandbox'")).one()
+        assert (row.task, row.customer_visible) == ("sandbox", False)
+
+    def test_the_ladder_seeds_no_sandbox_rate_row(self, engine):
+        """No row at all, `absorbed` and zero included. A fresh connection
+        reads what is committed, so a test that leaked a card shows here."""
+        with engine.connect() as c:
+            assert c.execute(text(
+                "SELECT count(*) FROM tier_rate_card "
+                "WHERE tier = 'tier-sandbox' OR task = 'sandbox'"
+            )).scalar_one() == 0
+
+    def test_no_model_serves_and_no_tier_binds_the_task(self, conn):
+        for table in ("model_capability", "tier_binding"):
+            assert conn.execute(text(
+                f"SELECT count(*) FROM {table} WHERE task = 'sandbox'"  # fixed names
+            )).scalar_one() == 0, table
+
+    def test_a_replay_seeds_one_task_and_one_tier(self, engine):
+        with engine.begin() as c:
+            apply_ladder(c)
+            counts = c.execute(text(
+                "SELECT (SELECT count(*) FROM task_catalog WHERE slug = 'sandbox'), "
+                "       (SELECT count(*) FROM tier_catalog WHERE slug = 'tier-sandbox')"
+            )).one()
+        assert tuple(counts) == (1, 1)
+
+
 # ── Registry ────────────────────────────────────────────────────────────────
 
 class TestRegistry:
@@ -450,6 +495,109 @@ class TestRunSpend:
             == Decimal(0)
         assert store.run_spend(conn, org_id=other, run_id="run-shared") \
             == Decimal("500")
+
+
+class TestBuildSpend:
+    """``store.build_spend`` — what the Studio build cap reads (STU-J3b-2a).
+
+    R8: a real Postgres, because the claims are an empty aggregate, a WHERE
+    clause across orgs, a partial index and a CHECK.
+
+    Mutation (R7), run by hand on 2026-12-02:
+
+    * ``build_spend`` drops ``organization_id = :org``:
+      ``test_it_never_crosses_organizations`` goes red here, and the org B
+      case of ``test_customer_console_router.py::TestTheBuildCap`` too.
+    """
+
+    A = "b-" + "a" * 32
+    B = "b-" + "b" * 32
+
+    def _row(self, conn, org, credits, build, **fields):
+        assert store.record_usage(
+            conn, org_id=org, request_id=f"req-{uuid.uuid4().hex}",
+            billed_credits=Decimal(credits), build_id=build, model="m", **fields,
+        ) is True
+
+    def test_a_build_with_no_usage_sums_to_zero_not_none(self, conn, org):
+        assert store.build_spend(conn, org_id=org, build_id=self.A) == Decimal(0)
+
+    def test_it_sums_only_that_build(self, conn, org):
+        for build, cost in ((self.A, "3"), (self.A, "4"), (self.B, "10")):
+            self._row(conn, org, cost, build)
+        self._row(conn, org, "100", None)  # a call outside a build
+
+        assert store.build_spend(conn, org_id=org, build_id=self.A) == Decimal("7")
+        assert store.build_spend(conn, org_id=org, build_id=self.B) == Decimal("10")
+
+    def test_it_never_crosses_organizations(self, conn, org):
+        other = store.ensure_organization(
+            conn, slug=f"other-{uuid.uuid4().hex[:8]}", name="Other")
+        self._row(conn, other, "500", self.A)
+
+        assert store.build_spend(conn, org_id=org, build_id=self.A) == Decimal(0)
+        assert store.build_spend(conn, org_id=other, build_id=self.A) == Decimal("500")
+
+    def test_a_refused_row_does_not_change_the_sum(self, conn, org):
+        self._row(conn, org, "7", self.A)
+        before = store.build_spend(conn, org_id=org, build_id=self.A)
+        assert store.record_usage(
+            conn, org_id=org, request_id=f"rtr-{uuid.uuid4().hex}",
+            billed_credits=Decimal(0), refusal_reason="build_cap_exceeded",
+            build_id=self.A, quantity=0, unit="tokens",
+        ) is True
+        assert store.build_spend(conn, org_id=org, build_id=self.A) == before \
+            == Decimal("7")
+
+    def test_the_column_is_nullable_and_text(self, conn):
+        row = conn.execute(text(
+            "SELECT is_nullable, data_type, column_default "
+            "FROM information_schema.columns "
+            "WHERE table_name = 'usage_event' AND column_name = 'build_id'"),
+        ).one()
+        assert tuple(row) == ("YES", "text", None)
+
+    def test_the_partial_index_is_in_pg_indexes(self, conn):
+        definition = conn.execute(text(
+            "SELECT indexdef FROM pg_indexes "
+            "WHERE tablename = 'usage_event' AND indexname = 'usage_event_build_idx'"),
+        ).scalar_one()
+        assert "(organization_id, build_id)" in definition
+        assert "build_id IS NOT NULL" in definition
+
+    def test_the_CHECK_admits_build_cap_exceeded(self, conn, org):
+        conn.execute(text(
+            "INSERT INTO usage_event (organization_id, request_id, billed_credits, "
+            " refusal_reason, build_id) VALUES (:o, :r, 0, 'build_cap_exceeded', :b)"),
+            {"o": org, "r": f"rtr-{uuid.uuid4().hex}", "b": self.A})
+
+    def test_the_CHECK_refuses_a_slug_that_it_does_not_know(self, conn, org):
+        with pytest.raises(IntegrityError):
+            with conn.begin_nested():
+                conn.execute(text(
+                    "INSERT INTO usage_event (organization_id, request_id, "
+                    " billed_credits, refusal_reason) "
+                    "VALUES (:o, :r, 0, 'build_cap_exceded')"),
+                    {"o": org, "r": f"rtr-{uuid.uuid4().hex}"})
+
+    def test_the_migration_applies_two_times_with_no_error(self, conn):
+        """R6: the ladder replays each file on each deploy. The guard of the
+        CHECK block makes the second run a no-op."""
+        from tests.unit._customer_console_ladder import ladder
+
+        path = next(p for p in ladder() if p.endswith("_usage_build.sql"))
+        with open(path, encoding="utf-8") as fh:
+            sql = fh.read()
+        before = conn.execute(text(
+            "SELECT oid FROM pg_constraint "
+            "WHERE conname = 'usage_event_refusal_reason_known'")).scalar_one()
+        conn.exec_driver_sql(sql)
+        conn.exec_driver_sql(sql)
+        after = conn.execute(text(
+            "SELECT oid FROM pg_constraint "
+            "WHERE conname = 'usage_event_refusal_reason_known'")).scalar_one()
+        # The guard skipped the drop and the add, so the CHECK kept its oid.
+        assert after == before
 
 
 class TestBalanceIsTheLedgerSumAfterAMeteredCall:
@@ -1047,7 +1195,7 @@ class TestARefusalIsNotACall:
             balance, last_seen, datetime.now(UTC)) is False
         assert self._row_for(conn, org)["refusals"] == 1
 
-    def test_the_writer_and_the_CHECK_name_the_same_three_slugs(self, conn):
+    def test_the_writer_and_the_CHECK_name_the_same_slugs(self, conn):
         """R7 against DRIFT. Two lists say what a refusal may be called.
 
         `main._REFUSAL_REASONS` guards the write, and migration 020's CHECK

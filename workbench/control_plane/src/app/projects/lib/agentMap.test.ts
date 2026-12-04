@@ -529,7 +529,7 @@ describe("layoutAgentMap: dispatch lines", () => {
     const plain = parse([session()], [run()]);
     const { nodes } = layoutAgentMap(plain, NOW);
     expect(nodes.find((n) => n.kind === "session")!.x).toBe(300);
-    expect(nodes.find((n) => n.kind === "task")!.x).toBe(640);
+    expect(nodes.find((n) => n.kind === "task")!.x).toBe(COLUMN_X.session + DEPTH_STEP);
   });
   it("puts each session of a chain one column right of its dispatcher, up to the cap", () => {
     const { sessions, lines } = chain(8);
@@ -589,8 +589,15 @@ describe("layoutAgentMap: dispatch lines", () => {
     const { sessions, lines } = chain(4);
     const withLines = parse(sessions, [run({ session_id: "a0" })], lines);
     const without = parse(sessions, [run({ session_id: "a0" })], []);
-    expect(positions(withLines, BY_MACHINE)).toEqual(positions(without, BY_MACHINE));
-    expect(new Set(layoutAgentMap(withLines, NOW, BY_MACHINE).nodes.filter((n) => n.kind === "session").map((n) => n.x))).toEqual(
+    // AMR-24: the lanes of the lines widen the gutter, so the sessions and what follows move right as one. Every y stays.
+    const ys = (m: AgentMap) => positions(m, BY_MACHINE).map(([id, , y]) => [id, y]);
+    expect(ys(withLines)).toEqual(ys(without));
+    const sessionXs = new Set(
+      layoutAgentMap(withLines, NOW, BY_MACHINE).nodes.filter((n) => n.kind === "session").map((n) => n.x),
+    );
+    expect(sessionXs.size).toBe(1);
+    expect([...sessionXs][0]).toBeGreaterThan(280);
+    expect(new Set(layoutAgentMap(without, NOW, BY_MACHINE).nodes.filter((n) => n.kind === "session").map((n) => n.x))).toEqual(
       new Set([280]),
     );
     expect(lineEdges(withLines, BY_MACHINE)).toHaveLength(3);

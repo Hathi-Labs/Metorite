@@ -53,6 +53,16 @@ describe("checkDraft", () => {
     expect(() => checkDraft({ objects: [null, 4, { fields: [null] }], views: "x", actions: [3] })).not.toThrow();
   });
 
+  it("does not warn that a form of a logic action shows nothing (STU task 4848)", () => {
+    const logic = {
+      ...ok, actions: [...ok.actions, { id: "post", uses: "logic:ops_post_stock" }],
+      views: [...ok.views, { id: "move", block: "form", submit: "post", inputs: [{ key: "n", type: "text" }] }],
+    };
+    expect(only(logic, "warning")).not.toContain("$.views[1].object");
+    const plain = { ...logic, views: [...ok.views, { id: "move", block: "form", submit: "l" }] };
+    expect(only(plain, "warning")).toContain("$.views[1].object");
+  });
+
   it("errors on a missing id, name and purpose, and a wrong version", () => {
     expect(only({}, "error")).toEqual(expect.arrayContaining(["$.studio", "$.id", "$.name", "$.purpose"]));
     expect(only({ ...ok, id: "Bad Id" }, "error")).toEqual(["$.id"]);

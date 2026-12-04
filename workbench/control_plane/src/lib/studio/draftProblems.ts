@@ -157,9 +157,12 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
     if (!BLOCKS.has(block)) err(`${at}.block`, `The view block ${block || "(none)"} is not one Studio knows.`);
     const object = text(v.object);
     if (object && !names.has(object)) err(`${at}.object`, `The ${id || "view"} view shows ${object}, and the app has no such object.`);
+    // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
+    const submit = text(v.submit);
+    const logicForm = block === "form" && !!submit && actions.some((a) => text(a.id) === submit && text(a.uses).startsWith("logic:"));
     if (block === "recordPdf") {
       checkRecordPdf(at, id, v, objects, actions, err);
-    } else if (!object && !isObject(v.source) && block !== "markdown") {
+    } else if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
       warn(`${at}.object`, `The ${id || "view"} view has no object or source, so it shows nothing yet.`);
     }
   });

@@ -605,23 +605,93 @@ html[data-look="glass"][data-brand="aroh"].light {
 }
 /* The design refresh frame (AROH-8, task 4947), Aroh light. The frame is
    always light (`components/onboarding/ForcedLight.tsx`), so only the light
-   block exists. The page is Dew Surface. Dew Surface, Evergreen Ink, Moss Ink
-   and Hairline come from aroh-web `brand/palette/tokens.json`. Evergreen Ink
-   is the text, never the mark. The shared tokens
+   block exists. The page is the warm sage canvas, the field surface is the
+   warm card, and the text is Evergreen. Every value comes from aroh-web
+   `brand/palette/tokens.json`: canvas = sage-100 toward amber-50, card =
+   warm off-white, ink = evergreen-950, second ink = sage-700, line =
+   sage-200. Evergreen is the text, never the mark. The shared tokens
    are set too, so a field or a card inside the frame takes the same paper.
    The accent tokens stay the brand block's, and a member's accent still wins. */
 html[data-brand="aroh"].light .rf-frame {
-  --rf-paper: #f9fef9;
-  --rf-surface: #f9fef9;
-  --rf-ink: #0b2519;
-  --rf-ink-2: #42554a;
-  --rf-line: #d6e5d5;
-  --background: var(--rf-surface);
+  --rf-paper: #eef0e3;
+  --rf-surface: #fbfbf6;
+  --rf-ink: #0a2116;
+  --rf-ink-2: #426848;
+  --rf-line: #d0e5d2;
+  --background: var(--rf-paper);
   --card: var(--rf-surface);
   --foreground: var(--rf-ink);
   --card-foreground: var(--rf-ink);
   --muted-foreground: var(--rf-ink-2);
   --border: var(--rf-line);
+}
+/* The design refresh shell (AROH-8 stage 8b, task 4947), warm earth. The
+   layout sets `data-refresh` on <html> only when NEXT_PUBLIC_DESIGN_REFRESH=1,
+   so with the flag off these two blocks match nothing. Sunlit and unhurried:
+   a warm sage parchment canvas, off-white cards, evergreen ink, one calm
+   sage sidebar. Depth comes from tone, never from glow. Light is the default.
+   The values are aroh-web `brand/palette/tokens.json`:
+     canvas   sage-100 toward amber-50    card     warm off-white
+     line     sage-200                     ink      evergreen-950
+     ink-2    evergreen-900 (body)         ink-3    sage-700 (second text)
+     leaf     leaf-500 (done, progress)    amber    amber-400 (warmth)
+     sidebar  sage-100                     active   evergreen-700, white ink
+   Dark is a calm evergreen: evergreen-950 canvas, evergreen-900 cards, sage
+   text. The accent tokens stay the brand block's above, so a member's or an
+   organization's accent still wins. The `--rf-*` names are the palette. The
+   shared tokens below them take the palette, so every card, border and text
+   class of the app follows. Fence: lib/brandLayer.test.ts. */
+html[data-refresh][data-brand="aroh"].light {
+  --rf-canvas: #eef0e3;
+  --rf-card: #fbfbf6;
+  --rf-card-line: #d0e5d2;
+  --rf-ink: #0a2116;
+  --rf-ink-2: #1d3427;
+  --rf-ink-3: #426848;
+  --rf-leaf: #19b036;
+  --rf-amber: #dba24e;
+  --rf-sidebar: #e3f4e5;
+  --rf-card-shadow: 0 1px 2px color-mix(in srgb, var(--rf-ink) 6%, transparent), 0 10px 28px -14px color-mix(in srgb, var(--rf-ink) 22%, transparent);
+  --background: var(--rf-canvas);
+  --background-grouped: var(--rf-canvas);
+  --card: var(--rf-card);
+  --popover: var(--rf-card);
+  --border: var(--rf-card-line);
+  --foreground: var(--rf-ink-2);
+  --card-foreground: var(--rf-ink-2);
+  --muted-foreground: var(--rf-ink-3);
+  --card-shadow: var(--rf-card-shadow);
+  --sidebar-background: var(--rf-sidebar);
+  --sidebar-foreground: var(--rf-ink);
+  --sidebar-accent: color-mix(in srgb, var(--rf-ink) 8%, transparent);
+  --sidebar-accent-foreground: var(--rf-ink);
+  --sidebar-border: var(--rf-card-line);
+}
+html[data-refresh][data-brand="aroh"]:not(.light) {
+  --rf-canvas: #0a2116;
+  --rf-card: #1d3427;
+  --rf-card-line: #215039;
+  --rf-ink: #e3ffee;
+  --rf-ink-2: #e3f4e5;
+  --rf-ink-3: #b4d2b7;
+  --rf-leaf: #19b036;
+  --rf-amber: #dba24e;
+  --rf-sidebar: #131f15;
+  --rf-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--rf-ink) 10%, transparent);
+  --background: var(--rf-canvas);
+  --background-grouped: var(--rf-canvas);
+  --card: var(--rf-card);
+  --popover: var(--rf-card);
+  --border: var(--rf-card-line);
+  --foreground: var(--rf-ink-2);
+  --card-foreground: var(--rf-ink-2);
+  --muted-foreground: var(--rf-ink-3);
+  --card-shadow: var(--rf-card-shadow);
+  --sidebar-background: var(--rf-sidebar);
+  --sidebar-foreground: var(--rf-ink);
+  --sidebar-accent: color-mix(in srgb, var(--rf-ink) 10%, transparent);
+  --sidebar-accent-foreground: var(--rf-ink);
+  --sidebar-border: var(--rf-card-line);
 }
 /* BRAND-LAYER-END */
 
@@ -3460,4 +3530,507 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   font-size: 0.875rem;
   line-height: 1.55;
   color: var(--rf-ink-2);
+}
+
+/* ── DESIGN REFRESH, stage 8b: the shell and My Day (AROH-8, task 4947) ──
+   `layout.tsx` sets `data-refresh` on <html>, `MyDayPage.tsx` sets
+   `data-design-refresh` on its page root and `rf-home` on its column, and
+   `Sidebar.tsx` sets `data-design-refresh` on its aside. All of them only
+   when NEXT_PUBLIC_DESIGN_REFRESH=1. With the flag off no element carries
+   a mark, so these rules match nothing.
+
+   The feel (Ishaan, 2026-12-03): earth-like, warm, a little green and
+   welcoming. Sunlit, airy and unhurried. No neon, no glow and no rainbow.
+   Depth comes from tone. The first look was "too bright, almost blinding",
+   so the canvas is a warm parchment and the cards are the only light.
+
+   The `--rf-*` tokens are the palette. Here they default to the shared
+   tokens, so Metorite renders as it does now. The Aroh values are in the
+   brand layer above, with the remap of the shared tokens. A member's accent
+   and shade still recolour the accent. */
+html[data-refresh] {
+  --rf-canvas: var(--background);
+  --rf-card: var(--card);
+  --rf-card-line: var(--border);
+  --rf-card-shadow: var(--card-shadow);
+  --rf-ink: var(--foreground);
+  --rf-ink-2: var(--foreground);
+  --rf-ink-3: color-mix(in oklab, var(--foreground) 74%, var(--card));
+  --rf-leaf: var(--success);
+  --rf-amber: var(--primary);
+  --rf-sidebar: var(--sidebar-background);
+}
+div[data-design-refresh]:not(.rf-frame) .text-muted-foreground,
+aside[data-design-refresh] .text-muted-foreground {
+  color: var(--rf-ink-3);
+}
+
+/* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
+   ring. The field keeps a quiet hairline, and focus lifts it to the accent.
+   The working state still shows in the run itself, not in a glow. */
+html[data-refresh] .glass\:glass-working-glow {
+  display: none;
+}
+html[data-refresh][data-look="glass"] .glass\:glass-spectrum-edge::before {
+  padding: 1px;
+  background: var(--rf-card-line);
+  opacity: 1;
+}
+html[data-refresh][data-look="glass"] [data-glow-focus="true"] + .glass\:glass-spectrum-edge::before,
+html[data-refresh][data-look="glass"] [data-glow="live"] + .glass\:glass-spectrum-edge::before,
+html[data-refresh][data-look="glass"] [data-glow="waiting"] + .glass\:glass-spectrum-edge::before {
+  background: var(--primary);
+}
+
+/* The page headings take the heading ink, a step darker than the body. */
+.rf-home h2 {
+  color: var(--rf-ink);
+}
+
+/* The type of the column: 16 px body, 14 px meta. */
+.rf-home .text-sm {
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.rf-home .text-xs {
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.rf-home .text-\[11px\] {
+  font-size: 0.8125rem;
+}
+
+/* The head: one calm band. The text sits on the card, and the brand picture
+   sits beside it and fades into the card, so it has no hard edge. The text
+   is never on the picture, so it keeps its contrast. On a phone the picture
+   is a short strip above the text. */
+.rf-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2.5);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+.rf-hero-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 1.5rem 1.5rem 1.5rem;
+}
+.rf-hero-picture {
+  position: relative;
+  order: -1;
+  min-height: 7rem;
+}
+.rf-hero-picture::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, transparent 35%, var(--rf-card));
+}
+/* One picture for each mode: the light one in light mode, the night one in
+   dark mode. Aroh has both. Metorite has one, which the page draws once. */
+html.light .rf-pic-dark,
+html:not(.light) .rf-pic-light {
+  display: none;
+}
+@media (min-width: 768px) {
+  .rf-hero {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    min-height: 12rem;
+  }
+  .rf-hero-text {
+    padding: 2.25rem 2.5rem;
+  }
+  .rf-hero-picture {
+    order: 0;
+    min-height: 0;
+  }
+  .rf-hero-picture::after {
+    background: linear-gradient(to right, var(--rf-card), transparent 60%);
+  }
+}
+.rf-hero-head {
+  margin-bottom: 0;
+}
+.rf-hero-head h2 {
+  font-size: 1.875rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--rf-ink);
+}
+/* The date has one warm detail: a small amber sun before it. */
+.rf-hero-head p {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  font-size: 1rem;
+  color: var(--rf-ink-3);
+}
+.rf-hero-head p::before {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--rf-amber);
+}
+.rf-hero-summary {
+  margin-top: 0.875rem;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--rf-ink-2);
+}
+
+/* The cards of "what needs me today": an icon, one number, one act. An
+   empty card says what it is for and gives one next act. */
+.rf-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+.rf-tile-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "icon label" "count count" "note note" "act act";
+  /* The note row takes the spare height, so the head and the number sit at
+     the same height in each tile, and the act sits at the bottom. */
+  grid-template-rows: auto auto 1fr auto;
+  align-items: start;
+  gap: 0.75rem 0.875rem;
+  padding: 1.5rem;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+.rf-tile-icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: calc(var(--radius) * 1.25);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+/* "Today" is the warm card: its icon sits on an amber tint. */
+.rf-tile-card[data-tile="today"] .rf-tile-icon {
+  background: color-mix(in srgb, var(--rf-amber) 24%, transparent);
+  color: var(--rf-ink);
+}
+.rf-tile-label {
+  grid-area: label;
+  align-self: center;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+.rf-tile-count {
+  grid-area: count;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--rf-ink);
+}
+.rf-tile-note {
+  grid-area: note;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--rf-ink-3);
+}
+.rf-tile-act {
+  grid-area: act;
+  justify-self: start;
+  align-self: end;
+  gap: 0.25rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+/* On a phone the three tiles are one compact row, so the list shows on the
+   first screen. The whole tile is the link: the act covers the card, and its
+   text stays the link's name for a screen reader. */
+@media (max-width: 639px) {
+  .rf-hero-text {
+    padding: 1rem 1.125rem 1.125rem;
+  }
+  .rf-hero-head h2 {
+    font-size: 1.5rem;
+  }
+  .rf-hero-picture {
+    min-height: 5rem;
+  }
+  .rf-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+  .rf-tile-note {
+    display: none;
+  }
+  .rf-tile-card {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "icon" "count" "label";
+    grid-template-rows: auto;
+    gap: 0.25rem;
+    padding: 0.75rem;
+    border-radius: calc(var(--radius) * 1.5);
+  }
+  .rf-tile-icon {
+    width: 2rem;
+    height: 2rem;
+  }
+  .rf-tile-label {
+    font-size: 0.8125rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rf-tile-count {
+    font-size: 1.5rem;
+  }
+  .rf-tile-act {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    color: transparent;
+    text-indent: -999rem;
+    border-radius: inherit;
+  }
+  .rf-tile-act svg {
+    display: none;
+  }
+}
+
+/* The capture box keeps its field and buttons. Its key hint leaves the
+   page, and stays the field's description for a screen reader. */
+div[data-design-refresh] #my-day-capture-hint {
+  display: none;
+}
+.rf-home [data-testid="my-day-capture"] {
+  margin-top: 1.5rem;
+}
+
+/* The list: taller rows, and a group label that reads. */
+.rf-home [data-feed-row] {
+  gap: 0.875rem;
+  padding: 1rem 1.25rem;
+}
+/* The app icon of a row is one calm tone, not one colour for each app. */
+.rf-home [data-feed-icon] {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+.rf-home [data-feed-group] + [data-feed-group] {
+  margin-top: 0.5rem;
+}
+.rf-home [data-feed-group] > div:first-child {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+/* A row's acts show on hover and on keyboard focus, so a list of rows is not
+   a wall of buttons. A touch screen and a phone always show them: the media
+   query needs a mouse, and the phone acts are a separate set. */
+@media (hover: hover) and (min-width: 640px) {
+  .rf-home [data-feed-row] > div:has(> [data-feed-act]),
+  .rf-home [data-feed-row] > span:has(> [data-feed-menu]) {
+    opacity: 0;
+    transition: opacity var(--motion-duration) var(--motion-easing);
+  }
+  .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]),
+  .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > span:has(> [data-feed-menu]) {
+    opacity: 1;
+  }
+}
+.rf-anchor {
+  display: block;
+  scroll-margin-top: 1rem;
+}
+
+/* An empty card: an icon in a soft circle, and one short line. */
+.rf-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.5rem 0.5rem;
+  text-align: center;
+}
+.rf-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--rf-leaf) 16%, transparent);
+  color: color-mix(in srgb, var(--rf-leaf) 55%, var(--rf-ink));
+}
+
+/* The sidebar: a calm sage tone, bold 16 px labels in the ink, rows about
+   44 px, more room between sections, and icons on one line. The open row is
+   filled (Evergreen in Aroh) with its own ink. Every entry stays. */
+aside[data-design-refresh][data-collapsed="false"] [data-nav-section] {
+  padding-top: 0.625rem;
+  padding-bottom: 0.625rem;
+}
+aside[data-design-refresh] [data-nav-heading] {
+  padding-block: 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--rf-ink-3);
+}
+aside[data-design-refresh][data-collapsed="false"] nav a:not([data-rail-row]) {
+  padding-block: 0.625rem;
+}
+aside[data-design-refresh][data-collapsed="false"] nav .text-\[13px\] {
+  font-size: 1rem;
+  font-weight: 600;
+}
+aside[data-design-refresh] nav a {
+  color: var(--sidebar-foreground);
+}
+aside[data-design-refresh] nav a svg {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+}
+/* The active row takes the accent, so a member's or an org's accent still
+   recolours it. Under Aroh the default accent is Evergreen. */
+aside[data-design-refresh] .glass\:bg-sidebar-accent {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
+  color: inherit;
+}
+/* The classic sidebar puts a note under each item. On the accent fill of the
+   active row, the note takes the accent's own ink at full strength, so it passes AA. */
+aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+  color: var(--primary-foreground);
+}
+aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
+  background-color: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
+  color: var(--primary-foreground);
+}
+
+/* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────
+   `chat/page.tsx` sets `data-design-refresh="chat"` on its page root and
+   `data-chat-sessions` on its list of conversations. `AgentChat.tsx` and
+   `MessageBubble.tsx` set `data-chat-surface`, `data-chat-empty`,
+   `data-chat-greeting` and `data-chat-turn`. All of them only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with
+   `html[data-refresh]` and one of the two page marks, so the Ask rail and the
+   other users of AgentChat keep their look. Fence: chat/designRefresh.test.ts.
+
+   The feel is the 8b feel: warm, calm, a little green, no glow. The text is
+   larger and the ink is darker. The accent stays the member's accent. */
+html[data-refresh] [data-design-refresh="chat"],
+html[data-refresh] [data-design-refresh="chat"] [data-chat-surface] {
+  background: var(--rf-canvas);
+}
+
+/* The bar: the app's name is bold and reads first. */
+html[data-refresh] [data-design-refresh="chat"] [data-app-bar="desktop"] h1 {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+
+/* The list of conversations: 15 px names, 13 px meta, and no inner rule.
+   The open conversation takes the accent: a soft fill and the accent bar. */
+html[data-refresh] [data-chat-sessions] [data-chat-agent-group] .text-xs {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+html[data-refresh] [data-chat-sessions] [data-chat-session-rows] {
+  border-left-color: transparent;
+}
+html[data-refresh] [data-chat-sessions] [data-chat-session] .text-xs {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+html[data-refresh] [data-chat-sessions] [data-chat-session] .text-\[10px\] {
+  font-size: 0.8125rem;
+}
+/* The faded meta (relative time, message count) is ink-3 at full strength,
+   so it passes AA on the accent tint of the active row too. */
+html[data-refresh] [data-chat-sessions] [data-chat-session] .text-muted-foreground\/70 {
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-chat-sessions] [data-chat-session="active"] {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--rf-ink);
+}
+
+/* The thread: 15 px body at 1.6. The reply is calm text on the canvas. The
+   member's own turn is a soft tint of the accent, with the ink as its text. */
+html[data-refresh] [data-design-refresh="chat"] [data-chat-turn="assistant"] .leading-relaxed.text-\[12px\] {
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="chat"] [data-chat-turn="user"] {
+  border: 1px solid var(--rf-card-line);
+  background: color-mix(in srgb, var(--primary) 9%, var(--rf-card));
+  color: var(--rf-ink);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+html[data-refresh] [data-design-refresh="chat"] [data-chat-turn="user"]:hover {
+  background: color-mix(in srgb, var(--primary) 14%, var(--rf-card));
+}
+html[data-refresh] [data-design-refresh="chat"] [data-chat-turn] .text-\[10px\] {
+  font-size: 0.8125rem;
+}
+
+/* The message box: a plain card with a 1 px sage line. No glow, no ring that
+   turns. Focus lifts the line to the accent. A file over the box keeps its
+   own accent cue. */
+html[data-refresh] [data-design-refresh="chat"] [data-chat-composer]:not([data-drop="over"]) {
+  border: 1px solid var(--rf-card-line);
+  background: var(--rf-card);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+html[data-refresh] [data-design-refresh="chat"] [data-chat-composer]:not([data-drop="over"]):focus-within {
+  border-color: var(--primary);
+}
+html[data-refresh][data-look="glass"] [data-design-refresh="chat"] [data-chat-composer]::before {
+  display: none;
+}
+html[data-refresh] [data-design-refresh="chat"] [data-chat-composer] textarea {
+  color: var(--rf-ink);
+}
+/* A phone keeps the 16 px box, so the browser does not zoom on focus. */
+@media (min-width: 640px) {
+  html[data-refresh] [data-design-refresh="chat"] [data-chat-composer] textarea {
+    font-size: 0.9375rem;
+  }
+}
+html[data-refresh] [data-design-refresh="chat"] .tech-glow {
+  box-shadow: none;
+}
+
+/* A new chat: one bold greeting, then the box. At most three starters. */
+html[data-refresh] [data-design-refresh="chat"] [data-chat-greeting] {
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="chat"] [data-chat-greeting] .text-foreground {
+  color: inherit;
+}
+html[data-refresh] [data-design-refresh="chat"] [data-chat-empty] > .mt-3:last-child > .flex-wrap > button:nth-child(n + 4) {
+  display: none;
 }

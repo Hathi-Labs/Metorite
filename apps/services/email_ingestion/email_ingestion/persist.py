@@ -69,7 +69,7 @@ _INSERT = """INSERT INTO email_messages
      cc_addresses, bcc_addresses, subject,
      body_text, body_html, snippet,
      has_attachments, is_read, is_starred, is_flagged,
-     unsubscribe_link, received_at, synced_at)
+     unsubscribe_link, received_at, synced_at, invite_tries)
    VALUES
     (:id, :account_id, :provider_id, :internet_message_id, :thread_id,
      :folder, :labels, :categories, :importance,
@@ -77,7 +77,7 @@ _INSERT = """INSERT INTO email_messages
      :cc_addrs, :bcc_addrs, :subject,
      :body_text, :body_html, :snippet,
      :has_attachments, :is_read, :is_starred, :is_flagged,
-     :unsubscribe_link, :received_at, now())
+     :unsubscribe_link, :received_at, now(), :invite_tries)
 """
 
 # On re-sync, refresh every column from the provider EXCEPT keep an already-stored
@@ -233,7 +233,9 @@ def _bodies(msg: Any) -> tuple[str | None, str | None, bool]:
     return body_text, body_html, derived
 
 
-def _message_params(account_id: str, msg: Any) -> dict[str, Any]:
+def _message_params(
+    account_id: str, msg: Any, *, mark_invite: bool = False,
+) -> dict[str, Any]:
     """Bind params for one message row. Attribute access is duck-typed so both the
     provider :class:`EmailMessage` dataclass and the gateway's message model work;
     ``getattr`` guards the fields older/inbound messages may omit."""
@@ -241,6 +243,10 @@ def _message_params(account_id: str, msg: Any) -> dict[str, Any]:
     return {
         # Bound for the insert-only path too, as `categories_authoritative` is.
         "body_text_derived": text_derived,
+        # CE-16b: 0 marks a new row whose invite waits. The INSERT is the only
+        # writer, so a history replay never marks a mail again.
+        "invite_tries": 0 if mark_invite and getattr(msg, "has_invite_part", False)
+        else None,
         "id": str(uuid4()),
         "account_id": account_id,
         "provider_id": msg.provider_message_id,
@@ -283,7 +289,7 @@ def _message_params(account_id: str, msg: Any) -> dict[str, Any]:
 
 async def upsert_message(
     db: Any, account_id: str, msg: Any, *, on_conflict: str = "update",
-    reclaim: bool = False,
+    reclaim: bool = False, mark_invite: bool = False,
 ) -> bool:
     """Insert or update one normalized provider message + its attachment metadata.
 
@@ -293,6 +299,8 @@ async def upsert_message(
     The single ingest write path shared by manual sync, the background scheduler,
     the history backfill and the inbound handler.
 
+    * ``mark_invite`` marks a NEW row that holds a calendar invite
+      (CE-16b, ``mail_invites``). Only the sync passes it.
     * ``on_conflict="update"`` (default) refreshes an existing row, preserving a
       non-empty stored body / snippet / unsubscribe link.
     * ``on_conflict="nothing"`` inserts brand-new mail only and never touches an
@@ -343,7 +351,7 @@ async def upsert_message(
 
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
     res = await db.execute(text(_INSERT + conflict + _RETURNING),
-                           _message_params(account_id, msg))
+                           _message_params(account_id, msg, mark_invite=mark_invite))
     written = _returned_a_row(res)
     for att in msg.attachments:
         await db.execute(

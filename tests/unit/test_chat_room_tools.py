@@ -980,12 +980,13 @@ COVERED = {
 }
 
 
-def test_the_eight_rows_are_covered_and_the_chat_ceiling_is_three() -> None:
+def test_the_eight_rows_are_covered_and_the_chat_ceiling_is_one() -> None:
     for key, tool in COVERED.items():
         assert cp.COVERED[key] == tool, key
         assert key not in cp.DEBT and key not in cp.EXEMPT, key
     # PAR-11c (task 4014) decided the ten rows of the chat files (11 to 3).
-    assert cp.DEBT_CEILING["chat"] == 3
+    # PAR-13c (task 5006) exempted the two file uploads as `file-upload` (3 to 1).
+    assert cp.DEBT_CEILING["chat"] == 1
     assert 4013 in cp.WAVES["P-7"][2]
     assert "packages/acb_skills/acb_skills/chat_room_tools.py" in cp.TOOL_SOURCES
 

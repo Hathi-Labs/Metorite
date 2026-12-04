@@ -32,7 +32,7 @@ import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
 import StudioSavedViews, { studioStripKey } from "@/components/studio/StudioSavedViews";
 import StudioNewButton from "@/components/studio/StudioNewButton";
-import StudioForm from "@/components/studio/StudioForm";
+import StudioForm, { StudioLogicForm } from "@/components/studio/StudioForm";
 import StudioRecord from "@/components/studio/StudioRecord";
 import StudioRecordPdf from "@/components/studio/StudioRecordPdf";
 import StudioTree from "@/components/studio/StudioTree";
@@ -520,6 +520,15 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       case "problem":
         return <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{model.reason}</p>;
       case "form":
+        // STU task 4848: a form whose submit is a logic action draws its own inputs and lines.
+        if (model.logic) {
+          return (
+            <div className={PANEL}>
+              <StudioLogicForm spec={model.logic} door={door} action={model.action} title={model.title}
+                targets={targets} declared={detail.objectNames} />
+            </div>
+          );
+        }
         return (
           <div className={PANEL}>
             <StudioForm fields={model.fields} door={door} action={model.action} title={model.title} targets={targets}

@@ -101,6 +101,15 @@ _KEY_WHERE = (
 
 _GET_SQL = f"SELECT {_PUBLIC_COLUMNS} FROM integration_connections WHERE {_KEY_WHERE}"
 
+#: The org-scope rows of several providers in ONE read (API-8a S3c). The
+#: same rows as :data:`_GET_SQL` with ``scope_kind = org``.
+_GET_MANY_SQL = (
+    f"SELECT {_PUBLIC_COLUMNS} FROM integration_connections "
+    "WHERE organization_id = CAST(:org AS uuid) AND owning_app = :owning_app "
+    "AND scope_kind = 'org' AND COALESCE(member_email, '') = '' "
+    "AND provider = ANY(CAST(:providers AS text[]))"
+)
+
 _LIST_SQL = (
     f"SELECT {_PUBLIC_COLUMNS} FROM integration_connections "
     "WHERE organization_id = CAST(:org AS uuid) ORDER BY owning_app, provider, created_at"
@@ -627,6 +636,20 @@ async def get(
     params = _key(org, provider, owning_app, scope_kind, member_email)
     row = (await db.execute(text(_GET_SQL), params)).first()
     return _connection(row) if row is not None else None
+
+
+async def get_many(
+    db: Any, org: str, providers: list[str], owning_app: str,
+) -> dict[str, Connection]:
+    """The org-scope rows of *providers* in ONE query, by provider. A
+    provider with no row is absent. The same rows as :func:`get`. No query
+    runs for an empty list."""
+    if not providers:
+        return {}
+    params = {"org": str(uuid.UUID(str(org))), "owning_app": owning_app,
+              "providers": sorted(set(providers))}
+    rows = (await db.execute(text(_GET_MANY_SQL), params)).fetchall()
+    return {r.provider: _connection(r) for r in rows}
 
 
 async def list_all(db: Any, org: str) -> list[Connection]:

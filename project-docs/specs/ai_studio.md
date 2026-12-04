@@ -1106,6 +1106,15 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **STU-Q15a** | 🔨 BUILT, dark (2026-11-06) | HIGH | AGENT-SAFE | [row](ai_studio_rows/STU-Q15a.md) |
 | **B6** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6.md) |
 | **B6a** | 🔨 BUILT, dark (2026-11-13, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6a.md) |
+| **B6b** | 🔨 BUILT, dark (2026-12-02, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6b.md) |
+| **B6c-1** | 🔨 BUILT, dark (2026-12-04, PR 3577, task 5023) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-1.md) |
+| **B6c-2** | 🔨 BUILT, dark (2026-12-04, migration 611 at build, task 5024) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-2.md) |
+| **B6c-3** | open | STANDARD UI | AGENT-SAFE | [row](ai_studio_rows/B6c-3.md) |
+| **B6c-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-4.md) |
+| **B6c-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-5.md) |
+| **B6c-6** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-6.md) |
+| **B6c-7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-7.md) |
+| **B6c-8** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/B6c-8.md) |
 | **B7** | 🔨 BUILT, dark (2026-11-13, task 1414) | STD | AGENT-SAFE | [row](ai_studio_rows/B7.md) |
 | **B8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B8.md) |
 | **B9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B9.md) |
@@ -1243,6 +1252,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D29** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D29.md) |
 | **D30** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D30.md) |
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
+| **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
 
 ### Group AF — The app frame (D219, §5.5)
 
@@ -1408,7 +1418,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 |---|---|---|---|---|
 | **I1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1.md) |
 | **I1a** | 🔨 BUILT, dark (2026-11-14), task 1197 | STD | AGENT-SAFE | [row](ai_studio_rows/I1a.md) |
-| **I1b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
+| **I1b** | 🔨 BUILT, dark (2026-12-02), task 3204 | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
 | **I1c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
 | **I2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I2.md) |
 | **I3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I3.md) |
@@ -1458,13 +1468,13 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b-5** | 🔨 BUILT, dark (2026-11-13, task 3103) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-5.md) |
 | **J2c** | 🔨 BUILT, dark (2026-11-18, task 3421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2c.md) |
 | **J2d** | 🔨 BUILT, dark (2026-11-19, task 3765) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2d.md) |
-| **J3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
+| **J3** | 🔨 BUILT, dark (2026-12-04, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
 | **J3a** | 🔨 BUILT, dark (2026-11-11, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3a.md) |
-| **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
+| **J3b** | 🔨 BUILT, dark (2026-12-04, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
 | **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 🔨 BUILT, dark (2026-12-02, task 4847) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
-| **J7** | 🔨 J7a BUILT, dark (2026-12-01, task 4805). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
+| **J7** | 🔨 J7a and J7-UI BUILT, dark (2026-12-02, task 4868). Rest open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
 | **J10** | 🔨 FLAG AND REGISTRY BUILT (2026-11-11) | HIGH | OWNER-GATE | [row](ai_studio_rows/J10.md) |
@@ -1520,8 +1530,8 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 | Id | Status | Tier | Gate | Row |
 |---|---|---|---|---|
 | **CE-1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-1.md) |
-| **CE-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
-| **CE-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
+| **CE-3** | 🔨 CE-3a, 3b-1, 3b-2 BUILT, dark. CE-3c BUILT, its case rule live (tasks 4957, 4958, 5020, 5021) | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
+| **CE-4** | split into CE-4a to CE-4e (tasks 5044 to 5048), CE-4d waits on an owner decision | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
 | **CE-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-5.md) |
 | **CE-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-6.md) |
 | **CE-7** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-7.md) |
@@ -1683,6 +1693,13 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `apps/services/gateway/gateway/routes/studio/connections.py` — the two routes of an ask, and `asked` on the read of I8a
 - `apps/services/gateway/gateway/routes/admin/members.py` (`connection_asks`) and `gateway/jobs/worker.py` (`prune_hooks`) — the purge and the retention
 
+**J7-UI, the page "Who can write code" (task 4868)**
+
+- `workbench/control_plane/src/lib/studio/codeRightModel.ts` — the pure half: the type of the setting, `checkWriter`, `listAfterAdd`, `listAfterRemove`, `ifMatchOf` and `failureWords`
+- `workbench/control_plane/src/lib/studio/codeRightApi.ts` — the one client of the four admin routes of `routes/studio/code_settings.py`
+- `workbench/control_plane/src/components/studio/CodeRightCard.tsx` — the card, and `src/app/studio/settings/page.tsx`, the page `/studio/settings`
+- `workbench/control_plane/src/app/api/studio/[[...path]]/route.ts` — forwards `If-Match` for a PUT to `settings/code`, and for nothing else
+
 **Frontend** (`workbench/control_plane/src/`)
 
 - `components/GenerativeUINode.tsx`, `components/genUITemplates.tsx`, `components/SandboxedHtml.tsx`, `components/SandboxedReact.tsx`
@@ -1743,6 +1760,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A manifest names no colour, px size, unknown block or class X action | New with A2 and D12: `tests/unit/test_studio_manifest.py` |
 | The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
 | A connection name has the grammar of I1a, and a field key names no secret. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, an install with a missing connection is `needs_setup`, and the door refuses each action of it. In any other org, nothing changes | New with I1a: `tests/unit/test_studio_manifest.py`, `tests/unit/test_package_host_resolve.py`, `tests/unit/test_studio_action_door.py`, and the R8 suites `test_package_host_resolve_r8.py`, `test_studio_action_door_r8.py` and `test_studio_run_as_r8.py` |
+| A workflow names its connections in the config of its trigger, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a publish, a rollback and an enable refuse a trigger with a missing `member` connection. An `org` connection fails closed until I9b-2, even with a connected org row | New with I1b: `tests/unit/test_workflows_connections.py` and `tests/unit/test_workflows_connections_r8.py` (R8) |
 | Studio copies no connect flow. It sends the browser to the server's `setup_href`, and a return goes only to a path of this site under `/studio/` | New with I8a: `src/components/studio/ConnectSheet.test.ts`, `src/lib/studio/connect.test.ts`, `src/app/integrations/components/mcpConnect.test.ts` and `tests/unit/test_studio_connect_in_place.py`. R8: `tests/unit/test_studio_connect_in_place_r8.py` |
 | One module runs SQL on `integration_attention`, and it names no credential column. Each of the six registry writers clears the asks of a provider only for a `connected` org row, in a savepoint, and only while the gate holds the org. An ask of org A never reaches org B | New with I8b-1a: `tests/unit/test_studio_connection_ask.py` and `tests/unit/test_studio_connection_ask_r8.py` (R8) |
 | A package reaches data only through a declared catalog action | New with B2a: `tests/unit/test_studio_action_door_r8.py` (R8) and `tests/unit/test_studio_action_door.py` |
@@ -1847,7 +1865,7 @@ The same gates bind a skill (a tool set), a workflow and an app.
 | **Run** | One door, the viewer's rights, approval by action class, the trust ladder (D131), a credit cap, the kill switch (J3), the audit row | Door and audit built for class A. The stop of a package is built dark (J3a). The reads of a run with no viewer are built dark (B6a). The rest are not built |
 | **Data** | Row rules, field sensitivity, retention and org caps (§19.7, C8 to C10) | The org caps are built dark (C10a). The rest are not built |
 
-**A package with no chat run has one named human.** A scheduled run has no viewer. B6 makes an admin name a `run_as` member at install. The run holds the rights of that member, cut down to the `uses` of the package. Each write carries `system:package:<id>` and the name of that member. In B6a, a holder of `studio:publish` names the member, because that right installs the app (D180.3).
+**A package with no chat run has one named human.** A scheduled run has no viewer. A holder of `studio:publish` names a `run_as` member at install, not an admin (D180.3). The run holds the rights of that member, cut down to the `uses` of the package. Each write carries `system:package:<id>` and the name of that member. B6a built that rule, because the right to name the member is the right that installs the app.
 
 ### 19.3 How an app says what it needs to run
 

@@ -969,6 +969,10 @@ class _DoorResult:
     def fetchall(self) -> list[Any]:
         return self._rows
 
+    def all(self) -> list[Any]:
+        """STU-B6c-1: the purge reads the installs that run as the member."""
+        return self._rows
+
     def fetchone(self) -> Any:
         return self._rows[0] if self._rows else None
 
@@ -976,7 +980,7 @@ class _DoorResult:
         """WS-53 CRM-Q33: the CRM half of the purge reads its cursor row."""
         return self.fetchone()
 
-    def mappings(self) -> "_DoorResult":
+    def mappings(self) -> _DoorResult:
         """ACC-1: the purge reads the integration access rules. No row, no rule."""
         return self
 
@@ -999,6 +1003,10 @@ class _DoorDB:
         self.events.append(("sql", sql.split(" ")[0], sql[:60]))
         if "r.slug = 'owner'" in sql:
             return _DoorResult(scalar=self.owners)
+        # STU-B6c-1: the clear of `run_as` takes the org lock of
+        # `package_install` first. It reads the bound org at read committed.
+        if sql.startswith("SELECT CAST(CAST(NULLIF(current_setting('app.tenant_id'"):
+            return _DoorResult(rows=[(DOOR_ORG, "read committed")])
         # WS-61 KC-1a: the purge lists the connection registry for the
         # member's Knowledge sources. This door holds none.
         if "FROM integration_connections" in sql:

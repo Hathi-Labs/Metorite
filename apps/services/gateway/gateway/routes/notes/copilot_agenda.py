@@ -236,8 +236,11 @@ async def get_instructions(owner_email: str) -> str:
 
 async def instructions_for_meeting(meeting_id: str) -> str:
     """Standing instructions of whoever owns this meeting."""
-    # H4: copilot-oriented helper (no request caller today); a background
-    # caller has no ambient tenant — derive it from the meeting row.
+    # Task 4778 slice D: this helper has NO caller today. It reads on the
+    # unbound get_db(), so under FORCE RLS it finds no meeting and returns
+    # "". The live copilot reads the instructions through `_read_start`.
+    # A new caller must first bind the tenant through `live.job_meeting_org`
+    # and change this read to `_tenant_session()`.
     try:
         async with await _get_db() as db:
             row = (

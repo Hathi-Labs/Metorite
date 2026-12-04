@@ -172,10 +172,21 @@ flip stays OWNER-GATE (`enforcement-flip`).
 
 `CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
 (`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
-mailed invite shows, and one event with one iCalendar UID shows once. `*` lists
+mailed invite shows, and one event with one iCalendar UID shows once. The
+Gmail and Outlook sync read the invite of each mail that they store while the
+flag is on.
+That includes the mails of a first import and of "Load older" (CE-16b, CE-16c). `*` lists
 every org, and the default is empty. Empty shows no mailed invite and runs no
 match. Its one reader is `gateway.calendar_sync.flags.invites_allowed`. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`CALENDAR_RSVP_ORGS` lets a member Accept, Maybe or Decline a synced Outlook
+meeting from Metorite (`calendar_events_reminders.md` §8.4 rule 7, CE-19).
+Microsoft then sends the reply to the organizer, a real person. The org also
+needs `CALENDAR_SYNC_READ`. `*` lists every org, and the default is empty. Empty
+shows no answer button, and the route answers 404. Its one reader is
+`gateway.calendar_sync.flags.rsvp_allowed`. A reload applies a change. The flip
+is OWNER-GATE (`enforcement-flip`).
 
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
@@ -584,6 +595,17 @@ list filters and the read of the saved views ask it on each call. A reload
 applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_FORMS_ORGS` turns on the web forms of a Native CRM (`crm_conversational.md`
+CRM-M10, CRM-FORMS S2). For each listed org, the `/crm/forms` routes list, save,
+publish, pause, close and delete forms. `*` lists every org, and the default is
+empty. Empty answers 404 on each route before any other check, and `GET /crm/mode`
+leaves out `forms`. A form takes posts only while `PUBLIC_DOOR_ORGS` holds the org
+too.
+
+Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it on
+each call. A reload applies a change. The flip is the owner's act (CRM-M10
+"Gate").
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -957,6 +979,14 @@ admins must never get our vendor alerts. Its one reader is
 source ask it on each call, so a reload applies at the next 15-minute bucket.
 It needs `JOB_QUEUE` on, and the deployment key needs `serve`. A flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`PUBLIC_DOOR_ORGS` opens the one public door of an org (`crm_conversational.md`
+CRM-M10, `ai_studio_rows/O1.md`, STU-O1): `GET /f/{token}` and
+`POST /f/{token}/submit`. `*` lists every org, and the default is empty. The
+door reads the list after the token resolves. An org off the list gets the same
+flat 404 as a forged token. Its one reader is `gateway.public_door.door_allowed`,
+and it reads the settings on each request, so a reload applies a change. The
+flip is owner-only, because it opens a surface with no sign-in to the internet.
 
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this

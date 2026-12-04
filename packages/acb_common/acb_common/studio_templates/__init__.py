@@ -8,6 +8,11 @@ creates, publishes and installs a copy for a member in one step.
 A template holds no colour, no size in px and no credential (D12, the manifest
 conformance fence). ``tests/unit/test_studio_templates.py`` holds the registry.
 
+MKT-1 grows this folder into the one first-party registry of the App Store
+(``app_marketplace.md`` section 5). A template with a listing file in ``store/``
+is a listing. ``bundles.py`` reads the store files, and
+``tests/unit/test_studio_bundles.py`` holds them.
+
 **A gated listing (WS-OPS OPM-1).** :data:`OPS_TEMPLATE_IDS` names the listings
 that the per-org flag ``OPS_APPS_ORGS`` gates. The registry serves every id,
 and the routes ``list_app_templates`` and ``create_from_template`` leave out a
@@ -17,11 +22,17 @@ gated id for an org off the flag. ``tests/unit/test_ops_listings.py`` holds it.
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 from typing import Any
 
-__all__ = ["OPS_TEMPLATE_IDS", "TEMPLATE_IDS", "TemplateInfo", "get_template", "list_templates"]
+__all__ = [
+    "OPS_TEMPLATE_IDS",
+    "TEMPLATE_IDS",
+    "TemplateInfo",
+    "get_template",
+    "list_listings",
+    "list_templates",
+]
 
 _DIR = Path(__file__).resolve().parent
 
@@ -50,8 +61,9 @@ class TemplateInfo(dict[str, Any]):
 
 
 def _load(template_id: str) -> dict[str, Any]:
-    path = _DIR / f"{template_id.replace('-', '_')}.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    from acb_common.studio_templates.bundles import read_json  # refuses a duplicate key
+
+    return read_json(_DIR / f"{template_id.replace('-', '_')}.json")
 
 
 def get_template(template_id: object) -> dict[str, Any] | None:
@@ -69,3 +81,7 @@ def list_templates() -> list[TemplateInfo]:
         doc = _load(tid)
         out.append(TemplateInfo(id=doc["id"], name=doc["name"], purpose=doc["purpose"]))
     return out
+
+
+# Imported last: ``bundles`` reads ``TEMPLATE_IDS`` and ``get_template`` of this module.
+from acb_common.studio_templates.bundles import list_listings  # noqa: E402

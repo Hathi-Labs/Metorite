@@ -55,7 +55,13 @@ from acb_common.db import (
 )
 from sqlalchemy import text
 
-from email_ingestion import body_backfill, email_embeddings, import_window, storage
+from email_ingestion import (
+    body_backfill,
+    email_embeddings,
+    import_window,
+    mail_invites,
+    storage,
+)
 from email_ingestion.auth_failure import AUTH_WAIT_LOG_ROWS, auth_wait_left
 from email_ingestion.persist import upsert_message
 from email_ingestion.post_sync import (
@@ -737,6 +743,7 @@ async def _drop_below_floor(
 async def _write_messages(
     db: Any, account_id: str, messages: list[Any], floor: datetime, *,
     learn_labels: bool = False, reclaim: bool = False,
+    mark_invites: bool = False,
 ) -> tuple[list[Any], list[Any], int]:
     """Write *messages* in the session of the caller. Returns the messages
     that it wrote, the label changes, and how many rows really changed (an
@@ -768,6 +775,8 @@ async def _write_messages(
                                  for r in rows}
     seen: set[str] = set()
     changed = 0
+    # With the flag off the call is the same as before CE-16b.
+    marked = {"mark_invite": True} if mark_invites else {}
     for msg in kept:
         pid = msg.provider_message_id
         repeat = pid in seen
@@ -796,7 +805,8 @@ async def _write_messages(
         # ONE shared ingest upsert (message + attachments); see
         # email_ingestion.persist.upsert_message.
         # ``None`` (a stubbed upsert) counts as a change, never as a skip.
-        if await upsert_message(db, account_id, msg, reclaim=reclaim) is not False:
+        if await upsert_message(db, account_id, msg, reclaim=reclaim,
+                                **marked) is not False:
             changed += 1
         if old_categories is not None:
             label_changes.append((msg, old_categories))
@@ -1315,7 +1325,8 @@ async def _run_import(
                 await meter.before_write(db, pids)
                 kept, _, _ = await _write_messages(
                     db, account_id, batch, floor,
-                    reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False))
+                    reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
+                    mark_invites=mail_invites.wanted(org))
                 if progress:
                     count += len(kept)
                     await db.execute(_IMPORT_BATCH, {
@@ -1972,7 +1983,8 @@ async def _sync_cycle(
             sync_result.messages, label_changes, changed = await _write_messages(
                 db, account_id, sync_result.messages, floor,
                 learn_labels=learn_labels,
-                reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False))
+                reclaim=getattr(provider, "REKEYS_MESSAGE_IDS", False),
+                mark_invites=mail_invites.wanted(org))
         persisted_count = imported + len(sync_result.messages)
         changed_count = imported + changed
 
@@ -2059,6 +2071,14 @@ async def _sync_cycle(
             await _record_import_error(db, account_id, sync_log_id, import_error)
             # The meter, after the new mail of this cycle (EM-T6c item 4).
             stored = await storage.measure_stored_bytes(db, account_id)
+
+        # The calendar invites of new mail (CE-16b). A failure never fails the
+        # sync. It runs before (e), which writes a token that a read rotated.
+        try:
+            await mail_invites.run_pending_invites(org, account_id, provider)
+        except Exception as exc:
+            logger.warning("sync.invites_failed account=%s error=%s",
+                           account_id, type(exc).__name__)
 
         # ── (e) and (f), which stop at the storage limit (Q3) ───────────────
         await _backfill_and_embed(org, account_id, provider, store, written,
