@@ -915,6 +915,19 @@ ALSO: dict[str, tuple[str, ...]] = {
 
 #: An action -> (kind, reason). The kind is a key of :data:`EXEMPT_KINDS`.
 EXEMPT: dict[str, tuple[str, str]] = {
+    # ── Integrations: local connector pairing (LNK-4, task 3661) ──
+    "POST /api/integrations/connectors/pair/lookup": (
+        "secret",
+        "An admin types the one-time code that the connector program shows on the customer's machine. "
+        "The code is a device-grant secret (integrations_console.md section 3.8.4). It never goes through "
+        "the chat, so a chat message cannot pair a machine.",
+    ),
+    "POST /api/integrations/connectors/pair/approve": (
+        "secret",
+        "The admin approves the pairing with that same one-time code, in the console, after reading the "
+        "machine, the domain and the data notice. A chat turn must not give access to the books "
+        "(integrations_console.md section 3.8.4, remote phishing).",
+    ),
     # ── Email ──
     "GET /api/email/reply-zero/mark-done": (
         "stream",
