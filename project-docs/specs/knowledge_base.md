@@ -1623,7 +1623,7 @@ rows.
 ### 20.2 The decision — federate, do not copy
 
 **The rule.** Company retrieval asks each app through the app's own
-authorized search. It never reads a central copy of app data. Knowledge is
+authorized search. It never reads a central copy of app data (amended by D247, see `work_plan.md` §3). Knowledge is
 the one exception, because Knowledge is a store and not a copy: its pages
 and its connected documents exist only in `kb_chunks`.
 

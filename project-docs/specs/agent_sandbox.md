@@ -43,6 +43,10 @@
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12 is not built. Its entry and its
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
+  SBX-7a (task 3806, §12.9) is built dark on a branch, not merged
+  (2026-12-02). It adds Console migration 039 and the two doors of the
+  sandbox meter. No key holds `sandbox_meter`, and nobody set a price.
+  SBX-7b is not built.
 - **Verified against code on 2026-10-19** at `main` `daad004f9`. The anchors
   of D187 were read on 2026-11-07 at `main` `f2671c706`. The anchors of
   §12.6 were read on 2026-11-29 at `main` `a34cbfba83`. Re-verify every
@@ -536,7 +540,7 @@ reading.
 | SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
 | SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is built dark on a branch, not merged. SBX-6d is not built. §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802) | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
-| SBX-7 | Not built | No `sandbox` row in `task_catalog` (`git grep` of the SQL) |
+| SBX-7 | SBX-7a built dark on a branch, not merged (2026-12-02, task 3806). SBX-7b, SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `tests/unit/test_customer_console_sandbox_meter.py` (R8) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
 | SBX-12 | Not built. §12.12 holds the spec, in SBX-12a (task 3427, needs SBX-5, merged, and merges after SBX-5c2), SBX-12b (task 4888, needs SBX-5c2) and SBX-12c (task 4889, needs SBX-6b) | Needs SBX-5 |
 | SBX-13 | Built, read only (task 3428, merged 2026-11-26, `0dc23db0f`). The image on a box is WS43-G2. The proof with the real door moves to SBX-4b (§12.3, §12.4) | `apps/services/orchestrator/sandbox/metorite_door.py`. `tests/unit/test_sandbox_door_client.py` (SBX-F22) |
@@ -5544,9 +5548,9 @@ index on `user_tool_runs (organization_id, app_id)` waits for a measurement.
 
 ### 12.8 SBX-20 — the build in the same turn, and its liveness
 
-**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark and merged (PR 3415, `30d9cb510`, task 3981). Its done-when 20 waits for task 4230. The
-spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Both parts ship
-dark. Tier HIGH.
+**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark and merged (PR 3415, `30d9cb510`, task 3981). Its done-when 20 waits for task 4230. 20c is built dark on branch `sbx20c` (task 3981, owner call O4 answered 2026-12-02), not merged. The
+spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Each part ships
+dark at Tier HIGH.
 
 **Not in SBX-20:** repair (SBX-12), write scopes (SBX-5c2), metering (SBX-7),
 the progress line and the member copy (SBX-21), any flip, any broker or
@@ -5662,7 +5666,7 @@ defaults of §0d.
 20. The demo on the dev stack, with captures on task 3981. It waits for task
     4230 (a model key on a dev stack).
 
-**SBX-20c (not built), owner call O4.** The review of SBX-20b found a gap in
+**SBX-20c (built dark, branch `sbx20c`), owner call O4.** The review of SBX-20b found a gap in
 "keep the card for outside content" (answer `8c7fc3a3`). The session mark covers
 the answers of the email assistant, notes, people and some tools. It does not
 cover a web page (`fetch_page` frames its text) or an MCP result (`_maf_mcp`
@@ -5676,6 +5680,114 @@ and read by the inline gate beside the session mark. Do not hook
 too, and inline would turn off for most CRM turns. The flag
 `USER_TOOL_INLINE_ORGS` must not turn on before SBX-20c (or the owner's other
 answer) and SBX-21 (§12.11).
+
+**The owner answer (2026-12-02 05:31 UTC, answer `cf77359e`, `run_flag`):**
+"Mark the run when it reads outside text". SBX-20c builds that option only.
+
+- **The store.** `egress.mark_run_outside_text()` and
+  `egress.run_read_outside_text()`. The key is the bound tenant and the bound
+  `run_id` of the artifact context, never an argument (R5). The store is
+  `egress._RunMarks`, a process map of at most `RUN_MARK_MAX` (65536) runs.
+  No Redis stands behind it. A mark older than `RUN_MARK_TTL_S` (24 hours)
+  goes first, because its run ended. An eviction of a younger mark reads
+  each unknown run as marked until that mark ages out. A read fault reads as
+  marked. The risk that stays is availability, not safety. After such an
+  eviction, no inline build in that process skips the card for up to 24
+  hours. That needs 65536 marked runs in one process in one day.
+- **ONE seam, fail closed (repair round 2).** The first two rounds marked
+  the run route by route, and each verify found more routes. So no route
+  marks the run now. `_tool_injection._apply_run_mark` runs in
+  `_inject_agent_tools` after the dry-run step, on each run path (stream,
+  batch and sub-run). It puts `egress.MarkRunOnToolCall` first in the `middleware` list of a
+  per-run copy of each native agent. Each tool call of the run passes it.
+  It marks the run before the call runs, unless `egress.run_clear_call` is
+  true. That is true only when all three hold:
+  - The tool name is on the clear list below.
+  - The tool object is the platform's own (`egress._platform_owned`). So a
+    tool of another repo that borrows the name marks.
+  - The tool is no MCP tool, and the live tool list holds no MCP tool.
+  A new tool is not on the list, so its call marks the run. A fault in the
+  check marks the run.
+- **The clear tools.** Each answers with the platform's fixed text or the
+  organization's own records, and nothing else. A tool that a reviewer is
+  not sure of stays off. `test_the_clear_list_is_the_spec_list` fails when
+  `egress.RUN_CLEAR_TOOLS` and this list differ.
+  - `find_tools`: the catalog and the pack rules come from `tool_packs`.
+    The gap text is fixed. A `pkg:` line names a saved tool of the member.
+    A found MCP tool joins the live list, so the next call marks.
+  - `load_skill_tools`: the catalog and the rules of a pack, from
+    `tool_packs`. A loaded MCP tool marks the next call, as above.
+  - `build_tool`: fixed texts and the result of the new tool. The tool runs
+    with no network and reads `crm:read` and `projects:read` only.
+  - `run_tool`: the result of a saved tool of the member, with the same
+    sandbox and the same two read scopes.
+  - `load_design_system`: the file `design.md` of the platform.
+  - `load_artifact_kit`: the file `artifact_kit.json` of the platform.
+- **The text with no tool call.** The model reads an MCP server's
+  instructions and tool descriptions, and the text of an API template that
+  is not T1, in its context. `_maf_mcp.attach_mcp_tools` and
+  `api_tools.attach` call `egress.flag_outside_text`. That sets `outside` on
+  the seam of the run, so each call of that run marks. An agent that holds
+  an MCP server when the seam attaches gets `outside` too. The flag goes on
+  the seam, because the run id is not bound yet when these steps run.
+- **The reader fails closed.** `run_read_outside_text` reads True on a
+  frame that the seam did not vouch for (`egress._seam_vouched`). That is a
+  Copilot agent, an agent where the seam did not attach, or a direct call.
+  So `build_tool` there shows the card.
+- **The reader.** `build_tool` reads
+  `marked = egress.run_read_outside_text() or await egress.session_is_marked()`.
+  A marked run gets the card of decision 12.
+- **What the seam costs.** An inline build skips the card only in a run
+  whose earlier calls were all clear tools. A turn that reads the CRM, a
+  project, the web, mail or a delegated agent before `build_tool` shows the
+  card. The inline path stays open for the build flow itself: `find_tools`
+  gives the gap, then `build_tool` builds, and `run_tool` runs it later.
+  A run with an MCP server, or an API connection that is not T1, always
+  shows the card. A Copilot agent always shows the card.
+- **Limits that stay.** `call_agent_background` gives its answer to a later
+  run. A later turn is a new run, so the history of a turn that read a page
+  does not mark it. That follows the owner answer `run_flag`, which keys the
+  mark on the run. A pasted part of the member's message reaches the model
+  with no tool call, so it does not mark the run. A resumed card runs its
+  stored call outside the seam, and only a first-party write can be that call
+  (`is_card_write_tool`).
+- **The card text does not change.** The line "This request came after content
+  from outside your organization" shows for a marked session only. The run mark
+  picks card or inline, and nothing else. Done-when 30:
+  `test_the_run_mark_adds_no_line_to_the_card`.
+- **No migration, no flag, no table.** The mark is read only by the inline
+  gate, so with `USER_TOOL_INLINE_ORGS` empty no answer and no card change.
+  The seam has no flag of its own. With the flag empty it still runs on each
+  native run, and it still keeps each marked run in the process map. Each
+  move of the closed window logs `egress.run_mark_store_closed`, with the
+  bound and the seconds that the inline path stays closed.
+
+**SBX-20c done-when.** The tests are in `tests/unit/test_user_tool_inline_build.py`
+(SBX-F27) unless a file is named.
+
+21. `test_a_tool_call_marks_the_run_unless_the_tool_is_clear`: a real MAF
+    turn calls one tool, then the real `build_tool`. The routes of the
+    verify (`search_company`, `github_search`, `github_repo_search`,
+    `run_workflow`, `get_workflow_run`), `web_search`, `fetch_page`, a CRM
+    read and a new tool show the card. `find_tools` and
+    `load_design_system` do not.
+22. `test_the_run_mark_holds_for_its_own_run_only`: another run, another
+    tenant and a frame with no run leave the run clear.
+23. `test_a_member_data_frame_does_not_mark_the_run`: `UntrustedFrame.wrap`
+    is not hooked.
+24. `test_the_run_mark_read_fails_closed`,
+    `test_a_call_that_no_seam_saw_shows_the_card` and
+    `test_a_fault_in_the_clear_check_marks_the_run`. The scan
+    `test_only_an_unmarked_inline_build_skips_the_card` reads both marks.
+25. `test_a_clear_name_needs_the_platform_object`.
+26. `test_server_text_in_the_context_marks_the_run[live_mcp|flag|own_mcp]`,
+    `test_an_api_template_that_is_not_t1_flags_the_seam` and
+    `test_a_real_mcp_server_attach_flags_the_seam`.
+27. `test_the_clear_list_is_the_spec_list`.
+28. `test_user_tool_injection.py::test_the_real_run_carries_the_seam_and_its_clear_tools_are_owned`:
+    the real pack step and injection of the orchestrator put the seam first,
+    and each clear tool of the run is the platform's own object.
+29. `test_an_eviction_of_a_live_run_mark_fails_closed`.
 
 #### Files, order and seams
 
@@ -5716,11 +5828,12 @@ the bound tenant. The failure row takes `current_tenant()`.
 
 ### 12.9 SBX-7 — the metering of sandbox time
 
-**Status:** not built. The spec audit of 2026-12-01 (Opus, task 3806) wrote
-this section. Two points wait for the owner's confirmation on task 3806:
-decision 1 (the credential, answered 2026-11-26 by a session that is gone) and
-decision 8 (the hard cap while the spend gate is off). The build ships dark and
-sets no price. Tier HIGH: money and credits.
+**Status:** SBX-7a is built dark on a branch, not merged (2026-12-02, task
+3806). SBX-7b, SBX-7c and SBX-7d are not built. The spec audit of 2026-12-01
+(Opus, task 3806) wrote this section. The owner confirmed decision 1 (the
+credential) and decision 8 (the admit always checks the cap) on 2026-12-02
+(answer `bcbb9df8`, "confirm_both"). The build ships dark and sets no price.
+Tier HIGH: money and credits.
 
 **Why §10 changes.** `POST /usage/record` takes only the Internal token of the
 Router, and `customer_console/auth.py` says the metered party must not report
@@ -5751,8 +5864,13 @@ and the owner inserts it. O-b: mint the production key with the capability
    `outcome`. The Console prices the step from the card, calls
    `store.record_usage` with `task='sandbox'` and `unit='seconds'`, and returns
    `billed_credits`. The gateway sends no credits. It compares the returned org
-   with its bound org, and refuses the step on a mismatch. Slice 7a proves that
-   the Console org id equals the tenant org id.
+   with its bound org, and refuses the step on a mismatch. ⚠️ The Console org
+   id is NOT the tenant org id. The Console `organization_id` is a UUID of the
+   Console database, and the tenant database never stores it. So the gateway
+   compares `organization_slug`, the join key of the two planes (CP-2b, tenant
+   migration 177). 🔴 The `sandbox_meter` key stays in the gateway process.
+   It must never reach a sandbox container or the broker (slice 7b). A step
+   that could read the key could admit and record its own steps.
 3. **A missing price fails closed.** With no card in effect, or a card that is
    `unpriced`, the admit answers 409 `sandbox_unpriced`. It places no hold and
    writes no row. An `absorbed` card admits the step and bills 0. A `priced`
@@ -5787,7 +5905,8 @@ and the owner inserts it. O-b: mint the production key with the capability
 10. **One Console migration,** `039_sandbox_task.sql`, expand only, with
     `ON CONFLICT DO NOTHING`. It inserts the task `sandbox` (unit `seconds`) and
     the hidden tier `tier-sandbox`. It inserts no rate row, as `033_decide_task`
-    did. The next free number is taken at build time (R1). The tenant database
+    did. It also creates the table `sandbox_step`, one row for each admitted
+    step (review of 2026-12-04). The next free number is taken at build time (R1). The tenant database
     needs no migration, because `user_tool_runs.credits` exists. Slice 7a checks
     that `unbound_capabilities` and `unserved_bindings` do not flag `sandbox`.
 11. **Refusal rows.** A cap refusal writes a `usage_event` with
@@ -5802,6 +5921,77 @@ and the owner inserts it. O-b: mint the production key with the capability
 **SBX-7a (the Console half, first).** Migration 039, the capability, the two
 routes, the pricing and the refusals. It sets no price. Tests are in
 `tests/unit/test_customer_console_sandbox_meter.py` (R8, real database).
+
+**What the SBX-7a build decided (2026-12-02).** The decisions above did not
+say these points. The build read each one from the code.
+
+- **The org id.** The Console `organization_id` is a UUID of the Console
+  database. The tenant database never stores it, and the join key of the two
+  planes is the slug (CP-2b, tenant migration 177). So the two ids are not
+  equal, and decision 2's check cannot compare them. Both doors also return
+  `organization_slug`. SBX-7b compares the slug with its bound org.
+- **The member and the proof** are the headers `X-CC-Member` and
+  `X-CC-Member-Proven`, as on the Router door. One helper,
+  `auth._caller_for_member`, holds the derivation for the admit and the
+  Router door. The record takes the org from the hold.
+- **The Console mints `request_id`** at the admit, as `sbx-<kind>-<uuid4>`.
+  The record takes only that shape back, and its `kind` must match.
+- **The hold** is the price of `budget_s` plus 60 seconds. The record keeps
+  no copy of `budget_s`. It caps the bill at the hold of the same
+  `request_id`, and that is the clamp of decision 2. An absorbed card holds
+  zero and writes no ledger row.
+- **The step row decides the record** (review of 2026-12-04). The admit
+  writes one `sandbox_step` row in the transaction of the hold: the
+  `request_id` (the primary key), the org, the box of the key, the proven
+  member, the run, the kind and `budget_s`. The record reads the org, the run
+  and the member from that row (`store.sandbox_step`). It applies no
+  lifecycle gate and no app seat gate again. So a suspend after the admit
+  cannot make the step free. A member who moves to another org still bills
+  the org of the admit.
+- **A record is refused unless the step row matches.** With no row, with a
+  key of another box, or with a member who is not the admit's member, the
+  record answers 409 `sandbox_no_admit` and writes nothing. The three cases
+  share one answer, so it reads out nothing about another box. Reason for
+  the no-row case: decision 5 admits each step before its lease, so a record
+  with no admit is a fault or a forged id. It has no org to bill, and no cap
+  check stands behind it, so a bill would break D19.3.
+- **The hold lives as long as the step** (D19.3, review of 2026-12-04). The
+  sweeper frees a Router hold after 1,800 seconds. A sandbox hold (ref
+  `sbx-<kind>-`) waits `SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS`: the queue
+  limit (1,800 s), the budget limit (3,600 s), the slack (60 s) and 600 s for
+  the record's retries. 🔴 The queue limit is a contract for slice 7b:
+  `metered_step` stops the wait for a container after
+  `SANDBOX_MAX_QUEUE_S`, and records the step with 0 seconds.
+- **A late record never overdraws.** The record gives the hold back itself,
+  before the draw. `store.release_hold` answers zero when an earlier release
+  closed the hold. The unique index on the release makes a concurrent sweep
+  wait or win cleanly, so the record never acts on a stale read. When the
+  sweeper won, the bill is no more than the balance, read under the lock of
+  the org row. The line `sandbox.meter.late_record` reports it.
+- **The log lines carry their fields in the text,** as `key=value`. The
+  Console sets no log handler, so Python prints a WARNING line as its bare
+  message. `sandbox.meter.refused`, `sandbox.meter.late_record` and
+  `sandbox.meter.unpriced_record` are WARNING and reach the journal.
+  `sandbox.meter.admit` and `sandbox.meter.record` are INFO. Under plain
+  uvicorn they reach no journal, as every INFO line of the Console. The step
+  row and the usage row are the durable record of each admit and record.
+- **`budget_s`** is a strict integer from 1 to 3,600. `seconds` is a strict
+  integer from 0 to 3,660. A value outside the range is 422.
+- **`run_id`** is optional on the admit, and the record body has no
+  `run_id`. The record writes the admit's run to the usage row, so a step
+  counts toward the run ceiling of the run that the admit checked.
+- **`outcome`** is a short lower-case word. It goes to the log line only,
+  because `usage_event` has no column for it.
+- **The refusal rows.** Three refusals write one refusal row each: the 402 of
+  the balance gate, the 402 of the hold and the 403 of the run ceiling. They
+  go through `_raise_spend_refusal`, as on the Router.
+- **An absorbed card still checks the cap** (decision 8). So the admit
+  refuses a trial org with no credits, also with a free beta card. The owner
+  must know this before O-a.
+- **A card in a unit other than `seconds`** counts as unpriced, so the admit
+  answers 409.
+- **A price withdrawn after the admit** bills 0 at the record, with the log
+  line `sandbox.meter.unpriced_record`.
 
 1. The admit answers 409 with no card, or an `unpriced` card. It places no hold
    and writes no row.
@@ -6839,6 +7029,28 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-02: SBX-20c (task 3981) built dark, with no migration and no flag.
+  The owner answered call O4 with `run_flag` (answer `cf77359e`). A run that
+  reads outside text gets a run mark (`egress.mark_run_outside_text`).
+  `build_tool` reads it beside the session mark, so such a run shows the
+  build card. Repair round 2 changes the shape to fail closed. ONE seam
+  marks the run at each tool call, unless the tool is on a short clear list.
+  An eviction fails closed too (§12.8, done-when 21 to 29).
+
+- 2026-12-02: SBX-7a (task 3806) built dark. Console migration 039 seeds the
+  task `sandbox` (seconds) and the hidden tier `tier-sandbox`, and no rate
+  row. The capability `sandbox_meter` opens `POST /sandbox/steps/admit` and
+  `POST /sandbox/steps/record`. A missing price answers 409
+  `sandbox_unpriced`. The admit checks the cap also with the spend gate off.
+  §12.9 records the points that the build decided. The Console org id is not
+  the tenant org id, so both doors return the slug.
+- 2026-12-04: SBX-7a repair after review. A sandbox hold stays until the step
+  can no longer record. A late record bills no more than the balance. The
+  record bills the org of the `sandbox_step` row that the admit wrote, for
+  its run, and only for the same box and member (else 409
+  `sandbox_no_admit`). Migration 039 now creates that table. The log lines
+  carry their fields in the text.
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
   A code package is a package whose live version holds `files`. Its group

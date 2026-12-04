@@ -209,7 +209,7 @@ def test_a_steer_is_persisted_before_it_is_dispatched(fake_redis, monkeypatch):
     """
     seen_at_dispatch: list[int] = []
 
-    async def _dispatch(tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(tid: str, _cmd: dict[str, Any], **_k) -> bool:
         seen_at_dispatch.append(
             len(fake_redis.lists.get(f"cc:{ORG}:steer:{tid}", []))
         )
@@ -229,7 +229,7 @@ def test_a_steer_is_persisted_before_it_is_dispatched(fake_redis, monkeypatch):
 
 def test_an_orphaned_steer_is_replayed_into_the_next_run(fake_redis, monkeypatch):
     """A steer whose target run terminated mid-send is spoken, not lost."""
-    async def _dispatch(_tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return False  # the run died before the command landed
 
     from orchestrator import stream_relay
@@ -246,7 +246,7 @@ def test_an_orphaned_steer_is_replayed_into_the_next_run(fake_redis, monkeypatch
 
 def test_taking_pending_steers_is_exactly_once(fake_redis, monkeypatch):
     """Two runs starting at once must not each replay the same sentence."""
-    async def _dispatch(_tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return False
 
     from orchestrator import stream_relay
@@ -260,7 +260,7 @@ def test_taking_pending_steers_is_exactly_once(fake_redis, monkeypatch):
 
 
 def test_a_delivered_steer_is_discarded_so_it_is_not_replayed(fake_redis, monkeypatch):
-    async def _dispatch(_tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return True
 
     from orchestrator import stream_relay
@@ -477,7 +477,7 @@ def test_a_returned_steer_is_replayed_once_even_with_its_first_copy_still_stored
 ):
     """The applier's discard runs as a task. If the run ends before it ran,
     the store holds the first copy AND the returned one. One answer."""
-    async def _dispatch(_tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return True
 
     from orchestrator import stream_relay
@@ -531,7 +531,7 @@ def test_the_durable_copy_goes_only_when_the_model_reads_the_note(fake_redis, mo
     process that dies with the note in its buffer loses nothing. The copy
     goes when a model call reads the note (task 2494), also from a worker
     thread."""
-    async def _dispatch(_tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return True
 
     from orchestrator import stream_relay
@@ -573,7 +573,7 @@ def test_the_durable_copy_goes_only_when_the_model_reads_the_note(fake_redis, mo
 def test_pz31_the_signal_and_its_command_carry_the_typed_flag(fake_redis, monkeypatch):
     sent: list[dict[str, Any]] = []
 
-    async def _dispatch(_tid: str, cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, cmd: dict[str, Any], **_k) -> bool:
         sent.append(dict(cmd))
         return False
 

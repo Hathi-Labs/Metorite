@@ -137,7 +137,7 @@ def world(monkeypatch):
     async def _false(*_a, **_k):
         return False
 
-    async def _dispatch(_tid, _cmd):
+    async def _dispatch(_tid, _cmd, **_k):
         w.calls.append("dispatch")
         return True
 
@@ -669,7 +669,7 @@ def test_pz31_the_applier_and_the_run_end_keep_the_typed_flag(monkeypatch):
             assert stream_relay._apply_control_local("t-apply", {
                 "cmd": "steer", "signal_id": sid, "author": _ALICE,
                 "text": f"words of {sid}", **extra,
-            })
+            }, organization_id=_ORG)
         buffered.extend((e["id"], e["typed"]) for e in steer._PENDING_GUIDANCE["t-apply"])
         if False:
             yield ""

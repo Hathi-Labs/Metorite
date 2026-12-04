@@ -1555,6 +1555,30 @@ def describe_failure(failed: UpstreamFailed) -> dict[str, Any]:
     }
 
 
+def find_schema_too_large(exc: BaseException | None) -> BaseException | None:
+    """The ``SchemaTooLarge`` inside *exc*, or None. It declares itself with
+    ``schema_too_large = True``, so the router imports nothing from the count
+    (``test_only_main_calls_the_count`` keeps that).
+
+    litellm wraps the original error for some vendors (Bedrock answers
+    ``APIConnectionError`` 500), so this walks ``__cause__`` and
+    ``__context__``. A visited set guards against a cycle. Read in
+    :func:`walk_chain` and in no other function, like ``terminal``.
+    """
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if getattr(current, "schema_too_large", False) is True:
+            return current
+        pending.append(current.__cause__)
+        pending.append(current.__context__)
+    return None
+
+
 async def walk_chain(
     attempts: Sequence[ResolvedTier],
     attempt: Callable[[ResolvedTier], Awaitable[Any]],
@@ -1601,6 +1625,14 @@ async def walk_chain(
         try:
             answer = await attempt(step)
         except Exception as exc:
+            # 🔴 **A schema past the cap is the CUSTOMER's request, on every
+            # vendor** (AROH 4946). No other vendor can take it, and no vendor
+            # is at fault. So no refusal, no strike and no failover: the walk
+            # ends at once with a 400. The cause is the SchemaTooLarge itself,
+            # whose text is our rule and quotes nothing from the request.
+            too_large = find_schema_too_large(exc)
+            if too_large is not None:
+                raise UpstreamFailed(400, vendor=vendor) from too_large
             # ⚠️ The effective status, so a billing 400 reads as the 402 it is.
             status = effective_status(exc, vendor)
             if on_refusal is not None:

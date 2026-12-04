@@ -21,6 +21,8 @@
  */
 import { clockText, dateText, wallParts } from "@/lib/reminderClock";
 
+import { ANSWERS, type Answer } from "./answerMeeting";
+
 export type ExternalSource = "google" | "outlook";
 
 /** One external entry, as the grid draws it. */
@@ -39,6 +41,14 @@ export interface ExternalView {
   free: boolean;
   /** `status` tentative: a dashed border. */
   tentative: boolean;
+  /** My answer is open or "maybe": dashed with a light fill (CE-18). */
+  pending: boolean;
+  /** I declined it. Hidden until "Show declined" is on. */
+  declined: boolean;
+  /** Where I answer it (CE-19): in this app, at the provider, or nowhere (null). */
+  answer: "here" | "provider" | null;
+  /** The answer I gave, or null while it is open. */
+  myAnswer: Answer | null;
   location: string | null;
   conferenceUrl: string | null;
   externalUrl: string | null;
@@ -74,6 +84,12 @@ export function readExternal(value: unknown): ExternalView | null {
     title: str(v.title) ?? "Busy",
     free: v.busy === false,
     tentative: v.status === "tentative",
+    pending: v.my_rsvp === "needs_action" || v.my_rsvp === "tentative",
+    declined: v.my_rsvp === "declined",
+    answer: v.answer === "here" && source === "outlook" ? ("here" as const)
+      : v.answer === "provider" && source === "google" ? ("provider" as const)
+        : null,
+    myAnswer: ANSWERS.find((a) => a.value === v.my_rsvp)?.value ?? null,
     location: str(v.location),
     conferenceUrl: str(v.conference_url),
     externalUrl: str(v.external_url),
@@ -108,6 +124,18 @@ function compareViews(a: ExternalView, b: ExternalView): number {
   if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
   if (a.allDay) return a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title);
   return a.startMs - b.startMs || a.endMs - b.endMs || a.title.localeCompare(b.title);
+}
+
+/** The entries to draw: a declined one only when `showDeclined` is on. */
+export function shownViews(views: ExternalView[], showDeclined: boolean): ExternalView[] {
+  return showDeclined || !views.some((v) => v.declined) ? views : views.filter((v) => !v.declined);
+}
+
+/** The words of the toggle, or null when nothing is declined. */
+export function declinedWords(views: readonly ExternalView[], showDeclined: boolean): string | null {
+  const n = views.filter((v) => v.declined).length;
+  if (!n) return null;
+  return showDeclined ? "Hide declined events" : `Show declined (${n})`;
 }
 
 // ── Timed: the day columns ───────────────────────────────────────────────────
@@ -287,6 +315,8 @@ export interface ExternalChip {
   time: string;
   free: boolean;
   tentative: boolean;
+  pending: boolean;
+  declined: boolean;
 }
 
 /** The chips of one Month cell: all-day first, then by start. */
@@ -298,6 +328,8 @@ export function externalChips(views: readonly ExternalView[], day: Date, zone: s
     time: "",
     free: v.free,
     tentative: v.tentative,
+    pending: v.pending,
+    declined: v.declined,
   }));
   for (const { entry } of segmentsForDay(views, day, zone)) {
     chips.push({
@@ -306,6 +338,8 @@ export function externalChips(views: readonly ExternalView[], day: Date, zone: s
       time: clockText(entry.startMs, zone),
       free: entry.free,
       tentative: entry.tentative,
+      pending: entry.pending,
+      declined: entry.declined,
     });
   }
   return chips;
@@ -351,7 +385,7 @@ export function whenWords(v: ExternalView, zone: string): string {
   return sameDate ? `${start} to ${clockText(v.endMs, zone)}` : `${start} to ${fmt(v.endMs)}, ${clockText(v.endMs, zone)}`;
 }
 
-/** The words of the read-only sheet. */
+/** The words of the sheet. */
 export interface SheetFacts {
   title: string;
   when: string;
@@ -362,6 +396,8 @@ export interface SheetFacts {
   source: string;
   openLabel: string;
   openUrl: string | null;
+  /** The sheet draws Accept, Maybe and Decline (CE-19). */
+  answerHere: boolean;
 }
 
 export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
@@ -372,10 +408,19 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     zone: v.allDay ? null : zone,
     location: v.location,
     joinUrl: safeHttps(v.conferenceUrl),
-    note: v.free ? "Shown as free." : v.tentative ? "Not confirmed yet." : null,
-    source: `From ${p.name}, read only.`,
-    openLabel: p.open,
+    note: v.declined
+      ? "You declined this."
+      : v.pending
+        ? "You have not accepted this yet."
+        : v.free
+          ? "Shown as free."
+          : v.tentative
+            ? "Not confirmed yet."
+            : null,
+    source: v.answer === "here" ? `From ${p.name}.` : `From ${p.name}, read only.`,
+    openLabel: v.answer === "provider" ? `Answer in ${p.name}` : p.open,
     openUrl: safeHttps(v.externalUrl),
+    answerHere: v.answer === "here",
   };
 }
 

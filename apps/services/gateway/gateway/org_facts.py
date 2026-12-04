@@ -45,7 +45,7 @@ SET_BY: dict[str, str] = {"code": branded("Metorite"), "ai": "Jev", "admin": "ad
 
 #: The modules that register a provider when they are imported. A reader
 #: imports them first, so the registry never depends on an import order.
-PROVIDER_MODULES: tuple[str, ...] = ("gateway.routes.crm.facts",)
+PROVIDER_MODULES: tuple[str, ...] = ("gateway.routes.crm.facts", "gateway.connections.facts")
 
 
 @dataclass(frozen=True)

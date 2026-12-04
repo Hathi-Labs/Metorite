@@ -95,8 +95,6 @@ TOO_SLOW_TEXT = ("The copy did not answer in time. Narrow the filter, then ask a
                  "guess a number.")
 EMPTY_TEXT = branded("The Metorite copy of Salesforce holds no records yet. An admin syncs it on "
                      "the Salesforce mirror. Say so, and do not guess its data.")
-RECONNECT_TEXT = ("The Salesforce connection needs an admin to connect it again. Say so, "
-                  "and do not guess its data.")
 FAILED_TEXT = "The read failed. Say so, and do not guess its data."
 #: MR9: the answer of a record that does not fit, also with each value cut.
 TOO_LARGE_TEXT = ("One record of this page is too large to show in one answer, also with each "
@@ -135,10 +133,9 @@ def refusal_text(code: str) -> str:
         reader.BAD_ARGUMENT: BAD_ARGUMENT_TEXT,
         reader.TOO_SLOW: TOO_SLOW_TEXT,
         reader.EMPTY: EMPTY_TEXT,
-        reader.NEEDS_RECONNECT: RECONNECT_TEXT,
     }.get(code) or (next_step_text(code) if code in (
         reader.SOURCE_CHANGED, reader.CREDENTIAL_UNREADABLE, reader.ORG_ID_UNKNOWN,
-        reader.COPY_ORG_UNKNOWN) else FAILED_TEXT)
+        reader.COPY_ORG_UNKNOWN, reader.NEEDS_RECONNECT) else FAILED_TEXT)
 
 
 # ── The binding of one run ──────────────────────────────────────────────────
@@ -358,7 +355,8 @@ def find_answer(found: Any) -> str:
             return text
     bare = {k: v for k, v in first.items() if k != "fields"}
     bare["fields_left_out"] = len(first.get("fields") or [])
-    return _render(1, [_dumps(bare)], cut=True)
+    text = _render(1, [_dumps(bare)], cut=True)
+    return text if not _over(text) else FAILED_TEXT  # the last cap check
 
 
 def page_answer(page: Any) -> tuple[str, int]:
@@ -447,7 +445,7 @@ def count_answer(counted: Any) -> str:
                        cut=True)
         if not _over(text):
             break
-    return text
+    return text if not _over(text) else FAILED_TEXT  # the last cap check
 
 
 async def _guarded(tool: str, call: Callable[[], Any]) -> tuple[Any, str | None, str]:
@@ -622,7 +620,6 @@ __all__ = [
     "FAILED_TEXT",
     "MAX_ANSWER_BYTES",
     "NOT_FOUND_TEXT",
-    "RECONNECT_TEXT",
     "TOOL_NAMES",
     "TOO_LARGE_TEXT",
     "TOO_SLOW_TEXT",

@@ -146,7 +146,7 @@ export function CalendarView() {
   const remZone = gridZone(browserTimeZone());
   // Google and Outlook events (CE-5a). Flag off: no read, an empty list.
   const [externalId, setExternalId] = useState<string | null>(null);
-  const { views: externals, note: externalNote } = useExternalEntries(
+  const { views: externals, note: externalNote, declined, refresh: readExternals } = useExternalEntries(
     mode === "month"
       ? visibleWindow(startOfMonthGrid(anchor), addDays(startOfMonthGrid(anchor), 42))
       : mode === "week"
@@ -840,6 +840,14 @@ export function CalendarView() {
         </div>
       )}
 
+      {declined && (
+        <div className="flex justify-end border-b border-border px-4 py-1">
+          <Button variant="ghost" size="sm" onClick={declined.toggle}>
+            {declined.label}
+          </Button>
+        </div>
+      )}
+
       {externalNote && (
         <div role="status" className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
           {externalNote}
@@ -1021,7 +1029,9 @@ export function CalendarView() {
         </Modal>
       )}
 
-      {externalOpen && <ExternalSheet entry={externalOpen} zone={remZone} onClose={() => setExternalId(null)} />}
+      {externalOpen && (
+        <ExternalSheet entry={externalOpen} zone={remZone} onClose={() => setExternalId(null)} onAnswered={readExternals} />
+      )}
 
       {sheet && (
         <ScheduleSheet

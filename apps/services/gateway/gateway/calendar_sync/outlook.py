@@ -105,6 +105,22 @@ def _short_scope(scope: str) -> str:
     return scope.rsplit("/", 1)[-1].lower()
 
 
+class RsvpRefused(ProviderError):
+    """The meeting takes no answer from me. Nothing was sent."""
+
+
+class RsvpUnknown(ProviderError):
+    """The reply may or may not have gone. It is never sent a second time."""
+
+    def __init__(self) -> None:
+        super().__init__("unknown")
+
+
+#: CE-19. My answer -> the Graph action.
+RSVP_ACTIONS: Mapping[str, str] = {
+    "accepted": "accept", "tentative": "tentativelyAccept", "declined": "decline"}
+
+
 class PageTooLarge(ProviderError):
     """The guard cut the reply at its size cap. The caller asks for fewer events."""
 
@@ -254,6 +270,59 @@ class OutlookProvider:
         if status == 409:
             raise ProviderError("exists")
         raise ProviderError(reason or f"graph_{status}")
+
+    # ----------------------------------------------------------- RSVP (CE-19)
+
+    async def respond(self, cred: SourceCredential, external_id: str, answer: str) -> str:
+        """Answer one meeting of the member. ``"sent"``, or ``"same"`` when
+        Microsoft already holds that answer, and then no reply goes.
+
+        The live event is read first, so a meeting that I organize, a cancelled
+        one and a whole series are refused with no reply. Only an invited person
+        gets a reply, and only when the organizer asked for one. A failure after
+        the request left is :class:`RsvpUnknown`. Nothing here sends it again.
+        """
+        action = RSVP_ACTIONS[answer]
+        url = f"{g.GRAPH_BASE}/me/events/{quote(external_id, safe='')}"
+        try:
+            event = await self._graph(
+                "GET", f"{url}?$select=isOrganizer,isCancelled,responseRequested,"
+                       "responseStatus,type", cred)
+        except CursorExpired:  # a 410: the meeting is gone
+            raise ProviderError("not_found") from None
+        if not isinstance(event, Mapping):
+            raise ProviderError("not_found")
+        status = event.get("responseStatus")
+        held = str(status.get("response") or "") if isinstance(status, Mapping) else ""
+        if event.get("isOrganizer") is not False or held == "organizer":
+            raise RsvpRefused("organizer")  # fail closed on a missing mark
+        if event.get("isCancelled") is True:
+            raise RsvpRefused("cancelled")
+        if event.get("type") == "seriesMaster":
+            raise RsvpRefused("series")
+        if g.rsvp_of(held) == answer:
+            return "same"
+        try:
+            reply = await self._http.send_json(
+                "POST", f"{url}/{action}",
+                body={"sendResponse": event.get("responseRequested") is not False},
+                headers=g.read_headers(cred.access_token))
+        except ProviderError:
+            # The guard gives one word for a refusal before the send and for a
+            # timeout or a redirect after it. So every failure here is unknown.
+            raise RsvpUnknown() from None
+        code = reply.status_code
+        if code in (200, 202, 204):
+            return "sent"
+        if code == 401:
+            raise NeedsReconnect("Microsoft Graph refused the access token")
+        if code == 429:
+            raise ProviderError("rate_limited_429")
+        if code >= 500:
+            raise RsvpUnknown()
+        if code == 404:
+            raise ProviderError("not_found")
+        raise ProviderError(_graph_code(reply.json()) or f"graph_{code}")
 
     async def account_identity(self, cred: SourceCredential) -> AccountIdentity:
         data = await self._graph("GET", f"{g.GRAPH_BASE}/me?$select=id,mail,userPrincipalName", cred)

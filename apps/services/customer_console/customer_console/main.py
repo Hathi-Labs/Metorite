@@ -58,7 +58,7 @@ import urllib.parse
 import uuid
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
 from decimal import ROUND_CEILING, Decimal
@@ -120,6 +120,9 @@ from customer_console.auth import (
     PayingCaller,
     ProvisionCaller,
     ResolveCaller,
+    SandboxMeterCaller,
+    SandboxRecordCaller,
+    SandboxRecordDoor,
     SeatAdminCaller,
     ServeReadCaller,
     ServingCaller,
@@ -127,16 +130,24 @@ from customer_console.auth import (
     StaffIdentity,
 )
 from customer_console.credits import (
+    BUILD_CAP_EXCEEDED,
     CREDIT_QUANTUM,
     LEDGER_REASON_GRANT,
+    LEDGER_REASON_HOLD,
     LEDGER_REASON_MANUAL,
     LEDGER_REASON_PURCHASE,
     LEDGER_REASONS,
+    SANDBOX_RECORD_SLACK_S,
+    SANDBOX_TASK,
+    SANDBOX_TIER,
+    BuildCap,
     OverdraftPolicy,
+    TierRate,
     TokenUsage,
     UnpricedModel,
     UsagePartitionError,
     balance_of,
+    decide_build_cap,
     decide_run_ceiling,
     decide_spend,
     estimate_hold,
@@ -144,6 +155,8 @@ from customer_console.credits import (
     quantize_credits,
     rate_call,
     run_ceiling_for,
+    sandbox_hold_credits,
+    sandbox_step_credits,
 )
 from customer_console.db import get_engine
 from customer_console.decide import (
@@ -1172,6 +1185,9 @@ class UsageRequest(BaseModel):
     #: the run id a completion cannot be rolled up per agent run, which is the
     #: unit an operator actually debugs.
     run_id: str | None = None
+    #: STU-J3b-2a: the key of one Studio build, which ``store.build_spend``
+    #: sums. The same grammar as ``X-CC-Build`` (``credits.parse_build_id``).
+    build_id: str | None = Field(default=None, pattern=r"^b-[0-9a-f]{32}$")
     prompt_tokens: int = Field(default=0, ge=0)
     completion_tokens: int = Field(default=0, ge=0)
     cached_tokens: int = Field(default=0, ge=0)
@@ -1693,6 +1709,31 @@ def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
                     "run_id": caller.run_id,
                     "spent_credits": str(spent),
                     "ceiling_credits": str(ceiling.max_credits),
+                },
+            )
+
+    # STU-J3b-2a: the cap of one Studio build, asked third (after the
+    # balance and the run ceiling). The gateway derived the key on the
+    # server, and the auth arms refused a bad value with 400. 🔴 The sum keys
+    # on the org of the CREDENTIAL, so org B with the same key reads none of
+    # org A's spend. No header can raise or lower the cap.
+    if caller.build_id:
+        spent = store.build_spend(
+            conn, org_id=caller.organization_id, build_id=caller.build_id)
+        cap = BuildCap()
+        if not decide_build_cap(spent, cap).allowed:
+            _log.warning(
+                "router.build_cap_tripped",
+                extra={"cc_build_id": caller.build_id,
+                       "cc_cap_credits": str(cap.max_credits)},
+            )
+            return HTTPException(
+                status_code=403,
+                detail={
+                    "reason": BUILD_CAP_EXCEEDED,
+                    "build_id": caller.build_id,
+                    "spent_credits": str(spent),
+                    "cap_credits": str(cap.max_credits),
                 },
             )
     return None
@@ -6250,6 +6291,9 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     "org_app",
     "org_placement",
     "provisioning_run",
+    # Migration 039 (SBX-7a). The admitted sandbox steps. A row holds the
+    # member's address, and the bill is in the kept `usage_event`.
+    "sandbox_step",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -9488,7 +9532,9 @@ HOLD_SWEEP_OLDER_THAN_SECONDS = 1800
 def _sweep_holds_once() -> list[dict[str, Any]]:
     with get_engine().begin() as conn:
         return store.sweep_orphan_holds(
-            conn, older_than_seconds=HOLD_SWEEP_OLDER_THAN_SECONDS
+            conn,
+            older_than_seconds=HOLD_SWEEP_OLDER_THAN_SECONDS,
+            sandbox_older_than_seconds=SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS,
         )
 
 
@@ -9821,6 +9867,8 @@ def _record_completion(
                 agent=caller.agent,
                 module_slug=caller.module_slug,
                 run_id=caller.run_id,
+                # STU-J3b-2a: the build key, which `build_spend` sums.
+                build_id=getattr(caller, "build_id", None),
                 model=resolved.model,
                 tier=resolved.tier,
                 # The task the caller DECLARED, which is the served one for
@@ -9907,6 +9955,9 @@ def _upstream_refusal(failed: router_mod.UpstreamFailed) -> HTTPException:
     status = failed.status
     _log_refusal("router.provider_error", failed)
     rule = vertex_identity.public_refusal(failed.__cause__)
+    if rule is None and isinstance(failed.__cause__, schema_budget.SchemaTooLarge):
+        # AROH 4946: OUR rule text, and no part of the request.
+        rule = str(failed.__cause__)
     if status == 400 and rule is not None:
         return HTTPException(status_code=400, detail=rule)
     if isinstance(status, int) and 400 <= status < 600:
@@ -9970,6 +10021,8 @@ _REFUSAL_REASONS = frozenset(
         "insufficient_credits",
         "run_ceiling_exceeded",
         REFUSAL_TIER_UNKNOWN,
+        # STU-J3b-2a. The `usage_build` migration widens the CHECK to it.
+        BUILD_CAP_EXCEEDED,
     }
 )
 
@@ -10055,6 +10108,10 @@ def _record_refusal(
                 # A `run_ceiling_exceeded` row without its run is not
                 # actionable, and the breaker reads the same field.
                 run_id=caller.run_id,
+                # STU-J3b-2a: a `build_cap_exceeded` row without its build is
+                # not actionable either. A refusal bills 0, so the row does
+                # not move `build_spend`.
+                build_id=getattr(caller, "build_id", None),
                 # 📌 The customer's own correlation id, exactly as the served
                 # path carries it. Support finds a refused call the same way
                 # they find a served one, and without it the customer's "my
@@ -10639,8 +10696,9 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
         )
         # Task 2875: an Anthropic step caches only what its request marks, and
         # only this step knows its model. The marks go on the stable system
-        # block and the last tool, behind CUSTOMER_CONSOLE_PROMPT_CACHE (off:
-        # the same dict comes back). Per step, because a chain may mix vendors.
+        # block and the last tool. On by default (task 4961). The off switch is
+        # CUSTOMER_CONSOLE_PROMPT_CACHE=0, and then the same dict comes back.
+        # Per step, because a chain may mix vendors.
         passthrough = prompt_cache_for_step(passthrough, step.model)
         # Task 1128: a thinking parameter reaches only a step whose model
         # takes it. litellm here runs with no `drop_params`, so a step that
@@ -13685,6 +13743,395 @@ def usage_run_for_member(
     return RunSpendView(credits=_four_places(spent))
 
 
+# ── SBX-7a: the sandbox meter (`agent_sandbox.md` §12.9, task 3806) ─────────
+#
+# Two doors on the `sandbox_meter` key. The admit door checks the cap and
+# places a hold before a step runs. The record door prices the step from the
+# card and draws the credits. The gateway sends seconds and never credits.
+# The org comes from the key and the proven member (`sandbox_meter_caller`),
+# never from the body (R11).
+#
+# 🔴 **A missing price fails closed.** With no card `(tier-sandbox, sandbox)`
+# in effect, or an `unpriced` one, the admit door answers 409
+# `sandbox_unpriced`, places no hold and writes no row. Migration 039 seeds
+# no rate row. The price is the owner's act (SBX-G6).
+#
+# 🔴 **The admit door checks the cap ALWAYS** (decision 8, confirmed by the
+# owner on 2026-12-02). `_spend_refusal` and the hold run with
+# `CUSTOMER_CONSOLE_SPEND_GATE` off too. The path is new and dark, so no live
+# customer loses service.
+
+#: The kinds of step the gateway meters: a build, a run of a tool, and a
+#: `compute_run` call (decision 5).
+SandboxKind = Literal["build", "run", "compute"]
+
+#: The longest lease the admit door takes, in seconds. The longest lease
+#: today is a build: 600 s of build, a 180 s smoke step and a 900 s first run.
+#: One hour leaves room for a raised build setting and refuses a typo.
+SANDBOX_MAX_BUDGET_S = 3600
+
+#: The longest a step may wait for a container after its admit, in seconds.
+#: 🔴 This is a contract for SBX-7b: `metered_step` gives up the wait by this
+#: limit, and then records the step with 0 seconds.
+SANDBOX_MAX_QUEUE_S = 1800
+
+#: How long a sandbox hold stays before the sweeper may free it (D19.3).
+#: The life of a step is the queue wait, the budget and the release slack.
+#: The record has 600 s more for its retries. A hold freed while its step
+#: still runs would let the org spend the same credits twice.
+SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS = (
+    SANDBOX_MAX_QUEUE_S + SANDBOX_MAX_BUDGET_S + SANDBOX_RECORD_SLACK_S + 600
+)
+
+#: The refusal word of a step with no price in effect (decision 3).
+SANDBOX_UNPRICED = "sandbox_unpriced"
+
+#: The refusal word of a record with no hold of its admit. The record then
+#: has no org to bill and no cap check behind it, so it bills nothing.
+SANDBOX_NO_ADMIT = "sandbox_no_admit"
+
+#: The ONE shape of a sandbox request id: `sbx-<kind>-<uuid4>`. The admit
+#: door mints it, and the record door takes only this shape back.
+_SANDBOX_REQUEST_ID = (
+    r"^sbx-(build|run|compute)-"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
+
+#: The shape of a caller run id and of an outcome word. Both reach a usage
+#: row or a log line, so both are bounded.
+_SANDBOX_RUN_ID = r"^[A-Za-z0-9._:-]{1,200}$"
+_SANDBOX_OUTCOME = r"^[a-z][a-z_]{0,31}$"
+
+
+class SandboxAdmitRequest(BaseModel):
+    """The admit body: the kind, the run and the budget of one lease.
+
+    ``extra: forbid``. A field that names an org or a price is 422, never
+    ignored. ``budget_s`` is a strict integer of 1 to
+    :data:`SANDBOX_MAX_BUDGET_S`.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    kind: SandboxKind
+    run_id: str | None = Field(default=None, pattern=_SANDBOX_RUN_ID)
+    budget_s: int = Field(strict=True, ge=1, le=SANDBOX_MAX_BUDGET_S)
+
+
+class SandboxAdmitView(BaseModel):
+    """What the admit door answers. Credits are strings with 4 places.
+
+    🔴 ``organization_slug`` is the field the gateway compares with its bound
+    org. The Console's ``organization_id`` is a UUID of the Console database,
+    and the tenant database never stores it. The join key of the two planes is
+    the slug (CP-2b, tenant migration 177).
+    """
+
+    request_id: str
+    organization_id: str
+    organization_slug: str
+    hold_credits: str
+
+
+class SandboxRecordRequest(BaseModel):
+    """The record body: the request id, the kind, the seconds and the outcome.
+
+    ``seconds`` is a strict integer of 0 to the longest budget plus the slack.
+    A negative or oversize value is 422 (done-when 4). ``outcome`` reaches the
+    log line only, because ``usage_event`` has no column for it and 039 adds
+    none. The kind must be the kind inside ``request_id``. The body takes no
+    ``run_id``: the run is the admit's, read from the step row.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    request_id: str = Field(pattern=_SANDBOX_REQUEST_ID)
+    kind: SandboxKind
+    seconds: int = Field(
+        strict=True, ge=0, le=SANDBOX_MAX_BUDGET_S + SANDBOX_RECORD_SLACK_S
+    )
+    outcome: str = Field(pattern=_SANDBOX_OUTCOME)
+
+    @model_validator(mode="after")
+    def _kind_is_the_request_kind(self) -> SandboxRecordRequest:
+        if not self.request_id.startswith(f"sbx-{self.kind}-"):
+            raise ValueError("kind must be the kind inside request_id")
+        return self
+
+
+class SandboxRecordView(BaseModel):
+    """What the record door answers. ``recorded`` is False on a replay."""
+
+    request_id: str
+    organization_id: str
+    organization_slug: str
+    billed_credits: str
+    recorded: bool
+
+
+def _sandbox_org_slug(conn, org_id: str) -> str:
+    """The slug of the org a step bills: the join key the gateway compares."""
+    return str(conn.execute(
+        text("SELECT slug FROM organization WHERE id = CAST(:i AS uuid)"),
+        {"i": org_id},
+    ).scalar_one())
+
+
+def _sandbox_card(conn) -> TierRate | None:
+    """The sandbox card in force, or ``None`` when no price is in effect.
+
+    ``None`` covers four cases: no row, an ``unpriced`` row, an unknown mode,
+    and a row in a unit that is not ``seconds``. Each one fails closed at the
+    admit door, because a step it admitted could not be priced.
+    """
+    try:
+        card = resolve_tier_rate(conn, SANDBOX_TIER, SANDBOX_TASK)
+    except UnpricedModel:
+        return None
+    if not (card.is_priced or card.is_absorbed) or card.unit != "seconds":
+        return None
+    return card
+
+
+#: The log lines that report a fault. They are WARNING, so they reach the
+#: journal of the Console, which has no logging setup of its own.
+_SANDBOX_WARN_EVENTS = frozenset({
+    "sandbox.meter.refused", "sandbox.meter.late_record",
+    "sandbox.meter.unpriced_record",
+})
+
+
+def _sandbox_log(event: str, *, org_id: str, kind: str, **fields: Any) -> None:
+    """One `sandbox.meter.*` line (§12.9 decision 12). No code, no output.
+
+    ⚠️ **The fields go into the text too**, as `key=value`, the shape of
+    `router.hold_swept`. The Console sets no log handler, so Python's last
+    resort handler prints a WARNING line as its bare message. Fields in
+    `extra` only would print the event word and nothing else. An INFO line
+    reaches no journal under plain uvicorn, as every INFO line of the
+    Console. The hold row and the usage row are the record of each step.
+    """
+    extra = {"sbx_org": str(org_id), "sbx_kind": kind}
+    extra.update({f"sbx_{k}": v for k, v in fields.items()})
+    words = " ".join(f"{k[4:]}={v}" for k, v in extra.items())
+    level = logging.WARNING if event in _SANDBOX_WARN_EVENTS else logging.INFO
+    _log.log(level, "%s %s", event, words, extra=extra)
+
+
+def _sandbox_admit_gates(
+    conn, *, caller: Caller, card: TierRate, request_id: str, budget_s: int
+) -> tuple[Decimal, HTTPException | None]:
+    """The cap, then the hold. Returns the hold and a refusal, never raises.
+
+    The refusal travels back to the door as a value, so the refusal row is
+    written after this transaction closes (`_raise_spend_refusal`).
+    """
+    refusal = _spend_refusal(conn, caller)
+    if refusal is not None:
+        return Decimal(0), refusal
+    hold = sandbox_hold_credits(card, budget_s)
+    try:
+        store.place_hold(
+            conn, org_id=caller.organization_id, request_id=request_id,
+            credits=hold,
+        )
+    except store.HoldRefused as refused:
+        # A dict with the gate's own word, so the refusal row says
+        # `insufficient_credits` as the balance gate does (decision 11).
+        return Decimal(0), HTTPException(
+            status_code=402,
+            detail={
+                "reason": "insufficient_credits",
+                "hold_credits": str(refused.needed),
+                "balance_credits": str(refused.balance),
+            },
+        )
+    return hold, None
+
+
+@app.post("/sandbox/steps/admit")
+def sandbox_step_admit(
+    req: SandboxAdmitRequest, admit: SandboxMeterCaller
+) -> SandboxAdmitView:
+    """Admit one sandbox step before it starts, or refuse it (SBX-7a).
+
+    The order is the contract: the card, then the cap, then the hold. A 409
+    `sandbox_unpriced` writes nothing. A 402 or a 403 writes one refusal row.
+    An admitted step writes its `sandbox_step` row with the hold, in one
+    transaction. The record trusts that row only.
+    """
+    org_id = admit.caller.organization_id
+    caller = replace(admit.caller, run_id=req.run_id)
+    # SERVER-generated, as the Router mints its own ids. The gateway keeps it
+    # for the record and for each retry of the record (decision 6).
+    request_id = f"sbx-{req.kind}-{uuid.uuid4()}"
+    refusal: HTTPException | None = None
+    hold = Decimal(0)
+    with get_engine().begin() as conn:
+        slug = _sandbox_org_slug(conn, org_id)
+        card = _sandbox_card(conn)
+        if card is not None:
+            hold, refusal = _sandbox_admit_gates(
+                conn, caller=caller, card=card, request_id=request_id,
+                budget_s=req.budget_s,
+            )
+            if refusal is None:
+                store.insert_sandbox_step(
+                    conn, request_id=request_id, org_id=org_id,
+                    deployment_id=admit.deployment_id,
+                    member=(caller.member or "").strip(), run_id=req.run_id,
+                    kind=req.kind, budget_s=req.budget_s,
+                )
+
+    if card is None:
+        _sandbox_log("sandbox.meter.refused", org_id=org_id, kind=req.kind,
+                     reason=SANDBOX_UNPRICED)
+        raise HTTPException(status_code=409, detail={"reason": SANDBOX_UNPRICED})
+    if refusal is not None:
+        detail = refusal.detail if isinstance(refusal.detail, dict) else {}
+        _sandbox_log("sandbox.meter.refused", org_id=org_id, kind=req.kind,
+                     reason=str(detail.get("reason", "")))
+        _raise_spend_refusal(
+            refusal, org_id=org_id, caller=caller, tier=SANDBOX_TIER,
+            task=SANDBOX_TASK, client_ref=None,
+        )
+
+    _sandbox_log("sandbox.meter.admit", org_id=org_id, kind=req.kind,
+                 budget_s=req.budget_s, hold=str(hold))
+    return SandboxAdmitView(
+        request_id=request_id,
+        organization_id=str(org_id),
+        organization_slug=slug,
+        hold_credits=_four_places(hold),
+    )
+
+
+def _sandbox_billed(conn, card: TierRate | None, *, org_id: str,
+                    request_id: str, seconds: int) -> Decimal:
+    """What one step bills: the card's price, never more than its own hold.
+
+    🔴 **The hold is the clamp.** The admit door held the price of
+    ``budget_s`` plus the slack, so a step that ran past its budget bills
+    the hold and no more.
+
+    🔴 **A late record never overdraws** (D19.3). This function gives the
+    hold back itself, before the draw. ``store.release_hold`` answers zero
+    when an earlier release closed the hold, and the unique index makes a
+    concurrent sweep wait or win cleanly, so no read of "released" can go
+    stale. When the sweeper won, the credits it held are free again, and the
+    org may have spent them. The bill is then no more than the balance, read
+    under the lock of the org row. The step already ran, so the bill falls
+    and the cap holds.
+
+    A card the owner withdrew after the admit bills zero, loudly. The step
+    already ran, and its usage row is the evidence.
+    """
+    kind = request_id.split("-")[1]
+    if card is None:
+        _sandbox_log("sandbox.meter.unpriced_record", org_id=org_id, kind=kind)
+        return Decimal(0)
+    held_row = store.credit_ref_row(
+        conn, org_id=org_id, reason=LEDGER_REASON_HOLD, ref=request_id
+    )
+    held = -Decimal(held_row.delta) if held_row is not None else Decimal(0)
+    billed = min(sandbox_step_credits(card, seconds), held)
+    if held <= 0 or billed <= 0:
+        return billed
+    if store.release_hold(conn, org_id=org_id, request_id=request_id) > 0:
+        return billed
+    balance = store.locked_balance(conn, org_id=org_id)
+    late = min(billed, max(balance, Decimal(0)))
+    _sandbox_log("sandbox.meter.late_record", org_id=org_id, kind=kind,
+                 priced=str(billed), billed=str(late))
+    return late
+
+
+def _sandbox_step_for(
+    conn, caller: SandboxRecordCaller, request_id: str
+) -> tuple[store.SandboxStep | None, str]:
+    """The admitted step this caller may record, or ``None`` and the reason.
+
+    🔴 Three checks, one answer. A key of another box, another member, or an
+    id with no admit each get the same 409, so the answer reads out nothing
+    about the steps of another box.
+    """
+    step = store.sandbox_step(conn, request_id=request_id)
+    if step is None:
+        return None, "no_step"
+    if step.deployment_id != caller.deployment_id:
+        return None, "other_box"
+    if step.member.casefold() != caller.member.strip().casefold():
+        return None, "other_member"
+    return step, ""
+
+
+@app.post("/sandbox/steps/record")
+def sandbox_step_record(
+    req: SandboxRecordRequest, caller: SandboxRecordDoor
+) -> SandboxRecordView:
+    """Record one sandbox step and draw its credits (SBX-7a).
+
+    🔴 **The step row decides, never the caller.** The admit wrote the org,
+    the box, the member and the run of the step. The record bills that org
+    and that run. It applies no lifecycle or seat gate again, so a suspend
+    after the admit cannot make a step free.
+
+    A record with no step row, from a key of another box, or for another
+    member answers 409 `sandbox_no_admit` and writes nothing. Such a record
+    is a fault or a forged id, and no cap check stands behind it.
+
+    One transaction writes the usage row, the draw and the release of the
+    hold. A replay of the same `request_id` draws nothing, and answers the
+    figure the first record billed.
+    """
+    recorded = False
+    billed = Decimal(0)
+    with get_engine().begin() as conn:
+        step, why = _sandbox_step_for(conn, caller, req.request_id)
+        if step is not None:
+            org_id = step.org_id
+            slug = _sandbox_org_slug(conn, org_id)
+            # A replay reads the first figure and prices nothing again.
+            first = store.usage_billed(conn, org_id=org_id, request_id=req.request_id)
+            if first is None:
+                billed = _sandbox_billed(
+                    conn, _sandbox_card(conn), org_id=org_id,
+                    request_id=req.request_id, seconds=req.seconds,
+                )
+                recorded = store.record_usage(
+                    conn,
+                    org_id=org_id,
+                    request_id=req.request_id,
+                    billed_credits=billed,
+                    user_email=step.member,
+                    run_id=step.run_id,
+                    tier=SANDBOX_TIER,
+                    task=SANDBOX_TASK,
+                    unit="seconds",
+                    quantity=Decimal(req.seconds),
+                )
+            if not recorded:
+                billed = store.usage_billed(
+                    conn, org_id=org_id, request_id=req.request_id
+                ) or Decimal(0)
+
+    if step is None:
+        _sandbox_log("sandbox.meter.refused", org_id="", kind=req.kind,
+                     reason=SANDBOX_NO_ADMIT, why=why, key=caller.key_prefix)
+        raise HTTPException(status_code=409, detail={"reason": SANDBOX_NO_ADMIT})
+
+    _sandbox_log("sandbox.meter.record", org_id=org_id, kind=req.kind,
+                 seconds=req.seconds, outcome=req.outcome, billed=str(billed),
+                 replay=not recorded)
+    return SandboxRecordView(
+        request_id=req.request_id,
+        organization_id=str(org_id),
+        organization_slug=slug,
+        billed_credits=_four_places(billed),
+        recorded=recorded,
+    )
+
+
 @app.get("/admin/usage/breakdown")
 def admin_usage_breakdown(
     _: Operator,
@@ -14870,6 +15317,7 @@ def record_usage(req: UsageRequest, _: Internal) -> dict[str, Any]:
             model=req.model,
             tier=req.tier,
             run_id=req.run_id,
+            build_id=req.build_id,
             prompt_tokens=req.prompt_tokens,
             completion_tokens=req.completion_tokens,
             cached_tokens=req.cached_tokens,

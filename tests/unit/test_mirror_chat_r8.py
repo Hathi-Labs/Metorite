@@ -261,7 +261,7 @@ async def test_mr4_a_row_to_reconnect_gives_the_reconnect_text(mr, app_engine) -
     await _set_status(mr, mr.org_a, "needs_reconnect")
     answer = await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
                          object="Opportunity")
-    assert answer == mirror_tools.RECONNECT_TEXT
+    assert answer == mirror_tools.next_step_text("needs_reconnect")
 
 
 # ── MR5 ─────────────────────────────────────────────────────────────────────
