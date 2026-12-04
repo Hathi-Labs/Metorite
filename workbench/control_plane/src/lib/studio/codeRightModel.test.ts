@@ -180,13 +180,13 @@ describe("the words of each failure", () => {
   });
   it("a 412 with no message still says what happened", () => {
     expect(failureWords(412, null, "write", true)).toBe(STALE);
-    expect(failureWords(412, "Another admin changed the list.", "write", true)).toContain("The list below is the current one.");
+    expect(failureWords(412, "Another admin changed the list.", "write", true)).toContain("The card now shows the current list.");
   });
   it("a 412 with no current list never says that the list is current", () => {
     for (const message of [null, "Another admin changed the list."]) {
       const w = failureWords(412, message, "write");
       expect(w).toBe(STALE_UNKNOWN);
-      expect(w).not.toContain("The list below");
+      expect(w).not.toContain("The card now shows");
       expect(w).toContain("Reload the page");
     }
   });

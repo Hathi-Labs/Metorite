@@ -417,7 +417,7 @@ describe("the card, with its calls", () => {
     await tick();
     p = render();
     expect(writersOf(p)).toEqual(["zed@x.io"]);
-    expect(p.failure).toContain("The list below is the current one.");
+    expect(p.failure).toContain("The card now shows the current list.");
   });
   it("a 412 with no current and a failed read keeps the old list and does not call it current", async () => {
     let p = await mount({ status: 200, body: SETTING });

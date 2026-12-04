@@ -136,7 +136,7 @@ export const UNREADABLE_WRITE = "The server cannot save the code setting now. No
 export const BAD_TIME = "The page sent a time that the server cannot read. Load the list again, then make your change.";
 export const TOO_LARGE = `The list is too large. A list holds at most ${MAX_WRITERS} writers.`;
 export const NOT_ACCEPTED = "The server did not accept that writer. Use an email address or group:<slug>.";
-export const STALE = "Another admin changed the list since you loaded it. The list below is the current one.";
+export const STALE = "Another admin changed the list since you loaded it. The card now shows the current list.";
 /** A 412 when the card has no current list to show. It never says that the list is current. */
 export const STALE_UNKNOWN = "Another admin changed the list. Reload the page to see the current list.";
 export const NO_ANSWER = "The server did not answer. Check your connection and try again.";
@@ -177,7 +177,7 @@ export function failureWords(
       return NOT_AVAILABLE;
     case 412:
       if (!listShown) return STALE_UNKNOWN;
-      return message ? `${message} The list below is the current one.` : STALE;
+      return message ? `${message} The card now shows the current list.` : STALE;
     case 413:
       return TOO_LARGE;
     case 422:
