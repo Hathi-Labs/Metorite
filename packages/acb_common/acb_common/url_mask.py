@@ -9,15 +9,17 @@ sees shows :func:`mask_server_url` of it.
 The rules, in order:
 
 1. **Zoho.** On a host ``*.zohomcp.<dc>`` (any case, a trailing dot too), the
-   first segment after each ``mcp`` segment is the key, also when it is the
-   last segment. The mask hides it, whatever its shape. An endpoint word
-   (:data:`_ZOHO_ENDPOINT_WORDS`) after ``mcp`` is not a key, so the catalog
-   URL ``/mcp/message`` stays. Empty segments do not count.
+   mask hides each segment after the first ``mcp`` segment, whatever its
+   shape. An endpoint word (:data:`_ZOHO_ENDPOINT_WORDS`) is not a key, so the
+   catalog URL ``/mcp/message`` stays. Empty segments do not count.
 2. **Each path segment** that :func:`key_like` finds is masked.
-3. **Each query value** is masked when its name is a secret name
-   (:func:`_secret_name`), or when :func:`key_like` finds the value. A length
-   alone does not mask a value, so ``?version=2025-03-26`` stays. A part with
-   no ``=`` is a value with no name. The name stays.
+3. **Each query value** (:func:`_masked_value`). Protection wins over
+   display. A value is masked when its name holds a secret word
+   (:data:`_SECRET_NAME_WORDS`, as a part of the name). A value of
+   :data:`HELD_MIN` characters or more is masked too, under any name. Only a
+   name on :data:`_PLAIN_NAMES` keeps a long value in clear, and only when
+   :func:`key_like` does not find it. So ``?version=2025-03-26`` stays. A part
+   with no ``=`` is a value with no name. The name stays.
 4. **The user info** (a user and a password) is dropped.
 5. **The fragment** follows the query rule.
 
@@ -27,8 +29,7 @@ A URL with no key comes out unchanged, so each catalog URL of
 
 :func:`key_like` is the ONE rule of a key-like URL part. The MAF error scrub
 (``orchestrator._maf_mcp``) reads it and :data:`HELD_MIN`. The scrub holds
-each query value of :data:`HELD_MIN` characters or more. That length rule is
-of the scrub only, and this display mask does not use it.
+each query value of :data:`HELD_MIN` characters or more, with no allow list.
 
 :func:`holds_mask` finds :data:`MASK` in a place that the mask writes. A save
 refuses such a URL unless it is the mask of the stored URL
@@ -52,7 +53,6 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
-from itertools import pairwise
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -70,22 +70,29 @@ __all__ = [
 
 #: The mask of a hidden URL part. The MAF error scrub uses the same mask.
 MASK = "***"
-#: The shortest URL part that :func:`key_like` can find. A shorter part is a
-#: word such as ``mcp`` or ``v1``. The MAF error scrub reads it too.
+#: The shortest URL part that :func:`key_like` can find, and the shortest
+#: query value that the mask hides under any name off :data:`_PLAIN_NAMES`.
+#: A shorter part is a word such as ``mcp`` or ``v1``. The MAF error scrub
+#: reads it too.
 HELD_MIN = 8
-#: The secret words. A query name is secret when one of its parts (split on
-#: ``_``, ``-`` and ``.``) is one of them, or the plural of one.
-_SECRET_NAME_WORDS = frozenset({
-    "key", "apikey", "token", "secret", "password", "pass", "auth",
-    "authorization", "sig", "signature", "credential", "session", "code",
+#: The secret words. A query name is secret when it holds one of them
+#: anywhere, so ``userPassword``, ``keyid`` and ``signing`` are secret. A
+#: keyless name such as ``design`` (``sig``) is masked too, and that is
+#: cosmetic: a save of the mask keeps the stored URL.
+_SECRET_NAME_WORDS = (
+    "key", "token", "secret", "pass", "passwd", "pwd", "passcode", "pin", "otp",
+    "auth", "sig", "credential", "session", "code", "bearer", "jwt", "sid", "hmac",
+)
+#: The plain query names. Only a whole name on this list keeps a value of
+#: :data:`HELD_MIN` characters or more in clear. A key-like value is masked
+#: under each of them too. Add a name only when it can never name a secret.
+_PLAIN_NAMES = frozenset({
+    "version", "api-version", "api_version", "transport", "format", "lang",
+    "locale", "mode", "region", "page", "limit", "offset", "sort", "order",
+    "read_only", "readonly", "debug", "v",
 })
-#: The whole names that are secret. ``api_key`` and ``access_token`` also
-#: match by their parts. The list keeps them, so a change of the split rule
-#: cannot drop them.
-_SECRET_NAMES = _SECRET_NAME_WORDS | {"api_key", "access_token"}
-#: A query name that ends with one of these is secret, such as ``xapikey``.
-_SECRET_NAME_ENDS = ("key", "token", "secret")
-_NAME_SPLIT = re.compile(r"[_.-]+")
+#: The ``[...]`` suffix of a query name, such as ``api_key[]`` or ``key[0]``.
+_NAME_SUFFIX = re.compile(r"(?:\[[^\]]*\])+$")
 _ZOHO_HOST = re.compile(r"(?:^|\.)zohomcp\.[a-z]{2,}(?:\.[a-z]{2,})?$")
 #: A segment after ``mcp`` on a Zoho host that is an endpoint, not a key.
 _ZOHO_ENDPOINT_WORDS = frozenset({"message", "sse", "mcp", "stream"})
@@ -106,23 +113,25 @@ def key_like(part: str) -> bool:
         and any(c.isalpha() for c in part))
 
 
-def _secret_name(name: str) -> bool:
-    """True for a query name that names a secret (rule 3).
+def _plain_name(name: str) -> str:
+    """*name* lower-cased, with percent-encoding and a ``[...]`` suffix stripped."""
+    return _NAME_SUFFIX.sub("", unquote(name).lower())
 
-    The whole name, a part of it split on ``_``, ``-`` and ``.``, or the
-    plural of a part, is a secret word. A name that ends with ``key``,
-    ``token`` or ``secret`` is secret too. A word inside a part does not
-    count, so ``design``, ``author`` and ``unicode`` are not secret."""
-    lowered = unquote(name).strip().lower()
-    if not lowered:
-        return False
-    if lowered in _SECRET_NAMES or lowered.endswith(_SECRET_NAME_ENDS):
+
+def _masked_value(name: str, value: str) -> bool:
+    """True when the query *value* under *name* must be masked (rule 3).
+
+    1. A name that holds a secret word masks the value, whatever its length.
+    2. A value under :data:`HELD_MIN` characters stays.
+    3. A longer value stays only under a name on :data:`_PLAIN_NAMES`, and
+       only when :func:`key_like` does not find it."""
+    plain = _plain_name(name)
+    if any(word in plain for word in _SECRET_NAME_WORDS):
         return True
-    for part in _NAME_SPLIT.split(lowered):
-        if part in _SECRET_NAME_WORDS or (
-                part.endswith("s") and part[:-1] in _SECRET_NAME_WORDS):
-            return True
-    return False
+    text = unquote(value)
+    if len(text) < HELD_MIN:
+        return False
+    return plain not in _PLAIN_NAMES or key_like(text)
 
 
 def _masked_pairs(text: str) -> str:
@@ -132,22 +141,23 @@ def _masked_pairs(text: str) -> str:
         name, sep, value = piece.partition("=")
         if not sep:
             name, value = "", piece
-        if value and (_secret_name(name) or key_like(unquote(value))):
+        if value and _masked_value(name, value):
             value = MASK
         parts.append(f"{name}={value}" if sep else value)
     return "&".join(parts)
 
 
 def _zoho_key_at(segments: list[str]) -> set[int]:
-    """The places of the Zoho key segments (rule 1). Empty segments do not count."""
-    real = [i for i, seg in enumerate(segments) if seg]
-    found: set[int] = set()
-    for here, nxt in pairwise(real):
-        if unquote(segments[here]).lower() != "mcp":
-            continue
-        if unquote(segments[nxt]).lower() not in _ZOHO_ENDPOINT_WORDS:
-            found.add(nxt)
-    return found
+    """The places of the Zoho key segments (rule 1).
+
+    Each segment after the first ``mcp`` segment that is not an endpoint
+    word. Empty segments do not count."""
+    lowered = [unquote(seg).lower() for seg in segments]
+    if "mcp" not in lowered:
+        return set()
+    first = lowered.index("mcp")
+    return {i for i in range(first + 1, len(segments))
+            if lowered[i] and lowered[i] not in _ZOHO_ENDPOINT_WORDS}
 
 
 def _masked_path(path: str, *, zoho: bool) -> str:

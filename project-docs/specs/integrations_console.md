@@ -13,9 +13,11 @@
 > 🔨 **LNK-5 is BUILT** (2026-12-04, task 3662) and dark behind `LINK_DOWNLOAD_ON`.
 > The agent edge serves the download and the signed update file of the program.
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
-> 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154), with no flag and no
-> migration. The MCP list, the test error and each stdlib log record at a root
-> handler show only the mask of an MCP server URL. §3.4 names the gaps.
+> 🔨 **INT-SEC-1a is BUILT** (2026-12-04, task 5154, repair round 3), with no
+> flag and no migration. The MCP list and the test error show only the mask of
+> an MCP server URL. So does each stdlib log record at a root handler. The mask
+> hides a query value of 8 or more characters, or a value under a secret name.
+> Only a short list of plain names keeps a value in clear. §3.4 names the gaps.
 > 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
 > 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
 > one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
@@ -410,6 +412,11 @@ integration resolvers. IN-5 removes the old writes.
   - A filter on the `httpx` logger and a filter on each root handler mask each
     stdlib log record. They mask the exception text too, from any logger, such
     as the `mcp` library.
+  - The mask hides each path segment after the first `mcp` segment on a Zoho
+    host, except an endpoint word such as `message`. It hides a query value
+    under a name that holds a secret word, and a value of 8 or more
+    characters. A plain name such as `version` keeps a value that is not
+    key-like. `acb_common/url_mask.py` names the list.
   - A save that sends the mask back keeps the stored URL. A save of any other
     URL that holds the mask gets 409, and the row stays.
   - Gaps that stay open: a structlog event of our own code does not pass the
@@ -2113,7 +2120,7 @@ uv run python scripts/gen_tenant_migration.py --dry-run
 | The pending record serves one approval and one poll | R8, `test_connector_pairing_r8.py` | LNK-2 |
 | A link credential opens no other door: not `/mcp`, not an agent token, not the sandbox door. A box token is not a link credential | R8, `test_connector_pairing_r8.py` (the hole fence) | LNK-2 |
 | Only the approval calls `mcp.save_link`, also through an alias, a bare reference or `getattr` | `test_connector_link_shape.py` | LNK-2 |
-| The MCP list, the test error and a log record at a root handler show only the mask of an MCP server URL, and the run gets the full URL. A save of a stale or changed mask gets 409. No route returns a raw server URL | `test_mcp_url_mask.py`, `test_mcp_url_reader_fence.py` and R8, `test_mcp_url_masked_r8.py` (new) | INT-SEC-1a |
+| The MCP list, the test error and a log record at a root handler show only the mask of an MCP server URL, and the run gets the full URL. A save of a stale or changed mask gets 409. No route returns a raw server URL in the shapes that the docstring of the reader fence names. The fence is advisory beyond them (R7) | `test_mcp_url_mask.py`, `test_mcp_url_reader_fence.py` and R8, `test_mcp_url_masked_r8.py` (new) | INT-SEC-1a |
 | The self view names no other member | R8, `test_auth_me_integrations_r8.py` (new), and the sentinel of `test_auth_me_integrations.py` | ACC-3 |
 
 ---

@@ -25,10 +25,15 @@ Mutations that turn this file red (R7):
    text: ``test_a_root_handler_masks_an_mcp_library_exception`` (review P2).
 8. A whole-URL argument that goes through the text rule, so a quote ends it:
    ``test_a_whole_url_arg_with_a_quote_is_masked_whole`` (review P3).
-9. A secret word that matches inside a name, or a value masked by its
-   length: ``test_a_plain_query_value_is_unchanged`` (review G1).
-10. A Zoho rule that needs ``/mcp/`` first and a segment after the key:
-    ``test_the_zoho_rule_reads_each_mcp_segment`` (review G2).
+9. A query rule that shows a secret in clear: a secret word that must be a
+   whole part of the name, a value of 8 or more characters that stays under a
+   name off the allow list, or a key-like value under an allowed name:
+   ``test_a_secret_query_value_is_masked`` (review round 3). A mask that hides
+   a plain value under an allowed name:
+   ``test_a_plain_query_value_is_unchanged``.
+10. A Zoho rule that needs ``/mcp/`` first and a segment after the key, or
+    that masks only the first segment after ``mcp``:
+    ``test_the_zoho_rule_reads_each_mcp_segment`` (review G2, round 3).
 11. A ``holds_mask`` that misses a masked place:
     ``test_holds_mask_finds_each_masked_place`` (review G6).
 """
@@ -100,6 +105,15 @@ def test_the_zoho_projects_catalog_url_is_not_a_key() -> None:
     ("https://a.zohomcp.in/mcp/stream", "https://a.zohomcp.in/mcp/stream"),
     ("https://a.zohomcp.in/MCP/Message", "https://a.zohomcp.in/MCP/Message"),
     ("https://a.zohomcp.in/mcp", "https://a.zohomcp.in/mcp"),
+    # Each segment after the first ``mcp`` that is not an endpoint word.
+    (f"https://a.zohomcp.in/mcp/sse/{SHORT_ZOHO_KEY}",
+     f"https://a.zohomcp.in/mcp/sse/{MASK}"),
+    (f"https://a.zohomcp.in/mcp/message/{SHORT_ZOHO_KEY}/sse",
+     f"https://a.zohomcp.in/mcp/message/{MASK}/sse"),
+    (f"https://a.zohomcp.in/mcp/{SHORT_ZOHO_KEY}/extra/message",
+     f"https://a.zohomcp.in/mcp/{MASK}/{MASK}/message"),
+    # A segment before the first ``mcp`` is not a Zoho key.
+    ("https://a.zohomcp.in/v1/mcp/sse", "https://a.zohomcp.in/v1/mcp/sse"),
     # Not a Zoho host: a short word after ``mcp`` stays.
     (f"https://a.example.com/mcp/{SHORT_ZOHO_KEY}", f"https://a.example.com/mcp/{SHORT_ZOHO_KEY}"),
 ])
@@ -126,10 +140,13 @@ def test_a_query_key_is_masked() -> None:
     # A key-like value under any name is masked.
     assert mask_server_url("https://mcp.example.com/mcp?x=abcd1234") == (
         f"https://mcp.example.com/mcp?x={MASK}")
-    # A length alone does not mask a value (review G1). The MAF scrub keeps
-    # its own length rule: test_the_maf_scrub_keeps_its_length_rule.
+    # A value of 8 or more characters under a name off the allow list is
+    # masked, as the MAF scrub holds it (review round 3).
     assert mask_server_url("https://mcp.example.com/mcp?x=abcdefghij") == (
-        "https://mcp.example.com/mcp?x=abcdefghij")
+        f"https://mcp.example.com/mcp?x={MASK}")
+    # A short value under a plain name stays.
+    assert mask_server_url("https://mcp.example.com/mcp?x=abc") == (
+        "https://mcp.example.com/mcp?x=abc")
     # A bare long part with no name is masked.
     assert mask_server_url(f"https://mcp.example.com/mcp?{QUERY_KEY}") == (
         f"https://mcp.example.com/mcp?{MASK}")
@@ -138,18 +155,30 @@ def test_a_query_key_is_masked() -> None:
 @pytest.mark.parametrize("query", [
     "version=2025-03-26",
     "transport=streamable-http",
-    "design=x",
-    "author=jane",
-    "unicode=yes",
-    "monitor=on&region=eu",
-    "readonly=true",
+    "format=json",
     "read_only=true",
+    "readonly=true",
+    "Version=2025-03-26",
+    "api-version=2025-03-26",
+    "monitor=on&region=eu",
+    "lang=en&locale=en-GB&page=2&limit=50",
 ])
 def test_a_plain_query_value_is_unchanged(query: str) -> None:
-    """Review G1: a secret word inside a name does not count, and a length
-    alone does not mask a value."""
+    """An allowed plain name shows a value that is not key-like. A short value
+    under any other name that holds no secret word stays too."""
     url = f"https://mcp.example.com/mcp?{query}"
     assert mask_server_url(url) == url
+
+
+@pytest.mark.parametrize("query", ["design=x", "author=jane", "unicode=yes"])
+def test_a_secret_word_inside_a_name_masks_the_value(query: str) -> None:
+    """Review round 3: protection wins over display. A secret word matches
+    inside a name (``design`` holds ``sig``, ``author`` holds ``auth`` and
+    ``unicode`` holds ``code``), so these keyless values are masked. That is
+    cosmetic, because a save of the mask keeps the stored URL."""
+    name = query.partition("=")[0]
+    assert mask_server_url(f"https://mcp.example.com/mcp?{query}") == (
+        f"https://mcp.example.com/mcp?{name}={MASK}")
 
 
 @pytest.mark.parametrize(("query", "masked"), [
@@ -176,6 +205,41 @@ def test_a_plain_query_value_is_unchanged(query: str) -> None:
     ("tokens=abc", f"tokens={MASK}"),
     ("x=abcd1234", f"x={MASK}"),
     ("region=eu&api_key=abc", f"region=eu&api_key={MASK}"),
+    # Review round 3: each case below showed in clear at c4e26cc386.
+    ("passwd=sunshine", f"passwd={MASK}"),
+    ("pwd=sunshine", f"pwd={MASK}"),
+    ("userPassword=sunshine", f"userPassword={MASK}"),
+    ("dbPass=sunshine", f"dbPass={MASK}"),
+    ("apiPassword=abc", f"apiPassword={MASK}"),
+    ("passcode=12345678", f"passcode={MASK}"),
+    ("pin=48151623", f"pin={MASK}"),
+    ("otp=48151623", f"otp={MASK}"),
+    ("bearer=abcdefghijkl", f"bearer={MASK}"),
+    ("k=abcdefghijklmno", f"k={MASK}"),
+    ("password1=x1", f"password1={MASK}"),
+    ("sessionid=abcdefghij", f"sessionid={MASK}"),
+    ("authcode=abcdefghij", f"authcode={MASK}"),
+    ("tokenid=abcd", f"tokenid={MASK}"),
+    ("keyid=abcd", f"keyid={MASK}"),
+    ("accesskeyid=abcd", f"accesskeyid={MASK}"),
+    ("key1=abcd", f"key1={MASK}"),
+    ("apikey2=abcd", f"apikey2={MASK}"),
+    ("secretkeyref=abcd", f"secretkeyref={MASK}"),
+    ("signing=abcdefgh", f"signing={MASK}"),
+    ("api_key[]=abc", f"api_key[]={MASK}"),
+    ("api_key[0]=abc", f"api_key[0]={MASK}"),
+    ("token[]=abc", f"token[]={MASK}"),
+    ("key%00=abc", f"key%00={MASK}"),
+    ("jwt=abcdefghijk", f"jwt={MASK}"),
+    ("pat=abcdefghijkl", f"pat={MASK}"),
+    ("sid=abcdefghij", f"sid={MASK}"),
+    ("sas=abcdefghij", f"sas={MASK}"),
+    ("hmac=abcdefgh", f"hmac={MASK}"),
+    ("abcdefghijkl", MASK),
+    # An allowed name with a key-like value is masked.
+    ("version=abcd1234", f"version={MASK}"),
+    ("mode=" + "a" * 16, f"mode={MASK}"),
+    ("page[]=abcd1234", f"page[]={MASK}"),
 ])
 def test_a_secret_query_value_is_masked(query: str, masked: str) -> None:
     """Review G1: each secret name, and each key-like value, is still masked."""
@@ -198,6 +262,9 @@ def test_the_user_info_is_dropped() -> None:
 def test_a_fragment_key_is_masked() -> None:
     masked = mask_server_url(f"https://mcp.example.com/mcp#access_token={QUERY_KEY}")
     assert QUERY_KEY not in masked
+    # A bare fragment of 8 or more characters is masked (review round 3).
+    assert mask_server_url("https://mcp.example.com/mcp#abcdefghij") == (
+        f"https://mcp.example.com/mcp#{MASK}")
 
 
 @pytest.mark.parametrize(("url", "held"), [
@@ -286,8 +353,8 @@ def test_the_maf_scrub_reads_the_one_key_rule() -> None:
 
 
 def test_the_maf_scrub_keeps_its_length_rule() -> None:
-    """Review G1: the display mask dropped the length rule, and the MAF error
-    scrub keeps it. A long query value under any name is still held."""
+    """The MAF error scrub keeps its own length rule, with no allow list. A
+    long query value under any name is held."""
     pytest.importorskip("agent_framework", reason="agent_framework not installed")
     from orchestrator import _maf_mcp
 

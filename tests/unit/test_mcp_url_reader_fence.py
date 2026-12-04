@@ -9,12 +9,24 @@ a response value:
 * ``<server>.url``, where ``<server>`` is a name such as ``server``, ``srv``,
   ``stored`` or ``existing``, or a name that ends with ``_server``;
 * ``<x>.provider_meta["url"]`` and ``<x>.provider_meta.get("url")``;
-* a local name that the same function set from one of the two above.
+* a text method on one of the two above, such as ``server.url.rstrip("/")``
+  (each method but the ones in :data:`_NOT_TEXT_METHODS`);
+* a local name that the same function set from one of the above;
+* a whole object that holds the URL, as the whole value of a sink:
+  ``<x>.provider_meta``, ``**<x>.provider_meta``, ``dict(<x>.provider_meta)``,
+  ``asdict(server)`` and ``server.model_dump()``. A bare server name counts
+  in a ``return`` of a public function only (``return server``), and only for
+  the names of :data:`_SERVER_OBJECT_NAME`. A list, a tuple, a set or a ``*``
+  of one counts too.
 
 A response value is a value of a ``dict`` literal, a keyword of ``dict(...)``,
-or a keyword of a call to a name that ends with ``Out`` or ``Response``. A
-read inside ``mask_server_url(...)`` is allowed. A read inside another call is
-an argument, not the returned value, so the fence does not count it.
+a keyword of a call to a name that ends with ``Out`` or ``Response``, or an
+argument of ``HTTPException(...)`` (by place or by keyword, also inside an
+f-string). A read inside ``mask_server_url(...)`` is allowed. A read inside
+another call is an argument, not the returned value, so the fence does not
+count it. A ``dict`` literal that becomes a new ``provider_meta`` (the
+``provider_meta=`` keyword of a call, direct or through one local name) is a
+store write, not a response, so its values are not read.
 
 The run paths send to the full URL, and no person sees their value. They are
 allowed by name: :data:`ALLOWED_PATHS` (outside the two roots, listed so a
@@ -28,8 +40,16 @@ What this fence CANNOT see (advisory beyond it):
   (``{"url": same(server.url)}``);
 * a taint through more than one function, a ``global``, an attribute, a
   container, or a ``yield``;
-* ``provider_meta`` copied to another name first (``meta = row.provider_meta``);
-* a raw URL in a log line, a text template or an exception message.
+* ``provider_meta`` or a server copied to another name first
+  (``meta = row.provider_meta``), and a whole object inside a larger
+  expression (``[server][0]``);
+* a server object as a ``dict`` value or a keyword (``{"server": server}``),
+  a server object under ``s``, ``stored`` or ``existing``, and a ``return``
+  of a server object from a private helper (``_server``). These names often
+  hold a text name or another row, and a helper hands the object to a caller
+  that the fence reads;
+* a raw URL in a log line, a text template, or the message of an exception
+  other than ``HTTPException``.
 
 Hermetic. Each source in the self-tests below is made up.
 """
@@ -67,8 +87,23 @@ ALLOWED_FUNCTIONS = frozenset({
 _SERVER_NAME = re.compile(
     r"^(?:s|srv|server|servers|stored|existing|mcp_server|stored_server)$"
     r"|_(?:server|srv)$")
+#: The names of a whole server object, for the whole-object rule. ``s``,
+#: ``stored`` and ``existing`` often hold another value, so they are not here.
+_SERVER_OBJECT_NAME = re.compile(
+    r"^(?:srv|server|servers|mcp_server|stored_server)$|_(?:server|srv)$")
 _MASK_CALL = "mask_server_url"
 _RESPONSE_CALL = re.compile(r"(?:Out|Response)$")
+_HTTP_ERROR_CALL = re.compile(r"HTTPException$")
+#: A method of a text that returns no part of it. A call of any other method
+#: on a raw read is raw.
+_NOT_TEXT_METHODS = frozenset({
+    "startswith", "endswith", "count", "find", "rfind", "index", "rindex",
+    "isalnum", "isalpha", "isascii", "isdigit", "islower", "isspace", "isupper",
+})
+#: A call that copies a whole object, with the object as its first argument.
+_COPY_CALLS = frozenset({"asdict", "astuple", "copy", "deepcopy", "dict", "vars"})
+#: A method that returns a whole object as data.
+_DUMP_METHODS = frozenset({"copy", "dict", "json", "model_dump", "model_dump_json"})
 
 
 def _call_name(node: ast.Call) -> str:
@@ -116,6 +151,10 @@ def _holds_raw(expr: ast.AST, tainted: set[str]) -> bool:
     if _is_raw_read(expr, tainted):
         return True
     if isinstance(expr, ast.Call):
+        func = expr.func
+        if (isinstance(func, ast.Attribute) and func.attr not in _NOT_TEXT_METHODS
+                and _holds_raw(func.value, tainted)):
+            return True  # a text method on a raw read: server.url.rstrip("/")
         name = _call_name(expr)
         if name not in ("str", "format", "repr"):
             return False  # mask_server_url(...), or an argument of another call
@@ -124,20 +163,75 @@ def _holds_raw(expr: ast.AST, tainted: set[str]) -> bool:
     return any(_holds_raw(child, tainted) for child in ast.iter_child_nodes(expr))
 
 
-def _sinks(fn: ast.AST) -> Iterator[ast.expr]:
-    """The returned values and the response values of *fn*, not of a nested def."""
+def _is_server_object(node: ast.expr) -> bool:
+    if isinstance(node, ast.Subscript):
+        node = node.value
+    return isinstance(node, ast.Name) and bool(_SERVER_OBJECT_NAME.search(node.id))
+
+
+def _whole_raw(expr: ast.AST, *, bare: bool) -> bool:
+    """True when *expr* is a whole object that holds the URL (see the module text).
+
+    With *bare*, a bare server object name counts too."""
+    if _is_meta(expr) or (bare and _is_server_object(expr)):
+        return True
+    if isinstance(expr, ast.List | ast.Tuple | ast.Set):
+        return any(_whole_raw(elt, bare=bare) for elt in expr.elts)
+    if isinstance(expr, ast.Starred):
+        return _whole_raw(expr.value, bare=bare)
+    if isinstance(expr, ast.BoolOp):
+        return any(_whole_raw(v, bare=bare) for v in expr.values)
+    if isinstance(expr, ast.IfExp):
+        return _whole_raw(expr.body, bare=bare) or _whole_raw(expr.orelse, bare=bare)
+    if isinstance(expr, ast.Call):
+        func = expr.func
+        if isinstance(func, ast.Attribute) and func.attr in _DUMP_METHODS:
+            return _whole_raw(func.value, bare=True)
+        if _call_name(expr) in _COPY_CALLS and expr.args:
+            return _whole_raw(expr.args[0], bare=True)
+    return False
+
+
+def _meta_writes(fn: ast.AST) -> set[int]:
+    """The ``dict`` literals of *fn* that become a new ``provider_meta``."""
+    names: set[str] = set()
+    found: set[int] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg == "provider_meta":
+                    if isinstance(kw.value, ast.Dict):
+                        found.add(id(kw.value))
+                    elif isinstance(kw.value, ast.Name):
+                        names.add(kw.value.id)
+    for node in ast.walk(fn):
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+                and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in names):
+            found.add(id(node.value))
+    return found
+
+
+def _sinks(fn: ast.AST) -> Iterator[tuple[ast.expr, bool]]:
+    """The returned values and the response values of *fn*, not of a nested def.
+
+    Each comes with True when it is a returned value."""
+    skip = _meta_writes(fn)
     stack = list(ast.iter_child_nodes(fn))
     while stack:
         node = stack.pop()
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
             continue
         if isinstance(node, ast.Return) and node.value is not None:
-            yield node.value
-        elif isinstance(node, ast.Dict):
-            yield from (v for v in node.values if v is not None)
+            yield node.value, True
+        elif isinstance(node, ast.Dict) and id(node) not in skip:
+            yield from ((v, False) for v in node.values if v is not None)
         elif isinstance(node, ast.Call) and (
                 _call_name(node) == "dict" or _RESPONSE_CALL.search(_call_name(node))):
-            yield from (k.value for k in node.keywords)
+            yield from ((k.value, False) for k in node.keywords)
+        elif isinstance(node, ast.Call) and _HTTP_ERROR_CALL.search(_call_name(node)):
+            yield from ((a, False) for a in node.args)
+            yield from ((k.value, False) for k in node.keywords)
         stack.extend(ast.iter_child_nodes(node))
 
 
@@ -171,8 +265,9 @@ def raw_reads(source: str, filename: str = "<src>") -> list[str]:
         if name in ALLOWED_FUNCTIONS:
             continue
         tainted = _tainted(scope) if scope is not tree else set()
-        for sink in _sinks(scope):
-            if _holds_raw(sink, tainted):
+        public = not name.startswith("_")
+        for sink, returned in _sinks(scope):
+            if _holds_raw(sink, tainted) or _whole_raw(sink, bare=returned and public):
                 found.append(f"{filename}:{sink.lineno} in {name}")
     return found
 
@@ -239,6 +334,32 @@ def test_each_allowed_function_exists_in_a_scanned_file() -> None:
     "def f(server):\n    return McpServerOut(url=server.url)\n",
     "def f(server):\n    return JSONResponse(content=server.url)\n",
     "def f(srvs):\n    return [{'url': s.url} for s in srvs]\n",
+    # Review round 3: a text method on a raw read, and a name set from it.
+    "def f(server):\n    return {'url': server.url.rstrip('/')}\n",
+    "def f(server):\n    return {'url': server.url.strip().lower()}\n",
+    "def f(server):\n    url = server.url.rstrip('/')\n    return {'url': url}\n",
+    "def f(row):\n    return {'url': row.provider_meta.get('url', '').strip()}\n",
+    # Review round 3: HTTPException, by keyword, by place and in an f-string.
+    "def f(server):\n    raise HTTPException(status_code=502, detail=server.url)\n",
+    "def f(server):\n    raise HTTPException(502, server.url)\n",
+    "def f(server):\n    raise HTTPException(502, detail=f'no answer from {server.url}')\n",
+    "def f(server):\n    raise HTTPException(502, f'no answer from {server.url}')\n",
+    "def f(server):\n    raise fastapi.HTTPException(502, detail=str(server.url))\n",
+    # Review round 3: a whole object that holds the URL.
+    "def f(row):\n    return {'meta': row.provider_meta}\n",
+    "def f(row):\n    return {**row.provider_meta, 'name': row.name}\n",
+    "def f(row):\n    return McpServerOut(**row.provider_meta)\n",
+    "def f(row):\n    return {'meta': dict(row.provider_meta)}\n",
+    "def f(server):\n    return asdict(server)\n",
+    "def f(server):\n    return {'server': dataclasses.asdict(server)}\n",
+    "def f(server):\n    return server.model_dump()\n",
+    "def f(server):\n    return server\n",
+    "def f(server):\n    return [server]\n",
+    "def f(servers):\n    return servers[0]\n",
+    "def f(server):\n    return {'server': server.model_dump()}\n",
+    "def f(row):\n    return provider_meta\n",
+    "def f(row):\n    return {'meta': row.provider_meta or {}}\n",
+    "def f(row):\n    return dict(meta=row.provider_meta)\n",
 ])
 def test_the_detector_finds_a_raw_read(source: str) -> None:
     assert raw_reads(source), source
@@ -256,6 +377,22 @@ def test_the_detector_finds_a_raw_read(source: str) -> None:
     "def run_stored_mcp_test(srv):\n    return {'url': srv.url}\n",
     "def f(server):\n    check = lambda row: row.provider_meta.get('url') == server.url\n"
     "    return {'ok': check}\n",
+    "def f(server):\n    return {'url': mask_server_url(server.url).strip()}\n",
+    "def f(server):\n    return {'https': server.url.startswith('https://')}\n",
+    "def f(row):\n    return {'title': row.provider_meta['label']}\n",
+    "def f(row):\n    return {'title': row.provider_meta.get('label', '').strip()}\n",
+    "def f(server):\n    raise HTTPException(502, detail=mask_server_url(server.url))\n",
+    "def f(server):\n    raise HTTPException(404, detail=f'no server {server.name}')\n",
+    "def f(servers):\n    return {'servers': [mcp_out(s) for s in servers]}\n",
+    "def f(server):\n    return mcp_out(server)\n",
+    # The whole-object limits that the module text names.
+    "def _server(org):\n    server = find(org)\n    return server\n",
+    "def f(server: str):\n    return {'name': server}\n",
+    "def f(done):\n    return {'server': done.server}\n",
+    "def f(stored):\n    return stored\n",
+    "def f(cred):\n    return replace(cred, provider_meta={**dict(cred.provider_meta), 'a': 1})\n",
+    "def f(cred):\n    meta = {**dict(cred.provider_meta), 'a': 1}\n"
+    "    return replace(cred, provider_meta=meta)\n",
 ])
 def test_the_detector_allows_a_masked_or_run_read(source: str) -> None:
     assert raw_reads(source) == [], source
