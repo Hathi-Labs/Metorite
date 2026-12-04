@@ -679,6 +679,8 @@ class SchemaTooLarge(ValueError):
     budget, so this is a ``ValueError`` too. The text is :data:`RULE`."""
 
     status_code = 400
+    #: Read by ``router.find_schema_too_large``: the walk ends as a 400.
+    schema_too_large = True
 
     def __init__(self) -> None:
         super().__init__(RULE)

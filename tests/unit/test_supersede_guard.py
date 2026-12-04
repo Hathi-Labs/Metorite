@@ -21,6 +21,10 @@ import pytest
 from orchestrator import stream_relay
 from orchestrator.stream_relay import SupersedeRefused
 
+#: The server-side org of every run here (task 4348 slice 2b-1: a detached
+#: run with no org does not start).
+_ORG = "org-supersede"
+
 
 @pytest.fixture
 def relay_world(monkeypatch):
@@ -68,6 +72,8 @@ async def _empty_gen():
 
 
 def _run(thread_id: str, actor: str | None, **kw: Any) -> list[Any]:
+    kw.setdefault("organization_id", _ORG)
+
     async def _go() -> list[Any]:
         out = []
         async for evt in stream_relay.run_detached(
@@ -199,12 +205,14 @@ def test_the_owning_run_registers_a_steer_applier(relay_world):
 
     async def _go() -> None:
         agen = stream_relay.run_detached(
-            "t-appl", _slow_gen(), actor="alice@x.io",
+            "t-appl", _slow_gen(), actor="alice@x.io", organization_id=_ORG,
         )
         await agen.__anext__()  # start the run, register handlers
         handlers = stream_relay._LOCAL_CONTROL_HANDLERS.get("t-appl", {})
         assert "steer" in handlers, "steer must ride the existing control bus"
-        assert handlers["steer"]({
+        applier, run_org = handlers["steer"]
+        assert run_org == _ORG, "the applier carries the run's org"
+        assert applier({
             "text": "skip staging", "author": "bob@x.io",
         }) is True
         assert steer.has_guidance("t-appl"), (
@@ -224,10 +232,10 @@ def test_an_empty_steer_is_not_applied(relay_world):
 
     async def _go() -> None:
         agen = stream_relay.run_detached(
-            "t-empty", _slow_gen(), actor="alice@x.io",
+            "t-empty", _slow_gen(), actor="alice@x.io", organization_id=_ORG,
         )
         await agen.__anext__()
-        applier = stream_relay._LOCAL_CONTROL_HANDLERS["t-empty"]["steer"]
+        applier, _org = stream_relay._LOCAL_CONTROL_HANDLERS["t-empty"]["steer"]
         assert applier({"text": "   ", "author": "bob@x.io"}) is False
         await agen.aclose()
 

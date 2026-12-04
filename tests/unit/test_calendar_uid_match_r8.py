@@ -64,6 +64,7 @@ _MIGRATION = next(p for p in _INFRA.glob("*.sql")
 DAY = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
 WEEK = (datetime(2026, 11, 16, tzinfo=UTC), datetime(2026, 11, 23, tzinfo=UTC))
 UID = "meet-1@example.test"
+HOST = "host@example.test"  # the organizer of each row
 _GOID = "040000008200E00074C5B7101A82E008"
 _TAIL = "B0A1C2D3E4F5A6B7000000000000000010000000AABBCCDD"
 SERIES_UID = _GOID + "00000000" + _TAIL
@@ -181,14 +182,17 @@ def _insert(w: Any, member: str, *, org: str | None = None, kind: str = "invite"
             source: str = "email", uid: str | None = UID, rid: str | None = None,
             rule: str | None = None, mail: str | None = None, conn: str | None = None,
             ext: str | None = None, start: datetime = DAY, status: str = "confirmed",
-            series: str | None = None, title: str = "Invite") -> str:
+            series: str | None = None, title: str = "Invite",
+            host: str | None = HOST) -> str:
     with w.p.admin_engine.begin() as c:
         return str(c.execute(text(
             "INSERT INTO calendar_entries (organization_id, owner_email, kind, source, "
             "title, starts_at, ends_at, status, ical_uid, recurrence_id, recurrence, "
-            "mail_message_id, connection_id, external_id, external_series_id) VALUES "
+            "mail_message_id, connection_id, external_id, external_series_id, "
+            "organizer_email) VALUES "
             "(CAST(:o AS uuid), :m, :k, :s, :t, :a, :b, :st, :u, :r, :rule, "
-            "CAST(:mail AS uuid), CAST(:c AS uuid), :x, :series) RETURNING id"), {
+            "CAST(:mail AS uuid), CAST(:c AS uuid), :x, :series, :host) RETURNING id"), {
+                "host": host,
                 "o": org or w.org, "m": member, "k": kind, "s": source, "t": title,
                 "a": start, "b": start + timedelta(hours=1), "st": status, "u": uid,
                 "r": rid, "rule": rule, "mail": mail, "c": conn, "x": ext,
@@ -224,7 +228,7 @@ async def _write(w: Any, cid: str, *changes: RemoteEvent, full: bool = False,
 def _event(**over: Any) -> RemoteEvent:
     return RemoteEvent(**({"external_id": "g-1", "title": "Synced", "etag": "e1",
                            "starts_at": DAY, "ends_at": DAY + timedelta(hours=1),
-                           "ical_uid": UID} | over))
+                           "ical_uid": UID, "organizer_email": HOST} | over))
 
 
 def _status(w: Any, entry: str) -> tuple[str, str | None]:

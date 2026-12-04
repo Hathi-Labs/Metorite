@@ -702,6 +702,9 @@ a fourth spelling of the same wall within a month.
 | `insufficient_credits` | 402 | `credits.py:401`, inside `decide_spend`. Copied word for word |
 | `run_ceiling_exceeded` | 403 | `main.py:1020`, inside `_spend_refusal`. Copied word for word |
 | `tier_unknown` | 400 | `resolve_chain` raises `TierUnknown` and `main.py:4702` catches it. This section mints the slug |
+| `build_cap_exceeded` | 403 | `_spend_refusal`, the third check, after the run ceiling. `040_usage_build.sql` widens the CHECK. STU-J3b-2a (`ai_studio_rows/J3b.md` decision 6) mints the slug |
+
+**2026-12-02, STU-J3b-2a.** The vocabulary now holds four slugs. The build cap added `build_cap_exceeded`. `main._REFUSAL_REASONS` and the CHECK name the same four. A later migration that widens the CHECK must keep all four.
 
 ⚠️ **The 2026-08-30 draft of this table said `main.py:4571` RAISES
 `TierUnknown`, and that was one line out in the wrong direction.** The raise is

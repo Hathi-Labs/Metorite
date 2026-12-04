@@ -306,7 +306,7 @@ def run_attribution(*, module_slug: str | None = None) -> dict[str, Any]:
         agent = attributed_agent(ctx, module)
     except Exception:
         agent = ctx.get("agent") or None
-    return {
+    out: dict[str, Any] = {
         "member": member or None,
         # H-73: only the SESSION's member may decide a cap. This call runs in
         # the gateway's own process, so there is no header to sign: the run
@@ -316,6 +316,18 @@ def run_attribution(*, module_slug: str | None = None) -> dict[str, Any]:
         "module_slug": module,
         "run_id": ctx.get("run_id") or None,
     }
+    # STU-J3b-2a: the build key of a Studio turn, only when the executor's
+    # `build_scope` bound one. ⚠️ Added only with a value, because callers
+    # splat this dict into a function that may not take `build_id`.
+    try:
+        from acb_llm.attribution import current_build
+
+        build = current_build()
+    except Exception:
+        build = None
+    if build:
+        out["build_id"] = build
+    return out
 
 
 #: The old private name. Kept so an older import does not break.

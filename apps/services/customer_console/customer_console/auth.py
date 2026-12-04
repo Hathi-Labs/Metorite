@@ -91,8 +91,11 @@ from fastapi import Depends, Header, HTTPException, Request
 from customer_console import payments, store
 from customer_console.apps import app_attribution
 from customer_console.credits import (
+    BUILD_ID_INVALID,
     RUN_CEILING_INVALID,
+    BuildIdInvalid,
     RunCeilingInvalid,
+    parse_build_id,
     parse_run_ceiling,
 )
 from customer_console.db import get_engine
@@ -294,6 +297,11 @@ class Caller:
     #: ``credits.run_ceiling_for``, the min of the two, and only with the spend
     #: gate on. It selects no row and authorises nothing.
     run_ceiling: Decimal | None = None
+    #: The key of one Studio build (``X-CC-Build``, STU-J3b-2a), parsed by
+    #: :func:`_build_id_of`. ``None`` means no header. The gateway derives it
+    #: on the server. ``main._spend_refusal`` sums the build for
+    #: :attr:`organization_id`, never for an org that a header names.
+    build_id: str | None = None
 
 
 #: What ``control_audit.actor`` records for the SHARED operator token.
@@ -620,6 +628,26 @@ def _run_ceiling_of(raw: str | None, run_id: str | None) -> Decimal | None:
     return ceiling
 
 
+def _build_id_of(raw: str | None) -> str | None:
+    """The parsed ``X-CC-Build`` of a call (STU-J3b-2a), or ``None``.
+
+    Both arms call it AFTER the credential checks, at the point where
+    :func:`_run_ceiling_of` parses ``X-CC-Run-Ceiling``.
+
+    🔴 **400 ``build_id_invalid``, never a drop.** A dropped value would
+    serve the call with no build cap. The 400 holds with the spend gate off
+    too, because the header is a wire contract. No meter row is written: the
+    dependency raises before the serving route runs.
+    """
+    try:
+        return parse_build_id(raw)
+    except BuildIdInvalid as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"reason": BUILD_ID_INVALID, "message": str(exc)},
+        ) from None
+
+
 def organization_from_key(
     authorization: Annotated[str | None, Header()] = None,
     x_cc_member: Annotated[str | None, Header()] = None,
@@ -627,6 +655,7 @@ def organization_from_key(
     x_cc_module: Annotated[str | None, Header()] = None,
     x_cc_run: Annotated[str | None, Header()] = None,
     x_cc_run_ceiling: Annotated[str | None, Header()] = None,
+    x_cc_build: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """Resolve the calling organization from its API key, gated on ``can_use_ai``.
 
@@ -650,6 +679,7 @@ def organization_from_key(
         module_slug=x_cc_module,
         run_id=x_cc_run,
         run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+        build_id=_build_id_of(x_cc_build),
     )
 
 
@@ -665,6 +695,8 @@ def organization_from_key_or_deployment(
     x_cc_member_proven: Annotated[str | None, Header()] = None,
     #: AUTO-8b-2b. Both arms parse it with :func:`_run_ceiling_of`.
     x_cc_run_ceiling: Annotated[str | None, Header()] = None,
+    #: STU-J3b-2a. Both arms parse it with :func:`_build_id_of`.
+    x_cc_build: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """The Router's door, opened by an ORG key or a DEPLOYMENT key (H-152).
 
@@ -722,6 +754,7 @@ def organization_from_key_or_deployment(
         return organization_from_key(
             authorization, x_cc_member, x_cc_agent, x_cc_module, x_cc_run,
             x_cc_run_ceiling=x_cc_run_ceiling,
+            x_cc_build=x_cc_build,
         )
 
     prefix, secret = parsed
@@ -844,6 +877,7 @@ def organization_from_key_or_deployment(
             module_slug=module_slug,
             run_id=x_cc_run,
             run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+            build_id=_build_id_of(x_cc_build),
         )
 
     return Caller(
@@ -858,6 +892,7 @@ def organization_from_key_or_deployment(
         module_slug=x_cc_module,
         run_id=x_cc_run,
         run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+        build_id=_build_id_of(x_cc_build),
     )
 
 

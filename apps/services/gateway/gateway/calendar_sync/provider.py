@@ -116,6 +116,9 @@ class RemoteEvent:
     #: start, both in the normal form of ``acb_common.ical``.
     ical_uid: str | None = None
     recurrence_id: str | None = None
+    #: CE-16a: the organizer's address, lower case. A synced copy takes the
+    #: place of a mailed invite only when both name the same one.
+    organizer_email: str | None = None
 
 
 @dataclass(frozen=True)
