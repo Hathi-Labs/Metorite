@@ -423,32 +423,6 @@ export function pausedLimitText(limit: PausedLimit): string {
   return limit === "signed_out" ? PAUSED_SIGN_IN_TEXT : PAUSED_LIMIT_TEXT;
 }
 
-/** FLEET-4. The reset time of the wire as a date, or `null`. */
-function resetDateOf(value: unknown): Date | null {
-  if (typeof value !== "string" || !value) return null;
-  const at = new Date(value);
-  return Number.isNaN(at.getTime()) ? null : at;
-}
-
-/**
- * FLEET-4 (task 5084). The words of the chip on a task card and on the task
- * page: what the person must wait for or do. A subscription limit with no
- * known reset keeps `PAUSED_LIMIT_TEXT`.
- */
-export function pausedTaskText(limit: PausedLimit, resetsAt?: unknown): string {
-  if (limit === "credits_out") return "Needs credits";
-  if (limit === "signed_out") return "Needs a sign-in";
-  const at = resetDateOf(resetsAt);
-  return at ? `Resumes at ${at.toISOString().slice(11, 16)} UTC` : PAUSED_LIMIT_TEXT;
-}
-
-/** FLEET-4. The tip of that chip. A known reset adds its date, which the chip leaves out. */
-export function pausedTaskTitle(limit: PausedLimit, resetsAt?: unknown): string {
-  const at = limit === "usage_limit" ? resetDateOf(resetsAt) : null;
-  const when = at ? ` It resets on ${at.toISOString().slice(0, 10)} at ${at.toISOString().slice(11, 16)} UTC.` : "";
-  return `${PAUSED_LIMIT_TITLES[limit]}${when}`;
-}
-
 /**
  * The run after a fresh detail. A fresh run with no `paused_limit` key drops
  * the held one, so an old chip does not stay.

@@ -10,16 +10,28 @@ import { describe, expect, it } from "vitest";
 import { agentPausedLimitChip } from "@/lib/statusAccent";
 
 import { PausedLimitChip } from "./AgentSessionCard";
-import { type AgentRun, type PausedLimit, mergeRun, pausedLimitOf, pausedTaskText } from "../lib/agentRuns";
+import { pausedTaskText } from "../lib/agentMachines";
+import { type AgentRun, type PausedLimit, mergeRun, pausedLimitOf } from "../lib/agentRuns";
 
 const draw = (limit: PausedLimit | null | undefined, resetsAt?: string | null) =>
   renderToStaticMarkup(createElement(PausedLimitChip, { limit, resetsAt, onTask: true }));
 
 describe("the limit chip on a task", () => {
-  it("names the reset time in UTC for a subscription limit", () => {
-    const out = draw("usage_limit", "2026-12-04T09:30:00+02:00");
-    expect(out).toContain("Resumes at 07:30 UTC");
-    expect(out).toContain("It resets on 2026-12-04 at 07:30 UTC.");
+  const NOW = Date.parse("2026-12-04T06:00:00Z");
+
+  it("names the reset time on the viewer's clock", () => {
+    const at = "2026-12-04T07:30:00Z";
+    expect(pausedTaskText("usage_limit", at, NOW, "UTC")).toBe("Resumes at 07:30");
+    expect(pausedTaskText("usage_limit", at, NOW, "Asia/Kolkata")).toBe("Resumes at 13:00");
+  });
+
+  it("names the day of a reset on another day, as a weekly limit has", () => {
+    expect(pausedTaskText("usage_limit", "2026-12-08T09:30:00Z", NOW, "UTC")).toBe("Resumes at 8 Dec 09:30");
+  });
+
+  it("draws the words in the chip", () => {
+    const at = new Date(Date.now() + 60_000).toISOString();
+    expect(draw("usage_limit", at)).toContain(pausedTaskText("usage_limit", at));
   });
 
   it("keeps the plain words with no reset time or a damaged one", () => {
