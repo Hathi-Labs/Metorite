@@ -23,7 +23,7 @@ const SIGN_IN = "Sign in with OAuth, or mint a box token. The kit holds no token
 export const KIT_CLAUDE_NOTE =
   "The command writes .mcp.json in your repo. It holds only the server name and address, and no token, so it is safe to commit.";
 export const KIT_CLAUDE_OPTIONAL =
-  "Optional: if you already connected another organization, turn its server off for this project in `/mcp`.";
+  "Optional: if you already connected another organization, turn its server off for this project in /mcp.";
 
 /**
  * The six tabs. The ids are the six of the gateway. Only the Claude Code tab

@@ -152,7 +152,7 @@ describe("the connect card (spec §17.1)", () => {
     );
     expect(claude.steps[1].text).toBe("In Claude Code, run /mcp, choose metorite-hathi, then Authenticate.");
     expect(claude.steps.at(-1)?.text).toBe(
-      "Optional: if you already connected another organization, turn its server off for this project in `/mcp`.",
+      "Optional: if you already connected another organization, turn its server off for this project in /mcp.",
     );
   });
 });
