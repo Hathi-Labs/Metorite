@@ -953,6 +953,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "The shell reads the org default of the star set and the preset, to draw the sidebar for a member "
         "with no choice of their own (PKG-17b). No member click sends it. The chat sets no org default here.",
     ),
+    "GET /api/shell/setup": (
+        "stream",
+        "The Get started card on My Day reads which setup steps are open when the page loads and "
+        "again when the window gets focus (OB-1b, task 1342). No member click sends it. The chat has "
+        "no tool for the steps yet.",
+    ),
     # ── AI Studio ──
     "POST /api/studio/skills/match": (
         "stream",

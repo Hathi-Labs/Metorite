@@ -270,7 +270,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       className={`get-started-in min-w-0 rounded-xl border border-border bg-card px-4 py-3 ${className}`}
     >
       <header className="flex min-w-0 items-center gap-2">
-        <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-foreground outline-none">
+        <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
           Get started
         </h2>
         <span className="text-xs text-muted-foreground" data-testid="get-started-count">
