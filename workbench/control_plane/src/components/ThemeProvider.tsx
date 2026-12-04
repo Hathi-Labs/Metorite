@@ -21,7 +21,9 @@
  *   5. After the bind and the org defaults, read the member's server copy of
  *      the appearance once, and apply a field that differs
  *      (`lib/theme/syncAppearance.ts`, PKG-20). The browser copy stays the
- *      first paint, and a member change in this page wins.
+ *      first paint, and a member change in this page wins. THEME-1: after
+ *      the read, a new member who never answered gets "Light or dark?"
+ *      (`lib/theme/modeQuestion.ts`).
  *
  * ⚠️ A third job — preloading the active theme's icon pack — went with the
  * theming engine on 2026-08-31. There is one pack, it ships in the bundle,
@@ -35,11 +37,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import { useAccess } from "@/components/AccessProvider";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { defaultModeFor } from "@/lib/theme/defaultMode";
+import { holdModeQuestion, settleModeQuestion } from "@/lib/theme/modeQuestion";
 import { reconcileAppearanceScope } from "@/lib/theme/scope";
 import { themeStorage, watchAppearanceStorage } from "@/lib/theme/storage";
 import { useAppearanceStore } from "@/lib/theme/store";
-import { startAppearanceSync } from "@/lib/theme/syncAppearance";
-import type { AppearanceSettings } from "@/lib/theme/types";
+import { noteMemberMode, startAppearanceSync } from "@/lib/theme/syncAppearance";
+import type { AppearanceSettings, ThemeMode } from "@/lib/theme/types";
 
 export default function ThemeProvider() {
   const hydrate = useAppearanceStore((s) => s.hydrate);
@@ -49,6 +54,7 @@ export default function ThemeProvider() {
   const { access, loading } = useAccess();
   const email = access.email ?? null;
   const orgId = access.organization?.id ?? null;
+  const joinedAt = access.joined_at ?? null;
   const [org, setOrg] = useState<AppearanceSettings["org"] | null>(null);
   // True once the org defaults answered or failed, so the sync knows the lock.
   const [orgSettled, setOrgSettled] = useState(false);
@@ -73,15 +79,43 @@ export default function ThemeProvider() {
   // copy runs BEFORE the bind on mount, so it writes the mode the boot script
   // read back into the scope it came from. Written after the bind, it would
   // copy the old account's mode into the new account's scope.
+  // THEME-1: with the design refresh flag, the copy skips a default that
+  // next-themes shows when nothing is saved (`choiceOnly`), and a paint of
+  // the member's default (`paintOnly`). Only a choice or a server copy saves.
+  const themeRef = useRef(theme);
   useEffect(() => {
-    if (theme) themeStorage.mirrorMode(theme);
+    themeRef.current = theme;
+    if (theme) themeStorage.mirrorMode(theme, DESIGN_REFRESH ? { choiceOnly: true } : undefined);
   }, [theme]);
 
   // Once for each identity: the deps are the account and nothing else.
+  // `joinedAt` arrives with the identity, in the same answer of `/auth/me`.
   useEffect(() => {
     if (loading) return;
-    reconcileAppearanceScope(email, orgId, { rehydrate, setMode: (m) => setThemeRef.current(m) });
-  }, [loading, email, orgId, rehydrate]);
+    // THEME-1: show a default and do not save it.
+    const paint = (m: ThemeMode) => {
+      if (themeRef.current !== m) themeStorage.paintOnly(m);
+      setThemeRef.current(m);
+    };
+    reconcileAppearanceScope(email, orgId, {
+      rehydrate,
+      setMode: (m) => setThemeRef.current(m),
+      // THEME-1 (task 4966): with the design refresh flag on, an account with
+      // no saved mode paints the member's default, keyed on the join date
+      // (`defaultMode.ts`). The flag off passes nothing, as before.
+      ...(DESIGN_REFRESH
+        ? {
+            fallbackMode: defaultModeFor(joinedAt),
+            paintMode: paint,
+            // The sign-up answer is the member's own choice: send it to the
+            // server copy too (PKG-20). A default is not a choice.
+            onChosen: (m: ThemeMode) => noteMemberMode(m),
+          }
+        : {}),
+    });
+    // THEME-1: hold "Light or dark?" until the server read below settles.
+    if (DESIGN_REFRESH) holdModeQuestion({ email, organizationId: orgId, joinedAt });
+  }, [loading, email, orgId, joinedAt, rehydrate]);
 
   // The org defaults land only after the bind, or they would be cached in the
   // scope of the account the pointer named before it moved.
@@ -92,10 +126,15 @@ export default function ThemeProvider() {
   // PKG-20: the server copy, once for each account, after the bind above and
   // after the org defaults (an org that locks the density keeps it). Written
   // after both effects, so React runs it after them in the same commit.
+  // THEME-1: the question opens only after this read settles, so its close
+  // can never write over a server copy that the read has not applied yet.
   useEffect(() => {
     if (loading || !orgSettled) return;
-    void startAppearanceSync(email, orgId, { setMode: (m) => setThemeRef.current(m) });
-  }, [loading, orgSettled, email, orgId]);
+    const facts = { email, organizationId: orgId, joinedAt };
+    void startAppearanceSync(email, orgId, { setMode: (m) => setThemeRef.current(m) }).then((read) => {
+      if (DESIGN_REFRESH) settleModeQuestion(facts, read, (m) => setThemeRef.current(m));
+    });
+  }, [loading, orgSettled, email, orgId, joinedAt]);
 
   useEffect(() => {
     const controller = new AbortController();

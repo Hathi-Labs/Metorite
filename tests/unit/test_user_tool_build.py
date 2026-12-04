@@ -1460,6 +1460,10 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(tool_gaps, "set_gap_outcome", set_gap_outcome)
     monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)
     monkeypatch.setattr(egress, "session_is_marked", session_is_marked)
+    # SBX-20c: an empty store of run marks, so no other test marks this run.
+    monkeypatch.setattr(egress, "_OUTSIDE_RUNS", egress._RunMarks(egress.RUN_MARK_MAX))
+    # SBX-20c: a direct call stands for a call that the run's seam vouched for.
+    monkeypatch.setattr(egress, "_seam_vouched", lambda: True)
     monkeypatch.setattr(ute, "_build_session", session)
     token = bind_tenant(ENGINE_ORG)
     try:
@@ -1867,7 +1871,10 @@ async def test_the_build_session_holds_its_own_tools_only(
         assert seen[flag] is value, flag
     pin = seen["middleware"]
     assert [type(m) for m in pin] == [WithholdTools, RefuseTools]
-    assert ute.SESSION_FILE_TOOLS | {"run_command", "smoke_test"} == ute.SESSION_TOOLS
+    # CE-3b-2: the two read-only catalog tools of a Studio build join the list.
+    # A plain build (no ``app_id``) still gets only the two tools above.
+    assert ute.SESSION_FILE_TOOLS | {"run_command", "smoke_test", "studio_describe",
+                                     "studio_list_actions"} == ute.SESSION_TOOLS
 
     async def noop() -> str:
         return "ran"

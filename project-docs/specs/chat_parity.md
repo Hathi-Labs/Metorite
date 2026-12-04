@@ -59,6 +59,12 @@ no pack, no flag and no migration.** The owner answer cb7b2e30 added the
 exempt kind `device` (§2). The four push rows of the shell are `device`
 exemptions, so the shell ceiling goes from 9 to 5. §6.4 holds the row.
 
+**PAR-13c (task 5006, the `file-upload` kind) is BUILT, 2026-12-04, with no
+tool, no pack, no flag and no migration.** The owner answer 5072291e on task
+4920 added the exempt kind `file-upload` (§2). Seven upload rows are
+`file-upload` exemptions. The people ceiling goes from 5 to 1, the email
+ceiling from 2 to 1, and the chat ceiling from 3 to 1. §6.4 holds the row.
+
 The tool reads the install terms of the consent screen first. It always shows
 them on one card, in every chat. Then it sends the POST with the
 `consent_hash` and the `version` of that read. An org install of a version
@@ -305,8 +311,9 @@ refusal and no request. The pack is in no `FOLLOWS` entry, so it stays off
 until the owner adds `chat-files` to `TOOL_PACKS`.
 
 The tools pay five chat rows, and three other rows are exempt. The two file
-uploads stay debt, as the uploads of P-5b-2 do. The chat ceiling goes from 11
-to 3. §6.4 holds the decision of each row.
+uploads stayed in the debt, as the uploads of P-5b-2 did. The chat ceiling went from 11
+to 3. PAR-13c (task 5006) later exempted the two uploads as `file-upload`, so
+the chat ceiling went from 3 to 1. §6.4 holds the decision of each row.
 
 The save card of `edit_chat_file` shows each character that the save writes.
 Its body starts with two lines that hold no `key: value` field. So the card of
@@ -903,6 +910,7 @@ sense. `EXEMPT_KINDS` holds the kinds:
 | `chat` | The chat's own transport: a turn, a stop, an answer to a card |
 | `secret` | The member types a password, a key or a token |
 | `device` | An act of one device. Only the browser holds the push address and its key |
+| `file-upload` | The bytes of a file come from the member's device, through a file picker or the chat paperclip |
 
 A new kind needs the owner. Do not add a kind to make a row pass.
 
@@ -914,6 +922,15 @@ one. So the `secret` kind stays, and its rows are not debt.
 turn runs on the server. It cannot subscribe the browser of a device to push,
 because only that browser holds the push address and its key. The four push
 rows of the shell are `device` exemptions.
+
+**The `file-upload` kind** (owner answer 5072291e, task 4920, 2026-12-04). The
+bytes of an upload come from the member's device, through a file picker or the
+chat paperclip. A model cannot hold the bytes of a file. Seven rows are
+`file-upload` exemptions. They are the avatar upload and clear, the two resume
+uploads, the email signature image and the two file uploads of the chat.
+
+The avatar clear removes the picture that the member uploaded from the device. Its paired
+upload is an act of the UI, so the owner ruled that the clear goes with it.
 
 ## 3. The fence and the ratchet (R7)
 
@@ -1010,17 +1027,17 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | projects | 7 | 7 | F3 | `projects_agent_parity.md` §6.4 owns it |
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
-| email | 13 | 2 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built) |
+| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload` |
 | crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113 |
-| people | 19 | 19 | P-5 | 3114 |
+| people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload` |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
 | workflows | 24 | 0 | P-6 | 3115, 3903 (PAR-8a built) |
 | apps | 29 | 28 | P-6 | 3115, 3950 (PAR-9 built) |
 | agents | 20 | 20 | P-6 | 3115 |
-| chat | 25 | 28 | P-7 | 3115 |
+| chat | 25 | 1 | P-7 | 3115. PAR-13c exempted the two file uploads as `file-upload` |
 | shell | 15 | 5 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them. PAR-13a exempted four push rows as `device` |
 | settings | 21 | 30 | P-8 | 3108, 4662 |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
@@ -1460,10 +1477,11 @@ J6b-2 took studio to 1, and PAR-9b took it back to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` is 97, the sum of its rows on
+from 11 to 9. The total of `DEBT_CEILING` is 95, the sum of its rows on
 2026-12-04 after task 4727, task 4018, task 4816 (PAR-9b), task 1531 (SW-31c),
-task 4834 (PAR-10b-2a) and task 4928 (PAR-13a). The code of main summed to 101
-before PAR-13a, and PAR-13a takes 4 more. PAR-10b-2a took agents from 9 to 6.
+task 4834 (PAR-10b-2a), task 4928 (PAR-13a) and task 5006 (PAR-13c). The code
+of main summed to 102 before PAR-13c. PAR-13c takes 7 off. PAR-13c took people from 5 to 1, email from 2 to 1, and chat from 3 to 1.
+PAR-10b-2a took agents from 9 to 6.
 The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
@@ -1772,9 +1790,9 @@ uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills test
     the tool takes no member or organization from the model.
   - The file from the chat on a draft or a reply was built before, in task
     3812 (PRs 2607, 2633 and 2634).
-- **Next in P-2.** P-2b (below) and P-2c are BUILT. The signature image stays
-  with SG-6 (task 2182). The row `POST /api/email/rules/generate` stays debt
-  (P-2c).
+- **Next in P-2.** P-2b (below) and P-2c are BUILT. PAR-13c (task 5006)
+  exempted the signature image upload as `file-upload`. The row
+  `POST /api/email/rules/generate` stays debt (P-2c).
 
 **P-2b: three email writes, each on one card (task 3918, rung 4, HIGH).**
 
@@ -1962,7 +1980,8 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   a chat, in the same dark pack. The block below holds it.
 - **Rung 8, PAR-11c (task 4014).** It decides the ten rows of the files of a
   chat. Five rows go to the dark pack `chat-files`, and three rows are exempt
-  with a kind of `EXEMPT_KINDS`. The two file uploads stay debt. The table
+  with a kind of `EXEMPT_KINDS`. The two file uploads stayed in the debt, and
+  PAR-13c (task 5006) later exempted them as `file-upload`. The table
   below holds each row. The demo
   needs the owner to add `chat-files` to `TOOL_PACKS` (§7, item 1).
 - **Rung 8, PAR-10 part a (task 3970).** It pays 9 reads and the avatar
@@ -1976,6 +1995,11 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   and no migration.** The owner answer cb7b2e30 added the exempt kind
   `device`. The four push rows of the shell are `device` exemptions, and the
   shell ceiling goes from 9 to 5. Fence: `test_chat_parity.py`.
+- **PAR-13c (task 5006) is BUILT, 2026-12-04, with no tool, no pack, no flag
+  and no migration.** The owner answer 5072291e on task 4920 added the exempt
+  kind `file-upload`. Seven upload rows are `file-upload` exemptions. People
+  goes from 5 to 1, email from 2 to 1, and chat from 3 to 1. Fence:
+  `test_chat_parity.py`.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **The P-4g slice (rung 6, task 4727).** The demo is task 3906. The owner
@@ -1999,8 +2023,8 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   | `PUT /api/agent/workspace/{}/file` | COVERED, `edit_chat_file` | The Save of the viewer, text only, after one card that shows each character of the text |
   | `POST /api/agent/workspace/{}/promote` | COVERED, `promote_chat_file` | "Promote to Agent Data", after one card. The body holds `path` only |
   | `DELETE /api/agent/workspace/{}/file` | COVERED, `delete_chat_file` | The Delete of the panel, after one card that names the file |
-  | `POST /api/agent/workspace/{}/upload` | DEBT, P-7 | The paperclip of the composer. A file upload stays debt, as in P-5b-2 |
-  | `POST /api/agent/artifacts/upload` | DEBT, P-7 | The Upload of the email rule editor. A file upload stays debt, as in P-5b-2 |
+  | `POST /api/agent/workspace/{}/upload` | EXEMPT, `file-upload` | The paperclip of the composer. The bytes come from the device (PAR-13c, task 5006) |
+  | `POST /api/agent/artifacts/upload` | EXEMPT, `file-upload` | The Upload of the email rule editor. The bytes come from the device (PAR-13c, task 5006) |
   | `PATCH /api/agent/workspace/{}` | EXEMPT, `chat` | The app builder binds its own chat to the app folder when the page opens |
   | `POST /api/artifacts/compile` | EXEMPT, `download` | The preview of a React file. The workbench builds it, and no member click sends it |
   | `POST /api/documents/pdf` | EXEMPT, `download` | The Download PDF of a saved report. The browser saves the file |
@@ -2379,8 +2403,8 @@ data. The gate column names what the owner does before the slice is live.
 | Slice | Rows | Gate | State |
 |---|---|---|---|
 | P-5b-1 (task 3114): four reads. The directory, my row, the work of a person, the Reach preview | 6 people rows: `GET /api/people`, `GET /api/people/me`, `GET /api/people/me/work`, `GET /api/people/{}/work`, `GET /api/me/reach/status`, `GET /api/me/reach/preview`. 1 memory row: `POST /api/chat/memories` becomes an EXEMPT row of the kind `chat` (OD5 A) | Dark. The owner adds `people` to `TOOL_PACKS` | BUILT, 2026-11-25 |
-| P-5b-2 (task 3943): self writes of my own row, on one card each. Never `email` (OD1 B) | 5 people rows: `PATCH /api/people/{}`, `PUT /api/people/{}/skills`, `PUT /api/people/{}/credentials`, `POST /api/people/{}/absences`, `DELETE /api/people/{}/absences/{}`. The avatar and resume rows are file uploads, and they stay debt | Dark. The owner approves the preview of the card, then adds `people` to `TOOL_PACKS` | BUILT dark (task 3943), 2026-11-25 |
-| P-5b-3 (task 3944): admin writes of a person, on one card each. It waits for OD1 C | `PATCH /api/tasks/people/{}`, `POST /api/tasks/people/{}/resume`, and the admin half of the five P-5b-2 rows. `ADMIN_HALF_OPEN` in `chat_parity.py` names those five rows for task 3944 | Waits for the owner (OD1 C, a later decision) | Waits |
+| P-5b-2 (task 3943): self writes of my own row, on one card each. Never `email` (OD1 B) | 5 people rows: `PATCH /api/people/{}`, `PUT /api/people/{}/skills`, `PUT /api/people/{}/credentials`, `POST /api/people/{}/absences`, `DELETE /api/people/{}/absences/{}`. The avatar and resume rows are file uploads. PAR-13c (task 5006) exempted them as `file-upload` | Dark. The owner approves the preview of the card, then adds `people` to `TOOL_PACKS` | BUILT dark (task 3943), 2026-11-25 |
+| P-5b-3 (task 3944): admin writes of a person, on one card each. It waits for OD1 C | `PATCH /api/tasks/people/{}`, and the admin half of the five P-5b-2 rows. `ADMIN_HALF_OPEN` in `chat_parity.py` names those five rows for task 3944 | Waits for the owner (OD1 C, a later decision) | Waits |
 | P-5b-4 (task 3945): the work schedule of the company, on one card | `PUT /api/people/schedule` | The owner approves the preview of the card | BUILT, 2026-11-25. Dark in the `people` pack |
 | P-5b-5 (task 3946): send my brief now, on one card each time (OD7 A) | `POST /api/me/reach/brief` | The owner approves the preview of the card. Dark: the owner adds `people` to `TOOL_PACKS` | Built, 2026-11-26. `reach_send_brief` pays the row, so the people ceiling is 5. |
 | P-5b-6 (task 3947): delete the dead client code that creates a person (OD3 A) | `POST /api/tasks/people` leaves the UI, so its row goes | none | Built, 2026-11-25. `createPerson` and the create branch of `savePerson` are gone, so the people ceiling is 12. The gateway route stays. |

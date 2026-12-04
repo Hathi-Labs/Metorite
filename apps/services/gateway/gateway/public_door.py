@@ -56,6 +56,12 @@ An ``HTTPException`` that a handler raises becomes the flat 404, as any other
 error does. ``GET /f/embed.js`` (S6) must register before ``GET /f/{token}``,
 or the token route takes the path.
 
+**The writes of a door row.** Only this module runs SQL on ``public_doors``.
+:func:`create_door` opens a row, :func:`rotate_door` writes a new token hash,
+:func:`close_door` closes it and :func:`set_door_origins` writes its origins
+(CRM-FORMS S2, task 4936). Each takes the caller's ``tenant_session``, so RLS
+keeps it in the bound org, and the caller commits.
+
 **No cookie.** The door never reads a cookie: a handler gets no headers and
 no cookies. :func:`finish` strips every ``Set-Cookie`` from a door answer,
 and sets ``Cache-Control: no-store``.
@@ -172,6 +178,62 @@ async def create_door(
         "by": created_by.lower() if created_by else None,
     })).scalar_one()
     return str(door_id), token
+
+
+_ROTATE_SQL = (
+    "UPDATE public_doors SET token_hash = :hash, rotated_at = now() "
+    "WHERE id = CAST(:id AS uuid) AND status = 'live' RETURNING id"
+)
+
+_CLOSE_SQL = (
+    "UPDATE public_doors SET status = 'closed', closed_at = COALESCE(closed_at, now()) "
+    "WHERE id = CAST(:id AS uuid) RETURNING id"
+)
+
+_ORIGINS_SQL = (
+    "UPDATE public_doors SET allowed_origins = CAST(:origins AS text[]) "
+    "WHERE id = CAST(:id AS uuid) RETURNING id"
+)
+
+
+class DoorMissing(LookupError):
+    """The door row is not in the bound org, or a rotate found it closed."""
+
+
+async def rotate_door(db: Any, door_id: str) -> str:
+    """Write a new token hash on a live door, and return the new token.
+
+    The old token gives no row in the lookup at once, so it gets the flat
+    404 (CRM-M10 S2 build notes). *db* is the caller's ``tenant_session``.
+    RLS keeps the UPDATE in the bound org. The caller commits. A closed row,
+    or a row of another org, raises :class:`DoorMissing`."""
+    token = mint_token()
+    row = (await db.execute(text(_ROTATE_SQL), {
+        "id": str(uuid.UUID(str(door_id))), "hash": hash_token(token),
+    })).first()
+    if row is None:
+        raise DoorMissing("no live door")
+    return token
+
+
+async def close_door(db: Any, door_id: str) -> None:
+    """Close a door. The lookup returns no row for its token after this. A
+    second close keeps the first ``closed_at``. Raises :class:`DoorMissing`
+    when the bound org has no such row."""
+    row = (await db.execute(text(_CLOSE_SQL), {"id": str(uuid.UUID(str(door_id)))})).first()
+    if row is None:
+        raise DoorMissing("no door")
+
+
+async def set_door_origins(db: Any, door_id: str, allowed_origins: Sequence[str]) -> None:
+    """Write the allowed origins of a door. The caller writes the same list
+    on its own record in the same transaction. Raises :class:`DoorMissing`
+    when the bound org has no such row."""
+    row = (await db.execute(text(_ORIGINS_SQL), {
+        "id": str(uuid.UUID(str(door_id))), "origins": list(allowed_origins),
+    })).first()
+    if row is None:
+        raise DoorMissing("no door")
 
 
 # ── The door row ────────────────────────────────────────────────────────────
@@ -484,9 +546,11 @@ __all__ = [
     "TOKEN_RE",
     "VIEW",
     "Door",
+    "DoorMissing",
     "DoorRequest",
     "SurfaceHandler",
     "client_address",
+    "close_door",
     "create_door",
     "door_allowed",
     "finish",
@@ -498,6 +562,8 @@ __all__ = [
     "read_capped",
     "register_surface",
     "resolve",
+    "rotate_door",
     "serve",
+    "set_door_origins",
     "surface_for",
 ]

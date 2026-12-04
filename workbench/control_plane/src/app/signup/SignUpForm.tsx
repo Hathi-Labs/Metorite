@@ -15,6 +15,9 @@ import { signInErrorMessage } from "../signin/errorCopy";
 import { productName } from "@/lib/brand";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { MODE_QUESTION, ModeTiles, modeQuestionLead } from "@/components/onboarding/ModeQuestion";
+import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
+import type { ThemeMode } from "@/lib/theme/types";
 
 /**
  * India's GST-registered states and union territories, keyed by the two-letter
@@ -198,6 +201,9 @@ export default function SignUpForm({
   // invite" — to the admin who had just invited them. Defaults to 1, so a solo
   // founder is charged for nothing they did not ask for.
   const [teamSize, setTeamSize] = useState("1");
+  // THEME-1 (task 4966): the answer to "Light or dark?". Light is preselected.
+  // It saves only when the organization is made, so a refusal saves nothing.
+  const [mode, setMode] = useState<ThemeMode>("light");
   const [error, setError] = useState<string | null>(null);
   // The refusal that means "this address already has an organization". The
   // box then carries the way out itself (owner request, 2026-10-09).
@@ -266,6 +272,15 @@ export default function SignUpForm({
         // navigation re-runs the auth path against the freshly created org.
         // `?welcome=new-org` arms the one-time WelcomeDialog — step 3 of the
         // onboarding narration ("you're in; here's where you add your team").
+        // THEME-1: keep the answer for the first bind of THIS email, and
+        // record the answer in the marker, so the dialog never asks again
+        // and a sign-out does not lose the answer.
+        // The first screen then paints it (`boot.ts`, `scope.ts`).
+        if (DESIGN_REFRESH) {
+          const email = session?.user?.email ?? null;
+          saveModeChoice(email, mode);
+          markModeAsked(email, mode);
+        }
         window.location.assign("/?welcome=new-org");
         return;
       }
@@ -536,6 +551,17 @@ export default function SignUpForm({
               </span>
             )}
           </label>
+
+          {/* THEME-1 (task 4966): the colour mode, with the design refresh
+              only. The page stays light, and the first screen after it
+              uses the answer. */}
+          {DESIGN_REFRESH && (
+            <div className="flex flex-col gap-1.5 text-left">
+              <span className="text-xs font-medium text-muted-foreground">{MODE_QUESTION}</span>
+              <ModeTiles value={mode} onChange={setMode} />
+              <span className="text-xs text-muted-foreground">{modeQuestionLead()}</span>
+            </div>
+          )}
 
           <Button
             type="submit"

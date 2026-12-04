@@ -141,6 +141,13 @@ PENDING: dict[str, str] = {
     # chances. The legacy import makes stages (import_zoho.ensure_status).
     "POST /crm/import/zoho/stages": "the Zoho stage import: apply=true writes the stages",
     "POST /crm/import/zoho": "the legacy Zoho import: it makes stages (ensure_status)",
+    "POST /crm/forms": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "PATCH /crm/forms/{form_id}": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "DELETE /crm/forms/{form_id}": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/publish": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/pause": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/close": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
+    "POST /crm/forms/{form_id}/rotate-token": "web forms (task 4936): CRM-M10-UX-7, task 5017, logs them (FX-55)",
 }
 
 #: Write routes that CRM-M1 never logs, each with the reason.

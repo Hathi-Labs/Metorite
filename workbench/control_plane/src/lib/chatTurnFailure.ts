@@ -111,6 +111,9 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
         role: "system",
         content: `__ERROR__${JSON.stringify(view)}`,
         timestamp: Date.now(),
+        // The reply of this turn may be saved in part. The merge then draws
+        // it above this card (task 4207, `chatOrder.ts`).
+        turnReplyId: t.assistantId,
         // The saved row's marker, so a reload filter keeps this card too.
         ...(SAVED_FAILURE_CODES.has(view.code) ? { customEvents: [failedMarker(view.code, view.ref)] } : {}),
       }),

@@ -269,6 +269,8 @@ The Foundation has three views. "Stock by location" is a table of `stock_balance
 
 The OPM-1e audit (2026-12-01) found three gaps in the shared Studio view blocks. A form submits only to `object:<x>.create` (`viewBlocks.ts`), not to a `logic:` action. A form has no lines group and no field that shows by a condition. A table has no row button. These are capabilities of every app, so WS-STU owns them (D207.8). OPM-1e-2 waits for them.
 
+WS-STU built the form part on 2026-12-02 (task 4848, `ai_studio.md` row D32). A form that submits to a logic action takes `inputs`, a `lines` group and a `when` on an input. It sends a client `key`. The row button stays open.
+
 ### 5.8 Opening stock
 
 The pilot loads its items and its opening stock from a CSV file. Until C11 (the Studio CSV import) lands, OPM-1d adds a loader with a dry run. The loader writes products, facets and one `opening` posting for each location, through the same module.

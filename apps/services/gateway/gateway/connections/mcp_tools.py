@@ -568,6 +568,10 @@ async def handshake(server: Any) -> int:
     async def _answered(response: Any) -> None:
         if response.is_success:
             seen["answered"] = True
+        elif response.status_code == 400:
+            # ``mcp_probe`` looks for ``invalid_token`` in this body (task
+            # 4721). The SDK streams, so read it now. The budget caps it.
+            await response.aread()
 
     async def _work(client: Any, url: str) -> list[Any]:
         seen["client"] = client

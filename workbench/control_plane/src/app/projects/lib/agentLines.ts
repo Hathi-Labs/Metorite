@@ -225,6 +225,8 @@ export function crossedBoxes<B extends Box & { id: string }>(
  */
 export const LANE = 8;
 export const CLEAR = 10;
+/** AMR-24: the most lanes that the last stage of a route moves a channel by, either side. */
+const MAX_LANE_SHIFT = 24;
 
 /** One leg of a route that is drawn already. Lines of one `group` may share a run: they join. */
 export interface Run {
@@ -528,16 +530,39 @@ function routeLevel(
       list.flatMap((k) => [k.y - o / 2, k.y + k.h + o / 2]),
     );
   }
+  // AMR-24: only when no clear route came of the old set: a level just above or below the end, so the last run
+  // does not lie at the slot beside another line's run. A map that the old set routed clear keeps its routes.
+  if (!clearNow()) stage([], [ey - o, ey + o]);
   // Last, the channels of the best route so far, each moved by up to three lanes, so a run can stand beside another line.
   if (!clearNow() && best) {
     const shifts = [0, -3, -2, -1, 1, 2, 3].map((k) => k * lane);
     const p = (best as { points: Pt[] }).points;
+    // AMR-24: a corridor with many lines needs more than three lanes either side. A lane
+    // at a time, out to MAX_LANE_SHIFT lanes, so each line finds a free lane.
+    const reach = MAX_LANE_SHIFT;
+    // A move of more than three lanes never comes closer than CLEAR to a card: the lane search must not trade a card for a lane.
+    const far = (d: number) => Math.abs(d) > 3 * lane + 0.01;
+    const wide = [...shifts];
+    for (let k = 4; k <= reach; k++) wide.push(-k * lane, k * lane);
+    // AMR-24: and a channel just beyond the end of each level run of another line. A run at a fixed end slot
+    // can lie beside a long run of another line, and only a channel past its end clears it.
+    if (p.length >= 4) {
+      const ref = p[1].x;
+      const ends = new Set<number>();
+      for (const r of levelRuns) ends.add(Math.round(r.hi + lane - ref)).add(Math.round(r.lo - lane - ref));
+      for (const d of [...ends].sort((a, b) => Math.abs(a) - Math.abs(b)).slice(0, 40)) if (!wide.includes(d)) wide.push(d);
+    }
     if (p.length === 4) {
-      for (const d of shifts) if (startOk(p[1].x + d) && endOk(p[1].x + d)) consider([start.at, { x: p[1].x + d, y: sy }, { x: p[1].x + d, y: ey }, end.at], opts.below ? 1 : 0);
+      for (const d of wide) {
+        if (!startOk(p[1].x + d) || !endOk(p[1].x + d)) continue;
+        const raw = [start.at, { x: p[1].x + d, y: sy }, { x: p[1].x + d, y: ey }, end.at];
+        if (far(d) && routeHits(cleanPoints(raw), margins) > 0) continue;
+        consider(raw, opts.below ? 1 : 0);
+      }
     } else if (p.length === 6) {
       // One channel at a time, then the level with one stub.
       const moves: Array<[number, number, number]> = [];
-      for (const d of shifts) moves.push([d, 0, 0], [0, d, 0], [0, 0, d]);
+      for (const d of wide) moves.push([d, 0, 0], [0, d, 0], [0, 0, d]);
       if (!opts.quick) for (const d of shifts) for (const e of shifts) moves.push([d, e, 0], [0, e, d]);
       for (const [d1, dy, d2] of moves) {
         if (done()) break;
@@ -546,7 +571,9 @@ function routeLevel(
         const x2 = p[3].x + d2;
         if (!startOk(x1) || !endOk(x2)) continue;
         const shape = opts.below ? (y >= lowest ? 0 : 2) : 1;
-        consider([start.at, { x: x1, y: sy }, { x: x1, y }, { x: x2, y }, { x: x2, y: ey }, end.at], shape);
+        const raw = [start.at, { x: x1, y: sy }, { x: x1, y }, { x: x2, y }, { x: x2, y: ey }, end.at];
+        if ((far(d1) || far(dy) || far(d2)) && routeHits(cleanPoints(raw), margins) > 0) continue;
+        consider(raw, shape);
       }
     }
   }
