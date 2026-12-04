@@ -1076,8 +1076,8 @@ ALTER TABLE public_doors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS public_doors_tenant_isolation ON public_doors;
 CREATE POLICY public_doors_tenant_isolation ON public_doors
-    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
-    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
 ALTER TABLE summary_run ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summary_run FORCE  ROW LEVEL SECURITY;

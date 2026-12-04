@@ -1,5 +1,5 @@
 -- ============================================================================
--- 606_tenant_policy_nullif.sql — an empty app.tenant_id never breaks a tenant
+-- 608_tenant_policy_nullif.sql — an empty app.tenant_id never breaks a tenant
 -- policy.
 --
 -- What: every tenant policy reads
@@ -46,7 +46,7 @@
 --     table locks deadlocked (40P01), and the runner retries only a lock
 --     timeout.
 --   * The helper changes a clause only when its text is exactly the old form.
---     A policy that is not there (production has 148 of these 273, because
+--     A policy that is not there (production has 148 of these 274, because
 --     generated/ phase 4 is not applied there) is a no-op and takes no lock.
 --     A policy already in the new form is a no-op. So the file is idempotent,
 --     and a retry after a lock timeout is safe.
@@ -65,9 +65,10 @@
 --
 -- ── The list ────────────────────────────────────────────────────────────────
 --
--- The 273 policies of a full build (the numbered ladder, then generated/01 to
+-- The 274 policies of a full build (the numbered ladder, then generated/01 to
 -- 04) on 2026-12-01, plus 591's
--- api_org_templates and 596's studio_draft_revisions (merged 2026-12-02).
+-- api_org_templates and 596's studio_draft_revisions (merged 2026-12-02), and
+-- 607's public_doors (merged 2026-12-04).
 -- Each is public.<table>_tenant_isolation, cmd ALL, role
 -- public. A new policy after this file must use the NULLIF form:
 -- tests/unit/test_tenant_policy_nullif.py fails otherwise.
@@ -323,6 +324,7 @@ SELECT pg_temp.acb_tenant_policy_nullif('pm_view_task_positions', 'pm_view_task_
 SELECT pg_temp.acb_tenant_policy_nullif('pm_view_user_state', 'pm_view_user_state_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('pm_views', 'pm_views_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('project', 'project_tenant_isolation');
+SELECT pg_temp.acb_tenant_policy_nullif('public_doors', 'public_doors_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('push_subscriptions', 'push_subscriptions_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('reach_outbox', 'reach_outbox_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('reach_requests', 'reach_requests_tenant_isolation');
@@ -400,7 +402,7 @@ BEGIN
         OR (coalesce(with_check, '') LIKE '%app.tenant_id%'
             AND coalesce(with_check, '') NOT LIKE '%NULLIF%');
     IF left_over IS NOT NULL THEN
-        RAISE WARNING '606: these policies still cast app.tenant_id without NULLIF: %',
+        RAISE WARNING '608: these policies still cast app.tenant_id without NULLIF: %',
             left_over;
     END IF;
 END
