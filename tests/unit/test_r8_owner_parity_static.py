@@ -18,6 +18,11 @@ test, so the author removes it in the same change. A new uncovered file fails
 the "uncovered" test. Do not add a name to make this pass. Call
 ``owner_parity`` (after ``mark_scratch`` on a dedicated database), or use the
 template.
+
+``_BUILDS_ON_CLONE`` (slice 2d-3, task 5147) names a file that uses a build
+name but builds no schema, and runs on a template clone (``module_clone``).
+Each entry has a reason. The entry covers the file only while it uses
+``module_clone``, and a stale entry fails its own test.
 """
 from __future__ import annotations
 
@@ -48,6 +53,7 @@ class _Facts(NamedTuple):
     covered: bool         # the template or an owner_parity call covers it
     reads_policies: bool  # code reads pg_policies or pg_policy
     leaves_out: bool      # code leaves the harness policy out
+    uses_clone: bool      # code uses module_clone (a per-module clone of the H3 template)
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -111,7 +117,7 @@ def _facts(path: Path) -> _Facts:
     reads = any(_POLICY_CATALOG.search(t) for t in strings)
     leaves_out = (any("r8_owner_parity" in t for t in strings)
                   or "product_policies" in used or "HARNESS_POLICY" in used)
-    return _Facts(builds, covered, reads, leaves_out)
+    return _Facts(builds, covered, reads, leaves_out, "module_clone" in used)
 
 
 def _files() -> list[Path]:
@@ -121,46 +127,37 @@ def _files() -> list[Path]:
 def _scan() -> tuple[set[str], set[str]]:
     """(the files that build a tenant schema, the ones of those that are not covered)."""
     builders = {p.name for p in _files() if _facts(p).builds}
-    uncovered = {p.name for p in _files() if _facts(p).builds and not _facts(p).covered}
+    uncovered = {
+        p.name for p in _files()
+        if _facts(p).builds and not _facts(p).covered
+        and not (p.name in _BUILDS_ON_CLONE and _facts(p).uses_clone)}
     return builders, uncovered
 
+
+#: Files that name a build helper but build no schema, and that run on a clone
+#: of the H3 template (``module_clone``). Each entry needs a reason. A file here
+#: counts as covered only while it uses ``module_clone``.
+_BUILDS_ON_CLONE = {
+    "test_org_provisioning.py": (
+        "It calls ladder() to list the migration files and builds no schema. "
+        "Its R8 half runs on a clone of the H3 template."),
+}
 
 #: Frozen. May only shrink.
 _FROZEN = frozenset({
     "test_app_user_upserts.py",
-    "test_auth_sql_asyncpg.py",
-    "test_background_ai_member.py",
     "test_billing_purchase_capability.py",
-    "test_console_bootstrap.py",
     "test_credential_tenant_threading.py",
-    "test_crm_upsert_from_source.py",
     "test_deployment_resolve_cache.py",
     "test_dev_up.py",
     "test_dev_up_prod_r8.py",
-    "test_email_otp_token.py",
-    "test_every_app_by_default.py",
     "test_gtd_backfill.py",
-    "test_gtd_rename_upgrade.py",
-    "test_h6_identity_shadow.py",
     "test_integrations_env_hardening.py",
-    "test_invited_member_promotion.py",
     "test_memory_tenant_guard.py",
     "test_operator_door.py",
-    "test_org_provisioning.py",
-    "test_org_provisioning_rls.py",
-    "test_org_provisioning_tenancy.py",
-    "test_org_purge_tenant.py",
-    "test_owner_bootstrap.py",
-    "test_people_email_per_tenant.py",
     "test_people_from_membership.py",
-    "test_people_status_follows_member.py",
-    "test_people_tenant_fences.py",
-    "test_project_watchers.py",
     "test_projects_delta.py",
-    "test_projects_report_schedule.py",
-    "test_projects_report_scope_r5.py",
     "test_provider_key_r8.py",
-    "test_signup_provision_route.py",
     "test_signup_reconciler.py",
     "test_studio_autonumber.py",
     "test_tenant_coverage.py",
@@ -295,3 +292,13 @@ def test_a_database_of_its_own_needs_its_own_parity_call(tmp_path: Path) -> None
         facts = _facts(path)
         assert facts.builds, name
         assert facts.covered is covered, name
+
+
+def test_the_builds_on_clone_list_has_no_stale_entry() -> None:
+    """Each entry names a file that still names a build helper and still uses
+    ``module_clone``, and it is not also frozen."""
+    builders = {p.name for p in _files() if _facts(p).builds}
+    clones = {p.name for p in _files() if _facts(p).uses_clone}
+    assert sorted(set(_BUILDS_ON_CLONE) - (builders & clones)) == []
+    assert sorted(set(_BUILDS_ON_CLONE) & _FROZEN) == []
+    assert all(_BUILDS_ON_CLONE.values()), "each entry needs a reason"

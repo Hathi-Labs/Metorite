@@ -29,7 +29,6 @@ function, proves provisioning then fails, and restores it.
 """
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -39,9 +38,10 @@ pytest.importorskip("sqlalchemy")
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("orgprov_rls")
+_orgprov_rls_clone = module_clone("orgprov_rls")
 
 pytestmark = pytest.mark.skipif(
     not _TENANT_URL,
@@ -65,10 +65,32 @@ _APP_ROLE = "acb_rls_probe"
 @pytest.fixture(scope="module")
 def db():
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    yield eng
-    eng.dispose()
+    try:
+        yield eng
+    finally:
+        _drop_probe_role(eng)
+        eng.dispose()
+
+
+def _drop_probe_role(eng) -> None:
+    """Remove the probe role, so it does not leak onto the shared server.
+
+    A role belongs to the cluster, and the GRANTs belong to the clone. So the
+    grants go first (``DROP OWNED`` in the clone, before ``module_clone`` drops
+    it), then the role goes on a plain autocommit connection.
+    """
+    with eng.begin() as c:
+        exists = c.execute(
+            text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": _APP_ROLE}
+        ).first()
+        if exists:
+            c.execute(text(f"DROP OWNED BY {_APP_ROLE}"))
+    maint = create_engine(_TENANT_URL, isolation_level="AUTOCOMMIT", poolclass=NullPool)
+    try:
+        with maint.connect() as c:
+            c.execute(text(f"DROP ROLE IF EXISTS {_APP_ROLE}"))
+    finally:
+        maint.dispose()
 
 
 @pytest.fixture

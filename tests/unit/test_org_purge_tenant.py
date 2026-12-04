@@ -21,15 +21,16 @@ seeds unique rows and cleans up in ``finally``.
 """
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._projects_clone import clone_url, module_clone
+from tests.unit._tenant_ladder import tenant_engine_scope
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+_URL = clone_url("org_purge")
+_org_purge_clone = module_clone("org_purge")
 
 pytestmark = pytest.mark.skipif(
     not _URL,
@@ -43,8 +44,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     yield engine
     engine.dispose()
 
