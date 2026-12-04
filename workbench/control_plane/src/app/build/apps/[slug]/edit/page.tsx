@@ -53,6 +53,7 @@ import {
 import { runAllScenarios, type TestResult, type TestScenario } from "../../lib/testRunner";
 import type { AppFile, AppMeta, Checkpoint, GrantEntry } from "../../lib/types";
 import { productName } from "@/lib/brand";
+import { teamName } from "@/lib/brandText";
 
 /** A pending `cc.tools.call()` confirm, waiting on the builder's decision. */
 type PendingToolConfirm = CcToolConfirmRequest & {
@@ -700,7 +701,7 @@ function PublishModal({
                 ],
                 [
                   "org",
-                  "Everyone at Fracktal",
+                  `Everyone at ${teamName()}`,
                   "Listed in Custom Apps for the whole team",
                 ],
               ] as const

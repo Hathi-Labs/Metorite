@@ -401,6 +401,15 @@ def gen_constraints(tables: list[str]) -> str:
     return "\n".join(out)
 
 
+#: The right side of every tenant policy (AROH-1e, task 4420). ``, true`` makes
+#: an UNSET setting read NULL. ``NULLIF(..., '')`` makes an EMPTY one read NULL
+#: too: a connection that bound a tenant once reads ``''`` after its commit, for
+#: the rest of its life, and ``''::uuid`` raises 22P02. Either way the policy
+#: matches no row. Migration 608 moves the live policies to this form, and
+#: ``tests/unit/test_tenant_policy_nullif.py`` holds every new policy to it.
+TENANT_PREDICATE_RHS = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
+
+
 def gen_policies(tables: list[str]) -> str:
     out = [_header("4/4 policies",
                    "ENABLE + FORCE ROW LEVEL SECURITY + the policy. Instant — no "
@@ -420,6 +429,9 @@ def gen_policies(tables: list[str]) -> str:
         "--   , true       makes an unset GUC return NULL (-> no rows) instead of\n"
         "--                RAISING, so an unconverted path fails closed and quiet\n"
         "--                rather than 500-ing everywhere at once.\n"
+        "--   NULLIF(, '') does the same for an EMPTY setting. A connection that\n"
+        "--                bound a tenant once reads '' after the commit, never\n"
+        "--                NULL, and ''::uuid raises (AROH-1e, task 4420).\n"
     )
     for t in tables:
         out.append(
@@ -427,8 +439,8 @@ def gen_policies(tables: list[str]) -> str:
             f"ALTER TABLE {t} FORCE  ROW LEVEL SECURITY;\n"
             f"DROP POLICY IF EXISTS {t}_tenant_isolation ON {t};\n"
             f"CREATE POLICY {t}_tenant_isolation ON {t}\n"
-            f"    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)\n"
-            f"    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);\n"
+            f"    USING      (organization_id = {TENANT_PREDICATE_RHS})\n"
+            f"    WITH CHECK (organization_id = {TENANT_PREDICATE_RHS});\n"
         )
     return "\n".join(out)
 

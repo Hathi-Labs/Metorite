@@ -126,9 +126,9 @@ def forced_rls(db):
             c.execute(text(
                 f"CREATE POLICY {table}_tenant_isolation ON {table}"
                 "    USING      (organization_id ="
-                "        current_setting('app.tenant_id', true)::uuid)"
+                "        NULLIF(current_setting('app.tenant_id', true), '')::uuid)"
                 "    WITH CHECK (organization_id ="
-                "        current_setting('app.tenant_id', true)::uuid)"))
+                "        NULLIF(current_setting('app.tenant_id', true), '')::uuid)"))
     try:
         yield
     finally:

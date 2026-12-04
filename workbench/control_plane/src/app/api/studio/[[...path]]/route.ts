@@ -10,6 +10,9 @@
  * the gateway holds the real checks (the member, the feature, the
  * STUDIO_ORGS switch and the org of the bound session).
  *
+ * J7-UI: a PUT to `settings/code` also forwards the `If-Match` header, and
+ * that is the only header of the browser that it forwards.
+ *
  * STU-B2c-1: for a POST to `apps/<id>/actions/<action>` ONLY, it adds the
  * direct proof that `studioDirectHeaders` signs for the signed-in member. A
  * member's own Save is the approval of a write, and the gateway door checks the
@@ -43,6 +46,18 @@ function buildUpstreamUrl(path: string[], req: NextRequest): string {
   return qs ? `${base}?${qs}` : base;
 }
 
+/**
+ * The `If-Match` of the code setting write (J7-UI), and no other header. The
+ * gateway answers 412 when the list moved since the admin read it (J7a). Dropped
+ * here, that check could never fire from the browser. The path is exact, so
+ * no other Studio call takes a header of the browser.
+ */
+function ifMatchOf(method: string, path: string[], req: NextRequest): Record<string, string> {
+  const token = req.headers.get("if-match");
+  const code = path.length === 2 && path[0] === "settings" && path[1] === "code";
+  return method === "PUT" && code && token ? { "If-Match": token } : {};
+}
+
 async function forward(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   req: NextRequest,
@@ -69,6 +84,7 @@ async function forward(
             : { "Content-Type": "application/json" }
         )),
         ...(sameOrigin(req) ? studioDirectHeaders(me.email, method, path) : {}),
+        ...ifMatchOf(method, path, req),
       },
       signal: AbortSignal.timeout(60_000),
     };

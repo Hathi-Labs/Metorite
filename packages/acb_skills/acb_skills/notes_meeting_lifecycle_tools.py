@@ -95,6 +95,12 @@ _NO_ITEM = ("No action item with that id is in that meeting, so nothing was chan
             "notes_meeting_actions for the ids.")
 _DECIDED = ("This action item is decided already (status {status}). Nothing was changed. "
             "The Notes app shows what it became.")
+#: Task 4862: the route marks a held email item with ``held`` (task 4829).
+#: The approve route refuses it, so approve shows no card. Reject stays open.
+_HELD = ("This action item is held as a possible repeat of an email of this "
+         "meeting that was sent or drafted already. Approve refuses it, so nothing was "
+         "changed. Look in the Sent and Drafts folders of the mailbox. Reject the item "
+         "to close it.")
 _WONT_SHOW = ("The text of this action item cannot show as it is on a card, so nothing was "
               "made. Approve it in the Notes app.")
 _ITEM_MOVED = ("The action item changed while the card waited. Nothing was changed. "
@@ -140,11 +146,13 @@ async def _item(mid: str, aid: str) -> dict[str, Any]:
     raise nw._Refused(_NO_ITEM)
 
 
-def _open_item(row: dict[str, Any]) -> None:
-    """Refuse an item that is decided already."""
+def _open_item(row: dict[str, Any], *, approve: bool = False) -> None:
+    """Refuse an item that is decided already. Refuse an approve of a held item."""
     if (row.get("status") != "draft" or row.get("resulting_task_id")
             or row.get("dispatch_ref")):
         raise nw._Refused(_DECIDED.format(status=reads._line(row.get("status") or "unknown", 40)))
+    if approve and row.get("held") is True:
+        raise nw._Refused(_HELD)
 
 
 def _kind(row: dict[str, Any]) -> str:
@@ -319,7 +327,7 @@ async def notes_approve_action(meeting_id: str, action_id: str) -> dict[str, Any
         aid = _aid(action_id)
         meeting = await mw._meeting(mid)
         row = await _item(mid, aid)
-        _open_item(row)
+        _open_item(row, approve=True)
         title, notes = _task_of(row)
         rows = [*_item_rows(meeting, row),
                 ("task_title", f"New task title: {_whole(title)}"),

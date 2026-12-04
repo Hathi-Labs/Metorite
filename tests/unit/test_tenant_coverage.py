@@ -528,6 +528,22 @@ def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_agent_dispatch_runs FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_public_doors_table_is_tenant_scoped() -> None:
+    """STU-O1 (task 1506, ``crm_conversational.md`` CRM-M10, migration 607).
+    ``public_doors`` holds the public surfaces of one organization. A public
+    request finds its org only through the SECURITY DEFINER lookup, so the
+    table must never be exempt, and the committed policy phase must carry it
+    (R5)."""
+    gen = _generator()
+    assert "public_doors" in gen.discover_tables()
+    assert "public_doors" not in gen.EXEMPT
+    assert "public_doors" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_api_org_templates_table_is_tenant_scoped() -> None:
     """API-8a S3b (``api_connections.md`` §2.14, OT1, migration 591).
     ``api_org_templates`` holds the API templates that one org approved. It
@@ -581,7 +597,13 @@ def test_a_child_run_is_a_row_of_the_tenant_scoped_runs_table() -> None:
         assert word not in body, word
     from gateway.routes.projects import agent_runs
 
-    assert "organization_id" not in agent_runs._INSERT_CHILD_SQL
+    # Task 5005: the live arm of the insert reads the org of the bound
+    # session (``OWN_CONNECTION_LIVE_SQL``). So the fence reads the column
+    # list only, and the insert still never writes the column.
+    columns = agent_runs._INSERT_CHILD_SQL.split(")", 1)[0]
+    assert columns.startswith("INSERT INTO pm_agent_runs (task_id,"), columns
+    assert "organization_id" not in columns
+    assert agent_runs.OWN_CONNECTION_LIVE_SQL in agent_runs._INSERT_CHILD_SQL
     assert "bound_org" in agent_runs._CHILDREN_SQL
 
 

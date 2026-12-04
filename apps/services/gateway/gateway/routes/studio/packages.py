@@ -23,6 +23,9 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``DELETE /packages/{id}/install``        remove an org or group install (200)
 ``PUT /packages/{id}/install/run-as``    name the member of a run with no
                                          viewer, or clear it (200)
+``POST /packages/{id}/install/run-as/``  the named member consents (200)
+``consent``
+``DELETE .../install/run-as/consent``    the named member withdraws it (200)
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
@@ -221,8 +224,12 @@ The right that installs the app names its member (D180.3).
   ``run_as_refused`` with one text, so the answer says nothing about another
   org. A clear asks none of them.
 * One session finds the install at the scope under the org lock
-  (``host_store.install_at_scope``, 404 ``install_not_found`` when none),
-  checks the sight of the member, writes the value with
+  (``host_store.install_at_scope``, 404 ``install_not_found`` when none).
+  Under that lock it checks again that the member is an active member of
+  the org (``_member_in_org``, STU-B6c-1), with the same 422. So a purge
+  that commits after ``may_run_as`` stops the change, and a purge that waits
+  for the lock clears it. Then it checks the sight of the member, writes the
+  value with
   ``host_store.set_run_as``, and writes one ``app_audit`` row (op
   ``package.run_as``, with the old value) in the same transaction. The
   route takes no ``apps`` row lock, because the UPDATE changes no key that a
@@ -230,6 +237,26 @@ The right that installs the app names its member (D180.3).
 * The org and the caller come from the session. A key such as
   ``organization_id`` in the body changes nothing. No chat tool and no MCP
   pair reaches the route.
+
+**The consent of the member (WS-STU B6c-2, D248.3).** A person who names
+another member needs the consent of that member. ``host_store.set_run_as``
+stamps the consent when the setter names self, and clears it on each other
+change. ``POST /packages/{id}/install/run-as/consent`` with the body
+``{"scope": "org" or "group:<slug>"}`` records the consent, and ``DELETE`` on
+the same path withdraws it. The member is not the owner of the package, so
+the routes take no owner read. The order: the two switches (each 404 with no
+session), the id, the raw body, the scope (422), the session member as an
+address, ``invoke.may_run_as``, then one session. In it,
+``install_at_scope`` takes the org lock, then ``_member_in_org`` and
+``install_seen_by`` check the member again, then
+``host_store.set_run_as_consent`` writes the stamp only when ``run_as`` is
+that member. A withdraw skips ``may_run_as``, ``_member_in_org`` and
+``install_seen_by``, because it only removes a right. Each miss is the same 422 ``run_as_refused`` with one text
+(``NO_RUN_AS_CONSENT``): another person, a member not named, no member named
+and no install at the scope. A consent also misses for a member who does not
+see the install. A withdraw does not. One
+``app_audit`` row (op ``package.run_as_consent``) commits with the stamp. The
+routes never write ``run_as`` or ``run_as_set_by``.
 
 **Keep and Restore (WS-PKG PKG-10d, ``package_host.md`` §6.2).**
 ``POST /packages/{id}/keep`` clears the end date of the private install of
@@ -426,7 +453,7 @@ from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
-from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via
+from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_organization_id
 from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
@@ -556,6 +583,13 @@ NO_RUN_AS_RIGHT = ("Only a holder of studio:publish names the member that an app
                    "Ask the owner of your organization for that right.")
 NO_INSTALL_FOR_RUN_AS = ("This app has no install at this scope, so nothing changed. Check "
                          "the scope, then try again.")
+#: WS-STU B6c-2: the one text of each refusal of the consent routes. The code
+#: is RUN_AS_REFUSED. It is the same for each miss, so the answer says
+#: nothing about the install, its member or another org.
+NO_RUN_AS_CONSENT = ("Only the member that this install runs as can give or withdraw this "
+                     "consent, and that member must hold feature:studio and see the install.")
+#: WS-STU B6c-2: the op of the audit row of a consent and of its withdraw.
+RUN_AS_CONSENT_OP = "package.run_as_consent"
 #: The refusal of a Keep or a Restore when the owner has no private install
 #: of the app (PKG-10d). It names the rule.
 PRIVATE_ONLY = "private_only"
@@ -662,6 +696,9 @@ def _store_errors() -> Iterator[None]:
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
+    except store.ModuleReadOnly as exc:  # CE-3a: a member save keeps each module
+        raise HTTPException(status_code=409, detail={
+            "code": exc.code, "message": str(exc)}) from None
     except store.CodeRefused as exc:  # G8a: the code-right gate, nothing written
         raise HTTPException(status_code=403, detail={
             "code": exc.code, "message": ERROR_CODES[exc.code]}) from None
@@ -1128,7 +1165,9 @@ async def save_draft_files(
     no files. A different hash is 409 ``draft_changed``. The code-right gate
     runs under the row lock: 403 ``code_off`` or ``code_paused``. A bad path,
     a file with a key shape or a bad body is 422, and a draft over the limits
-    is 422 ``limit_exceeded``. Each refusal writes nothing. A manifest save
+    is 422 ``limit_exceeded``. A save that changes, adds or drops a file
+    under ``modules/<name>/`` is 409 ``module_read_only`` (CE-3a). Each
+    refusal writes nothing. A manifest save
     (``PUT .../draft``) never touches the files. A save writes a draft
     revision that holds the manifest and the files, with the author of
     ``_draft_author`` (G17b)."""
@@ -1826,6 +1865,18 @@ def _run_as_refused() -> HTTPException:
         "code": RUN_AS_REFUSED, "message": NO_RUN_AS_MEMBER})
 
 
+async def _member_in_org(db: Any, member: str, org: str) -> bool:
+    """True when *member* is an ACTIVE member of *org*, read on *db* (STU-B6c-1).
+
+    ``core.resolve_organization_id`` is the one directory seam, and it answers
+    None for a member who is not active. A member of another org resolves to
+    that org, so the compare refuses them. The idiom of
+    ``workflows/park._owner_in_org``. The route calls it in its own session,
+    after the org lock, so a purge that committed before the lock is seen."""
+    member_org = await resolve_organization_id(db, member)
+    return bool(member_org) and str(member_org).strip().lower() == org.strip().lower()
+
+
 @router.put("/packages/{package_id}/install/run-as")
 async def set_install_run_as(
     package_id: str,
@@ -1860,16 +1911,23 @@ async def set_install_run_as(
     # D180.3: the right that installs the app names its member. Fail closed.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_RUN_AS_RIGHT)
+    org = str(user.organization_id or "")
     # Each read of the access opens its own session, so it runs before ours.
-    if member is not None and not await invoke.may_run_as(
-            member, str(user.organization_id or "")):
+    if member is not None and not await invoke.may_run_as(member, org):
         raise _run_as_refused()
     async with _tenant_session() as db:
         try:
+            # install_at_scope takes the org lock of package_install first.
             found = await host_store.install_at_scope(
                 db, app_id=pid, scope_kind=kind, scope_subject=subject)
             if found is None:
                 raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_RUN_AS)
+            # STU-B6c-1: check the member again, under the org lock and in this
+            # session. A purge that committed after may_run_as is seen here.
+            # A purge that waits for the lock clears the value after our commit
+            # (store.clear_run_as_of always takes the lock first).
+            if member is not None and not await _member_in_org(db, member, org):
+                raise _run_as_refused()
             if member is not None and await host_resolve.install_seen_by(
                     db, viewer=member, install_id=found.id) is None:
                 raise _run_as_refused()
@@ -1885,6 +1943,115 @@ async def set_install_run_as(
     _log.info("studio.packages.run_as", package_id=pid, scope_kind=kind,
               cleared=member is None)
     return {"install": _install_out(found), "run_as": member}
+
+
+# ── The consent of the member of a run with no viewer (WS-STU B6c-2) ────────
+
+
+def _run_as_consent_refused() -> HTTPException:
+    """The one refusal of each caller of the consent routes who is not the
+    member of the install now (B6c-2)."""
+    return HTTPException(status_code=422, detail={
+        "code": RUN_AS_REFUSED, "message": NO_RUN_AS_CONSENT})
+
+
+async def _run_as_consent(package_id: str, request: Request, user: UserContext, *,
+                          consent: bool) -> dict[str, Any]:
+    """The body of the two consent routes, after the switch of
+    ``STUDIO_ORGS`` (B6c-2, D248.3). *consent* True records the consent, and
+    False withdraws it.
+
+    The caller is the session member, never a body value (R5). A consent
+    must pass ``invoke.may_run_as``, then, under the org lock of
+    ``install_at_scope``, ``_member_in_org`` and ``install_seen_by``. A
+    withdraw skips these three gates, because it only removes a right: a
+    member who left a group can still withdraw. Over HTTP the router gate
+    ``require_feature_router("studio")`` still answers 403 to a member who
+    lost ``feature:studio`` or who is suspended. The store then writes the stamp only when
+    the install names that member in ``run_as``. Each miss is the same 422,
+    and writes nothing. The stamp and its audit row commit together."""
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, MAX_INSTALL_BODY_BYTES)
+    body = _parse_json(raw)
+    try:
+        kind, subject = studio_app.install_scope(body.get("scope"))
+    except host_store.InstallError as exc:
+        raise _refused(user, exc) from None
+    org = str(user.organization_id or "")
+    try:
+        member = host_store.run_as_member(user.email)
+    except host_store.InstallError:
+        raise _run_as_consent_refused() from None
+    # Each read of the access opens its own session, so it runs before ours.
+    # A withdraw skips the gates of access (B6c-2 review P2).
+    if consent and not await invoke.may_run_as(member, org):
+        raise _run_as_consent_refused()
+    async with _tenant_session() as db:
+        try:
+            # install_at_scope takes the org lock of package_install first, so
+            # a PUT that changes the member commits before or after this call.
+            found = await host_store.install_at_scope(
+                db, app_id=pid, scope_kind=kind, scope_subject=subject)
+            if found is None:
+                raise _run_as_consent_refused()
+            if consent and not await _member_in_org(db, member, org):
+                raise _run_as_consent_refused()
+            if consent and await host_resolve.install_seen_by(
+                    db, viewer=member, install_id=found.id) is None:
+                raise _run_as_consent_refused()
+            # The store compares the member with run_as under the lock.
+            if not await host_store.set_run_as_consent(
+                    db, install_id=found.id, member=member, consent=consent):
+                raise _run_as_consent_refused()
+        except host_store.InstallError as exc:
+            raise _refused(user, exc) from None
+        # The audit row commits with the stamp, or neither does.
+        await record_app_audit_in(
+            db, app_id=pid, user_email=user.email, kind="action", app_version=found.version,
+            detail={"op": RUN_AS_CONSENT_OP, "scope_kind": kind, "scope": subject,
+                    "install_id": found.id, "run_as": member, "consent": consent})
+    _log.info("studio.packages.run_as_consent", package_id=pid, scope_kind=kind,
+              consent=consent)
+    return {"install": _install_out(found), "run_as": member, "consented": consent}
+
+
+@router.post("/packages/{package_id}/install/run-as/consent")
+async def consent_run_as(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The member that the org or group install of a package runs as
+    consents to it (``ai_studio_rows/B6c-2.md``, D248.3).
+
+    The body is ``{"scope": "org" or "group:<slug>"}``. Only the session
+    member that the install names in ``run_as`` may call it. 200 with the
+    install, the member and ``consented: true``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return await _run_as_consent(package_id, request, user, consent=True)
+
+
+@router.delete("/packages/{package_id}/install/run-as/consent")
+async def withdraw_run_as_consent(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The member that the org or group install of a package runs as
+    withdraws the consent (``ai_studio_rows/B6c-2.md``, D248.3). A run with
+    no viewer then fails closed with ``run_as_unconsented``.
+
+    The body is that of :func:`consent_run_as`. A withdraw only removes a
+    right, so it skips the access checks: a member who left a group can still
+    withdraw. The router gate still answers 403 before this handler to a member
+    with no ``feature:studio``. The install must still name the session member in ``run_as``.
+    200 with the install, the member and ``consented: false``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return await _run_as_consent(package_id, request, user, consent=False)
 
 
 # ── The share with people (WS-STU J2b-2) ───────────────────────────────────

@@ -296,6 +296,15 @@ The render is in no executor set, so a workflow write never reaches it.
   reads a file only at the live version, and only a file whose row holds that
   version (``app_version``, D13c-3, ``routes/studio/files.py``). A row with
   no version is closed to each viewer.
+* D13c-2 (``ai_studio_rows/D13c-2.md``): the PDF prints the lines of the
+  first lines field in one table. Session A reads them after the parent, as
+  ``objects_store.ANY_READER``, through ``objects_store.read_lines`` with a
+  limit of 501 (:func:`_render_lines`). 501 lines are 413
+  ``render_too_large``, and a line object with ``access`` is 422
+  ``lines_restricted``, each before any child process. Session B reads the
+  lines again after the locks, with a budget of 1 s, before the SAVEPOINT
+  (:func:`_lines_unchanged`). A different stamp is 409 ``record_changed``.
+  The audit row holds ``line_rows`` and ``line_columns`` only.
 
 Fences: ``test_studio_document_render.py``, ``test_studio_document_render_r8.py``
 and ``test_studio_document_render_logs.py``.
@@ -361,6 +370,10 @@ through that install. The order:
 1. The org of the caller is present, and both switches hold it
    (``STUDIO_ORGS`` and ``PACKAGE_HOST_ORGS``).
 2. The install is an install of that org with a member (``no_run_as`` else).
+   WS-STU B6c-2 (D248.3): the member consented (``run_as_unconsented``
+   else). A member who named self has the stamp. A member that another
+   person named consents through ``POST .../install/run-as/consent``. The
+   session of step 4 reads the consent again, so a withdraw stops the run.
 3. The member holds ``feature:studio`` and is an active member of the org
    (:func:`may_run_as`). Each call checks it again, so a run stops at its next
    call when the member leaves (``run_as_lost``).
@@ -853,6 +866,11 @@ NO_LIVE_VERSION_TEXT = (
 NO_LIVE_OBJECT_TEXT = (
     "The published version of this app does not hold this object, so publish the app again, "
     "then make the PDF again.")
+#: D13c-2. The code of a line object with ``access`` rules (owner choice Q1).
+LINES_RESTRICTED = record_document.LINES_RESTRICTED
+#: D13c-2 (hazard c3). Session B reads the lines again under the exclusive
+#: org lock, so that read gets at most this many seconds. A timeout is 503.
+LINES_RECHECK_BUDGET_S = 1.0
 
 #: C13. The codes and the sentences of a refused list of lines.
 TOO_MANY_LINES = "too_many_lines"
@@ -979,6 +997,10 @@ class _Outcome:
     #: D13c-3. The count of the older file rows of the same field that a
     #: render deleted. Set only after the file and the field are written.
     replaced: int | None = None
+    #: D13c-2. The count of the rows and the columns of the lines table of a
+    #: render, for the audit row. ``lines`` stays the C13 count of a save.
+    line_rows: int | None = None
+    line_columns: int | None = None
     #: D13c. The answer of a render that wrote: ``{file, record}``.
     rendered: dict[str, Any] | None = None
     #: F10b-2a. The ``set`` of the declared action, from the manifest of the
@@ -2861,6 +2883,9 @@ RUN_AS_NONE = "no_run_as"
 RUN_AS_LOST = "run_as_lost"
 #: The member of the install changed during the run.
 RUN_AS_CHANGED = "run_as_changed"
+#: WS-STU B6c-2 (D248.3). Another person named the member, and the member
+#: has not consented, or withdrew the consent. It fails closed.
+RUN_AS_UNCONSENTED = "run_as_unconsented"
 #: A class B or C action. A run with no viewer reads only.
 RUN_AS_READS_ONLY = "reads_only"
 
@@ -2913,6 +2938,10 @@ async def _run_as_session(db: Any, *, member: str, install_id: str, action: str,
     again = await host_store.read_run_as(db, install_id=install_id)
     if again is None or again.run_as != member:
         out.refusal = RUN_AS_CHANGED
+        return
+    if not again.consented:
+        # B6c-2: the member withdrew the consent during the run.
+        out.refusal = RUN_AS_UNCONSENTED
         return
     row = await _resolve.install_seen_by(db, viewer=member, install_id=install_id)
     # The pinned version of THIS install, never the draft of the owner.
@@ -3010,6 +3039,10 @@ async def run_as_read(*, organization_id: str, install_id: str, action: str, bod
         member = first.run_as
         if member is None:
             out.refusal = RUN_AS_NONE
+        elif not first.consented:
+            # B6c-2 (D248.3): another person named the member, who has not
+            # consented. A member who named self has the stamp.
+            out.refusal = RUN_AS_UNCONSENTED
         elif not await may_run_as(member, org):
             out.refusal = RUN_AS_LOST
         if out.refusal is not None:
@@ -3397,13 +3430,29 @@ _FIELD_KEY = re.compile(NAME_PATTERN)
 
 
 @dataclasses.dataclass(frozen=True)
+class _LinesRead:
+    """D13c-2. The lines table that session A built: the line object, its
+    back relation *via*, the heads and the cells as text, and the stamp.
+    It holds no ``Record`` and no value that is not text. *stamp* is
+    ``(id, updated_at)`` of each line in the order of the read. Session B
+    reads the lines again and refuses when the stamp differs."""
+
+    object_id: str
+    via: str
+    columns: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    stamp: tuple[tuple[str, datetime], ...]
+
+
+@dataclasses.dataclass(frozen=True)
 class _RenderRead:
     """What session A of a render read (D13c): the stored object, the record,
     the file field, and what the PDF may show. The PDF shows the fields and
     the values of the LIVE version as a viewer of it reads them (*fields*,
     *data*), less each key that some reader may not see (*hidden*). *names*
     holds the relation titles that every member may read. *version* is the
-    live version, and session B refuses when it moved."""
+    live version, and session B refuses when it moved. *lines* is the lines
+    table (D13c-2), or None when the PDF prints no table."""
 
     obj: objects_store.StudioObject
     record: objects_store.Record
@@ -3413,6 +3462,143 @@ class _RenderRead:
     data: dict[str, Any] = dataclasses.field(default_factory=dict)
     hidden: frozenset[str] = frozenset()
     version: int = 0
+    lines: _LinesRead | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _LineTarget:
+    """D13c-2. The line object of the table, its back relation and its
+    columns, from the live version."""
+
+    child: objects_store.StudioObject
+    via: str
+    columns: tuple[FieldSpec, ...]
+
+
+def _fail_of(exc: Exception, code: str, status: int, outcome: str = "refused") -> _Fail:
+    """A render refusal with *code*, *status* and the sentence of *exc*."""
+    return _Fail(outcome, code, HTTPException(status_code=status, detail={
+        "code": code, "message": str(exc)}))
+
+
+def _query_fail(exc: studio_query.QueryError) -> _Fail:
+    """D13c-2. A refused read of the lines: 422, or 503 with ``Retry-After``
+    for ``query_timeout`` (:func:`_query_refusal`). A timeout is ``failed``."""
+    outcome = "failed" if exc.code == studio_query.TIMEOUT else "refused"
+    return _Fail(outcome, exc.code, _query_refusal(exc))
+
+
+def _record_changed() -> _Fail:
+    """409 ``record_changed``: the record or one of its lines changed after
+    session A read it."""
+    return _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
+        "code": RECORD_CHANGED, "message": RECORD_CHANGED_TEXT}))
+
+
+def _live_access(app: _viewer.InstalledApp, name: str) -> bool:
+    """D13c-2. True when the live version declares ``access`` on the object
+    *name*. The render refuses then, as for a stored object with ``access``."""
+    objects = app.manifest.get("objects") if isinstance(app.manifest, dict) else None
+    return any(isinstance(o, dict) and o.get("name") == name and o.get("access") is not None
+               for o in objects or ())
+
+
+async def _line_target(db: Any, app: _viewer.InstalledApp, package_id: str,
+                       fields: tuple[FieldSpec, ...], hidden: frozenset[str],
+                       out: _Outcome) -> _LineTarget | None:
+    """D13c-2, points 1, 2 and 6. The line object of the first lines field
+    of the parent, or None. A None with no refusal in *out* means that the
+    PDF prints no table. A refusal sets *out*: 404 for a line object that
+    the live version declares and the store does not hold, and 422
+    ``lines_restricted`` for a line object with ``access`` (owner choice Q1)."""
+    field = record_document.lines_field(fields, hidden)
+    if field is None:
+        return None
+    name, via = str(field.to), str(field.lines)
+    if not (_installed_object(app, name) and _reads_declared(app.manifest, name)):
+        return None  # the rules of the relation titles: no read, so no table
+    try:
+        child = await objects_store.get_object_by_name(db, name, package_id=package_id)
+    except objects_store.ObjectStoreError:
+        child = None
+    if child is not None and (child.access is not None or _live_access(app, name)):
+        out.fail = _fail_of(ValueError(record_document.LINES_RESTRICTED_TEXT.format(name=name)),
+                            LINES_RESTRICTED, 422)
+        return None
+    child_hidden = None if child is None else await objects_store.reader_hidden_keys(
+        db, package_id=package_id, object_id=child.id)
+    if child is None or child_hidden is None:
+        out.object_missing = True
+        return None
+    columns = record_document.line_columns(app.project(child).fields, via, child_hidden)
+    # A line object with no column that every reader may see prints no table.
+    return _LineTarget(child, via, columns) if columns else None
+
+
+async def _render_lines(db: Any, app: _viewer.InstalledApp, package_id: str,
+                        parent: _RenderRead, out: _Outcome) -> _LinesRead | None:
+    """D13c-2, points 3 to 7. Session A reads the lines of the parent as
+    :data:`~objects_store.ANY_READER`, with the limit of 500 plus 1, and
+    builds the table as text. A refusal sets *out* and gives None. A None
+    with no refusal means that the PDF prints no table."""
+    target = await _line_target(db, app, package_id, parent.fields, parent.hidden, out)
+    if target is None:
+        return None
+    try:
+        lines = await objects_store.read_lines(
+            db, package_id=package_id, object_id=target.child.id, via=target.via,
+            parent_id=parent.record.id, viewer=objects_store.ANY_READER,
+            limit=record_document.MAX_LINE_ROWS + 1)
+        if lines is None:
+            out.object_missing = True
+            return None
+        if len(lines) > record_document.MAX_LINE_ROWS:
+            raise record_document.RenderTooLarge(record_document.TOO_MANY_LINES_TEXT)
+        stamp = tuple((line.id, line.updated_at) for line in lines)
+        # Only the printed columns of each line, so a hidden column or a column
+        # past the twelfth uses no part of the cap or the budget of the titles.
+        keys = {f.key for f in target.columns}
+        printed = [dataclasses.replace(shown, data={k: v for k, v in shown.data.items()
+                                                    if k in keys})
+                   for shown in (app.project_record(target.child.name, line) for line in lines)]
+        del lines
+        names = await _relation_names(db, app, target.child, printed,
+                                      objects_store.ANY_READER)
+        rows = record_document.line_rows(target.columns, [p.data for p in printed], names)
+    except studio_query.QueryError as exc:
+        out.fail = _query_fail(exc)
+        return None
+    except record_document.RenderTooLarge as exc:
+        out.fail = _fail_of(exc, exc.code, exc.status)
+        return None
+    out.line_rows, out.line_columns = len(rows), len(target.columns)
+    return _LinesRead(target.child.id, target.via,
+                      tuple(record_document.column_heads(target.columns)),
+                      tuple(tuple(r) for r in rows), stamp)
+
+
+async def _lines_unchanged(db: Any, package_id: str, read: _RenderRead, out: _Outcome) -> bool:
+    """D13c-2, point 8. Session B, after ``lock_record`` and the version
+    check, and before the SAVEPOINT of the file. It reads the lines again with
+    the same arguments and a budget of :data:`LINES_RECHECK_BUDGET_S`, and
+    compares the stamp. It takes no lock: each record write takes the org lock
+    first, and session B holds it. A timeout is 503, and a different stamp is
+    409 ``record_changed``. Each refusal sets *out* and gives False."""
+    table = read.lines
+    if table is None:
+        return True
+    try:
+        again = await objects_store.read_lines(
+            db, package_id=package_id, object_id=table.object_id, via=table.via,
+            parent_id=read.record.id, viewer=objects_store.ANY_READER,
+            limit=record_document.MAX_LINE_ROWS + 1, budget_s=LINES_RECHECK_BUDGET_S)
+    except studio_query.QueryError as exc:
+        out.fail = _query_fail(exc)
+        return False
+    if again is None or tuple((line.id, line.updated_at) for line in again) != table.stamp:
+        out.fail = _record_changed()
+        return False
+    return True
 
 
 def _render_input(raw: bytes) -> tuple[str, str] | None:
@@ -3521,8 +3707,14 @@ async def _render_read(db: Any, member: str, package: packages_store.Package, re
     # Relation titles as the narrowest reader: a title of a record that some
     # member may not read stays an id.
     names = await _relation_names(db, app, obj, [shown], objects_store.ANY_READER)
-    return _RenderRead(obj, rec, names, key, fields=app.project(obj).fields,
+    read = _RenderRead(obj, rec, names, key, fields=app.project(obj).fields,
                        data=dict(shown.data), hidden=hidden, version=live.version)
+    # D13c-2: the lines, after the parent, its hidden set and its titles, in
+    # this session and with no lock.
+    lines = await _render_lines(db, app, package.id, read, out)
+    if out.fail is not None or out.object_missing:
+        return None
+    return dataclasses.replace(read, lines=lines)
 
 
 async def _render_pdf(read: _RenderRead, member: str, org: str,
@@ -3530,15 +3722,16 @@ async def _render_pdf(read: _RenderRead, member: str, org: str,
     """Point 5c, with NO session open and NO writer slot held: the layout, the
     logo, the caps, then ``render_pdf``. Answers the title and the bytes, or
     sets the refusal of *out* and gives None."""
+    table = None if read.lines is None else (read.lines.columns, read.lines.rows)
     try:
         layout = record_document.record_layout(
             object_label=read.obj.label, object_name=read.obj.name, fields=read.fields,
-            record_id=read.record.id, data=read.data, names=read.names, hidden=read.hidden)
+            record_id=read.record.id, data=read.data, names=read.names, hidden=read.hidden,
+            table=table)
         logo = await record_document.org_logo()
         source = record_document.render_source(layout, logo)
     except (record_document.RenderTooLarge, record_document.LogoType) as exc:
-        out.fail = _Fail("refused", exc.code, HTTPException(
-            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}))
+        out.fail = _fail_of(exc, exc.code, exc.status)
         return None
     try:
         pdf = await pdf_render.render_pdf("document", source, member=member, org=org)
@@ -3588,8 +3781,7 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
             db, obj.id, read.record.id, package_id=package.id, viewer=_row_viewer(member),
             updated_at=read.record.updated_at)
     except objects_store.RecordChanged:
-        out.fail = _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
-            "code": RECORD_CHANGED, "message": RECORD_CHANGED_TEXT}))
+        out.fail = _record_changed()
         return
     except objects_store.StoreBusy:
         out.fail = _busy()
@@ -3604,6 +3796,9 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     if live is None or live.version != read.version:
         out.fail = _Fail("refused", APP_CHANGED, HTTPException(status_code=409, detail={
             "code": APP_CHANGED, "message": APP_CHANGED_TEXT}))
+        return
+    # D13c-2: the lines again, under the locks and BEFORE the one SAVEPOINT.
+    if not await _lines_unchanged(db, package.id, read, out):
         return
     name = record_document.file_name(title)
     update = UsesRef(source="object", object=obj.name, op="update")
@@ -3834,6 +4029,9 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.replaced is not None:
         # D13c-3: the count of the older file rows that the render deleted.
         detail["replaced"] = out.replaced
+    if out.line_rows is not None:
+        # D13c-2: the size of the lines table, and no value, label or line id.
+        detail["line_rows"], detail["line_columns"] = out.line_rows, out.line_columns
     if out.viewer:
         # J2a: the row of a viewer names the installed version that it read.
         detail["viewer"] = True

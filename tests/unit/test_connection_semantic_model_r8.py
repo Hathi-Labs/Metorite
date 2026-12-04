@@ -41,6 +41,9 @@ the phase-4 rehearsal (no superuser, no BYPASSRLS), with two organizations:
     connection, another org and the flag off (B3).
 15. (SEM-18) a body with the float figures of §10.9 is written, and
     ``octet_length(body::text)`` equals ``body_bytes`` (case 10).
+16. (SEM-14b) the attach step reads the models of three connections in one
+    session. The read of the second one fails in the database, and the other
+    two keep their model.
 
 A hermetic fake agrees with any SQL that it gets, so none of this could be
 proved without the database.
@@ -53,6 +56,8 @@ and the foreign key check skips RLS). A drop of only one of the two keeps
 case 4 green, because each one guards the other. Swap the two steps of
 ``approve`` (case 7, the index trips). Count the compact JSON in
 ``body_bytes`` (case 10: the CHECK of the migration trips, not ``too_big``).
+Remove the savepoint of ``_tool_injection._mcp_models`` (case 16: the failed
+statement aborts the transaction, so the third read fails too).
 
 Not a fence here: a drop of the policy or of ``FORCE`` in the migration. The
 template of this suite applies ``generated/04``, which makes the policy and
@@ -916,3 +921,35 @@ async def test_14_b3_read_model_row_gives_one_version_with_its_body_and_none_els
     assert await _call(db, db.org_a, "read_model_row", cid) is None
     assert await _call(db, db.org_a, "read_model_row", cid, 1) is None
 
+
+# ── 16. SEM-14b: the reads of the attach step ───────────────────────────────
+
+
+async def test_16_a_read_that_fails_in_the_database_loses_its_own_model_only(
+        db, monkeypatch) -> None:
+    """A failed statement aborts a Postgres transaction. The savepoint of each
+    read in ``_mcp_models`` keeps the reads after it alive. Mutation: remove
+    the savepoint, and the third model is lost."""
+    from types import SimpleNamespace
+
+    from acb_common import get_settings
+    from gateway.connections import semantic_model as sm
+    from orchestrator import _tool_injection
+
+    monkeypatch.setattr(get_settings(), "connected_systems_orgs", "*", raising=False)
+    ids = {name: _connection(db, db.org_a) for name in ("one", "bad", "two")}
+    for cid in ids.values():
+        await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+        await _call(db, db.org_a, "approve", cid, 1, "admin")
+    real = sm.read_approved
+
+    async def read(session: Any, connection_id: Any) -> Any:
+        if connection_id == ids["bad"]:
+            await session.execute(text("SELECT 1/0"))
+        return await real(session, connection_id)
+
+    monkeypatch.setattr(sm, "read_approved", read)
+    rows = [SimpleNamespace(name=name, connection_id=cid) for name, cid in ids.items()]
+    async with tenant_engine_scope(_app_dsn(db)):
+        out = await _tool_injection._mcp_models(db.org_a, rows, list(ids))
+    assert out == {"one": _body(), "two": _body()}
