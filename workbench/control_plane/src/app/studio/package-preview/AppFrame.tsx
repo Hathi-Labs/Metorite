@@ -213,7 +213,7 @@ function FilteredList({ source, door, active, onClear, children }: {
  * (loading, error, empty and filtered-empty) and a count line, and the table itself when rows exist.
  * It reads the same cached key as the block's own read, so this adds no second read.
  */
-function LayoutList({ source, door, active, noun, shape = "rows", tile = false, allClear = false, period = null, footer = null, selected = null, onClear, children }: {
+function LayoutList({ source, door, active, noun, shape = "rows", tile = false, allClear = false, period = null, footer = null, selected = null, marks = false, onClear, children }: {
   source: { action: string; args?: Record<string, unknown> }; door: StudioDataDoor;
   active: number; noun: string; shape?: "rows" | "board" | "tile"; tile?: boolean; allClear?: boolean;
   /** The period that cuts the block, in words (STU-LY-7b). An empty block then names it. */
@@ -222,6 +222,8 @@ function LayoutList({ source, door, active, noun, shape = "rows", tile = false, 
   footer?: React.ReactNode;
   /** The choice of a queue (STU-LY-6c). The list marks the row that the pane beside it shows. */
   selected?: string | null;
+  /** True when a pane beside the list shows an item of the list. Only then does a row get the mark. */
+  marks?: boolean;
   onClear: () => void; children: React.ReactNode;
 }) {
   const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
@@ -235,7 +237,7 @@ function LayoutList({ source, door, active, noun, shape = "rows", tile = false, 
       allClear={allClear} period={period} onClearFilters={onClear} onRetry={rows.refresh} />
   );
   // The same rule as the pane, so the mark and the pane never disagree.
-  const pane = allClear ? queuePane(rows, selected) : null;
+  const pane = marks ? queuePane(rows, selected) : null;
   const current = pane?.kind === "item" ? String(pane.row.id) : null;
   // A loading, refused or failed block has no footer. A refused tile must not offer its list.
   const foot = rows.data !== undefined && !failed && footer ? footer : null;
@@ -470,10 +472,14 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         if ((preset === "table_workspace" || preset === "board" || queue) && src
           && id === (queue ? built.page.regions.list?.[0] : built.page.regions.main?.[0])) {
           const object = detail.objects.find((o) => o.name === viewObjectName(view!, controls.actions));
+          // The pane shows an item only from a detail view of the list's own object (see `case "detail"`).
+          const paneView = queue ? detail.views.find((v) => v.id === built.page.regions.detail?.[0]) : undefined;
+          const marks = !!paneView && mapView(paneView, ctx)?.kind === "detail"
+            && viewObjectName(paneView, controls.actions) === viewObjectName(view!, controls.actions);
           return (
             <LayoutList source={src} door={door} active={bar ? activeCount(bar.fields, bar.value) : 0}
               noun={pluralOf(object?.label || object?.name || "")} shape={preset === "board" ? "board" : "rows"}
-              allClear={queue} selected={queue ? state.selected : null}
+              allClear={queue} selected={queue ? state.selected : null} marks={marks}
               onClear={() => update(clearedBar)}>{node}</LayoutList>
           );
         }

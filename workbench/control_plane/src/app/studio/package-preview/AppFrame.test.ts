@@ -277,6 +277,21 @@ describe("the queue (STU-LY-6)", () => {
     expect(drawQueue("pkg=p1&page=q&sel=gone", ROWS)).not.toContain("data-stub-current");
   });
 
+  it("marks no row when the item view reads another object, so the pane shows no item", () => {
+    putCache(sourceKey(DOOR, LIST), ROWS);
+    nav.query = "pkg=p1&page=q";
+    const views = QUEUE.views.map((v) => (v.id === "item" ? { ...v, object: "part" } : v));
+    const objects = [...QUEUE.objects, { ...QUEUE.objects[0], id: "o2", name: "part", label: "Part" }];
+    const actions = [...ACTIONS, { id: "parts", uses: "object:part.list" }, { id: "onePart", uses: "object:part.get" }];
+    const html = renderToStaticMarkup(createElement(AppFrame, {
+      pkg: "p1", detail: { ...QUEUE, views, objects, actions }, door: DOOR, controls: { owner: true, actions },
+      onDeleted: () => {}, above: null,
+    }));
+    expect(html).toContain("The item and the list show different objects.");
+    expect(html).toContain("data-stub-node");
+    expect(html).not.toContain("data-stub-current");
+  });
+
   it("shows no other record when the choice is not in the list, and says so", () => {
     const html = drawQueue("pkg=p1&page=q&sel=gone", ROWS);
     expect(html).not.toContain("data-queue-item");
