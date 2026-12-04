@@ -251,7 +251,7 @@ def lw(dw, monkeypatch):  # noqa: F811
             raise RuntimeError("the approvals cannot be read")
         if w.approved is not None:
             return dict(w.approved)
-        return {(s.name, t["name"]): mcp_actions.tool_text_hash(t)
+        return {(s.name, t["name"]): mcp_actions.tool_text_hash_v2(t)
                 for s in w.servers.get(org, [])
                 for t in mcp_tools.clean_tools(w.tools.get(s.url, [])).tools}
 
@@ -435,7 +435,7 @@ def _disabled(w: Any, monkeypatch: Any) -> None:
 
 def _approved_text(w: Any) -> dict[tuple[str, str], str]:
     """The approvals of the text of ``_tools()``, as an admin made them."""
-    return {("github", t["name"]): mcp_actions.tool_text_hash(t)
+    return {("github", t["name"]): mcp_actions.tool_text_hash_v2(t)
             for t in mcp_tools.clean_tools(_tools()).tools}
 
 
@@ -864,7 +864,7 @@ async def test_the_sdk_path_sends_one_call_and_no_list(monkeypatch) -> None:
 
 def _approve_tools(monkeypatch) -> None:
     """B1b-3: the admin approved the text of ``_tools()``."""
-    approved = {("github", t["name"]): mcp_actions.tool_text_hash(t) for t in _tools()}
+    approved = {("github", t["name"]): mcp_actions.tool_text_hash_v2(t) for t in _tools()}
 
     async def _approvals(_org: str) -> dict[tuple[str, str], str]:
         return dict(approved)
