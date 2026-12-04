@@ -33,6 +33,12 @@ export type Brand = {
   app_host: string;
   /** The host of the MCP server, or "" while the brand has no server. */
   mcp_host: string;
+  /**
+   * The host of the public forms of CRM-M10 (`/f/<token>`), or "" while the
+   * brand has no forms host. The server builds each form link from it, with
+   * `forms_base_url()` in `brand.py`. S5 (task 4938).
+   */
+  forms_host: string;
 };
 
 // BRANDS-TABLE-START
@@ -45,7 +51,8 @@ const BRANDS: Record<BrandKey, Brand> = {
     "console_name": "Metorite Operator Console",
     "mail_from_name": "Metorite",
     "app_host": "app.metorite.com",
-    "mcp_host": "mcp.metorite.com"
+    "mcp_host": "mcp.metorite.com",
+    "forms_host": "forms.metorite.com"
   },
   "aroh": {
     "key": "aroh",
@@ -55,7 +62,8 @@ const BRANDS: Record<BrandKey, Brand> = {
     "console_name": "Aroh Operator Console",
     "mail_from_name": "Aroh",
     "app_host": "app.aroh.si",
-    "mcp_host": "mcp.aroh.si"
+    "mcp_host": "mcp.aroh.si",
+    "forms_host": "forms.aroh.si"
   }
 };
 // BRANDS-TABLE-END
