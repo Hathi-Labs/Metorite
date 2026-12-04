@@ -245,11 +245,10 @@ export function boxBody(form: BoxForm) {
  * Where a box fetches `machine_health_report.py` and its timer files, below the
  * app host of the build brand.
  *
- * ⚠️ NO ROUTE SERVES THIS PATH YET. The repo holds the files in
- * `scripts/machine_health_report.py` and `scripts/machine_health/`, and the app
- * serves only `/connect-box.sh`. A route must serve exactly these six names
- * before the command works on a box. Until then the command fails at its first
- * download, and nothing runs.
+ * `app/machine-health/[name]/route.ts` serves it: five fixed names, baked from
+ * `scripts/machine_health_report.py` and `scripts/machine_health/` at build
+ * time (`lib/machineHealthNames.ts`). `proxy.ts` opens exactly those paths.
+ * Fence: `lib/machineHealthFiles.test.ts`.
  */
 export const MACHINE_HEALTH_SOURCE_PATH = "/machine-health";
 
