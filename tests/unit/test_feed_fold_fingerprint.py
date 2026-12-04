@@ -57,6 +57,8 @@ NO_BUILDER = {
     # WS-STU I8b-1b: the connection ask gives no feed signal. Its entity is
     # the provider.
     "connection_ask": "integrations:ask:mcp:tally",
+    # STU-E9c-1: the timer bell gives no feed signal. Its entity is the record.
+    "timer_soon": "studio-timer:pkg-1:claim:sla:rec-1",
 }
 
 
