@@ -16,6 +16,7 @@ signed-in user, which is a later, Windows-only step.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import tempfile
 import webbrowser
@@ -50,13 +51,34 @@ SETUP_TIMEOUT_S = 30
 OpenSetup = Callable[[], str | None]
 
 
+#: The child gets these names only, never the whole environment. The program
+#: imports nothing of the monorepo, so it keeps its own list (the rule of
+#: ``test_child_env_seam.py``). ``PROGRAMDATA`` is where ``setup-link`` finds
+#: its stores.
+CHILD_ENV_NAMES = (
+    "SYSTEMROOT",
+    "WINDIR",
+    "PATH",
+    "PATHEXT",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "PROGRAMDATA",
+)
+
+
+def child_env() -> dict[str, str]:
+    upper = {k.upper(): v for k, v in os.environ.items()}
+    return {name: upper[name] for name in CHILD_ENV_NAMES if name in upper}
+
+
 def title(state: str) -> str:
     return f"{product_name()}: {LABELS[state]}"
 
 
 def open_setup_page(
     command: Sequence[str],
-    run: Callable[..., Any] = subprocess.run,
+    run: Callable[..., Any] | None = None,
     open_url: Callable[[str], object] = webbrowser.open,
     folder: str | None = None,
 ) -> str | None:
@@ -65,13 +87,18 @@ def open_setup_page(
     ``--url-file``: this function adds the file name."""
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         url_file = Path(tmp) / "setup-url.txt"
+        argv = [*command, str(url_file)]
         try:
-            done = run(
-                [*command, str(url_file)],
-                capture_output=True,
-                timeout=SETUP_TIMEOUT_S,
-                check=False,
-            )
+            if run is not None:  # a test passes its own
+                done = run(argv, capture_output=True, timeout=SETUP_TIMEOUT_S, check=False)
+            else:
+                done = subprocess.run(
+                    argv,
+                    capture_output=True,
+                    timeout=SETUP_TIMEOUT_S,
+                    check=False,
+                    env=child_env(),
+                )
         except (OSError, subprocess.TimeoutExpired):
             return "The setup page did not start. Try again in a minute."
         if done.returncode != 0:
