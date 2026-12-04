@@ -1513,8 +1513,8 @@ Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
 from 11 to 9.
 
-The total of `DEBT_CEILING` is 99. PAR-14 (task 5117) counted it from the code
-on 2026-12-04. The code of main summed to 104 before PAR-14. So the total 93 of
+The total of `DEBT_CEILING` is 101. PAR-14 (task 5117) counted it from the code
+on 2026-12-04. The code of main summed to 106 before PAR-14. So the total 93 of
 an earlier version of this sentence was wrong. PAR-14 took settings from 5
 to 0.
 
