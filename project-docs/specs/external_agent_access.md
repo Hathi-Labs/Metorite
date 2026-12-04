@@ -2,7 +2,9 @@
 
 > **Dated 2026-11-11, Aroh (D143 and D204.11).** Aroh is not a separate app. Task 2611 removes the Aroh seat kind from the Console. Read the Aroh text in this spec (line 5, D-EA-11, EA-16) as history.
 
-**Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
+**Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). Updated 2026-12-04 (task 5120: the Claude Code command uses `--scope project` and a name for each organization, §17.1). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
+
+**MCP task 1095 is BUILT 2026-12-04 and not merged (branch `t1095-linked-email`). It needs no flag.** `get_task`, `get_task_context` and `set_task_status` return `linked_email`, and only the tick marks the email thread Done (owner choice A, §19.10a.4).
 
 **D-EA-11 is BUILT 2026-10-30 and not merged (branch `mt-8f6a0f39-aroh-first-party`, Metorite task 1109). It ships dark.** A first-party client signs a member in again with no consent click, and a new approval of it replaces the old connection (§10.7). The list `agent_first_party_client_ids` is empty by default, so nothing changes until an operator names a client. The fence is `tests/unit/test_agent_first_party.py`.
 
@@ -3459,6 +3461,16 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
 | VS Code | Not tested yet | It may need Dynamic Client Registration. That is EA-2b, and EA-2b is not built |
 | Cursor | Not supported yet | The redirect rules refuse its `cursor://` redirect (§17, the Cursor decision) |
 
+**The Claude Code command, word for word (task 5120, 2026-12-04).** The name of the server is `<brand>-<org>`. `<brand>` is the brand key (`metorite` or `aroh`). `<org>` is the slug of the organization, in lower case, with only `a-z`, `0-9` and `-`. The slug has no length cap, so two organizations never share a name. An empty slug leaves the brand name alone.
+
+```
+claude mcp add --scope project --transport http metorite-hathi https://mcp.metorite.com/mcp
+```
+
+The command writes `.mcp.json` in the repo. That file holds only the server name and the address, and no token. Claude Code keeps the OAuth token in its own credential store, so the file is safe to commit. A member who connected another organization before can turn that server off for this project in `/mcp`.
+
+One function for each language owns the slug rule: `mcpOrgSlug` in `src/lib/brand.ts` and `org_slug` in `packages/acb_playbook/acb_playbook/kit_zip.py`. The kit zip takes the slug from the org record of the bound tenant, and never from the request. The Codex, Gemini and Copilot names stay the brand name.
+
 ## 18. Changelog
 
 - 2026-10-10 — First draft. Research record, design and slices. No code.
@@ -3877,6 +3889,7 @@ The connect card of EA-4b and `docs/external_agents_connect.md` show this table.
 - 2026-11-28 — MCP-2607 for task 4134. §5.3a pins the points of the 2026-07-28 revision, from the changelog, the transport page, the blog and SEP-2640. §12.5a replaces `Mcp-Session-Id` for that revision with a session header or a signed handle. The rows EA-3c-1 to EA-3c-6 (tasks 4155 to 4160) replace the one row EA-3c. No code.
 - 2026-11-29 — D239 amends D-EA-14 (task 4346, answer `d44d9e1d`). The person that an agent names in `for` of `ask_on_task` may answer, and "For me" lists the question for them with `why` `asked_you`. §6 and §12.8 say so. `waiting_on_me.md` AP-16 holds the build.
 - 2026-12-02 — The owner amends D-EA-14 point 4 (task 4828, answer `7d33be22`, SW-126). With `AGENT_QUESTIONS_ORGS` on, the `agent_question` bell goes only to the answer set that "For me" lists. A watcher gets no bell. §6 and §12.8 say so.
+- 2026-12-04 — Task 5120 (EA-KIT-SCOPE, owner). The Claude Code command is now `claude mcp add --scope project --transport http <brand>-<org> <url>`. It writes `.mcp.json` in the repo, so path casing cannot break it. `<org>` is the short slug of the organization, read from the org record. §17.1 holds the command.
 
 ## 19. One manifest, two doors: every app over the MCP (MCP-P0, D136)
 
@@ -4335,7 +4348,17 @@ Why the existing task tools do not serve the first job.
 - `POST /tasks/capture/from-email` calls a model (`routes/tasks/capture_email.py`, `_llm_capture`), so AD-11 keeps it off the door.
 - A task that `create_task` makes with `source_ref` has no thread link. Closing it does not mark the mail Done, and the thread context does not list it.
 
-⚠️ The reverse effect already exists. A Projects door write `set_task_status` to a done status marks the linked thread Done and takes it off the reply queue (`email_link.py`, `propagate_task_done_to_thread`). The Projects door asks no card (MCP-Q5). So the task result must carry `linked_email: {account_id, thread_id}`, and the tool text must say so. Fence: a unit test that a task with an email origin returns the link.
+⚠️ The reverse effect. Only the tick marks the linked thread Done: `POST /projects/tasks/{id}/complete` calls `complete_for_member`, and that calls `propagate_task_done_to_thread` (`email_link.py`). A status move through `PATCH /projects/tasks/{id}` does not mark the thread. `set_task_status` and a board drag use that route. The earlier text of this paragraph said that `set_task_status` marks the thread, and the code never did that.
+
+**Owner choice A, 2026-11-11 (Metorite task 1095).** Do not connect PATCH to the hop. Keep the current behaviour, and make the tool text true.
+
+**BUILT 2026-12-04 and not merged (branch `t1095-linked-email`, Metorite task 1095).**
+- `get_task`, `get_task_context` and `set_task_status` return `linked_email: {account_id, thread_id}` for a task with an email origin. The value is ids only, with no mail text. It is null for any other task. `GET /projects/tasks/{id}` gives the ids to the mailbox owner only (`email_link.linked_email_of`), so another member reads null (D-EM-4). The edge passes a UUID account and a thread id of visible ASCII only (`tools.linked_email_of`).
+- The text of `set_task_status` says that a status move does not mark the email thread Done. It says that `linked_email` names the thread, so the agent can act on the mail itself (`tools.TEXT_STATUS_EMAIL_LINK`).
+- When the tick marks the thread Done, `complete_for_member` writes one `system` line on the task through `record_activity`. The body names the change and the client stamp. `meta` holds `kind` (`email_thread_done`) and `via` only. The timeline route returns `meta` to every member who sees the task, so no mailbox id goes in (D-EM-4). The line runs in a savepoint, and a failed line does not fail the tick. A tick that changes no thread writes no line.
+- Three paths reach the hop, all through `complete_for_member`: the tick, organize do-now (`organize_my_task`), and `item_lens._PmLens.mark_done_by_thread`. A scan of the gateway refuses any other module that names the hop or the helper.
+- `email_link` parses `account_id` as a UUID before any SQL. An origin with another value reads null, so a bad origin cannot fail the task read.
+- Fences: `tests/unit/test_task_linked_email.py` and `tests/unit/test_task_linked_email_r8.py`. The R8 file proves that a PATCH to a done status leaves the thread NEEDS_REPLY.
 
 #### 19.10a.5 What stays off, and why
 

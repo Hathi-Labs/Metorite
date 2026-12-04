@@ -47,15 +47,43 @@ PACK_PATHS: dict[str, dict[str, str]] = {
     },
 }
 
+#: The last step of the Claude Code README (task 5120). The UI says the same words.
+_CLAUDE_OPTIONAL = "Optional: if you already connected another organization, turn its server off for this project in `/mcp`."
+
 #: The third line of the README: the one step that is special to the client.
 _STEP = {
-    "claude": "CLAUDE.md imports AGENTS.md. Then run this command: claude mcp add --transport http {server} {url}",
+    "claude": (
+        "CLAUDE.md imports AGENTS.md. Then run this command: "
+        "claude mcp add --scope project --transport http {claude_server} {url}\n"
+        "The command writes .mcp.json in your repo. It holds only the server name and address, "
+        "and no token, so it is safe to commit."
+    ),
     "codex": "Add .codex/config.toml.example to .codex/config.toml, then run: codex mcp login {server}.",
     "copilot": "Rename .vscode/mcp.json.example to .vscode/mcp.json. For GitHub.com, use coding-agent-mcp.json.example.",
     "gemini": "Merge .gemini/settings.json.example into .gemini/settings.json, then run: /mcp auth {server}.",
     "antigravity": "Rename .agents/mcp_config.json.example to .agents/mcp_config.json, then restart Antigravity.",
     "generic": "Add mcp.json.example to the MCP settings of your client. The address is {url}.",
 }
+
+
+def org_slug(raw: str | None) -> str:
+    """A short slug of an organization: lower case, ``[a-z0-9-]``. There is no cap, so two slugs never share a name.
+
+    Runs of other characters become one ``-``. The ends are trimmed. Empty in, empty out.
+    The master for the TypeScript twin ``mcpOrgSlug`` in ``workbench/control_plane/src/lib/brand.ts``.
+    ``tests/unit/test_brand_mcp.py`` pins the two to the same cases.
+    """
+    return re.sub(r"[^a-z0-9]+", "-", str(raw or "").lower()).strip("-")
+
+
+def claude_server_name(org: str | None = None) -> str:
+    """The name of the server in ``.mcp.json``: ``<brand>-<org>``, or the brand when *org* has no slug.
+
+    Task 5120: a repo that serves two organizations needs one name for each.
+    """
+    slug = org_slug(org)
+    brand_name = _brand.mcp_server_name()
+    return f"{brand_name}-{slug}" if slug else brand_name
 
 
 def _text(path: Path) -> str:
@@ -105,19 +133,24 @@ def readme_name() -> str:
     return f"{_brand.product_name().upper()}_KIT.md"
 
 
-def _readme(client: str, mcp_url: str, version: int) -> str:
+def _readme(client: str, mcp_url: str, version: int, org: str | None = None) -> str:
     lines = [
         f"{_brand.product_name()} agent kit for {client}, kit_version {version}.",
         "Unzip the files into your project. If AGENTS.md, CLAUDE.md or GEMINI.md exists, merge the two files.",
-        _STEP[client].format(url=mcp_url, server=_brand.mcp_server_name()),
+        _STEP[client].format(url=mcp_url, server=_brand.mcp_server_name(), claude_server=claude_server_name(org)),
         "Sign in with OAuth, or mint a box token. The kit holds no token.",
+        *([_CLAUDE_OPTIONAL] if client == "claude" else []),
         "Then send the first message: Call my_work.",
     ]
     return "\n".join(lines) + "\n"
 
 
-def build_files(client: str, mcp_url: str) -> dict[str, bytes]:
-    """``{path: bytes}`` of the kit, with ``SHA256SUMS`` included."""
+def build_files(client: str, mcp_url: str, org: str | None = None) -> dict[str, bytes]:
+    """``{path: bytes}`` of the kit, with ``SHA256SUMS`` included.
+
+    *org* is the slug of the member's organization. Only the Claude Code README line uses it.
+    The caller reads it from the authenticated org record, never from the request.
+    """
     if client not in CLIENTS:
         raise ValueError("unknown client")
     url = str(mcp_url or "").strip()
@@ -136,16 +169,16 @@ def build_files(client: str, mcp_url: str) -> dict[str, bytes]:
         server = {_brand.mcp_server_name(): {"url": url}}
         files["mcp.json.example"] = (json.dumps({"mcpServers": server}, indent=2) + chr(10)).encode("utf-8")
     # Not README.md: a project already has one, and an unzip would replace it.
-    files[readme_name()] = _readme(client, url, version).encode("utf-8")
+    files[readme_name()] = _readme(client, url, version, org).encode("utf-8")
     files["KIT_VERSION"] = f"{version}\n".encode()
     sums = "".join(f"{hashlib.sha256(files[p]).hexdigest()}  {p}\n" for p in sorted(files))
     files["SHA256SUMS"] = sums.encode("utf-8")
     return files
 
 
-def build_kit_zip(client: str, mcp_url: str) -> bytes:
+def build_kit_zip(client: str, mcp_url: str, org: str | None = None) -> bytes:
     """The zip of one client. Deterministic: fixed times, sorted entries."""
-    files = build_files(client, mcp_url)
+    files = build_files(client, mcp_url, org)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(files):

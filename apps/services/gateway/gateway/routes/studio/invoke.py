@@ -323,6 +323,24 @@ OPM-1e-1: a module may return a ``ModuleResult`` with a reply. The answer is
 a posting key answers ``writes: []`` and ``replayed: true``. It writes one
 call-level audit row with ``writes: 0`` and ``replayed: true``, and no event.
 
+**A form submit (E3-2a, ``ai_studio_rows/E3.md``).** A form view sends its view
+id in the header ``direct_proof.VIEW_HEADER``, and the BFF signs it into a
+``v2`` direct proof. A ``v2`` proof makes a call direct, as a ``v1`` proof
+does. :func:`_bound_view` reads the view id only when the proof binds it and
+``STUDIO_PRESS_ORGS`` holds the org (``flags.press_allowed``). Else the door ignores the view, and
+the call stays a direct call as before. With a bound view, the door runs
+``studio.form_view.press_refused``: once on the manifest of the first check,
+for the view and the action only, and again in the session of the second
+check, on its manifest and the body. A miss answers 422 ``view_mismatch``, and
+the door writes nothing and emits nothing. After the commit, a submit that ran
+emits ``studio.form.submitted`` one time, through
+``studio.preview.emit_form_event`` (:func:`_emit_form_event`). The payload is
+``package_id``, ``view``, ``action``, ``actor``, and ``record_id`` for a record
+form. It holds no field value and no client key. A refusal, a fault, a
+preview, a viewer, a call with no bound view and a logic answer with
+``replayed: true`` emit no form event. The record events of the write go out as
+before. Fence: ``tests/unit/test_studio_form_submit_event.py``.
+
 **An MCP tool (B1b-1, ``ai_studio.md`` §3.2 source 3).** An ``mcp:<server>.<tool>``
 action takes its class from the catalog, as each other source does. One that
 the catalog does not list gets 403 ``not_in_catalog``. One that it lists gets
@@ -436,6 +454,7 @@ from acb_common.studio_fields import (
     FieldSpec,
     RecordError,
     core_kind_of,
+    title_key_of,
 )
 from acb_common.studio_flags import connection_gate_on, live_preview_on
 from acb_common.studio_manifest import OBJECT_OP_CLASSES, RENDER_OP, UsesRef, parse_uses
@@ -461,8 +480,9 @@ from gateway.routes.studio import actions, door_op, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.studio import files_store, objects_store, packages_store, record_document
 from gateway.studio import logic as _logic
+from gateway.studio.form_view import press_refused
 from gateway.studio.logic import apply as logic_apply
-from gateway.studio.preview import emit_record_event, preview_scope
+from gateway.studio.preview import emit_form_event, emit_record_event, preview_scope
 from gateway.studio.search import _reads_declared, _stop_if_cancelled
 from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 
@@ -545,6 +565,8 @@ REQUEST_APP = "studio"
 REQUEST_VIA = "studio:door"
 DOOR_TEMPLATE = "/studio/apps/{app_id}/actions/{action}"
 
+#: The kind of ``via`` of a history row of a delegated write (C4a-1).
+AGENT_VIA = "agent"
 #: The modes of a delegated call: ``ask`` opens a card, and ``spend`` runs the
 #: stored call of an approved request.
 _DELEGATED_MODES = ("ask", "spend")
@@ -830,6 +852,9 @@ FIELD_INVALID = "field_invalid"
 RULE_REFUSED = "rule_refused"
 RECORD_INVALID = "record_invalid"
 BAD_INPUT = "bad_input"
+#: E3-2a. A form submit whose call does not fit its signed view.
+VIEW_MISMATCH = "view_mismatch"
+VIEW_MISMATCH_TEXT = "This form does not match the app now, so open the app again and resend."
 #: C10a. A write that takes the org past a cap of its records or their bytes.
 ORG_CAP_REACHED = objects_store.OrgCapReached.code
 
@@ -871,6 +896,10 @@ LINES_RESTRICTED = record_document.LINES_RESTRICTED
 #: D13c-2 (hazard c3). Session B reads the lines again under the exclusive
 #: org lock, so that read gets at most this many seconds. A timeout is 503.
 LINES_RECHECK_BUDGET_S = 1.0
+#: C19. The lookups of one batch passed their cap. The cap is of the whole
+#: save, so the sentence names no line.
+LOOKUP_BUDGET = (
+    "This save needs more lookup reads than one save can run, so save fewer lines at a time.")
 
 #: C13. The codes and the sentences of a refused list of lines.
 TOO_MANY_LINES = "too_many_lines"
@@ -1006,6 +1035,9 @@ class _Outcome:
     #: F10b-2a. The ``set`` of the declared action, from the manifest of the
     #: last run of :func:`_check`. None when the action sets nothing.
     set_values: dict[str, Any] | None = None
+    #: E3-2a. The form view that a ``v2`` proof binds, while
+    #: ``STUDIO_PRESS_ORGS`` holds the org. None for each other call.
+    form_view: str | None = None
 
 
 #: What the door reads an action of: the package of its owner, or the
@@ -2122,7 +2154,8 @@ def _set_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -
     ``ObjectStoreError``, so it comes first. A busy org is a 503 that can work
     later, and not a refused write. ``OrgCapReached`` (C10a) is a subclass of
     ``ObjectStoreError`` too, so it comes before that branch. Its sentence
-    names the cap, and it is never of one line."""
+    names the cap, and it is never of one line. ``LookupBudgetExceeded`` (C19)
+    is a subclass too. Its sentence is of the whole save, so it names no line."""
     if isinstance(exc, objects_store.StoreBusy):
         out.fail = _busy()
     elif isinstance(exc, objects_store.RecordNotFound) and line is None:
@@ -2148,6 +2181,8 @@ def _set_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -
         out.fail = _refused(RECORD_INVALID, _at(line, str(exc)))
     elif isinstance(exc, objects_store.OrgCapReached):
         out.fail = _refused(ORG_CAP_REACHED, str(exc))
+    elif isinstance(exc, objects_store.LookupBudgetExceeded):
+        out.fail = _refused(RECORD_INVALID, LOOKUP_BUDGET)
     elif isinstance(exc, objects_store.ObjectStoreError):
         out.fail = _refused(RECORD_INVALID, _at(line, STORE_REFUSED))
     else:
@@ -2278,8 +2313,9 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     ``apply_writes`` call. The record is the first write, and each of its
     lines (C13) follows it, so the record and its lines are saved all or none.
     It sets *out* and never raises an ``HTTPException``. The caller writes the
-    audit row. *via* goes to the change history of the store (C4a-1). Only
-    :func:`run_workflow_write` sets it, from its own arguments."""
+    audit row. *via* goes to the change history of the store (C4a-1). Two
+    callers set it: :func:`run_workflow_write`, from its own arguments, and
+    :func:`_run_spend`, for the request that it spent."""
     op = str(ref.op)
     body = _write_input(op, raw)
     if body is None:
@@ -2308,7 +2344,8 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     # C8a: the viewer comes from the session, in this session, so a spend
     # resolves it again at its own time.
     viewer = _row_viewer(member)
-    # C4a-1: a direct or delegated write names no via, so its call stays as it was.
+    # C4a-1: a direct write names no via, so its call stays as it was. A
+    # delegated write names its request (``agent``), and a workflow node its run.
     how: dict[str, Any] = {} if via is None else {"via": via}
     try:
         answers = await objects_store.apply_writes(
@@ -2473,6 +2510,37 @@ async def _emit_logic_events(out: _Outcome, org: str) -> None:
             await emit_record_event(event_type, {**payload, "organization_id": org})
         except Exception as exc:
             _log.warning("studio.invoke.record_event_failed", error=type(exc).__name__)
+
+
+def _submitted(out: _Outcome) -> bool:
+    """E3-2a. True when the form submit of *out* ran and committed: a logic run
+    that applied and was no replay, or an object write that ran. A refusal, a
+    fault, a preview and a viewer are False."""
+    if out.form_view is None or out.preview or out.viewer:
+        return False
+    if out.refusal is not None or out.fail is not None or out.too_large:
+        return False
+    if out.logic_writes is not None:
+        return out.logic_reply.get("replayed") is not True
+    # A render (D13c) runs in its own flow, with no body check, so it is no submit.
+    return out.rendered is None and _wrote(out)
+
+
+async def _emit_form_event(out: _Outcome, package_id: str, member: str) -> None:
+    """Emit ``studio.form.submitted`` once for a form submit that committed
+    (E3-2a), through the one path of ``studio.preview``. The payload holds ids
+    and names only: never a field value and never the client key. It never
+    raises, so a workflow that cannot start never fails the submit."""
+    if not _submitted(out):
+        return
+    payload: dict[str, Any] = {"package_id": package_id, "view": out.form_view,
+                               "action": out.action, "actor": member}
+    if out.logic_writes is None:
+        payload["record_id"] = out.record_id
+    try:
+        await emit_form_event(payload)
+    except Exception as exc:
+        _log.warning("studio.invoke.form_event_failed", error=type(exc).__name__)
 
 
 async def _run_object_write(db: Any, member: str, package: packages_store.Package,
@@ -2668,8 +2736,13 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
                                       member=member, binding=binding, digest=digest)
             if spent is None:
                 raise _Undo
+            # C4a-1: the history names an agent. A delegated call is the contract
+            # of an agent: the chat tools are the senders of ``ask=1``, and a Save
+            # of the member is a direct call. The id is the request that this
+            # spend matched to its stored row.
             await _do_object_write(db, member, package, ref,
-                                   store.body_bytes(spent.call.get("body")), out)
+                                   store.body_bytes(spent.call.get("body")), out,
+                                   via=(AGENT_VIA, str(out.request_id)))
             if not _wrote(out):
                 raise _Undo
     except _Undo:
@@ -2702,6 +2775,23 @@ WORKFLOW_NO_FEATURE = "no_feature"
 WORKFLOW_MISMATCH = "write_mismatch"
 #: The verb of each object write, as the parked question names it.
 WORKFLOW_VERBS = {"create": "add", "update": "change", "delete": "delete"}
+#: WFC-4a-2b-2. A workflow node never deletes a record. The park refuses it
+#: (:func:`plan_workflow_write`), and the write refuses it too, for a park
+#: that an older build approved. A workflow delete needs a row of its own.
+WORKFLOW_NO_DELETE = "workflow_delete_refused"
+#: WFC-4a-2b-2 fix round. The verb and the record id of a node disagree: a
+#: create with a record id, or an update with no UUID record id.
+WORKFLOW_VERB_MISMATCH = "write_verb_mismatch"
+
+
+class WorkflowPlanRefused(Exception):
+    """WFC-4a-2b-2 fix round. :func:`plan_workflow_write` refuses a node for
+    a reason that the run names: :data:`WORKFLOW_NO_DELETE` or
+    :data:`WORKFLOW_VERB_MISMATCH`. The park fails the run with no card."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def workflow_write_digest(*, package_id: str, action: str, uses: str, record_id: Any,
@@ -2730,16 +2820,80 @@ class WorkflowWritePlan:
     #: F10b-2a. The data that the digest binds: the node data with the
     #: declared ``set`` merged in. The parked question shows this data.
     data: Any = None
+    #: WFC-4a-2b-2. The title of the record of an update, as the member reads
+    #: it at the park. None for a create. It never enters :attr:`digest`.
+    title: str | None = None
+    #: WFC-4a-2b-2. True when the title key holds a secret word, so the card
+    #: shows ``(hidden)`` and the id.
+    title_hidden: bool = False
+    #: WFC-4a-2b-2. True when the member cannot read the record of the
+    #: update now: it is gone, it is of another org, or a rule hides it.
+    record_gone: bool = False
+
+
+def _verb_refusal(op: str, record_id: Any) -> str | None:
+    """WFC-4a-2b-2. None when the verb and the record id agree: a create
+    holds no record id, and an update holds a UUID one. A delete gives
+    :data:`WORKFLOW_NO_DELETE`, because the engine refuses a workflow delete.
+    Any other disagreement gives :data:`WORKFLOW_VERB_MISMATCH`."""
+    if op == "delete":
+        return WORKFLOW_NO_DELETE
+    if op == "create" and (record_id is None or record_id == ""):
+        return None
+    if op == "update" and isinstance(record_id, str) and _uuid_or_none(record_id) is not None:
+        return None
+    return WORKFLOW_VERB_MISMATCH
+
+
+async def _plan_title(db: Any, member: str, package: _App, object_name: str,
+                      record_id: str) -> tuple[str | None, bool, bool]:
+    """WFC-4a-2b-2. ``(title, hidden, gone)`` of the record *record_id* as
+    *member* reads it, on the caller's session.
+
+    ``objects_store.record_titles`` applies the view, the row rule and the
+    hide of the member, in a SAVEPOINT. Its None is a gone record or a title
+    field that the hide of the member covers (fix round). So a None asks
+    ``objects_store.get_record`` with the same viewer and row rule. A record
+    that it reads keeps the card, with the title hidden. A record that it
+    does not read (gone, of another org, or outside the row rule) is gone.
+    *hidden* is True too when the title key holds a secret word. A store
+    error raises, so the park fails and no card names a guess."""
+    from gateway.routes.workflows.park import secret_key
+
+    target = await objects_store.get_object_by_name(db, object_name, package_id=package.id)
+    if target is None:
+        return None, False, True
+    only = (package.field_keys(target.name)
+            if isinstance(package, _viewer.InstalledApp) else None)
+    fields = [f for f in target.fields if only is None or f.key in only]
+    key = title_key_of(fields)
+    viewer = _row_viewer(member)
+    titles = await objects_store.record_titles(
+        db, target.id, [record_id], package_id=package.id, viewer=viewer, only_keys=only)
+    title = titles.get(record_id)
+    if title is None:
+        rec = await objects_store.get_record(db, target.id, record_id, package_id=package.id,
+                                             viewer=viewer)
+        return None, rec is not None, rec is None
+    return title, key is not None and secret_key(key), False
 
 
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
                               data: Any, record_id: Any) -> WorkflowWritePlan | None:
     """The plan of a write of a workflow node, read at the park, or None.
+    Raises :class:`WorkflowPlanRefused` when the verb and the record id
+    disagree.
 
     It runs :func:`_check` as *member* on the caller's session, which binds
     the run's org. None when the package is not the member's, the action is
     not declared, or the action is no object write of
-    :data:`DELEGATED_EXECUTORS`. It writes nothing."""
+    :data:`DELEGATED_EXECUTORS`. It writes nothing.
+
+    WFC-4a-2b-2: a create with a record id, an update with no UUID record
+    id, and each delete raise :class:`WorkflowPlanRefused` with the reason of
+    :func:`_verb_refusal`. An update reads the title of its record as
+    *member* (:func:`_plan_title`). A record that the member cannot read sets
+    ``record_gone``, and the park then refuses."""
     pid = _uuid_or_none(str(package_id or ""))
     if pid is None or not _ACTION_ID.fullmatch(str(action or "")):
         return None
@@ -2750,17 +2904,25 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         return None
     if out.refusal is not None or ref is None or (ref.source, ref.op) not in DELEGATED_EXECUTORS:
         return None
+    verb_refusal = _verb_refusal(str(ref.op), record_id)
+    if verb_refusal is not None:
+        raise WorkflowPlanRefused(verb_refusal)
     # F10b-2a: the park merges the declared set as the write merges it, so the
     # two digests agree. A key in both refuses the park.
     data, clash = _merge_set(data, out.set_values)
     if clash:
         return None
+    title, hidden, gone = None, False, False
+    if ref.op == "update":
+        title, hidden, gone = await _plan_title(db, member, package, str(ref.object),
+                                                str(record_id))
     uses = str(out.uses)
     return WorkflowWritePlan(
         package_name=str(package.name), object=str(ref.object), op=str(ref.op), uses=uses,
         digest=workflow_write_digest(package_id=pid, action=str(action), uses=uses,
                                      record_id=record_id, data=data),
-        data=data)
+        data=data, title=title, title_hidden=hidden,
+        record_gone=gone)
 
 
 async def _holds_studio(member: str, org: str) -> bool:
@@ -2831,6 +2993,7 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
         return {"ok": False, "outcome": "not_found", "code": WORKFLOW_NO_PACKAGE}
     if not await _holds_studio(member, org):
         return {"ok": False, "outcome": "refused", "code": WORKFLOW_NO_FEATURE}
+    ref: UsesRef | None = None
     with _writer_slot(org, True) as admitted:
         if not admitted:
             return {"ok": False, "outcome": "failed", "code": STORE_BUSY}
@@ -2850,6 +3013,12 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                         package_id=pid, action=action, uses=str(out.uses),
                         record_id=record_id, data=data) != str(expected_digest or ""):
                     out.refusal = WORKFLOW_MISMATCH
+                # WFC-4a-2b-2: the engine never deletes, even for a park that
+                # an older build approved. After the digest, so a changed
+                # manifest still reads as write_mismatch.
+                if out.refusal is None and out.fail is None and ref is not None \
+                        and ref.op == "delete":
+                    out.refusal = WORKFLOW_NO_DELETE
                 if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
@@ -2864,7 +3033,14 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
             return {"ok": False, "outcome": "not_found", "code": WORKFLOW_NO_PACKAGE}
     # C3: after the commit of the write, so no event names a rolled back change.
     await _emit_record_event(out, org)
-    return _workflow_result(out)
+    result = _workflow_result(out)
+    if out.missing and ref is not None and ref.op == "update":
+        # WFC-4a-2b-2: the record went after the park. Nothing was written,
+        # and the run names the same code as a park that found it gone.
+        from gateway.routes.workflows.park import RECORD_GONE
+
+        result["code"] = RECORD_GONE
+    return result
 
 
 # ── A run with no viewer (B6a) ────────────────────────────────────────────
@@ -3366,6 +3542,9 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
             package, ref = await _check(db, member, pid, action, out, direct, delegated,
                                         preview, org=org)
             if out.refusal is not None or ref is None:
+                return
+            if _view_refused(package, action, raw, out):
+                # E3-2a: the view check on the manifest of THIS check and the body.
                 return
             if mode == DOOR_OP_MODE:
                 door = _held_door_op(ref, out, first_uses, first_cls, door)
@@ -3947,7 +4126,46 @@ def _is_direct(request: Request, user: UserContext) -> bool:
             or email.strip().lower().startswith("system:"):
         return False
     return bool(_direct_proof.is_direct_proof(
-        _direct_proof.header_value(request.headers), email, request.method, request.url.path))
+        _direct_proof.header_value(request.headers), email, request.method, request.url.path,
+        view=_direct_proof.view_value(request.headers)))
+
+
+def _bound_view(request: Request, user: UserContext) -> str | None:
+    """The form view of a DIRECT call, or None (E3-2a). It is the view id of
+    ``direct_proof.VIEW_HEADER`` only when the ``v2`` proof signs it for this
+    member, method and path, and ``STUDIO_PRESS_ORGS`` holds the org. A ``v1`` proof
+    binds no view. The door calls it only after :func:`_is_direct` said True."""
+    if not flags.press_allowed(user.organization_id):
+        return None
+    view = _direct_proof.view_value(request.headers)
+    if view is None or not _direct_proof.binds_view(
+            _direct_proof.header_value(request.headers), str(user.email or ""),
+            request.method, request.url.path, view):
+        return None
+    return view
+
+
+def _view_fail() -> _Fail:
+    """E3-2a. The 422 of a form submit that does not fit its view."""
+    return _Fail("refused", VIEW_MISMATCH, HTTPException(status_code=422, detail={
+        "code": VIEW_MISMATCH, "message": VIEW_MISMATCH_TEXT}))
+
+
+def _view_refused(package: _App, action: str, raw: bytes | None, out: _Outcome) -> bool:
+    """E3-2a. True when *out* holds a bound form view and the call does not
+    fit it, on the manifest of *package*. Then ``out.fail`` holds 422
+    ``view_mismatch``. With *raw* None, only the view and the action are
+    checked, before the body read. A call with no bound view is never refused."""
+    if out.form_view is None:
+        return False
+    if raw is None:
+        refused = press_refused(package.manifest, out.form_view, action, check_body=False)
+    else:
+        body = {} if not raw else _json_object(raw)
+        refused = press_refused(package.manifest, out.form_view, action, body)
+    if refused:
+        out.fail = _view_fail()
+    return refused
 
 
 def _query_refusal(exc: studio_query.QueryError) -> HTTPException:
@@ -4202,6 +4420,8 @@ async def invoke_action(
     out = _Outcome(action=action)
     # The proof is read once, here, before any body read (B2c-1).
     direct = _is_direct(request, user)
+    # E3-2a: the form view that the v2 proof binds, while STUDIO_PRESS_ORGS holds the org.
+    out.form_view = _bound_view(request, user) if direct else None
     # B2c-2a: a call that is not direct is delegated only when it asks for a
     # card with ask=1, or names a request (fix round 1). While APP_REQUESTS_ORGS
     # leaves the org out, or with no marker, it gets today's 403. So an
@@ -4220,7 +4440,11 @@ async def invoke_action(
         out.can_ask = (allowed and ref is not None and not out.viewer
                        and (ref.source, ref.op) in DELEGATED_EXECUTORS
                        and not no_person_present())
-        if ref is not None and out.uses is not None and ref.source not in ("object", "logic"):
+        # E3-2a: a bound view that this action cannot submit stops the call here.
+        fits = ref is None or out.refusal is not None or not _view_refused(
+            package, action, None, out)
+        if ref is not None and fits and out.uses is not None \
+                and ref.source not in ("object", "logic"):
             try:
                 out.cls = await _catalog_class(out.uses, user)
             except Exception as exc:
@@ -4257,7 +4481,7 @@ async def invoke_action(
                     # A preview of a class B or C action: no executor of
                     # another source runs, and nothing is sent (G4).
                     out.preview = out.simulated = True
-        elif ref is not None and out.refusal is None:
+        elif ref is not None and fits and out.refusal is None:
             mode = _mode(ref, direct, delegated, request_id, preview)
             if mode in _DELEGATED_MODES and no_person_present():
                 # AUTO-7a: nobody sees the card of a run with no person present,
@@ -4275,4 +4499,5 @@ async def invoke_action(
         # C3: after the commit of the write, so no event names a rolled back change.
         await _emit_record_event(out, str(user.organization_id or ""))
         await _emit_logic_events(out, str(user.organization_id or ""))
+        await _emit_form_event(out, str(package.id), str(user.email))
     return _answer(out)

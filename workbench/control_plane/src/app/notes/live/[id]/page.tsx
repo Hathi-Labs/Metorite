@@ -24,7 +24,7 @@
 import Icon from "@/components/Icon";
 import { use, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ringStopped } from "../../lib/copilotStrip";
+import { eventKey, ringStopped } from "../../lib/copilotStrip";
 import { speakerEdge, speakerText } from "../../lib/speakers";
 import {
   getAgendaProgress,
@@ -133,7 +133,7 @@ export default function LiveConsolePage({
     if (!session?.copilot_enabled) return;
     setSuggestions([]);
     const es = new EventSource(`/api/notes/meetings/${id}/copilot/stream`);
-    const evKey = (e: CopilotEvent) => `${e.ts ?? ""}|${e.kind}|${e.text}`;
+    const evKey = eventKey;
     es.onmessage = (ev) => {
       try {
         const e = JSON.parse(ev.data) as CopilotEvent;

@@ -24,6 +24,12 @@ With the org off the list, the catalog lists no render row.
 :func:`documents_allowed` is its one reader. A flip in production is the
 gate ``enforcement-flip``.
 
+``STUDIO_RUN_AS_CONSENT_ORGS`` (STU-B6c-3b) has the same grammar and the
+same default. It opens the list of the installs that name the session member
+in ``run_as``, and the run-as rows of the Studio needs source.
+:func:`run_as_consent_allowed` is its one reader. A flip in production is the
+gate ``enforcement-flip``.
+
 ``STUDIO_CHAT_TOOLS_ORGS`` (TOF-1a) has the same grammar and the same
 default. It opens the catalog source ``tool``: one ``tool:<name>`` row for
 each chat tool of the CRM, Email, Projects and Calendar packs.
@@ -69,6 +75,12 @@ read. :func:`code_approval_allowed` is its one reader. The route passes the
 answer to the store, and the store reads no flag. A flip in production is
 the gate ``enforcement-flip``.
 
+``STUDIO_MODULE_ACTIONS_ORGS`` (CE-4b) has the same grammar and the same
+default. It opens ``GET /studio/actions?modules=true``: one row for each
+module of an approved version that reaches the member. With the org off the
+list, that answer is empty. No row runs. :func:`module_actions_allowed` is its
+one reader. A flip in production is the gate ``enforcement-flip``.
+
 ``STUDIO_CORE_NAMES_ORGS`` (REL-R4a) has the same grammar and the same
 default. It opens the CRM names of a relation in the action door: a relation
 to ``crm.lead``, ``crm.contact``, ``crm.company`` or ``crm.deal`` gets the
@@ -92,6 +104,15 @@ It opens the needs source ``studio_timers``: the shell bell names a record
 whose timer ends soon to the member in the person field of the timer.
 :func:`timer_bell_allowed` is its one reader, and it also needs
 ``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``.
+
+``STUDIO_PRESS_ORGS`` (E3-2a, ``ai_studio_rows/E3.md``) has the same grammar
+and the same default. It opens the view check and the form event of the action
+door: a form submit with a ``v2`` direct proof is checked against its view, and
+a submit that commits emits ``studio.form.submitted``. With the org off the
+list, the door ignores the view id, and the call stays a direct call as before.
+:func:`press_allowed` is its one reader, and it also needs ``STUDIO_ORGS``. A
+run of a workflow also needs ``WORKFLOW_UNATTENDED_ORGS``. A flip in
+production is the gate ``enforcement-flip``.
 
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
@@ -155,6 +176,18 @@ def documents_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_documents_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def run_as_consent_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_RUN_AS_CONSENT_ORGS`` holds the org, or holds ``*``
+    (STU-B6c-3b). Default OFF. The one reader of the setting. It opens the
+    read ``GET /studio/run-as/consent`` and the run-as rows of the Studio
+    needs source. The org comes from the session, never from request input
+    (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_run_as_consent_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
@@ -235,6 +268,16 @@ def timer_bell_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def press_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_PRESS_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (E3-2a). Default OFF. The one reader of the
+    setting. The org comes from the session, never from request input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_press_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def skill_tests_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_SKILL_TESTS_ORGS`` holds the org, or holds ``*``
     (TOF-3b F4b). Default OFF. The one reader of the setting. The org comes
@@ -288,6 +331,17 @@ def code_approval_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_code_approval_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def module_actions_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_MODULE_ACTIONS_ORGS`` holds the org, or holds ``*``
+    (CE-4b). Default OFF. The one reader of the setting. With it on, the
+    catalog lists the modules of approved versions on ``?modules=true``. The
+    org comes from the session, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_module_actions_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

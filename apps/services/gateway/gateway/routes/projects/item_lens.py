@@ -389,12 +389,19 @@ class _PmLens(ItemSource):
 
     async def items_by_origin(
         self, db, uid, key, value, *, commitment=False, exclude_email_id=None,
-        limit=None,
+        limit=None, account_id=None,
     ):
         where = _PM_ALIVE + f" AND t.{origin_key_sql(key)} = :val"
         params: dict[str, Any] = {"val": str(value)}
         if commitment:
             where += " AND t.origin->>'commitment' = 'true'"
+        if account_id is not None:
+            # Task 5144: only the mailbox that the caller proved she owns. An
+            # empty id matches no row, so it fails closed.
+            # Fence: tests/unit/test_capture_from_reply_origin_r8.py.
+            where += (" AND lower(btrim(coalesce(t.origin->>'account_id', '')))"
+                      " = lower(btrim(:origin_aid)) AND btrim(:origin_aid) <> ''")
+            params["origin_aid"] = str(account_id)
         if exclude_email_id is not None:
             where += " AND coalesce(t.origin->>'email_id', '') <> :eid"
             params["eid"] = str(exclude_email_id)

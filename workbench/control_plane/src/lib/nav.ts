@@ -29,6 +29,7 @@
 // icon = Lucide icon name (rendered via dynamic import in Sidebar / AppShell).
 
 import { CENTERS } from "@/lib/centers";
+import { isInAppPath } from "@/lib/inAppLink";
 
 /**
  * Whether a pane is part of what we sell today.
@@ -147,7 +148,59 @@ export type NavPane = {
    * owns it, and an agent no pane names counts on Chat.
    */
   agent?: string;
+  /**
+   * The app's Home (`navigation_shell.md` §4.6.6, D253, AH-1). `href` is the
+   * route of the Home, such as `/projects/home`. The old first page keeps its
+   * route, so every old link still works (R6). `regions` names the card
+   * component of each region of the frame (`components/appHome/`). The
+   * sidebar opens `home.href` only while `APP_HOME_ORGS` holds the org
+   * (`paneOpenHref`). `nav.test.ts` fails when `home.href` is no route.
+   */
+  home?: PaneHome;
 };
+
+/** The `home` field of a pane (§4.6.6). */
+export type PaneHome = {
+  href: string;
+  regions: {
+    numbers?: string;
+    places?: string;
+    needs?: string;
+    recent?: string;
+  };
+};
+
+/** "Open on" for one app (§4.6.5): its Home, or where the member left off. */
+export type OpenOnChoice = "home" | "last";
+
+/**
+ * The href the sidebar opens for a pane (AH-1). The ONE rule, and both
+ * links of `NavLink` use it.
+ *
+ * - A pane with no `home`, or the flag off, opens `pane.href`, as before.
+ *   A failed shell read reads as the flag off.
+ * - "Home", the default, opens `home.href`.
+ * - "Where I left off" opens the last route of the app on this device. It
+ *   never opens `home.href`. With no route kept, or a route outside the
+ *   app, it opens `pane.href`, the old first page.
+ */
+export function paneOpenHref(
+  pane: Pick<NavPane, "href" | "home">,
+  a: { appHome: boolean; openOn?: OpenOnChoice | null; lastRoute?: string | null },
+): string {
+  const home = pane.home;
+  if (!home || !a.appHome) return pane.href;
+  if (a.openOn !== "last") return home.href;
+  const last = a.lastRoute;
+  // `isInAppPath` is the one rule of an in-app path (AGENTS.md rule 4). The
+  // prefix keeps the route inside this app.
+  const inApp =
+    typeof last === "string" &&
+    isInAppPath(last) &&
+    (last === pane.href || last.startsWith(`${pane.href}/`));
+  if (!inApp || last === home.href || last.startsWith(`${home.href}/`)) return pane.href;
+  return last;
+}
 
 /**
  * A pane's team. `personal` is the member's own work, `across` is shared

@@ -9,7 +9,7 @@
  */
 
 import { codePointLength } from "./codePoints";
-import { LAYOUTS, PRESET_REGIONS, type LayoutName, type PageDef, type ViewDef } from "./manifest";
+import { LAYOUTS, MAX_BULK_ACTIONS, PRESET_REGIONS, type LayoutName, type PageDef, type ViewDef } from "./manifest";
 
 /** The caps of A2. `pageModel.test.ts` holds them equal to the `maxItems` of the schema file. */
 export const PAGE_CAPS = {
@@ -65,6 +65,8 @@ export interface PageModel {
   layout: LayoutName | null;
   /** The view ids of each region of a preset page. Empty when `layout` is `null`. */
   regions: Record<string, string[]>;
+  /** The action ids of the bulk bar of a table workspace (STU-LY-2b). Empty on every other page. */
+  bulk: string[];
 }
 
 /** The manifest parts that a page reads. `actions` and `objects` serve the default pages. */
@@ -197,7 +199,17 @@ export function readPage(
     side: sideView,
     layout: null,
     regions: {},
+    bulk: [],
   };
+}
+
+const ACTION_ID = /^[a-z][a-z0-9_]{0,47}$/;
+
+/** The action ids of `bulk` (STU-LY-2b). A bad id, a repeated id and any past the cap are dropped. */
+function readBulk(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const ids = v.filter((x): x is string => typeof x === "string" && ACTION_ID.test(x));
+  return [...new Set(ids)].slice(0, MAX_BULK_ACTIONS);
 }
 
 /**
@@ -232,6 +244,8 @@ function readLayoutPage(d: Record<string, unknown>, views: ReadonlySet<string> |
     side: null,
     layout,
     regions,
+    // A2 allows `bulk` on a table workspace only (STU-LY-2b).
+    bulk: layout === "table_workspace" ? readBulk(d.bulk) : [],
   };
 }
 
@@ -256,6 +270,7 @@ export function defaultPage(views: readonly Pick<ViewDef, "id">[] = []): PageMod
     side: null,
     layout: null,
     regions: {},
+    bulk: [],
   };
 }
 
@@ -311,11 +326,11 @@ export function defaultPages(manifest: {
   const pages: PageModel[] = [];
   for (const [name, ids] of byObject) {
     const label = manifest.objects?.find((o) => o.name === name)?.label;
-    pages.push({ id: name, title: label || name, header: null, cols: 1, tabs: [], cells: cells(ids), sections: [], side: null, layout: null, regions: {} });
+    pages.push({ id: name, title: label || name, header: null, cols: 1, tabs: [], cells: cells(ids), sections: [], side: null, layout: null, regions: {}, bulk: [] });
   }
   if (board.length > 0) {
     // An object that is named "dashboard" keeps its own page, and the dashboard takes the next id.
-    pages.push({ id: byObject.has("dashboard") ? "dashboard-2" : "dashboard", title: "Dashboard", header: null, cols: 2, tabs: [], cells: cells(board), sections: [], side: null, layout: null, regions: {} });
+    pages.push({ id: byObject.has("dashboard") ? "dashboard-2" : "dashboard", title: "Dashboard", header: null, cols: 2, tabs: [], cells: cells(board), sections: [], side: null, layout: null, regions: {}, bulk: [] });
   }
   return pages.slice(0, PAGE_CAPS.pages);
 }

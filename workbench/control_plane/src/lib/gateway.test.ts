@@ -494,13 +494,44 @@ describe("the direct proof", () => {
       fileURLToPath(new URL("../../../../tests/fixtures/studio_direct_proof_vector.json", import.meta.url)),
       "utf-8"
     )
-  ) as { key: string; email: string; method: string; path: string; now: number; header: string };
+  ) as {
+    key: string; email: string; method: string; path: string; now: number; header: string;
+    view: string; header_v2: string;
+  };
   const APP = "6f1f7a3e-2b0f-4f43-a3a5-0d3f8f6f9c11";
 
   it("signs the string that the Python signer signs (shared vector)", () => {
     expect(signStudioDirect(VECTOR.key, VECTOR.email, VECTOR.method, VECTOR.path, VECTOR.now)).toBe(
       VECTOR.header
     );
+  });
+
+  // STU-E3-2a. Mutation: leave the view out of the v2 HMAC, and the first case turns red.
+  it("signs the v2 string that the Python signer signs (shared vector)", () => {
+    expect(
+      signStudioDirect(VECTOR.key, VECTOR.email, VECTOR.method, VECTOR.path, VECTOR.now, VECTOR.view)
+    ).toBe(VECTOR.header_v2);
+  });
+
+  it("signs v2 and sends the view only for a POST to the action route with a good view", () => {
+    process.env.STUDIO_DIRECT_KEY = VECTOR.key;
+    const action = ["apps", APP, "actions", "add"];
+    const where = `/studio/apps/${APP}/actions/add`;
+    expect(studioDirectHeaders("Ana@Example.test", "POST", action, 1790000000, "new_order")).toEqual({
+      "X-Studio-Direct": signStudioDirect(VECTOR.key, "ana@example.test", "POST", where, 1790000000, "new_order"),
+      "X-Studio-View": "new_order",
+    });
+    const v1 = { "X-Studio-Direct": signStudioDirect(VECTOR.key, "a@example.test", "POST", where, 1790000000) };
+    for (const bad of [null, undefined, "", "New", "a b", "a.b", "a".repeat(49)]) {
+      expect(studioDirectHeaders("a@example.test", "POST", action, 1790000000, bad)).toEqual(v1);
+    }
+    // The CSV import of an object signs v1 and sends no view, whatever the browser sent.
+    const imp = ["packages", APP, "objects", "ledger", "import"];
+    expect(Object.keys(studioDirectHeaders("a@example.test", "POST", imp, 1790000000, "new_order"))).toEqual(
+      ["X-Studio-Direct"]
+    );
+    expect(studioDirectHeaders("a@example.test", "GET", action, 1790000000, "new_order")).toEqual({});
+    delete process.env.STUDIO_DIRECT_KEY;
   });
 
   it("signs a POST to the action route, and no other path or method", () => {

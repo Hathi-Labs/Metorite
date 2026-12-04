@@ -125,7 +125,8 @@ def test_unknown_client_raises():
 def test_readme_has_at_most_five_lines_and_no_semicolon(client):
     text = _entries(client)["METORITE_KIT.md"].decode("utf-8")
     lines = [ln for ln in text.splitlines() if ln.strip()]
-    assert 1 <= len(lines) <= 5
+    # Task 5120: the Claude Code step adds two lines (the .mcp.json note, the /mcp step).
+    assert 1 <= len(lines) <= (7 if client == "claude" else 5)
     assert ";" not in text
     for ln in lines:
         for sentence in re.split(r"(?<=[.:])\s+", ln):
@@ -166,3 +167,26 @@ def test_the_claude_zip_ships_both_sub_agent_hooks_with_a_checksum():
         assert (one["type"], one["tool"], one["onFailure"]) == ("mcp_tool", "report_subagent", "continue")
         assert one["input"]["event"] == word
     assert f"  {path}" in files["SHA256SUMS"].decode()
+
+
+def test_the_claude_readme_names_the_server_by_org_and_scopes_it_to_the_project():
+    """Task 5120: the command writes .mcp.json in the repo, under ``metorite-<org>``."""
+    text = build_kit_zip("claude", DEFAULT_MCP_URL, "Hathi Labs LLP")
+    with zipfile.ZipFile(BytesIO(text)) as zf:
+        readme = zf.read("METORITE_KIT.md").decode("utf-8")
+    assert (
+        "claude mcp add --scope project --transport http metorite-hathi-labs-llp "
+        f"{DEFAULT_MCP_URL}\n" in readme
+    )
+    assert "holds only the server name and address, and no token, so it is safe to commit" in readme
+    assert readme.splitlines()[-2] == "Optional: if you already connected another organization, turn its server off for this project in `/mcp`."
+
+
+def test_the_claude_readme_with_no_org_uses_the_bare_brand_name():
+    readme = _entries("claude")["METORITE_KIT.md"].decode("utf-8")
+    assert f"--transport http metorite {DEFAULT_MCP_URL}\n" in readme
+
+
+@pytest.mark.parametrize("client", [c for c in CLIENTS if c != "claude"])
+def test_the_org_changes_no_other_client(client):
+    assert build_kit_zip(client, DEFAULT_MCP_URL, "hathi") == build_kit_zip(client, DEFAULT_MCP_URL)

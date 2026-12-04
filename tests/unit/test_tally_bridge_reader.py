@@ -358,14 +358,14 @@ def _ledgers_transport(delay_s: float = 0.0, log: list | None = None):
 
 def test_post_reads_an_answer():
     c = TallyClient("http://127.0.0.1:9000", 5, transport=_ledgers_transport())
-    root = asyncio.run(c.post(envelope.collection("BridgeLedgers", company="Alpha")))
+    root = asyncio.run(c.post(envelope.collection("BridgeCompanies", company="Alpha")))
     assert root.find("COLLECTION") is not None
 
 
 def test_the_queue_of_one_never_overlaps_two_requests():
     log: list = []
     c = TallyClient("http://127.0.0.1:9000", 5, transport=_ledgers_transport(0.05, log))
-    req = envelope.collection("BridgeLedgers", company="Alpha")
+    req = envelope.collection("BridgeCompanies", company="Alpha")
 
     async def three():
         await asyncio.gather(c.post(req), c.post(req), c.is_up())

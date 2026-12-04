@@ -102,3 +102,26 @@ def test_the_route_is_registered_in_the_gateway():
     from tests.unit._routes import served_routes
 
     assert "/agent-kit/{client}.zip" in {getattr(r, "path", "") for r in served_routes(app.routes)}
+
+
+def test_the_claude_kit_names_the_server_from_the_org_record_not_the_query(client, monkeypatch):
+    """Task 5120: the slug comes from the bound tenant's record. A query value never reaches it."""
+    from gateway.routes import agent_kit
+
+    seen = []
+
+    async def _slug() -> str:
+        seen.append("read")
+        return "fracktal"
+
+    monkeypatch.setattr(agent_kit, "_own_org_slug", _slug)
+    _list(monkeypatch, ORG)
+    res = client.get("/agent-kit/claude.zip?org=evil&organization_id=evil")
+    assert res.status_code == 200
+    with zipfile.ZipFile(BytesIO(res.content)) as zf:
+        readme = zf.read("METORITE_KIT.md").decode()
+    assert "claude mcp add --scope project --transport http metorite-fracktal " in readme
+    assert "evil" not in readme
+    assert seen == ["read"]
+    assert client.get("/agent-kit/codex.zip").status_code == 200
+    assert seen == ["read"]  # another client reads no org record
