@@ -7021,6 +7021,32 @@ This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_
 
 Fence: each slice of §5.13.8 names its test. Until SW-121 lands, the rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D249 entries exist. **Re-check this number at merge.** On 2026-12-04, main held D248, and this branch took D249.
 
+### D250 — A tag run of a group bot reads back as far as it needs, to 500 messages or 7 days (DECIDED, owner answer, 2026-12-04)
+
+Owner ask and answer, 2026-12-04, recorded on task 5107. Owning spec: **`specs/whatsapp_assistant_channel.md` §19.3** (CH-TEAM-4). Row: FO-74 of `specs/front_office_apps.md`. It replaces W-CHT-1 and the 50-message limit of CH-TEAM-4 item 4.
+
+```text
+"ingest a history of messages even before the tag message, so that it has context about the tag and the tasks that need to be done. It goes back as much as needed, to some limit in terms of messages."
+```
+
+The accepted limit is 500 messages or 7 days. An admin can change it, never past the retention period of D241.11.
+
+**The order, from the same day.** FO Rung 7 builds now, for Hathi Labs only, on the trial. This amends D241.8 for Rung 7 only.
+
+Fence: `tests/unit/test_team_channel_readback_r8.py` (planned, FO-74). Until FO-74 lands, the rule is advisory (R7). **Re-check this number at merge.**
+
+### D251 — A member can get a summary of the company groups that the member can read, in the member's own run (DECIDED, owner answer, 2026-12-04)
+
+Owner ask and answer, 2026-12-04, recorded on task 5108. Owning spec: **`specs/whatsapp_assistant_channel.md` §19.3** (CH-TEAM-4). Row: FO-75 of `specs/front_office_apps.md`. It amends CH-TEAM-4 item 5 and done-when 7.
+
+```text
+"summarize messages across the company to people asking, so that we're able to understand summaries of what happened on WhatsApp."
+```
+
+The summary reads only the groups whose bound `group:<slug>` the asker can read (D12). It stays in the chat thread of the asker. Memory, Knowledge and a profile get no group message and no summary.
+
+Fence: `tests/unit/test_team_channel_summary_r8.py` (planned, FO-75). Until FO-75 lands, the rule is advisory (R7). **Re-check this number at merge.**
+
 ### D252 — The outside orchestrator holds the reach to each machine, and Metorite holds no key and no login (DECIDED, owner answer, 2026-12-04)
 
 Owner ask in chat, 2026-12-04, and an accepted recommendation, recorded on epic 5078. Owning spec: **`specs/agent_coordination.md` §3.14**. It fits D237.5 and D186.6.

@@ -197,9 +197,10 @@ _AGENDA_SQL = "SELECT agenda FROM meeting WHERE id = CAST(:id AS UUID)"
 async def get_agenda(meeting_id: str, db: Any = None) -> list[dict]:
     """The agenda of a meeting ([] if none). Never raises.
 
-    The copilot task passes the tenant-bound session ``db`` of
-    ``copilot._read_start`` (task 4778 slice C). With no ``db`` it reads as
-    before, on the unbound session, which reads no row under FORCE RLS."""
+    No production code calls this function since task 5060. The copilot
+    task reads through ``get_agenda_strict``, and the agenda route reads
+    through ``load_owned_meeting``. With no ``db`` it reads on the unbound
+    session, which reads no row under FORCE RLS."""
     try:
         if db is not None:
             row = (
@@ -215,6 +216,17 @@ async def get_agenda(meeting_id: str, db: Any = None) -> list[dict]:
         return normalize_agenda(row.agenda) if row is not None else []
     except Exception:
         return []
+
+
+async def get_agenda_strict(meeting_id: str, db: Any) -> list[dict]:
+    """The agenda of a meeting, for the copilot task (task 5060).
+
+    A meeting with no agenda gives ``[]``. A failed read RAISES, so
+    ``copilot._read_start`` stops the run. ``get_agenda`` turns that error
+    into ``[]``. ``db`` is the bound session of ``_read_start``.
+    Fence: ``tests/unit/test_notes_copilot_bound_r8.py``."""
+    row = (await db.execute(text(_AGENDA_SQL), {"id": meeting_id})).fetchone()
+    return normalize_agenda(row.agenda) if row is not None else []
 
 
 async def get_instructions(owner_email: str) -> str:
@@ -281,7 +293,7 @@ async def read_agenda(
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """The agenda of the meeting. Owner only, read in the bound tenant
-    (task 3966). ``get_agenda`` stays for the copilot task."""
+    (task 3966). The copilot task reads through ``get_agenda_strict``."""
     async with _tenant_session() as db:
         row = await load_owned_meeting(db, meeting_id, user.email, columns="m.agenda")
     return {"agenda": normalize_agenda(row.agenda)}

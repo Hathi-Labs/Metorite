@@ -1088,6 +1088,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B1b-2** | 🔨 BUILT (2026-11-14, task 3279) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-2.md) |
 | **B1b-3** | 🔨 BUILT (2026-11-15, task 3280) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-3.md) |
 | **B1b-4** | 🔨 BUILT (2026-11-15, task 3374) | STD | UI D145 | [row](ai_studio_rows/B1b-4.md) |
+| **B1b-5** | 🔨 BUILT (2026-12-04, task 3380) | STD | AGENT-SAFE | [row](ai_studio_rows/B1b-5.md) |
 | **B2a** | 🔨 BUILT, dark (2026-11-01) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2a.md) |
 | **B2b-1** | 🔨 BUILT, dark (2026-11-02) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-1.md) |
 | **B2b-2** | 🔨 BUILT, dark (2026-11-11) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-2.md) |
@@ -1172,7 +1173,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C16** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C16.md) |
 | **C17** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C17.md) |
 | **C18** | 🔨 BUILT, dark (2026-11-11) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C18.md) |
-| **C19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C19.md) |
+| **C19** | 🔨 BUILT, dark (2026-12-04) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C19.md) |
 | **C20** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C20.md) |
 | **C21** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C21.md) |
 | **C22** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C22.md) |
@@ -1221,6 +1222,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13d** | 🔨 BUILT, dark (2026-12-03, task 1421) | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
+| **D14b-1** | 🔨 BUILT, seam only (2026-12-04, task 5114) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D14b-1.md) |
 | **D14c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14c.md) |
 | **D14** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14.md) |
 | **D15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D15.md) |
@@ -1289,7 +1291,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 |---|---|---|---|---|
 | **E1** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/E1.md) |
 | **E2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E2.md) |
-| **E3** | open | STD | OWNER-GATE | [row](ai_studio_rows/E3.md) |
+| **E3** | 🔨 E3-1 built. E3-2a built on a branch, dark, not merged | HIGH | AGENT-SAFE | [row](ai_studio_rows/E3.md) |
 | **E4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E4.md) |
 | **E5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E5.md) |
 | **E6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/E6.md) |
@@ -1320,7 +1322,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **WFC-4a-1** | 🔨 BUILT (2026-11-14, task 3287), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-1.md) |
 | **WFC-4a-2a** | 🔨 BUILT (2026-11-15, task 3305), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2a.md) |
 | **WFC-4a-2b-1** | 🔨 BUILT (2026-11-15, task 3310), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-1.md) |
-| **WFC-4a-2b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-2.md) |
+| **WFC-4a-2b-2** | 🔨 BUILT (2026-12-04, task 3339) | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-2.md) |
 | **WFC-4a-2s** | 🔨 BUILT (2026-11-15, task 3309) | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2s.md) |
 | **WFC-4a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-3.md) |
 | **WFC-4b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4b.md) |
@@ -1827,6 +1829,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A read of a viewer past the cap gets 503 `store_busy` and holds no connection. A read of the owner takes no slot | New with J2a: `test_a_viewer_read_past_the_cap_is_503_and_opens_no_second_session` and `test_the_owner_read_takes_no_slot` in `tests/unit/test_studio_package_viewer.py` |
 | A field, a rule or a value that a newer version adds never reaches a viewer of the older version, and a filter or a sort on it is refused | New with J2a fix round 1: `test_r8_a_field_of_a_newer_version_never_reaches_a_pinned_viewer` in `tests/unit/test_studio_package_viewer_r8.py` (R8), and section 6b of `tests/unit/test_studio_package_viewer.py` |
 | The app page offers a viewer no write, no delete and no IDE | New with J2a fix round 1: `src/app/studio/package-preview/page.test.ts` and `src/lib/studio/realDoor.test.ts` |
+| A lookup reads one row of a table of its own package and org, by hot keys that are binds. No row is `lookup_missing`, never a zero, and a key of the table stays hot | New with C19: `tests/unit/test_studio_lookup.py` (with `build_lookup` under `test_no_fstring_in_the_query_sql_takes_a_value` in `tests/unit/test_studio_query.py`) and `tests/unit/test_studio_lookup_r8.py` (R8) |
 
 ---
 
