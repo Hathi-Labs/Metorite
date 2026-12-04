@@ -808,6 +808,47 @@ class TestThePausedField:
         (run,) = r.json()["runs"] if "runs" in r.json() else r.json()["rows"]
         assert run["id"] == mine and run["paused_limit"] == "usage_limit"
 
+    async def test_the_task_rows_carry_the_chip_facts(self, live, monkeypatch):
+        """FLEET-4: the single read and the list give the word and the future
+        reset to a viewer who sees the task, and they clear on recovery."""
+        _, task = _run(live, OWNER_A)
+        _, idle = _run(live, OWNER_A, label="lane-2")
+        ahead = (datetime.now(UTC) + timedelta(hours=3)).replace(microsecond=0)
+        stamp = ahead.isoformat().replace("+00:00", "Z")
+        path = f"/projects/tasks/{task}"
+        listing = f"/projects/tasks?project_id={live.project[OWNER_A]}"
+
+        async def facts() -> tuple[Any, Any]:
+            one = await _person(live, OWNER_A, path)
+            assert one.status_code == 200, one.text
+            page = await _person(live, OWNER_A, listing)
+            assert page.status_code == 200, page.text
+            rows = {r["id"]: r for r in page.json()["rows"]}
+            got = (one.json().get("paused_limit"), one.json().get("paused_resets_at"))
+            assert (rows[task].get("paused_limit"), rows[task].get("paused_resets_at")) == got
+            assert rows[idle].get("paused_limit") is None
+            return got
+
+        await _report(live, "box_a", [_limit(resets_at=stamp)])
+        word, resets = await facts()
+        assert word == "usage_limit"
+        assert datetime.fromisoformat(resets.replace("Z", "+00:00")) == ahead
+        runs = await _person(live, OWNER_A, f"{path}/agent-runs")
+        (run,) = runs.json()["runs"] if "runs" in runs.json() else runs.json()["rows"]
+        assert (run["paused_limit"], run["paused_resets_at"]) == (word, resets)
+        # A reset that passed is no promise. Credits have no reset.
+        await _report(live, "box_a", [_limit(resets_at="2026-01-01T00:00:00Z")])
+        assert await facts() == ("usage_limit", None)
+        await _report(live, "box_a", [_limit("api_credits", resets_at=stamp)])
+        assert await facts() == ("credits_out", None)
+        # The run resumes: the next report holds no limit.
+        await _report(live, "box_a", [])
+        assert await facts() == (None, None)
+        await _report(live, "box_a", [_limit()])
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+        off = (await _person(live, OWNER_A, path)).json()
+        assert "paused_limit" not in off and "paused_resets_at" not in off
+
     async def test_credits_win_when_both_kinds_match(self, live):
         rid, _ = _run(live, OWNER_A)
         await _report(live, "box_a", [_limit(), _limit("api_credits")])
