@@ -293,7 +293,8 @@ def test_lbb1b_lane_merge_reads_the_mode_and_keeps_step_f_when_not_on() -> None:
     assert "live_check.py --mode" in text
     assert "Unless it prints exactly `on`, do step f as written" in text
     assert "When it prints `on`**, do not set Done at the merge" in text
-    assert "Close what is live (only when the mode is `on`)" in text
+    assert "Close what is live** (mode `on`, or while `live-wait.tsv` holds lines)" in text
+    assert "keeps the line `This reverts commit" in text
     assert "live_check.py --live <sha>" in text
     assert "`REVERTED`: do not close. Ask on the task" in text
     assert "exits 0 and prints one `LIVE` line for each SHA" in text

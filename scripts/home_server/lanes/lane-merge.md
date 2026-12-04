@@ -192,7 +192,7 @@ f. **Close it.** Move the task to Done with `set_task_status`, using the
      status. Append `<task id><TAB><pull request><TAB><merge sha>` to
      `~/lanes/live-wait.tsv`, with the full 40-character SHA. Do this for a
      merge by hand too. Do the other parts of step f. Step f2 closes the task.
-f2. **Close what is live (only when the mode is `on`).** After each release
+f2. **Close what is live** (mode `on`, or while `live-wait.tsv` holds lines). After each release
    slot, and when you start, take each task of `~/lanes/live-wait.tsv`.
    - Run `python3 ~/.local/lib/metorite/live_check.py --live <sha>...` with
      every SHA that the file holds for that task.
@@ -213,7 +213,8 @@ f2. **Close what is live (only when the mode is `on`).** After each release
      file.
    - When the mode leaves `on`, go on with these steps until the file is
      empty.
-g. **Watch `main`.** Every 3 merges, or every 30 minutes, read
+g. **Watch `main`.** A revert by hand keeps the line `This reverts commit
+   <sha>` that `git revert` writes, because step f2 reads it. Every 3 merges, or every 30 minutes, read
    `gh run list --branch main --limit 10`. When a required job of a `main` run
    is red, find the merged pull request that caused it. Comment on that task.
    - Read the mode first: `bash scripts/home_server/auto_revert_mode.sh`.
