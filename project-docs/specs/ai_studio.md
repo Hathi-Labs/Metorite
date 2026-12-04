@@ -1222,6 +1222,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13d** | 🔨 BUILT, dark (2026-12-03, task 1421) | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
+| **D14b-1** | 🔨 BUILT, seam only (2026-12-04, task 5114) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D14b-1.md) |
 | **D14c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14c.md) |
 | **D14** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14.md) |
 | **D15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D15.md) |
@@ -1321,7 +1322,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **WFC-4a-1** | 🔨 BUILT (2026-11-14, task 3287), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-1.md) |
 | **WFC-4a-2a** | 🔨 BUILT (2026-11-15, task 3305), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2a.md) |
 | **WFC-4a-2b-1** | 🔨 BUILT (2026-11-15, task 3310), owner preview pending | STD | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-1.md) |
-| **WFC-4a-2b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-2.md) |
+| **WFC-4a-2b-2** | 🔨 BUILT (2026-12-04, task 3339) | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2b-2.md) |
 | **WFC-4a-2s** | 🔨 BUILT (2026-11-15, task 3309) | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-2s.md) |
 | **WFC-4a-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4a-3.md) |
 | **WFC-4b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/WFC-4b.md) |

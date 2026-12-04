@@ -173,7 +173,7 @@ async def test_the_plan_card_names_the_added_actions(monkeypatch) -> None:
         shown.append((title, detail, context))
         return True
 
-    async def kept(manifest):
+    async def kept(manifest, **_g16b):  # G16b: pid, files, custom
         shown.append(("kept", manifest))
         return True
 

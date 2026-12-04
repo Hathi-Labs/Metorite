@@ -1883,6 +1883,16 @@ class FlagRegistry(BaseSettings):
     # section 14 B4a.
     studio_logic_orgs: str = ""
 
+    # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
+    # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
+    # row for each module of an approved version that reaches the member.
+    # `*` opens every org. Empty opens none, and the answer is empty. The
+    # default answer never holds such a row, and nothing runs one. Reader:
+    # `gateway.routes.studio.flags.module_actions_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CE-4.md, CE-4b.
+    studio_module_actions_orgs: str = ""
+
     # STU-C2c: STUDIO_NUM_F8_ORGS lists the org ids where a number filter of
     # the Studio object query adds a float8 test on `studio_record_hot.
     # v_num_f8`, so the app role can use its index (`numeric` comparisons are
@@ -1909,6 +1919,16 @@ class FlagRegistry(BaseSettings):
     # Reader: `acb_common.studio_residency.residency_on`.
     # The flip is the owner's (`enforcement-flip`). Spec: ai_studio.md J10.
     studio_residency_orgs: str = ""
+
+    # STU-B6c-3b: STUDIO_RUN_AS_CONSENT_ORGS lists the org ids where a member
+    # reads the installs that name them in `run_as` (GET
+    # /studio/run-as/consent), and gets the run-as rows of the Studio needs
+    # source. `*` opens every org. Empty opens none. It also needs STUDIO_ORGS
+    # and PACKAGE_HOST_ORGS. Reader:
+    # `gateway.routes.studio.flags.run_as_consent_allowed`. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/B6c-3.md.
+    studio_run_as_consent_orgs: str = ""
 
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the

@@ -286,6 +286,23 @@ def test_a_file_with_a_hidden_character_is_refused_with_no_leak(
     assert db.writes == []
 
 
+@pytest.mark.parametrize("body", ["const a\u200db = 1\n", "export const x = 'ok\u200c'\n"])
+def test_a_draft_file_with_a_joiner_beside_ascii_is_refused(gate: dict[str, Any],
+                                                            body: str) -> None:
+    """G16b decision F (task 4901): the store reads code with the strict mode
+    of the one rule. A ZWJ or a ZWNJ next to an ASCII character is refused,
+    and nothing is written. The skill store keeps the plain rule, which takes
+    ``a`` + ZWJ + ``b``. Mutation: drop ``strict=True`` in
+    ``check_draft_files`` -> red."""
+    from acb_skills.hidden_text import hidden_problem
+
+    db = FakeDB()
+    with pytest.raises(store.PackageStoreError) as exc:
+        _save(db, {"lib/conf.ts": body})
+    assert exc.value.errors[0].message == store.FILE_HIDDEN_TEXT and db.writes == []
+    assert hidden_problem("a\u200db", "x") is None, "the skill store keeps the plain rule"
+
+
 def test_a_bom_at_the_start_follows_the_one_rule(gate: dict[str, Any]) -> None:
     """The ONE rule refuses U+FEFF at any place, the start too, and the store
     follows it. Legal joiners (Hindi) and an emoji selector still save."""
