@@ -43,10 +43,11 @@
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12 is not built. Its entry and its
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
-  SBX-7a (task 3806, §12.9) is built dark on a branch, not merged
-  (2026-12-02). It adds Console migration 039 and the two doors of the
-  sandbox meter. No key holds `sandbox_meter`, and nobody set a price.
-  SBX-7b is not built.
+  SBX-7a (task 3806, §12.9) is built dark and merged (PR 3576). It adds
+  Console migration 039 and the two doors of the sandbox meter. No key holds
+  `sandbox_meter`, and nobody set a price. SBX-7b is built dark on a branch,
+  not merged (2026-12-04, branch `sbx7b`). It puts `metered_step` at the
+  three call sites. The setting `sandbox_meter_mode` keeps it off.
 - **Verified against code on 2026-10-19** at `main` `daad004f9`. The anchors
   of D187 were read on 2026-11-07 at `main` `f2671c706`. The anchors of
   §12.6 were read on 2026-11-29 at `main` `a34cbfba83`. Re-verify every
@@ -540,7 +541,7 @@ reading.
 | SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
 | SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is built dark on a branch, not merged. SBX-6d is not built. §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802) | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
-| SBX-7 | SBX-7a built dark on a branch, not merged (2026-12-02, task 3806). SBX-7b, SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `tests/unit/test_customer_console_sandbox_meter.py` (R8) |
+| SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b built dark on a branch, not merged (2026-12-04). SBX-7c and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
 | SBX-12 | Not built. §12.12 holds the spec, in SBX-12a (task 3427, needs SBX-5, merged, and merges after SBX-5c2), SBX-12b (task 4888, needs SBX-5c2) and SBX-12c (task 4889, needs SBX-6b) | Needs SBX-5 |
 | SBX-13 | Built, read only (task 3428, merged 2026-11-26, `0dc23db0f`). The image on a box is WS43-G2. The proof with the real door moves to SBX-4b (§12.3, §12.4) | `apps/services/orchestrator/sandbox/metorite_door.py`. `tests/unit/test_sandbox_door_client.py` (SBX-F22) |
@@ -5829,8 +5830,11 @@ the bound tenant. The failure row takes `current_tenant()`.
 
 ### 12.9 SBX-7 — the metering of sandbox time
 
-**Status:** SBX-7a is built dark on a branch, not merged (2026-12-02, task
-3806). SBX-7b, SBX-7c and SBX-7d are not built. The spec audit of 2026-12-01
+**Status:** SBX-7a is built dark and merged (PR 3576, task 3806). SBX-7b is
+built dark on a branch, not merged (2026-12-04, branch `sbx7b`). SBX-7c and
+SBX-7d are not built.
+
+The spec audit of 2026-12-01
 (Opus, task 3806) wrote this section. The owner confirmed decision 1 (the
 credential) and decision 8 (the admit always checks the cap) on 2026-12-02
 (answer `bcbb9df8`, "confirm_both"). The build ships dark and sets no price.
@@ -6020,6 +6024,55 @@ guard. Tests: `tests/unit/test_sandbox_metering.py` (SBX-F16).
    `run_compute` is inside `metered_step`.
 8. `user_tool_runs.credits` holds the billed value on the build and run rows
    (`test_user_tool_build.py`, `test_user_tool_registry.py`, R8).
+
+**What the SBX-7b build decided (2026-12-04).** The decisions above did not
+say these points. The build read each one from the code and from the doors
+of SBX-7a.
+
+- **The client** is two functions in `acb_auth/console_resolve.py`:
+  `sandbox_admit_on_console` and `sandbox_record_on_console`. They use the
+  one transport `_post_deployment_door`. That transport now takes a key,
+  the member headers and a timeout of 10 s. The setting
+  `customer_console_sandbox_key` has one reader, `sandbox_meter_credential`.
+- **The member** is the proven member of the run
+  (`write_artifact._verified_member`). An unproven member refuses the step
+  with no request. The meter checks it, and the client checks it again.
+- **The bound slug** comes from the tenant `organization` row, through
+  `tenant_session`. A slug that the step cannot read refuses the step.
+- **The admit answers.** A 402 gives the cap text. A 409
+  `sandbox_unpriced` gives the no-price text. Each other answer gives the
+  third text. Examples are a 403 of the run ceiling, a 409 for a member of
+  two orgs, and a 422. The admit has no retry, because a retry places a
+  second hold.
+- **The record** tries 3 times on a 5xx or a transport fault, with one
+  `request_id`. A 409 `sandbox_no_admit` or a 422 stops at once. A record
+  that fails leaves the hold, and the Console sweeper frees it.
+- **An org mismatch** posts a record of 0 seconds with the outcome
+  `org_mismatch`, then refuses. So the hold of the other org goes back at
+  once.
+- **The lease.** For a build and a run, the clock starts when
+  `acquire_tool` returns, and stops after `release_tool`. The wait for the
+  container is not billed. The wait stops after 1,800 s and records 0
+  seconds. The chat then gets a fourth fixed text: "The sandbox did not
+  start in time, so nothing ran. Try again later." For `compute_run`, the
+  whole `run_compute` call is the lease. A refusal of the broker records 0
+  seconds.
+- **The budgets.** A build holds `user_tool_step_seconds_build`, plus 30 s
+  of held-card grace, plus the first run of 900 s. That is 1,530 s by
+  default. A run holds 900 s. A compute call holds its timeout plus 30 s.
+  The meter rounds the seconds up. They never pass the budget plus 60 s.
+- **The outcome word** is `ok`, `fault`, `cancelled`, `refused`,
+  `queue_timeout` or `org_mismatch`.
+- **The rows.** With the meter on, the build row is written after the
+  record, with the credits. The `run` row of a stored run waits
+  (`ToolBuild.hold_rows`), and is written after the record. The first run
+  inside a build keeps `credits` NULL, because the build row holds the bill
+  of the whole lease. With the meter off, the rows and their order do not
+  change.
+- **The tests.** The suite runs as production. So the autouse fixture
+  `_the_sandbox_meter_reads_dev` in `tests/conftest.py` lets the older
+  sandbox tests run with the meter off. A test that proves the production
+  refusal carries the marker `sandbox_meter_guard`.
 
 **SBX-7c** (the estimate on the build card) waits for O-a. **SBX-7d**
 (vCPU-seconds) waits for a backend that measures CPU time.
@@ -7057,6 +7110,12 @@ here, and each needs its own check before anyone acts on it.
   its run, and only for the same box and member (else 409
   `sandbox_no_admit`). Migration 039 now creates that table. The log lines
   carry their fields in the text.
+- 2026-12-04: SBX-7b (task 3806) built dark. `acb_skills/sandbox_meter.py`
+  holds `metered_step`. `start_build`, `start_run` and `compute_run` admit
+  each step at the Console before the lease, and record it after. The
+  setting `sandbox_meter_mode` is `off` by default. Off outside dev, each
+  step is refused. `user_tool_runs.credits` holds the bill. §12.9 records
+  the points that the build decided. No tenant migration.
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
   A code package is a package whose live version holds `files`. Its group

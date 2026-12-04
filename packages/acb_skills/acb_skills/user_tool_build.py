@@ -132,11 +132,14 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded
+
+from acb_skills import sandbox_meter
 
 _log = get_logger("acb_skills.user_tool_build")
 
@@ -718,6 +721,11 @@ class ToolBuild:
     #: The report of the held-card watcher of a stored run with a write
     #: scope (``sandbox_held.WatchReport``), or None (SBX-5c1).
     watch_report: Any = None
+    #: SBX-7b: True when the meter is on for a stored run. Its ``run`` row
+    #: then waits in ``_held_rows`` until the record answers the credits,
+    #: after the release (§12.9 decision 6). False keeps each row as before.
+    hold_rows: bool = False
+    _held_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
     _round_copy: CheckedCopy | None = field(default=None, repr=False)
     _round_token: str | None = field(default=None, repr=False)
     #: One round at a time. MAF can run two tool calls at once, and a round
@@ -1283,24 +1291,51 @@ class ToolBuild:
     async def _record(
         self, phase: str, outcome: str, error_class: str | None, exit_code: int | None,
         api_reads: int, started: float, started_at: datetime,
+        credits: Decimal | None = None,
     ) -> None:
         """One row of ``user_tool_runs`` (decision 10). A failed write logs
-        its error class, and the build goes on."""
+        its error class, and the build goes on. *credits* is the figure that
+        the sandbox meter billed (SBX-7b), or None.
+
+        With :attr:`hold_rows` set, a ``run`` row waits for the credits of
+        the step, and :meth:`flush_rows` writes it after the record."""
+        wall_ms = int((time.monotonic() - started) * 1000)
+        row = {"phase": phase, "outcome": outcome, "error_class": error_class,
+               "exit_code": exit_code, "api_reads": api_reads, "wall_ms": wall_ms,
+               "started_at": started_at}
+        if self.hold_rows and phase == "run":
+            self._held_rows.append(row)
+            return
+        await self._write_row(row, credits)
+
+    async def flush_rows(self, credits: Decimal | None) -> None:
+        """Write each held ``run`` row with the credits of its step (SBX-7b).
+
+        A stored run has one lease, so its one ``run`` row holds the whole
+        bill. Never raises."""
+        rows, self._held_rows = self._held_rows, []
+        for row in rows:
+            await self._write_row(row, credits)
+
+    async def _write_row(self, row: dict[str, Any], credits: Decimal | None) -> None:
         from acb_common.db import tenant_session
         from gateway.studio import user_tool_runs
 
-        wall_ms = int((time.monotonic() - started) * 1000)
+        # The meter off bills nothing, and the call stays as before.
+        extra: dict[str, Any] = {} if credits is None else {"credits": credits}
         try:
             async with tenant_session(self.org) as db:
                 await user_tool_runs.record_run(
                     db, member=self.member, run_id=self.run_id, thread_id=self.thread,
-                    phase=phase, backend=self.backend, outcome=outcome,
-                    exit_code=exit_code, wall_ms=wall_ms, api_reads=api_reads,
-                    error_class=error_class, gap_id=self.gap_id, app_id=self.app_id,
-                    version=self.version, started_at=started_at,
+                    phase=row["phase"], backend=self.backend, outcome=row["outcome"],
+                    exit_code=row["exit_code"], wall_ms=row["wall_ms"],
+                    api_reads=row["api_reads"], error_class=row["error_class"],
+                    gap_id=self.gap_id, app_id=self.app_id, version=self.version,
+                    started_at=row["started_at"], **extra,
                 )
         except Exception as exc:
-            _log.warning("user_tool_build.row_failed", phase=phase, error=type(exc).__name__)
+            _log.warning("user_tool_build.row_failed", phase=row["phase"],
+                         error=type(exc).__name__)
 
 
 async def _reset_package(build: ToolBuild) -> None:
@@ -1363,46 +1398,76 @@ async def start_build(
     sb.check_grant_hosts((sb.DOOR_HOST,), settings)
     budget = int(getattr(settings, "user_tool_step_seconds_build", 600))
     broker = _broker()
-    handle = await broker.acquire_tool()
-    started, started_at = time.monotonic(), datetime.now(UTC)
-    build = ToolBuild(
-        handle=handle, org=binding.org, member=member, thread=binding.thread,
-        run_id=_run_id(binding.thread), approved=approved,
-        deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
-        image_only=bool(image_only), app_id=app_id,
-    )
     outcome: str = "failed"
     error_class: str | None = NO_PASS
+    build: ToolBuild | None = None
+    step: Any = None
+    started, started_at = time.monotonic(), datetime.now(UTC)
     try:
-        try:
-            await _reset_package(build)
-        except Exception as exc:
-            # The engine writes its build row in the finally below, so this
-            # fault is a failed build and not a refused start.
-            raise BuildStartFault(type(exc).__name__) from exc
-        yield build
-        if build.passed:
-            outcome, error_class = "succeeded", None
-        elif build.timed_out or build.remaining() <= 0:
-            outcome, error_class = "timeout", BUILD_BUDGET
-    except asyncio.CancelledError:
-        outcome, error_class = "cancelled", None
-        raise
-    except BuildBudgetExceeded:
-        outcome, error_class = "timeout", BUILD_BUDGET
-        raise
-    except SmokeRoundsExhausted:
-        outcome, error_class = "failed", ROUNDS_EXHAUSTED
-        raise
+        # SBX-7b (§12.9 decision 5): one build is one lease and one meter
+        # row. The admit comes before the acquire, and the record after the
+        # release. The meter off in dev changes nothing.
+        async with sandbox_meter.metered_step(
+                "build", _build_lease_s(budget), org=binding.org) as step:
+            handle = await step.lease(broker.acquire_tool())
+            started, started_at = time.monotonic(), datetime.now(UTC)
+            build = ToolBuild(
+                handle=handle, org=binding.org, member=member, thread=binding.thread,
+                run_id=_run_id(binding.thread), approved=approved,
+                deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
+                image_only=bool(image_only), app_id=app_id,
+            )
+            try:
+                try:
+                    await _reset_package(build)
+                except Exception as exc:
+                    # The engine writes its build row in the finally below, so
+                    # this fault is a failed build and not a refused start.
+                    raise BuildStartFault(type(exc).__name__) from exc
+                yield build
+                if build.passed:
+                    outcome, error_class = "succeeded", None
+                elif build.timed_out or build.remaining() <= 0:
+                    outcome, error_class = "timeout", BUILD_BUDGET
+            except asyncio.CancelledError:
+                outcome, error_class = "cancelled", None
+                raise
+            except BuildBudgetExceeded:
+                outcome, error_class = "timeout", BUILD_BUDGET
+                raise
+            except SmokeRoundsExhausted:
+                outcome, error_class = "failed", ROUNDS_EXHAUSTED
+                raise
+            finally:
+                try:
+                    await asyncio.shield(build._revoke(True))
+                    if not step.metered:
+                        await asyncio.shield(build._record(
+                            "build", outcome, error_class, None, build.api_reads, started,
+                            started_at))
+                finally:
+                    await broker.release_tool(handle)
+                    step.end_lease()
+                _log.info("user_tool_build.build", org=build.org, outcome=outcome,
+                          rounds=build.rounds, error_class=error_class)
     finally:
-        try:
-            await asyncio.shield(build._revoke(True))
+        if build is not None and step is not None and step.metered:
+            # The record answered the bill after the release, so the build
+            # row is written now, with its credits (decision 6).
             await asyncio.shield(build._record(
-                "build", outcome, error_class, None, build.api_reads, started, started_at))
-        finally:
-            await broker.release_tool(handle)
-        _log.info("user_tool_build.build", org=build.org, outcome=outcome,
-                  rounds=build.rounds, error_class=error_class)
+                "build", outcome, error_class, None, build.api_reads, started, started_at,
+                credits=step.billed))
+
+
+def _build_lease_s(step_s: int) -> int:
+    """The longest lease of one build, for the hold of the meter (SBX-7b).
+
+    The build step, the wait for the results of the held cards and the
+    first run, as :func:`_beat_ceiling` counts them, capped by the meter."""
+    from acb_skills import sandbox_held
+
+    total = max(int(step_s), 0) + int(sandbox_held.RESULTS_GRACE_S) + RUN_BUDGET_S
+    return max(1, min(total, sandbox_meter.SANDBOX_MAX_BUDGET_S))
 
 
 @contextlib.asynccontextmanager
@@ -1434,24 +1499,35 @@ async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
     sb.check_grant_hosts(INSTALL_HOSTS, settings)
     sb.check_grant_hosts((sb.DOOR_HOST,), settings)
     broker = _broker()
-    handle = await broker.acquire_tool()
-    run = ToolBuild(
-        handle=handle, org=binding.org, member=member, thread=binding.thread,
-        run_id=_run_id(binding.thread), approved=frozenset(),
-        deadline=time.monotonic() + RUN_BUDGET_S, backend=_backend_name(),
-        app_id=app_id, version=version,
-    )
+    run: ToolBuild | None = None
+    step: Any = None
     try:
-        try:
-            await _reset_package(run)
-        except Exception as exc:
-            raise BuildStartFault(type(exc).__name__) from exc
-        yield run
+        # SBX-7b (§12.9 decision 5): one stored run is one lease and one
+        # meter row. The meter off in dev changes nothing.
+        async with sandbox_meter.metered_step("run", RUN_BUDGET_S, org=binding.org) as step:
+            handle = await step.lease(broker.acquire_tool())
+            run = ToolBuild(
+                handle=handle, org=binding.org, member=member, thread=binding.thread,
+                run_id=_run_id(binding.thread), approved=frozenset(),
+                deadline=time.monotonic() + RUN_BUDGET_S, backend=_backend_name(),
+                app_id=app_id, version=version, hold_rows=bool(step.metered),
+            )
+            try:
+                try:
+                    await _reset_package(run)
+                except Exception as exc:
+                    raise BuildStartFault(type(exc).__name__) from exc
+                yield run
+            finally:
+                try:
+                    await asyncio.shield(run._revoke(True, phase="run"))
+                finally:
+                    await broker.release_tool(handle)
+                    step.end_lease()
     finally:
-        try:
-            await asyncio.shield(run._revoke(True, phase="run"))
-        finally:
-            await broker.release_tool(handle)
+        if run is not None and run.hold_rows:
+            # The run row waited for the bill of the record (decision 6).
+            await asyncio.shield(run.flush_rows(step.billed if step is not None else None))
 
 
 # ── The chat tool (SBX-4b2, §12.4 decisions 12 to 15) ───────────────────────
@@ -2073,6 +2149,14 @@ async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
     org, member, thread, run = turn
     try:
         return await stack.enter_async_context(start())
+    except sandbox_meter.MeterRefused as exc:
+        # SBX-7b decision 7: the fixed text of the meter. Nothing started.
+        await stack.aclose()
+        _log_build(org, run, gap, f"not_started_meter_{exc.reason}",
+                   int((time.monotonic() - started) * 1000), 0)
+        if inline:
+            _INLINE_RUNS.pop((org, run), None)
+        return exc.text
     except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
         await stack.aclose()
         # The build did not start, so no build row holds the gap, and
@@ -2370,6 +2454,10 @@ async def _studio_build(target: _StudioTarget, start: Any, started: float) -> st
         stack = contextlib.AsyncExitStack()
         try:
             build = await stack.enter_async_context(start())
+        except sandbox_meter.MeterRefused as exc:
+            await stack.aclose()
+            _studio_log(target, "not_started", started, 0)
+            return exc.text
         except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
             await stack.aclose()
             _studio_log(target, "not_started", started, 0)
@@ -2715,6 +2803,10 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
             backend = tool_run.backend
             result = await tool_run.stored_run(copy, text)
             report = tool_run.watch_report
+    except sandbox_meter.MeterRefused as exc:
+        _log_run(org, run, pid, version, backend, "not_started",
+                 int((time.monotonic() - started) * 1000))
+        return exc.text
     except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
         _log_run(org, run, pid, version, backend, "not_started",
                  int((time.monotonic() - started) * 1000))

@@ -26,6 +26,9 @@ Rules that bind:
    member. A Redis fault refuses. A refused start gives the slot back.
 6. **Logs** hold counts, an exit code and a reason. They hold no code, no
    input text and no output text.
+7. **Meter (SBX-7b).** Each call is one ``metered_step``: the Console admits
+   it before ``run_compute`` and records it after. A meter refusal gives the
+   cap slot back and answers the fixed text of the meter.
 
 Fence: ``tests/unit/test_compute_run.py`` (SBX-F25).
 """
@@ -56,6 +59,10 @@ MAX_INPUT_BYTES = 2 * 1024 * 1024
 MIN_TIMEOUT_S = 1
 MAX_TIMEOUT_S = 60
 DEFAULT_TIMEOUT_S = 30
+#: The seconds of one lease beyond the code's own timeout: the start, the
+#: copy of the inputs and outputs, and the removal (SBX-7b). The meter holds
+#: the price of the timeout plus this, plus its own slack of 60 s.
+COMPUTE_LEASE_SLACK_S = 30
 #: Each of stdout and stderr, in characters of text, before the cut.
 MAX_STREAM_CHARS = 8 * 1024
 
@@ -201,6 +208,51 @@ async def _save_files(files: dict[str, bytes]) -> list[dict[str, Any]]:
     return saved
 
 
+async def _metered_compute(org: str, files: dict[str, bytes], timeout: int) -> Any:
+    """One ``run_compute`` call inside ``metered_step`` (SBX-7b, §12.9
+    decision 5). The call acquires, runs and removes its container, so the
+    whole call is the lease. A refusal of the broker means that the code did
+    not start, so the step bills 0 seconds. The meter off in dev changes
+    nothing. Raises what the meter and the broker raise."""
+    from orchestrator import sandbox_broker
+
+    from acb_skills import sandbox_meter
+
+    async with sandbox_meter.metered_step(
+            "compute", timeout + COMPUTE_LEASE_SLACK_S, org=org) as step:
+        try:
+            return await step.run(sandbox_broker.run_compute(files, timeout_s=timeout))
+        except (sandbox_broker.SandboxRefused, sandbox_broker.SandboxBusy,
+                sandbox_broker.SandboxUnavailable):
+            step.void()
+            raise
+
+
+async def _run_or_refusal(org: str, member: str, files: dict[str, bytes],
+                          timeout: int) -> Any:
+    """The result of the run, or the fixed text of why it did not run.
+
+    A refusal of the meter or the broker gives the cap slot back, because
+    the code did not start."""
+    from orchestrator import sandbox_broker
+
+    from acb_skills import sandbox_meter
+
+    try:
+        return await _metered_compute(org, files, timeout)
+    except sandbox_meter.MeterRefused as exc:
+        await _give_back(org, member)
+        return _refused(f"meter_{exc.reason}", exc.text)
+    except (sandbox_broker.SandboxRefused, sandbox_broker.SandboxBusy,
+            sandbox_broker.SandboxUnavailable) as exc:
+        await _give_back(org, member)
+        _log.info("compute_run.refused", reason=type(exc).__name__)
+        return "compute_run: the sandbox could not start the run. Nothing ran. Try again later."
+    except Exception as exc:
+        _log.warning("compute_run.failed", error=type(exc).__name__)
+        return "compute_run: the run failed. Try again later."
+
+
 async def compute_run(
     code: str, inputs: list[str] | None = None, timeout_s: int = 30,
 ) -> dict[str, Any] | str:
@@ -270,22 +322,13 @@ async def compute_run(
     if refusal:
         return _refused("cap" if refusal == CAP_REACHED else "cap_unknown", refusal)
 
-    from orchestrator import sandbox_broker
-
     _log.info(
         "compute_run.started", org=org,
         thread_hash=hashlib.blake2b(owner[2].encode("utf-8"), digest_size=6).hexdigest(),
         n_inputs=len(refs), in_bytes=in_bytes)
-    try:
-        result = await sandbox_broker.run_compute(files, timeout_s=timeout)
-    except (sandbox_broker.SandboxRefused, sandbox_broker.SandboxBusy,
-            sandbox_broker.SandboxUnavailable) as exc:
-        await _give_back(org, member)  # the code did not start
-        _log.info("compute_run.refused", reason=type(exc).__name__)
-        return "compute_run: the sandbox could not start the run. Nothing ran. Try again later."
-    except Exception as exc:
-        _log.warning("compute_run.failed", error=type(exc).__name__)
-        return "compute_run: the run failed. Try again later."
+    result = await _run_or_refusal(org, member, files, timeout)
+    if isinstance(result, str):
+        return result
 
     out, out_cut = _cut(str(result.stdout or ""))
     err, err_cut = _cut(str(result.stderr or ""))
