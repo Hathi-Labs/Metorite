@@ -250,6 +250,12 @@ class Settings(FlagRegistry):
     #: path and says the origin is unconfigured rather than inventing one.
     public_api_base_url: str = ""
 
+    #: STU-O1 (task 1506): the proxies that may set ``X-Real-IP`` for the
+    #: public door, as a comma list of addresses or networks. A loopback peer
+    #: may always set it. Empty by default: any other peer counts by its own
+    #: address. The one reader is ``gateway.public_door.client_address``.
+    public_door_trusted_proxies: str = ""
+
     # ⚠️ The three CLICKUP_* settings were REMOVED 2026-08-24 by D52 (board
     # WS-39 S1): ClickUp is retired outright and Metorite is the
     # project-management system of record. Do not re-add them — a settings

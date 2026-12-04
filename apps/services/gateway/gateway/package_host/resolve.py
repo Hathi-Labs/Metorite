@@ -89,6 +89,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -580,6 +581,12 @@ INSTALLS_SQL = (
     " AND " + INSTALL_REACH_SQL
 )
 
+#: WS-STU B6b. The one install of the id ``:install`` that the viewer sees.
+#: It is :data:`INSTALLS_SQL` with one more filter, and never a copy of the
+#: rule, so one rule decides who sees an install. :data:`INSTALL_REACH_SQL`
+#: is in parentheses, so the added ``AND`` binds the whole rule.
+INSTALL_SEEN_SQL = INSTALLS_SQL + " AND package_install.id = CAST(:install AS uuid)"
+
 #: The bound org of the session, as the text of its uuid, or NULL (WS-STU I1a).
 BOUND_ORG_SQL = f"SELECT CAST({_BOUND_ORG} AS text)"
 
@@ -598,16 +605,20 @@ def system_contributions() -> dict[str, tuple[SystemContribution, ...]]:
     return load_contributes()
 
 
+def _install_row(r: Any) -> InstallRow:
+    """One row of :data:`INSTALLS_SQL` as an :class:`InstallRow`."""
+    return InstallRow(id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]),
+                      scope_subject=str(r[3]), created_at=r[4], manifest=r[5],
+                      version=None if r[6] is None else int(r[6]),
+                      review_status=None if r[7] is None else str(r[7]),
+                      owner_email=None if r[8] is None else str(r[8]))
+
+
 async def read_installs(db: Any, viewer: str, groups: Sequence[str]) -> list[InstallRow]:
     """The installs that *viewer* sees, in the bound org (step 2)."""
     rows = (await db.execute(text(INSTALLS_SQL), {
         "viewer": viewer, "groups": list(groups)})).all()
-    return [InstallRow(id=str(r[0]), app_id=str(r[1]), scope_kind=str(r[2]),
-                       scope_subject=str(r[3]), created_at=r[4], manifest=r[5],
-                       version=None if r[6] is None else int(r[6]),
-                       review_status=None if r[7] is None else str(r[7]),
-                       owner_email=None if r[8] is None else str(r[8]))
-            for r in rows]
+    return [_install_row(r) for r in rows]
 
 
 #: WS-STU D13c. The live version of one Studio package of the bound org: its
@@ -706,17 +717,25 @@ async def install_seen_by(db: Any, *, viewer: str, install_id: str) -> InstallRo
     *db* is a session that the caller opened with ``tenant_session(org)``.
     *viewer* is the member that ``package_install.run_as`` names, never
     request input. A viewer that is not an address reads nothing.
+
+    B6b: ONE statement reads the install of the id
+    (:data:`INSTALL_SEEN_SQL`), so a member who sees many installs reads
+    one row. An id that is not a UUID gives None before the first statement,
+    so it never reaches the CAST.
     """
     from gateway.routes.crm.access import my_groups
 
     member = (viewer or "").strip().lower()
     if "@" not in member:
         return None
+    try:
+        install = str(uuid.UUID(str(install_id)))
+    except (ValueError, TypeError, AttributeError):
+        return None
     groups = sorted(await my_groups(db, member))
-    for row in await read_installs(db, member, groups):
-        if row.id == install_id:
-            return row
-    return None
+    row = (await db.execute(text(INSTALL_SEEN_SQL), {
+        "viewer": member, "groups": groups, "install": install})).first()
+    return None if row is None else _install_row(row)
 
 
 async def met_connections(db: Any, *, viewer: str) -> Met:

@@ -11,6 +11,8 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 **Task 3955 (2026-11-27, in review, no migration, no flag).** It built the open questions of CRM-M2h. The chat reads the questions, the member's own picks and the check of a sum. A CRM admin answers, dismisses or accepts a batch of best guesses on one card each. The card of a batch shows what the route applies, from its own dry run. A chat that read outside mail drops the batch. P-3e builds the last three question rows (2026-11-29, in review, no migration, no flag). The chat undoes a dismissal, clears the member's own pick and changes an answer in use, on one card each. Each path is an entry of `_LISTED_WRITES` (owner answer 47891971 on task 3994). A chat that read outside mail drops all three.
 
+**Task 1506 (STU-O1, CRM-FORMS slice S1) is built (2026-12-02, in review, migration 607, dark behind `PUBLIC_DOOR_ORGS`).** It builds the one public door of CRM-M10, with the token table `public_doors` and the SECURITY DEFINER lookup `public_door_for_token`. The shared limiter is `acb_common.door_limiter`. The Origin check, the 16 KiB cap, the flat 404 and the rule of no cookie are in `gateway/public_door.py`. `GET /f/{token}` and `POST /f/{token}/submit` answer the flat 404 until a surface registers a handler. No CRM form uses the door yet: S2 and S3 add the form.
+
 Verified against code on 2026-11-02 at `main` `930839f2e`. The research notes are the comment "Research notes, 2026-11-02" on Metorite epic #477. They were made at `fc1b5edb6`.
 
 **CRM-SIG, customer signals (§14), is specified, and nothing is built (2026-11-09, epic task 2430).**
@@ -635,9 +637,13 @@ A form with no campaign has no end date to close it. It carries its own `closes_
 
 - The one public door is O1. CRM-M10 is a CRM form on that door (`ai_studio_rows/O1.md`, `building_blocks.md:72`). The door code sits in a shared module. It never sits under `routes/crm/`.
 - An opaque token, a SECURITY DEFINER lookup, then `tenant_session(org)` (R5(e), R11). A slug alone is refused. The browser never names the org.
-- A `PUBLIC_ROUTES` entry that authenticates itself (`apps/services/gateway/gateway/main.py:1127`).
+- A `PUBLIC_ROUTES` entry that authenticates itself (`apps/services/gateway/gateway/main.py:1150`).
 - Its own host with no cookies. The workbench sends no app-wide CSP. The hosted page sets its own CSP, and its `frame-ancestors` comes from the form's allowed origins (any origin when the list is empty).
 - The token in a snippet is public. It is not a secret. The limits are the real guard. A shared limiter in `acb_common` counts over `tenant_redis` (never a raw client). It looks up the token first, binds the org, then counts by form and hashed address. A flood of forged tokens costs one indexed lookup for each post. The spec accepts that cost.
+- A form goes live only when `PUBLIC_DOOR_ORGS` and `CRM_FORMS_ORGS` both hold the org. `PUBLIC_DOOR_ORGS` is the door flag, and only the owner flips it.
+- The door answers 503 `{"error":"unavailable"}` when Redis does not answer. It never counts in process memory.
+- The submit limit is 10 posts a minute and 200 posts a day, for each address on each door. The limiter counts an IPv6 address by its /64.
+- The lookup returns `door_id` with the org, the kind, the surface id, the allowed origins and the status.
 
 **The form.**
 
@@ -725,6 +731,46 @@ Answers of the submit route:
 - A disconnected mailbox leaves the mail in the queue (S13).
 - `GET /f/{token}` for a deleted or unknown token answers 404 with one plain page, "This form is not available" (S3). Each of these two cases gets the same bytes. A closed or paused form shows its own page text (Forms UX, Decisions 1 and 4).
 
+#### S2 build notes (task 4936, 2026-12-04, after the Opus audit)
+
+These rules close the open points of slice S2. They win over the route table where they differ.
+
+**Routes of S2.** S2 builds the member routes of the table, except three. `/preview` moves to S3, because it needs the renderer. `/embed` and `/qr.svg` move to S6, because they need the forms host and a QR library.
+
+**Token and door.**
+
+- `crm_forms.token` stores the token in clear text. The token is public. The door keeps only the hash.
+- Pause and close change `crm_forms.status` only. The door row stays `live`, so S3 can show the paused or closed page.
+- A delete closes the door row. A rotate writes a new hash on the door row, so the old token gives a flat 404 at once.
+- S2 adds `rotate_door`, `close_door` and `set_door_origins` to `gateway/public_door.py`. A change of `allowed_origins` writes the form row and the door row in one transaction.
+
+**States.**
+
+| Action | From | Answer from another state |
+|---|---|---|
+| publish | `draft`, `paused` | `closed`: 409 `form_closed`. `live`: 200 with no change |
+| pause | `live` | `closed`: 409 `form_closed`. `draft`: 409 `form_not_live`. `paused`: 200 with no change |
+| close | `live`, `paused` | `closed`: 409 `form_closed`. `draft`: 409 `form_not_live` |
+| rotate-token | `live`, `paused` | `closed`: 409 `form_closed`. `draft`: 409 `form_not_live` |
+
+Publish, pause, close and rotate need the permission `admin:access:manage`. Others get 403 `not_crm_admin`.
+
+**Target changes.** A change of `target`, pipeline or stage gives 409 `form_live` when the form is not a draft, or when it has a submission.
+
+**Delete.** A delete is soft. It sets `deleted_at`, and the form leaves each list and read. The submissions stay. The foreign key from a submission to its form is `RESTRICT`.
+
+**Save codes.** The 422 list also holds `duplicate_mapping` (two fields write one CRM field). Publish gives 422 `required_unmapped` when a required CRM field has no required form field.
+
+**Targets.** S2 registers `fields` and `dedupe_keys` for `lead` and `deal`, and no `create`. S3 adds the lead `create`, and S7 adds the deal `create`. S2 saves a deal draft and checks its pipeline and stage. Until S7, publish of a deal form gives 422 `target_not_ready`.
+
+**Outcomes.** `crm_form_submissions.outcome` is `created`, `linked`, `duplicate`, `failed` or `needs_fix`.
+
+**Route ledger.** The new routes have no chat tool until S10. `tests/unit/test_crm_ui_actions.py` accepts `CRM-M10 S10` as a planned owner, and its ceiling rises by the number of new write routes. S10 brings the ceiling down again. This is a recorded exception to "the ceiling only goes down".
+
+**Demo of S2.** On the local stack, an admin makes a form through the API, publishes it, and reads it back with its token.
+
+**Verification.** Run `tests/unit/test_crm_forms.py`, `test_crm_forms_r8.py`, `test_public_door.py`, `test_public_door_r8.py`, `test_crm_ui_actions.py`, `test_tenant_coverage.py`, `test_db_engine_seam.py`, `test_flag_reload.py` and `test_studio_fields.py`. The R8 suite uses a second org and a forged token, and it must not skip. Then run `scripts/affected_tests.py --run`.
+
 **Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
 **Slice ladder (D211).** Each slice ships dark behind `CRM_FORMS_ORGS` (read in `routes/crm/flags.py`). Each slice has one task under task 4933. The slice tasks are in the table.
@@ -732,7 +778,7 @@ Answers of the submit route:
 | Slice | Task | Rung | Tier | Scope |
 |---|---|---|---|---|
 | S1. The public door (O1) | 1506 | 1 | HIGH | Token table, definer lookup, shared limiter, Origin check, 16 KiB cap, flat 404, no cookie |
-| S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the routes above |
+| S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the member routes (see S2 build notes) |
 | S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits |
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6) |
