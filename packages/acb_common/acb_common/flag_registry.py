@@ -1924,6 +1924,16 @@ class FlagRegistry(BaseSettings):
     # ai_studio.md section 3.2.
     studio_orgs: str = ""
 
+    # STU-E3-2a: STUDIO_PRESS_ORGS lists the org ids where the Studio action
+    # door checks a form submit against its view and emits
+    # `studio.form.submitted` after the commit. The view id comes signed in a
+    # v2 direct proof. `*` opens every org. Empty opens none, and the door
+    # ignores the view id. Reader: `gateway.routes.studio.flags.press_allowed`,
+    # which also needs STUDIO_ORGS. A run also needs WORKFLOW_UNATTENDED_ORGS.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). A flip in
+    # production is the gate `enforcement-flip`. Spec: ai_studio_rows/E3.md.
+    studio_press_orgs: str = ""
+
     # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
     # stays in India. `*` opens every org. Empty opens none (no change for
     # any org). It only adds refusals: a listed org's health app may use a

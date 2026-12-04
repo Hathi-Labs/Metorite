@@ -68,8 +68,13 @@ export interface ViewNode {
 export interface ViewForm {
   kind: "form";
   fields: FieldSpec[];
-  /** The typed action of the submit: `object:<name>.create`, or the id of a declared logic action. */
+  /**
+   * The action of the submit. It is the declared `submit` id when the view names one, a create
+   * action or a logic action. Else it is the typed verb `object:<name>.create`.
+   */
   action: string;
+  /** STU-E3-2a. The id of the form view. The submit sends it, and the gateway checks it. */
+  view: string;
   title: string;
   /**
    * STU task 4848. Set for a form whose `submit` is a logic action: its own inputs, its lines
@@ -275,7 +280,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     const logic = logicFormSpec(view);
     // A2 refuses a logic form with no inputs and no lines. The renderer draws nothing for one.
     if (logic.fields.length === 0 && !logic.lines) return null;
-    return { kind: "form", fields: logic.fields, action: view.submit, title: label, logic };
+    return { kind: "form", fields: logic.fields, action: view.submit, view: view.id, title: label, logic };
   }
 
   if (view.block === "chart" || view.block === "stat") {
@@ -389,11 +394,17 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     }
     case "form": {
       if (!ctx.owner) return problem(READ_ONLY_SENTENCE);
-      const submit = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
+      const uses = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
       // A declared submit that is not a create needs a chosen record. It is not built yet, so the
       // member sees the "not built yet" card and no door text.
-      if (!submit || !WRITE_CREATE.test(submit)) return null;
-      return { kind: "form", fields: formFields(shown, computed), action: submit, title: view.title ?? `New ${object.label ?? object.name}` };
+      if (!uses || !WRITE_CREATE.test(uses)) return null;
+      // STU-E3-2a fix: a declared submit sends its own action id. The verb map picks the first
+      // plain action of a verb and skips an action with a `set`, so it can name another action.
+      // The gateway checks that the action of a form view is its `submit`.
+      return {
+        kind: "form", fields: formFields(shown, computed), action: view.submit ?? uses, view: view.id,
+        title: view.title ?? `New ${object.label ?? object.name}`,
+      };
     }
     default:
       return null;

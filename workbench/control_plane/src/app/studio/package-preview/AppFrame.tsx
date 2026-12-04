@@ -532,15 +532,15 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         if (model.logic) {
           return (
             <div className={PANEL}>
-              <StudioLogicForm spec={model.logic} door={door} action={model.action} title={model.title}
-                targets={targets} declared={detail.objectNames} />
+              <StudioLogicForm spec={model.logic} door={door} action={model.action} view={model.view}
+                title={model.title} targets={targets} declared={detail.objectNames} />
             </div>
           );
         }
         return (
           <div className={PANEL}>
-            <StudioForm fields={model.fields} door={door} action={model.action} title={model.title} targets={targets}
-              declared={detail.objectNames} submitLabel="Add record" savedMessage="Record added" />
+            <StudioForm fields={model.fields} door={door} action={model.action} view={model.view} title={model.title}
+              targets={targets} declared={detail.objectNames} submitLabel="Add record" savedMessage="Record added" />
           </div>
         );
       case "tree":

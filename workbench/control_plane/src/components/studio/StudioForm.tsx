@@ -554,6 +554,11 @@ export interface StudioFormProps {
   initial?: Record<string, unknown>;
   /** Sent with the record, as `{ id }` for an update. */
   extraArgs?: Record<string, unknown>;
+  /**
+   * STU-E3-2a. The id of the form view that draws this form. The submit sends it, so the gateway can
+   * check the call against the view. A dialog has no view, so it passes none.
+   */
+  view?: string;
   title?: string;
   submitLabel?: string;
   /** The names of the linked records of the stored record (REL-R2). */
@@ -576,7 +581,8 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, title, submitLabel, names, targets, declared, savedMessage = "Saved", onSaved,
+  fields, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
@@ -615,7 +621,7 @@ export function StudioForm({
     setErrors({});
     setStatus(null);
     setSubmitting(true);
-    const out = await sendRecord(door, action, check.value, busy, extraArgs);
+    const out = await sendRecord(door, action, check.value, busy, extraArgs, view ? { view } : undefined);
     setSubmitting(false);
     if (out.kind === "busy") return;
     const next = afterSend(fields, drafts, out, { savedMessage, reset: initial === undefined });
@@ -723,6 +729,8 @@ export interface StudioLogicFormProps {
   door: StudioDataDoor;
   /** The id of the declared logic action that the form submits to. */
   action: string;
+  /** STU-E3-2a. The id of the form view that draws this form. The submit sends it. */
+  view?: string;
   title?: string;
   submitLabel?: string;
   /** REL-R3. The objects of the app that a relation input picks from. */
@@ -738,7 +746,7 @@ export interface StudioLogicFormProps {
  * 503. A success or an edit makes a new key. A refusal shows the `message` of the door.
  */
 export function StudioLogicForm({
-  spec, door, action, title, submitLabel, targets, declared, savedMessage = "Sent", onSaved,
+  spec, door, action, view, title, submitLabel, targets, declared, savedMessage = "Sent", onSaved,
 }: StudioLogicFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
@@ -784,7 +792,7 @@ export function StudioLogicForm({
     setStatus(null);
     setSubmitting(true);
     const sentKey = state.key;
-    const out = await sendArgs(door, action, check.body, busy);
+    const out = await sendArgs(door, action, check.body, busy, view ? { view } : undefined);
     setSubmitting(false);
     if (out.kind === "busy") return;
     const current = latest.current;
