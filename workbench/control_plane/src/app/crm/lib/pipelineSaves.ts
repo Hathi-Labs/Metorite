@@ -157,15 +157,19 @@ export function rowMark<T extends object>(action: T, renamed: boolean, save: () 
   return renamed ? { ...action, retry: save } : action;
 }
 
+/** `bare`: a mark inside a block that has its own padding (CRM-U17b-2c). */
+export type MarkAt = "row" | "list" | "bare";
+
 /**
  * The line of a mark, under its row or at the foot of its list. A mark lies
  * over nothing, and it moves no control above it. Idle, the line has no height,
  * no padding and no border, so the screen is as it was with no mark.
  * `h-0 overflow-hidden` keeps the mark mounted, unlike `hidden`.
  */
-export function markLineClass(phase: string, at: "row" | "list"): string {
+export function markLineClass(phase: string, at: MarkAt): string {
   if (phase === "idle") return "h-0 overflow-hidden";
-  const line = at === "row" ? "flex px-4 pb-2" : "flex border-t border-border px-4 py-2";
+  const line =
+    at === "row" ? "flex px-4 pb-2" : at === "list" ? "flex border-t border-border px-4 py-2" : "flex pt-1";
   // The shell's ask bar floats over the foot of the page. The margin makes the
   // scroll of a failure (`revealFailedMark`) stop above it.
   return phase === "failed" ? `${line} scroll-mb-20` : line;

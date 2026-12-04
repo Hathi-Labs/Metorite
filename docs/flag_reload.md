@@ -20,6 +20,13 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ANSWER_ADDRESSEE_ORGS` lets only the addressee answer an agent question
+that names a person in `for` (`agent_coordination.md` §5.13.8, SW-121). `*`
+lists every org, and the default is empty. It acts only where
+`AGENT_QUESTIONS_ORGS` also names the org. Its one reader is
+`gateway.routes.projects.filters.answer_addressee_only`. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_BOX_HEALTH_ORGS` turns on the box heartbeat of SW-77a for each org:
 the MCP tool `report_box_health` and its route `POST /agent-box-health`. `*`
 lists every org, and the default is empty. Empty means the edge does not list

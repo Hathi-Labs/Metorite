@@ -39,7 +39,7 @@
  *
  * Pure of React, so a test drives it in the node environment.
  */
-import { type ActionResult, type Row, type RunOptions, type StudioDataDoor, type StudioSource, withMeta } from "./dataDoor";
+import { type ActionResult, type Row, type RunOptions, type StudioDataDoor, type StudioSource, withMeta, withRecordMeta } from "./dataDoor";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
 
@@ -142,16 +142,29 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 
 /**
- * The rows of a list answer. A record is `{id, data:{...}}` on the wire. A
- * row is `{id, ...data}`, and `id` is the record id even when `data` holds a key `id`.
- * An answer with no `records` list gives `null`, so the caller can fail.
+ * STU-D14b-1. Put the `updated_by` and `updated_at` of a wire record on its row as the record
+ * meta (`withRecordMeta`), never as data keys. Each row of the door gets the meta, with null for a
+ * value that the record lacks. So a data key of the same name never stands in for it.
+ */
+function keepMeta(row: Row, rec: Record<string, unknown>): Row {
+  return withRecordMeta(row, {
+    updated_by: typeof rec.updated_by === "string" ? rec.updated_by : null,
+    updated_at: typeof rec.updated_at === "string" ? rec.updated_at : null,
+  });
+}
+
+/**
+ * The rows of a list answer. A record is `{id, data:{...}, updated_by, updated_at}` on the wire.
+ * A row is `{id, ...data}`, and `id` is the record id even when `data` holds a key `id`.
+ * The row keeps `updated_by` and `updated_at` as its record meta (`recordMeta`), outside the
+ * data keys. An answer with no `records` list gives `null`, so the caller can fail.
  */
 export function flattenRecords(answer: unknown): Row[] | null {
   if (!isObject(answer) || !Array.isArray(answer.records)) return null;
   const rows: Row[] = [];
   for (const rec of answer.records) {
     if (!isObject(rec) || typeof rec.id !== "string") continue;
-    rows.push({ ...(isObject(rec.data) ? rec.data : {}), id: rec.id });
+    rows.push(keepMeta({ ...(isObject(rec.data) ? rec.data : {}), id: rec.id }, rec));
   }
   return rows;
 }
@@ -212,7 +225,8 @@ export const TREE_LEVEL = "__level";
 
 /**
  * The rows of a tree answer, `{nodes:[{record:{id,data}, level, parent_id}], truncated}`.
- * A row is `{...data, id, __parent, __level}`. `__parent` is the `parent_id` of the node, the
+ * A row is `{...data, id, __parent, __level}`, with the record meta as in `flattenRecords`.
+ * `__parent` is the `parent_id` of the node, the
  * parent that the viewer reads (the door cuts a hidden subtree), or null for a root.
  * An answer with no `nodes` list gives `null`, so the caller can fail. A node with no
  * string id is left out.
@@ -224,7 +238,10 @@ export function flattenTree(answer: unknown): Row[] | null {
     if (!isObject(node) || !isObject(node.record) || typeof node.record.id !== "string") continue;
     const data = isObject(node.record.data) ? node.record.data : {};
     const parent = typeof node.parent_id === "string" && node.parent_id !== "" ? node.parent_id : null;
-    rows.push({ ...data, id: node.record.id, [TREE_PARENT]: parent, [TREE_LEVEL]: typeof node.level === "number" ? node.level : 1 });
+    rows.push(keepMeta(
+      { ...data, id: node.record.id, [TREE_PARENT]: parent, [TREE_LEVEL]: typeof node.level === "number" ? node.level : 1 },
+      node.record,
+    ));
   }
   return rows;
 }

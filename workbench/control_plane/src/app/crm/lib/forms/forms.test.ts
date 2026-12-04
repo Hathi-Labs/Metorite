@@ -5,11 +5,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { formsGate, formsOn, showFormsRow } from "./formsFlag";
-import { getFormsHost } from "./formsHost";
 import { rowActions, rowOpensOnClick, statusAccentOf, STATUS_WORDS, submissionsText, targetText, updatedText } from "./listModel";
 import { mayLeaveForms, setFormsDirty } from "./leaveGuard";
 import { canSave, saveNote } from "./editorState";
-import { PIPELINES } from "./formsMock";
+import { TARGETS } from "./__fixtures__/formsStub";
 import { CRM_FORMS_VIEW, CRM_RAIL, viewLabel } from "../views";
 import {
   closeForm,
@@ -101,22 +100,23 @@ describe("the URL of the forms tab", () => {
 
 describe("the list model", () => {
   it("words each status and draws it from the one vocabulary", () => {
-    expect(STATUS_WORDS).toEqual({ draft: "Draft", live: "Live", closed: "Closed" });
-    expect(statusAccentOf("live").dot).not.toBe(statusAccentOf("draft").dot);
-    expect(statusAccentOf("closed").dot).not.toBe(statusAccentOf("live").dot);
+    expect(STATUS_WORDS).toEqual({ draft: "Draft", live: "Live", paused: "Paused", closed: "Closed" });
+    const dots = (["draft", "live", "paused", "closed"] as const).map((x) => statusAccentOf(x).dot);
+    expect(new Set(dots).size).toBe(4);
   });
   it("says where submissions go", () => {
-    const lists = { pipelines: PIPELINES };
-    expect(targetText({ target: { kind: "lead" } }, lists)).toBe("Leads");
-    expect(targetText({ target: { kind: "deal", pipeline_id: "pl-sales", stage_id: "st-new" } }, lists)).toBe(
-      "Deals · Sales pipeline · New enquiry",
-    );
-    expect(targetText({ target: { kind: "deal", pipeline_id: "x", stage_id: "y" } }, lists)).toBe("Deals");
+    expect(targetText({ target: "lead" })).toBe("Leads");
+    expect(targetText({ target: "deal" })).toBe("Deals");
+    expect(targetText({ target: "ticket" }, [{ target_id: "ticket", label: "Ticket", fields: [] }])).toBe("Ticket");
+    expect(TARGETS.map((t) => t.target_id)).toEqual(["lead", "deal"]);
   });
-  it("offers Pause and Close on a live form, and Go live on a draft", () => {
-    expect(rowActions("live").map((a) => a.id)).toEqual(["edit", "embed", "pause", "close", "delete"]);
-    expect(rowActions("draft").map((a) => a.id)).toEqual(["edit", "embed", "reopen", "delete"]);
-    expect(rowActions("closed").map((a) => a.id)).toContain("reopen");
+  it("offers only the moves that a status allows", () => {
+    const ids = (x: Parameters<typeof rowActions>[0]) => rowActions(x).map((a) => a.id);
+    expect(ids("draft")).toEqual(["edit", "publish", "delete"]);
+    expect(ids("live")).toEqual(["edit", "embed", "pause", "close"]);
+    expect(ids("paused")).toEqual(["edit", "embed", "publish", "close"]);
+    // A closed form cannot open again, and no form goes back to draft.
+    expect(ids("closed")).toEqual(["edit", "delete"]);
   });
   it("formats the count and the date", () => {
     expect(submissionsText(1234)).toBe("1,234");
@@ -136,12 +136,14 @@ describe("the leave guard", () => {
   });
 });
 
-describe("the forms host", () => {
-  it("is one value with the three parts of the contract", () => {
-    const h = getFormsHost();
-    expect(h.origin).toMatch(/^https?:\/\//);
-    expect(h.script_path.startsWith("/")).toBe(true);
-    expect(h.page_path.startsWith("/")).toBe(true);
+describe("the contract stub", () => {
+  it("is imported by no file of the app", () => {
+    const files = [
+      ...readdirSync(HERE).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f)),
+      ...readdirSync(COMPONENTS).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f)).map((f) => join("..", "..", "components", "forms", f)),
+    ];
+    const bad = files.filter((f) => /from "[^"]*__fixtures__/.test(readFileSync(join(HERE, f), "utf8")));
+    expect(bad).toEqual([]);
   });
 });
 
