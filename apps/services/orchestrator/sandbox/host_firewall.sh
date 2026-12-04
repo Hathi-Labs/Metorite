@@ -21,7 +21,8 @@
 #   host_firewall.sh --remove   remove the rules (needs root)
 #
 # To apply it on a box is owner gate WS43-G1. Until the rule is on the box,
-# sandbox_egress_enabled stays off there. Nothing in the repo runs --apply.
+# sandbox_egress_enabled stays off there. Only scripts/sandbox_box runs
+# --apply, on the sandbox box, behind its WS43-G1 gate guard (task 5057).
 # Fence: tests/unit/test_sandbox_network_grant.py (WS43-F9).
 set -euo pipefail
 

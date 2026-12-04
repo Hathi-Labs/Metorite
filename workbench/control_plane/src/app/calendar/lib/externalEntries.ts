@@ -408,6 +408,8 @@ export function whenWords(v: ExternalView, zone: string): string {
   return sameDate ? `${start} to ${clockText(v.endMs, zone)}` : `${start} to ${fmt(v.endMs)}, ${clockText(v.endMs, zone)}`;
 }
 
+const hostOf = (url: string | null): string | null => (url ? new URL(url).host : null);
+
 /** The words of the sheet. */
 export interface SheetFacts {
   title: string;
@@ -415,6 +417,8 @@ export interface SheetFacts {
   zone: string | null;
   location: string | null;
   joinUrl: string | null;
+  /** The host of a call link that came by mail. The member sees it before Join. */
+  joinHost: string | null;
   note: string | null;
   source: string;
   openLabel: string;
@@ -431,6 +435,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     zone: v.allDay ? null : zone,
     location: v.location,
     joinUrl: v.cancelled ? null : safeHttps(v.conferenceUrl),
+    joinHost: v.source === "email" && !v.cancelled ? hostOf(safeHttps(v.conferenceUrl)) : null,
     note: v.cancelled
       ? "The organizer cancelled this."
       : v.declined

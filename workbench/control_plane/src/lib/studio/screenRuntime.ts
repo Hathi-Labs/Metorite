@@ -24,6 +24,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import * as ReactDOMClient from "react-dom/client";
 
 import * as blocks from "@cc/ui/blocks";
+import { ToastProvider } from "@/components/ui/Toast";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 
 interface ScreenSdk {
@@ -82,14 +83,17 @@ class ScreenBoundary extends Component<{ children: ReactNode }, BoundaryState> {
   }
 }
 
-/** Draw the default export of a screen in `#root`. */
+/** Draw the default export of a screen in `#root`, under the toast provider that `useToast` reads. */
 function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
   const el = document.getElementById("root");
   if (!el) throw new Error("The frame has no root.");
   if (typeof Screen !== "function" && (typeof Screen !== "object" || Screen === null)) {
     throw new Error("The file index.tsx has no default export of a component.");
   }
-  ReactDOMClient.createRoot(el).render(createElement(ScreenBoundary, null, createElement(Screen, { door: frameDoor() })));
+  const screen = createElement(Screen, { door: frameDoor() });
+  ReactDOMClient.createRoot(el).render(
+    createElement(ScreenBoundary, null, createElement(ToastProvider, null, screen)),
+  );
 }
 
 const runtime = Object.freeze({

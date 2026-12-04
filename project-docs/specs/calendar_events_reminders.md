@@ -1964,7 +1964,10 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A stranger who copies the UID, the organizer and the start of a meeting can still put a copy that passes the match.
 - The demo asks for 2 minutes, and the mail poll is 300 seconds.
 - What a disconnect of the mailbox does to its invites.
-- The actions of the "New invites" list. The list is read only until the owner answers on task 4993.
+- The chat has no tool for **Add to calendar** or **Dismiss** (task 5050).
+- An added invite of a stranger reaches the calendar read of the chat. Check its framing (§6.7) before the flip.
+- An added invite keeps its place when the stranger changes the title or the link. After the Undo toast goes, no act takes it back.
+- A dismissed invite stays dismissed when the sender changes it or one date of it. After the Undo toast goes, no act brings it back.
 - The chat does not read the "New invites" list yet (CE-16e, task 5050).
 - The list holds 50 invites at most, by start time. Many invites of strangers can push a later one off it.
 - A repeating invite shows only its first start until CE-8.
@@ -1981,6 +1984,13 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A button "New invites" opens the invites of strangers, from `GET /tasks/calendar/invites/new`. The list is read only. A call link shows its host, and **Open link** opens it.
 - The screen removes control and direction characters from a title, a place and a sender.
 - Fences: `newInvites.test.ts` and `test_calendar_mail_invites.py`.
+
+**What CE-16f builds (2026-12-04).** The two actions of the list (owner, answer e06980fa on task 4993).
+
+- **Add to calendar** puts the invite on the grid. **Dismiss** removes it from the list and the grid. Neither sends anything to the sender.
+- The choice is a new column, `member_choice` (migration 613). `invite_list` stays `new`, so an added stranger still matches no synced copy.
+- One route, `POST /tasks/calendar/invites/{id}/choice`, on my own row only. **Undo** on the toast sends `waiting`, and each date of the series waits again.
+- Fences: `test_calendar_mail_invites.py` and `newInvites.test.ts`.
 
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.
 

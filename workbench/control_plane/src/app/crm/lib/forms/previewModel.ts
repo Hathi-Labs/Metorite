@@ -4,16 +4,16 @@
 // draws it, and the hosted page can draw the same model later, so the two never
 // disagree. The preview is inert: it never submits.
 
-import type { FormDef, FormField, FormFieldKind, ThankYou } from "./types";
+import type { FormField, FormFieldType, FormIn, ThankYou } from "./types";
 
 export type PreviewInputType = "text" | "email" | "tel" | "number" | "date" | "textarea" | "select" | "checkbox";
 
 export type PreviewField = {
-  id: string;
+  key: string;
   label: string;
   /** The label with a star when the field is required: for the screen only. */
   required: boolean;
-  kind: FormFieldKind;
+  type: FormFieldType;
   input: PreviewInputType;
   placeholder: string;
   options: string[];
@@ -30,7 +30,7 @@ export type PreviewModel = {
   thanks: ThankYou;
 };
 
-export const INPUT_OF_KIND: Record<FormFieldKind, PreviewInputType> = {
+export const INPUT_OF_TYPE: Record<FormFieldType, PreviewInputType> = {
   text: "text",
   email: "email",
   phone: "tel",
@@ -47,18 +47,18 @@ export const SUBMIT_WORD = "Send";
 
 export function previewField(f: FormField): PreviewField {
   return {
-    id: f.id,
+    key: f.key,
     label: f.label.trim() || "Untitled field",
     required: f.required,
-    kind: f.kind,
-    input: INPUT_OF_KIND[f.kind],
-    placeholder: f.kind === "checkbox" ? "" : (f.placeholder ?? ""),
-    options: f.kind === "select" ? (f.options ?? []).map((o) => o.trim()).filter(Boolean) : [],
+    type: f.type,
+    input: INPUT_OF_TYPE[f.type],
+    placeholder: f.type === "checkbox" ? "" : (f.placeholder ?? ""),
+    options: f.type === "select" ? (f.options ?? []).map((o) => o.trim()).filter(Boolean) : [],
   };
 }
 
 export function previewModel(
-  form: Pick<FormDef, "name" | "fields" | "show_marketing_box" | "thank_you">,
+  form: Pick<FormIn, "name" | "fields" | "show_marketing_box" | "thank_you">,
 ): PreviewModel {
   return {
     title: form.name.trim() || "Untitled form",

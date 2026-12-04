@@ -41,6 +41,7 @@ import {
   refreshPath,
   stateWords,
   visibleText,
+  unlistedServers,
 } from "./mcpToolsModel";
 
 const H = "a".repeat(64);
@@ -255,5 +256,25 @@ describe("the dialog words and the refusals", () => {
     expect(approveOutcome(409, "mcp_list_stale", "x")).toEqual({ kind: "refresh", message: LIST_STALE_SENTENCE });
     expect(approveOutcome(403, "mcp_approve_not_allowed", "No.")).toEqual({ kind: "show", message: "No." });
     expect(approveOutcome(429, undefined, "Wait 3 seconds.").message).toBe("Wait 3 seconds.");
+  });
+});
+
+describe("B1b-5: a server with no tool list", () => {
+  it("takes only a valid name that says listed false", () => {
+    const servers = [
+      { server: "zeta", listed: false },
+      { server: "alpha", listed: true },
+      { server: "Bad Name", listed: false },
+      { server: "beta" },
+      null,
+    ];
+    expect(unlistedServers(servers)).toEqual(["zeta"]);
+    expect(unlistedServers(undefined)).toEqual([]);
+  });
+  it("gives the server an empty group, in name order", () => {
+    expect(groupByServer([], ["zeta", "alpha"])).toEqual([
+      { server: "alpha", tools: [] },
+      { server: "zeta", tools: [] },
+    ]);
   });
 });

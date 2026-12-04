@@ -59,7 +59,6 @@ import Checkbox from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
-import SaveMark, { type SaveMarkProps } from "@/components/ui/SaveMark";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import Tabs, { type TabDef } from "@/components/Tabs";
 import { useAction } from "@/lib/useAction";
@@ -77,8 +76,6 @@ import { colorOptions } from "../lib/colorOptions";
 import { defaultDealName, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
 import {
-  markLineClass,
-  revealFailedMark,
   hideSave,
   reasonDraftKey,
   reasonDrop,
@@ -108,6 +105,7 @@ import type { SettingsSectionId } from "../lib/settingsSections";
 import { useCrmStore } from "../lib/store";
 import ConvertMappingCard from "./ConvertMappingCard";
 import FieldMapCard from "./FieldMapCard";
+import MarkLine from "./MarkLine";
 import NewPipelineDialog from "./NewPipelineDialog";
 import FieldsCard from "./FieldsCard";
 import RecordNamesCard from "./RecordNamesCard";
@@ -1572,22 +1570,6 @@ export function MirrorStageForm({
         </Button>
       </div>
     </form>
-  );
-}
-
-/**
- * The result of a save, on its own line under its row or its list. Idle, the
- * line takes no room (`markLineClass`). The `SaveMark` stays mounted, so a
- * screen reader hears each change of its live region. A failure scrolls the
- * line into view, once (`revealFailedMark`).
- */
-function MarkLine({ action, at }: { action: SaveMarkProps["action"]; at: "row" | "list" }) {
-  const line = useRef<HTMLDivElement>(null);
-  useEffect(() => revealFailedMark(action.phase, line.current), [action.phase]);
-  return (
-    <div ref={line} data-mark-line={at} className={markLineClass(action.phase, at)}>
-      <SaveMark action={action} className="w-full" />
-    </div>
   );
 }
 

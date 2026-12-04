@@ -3985,7 +3985,11 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 #### 5.13.8 Who may answer an addressed question (Q24, SW-121)
 
-**Status.** Specified on 2026-12-04, task 4821. It adds no code. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
+**Status.** Specified on 2026-12-04, task 4821. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
+
+**SW-121 is BUILT and dark. It merged on 2026-12-04 as `e61bb395bf` (task 4825).** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a to SW-121f are open.
+
+**SW-121d is BUILT, 2026-12-04 (task 5040), not merged.** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
 
 **The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
 
@@ -4188,7 +4192,7 @@ Two functions hold the rule. No other code compares `member_email` or `actor` to
 **The watcher and the lanes.**
 
 - `scripts/home_server/answer_watcher.py` `make_vet` passes a run when `steers` of its newest answer is true. With `steers` null, it passes a prompt of the run's member or of the person in `for`. That is the text of SW-120, and it repairs FM 4. Its wake note names `member` and `on_behalf_of`.
-- The lane rule "accept only member == vjvarada" gets one line more: when `steers` is not null, it decides. Read `on_behalf_of` for a stand-in.
+- The lane rule "accept only member == vjvarada" gets one line more. When `steers` is false, the lane does not act on the answer. When `steers` is true, the member rule of the start note still holds. The answer passes it when its `member` or its `on_behalf_of` is the person that the rule names. When `steers` is null, the member rule holds as before. `steers` never replaces the member rule, because an agent can name any person in `for`.
 - `scripts/home_server/lanes/lane-rules.md` and `.claude/commands/next-ticket.md` take that text in SW-121d.
 - **D243.5 (Q24g).** D243.5 lets Ishaan give the Approve of a HIGH or seam pull request of the owner's fleet, as an assignee. A lane that asks with `for` set to the owner gets 403 for him when the flag is on. A stand-in record cannot replace D243.5: it needs an admin role, and it covers each addressed question. The recommended answer to Q24g is a second named person, `content.also_for` (SW-121f). The lane then names the owner and Ishaan on that Approve, and the server keeps the rule. The flag does not flip before the owner answers Q24g.
 
@@ -4207,11 +4211,16 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
 
 **The order.** SW-121, then SW-121a, then SW-121b, SW-121c and SW-121d in parallel. SW-121e and SW-121f are last. Only SW-121 is ready for dispatch today.
 
-- **SW-121 · The rule and the one answerer text (task 4825).**
+- **SW-121 · The rule and the one answerer text (task 4825). BUILT, dark, 2026-12-04.**
   - **Scope.** `answer_right`, the stamp, `answerer_sql` and `steers` on the gateway. The 403 `answer_addressee_only` and the 409 of rule 6. Withdraw and replace by rule 7. The readers of item 5 move to the helper, without `waits_on_sql` and `question_audience`. The stamp `content.rule_bound`. The flag. The `stand_in` arm and `answer_own_run` are absent until SW-121a. For me, Waiting on me and the bell do not change (SW-121e).
   - **Done when.** With the flag on, R8 shows each row of the rule table that names no stand-in. The run's member gets 403 `answer_addressee_only`, and the run stays `awaiting`. An unnamed admin gets the same 403. The addressee gets 201 with the stamp. `record_outside_decision` gets 409. A replace by a person who lost the right gets 403. An answer written with the flag off keeps `steers` null after the flag goes on. A body that holds `answered_as`, `on_behalf_of` or `stand_in_id` changes no stamp. `steers` is true for the addressee's answer. With the flag off, each of these cases reads as on `main`, and `steers` is null. A question with no `for` reads as on `main` in both states. For me and the bell read as on `main` in both states. `external_agent_access.md` §12.8 and `work_plan.md` §6 hold the rule and the flag.
   - **Fence.** `tests/unit/test_answerer_one_text.py` (new, structural): it fails when answer or question SQL compares `member_email` or `actor` inline. `tests/unit/test_answer_addressee_r8.py` (it exists since SW-120: extend it, R8), with one named mutation for each row of the rule table. `tests/unit/test_flag_reload.py` holds the flag.
   - **Risk.** HIGH: identity, who may answer. **Gate.** AGENT-SAFE, dark. It builds only the strict text of answer `3ee46df4`, and no point of Q24a to Q24h. The flip is OWNER-GATE. **Depends on.** SW-120, SW-126 and SW-128, which merged.
+  - **Notes of the build (2026-12-04).**
+    - The rule sits on the shared write (`_stamp_answer` in `_write_activity`). Each door that writes an answer takes it. The doors are the activities route, the start of a member on an open run, Resume and a replace.
+    - The stamp decides, and not the flag of today. `answerer_sql` and `answer_taker_sql` read the stamp arm only on a row with `rule_bound` true. A row with no stamp, or with `rule_bound` false, keeps the meaning of SW-120 and SW-43.
+    - G1. The second `answer_right` test of a replace has no reachable case before SW-121a. Only a stand-in can lose a right while its answer is live.
+    - G4. `changeable` on the run `answer` says that the taker may take the answer back. It does not name the reader. SW-121b shows the button to the taker only.
 - **SW-121a · The stand-in record and its routes (task 5037).**
   - **Scope.** The migration, the four routes, the `stand_in` arm of `answer_right`, `answer_own_run`, and the audit trail.
   - **Done when.** R8, as the app role under FORCE RLS: a giver creates, lists and revokes. A member with no role gets 422. An admin who names another giver in the body still writes only for self. A stand-in answers with 201, and the row holds both identities. A revoked record, an expired record, a lost role and a stand-in who is the run's member each get 403. A record of another organization never reads. The trigger refuses a changed row. The sixth active record gets 409 `stand_in_cap`. A stand-in ends their own record with 200. A third person gets 404 on the DELETE. An agent connection gets 403 on each write. A second POST for an active pair gives 200 and adds no row. A create and a revoke each write one notification row for the other person. Each answer of a stand-in writes one notification row for the addressee. The 422 has one message for its three cases.
@@ -4227,11 +4236,19 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
   - **Done when.** The member asks the chat to let an admin answer. One card shows. Approve writes one record with `via` `chat`. Decline writes nothing. A run with no person present writes nothing.
   - **Fence.** `tests/unit/test_answer_stand_in_tools.py` (new). `test_projects_chat_coverage.py`, `test_held_card_writes.py`, `test_no_person_present.py`, `test_chat_placement_classes.py` and `test_mcp_edge_coverage.py` stay green.
   - **Risk.** HIGH: a chat tool makes an identity write. **Gate.** AGENT-SAFE, dark. **Depends on.** SW-121a.
-- **SW-121d · The edge keys, the agent rule and the matrix (task 5040).**
+- **SW-121d · The edge keys, the agent rule and the matrix (task 5040). BUILT, dark where it applies, 2026-12-04, not merged.**
   - **Scope.** The keys of "What the agent reads" on the edge. The text of the agent rule. The watcher vet and its wake note. The lane texts. The matrix.
   - **Done when.** The matrix has a new actor, `stand_in`, and a second mode with the flag on. In that mode: `member × answer` is False, `member × state` is `awaiting`, and `member × wake` is False. `admin × state` is `awaiting`. `stand_in × answer` and `stand_in × wake` are True. `addressee × wake` is True in both modes, and its xfail mark is gone. The two `analytics_on_whom` marks are gone. With the flag off, each other cell holds its value of `main`. The reader cells For me, Waiting on me and the bell do not change here (SW-121e). A test pins that the agent text names `steers` and no stamp value.
   - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_edge_projection_fence.py`, `tests/unit/test_mcp_edge_prompts.py` (`TestTheAnswerRule`) and `tests/unit/test_answer_watcher.py`.
   - **Risk.** HIGH: it changes which prompt may steer an agent. **Gate.** AGENT-SAFE. The agent text is not behind the flag, and `steers` is. **Depends on.** SW-121. The `stand_in` cells need SW-121a.
+  - **Notes of the build (2026-12-04).**
+    - The edge passes `steers`, `answered_as` and `on_behalf_of` on an activity, and `by`, `answered_as`, `on_behalf_of` and `steers` on the run `answer`. Only a boolean passes as `steers`, and only a known stamp passes as `answered_as`. `on_behalf_of` reads null until SW-121a writes it.
+    - A `my_work` row with the reason `run_answered` carries `answered_by` and `on_behalf_of`. The edge takes them from the run `answer`. The gateway sends `answer` only while `agent_answer_change_enabled` is on, so with it off both keys read null.
+    - `prompts.STEERS_RULE` follows the act clause in `ANSWER_BODY_ON` and `ANSWER_BODY_OFF`. The watcher exception reads `steers` too. When `steers` is null, the text keeps the test of today: the member of the run (item 3).
+    - The watcher vet passes a prompt of the person in `for` when `steers` is null (FM 4). The hand-off session then follows the agent text, which keeps the member test for a null `steers`. So with the flag off, the vet wakes a session for the answer of the addressee, and that session does not act on it. The wake note tells that session to call `ask_on_task` for the member of the run and to name the answer id. So the answer is not lost when the activity of the session takes the run out of `needs_agent`.
+    - The vet reads `steers` of the newest person prompt, not of the newest answer. A newer prompt that is not an answer has `steers` null, so the member test then decides. This fails closed, and it is the same as on `main`.
+    - The matrix has the mode `on`. The member, the viewer and the admin get 403 `answer_addressee_only` there, so they have no `author` cell. In the mode `off`, the two `analytics_on_whom` cells hold the value that `main` reads, with no gap mark. The flip changes them, not a slice.
+    - Deferred: the actor `stand_in` and its cells (SW-121a, Q24a, Q24b, Q24c and Q24h).
 - **SW-121e · The narrowed lists and the gone addressee (task 5041).**
   - **Scope.** `person_may_answer_sql` and `answer_reason_sql` read `answer_right`, so For me, Waiting on me and the bell follow the rule. `waits_on_sql` and `question_audience` move onto `answerer_sql`. `why` `stand_in`. The section "The gone addressee".
   - **Done when.** With the flag on, the matrix reads `member × for_me`, `member × waiting_on_me` and `member × bell` as False. The same three cells of `stand_in` are True. R8: a gone addressee gives `addressee_gone` on the question and `needs_agent: addressee_gone` on the run. A new question with a new `for` clears both. With the flag off, each cell holds its value of `main`.

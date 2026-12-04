@@ -1,0 +1,16 @@
+# Every sandbox container runs under this slice (daemon.json cgroup-parent),
+# so the sum of all containers cannot starve sshd or dockerd on the box.
+# aroh-sandbox-1 is n2d-standard-2: 2 vCPU, 8 GB. Task 5057.
+[Unit]
+Description=Metorite sandbox containers (all of them)
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+CPUQuota=180%
+MemoryAccounting=yes
+MemoryHigh=5G
+MemoryMax=6G
+MemorySwapMax=0
+TasksAccounting=yes
+TasksMax=4096
