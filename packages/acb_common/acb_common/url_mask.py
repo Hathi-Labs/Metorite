@@ -14,11 +14,14 @@ The rules, in order:
    catalog URL ``/mcp/message`` stays. Empty segments do not count.
 2. **Each path segment** that :func:`key_like` finds is masked.
 3. **Each query value** (:func:`_masked_value`). Protection wins over
-   display. A value is masked when its name holds a secret word
-   (:data:`_SECRET_NAME_WORDS`, as a part of the name). A value of
-   :data:`HELD_MIN` characters or more is masked too, under any name. Only a
-   name on :data:`_PLAIN_NAMES` keeps a long value in clear, and only when
-   :func:`key_like` does not find it. So ``?version=2025-03-26`` stays. A part
+   display. A value is masked when its whole name holds a secret word
+   (:data:`_SECRET_NAME_WORDS`, as a part of the name, brackets included).
+   A value of :data:`HELD_MIN` characters or more is masked too, under any
+   name. Only a whole name on :data:`_PLAIN_NAMES` keeps a long value in
+   clear. It keeps the value only when :func:`key_like` does not find it and
+   the value holds a character that is not a letter or a digit, such as
+   ``-``, ``.``, ``:`` or ``_``. So ``?version=2025-03-26`` stays, and
+   ``?page=12345678`` is masked. A name with brackets is never plain. A part
    with no ``=`` is a value with no name. The name stays.
 4. **The user info** (a user and a password) is dropped.
 5. **The fragment** follows the query rule.
@@ -76,23 +79,27 @@ MASK = "***"
 #: reads it too.
 HELD_MIN = 8
 #: The secret words. A query name is secret when it holds one of them
-#: anywhere, so ``userPassword``, ``keyid`` and ``signing`` are secret. A
-#: keyless name such as ``design`` (``sig``) is masked too, and that is
-#: cosmetic: a save of the mask keeps the stored URL.
+#: anywhere, so ``userPassword``, ``keyid``, ``signing`` and
+#: ``user[password]`` are secret. A keyless name such as ``design``
+#: (``sig``) is masked too, and that is cosmetic: a save of the mask keeps
+#: the stored URL.
 _SECRET_NAME_WORDS = (
     "key", "token", "secret", "pass", "passwd", "pwd", "passcode", "pin", "otp",
     "auth", "sig", "credential", "session", "code", "bearer", "jwt", "sid", "hmac",
 )
 #: The plain query names. Only a whole name on this list keeps a value of
-#: :data:`HELD_MIN` characters or more in clear. A key-like value is masked
-#: under each of them too. Add a name only when it can never name a secret.
+#: :data:`HELD_MIN` characters or more in clear. A key-like value, and a
+#: value of letters only or digits only, is masked under each of them too.
+#: Add a name only when it can never name a secret. Each name has the shape
+#: of :data:`_PLAIN_NAME_SHAPE`.
 _PLAIN_NAMES = frozenset({
     "version", "api-version", "api_version", "transport", "format", "lang",
     "locale", "mode", "region", "page", "limit", "offset", "sort", "order",
     "read_only", "readonly", "debug", "v",
 })
-#: The ``[...]`` suffix of a query name, such as ``api_key[]`` or ``key[0]``.
-_NAME_SUFFIX = re.compile(r"(?:\[[^\]]*\])+$")
+#: The only shape of a plain name. A name with brackets, a dot or any other
+#: mark is never plain.
+_PLAIN_NAME_SHAPE = re.compile(r"[a-z0-9_-]+")
 _ZOHO_HOST = re.compile(r"(?:^|\.)zohomcp\.[a-z]{2,}(?:\.[a-z]{2,})?$")
 #: A segment after ``mcp`` on a Zoho host that is an endpoint, not a key.
 _ZOHO_ENDPOINT_WORDS = frozenset({"message", "sse", "mcp", "stream"})
@@ -113,25 +120,27 @@ def key_like(part: str) -> bool:
         and any(c.isalpha() for c in part))
 
 
-def _plain_name(name: str) -> str:
-    """*name* lower-cased, with percent-encoding and a ``[...]`` suffix stripped."""
-    return _NAME_SUFFIX.sub("", unquote(name).lower())
-
-
 def _masked_value(name: str, value: str) -> bool:
     """True when the query *value* under *name* must be masked (rule 3).
 
+    The name checks read the whole name, lower-cased and with its
+    percent-encoding read. Nothing is stripped from it.
+
     1. A name that holds a secret word masks the value, whatever its length.
     2. A value under :data:`HELD_MIN` characters stays.
-    3. A longer value stays only under a name on :data:`_PLAIN_NAMES`, and
-       only when :func:`key_like` does not find it."""
-    plain = _plain_name(name)
-    if any(word in plain for word in _SECRET_NAME_WORDS):
+    3. A longer value stays only under a name on :data:`_PLAIN_NAMES`. It
+       stays only when :func:`key_like` does not find it and it holds a
+       character that is not a letter or a digit."""
+    whole = unquote(name).lower()
+    if any(word in whole for word in _SECRET_NAME_WORDS):
         return True
     text = unquote(value)
     if len(text) < HELD_MIN:
         return False
-    return plain not in _PLAIN_NAMES or key_like(text)
+    plain = bool(_PLAIN_NAME_SHAPE.fullmatch(whole)) and whole in _PLAIN_NAMES
+    if not plain or key_like(text):
+        return True
+    return all(c.isalnum() for c in text)
 
 
 def _masked_pairs(text: str) -> str:

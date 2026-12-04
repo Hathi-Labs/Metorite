@@ -28,8 +28,10 @@ Mutations that turn this file red (R7):
 9. A query rule that shows a secret in clear: a secret word that must be a
    whole part of the name, a value of 8 or more characters that stays under a
    name off the allow list, or a key-like value under an allowed name:
-   ``test_a_secret_query_value_is_masked`` (review round 3). A mask that hides
-   a plain value under an allowed name:
+   ``test_a_secret_query_value_is_masked`` (review round 3). A name check
+   that strips ``[...]`` first, or a long value of letters only or digits
+   only that stays under an allowed name: the same test (review round 4). A
+   mask that hides a plain value under an allowed name:
    ``test_a_plain_query_value_is_unchanged``.
 10. A Zoho rule that needs ``/mcp/`` first and a segment after the key, or
     that masks only the first segment after ``mcp``:
@@ -162,6 +164,9 @@ def test_a_query_key_is_masked() -> None:
     "api-version=2025-03-26",
     "monitor=on&region=eu",
     "lang=en&locale=en-GB&page=2&limit=50",
+    # Review round 4: a long value with a mark that is not a letter or a digit.
+    "mode=read_write",
+    "version=2025.03.26",
 ])
 def test_a_plain_query_value_is_unchanged(query: str) -> None:
     """An allowed plain name shows a value that is not key-like. A short value
@@ -240,11 +245,47 @@ def test_a_secret_word_inside_a_name_masks_the_value(query: str) -> None:
     ("version=abcd1234", f"version={MASK}"),
     ("mode=" + "a" * 16, f"mode={MASK}"),
     ("page[]=abcd1234", f"page[]={MASK}"),
+    # Review round 4: a secret word in brackets. Each showed in clear at
+    # d93b5d5226, because the name check stripped the brackets first.
+    ("user[password]=hunter2", f"user[password]={MASK}"),
+    ("cfg[token]=abc123", f"cfg[token]={MASK}"),
+    ("params[api_key]=abcd", f"params[api_key]={MASK}"),
+    ("a%5Btoken%5D=abc", f"a%5Btoken%5D={MASK}"),
+    ("v[key]=abcdefghijklmno", f"v[key]={MASK}"),
+    ("mode[secret]=abcdefghij", f"mode[secret]={MASK}"),
+    ("version[token]=abcdefghij", f"version[token]={MASK}"),
+    # Review round 4: a name with brackets is never plain.
+    ("page[0]=abcd-efgh", f"page[0]={MASK}"),
+    # Review round 4: a long value of letters only or digits only under an
+    # allowed name. It can be a PIN, an account number or a token.
+    ("page=12345678", f"page={MASK}"),
+    ("mode=abcdefghijk", f"mode={MASK}"),
+    ("v=abcdefghij", f"v={MASK}"),
 ])
 def test_a_secret_query_value_is_masked(query: str, masked: str) -> None:
     """Review G1: each secret name, and each key-like value, is still masked."""
     assert mask_server_url(f"https://mcp.example.com/mcp?{query}") == (
         f"https://mcp.example.com/mcp?{masked}")
+
+
+@pytest.mark.parametrize("query", [
+    "pwd=abc12", "pin=1234", "otp=123456", "bearer=abc", "jwt=abc", "sid=abc",
+    "hmac=ab12",
+])
+def test_each_new_secret_word_masks_a_short_value(query: str) -> None:
+    """Review round 4 (R7): a value under 8 characters, so only the secret
+    word can mask it. Remove a word from the list and its case goes red."""
+    name = query.partition("=")[0]
+    assert mask_server_url(f"https://mcp.example.com/mcp?{query}") == (
+        f"https://mcp.example.com/mcp?{name}={MASK}")
+
+
+def test_each_plain_name_has_the_plain_shape() -> None:
+    """A plain name holds only ``a-z``, ``0-9``, ``_`` and ``-``, so a name
+    with brackets or a dot is never plain (review round 4)."""
+    for name in url_mask._PLAIN_NAMES:
+        assert url_mask._PLAIN_NAME_SHAPE.fullmatch(name), name
+        assert not any(word in name for word in url_mask._SECRET_NAME_WORDS), name
 
 
 def test_a_percent_encoded_query_key_is_masked() -> None:
