@@ -1189,6 +1189,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
     ),
     # STU-D13d (task 1421): the "Open PDF" link of the recordPdf block. The chat makes
     # the PDF through the declared render action of the app, as the button does.
+    # STU-L1b (task 4877): the source of an approved screen, which the sandbox frame of a code
+    # view compiles and runs. It is code, not an act, like the bundle of a Custom App.
+    "GET /api/studio/packages/{}/screen": (
+        "download",
+        "The source of an approved Studio screen that the sandbox frame loads. It is code, not an act.",
+    ),
     "GET /api/studio/packages/{}/objects/{}/records/{}/files/{}": (
         "download",
         "The bytes of a stored file of a Studio record, opened in a new tab. The chat reads the record.",
