@@ -1,0 +1,276 @@
+"""STU-D22c-1: only server code links a workflow run to a Studio record. No database.
+
+Spec: ``project-docs/specs/ai_studio_rows/D22.md`` (D22c-1, decision M of task
+5064). Migration 616 adds ``workflow_runs.package_id`` and ``record_id``. The
+R8 half is ``test_studio_record_runs_read_r8.py``.
+
+**The fences, by name (R7).**
+
+* Only ``scheduler.scan_due_timers`` and ``triggers.dispatch_event`` pass a
+  link to ``start_run``: ``test_only_two_callers_pass_a_link_to_start_run``.
+* ``dispatch_event`` reads no link key from its payload:
+  ``test_dispatch_event_names_no_link_key``.
+* Only the two emits of the door pass ``link`` to ``emit_record_event``:
+  ``test_only_the_door_emits_pass_a_link``.
+* Only ``start_run`` writes the columns:
+  ``test_only_start_run_writes_the_link_columns``.
+* A webhook-shaped call with the source ``studio`` starts a run with no link:
+  ``test_a_forged_studio_webhook_starts_a_run_with_no_link``.
+* A record event of the door links its run, and no task, nested emit or later
+  dispatch sees an old link: ``test_a_door_emit_links_its_run_and_the_link_does_not_leak``.
+* A bad link raises before the INSERT: ``test_a_bad_link_raises_before_the_insert``.
+
+Mutations (R7): pass ``record_id=payload.get("record_id")`` in
+``dispatch_event``, or drop the reset in ``emit_record_event``, or drop the
+take in ``dispatch_event``, and a case here goes red.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import contextlib
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from gateway.routes.workflows import service, triggers
+from gateway.studio import preview
+
+_ROOT = Path(__file__).resolve().parents[2]
+_GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
+_LINK_KEYS = frozenset({"package_id", "record_id"})
+
+ORG = "0d4b8f5e-0000-4000-8000-0000000022c1"
+PKG = "6f0b2d3a-0000-4000-8000-0000000022c1"
+REC = "7a1c3e5f-0000-4000-8000-0000000022c1"
+REC2 = "7a1c3e5f-0000-4000-8000-0000000022c2"
+
+
+def _sources() -> list[Path]:
+    return sorted(p for p in _GATEWAY.rglob("*.py") if "__pycache__" not in p.parts)
+
+
+def _functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+
+
+def _callee(call: ast.Call) -> str:
+    f = call.func
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+
+
+def _calls_with(name: str, keys: frozenset[str]) -> set[tuple[str, str]]:
+    """(file, function) of each call of *name* that passes a key of *keys*, or
+    a ``**`` expansion, in the gateway."""
+    found: set[tuple[str, str]] = set()
+    for path in _sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in _functions(tree):
+            for node in ast.walk(fn):
+                if not (isinstance(node, ast.Call) and _callee(node) == name):
+                    continue
+                if any(k.arg is None or k.arg in keys for k in node.keywords):
+                    found.add((path.relative_to(_GATEWAY).as_posix(), fn.name))
+    return found
+
+
+def test_only_two_callers_pass_a_link_to_start_run() -> None:
+    assert _calls_with("start_run", _LINK_KEYS) == {
+        ("routes/workflows/scheduler.py", "scan_due_timers"),
+        ("routes/workflows/triggers.py", "dispatch_event"),
+    }
+
+
+def test_dispatch_event_names_no_link_key() -> None:
+    """No text ``package_id`` or ``record_id`` in ``dispatch_event``: no
+    ``payload.get`` and no ``payload[...]`` of a link key. A keyword name is no
+    text, so the call of ``start_run`` passes."""
+    src = (_GATEWAY / "routes" / "workflows" / "triggers.py").read_text(encoding="utf-8")
+    fn = next(f for f in _functions(ast.parse(src)) if f.name == "dispatch_event")
+    texts = {n.value for n in ast.walk(fn) if isinstance(n, ast.Constant)}
+    assert not texts & _LINK_KEYS
+    called = {_callee(n) for n in ast.walk(fn) if isinstance(n, ast.Call)}
+    assert "take_record_link" in called
+
+
+def test_only_the_door_emits_pass_a_link() -> None:
+    assert _calls_with("emit_record_event", frozenset({"link"})) == {
+        ("routes/studio/invoke.py", "_emit_record_event"),
+        ("routes/studio/invoke.py", "_emit_logic_events"),
+    }
+
+
+def test_only_start_run_writes_the_link_columns() -> None:
+    """Each statement text that inserts into or updates ``workflow_runs`` and
+    names ``record_id`` is in ``service.start_run``."""
+    writers: set[tuple[str, str]] = set()
+    for path in _sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in _functions(tree):
+            for node in ast.walk(fn):
+                if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                    continue
+                sql = " ".join(node.value.split()).lower()
+                if (("insert into workflow_runs" in sql or "update workflow_runs" in sql)
+                        and ("record_id" in sql or "package_id" in sql)):
+                    writers.add((path.relative_to(_GATEWAY).as_posix(), fn.name))
+    assert writers == {("routes/workflows/service.py", "start_run")}
+    src = (_GATEWAY / "routes" / "workflows" / "service.py").read_text(encoding="utf-8")
+    skipped = next(f for f in _functions(ast.parse(src)) if f.name == "record_skipped_run")
+    assert not {a.arg for a in skipped.args.kwonlyargs} & _LINK_KEYS
+
+
+# --- the event door, with fakes -------------------------------------------------
+
+
+class _Rows:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[Any]:
+        return self._rows
+
+
+class _Db:
+    async def execute(self, *_a: Any, **_k: Any) -> _Rows:
+        return _Rows([SimpleNamespace(
+            config={"source": "studio"}, workflow_id="wf-1", name="On a record",
+            owner_email="owner@a.test", latest_version=1, variables={})])
+
+
+@pytest.fixture()
+def door(monkeypatch):
+    """``dispatch_event`` for org ORG, with one live studio trigger. Each start
+    records its keywords and the link that a task of the run would copy."""
+    from gateway.studio import access
+
+    seen = SimpleNamespace(starts=[], task_links=[])
+
+    @contextlib.asynccontextmanager
+    async def session(org: str | None = None):
+        yield _Db()
+
+    async def held(members, org):
+        return {"owner@a.test": True}
+
+    async def may_hear(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def version(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"blocks": []}
+
+    async def start(**kw: Any) -> str:
+        seen.starts.append(kw)
+        # The run task: a task copies the context at its start.
+        task = asyncio.get_running_loop().create_task(_link_in_task())
+        seen.task_links.append(await task)
+        return f"run-{len(seen.starts)}"
+
+    monkeypatch.setattr(triggers, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(triggers.unattended, "org_allowed", lambda org: org == ORG)
+    monkeypatch.setattr(triggers, "_tenant_session", session)
+    monkeypatch.setattr(access, "members_holding_studio", held)
+    monkeypatch.setattr(triggers, "_author_may_hear", may_hear)
+    monkeypatch.setattr(triggers, "load_version_serialized", version)
+    monkeypatch.setattr(triggers, "start_run", start)
+    from ingestion import event_hooks
+
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(triggers.dispatch_event)
+    yield seen
+    event_hooks.clear_event_sinks()
+
+
+async def _link_in_task() -> Any:
+    return preview._RECORD_LINK.get()
+
+
+def test_a_forged_studio_webhook_starts_a_run_with_no_link(door) -> None:
+    """``routes/agent.py`` calls ``dispatch_event`` with the source of its path,
+    so a signed webhook can send ``studio`` and any payload. The run starts
+    with no link."""
+    payload = {"package_id": PKG, "record_id": REC, "object": "visit", "op": "create"}
+    started = asyncio.run(triggers.dispatch_event("studio", "studio.record.created", payload))
+    assert len(started) == 1
+    kw = door.starts[0]
+    assert (kw["package_id"], kw["record_id"]) == (None, None)
+    # The payload still reaches the run as before.
+    assert kw["trigger_payload"]["record_id"] == REC
+
+
+def test_a_door_emit_links_its_run_and_the_link_does_not_leak(door) -> None:
+    async def flow() -> list[Any]:
+        sent = await preview.emit_record_event(
+            "studio.record.updated", {"package_id": PKG, "record_id": REC}, link=(PKG, REC))
+        after_emit = preview.take_record_link()
+        # A later dispatch of the same source, with no emit, has no link.
+        await triggers.dispatch_event("studio", "studio.record.updated",
+                                      {"package_id": PKG, "record_id": REC2})
+        # A nested emit with no link clears the outer one for its own dispatch.
+        token = preview._RECORD_LINK.set((PKG, REC))
+        try:
+            await preview.emit_record_event("studio.record.created",
+                                            {"package_id": PKG, "record_id": REC2})
+            outer = preview._RECORD_LINK.get()
+        finally:
+            preview._RECORD_LINK.reset(token)
+        return [sent, after_emit, outer]
+
+    sent, after_emit, outer = asyncio.run(flow())
+    assert sent is True and after_emit is None
+    assert [(s["package_id"], s["record_id"]) for s in door.starts] == [
+        (PKG, REC), (None, None), (None, None)]
+    # The run task copied no link, in each case.
+    assert door.task_links == [None, None, None]
+    # The emit resets to the value before it, the outer link of the caller.
+    assert outer == (PKG, REC)
+
+
+def test_a_preview_emit_starts_nothing_and_sets_no_link(door) -> None:
+    async def flow() -> Any:
+        with preview.preview_scope():
+            sent = await preview.emit_record_event(
+                "studio.record.created", {"package_id": PKG}, link=(PKG, REC))
+        return sent, preview._RECORD_LINK.get()
+
+    assert asyncio.run(flow()) == (False, None)
+    assert door.starts == []
+
+
+def test_a_bad_link_in_the_context_starts_the_run_with_no_link(door) -> None:
+    async def flow() -> None:
+        await preview.emit_record_event("studio.record.created", {}, link=(PKG, "not-a-uuid"))
+
+    asyncio.run(flow())
+    assert [(s["package_id"], s["record_id"]) for s in door.starts] == [(None, None)]
+
+
+# --- the one writer -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pkg,rec", [
+    (PKG, None), (None, REC), (PKG, "not-a-uuid"), ("x", REC), (PKG, 7),
+    (PKG, "{" + REC + "}"), (PKG, REC.replace("-", "")),
+])
+def test_a_bad_link_raises_before_the_insert(monkeypatch, pkg, rec) -> None:
+    opened: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def session(org: str | None = None):
+        opened.append(org)
+        yield None
+
+    monkeypatch.setattr(service, "_run_session", session)
+    with pytest.raises(ValueError):
+        asyncio.run(service.start_run(
+            workflow_id="wf-1", workflow_name="n", version=1, serialized={},
+            trigger_kind="event", trigger_payload={}, organization_id=ORG,
+            package_id=pkg, record_id=rec))
+    assert opened == []
+
+
+def test_the_link_is_stored_in_lower_case() -> None:
+    assert service._record_link(PKG.upper(), REC.upper()) == (PKG, REC)
+    assert service._record_link(None, None) == (None, None)

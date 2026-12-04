@@ -16,6 +16,15 @@ path. Fence: ``tests/unit/test_studio_preview_door.py``
 
 The mark is a ContextVar, so it binds the in-process caller only. It is never
 read from request input: the door sets it from its own check of the query.
+
+**The record link (STU-D22c-1).** :func:`emit_record_event` takes the package
+and the record of the event in ``link``, from the server-made payload of the
+door (``invoke._record_payload``). It holds them in a second ContextVar for
+the emit only, and resets it after. ``triggers.dispatch_event`` takes the link
+with :func:`take_record_link`, once, and clears it before a run starts. So a
+run task copies no link, and a nested emit or a later dispatch never reads an
+old one. A webhook can send the source ``studio`` with any payload, so the
+link never comes from a payload.
 """
 
 from __future__ import annotations
@@ -27,7 +36,13 @@ from typing import Any
 
 from acb_common import get_logger
 
-__all__ = ["RECORD_EVENT_SOURCE", "emit_record_event", "in_preview", "preview_scope"]
+__all__ = [
+    "RECORD_EVENT_SOURCE",
+    "emit_record_event",
+    "in_preview",
+    "preview_scope",
+    "take_record_link",
+]
 
 _log = get_logger("gateway.studio.preview")
 
@@ -35,6 +50,9 @@ _log = get_logger("gateway.studio.preview")
 RECORD_EVENT_SOURCE = "studio"
 
 _PREVIEW: ContextVar[bool] = ContextVar("studio_preview", default=False)
+
+#: The package and the record of the record event that is in emit (D22c-1).
+_RECORD_LINK: ContextVar[tuple[str, str] | None] = ContextVar("studio_record_link", default=None)
 
 
 def in_preview() -> bool:
@@ -54,15 +72,33 @@ def preview_scope(on: bool = True) -> Iterator[None]:
         _PREVIEW.reset(token)
 
 
-async def emit_record_event(event_type: str, payload: dict[str, Any]) -> bool:
+def take_record_link() -> tuple[str, str] | None:
+    """The package and the record of the record event in emit, or None
+    (D22c-1). It clears the value in this context, so a run that the caller
+    starts after it copies no link. The emit resets the value when it ends."""
+    link = _RECORD_LINK.get()
+    if link is not None:
+        _RECORD_LINK.set(None)
+    return link
+
+
+async def emit_record_event(event_type: str, payload: dict[str, Any], *,
+                            link: tuple[str, str] | None = None) -> bool:
     """Emit one record event (C3), and answer True. Inside a preview it emits
     nothing, logs ``studio.preview.event_held`` and answers False. The import
     is late, as in ``routes/projects/core.py``, so the gateway loads without
-    the ingestion package."""
+    the ingestion package.
+
+    *link* is the package and the record of the event (D22c-1). The door
+    passes them from its own payload. They bind for the emit only."""
     if in_preview():
         _log.info("studio.preview.event_held", event_type=event_type)
         return False
     from ingestion.event_hooks import emit_event
 
-    await emit_event(RECORD_EVENT_SOURCE, event_type, payload)
+    token = _RECORD_LINK.set(link)
+    try:
+        await emit_event(RECORD_EVENT_SOURCE, event_type, payload)
+    finally:
+        _RECORD_LINK.reset(token)
     return True

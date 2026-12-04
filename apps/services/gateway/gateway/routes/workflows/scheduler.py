@@ -632,6 +632,9 @@ async def scan_due_timers(org: str) -> int:
                     started_by=TIMER_STARTED_BY,
                     organization_id=str(row.organization_id),
                     delivery_key=f"{_timer_key_prefix(rule)}{item.record_id}:{item.due_at}",
+                    # STU-D22c-1: the record of the breach, from this scan's own read.
+                    package_id=str(timer.package_id),
+                    record_id=str(item.record_id),
                 )
                 started += 1
             except DuplicateDelivery:

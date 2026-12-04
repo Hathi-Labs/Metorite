@@ -193,10 +193,10 @@ def test_r8_an_unbound_session_sees_no_workflow(world):
 
 ANA = f"ana.{TAG}@stub1c.test"
 BEN = f"ben.{TAG}@stub1c.test"
-#: The class of each object op. STU-D4b adds the aggregate, STU-D18-2a the tree
-#: and C4a-2 the history, each a read.
+#: The class of each object op. STU-D4b adds the aggregate, STU-D18-2a the tree,
+#: C4a-2 the history and D22c-1 the runs, each a read.
 _VERBS = {"list": "A", "get": "A", "create": "B", "update": "B", "delete": "C", "aggregate": "A",
-          "tree": "A", "history": "A"}
+          "tree": "A", "history": "A", "runs": "A"}
 
 
 def _manifest(mid: str, wf_a: str, wf_b: str, objects: list[str]) -> dict:
@@ -333,9 +333,10 @@ def test_r8_a_member_with_no_package_and_org_b_see_none(pworld):
 def test_r8_the_app_filter_narrows_to_one_package(pworld):
     rows = _list(pworld, pworld.a, ANA, app=pworld.p2)
     assert {r["app"] for r in rows} == {pworld.p2}
-    # The five record verbs, the aggregate (STU-D4b), the tree (STU-D18-2a) and the history (C4a-2).
-    # D13c: with STUDIO_DOCUMENTS_ORGS off (the default) no render row, so still 8.
-    assert len([r for r in rows if r["id"].startswith("object:")]) == 8
+    # The five record verbs, the aggregate (STU-D4b), the tree (STU-D18-2a), the history
+    # (C4a-2) and the runs (D22c-1). D13c: with STUDIO_DOCUMENTS_ORGS off (the default) no
+    # render row, so 9.
+    assert len([r for r in rows if r["id"].startswith("object:")]) == 9
     # The package of another member and of org B give nothing.
     assert _list(pworld, pworld.a, ANA, app=pworld.p_ben) == []
     assert _list(pworld, pworld.a, ANA, app=pworld.p_b) == []
@@ -343,7 +344,7 @@ def test_r8_the_app_filter_narrows_to_one_package(pworld):
 
 def test_r8_with_the_documents_flag_the_render_row_shows_for_that_org_only(pworld, monkeypatch):
     """D13c. With ``STUDIO_DOCUMENTS_ORGS`` off (the default), no row names a
-    render: the object rows stay 8, and a declared render action is left out.
+    render: the object rows stay 9 (D22c-1 adds the runs), and a declared render action is left out.
     With the flag on for org A, org A sees ``object:<name>.render`` (class B)
     and the declared action, and org B still sees neither. Mutation: drop the
     switch from ``actions.package_rows``, and the first block goes red."""
@@ -360,15 +361,15 @@ def test_r8_with_the_documents_flag_the_render_row_shows_for_that_org_only(pworl
     pid = _go(pworld, make)
     off = {r["id"] for r in _list(pworld, pworld.a, ANA, app=pid)}
     assert "object:items.render" not in off and "slip" not in off
-    assert len([i for i in off if i.startswith("object:")]) == 8
+    assert len([i for i in off if i.startswith("object:")]) == 9
     monkeypatch.setattr(get_settings(), "studio_documents_orgs", pworld.a)
     on = {r["id"]: r for r in _list(pworld, pworld.a, ANA, app=pid)}
     assert on["object:items.render"]["class"] == "B"
     assert (on["slip"]["uses"], on["slip"]["class"]) == ("object:items.render", "B")
-    assert len([i for i in on if i.startswith("object:")]) == 9
+    assert len([i for i in on if i.startswith("object:")]) == 10
     b = _list(pworld, pworld.b, ANA, app=pworld.p_b)
     assert not any(r["id"].endswith(".render") for r in b)
-    assert len([r for r in b if r["id"].startswith("object:")]) == 8
+    assert len([r for r in b if r["id"].startswith("object:")]) == 9
 
 
 def test_r8_the_catalog_rows_hold_no_package_row(pworld):

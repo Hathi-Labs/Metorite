@@ -599,6 +599,7 @@
       "tests/unit/test_studio_record_files_r8.py",
       "tests/unit/test_studio_record_history_r8.py",
       "tests/unit/test_studio_record_history_read_r8.py",
+      "tests/unit/test_studio_record_runs_read_r8.py",
       "tests/unit/test_studio_relation_names_r8.py",
       "tests/unit/test_studio_rollup_r8.py",
       "tests/unit/test_studio_route_gate_r8.py",

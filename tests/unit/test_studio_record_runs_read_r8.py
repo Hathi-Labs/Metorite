@@ -1,0 +1,613 @@
+"""WS-STU D22c-1 — the link of a run to a record, and its door read, on a real database (R8).
+
+Spec: ``project-docs/specs/ai_studio_rows/D22.md`` (D22c-1). Code: migration
+616 (``workflow_runs.package_id`` and ``record_id``), ``service.start_run``,
+``triggers.dispatch_event``, ``scheduler.scan_due_timers``,
+``objects_store.record_gate``, ``routes/workflows/record_runs.py`` and the door
+op ``object:<name>.runs`` in ``routes/studio/invoke.py``. The hermetic halves
+are ``test_workflow_runs_record_link.py`` and ``test_studio_record_runs_read.py``.
+
+The world is a dedicated copy of the promoted catalog, as a role that is NOT a
+superuser, NOT the owner and has NO BYPASSRLS. Two orgs. The owner of org A has
+a package with the object ``visit``: a hot person ``tech``, a hot datetime
+``due`` and the timer ``sla``. The role ``tech`` reads the visits where
+``tech = $me``, and the role ``lead`` reads all. A second package of the same
+owner holds the object too.
+
+**Acceptance (D22c-1).**
+
+a. The owner reads three runs of a record in pages of two, oldest first. The
+   answer holds six keys and no ``started_by``.
+b. A viewer whose row rule does not read the record gets 404 and no run.
+c. Org B reads no run of org A, through the door and through the statement.
+d. Only the owner reads the runs of a deleted record.
+e. A run of another package with the same record id is not in the answer.
+f. A real record event of the door writes the link of its run.
+g. A real timer breach writes the link of its run.
+h. The promoted clone holds the two columns and the index.
+
+**The mutations (R7).** Each was run before the commit.
+
+* RM1. ``_PAGE_SQL`` drops ``package_id = ...``: e goes red.
+* RM2. ``record_gate`` drops ``and not view.owner``: d goes red.
+* RM3. ``scheduler.scan_due_timers`` passes no ``record_id``: g goes red.
+* RM4. ``invoke._emit_record_event`` passes no ``link``: f goes red.
+* RM5. ``_PAGE_SQL`` orders ``DESC``: a goes red.
+
+Run (a PRIVATE database, because the fixture drops ``<db>_wfrecrun``)::
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_studio_record_runs_read_r8.py -v -rs
+
+Without the database each test SKIPS. A skip is not a pass.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import os
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tests.unit.r8_roles import alter_role
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_auth import UserContext, UserRole, build_access
+from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
+from acb_common.studio_access import Viewer
+from acb_common.studio_manifest import parse_uses
+from fastapi import HTTPException
+from gateway.routes.studio import invoke
+from gateway.routes.workflows import record_runs, triggers, unattended
+from gateway.routes.workflows.engine.graph import compile_graph
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+_SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
+_URL = (
+    _SNAPSHOT if _SNAPSHOT is not None else os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+).strip()
+
+_DB_GATE = pytest.mark.skipif(
+    not _URL,
+    reason=(
+        "TENANT_LADDER_DATABASE_URL unset — R8 requires a REAL Postgres with "
+        "pgvector. A skip here is not a pass; CI must set it. Do NOT export "
+        "it as DATABASE_URL."
+    ),
+)
+
+pytestmark = _DB_GATE
+
+#: Every bound on a wait. Broken code goes red and never hangs.
+_WAIT = 60
+
+_APP_ROLE = "acb_app_wfrecrun"
+_APP_PW = "wfrecrun_scratch_pw"
+_SUFFIX = "_wfrecrun"
+
+OWNER_A = "owner@a.wfrecrun.test"
+E1 = "e1@a.wfrecrun.test"
+E2 = "e2@a.wfrecrun.test"
+LEAD = "lead@a.wfrecrun.test"
+OWNER_B = "owner@b.wfrecrun.test"
+
+_FIELDS: list[dict[str, Any]] = [
+    {"key": "title", "type": "text"},
+    {"key": "tech", "type": "person", "hot": True},
+    {"key": "due", "type": "datetime", "hot": True},
+]
+_TIMER = {"name": "sla", "kind": "timer", "field": "due"}
+_ACCESS: list[dict[str, Any]] = [
+    {"role": "lead", "read": "all", "write": "all"},
+    {"role": "tech", "read": {"where": "tech = $me"}, "write": "all"},
+]
+_ANSWER_KEYS = {"id", "workflow_name", "status", "trigger", "started_at", "finished_at"}
+
+
+def _node(nid: str, ntype: str, config: dict | None = None) -> dict:
+    return {"id": nid, "type": ntype, "position": {"x": 0, "y": 0},
+            "data": {"label": nid, "config": config or {}}}
+
+
+def _trivial() -> dict:
+    nodes = [_node("start", "trigger", {"kind": "manual"}),
+             _node("done", "output", {"value": "end"})]
+    ids = [n["id"] for n in nodes]
+    edges = [{"id": f"{a}->{b}", "source": a, "target": b} for a, b in itertools.pairwise(ids)]
+    return compile_graph({"nodes": nodes, "edges": edges})
+
+
+def _manifest() -> dict[str, Any]:
+    return {
+        "studio": 1, "id": f"recrun-{uuid.uuid4().hex[:6]}", "name": "Visits",
+        "purpose": "Track the visits of each tech.",
+        "objects": [{"name": "visit", "fields": _FIELDS, "rules": [_TIMER]}],
+        "actions": [{"id": "runs", "uses": "object:visit.runs"}],
+    }
+
+
+def _drop_database(admin_url, name: str) -> None:
+    maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    with maint.connect() as c:
+        c.execute(text(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": name})
+        c.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
+    maint.dispose()
+
+
+def _grant_app_role(ded_admin_url, dedicated: str) -> None:
+    with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
+        c.execute(text(
+            f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
+            f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; "
+            f"END IF; END $$;"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
+        c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
+        c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
+        c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
+                       f"IN SCHEMA public TO {_APP_ROLE}"))
+        c.execute(text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public "
+                       f"TO {_APP_ROLE}"))
+
+
+def _seed_member(conn, org: str, email: str) -> None:
+    uid = conn.execute(text(
+        "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+        "VALUES (:e, :e, 'employee', 'active', CAST(:o AS uuid)) RETURNING id"),
+        {"e": email, "o": org}).scalar()
+    conn.execute(text(
+        "INSERT INTO user_permission_override (user_id, permission, effect, reason, "
+        "set_by, organization_id) VALUES (:u, 'feature:studio', 'allow', 'D22c-1 R8', "
+        "'seed', CAST(:o AS uuid))"), {"u": uid, "o": org})
+
+
+def _seed_workflow(conn, org: str, owner: str, name: str) -> str:
+    wid = str(uuid.uuid4())
+    conn.execute(text(
+        "INSERT INTO workflows (id, name, description, owner_email, status, "
+        "latest_version, organization_id) VALUES (:id, :n, '', :o, 'published', 1, "
+        "CAST(:org AS uuid))"), {"id": wid, "n": name, "o": owner, "org": org})
+    conn.execute(text(
+        "INSERT INTO workflow_versions (workflow_id, version, serialized, published_by, "
+        "organization_id) VALUES (:w, 1, CAST(:s AS jsonb), 'seed', CAST(:org AS uuid))"),
+        {"w": wid, "s": json.dumps(_trivial()), "org": org})
+    return wid
+
+
+async def _drain_runs() -> None:
+    tasks = [t for t in asyncio.all_tasks()
+             if t.get_name().startswith(("workflow-run:", "workflow-resume:"))]
+    if tasks:
+        await asyncio.wait(tasks, timeout=30)
+
+
+def _on_app_role(w: Any, body: Any, ambient: str | None = None) -> Any:
+    """Run *body* on the app-role engine, with *ambient* as the bound tenant."""
+    from tests.unit._tenant_ladder import tenant_engine_scope
+
+    async def _go() -> Any:
+        async with tenant_engine_scope(w.app_dsn):
+            token = bind_tenant(ambient) if ambient else None
+            try:
+                return await asyncio.wait_for(body(), _WAIT)
+            finally:
+                await _drain_runs()
+                if token is not None:
+                    release_tenant(token)
+
+    return asyncio.run(_go())
+
+
+async def _make_package(org: str, member: str, *, access: bool) -> SimpleNamespace:
+    from gateway.db import tenant_session
+    from gateway.studio import objects_store, packages_store
+
+    async with tenant_session(org) as db:
+        made = await packages_store.create_package(db, member, _manifest(),
+                                                   author=packages_store.NO_HISTORY)
+        obj = await objects_store.define_object(db, member, package_id=made.id,
+                                                name="visit", fields=_FIELDS)
+        assert obj is not None
+        assert await objects_store.set_constraints(db, obj.id, [_TIMER], package_id=made.id)
+        if access:
+            assert await objects_store.set_access(db, obj.id, _ACCESS, package_id=made.id)
+    return SimpleNamespace(id=made.id, visit=obj.id)
+
+
+@pytest.fixture(scope="module")
+def world():
+    from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
+
+    admin_url = make_url(_URL)
+    dedicated = f"{admin_url.database}{_SUFFIX}"
+    _clone_promoted_database(admin_url, dedicated)
+    ded_admin_url = admin_url.set(database=dedicated)
+    eng = create_engine(ded_admin_url, future=True)
+    _grant_app_role(ded_admin_url, dedicated)
+    ns = SimpleNamespace(admin_engine=eng, wf={})
+    ns.org = {"A": str(uuid.uuid4()), "B": str(uuid.uuid4())}
+    ns.app_dsn = admin_url.set(
+        database=dedicated, username=_APP_ROLE, password=_APP_PW,
+    ).render_as_string(hide_password=False)
+    with eng.begin() as conn:
+        for tag, oid in ns.org.items():
+            conn.execute(text(
+                "INSERT INTO organization (id, slug, display_name) VALUES (:id, :s, :s)"),
+                {"id": oid, "s": f"wfrecrun-{tag.lower()}"})
+        for email in (OWNER_A, E1, E2, LEAD):
+            _seed_member(conn, ns.org["A"], email)
+        _seed_member(conn, ns.org["B"], OWNER_B)
+
+    async def packages() -> None:
+        ns.pkg = await _make_package(ns.org["A"], OWNER_A, access=True)
+        ns.pkg2 = await _make_package(ns.org["A"], OWNER_A, access=False)
+        ns.pkg_b = await _make_package(ns.org["B"], OWNER_B, access=False)
+
+    _on_app_role(ns, packages)
+    with eng.begin() as conn:
+        ns.wf["On update"] = _seed_workflow(conn, ns.org["A"], OWNER_A, "On update")
+        ns.wf["On breach"] = _seed_workflow(conn, ns.org["A"], OWNER_A, "On breach")
+        ns.wf["In B"] = _seed_workflow(conn, ns.org["B"], OWNER_B, "In B")
+    yield ns
+    eng.dispose()
+    _drop_database(admin_url, dedicated)
+
+
+@pytest.fixture
+def w(world, monkeypatch):
+    """Both orgs on both lists. No run, record or trigger is left from the
+    last test."""
+    from gateway.package_host import flags as host_flags
+    from gateway.routes.workflows import scheduler
+    from ingestion import event_hooks
+
+    monkeypatch.delenv("WORKFLOW_SCHEDULER_ENABLED", raising=False)
+    monkeypatch.setattr(get_settings(), "studio_orgs", ",".join(world.org.values()))
+    monkeypatch.setattr(host_flags, "package_host_orgs", lambda: frozenset())
+    monkeypatch.setattr(unattended, "get_settings", lambda: SimpleNamespace(
+        workflow_unattended_orgs=",".join(world.org.values())))
+    scheduler._timer_cursor.clear()
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(triggers.dispatch_event)
+    with world.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM workflow_runs"))
+        c.execute(text("DELETE FROM studio_records"))
+        c.execute(text("DELETE FROM workflow_triggers"))
+    yield world
+    event_hooks.clear_event_sinks()
+
+
+def _create(w: Any, *, tech: str, due: str | None = None, pkg: Any = None) -> str:
+    from gateway.db import tenant_session
+    from gateway.studio import objects_store
+
+    pkg = pkg or w.pkg
+
+    async def body() -> str:
+        async with tenant_session(w.org["A"]) as db:
+            data: dict[str, Any] = {"title": "Visit", "tech": tech}
+            if due is not None:
+                data["due"] = due
+            rec = await objects_store.create_record(db, OWNER_A, pkg.visit, data,
+                                                    package_id=pkg.id, viewer=Viewer(OWNER_A))
+            assert rec is not None
+            return rec.id
+
+    return _on_app_role(w, body)
+
+
+def _delete(w: Any, rid: str) -> None:
+    from gateway.db import tenant_session
+    from gateway.studio import objects_store
+
+    async def body() -> None:
+        async with tenant_session(w.org["A"]) as db:
+            assert await objects_store.delete_record(db, OWNER_A, w.pkg.visit, rid,
+                                                     package_id=w.pkg.id,
+                                                     viewer=Viewer(OWNER_A))
+
+    _on_app_role(w, body)
+
+
+def _seed_runs(w: Any, rid: str, n: int, *, org: str | None = None, pkg: str | None = None,
+               event: str = "studio.record.updated") -> list[str]:
+    """*n* runs of the record *rid*, a second apart, oldest first. Each names
+    a member in ``started_by`` and holds a payload, to show that neither leaves."""
+    ids: list[str] = []
+    with w.admin_engine.begin() as c:
+        for i in range(n):
+            rid_run = str(uuid.uuid4())
+            c.execute(text(
+                "INSERT INTO workflow_runs (id, workflow_id, workflow_name, version, "
+                "trigger_kind, trigger_payload, status, started_by, started_at, "
+                "organization_id, package_id, record_id) VALUES (CAST(:id AS uuid), "
+                "CAST(:wf AS uuid), :name, 1, 'event', CAST(:tp AS jsonb), 'succeeded', "
+                "'secret@a.wfrecrun.test', now() - make_interval(secs => :ago), "
+                "CAST(:org AS uuid), CAST(:pkg AS uuid), CAST(:rid AS uuid))"),
+                {"id": rid_run, "wf": w.wf["On update"], "name": f"Run {i}",
+                 "tp": json.dumps({"event_type": event, "secret": "payload text"}),
+                 "ago": 100 - i, "org": org or w.org["A"], "pkg": pkg or w.pkg.id,
+                 "rid": rid})
+            ids.append(rid_run)
+    return ids
+
+
+def _user(org: str, email: str) -> UserContext:
+    return UserContext(email=email, role=UserRole.EMPLOYEE,
+                       access=build_access(["feature:studio"]), organization_id=org)
+
+
+class _Request:
+    def __init__(self, payload: Any) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+        self.method, self.headers = "POST", {}
+        self.url = SimpleNamespace(path="/studio/apps/x/actions/runs")
+        self.query_params: dict[str, str] = {}
+
+    async def stream(self) -> Any:
+        yield self._raw
+
+
+def _door(w: Any, tag: str, email: str, pid: str, payload: Any) -> tuple[int, Any]:
+    org = w.org[tag]
+
+    async def body() -> tuple[int, Any]:
+        try:
+            found = await invoke.invoke_action(pid, "runs", request=_Request(payload),
+                                               user=_user(org, email))
+            return 200, json.loads(json.dumps(found, default=str))
+        except HTTPException as exc:
+            return exc.status_code, exc.detail
+
+    return _on_app_role(w, body, ambient=org)
+
+
+def _as_viewer(w: Any, viewer: Viewer, rid: str, *, pkg: Any = None) -> Any:
+    """The executor of the door, in a session of org A, for a viewer with
+    roles. C8b gives a member the roles of a role map, so the door path of a
+    member with roles is the executor with that viewer."""
+    from gateway.db import tenant_session
+    from gateway.studio import packages_store
+
+    pkg = pkg or w.pkg
+
+    async def body() -> Any:
+        async with tenant_session(w.org["A"]) as db:
+            package = await packages_store.get_package(db, OWNER_A, pkg.id)
+            assert package is not None
+            out = invoke._Outcome(action="runs")
+            ref = parse_uses("object:visit.runs")
+            await invoke._run_object_runs(db, package, ref,
+                                          json.dumps({"id": rid}).encode(), out, viewer)
+            return out
+
+    return _on_app_role(w, body, ambient=w.org["A"])
+
+
+# ── h. The clone ─────────────────────────────────────────────────────────────
+
+
+def test_r8_the_promoted_clone_has_the_link_columns_and_the_index(w) -> None:
+    with w.admin_engine.connect() as c:
+        cols = dict(c.execute(text(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_name = 'workflow_runs' AND column_name IN "
+            "('package_id', 'record_id', 'organization_id')")).fetchall())
+        index = c.execute(text(
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'workflow_runs_record_idx'"
+        )).scalar()
+        forced = c.execute(text(
+            "SELECT relforcerowsecurity FROM pg_class WHERE relname = 'workflow_runs'")).scalar()
+    assert cols == {"package_id": "YES", "record_id": "YES", "organization_id": "NO"}
+    assert index is not None and "(package_id, record_id, started_at, id)" in index
+    assert "WHERE (record_id IS NOT NULL)" in index
+    assert forced is True
+
+
+# ── a. The owner, in pages ───────────────────────────────────────────────────
+
+
+def test_r8_the_owner_reads_three_runs_in_pages_of_two(w) -> None:
+    rid = _create(w, tech=E1)
+    ids = _seed_runs(w, rid, 3)
+    status, first = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid, "limit": 2})
+    assert status == 200, first
+    assert [r["id"] for r in first["runs"]] == ids[:2]
+    assert first["next"] == ids[1]
+    status, second = _door(w, "A", OWNER_A, w.pkg.id,
+                           {"id": rid, "limit": 2, "after": first["next"]})
+    assert status == 200, second
+    assert [r["id"] for r in second["runs"]] == ids[2:] and second["next"] is None
+    for row in (*first["runs"], *second["runs"]):
+        assert set(row) == _ANSWER_KEYS
+        assert row["trigger"] == "updated" and row["status"] == "succeeded"
+    text_of = json.dumps([first, second])
+    for word in ("secret", "payload text", "started_by", "trigger_payload", "delivery_key"):
+        assert word not in text_of, word
+    with w.admin_engine.connect() as c:
+        rows = c.execute(text("SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                              "ORDER BY id DESC LIMIT 2"), {"p": w.pkg.id}).scalars().all()
+    for row in rows:
+        detail = row if isinstance(row, dict) else json.loads(row)
+        assert detail == {"action": "runs", "uses": "object:visit.runs", "class": "A",
+                          "outcome": "ran"}
+
+
+def test_r8_an_after_of_another_record_is_422(w) -> None:
+    rid, other = _create(w, tech=E1), _create(w, tech=E1)
+    [foreign] = _seed_runs(w, other, 1)
+    _seed_runs(w, rid, 1)
+    status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid, "after": foreign})
+    assert status == 422, got
+    assert got["code"] == "query_value_invalid"
+
+
+# ── b. The row rule ──────────────────────────────────────────────────────────
+
+
+def test_r8_a_viewer_whose_row_rule_does_not_read_the_record_gets_no_run(w) -> None:
+    rid = _create(w, tech=E1)
+    ids = _seed_runs(w, rid, 2)
+    hidden = _as_viewer(w, Viewer(E2, frozenset({"tech"})), rid)
+    assert hidden.missing is True and hidden.runs is None
+    mine = _as_viewer(w, Viewer(E1, frozenset({"tech"})), rid)
+    assert [r.id for r in mine.runs.runs] == ids
+    lead = _as_viewer(w, Viewer(LEAD, frozenset({"lead"})), rid)
+    assert [r.id for r in lead.runs.runs] == ids
+    stranger = _as_viewer(w, Viewer(E2, frozenset({"intern"})), rid)
+    assert stranger.missing is True
+    # Another member reaches no package of the owner through the door.
+    status, _ = _door(w, "A", E2, w.pkg.id, {"id": rid})
+    assert status == 404
+
+
+# ── c. The wall of the org ───────────────────────────────────────────────────
+
+
+def test_r8_org_b_reads_no_run_of_org_a(w) -> None:
+    rid = _create(w, tech=E1)
+    _seed_runs(w, rid, 2)
+    status, _ = _door(w, "B", OWNER_B, w.pkg.id, {"id": rid})
+    assert status == 404
+    status, got = _door(w, "B", OWNER_B, w.pkg_b.id, {"id": rid})
+    assert status == 404, got
+    # The statement itself, in a session of org B, with the ids of org A.
+    from gateway.db import tenant_session
+
+    async def body() -> Any:
+        async with tenant_session(w.org["B"]) as db:
+            return await record_runs.read_record_runs(
+                db, organization_id=w.org["B"], package_id=w.pkg.id, record_id=rid)
+
+    assert _on_app_role(w, body).runs == ()
+    # A row of org B that names the package and the record of org A stays in org B.
+    _seed_runs(w, rid, 1, org=w.org["B"])
+    status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid})
+    assert status == 200 and len(got["runs"]) == 2
+
+
+# ── d. A deleted record ──────────────────────────────────────────────────────
+
+
+def test_r8_only_the_owner_reads_the_runs_of_a_deleted_record(w) -> None:
+    rid = _create(w, tech=E1)
+    ids = _seed_runs(w, rid, 2, event="studio.record.deleted")
+    _delete(w, rid)
+    status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid})
+    assert status == 200, got
+    assert [r["id"] for r in got["runs"]] == ids
+    assert {r["trigger"] for r in got["runs"]} == {"deleted"}
+    for viewer in (Viewer(E1, frozenset({"tech"})), Viewer(LEAD, frozenset({"lead"}))):
+        assert _as_viewer(w, viewer, rid).missing is True
+    # A record id that never was, with no run, is 404 for the owner too.
+    status, _ = _door(w, "A", OWNER_A, w.pkg.id, {"id": str(uuid.uuid4())})
+    assert status == 404
+
+
+# ── e. Another package ───────────────────────────────────────────────────────
+
+
+def test_r8_a_run_of_another_package_with_the_same_record_id_is_hidden(w) -> None:
+    rid = _create(w, tech=E1)
+    mine = _seed_runs(w, rid, 1)
+    _seed_runs(w, rid, 2, pkg=w.pkg2.id)
+    status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid})
+    assert status == 200 and [r["id"] for r in got["runs"]] == mine
+
+
+# ── f. A real record event ───────────────────────────────────────────────────
+
+
+def _listen_update(w: Any) -> None:
+    with w.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO workflow_triggers (workflow_id, kind, config, enabled, "
+            "organization_id) VALUES (CAST(:w AS uuid), 'event', CAST(:c AS jsonb), true, "
+            "CAST(:o AS uuid))"),
+            {"w": w.wf["On update"], "o": w.org["A"], "c": json.dumps({
+                "source": "studio", "event_type": "studio.record.updated",
+                "filter": {"package_id": w.pkg.id}})})
+
+
+def _links(w: Any, name: str) -> list[tuple[Any, ...]]:
+    with w.admin_engine.connect() as c:
+        return [tuple(r) for r in c.execute(text(
+            "SELECT CAST(package_id AS text), CAST(record_id AS text), status "
+            "FROM workflow_runs WHERE workflow_id = CAST(:w AS uuid) ORDER BY started_at"),
+            {"w": w.wf[name]}).fetchall()]
+
+
+def test_r8_a_real_record_event_of_the_door_writes_the_link(w) -> None:
+    """The emit of the door, after a write that committed. The run of the
+    listening workflow names the package and the record. A webhook-shaped
+    dispatch with the same payload starts a run with no link."""
+    _listen_update(w)
+    rid = _create(w, tech=E1)
+
+    async def emit() -> None:
+        from gateway.db import tenant_session
+        from gateway.studio import objects_store, packages_store
+
+        async with tenant_session(w.org["A"]) as db:
+            package = await packages_store.get_package(db, OWNER_A, w.pkg.id)
+            obj = await objects_store.get_object_by_name(db, "visit", package_id=w.pkg.id)
+            rec = await objects_store.get_record(db, obj.id, rid, package_id=w.pkg.id,
+                                                 viewer=Viewer(OWNER_A))
+        out = invoke._Outcome(action="save")
+        out.record = rec
+        out.event = (invoke.RECORD_EVENT_TYPES["update"], invoke._record_payload(
+            package, obj, "update", rid, OWNER_A, ["title"]))
+        await invoke._emit_record_event(out, w.org["A"])
+
+    _on_app_role(w, emit, ambient=w.org["A"])
+    assert _links(w, "On update") == [(w.pkg.id, rid, "succeeded")]
+    status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid})
+    assert status == 200 and [r["trigger"] for r in got["runs"]] == ["updated"]
+    assert got["runs"][0]["workflow_name"] == "On update"
+
+    # The forged twin: the same payload through the dispatcher, as a webhook.
+    _on_app_role(w, lambda: triggers.dispatch_event(
+        "studio", "studio.record.updated",
+        {"package_id": w.pkg.id, "record_id": rid, "object": "visit", "op": "update"}),
+        ambient=w.org["A"])
+    links = _links(w, "On update")
+    assert len(links) == 2 and links[1][:2] == (None, None)
+
+
+# ── g. A real timer breach ───────────────────────────────────────────────────
+
+
+def test_r8_a_real_timer_breach_writes_the_link(w) -> None:
+    from acb_common.studio_rules import parse_rule
+    from gateway.routes.workflows import scheduler
+    from gateway.studio.objects_store import timer_print
+
+    config = {"source": "studio", "event_type": "studio.record.breached",
+              "filter": {"package_id": w.pkg.id, "object": "visit", "op": "breach",
+                         "timer": "sla"},
+              "timer_arm": timer_print(parse_rule(_TIMER))}
+    with w.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO workflow_triggers (workflow_id, kind, config, enabled, last_fired_at, "
+            "organization_id) VALUES (CAST(:w AS uuid), 'event', CAST(:c AS jsonb), true, "
+            "now() - interval '1 hour', CAST(:o AS uuid))"),
+            {"w": w.wf["On breach"], "c": json.dumps(config), "o": w.org["A"]})
+        due = str(c.execute(text(
+            "SELECT to_char((now() - interval '1 minute') AT TIME ZONE 'UTC', "
+            "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")).scalar())
+    rid = _create(w, tech=E1, due=due)
+    _on_app_role(w, lambda: scheduler.scan_due_waits())
+    assert _links(w, "On breach") == [(w.pkg.id, rid, "succeeded")]
+    status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid})
+    assert status == 200 and [r["trigger"] for r in got["runs"]] == ["breach"]

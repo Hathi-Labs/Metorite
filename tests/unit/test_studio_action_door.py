@@ -1286,10 +1286,10 @@ class TestTheTables:
         """The class table and the A2 ``uses`` grammar list the same verbs, in
         the same order. A verb in one and not the other fails here. The
         aggregate (D4b) is the sixth, after the five record verbs, the tree
-        (D18-2a) the seventh, the history (C4a-2) the eighth and the render
-        (D13c) the ninth. The name of the test stays."""
+        (D18-2a) the seventh, the history (C4a-2) the eighth, the render
+        (D13c) the ninth and the runs (D22c-1) the tenth. The name of the test stays."""
         assert tuple(OBJECT_OP_CLASSES) == OBJECT_OPS
-        assert (*RECORD_OPS, "aggregate", "tree", "history", "render") == OBJECT_OPS
+        assert (*RECORD_OPS, "aggregate", "tree", "history", "render", "runs") == OBJECT_OPS
         assert len(RECORD_OPS) == 5
         for verb in OBJECT_OPS:
             ref = parse_uses(f"object:visit.{verb}")
@@ -1302,7 +1302,8 @@ class TestTheTables:
         assert set(OBJECT_OP_CLASSES.values()) <= set(CLASSES) - {"X"}
         assert OBJECT_OP_CLASSES == {"list": "A", "get": "A", "create": "B",
                                      "update": "B", "delete": "C", "aggregate": "A",
-                                     "tree": "A", "history": "A", "render": "B"}
+                                     "tree": "A", "history": "A", "render": "B",
+                                     "runs": "A"}
 
     def test_parse_uses_names_the_source_of_each_form(self):
         assert parse_uses(f"workflow:{WORKFLOW}").source == "workflow"
@@ -1317,7 +1318,7 @@ class TestTheTables:
         assert invoke.DOOR_OP == ("manifest", None)
         assert set(invoke.OPEN_EXECUTORS) == {("object", "get"), ("object", "list"),
                                               ("object", "aggregate"), ("object", "tree"),
-                                              ("object", "history"),
+                                              ("object", "history"), ("object", "runs"),
                                               invoke.DOOR_OP}
         # Each open object read has one executor, and no other verb has one.
         assert set(invoke._READS) == {str(op) for src, op in invoke.OPEN_EXECUTORS
@@ -1372,6 +1373,7 @@ class TestTheTables:
                     "bad_list": invoke.BAD_LIST_INPUT, "body_too_large": invoke.BODY_OVER_CAP,
                     "bad_aggregate": invoke.BAD_AGGREGATE_INPUT,
                     "bad_history": invoke.BAD_HISTORY_INPUT,
+                    "bad_runs": invoke.BAD_RUNS_INPUT,
                     "request_refused": invoke.ASK_AGAIN,
                     "approval_ask": invoke.APPROVAL_ASK,
                     "read_busy": invoke.READ_BUSY_MESSAGE,

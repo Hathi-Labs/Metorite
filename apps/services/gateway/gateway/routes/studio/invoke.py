@@ -72,7 +72,8 @@ package declares. The route registers on the router of ``actions.py``, as
 9. The executor, in that session. The door opens five reads:
    ``object:<name>.get`` (B2a), ``object:<name>.list`` (B2b-1),
    ``object:<name>.aggregate`` (D4b), ``object:<name>.tree`` (D18-2a) and
-   ``object:<name>.history`` (C4a-2). For a direct call it also runs
+   ``object:<name>.history`` (C4a-2), and ``object:<name>.runs`` (D22c-1).
+   For a direct call it also runs
    the create, the update and the delete of an object (B2c-1). Each one
    parses the body here, and only here. An object name that the package does not hold gets 404
    ``object_missing``, and a record id that names nothing gets 404 ``Not
@@ -129,6 +130,16 @@ viewer may not read leaves ``changes``. A viewer of an install (J2a) reads
 only the keys of the installed version, with no actor and no ``via``. The
 answer is ``{history: [{id, op, actor, via_kind, via_id, changes, at}],
 next}``, oldest first. ``next`` is the ``after`` of the next page, or None.
+
+**The runs (D22c-1).** It is one more class A read, with each check above
+and the same audit row. The body is ``{id, after?, limit?}``, as for the
+history (:data:`RUNS_INPUT_KEYS`). ``after`` is a run id. A bad body, and an
+``after`` that is not a run of this record, are 422 ``query_value_invalid``.
+``objects_store.record_gate`` is the gate of a get, so a record that the
+viewer cannot read is 404. Only the owner reads the runs of a deleted record.
+``routes/workflows/record_runs.py`` holds the one statement. The answer is
+``{runs: [{id, workflow_name, status, trigger, started_at, finished_at}],
+next}``, oldest first. It holds no data of a run and no ``started_by``.
 
 **The tree (D18-2a).** It is one more class A read, so it takes each check
 above and the same audit row. An empty body means ``{}``, the whole forest.
@@ -491,6 +502,7 @@ __all__ = [
     "REFUSALS",
     "REQUEST_APP",
     "REQUEST_VIA",
+    "RUNS_INPUT_KEYS",
     "RUN_AS_EXECUTORS",
     "RUN_AS_VIA",
     "SPEND_REFUSALS",
@@ -517,11 +529,11 @@ DOOR_OP: tuple[str, str | None] = ("manifest", None)
 
 #: The executors that the door opens, as (source, op): the object ``get`` of
 #: B2a, the object ``list`` of B2b-1, the object ``aggregate`` of D4b, the
-#: object ``tree`` of D18-2a, the object ``history`` of C4a-2, and the door op
-#: of B2b-2b.
+#: object ``tree`` of D18-2a, the object ``history`` of C4a-2, the object
+#: ``runs`` of D22c-1, and the door op of B2b-2b.
 OPEN_EXECUTORS: frozenset[tuple[str, str | None]] = frozenset(
     {("object", "get"), ("object", "list"), ("object", "aggregate"), ("object", "tree"),
-     ("object", "history"),
+     ("object", "history"), ("object", "runs"),
      DOOR_OP})
 
 #: The mode of :func:`_run_executor` for a door op (B2b-2b).
@@ -590,6 +602,10 @@ AGGREGATE_INPUT_KEYS: frozenset[str] = frozenset(
 
 #: The keys of the body of a history (C4a-2): the record id, and the page.
 HISTORY_INPUT_KEYS: frozenset[str] = frozenset({"id", "after", "limit"})
+
+#: The keys of the body of a runs read (D22c-1): the record id, and the page.
+#: ``after`` is a run id.
+RUNS_INPUT_KEYS: frozenset[str] = frozenset({"id", "after", "limit"})
 
 #: The keys of the body of a tree read (D18-2a). Each is optional: ``root_id``
 #: names the top record, ``depth`` the most levels (1 to 20) and ``limit`` the
@@ -812,6 +828,9 @@ BAD_LIST_INPUT = (
 BAD_AGGREGATE_INPUT = "Send a JSON object with only filter, group_by and measures."
 BAD_HISTORY_INPUT = (
     "Send a JSON object with only id, after and limit, and whole numbers for after and limit.")
+BAD_RUNS_INPUT = (
+    "Send only id, after and limit: after is a run id of this record, and limit a whole "
+    "number from 1 to 50.")
 BAD_TREE_INPUT = (
     f"Send a JSON object with only root_id, depth and limit. The root_id is a record id, "
     f"depth is a whole number from 1 to {MAX_TREE_DEPTH}, and limit is a whole number "
@@ -926,6 +945,9 @@ class _Outcome:
     aggregate: objects_store.AggregateResult | None = None
     #: One page of the history of a record (C4a-2).
     history: objects_store.ChangePage | None = None
+    #: One page of the runs of a record (D22c-1). Typed loosely, because the
+    #: module of the page loads late.
+    runs: Any = None
     #: The nodes of a tree read (D18-2a).
     tree: objects_store.TreePage | None = None
     query_error: studio_query.QueryError | None = None
@@ -1876,10 +1898,81 @@ async def _run_object_tree(db: Any, package: _App, ref: UsesRef,
         out.tree = page
 
 
+def _runs_input(raw: bytes) -> tuple[str, str | None, int | None] | None:
+    """The record id, ``after`` and ``limit`` of a runs body *raw* (D22c-1).
+    Answers None when the body names no record id, as a history does. A key
+    outside :data:`RUNS_INPUT_KEYS`, an ``after`` that is not a UUID, or a
+    ``limit`` that is not an ``int`` from 1 to 50 raises ``query_value_invalid``. The
+    sentence never echoes a key or a value. The import is late, as in
+    :func:`_run_object_runs`."""
+    from gateway.routes.workflows.record_runs import MAX_LIMIT
+
+    payload = _json_object(raw) if raw else None
+    if payload is None:
+        return None
+    after, limit = payload.get("after"), payload.get("limit")
+    if (not RUNS_INPUT_KEYS.issuperset(payload)
+            or ("limit" in payload and (type(limit) is not int or not 1 <= limit <= MAX_LIMIT))
+            or ("after" in payload and (not isinstance(after, str)
+                                        or _uuid_or_none(after) is None))):
+        raise studio_query.QueryError(studio_query.VALUE_INVALID, BAD_RUNS_INPUT)
+    rid = payload.get("id")
+    if not isinstance(rid, str):
+        return None
+    return rid, None if after is None else _uuid_or_none(after), limit
+
+
+async def _run_object_runs(db: Any, package: _App, ref: UsesRef,
+                           raw: bytes, out: _Outcome, viewer: Viewer) -> None:
+    """Read one page of the workflow runs of one record of the object *ref*
+    (D22c-1). The body is checked first. ``objects_store.record_gate`` is the
+    gate of a get, with the row rules of *viewer*. Only the owner of the
+    package reads the runs of a deleted record. The page holds no data of a
+    run, so a viewer of an install reads the same page."""
+    from gateway.routes.workflows import record_runs
+
+    try:
+        found = _runs_input(raw)
+        if found is None:
+            out.invalid = True
+            return
+        rid, after, limit = found
+        obj = await objects_store.get_object_by_name(
+            db, str(ref.object), package_id=package.id)
+        if obj is None or not _installed_object(package, obj.name):
+            out.object_missing = True
+            return
+        gate = await objects_store.record_gate(db, obj.id, rid, package_id=package.id,
+                                               viewer=viewer)
+        org = current_tenant()
+        if gate is None or not org:
+            out.missing = True
+            return
+        page = await record_runs.read_record_runs(
+            db, organization_id=org, package_id=package.id, record_id=rid,
+            after=after, limit=limit)
+    except studio_query.QueryError as exc:
+        out.query_error = exc
+        return
+    except record_runs.UnknownCursor:
+        out.query_error = studio_query.QueryError(studio_query.VALUE_INVALID, BAD_RUNS_INPUT)
+        return
+    except objects_store.ObjectStoreError:
+        # A bad record id. The store checks it before its first statement.
+        out.invalid = True
+        return
+    if gate is False and not page.runs and after is None:
+        # The owner names a record that is gone and had no run: not found,
+        # as a history of a record that never had a change.
+        out.missing = True
+    else:
+        out.runs = page
+
+
 #: The executor of each open read, by its verb.
 _READS = {"get": _run_object_get, "list": _run_object_list, "aggregate": _run_object_aggregate,
           "tree": _run_object_tree,
-          "history": _run_object_history}
+          "history": _run_object_history, "runs": _run_object_runs}
 
 
 def _object_action(manifest: dict[str, Any], action: str) -> bool:
@@ -2259,6 +2352,15 @@ def _record_payload(package: packages_store.Package, obj: Any, op: str, record_i
             "record_id": record_id, "op": op, "actor": member, "changed": changed}
 
 
+def _record_link(payload: dict[str, Any]) -> tuple[str, str] | None:
+    """The package and the record of a payload of :func:`_record_payload`, as
+    canonical UUIDs, or None (D22c-1). The write ran, so each id names a row
+    of this package. ``emit_record_event`` binds the link for the emit only."""
+    pkg = _uuid_or_none(str(payload.get("package_id")))
+    rec = _uuid_or_none(str(payload.get("record_id")))
+    return None if pkg is None or rec is None else (pkg, rec)
+
+
 async def _emit_record_event(out: _Outcome, org: str) -> None:
     """Emit the record event of a write that committed (C3). It never raises:
     a workflow that cannot start must not fail the write. A preview emits
@@ -2267,7 +2369,8 @@ async def _emit_record_event(out: _Outcome, org: str) -> None:
         return
     event_type, payload = out.event
     try:
-        await emit_record_event(event_type, {**payload, "organization_id": org})
+        await emit_record_event(event_type, {**payload, "organization_id": org},
+                                link=_record_link(payload))
     except Exception as exc:
         _log.warning("studio.invoke.record_event_failed", error=type(exc).__name__)
 
@@ -2471,7 +2574,8 @@ async def _emit_logic_events(out: _Outcome, org: str) -> None:
     each applied write, through the one path of C3. It never raises."""
     for event_type, payload in out.logic_events:
         try:
-            await emit_record_event(event_type, {**payload, "organization_id": org})
+            await emit_record_event(event_type, {**payload, "organization_id": org},
+                                    link=_record_link(payload))
         except Exception as exc:
             _log.warning("studio.invoke.record_event_failed", error=type(exc).__name__)
 
@@ -4242,6 +4346,8 @@ def _read_answer(out: _Outcome) -> dict[str, Any]:
     if out.history is not None:
         return {"history": [dataclasses.asdict(c) for c in out.history.changes],
                 "next": out.history.next}
+    if out.runs is not None:
+        return {"runs": [dataclasses.asdict(r) for r in out.runs.runs], "next": out.runs.next}
     return _record_answer(out)
 
 

@@ -2624,6 +2624,20 @@ async def _read_record(db: Any, object_id: str, record_id: str, *, package_id: s
     return view, None if row is None else _record(row)
 
 
+async def record_gate(db: Any, object_id: str, record_id: str, *, package_id: str,
+                      viewer: Viewer) -> bool | None:
+    """D22c-1. The gate of a read about one record that holds no value of it,
+    such as its runs. It is the gate of :func:`list_record_changes`: True when
+    *viewer* reads the record, False when the record is gone and *viewer* owns
+    the package, and None for each other case. A bad id raises
+    :class:`ObjectStoreError` before the first statement."""
+    view, rec = await _read_record(db, object_id, record_id, package_id=package_id,
+                                   viewer=viewer)
+    if view is None or (rec is None and not view.owner):
+        return None
+    return rec is not None
+
+
 async def lock_record(db: Any, object_id: str, record_id: str, *, package_id: str,
                       viewer: Viewer, updated_at: datetime) -> Record | None:
     """D13c. Lock the record *record_id* of the object *object_id* for a
