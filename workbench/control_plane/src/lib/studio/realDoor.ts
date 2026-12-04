@@ -39,6 +39,7 @@
  *
  * Pure of React, so a test drives it in the node environment.
  */
+import { WAITING_SENTENCE } from "./doorWords";
 import { type ActionResult, type Row, type RunOptions, type StudioDataDoor, type StudioSource, withMeta, withRecordMeta } from "./dataDoor";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -75,11 +76,7 @@ export const NEEDS_CONNECTION_SENTENCE =
 export const NOT_OPEN_SENTENCE = "This action is not open on this page.";
 export const APPROVAL_SENTENCE =
   "Direct edits are not on for your workspace yet, so this change was not saved.";
-/**
- * A 202 of the door: the change waits for an approval card, and nothing is
- * written yet (STU-B2c-2a). It is never a save.
- */
-export const WAITING_SENTENCE = "This change waits for an approval, so it is not saved yet.";
+export { WAITING_SENTENCE };
 export const GONE_SENTENCE = "That record is gone. Reload the list.";
 export const UNPUBLISHED_SENTENCE = "This package has no such object yet. Publish the package first.";
 export const SIGN_IN_SENTENCE = "Your session ended. Sign in again.";

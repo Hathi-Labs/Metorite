@@ -25,7 +25,7 @@ describe("StudioSheet", () => {
   });
 
   it("uses the shared grid, Button and the one alert line, and builds no control by hand", () => {
-    expect(sheet).toContain('from "@/components/genUITemplates"');
+    expect(sheet).toContain('from "@/components/genui/DataGrid"');
     expect(sheet).toContain('from "@/components/ui/Button"');
     expect(sheet).toContain('role="alert"');
     for (const src of [sheet, editors]) {
