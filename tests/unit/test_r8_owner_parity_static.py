@@ -228,6 +228,7 @@ _SAFE_WITHOUT_PARITY: dict[str, str] = {
         "reads SQL text and the catalog only, after a ladder replay",
     "test_integrations_env_hardening.py":
         "touches only provider_keys and organization, which have no RLS",
+    "test_migration_backfill_binds_tenant.py": "reads migration SQL text only, with no database connection",
     "test_memory_tenant_guard.py":
         "counts and inserts organization rows only, which have no RLS",
     "test_operator_door.py":
