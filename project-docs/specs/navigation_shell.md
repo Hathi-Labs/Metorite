@@ -945,11 +945,11 @@ placeholder card for an app that is not live is a defect.
 
 **Places is the region that the owner asked for.** It is the door to each part. The research of `studio_layouts.md` §11.2 found link tiles in two sources (Airtable bookmarks, Softr quick links). L0 takes this region in a later rung, for a Studio app with more than one object.
 
-**One set of parts.** LOOK-1 (task 3361) and LOOK-2 (task 3362) build the stat tile with a trend, the card list, the hero header and the empty state with an icon. They build each part once, in `src/components/ui/`, and the Studio renderer wraps it. The App Home frame (AH-1) reuses those parts, and LOOK-1 then draws L0 through the frame (AH-8). No second stat tile and no second empty state.
+**One set of parts.** LOOK-1 (task 3361) and LOOK-2 (task 3362) build the stat tile with a trend, the card list, the hero header and the empty state with an icon. They build each part once, in `src/components/ui/`, and the Studio renderer wraps it. The App Home frame (AH-1) reuses those parts, and LOOK-1 then draws L0 through the frame (Rung 3). No second stat tile and no second empty state.
 
 #### 4.6.3 The rules
 
-1. **Home computes nothing new** (D253.5). A number on Home equals the number on the page that owns it. The page derives no figure in the browser, as `SpaceSummary.tsx` and `crm/components/Reports.tsx` already state.
+1. **Home computes nothing new** (D253.5). A number on Home equals the number on the page that owns it. The page derives no figure in the browser, as `crm/components/Reports.tsx` already states.
 2. **Home shows only what the member may open.** Each read uses the app's own authorized function. A private task stays private (§4.2 rule 4). A place that the member cannot open never shows as a tile.
 3. **Each number, tile and row links to the page that owns the full answer.**
 4. **At most one read for each region.** Each read goes through `useCachedResource`, and a true miss shows `Skeleton`. A return to Home never blanks. A warm Home draws in one second or less.
