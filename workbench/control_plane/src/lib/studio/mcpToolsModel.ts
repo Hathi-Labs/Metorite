@@ -231,11 +231,26 @@ export interface ServerGroup {
 }
 
 /** The tools grouped by server. The servers sort by name. The tools keep the order of the list. */
-export function groupByServer(tools: readonly McpTool[]): ServerGroup[] {
-  const by = new Map<string, McpTool[]>();
+export function groupByServer(tools: readonly McpTool[], unlisted: readonly string[] = []): ServerGroup[] {
+  const by = new Map<string, McpTool[]>(unlisted.map((server) => [server, []]));
   for (const t of tools) by.set(t.server, [...(by.get(t.server) ?? []), t]);
   return [...by.keys()].sort().map((server) => ({ server, tools: by.get(server) ?? [] }));
 }
+
+/** B1b-5: the connected servers that have no tool list yet, from `servers`. */
+export function unlistedServers(servers: unknown): string[] {
+  if (!Array.isArray(servers)) return [];
+  const out: string[] = [];
+  for (const s of servers) {
+    const r = asRec(s);
+    const name = r.server;
+    if (r.listed === false && validServer(name)) out.push(name);
+  }
+  return out;
+}
+
+export const NOT_READ_YET = "Not read yet";
+export const NOT_READ_NOTE = "Metorite has no tool list for this server. Refresh the server to read its tools.";
 
 /** The plain state of a tool. */
 export const stateWords = (t: Pick<McpTool, "changed">): string => (t.changed ? WAITS : APPROVED);

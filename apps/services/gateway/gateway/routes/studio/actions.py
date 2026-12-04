@@ -255,6 +255,15 @@ async def _mcp_rows(may_use: Callable[[str], bool] | None) -> tuple[list[dict[st
     return await mcp_tools.catalog_tools(str(org), may_use=may_use)
 
 
+async def _mcp_server_states(may_use: Callable[[str], bool] | None) -> list[dict[str, Any]]:
+    """B1b-5: the MCP servers of the bound org that the member may use. With no
+    bound org it gives none."""
+    org = current_tenant()
+    if not org:
+        return []
+    return await mcp_tools.server_states(str(org), may_use=may_use)
+
+
 class CatalogRows(list):
     """The rows of :func:`catalog_rows`, a plain list with one more field.
 
@@ -414,13 +423,16 @@ async def list_actions(
             only = str(uuid.UUID(app))
         except ValueError:
             raise HTTPException(status_code=422, detail="app must be a UUID") from None
-    base = await catalog_rows(may_use=member_check(user))
+    may_use = member_check(user)
+    base = await catalog_rows(may_use=may_use)
     mine = await package_rows(
         user.email, {str(r["id"]): str(r["class"]) for r in base}, app=only)
     if only is not None:
         return {"actions": mine}
     # B1b-2: ``stale`` is true when the cache may not hold every MCP tool.
-    return {"actions": [*base, *mine], "stale": bool(getattr(base, "stale", True))}
+    # B1b-5: ``servers`` names each MCP server of the member, with no tool data.
+    return {"actions": [*base, *mine], "stale": bool(getattr(base, "stale", True)),
+            "servers": await _mcp_server_states(may_use)}
 
 
 #: The words of a failed refresh. They never hold the text of an exception.

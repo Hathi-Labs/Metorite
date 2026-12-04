@@ -933,6 +933,41 @@ async def catalog_tools(org: str, *, may_use: Callable[[str], bool] | None,
     return mcp_actions.mcp_rows(servers, tools, approved=approved), stale
 
 
+async def server_states(org: str, *, may_use: Callable[[str], bool] | None,
+                        ) -> list[dict[str, Any]]:
+    """STU-B1b-5. Each server of *org* that the member may use, with the state
+    of its cached list: ``{server, listed, fetched_at, stale}``. It holds no
+    tool data. So the approve screen can offer the first Refresh of a server
+    that has no list.
+
+    The filter is :func:`visible_server`, as in :func:`catalog_tools`, and it
+    runs BEFORE the cache read. It reads the cache and NEVER a server.
+    ``listed`` is true when the cache holds a list of the ``_identity`` of the
+    server of now. A *may_use* that is not callable, or a Redis or database
+    fault, gives ``[]``."""
+    if not callable(may_use):
+        return []
+    try:
+        servers = [s for s in await mcp_registry.enabled_meta(org)
+                   if visible_server(may_use, s) and _server_key(s.name)]
+        if not servers:
+            return []
+        client = _redis()
+        with _scope(org):
+            values = await client.mget([_key("tools", s.name) for s in servers])
+    except Exception as exc:
+        _log.warning("studio.mcp_tools.cache_unavailable", kind=type(exc).__name__)
+        return []
+    served = _lists_of_now(servers, values)
+    now = _now()
+    out: list[dict[str, Any]] = []
+    for name in sorted(str(s.name) for s in servers):
+        fetched = served[name][1] if name in served else None
+        out.append({"server": name, "listed": fetched is not None, "fetched_at": fetched,
+                    "stale": fetched is None or now - fetched > FRESH_S})
+    return out
+
+
 def _lists_of_now(servers: Sequence[Any], values: Sequence[Any],
                   ) -> dict[str, tuple[list[dict[str, Any]], float]]:
     """The cached list and ``fetched_at`` of each server of *servers*, when
