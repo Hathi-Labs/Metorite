@@ -27,6 +27,11 @@
  * target takes the live set of the capability read, so a provider that the
  * read does not offer goes to the connect choices only.
  *
+ * IN-9c (`integrations_console.md` §3.7 rule 1): on a success, and with
+ * `NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD` on, the page shows the result card
+ * of the `mailbox` row under the result. It is not a modal, and it never
+ * draws on a failed connect. The card offers no build step for a mailbox.
+ *
  * ⚠️ No link on this page goes to Integrations. A member has nothing to
  * configure there (EM-T3b done-when 1).
  */
@@ -56,6 +61,8 @@ import {
   type ProviderAvailability,
 } from "../../lib/connect";
 import { productName } from "@/lib/brand";
+import { ConnectResultCardView } from "../../../integrations/components/ApiConnect";
+import { connectResultCard, resultCardEnabled } from "../../../integrations/lib/connectResult";
 
 /**
  * Normalise the post-auth redirect target to a safe internal path.
@@ -252,6 +259,9 @@ function CallbackContent() {
     return () => clearTimeout(timer);
   }, [success, countdown, redirectAfter, accountId, router]);
 
+  // IN-9c: the card of the connect, for a success only. Dark by flag.
+  const resultCard = success && resultCardEnabled() ? connectResultCard("mailbox") : null;
+
   const openEmail = () =>
     router.push(success ? withSelectedMailbox(safeRedirectTarget(redirectAfter), accountId) : "/email");
 
@@ -277,6 +287,14 @@ function CallbackContent() {
               ) : null}
             </div>
           </div>
+
+          {resultCard ? (
+            <ConnectResultCardView
+              card={resultCard}
+              onNext={(href) => router.push(href)}
+              className="mt-5 mx-0 text-left"
+            />
+          ) : null}
 
           {approvalHelp && (
             <div className="mt-5 border-t border-border pt-4">
