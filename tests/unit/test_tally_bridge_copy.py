@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import sys
 from datetime import UTC, date, datetime, timedelta
@@ -27,8 +28,15 @@ from mcp import types as _t  # noqa: E402
 from tally_bridge.localcopy import CopyStore, DevFileKeyProvider, MemoryKeyProvider  # noqa: E402
 from tally_bridge.localcopy.schedule import one_tick  # noqa: E402
 from tally_bridge.localcopy.store import Snapshot  # noqa: E402
-from tally_bridge.localcopy.sync import copy_window, months, sync_company  # noqa: E402
-from tally_bridge.reader import TallyDown, envelope, records  # noqa: E402
+from tally_bridge.localcopy.sync import (  # noqa: E402
+    ALTER_PAGE,
+    EMPTY_PAGES,
+    MAX_PAGES,
+    copy_window,
+    months,
+    sync_company,
+)
+from tally_bridge.reader import TallyDown, envelope, heavy, records  # noqa: E402
 from tally_bridge.reader.parse import parse_answer  # noqa: E402
 from tally_bridge.reader.values import to_tally_date  # noqa: E402
 from tally_bridge.settings import Settings, SettingsError  # noqa: E402
@@ -55,9 +63,9 @@ def _vch(guid: str, on: date, vtype: str, number: str, alter: int, amount: str =
 
 class Books:
     """A SYNTHETIC TallyPrime: ledgers from the fixture, and vouchers that the
-    test adds. It answers BridgeVouchersSince by the period of the request
-    (SVFROMDATE, SVTODATE) and the AlterID of its fixed formula, as Tally does.
-    ``held`` is the voucher count that its CMPINFO reports."""
+    test adds. It answers BridgeVouchersSince by the FILTER formula only, as a
+    real Tally does (run 5: SVFROMDATE and SVTODATE did not bound a voucher
+    collection). ``held`` is the voucher count that its CMPINFO reports."""
 
     def __init__(self) -> None:
         self.up = True
@@ -77,15 +85,16 @@ class Books:
         if not self.up:
             raise TallyDown
         name = req.findtext("HEADER/ID")
-        if name == "BridgeLedgersToDate":
+        assert name != "BridgeLedgersToDate", "R03b hung a real Tally (run 5)"
+        if name in ("BridgeLedgerNames", "BridgeOneLedger"):
             return parse_answer((SYNTHETIC / "SYNTHETIC_ledgers.xml").read_bytes())
         assert name == "BridgeVouchersSince", name
-        sv = req.find("BODY/DESC/STATICVARIABLES")
-        formula = req.find(".//SYSTEM[@NAME='BridgeVouchersSinceFilter']").text
-        after = int(formula.removeprefix("$AlterID > "))
-        lo = datetime.strptime(sv.findtext("SVFROMDATE"), "%Y%m%d").date()
-        hi = datetime.strptime(sv.findtext("SVTODATE"), "%Y%m%d").date()
-        body = "".join(x for on, alt, x in self.vouchers.values() if alt > after and lo <= on <= hi)
+        lo, hi, after, upto = _bounds(_formula(req))
+        body = "".join(
+            x
+            for on, alt, x in self.vouchers.values()
+            if after < alt and (upto is None or alt <= upto) and lo <= on <= hi
+        )
         info = (
             f"<DESC><CMPINFO><VOUCHER>{self.held}</VOUCHER></CMPINFO></DESC>"
             if self.held is not None
@@ -97,12 +106,30 @@ class Books:
         )
 
 
+_DATE_PART = re.compile(r'^\$Date >= \$\$Date:"([^"]+)" AND \$Date <= \$\$Date:"([^"]+)"')
+_ALTER_PART = re.compile(r"\$AlterID > (\d+)(?: AND \$AlterID <= (\d+))?$")
+
+
+def _bounds(formula: str) -> tuple[date, date, int, int | None]:
+    d = _DATE_PART.match(formula)
+    a = _ALTER_PART.search(formula)
+    assert d and a, formula
+    lo, hi = (datetime.strptime(x, "%d-%b-%Y").date() for x in d.groups())
+    return lo, hi, int(a.group(1)), int(a.group(2)) if a.group(2) else None
+
+
 def _since_requests(books: Books) -> list:
     return [r for r in books.sent if r.findtext("HEADER/ID") == "BridgeVouchersSince"]
 
 
 def _formula(req) -> str:
     return req.find(".//SYSTEM[@NAME='BridgeVouchersSinceFilter']").text
+
+
+@pytest.fixture(autouse=True)
+def _no_wait(monkeypatch):
+    # The copy waits up to COPY_WAIT_S for a closed Tally. A test does not.
+    monkeypatch.setattr(heavy, "COPY_WAIT_S", 0.0)
 
 
 @pytest.fixture
@@ -121,14 +148,27 @@ def test_the_since_request_sets_the_period_and_a_checked_alter_id():
     raw = envelope.vouchers_since(41, date(2026, 1, 1), date(2026, 1, 31), company=CO)
     req = SafeET.fromstring(raw)
     sv = req.find("BODY/DESC/STATICVARIABLES")
-    # R13 (TDL Date variables in the filter) came back empty on a real Tally.
-    # The period now comes from SVFROMDATE and SVTODATE.
+    # Run 5: SVFROMDATE and SVTODATE alone gave the whole year. They stay for
+    # the period, and the range is a FILTER formula on $Date (TLR-11).
     assert sv.findtext("SVFROMDATE") == "20260101"
     assert sv.findtext("SVTODATE") == "20260131"
     assert req.find(".//VARIABLE") is None
-    # The formula is fixed text with one checked whole number in it.
-    formula = req.find(".//SYSTEM[@NAME='BridgeVouchersSinceFilter']").text
-    assert formula == "$AlterID > 41"
+    # The formula is fixed text with checked dates and one checked whole number.
+    assert _formula(req) == (
+        '$Date >= $$Date:"01-Jan-2026" AND $Date <= $$Date:"31-Jan-2026" AND $AlterID > 41'
+    )
+
+
+def test_a_page_of_the_since_request_has_an_upper_alter_id():
+    raw = envelope.vouchers_since(
+        41, date(2026, 1, 1), date(2026, 1, 31), company=CO, upto_alter_id=2041
+    )
+    assert _formula(SafeET.fromstring(raw)).endswith("$AlterID > 41 AND $AlterID <= 2041")
+    for bad in (41, 40, -1, "2041", True):
+        with pytest.raises(ValueError):
+            envelope.vouchers_since(
+                41, date(2026, 1, 1), date(2026, 1, 31), company=CO, upto_alter_id=bad
+            )
 
 
 @pytest.mark.parametrize("bad", [-1, "5", 1.5, None, True, "1 OR 1"])
@@ -173,17 +213,19 @@ def test_the_first_copy_then_only_the_changes(store):
     snap = _sync(books, store)
     assert set(snap.vouchers) == {G1, G2} and snap.max_alter_id == 12
     assert len(_since_requests(books)) == 20
-    assert {_formula(r) for r in _since_requests(books)} == {"$AlterID > 0"}
+    assert {_formula(r).split(" AND ", 2)[2] for r in _since_requests(books)} == {"$AlterID > 0"}
     assert len(snap.ledgers) > 0
 
-    # An edit in TallyPrime raises the AlterID. The next copy asks once, for
-    # the changes after 12 only, and replaces the voucher.
+    # An edit in TallyPrime raises the AlterID. The next copy asks one page of
+    # AlterIDs at a time after 12, never "every voucher above 12" (TLR-11).
+    # It stops after EMPTY_PAGES empty pages.
     books.sent.clear()
     books.put(G1, date(2026, 1, 3), "Sales", "101", 13, amount="250.00")
     again = _sync(books, store)
     asked = _since_requests(books)
-    assert len(asked) == 1
-    assert _formula(asked[0]) == "$AlterID > 12"
+    assert len(asked) == 1 + EMPTY_PAGES
+    assert _formula(asked[0]).endswith(f"$AlterID > 12 AND $AlterID <= {12 + ALTER_PAGE}")
+    assert all("$AlterID <= " in _formula(r) for r in asked)
     assert again.max_alter_id == 13
     assert str(again.vouchers[G1].amount.value) == "250.00"
     assert store.load(CO).max_alter_id == 13
@@ -262,10 +304,11 @@ def test_a_tick_deletes_a_company_that_left_and_copies_the_rest(store):
     now = datetime(2026, 11, 22, 10, 0, tzinfo=UTC)
     assert asyncio.run(one_tick(books, store, ONE, full_day=days, now=now)) == {CO: "copied"}
     assert store.load("Gone Co") is None and days == {CO: TODAY}
-    # The second tick of the day copies only the changes.
+    # The second tick of the day copies only the changes: empty pages of
+    # AlterIDs after the highest one held, then it stops.
     books.sent.clear()
     asyncio.run(one_tick(books, store, ONE, full_day=days, now=now + timedelta(minutes=30)))
-    assert len(_since_requests(books)) == 1
+    assert len(_since_requests(books)) == EMPTY_PAGES
 
 
 def test_a_tick_with_tally_closed_copies_nothing(store):
@@ -478,3 +521,35 @@ def test_with_tally_closed_list_vouchers_asks_tally_once_then_reads_the_copy(cop
     )
     assert body["source"]["from"] == "local_copy"
     assert [r.findtext("HEADER/ID") for r in books.sent] == ["BridgeCompanies"]
+
+
+# --- TLR-11: the copy of changes pages by AlterID ------------------------------------
+
+
+def test_the_copy_of_changes_walks_the_pages_and_never_asks_for_all(store):
+    books = Books()
+    books.put(G1, date(2026, 1, 3), "Sales", "101", 10)
+    _sync(books, store)
+    # Two changes, three pages apart, with one empty page between them.
+    books.put(G2, date(2026, 2, 3), "Sales", "102", 10 + ALTER_PAGE * 2 + 5)
+    books.sent.clear()
+    snap = _sync(books, store)
+    assert G2 in snap.vouchers and snap.max_alter_id == 10 + ALTER_PAGE * 2 + 5
+    asked = [_formula(r) for r in _since_requests(books)]
+    assert all("$AlterID <= " in f for f in asked)
+    # Pages 1 and 2 are empty, page 3 holds G2, then EMPTY_PAGES empty pages.
+    assert len(asked) == 3 + EMPTY_PAGES
+
+
+def test_one_copy_reads_at_most_max_pages(store):
+    books = Books()
+    books.put(G1, date(2026, 1, 3), "Sales", "101", 1)
+    _sync(books, store)
+    for i in range(MAX_PAGES + 5):
+        guid = f"a1b2c3d4-0000-1111-2222-333344445555-{i + 1000:08x}"
+        books.put(guid, date(2026, 1, 4), "Sales", str(200 + i), 1 + ALTER_PAGE * i + 1)
+    books.sent.clear()
+    snap = _sync(books, store)
+    assert len(_since_requests(books)) == MAX_PAGES
+    # The next copy goes on from the highest AlterID that this one read.
+    assert snap.max_alter_id == 1 + ALTER_PAGE * (MAX_PAGES - 1) + 1

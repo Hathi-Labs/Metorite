@@ -1728,6 +1728,9 @@ def test_every_run_as_column_is_cleared_by_the_purge() -> None:
     assert ("run_as_consented_at = CASE WHEN CAST(:consented AS boolean) THEN now() "
             "ELSE NULL END") in store._SET_RUN_AS_SQL
     assert "member is not None and member == by" in inspect.getsource(store.set_run_as)
+    # STU-B6c-3b: the refusal is a column of the same row too. Each change of
+    # set_run_as clears it, so a purge never keeps a refusal.
+    assert "run_as_declined_at = NULL" in store._SET_RUN_AS_SQL
 
 
 async def test_the_purge_reads_the_run_as_installs_after_invariant_1(db: _FakeDB) -> None:

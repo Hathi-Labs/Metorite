@@ -1216,6 +1216,18 @@ also needs `STUDIO_ORGS`, and a workflow run also needs
 `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_RUN_AS_CONSENT_ORGS` opens the consent of a named member
+(`ai_studio_rows/B6c-3.md`, STU-B6c-3b). For each listed org, a member reads
+`GET /studio/run-as/consent`. The Studio needs source gives that member a row
+for each install that another person named them to run as. `*` lists every
+org, and the default is empty. Empty means the route answers 404, and the
+source gives no run-as row.
+
+Its one reader is `gateway.routes.studio.flags.run_as_consent_allowed`, and
+each request asks it. It also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`, and
+the screen needs `NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the
