@@ -1019,9 +1019,10 @@ def test_there_are_thirty_handlers():
     G8a adds the read and the save of the draft files. SBX-6c adds the
     approver's read of one pending version. WS-STU B6c-2 adds the consent of
     the member of a run with no viewer, and its withdraw. STU-B6c-3b adds the
-    list of the installs that name the session member."""
+    list of the installs that name the session member. WS-STU I9b-2 adds the
+    approval of the org account."""
     names = sorted(h.name for h in _handlers(_tree()))
-    assert names == ["approve_approval", "consent_run_as", "create_from_template",
+    assert names == ["approve_account_approval", "approve_approval", "consent_run_as", "create_from_template",
                      "create_package",
                      "delete_package", "delete_preview", "get_draft_files", "get_package",
                      "get_version",

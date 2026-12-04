@@ -2888,14 +2888,14 @@ async def review_for_account(db: Any, approver: str, package_id: str, version: i
     version of modules is approved first with ``.../approval/approve``.
     Nothing is written. The caller writes with :func:`record_account_review`
     in the same transaction."""
-    a = _member(approver)
+    who = _member(approver)
     pid = _package_id(package_id)
     v = _version_number(version)
     _right(can_publish)
     current = await _review_row(db, pid, v)
     if current is None:
         return None
-    if _same(current.published_by, a) or _same(current.owner_email, a):
+    if _same(current.published_by, who) or _same(current.owner_email, who):
         raise ApprovalRefused(SELF_APPROVAL)
     if current.review_status not in ACCOUNT_REVIEW_STATES:
         raise ApprovalConflict(
@@ -2905,7 +2905,7 @@ async def review_for_account(db: Any, approver: str, package_id: str, version: i
         found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
         if found is not None:
             _check_code_approve(found, current.review_status, code_approval, None)
-    return AccountReview(package_id=pid, version=v, approver=a, row=current,
+    return AccountReview(package_id=pid, version=v, approver=who, row=current,
                          requested_by=await _requester(db, pid, current))
 
 

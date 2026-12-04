@@ -231,8 +231,10 @@ def test_the_generated_phases_carry_the_table() -> None:
     gen = ROOT / "infra" / "postgres" / "generated"
     assert f"ALTER TABLE {TABLE}\n    ADD COLUMN IF NOT EXISTS organization_id" in (
         gen / "01_add_columns.sql").read_text(encoding="utf-8")
-    assert f"ALTER TABLE {TABLE} FORCE  ROW LEVEL SECURITY" in (
-        gen / "04_policies.sql").read_text(encoding="utf-8")
+    # The policy phase, found by its number. This test reads text, and builds no schema.
+    (policies,) = sorted(gen.glob("04_*.sql"))
+    assert f"ALTER TABLE {TABLE} FORCE  ROW LEVEL SECURITY" in policies.read_text(
+        encoding="utf-8")
 
 
 # ── g. The right ──────────────────────────────────────────────────────────

@@ -60,6 +60,7 @@ from gateway.connections import store as connections_store
 from sqlalchemy import exc as sa_exc
 from sqlalchemy import text
 
+from tests.unit._tenant_ladder import HARNESS_POLICY
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -509,8 +510,10 @@ def test_rls_forced_on_new_table(world) -> None:
         rls, force = c.execute(text(
             "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
             "WHERE oid = to_regclass(:t)"), {"t": TABLE}).one()
+        # The harness policy of owner parity is not a product policy (AROH-1i).
         policies = c.execute(text(
-            "SELECT qual, with_check FROM pg_policies WHERE tablename = :t"), {"t": TABLE}).all()
+            "SELECT qual, with_check FROM pg_policies WHERE tablename = :t "
+            "AND policyname <> :harness"), {"t": TABLE, "harness": HARNESS_POLICY}).all()
     assert rls is True and force is True
     assert len(policies) == 1
     assert all("NULLIF" in p[0] and "NULLIF" in p[1] for p in policies)

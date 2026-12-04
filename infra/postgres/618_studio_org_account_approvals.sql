@@ -43,6 +43,10 @@
 -- the session, and an ADD with the default would cast '' to uuid and fail.
 -- Production has the column, and the IF NOT EXISTS guard skips it there.
 -- The SET DEFAULT writes the same default again, so it changes nothing.
+-- Where the ADD runs (a fresh ladder), the column cascades to `organization`
+-- at once, so the purge reaches it before the generated phases add
+-- `app_versions_org_fk` (tests/unit/test_org_purge_tenant.py). Production
+-- has the column and that key, so the ADD and its key do not run there.
 --
 -- THE KEYS OF THE NEW TABLE. Each foreign key is a pair that starts with
 -- `organization_id`, because a foreign key check skips RLS. So an approval
@@ -112,7 +116,8 @@ END
 $consent$;
 
 -- ── 2. The version key of `app_versions` ────────────────────────────────────
-ALTER TABLE app_versions ADD COLUMN IF NOT EXISTS organization_id UUID;
+ALTER TABLE app_versions ADD COLUMN IF NOT EXISTS organization_id UUID
+    REFERENCES organization (id) ON DELETE CASCADE;
 ALTER TABLE app_versions
     ALTER COLUMN organization_id SET DEFAULT current_setting('app.tenant_id', true)::uuid;
 
@@ -169,8 +174,7 @@ BEGIN
         ALTER TABLE studio_org_account_approvals FORCE  ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS studio_org_account_approvals_tenant_isolation
             ON studio_org_account_approvals;
-        CREATE POLICY studio_org_account_approvals_tenant_isolation
-            ON studio_org_account_approvals
+        CREATE POLICY studio_org_account_approvals_tenant_isolation ON studio_org_account_approvals
             USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
             WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
     END IF;
