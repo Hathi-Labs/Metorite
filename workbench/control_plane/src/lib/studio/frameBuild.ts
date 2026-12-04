@@ -59,8 +59,8 @@ export interface KitBuildOptions {
 
 /**
  * The plugin of the kit build: the entry, the `next/link` shim, the Markdown
- * of the Detail block, the icon shim when asked, and the refusals. A refusal is a build error that names the file
- * or the specifier.
+ * of the Detail block, the icon shim when asked, and the refusals. A refusal
+ * is a build error that names the file or the specifier.
  */
 export function kitPlugin(root: string = ROOT, opts: KitBuildOptions = {}): Plugin {
   return {
