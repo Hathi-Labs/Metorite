@@ -16,7 +16,9 @@ The checks here:
 2. The route: the two switches (404, no session), the owner read before the
    body parse, the scope and the address (422), ``studio:publish`` (403),
    then the member (one 422 for each miss). The change and its audit row run
-   in one session, in that order. A clear asks no member check.
+   in one session, in that order. A clear asks no member check. STU-B6c-1:
+   the route checks the member again after ``install_at_scope`` takes the
+   org lock, and a purge always takes that lock before its first read.
 3. The run: no org, a switch that is off, a bad id or a bad action read
    nothing. The install names the member, never the caller. A refusal that
    reaches the install writes its row. Only the object get and list run. The
@@ -201,22 +203,40 @@ def test_a_clear_may_stamp_a_system_actor_and_a_set_may_not() -> None:
 
 
 class _NoRunAs:
-    """A session where no install runs as the member."""
+    """A session where no install runs as the member. It answers the bound
+    org and the isolation level, as ``_FakeDb`` does."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
 
-    async def execute(self, stmt: Any, params: Any = None) -> _Result:
-        self.calls.append((str(stmt), params))
-        return _Result(None)
+    async def execute(self, stmt: Any, params: Any = None) -> Any:
+        sql = str(stmt)
+        self.calls.append((sql, params))
+        if sql.startswith("SELECT CAST(CAST(NULLIF"):
+            return _Result((ORG, "read committed"))
+        return _NoRows()
 
 
-def test_a_purge_clear_with_nothing_to_clear_takes_no_lock() -> None:
-    """B6b. One plain read of the bound org, with the address folded. No
-    install names the member, so no lock and no write follow."""
+class _NoRows(_Result):
+    def __init__(self) -> None:
+        super().__init__(None)
+
+    def all(self) -> list[Any]:
+        return []
+
+
+def test_a_purge_clear_with_nothing_to_clear_still_takes_the_org_lock() -> None:
+    """STU-B6c-1. The org lock comes BEFORE the first read, also when no
+    install names the member. A purge with no lock does not wait for a run_as
+    PUT that holds the lock, and that PUT then names the leaver after the
+    purge. One read of the bound org follows, with the address folded, and
+    no write."""
     db = _NoRunAs()
     assert _run(host_store.clear_run_as_of(db, member=" Mia@B6a.test ", set_by=OWEN)) == []
-    assert db.calls == [(host_store._RUN_AS_OF_SQL, {"member": MIA})]
+    sqls = [s for s, _ in db.calls]
+    assert sqls[0].startswith("SELECT CAST(CAST(NULLIF")
+    assert db.calls[1] == (host_store._LOCK_SQL, {"key": f"package_install:{ORG}"})
+    assert db.calls[2:] == [(host_store._RUN_AS_OF_SQL, {"member": MIA})]
     assert host_store._BOUND_ORG in host_store._RUN_AS_OF_SQL
     assert "FOR UPDATE" not in host_store._RUN_AS_OF_SQL
     nothing = _NoRunAs()
@@ -235,6 +255,8 @@ class _World:
         self.may = True
         self.found = True
         self.seen = True
+        #: STU-B6c-1: the member is still an active member of the org.
+        self.in_org = True
         self.audits: list[dict[str, Any]] = []
 
 
@@ -264,6 +286,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             scope_subject=kw["scope_subject"], installed_by=OWEN, ends_at=None,
             contributions=())
 
+    async def org_of(db: Any, email: str) -> str | None:
+        w.calls.append(f"org:{email}")
+        return ORG.upper() if w.in_org else None
+
     async def install_seen_by(db: Any, *, viewer: str, install_id: str) -> Any:
         w.calls.append(f"seen:{viewer}:{install_id}")
         return object() if w.seen else None
@@ -283,6 +309,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(host_store, "install_at_scope", install_at_scope)
     monkeypatch.setattr(host_store, "set_run_as", set_run_as)
     monkeypatch.setattr(resolve, "install_seen_by", install_seen_by)
+    monkeypatch.setattr(packages, "resolve_organization_id", org_of)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
     return w
@@ -369,7 +396,8 @@ def test_a_change_writes_the_value_then_its_audit_row_in_one_session(world: _Wor
                                     "scope_kind": "group", "scope_subject": "group:ops"},
                         "run_as": MIA}
     assert world.calls == ["owner", f"may:{MIA}:{ORG}", "find:group:group:ops",
-                           f"seen:{MIA}:{INSTALL}", f"set:{MIA}:{OWEN}", "audit"]
+                           f"org:{MIA}", f"seen:{MIA}:{INSTALL}", f"set:{MIA}:{OWEN}",
+                           "audit"]
     # The owner read, then ONE session for the change and its row.
     assert world.sessions == 2
     (row,) = world.audits
@@ -378,6 +406,25 @@ def test_a_change_writes_the_value_then_its_audit_row_in_one_session(world: _Wor
     assert row["detail"] == {"op": "package.run_as", "scope_kind": "group",
                              "scope": "group:ops", "install_id": INSTALL, "run_as": MIA,
                              "was": "ned@b6a.test"}
+
+
+@pytest.mark.parametrize("org_of", [None, OTHER_ORG])
+def test_a_member_who_left_after_the_access_check_is_refused_under_the_lock(
+        world: _World, monkeypatch, org_of: str | None) -> None:
+    """STU-B6c-1. ``may_run_as`` passed, then a purge committed. The route
+    reads the member again in its session, after ``install_at_scope`` took
+    the org lock. A member with no active row, or a row of another org, gets
+    the same 422, and nothing is written."""
+    async def moved(db: Any, email: str) -> str | None:
+        world.calls.append(f"org:{email}")
+        return org_of
+
+    monkeypatch.setattr(packages, "resolve_organization_id", moved)
+    r = _put(PUBLISHER, {"scope": "org", "run_as": MIA})
+    assert (r.status_code, r.json()["detail"]) == (
+        422, {"code": packages.RUN_AS_REFUSED, "message": packages.NO_RUN_AS_MEMBER})
+    assert world.calls == ["owner", f"may:{MIA}:{ORG}", "find:org:org", f"org:{MIA}"]
+    assert world.audits == []
 
 
 def test_a_clear_asks_no_member_check(world: _World) -> None:
@@ -732,7 +779,8 @@ def test_the_route_reads_one_member_rule() -> None:
     ``install_seen_by``. The route holds no SQL (``test_studio_package_routes``)."""
     named = _names(packages.set_install_run_as)
     assert {"may_run_as", "install_seen_by", "set_run_as", "install_at_scope",
-            "SHARE_RIGHT"} <= named
+            "SHARE_RIGHT", "_member_in_org"} <= named
+    assert "resolve_organization_id" in _names(packages._member_in_org)
 
 
 def test_the_r8_twin_is_in_the_must_run_list() -> None:

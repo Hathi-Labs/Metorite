@@ -71,6 +71,17 @@ r. ``resolve.install_seen_by`` runs one statement, with ``:install`` bound.
    install and gets None for the ``ops`` install. An id that is not a UUID
    gives None with no statement.
 
+**Acceptance (STU-B6c-1, task 5023).**
+
+s. ``may_run_as`` passes, then a purge of Mia commits before the PUT takes
+   the org lock. The PUT checks Mia again under the lock and gets 422
+   ``run_as_refused``. ``run_as`` keeps its old value, and no row names Mia.
+t. A purge of Ned, whom no install names, takes the org lock of
+   ``package_install`` before its first read of the installs.
+u. The PUT holds the org lock with its change not committed. The purge of
+   Mia waits for the lock (``pg_locks``), then clears the value. ``run_as``
+   ends NULL, with one ``member_purged`` row.
+
 **J2b-1 (path A).** An org install needs an approved live version, so
 ``_install`` asks and approves it first, with Amy as the approver
 (``_studio_approval.approve_live``).
@@ -107,6 +118,16 @@ database.
   35).
 * M7. ``resolve.install_seen_by``: drop the UUID check. Each case of the
   bad id goes red (4 failed).
+
+Cases s, t and u (STU-B6c-1) ran their mutations on 2026-12-04, on this file,
+its hermetic twin and ``test_admin_member_purge.py`` (203 tests), on the
+private ladder database.
+
+* M8. ``store.clear_run_as_of``: read the installs before the lock, and take
+  no lock when none names the member. Cases t and u go red, and one test
+  each of the twin and of ``test_admin_member_purge.py`` (4 failed of 203).
+* M9. ``packages.set_install_run_as``: drop the check of the member under
+  the lock. Case s goes red, and 4 tests of the twin (5 failed of 203).
 """
 
 from __future__ import annotations
@@ -1074,3 +1095,152 @@ def test_r8_an_id_that_is_no_uuid_gives_none_with_no_statement(world, bad: Any) 
     row, seen = _seen(world, OWEN, bad)
     assert row is None
     assert seen == []
+
+
+# ── s, t, u. STU-B6c-1: the run_as PUT and the purge under one org lock ────
+
+#: The advisory lock of *key* that this backend holds now. ``pg_locks`` splits
+#: the bigint key into ``classid`` (high half) and ``objid`` (low half).
+_HELD_SQL = (
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted "
+    "AND pid = pg_backend_pid() AND objsubid = 1 "
+    "AND ((CAST(classid AS bigint) << 32) | CAST(objid AS bigint)) "
+    "= hashtextextended(:key, 0)"
+)
+
+#: The backends that wait for the advisory lock of *key* in this database,
+#: read by the superuser. An advisory lock names its database, so a worker
+#: of another database never counts.
+_WAITING_SQL = (
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+    "AND objsubid = 1 "
+    "AND ((CAST(classid AS bigint) << 32) | CAST(objid AS bigint)) "
+    "= hashtextextended(:key, 0)"
+)
+
+
+def _put_rows(world: Any, member: str) -> list[dict[str, Any]]:
+    """The ``package.run_as`` rows of the route that named *member*."""
+    return [r for r in _audits(world, world.pid, OWEN)
+            if r.get("op") == "package.run_as" and r.get("run_as") == member
+            and r.get("reason") is None]
+
+
+async def _purge_in_org(world: Any, email: str, actor: str) -> Any:
+    """The member purge of org A in one transaction, in the event loop of
+    the caller. The ``purge`` fixture stubs the hops off Postgres."""
+    from gateway.routes.admin import members
+    from gateway.routes.admin._common import get_member
+
+    async with tenant_session(world.a) as db:
+        member = await get_member(db, world.a, email)
+        return await members.purge_member_rows(db, world.a, member, actor_email=actor)
+
+
+def test_r8_s_a_member_purged_after_the_access_check_is_refused_under_the_lock(
+        world, purge, monkeypatch) -> None:
+    """STU-B6c-1 (i). ``may_run_as`` passes, then a purge of Mia commits,
+    before the PUT takes the org lock. The PUT reads Mia again under the
+    lock, in its own session. Mia has no active row, so the PUT gets the
+    same 422, and the org install keeps its old value with no new row."""
+    _owner(world, OWEN)
+    status, got = _run(world, lambda: _set(world, "org", OWEN))
+    assert status == 200, got
+    before = _run_as_of(world, world.org_install)
+    assert before[0] == OWEN
+
+    purge(MIA, OWEN)
+
+    async def passes(member: str, org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(invoke, "may_run_as", passes)
+    status, got = _run(world, lambda: _set(world, "org", MIA))
+    assert (status, got) == (422, {"code": packages.RUN_AS_REFUSED,
+                                   "message": packages.NO_RUN_AS_MEMBER})
+    assert _run_as_of(world, world.org_install) == before
+    assert _put_rows(world, MIA_LOW) == []
+    assert len(_put_rows(world, OWEN)) == 1
+
+
+def test_r8_t_a_purge_that_clears_nothing_still_takes_the_org_lock(
+        world, purge, monkeypatch) -> None:
+    """STU-B6c-1 (ii). No install names Ned. The purge of Ned takes the org
+    lock of ``package_install`` before its first read of the installs, and
+    the backend holds that lock after the clear."""
+    from gateway.package_host import store as host_store
+
+    real = host_store.clear_run_as_of
+    seen: dict[str, Any] = {}
+
+    async def spied(db: Any, *, member: str, set_by: str) -> Any:
+        spy = _Spy(db)
+        got = await real(spy, member=member, set_by=set_by)
+        held = (await db.execute(text(_HELD_SQL), {
+            "key": f"package_install:{world.a}"})).scalar_one()
+        seen.update(statements=spy.seen, held=int(held), got=got)
+        return got
+
+    monkeypatch.setattr(host_store, "clear_run_as_of", spied)
+    _owner(world, OWEN)
+    assert _named_in_org(world, world.a, NED) == 0
+
+    purge(NED, OWEN)
+
+    assert seen["got"] == []
+    sqls = [s for s, _ in seen["statements"]]
+    assert host_store._LOCK_SQL in sqls, sqls
+    lock = sqls.index(host_store._LOCK_SQL)
+    assert seen["statements"][lock][1] == {"key": f"package_install:{world.a}"}
+    assert [i for i, s in enumerate(sqls) if s == host_store._RUN_AS_OF_SQL] == [lock + 1]
+    assert seen["held"] == 1
+
+
+def test_r8_u_a_put_that_commits_first_is_cleared_by_a_purge_that_waits(
+        world, purge, monkeypatch) -> None:
+    """STU-B6c-1 (iii). The PUT names Mia on the org install and holds the
+    org lock with its change not committed. The purge of Mia waits for that
+    lock. The PUT commits, and the purge then reads the install and clears
+    it. The install ends with ``run_as`` NULL and one ``member_purged`` row."""
+    _owner(world, OWEN)
+    key = f"package_install:{world.a}"
+    real_audit = packages.record_app_audit_in
+    hold = asyncio.Event()
+    holding = asyncio.Event()
+
+    async def held_audit(db: Any, **kw: Any) -> Any:
+        holding.set()
+        await hold.wait()
+        return await real_audit(db, **kw)
+
+    monkeypatch.setattr(packages, "record_app_audit_in", held_audit)
+
+    def waiting() -> int:
+        with world.p.admin_engine.connect() as c:
+            return int(c.execute(text(_WAITING_SQL), {"key": key}).scalar_one())
+
+    async def go() -> tuple[Any, Any, int]:
+        put = asyncio.create_task(_set(world, "org", MIA))
+        await asyncio.wait_for(holding.wait(), 30)
+        gone = asyncio.create_task(_purge_in_org(world, MIA, OWEN))
+        waiters = 0
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            waiters = waiting()
+            if waiters or gone.done():
+                break
+        hold.set()
+        return (await asyncio.wait_for(put, 30), await asyncio.wait_for(gone, 30), waiters)
+
+    put, _gone, waiters = _run(world, go)
+    assert put[0] == 200, put
+    # The purge waited for the lock of the PUT, and did not pass it.
+    assert waiters == 1
+    run_as, set_by, set_at = _run_as_of(world, world.org_install)
+    assert (run_as, set_by) == (None, OWEN) and set_at is not None
+    assert len(_put_rows(world, MIA_LOW)) == 1
+    rows = _purge_rows(world, world.pid, OWEN)
+    assert [(r["install_id"], r["was"], r["run_as"]) for r in rows] == [
+        (world.org_install, MIA_LOW, None)]
+    assert _named_in_org(world, world.a, MIA_LOW) == 0
