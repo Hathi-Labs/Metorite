@@ -42,6 +42,7 @@ import {
 } from "@/lib/sessions";
 import { linkedFileEntry } from "@/components/ArtifactLink";
 import { artifactsTab, chatToShow, linkedFile, type ArtifactsTab } from "./lib/chatFiles";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 // ─── Page ─────────────────────────────────────────────────────────────────
 
@@ -96,7 +97,7 @@ function ArtifactsInner() {
   );
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col" {...(DESIGN_REFRESH ? { "data-design-refresh": "artifacts" } : {})}>
       <AppTopBar title="Artifacts" subtitle="The files your chats made" actions={isMobile ? undefined : tabs} />
       <div className="min-h-0 flex-1">
         {tab === "chats" ? <ChatFiles asked={asked} askedFile={askedFile} /> : <AgentWorkspaces />}
@@ -173,12 +174,12 @@ ${askedFile ?? ""}`;
   );
 
   const files = chat ? (
-    <div className="flex h-full min-w-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2.5">
+    <div className="flex h-full min-w-0 flex-1 flex-col" {...(DESIGN_REFRESH ? { "data-rf-art-pane": "files" } : {})}>
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2.5" {...(DESIGN_REFRESH ? { "data-rf-art-head": "chat" } : {})}>
         {isMobile ? (
           <Button variant="ghost" size="icon-sm" icon="ChevronLeft" aria-label="All chats" onClick={() => setPhoneDetail(false)} />
         ) : null}
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground" title={sessionTitle(chat)}>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground" title={sessionTitle(chat)} {...(DESIGN_REFRESH ? { "data-rf-art-title": "" } : {})}>
           {sessionTitle(chat)}
         </h2>
         <Button variant="secondary" size="sm" icon="MessageSquare" onClick={() => openAssistant({ sessionId: chat.id })}>
@@ -198,7 +199,7 @@ ${askedFile ?? ""}`;
       </div>
     </div>
   ) : (
-    <div className="flex h-full flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+    <div className="flex h-full flex-1 flex-col items-center justify-center gap-2 p-6 text-center" {...(DESIGN_REFRESH ? { "data-rf-art-empty": "" } : {})}>
       <Icon name="FolderOpen" size={24} className="text-muted-foreground/60" />
       <p className="text-sm font-medium text-foreground">No chat files yet</p>
       <p className="max-w-xs text-xs text-muted-foreground">
@@ -208,12 +209,12 @@ ${askedFile ?? ""}`;
   );
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex h-full min-h-0" {...(DESIGN_REFRESH ? { "data-rf-art-panes": isMobile ? "phone" : "desk" } : {})}>
       {isMobile ? (
         phoneDetail && chat ? files : <div className="h-full w-full">{picker}</div>
       ) : (
         <>
-          <div className="h-full w-80 shrink-0 border-r border-border">{picker}</div>
+          <div className="h-full w-80 shrink-0 border-r border-border" {...(DESIGN_REFRESH ? { "data-rf-art-pane": "chats" } : {})}>{picker}</div>
           {files}
         </>
       )}
@@ -411,6 +412,7 @@ function FileCard({ artifact, onView, index }: { artifact: ArtifactEntry; onView
   return (
     <div
       className="group relative rounded-xl border border-border bg-card hover:border-primary/20 hover:shadow-lg hover:shadow-primary/5 tech-transition overflow-hidden animate-fade-in cursor-pointer"
+      {...(DESIGN_REFRESH ? { "data-rf-art-card": "file" } : {})}
       style={{ animationDelay: `${Math.min(index * 40, 600)}ms` }}
       onClick={onView}
       title={`${artifact.name}\n${artifact.path}\nClick to view`}
@@ -430,10 +432,10 @@ function FileCard({ artifact, onView, index }: { artifact: ArtifactEntry; onView
         )}
       </div>
       <div className="p-3">
-        <p className="text-xs font-medium text-foreground truncate leading-tight mb-1" title={artifact.name}>{artifact.name}</p>
+        <p className="text-xs font-medium text-foreground truncate leading-tight mb-1" title={artifact.name} {...(DESIGN_REFRESH ? { "data-rf-art-name": "" } : {})}>{artifact.name}</p>
         <div className="flex items-center justify-between">
-          <span className="text-[10px] text-muted-foreground">{formatBytes(artifact.size)}</span>
-          <span className="text-[10px] text-muted-foreground/50">{formatRelative(artifact.modified_at)}</span>
+          <span className="text-[10px] text-muted-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{formatBytes(artifact.size)}</span>
+          <span className="text-[10px] text-muted-foreground/50" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{formatRelative(artifact.modified_at)}</span>
         </div>
       </div>
       <div className="absolute inset-0 bg-background/80 reveal-on-hover tech-transition flex items-center justify-center gap-3">
@@ -451,6 +453,7 @@ function FolderCard({ item, onNavigate, index }: { item: ExplorerItem; onNavigat
   return (
     <div
       className="group relative rounded-xl border border-border bg-card hover:border-cat-12/30 hover:shadow-lg tech-transition overflow-hidden animate-fade-in cursor-pointer"
+      {...(DESIGN_REFRESH ? { "data-rf-art-card": "folder" } : {})}
       style={{ animationDelay: `${Math.min(index * 40, 600)}ms` }}
       onClick={onNavigate}
       title={`${item.name}\nClick to open`}
@@ -459,8 +462,8 @@ function FolderCard({ item, onNavigate, index }: { item: ExplorerItem; onNavigat
         <Icon name="FolderClosed" size={40} className="text-cat-12/70" />
       </div>
       <div className="p-3">
-        <p className="text-xs font-medium text-foreground truncate leading-tight mb-1">{item.name}</p>
-        <span className="text-[10px] text-muted-foreground">{item.count ?? 0} file{(item.count ?? 0) !== 1 ? "s" : ""}</span>
+        <p className="text-xs font-medium text-foreground truncate leading-tight mb-1" {...(DESIGN_REFRESH ? { "data-rf-art-name": "" } : {})}>{item.name}</p>
+        <span className="text-[10px] text-muted-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{item.count ?? 0} file{(item.count ?? 0) !== 1 ? "s" : ""}</span>
       </div>
     </div>
   );
@@ -475,6 +478,7 @@ function ListRow({ item, onNavigate, onView, index }: {
     <div
       className="grid grid-cols-[1fr_80px_80px] sm:grid-cols-[1fr_100px_100px] gap-x-3 px-4 py-2 border-b border-border/40 last:border-b-0 hover:bg-secondary/20 tech-transition cursor-pointer animate-fade-in"
       style={{ animationDelay: `${Math.min(index * 20, 400)}ms` }}
+      {...(DESIGN_REFRESH ? { "data-rf-art-row": "" } : {})}
       onClick={() => { if (item.isDir) onNavigate(); else onView(); }}
     >
       <div className="flex items-center gap-2.5 min-w-0">
@@ -482,14 +486,14 @@ function ListRow({ item, onNavigate, onView, index }: {
           ? <Icon name="FolderClosed" size={15} className="shrink-0 text-cat-12" />
           : fileIconEl(item.entry ?? { name: item.name, mime_type: "" }, 15)}
         <div className="min-w-0">
-          <div className="truncate text-xs font-medium text-foreground">{item.name}</div>
-          {!item.isDir && <div className="truncate text-[10px] text-muted-foreground">{item.path}</div>}
+          <div className="truncate text-xs font-medium text-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-name": "" } : {})}>{item.name}</div>
+          {!item.isDir && <div className="truncate text-[10px] text-muted-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{item.path}</div>}
         </div>
       </div>
-      <div className="flex items-center text-[11px] text-muted-foreground tabular-nums">
+      <div className="flex items-center text-[11px] text-muted-foreground tabular-nums" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>
         {item.isDir ? `${item.count ?? 0} files` : item.entry ? formatBytes(item.entry.size) : ""}
       </div>
-      <div className="flex items-center text-[10px] text-muted-foreground/60">
+      <div className="flex items-center text-[10px] text-muted-foreground/60" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>
         {item.isDir ? "" : item.entry ? formatRelative(item.entry.modified_at) : ""}
       </div>
     </div>
@@ -619,14 +623,14 @@ function AgentWorkspaces() {
   return (
     <div className="flex flex-col h-full">
       {/* ═══ Header ══════════════════════════════════════════════════════ */}
-      <div className="shrink-0 border-b border-border px-4 sm:px-6 py-4">
+      <div className="shrink-0 border-b border-border px-4 sm:px-6 py-4" {...(DESIGN_REFRESH ? { "data-rf-art-head": "workspaces" } : {})}>
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/15">
               <Icon name="FolderOpen" size={20} className="text-primary" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-foreground">Agent workspaces</h2>
+              <h2 className="text-lg font-semibold text-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-title": "" } : {})}>Agent workspaces</h2>
               <p className="text-[11px] text-muted-foreground">
                 {`${availableAgents.length} agent${availableAgents.length !== 1 ? "s" : ""} · ${stats.total} files`}
               </p>
@@ -643,7 +647,7 @@ function AgentWorkspaces() {
         </div>
 
         {/* Toolbar */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2" {...(DESIGN_REFRESH ? { "data-rf-art-tools": "" } : {})}>
           <select value={fileTypeFilter} onChange={(e) => setFileTypeFilter(e.target.value)}
             className="rounded-lg border border-border bg-secondary px-3 py-1.5 text-[11px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50">
             <option value="">All file types</option>
@@ -706,7 +710,7 @@ function AgentWorkspaces() {
         )}
 
         {!loading && !error && filteredFiles.length === 0 && availableAgents.length === 0 && (
-          <div className="flex flex-col items-center justify-center h-64 gap-4">
+          <div className="flex flex-col items-center justify-center h-64 gap-4" {...(DESIGN_REFRESH ? { "data-rf-art-empty": "" } : {})}>
             <Icon name="Sparkles" size={28} className="text-muted-foreground/40" />
             <p className="text-sm font-medium text-foreground">No artifacts yet</p>
             <p className="text-xs text-muted-foreground mt-1 max-w-xs">Files appear here as agents create them.</p>
@@ -722,7 +726,7 @@ function AgentWorkspaces() {
               const accent = agentAccent(name);
               const items = isOpen ? explorerItems : [];
               return (
-                <div key={name} className={`rounded-xl border border-border overflow-hidden ${isOpen ? "shadow-md" : ""}`}>
+                <div key={name} className={`rounded-xl border border-border overflow-hidden ${isOpen ? "shadow-md" : ""}`} {...(DESIGN_REFRESH ? { "data-rf-art-agent": isOpen ? "open" : "closed" } : {})}>
                   {/* Agent header */}
                   <button
                     onClick={() => {
@@ -730,12 +734,13 @@ function AgentWorkspaces() {
                       else { setSelectedAgent(name); setCurrentPath(null); }
                     }}
                     className={`w-full flex items-center gap-3 px-4 py-3 bg-card hover:bg-secondary/40 tech-transition text-left border-l-2 ${accent}`}
+                    {...(DESIGN_REFRESH ? { "data-rf-art-agent-bar": "" } : {})}
                   >
                     {isOpen ? <Icon name="ChevronDown" size={15} className="text-muted-foreground shrink-0" /> : <Icon name="ChevronRight" size={15} className="text-muted-foreground shrink-0" />}
                     <Icon name="Bot" size={16} className="text-muted-foreground shrink-0" />
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium text-foreground truncate">{name}</div>
-                      <div className="text-[11px] text-muted-foreground">{agentFiles.length} file{agentFiles.length !== 1 ? "s" : ""}</div>
+                      <div className="text-sm font-medium text-foreground truncate" {...(DESIGN_REFRESH ? { "data-rf-art-name": "" } : {})}>{name}</div>
+                      <div className="text-[11px] text-muted-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{agentFiles.length} file{agentFiles.length !== 1 ? "s" : ""}</div>
                     </div>
                   </button>
 
@@ -796,7 +801,7 @@ function AgentWorkspaces() {
                             )}
                           </div>
                         ) : (
-                          <div className="rounded-lg border border-border overflow-hidden bg-card">
+                          <div className="rounded-lg border border-border overflow-hidden bg-card" {...(DESIGN_REFRESH ? { "data-rf-art-list": "" } : {})}>
                             <div className="hidden sm:grid grid-cols-[1fr_100px_100px] gap-x-3 px-4 py-2 bg-secondary/40 border-b border-border text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
                               <span>Name</span><span>Size</span><span>Modified</span>
                             </div>
