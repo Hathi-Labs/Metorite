@@ -385,7 +385,9 @@ class TestTheCatalogIsPromoted:
         """The deploy replays the whole ladder on every push."""
         sql = _migration().read_text(encoding="utf-8")
         with promoted.admin_engine.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_sql_file(conn, sql)
+            owner_parity(conn)
 
 
 class TestTheLookupWorksUnbound:

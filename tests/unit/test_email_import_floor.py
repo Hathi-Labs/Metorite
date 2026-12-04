@@ -68,9 +68,9 @@ from sqlalchemy.engine import make_url
 
 from tests.unit._email_fakes import bind_db
 from tests.unit._tenant_ladder import (
-    INIT_SCHEMA,
     _exec_file,
     create_scratch_db,
+    exec_ladder_files,
     ladder,
     owner_parity,
     tenant_engine_scope,
@@ -478,9 +478,7 @@ def upgraded():
         mig = _migration()
         files = [p for p in ladder() if os.path.basename(p) != mig.name]
         with eng.begin() as conn:
-            _exec_file(conn, INIT_SCHEMA)
-            for p in files:
-                _exec_file(conn, p)
+            exec_ladder_files(conn, files, init_schema=True)
         for phase in ("01_add_columns.sql", "02_backfill.sql",
                       "03_constraints.sql", "04_policies.sql"):
             with eng.begin() as conn:
@@ -501,10 +499,14 @@ def upgraded():
                 "CAST(:o AS uuid)) RETURNING id"), {"o": org}).scalar_one())
 
         with eng.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         first = (_columns(eng), _row(eng, account), _checks(eng))
         with eng.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         second = (_columns(eng), _row(eng, account), _checks(eng))
 
         yield SimpleNamespace(engine=eng, before=before, first=first,

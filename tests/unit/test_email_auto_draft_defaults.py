@@ -645,10 +645,12 @@ _DB_GATE = pytest.mark.skipif(
 
 
 def _run_file(engine, path: Path | str) -> None:
-    from tests.unit._tenant_ladder import _exec_file
+    from tests.unit._tenant_ladder import _exec_file, owner_parity
 
     with engine.begin() as conn:
+        owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
         _exec_file(conn, str(path))
+        owner_parity(conn)
 
 
 def _settings(engine) -> dict[str, tuple[bool, bool]]:
@@ -699,9 +701,8 @@ def upgraded():
     from sqlalchemy.engine import make_url
 
     from tests.unit._tenant_ladder import (
-        INIT_SCHEMA,
-        _exec_file,
         create_scratch_db,
+        exec_ladder_files,
         ladder,
         owner_parity,
     )
@@ -721,9 +722,7 @@ def upgraded():
         before, after = files[:cut], files[cut:]
 
         with eng.begin() as conn:
-            _exec_file(conn, INIT_SCHEMA)
-            for p in before:
-                _exec_file(conn, p)
+            exec_ladder_files(conn, before, init_schema=True)
             owner_parity(conn)  # the login seeds and reads below with no tenant bound
 
         with eng.begin() as conn:
@@ -742,8 +741,10 @@ def upgraded():
                 "VALUES (:a, false)"), {"a": stored_off})
         before_224 = _settings(eng)
 
-        for p in after:
-            _run_file(eng, p)
+        with eng.begin() as conn:
+            # 224 and the rest of the ladder meet the bound view, as in production.
+            owner_parity(conn, drop=True)
+            exec_ladder_files(conn, after)
         with eng.begin() as conn:
             owner_parity(conn)  # cover the tables that the rest of the ladder added
 

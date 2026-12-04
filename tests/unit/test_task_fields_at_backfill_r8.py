@@ -47,9 +47,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit._tenant_ladder import (
-    INIT_SCHEMA,
     _exec_file,
     create_scratch_db,
+    exec_ladder_files,
     ladder,
     owner_parity,
 )
@@ -95,10 +95,8 @@ def before():
     ded_url = admin_url.set(database=dedicated)
     eng = create_engine(ded_url, future=True)
     with eng.begin() as conn:
-        _exec_file(conn, INIT_SCHEMA)
-        for path in ladder():
-            if Path(path).name != _MIGRATION.name:
-                _exec_file(conn, path)
+        exec_ladder_files(conn, [p for p in ladder() if Path(p).name != _MIGRATION.name],
+                          init_schema=True)
     for phase in ("01_add_columns.sql", "02_backfill.sql",
                   "03_constraints.sql", "04_policies.sql"):
         with eng.begin() as conn:

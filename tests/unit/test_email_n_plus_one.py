@@ -642,7 +642,11 @@ def _run_226(url) -> None:
     eng = create_engine(url, isolation_level="AUTOCOMMIT")
     try:
         with eng.connect() as conn:
-            _exec_file(conn, str(_migration_226()))
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
+            try:
+                _exec_file(conn, str(_migration_226()))
+            finally:
+                owner_parity(conn)
     finally:
         eng.dispose()
 

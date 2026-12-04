@@ -56,9 +56,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit._tenant_ladder import (
-    INIT_SCHEMA,
     _exec_file,
     create_scratch_db,
+    exec_ladder_files,
     ladder,
     owner_parity,
     tenant_engine_scope,
@@ -242,9 +242,7 @@ def upgraded():
         mig = _migration()
         files = [p for p in ladder() if os.path.basename(p) != mig.name]
         with eng.begin() as conn:
-            _exec_file(conn, INIT_SCHEMA)
-            for p in files:
-                _exec_file(conn, p)
+            exec_ladder_files(conn, files, init_schema=True)
         for phase in ("01_add_columns.sql", "02_backfill.sql",
                       "03_constraints.sql", "04_policies.sql"):
             with eng.begin() as conn:
@@ -279,17 +277,23 @@ def upgraded():
                      "t": base + timedelta(minutes=minutes)})
 
         with eng.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         first = (_shape(eng), _slots(eng))
         with eng.begin() as conn:
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         second = (_shape(eng), _slots(eng))
         # The member picks colour 7 for one mailbox. A third run must keep it.
         with eng.begin() as conn:
             conn.execute(text(
                 "UPDATE email_accounts SET color_slot = 7 "
                 "WHERE email_address = 'a-second@t8b.test'"))
+            owner_parity(conn, drop=True)  # the runner meets the bound view, as in production
             _exec_file(conn, str(mig))
+            owner_parity(conn)
         third = _slots(eng)
 
         yield SimpleNamespace(engine=eng, before=before, first=first,

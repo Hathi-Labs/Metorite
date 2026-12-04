@@ -104,7 +104,8 @@ def _facts(path: Path) -> _Facts:
     # the schema in it is not covered by the template: that copy needs its own
     # owner_parity call (after mark_scratch).
     # create_scratch_db (from _tenant_ladder) is a CREATE DATABASE too.
-    scratch = "create_scratch_db" in from_ladder and from_ladder["create_scratch_db"] in used
+    scratch = ("create_scratch_db" in from_ladder and from_ladder["create_scratch_db"] in used) or any(
+        m in ladder_modules and a == "create_scratch_db" for m, a in attrs)
     own_db = builds and (scratch or any(_CREATE_DB.search(t) for t in strings))
     covered = parity_call or (template and not own_db)
     reads = any(_POLICY_CATALOG.search(t) for t in strings)
@@ -258,48 +259,76 @@ def test_the_literal_in_the_sweep_is_the_harness_policy() -> None:
     assert HARNESS_POLICY == "r8_owner_parity"
 
 
+
 _LADDER_IMPORT = "from tests.unit._tenant_ladder import apply_ladder, create_scratch_db, owner_parity\n"
+_ALIAS_FROM = "from tests.unit import _tenant_ladder as tl\n"
+_ALIAS_IMPORT = "import tests.unit._tenant_ladder as tl\n"
 _TEMPLATE_IMPORT = (
     "from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database\n")
 
 
 def test_a_database_of_its_own_needs_its_own_parity_call(tmp_path: Path) -> None:
     """Mutation check of the cover rule. A file that makes a database (a CREATE
-    DATABASE literal or create_scratch_db) and builds the ladder in it is caught
-    when it does not call owner_parity, also beside the template import."""
+    DATABASE literal or create_scratch_db, by name or through a module alias)
+    and builds the ladder in it is caught when it does not call owner_parity,
+    also beside the template import."""
+    names = _LADDER_IMPORT + _TEMPLATE_IMPORT
     cases = {
-        # name: (body, covered)
-        "literal_no_parity": (
+        # name: (source, covered)
+        "literal_no_parity": (names + (
             "def f(c, conn):\n"
             "    c.execute('CREATE DATABASE x')\n"
-            "    apply_ladder(conn)\n", False),
-        "helper_no_parity": (
+            "    apply_ladder(conn)\n"), False),
+        "helper_no_parity": (names + (
             "def f(c, conn):\n"
             "    create_scratch_db(c, 'x')\n"
-            "    apply_ladder(conn)\n", False),
-        "helper_and_template_no_parity": (
+            "    apply_ladder(conn)\n"), False),
+        "helper_and_template_no_parity": (names + (
             "def f(c, conn):\n"
             "    _clone_promoted_database()\n"
             "    create_scratch_db(c, 'x')\n"
-            "    apply_ladder(conn)\n", False),
-        "literal_and_template_no_parity": (
+            "    apply_ladder(conn)\n"), False),
+        "literal_and_template_no_parity": (names + (
             "def f(c, conn):\n"
             "    _clone_promoted_database()\n"
             "    c.execute('CREATE DATABASE x')\n"
-            "    apply_ladder(conn)\n", False),
-        "helper_with_parity": (
+            "    apply_ladder(conn)\n"), False),
+        "helper_with_parity": (names + (
             "def f(c, conn):\n"
             "    create_scratch_db(c, 'x')\n"
             "    apply_ladder(conn)\n"
-            "    owner_parity(conn)\n", True),
-        "template_alone": (
+            "    owner_parity(conn)\n"), True),
+        "template_alone": (names + (
             "def f(conn):\n"
             "    _clone_promoted_database()\n"
-            "    apply_ladder(conn)\n", True),
+            "    apply_ladder(conn)\n"), True),
+        "from_alias_helper_and_template_no_parity": (_ALIAS_FROM + _TEMPLATE_IMPORT + (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    tl.create_scratch_db(c, 'x')\n"
+            "    tl.apply_ladder(conn)\n"), False),
+        "import_alias_helper_and_template_no_parity": (_ALIAS_IMPORT + _TEMPLATE_IMPORT + (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    tl.create_scratch_db(c, 'x')\n"
+            "    tl.apply_ladder(conn)\n"), False),
+        "mixed_alias_helper_and_template_no_parity": (
+            _ALIAS_FROM + "from tests.unit._tenant_ladder import apply_ladder\n"
+            + _TEMPLATE_IMPORT + (
+                "def f(c, conn):\n"
+                "    _clone_promoted_database()\n"
+                "    tl.create_scratch_db(c, 'x')\n"
+                "    apply_ladder(conn)\n"), False),
+        "import_alias_helper_with_parity": (_ALIAS_IMPORT + _TEMPLATE_IMPORT + (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    tl.create_scratch_db(c, 'x')\n"
+            "    tl.apply_ladder(conn)\n"
+            "    tl.owner_parity(conn)\n"), True),
     }
-    for name, (body, covered) in cases.items():
+    for name, (source, covered) in cases.items():
         path = tmp_path / f"test_{name}.py"
-        path.write_text(_LADDER_IMPORT + _TEMPLATE_IMPORT + body, encoding="utf-8")
+        path.write_text(source, encoding="utf-8")
         facts = _facts(path)
         assert facts.builds, name
         assert facts.covered is covered, name
