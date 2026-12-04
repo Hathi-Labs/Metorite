@@ -32,8 +32,12 @@
       q.push(k + "=" + encodeURIComponent(v));
     } catch (err) { return err; }
   }
-  add("page", w.location.href);
-  add("ref", d.referrer);
+  add("page_url", w.location.href);
+  add("referrer", d.referrer);
+  add("origin", w.location.origin);
+  var tag = s.getAttribute("data-tag");
+  if (tag && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(tag)) add("tag", tag);
+  q.push("embed=1");
   var keys = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"];
   var parts = (w.location.search || "").replace(/^\?/, "").split("&");
   for (var n = 0; n < keys.length; n++) {
@@ -48,10 +52,10 @@
     }
   }
   var f = d.createElement("iframe");
-  f.src = origin + pp + "/" + token + (q.length ? "?" + q.join("&") : "");
+  f.src = origin + pp + "/" + token + "?" + q.join("&");
   f.setAttribute("data-form-frame", token);
   f.setAttribute("loading", "lazy");
-  f.setAttribute("title", s.getAttribute("data-title") || "");
+  f.setAttribute("title", s.getAttribute("data-title") || "Form");
   f.style.cssText = "width:100%;border:0;display:block;height:420px";
   s.parentNode.insertBefore(f, s.nextSibling);
   w.addEventListener("message", function (e) {

@@ -1203,9 +1203,14 @@ async def test_live_catalog_has_column_force_and_policy() -> None:
     from acb_common.db import get_db
     from sqlalchemy import text
 
+    from tests.unit._tenant_ladder import HARNESS_POLICY
+
     gen = _generator()
     session = await get_db()
     try:
+        # AROH-1i (task 5058): only a PRODUCT policy counts. The harness-only
+        # owner-parity policy of a Cloud SQL scratch database must never make a
+        # table with no product policy pass.
         rows = (await session.execute(text("""
             SELECT c.relname                AS table_name,
                    c.relrowsecurity         AS rls_enabled,
@@ -1214,11 +1219,12 @@ async def test_live_catalog_has_column_force_and_policy() -> None:
                             WHERE col.table_name = c.relname
                               AND col.column_name = 'organization_id') AS has_col,
                    EXISTS (SELECT 1 FROM pg_policies p
-                            WHERE p.tablename = c.relname)             AS has_policy
+                            WHERE p.tablename = c.relname
+                              AND p.policyname <> :harness)           AS has_policy
               FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname = 'public' AND c.relkind = 'r'
-        """))).mappings().all()
+        """), {"harness": HARNESS_POLICY})).mappings().all()
     finally:
         await session.close()
 

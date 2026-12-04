@@ -46,6 +46,19 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Who may answer an addressed question (WS-MCP SW-121, D249) ───────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. It acts only where `agent_questions_orgs` also names the
+    # org. On, only the addressee answers a question whose `content.for` names
+    # a person (403 `answer_addressee_only`), and `record_outside_decision`
+    # refuses such a question with 409 `addressed_question`. Off, each rule
+    # stays as it was. The one reader is
+    # `gateway.routes.projects.filters.answer_addressee_only`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Spec: agent_coordination.md §5.13.8. Fence: tests/unit/test_answer_addressee_r8.py.
+    agent_answer_addressee_orgs: str = ""
+
     # ── Agents: the box heartbeat (WS-MCP SW-77a, agent_coordination.md SW-77a) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

@@ -2,7 +2,8 @@
 
 **Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row.**
 
-**Task 4934 (2026-12-02, built, no migration, dark behind `CRM_FORMS_ORGS`).** It built the Forms section of CRM-M10 in the CRM app: a list, an editor with a live preview, and the Embed tab. It is client only and uses a mock API until task 4933 lands the gateway. See "The builder (UI)" under CRM-M10.
+**Task 4934 (2026-12-02, built, no migration, dark behind `CRM_FORMS_ORGS`).** It built the Forms section of CRM-M10 in the CRM app: a list, an editor with a live preview, and the Embed tab. It is client only. See "The builder (UI)" under CRM-M10.
+**Task 4942 (CRM-M10 S9, built, dark behind `CRM_FORMS_ORGS`).** The builder now speaks the CRM-M10 contract. S2 (task 4936) serves its member routes. A browser walk on the local stack passed on 2026-12-04. The server preview waits for S3, and the embed code and QR code wait for S6.
 
 **Task 3953 (2026-11-25, in review, no migration, no flag).** It built the field rules of CRM-M2f and the mapping plans of CRM-M2i. The chat reads the Field map and the plan, one page at a time. It makes, approves, rejects, drafts and restores on one card.
 
@@ -710,20 +711,7 @@ A `field_key` of the `lead` target is a lead column, for example `email`, or `cu
 
 `Form` is `FormIn` plus `{id, status, version, token (live only), submissions_total, created_by, created_at, updated_at}`. A save gives 422 with a code: `invalid_field_spec` (with `problems`), `unknown_target`, `unknown_field_key`, `pipeline_not_found`, `stage_not_in_pipeline`, `bad_origin`, `bad_redirect` or `owner_not_member`. The owner list comes from the existing CRM owners list. `GET /crm/mode` carries `forms: true` while the org is on `CRM_FORMS_ORGS`.
 
-**Where the built client differs (task 4934).** The server shapes above win. S9 (task 4942) changes the client:
-
-| Client today | Server shape |
-|---|---|
-| `target: {kind, pipeline_id, stage_id}` | `target` (a `target_id`), `deal_pipeline_id`, `deal_stage_id`, `lead_pipeline_id` |
-| Field `id` and `kind` | Field `key` and `type` |
-| `maps_to: {entity, field, custom}` | `maps_to: {target_id, field_key}` |
-| `allowed_domains`: host names, with `*.` | `allowed_origins`: https origins, no wildcard |
-| `setStatus` with any status | The publish, pause and close routes. A form never goes back to draft |
-| `MappableField {target, label, kinds, required_by_crm}` | `GET /crm/forms/targets` |
-| No `source_tags`, `privacy_contact`, `campaign_id`, `closes_at` | The `FormIn` keys above |
-| `/embed/form.js` with `page`, `ref` and `?src=` | `/f/embed.js` with `page_url`, `referrer`, `origin`, `tag`, `embed=1` and `utm_*` |
-
-S6 (task 4939) serves `/f/embed.js`. It starts from `public/embed/form.js`.
+**The built client.** S9 (task 4942) moved the client to these shapes. See "The builder (UI)" below. S6 (task 4939) serves `/f/embed.js` from `public/embed/form.js`.
 
 Public routes, on the forms host:
 
@@ -941,7 +929,7 @@ The honeypot stays first, so a bot hit still gets the thank-you. The fill time c
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
-| S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. The owner previews it |
+| S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it |
 | S10. Chat tools | 4943 | 3 | STANDARD | One tool for each route. It clears the chat debt in `test_chat_parity.py` |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
 | S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
@@ -970,63 +958,65 @@ The honeypot stays first, so a bot hit still gets the thank-you. The fill time c
 - D175.4 binds: the lawyer reads wording v1 before the first real submission. No form goes live for a real person with wording that a lawyer did not read. The note "Not read by a lawyer" marks v1 until then.
 - The board links S1 to task 1506 and S4 to task 1439.
 
-#### The builder (UI), 2026-12-02
+#### The builder (UI), tasks 4934 and 4942
 
-Task 4934 built the Forms section of the CRM. It is client only and dark behind `CRM_FORMS_ORGS`. It talks to a mock in memory until task 4933 lands the gateway client.
+Tasks 4934 and 4942 built the Forms section of the CRM. It is client only and dark behind `CRM_FORMS_ORGS`. It calls the member routes of this section through the BFF. S2 (task 4936) serves them. The unit tests answer them with a contract stub.
 
 **Tab and URL.** The tab is `?tab=forms`. It shows the list. `&form=<id>` opens the editor of one form, and `&form=new` opens a new form, and it always opens on Edit. `&ftab=edit` or `&ftab=embed` picks the tab inside the editor, and an unknown value opens Edit.
 
-**Rail row and gates.** The rail row "Forms" shows only for a Native org with the flag on. A Mirror org and an org with the flag off get one plain line in the shared empty state.
+**Rail row and gates.** The rail row "Forms" shows only for a Native org with the flag on (`forms: true` of `GET /crm/mode`). A Mirror org and an org with the flag off get one plain line in the shared empty state.
+
+**List.** Each row shows the name, the status, the target, `submissions_7d` and the last change. "Show more" follows `next_cursor`. The row menu offers only what the status allows:
+
+| Status | Moves | Delete |
+|---|---|---|
+| `draft` | Publish | Yes |
+| `live` | Pause, Close | No |
+| `paused` | Resume (the publish route), Close | No |
+| `closed` | None. It cannot open again | Yes |
+
+**Status.** It changes only through the publish, pause and close routes. A form never goes back to draft. In the editor the buttons are off while there are unsaved edits. Close asks first. The first publish from the editor asks once, and each publish from the list asks.
 
 **Editor sections, in order.**
 
 1. Name, required, 80 letters at most.
-2. Where do submissions go. A Lead is the default. A Deal adds a Pipeline and a Stage, and the editor preselects the first stage.
-3. Fields. Each field has a label, a type, Required, a placeholder and "Saves to (CRM field)". A dropdown list also has options. The buttons move a field up or down. There is no drag handle, because the repo has no shared sortable list.
-4. Owner of new submissions. One member, or Take turns with two members or more. Each new lead goes to the next member in turn.
-5. Where the form may show up. Chips of website names. An empty list means any website, and the editor warns.
-6. After the visitor sends it. A message of 300 letters at most, or an `https://` address of 500 letters at most.
-7. Consent and limits. The marketing box switch, and the daily cap from 1 to 10000. The wording of the notice and of the box comes from the server.
+2. Where do submissions go. A Lead is the default. A Deal adds a Pipeline and a Stage. Deal is off while `GET /crm/forms/targets` has no `deal`.
+3. Fields. Each field has a label, a type, Required, a placeholder and "Saves to (CRM field)". The CRM fields come from the targets route. A dropdown list also has options. The buttons move a field up or down.
+4. Owner of new submissions. One member, or Take turns with two members or more.
+5. Where the form may show up. Chips of https origins. A typed host becomes `https://<host>`. A path is dropped. The editor refuses `http` and `*`. An empty list means any website, and the editor warns.
+6. Source tags. Chips of 1 to 40 small letters, digits, `_` and `-`. A tag starts with a letter or a digit.
+7. After the visitor sends it. A message of 300 letters at most, or an `https://` address of 500 letters at most.
+8. Consent and limits. The marketing box switch (on by default), the daily cap (500 by default, 1 to 10000) and the privacy contact email.
 
-The status control in the header sets Draft, Live or Closed. A new form shows "Not saved yet" until the first save. A dirty editor asks before the Back arrow and a rail click leave it.
+The editor keeps `lead_pipeline_id`, `campaign_id` and `closes_at` as the server sent them, and has no control for them. A closes-on date is CRM-M10-UX-3.
 
-Browser Back from an edited form is not guarded. A router-level leave guard is a later slice. The first go-live asks once: "Anyone with the link can send you a submission."
+**Rules the editor enforces** (`lib/forms/editorState.ts`). A form has at least one field, and every field has a label. A Lead needs a mapped name, email or phone. A Deal needs a mapped contact name or email. Two fields may not save to one CRM field. A required CRM field that a form field saves to needs a required form field. A mapping fits the type and the target. A change of type or target clears a mapping that no longer fits. The check of a required CRM field with no form field (FX-1) is not built.
 
-**Rules the editor enforces** (`lib/forms/editorState.ts`).
+**Refusals.** `lib/forms/formsErrors.ts` holds one plain line for `not_crm_admin`, `version_conflict`, `form_live`, `form_closed`, `form_not_live`, `mirror_mode_create` and each 422 code, with `duplicate_mapping`, `required_unmapped` and `target_not_ready`. A save that gets `version_conflict` opens a Reload dialog. Reload reads the form again and drops the edits.
 
-- A form has at least one field, and every field has a label.
-- A Lead needs a mapped name, email or phone. A Deal needs a mapped contact name or email.
-- Two fields may not map to the same CRM field.
-- A mapped CRM field that the CRM requires needs a required form field.
-- A mapping must fit the type of the field and the target of the form. A change of type or target clears a mapping that no longer fits.
-- A dropdown list has at least one option. Taking turns needs two owners or more.
-- Each website name passes `normaliseDomain` and `isAllowedDomain`.
+**The preview rule.** Each form shows a local drawing of `lib/forms/previewModel.ts`, and a line says that it is local. "Preview the thank-you" is local and follows no address. S3 brings the server preview.
 
-**The preview rule.** `lib/forms/previewModel.ts` turns a form into a view model. `FormPreview` draws that model with the shared inputs, so the hosted page can draw the same model later. The preview is inert and makes no request. "Preview the thank-you" shows a message or an address as text and never follows the address.
+**The Embed tab.** A new form cannot open it. A saved form shows its status and one line, and no code. A closed form says that it cannot open again. Each other form says that the embed code, link and QR code are not available yet. The tab has no "Make new code" action, because the person has no code to replace. S6 restores the finished Embed tab and that action from commit `aa0021d995`.
 
-**The Embed tab.** It opens for a saved form. Before the first save, the tab does not open and says "Save the form first". It has four cards, each with a short explanation, a read-only code box and a Copy button. The Copy button reads "Copied" for two seconds. The QR PNG is at least 512 px wide.
-
-1. Script, the recommended one line.
-2. iframe.
-3. Link. An optional tag for the source adds `?tag=` to the iframe and the link.
-4. QR code of the link, with a Download PNG button.
+**The script.** `public/embed/form.js` is the source of `/f/embed.js` (S6 serves it). It sends `page_url`, `referrer`, `origin`, `tag` (from `data-tag`), `embed=1` and the `utm_*` keys. The iframe has a title. The script is under 3072 bytes.
 
 **Seams.**
 
-- `lib/forms/formsApi.ts` gives the `FormsApi`. Task 4933 replaces the mock with the gateway client under `/api/crm/forms`.
-- `lib/forms/formsHost.ts` gives the host of the script and the hosted page. Task 4933 owns the real origin, taken from the brand. The script is `/f/embed.js` on that host, and it sends `page_url`, `referrer`, `origin`, `tag`, `embed=1` and the `utm_*` keys.
-- `lib/forms/formsFlag.ts` reads `forms: true` from `GET /crm/mode`, as `pipeline_create` does. Task 4933 adds the key to the mode body.
-- `lib/forms/embedBridge.ts` is the one import of the embed library of task 4933 slice A.
+- `lib/forms/formsApi.ts` `getFormsApi()` is the one gateway client. It has no mock and no environment switch.
+- `lib/forms/__fixtures__/formsStub.ts` is the contract stub, for tests and the browser rig only. It reads a target type `longText` as the client does: `textarea`.
+- `lib/forms/formsFlag.ts` reads `forms: true` from `GET /crm/mode`.
 
-Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fails when a forms source file names the product.
+**What S2 and S3 must hold to,** because the client assumes it. A refusal sends its code as `detail.code` or as a string `detail`. `invalid_field_spec` puts `problems` in `detail`. `PATCH` takes the full `FormIn` with `version`.
+
+Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fails when a forms source file names the product or imports the stub.
 
 #### Forms UX: the three flows and the edge cases (task 4963)
 
 **Status 2026-12-04. Docs only. It adds slices and cases.** metorite-78 decided the open points on 2026-12-02 (task 4963, UX is delegated). Those decisions are in "Decisions" and "Settled points" below. The owner asked for a proper path from "build a form" to "see the lead in the app", with every edge case named.
 
-**Legend.** **BUILT** means code exists on `main`. The builder client of task 4934 (merge `2d5c372809`) is BUILT on a mock API, so "BUILT (UI)" does not mean a live route. **PLANNED** names a slice or task. **GAP** has no slice yet.
+**Legend.** **BUILT** means code exists on `main`. S2 serves the member routes of the builder. "BUILT (UI)" still does not mean that the public door takes an answer. **PLANNED** names a slice or task. **GAP** has no slice yet.
 
-**No gateway code for forms exists today.** Migration 600 is `studio_draft_revisions` and holds no forms table. Neither `brand.py` nor `brand.ts` has a forms host yet (S5, task 4938).
+**S2 (task 4936) serves the member routes and holds the forms tables.** The public page is not built. Neither `brand.py` nor `brand.ts` has a forms host yet (S5, task 4938).
 
 `W` is `workbench/control_plane/src/app/crm`. The word "form host" below means the host that S5 takes from the brand. A customer reads Aroh and never reads another product name. No file in this section fixes a domain.
 
@@ -1034,30 +1024,30 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 
 | Step | What the person does | Status | Evidence or slice |
 |---|---|---|---|
-| 1.1 | Starts from a template: contact us, demo request, quote request, event sign-up | GAP | Only `blankModel` exists (`W/components/forms/FormEditor.tsx`). Slice CRM-M10-UX-3 |
+| 1.1 | Starts from a template: contact us, demo request, quote request, event sign-up | GAP | Only `blankModel` exists (`W/lib/forms/editorState.ts`). Slice CRM-M10-UX-3 |
 | 1.2 | Starts from blank | BUILT (UI) | `FormsList.tsx` "Create form", `FormEditor.tsx` |
 | 1.3 | Starts from chat ("make a demo request form") | PLANNED | S10, task 4943. One card shows the form first |
-| 1.4 | Adds fields. The list of CRM fields comes from the target | BUILT (UI) on mock data | `FieldRow.tsx`, `lib/forms/formsMock.ts` `MAPPABLE`. The real list is PLANNED in task 4933 (`crm_field_defs`) |
+| 1.4 | Adds fields. The list of CRM fields comes from the target | BUILT (UI) | `FieldRow.tsx`, `GET /crm/forms/targets`. The route is BUILT (S2) |
 | 1.5 | Sees the mapping on each field ("Saves to") and what it does not map | BUILT (UI) | `FieldRow.tsx`, `lib/forms/editorState.ts` |
-| 1.6 | Sees a live preview that matches the embed | BUILT in part | `FormPreview.tsx` is inert and local. The hosted page is PLANNED (S3). A parity test is a GAP (CRM-M10-UX-3) |
+| 1.6 | Sees a live preview that matches the embed | BUILT in part | `FormPreview.tsx` shows a local preview only. The renderer is PLANNED (S3). A parity test is a GAP (CRM-M10-UX-3) |
 | 1.7 | Sends a test submit that makes no real record | GAP | CRM-M10-UX-4. The record carries `is_test` and shows a "Test" tag |
-| 1.8 | Publishes. The first go-live asks once | BUILT (UI) | `FormEditor.tsx` status control. The route is PLANNED (S2, task 4936) |
-| 1.9 | Pauses a form for a while | BUILT (UI) as a row action. No route | `FormsList.tsx` `pause`. S2 adds the `paused` status (Decision 4) |
+| 1.8 | Publishes. The first go-live asks once | BUILT (UI) | `FormEditor.tsx` Publish button. The route is BUILT (S2) |
+| 1.9 | Pauses a form for a while | BUILT | `FormsList.tsx`, `FormEditor.tsx`. The route is BUILT (S2, Decision 4) |
 | 1.10 | Closes a form on a date | PLANNED in the API (`closes_at`). UI GAP | `FormIn.closes_at`. The editor has no date field (CRM-M10-UX-3) |
 | 1.11 | Clones a form | GAP | CRM-M10-UX-3 |
-| 1.12 | Deletes a form | BUILT (UI), to change | A live form cannot be deleted (Decision 3). The client confirm must follow |
+| 1.12 | Deletes a form | BUILT (UI) | Only a draft or a closed form (Decision 3) |
 
 ##### Flow 2. Connect it to a website
 
 | Step | What the person does | Status | Evidence or slice |
 |---|---|---|---|
-| 2.1 | Opens the Embed tab. It shows script, iframe, link and QR | BUILT (UI) | `EmbedTab.tsx`, `lib/forms/embed.ts` |
+| 2.1 | Opens the Embed tab. It shows script, iframe, link and QR | GAP | `EmbedTab.tsx` shows the status and one line. S6 adds `GET /crm/forms/{id}/embed` |
 | 2.2 | Reads install steps for the site builder | GAP | CRM-M10-UX-5. The table below gives the words |
-| 2.3 | Sets the allowed websites | BUILT (UI) | `DomainsInput.tsx`. The server check is PLANNED (S1, S3) |
+| 2.3 | Sets the allowed websites | BUILT (UI) | `ChipsInput.tsx`. The save check is BUILT (S2). The check at the public door is PLANNED (S3) |
 | 2.4 | Sees "Connected" after the first load on a real site | GAP | CRM-M10-UX-5. It needs a load beacon in the hosted page |
 | 2.5 | Sees why the form does not load | GAP | CRM-M10-UX-5. The cases are FX-30 to FX-34 |
 | 2.6 | Sets style: light, dark, auto, accent, corners, transparent background, width, auto height | Auto height BUILT (script resize). The rest GAP | `public/embed/form.js` `form:resize`. CRM-M10-UX-6 for the rest |
-| 2.7 | Copies the code | BUILT (UI) | `EmbedTab.tsx` Copy button |
+| 2.7 | Copies the code | GAP | S6 adds the Copy button |
 
 **Install steps for the Embed tab.** Each platform gets four short steps. Each step is one sentence. The tab shows the one for the chosen platform and a "Test it" button.
 

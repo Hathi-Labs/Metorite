@@ -1018,6 +1018,13 @@ def test_the_firewall_check_refuses_a_docker_hit_by_cve_2024_29018(
     assert (done.returncode == 0) is ok
 
 
+# scripts/sandbox_box applies it on the sandbox box only, and each of its
+# changing modes refuses unless SANDBOX_BOX_GATE_OK names WS43-G1 (task 5057,
+# fence SBX-F34 in test_sandbox_box_scripts.py). The owner said yes for
+# aroh-sandbox-1 on task 5057 (answer 5e02b2bd). No other file may.
+_FIREWALL_APPLIERS = {"scripts/sandbox_box/egress_firewall.sh", "scripts/sandbox_box/push.sh"}
+
+
 def test_nothing_in_the_repo_applies_the_firewall_script() -> None:
     """To apply it on a box is owner gate WS43-G1, and in CI it is WS-43g3."""
     hits: list[str] = []
@@ -1028,8 +1035,9 @@ def test_nothing_in_the_repo_applies_the_firewall_script() -> None:
         for path in base.rglob("*"):
             if path.is_file() and path.suffix in {".sh", ".yml", ".yaml", ".py", ".service"}:
                 text = path.read_text(encoding="utf-8", errors="replace")
-                if "host_firewall.sh" in text:
-                    hits.append(path.relative_to(_REPO).as_posix())
+                rel = path.relative_to(_REPO).as_posix()
+                if "host_firewall.sh" in text and rel not in _FIREWALL_APPLIERS:
+                    hits.append(rel)
     assert hits == []
 
 

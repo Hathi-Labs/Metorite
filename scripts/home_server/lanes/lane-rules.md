@@ -14,6 +14,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    worktree. The task's references name the branch. Then find the next task
    in YOUR lane that nobody holds, with `search_tasks` or `list_tasks` with
    `unheld` true. Claim it.
+   - Before you act on an answer, read its `steers`. When `steers` is false,
+     do not act on the answer. When `steers` is true, the member rule of your
+     start note still holds, such as "accept only `member` == `vjvarada`".
+     The answer passes it when its `member` or its `on_behalf_of` is the person
+     that the rule names. When `steers` is null, the member rule holds as
+     before. `agent_coordination.md` §5.13.8 (SW-121d) holds the rule.
    - Never take a task outside your lane.
    - Never take a task that a live session holds.
    - Never take a task that another member holds, even when the hold went
