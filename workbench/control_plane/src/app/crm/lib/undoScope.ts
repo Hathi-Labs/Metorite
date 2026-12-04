@@ -1,12 +1,15 @@
 /**
  * The Undo scope of the CRM (CRM-U17b-2a, `crm_platform.md` §20.21).
  *
- * `app/crm/page.tsx` claims ONE scope, and it follows the tab. Entering the
- * CRM clears the entries of another app. Leaving the settings tab changes the
- * scope string, so the settings entries clear and Ctrl+Z on a list never
- * rewrites a setting off screen (the invariant at the top of
- * `components/UndoProvider.tsx`). `UndoProvider` has no unmount effect, so the
- * claim lives at the CRM root, where it never unmounts inside the CRM.
+ * `app/crm/page.tsx` claims ONE scope. On the settings tab it names the
+ * section that the page DRAWS (`shownSection`), as `crm:settings:<section>`.
+ * On every other tab it is `crm`. A settings URL with no section and the same
+ * section by name then give one scope. A change of section or tab changes the
+ * string, so the entries clear. Ctrl+Z never rewrites a card off screen (the
+ * invariant at the top of `components/UndoProvider.tsx`). One section draws at
+ * a time. `UndoProvider` has no unmount effect, so the claim lives at the CRM
+ * root, where it never unmounts inside the CRM. A page outside the CRM that
+ * claims no scope keeps the last stack.
  * No other CRM surface records an undo entry today. A surface that starts to
  * must use this scope or a longer one that starts with `crm:`.
  */
@@ -17,8 +20,9 @@ import { failureWords } from "@/lib/failureWords";
 export const CRM_SETTINGS_SCOPE = "crm:settings";
 export const CRM_SCOPE = "crm";
 
-export function crmUndoScope(tab: string): string {
-  return tab === "settings" ? CRM_SETTINGS_SCOPE : CRM_SCOPE;
+/** `section` is the section that the page draws, never the raw URL value. */
+export function crmUndoScope(tab: string, section: string): string {
+  return tab === "settings" ? `${CRM_SETTINGS_SCOPE}:${section}` : CRM_SCOPE;
 }
 
 /**
