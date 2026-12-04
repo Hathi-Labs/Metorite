@@ -1310,15 +1310,6 @@ _NEEDS_AGENT_REASON_SQL = (
 #: ``stopping`` run, a run whose answer waits, or a stranded run (SW-10a).
 _NEEDS_AGENT_SQL = f"({_NEEDS_AGENT_REASON_SQL} IS NOT NULL)"
 
-#: EA-14a: every read of a run also carries ``idle_s`` (the seconds since its
-#: life clock, ``filters.run_idle_s_sql``, for the lease) and the display
-#: name of its member. SW-10a:
-#: and ``needs_agent``, the reason it waits for an agent.
-#:
-#: H-409 item 3 (task 748): the join to the org of the bound session
-#: (``filters.BOUND_ORG_SQL``) is defence in depth beside FORCE RLS. It is in
-#: the prefix, so each read that starts with it holds it, and the prefix
-#: keeps no WHERE of its own.
 #: SW-50 (``agent_coordination.md`` §3.10.4). The box of the run ``r``: the
 #: name of its connection when that connection is a box token
 #: (``credential = 'box'``), of the same organization as the run, and not
@@ -1336,6 +1327,15 @@ _RUN_BOX_SQL = (
     " END)"
 )
 
+#: EA-14a: every read of a run also carries ``idle_s`` (the seconds since its
+#: life clock, ``filters.run_idle_s_sql``, for the lease) and the display
+#: name of its member. SW-10a:
+#: and ``needs_agent``, the reason it waits for an agent.
+#:
+#: H-409 item 3 (task 748): the join to the org of the bound session
+#: (``filters.BOUND_ORG_SQL``) is defence in depth beside FORCE RLS. It is in
+#: the prefix, so each read that starts with it holds it, and the prefix
+#: keeps no WHERE of its own.
 _RUN_SELECT = (
     f"SELECT r.*, {AGENT_RUN_STATE_SQL} AS state, "
     f" {_NEEDS_AGENT_REASON_SQL} AS needs_agent, "
