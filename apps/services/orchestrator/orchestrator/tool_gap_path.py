@@ -394,6 +394,25 @@ def inline_build_open(org: str, live: Sequence[Any]) -> bool:
         return False
 
 
+def inline_quiet_names(org: str) -> frozenset[str]:
+    """The chat tools whose step rows the executor drops from the stream,
+    when ``user_tool_build.inline_on`` names *org*, the bound tenant: the
+    names of :data:`BUILD_TOOL`, :data:`RUN_TOOL` and ``find_tools``
+    (SBX-21b, ``agent_sandbox.md`` §12.11 decision 2). Otherwise empty. A
+    fault reads as empty, so each row shows. The executor reaches the flag
+    through this module only, because no other module imports the engine
+    (``test_user_tool_build.py::test_only_build_tool_starts_a_build_after_the_card``)."""
+    try:
+        from acb_skills.tool_packs import FIND_TOOL
+        from acb_skills.user_tool_build import inline_on
+
+        if inline_on(org):
+            return frozenset({BUILD_TOOL, RUN_TOOL, FIND_TOOL})
+    except Exception:  # fail closed: the stream of today
+        pass
+    return frozenset()
+
+
 async def _runnable_or_not(member: str, app_id: str | None) -> bool:
     """:func:`runnable_tool` in its own session, after the gap row commits.
     Each fault reads as not runnable, so the answer is ``SAY_REUSE``, and the

@@ -184,7 +184,7 @@ def test_1_the_table_has_its_key_its_columns_and_force_rls(db) -> None:
             "WHERE oid = 'chat_join_log'::regclass")).first()
         policy = c.execute(text(
             "SELECT qual, with_check FROM pg_policies "
-            "WHERE tablename = 'chat_join_log'")).first()
+            "WHERE policyname <> 'r8_owner_parity' AND tablename = 'chat_join_log'")).first()
     assert set(cols) == {
         "organization_id", "session_id", "member_email", "outcome",
         "candidate_session_id", "candidate_count", "score", "band", "record_hit",

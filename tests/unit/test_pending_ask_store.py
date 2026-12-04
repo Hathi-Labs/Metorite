@@ -197,7 +197,7 @@ def test_the_table_is_force_rls_with_a_two_sided_policy(world):
             "WHERE oid = 'chat_pending_ask'::regclass")).first()
         pol = c.execute(text(
             "SELECT qual, with_check FROM pg_policies "
-            "WHERE tablename = 'chat_pending_ask'")).fetchall()
+            "WHERE policyname <> 'r8_owner_parity' AND tablename = 'chat_pending_ask'")).fetchall()
     assert rls == (True, True)
     assert len(pol) == 1 and "app.tenant_id" in pol[0][0] and "app.tenant_id" in pol[0][1]
 

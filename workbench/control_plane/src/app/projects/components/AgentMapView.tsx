@@ -93,7 +93,7 @@ import {
 } from "../lib/agentMap";
 import { arrowHead } from "../lib/agentLines";
 import { type MachineLimit, limitSpoken, limitsOfSessions } from "../lib/agentMachines";
-import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
+import { pausedLimitText } from "../lib/agentRuns";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 import {
   MODEL_ICON,
@@ -238,7 +238,7 @@ function nodeLabel(node: MapNode, nowMs: number): string {
     return `${parts.join(". ")}.`;
   }
   if (node.kind === "session" && place) {
-    const paused = node.pausedLimit ? `${PAUSED_LIMIT_TEXT}. ` : "";
+    const paused = node.pausedLimit ? `${pausedLimitText(node.pausedLimit)}. ` : "";
     return `${node.label}. ${paused}${node.detail}. ${placeSentence(place)}`.trim();
   }
   if (node.kind === "machine" && place) {

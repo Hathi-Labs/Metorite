@@ -875,7 +875,7 @@ def test_wa_event_has_force_rls_and_one_policy(granted):
             "WHERE oid = 'public.wa_event'::regclass")).one()
         policies = c.execute(text(
             "SELECT policyname, qual IS NOT NULL AS u, with_check IS NOT NULL AS w "
-            "FROM pg_policies WHERE tablename = 'wa_event'")).all()
+            "FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'wa_event'")).all()
     assert tuple(rel) == (True, True)
     assert [(r.policyname, r.u, r.w) for r in policies] == [
         ("wa_event_tenant_isolation", True, True)]

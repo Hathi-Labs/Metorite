@@ -384,6 +384,9 @@ export const PRESET_REGIONS: Record<LayoutName, Record<string, RegionRule>> = {
 
 export const REGION_NAMES = ["list", "main", "detail", "kpis", "charts", "worklist", "recent"] as const;
 
+// STU-LY-2b: the most actions of the bulk bar of a table workspace (`MAX_BULK_ACTIONS` of `studio_manifest.py`).
+export const MAX_BULK_ACTIONS = 3;
+
 // STU-AF7: the count of a page header. It counts the records of one object.
 export interface HeaderCount {
   object: string;
@@ -415,6 +418,8 @@ export interface PageDef {
   side?: SideDef | null;
   layout?: LayoutName | null;
   regions?: Record<string, string[]>;
+  // STU-LY-2b: the ids of the actions of the bulk bar of a table workspace.
+  bulk?: string[];
 }
 
 export interface NavRow {

@@ -64,6 +64,8 @@ the lanes that stopped (``BoxLimitIn``). ``AGENT_LIMIT_ALERTS_ORGS``
 (``agent_oauth.limit_alerts_allowed``) gates the whole part. Off, each write
 sets the three limit columns to NULL. On, a report with ``limits`` stores
 the list and sets ``limits_at``, and a report without it keeps all three.
+FLEET-3 (task 5083) adds the kind ``signed_out`` and its optional item key
+``sign_in`` (``claude``, ``metorite``). It has its own bell and "back" texts.
 
 **One bell for each incident.** An incident is a kind with its ``since``.
 The write order holds it under two concurrent first reports: the upsert,
@@ -93,6 +95,7 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common import get_logger
+from acb_common.brand import product_name
 from acb_common.db import current_tenant
 from fastapi import APIRouter, Depends, HTTPException
 from gateway.db import tenant_session as _tenant_session
@@ -107,6 +110,7 @@ from pydantic import (
     StrictStr,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 from sqlalchemy import text
 
@@ -177,11 +181,35 @@ class BoxLimitIn(BaseModel):
     resets_at: StrictStr | None = None
     account_masked: StrictStr | None = None
     lanes: list[StrictStr] = Field(max_length=agent_oauth.BOX_LIMIT_LANES_MAX)
+    # FLEET-3 (task 5083): the sign-ins of a `signed_out` item. Only that
+    # kind takes the key (:meth:`_sign_in_kind`).
+    sign_in: list[StrictStr] | None = Field(
+        default=None, min_length=1, max_length=len(agent_oauth.BOX_LIMIT_SIGN_INS))
 
     @field_validator("kind")
     @classmethod
     def _kind(cls, value: str) -> str:
         return _closed(value, agent_oauth.BOX_LIMIT_KINDS, "kind")
+
+    @field_validator("sign_in")
+    @classmethod
+    def _sign_in(cls, value: list[str] | None) -> list[str] | None:
+        """FLEET-3. Each sign-in is a word of ``BOX_LIMIT_SIGN_INS``, once.
+        The stored list is sorted."""
+        if value is None:
+            return None
+        for word in value:
+            _closed(word, agent_oauth.BOX_LIMIT_SIGN_INS, "sign_in")
+        if len(set(value)) != len(value):
+            raise ValueError("sign_in holds a word twice")
+        return sorted(value)
+
+    @model_validator(mode="after")
+    def _sign_in_kind(self) -> BoxLimitIn:
+        """FLEET-3. Only a `signed_out` item holds `sign_in`."""
+        if self.sign_in is not None and self.kind != agent_oauth.BOX_LIMIT_SIGNED_OUT:
+            raise ValueError("only a signed_out limit holds sign_in")
+        return self
 
     @field_validator("since", "resets_at")
     @classmethod
@@ -435,8 +463,12 @@ def _limits_of(payload: BoxHealthIn) -> list[dict[str, Any]] | None:
     out = []
     for item in sorted(payload.limits, key=lambda one: one.kind):
         lanes = list(dict.fromkeys(item.lanes))
-        out.append({"kind": item.kind, "since": item.since, "resets_at": item.resets_at,
-                    "account_masked": item.account_masked, "lanes": lanes})
+        stored: dict[str, Any] = {
+            "kind": item.kind, "since": item.since, "resets_at": item.resets_at,
+            "account_masked": item.account_masked, "lanes": lanes}
+        if item.sign_in is not None:  # FLEET-3: a signed_out item only
+            stored["sign_in"] = item.sign_in
+        out.append(stored)
     return out
 
 
@@ -524,6 +556,8 @@ def _bell_text(item: dict[str, Any], machine: str) -> str:
     """The excerpt of the bell of an open limit. Server text and the display
     data of the box, never an error text."""
     account = item.get("account_masked") or "an unknown account"
+    if item["kind"] == agent_oauth.BOX_LIMIT_SIGNED_OUT:
+        return _signed_out_text(item, account, machine)
     if item["kind"] == "api_credits":
         words = f"The API credits of {account} ran out on {machine}."
     else:
@@ -534,8 +568,25 @@ def _bell_text(item: dict[str, Any], machine: str) -> str:
     return words + " The agents of its lanes wait."
 
 
+def _signed_out_text(item: dict[str, Any], account: str, machine: str) -> str:
+    """FLEET-3. The excerpt of the bell of a `signed_out` limit. It names
+    each sign-in that is gone. It has no reset time, because a person must
+    sign in again."""
+    sign_in = item.get("sign_in") or []
+    words = []
+    if "claude" in sign_in:
+        words.append(f"The Claude login of {account} expired on {machine}.")
+    if "metorite" in sign_in:
+        words.append(f"The {product_name()} sign-in of a lane on {machine} is gone.")
+    if not words:
+        words.append(f"A sign-in on {machine} is gone.")
+    return " ".join(words) + " A person must sign in again. The agents of its lanes wait."
+
+
 def _back_text(kind: str, machine: str) -> str:
     """The excerpt of the "back" bell of a recovery."""
+    if kind == agent_oauth.BOX_LIMIT_SIGNED_OUT:
+        return f"{machine} is signed in again. The agents of its lanes can go on."
     what = "API credits" if kind == "api_credits" else "Claude capacity"
     return f"{machine} has {what} again. The agents of its lanes can go on."
 

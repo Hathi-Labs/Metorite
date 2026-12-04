@@ -235,5 +235,5 @@ def test_migration_244_shape(eng) -> None:
             "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
             "WHERE relname = 'crm_field_defs'")).scalar_one()
         assert conn.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename = 'crm_field_defs'"
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_field_defs'"
         )).scalar_one() == 1

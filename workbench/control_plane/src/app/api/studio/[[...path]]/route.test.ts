@@ -219,6 +219,46 @@ POST
     }
   });
 
+  // STU-E3-2a. Mutation: pass the view header for each origin, and the cross-origin case turns red.
+  // Mutation: forward the browser's view header as it came, and the bad value case turns red.
+  it("signs v2 and sends X-Studio-View only for a same-origin POST to an action path with a good view", async () => {
+    const action = ["apps", APP, "actions", "add"];
+    const sign = vi.spyOn(Date, "now").mockReturnValue(1_790_000_000_000);
+    const post = (headers: Record<string, string>, path = action) =>
+      POST(req("http://x/api/studio/a", { method: "POST", body: "{}", headers }), ctx(path));
+    try {
+      await post({ ...SAME_ORIGIN, "x-studio-view": "new_order" });
+      const headers = seen[0].init.headers as Record<string, string>;
+      const mac = createHmac("sha256", KEY)
+        .update(`v2\n1790000000\na@example.com\nPOST\n/studio/apps/${APP}/actions/add\nnew_order`)
+        .digest("hex");
+      expect(headers["X-Studio-Direct"]).toBe(`v2.1790000000.${mac}`);
+      expect(headers["X-Studio-View"]).toBe("new_order");
+      expect(Object.keys(headers).sort()).toEqual(["Authorization", "Content-Type", "X-Studio-Direct", "X-Studio-View"]);
+      seen.length = 0;
+      // A cross-origin POST: no proof and no view.
+      await post({ origin: "https://evil.example", "sec-fetch-site": "cross-site", "x-studio-view": "new_order" });
+      // A bad view value: a v1 proof and no view.
+      for (const bad of ["New", "a b", "a.b", "a".repeat(49), "new_order;x"]) {
+        await post({ ...SAME_ORIGIN, "x-studio-view": bad });
+      }
+      // The CSV import of an object: a v1 proof and no view.
+      await post({ ...SAME_ORIGIN, "x-studio-view": "new_order" }, ["packages", APP, "objects", "ledger", "import"]);
+      // A GET of the action path: no proof and no view.
+      await GET(req("http://x/api/studio/a", { headers: { ...SAME_ORIGIN, "x-studio-view": "new_order" } }), ctx(action));
+      expect(seen).toHaveLength(8);
+      for (const call of seen) {
+        const h = call.init.headers as Record<string, string>;
+        expect(Object.keys(h)).not.toContain("X-Studio-View");
+        if (h["X-Studio-Direct"]) expect(h["X-Studio-Direct"].startsWith("v1.")).toBe(true);
+      }
+      expect((seen[0].init.headers as Record<string, string>)["X-Studio-Direct"]).toBeUndefined();
+      expect((seen.at(-1)!.init.headers as Record<string, string>)["X-Studio-Direct"]).toBeUndefined();
+    } finally {
+      sign.mockRestore();
+    }
+  });
+
   it("forwards Retry-After on a 503", async () => {
     reply = () =>
       new Response(JSON.stringify({ detail: { code: "store_busy" } }), {
@@ -382,6 +422,8 @@ POST
     const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
     expect(src.toLowerCase()).not.toContain("x-user-email");
     expect(src.toLowerCase()).not.toContain("x-studio-direct");
+    // STU-E3-2a: the view header is named once, in lib/gateway.ts, and only that helper sends it on.
+    expect(src.toLowerCase()).not.toContain("x-studio-view");
     expect(src).not.toContain("organization_id");
     expect(src).not.toContain("STUDIO_DIRECT_KEY");
     expect(src).toContain("refuseUnsafePath(path)");
