@@ -46,7 +46,6 @@ from gateway.routes.notes.copilot_policy import (
     is_duplicate,
 )
 from gateway.routes.notes.core import (
-    _get_db,
     _log,
     _tenant_session,
     load_owned_meeting,
@@ -108,12 +107,29 @@ def _bus(meeting_id: str) -> _Bus:
 
 async def _persist(meeting_id: str, ev: dict) -> None:
     """Record what the agent said. Best-effort: an audit-trail write must never
-    take down the copilot, let alone the meeting."""
+    take down the copilot, let alone the meeting.
+
+    Task 4778 slice D. The live loop runs fire-and-forget, so this write takes
+    the org of the meeting from ``live.job_meeting_org``, never from request
+    input. It binds that org, writes in ONE ``_tenant_session()`` and releases
+    the tenant before it returns. A meeting that does not resolve, or an
+    ambient tenant of another org, writes nothing. The resolver logs the
+    warning. A failed write logs ``notes.copilot_persist_failed``. Never
+    raises. Fence: ``tests/unit/test_notes_copilot_persist_bound_r8.py``.
+    """
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.notes import live
+
     try:
-        # H4: background consumer — called from the copilot orchestrator task
-        # (`_run`, spawned by `start()` via asyncio.create_task), which outlives
-        # the request scope; derive the tenant from the meeting row.
-        async with await _get_db() as db:
+        org = await live.job_meeting_org(meeting_id, "copilot_persist")
+    except Exception as exc:  # the resolver never raises. Stay safe anyway.
+        _log.warning("notes.copilot_persist_failed", error=str(exc)[:200])
+        return
+    if org is None:
+        return
+    token = bind_tenant(org)
+    try:
+        async with _tenant_session() as db:
             row = (
                 await db.execute(
                     text(
@@ -138,9 +154,10 @@ async def _persist(meeting_id: str, ev: dict) -> None:
                     "c": int(ev.get("token_cost") or 0),
                 },
             )
-            await db.commit()
     except Exception as exc:
         _log.warning("notes.copilot_persist_failed", error=str(exc)[:200])
+    finally:
+        release_tenant(token)
 
 
 def emit(meeting_id: str, kind: str, text_: str, refs: dict | None = None,
