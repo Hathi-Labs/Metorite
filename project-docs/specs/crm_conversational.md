@@ -771,7 +771,7 @@ Publish, pause, close and rotate need the permission `admin:access:manage`. Othe
 
 **Target changes.** A change of `target`, pipeline or stage gives 409 `form_live` when the form is not a draft, or when it has a submission.
 
-**Delete.** A delete is soft. It sets `deleted_at`, and the form leaves each list and read. The submissions stay. The foreign key from a submission to its form is `RESTRICT`.
+**Delete.** A delete is soft. It sets `deleted_at`, and the form leaves each list and read. The submissions stay. The foreign key from a submission to its form is `NO ACTION`, so an org purge can still cascade.
 
 **Save codes.** The 422 list also holds `duplicate_mapping` (two fields write one CRM field). Publish gives 422 `required_unmapped` when a required CRM field has no required form field.
 
