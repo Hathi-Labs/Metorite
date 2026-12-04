@@ -136,6 +136,8 @@ No R8 test may skip.
 
 **Non-goals.** No route, no UI, no module delete and no module run (CE-4). No migration, and no change to `user_tool_build.py`.
 
+**What is live (review of 2026-12-04).** Rule B is dark, because no route calls `revert_to_revision` or `rollback`. Rule C is live on each save, because it has no flag and `STUDIO_ORGS=*` is live. The save checks the whole map, and a publish checks the stored draft again. So a draft that holds a key such as `Modules/x.ts` fails its next save and its next publish. The member must rename the file first.
+
 **Files.** `apps/services/gateway/gateway/studio/packages_store.py`, `workbench/control_plane/src/lib/studio/filePaths.ts`, `tests/fixtures/studio_file_path_cases.json`, `tests/unit/test_studio_code_right.py`, the R8 tests below, the hermetic tests whose call order changes, and this row.
 
 **Done when.** These tests pass on a real database (R8):
@@ -158,7 +160,9 @@ python3 scripts/ai_studio_rows.py check
 
 No R8 test may skip.
 
-**Before merge: production count.** Rule C refuses a stored path that the old rule took. So before the merge, an operator runs this read-only count on the production tenant database. The role must bypass RLS, or the count reads 0 for each table. A count above 0 names the stored drafts, versions and revisions that a save, a revert or a rollback now refuses. The PR names the count.
+**Before merge: production count.** Rule C refuses a stored path that the old rule took. So before the merge, an operator runs this read-only count on the production tenant database. The role must bypass RLS, or the count reads 0 for each table. A count above 0 names the stored drafts, versions and revisions that a save, a revert or a rollback now refuses.
+
+The production count must read 0 before the merge, and the PR names it. A count on scratch slot 14 is not evidence, because that database holds no member data.
 
 ```sql
 WITH paths AS (

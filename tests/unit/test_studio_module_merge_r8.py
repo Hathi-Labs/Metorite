@@ -431,6 +431,34 @@ def test_r8_f_a_revert_that_adds_a_module_under_a_live_tool_writes_nothing(
     assert after == before
 
 
+def test_r8_f_a_rollback_that_restores_a_module_under_a_live_tool_writes_nothing(
+        world) -> None:  # noqa: F811
+    """A real path builds the state, so the test needs no direct insert.
+    Version 1 holds a merged module. Version 2 is a stored tool, and it is
+    live. Both author paths refuse a rollback to version 1."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        merged = await _merge(world.a, ana.email, pid, based_on=saved["draft_files_sha256"])
+        first = await _publish(ana, pid, files_based_on=merged.sha256)
+        tool = await _store_publish(world.a, ana.email, pid, TOOL)
+        before = (_draft(world, pid), _revs(world, pid), _versions(world, pid))
+        authored = await _rollback(world.a, ana.email, pid, 1, store.member_author(ana.email))
+        bare = await _rollback(world.a, ana.email, pid, 1, store.NO_HISTORY)
+        after = (_draft(world, pid), _revs(world, pid), _versions(world, pid))
+        return first, tool, before, authored, bare, after
+
+    first, tool, before, authored, bare, after = _run(world, go)
+    assert not isinstance(first, HTTPException), first.detail
+    assert isinstance(tool, store.PackageVersion) and tool.version == 2, tool
+    for got in (authored, bare):
+        assert isinstance(got, store.ToolPublishRefused), got
+        assert str(got) == store.TOOL_MODULE_REFUSED_TEXT
+    assert after == before
+
+
 @pytest.mark.parametrize("path", ["Modules/x.ts", "MODULES/count/helper.ts",
                                   "Modules/count/main.py"])
 def test_r8_f_the_save_path_refuses_modules_in_another_case(world, path: str) -> None:  # noqa: F811
