@@ -84,7 +84,6 @@ function settings(
       onRemoveStatus: async () => true,
       onSaveLostReason: async () => true,
       onRemoveLostReason: async () => true,
-      onReorderLostReasons: async () => undefined,
     }),
   );
 }
@@ -581,7 +580,9 @@ describe("a saved draft leaves the store (CRM-C1 re-review)", () => {
 
   it("each row clears its draft after a save that succeeds", () => {
     const saves = source.match(/if \(await onSave\(.*?\)\) clearDraft\(\);/g) ?? [];
-    expect(saves).toHaveLength(3);
+    expect(saves).toHaveLength(2);
+    // CRM-U17b-2b: a rename of a lost reason clears in the `onSaved` of its spec.
+    expect(source).toContain('if (typeof typed !== "string" || typed.trim() === next) clearDraft();');
     for (const key of ["status:", "overlay:", "reason:"]) {
       const at = source.indexOf("= useSettingsDraft(`" + key);
       expect(at, key).toBeGreaterThan(0);
