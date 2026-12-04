@@ -37,9 +37,12 @@
 -- (organization_id, app_id, version) is unique already, and the index build
 -- cannot fail. On a fresh ladder the generated phases add
 -- `app_versions.organization_id` after the numbered files, so block 2 adds
--- it first where it is missing, with the declaration of
--- generated/01_add_columns.sql. Production has the column, and the IF NOT
--- EXISTS guard skips it there.
+-- it first where it is missing, then sets the default of
+-- generated/01_add_columns.sql. The ADD has no default on purpose. A
+-- set_config that is local to a transaction leaves the setting as '' in
+-- the session, and an ADD with the default would cast '' to uuid and fail.
+-- Production has the column, and the IF NOT EXISTS guard skips it there.
+-- The SET DEFAULT writes the same default again, so it changes nothing.
 --
 -- THE KEYS OF THE NEW TABLE. Each foreign key is a pair that starts with
 -- `organization_id`, because a foreign key check skips RLS. So an approval
@@ -80,13 +83,23 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE integration_connections ADD COLUMN IF NOT EXISTS consent_id UUID;
 ALTER TABLE integration_connections ALTER COLUMN consent_id SET DEFAULT gen_random_uuid();
 
--- The backfill binds each org in turn, as 413 does, because FORCE RLS binds
--- a table owner that is not a superuser. An unbound UPDATE would then change
--- no row, and say nothing.
+-- The backfill. A role that RLS does not bind (a superuser, or BYPASSRLS)
+-- fills every row in one UPDATE. Otherwise the block binds each org in turn,
+-- as 413 does, because FORCE RLS binds a table owner that is not a
+-- superuser, and an unbound UPDATE would change no row and say nothing.
+-- The first path sets no `app.tenant_id`. A set_config that is local to a
+-- transaction leaves the setting as '' in the session after COMMIT, and
+-- the test ladder runs the generated phases on that same session.
 DO $consent$
 DECLARE
     org uuid;
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles
+                WHERE rolname = current_user AND (rolsuper OR rolbypassrls)) THEN
+        UPDATE integration_connections SET consent_id = gen_random_uuid()
+         WHERE consent_id IS NULL;
+        RETURN;
+    END IF;
     FOR org IN SELECT o.id FROM organization o LOOP
         PERFORM set_config('app.tenant_id', org::text, true);
         EXECUTE $q$
@@ -99,9 +112,9 @@ END
 $consent$;
 
 -- ── 2. The version key of `app_versions` ────────────────────────────────────
+ALTER TABLE app_versions ADD COLUMN IF NOT EXISTS organization_id UUID;
 ALTER TABLE app_versions
-    ADD COLUMN IF NOT EXISTS organization_id UUID
-    DEFAULT current_setting('app.tenant_id', true)::uuid;
+    ALTER COLUMN organization_id SET DEFAULT current_setting('app.tenant_id', true)::uuid;
 
 CREATE UNIQUE INDEX IF NOT EXISTS app_versions_org_app_version_key
     ON app_versions (organization_id, app_id, version);

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,9 +60,15 @@ def _migration() -> str:
 
 
 def test_one_module_runs_sql_on_the_table() -> None:
-    hits = sorted(p.relative_to(ROOT).as_posix()
-                  for base in ("apps", "packages") for p in (ROOT / base).rglob("*.py")
-                  if TABLE in p.read_text(encoding="utf-8"))
+    skip = {"node_modules", ".venv", "__pycache__", ".next", "dist", "build"}
+    hits = []
+    for base in ("apps", "packages"):
+        for here, dirs, files in os.walk(ROOT / base):
+            dirs[:] = [d for d in dirs if d not in skip]
+            hits += [(Path(here) / f).relative_to(ROOT).as_posix() for f in files
+                     if f.endswith(".py")
+                     and TABLE in (Path(here) / f).read_text(encoding="utf-8")]
+    hits.sort()
     assert hits == ["apps/services/gateway/gateway/studio/account_approvals.py"], hits
 
 

@@ -425,15 +425,16 @@ def test_draft_private_group_org_need_text(world, monkeypatch) -> None:
         await _connect(world.a)
         assert (await _approve_account(world, world.a, pid, 1))[0] == 200
         out = {"org": await _door(world.a, MEL, pid), "draft": await _door(world.a, OWEN, pid)}
-        for kind, subject in (("group", group), ("private", MEL.lower())):
+        for before, kind, subject in (("org", "group", group), ("group", "private", MEL.lower())):
             with world.p.admin_engine.begin() as c:
-                # The install of version 1 (the org install) becomes a group
-                # install of Mel's group, then a private install of Mel. The
-                # owner's draft install has no version, so it stays.
+                # The org install of version 1 becomes a group install of
+                # Mel's group, then a private install of Mel. Each other
+                # install of the package stays.
                 c.execute(text(
                     "UPDATE package_install SET scope_kind = :k, scope_subject = :s, "
-                    "installed_by = :b WHERE app_id = CAST(:p AS uuid) AND version = 1"),
-                    {"k": kind, "s": subject,
+                    "installed_by = :b WHERE app_id = CAST(:p AS uuid) AND version = 1 "
+                    "AND scope_kind = :before"),
+                    {"k": kind, "s": subject, "before": before,
                      "b": MEL.lower() if kind == "private" else OWEN.lower(), "p": pid})
             out[kind] = await _door(world.a, MEL, pid)
             out[kind + "_side"] = await _sidebar(world.a, MEL)
