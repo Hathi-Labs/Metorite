@@ -698,13 +698,19 @@ def upgraded():
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import make_url
 
-    from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder
+    from tests.unit._tenant_ladder import (
+        INIT_SCHEMA,
+        _exec_file,
+        create_scratch_db,
+        ladder,
+        owner_parity,
+    )
 
     admin_url = make_url(_URL)
     name = f"{admin_url.database}_emt7_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
@@ -718,6 +724,7 @@ def upgraded():
             _exec_file(conn, INIT_SCHEMA)
             for p in before:
                 _exec_file(conn, p)
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
 
         with eng.begin() as conn:
             omitted = _new_account(conn, "omitted")
@@ -737,6 +744,8 @@ def upgraded():
 
         for p in after:
             _run_file(eng, p)
+        with eng.begin() as conn:
+            owner_parity(conn)  # cover the tables that the rest of the ladder added
 
         yield SimpleNamespace(
             engine=eng, omitted=omitted, stored_on=stored_on,

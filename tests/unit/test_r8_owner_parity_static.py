@@ -103,7 +103,9 @@ def _facts(path: Path) -> _Facts:
     # A file that also makes a database of its own (CREATE DATABASE) and builds
     # the schema in it is not covered by the template: that copy needs its own
     # owner_parity call (after mark_scratch).
-    own_db = builds and any(_CREATE_DB.search(t) for t in strings)
+    # create_scratch_db (from _tenant_ladder) is a CREATE DATABASE too.
+    scratch = "create_scratch_db" in from_ladder and from_ladder["create_scratch_db"] in used
+    own_db = builds and (scratch or any(_CREATE_DB.search(t) for t in strings))
     covered = parity_call or (template and not own_db)
     reads = any(_POLICY_CATALOG.search(t) for t in strings)
     leaves_out = (any("r8_owner_parity" in t for t in strings)
@@ -124,9 +126,6 @@ def _scan() -> tuple[set[str], set[str]]:
 
 #: Frozen. May only shrink.
 _FROZEN = frozenset({
-    "test_agent_box_token_routes.py",
-    "test_agent_box_token_store.py",
-    "test_agent_connection_tokens.py",
     "test_app_user_upserts.py",
     "test_auth_sql_asyncpg.py",
     "test_background_ai_member.py",
@@ -137,24 +136,13 @@ _FROZEN = frozenset({
     "test_deployment_resolve_cache.py",
     "test_dev_up.py",
     "test_dev_up_prod_r8.py",
-    "test_email_account_unique_per_tenant.py",
-    "test_email_auto_draft_defaults.py",
-    "test_email_from_nul_r8.py",
-    "test_email_import_floor.py",
-    "test_email_mailbox_identity.py",
-    "test_email_n_plus_one.py",
     "test_email_otp_token.py",
-    "test_email_upsert_guard.py",
     "test_every_app_by_default.py",
     "test_gtd_backfill.py",
     "test_gtd_rename_upgrade.py",
     "test_h6_identity_shadow.py",
     "test_integrations_env_hardening.py",
     "test_invited_member_promotion.py",
-    "test_mcp_edge_attachment_r8.py",
-    "test_mcp_edge_reserve_r8.py",
-    "test_mcp_upload_image_budget_r8.py",
-    "test_mcp_upload_image_tenant_r8.py",
     "test_memory_tenant_guard.py",
     "test_operator_door.py",
     "test_org_provisioning.py",
@@ -211,10 +199,7 @@ _FROZEN = frozenset({
     "test_signup_provision_route.py",
     "test_signup_reconciler.py",
     "test_studio_autonumber.py",
-    "test_task_fields_at_backfill_r8.py",
     "test_tenant_coverage.py",
-    "test_tenant_ladder_ledger_r8.py",
-    "test_tenant_policy_empty_setting_r8.py",
     "test_tenant_policy_nullif.py",
 })
 
@@ -271,3 +256,50 @@ def test_the_literal_in_the_sweep_is_the_harness_policy() -> None:
     """The R5 sweep writes the literal ``'r8_owner_parity'``: it must stay the name."""
     from tests.unit._tenant_ladder import HARNESS_POLICY
     assert HARNESS_POLICY == "r8_owner_parity"
+
+
+_LADDER_IMPORT = "from tests.unit._tenant_ladder import apply_ladder, create_scratch_db, owner_parity\n"
+_TEMPLATE_IMPORT = (
+    "from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database\n")
+
+
+def test_a_database_of_its_own_needs_its_own_parity_call(tmp_path: Path) -> None:
+    """Mutation check of the cover rule. A file that makes a database (a CREATE
+    DATABASE literal or create_scratch_db) and builds the ladder in it is caught
+    when it does not call owner_parity, also beside the template import."""
+    cases = {
+        # name: (body, covered)
+        "literal_no_parity": (
+            "def f(c, conn):\n"
+            "    c.execute('CREATE DATABASE x')\n"
+            "    apply_ladder(conn)\n", False),
+        "helper_no_parity": (
+            "def f(c, conn):\n"
+            "    create_scratch_db(c, 'x')\n"
+            "    apply_ladder(conn)\n", False),
+        "helper_and_template_no_parity": (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    create_scratch_db(c, 'x')\n"
+            "    apply_ladder(conn)\n", False),
+        "literal_and_template_no_parity": (
+            "def f(c, conn):\n"
+            "    _clone_promoted_database()\n"
+            "    c.execute('CREATE DATABASE x')\n"
+            "    apply_ladder(conn)\n", False),
+        "helper_with_parity": (
+            "def f(c, conn):\n"
+            "    create_scratch_db(c, 'x')\n"
+            "    apply_ladder(conn)\n"
+            "    owner_parity(conn)\n", True),
+        "template_alone": (
+            "def f(conn):\n"
+            "    _clone_promoted_database()\n"
+            "    apply_ladder(conn)\n", True),
+    }
+    for name, (body, covered) in cases.items():
+        path = tmp_path / f"test_{name}.py"
+        path.write_text(_LADDER_IMPORT + _TEMPLATE_IMPORT + body, encoding="utf-8")
+        facts = _facts(path)
+        assert facts.builds, name
+        assert facts.covered is covered, name

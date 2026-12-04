@@ -691,6 +691,25 @@ def mark_scratch(conn, database: str) -> None:
         f"COMMENT ON DATABASE {_quote_ident(database)} IS '{SCRATCH_COMMENT}'"))
 
 
+def create_scratch_db(conn, database: str, *, owner: str | None = None) -> None:
+    """CREATE DATABASE ``database`` and mark it with :func:`mark_scratch`.
+
+    ``conn`` is an AUTOCOMMIT connection to the server (the ladder base). The
+    caller builds the schema in the new database, then calls
+    :func:`owner_parity` on a connection to it before a seed or a read that RLS
+    would bind. ``owner`` (a role name, not a value from input) then gets the
+    database. The mark comes first, while the login of ``conn`` still owns the
+    database, so it does not need the INHERIT right on ``owner``. Fence 7
+    (``test_r8_owner_parity_static.py``) counts a call of this function as a
+    database of the file's own."""
+    from sqlalchemy import text
+
+    conn.execute(text(f"CREATE DATABASE {_quote_ident(database)}"))
+    mark_scratch(conn, database)
+    if owner:
+        conn.execute(text(f"ALTER DATABASE {_quote_ident(database)} OWNER TO {owner}"))
+
+
 def _guard_scratch(conn, base: str) -> None:
     from sqlalchemy import text
 

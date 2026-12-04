@@ -55,7 +55,14 @@ from gateway.routes.email.transport import accounts, oauth
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    INIT_SCHEMA,
+    _exec_file,
+    create_scratch_db,
+    ladder,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 # ``promoted`` is used by name for fixture injection, so the import is
 # load-bearing even though it reads as unused.
@@ -227,7 +234,7 @@ def upgraded():
     name = f"{admin_url.database}_emt8b_{uuid.uuid4().hex[:8]}"
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
+        create_scratch_db(c, name)
     maint.dispose()
 
     eng = create_engine(admin_url.set(database=name), future=True)
@@ -242,6 +249,8 @@ def upgraded():
                       "03_constraints.sql", "04_policies.sql"):
             with eng.begin() as conn:
                 _apply_generated_phase(conn, phase)
+        with eng.begin() as conn:
+            owner_parity(conn)  # the login seeds and reads below with no tenant bound
         before = _shape(eng)
 
         org_a, org_b = str(uuid.uuid4()), str(uuid.uuid4())

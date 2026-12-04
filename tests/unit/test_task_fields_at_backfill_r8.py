@@ -46,7 +46,13 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder
+from tests.unit._tenant_ladder import (
+    INIT_SCHEMA,
+    _exec_file,
+    create_scratch_db,
+    ladder,
+    owner_parity,
+)
 from tests.unit.test_agent_runs_r8 import _principal, _seed_task, _session
 from tests.unit.test_h3_rls_promotion_rehearsal import (
     _DB_GATE,
@@ -85,7 +91,7 @@ def before():
     dedicated = f"{admin_url.database}_g7fill"
     _drop(admin_url, dedicated)
     with create_engine(admin_url, isolation_level="AUTOCOMMIT").connect() as c:
-        c.execute(text(f'CREATE DATABASE "{dedicated}"'))
+        create_scratch_db(c, dedicated)
     ded_url = admin_url.set(database=dedicated)
     eng = create_engine(ded_url, future=True)
     with eng.begin() as conn:
@@ -97,6 +103,10 @@ def before():
                   "03_constraints.sql", "04_policies.sql"):
         with eng.begin() as conn:
             _apply_generated_phase(conn, phase)
+    with eng.begin() as conn:
+        # The admin login seeds and reads unbound. The policy names only that
+        # login, so the owner role of pm_tasks stays bound, as the test needs.
+        owner_parity(conn)
 
     with create_engine(ded_url, isolation_level="AUTOCOMMIT").connect() as c:
         c.execute(text(

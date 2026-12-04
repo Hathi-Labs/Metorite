@@ -58,7 +58,14 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit._email_fakes import bind_db
-from tests.unit._tenant_ladder import INIT_SCHEMA, _exec_file, ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    INIT_SCHEMA,
+    _exec_file,
+    create_scratch_db,
+    ladder,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 # ``promoted`` and ``app_engine`` are used by name for fixture injection, so
 # the import is load-bearing even though it reads as unused.
@@ -699,7 +706,7 @@ def fresh_db():
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
             "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": dedicated})
         c.execute(text(f'DROP DATABASE IF EXISTS "{dedicated}"'))
-        c.execute(text(f'CREATE DATABASE "{dedicated}"'))
+        create_scratch_db(c, dedicated)
     maint.dispose()
 
     url = admin_url.set(database=dedicated)
@@ -710,6 +717,7 @@ def fresh_db():
         for path in ladder():
             if _number(path) < n226:
                 _exec_file(conn, path)
+        owner_parity(conn)  # the login seeds and reads below with no tenant bound
     try:
         yield url, eng
     finally:
