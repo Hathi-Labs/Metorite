@@ -12,13 +12,20 @@ run() { "$@" || fail=1; }
 
 # The box: no public address, no Docker port other than TLS on 2376,
 # ufw on with deny incoming.
-# 404 on the first access config means no external IP. 200 means one, and any
-# other answer (a timeout, 000) proves nothing, so it fails.
-code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 -H 'Metadata-Flavor: Google' \
+# 404 on the first access config means no external IP. A 200 with an empty
+# body means the same: Google Cloud answers so when the instance has no access
+# config (seen on aroh-sandbox-1, 2026-12-04). A 200 with an address means
+# one. Any other answer (a timeout, 000) proves nothing, so it fails.
+md="$(curl -s -w '\n%{http_code}' -m 5 -H 'Metadata-Flavor: Google' \
   'http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip' || true)"
+code="${md##*$'\n'}"
+ext="${md%$'\n'*}"
+[[ "$md" == *$'\n'* ]] || ext=""
 case "$code" in
   404) echo "PASS no external IP (no access config)" ;;
-  200) echo "FAIL the box has an external IP" >&2; fail=1 ;;
+  200)
+    if [[ -z "${ext//[[:space:]]/}" ]]; then echo "PASS no external IP (empty access config)"
+    else echo "FAIL the box has an external IP" >&2; fail=1; fi ;;
   *) echo "FAIL the metadata server gave '$code', so the external IP is unknown" >&2; fail=1 ;;
 esac
 if ss -ltnH '( sport = :2375 )' | grep -q .; then echo "FAIL dockerd listens on 2375" >&2; fail=1; else echo "PASS nothing on 2375"; fi

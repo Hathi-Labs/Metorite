@@ -3,7 +3,7 @@
  * recording screen. The gateway marks the stop with `refs.stopped`.
  */
 import { describe, expect, it } from "vitest";
-import { isStopEvent, ringStopped, stripFrame, stripLine } from "./copilotStrip";
+import { eventKey, isStopEvent, ringStopped, stripFrame, stripLine, takeNew } from "./copilotStrip";
 
 describe("isStopEvent", () => {
   it("is true only for a status event marked stopped", () => {
@@ -60,5 +60,27 @@ describe("stripFrame (task 5075)", () => {
     expect(new Set([on, off, stopped]).size).toBe(3);
     expect(stopped).toContain("warning");
     expect(stripFrame(false, true)).toBe(off);
+  });
+});
+
+describe("takeNew (task 5132)", () => {
+  const a = { ts: 1, kind: "suggestion" as const, text: "Ask about the budget" };
+  const b = { ts: 2, kind: "suggestion" as const, text: "Quote the pilot price" };
+
+  it("counts each event once when a reconnect replays the ring", () => {
+    const seen = new Set<string>();
+    let count = 0;
+    for (const e of [a, b, a, b]) if (takeNew(seen, e)) count += 1;
+    expect(count).toBe(2);
+  });
+
+  it("counts a later event after a replay", () => {
+    const seen = new Set<string>();
+    expect([a, b, a, b, { ...b, ts: 3 }].filter((e) => takeNew(seen, e))).toHaveLength(3);
+  });
+
+  it("gives the same key the console page uses", () => {
+    expect(eventKey(a)).toBe("1|suggestion|Ask about the budget");
+    expect(eventKey({ ...a, ts: null })).toBe("|suggestion|Ask about the budget");
   });
 });

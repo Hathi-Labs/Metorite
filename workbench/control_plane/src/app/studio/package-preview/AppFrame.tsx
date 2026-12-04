@@ -50,7 +50,7 @@ import { homeGreeting } from "@/lib/studio/homeGreeting";
 import { floorPages, floorSubtitle, floorView, isFloor, recordFull } from "@/lib/studio/floorView";
 import { buildHref } from "@/lib/studio/packageDraft";
 import {
-  activeCount, barOf, barTarget, chipsOf, clearedBar, layoutsFor, searchKeyOf, toListArgs, withFilter,
+  activeCount, barLens, barTarget, chipsOf, clearedBar, layoutsFor, searchKeyOf, withFilter,
   showNoMatch, withGroup, withLayout, withQ, withSort, type BarField,
 } from "@/lib/studio/filterBarModel";
 import { newButtons } from "@/lib/studio/dialogModel";
@@ -421,16 +421,12 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       .map((k) => ({ key: k, label: fields.find((f) => f.key === k)?.label || k }));
     // A queue offers the table only, so its bar draws no Table and Board switch (STU-LY-6).
     const layouts = barLayoutsFor(built.page.layout, layoutsFor(lanes.map((l) => l.key)));
-    const own = target.view.block === "board" ? "board" : "table";
-    const layout = state.layout && layouts.includes(state.layout) ? state.layout : layouts.includes(own) ? own : "table";
-    const value = barOf(state);
+    // The lens names a layout only when the member chose one, so a card list draws cards by default (STU-LOOK-2c).
+    const base = barLens(target.view, fields, layouts, state, isQueue(built.page.layout));
+    const { layout, value } = base;
     // The conditions of a tile come before the bar's own, so the cut to MAX_FILTERS never drops them (STU-LY-7c).
-    const args = toListArgs(fields, value);
-    const filter = [...(fromTile?.add ?? []), ...(args.filter ?? [])];
-    const lens: ViewLens = {
-      view: target.view.id, layout, group: isQueue(built.page.layout) ? null : state.group,
-      args: { ...args, ...(filter.length ? { filter } : {}) },
-    };
+    const filter = [...(fromTile?.add ?? []), ...(base.lens.args.filter ?? [])];
+    const lens = { ...base.lens, args: { ...base.lens.args, ...(filter.length ? { filter } : {}) } } as ViewLens;
     return { fields, lanes, layouts, layout, value, lens };
   }, [target, detail.objects, state, built.page.layout, fromTile]);
   // What the list shows "No match" and "match the filters" for, and the way out: the bar and the tile.
