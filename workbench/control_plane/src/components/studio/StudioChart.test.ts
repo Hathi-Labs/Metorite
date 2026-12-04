@@ -77,6 +77,12 @@ describe("StudioStat target (STU-LOOK-2b)", () => {
     expect(html).toContain('aria-valuenow="50"');
     expect(html).toContain("Target 50");
   });
+  it("writes the target in the words of its measure, as the value is written (task 3320)", () => {
+    expect(draw({ label: "Deals", target: 1500000 })).toContain("Target 15,00,000");
+    const money = { ...AGG, measures: [{ op: "sum", field: "amount" }], currencies: ["INR"] };
+    const html = renderToStaticMarkup(createElement(StudioStat, { data: { label: "Value", target: 5000 }, rows: [money] }));
+    expect(html).toContain("Target ₹5,000.00");
+  });
   it("caps the bar at 100 percent when the value passes the target", () => {
     expect(draw({ label: "Deals", target: 10 })).toContain('aria-valuenow="100"');
   });

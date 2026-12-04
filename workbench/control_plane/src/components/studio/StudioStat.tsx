@@ -21,7 +21,7 @@ import Icon from "@/components/Icon";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { TYPE } from "@/lib/typeScale";
 import { accentForHue } from "@/lib/statusAccent";
-import { parseAggregate, statFromAggregate } from "@/lib/studio/aggregateModel";
+import { formatAmount, parseAggregate, statFromAggregate } from "@/lib/studio/aggregateModel";
 import type { Row } from "@/lib/studio/dataDoor";
 import { NAV_ICONS } from "@/lib/studio/manifest";
 
@@ -52,7 +52,8 @@ export function valueEms(value: string): number {
 export function StudioStat({ data, rows }: { data: unknown; rows: Row[] }) {
   const d = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
   const j = typeof d.measure === "number" ? d.measure : 0;
-  const tile = useMemo(() => statFromAggregate(parseAggregate(rows), j), [rows, j]);
+  const agg = useMemo(() => parseAggregate(rows), [rows]);
+  const tile = useMemo(() => statFromAggregate(agg, j), [agg, j]);
   const heading = typeof d.label === "string" && d.label.trim() ? d.label : typeof d.title === "string" ? d.title : "";
   if (!tile) {
     return (
@@ -67,6 +68,7 @@ export function StudioStat({ data, rows }: { data: unknown; rows: Row[] }) {
   const cut = d.period === true;
   const target = !cut && typeof d.target === "number" && Number.isFinite(d.target) && d.target > 0 ? d.target : null;
   const share = target !== null && tile.raw !== null ? (tile.raw / target) * 100 : null;
+  const targetText = target !== null && agg ? `Target ${formatAmount(agg, j, target)}` : undefined;
   const goodDown = d.good === "down";
   const t = cut ? null : tile.trend;
   const fine = t ? (t.delta > 0) !== goodDown : true;
@@ -109,7 +111,7 @@ export function StudioStat({ data, rows }: { data: unknown; rows: Row[] }) {
       </div>
       {share !== null ? (
         <div data-stat-progress="" className="mt-2">
-          <ProgressBar percent={share} label={`${heading || tile.label}: share of the target`} detail={`Target ${target}`} />
+          <ProgressBar percent={share} label={`${heading || tile.label}: share of the target`} detail={targetText} />
         </div>
       ) : null}
     </div>

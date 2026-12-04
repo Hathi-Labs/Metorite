@@ -107,7 +107,10 @@ describe("the dashboard", () => {
   it("draws the stats first in a 2-column grid that gets 4 columns in a wide page only", () => {
     expect(html.indexOf("data-dashboard-kpis")).toBeLessThan(html.indexOf("data-dashboard-charts"));
     expect(html).toMatch(/data-layout="dashboard"[^>]*@container/);
-    expect(html).toMatch(/data-dashboard-kpis[^>]*grid-cols-2[^>]*@3xl:grid-cols-4/);
+    // 56rem, not 48rem: at compact density a tablet page of 744px drew 4 columns (task 3320).
+    expect(html).toMatch(/data-dashboard-kpis[^>]*grid-cols-2[^>]*@4xl:grid-cols-4/);
+    // A tile that follows a wide one fills the hole beside it (task 3320).
+    expect(html).toMatch(/data-dashboard-kpis[^>]*grid-flow-row-dense/);
     expect(html).not.toMatch(/(?:sm|md):grid-cols-4/);
   });
   it("draws each tile in its own labelled section, charts in one column on a phone, then the worklist", () => {
@@ -224,6 +227,7 @@ describe("App Home (LOOK-1)", () => {
     const html = home({ kpis: ["a"] });
     expect(html).toMatch(/data-layout="app_home"[^>]*@container/);
     expect(html).toMatch(/data-home-kpis[^>]*grid-cols-2[^>]*@3xl:grid-cols-4/);
+    expect(html).toMatch(/data-home-kpis[^>]*grid-flow-row-dense/);
     expect(html).not.toMatch(/data-home-kpis[^>]*sm:grid-cols-4/);
     expect(html).toContain("has-[[data-stat-wide]]:col-span-2");
   });
