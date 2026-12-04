@@ -21,6 +21,22 @@ The steps, in the order of §2.3:
    error text.
 
 :func:`spend_day` is the one counter of the daily budget (§2.3a, decision c).
+
+**A key in a header and no sign-in (API-8a, §2.14).** For the kinds of
+:data:`STATIC_SIGN_INS`, :func:`ready` asks for no refresh, and
+:func:`refresher` gives a refresh that no caller runs. For ``none`` the
+sealed blob gives the host only, and no sign-in header goes. For
+``key_header`` the key is the sealed access token, and ``MIN_SECRET`` binds.
+For both, the sealed host must equal the plain column. :func:`test_read` runs
+the test read of an org template before the save, through :func:`fetch`.
+
+**Client credentials (API-11, §2.13).** :func:`client_token` asks the
+customer's host for a token, and :func:`revoke_client_token` revokes one.
+Both take the host from a sealed credential or from the connect step, and
+check it by ``template.suffix_host`` BEFORE the secret or the token goes.
+:func:`refresher` uses :func:`client_token` for this sign-in, with the host
+of the sealed blob only. :func:`ready` reads the sealed host too, and refuses
+a row whose plain column names another host.
 The route passes its own Redis client and clock, so its test seams stay.
 
 A refusal raises :class:`Refused`, with an HTTP status, a code and the extra
@@ -36,10 +52,11 @@ reads no environment and imports no ``acb_skills.integrations``
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from acb_common import get_logger, tenant_redis
@@ -49,8 +66,14 @@ from acb_skills.hidden_text import strip_hidden
 from gateway import outbound_guard
 from gateway.connections import api as api_templates
 from gateway.connections import shared_token, store
-from gateway.connections.api import call, connect
-from gateway.connections.api.template import Operation, Template, build
+from gateway.connections.api import call, connect, salesforce
+from gateway.connections.api.template import (
+    Operation,
+    Template,
+    TemplateError,
+    build,
+    validate_org,
+)
 from gateway.crm_sources.base import (
     NeedsReconnect,
     SourceCredential,
@@ -80,6 +103,10 @@ MAX_ARGS = 32
 
 #: The code of a refusal that the route answers as its one 404 "Not Found".
 NOT_FOUND = "not_found"
+
+#: The sign-ins whose credential never refreshes (API-8a, §2.14): no sign-in,
+#: and an API key in a header.
+STATIC_SIGN_INS: tuple[str, ...] = ("none", "key_header")
 
 _ARG_KEY = re.compile(ARG_KEY_PATTERN)
 
@@ -128,6 +155,16 @@ class Ready:
 async def _https(method: str, url: str, headers: dict[str, str]) -> outbound_guard.Answer:
     """One request to a template host: https on 443 only, through the guard."""
     return await outbound_guard.request_https(method, url, headers=headers)
+
+
+async def _post_form(url: str, body: bytes) -> outbound_guard.Answer:
+    """One form POST to a checked customer host (API-11): https on 443 only,
+    through the guard. The body can hold the client secret, so no caller logs
+    it."""
+    return await outbound_guard.request_https(
+        "POST", url, content=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded",
+                 "Accept": "application/json", "Accept-Encoding": "identity"})
 
 
 # ── Step 4: the daily budget ────────────────────────────────────────────────
@@ -179,8 +216,106 @@ def check_args(template: Template, op: Operation, args: dict[str, Any]) -> None:
 # ── Steps 6 and 7: the credential and the host ──────────────────────────────
 
 
+# ── Client credentials (API-11, §2.13) ──────────────────────────────────────
+
+
+async def client_token(template: Template, origin: str, client_id: str, client_secret: str,
+                       provider_meta: Mapping[str, str], *,
+                       spare: frozenset[str] = frozenset()) -> SourceCredential:
+    """A new token of the client credentials flow at *origin*.
+
+    *origin* passes the one rule of the host BEFORE the secret goes
+    (``connect.token_url`` raises :class:`UntrustedHost`). An answer whose
+    ``instance_url`` names another host raises :class:`UntrustedHost`, and the
+    new token is revoked at *origin* first, unless it is in *spare*: the live
+    token of the stored row, which Salesforce can give again. ``invalid_client_id``,
+    ``invalid_client`` and ``invalid_grant`` raise :class:`NeedsReconnect`.
+    No error holds the secret or a token.
+    """
+    url = connect.token_url(template, origin)
+    if not connect.client_text_ok(client_id) or not connect.client_text_ok(client_secret):
+        failed = NeedsReconnect("The client id or the secret has the wrong shape")
+        failed.code = "invalid_client"
+        raise failed
+    try:
+        answer = await _post_form(url, connect.token_body(client_id, client_secret))
+    except outbound_guard.OutboundRefused as exc:
+        raise SourceError(f"The token request was refused ({type(exc).__name__})") from None
+    except httpx.HTTPError as exc:
+        raise SourceError(f"The token request failed ({type(exc).__name__})") from None
+    if answer.cut:
+        raise SourceError("The token answer is too large")
+    try:
+        return connect.client_token(origin, answer.status_code, answer.body, now=auth.utcnow(),
+                                    provider_meta=provider_meta, client_secret=client_secret)
+    except UntrustedHost:
+        try:
+            data = call.parse(answer.body)
+        except call.AnswerRefused:
+            data = None
+        token = data.get("access_token") if isinstance(data, dict) else None
+        if isinstance(token, str) and call.token_is_plain(token) and token not in spare:
+            await _revoke_at(template, origin, token)
+        raise
+
+
+async def _revoke_at(template: Template, origin: str, token: str) -> str:
+    """Revoke *token* at *origin*, best effort. ``confirmed`` or ``failed``."""
+    try:
+        url = f"{connect.template_host(template, origin)}{salesforce.REVOKE_PATH}"
+        answer = await _post_form(url, urlencode({"token": token}).encode("ascii"))
+    except Exception as exc:  # the class only: a text can hold the token
+        _log.warning("api.revoke_failed", error=type(exc).__name__)
+        return "failed"
+    return "confirmed" if answer.is_success else "failed"
+
+
+async def revoke_client_token(template: Template, credential: SourceCredential | None) -> str | None:
+    """Revoke the access token of *credential* at its SEALED host (§2.13).
+
+    The host comes from the sealed ``provider_meta`` only, and passes the rule
+    before the token goes. ``None`` when there is nothing to revoke, else
+    ``confirmed`` or ``failed``. It never raises.
+    """
+    if credential is None or not credential.access_token:
+        return None
+    origin = credential.provider_meta.get(auth.META_API_DOMAIN)
+    try:
+        connect.template_host(template, origin or "")
+    except UntrustedHost:
+        _log.warning("api.revoke_untrusted_host")
+        return "failed"
+    return await _revoke_at(template, str(origin), credential.access_token)
+
+
+def _never_due(credential: SourceCredential, now: datetime) -> bool:
+    """A credential of :data:`STATIC_SIGN_INS` never needs a refresh."""
+    return False
+
+
 def refresher(template: Template) -> Callable[[SourceCredential], Awaitable[SourceCredential]]:
-    """The refresh of the template's client (§2.3a, decision i)."""
+    """The refresh of the template's client (§2.3a, decision i).
+
+    API-11: for ``client_credentials``, a new token with the sealed client id
+    and secret, at the sealed host. A plain column never names that host.
+
+    API-8a: for :data:`STATIC_SIGN_INS`, a refresh that raises
+    :class:`SourceError` if a caller runs it. :func:`ready` calls this
+    function at once, so it must not raise for these kinds. Nothing runs the
+    refresh, because :func:`ready` passes :func:`_never_due`.
+    """
+    if template.sign_in.kind in STATIC_SIGN_INS:
+        async def _static(credential: SourceCredential) -> SourceCredential:
+            raise SourceError("This sign-in never refreshes")
+        return _static
+    if template.sign_in.kind == "client_credentials":
+        async def _client(credential: SourceCredential) -> SourceCredential:
+            meta = credential.provider_meta
+            return await client_token(
+                template, meta.get(auth.META_API_DOMAIN) or "",
+                meta.get(connect.META_CLIENT_ID) or "", credential.client_secret, meta,
+                spare=frozenset({credential.access_token}))
+        return _client
     if template.sign_in.client == "zoho":
         async def _zoho(credential: SourceCredential) -> SourceCredential:
             # The one reader of the CRM's Zoho client (API-2). A lazy import,
@@ -195,10 +330,15 @@ def refresher(template: Template) -> Callable[[SourceCredential], Awaitable[Sour
 async def ready(org: str, template: Template, row: store.Connection, op: Operation) -> Ready:
     """Steps 6 and 7: a fresh credential of the row, and the checked host."""
     row_id = row.id
+    kind = template.sign_in.kind
+    static = kind in STATIC_SIGN_INS
     try:
         credential = await shared_token.fresh_credential(
             org, provider=template.provider, owning_app=OWNING_APP,
-            refresh=refresher(template), needs_refresh=auth.needs_refresh,
+            refresh=refresher(template),
+            # API-8a: auth.needs_refresh is True for an empty token, so a
+            # ``none`` row would ask for a refresh at each call.
+            needs_refresh=_never_due if static else auth.needs_refresh,
             now=auth.utcnow, accept=lambda found: found.id == row_id,
         )
     except NeedsReconnect:
@@ -212,13 +352,22 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
         scheme=template.sign_in.scheme)
     # §2.3a: each secret is plain and at least call.MIN_SECRET long, so the
     # remover never takes a short value. An empty refresh token or client
-    # secret is absent, and passes.
-    if not call.token_is_plain(credential.access_token) or not all(
+    # secret is absent, and passes. API-8a: sign-in ``none`` has no token,
+    # so it skips the check of the access token, and no token goes.
+    token = "" if kind == "none" else credential.access_token
+    if (kind != "none" and not call.token_is_plain(token)) or not all(
             not value or call.token_is_plain(value)
             for value in (credential.refresh_token, credential.client_secret)):
         raise Refused(503, "credential_unusable")
-    domain = (credential.provider_meta.get(auth.META_API_DOMAIN)
-              or row.provider_meta.get(auth.META_API_DOMAIN))
+    if kind == "client_credentials" or static:
+        # API-11 and API-8a: the host of the sealed blob only. A plain column
+        # that names another host is refused, and no request goes.
+        domain = credential.provider_meta.get(auth.META_API_DOMAIN)
+        if row.provider_meta.get(auth.META_API_DOMAIN) != domain:
+            raise Refused(502, "untrusted_host")
+    else:
+        domain = (credential.provider_meta.get(auth.META_API_DOMAIN)
+                  or row.provider_meta.get(auth.META_API_DOMAIN))
     try:
         host = call.check_host(template, domain, api_templates.CLIENT_HOSTS)
         context = call.context_values(template, row.provider_meta)
@@ -227,7 +376,7 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
     except call.AnswerRefused as exc:
         raise Refused(409, exc.code) from None
     return Ready(template=template, row=row, op=op, host=host,
-                 token=credential.access_token, context=context, forms=forms)
+                 token=token, context=context, forms=forms)
 
 
 # ── Steps 7 to 9: one request ───────────────────────────────────────────────
@@ -273,19 +422,79 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
     return data
 
 
+# ── The test read of an org template (API-8a, §2.14) ────────────────────────
+
+
+async def test_read(template: Template, origin: str, key: str | None, op: str, *,
+                    record: Record | None = None) -> bool:
+    """One test read of an org template before the save (§2.14). True when it
+    succeeds.
+
+    The template must pass ``validate_org``, *origin* must be its host, and
+    *op* must be a class A op of it with no path key. For ``key_header``,
+    *key* must pass ``call.token_is_plain``. For ``none``, *key* must be
+    empty. Else this function answers False and sends nothing. The request
+    goes through :func:`fetch` with a :class:`Ready` in memory, so it takes
+    every step of the call route: the guard, the host check, the strips and
+    the remover. *record* gets the upstream status. The answer body never
+    leaves this function. The caller spends the limiter first.
+    """
+    try:
+        validate_org(template, api_templates.CLIENT_HOSTS)
+    except TemplateError:
+        return False
+    row_op = template.op(op) if isinstance(op, str) else None
+    if row_op is None or row_op.cls != "A" or row_op.path_shapes:
+        return False
+    if template.sign_in.kind == "none":
+        if key:
+            return False
+        token = ""
+    elif call.token_is_plain(key):
+        token = str(key)
+    else:
+        return False
+    try:
+        host = call.check_host(template, origin, api_templates.CLIENT_HOSTS)
+        context = call.context_values(template, {})
+    except (UntrustedHost, call.AnswerRefused):
+        return False
+    row = store.Connection(
+        id="", organization_id="", provider=template.provider, owning_app=OWNING_APP,
+        scope_kind=store.SCOPE_ORG, member_email=None, status="test",
+        provider_meta={auth.META_API_DOMAIN: host}, scopes=(), connected_by=None,
+        last_sync_at=None, last_error=None, created_at=None, updated_at=None)
+    in_memory = Ready(template=template, row=row, op=row_op, host=host, token=token,
+                      context=context,
+                      forms=call.secret_forms((token,), scheme=template.sign_in.scheme))
+    try:
+        await fetch(in_memory, {}, record if record is not None else Record())
+    except Refused:
+        return False
+    return True
+
+
+#: ``test_read`` is not a test, so pytest never collects it.
+test_read.__test__ = False  # type: ignore[attr-defined]
+
+
 __all__ = [
     "API_NAMESPACE",
     "BUDGET_NAMESPACE",
     "MAX_ARGS",
     "NOT_FOUND",
     "OWNING_APP",
+    "STATIC_SIGN_INS",
     "Ready",
     "Record",
     "Refused",
     "check_args",
+    "client_token",
     "fetch",
     "ready",
     "refresher",
+    "revoke_client_token",
     "spend_day",
+    "test_read",
     "too_large",
 ]

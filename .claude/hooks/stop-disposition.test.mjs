@@ -187,13 +187,32 @@ test('LBB-4 item 3: a push to the head branch after the disposition brings N bac
   assert.deepEqual(prs([...create(7), ...done]), [])
   assert.deepEqual(prs([...create(7), ...done, ...push()]), ['7'])
   assert.deepEqual(prs([...create(7), ...done, ...push('other-branch')]), [])
-  assert.deepEqual(prs([...create(7), ...done, ...push(), ...done]), [])
+  // a NEW hand-over after the push closes it again (a new tool_use id, task 4572)
+  const doneAgain = bash('bash hand_over.sh 7 4042 STANDARD n', 'handed over: PR 7 (task 4042) at def')
+  assert.deepEqual(prs([...create(7), ...done, ...push(), ...doneAgain]), [])
   assert.deepEqual(prs([...create(7), ...done, ...bash('git push origin feat-x', 'rejected', true)]), [])
   // the branch from gh pr view when the PR came from add_task_reference
   const ref = call('add_task_reference', { task_id: T, url: URL_(8) })
   assert.deepEqual(prs([...ref, ...view(8, '{"state":"OPEN","headRefName":"br8"}'), ...done.slice(0, 0), ...bash('hand_over.sh 8 1 T n', 'handed over: PR 8 (task 1)'), ...push('br8')]), ['8'])
   // with no known branch a push proves nothing
   assert.deepEqual(prs([...ref, ...bash('hand_over.sh 8 1 T n', 'handed over: PR 8 (task 1)'), ...push('br8')]), [])
+})
+// Task 4572: openPrs keeps the first entry of each tool_use id, as openClaims does.
+test('task 4572: a replayed push after the disposition does not bring the PR back', () => {
+  const c = create(7)
+  const p = push()
+  const done = bash('bash hand_over.sh 7 4042 STANDARD n', 'handed over: PR 7 (task 4042) at abc')
+  assert.deepEqual(prs([...c, ...p, ...done]), [])
+  // a compaction replays the push and the create with the same ids
+  assert.deepEqual(prs([...c, ...p, ...done, ...p]), [])
+  assert.deepEqual(prs([...c, ...p, ...done, ...c, ...p]), [])
+})
+test('task 4572: a replayed create counts the PR once, and a new push still brings it back', () => {
+  const c = create(7)
+  const done = bash('bash hand_over.sh 7 4042 STANDARD n', 'handed over: PR 7 (task 4042) at abc')
+  assert.deepEqual(prs([...c, ...c]), ['7'])
+  assert.deepEqual(prs([...c, ...done, ...c]), [])
+  assert.deepEqual(prs([...c, ...done, ...c, ...push()]), ['7'])
 })
 test('LBB-4 item 4: warn prints to stderr and main returns code 0', () => {
   const f = transcript([...create(7), ...bareRelease()])

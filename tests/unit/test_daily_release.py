@@ -747,6 +747,75 @@ def test_the_health_check_compares_with_release_not_main() -> None:
     assert job["permissions"]["actions"] == "read"
 
 
+# CIV-30b: a slot ships `green/main` (CIV-30). When main stays red, the slots
+# run and ship `green/main` again, and release falls behind main. The alarm
+# must name a red main then, not a release that did not run.
+
+
+def _git(cwd: pathlib.Path, *args: str, when: str | None = None) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    if when:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True,
+                          text=True, encoding="utf-8", timeout=60).stdout.strip()
+
+
+def _run_delivery_check(tmp_path: pathlib.Path, green: str | None) -> tuple[int, str, list[str]]:
+    """The step of the delivery job, in a clone whose main is 2 commits ahead
+    of release, both 40 h old. `green` is "release", "main" or None (no ref).
+    A curl stub gives no /version answer, so only the release check speaks."""
+    import time
+    origin, work, bin_ = tmp_path / "origin.git", tmp_path / "work", tmp_path / "bin"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, timeout=60)
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    old = f"@{int(time.time()) - 40 * 3600} +0000"
+    _git(work, "commit", "-q", "--allow-empty", "-m", "base", when=old)
+    _git(work, "remote", "add", "origin", str(origin))
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/release")
+    base = _git(work, "rev-parse", "HEAD")
+    shas = []
+    for n in (1, 2):
+        _git(work, "commit", "-q", "--allow-empty", "-m", f"red {n}", when=old)
+        shas.append(_git(work, "rev-parse", "HEAD"))
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    if green:
+        tip = base if green == "release" else shas[-1]
+        _git(work, "push", "-q", "origin", f"{tip}:refs/heads/green/main")
+    bin_.mkdir()
+    (bin_ / "curl").write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+    (bin_ / "curl").chmod(0o755)
+    job = _load(_HEALTH)["jobs"]["delivery"]
+    step = next(s for s in job["steps"] if s.get("name") == "Compare the serving SHA against origin/release")
+    env = {**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}",
+           "BASE": "http://127.0.0.1:9", "RELEASE_HOLD": "", "GH_TOKEN": "",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    proc = subprocess.run([_BASH, "-eo", "pipefail", "-c", step["run"]], cwd=work, env=env,
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
+    return proc.returncode, proc.stdout, shas
+
+
+@needs_bash
+def test_a_red_main_with_green_main_at_release_names_the_red_main(tmp_path: pathlib.Path) -> None:
+    rc, out, shas = _run_delivery_check(tmp_path, green="release")
+    assert rc == 1, out
+    assert f"main has been red since {shas[0][:12]}. green/main holds the release." in out
+    assert "did not run" not in out
+    assert "--event push --branch main" in out
+
+
+@needs_bash
+@pytest.mark.parametrize("green", ["main", None])
+def test_a_release_that_did_not_run_keeps_its_message(tmp_path: pathlib.Path, green: str | None) -> None:
+    """green/main is ahead of release, or does not exist: the slot did not ship."""
+    rc, out, _ = _run_delivery_check(tmp_path, green=green)
+    assert rc == 1, out
+    assert "The daily release did not run." in out
+    assert "main has been red" not in out
+
+
 def test_a_stale_rerun_does_not_roll_production_back(deploy: dict) -> None:
     steps = deploy["jobs"]["deploy"]["steps"]
     ids = [s.get("id") for s in steps]

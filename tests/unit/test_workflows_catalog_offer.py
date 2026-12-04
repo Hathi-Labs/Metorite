@@ -1,38 +1,50 @@
-"""WFC-2: a workflow offers ONE AI step, Ask Mira, and no specialist agent.
+"""WFC-2 and WFC-5: a workflow offers ONE AI step, Ask Mira, and the retired
+specialist assistants leave the workflows.
 
-Spec: ``project-docs/specs/ai_studio.md`` §14 row WFC-2 (task 3256). Decision:
-D223 in ``work_plan.md`` §3 (the owner confirmed it on 2026-11-14). Owner Q7 hides an integration row that
-has no action.
+Spec: ``project-docs/specs/ai_studio.md`` §14 rows WFC-2 (task 3256) and
+WFC-5 (task 4591). Decisions: D223 in ``work_plan.md`` §3 (the owner
+confirmed it on 2026-11-14) and D242 item 6a (the owner, 2026-11-30). Owner
+Q7 hides an integration row that has no action.
 
-The OFFER shrinks, and the VALIDATION does not (R6 expand). So this file pins
-both halves:
+This file pins three halves:
 
-* the catalog, the search and the Copilot prompt hold Ask Mira (the
-  ``orchestrator`` agent) and no specialist, no dynamic agent and no
+* the OFFER: the catalog, the search and the Copilot prompt hold Ask Mira
+  (the ``orchestrator`` agent) and no specialist, no dynamic agent and no
   CommandCenter name of ``agent_registry.json``;
-* the Copilot refuses a NEW node that names a retired agent, and keeps a node
-  that the stored graph already holds;
-* ``known_agent_names()`` still holds each ``_AGENT_REGISTRY`` name, so an old
-  graph that names a specialist still validates, publishes and runs.
+* the ACCEPT (WFC-5): ``known_agent_names()`` holds Ask Mira and the org's own
+  dynamic agents, and no name of ``catalog.retired_agent_names()``. Accept is
+  not offer;
+* the REFUSAL (WFC-5): a Save, a validate, a publish and a draft run of a
+  graph that names a retired assistant get ``retired_agent`` with the words
+  "Use Ask Mira: Metorite retired this assistant.", stored or new. A run of a
+  stored version fails that step, and ``executor.run_agent`` never runs. The
+  Copilot keeps a stored step of an org agent, and refuses a NEW one.
 
 Hermetic: no database, no model call. Each DB seam is a fake, and the Copilot
-model call is a stub.
+model call is a stub. The R8 half is ``test_workflows_retired_agent_r8.py``.
 
 R7 mutations (each one turns a test here red):
 
 1. Add ``crm-assistant`` to ``catalog.OFFERED_AGENTS``:
    ``test_the_catalog_offers_ask_mira_only`` and the search tests fail.
 2. Make ``copilot.retired_agent_issues`` return ``[]``:
-   ``test_the_copilot_refuses_a_new_retired_node`` fails.
-3. Drop a name from ``known_agent_names()`` (or from ``_AGENT_REGISTRY``):
-   ``test_known_agent_names_holds_every_registry_name`` and the old-graph
-   tests fail.
+   ``test_the_copilot_refuses_a_new_node_of_an_org_agent`` fails.
+3. Add a registry name back to ``known_agent_names()`` (drop the subtraction):
+   ``test_known_agent_names_holds_no_retired_name`` fails.
 4. Make ``catalog._offered_integrations`` return every row:
    ``test_an_integration_with_no_action_is_hidden`` fails.
 5. Add a dynamic name to ``RETIRED_AGENT_NAMES`` of the workflows
    ``types.ts``, or drop a name from it (WFC-2c):
    ``test_the_inspector_list_of_retired_names_equals_the_registry_less_the_offer``
    fails.
+6. Drop ``retired_agents=`` from a call site (validate, publish, draft run):
+   the code becomes ``unknown_agent`` and its route test fails. Drop
+   ``refuse_retired_agents`` from the PUT: ``test_a_save_of_a_retired_step_gets_422``
+   fails.
+7. Drop the guard of ``service._agent_runner``: the run tests fail, and the
+   ``run_agent`` spy sees a call.
+8. Copy the retired names as a literal in ``catalog.retired_agent_names`` and
+   leave one out: ``test_the_retired_names_are_the_registry_less_the_offer`` fails.
 """
 
 from __future__ import annotations
@@ -47,13 +59,22 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from gateway.routes import agent as agent_mod
 from gateway.routes.workflows import catalog as catalog_mod
 from gateway.routes.workflows import copilot as copilot_mod
+from gateway.routes.workflows import crud as crud_mod
 from gateway.routes.workflows import publish as publish_mod
+from gateway.routes.workflows import runs as runs_mod
 from gateway.routes.workflows import search as search_mod
-from gateway.routes.workflows.engine.graph import compile_graph, validate_graph
-from gateway.routes.workflows.engine.handlers import NodeServices
+from gateway.routes.workflows import service as service_mod
+from gateway.routes.workflows.engine.graph import (
+    RETIRED_AGENT_MESSAGE,
+    GraphValidationError,
+    compile_graph,
+    validate_graph,
+)
+from gateway.routes.workflows.engine.handlers import NodeExecutionError
 from gateway.routes.workflows.engine.runner import execute_workflow
 from gateway.routes.workflows.tools import (
     WorkflowToolSpec,
@@ -62,10 +83,13 @@ from gateway.routes.workflows.tools import (
 )
 
 ASK_MIRA = "orchestrator"
+#: The exact member words of a refused step (WFC-5). Literal, so a change of
+#: the words is a change of this test too.
+RETIRED_WORDS = "Use Ask Mira: Metorite retired this assistant."
 
-#: Every name of ``_AGENT_REGISTRY`` on 2026-11-14. A slice that drops one
-#: early breaks old graphs, so this list is literal and does not read the
-#: registry. WFC-5 changes it, with the owner's OK.
+#: Every name of ``_AGENT_REGISTRY`` on 2026-11-14. This list is literal and
+#: does not read the registry. WFC-5 (owner, 2026-11-30) refuses every name of
+#: it but Ask Mira.
 REGISTRY_NAMES = frozenset(
     {
         "task-manager",
@@ -352,26 +376,52 @@ def test_the_capability_context_names_ask_mira_only(
     assert DYNAMIC_MARKER not in json.dumps(context)
 
 
-# ── 5. The Copilot refuses a NEW retired node and keeps an old one ──────────
+# ── 5. The Copilot: a retired step is refused stored or new (WFC-5) ─────────
+
+ORG_AGENT = str(DYNAMIC_AGENT["name"])
+
+
+def _retired_issues(out: dict[str, Any], node_id: str) -> list[dict[str, Any]]:
+    return [i for i in out["issues"] if i["code"] == "retired_agent" and i["node_id"] == node_id]
 
 
 def test_the_copilot_refuses_a_new_retired_node(monkeypatch: pytest.MonkeyPatch) -> None:
     out, prompts = _run_copilot(monkeypatch, _graph(), _graph(_agent_node("crm", "crm-assistant")))
     assert any("retired_agent" in p and "Use Ask Mira" in p for p in out["problems"])
-    assert any(i["code"] == "retired_agent" and i["node_id"] == "crm" for i in out["issues"])
+    # ONE issue for the node: the validator's, never a second of the Copilot.
+    assert [i["message"] for i in _retired_issues(out, "crm")] == [RETIRED_WORDS]
+    assert not any(i["code"] == "unknown_agent" for i in out["issues"])
     # The refusal goes back to the model once, in the repair round.
     assert len(prompts) == 2
     assert "Metorite retired this assistant" in prompts[1][-1]["content"]
 
 
-def test_the_copilot_keeps_an_old_retired_node(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_copilot_refuses_a_stored_retired_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WFC-5 removes the keep of WFC-2 for a retired assistant: publish and the
+    run refuse it, so the Copilot may not keep it either."""
     stored = _graph(_agent_node("crm", "crm-assistant"))
     answer = json.loads(json.dumps(stored))
     answer["nodes"][-1]["data"]["config"]["value"] = "{{crm.result}}"
     out, prompts = _run_copilot(monkeypatch, stored, answer)
+    assert [i["message"] for i in _retired_issues(out, "crm")] == [RETIRED_WORDS]
+    assert len(prompts) == 2, "the stored retired step goes back in the repair round"
+
+
+def test_the_copilot_keeps_a_stored_node_of_an_org_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept, not offer: a workflow accepts the org's own agent."""
+    stored = _graph(_agent_node("score", ORG_AGENT))
+    answer = json.loads(json.dumps(stored))
+    answer["nodes"][-1]["data"]["config"]["value"] = "{{score.result}}"
+    out, prompts = _run_copilot(monkeypatch, stored, answer)
     assert out["problems"] == []
     assert len(prompts) == 1
-    assert out["graph"]["nodes"][1]["data"]["config"]["agent"] == "crm-assistant"
+    assert out["graph"]["nodes"][1]["data"]["config"]["agent"] == ORG_AGENT
+
+
+def test_the_copilot_refuses_a_new_node_of_an_org_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The offer stays Ask Mira only (WFC-2)."""
+    out, _prompts = _run_copilot(monkeypatch, _graph(), _graph(_agent_node("score", ORG_AGENT)))
+    assert [i["code"] for i in out["issues"] if i.get("node_id") == "score"] == ["retired_agent"]
 
 
 def test_the_copilot_takes_a_new_ask_mira_node(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -380,30 +430,37 @@ def test_the_copilot_takes_a_new_ask_mira_node(monkeypatch: pytest.MonkeyPatch) 
     assert len(prompts) == 1
 
 
-def test_the_retired_rule_keys_on_the_node_and_the_agent() -> None:
-    stored = _graph(_agent_node("crm", "crm-assistant"))
-    known = set(REGISTRY_NAMES)
+def test_the_offer_rule_keys_on_the_node_and_the_agent() -> None:
+    """``retired_agent_issues`` is the OFFER rule for the org's own agents. A
+    retired assistant is the validator's, so it gets nothing here, stored or
+    new, and the Copilot gives one issue for it."""
+    stored = _graph(_agent_node("score", ORG_AGENT), _agent_node("crm", "crm-assistant"))
+    known = catalog_mod.known_agent_names()
+    retired = catalog_mod.retired_agent_names()
 
     def codes(answer: dict[str, Any]) -> list[tuple[str, str | None]]:
         return [
             (i.code, i.node_id)
-            for i in copilot_mod.retired_agent_issues(answer, stored, known)
+            for i in copilot_mod.retired_agent_issues(answer, stored, known, retired)
         ]
 
-    # The same node, the same agent: kept.
-    assert codes(stored) == []
-    # A second node with the same retired agent: refused.
-    assert codes(_graph(_agent_node("crm", "crm-assistant"), _agent_node("crm2", "crm-assistant"))) == [
-        ("retired_agent", "crm2")
-    ]
-    # The kept node moved to another retired agent: refused.
-    assert codes(_graph(_agent_node("crm", "email-assistant"))) == [("retired_agent", "crm")]
+    # The same node, the same agent of the org: kept.
+    assert codes(_graph(_agent_node("score", ORG_AGENT))) == []
+    # A second node with the same agent of the org: refused.
+    two = _graph(_agent_node("score", ORG_AGENT), _agent_node("score2", ORG_AGENT))
+    assert codes(two) == [("retired_agent", "score2")]
+    # The kept node moved to another agent of the org: refused.
+    assert codes(_graph(_agent_node("score", "sales"))) == [("retired_agent", "score")]
     # Ask Mira is never refused.
-    assert codes(_graph(_agent_node("crm", ASK_MIRA))) == []
+    assert codes(_graph(_agent_node("score", ASK_MIRA))) == []
     # A name that no registry holds is the validator's `unknown_agent`.
     assert codes(_graph(_agent_node("x", "made-up-agent"))) == []
-    # With no stored graph, each retired node is new.
-    assert copilot_mod.retired_agent_issues(stored, None, known)[0].code == "retired_agent"
+    # A retired assistant is the validator's `retired_agent`, stored or new.
+    assert codes(stored) == []
+    assert codes(_graph(_agent_node("crm9", "email-assistant"))) == []
+    # With no stored graph, each node of an org agent is new.
+    assert [i.code for i in copilot_mod.retired_agent_issues(
+        _graph(_agent_node("score", ORG_AGENT)), None, known, retired)] == ["retired_agent"]
 
 
 # ── 5b. The inspector's list of retired names (WFC-2c, task 4373) ───────────
@@ -429,20 +486,58 @@ def test_the_inspector_list_of_retired_names_equals_the_registry_less_the_offer(
     assert set(names) == set(LEGACY_NAMES)
 
 
-# ── 6. The validation does not change: an old graph still works ─────────────
+# ── 6. WFC-5: the accepted names and the retired names ──────────────────────
 
 
-def test_known_agent_names_holds_every_registry_name() -> None:
+def test_the_retired_names_are_the_registry_less_the_offer() -> None:
+    """Python derives the names, and a literal list here pins them. Mutation:
+    copy the names into ``retired_agent_names`` and drop one -> red."""
+    retired = catalog_mod.retired_agent_names()
+    assert retired == frozenset(LEGACY_NAMES)
+    registry = {str(a["name"]) for a in agent_mod._AGENT_REGISTRY}
+    assert registry == REGISTRY_NAMES
+    assert retired == registry - catalog_mod.OFFERED_AGENTS
+    assert ASK_MIRA not in retired
+
+
+def test_known_agent_names_holds_no_retired_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept is not offer: Ask Mira and the org's own agents, and no retired
+    name. Mutation: drop the subtraction in ``known_agent_names`` -> red."""
     known = catalog_mod.known_agent_names()
-    missing = sorted(REGISTRY_NAMES - known)
-    assert missing == [], f"an old graph that names {missing} would stop validating"
-    assert {str(a["name"]) for a in agent_mod._AGENT_REGISTRY} == REGISTRY_NAMES
-    # A dynamic agent still validates too: the offer shrinks, the check does not.
+    assert sorted(known & REGISTRY_NAMES) == [ASK_MIRA]
+    for name in LEGACY_NAMES:
+        assert name not in known, name
     assert DYNAMIC_AGENT["name"] in known
+    # A dynamic agent named like a retired one does not add it back, in any case.
+    twins = [{"name": "crm-assistant"}, {"name": " Email-Assistant "}, DYNAMIC_AGENT]
+    monkeypatch.setattr(agent_mod, "_load_dynamic_agents", lambda: twins)
+    known = catalog_mod.known_agent_names()
+    assert "crm-assistant" not in known and " Email-Assistant " not in known
+    assert known == {ASK_MIRA, DYNAMIC_AGENT["name"]}
 
 
-@pytest.mark.parametrize("name", LEGACY_NAMES)
-def test_an_old_graph_that_names_a_retired_agent_still_validates(name: str) -> None:
+def test_known_agent_names_is_empty_when_the_registry_does_not_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail closed: with no retired list, no name is accepted."""
+
+    def _broken() -> frozenset[str]:
+        raise ImportError("registry")
+
+    monkeypatch.setattr(catalog_mod, "retired_agent_names", _broken)
+    assert catalog_mod.known_agent_names() == set()
+
+
+# ── 7. WFC-5: validate, Save, publish and a draft run refuse the step ───────
+
+
+def _assert_one_retired_issue(issues: list[dict[str, Any]], node_id: str) -> None:
+    mine = [i for i in issues if i.get("node_id") == node_id]
+    assert mine == [{"code": "retired_agent", "message": RETIRED_WORDS, "node_id": node_id}]
+
+
+@pytest.mark.parametrize("name", [*LEGACY_NAMES, " CRM-Assistant "])
+def test_a_graph_that_names_a_retired_agent_is_refused(name: str) -> None:
     graph = _graph(_agent_node("step", name))
     issues = validate_graph(
         graph,
@@ -450,38 +545,124 @@ def test_an_old_graph_that_names_a_retired_agent_still_validates(name: str) -> N
         known_agents=catalog_mod.known_agent_names(),
         destructive_actions=destructive_action_names(),
         tool_schemas=tool_arg_schemas(),
+        retired_agents=catalog_mod.retired_agent_names(),
     )
-    assert issues == []
+    _assert_one_retired_issue([i.as_dict() for i in issues], "step")
+    with pytest.raises(GraphValidationError) as err:
+        compile_graph(
+            graph,
+            known_modules=set(),
+            known_agents=catalog_mod.known_agent_names(),
+            retired_agents=catalog_mod.retired_agent_names(),
+        )
+    assert [(i.code, i.message) for i in err.value.issues] == [("retired_agent", RETIRED_WORDS)]
+    assert RETIRED_AGENT_MESSAGE == copilot_mod.RETIRED_AGENT_MESSAGE == RETIRED_WORDS
 
 
-def test_an_old_crm_assistant_graph_runs_as_a_draft() -> None:
-    """The draft run path: compile as ``runs.run_workflow`` does, then run."""
-    serialized = compile_graph(
-        _graph(_agent_node("crm", "crm-assistant")),
-        known_modules=set(),
-        known_agents=catalog_mod.known_agent_names(),
+def test_an_ask_mira_or_org_agent_graph_still_validates() -> None:
+    for name in (ASK_MIRA, DYNAMIC_AGENT["name"]):
+        issues = validate_graph(
+            _graph(_agent_node("step", name)),
+            known_modules=set(),
+            known_agents=catalog_mod.known_agent_names(),
+            retired_agents=catalog_mod.retired_agent_names(),
+        )
+        assert issues == [], name
+
+
+class _NoSession:
+    """A Save that is refused opens no session, so nothing is written."""
+
+    def __init__(self) -> None:
+        self.opened = 0
+
+    @asynccontextmanager
+    async def __call__(self):
+        self.opened += 1
+        raise AssertionError("the refused Save opened a session")
+        yield  # pragma: no cover
+
+
+def test_a_save_of_a_retired_step_gets_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``PUT /workflows/{id}``. Mutation: drop ``refuse_retired_agents`` -> red."""
+    session = _NoSession()
+    monkeypatch.setattr(crud_mod, "_tenant_session", session)
+    body = crud_mod.WorkflowUpdate(graph=_graph(_agent_node("crm", "crm-assistant")))
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(crud_mod.update_workflow("wf-1", body, user=SimpleNamespace(email="m@x.test")))
+    assert err.value.status_code == 422
+    assert err.value.detail["error"] == "graph_invalid"
+    _assert_one_retired_issue(err.value.detail["issues"], "crm")
+    assert session.opened == 0
+
+
+def test_a_save_refuses_a_retired_step_in_a_draft_that_does_not_parse() -> None:
+    """The Save check reads any shape: a draft with no edges list still gets it."""
+    draft = {"nodes": [_agent_node("crm", "app-builder")]}
+    with pytest.raises(HTTPException) as err:
+        crud_mod.refuse_retired_agents(draft)
+    _assert_one_retired_issue(err.value.detail["issues"], "crm")
+
+
+def test_a_save_of_an_ask_mira_or_org_agent_step_passes_the_check() -> None:
+    # A draft may hold other problems: the Save keeps them as badges.
+    for name in (ASK_MIRA, DYNAMIC_AGENT["name"], "made-up-agent"):
+        crud_mod.refuse_retired_agents({"nodes": [_agent_node("x", name)], "edges": []})
+
+
+class _ReadDb:
+    """Serves the workflow row, then the ready modules (none)."""
+
+    def __init__(self, row: Any) -> None:
+        self._results: list[Any] = [row, []]
+        self.statements: list[str] = []
+
+    async def execute(self, clause: Any, params: dict | None = None) -> _Result:
+        self.statements.append(str(clause))
+        value = self._results.pop(0)
+        return _Result(one=value, many=value if isinstance(value, list) else [])
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, module: Any, db: Any) -> None:
+    @asynccontextmanager
+    async def _session():
+        yield db
+
+    monkeypatch.setattr(module, "_tenant_session", _session)
+
+
+def _row(graph: dict[str, Any]) -> SimpleNamespace:
+    return SimpleNamespace(
+        id="wf-1", graph=graph, latest_version=2, status="published", name="Leads",
+        variables={}, organization_id="00000000-0000-0000-0000-00000000a11a",
     )
-    calls: list[tuple[str, str, str | None]] = []
 
-    async def run_agent(agent: str, message: str, model: str | None) -> str:
-        calls.append((agent, message, model))
-        return "warm"
 
-    async def run_tool(action: str, args: dict, actor: str) -> dict[str, Any]:
-        raise AssertionError("no tool node in this graph")
+def test_the_validate_route_names_the_retired_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve(monkeypatch, crud_mod, _ReadDb(_row(_graph(_agent_node("crm", "crm-assistant")))))
+    out = asyncio.run(crud_mod.validate_workflow("wf-1", user=SimpleNamespace(email="m@x.test")))
+    assert out["ok"] is False
+    _assert_one_retired_issue(out["issues"], "crm")
 
-    async def get_module_code(module_id: str) -> str | None:
+
+def test_a_draft_run_of_a_retired_step_gets_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``POST /workflows/{id}/run`` with ``draft``. Nothing starts."""
+
+    async def _author_ok(user: Any) -> None:
         return None
 
-    services = NodeServices(
-        run_agent=run_agent,
-        run_tool=run_tool,
-        get_module_code=get_module_code,
-        organization_id="org-wfc2",
-    )
-    outcome = asyncio.run(execute_workflow(serialized, {"body": "a new lead"}, services))
-    assert outcome.status == "succeeded", outcome.error
-    assert calls == [("crm-assistant", "Sort: a new lead", None)]
+    async def _no_start(**kw: Any) -> str:
+        raise AssertionError("a refused draft started a run")
+
+    monkeypatch.setattr(runs_mod, "check_author", _author_ok)
+    monkeypatch.setattr(runs_mod, "start_run", _no_start)
+    _serve(monkeypatch, runs_mod, _ReadDb(_row(_graph(_agent_node("crm", "crm-assistant")))))
+    body = runs_mod.RunRequest(draft=True)
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(runs_mod.run_workflow("wf-1", body, user=SimpleNamespace(email="m@x.test")))
+    assert err.value.status_code == 422
+    assert err.value.detail["error"] == "graph_invalid"
+    _assert_one_retired_issue(err.value.detail["issues"], "crm")
 
 
 class _PublishDb:
@@ -497,20 +678,91 @@ class _PublishDb:
         return _Result(one=value, many=value if isinstance(value, list) else [])
 
 
-def test_an_old_crm_assistant_graph_still_publishes(monkeypatch: pytest.MonkeyPatch) -> None:
-    row = SimpleNamespace(
-        id="wf-1",
-        graph=_graph(_agent_node("crm", "crm-assistant")),
-        latest_version=2,
-        status="published",
-    )
-    db = _PublishDb(row)
+def test_a_publish_of_a_retired_step_gets_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _PublishDb(_row(_graph(_agent_node("crm", "crm-assistant"))))
+    _serve(monkeypatch, publish_mod, db)
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(publish_mod.publish_workflow("wf-1", user=SimpleNamespace(email="m@x.test")))
+    assert err.value.status_code == 422
+    assert err.value.detail["error"] == "graph_invalid"
+    _assert_one_retired_issue(err.value.detail["issues"], "crm")
+    assert not any("INSERT INTO workflow_versions" in s for s in db.statements)
 
-    @asynccontextmanager
-    async def _session():
-        yield db
 
-    monkeypatch.setattr(publish_mod, "_tenant_session", _session)
+def test_an_ask_mira_graph_still_publishes(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _PublishDb(_row(_graph(_agent_node("sort", ASK_MIRA))))
+    _serve(monkeypatch, publish_mod, db)
     out = asyncio.run(publish_mod.publish_workflow("wf-1", user=SimpleNamespace(email="m@x.test")))
     assert out["status"] == "published" and out["version"] == 3
     assert any("INSERT INTO workflow_versions" in s for s in db.statements)
+
+
+# ── 8. WFC-5: a stored version fails the step, and the agent never runs ─────
+
+
+class _Spies:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+
+@pytest.fixture
+def spies(monkeypatch: pytest.MonkeyPatch) -> _Spies:
+    """``executor.run_agent`` and the billing member read, as spies."""
+    from orchestrator import executor
+
+    seen = _Spies()
+
+    async def _run_agent(agent: str, payload: dict, **kw: Any) -> dict[str, Any]:
+        seen.calls.append(("run_agent", agent))
+        return {"result": "sorted"}
+
+    async def _member(workflow_id: str) -> str:
+        seen.calls.append(("member", workflow_id))
+        return "owner@x.test"
+
+    monkeypatch.setattr(executor, "run_agent", _run_agent)
+    monkeypatch.setattr(service_mod, "_workflow_billing_member", _member)
+    return seen
+
+
+@pytest.mark.parametrize("name", [*LEGACY_NAMES, " CRM-Assistant "])
+def test_the_run_step_refuses_a_retired_assistant(name: str, spies: _Spies) -> None:
+    """Mutation: drop the guard in ``_agent_runner`` -> the spy sees a call -> red."""
+    node = service_mod._agent_runner("wf-1")
+    with pytest.raises(NodeExecutionError) as err:
+        asyncio.run(node(name, "Sort this lead", None))
+    assert str(err.value) == RETIRED_WORDS
+    assert spies.calls == []
+
+
+def test_the_run_step_runs_ask_mira(spies: _Spies) -> None:
+    """The control: the spy is wired, so the empty list above means something."""
+    node = service_mod._agent_runner("wf-1")
+    assert asyncio.run(node(ASK_MIRA, "Sort this lead", None)) == "sorted"
+    assert spies.calls == [("member", "wf-1"), ("run_agent", ASK_MIRA)]
+
+
+def test_the_run_step_fails_closed_when_the_registry_does_not_load(
+    monkeypatch: pytest.MonkeyPatch, spies: _Spies,
+) -> None:
+    def _broken() -> frozenset[str]:
+        raise ImportError("registry")
+
+    monkeypatch.setattr(catalog_mod, "retired_agent_names", _broken)
+    node = service_mod._agent_runner("wf-1")
+    with pytest.raises(NodeExecutionError):
+        asyncio.run(node(ASK_MIRA, "Sort this lead", None))
+    assert spies.calls == []
+
+
+def test_a_stored_version_with_a_retired_step_fails_that_step(spies: _Spies) -> None:
+    """The run-model of a version published before WFC-5: the run fails at the
+    step with the words, and the next step never runs. The name comes from
+    the trigger, so only the run guard can see it."""
+    stored = compile_graph(_graph(_agent_node("crm", "{{trigger.agent}}")))
+    services = service_mod.build_node_services("tester", "wf-1", None)
+    outcome = asyncio.run(execute_workflow(stored, {"agent": "crm-assistant"}, services))
+    assert outcome.status == "failed"
+    assert outcome.node_results["crm"] == {"status": "error", "error": RETIRED_WORDS}
+    assert outcome.node_results["done"]["status"] == "skipped"
+    assert spies.calls == []

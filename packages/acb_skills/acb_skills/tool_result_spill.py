@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from agent_framework import ContextProvider, FunctionMiddleware
 
 from acb_skills.egress import (
@@ -663,7 +664,7 @@ async def read_tool_result(ref: str, offset: int = 0) -> str:
     # Stranger text: hold the chat first, then frame the page afresh.
     await mark_untrusted_answer()
     frame = UntrustedFrame.new()
-    note = frame.note("This page of a stored tool result comes from outside Metorite.")
+    note = frame.note(branded("This page of a stored tool result comes from outside Metorite."))
     return f"{note}\n{frame.wrap(FRAME_LABEL, page)}\n{footer}"
 
 

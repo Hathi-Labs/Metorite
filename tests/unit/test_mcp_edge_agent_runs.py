@@ -225,6 +225,38 @@ class TestTheLongPoll:
         assert poll == [(tools.RUN_ROUTE, 17.0, [("wait_s", "7"), ("after", "3")])]
         assert all(t is None for name, t, _ in seen if name != tools.RUN_ROUTE)
 
+    async def test_order_newest_reaches_the_gateway_and_oldest_sends_nothing(
+            self, runs_on, monkeypatch):
+        """SW-125 (FM 11). ``order: newest`` adds ``order=newest`` to the
+        query. ``oldest`` and no order send the query of before."""
+        seen: list[list] = []
+        real = tools.gateway_get
+
+        async def spy(key, lookup, template, *, path_params=None, query=(),
+                      timeout_s=None, session=None):
+            if template == tools.RUN_ROUTE:
+                seen.append(list(query))
+            return await real(key, lookup, template, path_params=path_params,
+                              query=query, timeout_s=timeout_s, session=session)
+
+        monkeypatch.setattr(tools, "gateway_get", spy)
+        for order in ("newest", "oldest", None):
+            args = {"run_id": RUN, "after": 3}
+            if order is not None:
+                args["order"] = order
+            _structured(await _tool("get_agent_run", args))
+        assert seen == [
+            [("wait_s", "0"), ("after", "3"), ("order", "newest")],
+            [("wait_s", "0"), ("after", "3")],
+            [("wait_s", "0"), ("after", "3")],
+        ]
+
+    async def test_an_unknown_order_is_an_input_error(self, runs_on):
+        result = await _tool("get_agent_run", {"run_id": RUN, "order": "sideways"})
+        assert result["isError"] is True, result
+        assert "order" in _text(result)
+        assert runs_on.gateway.requests == []
+
     async def test_a_wait_over_20_is_an_input_error(self, runs_on):
         result = await _tool("get_agent_run", {"run_id": RUN, "wait_seconds": 21})
         assert _text(result) == "The input 'wait_seconds' must be at most 20."
@@ -291,6 +323,27 @@ class TestTheLinkOfAnAsk:
                 "external_link": bad})
             assert refused["isError"] is True
         assert len(runs_on.gateway.requests) == before
+
+
+class TestTheHostOfAnAsk:
+    """Task 4594 (MCP-HOST). ``ask_on_task`` sends ``agent_label``, ``host``,
+    ``host_kind`` and ``model`` to the start of the run, and never ``role``."""
+
+    async def test_the_place_goes_to_the_start_and_role_does_not(self, runs_on):
+        await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Which?", "idempotency_key": "k-host",
+            "agent_label": "lane-A", "host": "VJ laptop", "host_kind": "computer",
+            "model": "Sonnet 5.5"})
+        starts = [r for r in runs_on.gateway.writes() if r.path.endswith("/agent-runs")]
+        sent = json.loads(starts[0].body)
+        assert {k: sent[k] for k in ("agent_label", "host", "host_kind", "model")} == {
+            "agent_label": "lane-A", "host": "VJ laptop", "host_kind": "computer",
+            "model": "Sonnet 5.5"}
+        assert "role" not in sent
+        refused = await _tool("ask_on_task", {
+            "task_id": TASK, "question": "Which?", "idempotency_key": "k-role",
+            "role": "builder"})
+        assert refused["isError"] is True
 
 
 class TestTheForOfAnAsk:

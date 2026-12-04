@@ -50,6 +50,9 @@ from tests.unit.test_company_search_sources import ALL, FEATURES, ORG, apps, mem
 #: added to ``REGISTRY`` later (the Studio source of STU-C5a) is not asked
 #: for this member, so a test counts these and not every key of the registry.
 HELD = [key for key in sources.REGISTRY if key in FEATURES]
+#: A hang guard only. It stops a second pass that never ends, and no test
+#: here reads it as a budget of the code.
+HANG_GUARD_S = 30.0
 
 KINDS = {"tasks": "task", "email": "email", "people": "person", "crm": "deal",
          "artifacts": "artifact", "whatsapp": "whatsapp", "knowledge": "page"}
@@ -259,15 +262,22 @@ class TestEachWordAlone:
         assert {w for _k, w, _o in world.calls} == {"Vozzo", "one two three four five six"}
 
     def test_the_second_pass_stays_inside_its_budget(self, world, recency, monkeypatch):  # noqa: F811
+        """The order, not a clock: each slow app sleeps an hour, and every
+        other bound of the answer is an hour too. So only BROADEN_BUDGET_S
+        can end the second pass. Mutation: drop BROADEN_BUDGET_S from
+        ``until`` in ``company_search`` → the pass waits for the slow apps
+        → the hang guard fires → red."""
         recency(True)
         monkeypatch.setattr(company, "BROADEN_BUDGET_S", 0.4)
-        world.slow = {"Aroh": 1.0, "Attero": 1.0}
-        began = time.monotonic()
-        answer = run("Aroh Attero")
-        took = time.monotonic() - began
+        monkeypatch.setattr(company, "ANSWER_CAP_S", 3600.0)
+        monkeypatch.setattr(company, "SOURCE_TIMEOUT_S", 3600.0)
+        world.slow = {"Aroh": 3600.0, "Attero": 3600.0}
+        answer = asyncio.run(asyncio.wait_for(
+            company.company_search(q="Aroh Attero", apps=None, k=5, user=member(*ALL)),
+            HANG_GUARD_S,
+        ))
         # Each word had 0.2 s. Its first app ran out of time, and the rest
         # had none: each is named, so a zero of that word is not proof.
-        assert took < 1.5, took
         for entry in answer["broadened"]:
             assert entry["hits"] == 0
             assert entry["skipped"] == HELD

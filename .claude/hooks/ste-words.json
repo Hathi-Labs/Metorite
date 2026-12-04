@@ -139,6 +139,7 @@
   },
 
   "technicalAllowed": [
+    "purchase order", "purchase orders", "purchase request", "purchase requests",
     "implement", "implementation", "implements", "implemented", "implementing",
     "verify", "verifies", "verified", "verifier", "verification",
     "monitor", "monitors", "monitored", "monitoring",

@@ -553,6 +553,8 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
   const [rotating, setRotating] = useState<AgentConnection | null>(null);
   // The new token of a rotation. It lives in this state until the dialog closes.
   const [issued, setIssued] = useState<IssuedBoxToken | null>(null);
+  // Whether the token of the panel came from Rotate now. The panel words follow it.
+  const [issuedNow, setIssuedNow] = useState(false);
   // The id whose rotation runs. The ref is the guard: a second click in the
   // same tick sees it before the state paints. A second rotation would revoke
   // the token that the first one made.
@@ -578,6 +580,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
       setRotating(null);
     }
     if (result.ok) {
+      setIssuedNow(now);
       setIssued(result.value);
       invalidate(AGENTS_KEY_PREFIX);
     } else {
@@ -695,7 +698,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
           (re-review P3, DESIGN_SYSTEM.md M1). */}
       {off ? null : <WaitingRequests />}
 
-      <BoxTokenModal issued={issued} onClose={() => setIssued(null)} />
+      <BoxTokenModal issued={issued} onClose={() => setIssued(null)} now={issuedNow} />
 
       <ConfirmDialog
         open={rotating !== null}

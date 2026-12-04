@@ -1813,6 +1813,38 @@ describe("why am I seeing this (LOOP-4b)", () => {
   });
 });
 
+// ── The idle work card (IDLE-6d, agent_coordination.md §3.12.21) ──────────
+
+describe("the idle_work card kind", () => {
+  const WIRE = {
+    signal_id: "machines:idle:2026-12-02",
+    app: "projects",
+    kind: "idle_work",
+    folded: [],
+    group: "needs_you",
+    score: 42,
+    title: "Idle work (5)",
+    why: "2 machines hold 5 items of idle work. The report on each machine lists them.",
+    at: "2026-12-02T08:00:00+00:00",
+    href: "/projects",
+    acts: [{ id: "open-agents-map", label: "Open the Agents map", class: "A", way: "open", href: "/projects" }],
+  };
+
+  it("reads as one card of the Projects app in Needs you, with one act to the Agents map", () => {
+    const [card] = readFeedAnswer({ cards: [WIRE] }).cards;
+    expect(card.kind).toBe("idle_work");
+    expect(card.group).toBe("needs_you");
+    expect(card.acts).toHaveLength(1);
+    expect(card.acts[0]).toMatchObject({ id: "open-agents-map", way: "open", href: "/projects" });
+    expect(isAgentQuestionsCard(card)).toBe(false);
+  });
+
+  it("names its state and its source line", () => {
+    expect(FEED_KIND_LABELS.idle_work).toBe("Idle work");
+    expect(sourceLine({ app: "projects", kind: "idle_work" })).toBe("Projects \u00b7 Idle work");
+  });
+});
+
 // ── The agent questions card (WS-55 EA-18c, external_agent_access.md §12.8) ──
 
 describe("the agent_questions card kind", () => {

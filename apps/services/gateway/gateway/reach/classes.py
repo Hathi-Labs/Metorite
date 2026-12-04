@@ -60,6 +60,10 @@ REACH_CLASS: dict[str, str] = {
     "colleague_out": "brief",
     "agent_asks": "interrupt",
     "agent_questions": "interrupt",
+    # IDLE-6d (agent_coordination.md §3.12.21 decision 7): the idle work of
+    # the machines waits for a person and needs no answer now. So it goes in
+    # the brief and never interrupts.
+    "idle_work": "brief",
     # §4.2 names no class for these three. Each one is a thing to know, not a
     # thing to act on now, so each one goes in the brief and interrupts nobody.
     "waiting_quiet": "brief",
@@ -105,6 +109,10 @@ REACH_CLASS: dict[str, str] = {
     # provider_alerts` sends its own push through the one sender, once an
     # hour at most, so the Reach loop never sends it a second time.
     "provider_alert": "none",
+    # WS-STU I8b-1b (ai_studio.md §8.2, "The reach"): a member asks an admin
+    # to connect a provider. The item stays in the app: no mail and no push.
+    # A wider class waits for an owner decision.
+    "connection_ask": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no

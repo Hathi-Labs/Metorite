@@ -594,6 +594,11 @@
           "default": null,
           "title": "Access"
         },
+        "append_only": {
+          "default": false,
+          "title": "Append Only",
+          "type": "boolean"
+        },
         "fields": {
           "items": {
             "$ref": "#/$defs/FieldDef"
@@ -637,6 +642,19 @@
           },
           "title": "Rules",
           "type": "array"
+        },
+        "writer": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Writer"
         }
       },
       "required": [

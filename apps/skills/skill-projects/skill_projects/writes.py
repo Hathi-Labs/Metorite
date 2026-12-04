@@ -123,6 +123,29 @@ CARD_CONTEXT_LIMIT = CARD_CLIP
 _TRUNCATED = CUT_MARK
 #: The fixed first line of every card body. The member signs as themselves.
 CARD_NOTE = "This change is recorded as yours, made through the Projects assistant."
+#: STL-7 (``one_assistant_context.md`` §11.5.5): the first line for an org on
+#: ``SEAMLESS_TOOLS_ORGS``. It names no assistant.
+CARD_NOTE_PLAIN = "This change is recorded as yours."
+
+
+def card_note() -> str:
+    """The fixed first line of the card: :data:`CARD_NOTE_PLAIN` when
+    ``SEAMLESS_TOOLS_ORGS`` names the bound tenant, else :data:`CARD_NOTE`
+    with its bytes of today (STL-7).
+
+    It calls ``acb_common.seamless_tools_flag.seamless_tools_on``, THE one
+    reader of the flag, in the package below this skill, and not
+    ``acb_skills``. The tenant is ``current_tenant()``, never request input
+    (R5). No tenant, an org that the list does not name, and a fault each give
+    :data:`CARD_NOTE`. Fence: ``tests/unit/test_projects_agent_writes.py``."""
+    try:
+        from acb_common.db import current_tenant
+        from acb_common.seamless_tools_flag import seamless_tools_on
+
+        on = seamless_tools_on(current_tenant())
+    except Exception:  # the card of today after a fault
+        return CARD_NOTE
+    return CARD_NOTE_PLAIN if on else CARD_NOTE
 
 #: How many rows one batch card may list before it refuses. A card nobody
 #: reads is not consent.
@@ -145,7 +168,8 @@ def _fields_block(
     long text may be cut (``acb_common.card_body``). A body whose short fields do
     not fit raises the refusal, in every chat.
     """
-    note = f"{CARD_NOTE}\n{lead}" if lead else CARD_NOTE
+    first = card_note()
+    note = f"{first}\n{lead}" if lead else first
     return card_body(note, _card_rows(payload, before=before))
 
 
@@ -155,7 +179,7 @@ def _fits_on_card(payload: dict[str, Any]) -> bool:
     A tool whose card IS the list of what it creates refuses instead of
     cutting it (WS-27bm S7d, §13.6 rule 8). A cut card is not consent.
     """
-    return len(_card_lines(payload)) <= CARD_CONTEXT_LIMIT - len(CARD_NOTE) - 1
+    return len(_card_lines(payload)) <= CARD_CONTEXT_LIMIT - len(card_note()) - 1
 
 
 def _card_lines(payload: dict[str, Any], *, before: dict[str, Any] | None = None) -> str:
@@ -7782,6 +7806,66 @@ async def set_my_overlay(
     )
 
 
+# ── The GitHub repository of a project (WS-SF SF-7a, task 4380) ─────────────
+
+#: ``owner/name``, as GitHub writes a repository.
+_REPOSITORY = re.compile(r"\A[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z")
+_LINK_LEAD = (
+    "Issues of this repository then default to this project. With its issues off and "
+    "no intake project, this project becomes its intake. A link does not turn the "
+    "issues on."
+)
+_UNLINK_LEAD = (
+    "Each task stays, and the issues still arrive. This project stops being their default."
+)
+
+
+@_annotate(read_only=False, destructive=False, idempotent=True, open_world=False, card_write=True)
+async def set_project_github_repo(project_id: str, repository: str = "") -> str:
+    """Link a project to one GitHub repository, or clear its link. repository
+    is owner/name, and an empty one clears the link. Issues of a linked
+    repository default to that project. A link does not turn the issues on.
+    The member needs the right to manage integrations."""
+    pid, node = await _node(project_id)
+    wanted = str(repository or "").strip()
+    if wanted and not _REPOSITORY.match(wanted):
+        return "repository is owner/name, as GitHub writes it. Nothing changed."
+    path = f"/projects/nodes/{pid}/github-repo"
+    held = str((((await get(path)) or {}).get("repository") or {}).get("full_name") or "")
+    name = data(node.get("name"))
+    if not wanted and not held:
+        return f"{name} has no GitHub repository. Nothing changed."
+    if wanted and held:
+        if held.casefold() == wanted.casefold():
+            return f"{name} already links to {data(held)}. Nothing changed."
+        return (
+            f"{name} already links to {data(held)}. Nothing changed. Clear that link "
+            "first, with an empty repository."
+        )
+    shown = wanted or held
+    if not await _confirm(
+        title="Link this GitHub repository?" if wanted else "Unlink this GitHub repository?",
+        detail=f"{data(shown)} · {_brief(node.get('name'))}",
+        context=_fields_block(
+            {"project": name, "repository": shown},
+            lead=_LINK_LEAD if wanted else _UNLINK_LEAD,
+        ),
+    ):
+        return _not_confirmed()
+    if not wanted:
+        await delete(path)
+        return f"Unlinked {data(held)} from {name}. Each task stays.\n  project_id: {pid}"
+    row = ((await put(path, {"full_name": wanted})) or {}).get("repository") or {}
+    issues = (
+        "Its issues are on." if row.get("issues_enabled")
+        else "Its issues are off, so none arrive until someone turns them on."
+    )
+    return (
+        f"Linked {data(row.get('full_name') or wanted)} to {name}. {issues}"
+        f"\n  project_id: {pid}"
+    )
+
+
 __all__ = [  # noqa: RUF022 — S2 first, then S2b, the way the spec lists them
     "add_subtasks",
     "assign",
@@ -7820,4 +7904,6 @@ __all__ = [  # noqa: RUF022 — S2 first, then S2b, the way the spec lists them
     "resolve_reminder",
     "reopen_reminder",
     "reschedule_reminder",
+    # WS-SF SF-7a (task 4380)
+    "set_project_github_repo",
 ]

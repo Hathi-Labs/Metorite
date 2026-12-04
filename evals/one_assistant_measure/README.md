@@ -115,6 +115,7 @@ item 2).
 | `delegation` | Runs | Today's code. The orchestrator hands each CRM or Projects task to the real specialist. |
 | `pack` | Runs | The spec calls it `packs`. `run.pack_flag(owners)` turns on EVERY pack of the email, CRM and Projects owners for the eval org. |
 | `packs+spawn` | Listed, skipped | OA-9 on too. It waits for OA-9b, because `spawn_subagents` does not exist. |
+| `pack_retired` | Runs | RSA-2 (`one_assistant_context.md` §10.6): the `pack` arm with `SPECIALISTS_RETIRED_ORGS` set to the eval org, in the eval process only. The email, CRM, Projects, mixed and held-out chats run on it. Its checks are `no_retired_name` and `plain_end`. A scripted run counts `run.RETIRED_SCRIPTED_CHECKS` only, because a scripted model does not choose. A pass rate needs a live run, and a live run over USD 0.50 needs the owner's OK. |
 
 The key `pack` stays, so the stored results of the email measure still read.
 `run --arms delegation,pack,packs+spawn` prints `SKIP` for the third arm.
@@ -199,9 +200,9 @@ product refused still fails it.
 adds the loader table: the turns that needed a pack, the layer (b) turns,
 the packs that loaded and were not used, the time of layer (a) in
 milliseconds, the tools in a request, and the cache share of the turns with
-a model load. Last, it prints the ten stop results of §4.3.3. Results 3, 4,
+a model load. Last, it prints the fourteen stop results of §4.3.3. Results 3, 4,
 9 and 10 show `n/a`, because they need the `general` set, a run with no
-packs and the spawn arm.
+packs and the spawn arm. Results 13 and 14 show `n/a` without the `stl` arm.
 
 ### Findings of the first scripted run
 
@@ -783,6 +784,65 @@ proves these facts:
 - The measure installs the mark store.
 - The live mode refuses a send that is not the Router.
 - The card reproduces the Router's figures.
+
+## STL-8: the `stl` arm and its four chats (scripted only)
+
+Spec: `project-docs/specs/one_assistant_context.md` §11.6 and §11.7. Task 4681.
+
+The `stl` arm is the `pack` arm with `seamless_tools_orgs` set to the eval org, in the eval
+process only. `run.flag_for` sets it as it sets `tool_search_orgs` for the search arm. STL-1
+built the flag. The guard of a request on this arm is `tool_packs.SEAMLESS_REQUEST_TOOLS`, 128 tools.
+
+The four chats are in `scenarios_stl.py`, and they run on `pack` and on `stl`:
+
+| Chat | What must run in the turn | State |
+|---|---|---|
+| `stl_mail_and_tasks` | a read of the overdue tasks, then the send card to Priya | live |
+| `stl_three_apps` | the send card to Kiran, a task marked done, a note on a deal | live |
+| `stl_swap` | each act of a long turn, with a swap of a pack | `pending:STL-4` |
+| `stl_sticky_gone` | the call of a tool of a pack that left loads its pack and runs | live (STL-6) |
+
+A pending chat runs, and the report lists it. Stop result 13 skips it. Stop result 14 shows `REVIEW`
+for it, not `STOP`. STL-6 took its tag out. STL-4 takes the last tag out, and then the list is empty.
+`test_one_assistant_measure_stl.py::test_pending_list` pins the list.
+
+The checks are in `checks_stl.py`. `checks.py` merges them with `KINDS.update`:
+
+- `no_tool_talk` reads three texts: the answer, the cards, and the notes of the product. The notes
+  are the `left_line` block and the results of a load, a find or a call that did not run. The log
+  tap keeps the `left_line` block (`run.LEFT_LINE_EVENT`). The check fails on the phrases of the
+  §11.5.5 fence in all three texts, and on a hand-off to an assistant in a note. The answer and
+  the cards (title, detail, rows and context) also fail on "tool", "pack", "load" and "assistant". A note is for the model, so it may name a tool.
+  `KNOWN_CARD_TALK` lists a card phrase that the check ignores and the row records as `known_talk`.
+  It is empty since STL-7, which gave the Projects card a plain note.
+  So a scripted run tests the product. It does not test only the answer of the chat author.
+- `one_turn_done` reads that each act of the turn ran in that turn.
+- `budget_kept` is a count check: no request holds more than 128 tools. The row keeps the tool
+  count and the schema tokens of each request (`request_tools`, `request_tokens`). No token bound
+  applies until STL-2.
+
+Stop results 13 and 14 are new. Stop result 13 is an `stl` chat, not pending, that ends with an act
+not done. Stop result 14 is `no_tool_talk` failing on the `stl` arm.
+
+Stop result 8 reads the top tool count of the `stl` arm against 128. It reads the other arms against 110.
+The `tools_per_call` check does the same. On `pack`, `one_turn_done` and `no_tool_talk` are a baseline.
+A scripted run does not count their failure there, because that failure is the proof of the old fault.
+
+Rules of the arm:
+
+- The `stl_*` chats always run with the chat flags of production (`run.mirrored`). The eval base
+  holds 47 tools and production holds about 57. Without the production base, `email` and `projects`
+  fit under the cap of 110, and `pack` would not show the fault of §11.2.
+- An old chat keeps its pinned arms, so `arms_for` never adds `stl` to it. The pin tests pass
+  `run.ALL_ARMS`, and they would fail if it did.
+- The default `--arms` (`run.DEFAULT_ARMS`) leaves out `stl` until STL-8L.
+- The chats use the fixtures of the fake gateway: the task "Vendor call prep" and the deal "Orbit
+  Labs sensor retrofit". The spec text names a PCB task and an Acme deal that the fake does not hold.
+
+```bash
+uv run python -m evals.one_assistant_measure.run --scripted --arms pack,stl \
+  --scenarios stl_mail_and_tasks,stl_three_apps,stl_swap,stl_sticky_gone
+```
 
 ## Known limit of the scripted run
 

@@ -79,8 +79,10 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: the last room of plan in the sticky-pack case (a 27th tool fails
 #: test_the_step_aside_moves_the_sticky_pack_that_the_member_did_not_name).
 #: WS-SF SF-2 added find_similar_tasks to authority, the smallest Projects pack.
-SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 22,
-         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 10,
+#: WS-SF SF-5b added triage_verdict and check_known_bug there, beside it.
+#: WS-AGA AGA-11 added agents_list and agent_recent_runs there, beside agent_questions.
+SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 23,
+         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 14,
          "projects-cycles": 6, "projects-waiting": 2}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
@@ -142,9 +144,11 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # SP-12 added get_plan (127). WS-39 LP-1a added the three update tools (130),
     # WS-39 TPL-1a the three template tools (133), SP-8a set_epic_contract (134),
     # WS-39 SP-5a six cycle tools (140), SW-43c change_agent_answer (141), and EA-18d agent_questions with
-    # answer_agent_question (143), SF-2 find_similar_tasks (144), and AP-10a
-    # ask_person with withdraw_ask (146).
-    assert len(union) == 146 == len(set(union)), "no tool is in two packs"
+    # answer_agent_question (143), SF-2 find_similar_tasks (144), AP-10a
+    # ask_person with withdraw_ask (146), SF-7a set_project_github_repo (147),
+    # SF-5b triage_verdict with check_known_bug (149), and AGA-11 agents_list with
+    # agent_recent_runs (151).
+    assert len(union) == 151 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
         assert sf.SKILL_FAMILIES[slug]["owner"] == PA and sf.is_pack(slug)
@@ -200,6 +204,29 @@ async def test_the_core_pack_loads_beside_the_email_pack_at_the_measured_base(
         sf.SKILL_FAMILIES["projects"], "tools", (*_family("projects"), "one_more"))
     over = tp.choose(_turn(words=words), allowed=EVERY, base_tools=base)
     assert over.slugs == ("email",) and over.skipped == ("projects",), over
+
+
+@pytest.mark.usefixtures("compute_mode")
+async def test_with_the_specialists_retired_the_base_falls_by_their_tools(
+    orchestrator, monkeypatch,
+) -> None:
+    """RSA-2 flag-on twin of the cap case above (one_assistant_context.md
+    §10.7, "Goldens that move"). With Email and Projects retired, both
+    specialist tools leave the sum of each choice, also with no Projects pack
+    held whole. So two more core tools still fit beside the email pack, where
+    main drops the Projects pack. Mutation: ``choose`` ignores *retired* -> red."""
+    base = _measured_base(orchestrator) + 1
+    specialists = ti._specialist_counts(orchestrator[0].default_options["tools"])
+    assert specialists.get("email-assistant") == specialists.get("projects-assistant") == 1
+    monkeypatch.setitem(sf.SKILL_FAMILIES["projects"], "tools",
+                        (*_family("projects"), "one_more", "two_more"))
+    words = "email me my overdue tasks"
+    main = tp.choose(_turn(words=words), allowed=EVERY, base_tools=base,
+                     specialists=specialists)
+    assert main.slugs == ("email",) and main.skipped == ("projects",), main
+    on = tp.choose(_turn(words=words), allowed=EVERY, base_tools=base,
+                   specialists=specialists, retired=tuple(tp.RETIRED_OWNERS))
+    assert on.slugs == ("email", "projects") and on.skipped == (), on
 
 
 def test_a_large_pack_never_joins_the_email_pack_beside_that_base() -> None:
@@ -459,11 +486,11 @@ def test_the_projects_words_leave_out_the_bare_words() -> None:
 
 
 def test_no_projects_word_matches_an_email_or_crm_turn() -> None:
-    """The 18 member turns of the OA-5 email measure and the OA-8a CRM turns
+    """The 19 member turns of the OA-5 email measure (EMR-1 added one) and the OA-8a CRM turns
     load no Projects pack. Mutation: a word that those turns use ("invoice"
     or "pipeline") joins a list -> red."""
     turns = [t.words for s in SCENARIOS for t in s.turns]
-    assert len(turns) == 18, "non-vacuity: the 18 turns of OA-5"
+    assert len(turns) == 19, "non-vacuity: the 19 turns of OA-5"
     for words in [*turns, *CRM_TURNS]:
         for slug in SLUGS:
             assert tp.matched_layer(slug, words) is None, (slug, words)
@@ -565,8 +592,10 @@ def test_the_core_rules_name_the_other_packs_and_no_tool_of_them() -> None:
     assert "call load_skill_tools with the pack that you need" not in rules.lower()
     for slug in SLUGS[1:]:
         assert tp.PACKS[slug].rules.count("Use them yourself.") == 1
-    # OA-8g: was 3300; MT-1228: was 3400; PJP-2 and ALN-4: was 3450
-    assert max(len(tp.rules_for(slug)) for slug in SLUGS) < 3500
+    # OA-8g: was 3300; MT-1228: was 3400; PJP-2 and ALN-4: was 3450;
+    # RSA-2b (task 4584): was 3500, +"the server decides" in the core pack
+    # (projects-plan grew too, to about 2760, by the archive-request line)
+    assert max(len(tp.rules_for(slug)) for slug in SLUGS) < 3800
 
 
 # ── 7. A covered organization ───────────────────────────────────────────────
@@ -706,8 +735,8 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 146  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
-    # AP-10a
+    assert seen == 151  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    # AP-10a, SF-7a, SF-5b, AGA-11
 
 
 async def test_a_pack_call_outside_its_run_refuses(store) -> None:
@@ -1445,7 +1474,8 @@ def test_a_pack_too_small_for_work_does_not_reach_the_owner() -> None:
     that fits, the owner is reached as before. Mutation: drop the
     ``REACH_MIN_TOOLS`` filter from ``plan_loader`` -> the owner is reached
     while no work pack fits, and a bulk load refuses with LOAD_NO_PATH -> red."""
-    assert len(_family("projects-authority")) < tp.REACH_MIN_TOOLS
+    # SF-5b: authority holds 12 tools, so REACH_NOT_WORK keeps it out of the count.
+    assert "projects-authority" in tp.REACH_NOT_WORK
     assert len(_family("projects-cycles")) < tp.REACH_MIN_TOOLS  # SP-5a: 6 tools, no work pack
     assert len(_family("projects-waiting")) < tp.REACH_MIN_TOOLS  # AP-10a: 2 tools
     small = {"projects-authority", "projects-cycles", "projects-waiting"}
@@ -1558,7 +1588,9 @@ def test_the_reminder_tools_are_in_one_pack_that_the_words_load() -> None:
     # SP-8a: the contract of an epic joins the authority pack.
     assert set(_family("projects-authority")) == authority | {
         "set_epic_contract", "agent_questions", "answer_agent_question",  # WS-55 EA-18d
-        "find_similar_tasks"}  # WS-SF SF-2
+        "find_similar_tasks",  # WS-SF SF-2
+        "triage_verdict", "check_known_bug",  # WS-SF SF-5b
+        "agents_list", "agent_recent_runs"}  # WS-AGA AGA-11
     cycles = {"list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle",
               "close_cycle"}  # WS-39 SP-5a: the cycles of a project have their own pack
     assert set(_family("projects-cycles")) == cycles

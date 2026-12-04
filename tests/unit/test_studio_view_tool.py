@@ -299,7 +299,8 @@ def test_the_pack_sits_before_the_share_pack_which_stays_the_last_studio_pack() 
     """Mutation: put ``studio-views`` after ``studio-share`` -> red."""
     order = list(tp.PACKS)
     at = order.index("studio-views")
-    assert order[at - 1:at + 2] == ["studio-apps", "studio-views", "studio-share"]
+    # WS-STU G16a (task 4787): the code pack sits between this pack and the share pack.
+    assert order[at - 1:at + 3] == ["studio-apps", "studio-views", "studio-code", "studio-share"]
     owned = [s for s in tp.PACKS if tp.PACKS[s].owner == "studio-builder"]
     assert owned[-1] == "studio-share"
 
@@ -317,17 +318,23 @@ def test_the_parity_reader_sees_all_four_verbs() -> None:
     assert r.reaches("studio_view_manage", "DELETE", tail + "/{}")
 
 
-def test_no_parity_row_names_the_tool_yet() -> None:
-    """The four rows land with AF-10b-2, in the PR of its first UI call. A
-    COVERED row that no UI file sends is red (``test_chat_parity.py``
-    ``test_no_row_names_an_action_the_ui_does_not_send``). The view routes are
-    no UI action now, so they are no debt either, and the studio ceiling does
-    not move."""
+def test_the_four_parity_rows_name_the_tool() -> None:
+    """The four rows landed with AF-10b-2 (task 3291), in the PR of its first
+    UI call: the saved-view strip sends each route (``savedViewsDoor.ts``).
+    ``test_chat_parity.py`` checks that the tool sends each gateway route. The
+    view routes are no debt and no exemption, so the studio ceiling does not
+    move. Mutation: drop a row -> the set differs -> red."""
     from acb_skills import chat_parity as cp
 
-    assert not [k for k, v in cp.COVERED.items()
-                if (v if isinstance(v, str) else v[0]) == "studio_view_manage"]
-    for table in (cp.COVERED, cp.DEBT, cp.EXEMPT):
+    rows = {k for k, v in cp.COVERED.items()
+            if (v if isinstance(v, str) else v[0]) == "studio_view_manage"}
+    assert rows == {
+        "GET /api/studio/packages/{}/views",
+        "POST /api/studio/packages/{}/views",
+        "PATCH /api/studio/packages/{}/views/{}",
+        "DELETE /api/studio/packages/{}/views/{}",
+    }
+    for table in (cp.DEBT, cp.EXEMPT):
         assert not [k for k in table if "/api/studio/packages/{}/views" in k]
 
 
@@ -658,7 +665,8 @@ def test_each_spec_that_the_tool_refuses_the_route_refuses_too() -> None:
 
 
 @pytest.mark.parametrize("pid,vid", [("nope", ""), ("", ""), (PID, "../x"), (PID, "12345"),
-                                     (PID, "")])
+                                     (PID, "")],
+                         ids=["nope-empty", "empty-empty", "pid-../x", "pid-12345", "pid-empty"])
 async def test_a_non_uuid_id_is_refused_with_no_call(gw: Gateway, pid: str, vid: str) -> None:
     for op in ("update", "delete"):
         out = await st.studio_view_manage(op=op, package_id=pid, object="orders", view_id=vid,

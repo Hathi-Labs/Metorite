@@ -35,6 +35,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearAll, invalidate, read as cacheRead } from "@/lib/dataCache";
+import { recordTabs } from "./recordPageModel";
 import {
   AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
@@ -328,6 +329,16 @@ describe("the package routes", () => {
     const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects: [] }).impl);
     expect(got.objectAccess).toEqual({ pay: access, note: null });
   });
+  it("getPackage names ALL the objects of the manifest, not the published rows (REL-R4c-3)", async () => {
+    // The twin of `_declared_objects` in invoke.py: each object entry of the manifest with a text name.
+    // A `task` with no list verb still counts, and a published row that the manifest dropped does not.
+    const manifest = { actions: ACTIONS, objects: [{ name: "visit" }, { name: "task" }, { label: "No name" }, "x", ["y"]] };
+    const rows = [{ id: "o", name: "project", label: "Project", fields: [], rules: [] }];
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", access: "viewer", manifest }, objects: rows }).impl);
+    expect(got.objectNames).toEqual(["visit", "task"]);
+    const none = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: {} }, objects: rows }).impl);
+    expect(none.objectNames).toEqual([]);
+  });
   it("getPackage keeps the nav of the manifest, and gives an empty list when it has none (AF-2a)", async () => {
     const nav = [{ title: "Work", rows: [{ page: "main", icon: "Home" }] }];
     const full = fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: { actions: ACTIONS, nav } }, objects: [] });
@@ -337,6 +348,15 @@ describe("the package routes", () => {
     const counted = [{ title: "Work", rows: [{ page: "main", count: true }] }];
     const withCount = fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: { actions: ACTIONS, nav: counted } }, objects: [] });
     expect((await getPackage(PKG, withCount.impl)).nav).toEqual(counted);
+  });
+  it("getPackage copies the record of a manifest object onto its row, by name (AF-5c)", async () => {
+    const manifest = { actions: ACTIONS, objects: [{ name: "visit", record: { tabs: ["files", "details"] } }, { name: "note" }, { name: "odd", record: "tabs" }] };
+    const objects = ["visit", "note", "odd"].map((name) => ({ id: name, name, label: name, fields: [], rules: [] }));
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects }).impl);
+    expect(got.objects.map((o) => o.record)).toEqual([{ tabs: ["files", "details"] }, undefined, undefined]);
+    // The record page then draws the declared tabs, and a row with no record keeps the defaults.
+    expect(recordTabs(got.objects[0], got.objects).map((t) => t.id)).toEqual(["files", "details"]);
+    expect(recordTabs(got.objects[1], got.objects).map((t) => t.id)).toEqual(["details"]);
   });
   it("a package id that is no uuid makes no call", async () => {
     const { impl, spy } = fakeFetch();

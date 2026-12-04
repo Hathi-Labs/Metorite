@@ -9,6 +9,7 @@
  * A bad or missing manifest gives one error and never a throw.
  */
 import { FIELD_TYPE_LIST } from "./blocks";
+import { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS } from "./coreTargets";
 import { type DeclaredAction, verbMap } from "./realDoor";
 
 export type Severity = "error" | "warning";
@@ -23,6 +24,43 @@ export interface Problem {
 
 export const PANEL_NOTE = "These are quick checks in your browser. The full check runs when Mira saves and when you publish.";
 const ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+/**
+ * The shape `<app>.<object>` of a dotted relation target. It is the twin of `RELATION_TO_PATTERN` in
+ * `studio_fields.py`. Since REL-R4a a target of this shape passes only when the lists below hold it, or
+ * when the stored draft holds it at the same field (a held target, `studio_fields.off_list_target`).
+ */
+export const OTHER_APP_TARGET_RE = /^[a-z]{1,32}\.[a-z][a-z0-9_]{0,47}$/;
+/**
+ * REL-R4a (`ai_studio.md` §3.1). The closed list of the core targets of a relation, the alias of a core
+ * target, and the objects of a system package. Since REL-R4b they live in `coreTargets.ts`, a module
+ * with no import, so `blocks.ts` reads them with no cycle. This file re-exports them.
+ */
+export { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS };
+const TAKEN_TARGETS = new Set([...CORE_RELATION_TARGETS, ...Object.keys(CORE_TARGET_ALIASES), ...SYSTEM_OBJECT_TARGETS]);
+
+/** True when a target has the dotted shape and no list takes it: A2 took it only before REL-R4a. */
+const offListTarget = (to: unknown): to is string =>
+  typeof to === "string" && OTHER_APP_TARGET_RE.test(to) && !TAKEN_TARGETS.has(to);
+
+const heldKey = (object: string, key: string, to: string) => JSON.stringify([object, key, to]);
+
+/**
+ * The held targets of the stored app, the twin of `studio_manifest.held_targets`. *stored* is one stored
+ * manifest, or a list of them. A manifest is never a list, so a list always means several.
+ */
+function heldTargets(stored: unknown): Set<string> {
+  const out = new Set<string>();
+  for (const doc of Array.isArray(stored) ? stored : [stored]) {
+    if (!isObject(doc)) continue;
+    for (const o of list(doc.objects)) {
+      if (typeof o.name !== "string") continue;
+      for (const f of list(o.fields)) {
+        if (f.type === "relation" && typeof f.key === "string" && offListTarget(f.to)) out.add(heldKey(o.name, f.key, f.to));
+      }
+    }
+  }
+  return out;
+}
 const BLOCKS = new Set([
   "table", "form", "detail", "board", "chart", "stat", "calendar", "timeline", "mindMap", "processFlow",
   "checklist", "map", "markdown", "tree",
@@ -34,7 +72,13 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObject) : []);
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
-export function checkDraft(manifest: unknown): Problem[] {
+/**
+ * The quick checks of a draft. *stored* is the stored app: the stored draft, or a list such as the
+ * stored draft and the stored objects. A relation target outside the closed list passes at a field
+ * where the stored app holds the same target (REL-R4a). The server reads the stored draft and the live
+ * version, and it stays the gate.
+ */
+export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   if (!isObject(manifest)) {
     return [{ severity: "error", path: "$", message: "The draft is not a manifest. Ask Mira to rebuild it." }];
   }
@@ -74,12 +118,17 @@ export function checkDraft(manifest: unknown): Problem[] {
       if (type === "relation" && !text(f.to)) err(`${fat}.to`, `The ${key || "relation"} field names no object to link to.`);
     });
   });
-  // A relation may point at an object later in the list, so check after all names are known.
+  // A relation may point at an object later in the list, so check after all names are known. The rule is
+  // `studio_fields._check_to`: a declared object, a core target, the alias, an object of a system package,
+  // or a held target. It reads the raw text, as the server does.
+  const held = heldTargets(stored);
   objects.forEach((o, i) => list(o.fields).forEach((f, j) => {
-    const to = text(f.to);
-    if (text(f.type) === "relation" && to && !names.has(to)) {
-      err(`$.objects[${i}].fields[${j}].to`, `The field links to ${to}, and the app has no such object.`);
-    }
+    const to = typeof f.to === "string" ? f.to : "";
+    if (text(f.type) !== "relation" || !text(to) || names.has(to) || TAKEN_TARGETS.has(to)) return;
+    if (offListTarget(to) && held.has(heldKey(String(o.name), String(f.key), to))) return;
+    err(`$.objects[${i}].fields[${j}].to`, OTHER_APP_TARGET_RE.test(to)
+      ? `The field links to ${to}, which is no core target. Link to an object of this app or to ${[...TAKEN_TARGETS].join(", ")}.`
+      : `The field links to ${to}, and the app has no such object.`);
   }));
   checkAccess(manifest, objects, err);
 
@@ -129,6 +178,15 @@ export function checkDraft(manifest: unknown): Problem[] {
 }
 
 /**
+ * True when the door takes `object:<name>.list` from these actions (`verbMap`), so a header count of
+ * that object shows. The Pages tab reads the same rule (task 4365), so the two never disagree.
+ */
+export function countCanShow(actions: unknown, name: string): boolean {
+  const list = Array.isArray(actions) ? actions : [];
+  return !!verbMap(list as unknown as DeclaredAction[])[`object:${name}.list`];
+}
+
+/**
  * STU-AF7b. A header count reads `object:<name>.list` through the door. With no action that the door
  * takes for that verb (`verbMap`), the page draws no count and says nothing. A2 does not refuse it,
  * so this warning tells the author. An object that the app does not have is the refusal of A2.
@@ -139,12 +197,11 @@ function checkHeaderCounts(
   actions: Record<string, unknown>[],
   warn: (path: string, message: string) => void,
 ): void {
-  const verbs = verbMap(actions as unknown as DeclaredAction[]);
   const pages = Array.isArray(manifest.pages) ? manifest.pages : [];
   pages.forEach((p, i) => {
     if (!isObject(p) || !isObject(p.header) || !isObject(p.header.count)) return;
     const name = text(p.header.count.object);
-    if (!names.has(name) || verbs[`object:${name}.list`]) return;
+    if (!names.has(name) || countCanShow(actions, name)) return;
     warn(`$.pages[${i}].header.count.object`,
       `The header count of the ${text(p.id) || "unnamed"} page does not show. Add an action that uses object:${name}.list.`);
   });

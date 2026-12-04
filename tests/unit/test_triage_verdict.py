@@ -214,10 +214,12 @@ def run(monkeypatch):
         return [0.5]
 
     def make(cands, answer=None, *, reply=None, mode="on", query_vector=embed,
-             item_task_id=T2):
+             item_task_id=T2, source=None, source_ref=None):
         async def finder(db, vis, **kw):
             assert session.open
             calls["finder"].append((vis.email, kw))
+            if kw.get("exact_only"):  # as SF-2: only the exact layer
+                return [c for c in cands if c.match == "exact"]
             return list(cands)
 
         async def ask(feature, *, build, read, member=None, **kw):
@@ -229,7 +231,8 @@ def run(monkeypatch):
 
         async def go(**kw):
             return await v.triage_verdict(
-                v.Item(text="Login fails", task_id=item_task_id), member=MEMBER,
+                v.Item(text="Login fails", task_id=item_task_id, source=source,
+                       source_ref=source_ref), member=MEMBER,
                 finder=finder, query_vector=query_vector,
                 open_session=session.factory(), resolve=resolve,
                 ask=ask, mode=lambda _f: mode, **kw)
@@ -339,6 +342,67 @@ async def test_the_items_own_task_takes_no_place(run) -> None:
     assert run.calls["finder"][1][1]["limit"] == 3
 
 
+# ── The probe and the reservation (SF-3d, task 4583) ───────────────────────
+
+
+class Reserve:
+    def __init__(self, session: Session, answer: bool = True) -> None:
+        self.session, self.answer, self.calls = session, answer, 0
+
+    async def __call__(self) -> bool:
+        assert not self.session.open, "a session is open during the reservation"
+        self.calls += 1
+        return self.answer
+
+
+REF = {"source": "email", "source_ref": "<m1@acme.test>"}
+
+
+async def test_an_exact_key_makes_no_embed_and_no_reservation(run, tenant) -> None:
+    reserve = Reserve(run.session)
+    got = await run.make([cand(T1), cand(T1, match="exact")], _decision("new"),
+                         **REF)(reserve=reserve)
+    assert got.origin == "exact" and got.task_id == T1
+    assert run.calls["embed"] == [] and run.calls["ask"] == [] and reserve.calls == 0
+    (_, kw), = run.calls["finder"]
+    assert kw["exact_only"] is True and kw["limit"] == v.CANDIDATE_LIMIT + 1
+    assert kw["source_ref"] == REF["source_ref"] and "vector" not in kw
+    assert run.session.opened == 1
+
+
+async def test_a_full_cap_makes_no_embed_and_no_model_call(run, tenant) -> None:
+    reserve = Reserve(run.session, answer=False)
+    got = await run.make([cand(T1)], _decision("dup_c1"), **REF)(reserve=reserve)
+    assert got is None and reserve.calls == 1
+    assert run.calls["embed"] == [] and run.calls["ask"] == []
+    assert [kw.get("exact_only") for _, kw in run.calls["finder"]] == [True]
+
+
+async def test_a_probe_miss_reserves_once_then_embeds_and_asks(run, tenant) -> None:
+    reserve = Reserve(run.session)
+    got = await run.make([cand(T1)], _decision("dup_c1"), **REF)(reserve=reserve)
+    assert got.task_id == T1 and got.origin == "model" and reserve.calls == 1
+    assert len(run.calls["embed"]) == 1 and len(run.calls["ask"]) == 1
+    assert [kw.get("exact_only") for _, kw in run.calls["finder"]] == [True, None]
+    assert run.session.opened == 2
+
+
+async def test_an_item_with_no_ref_gets_no_probe(run, tenant) -> None:
+    reserve = Reserve(run.session)
+    for ref in ({}, {"source": "email"}, {"source_ref": "<m1@acme.test>"}):
+        before = len(run.calls["finder"])
+        await run.make([cand(T1)], _decision("dup_c1"), **ref)(reserve=reserve)
+        assert [kw.get("exact_only") for _, kw in run.calls["finder"][before:]] == [None]
+    assert reserve.calls == 3 and len(run.calls["embed"]) == 3
+
+
+async def test_the_mode_off_makes_no_probe_and_no_reservation(run, tenant) -> None:
+    reserve = Reserve(run.session)
+    got = await run.make([cand(T1, match="exact")], mode="off", **REF)(reserve=reserve)
+    assert got.origin == "exact" and reserve.calls == 0 and run.calls["embed"] == []
+    assert [kw.get("exact_only") for _, kw in run.calls["finder"]] == [None]
+
+
 # ── The SF-2 row ───────────────────────────────────────────────────────────
 
 
@@ -349,8 +413,9 @@ def sf2_row(task_id: str = T1, match: str = "similar", reporters: int = 3) -> di
     found = SimpleNamespace(
         task_id=task_id, task_number=7, title="Login fails", project_id=P1,
         project_name="Web board", status_id=E1, status_name="In review",
-        category="in_progress", reporters=reporters)
-    return similar._row(found, match, 0.8)
+        category="in_progress")
+    # SF-4b: the count comes from `relations.report_counts`, beside the row.
+    return similar._row(found, match, 0.8, reporters)
 
 
 def test_a_real_sf2_row_parses() -> None:

@@ -8,6 +8,7 @@
  * (STU-D11b) draws the page that `buildPage` returns.
  */
 
+import { codePointLength } from "./codePoints";
 import { LAYOUTS, PRESET_REGIONS, type LayoutName, type PageDef, type ViewDef } from "./manifest";
 
 /** The caps of A2. `pageModel.test.ts` holds them equal to the `maxItems` of the schema file. */
@@ -95,7 +96,7 @@ function dashed(v: unknown): v is string {
 /** Text for a person: not blank, no control character, and within the cap. */
 function plain(v: unknown, max: number): v is string {
   // Count code points, as A2 does: a character outside the BMP is one, not two.
-  return typeof v === "string" && v.trim() !== "" && [...v].length <= max && !/[\u0000-\u001f\u007f-\u009f]/.test(v);
+  return typeof v === "string" && v.trim() !== "" && codePointLength(v) <= max && !/[\u0000-\u001f\u007f-\u009f]/.test(v);
 }
 
 const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;

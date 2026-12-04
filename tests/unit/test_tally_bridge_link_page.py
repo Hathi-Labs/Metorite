@@ -235,7 +235,8 @@ def _post(c, path, body, key=KEY, origin=BASE):
 @pytest.mark.parametrize("path", ["/setup/api/link/pair", "/setup/api/link/confirm",
                                   "/setup/api/link/unlink"])
 @pytest.mark.parametrize(("key", "origin"), [("x" + KEY, BASE), (KEY, "http://evil.example"),
-                                             (KEY, None)])
+                                             (KEY, None)],
+                         ids=["wrong-key", "wrong-origin", "no-origin"])
 def test_each_link_route_needs_the_key_and_the_origin(tmp_path, path, key, origin):
     link = FakeLink()
     with _client(tmp_path, _controller(link)) as c:

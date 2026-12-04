@@ -21,16 +21,28 @@ Each step below stops before any model call:
 3. The task is gone or archived, or it has no ``pending`` intake row.
 4. No payer. The payer is the ``created_by`` of the item, while that member
    is active in this org (``my_day_loop.departed``). A failed read proves
-   nothing, so it spends nothing.
+   nothing, so it spends nothing. A GitHub item (a ``pm_github_issues`` row
+   holds its task) has ``system:github`` as its ``created_by``, which is no
+   member. Its payer is the admin in ``pm_github_repos.enabled_by``
+   (``github_issues.payer_admins``, SF-7b, task 4585), while the repo is on,
+   the repo is of the current installation of the org (the kill switch), and
+   the admin is active in this org. That admin is the payer AND the member of
+   the run. A departed or NULL admin gives no payer.
 5. A row of this item holds the same ``content_hash``, with ``state`` in
    (``open``, ``dismissed``, ``accepted``). A dismissal stands until the text
    changes.
 6. The read session is closed. Then the job calls
    ``verdict.triage_verdict`` as the member of the item. No session is open
-   during the model call. The ``ask`` of the call takes ONE reservation of
-   the daily cap first (``gateway.jobs.daily_cap``), so an exact hit spends
-   no part of the cap. Over the cap, the job queues itself again for the next
-   UTC day, so the item is never lost.
+   during the model call. The verdict probes the exact key first, and an
+   exact hit spends nothing. After a miss, its hook ``reserve`` takes ONE
+   unit of the daily cap (``gateway.jobs.daily_cap``) for the one check: the
+   embed and the model call. Over the cap, the job makes no embed and no
+   model call, and queues itself again for the next UTC day, so the item is
+   never lost. A reservation is never given back. So the count can only be
+   high, never low (SF-3d, task 4583). A GitHub item reserves a unit of
+   :data:`GITHUB_DAILY_CAP` FIRST, then the org unit. So a refused GitHub job
+   takes no unit of a member item. When the org unit is refused, the GitHub
+   unit stays taken.
 7. A ``None`` verdict writes no row and changes no row.
 8. Else one new session writes the row, guarded on the hash of the text at
    the write. An edit during the call writes nothing, and the job of that
@@ -40,7 +52,8 @@ Each step below stops before any model call:
    the new hash, ``raised_at`` to now, ``visibility`` from the mode now, and
    ``surfaced_at`` back to NULL.
 
-**The read** (:func:`read_triage_finding`). One SQL statement. The subject
+**The read** (:func:`read_triage_finding`, and :func:`read_triage_findings`
+for many items, WS-SF SF-4d). One SQL statement, from one builder. The subject
 passes ``core.task_visibility_clause``, and so does a ``target_task_id``, or
 the read answers None. A suggested project or epic that the member cannot
 see comes back as None. So does a rung from 1 to 9, because it comes from
@@ -62,7 +75,7 @@ database, ``tests/unit/test_alignment_findings_r8.py``.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -82,11 +95,20 @@ _log = get_logger("align.triage")
 FEATURE = v.FEATURE
 MODULE_SLUG = v.MODULE_SLUG
 
-#: The model calls of one org in one UTC day (``project_alignment.md`` §6.3).
+#: The checks of one org in one UTC day (``project_alignment.md`` §6.3). One
+#: check is the embed and the model call of one item.
 DAILY_CAP = 300
 
 #: The namespace of the daily counter in Redis.
 CAP_NAMESPACE = "align_triage"
+
+#: SF-7b (task 4585). The checks of GitHub items of one org in one UTC day,
+#: INSIDE :data:`DAILY_CAP`. Outsiders write these items, so they get at most
+#: a third of the day. PROPOSED in ``software_factory.md`` §3.3c.
+GITHUB_DAILY_CAP = 100
+
+#: The namespace of the GitHub sub-cap counter in Redis.
+GITHUB_CAP_NAMESPACE = "align_triage_github"
 
 #: The states of a row that stop a second run on the same hash.
 _BLOCKING_STATES = ("open", "dismissed", "accepted")
@@ -142,6 +164,8 @@ class ItemState:
     created_by: str | None
     source: str | None
     source_ref: str | None
+    #: A ``pm_github_issues`` row holds this task (SF-7b).
+    github: bool = False
 
     @property
     def digest(self) -> str:
@@ -154,7 +178,9 @@ class ItemState:
 
 _ITEM_SQL = (
     "SELECT t.id::text AS task_id, t.project_id::text AS project_id, t.title, "
-    "t.description, t.created_by, i.source, i.source_ref "
+    "t.description, t.created_by, i.source, i.source_ref, "
+    "EXISTS (SELECT 1 FROM pm_github_issues gi WHERE gi.organization_id = t.organization_id "
+    "AND gi.task_id = t.id) AS github "
     "FROM pm_tasks t "
     "JOIN pm_intake i ON i.task_id = t.id AND i.status = 'pending' "
     "WHERE t.id = CAST(:task_id AS uuid) AND t.organization_id = CAST(:o AS uuid) "
@@ -206,7 +232,7 @@ async def read_item(db: Any, org: str, task_id: str) -> ItemState | None:
     return ItemState(task_id=str(row.task_id), project_id=str(row.project_id),
                      title=row.title, description=row.description,
                      created_by=row.created_by, source=row.source,
-                     source_ref=row.source_ref)
+                     source_ref=row.source_ref, github=bool(row.github))
 
 
 async def blocked(db: Any, org: str, task_id: str, digest: str) -> bool:
@@ -236,6 +262,36 @@ async def active_payer(org: str, created_by: Any) -> str | None:
         return member if await departed(org, member) is None else None
     except Exception:  # a failed read does not prove the member
         return None
+
+
+async def github_admins(db: Any, org: str, task_id: str) -> list[str]:
+    """The opted-in admins of the repo of a GitHub item (SF-7b), read in
+    *db*. No admin with no current installation, and only a repo of that
+    installation counts: the kill switch of the issue pipeline."""
+    from gateway import github_issues
+
+    installation = await github_issues.current_installation(db, org)
+    if installation is None:
+        return []
+    return await github_issues.payer_admins(db, org, task_id,
+                                            installation_id=installation)
+
+
+async def active_admin(org: str, admins: list[str]) -> str | None:
+    """The first admin of *admins* who is an active member of *org*, or None
+    (SF-7b). A failed read proves nothing, so that admin does not pay."""
+    seen: set[str] = set()
+    for raw in admins:
+        member = payer_of(raw)
+        if member is None or member in seen:
+            continue
+        seen.add(member)
+        try:
+            if await departed(org, member) is None:
+                return member
+        except Exception:  # a failed read does not prove the member
+            continue
+    return None
 
 
 # ── The job ─────────────────────────────────────────────────────────────────
@@ -303,20 +359,40 @@ async def _write(org: str, claim: queue.Claim, item: ItemState,
 
 @dataclass
 class _Cap:
-    """The reservations of one run."""
+    """The reservations and the model calls of one run."""
 
     calls: int = 0
+    reserved: int = 0
     over: bool = False
+    github_over: bool = False
+
+
+def _reserve(org: str, cap: _Cap, *, github: bool = False) -> Callable[[], Awaitable[bool]]:
+    """The hook ``reserve`` of the verdict: ONE unit of the daily cap for
+    the item, before its embed and its model call. Over the cap it sets
+    ``cap.over`` and answers False. It never gives a unit back.
+
+    A GitHub item (SF-7b) reserves a unit of :data:`GITHUB_DAILY_CAP` FIRST.
+    Over that sub-cap, it takes no org unit. When the org unit is refused,
+    the GitHub unit stays taken: a counter may read high, never low."""
+    async def reserve() -> bool:
+        day = daily_cap.utc_date(_now())
+        if github and not await daily_cap.reserve(GITHUB_CAP_NAMESPACE, org, day,
+                                                  GITHUB_DAILY_CAP):
+            cap.over = cap.github_over = True
+            return False
+        if not await daily_cap.reserve(CAP_NAMESPACE, org, day, DAILY_CAP):
+            cap.over = True
+            return False
+        cap.reserved += 1
+        return True
+    return reserve
 
 
 def _capped_ask(org: str, cap: _Cap) -> Callable[..., Any]:
-    """The ``ask`` of the verdict, with ONE reservation of the daily cap
-    before the call. Over the cap, no call goes out."""
+    """The ``ask`` of the verdict. It only counts the call. The unit of
+    the cap is :func:`_reserve`'s, so the call takes no second unit."""
     async def ask(feature: str, **kwargs: Any) -> Any:
-        if not await daily_cap.reserve(CAP_NAMESPACE, org, daily_cap.utc_date(_now()),
-                                       DAILY_CAP):
-            cap.over = True
-            return None
         cap.calls += 1
         return await decide_ask(feature, **kwargs)
     return ask
@@ -349,15 +425,20 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
         _line(task_id, "sf2_missing")
         return
     # 3. The item, and 5. the dismissal skip, in one short session.
+    admins: list[str] = []
     async with tenant_session(org) as db:
         item = await read_item(db, org, task_id)
         stop = item is not None and await blocked(db, org, task_id, item.digest)
+        if item is not None and item.github:
+            admins = await github_admins(db, org, task_id)
     if item is None:
         await _settle(org, claim)
         _line(task_id, "not_pending")
         return
-    # 4. The payer. It reads the identity tables, not the tenant session.
-    payer = await active_payer(org, item.created_by)
+    # 4. The payer. It reads the identity tables, not the tenant session. A
+    # GitHub item never pays with its created_by (SF-7b).
+    payer = (await active_admin(org, admins) if item.github
+             else await active_payer(org, item.created_by))
     if payer is None:
         await _settle(org, claim)
         _line(task_id, "no_payer", rows=0, calls=0)
@@ -373,15 +454,27 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
     def open_session() -> AbstractAsyncContextManager[Any]:
         return tenant_session(org)
 
+    # SF-7a (task 4380): a GitHub item takes the project linked to its repo as
+    # the default place. The verdict drops it when the member cannot open it.
+    default_project_id = None
+    if item.source == "github":
+        from gateway import github_issues
+
+        async with tenant_session(org) as db:
+            default_project_id = await github_issues.default_project_for_task(
+                db, org, task_id)
+
     with job_member_scope(payer, app=MODULE_SLUG, agent=FEATURE):
         verdict = await v.triage_verdict(
             v.Item(text=item.words, task_id=item.task_id, source=item.source,
                    source_ref=item.source_ref),
             member=payer, payer=payer, finder=find, open_session=open_session,
-            ask=_capped_ask(org, cap), mode=mode_for)
+            ask=_capped_ask(org, cap), mode=mode_for,
+            reserve=_reserve(org, cap, github=item.github),
+            default_project_id=default_project_id)
     if cap.over:
         await _requeue_tomorrow(org, claim, task_id, item.digest)
-        _line(task_id, "daily_cap", calls=cap.calls)
+        _line(task_id, "github_cap" if cap.github_over else "daily_cap", calls=cap.calls)
         return
     # 7. No verdict, no row.
     if verdict is None:
@@ -417,13 +510,22 @@ class TriageFinding:
     surfaced_at: Any
 
 
-def read_sql(vis: Any, *, include_shadow: bool = False) -> str:
-    """The read of :func:`read_triage_finding`. The visibility clause holds
-    the subject and the target in the WHERE. A suggested project or epic is
-    tested in the SELECT, so a hidden one comes back as None."""
+def read_sql(vis: Any, *, include_shadow: bool = False, many: bool = False) -> str:
+    """The read of :func:`read_triage_finding` and :func:`read_triage_findings`.
+    The visibility clause holds the subject and the target in the WHERE. A
+    suggested project or epic is tested in the SELECT, so a hidden one comes
+    back as None.
+
+    *many* changes only the subject predicate: one ``:task_id`` with
+    ``LIMIT 1``, or each id of ``:task_ids``. The partial unique index of the
+    migration allows one open triage row for each subject, so the batch gives
+    at most one row for each id."""
     from gateway.routes.projects.core import task_visibility_clause
 
     shadow = "" if include_shadow else "AND f.visibility = 'live' "
+    subject = ("AND f.subject_id = ANY(CAST(:task_ids AS uuid[])) " if many
+               else "AND f.subject_id = CAST(:task_id AS uuid) ")
+    order = "ORDER BY f.raised_at DESC" + ("" if many else " LIMIT 1")
     return (
         "SELECT f.id::text AS id, f.subject_id::text AS task_id, f.verdict, "
         "f.content_hash, f.target_task_id::text AS target_task_id, "
@@ -441,13 +543,13 @@ def read_sql(vis: Any, *, include_shadow: bool = False) -> str:
         "LEFT JOIN pm_tasks g ON g.id = f.target_task_id "
         "AND g.organization_id = f.organization_id "
         "WHERE f.organization_id = CAST(:vis_org AS uuid) "
-        "AND f.subject_id = CAST(:task_id AS uuid) "
+        f"{subject}"
         "AND f.check_kind = 'triage_verdict' AND f.state = 'open' "
         f"{shadow}"
         f"AND {task_visibility_clause(vis, 't')} "
         "AND (f.target_task_id IS NULL OR "
         f"(g.id IS NOT NULL AND {task_visibility_clause(vis, 'g')})) "
-        "ORDER BY f.raised_at DESC LIMIT 1"
+        f"{order}"
     )
 
 
@@ -462,24 +564,9 @@ def _seen_rung(row: Any) -> int | None:
     return rung if rung == 0 or row.epic_seen else None
 
 
-async def read_triage_finding(db: Any, vis: Any, task_id: str, *,
-                              include_shadow: bool = False) -> TriageFinding | None:
-    """The open verdict of the item *task_id* that the member of *vis* may
-    see, or None (the five read rules of the module text).
-
-    *db* is the caller's tenant session, and *vis* is its
-    ``core.resolve_visibility`` answer. It makes no model call. A *vis* with
-    no org sees nothing."""
-    if vis is None or not getattr(vis, "organization_id", None):
-        return None
-    try:
-        tid = str(uuid.UUID(str(task_id)))
-    except (TypeError, ValueError):
-        return None
-    row = (await db.execute(text(read_sql(vis, include_shadow=include_shadow)), {
-        **vis.params, "task_id": tid})).fetchone()
-    if row is None:
-        return None
+def _finding_of(row: Any) -> TriageFinding | None:
+    """The one row-to-finding rule of both reads. A stale hash gives None,
+    and a hidden suggestion comes back as None."""
     # Rule 4: a verdict of an older text is no verdict.
     if content_hash(row) != row.content_hash:
         return None
@@ -493,6 +580,47 @@ async def read_triage_finding(db: Any, vis: Any, task_id: str, *,
         visibility=str(row.visibility), raised_at=row.raised_at,
         surfaced_at=row.surfaced_at,
     )
+
+
+def _uuid_or_none(raw: Any) -> str | None:
+    try:
+        return str(uuid.UUID(str(raw)))
+    except (TypeError, ValueError):
+        return None
+
+
+async def read_triage_finding(db: Any, vis: Any, task_id: str, *,
+                              include_shadow: bool = False) -> TriageFinding | None:
+    """The open verdict of the item *task_id* that the member of *vis* may
+    see, or None (the five read rules of the module text).
+
+    *db* is the caller's tenant session, and *vis* is its
+    ``core.resolve_visibility`` answer. It makes no model call. A *vis* with
+    no org sees nothing."""
+    if vis is None or not getattr(vis, "organization_id", None):
+        return None
+    tid = _uuid_or_none(task_id)
+    if tid is None:
+        return None
+    row = (await db.execute(text(read_sql(vis, include_shadow=include_shadow)), {
+        **vis.params, "task_id": tid})).fetchone()
+    return None if row is None else _finding_of(row)
+
+
+async def read_triage_findings(db: Any, vis: Any, task_ids: list[str], *,
+                               include_shadow: bool = False) -> list[TriageFinding]:
+    """The open verdicts of the items *task_ids* that the member of *vis* may
+    see, in ONE statement (WS-SF SF-4d, task 4649). The rules are those of
+    :func:`read_triage_finding`: the same SQL builder and the same row rule.
+    An id that is not a UUID is dropped. No id, or no org, sends no SQL."""
+    if vis is None or not getattr(vis, "organization_id", None):
+        return []
+    ids = sorted({tid for tid in (_uuid_or_none(r) for r in task_ids) if tid})
+    if not ids:
+        return []
+    rows = (await db.execute(text(read_sql(vis, include_shadow=include_shadow, many=True)), {
+        **vis.params, "task_ids": ids})).fetchall()
+    return [found for found in (_finding_of(row) for row in rows) if found is not None]
 
 
 # ── Registration ────────────────────────────────────────────────────────────
@@ -511,19 +639,24 @@ __all__ = [
     "CAP_NAMESPACE",
     "DAILY_CAP",
     "FEATURE",
+    "GITHUB_CAP_NAMESPACE",
+    "GITHUB_DAILY_CAP",
     "TRIAGE_KIND",
     "ItemState",
     "TriageFinding",
+    "active_admin",
     "active_payer",
     "blocked",
     "decide_ask",
     "departed",
     "finder",
+    "github_admins",
     "mode_for",
     "payer_of",
     "read_item",
     "read_sql",
     "read_triage_finding",
+    "read_triage_findings",
     "register_jobs",
     "run_job",
 ]

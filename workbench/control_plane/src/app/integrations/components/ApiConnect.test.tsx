@@ -5,13 +5,24 @@ import { describe, expect, it } from "vitest";
 
 import { connector } from "@/lib/connectors";
 
-import { BOOKS_PROVIDER, parseBooksStatus, pickErrorText, pickIsOver, type ResultCard } from "../lib/apiConnect";
+import {
+  BOOKS_PROVIDER,
+  EMPTY_SALESFORCE_FORM,
+  SALESFORCE_PROVIDER,
+  SALESFORCE_STEPS,
+  parseBooksStatus,
+  parseSalesforceStatus,
+  pickErrorText,
+  pickIsOver,
+  type ResultCard,
+} from "../lib/apiConnect";
 import {
   ApiConnectorRow,
   BooksPickBody,
   CONNECT_API_NOTE,
   ConnectApiBody,
   ConnectResultCardView,
+  SalesforceConnectForm,
   UsedBySection,
 } from "./ApiConnect";
 
@@ -165,11 +176,10 @@ describe("the pick sheet", () => {
 });
 
 describe("the result card", () => {
-  it("says what is true now, that nothing uses it yet, and offers no step", () => {
+  it("says what is true now and offers no step", () => {
     const out = html(createElement(ConnectResultCardView, { card: CARD, onNext: noop, onDismiss: noop }));
     expect(out).toContain('role="status"');
     expect(out).toContain("Zoho Books is connected.");
-    expect(out).toContain("No app or chat tool uses it yet.");
     // P1-B: no Mira line and no build offer while the chat cannot read it.
     expect(out).toContain("The chat cannot read Zoho Books yet. That comes in a later release.");
     expect(out).not.toContain("Mira can now");
@@ -192,5 +202,103 @@ describe("used by", () => {
     const out = html(createElement(UsedBySection, { usedBy: { names: ["Revenue board"], line: "" } }));
     expect(out).toContain("<li");
     expect(out).toContain("Revenue board");
+  });
+});
+
+// ── API-11: Salesforce (api_connections.md §2.13, SF8) ────────────────────
+
+describe("Salesforce in Connect an API", () => {
+  const apis = [books, connector(SALESFORCE_PROVIDER)!];
+  const body = (salesforce: ReturnType<typeof parseSalesforceStatus> | null) =>
+    html(
+      createElement(ConnectApiBody, {
+        apis,
+        status: null,
+        salesforce,
+        busyId: null,
+        error: null,
+        onConnect: noop,
+        onCustom: noop,
+      }),
+    );
+
+  it("shows no Salesforce row while its status route does not answer", () => {
+    const out = body(null);
+    expect(out).not.toContain(`data-api-connector="${SALESFORCE_PROVIDER}"`);
+    expect(out).toContain(`data-api-connector="${BOOKS_PROVIDER}"`);
+  });
+
+  it("shows the Salesforce row when the status route answers", () => {
+    const out = body(parseSalesforceStatus({ connected: false }));
+    expect(out).toContain(`data-api-connector="${SALESFORCE_PROVIDER}"`);
+    expect(out).toContain(">Connect<");
+  });
+
+  it("marks a connected Salesforce row", () => {
+    const out = body(parseSalesforceStatus({ connected: true, status: "connected" }));
+    expect(out).toContain("Reconnect");
+  });
+
+  const form = (over: Partial<Parameters<typeof SalesforceConnectForm>[0]> = {}) =>
+    html(
+      createElement(SalesforceConnectForm, {
+        form: EMPTY_SALESFORCE_FORM,
+        busy: false,
+        fieldError: null,
+        error: null,
+        onChange: noop,
+        onBack: noop,
+        onSubmit: noop,
+        ...over,
+      }),
+    );
+
+  it("asks for the My Domain, the key and the secret, with the steps first", () => {
+    const out = form();
+    for (const step of SALESFORCE_STEPS) expect(out).toContain(step.replace(/'/g, "&#x27;"));
+    expect(out).toContain("My Domain");
+    expect(out).toContain("Consumer key");
+    expect(out).toContain("Consumer secret");
+    expect(out).toMatch(/type="password"/);
+    expect(out).toContain("Connect Salesforce");
+  });
+
+  it("puts a field error under its field and marks the field", () => {
+    const out = form({ fieldError: { field: "domain", text: "Type your My Domain." } });
+    expect(out).toContain("Type your My Domain.");
+    expect(out).toContain('aria-invalid="true"');
+  });
+
+  it("shows the refusal under the form, and waits while it connects", () => {
+    expect(form({ error: "Salesforce refused the key." })).toContain("Salesforce refused the key.");
+    const busy = form({ busy: true });
+    expect(busy).toContain("Connecting…");
+    expect(busy).toContain("disabled");
+  });
+});
+
+describe("the intro of Connect an API (API-11 review)", () => {
+  const intro = (salesforce: ReturnType<typeof parseSalesforceStatus> | null) =>
+    html(
+      createElement(ConnectApiBody, {
+        apis: [books, connector(SALESFORCE_PROVIDER)!],
+        status: null,
+        salesforce,
+        busyId: null,
+        error: null,
+        onConnect: noop,
+        onCustom: noop,
+      }),
+    );
+
+  it("says that Zoho Books signs in as the admin, and names Salesforce only when it is listed", () => {
+    const without = intro(null);
+    expect(without).toContain("Zoho Books:");
+    expect(without).not.toContain("Run As user");
+    const withSf = intro(parseSalesforceStatus({}));
+    expect(withSf).toContain("Zoho Books:");
+    expect(withSf).toContain("Salesforce:");
+    expect(withSf).toContain("Run As user");
+    expect(withSf).not.toMatch(/signs in to Zoho as you\. The connection reads what your Zoho account can read\. When/);
   });
 });

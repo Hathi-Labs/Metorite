@@ -4,7 +4,7 @@
 
 **Status:** the dev box `aroh-dev-1` runs, and its setup is finished
 (2026-11-22, task 3899). `project-docs/HANDOFF.md` entries H-445 (step 4
-only) to H-449 hold the open work. The Cloud SQL test instance (§4b, task
+only) to H-448 hold the open work. The Cloud SQL test instance (§4b, task
 4238) has a script, and the instance does not exist yet (2026-11-28).
 **Verified:** 2026-11-22, by `gcloud` reads and checks on the box from the Mac of Ishaan Pilar (task 3899).
 **Decisions:** D229 (the aroh name) and D230 (the dev box), in
@@ -77,7 +77,7 @@ workload identity federation. The policy allows a public IP on a VM.
 | Cloud Router `aroh-router` | `asia-south1`, on `aroh-vpc`. It carries the NAT below (task 3912, 2026-11-25) |
 | Cloud NAT `aroh-nat` | On `aroh-router`. Subnet list: `aroh-sandbox` only. Automatic external IPs. Logs: errors only. Outbound only, so it opens no inbound path (task 3912, Vijay's answer `e87c3a0c`) |
 | Firewall `aroh-vpc-allow-tailscale-udp` | UDP 41641 from anywhere to the tag `dev`, so Tailscale links direct and not through a relay (task 3899) |
-| Subnet `aroh-prod` | `asia-south1`, `10.40.16.0/20`, Private Google Access on. Production only (AROH-7, task 4257, 2026-11-29). Until task 4239 merges, `deploy/gcp/gcp.conf` on `main` still names this subnet for the test VM. Do not run `infra.sh vm` from `main` before then |
+| Subnet `aroh-prod` | **The OLD production subnet** in this project: `asia-south1`, `10.40.16.0/20`. Production moved to the project `aroh-prod` on 2026-11-30 (§4c). This subnet, the old stopped `aroh-prod-1` and the three `aroh-vpc-*-prod` rules stay only until the new box works, then each is described and deleted (task 4257) |
 | Firewall `aroh-vpc-allow-iap-ssh-prod` | TCP 22 from `35.235.240.0/20` (Google IAP) to the tag `prod` only (task 4257) |
 | Firewall `aroh-vpc-allow-web-prod` | TCP 80 and 443 from anywhere to the tag `prod` only (task 4257) |
 | Firewall `aroh-vpc-deny-internal-to-prod` | DENY of all traffic, priority 900, to the tag `prod`, from `10.40.0.0/13` without `aroh-prod` itself. So `aroh-dev`, `aroh-sandbox`, `aroh-test` and `aroh-sql` cannot reach the prod box (task 4257) |
@@ -93,7 +93,8 @@ another, now or after a VPN joins a local network.
 | Range | Use |
 |---|---|
 | `10.40.0.0/20` | `aroh-dev`, built |
-| `10.40.16.0/20` | `aroh-prod`, the production box `aroh-prod-1`, built (AROH-7, task 4257) |
+| `10.40.16.0/20` | The old `aroh-prod` subnet in this project. It goes away when the new production box works (task 4257) |
+| `10.44.0.0/20` | `aroh-prod` in the PROJECT `aroh-prod`, VPC `aroh-prod-vpc`: the production box `aroh-prod-1` (`10.44.0.2`) and the PSC endpoint of `aroh-sql-prod` (`10.44.0.10`). AROH-7, task 4257 |
 | `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
 | `10.40.48.0/20` | `aroh-test`, the test box `aroh-app-test`. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
 | `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
@@ -318,6 +319,14 @@ failure and its cause.
 
 ## 4c. The production box `aroh-prod-1` (task 4257)
 
+> **Moved, 2026-11-30.** Production now lives in its own project, `aroh-prod`.
+> The box `aroh-prod-1`, the VPC `aroh-prod-vpc`, Cloud NAT, `aroh-sql-prod`
+> (PSC endpoint `10.44.0.10`), the secrets `aroh-prod-*` and the static IP
+> `aroh-prod-ip` (`app.`, `api.` and `operator.aroh.si`) are there.
+> `deploy/gcp/gcp.prod.conf` holds the names, and `deploy/gcp/README.md` §12 is
+> the runbook. The rest of this section describes the OLD box in
+> `metorite-513907`, which stays stopped until the new box works.
+
 **Why it is here.** Ishaan decided on 2026-11-28 that `aroh-dev-1` is for
 development only. Aroh production runs on its own VM, in its own subnet. Nobody
 develops on this box. A script on the dev box deploys to it. The dev box holds
@@ -487,7 +496,9 @@ a Google identity (§7a).
 
 The AI Router can call Gemini on Vertex with the identity of the machine. The
 code is `customer_console/vertex_identity.py`. The fence is
-`tests/unit/test_router_vertex_identity.py`. No live call ran yet.
+`tests/unit/test_router_vertex_identity.py`. One live call ran on 2026-11-29
+from `aroh-dev-1`, through the Router seam (task 4241). It did not use the
+HTTP door `/v1`, a tier or billing.
 
 **The setting.** Set it in the environment of the Console unit, then restart
 the unit. Metorite sets neither line, so Metorite does not change.
@@ -513,6 +524,11 @@ now gets the token on a thread before each Vertex call, with a thread lock.
 Then litellm finds a fresh token and takes no lock. If no token comes, the
 Router skips the step, and the chain tries the next one.
 
+**The token step has a deadline of 10 seconds** (task 4376). One thread at a
+time refreshes the token. A call that waits longer than the deadline skips
+the step. The token step uses a pool of 4 threads. So a token source that
+hangs holds 4 threads at most, not one thread for each call.
+
 **Settings that stop Vertex.** Set none of these in the Console unit. Each one
 names a key file or sends the token to another host. While one is set, the
 Router skips each Vertex step.
@@ -534,10 +550,33 @@ tries the next one.
 - The Router needs no stored key for `vertex_ai`. It ignores a platform row.
 - An organization with a live `vertex_ai` row of its own chose to pay Google
   itself. The Router skips the Vertex steps for it, so its calls never bill
-  our project. One warning names the vendor and the organization id.
+  our project. One warning names the vendor and the organization id. When no
+  other step is left, the 503 says that the organization's own key causes
+  the skip (task 4376).
 - The Router drops `api_key` and `api_base`, so the token goes to Google only.
 - The catalog health view counts `vertex_ai` as a vendor that can serve.
 - The usage of a Vertex call bills as a platform key does.
+
+**What the operator console shows** (AROH-4c, task 4812, built). While the
+setting is off, the console and the Console API send the same bytes as before.
+
+- `GET /catalog/models` and `GET /providers/credentials` add
+  `machine_identity_vendors`. The console counts each vendor in it as armed.
+  So a Vertex step on `/tiers` and on the Home rail is not "no key
+  installed". The declare form does not warn, and Providers names the
+  identity.
+- The offer list on `/models` adds the Vertex feed rows that
+  `vertex_identity.serves` passes. That is chat on `vertex_ai/gemini-*` only.
+  litellm files most GA models under `vertex_ai-language-models`, so the
+  read maps each such row to its `vertex_ai/` id.
+- `GET /providers/health` adds a `vertex_ai` row. When Google refuses the
+  identity, the token step counts as a 401 refusal. The row then reads
+  `refusing`, and the banner names the identity and the service account. Any
+  other token fault, for example a deadline, counts as a 503.
+- After a failed token step, the walk skips the other Vertex steps.
+- Fences: `test_customer_console_vendor_feed.py`,
+  `test_customer_console_provider_health.py`, `test_provider_balance.py`,
+  `test_router_vertex_identity.py` and `src/lib/machineIdentity.test.ts`.
 
 **What a Vertex request holds.** All tenants share one machine identity. So
 the Router builds each request again from a short list of fields. It drops
@@ -553,8 +592,11 @@ request that breaks a rule below is refused.
   schema, a map of names to schemas, a scalar or a list of scalars.
   The Router drops every other keyword, for example `default`, `examples`,
   `discriminator` and `dependencies`. It also drops a value of the wrong
-  shape. A `$ref` must start with `#`, so it points inside the schema.
+  shape. A `$ref` is `#`, a plain anchor such as `#Item`, or a JSON pointer
+  of plain segments such as `#/$defs/Item`. So it points inside the schema.
   The Router refuses any other `$ref`, and a schema deeper than 64 levels.
+- `stop` is text or a list of text. `tool_choice` is `auto`, `none`,
+  `required` or one function by name. The Router refuses another value.
 - `response_format` keeps `type`, `response_schema` and `json_schema.schema`
   only. These are the keys that litellm reads for Vertex.
 - Plain text that mentions a link passes.
@@ -562,7 +604,10 @@ request that breaks a rule below is refused.
   Vertex.
 
 **A refusal skips the Vertex steps only.** The chain tries the next step of
-another vendor. When no such step is left, the caller gets HTTP 400.
+another vendor. When no such step is left, the caller gets HTTP 400. The
+answer names the rule, for example "Vertex does not take this request: only
+function tools are allowed". The rule is our text and quotes nothing from the
+request. Every other 400 still says "upstream provider error".
 
 To add a field or a model family, an engineer must change the list and its
 test. Treat that change as HIGH.
@@ -616,4 +661,5 @@ IAM blockers and the region.
   on 2026-11-23, and that approval replaces "only when production moves here".
   The patch route is Cloud NAT `aroh-nat` on `aroh-sandbox` only, chosen on
   2026-11-25 (§4a).
-- **The first live Vertex call** (H-449). The code is in place (§7a).
+- **The first live Vertex call.** It ran on 2026-11-29 (§7a, task 4241).
+  A check through the HTTP door `/v1` on the Aroh stack is task 4376.

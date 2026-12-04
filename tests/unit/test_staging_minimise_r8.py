@@ -164,7 +164,8 @@ def test_the_named_credentials_are_blanked(clone) -> None:
     with clone.connect() as c:
         for table in ("agent_token", "provider_keys", "agent_client", "auth_email_otp_token",
                       "email_detached_purges", "failure_fingerprints", "failure_daily",
-                      "failure_config"):
+                      "failure_config", "sandbox_capabilities", "connector_pairing",
+                      "connector_link_credential"):
             assert c.execute(text(f"SELECT count(*) FROM public.{table}")).scalar_one() == 0, table
 
 

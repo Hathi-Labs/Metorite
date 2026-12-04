@@ -116,6 +116,30 @@ PACK_DELEGATION_BULLETS: dict[str, str] = {
     "projects-assistant": PROJECTS_DELEGATION_BULLETS,
 }
 
+# RSA-2 (one_assistant_context.md §10.7). The text outside the delegation
+# bullets that names a retired owner (``tool_packs.RETIRED_OWNERS``), as
+# ``(old, new)`` pairs for each owner. ``_tool_injection._apply_tool_packs``
+# swaps it in a run that retires the owner, on the persona and on the run's
+# copy of the ``delegate_to_agent`` tool. Each old text must stand exactly
+# once, or the swap fails and the run keeps the shape of main. With the flag
+# off nothing swaps, so these lines stay where they always stood.
+# Fence: tests/unit/test_specialists_retired.py.
+RETIRED_PERSONA_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
+    "email-assistant": (),
+    "projects-assistant": (
+        ("(e.g. crm_assistant, projects_assistant).", "(e.g. crm_assistant)."),
+    ),
+}
+RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
+    "email-assistant": (),
+    "projects-assistant": (
+        ("    - Tasks, projects, the member's own task inbox and its triage, workload,\n"
+         "      status and calendar blocks → \"projects-assistant\". Projects, My Tasks\n"
+         "      and Calendar are one task store (D52, D53, D54).\n", ""),
+        ('e.g. "crm-assistant", "projects-assistant".', 'e.g. "crm-assistant".'),
+    ),
+}
+
 _PULL_INSTRUCTIONS = """\
 You are the AI Company Brain orchestrator for the member's own organization.
 Never name another organization as theirs. Their organization is the one
@@ -1051,6 +1075,15 @@ async def delegate_to_agent(agent_name: str, message: str) -> str:
             )
         except Exception as exc:  # noqa: BLE001
             return f"Agent {agent_name!r} failed: {exc}"
+
+    # RSA-2 (B2c): the stream seam above asks ``tool_packs.delegation_refusal``.
+    # The batch path asks no pack rule, so it asks the retired owners here. A
+    # run with no record of the packs refuses nothing.
+    from acb_skills.tool_packs import retired_refusal
+
+    refused = retired_refusal(agent_name)
+    if refused:
+        return refused
 
     try:
         from acb_skills.handoff import head_task

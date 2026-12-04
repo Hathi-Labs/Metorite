@@ -22,6 +22,22 @@ number (``whatsapp_channel.flags.bot_phone_number_id``) goes to
 ``whatsapp_channel.inbound`` and never reaches :func:`_ingest_number`. Every
 other group takes the path above, unchanged. The bot's replies go out after
 the 200, as a background task.
+
+WS-WB WB-1a (``whatsapp_bots.md`` §8). After the bind, the route reads
+``owner_kind`` of the account. An org number goes to
+:func:`gateway.routes.whatsapp.org_events.ingest` in the same transaction,
+behind ``WHATSAPP_BOTS_ORGS``, and runs no post-sync hook. A member number
+takes the path above, unchanged.
+
+WS-WB WB-1b (``whatsapp_bots.md`` §9.7). A change of an account field
+(``org_events.ACCOUNT_FIELDS``) names no phone number id. :func:`split_by_account`
+groups it by the account id that it names (``waba_info.waba_id`` of a partner
+event, else ``entry.id``). That id is UNTRUSTED until it matches a verified
+org row. :func:`_resolve_waba` reads only through the SECURITY
+DEFINER ``wa_org_accounts_for_waba_id``, and the route binds the org only
+when the rows name exactly one org. Else it drops the change and logs one
+line. A member row and the bot number never answer, so their account events
+are dropped as before.
 """
 
 from __future__ import annotations
@@ -34,6 +50,7 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from fastapi import Request, Response
 from gateway.db import bind_tenant, release_tenant
+from gateway.routes.whatsapp import org_events
 from gateway.routes.whatsapp.core import (
     _get_db,
     _tenant_session,
@@ -149,6 +166,8 @@ async def receive_webhook(request: Request):
         return Response(status_code=400, content="invalid json")
 
     groups, unrouted = split_by_number(payload)
+    accounts = split_by_account(payload)
+    unrouted -= sum(len(v) for v in accounts.values())
     if unrouted:
         _log.warning("whatsapp.webhook.changes_without_number", changes=unrouted)
     # Every customer WABA subscribes the one Tech Provider app, so one POST
@@ -186,6 +205,29 @@ async def receive_webhook(request: Request):
                 "whatsapp.webhook.number_failed",
                 phone_number_id=phone_number_id, error=str(exc)[:200],
             )
+    # WB-1b: the account events. One account is one unit, as one number is.
+    # They run after every number, so each member and bot message of the
+    # batch has committed before a resolver error can give the 500 (a resend
+    # writes nothing new for them). Dark means dark: with no org on the flag,
+    # an account change is dropped with no database read. A lapse is the one
+    # exception: it still clears the claim, because a dropped lapse is lost
+    # for good and clearing only narrows access (delta review A).
+    if accounts and not org_events.bots_on_for_any_org():
+        kept = {w: [c for c in cs if org_events.is_lapse_change(w, c)]
+                for w, cs in accounts.items()}
+        kept = {w: cs for w, cs in kept.items() if cs}
+        _log.info("whatsapp.webhook.account_dark",
+                  changes=sum(len(v) for v in accounts.values()),
+                  lapses=sum(len(v) for v in kept.values()))
+        accounts = kept
+    for waba_id, changes in accounts.items():
+        try:
+            await _ingest_account(waba_id, changes)
+        except Exception as exc:
+            failed += 1
+            # The class only: a constraint DETAIL can hold a value of the body.
+            _log.warning("whatsapp.webhook.account_failed",
+                         error_type=type(exc).__name__)
     if failed:
         # Meta sends the batch again. The bot's replies come again with it:
         # a redelivered link message gets the success reply again (§5.4).
@@ -275,6 +317,91 @@ def split_by_number(payload: Any) -> tuple[dict[str, dict[str, Any]], int]:
     return groups, unrouted
 
 
+def split_by_account(payload: Any) -> dict[str, list[Any]]:
+    """The changes of an account field, grouped by the account they name (WB-1b).
+
+    A change goes here only when it names no phone number id and its field is
+    one of ``org_events.ACCOUNT_FIELDS``. ``org_events.target_account_id``
+    names the account: ``value.waba_info.waba_id`` when the value holds
+    ``waba_info`` (a partner event, whose ``entry.id`` is the partner's
+    business id), else ``entry.id``. A change that names no account in digits
+    goes to no group. Each change keeps ``entry.time``. Total: a malformed
+    body gives no group and never raises (WB-1b F3). Pure.
+    """
+    out: dict[str, list[Any]] = {}
+    if not isinstance(payload, dict) or not isinstance(payload.get("entry"), list):
+        return out
+    for entry in payload["entry"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("changes"), list):
+            continue
+        for change in entry["changes"]:
+            if not isinstance(change, dict):
+                continue
+            field = change.get("field")
+            value = change.get("value")
+            meta = value.get("metadata") if isinstance(value, dict) else None
+            pnid = meta.get("phone_number_id") if isinstance(meta, dict) else None
+            if isinstance(pnid, str) and pnid:
+                continue
+            # A list or an object is not hashable, so test the type first.
+            if not isinstance(field, str) or field not in org_events.ACCOUNT_FIELDS:
+                continue
+            waba_id = org_events.target_account_id(entry.get("id"), value)
+            if waba_id is None:
+                continue
+            out.setdefault(waba_id, []).append(org_events.AccountChange(
+                field=field, value=value, time=entry.get("time")))
+    return out
+
+
+async def _resolve_waba(waba_id: str) -> tuple[str, list[str]] | None:
+    """The one org and its verified org numbers of a WhatsApp Business Account.
+
+    Tenant DISCOVERY, as :func:`_resolve_account`: the org is the answer, so
+    the read runs unbound and only through the SECURITY DEFINER function
+    ``wa_org_accounts_for_waba_id``. It returns rows only for org numbers
+    whose account id Meta confirmed at the org connect. None when no row
+    comes back, or when the rows name more than one org.
+    """
+    db = await _get_db()
+    try:
+        rows = (await db.execute(
+            text("""SELECT account_id, organization_id
+                    FROM public.wa_org_accounts_for_waba_id(:waba)"""),
+            {"waba": waba_id},
+        )).fetchall()
+    finally:
+        await db.close()
+    orgs = {str(r.organization_id) for r in rows if r.organization_id is not None}
+    if len(orgs) != 1:
+        if rows:
+            _log.warning("whatsapp.webhook.account_ambiguous", orgs=len(orgs))
+        return None
+    return orgs.pop(), [str(r.account_id) for r in rows]
+
+
+async def _ingest_account(waba_id: str, changes: list[Any]) -> None:
+    """Apply one account's changes under the one org that owns it (WB-1b).
+
+    An account with no verified org row writes nothing and is not an error.
+    """
+    owner = await _resolve_waba(waba_id)
+    if owner is None:
+        _log.info("whatsapp.webhook.account_dropped", changes=len(changes))
+        return
+    organization_id, account_ids = owner
+    token = bind_tenant(organization_id)
+    try:
+        async with _tenant_session() as db:
+            counts = await org_events.apply_account_events(
+                db, organization_id=organization_id, waba_id=waba_id,
+                account_ids=account_ids, changes=changes)
+        if counts is not None:
+            _log.info("whatsapp.webhook.account_events", **counts)
+    finally:
+        release_tenant(token)
+
+
 def defer_chat_sweep(counts: dict[str, int], *, has_progress: bool) -> bool:
     """True when a batch carried history and nothing live, and the import is
     not complete yet. Then the webhook runs no post-sync hook. Pure.
@@ -318,8 +445,25 @@ async def _ingest_number(phone_number_id: str, sub_payload: dict[str, Any]) -> N
     # hooks' own `_tenant_session()` reads this binding.
     token = bind_tenant(organization_id)
     try:
+        # WS-WB WB-1a: the owner of the number comes from the bound row,
+        # never from the body. An org number writes its ledger rows and its
+        # messages in this ONE transaction, so a failed write loses neither.
+        org_counts: dict[str, int] | None = None
         async with _tenant_session() as db:
-            counts = await persist_sync_result(db, account_id, result)
+            org_number = await org_events.is_org_account(db, account_id)
+            if org_number:
+                org_counts = await org_events.ingest(
+                    db, account_id=account_id, organization_id=organization_id,
+                    phone_number_id=phone_number_id, result=result)
+            else:
+                counts = await persist_sync_result(db, account_id, result)
+        if org_number:
+            # An org number runs no post-sync hook: no reply state, intent or
+            # digest job of the member inbox (whatsapp_bots.md §6.3).
+            if org_counts is not None:
+                _log.info("whatsapp.webhook.org_number_ingested",
+                          account_id=account_id, **org_counts)
+            return
 
         # Fire the shared post-sync pipeline (same brain the whatsmeow bridge uses).
         # A batch of history alone counts no `messages`, so it does not fire

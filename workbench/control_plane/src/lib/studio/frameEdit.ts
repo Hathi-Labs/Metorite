@@ -134,11 +134,13 @@ export function colsFloor(page: unknown): number {
   return cells.reduce((w, c) => (typeof c.span === "number" && Number.isInteger(c.span) && c.span > w ? c.span : w), 1);
 }
 
-/** Set the columns of a page, 1 to the cap. A value under the widest span is refused, and no span is cut. */
+/** Set the columns of a page, 1 to the cap. A value under the widest span, or a page of sections, is refused. */
 export function setPageCols(m: unknown, id: string, cols: number): unknown {
   const at = pageAt(m, id);
   if (!at || typeof cols !== "number" || !Number.isInteger(cols)) return m;
   if (cols < 1 || cols > PAGE_CAPS.maxCols || cols < colsFloor(at.page)) return m;
+  // STU-AF7e: the floor reads no section, so a page of sections keeps its columns (`sectionsPageWhy`).
+  if (Array.isArray(at.page.sections) && at.page.sections.length > 0) return m;
   if (cols === at.page.cols) return m;
   return { ...at.m, pages: put(at.m.pages as unknown[], at.i, { ...at.page, cols }) };
 }

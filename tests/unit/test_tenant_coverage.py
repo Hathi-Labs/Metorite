@@ -90,9 +90,17 @@ def test_exemptions_are_deliberate_and_few() -> None:
     migration 503). The sandbox door looks a capability up by its token hash
     before it knows the tenant, as the edge does for ``agent_token``.
     ``test_the_sandbox_capability_table_is_exempt_with_its_reason`` pins the
-    entry and its reason."""
+    entry and its reason.
+
+    Raised 20 → 22 by WS-LNK LNK-2 (``integrations_console.md`` §3.8.4,
+    migration 582). A program on a customer's machine starts and polls a
+    pairing before any tenant exists for it (``connector_pairing``), and the
+    door finds a link credential by its hash before it knows the tenant
+    (``connector_link_credential``), as for ``agent_token``.
+    ``test_the_connector_pairing_tables_are_exempt_with_their_reasons`` pins
+    both entries and their reasons."""
     gen = _generator()
-    assert len(gen.EXEMPT) <= 20, (
+    assert len(gen.EXEMPT) <= 22, (
         f"{len(gen.EXEMPT)} exempt tables. Each one is a table with no tenant "
         "isolation. Justify the growth explicitly."
     )
@@ -136,6 +144,63 @@ def test_the_sandbox_capability_table_is_exempt_with_its_reason() -> None:
     assert "ARRAY['anon', 'authenticated', 'service_role']" in body
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE sandbox_capabilities TO acb_app;" \
         in body
+
+
+def test_the_connector_pairing_tables_are_exempt_with_their_reasons() -> None:
+    """WS-LNK LNK-2 (``integrations_console.md`` §3.8.4, rule h). The start
+    and the poll of a pairing come before any tenant, and the door reads a
+    link credential before it knows the tenant. Each row keeps
+    ``organization_id`` with a foreign key, and a connection id only in the
+    composite key of its own org. No column holds a code or a credential.
+    The migration revokes PUBLIC and the Supabase roles, because a table
+    with no policy is open to any role with a grant."""
+    gen = _generator()
+    tables = gen.discover_tables()
+    assert gen.EXEMPT.get("connector_pairing") == (
+        "a pairing is started and polled before any tenant exists; it holds "
+        "hashes and display fields until an admin's session adds the org"
+    )
+    assert gen.EXEMPT.get("connector_link_credential") == (
+        "looked up by credential hash before the tenant is known; returns "
+        "organization_id so the door can bind it"
+    )
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    for table in ("connector_pairing", "connector_link_credential"):
+        assert table in tables
+        assert table not in gen.HOMONYM_BLOCKED
+        assert table not in policies
+    [migration] = [
+        p for p in (_REPO / "infra" / "postgres").glob("[0-9]*_*.sql")
+        if "CREATE TABLE IF NOT EXISTS connector_pairing" in p.read_text(encoding="utf-8")
+    ]
+    body = migration.read_text(encoding="utf-8")
+    assert "ROW LEVEL SECURITY" not in body
+    pairing = body.split("CREATE TABLE IF NOT EXISTS connector_pairing", 1)[1].split(");", 1)[0]
+    credential = body.split(
+        "CREATE TABLE IF NOT EXISTS connector_link_credential", 1)[1].split(");", 1)[0]
+    # Rule h: no member, no address and no other tenant text before the approval.
+    for column in ("email", "member", "user_code ", "device_code ", "credential "):
+        assert column not in pairing, column
+    assert "CHECK (kind <> 'pairing' OR ((approved_at IS NULL) = (organization_id IS NULL)))" \
+        in pairing
+    assert "CHECK (expires_at IS NULL OR expires_at <= created_at + interval '10 minutes')" \
+        in pairing
+    assert re.search(r"organization_id\s+UUID\s+NOT NULL REFERENCES organization \(id\) "
+                     r"ON DELETE CASCADE", credential)
+    assert "CHECK (credential_hash ~ '^[0-9a-f]{64}$')" in credential
+    assert not re.search(r"\bcredential\s+TEXT", credential), "the table never holds the credential"
+    for block in (pairing, credential):
+        assert ("FOREIGN KEY (connection_id, organization_id)\n"
+                "        REFERENCES integration_connections (id, organization_id) "
+                "ON DELETE CASCADE") in block
+    assert ("CREATE UNIQUE INDEX IF NOT EXISTS integration_connections_id_org_key\n"
+            "    ON integration_connections (id, organization_id);") in body
+    for table in ("connector_pairing", "connector_link_credential"):
+        assert f"REVOKE ALL ON TABLE {table} FROM PUBLIC;" in body
+        assert f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table} TO acb_app;" in body
+    assert "ARRAY['anon', 'authenticated', 'service_role']" in body
 
 
 def test_the_detached_purge_table_is_exempt_with_its_reason() -> None:
@@ -433,6 +498,68 @@ def test_the_github_writeback_ledger_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_github_writeback FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_dispatch_record_is_tenant_scoped() -> None:
+    """WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10, migration 559).
+    ``pm_agent_dispatches`` holds the tasks that the orchestrators of one
+    organization gave out. It must never be exempt, and the committed policy
+    phase must carry it (R5)."""
+    gen = _generator()
+    assert "pm_agent_dispatches" in gen.discover_tables()
+    assert "pm_agent_dispatches" not in gen.EXEMPT
+    assert "pm_agent_dispatches" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_agent_dispatches FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
+    """H-444 gap 1 (``project_management_app.md`` §6.4, migration 575).
+    ``pm_agent_dispatch_runs`` holds the agent runs of the members of one
+    organization. It must never be exempt, and the committed policy phase
+    must carry it (R5)."""
+    gen = _generator()
+    assert "pm_agent_dispatch_runs" in gen.discover_tables()
+    assert "pm_agent_dispatch_runs" not in gen.EXEMPT
+    assert "pm_agent_dispatch_runs" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_agent_dispatch_runs FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_public_doors_table_is_tenant_scoped() -> None:
+    """STU-O1 (task 1506, ``crm_conversational.md`` CRM-M10, migration 607).
+    ``public_doors`` holds the public surfaces of one organization. A public
+    request finds its org only through the SECURITY DEFINER lookup, so the
+    table must never be exempt, and the committed policy phase must carry it
+    (R5)."""
+    gen = _generator()
+    assert "public_doors" in gen.discover_tables()
+    assert "public_doors" not in gen.EXEMPT
+    assert "public_doors" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE public_doors FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_api_org_templates_table_is_tenant_scoped() -> None:
+    """API-8a S3b (``api_connections.md`` §2.14, OT1, migration 591).
+    ``api_org_templates`` holds the API templates that one org approved. It
+    must never be exempt, and the committed phases must carry it (R5).
+    Mutation: remove the table from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "api_org_templates" in gen.discover_tables()
+    assert "api_org_templates" not in gen.EXEMPT
+    assert "api_org_templates" not in gen.HOMONYM_BLOCKED
+    generated = _REPO / "infra" / "postgres" / "generated"
+    add = (generated / "01_add_columns.sql").read_text(encoding="utf-8")
+    policies = (generated / "04_policies.sql").read_text(encoding="utf-8")
+    assert "ALTER TABLE api_org_templates\n    ADD COLUMN IF NOT EXISTS" in add
+    assert "ALTER TABLE api_org_templates FORCE  ROW LEVEL SECURITY" in policies
+
+
 @pytest.mark.parametrize("table", ["pm_agent_runs", "pm_agent_run_activities",
                                    "pm_agent_run_strands", "pm_project_sequences",
                                    "pm_sequence_reservations"])
@@ -470,7 +597,13 @@ def test_a_child_run_is_a_row_of_the_tenant_scoped_runs_table() -> None:
         assert word not in body, word
     from gateway.routes.projects import agent_runs
 
-    assert "organization_id" not in agent_runs._INSERT_CHILD_SQL
+    # Task 5005: the live arm of the insert reads the org of the bound
+    # session (``OWN_CONNECTION_LIVE_SQL``). So the fence reads the column
+    # list only, and the insert still never writes the column.
+    columns = agent_runs._INSERT_CHILD_SQL.split(")", 1)[0]
+    assert columns.startswith("INSERT INTO pm_agent_runs (task_id,"), columns
+    assert "organization_id" not in columns
+    assert agent_runs.OWN_CONNECTION_LIVE_SQL in agent_runs._INSERT_CHILD_SQL
     assert "bound_org" in agent_runs._CHILDREN_SQL
 
 

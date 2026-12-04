@@ -276,6 +276,12 @@ jobs:
       - name: worktree-notice stale-rules hook (blocking)
         run: node .claude/hooks/worktree-notice.test.mjs
 
+      # Task 4594 (MCP-HOST): the SessionStart context names the machine from
+      # ~/.config/metorite/machine.env, so each agent run sends its host and
+      # the Agents map names the machine. R7 — the rule names its fence.
+      - name: machine-notice hook (blocking)
+        run: node .claude/hooks/machine-notice.test.mjs
+
       # stop-children.mjs runs at every Stop (CIV-16). It walks up to the
       # claude process and leaves the MCP servers off its list. A wrong root
       # lists nothing, or tells the agent to kill its own MCP servers. Both
@@ -564,7 +570,7 @@ jobs:
           FILES: ${{ needs.changes.outputs.files }}
           CHANGES: ${{ needs.changes.result }}
         run: |
-          python3 scripts/ci_unit_guard.py select --full "$FULL" --files "$FILES"             --changes-result "$CHANGES" \
+          python3 scripts/ci_unit_guard.py select --full "$FULL" --files "$FILES"             --changes-result "$CHANGES" --group "${{ matrix.shard }}" \
             "--ignored=$(python3 scripts/fences.py pytest-ignore)" | tee -a "$GITHUB_OUTPUT"
 
       # An `empty` selection skips this step, because pytest with no paths
@@ -581,14 +587,25 @@ jobs:
           SHARD_TARGETS: ${{ steps.pick.outputs.paths }}
         run: |
           set -f
-          [ "$SHARD_MODE" = "selection" ] || SHARD_TARGETS="tests/unit/"
+          SPLIT="--splits ${{ steps.pick.outputs.splits }} --group ${{ matrix.shard }} --splitting-algorithm duration_based_chunks"
+          # CIV-4e-4 (task 4500). The pick step gives a FULL run this shard's own
+          # files, cut by measured time. The shard collects only those (0.5 min, not
+          # 3.3), and pytest-split stays out. Empty paths keep the old split of the
+          # whole tree: the pick step gives every shard a list, or none of them.
+          PRESPLIT=false
+          if [ "$SHARD_MODE" = "full" ] && [ -n "$SHARD_TARGETS" ]; then
+            PRESPLIT=true
+          elif [ "$SHARD_MODE" != "selection" ]; then
+            SHARD_TARGETS="tests/unit/"
+          fi
           rc=0
           # CIV-33a (task 3071). pytest 9.1 lists tests/unit again for EACH file path,
           # so 341 paths cost 272 s of 310 s. A selection of tests/unit files passes
           # tests/unit ONCE, and scripts/pytest_only_selected.py drops the others.
-          # A full run, and a selection with a path outside tests/unit, are unchanged.
+          # A full run with no file split, and a selection with a path outside
+          # tests/unit, are unchanged.
           PLUGIN=""
-          if [ "$SHARD_MODE" = "selection" ] && ! echo $SHARD_TARGETS | tr ' ' '\012' | grep -qv '^tests/unit/'; then
+          if $PRESPLIT || { [ "$SHARD_MODE" = "selection" ] && ! echo $SHARD_TARGETS | tr ' ' '\012' | grep -qv '^tests/unit/'; }; then
             SELECTED="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/selected.txt"
             echo $SHARD_TARGETS > "$SELECTED"
             export SHARD_SELECTED_FILES="$SELECTED"
@@ -596,18 +613,47 @@ jobs:
             PLUGIN="-p pytest_only_selected"
             SHARD_TARGETS="tests/unit/"
           fi
+          $PRESPLIT && SPLIT=""
           # CIV-8k (task 2191). Shard 1 hung for 25 to 39 minutes in 6 red runs, always
           # right after tests/unit/test_adaptive_tier.py::test_a_long_thread_drafts_on_powerful
           # [...-False-tier-fast], and the log shows no cause. `faulthandler_timeout`
           # prints the stack of every thread when one test runs over 900 s. It kills
           # nothing, and no test takes more than 260 s.
-          uv run python -m pytest $SHARD_TARGETS $PLUGIN -v -rs --reruns 1 \
+          # CIV-4e-2 (task 4499). `-n 4 --dist loadfile`: the runner has 4 vCPU, so
+          # 4 pytest-xdist workers run the shard's group, one FILE at a time each.
+          # A selection, or a FULL run with no file split, lets pytest-split pick the group
+          # in each worker, and the result is the same. A FULL run with a file split
+          # (CIV-4e-4) gives each shard its own files, and no worker splits.
+          # tests/conftest.py gives each worker its own R8 databases on the two
+          # services (`acb_tenant_gw0`, `cc_platform_gw0`, ...). No `-x`, as above.
+          # scripts/ci_pc/run_suite.sh swaps this literal for `-n 0` on the PC.
+          # Fences: test_xdist_worker_databases.py, test_ci_unit_guard.py, test_ci_pc.py.
+          # A memory and load line each 30 s. Shard 2 of run 46475024647 stopped all
+          # four workers within 10 s, and wrote no stack dump in 50 min. Run
+          # 46505998117 showed why: shard 2 ran out of memory. `shmem` is the tmpfs
+          # of the two Postgres services. `top` is the RSS of the 4 largest processes.
+          # It changes no test.
+          ( while sleep 30; do
+              echo "SHARD-MONITOR $(date -u +%H:%M:%S) load=$(cut -d' ' -f1 /proc/loadavg)" \
+                "$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^SwapTotal/{st=$2} /^SwapFree/{sf=$2} /^Shmem:/{sh=$2}
+                  END{printf "mem_avail=%dMB/%dMB swap_used=%dMB shmem=%dMB", a/1024, t/1024, (st-sf)/1024, sh/1024}' /proc/meminfo)" \
+                "top=$(ps -eo rss,comm --sort=-rss | awk 'NR>1 && NR<6 {printf "%s:%dMB,", $2, $1/1024}')"
+            done ) &
+          MONITOR=$!
+          # CIV-4e-2. PYTHONHASHSEED=0: each xdist worker must collect the same test
+          # ids, so a set or dict of strings must have one order in each worker. It
+          # sits on the command, not in `env:`, which holds SHARD_ names only. The PC
+          # lane renders this line too. Fence: test_collection_ids_are_stable.py.
+          PYTHONHASHSEED=0 uv run python -m pytest $SHARD_TARGETS $PLUGIN -v -rs --reruns 1 \
+            -n 4 --dist loadfile \
             $(python3 scripts/fences.py pytest-ignore) \
-            --splits ${{ steps.pick.outputs.splits }} --group ${{ matrix.shard }} \
-            --splitting-algorithm duration_based_chunks \
+            $SPLIT \
             -o faulthandler_timeout=900 \
             --basetemp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pytest" \
             -o junit_family=xunit1 --junitxml=junit/shard-${{ matrix.shard }}.xml || rc=$?
+          # The children first, so no `sleep` of the loop is left behind.
+          pkill -P "$MONITOR" 2>/dev/null || true
+          kill "$MONITOR" 2>/dev/null || true
           if [ "$rc" -eq 5 ] && [ "$SHARD_MODE" = "selection" ]; then
             echo "this shard drew no test from the selection"
             rc=0

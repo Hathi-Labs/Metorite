@@ -23,12 +23,14 @@ import GenerativeUINode from "@/components/GenerativeUINode";
 import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
+import InstallConsent from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import StudioCalendar from "@/components/studio/StudioCalendar";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
+import StudioSavedViews, { studioStripKey } from "@/components/studio/StudioSavedViews";
 import StudioNewButton from "@/components/studio/StudioNewButton";
 import StudioForm from "@/components/studio/StudioForm";
 import StudioRecord from "@/components/studio/StudioRecord";
@@ -50,6 +52,7 @@ import {
 } from "@/lib/studio/filterBarModel";
 import { newButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { relationTargets } from "@/lib/studio/relationPick";
 import { buildPage, regionViews, viewObjectName } from "@/lib/studio/pageModel";
 import { pluralOf } from "@/lib/studio/blockState";
 import { hideNode, parseHidden, showAll, toggleHidden } from "@/lib/studio/columnModel";
@@ -97,14 +100,15 @@ function DetailCell({ model, door, selected, onPick }: {
   const rows = useCachedResource<Row[]>(sourceKey(door, model.source), () => door.read(model.source));
   const all = rows.data ?? [];
   const record = all.find((r) => String(r.id) === selected) ?? all[0];
+  const names = rowsMeta(rows.data)?.names;
   return (
     <div className={PANEL}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">Detail</h2>
         <SelectButton label="Record" value={record ? String(record.id) : ""} widthClass="w-48"
-          options={all.map((r) => ({ value: String(r.id), label: recordTitle(model.fields, r) }))} onChange={onPick} />
+          options={all.map((r) => ({ value: String(r.id), label: recordTitle(model.fields, r, names) }))} onChange={onPick} />
       </div>
-      {record ? <StudioDetail fields={model.fields} record={record} />
+      {record ? <StudioDetail fields={model.fields} record={record} names={names} />
         : rows.error && rows.data === undefined
           ? <RecordsStatus loading={false} error={rows.error} onRetry={rows.refresh} />
           : <EmptyState icon="Inbox" message="No record to show yet" />}
@@ -146,6 +150,7 @@ function QueuePane({ fields, source, door, selected, choice, onChoose }: {
   if (pane.kind === "missing") {
     return <div className={PANEL}><EmptyState icon="SearchX" message={NOT_IN_LIST_SENTENCE} hint="Choose an item in the list." /></div>;
   }
+  const names = rowsMeta(rows.data)?.names;
   const back = () => {
     const list = document.querySelector<HTMLElement>('[data-queue-region="list"]');
     if (!list) return;
@@ -163,7 +168,7 @@ function QueuePane({ fields, source, door, selected, choice, onChoose }: {
           of their own under the title, at the right end, and "Back to the list" stays beside the title. */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <h2 ref={heading} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          {recordTitle(fields, pane.row)}
+          {recordTitle(fields, pane.row, names)}
         </h2>
         <span className="shrink-0 @4xl:hidden">
           <Button variant="ghost" size="sm" icon="ArrowUp" onClick={back}>Back to the list</Button>
@@ -179,7 +184,7 @@ function QueuePane({ fields, source, door, selected, choice, onChoose }: {
           </div>
         ) : null}
       </div>
-      <StudioDetail fields={fields} record={pane.row} />
+      <StudioDetail fields={fields} record={pane.row} names={names} />
     </div>
   );
 }
@@ -264,6 +269,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   const manifest = useMemo(() => ({
     views: detail.views, pages: detail.pages, actions: detail.actions, objects: detail.objects,
   }), [detail.views, detail.pages, detail.actions, detail.objects]);
+  // REL-R3. A relation field of a form picks its record from these objects, through the door.
+  const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
   const built = useMemo(() => buildPage(manifest, pageParam), [manifest, pageParam]);
   const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page);
@@ -513,8 +520,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       case "form":
         return (
           <div className={PANEL}>
-            <StudioForm fields={model.fields} door={door} action={model.action} title={model.title}
-              submitLabel="Add record" savedMessage="Record added" />
+            <StudioForm fields={model.fields} door={door} action={model.action} title={model.title} targets={targets}
+              declared={detail.objectNames} submitLabel="Add record" savedMessage="Record added" />
           </div>
         );
       case "tree":
@@ -576,9 +583,11 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         <SelectButton label="Page" value={built.page.id} widthClass="w-48" options={floorPick} onChange={setPage} />
       ) : null}
       {parts.lifetime ? <PackageLifetimeBar pkg={pkg} /> : null}
+      {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
-        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} /> : null;
+        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets}
+          declared={detail.objectNames} /> : null;
       })}
       {isMobile ? ownerBar : null}
     </>
@@ -609,13 +618,20 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           onFull: parts.toPanel ? (full) => go((s) => withFullPage(s, full)) : undefined,
           backLabel: built.page.title || "the page",
           body: (
-            <StudioRecord object={recordObject} objects={detail.objects} recordId={opened.id} door={door}
+            <StudioRecord object={recordObject} objects={detail.objects} declared={detail.objectNames} recordId={opened.id} door={door}
               actions={controls.actions} owner={controls.owner} tab={opened.tab}
               onTab={(t) => go((s) => withRecordTab(s, t))} recordBase={recordBase} onTitle={onTitle}
               onDeleted={() => go(closeRecord)} />
           ),
         } : null}
         filterBar={bar && parts.filterBar ? (
+          <>
+          {/* The saved views of the list's object (STU-AF-10b-2), over the shared ViewChips. */}
+          {target ? (
+            <StudioSavedViews key={studioStripKey(pkg, target.object, built.page.id, state.tab)} pkg={pkg} object={target.object} fields={bar.fields}
+              allLabel={`All ${pluralOf(detail.objects.find((o) => o.name === target.object)?.label || target.object)}`}
+              state={state} owner={controls.owner} update={update} />
+          ) : null}
           <StudioFilterBar fields={bar.fields} chips={chipsOf(bar.fields)} searchKey={searchKeyOf(bar.fields)}
             bar={bar.value} layouts={bar.layouts} layout={bar.layout} lanes={bar.lanes}
             group={state.group ?? null} active={activeCount(bar.fields, bar.value)}
@@ -625,6 +641,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
             onLayout={(l) => update((s) => withLayout(s, l))}
             onGroup={(g) => update((s) => withGroup(s, g))}
             onClear={() => update(clearedBar)} />
+          </>
         ) : undefined} />
       </div>
       </div>

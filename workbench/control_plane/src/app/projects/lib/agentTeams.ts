@@ -298,15 +298,29 @@ export function teamCountWords(t: Pick<Team, "members" | "reviewers" | "verifier
  * member that needs the viewer gives "1 needs you" after the chip, as each
  * rollup of AMR-7 does, so no cut hides it.
  */
-export function teamRollupParts(t: Pick<Team, "members" | "topology" | "inferred">): string[] {
+export function teamRollupParts(
+  t: Pick<Team, "members" | "topology" | "inferred">,
+  /** AMR-20d: a team across machines says its parts here and elsewhere in place of its agent count. */
+  spread?: readonly string[],
+): string[] {
   const counts = countStates(t.members);
   const urgent = LENS_STATES.find((s) => s !== "you" && counts[s] > 0);
   return [
     topologyChip(t),
     counts.you > 0 ? `${counts.you} ${counts.you === 1 ? "needs" : "need"} you` : "",
-    plural(t.members.length, "agent", "agents"),
+    ...(spread ?? [plural(t.members.length, "agent", "agents")]),
     urgent ? lensWord(urgent).toLowerCase() : "",
   ].filter(Boolean);
+}
+
+/** AMR-20d. "5 elsewhere": the short words of `elsewhereWords` on a head card. Its title holds the whole words. */
+export function elsewhereShort(n: number): string {
+  return `${n} elsewhere`;
+}
+
+/** AMR-20d. "1 on another machine", "5 on other machines": the lanes of a team under other machine nodes. */
+export function elsewhereWords(n: number): string {
+  return n === 1 ? "1 on another machine" : `${n} on other machines`;
 }
 
 /** The tip of a topology count: how many of its teams the map inferred. */

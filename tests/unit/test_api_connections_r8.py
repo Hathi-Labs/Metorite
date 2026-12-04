@@ -37,6 +37,7 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | R8 | ``org_read`` trusts its *org* argument over the session tenant | ``test_org_read_in_org_b_cannot_read_the_connection_of_org_a`` |
 | R9 | ``org_read`` drops the class check | ``test_org_read_cannot_write`` |
 | R10 | ``org_read`` skips its share of the daily budget | ``test_org_read_cannot_spend_past_its_share`` |
+| R11 | ``chat_connections`` or ``_resolve`` reads the row in a session of another org (API-4) | ``test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b`` |
 """
 
 from __future__ import annotations
@@ -429,3 +430,75 @@ async def test_org_read_cannot_spend_past_its_share(ns, org_reads, monkeypatch) 
     # The members keep the rest of the budget.
     r = await _call(ns, f.user(org=ns.org_a), "POST", READ, body=f.read())
     assert r.status_code == 200, r.text
+
+
+# ── API-4: the chat tools of org A never reach org B (acceptance 17) ─────────
+
+
+async def test_a_chat_tool_of_org_a_never_reaches_a_connection_of_org_b(ns, monkeypatch) -> None:
+    """API-4 (``api_connections.md`` §4.2, acceptance 17). The chat tools of a
+    member of org A call the bodies of the routes in process, in the real
+    tenant session, under FORCE RLS. A name that only org B holds gives the
+    one "not found" text, and no request leaves. The attach lists nothing
+    for org A, and the same tools read org B's row for a member of org B."""
+    from types import SimpleNamespace
+
+    from acb_auth import build_access
+    from acb_common import bind_run_context, clear_run_context, get_settings
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills import server_brief
+    from orchestrator import _maf_mcp, api_tools
+    from orchestrator._tool_injection import _inject_api_connections
+
+    from tests.unit._maf_mcp_fakes import native_agent
+
+    monkeypatch.setattr(get_settings(), "api_chat_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "connected_systems_orgs", "*", raising=False)
+    await _seed(ns, ns.org_b, f.credential(f.S_ACCESS_B, f.S_REFRESH_B, books_org=f.BOOKS_ORG_B))
+    has = build_access(f.ADMIN_PERMS).has
+
+    def _authz(service: str) -> bool:
+        return has(f"integrations:use:{service}")
+
+    _authz.has_permission = has  # type: ignore[attr-defined]
+
+    async def _as(org: str, member: str) -> tuple[list[str], list[Any], str]:
+        token = bind_tenant(org)
+        bind_run_context(user=member, member_verified=True)
+        try:
+            async with tenant_engine_scope(_app_dsn(ns)):
+                agent = native_agent()
+                await _inject_api_connections(agent, "orchestrator", organization_id=org,
+                                              is_authorized=_authz)
+                find, describe, read = api_tools.build_tools(
+                    api_tools.Binding(org=org, member=member, has=has))
+                answers = [await find.func(connection="zoho_books"),
+                           await describe.func(connection="zoho_books", op="list_invoices")]
+                gate = _maf_mcp.McpPermissionGate(tools=[], member_present=True, api_tools=[
+                    _maf_mcp.ApiTool(function=read, hints=dict(api_tools.READ_HINTS),
+                                     ops={"zoho_books": frozenset({"list_invoices"})})])
+                ctx = SimpleNamespace(function=read, result=None, arguments={
+                    "connection": "zoho_books", "op": "list_invoices", "args": {}})
+
+                async def _run() -> None:
+                    ctx.result = await read.func(**ctx.arguments)
+
+                await gate.process(ctx, _run)
+                answers.append(str(ctx.result))
+                names = [getattr(t, "name", "") for t in agent.default_options.get("tools") or []]
+                return names, answers, server_brief.attached_block()
+        finally:
+            clear_run_context()
+            release_tenant(token)
+
+    names, answers, brief = await _as(ns.org_a, f.ADMIN)
+    assert answers == [api_tools.NOT_FOUND_TEXT] * 3, answers
+    assert not set(api_tools.TOOL_NAMES) & set(names) and "zoho_books" not in brief
+    assert ns.wire.sent == []
+    # The control: a member of org B reads org B's row with org B's token.
+    names, answers, brief = await _as(ns.org_b, "admin-b@api3.test")
+    assert set(api_tools.TOOL_NAMES) <= set(names) and "zoho_books" in brief
+    assert "invoice_id" in answers[2] and api_tools.NOT_FOUND_TEXT not in answers
+    (sent,) = ns.wire.sent
+    assert sent.headers["Authorization"].endswith(f.S_ACCESS_B)
+    assert _sent_org(sent) == [f.BOOKS_ORG_B]

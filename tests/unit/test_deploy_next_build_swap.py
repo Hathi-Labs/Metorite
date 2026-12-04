@@ -517,7 +517,7 @@ class TestTheBuildHeapCap:
         m = re.search(r'NEXT_BUILD_HEAP_MB="\$\{NEXT_BUILD_HEAP_MB:-(\d+)\}"', body)
         assert m, "the heap cap default is gone from vps_apply.sh"
         cap = int(m.group(1))
-        assert cap >= 3072, f"a {cap} MB build heap failed the #493 deploy; keep it at 3072 or more"
+        assert cap >= 4096, f"a {cap} MB build heap failed the 2026-12-02 deploy (task 4951); keep it at 4096 or more"
         # The box has 8 GB and no swap, and the servers keep running beside
         # the build. Leave them room.
         assert cap <= 5120, f"a {cap} MB build heap leaves the running servers too little memory"

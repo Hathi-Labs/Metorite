@@ -36,6 +36,30 @@ export function Square({ state }: { state: LensSession["state"] }) {
 }
 
 /**
+ * AMR-22. The sizes of one row of squares on a card, in px. `side`, `gap` and
+ * `inset` (the padding of the card, both sides) scale with the density, as
+ * `size-2.5`, `gap-0.5` and `px-2.5` are rem. `border`, `plus` and `digit` (the
+ * 11px text "+N") do not scale. `plus` and `digit` are a little wide on
+ * purpose, so a wider font never cuts the "+N".
+ */
+export const ROW_FIT = { side: 10, gap: 2, inset: 20, border: 2, plus: 8, digit: 7 } as const;
+
+/**
+ * AMR-22. How many squares one row of a card holds, for `total` sessions on a
+ * card `width` px wide at density `unit`. When not all fit, the row keeps room
+ * for the "+N" of the rest.
+ */
+export function rowSquares(total: number, width: number, unit: number): number {
+  const inner = width - ROW_FIT.border - ROW_FIT.inset * unit;
+  const gap = ROW_FIT.gap * unit;
+  const step = ROW_FIT.side * unit + gap;
+  if (total * step - gap <= inner) return total;
+  // At most `total` stand in the "+N", so its width takes the digits of `total`.
+  const rest = ROW_FIT.plus + ROW_FIT.digit * String(total).length;
+  return Math.max(0, Math.floor((inner - rest) / step));
+}
+
+/**
  * The squares of a group. With `onPick` a square opens its session. The
  * squares take no tab stop: the group that holds them is the keyboard way in,
  * and the find box reaches each session.
@@ -46,6 +70,7 @@ export function Squares({
   onPick,
   max = SQUARES_MAX,
   more = true,
+  row = false,
 }: {
   sessions: readonly LensSession[];
   nowMs: number;
@@ -53,10 +78,12 @@ export function Squares({
   max?: number;
   /** False where the words beside the squares already say the count. */
   more?: boolean;
+  /** AMR-22: one row that never wraps, on a card of a fixed height. `max` comes from `rowSquares`. */
+  row?: boolean;
 }) {
   const rest = sessions.length - Math.min(sessions.length, max);
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-0.5" data-agent-squares="">
+    <span className={`flex min-w-0 ${row ? "flex-nowrap" : "flex-wrap"} items-center gap-0.5`} data-agent-squares="">
       {sessions.slice(0, max).map((s) => (
         <span
           key={s.id}
@@ -78,7 +105,11 @@ export function Squares({
           <Square state={s.state} />
         </span>
       ))}
-      {more && rest > 0 ? <span className="text-[11px] text-muted-foreground">+{rest}</span> : null}
+      {more && rest > 0 ? (
+        <span className={`text-[11px] text-muted-foreground ${row ? "shrink-0 whitespace-nowrap leading-none" : ""}`} data-agent-squares-more="">
+          +{rest}
+        </span>
+      ) : null}
     </span>
   );
 }

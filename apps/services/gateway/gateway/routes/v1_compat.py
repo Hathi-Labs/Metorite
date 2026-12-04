@@ -647,6 +647,22 @@ def _run_ceiling(request: Request) -> str | None:
     return request.headers.get("x-cc-run-ceiling")
 
 
+def _build_id(request: Request) -> str | None:
+    """``X-CC-Build`` EXACTLY as the caller sent it, or None with none.
+
+    STU-J3b-2a (``ai_studio_rows/J3b.md`` decision 4). Both Router hops call
+    it. The gateway does not parse it, for the reason :func:`_run_ceiling`
+    gives: the Console is the one place that does, and it answers 400
+    ``build_id_invalid`` to a bad value. An ``or None`` here would serve a
+    bad value with no build cap.
+
+    ⚠️ The browser cannot reach ``/v1``, because it takes the LLM key of the
+    box. The Console sums the build for the org that ITS credential
+    resolves, so a forged value stays inside the forger's own org.
+    """
+    return request.headers.get("x-cc-build")
+
+
 def _router_outbound(body: dict[str, Any]) -> dict[str, Any]:
     """The body both Router hops send. ONE builder, so they cannot drift.
 
@@ -706,6 +722,8 @@ async def _serve_via_router_stream(
         run_id=request.headers.get("x-cc-run") or None,
         # AUTO-8b-2b: raw, with no `or None`. `_run_ceiling` says why.
         run_ceiling=_run_ceiling(request),
+        # STU-J3b-2a: raw too. `_build_id` says why.
+        build_id=_build_id(request),
     )
 
     first: bytes | None = None
@@ -806,6 +824,8 @@ async def _serve_via_router(
             run_id=request.headers.get("x-cc-run") or None,
             # AUTO-8b-2b: raw, with no `or None`. `_run_ceiling` says why.
             run_ceiling=_run_ceiling(request),
+            # STU-J3b-2a: raw too. `_build_id` says why.
+            build_id=_build_id(request),
         )
     except ConsoleRouterUnavailable as exc:
         _router_failed()
@@ -883,10 +903,11 @@ async def _handle_chat_completions(request: Request) -> StreamingResponse | dict
     # ── The serving hop (CP-11 slice 3, D57) ──────────────────────────────
     #
     # ⚠️ This branch is deliberately the FIRST thing after reading the body, and
-    # in particular it is BEFORE `_ensure_keys_loaded()`. §6B.5 hazard 3: loading
-    # tenant-local provider keys for a call our own account is about to serve is
-    # the process-global credential injection (§6 (f)) doing work it does not
-    # need to do. A routed call must touch none of it.
+    # in particular it is BEFORE `_ensure_keys_loaded()`. §6B.5 hazard 3 was that
+    # the latch loaded tenant-local provider keys into the process for a call
+    # our own account serves. Task 625 removed that load, and task 4382 made the
+    # latch a no-op. The order stays: a routed call must touch no local key
+    # path, so a future load there cannot reach it.
     if _router_should_serve(body):
         # One branch, not two: `_handle_chat_completions` already sits over
         # ruff's complexity ceiling (C901, 21 > 15 with the refusal of task
@@ -906,9 +927,9 @@ async def _handle_chat_completions(request: Request) -> StreamingResponse | dict
     # H4: this route has no tenant — `_auth` is `require_llm_api_auth`, the
     # deployment-wide LITELLM_MASTER_KEY, so `current_tenant()` is None on the
     # agent-runtime path. Threading an org from `x-cc-agent` or the body would
-    # be R5 / R11's forbidden move. The latch below only seeds the store on
-    # first boot. It writes no process-global key (D58.2, task 625), and the
-    # call's own key is resolved per call below (`call_credentials`). A tenant-
+    # be R5 / R11's forbidden move. The latch below does nothing since task
+    # 4382. It writes no process-global key (D58.2, task 625), and the call's
+    # own key is resolved per call below (`call_credentials`). A tenant-
     # scoped API key for this door is owner gate (f), task 569.
     await _ensure_keys_loaded()
 

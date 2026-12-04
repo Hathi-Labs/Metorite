@@ -68,6 +68,26 @@ Mutations of SW-77b (R7). ``B`` is ``gateway/routes/box_health.py``.
 * M5. ``B`` ``_MACHINES_SQL``: drop the offline cut (``offline`` reads
   ``false``). ``test_a_fixed_clock_cuts_offline_at_three_minutes``.
 
+The "Done when" items of MCAP-1 (``agent_coordination.md`` §3.12.19, task
+4489), each with its tests:
+
+14. The ten columns exist, in one expand-only migration found by content,
+    that runs twice (``test_the_capacity_migration_*``,
+    ``TestTheCapacityFields.test_the_migration_runs_twice``).
+15. The write accepts each field and null, and refuses each value outside its
+    rule (``BAD_BODIES``, ``TestTheCapacityFields``).
+16. The read returns each field, through the route and the edge
+    (``TestTheCapacityFields.test_the_write_and_the_read_carry_the_fields``).
+17. Org B's capacity never shows in org A
+    (``TestTheCapacityFields.test_org_b_capacity_never_shows_in_org_a``).
+
+Mutations of MCAP-1 (R7). ``B`` is ``gateway/routes/box_health.py``.
+
+* M6. ``B`` ``_UPSERT_SQL``: drop ``cpu_pct = EXCLUDED.cpu_pct`` from ``DO
+  UPDATE SET``. ``test_a_second_report_replaces_each_field``.
+* M7. ``B`` ``BoxHealthIn``: drop ``cpu_pct`` from ``_NUMBER_FIELDS``.
+  ``test_the_body_refuses_each_untrusted_value`` (``{"cpu_pct": True}``).
+
 Run::
 
     eval "$(bash scripts/dev_db.sh --export)"
@@ -87,6 +107,8 @@ from typing import Any
 
 import httpx
 import pytest
+
+from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
@@ -201,6 +223,126 @@ def test_the_checks_hold_the_same_lists_as_the_one_copy() -> None:
     assert f"char_length(account_note) <= {agent_oauth.BOX_NOTE_MAX}" in sql
 
 
+# ── Hermetic: the MCAP-1 migration (R1, R6) ─────────────────────────────────
+
+#: The phrase that finds the MCAP-1 migration by content (R1).
+_CAPACITY_MARK = "ADD COLUMN IF NOT EXISTS mem_total_mb"
+#: The control-character class of the note CHECK of 539. Postgres text
+#: cannot hold ``\x00``, so the SQL class starts at ``\x01``.
+_SQL_CONTROL = r"'[\x01-\x1f\x7f-\x9f]'"
+
+
+def _capacity_migration_path() -> Path:
+    """The migration that adds the capacity fields, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if _CAPACITY_MARK in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
+#: LIMIT-1b. The phrase that finds the limits migration by content (R1).
+_LIMITS_MARK = "ADD COLUMN IF NOT EXISTS limits_notified"
+
+
+def _limits_migration_path() -> Path:
+    """The migration that adds the limit columns, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if _LIMITS_MARK in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
+def test_the_capacity_migration_adds_the_ten_columns() -> None:
+    """MCAP-1: each field of ``agent_oauth.BOX_CAPACITY_KEYS`` is one nullable
+    column, with no default and no backfill."""
+    sql = _sql_only(_capacity_migration_path().read_text(encoding="utf-8"))
+    added = re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)\s+([A-Z]+(?:\(\d+, \d+\))?)[,;]?$",
+                       sql, re.MULTILINE)
+    assert [name for name, _ in added] == list(agent_oauth.BOX_CAPACITY_KEYS)
+    types = dict(added)
+    for name in ("cpu_pct", "cpu_pct_peak_15m", "disk_busy_pct"):
+        assert types[name] == "NUMERIC(5, 2)", name
+    for name in ("os", "host_label", "reporter_version"):
+        assert types[name] == "TEXT", name
+    assert len(agent_oauth.BOX_CAPACITY_KEYS) == 10
+
+
+def test_the_capacity_migration_is_expand_only() -> None:
+    """R6: ADD COLUMN IF NOT EXISTS only, no default, no NOT NULL, no
+    backfill. Each CHECK goes in NOT VALID inside a guard, then VALIDATE."""
+    sql = _sql_only(_capacity_migration_path().read_text(encoding="utf-8"))
+    upper = sql.upper()
+    for word in ("DROP ", "RENAME", "TRUNCATE", "DELETE FROM", "UPDATE ", "ALTER COLUMN",
+                 "CREATE TABLE", "NOT NULL", "DEFAULT", "INSERT ", "POLICY", "GRANT",
+                 "ROW LEVEL SECURITY"):
+        assert word not in upper, word
+    assert re.findall(r"ADD COLUMN (?!IF NOT EXISTS)", sql) == []
+    assert re.findall(r"ALTER TABLE\s+(\w+)", sql) == ["agent_box_health"] * 7
+    constraints = re.findall(r"ADD CONSTRAINT (\w+) CHECK", sql)
+    assert constraints == ["agent_box_health_capacity", "agent_box_health_os",
+                           "agent_box_health_labels"]
+    assert sql.count(") NOT VALID;") == 3
+    for name in constraints:
+        assert f"AND conname = '{name}'" in sql, name
+        assert f"VALIDATE CONSTRAINT {name};" in sql, name
+    assert "SET LOCAL lock_timeout" in sql
+
+
+def test_the_capacity_checks_hold_the_same_rules_as_the_one_copy() -> None:
+    """The CHECKs name the bounds, the OS list and the text rule of
+    ``agent_oauth`` (``BOX_*``), so the two halves cannot drift."""
+    sql = _capacity_migration_path().read_text(encoding="utf-8")
+    words = ", ".join(f"'{v}'" for v in agent_oauth.BOX_OS_WORDS)
+    assert f"os IN ({words})" in sql
+    mb = agent_oauth.BOX_MB_MAX
+    for name in ("mem_total_mb", "mem_free_min_15m_mb", "disk_total_mb"):
+        assert f"{name} BETWEEN 0 AND {mb}" in sql, name
+    assert (f"cpu_count BETWEEN {agent_oauth.BOX_CPU_COUNT_MIN} AND "
+            f"{agent_oauth.BOX_CPU_COUNT_MAX}") in sql
+    for name in ("cpu_pct", "cpu_pct_peak_15m", "disk_busy_pct"):
+        assert f"{name} BETWEEN 0 AND {agent_oauth.BOX_PCT_MAX}" in sql, name
+    assert f"char_length(host_label) BETWEEN 1 AND {agent_oauth.BOX_HOST_LABEL_MAX}" in sql
+    assert (f"char_length(reporter_version) BETWEEN 1 AND "
+            f"{agent_oauth.BOX_REPORTER_VERSION_MAX}") in sql
+    assert f"account_note !~ {_SQL_CONTROL}" in _migration_path().read_text(encoding="utf-8")
+
+
+def test_the_label_check_holds_the_cc_and_cf_rule_of_agent_oauth() -> None:
+    """MCAP-1 fix round 2: the CHECK of the label and the version refuses each
+    control (Cc) and format (Cf) character, as ``agent_oauth.box_text_refused``
+    does, over every code point. Postgres and Python read the escapes
+    ``\\xhh``, ``\\uhhhh`` and ``\\Uhhhhhhhh`` the same way. The class is ASCII
+    text, so the file holds no raw bidi character. NUL stays out, because a
+    text value cannot hold it."""
+
+    sql = _capacity_migration_path().read_text(encoding="utf-8")
+    found = {
+        column: re.findall(rf"{column} !~ '\[([^\]]*)\]'", sql)
+        for column in ("host_label", "reporter_version")
+    }
+    assert [len(v) for v in found.values()] == [1, 1], found
+    (cls,) = set(found["host_label"]) | set(found["reporter_version"])
+    assert cls.isascii()
+    # Fix round 3: Python reads exactly 2 hex digits after \\x, but Postgres
+    # reads up to 255. A third hex digit would mean another character in
+    # each reader, so the class holds none.
+    assert re.findall(r"\\x[0-9a-fA-F]{3}", cls) == []
+    assert re.findall(r"\\x[0-9a-fA-F]{2}", cls)
+    refused = re.compile(f"[{cls}]")
+    wrong = []
+    for cp in range(1, 0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        ch = chr(cp)
+        if bool(refused.fullmatch(ch)) != agent_oauth.box_text_refused(ch):
+            wrong.append(hex(cp))
+    assert wrong == []
+
+
 # ── Hermetic: one channel (R7) ──────────────────────────────────────────────
 
 #: The trees that hold code. A doc may name the table. A test may name it.
@@ -218,7 +360,9 @@ def test_one_channel_writes_the_machine_record() -> None:
     """SW-77a "One channel": the name ``agent_box_health`` appears in ONE
     writer module and in the migration, and in no other code. A second
     reader, writer or file read of the record fails here. SW-77b adds its
-    read to the writer module or names its module here, in its own PR."""
+    read to the writer module or names its module here, in its own PR. MCAP-1
+    adds its migration, found by content. Its reporter in ``scripts/`` never
+    names the table (``test_machine_health_report.py`` holds the helpers)."""
     hits: set[str] = set()
     for root in _CODE_ROOTS:
         for path in (_REPO / root).rglob("*"):
@@ -236,6 +380,18 @@ def test_one_channel_writes_the_machine_record() -> None:
         # It names the table in one delete clause, and it reads nothing.
         "apps/services/gateway/gateway/routes/admin/members.py",
         _migration_path().relative_to(_REPO).as_posix(),
+        # MCAP-1 (task 4489): the capacity columns.
+        _capacity_migration_path().relative_to(_REPO).as_posix(),
+        # LIMIT-1b (task 4703, §3.12.20 rule 5): the one server match of a
+        # run to the limit of its machine. It reads the record, and it writes
+        # nothing. The write stays in box_health.py.
+        "apps/services/gateway/gateway/routes/projects/limit_pause.py",
+        _limits_migration_path().relative_to(_REPO).as_posix(),
+        # AROH-1e (task 4420): the NULLIF move of every tenant policy names the
+        # table once in its ALTER POLICY list. It reads and writes no row.
+        # Found by name, so a renumber at merge does not break this line.
+        *(p.relative_to(_REPO).as_posix() for p in
+          (_REPO / "infra" / "postgres").glob("*_tenant_policy_nullif.sql")),
     }, sorted(hits)
 
 
@@ -329,7 +485,45 @@ BAD_BODIES: list[dict[str, Any]] = [
     {"idle_counts": {"S1": {"did": ["a"], "would": 1}}},
     {"organization_id": str(uuid.uuid4())}, {"connection_id": str(uuid.uuid4())},
     {"member_email": "x@y.test"}, {"reported_at": "2026-01-01T00:00:00Z"},
+    # MCAP-1: the capacity fields.
+    {"mem_total_mb": -1}, {"mem_total_mb": agent_oauth.BOX_MB_MAX + 1},
+    {"mem_total_mb": True}, {"mem_total_mb": 1.5}, {"mem_free_min_15m_mb": -1},
+    {"mem_free_min_15m_mb": "100"}, {"disk_total_mb": agent_oauth.BOX_MB_MAX + 1},
+    {"cpu_count": 0}, {"cpu_count": agent_oauth.BOX_CPU_COUNT_MAX + 1}, {"cpu_count": "4"},
+    {"cpu_pct": -0.1}, {"cpu_pct": agent_oauth.BOX_PCT_MAX + 0.5}, {"cpu_pct": True},
+    {"cpu_pct": "50"}, {"cpu_pct_peak_15m": 101}, {"cpu_pct_peak_15m": False},
+    {"disk_busy_pct": -1}, {"disk_busy_pct": "1"}, {"os": "plan9"}, {"os": "Linux"},
+    {"os": 1}, {"host_label": ""}, {"host_label": "x" * (agent_oauth.BOX_HOST_LABEL_MAX + 1)},
+    {"host_label": "VJ\nPC"}, {"host_label": "VJ\x00PC"}, {"host_label": "a\x85b"},
+    {"host_label": 7}, {"reporter_version": ""},
+    {"reporter_version": "1" * (agent_oauth.BOX_REPORTER_VERSION_MAX + 1)},
+    {"reporter_version": "1.0\x1b[31m"},
+    # MCAP-1 fix round: a format character (Cf) could spoof a label on the
+    # map. These are in the Basic Multilingual Plane, so the edge pattern
+    # refuses them first.
+    {"host_label": "VJ\u202ePC"}, {"host_label": "\u200bVJ PC"}, {"host_label": "VJ\u00adPC"},
+    {"host_label": "VJ\u2066PC\u2069"}, {"reporter_version": "1.0\ufeff"},
+    {"reporter_version": "1.0\u200d"},
 ]
+
+#: MCAP-1 fix round. Format characters above U+FFFF. The edge schema pattern
+#: holds the Basic Multilingual Plane only, so the edge run and the route
+#: refuse these.
+ASTRAL_SPOOFS: list[str] = ["VJ\U000e0001PC", "VJ\U0001d173PC", "\U000110bdVJ"]
+
+#: MCAP-1. One report of each capacity field, with values that a float of
+#: REAL could not carry back as written.
+CAPACITY: dict[str, Any] = {
+    "mem_total_mb": 32768, "mem_free_min_15m_mb": 3900, "cpu_count": 16, "cpu_pct": 12.3,
+    "cpu_pct_peak_15m": 87.65, "disk_total_mb": 953_869, "disk_busy_pct": 33.33,
+    "os": "windows", "host_label": "VJ PC", "reporter_version": "1.0.0",
+}
+#: MCAP-1. A second report with other values for each field.
+CAPACITY_2: dict[str, Any] = {
+    "mem_total_mb": 16384, "mem_free_min_15m_mb": 100, "cpu_count": 8, "cpu_pct": 0.1,
+    "cpu_pct_peak_15m": 100, "disk_total_mb": 1, "disk_busy_pct": 0,
+    "os": "linux", "host_label": "metorite-home", "reporter_version": "1.0.1",
+}
 
 GOOD_BODY: dict[str, Any] = {
     "mem_free_mb": 4096, "disk_free_mb": 81920, "load_1m": 1.25, "sessions": 3,
@@ -361,6 +555,115 @@ def test_the_good_body_passes_and_idle_counts_are_counts_only() -> None:
 def test_the_edge_refuses_the_same_values_first(bad: dict[str, Any]) -> None:
     with pytest.raises(tools.ToolError):
         tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, bad)
+
+
+# ── Hermetic: the format-character rule (MCAP-1 fix round) ──────────────────
+
+
+def test_the_bmp_class_is_the_cc_and_cf_of_unicodedata() -> None:
+    """``agent_oauth.BOX_TEXT_REFUSED_BMP`` holds exactly the control and
+    format characters of the Basic Multilingual Plane, as ``unicodedata``
+    sorts them. ``box_text_refused`` holds the rule for every code point."""
+    import unicodedata
+
+    refused = re.compile(f"[{agent_oauth.BOX_TEXT_REFUSED_BMP}]")
+    wrong = [
+        hex(cp) for cp in range(0x10000)
+        if bool(refused.fullmatch(chr(cp)))
+        != (unicodedata.category(chr(cp)) in agent_oauth.BOX_TEXT_REFUSED_CATEGORIES)
+    ]
+    assert wrong == []
+    # Trojan Source (fix round 2): the class is escapes only, never a raw
+    # bidi or zero-width character in the source.
+    assert agent_oauth.BOX_TEXT_REFUSED_BMP.isascii()
+    assert agent_oauth.BOX_TEXT_REFUSED_CATEGORIES == ("Cc", "Cf")
+    for spoof in ASTRAL_SPOOFS:
+        assert agent_oauth.box_text_refused(spoof)
+        assert not refused.search(spoof)
+    assert not agent_oauth.box_text_refused("VJ PC") and not agent_oauth.box_text_refused("Büro 2")
+
+
+#: The files of MCAP-1. None may hold a raw format or control character.
+_SLICE_FILES = (
+    "packages/acb_auth/acb_auth/agent_oauth.py",
+    "apps/services/gateway/gateway/routes/box_health.py",
+    "apps/services/agent_edge/agent_edge/tools.py",
+    "scripts/machine_health_report.py",
+    "scripts/machine_health/metorite-machine-health.service",
+    "scripts/machine_health/metorite-machine-health.timer",
+    "scripts/machine_health/metorite-machine-health.xml",
+    "scripts/machine_health/com.metorite.machine-health.plist",
+    "tests/unit/test_agent_box_health_r8.py",
+    "tests/unit/test_machine_health_report.py",
+    # LIMIT-1b (task 4703): the lanes take the same rule.
+    "apps/services/gateway/gateway/routes/projects/limit_pause.py",
+    "tests/unit/test_agent_limit_alerts_r8.py",
+)
+
+
+@pytest.mark.parametrize("name", _SLICE_FILES)
+def test_the_slice_holds_no_raw_format_character(name: str) -> None:
+    """Trojan Source (fix round 2): a raw bidi override or zero-width
+    character in source text can make code read as other code. Each one in
+    these files and in the migration is written as an escape."""
+    import unicodedata
+
+    for path in (_REPO / name, _capacity_migration_path()):
+        text = path.read_text(encoding="utf-8")
+        raw = sorted({
+            f"U+{ord(c):04X}" for c in text
+            if unicodedata.category(c) == "Cf"
+            or (unicodedata.category(c) == "Cc" and c not in "\t\r\n")
+        })
+        assert raw == [], (path.name, raw)
+
+
+@pytest.mark.parametrize("spoof", ASTRAL_SPOOFS)
+def test_the_route_refuses_a_format_character_above_the_bmp(spoof: str) -> None:
+    for key in ("host_label", "reporter_version"):
+        with pytest.raises(ValidationError):
+            box_health.BoxHealthIn.model_validate({key: spoof[:20]})
+
+
+def test_the_edge_pattern_reads_in_python_and_in_ecmascript() -> None:
+    """The schema pattern uses ``\\u`` escapes only, which a Python and an
+    ECMAScript pattern read the same. No ``\\U`` and no ``\\x`` escape."""
+    schema = tools.REPORT_BOX_HEALTH.input_schema["properties"]
+    for key in ("host_label", "reporter_version"):
+        pattern = schema[key]["pattern"]
+        assert pattern == f"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}]+$"
+        assert "\\U" not in pattern and "\\x" not in pattern
+        assert re.fullmatch(pattern, "VJ PC") and not re.fullmatch(pattern, "VJ\u202ePC")
+
+
+# ── Hermetic: the SQL names each capacity column (fix round, item 9) ────────
+
+
+def _sql_list(sql: str, start: str, end: str) -> list[str]:
+    """The comma list of *sql* between *start* and *end*, trimmed."""
+    body = sql.split(start, 1)[1].split(end, 1)[0]
+    return [part.strip() for part in body.replace("\n", " ").split(",") if part.strip()]
+
+
+def test_the_sql_names_each_capacity_key() -> None:
+    """A dropped column fails here with no database: the INSERT list, the
+    VALUES list at the same place, the ``DO UPDATE SET`` and the read."""
+    import inspect
+
+    upsert = box_health._UPSERT_SQL
+    columns = _sql_list(upsert, "INSERT INTO agent_box_health", "VALUES")
+    columns = [c.strip("()") for c in columns]
+    values = _sql_list(upsert, "VALUES (", "ON CONFLICT")
+    values[-1] = values[-1].rstrip(")")
+    assert len(columns) == len(values), (columns, values)
+    source = inspect.getsource(box_health.report_box_health)
+    for key in agent_oauth.BOX_CAPACITY_KEYS:
+        assert key in columns, key
+        param = values[columns.index(key)]
+        assert param.startswith(":"), (key, param)
+        assert f'"{param[1:]}": payload.{key},' in source, (key, param)
+        assert re.search(rf"^\s+{key}\s+= EXCLUDED\.{key},?$", upsert, re.MULTILINE), key
+        assert re.search(rf"\b{key}\b", box_health._MACHINES_SQL), key
 
 
 # ── R8: the world ───────────────────────────────────────────────────────────
@@ -408,8 +711,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -768,6 +1071,17 @@ class TestTheTenant:
 class TestUntrustedValues:
     """Done when 6, through the real route and the real CHECKs."""
 
+    @pytest.mark.parametrize("spoof", ASTRAL_SPOOFS)
+    async def test_a_format_character_above_the_bmp_is_refused(self, live, spoof):
+        """MCAP-1 fix round: the edge run refuses it with no request, and
+        the route refuses it too. Nothing is written."""
+        for key in ("host_label", "reporter_version"):
+            assert _error(await _call(live, "box_a", **{key: spoof})) == (
+                tools.TEXT_BOX_TEXT_REFUSED.format(name=key))
+            r = await _post(live, "box_a", {key: spoof})
+            assert r.status_code == 422, r.text
+        assert _rows(live) == []
+
     @pytest.mark.parametrize("bad", BAD_BODIES)
     async def test_the_route_answers_422_and_writes_nothing(self, live, bad):
         r = await _post(live, "box_a", bad)
@@ -976,6 +1290,228 @@ class TestTheReadGates:
         assert "list_agent_machines" not in _listed(await _mcp(live, "box_a", "tools/list", {}))
 
 
+# ── MCAP-1: the capacity fields ─────────────────────────────────────────────
+
+
+#: The NUMERIC columns of MCAP-1. The driver gives a ``Decimal``.
+_PCT_KEYS = ("cpu_pct", "cpu_pct_peak_15m", "disk_busy_pct")
+
+
+class _Captured(Exception):
+    """The fake opener stops the reporter here, before any network."""
+
+
+def _reporter() -> Any:
+    """``scripts/machine_health_report.py``, loaded from its path."""
+    import importlib.util
+    import sys
+
+    path = _REPO / "scripts" / "machine_health_report.py"
+    spec = importlib.util.spec_from_file_location("machine_health_report", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["machine_health_report"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _capacity_rows(world) -> list[dict[str, Any]]:
+    """The capacity columns of each row, as the admin reads them."""
+    with world.admin.connect() as c:
+        rows = c.execute(text(
+            "SELECT CAST(connection_id AS TEXT) AS cid, "
+            + ", ".join(agent_oauth.BOX_CAPACITY_KEYS)
+            + " FROM agent_box_health ORDER BY reported_at")).mappings().all()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        one = dict(row)
+        for key in _PCT_KEYS:
+            if one[key] is not None:
+                one[key] = float(one[key])
+        out.append(one)
+    return out
+
+
+@_DB_GATE
+class TestTheCapacityFields:
+    """Done when 14 to 17 (MCAP-1)."""
+
+    async def test_the_write_and_the_read_carry_the_fields(self, live):
+        """The real edge, the real route and the real columns, both ways. The
+        percents read back as written (NUMERIC, not REAL)."""
+        _ok(await _call(live, "box_a", **GOOD_BODY, **CAPACITY))
+        (row,) = _capacity_rows(live)
+        assert row == {"cid": live.c["box_a"], **CAPACITY}
+        read = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert {k: read[k] for k in agent_oauth.BOX_CAPACITY_KEYS} == CAPACITY
+        assert "account_note" not in read
+        out = _ok(await _call(live, "oauth_a", "list_agent_machines"))
+        (box,) = out["machines"]
+        numbers = {k: v for k, v in CAPACITY.items() if k not in (
+            "os", "host_label", "reporter_version")}
+        assert {k: box[k] for k in numbers} == numbers
+        assert box["os"] == "windows"
+        assert box["host_label"] == {"untrusted_text": "VJ PC"}
+        assert box["reporter_version"] == {"untrusted_text": "1.0.0"}
+
+    async def test_a_second_report_replaces_each_field(self, live):
+        """Each column is in ``DO UPDATE SET``: a second report with other
+        values replaces each one, and a report with none sets each to null."""
+        _ok(await _call(live, "box_a", **CAPACITY))
+        _ok(await _call(live, "box_a", **CAPACITY_2))
+        (row,) = _capacity_rows(live)
+        assert row == {"cid": live.c["box_a"], **CAPACITY_2}
+        r = await _post(live, "box_a", {k: None for k in agent_oauth.BOX_CAPACITY_KEYS})
+        assert r.status_code == 200, r.text
+        (row,) = _capacity_rows(live)
+        assert row == {"cid": live.c["box_a"], **dict.fromkeys(agent_oauth.BOX_CAPACITY_KEYS)}
+
+    async def test_null_is_accepted_for_each_field(self, live):
+        """A field that the OS cannot give goes as null, through the route
+        and through the edge, and the record holds null."""
+        nulls = dict.fromkeys(agent_oauth.BOX_CAPACITY_KEYS)
+        r = await _post(live, "box_a", {**nulls, "sessions": 1})
+        assert r.status_code == 200, r.text
+        _ok(await _call(live, "box_a", **{**nulls, "cpu_pct": 5.5}))
+        (row,) = _capacity_rows(live)
+        assert row == {"cid": live.c["box_a"], **nulls, "cpu_pct": 5.5}
+        read = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert read["cpu_pct"] == 5.5 and read["host_label"] is None
+        assert read["mem_total_mb"] is None and read["os"] is None
+
+    async def test_org_b_capacity_never_shows_in_org_a(self, live):
+        """R5: the capacity of an org B box stays in org B, also for the
+        holder of ``data:org:read`` in org A."""
+        _ok(await _call(live, "box_b", **{**CAPACITY, "host_label": "b-only-label"}))
+        _ok(await _call(live, "box_a", **CAPACITY_2))
+        admin = _boxes(await _person_get(live, ADMIN_A))
+        assert set(admin) == {live.c["box_a"]}
+        assert admin[live.c["box_a"]]["host_label"] == "metorite-home"
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        assert "b-only-label" not in json.dumps(out)
+        b = _boxes(await _person_get(live, MEMBER_B))
+        assert b[live.c["box_b"]]["host_label"] == "b-only-label"
+
+    @pytest.mark.parametrize("column,value", [
+        ("mem_total_mb", "-1"), ("mem_free_min_15m_mb", "10000001"), ("cpu_count", "0"),
+        ("cpu_count", "1025"), ("cpu_pct", "100.5"), ("cpu_pct_peak_15m", "-1"),
+        ("disk_total_mb", "-1"), ("disk_busy_pct", "101"), ("os", "'plan9'"),
+        ("host_label", "''"), ("host_label", "E'VJ\\x07PC'"), ("host_label", "repeat('x', 61)"),
+        ("reporter_version", "repeat('1', 21)"), ("reporter_version", "E'1\\x1b'"),
+        # MCAP-1 fix round 2: the DB itself refuses a format character,
+        # a bidi override, a zero-width space and a tag above U+FFFF.
+        ("host_label", "E'VJ\\u202ePC'"), ("host_label", "E'VJ\\u200bPC'"),
+        ("host_label", "E'VJ\\U000e0001PC'"), ("reporter_version", "E'1.0\\ufeff'"),
+    ])
+    async def test_the_checks_refuse_a_bad_capacity_row(self, live, column, value):
+        """The CHECKs hold the rules too, for a writer that skipped the
+        model."""
+        from sqlalchemy.exc import IntegrityError
+
+        with pytest.raises(IntegrityError), live.admin.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :t, true)"),
+                      {"t": live.org_a})
+            c.execute(text(
+                f"INSERT INTO agent_box_health (connection_id, member_email, {column})"
+                f" VALUES (CAST(:c AS uuid), :m, {value})"),
+                {"c": live.c["box_a"], "m": OWNER_A})
+        assert _rows(live) == []
+
+    async def test_the_reporter_request_lands_through_the_real_edge(self, live):
+        """The seam of the reporter: the request that
+        ``scripts/machine_health_report.py`` builds, with a real runner token,
+        replayed to the real edge and the real gateway. The answer parses
+        with the reporter's own parser, and the row holds the numbers."""
+        mhr = _reporter()
+        seen: list[Any] = []
+
+        def capture(request: Any, timeout: float) -> Any:
+            seen.append((request, timeout))
+            raise _Captured
+
+        mib = 1024 * 1024
+        reading = mhr.Reading(
+            os_word="linux", host_name="metorite-home", mem_total_bytes=16384 * mib,
+            mem_free_bytes=4096 * mib, cpu_count=8, cpu_pct_now=25.0, load_1m=1.5,
+            disk_total_bytes=500_000 * mib, disk_free_bytes=200_000 * mib,
+            processes=("claude", "claude", "/home/alice/secret.sh"))
+        payload = mhr.collect(reading, {}, now=1_764_500_000.0, label="metorite-home")
+        with pytest.raises(_Captured):
+            mhr.send(f"{ISSUER}/mcp", live.tok["box_a"], payload, opener=capture)
+        ((request, timeout),) = seen
+        assert timeout == 10
+
+        async def go() -> httpx.Response:
+            async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+                    base_url=ISSUER) as client:
+                return await client.post(
+                    "/mcp", content=request.data, headers=dict(request.header_items()))
+        r = await _in_scope(live, go)
+        assert r.status_code == 200, r.text
+        answer = mhr._answer(r.text)
+        assert answer["result"]["isError"] is False, answer
+        assert answer["result"]["structuredContent"]["reported_at"]
+        (row,) = _capacity_rows(live)
+        assert row == {
+            "cid": live.c["box_a"], "mem_total_mb": 16384, "mem_free_min_15m_mb": 4096,
+            "cpu_count": 8, "cpu_pct": 25.0, "cpu_pct_peak_15m": 25.0,
+            "disk_total_mb": 500_000, "disk_busy_pct": None, "os": "linux",
+            "host_label": "metorite-home", "reporter_version": mhr.REPORTER_VERSION}
+        (full,) = _rows(live)
+        assert (full.sessions, full.mem_free_mb, float(full.load_1m)) == (2, 4096, 1.5)
+
+    async def test_the_migration_runs_twice(self, live):
+        """Idempotent: a second run of the MCAP-1 file adds nothing, and each
+        CHECK stays one valid constraint."""
+        from tests.unit._tenant_ladder import _exec_file
+
+        def shape() -> list[tuple[str, bool]]:
+            with live.admin.connect() as c:
+                return [tuple(r) for r in c.execute(text(
+                    "SELECT conname, convalidated FROM pg_constraint"
+                    " WHERE conrelid = to_regclass('agent_box_health')"
+                    " ORDER BY conname")).all()]
+
+        def columns() -> list[str]:
+            with live.admin.connect() as c:
+                return [r[0] for r in c.execute(text(
+                    "SELECT column_name FROM information_schema.columns"
+                    " WHERE table_name = 'agent_box_health' ORDER BY ordinal_position"))]
+
+        before, cols = shape(), columns()
+        for name in ("agent_box_health_capacity", "agent_box_health_os",
+                     "agent_box_health_labels"):
+            assert (name, True) in before, name
+        # LIMIT-1b adds its three columns after the ten of MCAP-1.
+        start = cols.index(agent_oauth.BOX_CAPACITY_KEYS[0])
+        assert cols[start:start + 10] == list(agent_oauth.BOX_CAPACITY_KEYS)
+        with live.admin.begin() as c:
+            _exec_file(c, str(_capacity_migration_path()))
+        assert shape() == before and columns() == cols
+
+    async def test_the_limits_migration_runs_twice(self, live):
+        """LIMIT-1b. A second run of the limits file adds nothing, and its
+        CHECK stays one valid constraint."""
+        from tests.unit._tenant_ladder import _exec_file
+
+        def shape() -> list[tuple[Any, ...]]:
+            with live.admin.connect() as c:
+                return [tuple(r) for r in c.execute(text(
+                    "SELECT conname, convalidated FROM pg_constraint"
+                    " WHERE conrelid = to_regclass('agent_box_health')"
+                    " UNION ALL SELECT column_name, true FROM information_schema.columns"
+                    " WHERE table_name = 'agent_box_health' ORDER BY 1")).all()]
+
+        before = shape()
+        assert ("agent_box_health_limits", True) in before
+        for name in ("limits", "limits_at", "limits_notified"):
+            assert (name, True) in before, name
+        with live.admin.begin() as c:
+            _exec_file(c, str(_limits_migration_path()))
+        assert shape() == before
+
+
 def test_the_edge_keeps_each_value_in_its_shape() -> None:
     """The edge drops a value out of its shape, and passes no note."""
     out = tools.agent_machines({"machines": [{
@@ -994,8 +1530,60 @@ def test_the_edge_keeps_each_value_in_its_shape() -> None:
     assert box["ci_lane_busy"] is None and box["leases"] == {"db": 2}
     assert box["idle_counts"] == {"S1": {"did": 0, "would": 3}}
     assert isinstance(box["member"], dict)
+    # LIMIT-1b: the gateway sent no `limits`, so the edge omits the key too.
     assert set(box) == set(tools.LIST_AGENT_MACHINES.output_schema["properties"][
+        "machines"]["items"]["properties"]) - {"limits"}
+    # MCAP-1: a capacity value out of its shape reads None, and the text of a
+    # box (the label, the version) leaves as untrusted text only.
+    for key in agent_oauth.BOX_CAPACITY_KEYS:
+        assert box[key] is None, key
+
+
+@pytest.mark.parametrize("key,bad", [
+    ("mem_total_mb", "1"), ("mem_total_mb", -1), ("mem_total_mb", agent_oauth.BOX_MB_MAX + 1),
+    ("mem_free_min_15m_mb", 1.5), ("disk_total_mb", True), ("cpu_count", 0),
+    ("cpu_count", agent_oauth.BOX_CPU_COUNT_MAX + 1), ("cpu_pct", True), ("cpu_pct", 100.5),
+    ("cpu_pct", float("nan")), ("cpu_pct_peak_15m", -1), ("disk_busy_pct", "1"),
+    ("os", "plan9"), ("os", 1), ("host_label", 5), ("reporter_version", ["1"]),
+])
+def test_the_edge_drops_a_capacity_value_out_of_its_shape(key: str, bad: Any) -> None:
+    (box,) = tools.agent_machines({"machines": [{key: bad}]})["machines"]
+    assert box[key] is None
+
+
+def test_the_edge_keeps_the_capacity_in_its_shape() -> None:
+    """MCAP-1. The numbers pass, the OS word passes, and the label and the
+    version leave as untrusted text, also when they hold a new line."""
+    (box,) = tools.agent_machines({"machines": [{
+        **CAPACITY, "host_label": "VJ\nPC <b>", "reporter_version": "1.0.0"}]})["machines"]
+    assert {k: box[k] for k in ("mem_total_mb", "mem_free_min_15m_mb", "cpu_count",
+                                "cpu_pct", "cpu_pct_peak_15m", "disk_total_mb",
+                                "disk_busy_pct", "os")} == {
+        k: CAPACITY[k] for k in ("mem_total_mb", "mem_free_min_15m_mb", "cpu_count",
+                                 "cpu_pct", "cpu_pct_peak_15m", "disk_total_mb",
+                                 "disk_busy_pct", "os")}
+    assert box["host_label"] == {"untrusted_text": "VJ\nPC <b>"}
+    assert box["reporter_version"] == {"untrusted_text": "1.0.0"}
+
+
+def test_the_body_and_the_read_share_the_capacity_keys() -> None:
+    """MCAP-1. The model, the edge input, the edge read and the gateway read
+    each name the ten capacity keys."""
+    keys = set(agent_oauth.BOX_CAPACITY_KEYS)
+    assert keys <= set(box_health.BoxHealthIn.model_fields)
+    assert keys <= set(tools.REPORT_BOX_HEALTH.input_schema["properties"])
+    assert keys <= set(tools.LIST_AGENT_MACHINES.output_schema["properties"][
         "machines"]["items"]["properties"])
+    row = SimpleNamespace(
+        connection_id="c", member_email="m", reported_at=datetime(2026, 11, 30, tzinfo=UTC),
+        offline=False, mem_free_mb=None, disk_free_mb=None, load_1m=None, sessions=None,
+        sign_in_state="unknown", account_state="unknown", quota_state="unknown",
+        ci_lane_busy=None, leases={}, idle_counts={}, **CAPACITY)
+    read = box_health._machine(row)
+    assert keys <= set(read) and "account_note" not in read
+    assert {k: read[k] for k in keys} == CAPACITY
+    # No room_for and no room_limit yet: MCAP-4 adds them.
+    assert "room_for" not in read and "room_limit" not in read
 
 
 def test_the_read_tool_is_a_read_that_a_runner_never_covers() -> None:

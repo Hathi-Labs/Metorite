@@ -6,20 +6,26 @@ the desk. So each client holds one lock, and every request waits its turn.
 The bridge makes one client for the process. The deadline of a tool call
 covers the wait in the queue too.
 
-``is_up`` sends a GET to the Tally address. It reads "up" from any 200
-answer. The exact body that TallyPrime sends is not proven yet. The README
-lists it as an answer to record on the office PC.
+``is_up`` sends a GET to the Tally address. TallyPrime 7.1 answers it with
+``<RESPONSE>TallyPrime Server is Running</RESPONSE>`` (recorded R01,
+2026-12-02). Only an answer of 200 with that text reads as up, so another
+program on the port reads as down.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import xml.etree.ElementTree as ET
 from typing import Protocol
 
 import httpx
 
 from tally_bridge.reader.parse import TallyAnswerError, parse_answer
+
+# "TallyPrime Server is Running" (recorded R01). Tally.ERP 9 says
+# "Tally.ERP 9 Server is Running", so the pattern takes both.
+_RUNNING = re.compile(r"Tally[^<>]{0,40}Server is Running")
 
 
 class TallyDown(Exception):
@@ -69,7 +75,7 @@ class TallyClient:
                     answer = await client.get(self._url)
             except httpx.HTTPError:
                 return False
-        return answer.status_code == 200
+        return answer.status_code == 200 and _RUNNING.search(answer.text) is not None
 
     async def post(self, envelope: bytes) -> ET.Element:
         async with self._turn:
@@ -92,4 +98,6 @@ class TallyClient:
                 raise TallyDown from exc
         if answer.status_code != 200:
             raise TallyAnswerError(f"TallyPrime answered HTTP {answer.status_code}.")
-        return parse_answer(answer.content, answer.headers.get("content-type"))
+        return parse_answer(
+            answer.content, answer.headers.get("content-type"), answer.headers.get("RESPSTATUS")
+        )

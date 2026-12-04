@@ -39,6 +39,7 @@ import pytest
 pytest.importorskip("agent_framework", reason="MAF not installed")
 import skill_projects
 from acb_skills import egress as eg
+from acb_skills import notes_ai_tools  # noqa: F401  (registers the card_write pin)
 from acb_skills import tool_packs as tp
 from acb_skills.skill_families import SKILL_FAMILIES
 from agent_framework import Agent, FunctionTool
@@ -79,6 +80,9 @@ KEPT_PROJECTS = frozenset({
     "reopen_reminder", "report_save", "reschedule_reminder", "resolve_reminder",
     "save_view", "set_epic_contract", "set_my_overlay", "set_recurrence", "set_reminder",
     "triage_intake",
+    # WS-SF SF-7a: the repository of a project, class B, one card.
+    "set_project_github_repo",
+    "check_known_bug",  # WS-SF SF-5b: one card, the mailbox line in a held chat
     "unarchive_task", "unlink_tasks", "update_field", "update_project",
     "update_reminder", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "watch",
@@ -121,6 +125,15 @@ OFF_CRM = frozenset({
     "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
     "crm_map_conversion_field",
     "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+    # P-3g (task 3957): a record delete is class C, the removal of a deal
+    # contact is a DELETE, and no owner decision keeps the other two.
+    "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+    "crm_remove_deal_contact",
+    # P-3h (task 3958): Sync now spends the Zoho API credits of the org, and no
+    # owner decision keeps the hold of a module.
+    "crm_sync_now", "crm_set_module_sync",
+    # P-3i (task 3959): no owner decision keeps the rename of a record type.
+    "crm_rename_records",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but
@@ -158,11 +171,19 @@ CHAT_FILES = frozenset({"export_tasks", "render_report", "status_report"})
 #: ``open_world=True``: its reply path labels the thread at the mail provider.
 KEPT_MY_TASKS = frozenset({"my_tasks_capture_from_mail"})
 
+#: P-4g (task 4727, owner answer 1c674848 of 2026-12-01): the AI question of the
+#: ``notes`` pack. It spends AI credits only after its one card, and the owner
+#: chose that a marked chat keeps it. It says ``open_world=True``.
+KEPT_NOTES = frozenset({"notes_ask_meeting"})
+#: The source of ``notes_ask_meeting``.
+NOTES_AI = REPO / "packages" / "acb_skills" / "acb_skills" / "notes_ai_tools.py"
+
 
 def test_the_list_is_this_table() -> None:
     """Mutation: add a tool to the list -> red. It is the first mutation of the
     slice: an open-world tool on the list needs a person to change this table."""
-    assert set(eg.HELD_CARD_WRITE_TOOLS) == KEPT_PROJECTS | KEPT_CRM | KEPT_MY_TASKS
+    assert set(eg.HELD_CARD_WRITE_TOOLS) == (
+        KEPT_PROJECTS | KEPT_CRM | KEPT_MY_TASKS | KEPT_NOTES)
 
 
 def test_each_projects_tool_is_in_exactly_one_row() -> None:
@@ -393,9 +414,12 @@ def test_no_pack_tool_of_a_listed_owner_comes_from_mcp(projects_tools, crm_tools
 #: ``_ask_batch``, and ``test_projects_agent_writes.py`` holds that as a caller
 #: of ``_confirm``.
 #: P-1b (task 3922): ``_mail_card`` is the card door of the task from a mail.
+#: P-4g (task 4727): ``_approve`` is the card door of the notes question, and
+#: ``_send`` is its one request.
 _DOORS = {"_confirm", "_ask_batch", "_ask_reminder", "update_task", "update_project",
-          "request_confirmation", "_mail_card"}
-_WRITES = {"post", "patch", "put", "delete", "post_file", "_post", "_patch", "_put", "_delete"}
+          "request_confirmation", "_mail_card", "_approve"}
+_WRITES = {"post", "patch", "put", "delete", "post_file", "_post", "_patch", "_put", "_delete",
+           "_send"}
 
 
 def _functions(path: Path) -> dict[str, ast.AsyncFunctionDef]:
@@ -434,6 +458,25 @@ def test_a_kept_crm_write_awaits_its_card_before_any_write(name: str) -> None:
     doors = _calls(fn, {"request_confirmation"})
     writes = _calls(fn, {"_post", "_patch"})
     assert doors and writes and doors[0] < writes[0], name
+
+
+def test_the_notes_question_awaits_its_card_before_its_one_request() -> None:
+    """P-4g: the card comes before the ask, and the ask is the one request of
+    the module. Mutation: send the question before ``_approve`` -> red."""
+    fn = _functions(NOTES_AI)["notes_ask_meeting"]
+    doors = _calls_attr(fn, {"_approve"})
+    sends = _calls_attr(fn, {"_send"})
+    assert doors and sends and doors[0] < sends[0]
+    approve = _functions(NOTES_AI)["_approve"]
+    assert _calls_attr(approve, {"_decide"}), "the card door of task 4117"
+
+
+def _calls_attr(fn: ast.AsyncFunctionDef, names: set[str]) -> list[int]:
+    """The lines of each call of *names*, as a bare name or an attribute."""
+    return sorted(
+        node.lineno for node in ast.walk(fn)
+        if isinstance(node, ast.Call) and (
+            getattr(node.func, "id", "") in names or getattr(node.func, "attr", "") in names))
 
 
 # ── 6. The pack path, the call in the same turn, and the delegated run ──────

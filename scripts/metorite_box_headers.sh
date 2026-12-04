@@ -11,7 +11,7 @@
 # long-lived `claude daemon` starts never loaded box.env, and a `${VAR}`
 # header expands from the environment of that daemon.
 #
-#   metorite-box-headers [BOX_ENV]
+#   mcp-box-headers [BOX_ENV]
 #
 # BOX_ENV is the path of the token file. The default is
 # $HOME/.config/metorite/box.env. box_connect.sh writes the absolute path into
@@ -36,9 +36,14 @@
 # every other way out too, for example an unexpected error.
 #
 # box_connect.sh installs a copy outside the checkout, at
-# ~/.local/bin/metorite-box-headers (mode 0700), so a worktree removal does not
-# break the lanes. box_connect.sh also sources this file to read TOKEN_RE, so
-# the token shape has one definition.
+# ~/.local/bin/mcp-box-headers (mode 0700), so a worktree removal does not
+# break the lanes. For the name `metorite` it also writes the copy under the
+# old name, metorite-box-headers. box_connect.sh also sources this file to read
+# TOKEN_RE, so the token shape has one definition.
+#
+# The line of box.env is `<BRAND>_BOX_TOKEN=<token>`. The helper takes each
+# brand, because one installed name serves each brand (BOX-ON-0, task 4779).
+# /connect-box.sh carries this file inline, with its comment lines dropped.
 #
 # Fence: tests/unit/test_box_token_secret_rules.py and
 # tests/unit/test_box_token_claude_client.py.
@@ -49,7 +54,7 @@ TOKEN_RE='^mbt_[A-Za-z0-9_-]{43}$'
 REFUSED_BEARER='box-token-helper-refused'
 
 if [ -z "${BASH_VERSION:-}" ]; then
-  printf 'metorite-box-headers: run this with bash.\n' >&2
+  printf 'mcp-box-headers: run this with bash.\n' >&2
   printf '{"Authorization":"Bearer %s"}\n' "$REFUSED_BEARER"
   exit 0
 fi
@@ -76,21 +81,23 @@ trap on_exit EXIT
 
 refuse() {
   unset -v line tok
-  printf 'metorite-box-headers: %s\n' "$1" >&2
+  printf 'mcp-box-headers: %s\n' "$1" >&2
   exit 0  # the EXIT trap prints the sentinel header
 }
 
+# A build slot of /connect-box.sh: the folder of box.env with no argument.
+BOX_DEFAULT_DIR='metorite'
 box_env="${1:-}"
 if [ -z "$box_env" ]; then
   [ -n "${HOME:-}" ] || refuse "HOME is not set."
-  box_env="$HOME/.config/metorite/box.env"
+  box_env="$HOME/.config/$BOX_DEFAULT_DIR/box.env"
 fi
 
 # Cheap checks by name first. A FIFO would block the open, so the type check
 # comes before it.
-[ ! -L "$box_env" ] || refuse "the token file is a symlink. Run box_connect.sh again."
-[ -e "$box_env" ] || refuse "the token file $box_env is missing. Run box_connect.sh."
-[ -f "$box_env" ] || refuse "the token file is not a regular file. Run box_connect.sh again."
+[ ! -L "$box_env" ] || refuse "the token file is a symlink. Connect the box again."
+[ -e "$box_env" ] || refuse "the token file $box_env is missing. Connect the box first."
+[ -f "$box_env" ] || refuse "the token file is not a regular file. Connect the box again."
 
 # Open the file once. Every later check and the read use this descriptor, so
 # a swap of the name after the checks cannot change what is read.
@@ -104,26 +111,28 @@ meta="$(stat -L -c '%a %u %h %F' "/dev/fd/$fd" 2>/dev/null \
 read -r mode owner nlink ftype <<<"$meta"
 case "$ftype" in
   "regular file"|"Regular File") ;;
-  *) refuse "the token file is not a regular file. Run box_connect.sh again." ;;
+  *) refuse "the token file is not a regular file. Connect the box again." ;;
 esac
 [ "$mode" = "600" ] || refuse "the token file must have mode 0600, not $mode. Run: chmod 600 $box_env"
 [ "$owner" = "$(id -u)" ] || refuse "the token file is not owned by this user."
 # A hard link is a second name that another folder can expose.
-[ "$nlink" = "1" ] || refuse "the token file has $nlink hard links, not 1. Run box_connect.sh again."
+[ "$nlink" = "1" ] || refuse "the token file has $nlink hard links, not 1. Connect the box again."
 
 # Read the file with builtins only, from the open descriptor. Never source it:
 # sourcing runs its text.
 tok=""
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
-    METORITE_BOX_TOKEN=*) tok="${line#METORITE_BOX_TOKEN=}"; break ;;
+    *_BOX_TOKEN=*)
+      [[ "${line%%=*}" =~ ^[A-Z][A-Z0-9]*_BOX_TOKEN$ ]] || continue
+      tok="${line#*=}"; break ;;
   esac
 done <&"$fd"
 exec {fd}<&-
 unset -v line
 tok="${tok%$'\r'}"
 
-[ -n "$tok" ] || refuse "the token file holds no METORITE_BOX_TOKEN line."
+[ -n "$tok" ] || refuse "the token file holds no box token line."
 [[ "$tok" =~ $TOKEN_RE ]] || { unset -v tok; refuse "the token in the file does not have the shape of a box token."; }
 
 # printf is a builtin, so the token makes no argv. The shape has no quote and

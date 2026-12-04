@@ -155,8 +155,12 @@ export const BRIDGE = `
 /** JSON for injection into a <script>: escape `<`/`>` and the U+2028/U+2029 line
  *  separators (legal in JSON, illegal bare in a JS string literal) so the value
  *  cannot break out of the script context. Uses charCode literals to avoid
- *  embedding the raw separators in this source file. */
-function safeScriptJson(value: unknown): string {
+ *  embedding the raw separators in this source file.
+ *
+ *  Exported for the frame of a custom screen (`lib/studio/frameRuntime.ts`, L1a
+ *  S1): the compiled code of a screen crosses as JSON text, so the script element
+ *  holds no `<` at all, and `<!--<script>` in member code cannot reach the parser. */
+export function safeScriptJson(value: unknown): string {
   const LS = String.fromCharCode(0x2028);
   const PS = String.fromCharCode(0x2029);
   return JSON.stringify(value ?? {})
@@ -173,12 +177,23 @@ function safeScriptJson(value: unknown): string {
  *  ccSubmit("Confirm")              → 'Confirm' */
 
 
+/**
+ * What runs in the frame. `artifact` (the default) is an HTML or React artifact,
+ * and gets the `.cc-*` kit and the styles of native controls below. `screen` is a
+ * custom screen from the UI kit (L4a, `lib/studio/frameRuntime.ts`). It brings the
+ * stylesheet of the app, so it gets the `--cc-*` tokens only: the native control
+ * styles here are unlayered, and they would beat each Tailwind utility of a kit
+ * block. The CSP, the tokens and the bridge are the same for both.
+ */
+export type FrameKind = "artifact" | "screen";
+
 export function buildSrcDoc(
   html: string,
   theme: Theme,
   mode: ThemeMode,
   icons: Record<string, string>,
   look: Look = "classic",
+  kind: FrameKind = "artifact",
 ): string {
   // Base styling gives generated code the REAL Metorite design system —
   // the ACTIVE theme's tokens, not a frozen copy of one — so generated HTML is
@@ -669,6 +684,14 @@ ${appTokenCss(theme, mode, "    ", look)}
     .cc-bar > .cc-track::after { transition: none; }
   }
 </style>`;
+  const screenBase = `
+<style>
+  :root {
+    color-scheme: ${mode};
+${appTokenCss(theme, mode, "    ", look)}
+  }
+</style>`;
+  const head = kind === "screen" ? screenBase : base;
   const bridge = BRIDGE.replace("__ICONS__", safeScriptJson(icons));
   // `data-theme` here is the colour MODE, not the theme id — generated CSS has
   // used `[data-theme="dark"]` selectors since long before the theming engine,
@@ -678,5 +701,5 @@ ${appTokenCss(theme, mode, "    ", look)}
   // (an app should not have to know a theme's NAME to look right in it).
   return `<!doctype html><html data-theme="${mode}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">
-${base}</head><body>${html}${bridge}</body></html>`;
+${head}</head><body>${html}${bridge}</body></html>`;
 }

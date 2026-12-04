@@ -1096,7 +1096,10 @@ async def test_mirror_mode_takes_the_three_record_writes_from_every_layer(
     names = {t.__name__ for t in build.tools}
     assert names == CRM_PACK - ti.MIRROR_RECORD_WRITES
     assert "log_activity" in names and not names & ti.MIRROR_RECORD_WRITES
-    assert set(build.dropped) == ti.MIRROR_RECORD_WRITES
+    # P-3g (task 3957): the set also holds writes of the CRM agent that the
+    # pack does not hold. The pack drops the four that it holds.
+    assert set(build.dropped) == ti.MIRROR_RECORD_WRITES & CRM_PACK
+    assert len(build.dropped) == 4
 
 
 async def test_an_org_off_the_pipelines_flag_builds_no_pipeline_tool(monkeypatch) -> None:
@@ -1135,7 +1138,7 @@ async def test_a_live_org_or_a_failed_mode_read_keeps_the_writes(monkeypatch, mo
 
 
 @pytest.mark.parametrize(("mode", "gone"), [
-    ("live", frozenset()), ("mirror", ti.MIRROR_RECORD_WRITES),
+    ("live", frozenset()), ("mirror", ti.MIRROR_RECORD_WRITES & CRM_PACK),
 ], ids=["native", "mirror"])
 async def test_a_held_crm_pack_keeps_the_writes_and_mirror_still_takes_three(
     monkeypatch, mode: str, gone: frozenset[str],
@@ -1243,7 +1246,10 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
         "intake_queue", "list_reminders", "my_areas", "my_contexts", "my_decisions",
         "notifications"}),
     "projects-authority": frozenset({"agent_questions", "find_similar_tasks", "list_project_updates",
-                                     "project_authorities"}),  # SF-2: find_similar_tasks
+                                     "project_authorities",  # SF-2: find_similar_tasks
+                                     "triage_verdict",  # SF-5b: the verdict read
+                                     # AGA-11: the agents at work and the runs of one
+                                     "agents_list", "agent_recent_runs"}),
     "projects-cycles": frozenset({"cycle_detail", "list_cycles"}),  # WS-39 SP-5a
     # WS-AP AP-10a: both tools write, so a child holds none of them.
     "projects-waiting": frozenset(),
@@ -1450,6 +1456,7 @@ async def test_the_tools_that_each_real_pack_gives_a_child(monkeypatch, slug: st
 def _pack_owners() -> dict[str, Any]:
     return {EA: _module(), CRM: _crm_module(), PROJECTS: load_agent_module(PROJECTS_DIR),
             "studio-builder": load_agent_module("apps/agents/agent-studio-builder"),
+            "settings-keeper": load_agent_module("apps/agents/agent-settings-keeper"),
             # PAR-2a: the owner of the org-admin pack.
             "org-admin": load_agent_module("apps/agents/agent-org-admin")}
 

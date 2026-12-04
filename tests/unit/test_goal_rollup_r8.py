@@ -84,6 +84,7 @@ from sqlalchemy.exc import DBAPIError
 
 from tests.unit import test_mcp_edge_task_writes as t
 from tests.unit import test_mcp_edge_writes as w
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_mcp_edge_assignees import world  # noqa: F401  (the fixture)
 
 _DB_GATE = w._DB_GATE
@@ -397,8 +398,7 @@ class TestTheGoalOnARealDatabase:
         # Defence in depth: a row from before the guard. The admin links B's
         # epic to A's Goal with the triggers off, and A's roll-up must still
         # not see it.
-        with live.admin.begin() as c:
-            c.execute(text("SET LOCAL session_replication_role = replica"))
+        with live.admin.begin() as c, triggers_off(c, "pm_tasks"):
             c.execute(text("UPDATE pm_tasks SET goal_task_id = CAST(:g AS uuid)"
                            " WHERE id = CAST(:t AS uuid)"), {"g": goal, "t": b["epic"]})
         try:

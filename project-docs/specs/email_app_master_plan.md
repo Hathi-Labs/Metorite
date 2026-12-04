@@ -1,6 +1,10 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-11-30, the WS-17 mail incident audit (task 2126, §12.3.13.8.2).** Built on branch `mailfence-mt-de8f397f`, not merged. Main holds most of the incident fix, in part behind switches. One round-1 guard is missing and waits on the owner: a Confirm card can cut a long call. The new text fence passes 3 tests.
+> **Dated 2026-12-01, a click in Notes sends once, and only to an attendee (task 4778, §12.3.13.7 item 1).** Built on branch `fix-4778-notes-rls` (PR 3344), not merged. No flag and no migration. The owner answered on 2026-12-01 (2e1a8c31): "Fix the two send risks before 3344 merges." A dispatch claims the item before the send, so two tabs, a retry or approve-all send one mail. A member's click sends only to an attendee of the meeting or to the owner. Any other address gets a draft.
+
+> **Dated 2026-12-01, a background notes dispatch only drafts (task 4728, Q-GM-12, §12.3.13.7 item 1).** Built on branch `fix-4728-notes-draft-only`, not merged. No flag and no migration, because it stops a send to a real person. The owner decided on 2026-12-01: "a background run only makes a draft, for every mailbox." A member's click still sends, within the rules of task 4778.
+
+> **Dated 2026-11-30, the WS-17 mail incident audit (task 2126, §12.3.13.8.2).** Built on branch `mailfence-mt-de8f397f`, not merged. Main holds most of the incident fix, in part behind switches. The new text fence passes 3 tests. Item 5 is built on branch `cardfit-mt-de8f397f`, not merged. The owner decided on 2026-11-30 that an egress card shows the whole call, or the call does not run.
 
 > **Dated 2026-11-28, a dead mailbox waits (task 4211, §5 row 2.10).** Built on branch `mail-reconnect`, not merged. No flag and no migration. A mailbox whose sign-in failed waits 1 hour, then 6 hours, then 24 hours, and a restart keeps the wait. The banner says who stopped the access and since when.
 
@@ -15261,6 +15265,28 @@ card as after a manual save? This PR keeps it as after a manual save.
 1. **G1, the meeting-note dispatch.** Through a Gmail mailbox, `dispatch.py` makes a draft and never
    sends (`dispatch.py:302-340`). The member sends the draft. The Outlook path does not change in this
    PR (Q-GM-12).
+   **Widened by task 4728 (2026-12-01).** A background dispatch (`auto_dispatch`) makes a draft from
+   EVERY mailbox. The rule reads no provider name. A mailbox that cannot make a draft records
+   `dispatch_error`, and the item stays a draft. Nothing is sent. Fences:
+   `tests/unit/test_notes_background_draft_only.py` and its `_r8` half.
+   **Narrowed by task 4778 (2026-12-01, owner answer 2e1a8c31).** A member's click sends only
+   when the recipient is an attendee of the meeting or the owner's own address. The model writes
+   `email_to` from the transcript, so any other literal address gets a mailbox draft, and the
+   member sends it. The send goes to the stored address that matched, and the match folds ASCII
+   case only. Each dispatch claims its item in the database before the send, so two tabs, a
+   retry or approve-all send one mail. A failure before the provider call, or a failed draft
+   call, releases the claim, and a retry works. When the send call raises, the mail can have
+   gone (HRD-20). So the item keeps its claim and tells the member to check the mailbox. The
+   same applies when the send happened and the result write failed. Metorite never sends that
+   item again. Reject closes such an item. Reject answers 409 while a send is in progress, and
+   it never closes a sent email. Fence: `tests/unit/test_notes_dispatch_once_r8.py`.
+   **Extended by task 4829 (2026-12-01).** A regenerate of the notes never sends an email twice.
+   When an email of the meeting acted, a new email item to the same or an unknown recipient is
+   HELD. An act with no provable address, or an address that changed since, holds each later email.
+   The click checks a regenerated item again, so an attendee edit after the insert cannot
+   send a second mail. The claim stores the
+   address of the act before the send. The member sees a held item with a note, and no path
+   sends it. The rule reads no text. Fence: `tests/unit/test_notes_regenerate_once_r8.py`. The rule is in `note_taker_app.md`.
 2. **G2, a missing settings row.** For a Gmail mailbox, a missing `email_assistant_settings` row
    means `auto_run` OFF. Outlook keeps the current read, so a live Outlook mailbox does not stop.
    Check at dispatch whether the rules step of the connect flow (EM-T6d) writes the row. If it does
@@ -15791,7 +15817,8 @@ full, and then the body.
 The risks are three:
 
 1. A member who approves cards by habit approves a steered send.
-2. A body longer than the view can hide data. A held run would need the full text on the card.
+2. A body longer than the view can hide data. Since task 2126 the view never cuts, so such a call
+   is refused (§12.3.13.8.2, item 5).
 3. A delegated run must reach the member's card channel.
 
 The owner decides if a held run gets this confirm. Until then, (B) stays withheld.
@@ -15801,8 +15828,9 @@ the texts, the name line) and `EXPECTED_OPEN_WORLD` in `tests/unit/test_delegati
 
 ###### 12.3.13.8.2 The mail hand-off incident of 2026-10-18 (audit, task 2126)
 
-**Status (2026-11-30): one fence BUILT on the branch `mailfence-mt-de8f397f`, not merged.**
-`tests/unit/test_mail_handoff_incident.py` holds 3 tests, and all 3 pass. Its table names 43
+**Status (2026-11-30): one fence BUILT on the branch `mailfence-mt-de8f397f`, not merged. Item 5
+BUILT on the branch `cardfit-mt-de8f397f`, not merged.**
+`tests/unit/test_mail_handoff_incident.py` holds 3 tests, and all 3 pass. Its table names 41
 texts. No migration, no switch and no product code. The fence is a process fence in
 `tests/fences.json`, so in build it warns (`engineering_practice.md` §7a).
 
@@ -15837,7 +15865,7 @@ read main at `7cd65dff59`.
 | 2 | Fence the mail-agent keep and the covered grandchild (`3be1173cbd`, `1275e497a4`) | **Held another way. One part only with the switch off** | Main has no `_keeps_own_mail_writes` and no `no_egress_by_mark`. See "Item 2" below |
 | 3 | The replay floor reads server time (`3547f4fc05`) | **Not on main. Drop.** | Main has no replay floor. Review P1-2 of WAC-P4 refused the end of the mark (`whatsapp_assistant_channel.md` §17.5). Fence: `test_no_code_reads_a_replay_horizon_for_the_mark` |
 | 4 | With writes on, the mark holds (`3547f4fc05`) | **Held, for writes on and off** | `egress.session_mark_state`: a mark ends only with `MARK_TTL_S`, and each read slides it. Fence: `test_a_mark_whose_turn_left_the_replay_still_parks_the_call` |
-| 5 | The untrusted card never cuts a call (`6ecbccc89a`) | **MISSING** | Not landed. See "Item 5" below |
+| 5 | The untrusted card never cuts a call (`6ecbccc89a`) | **Built on `cardfit-mt-de8f397f`** | Owner decision of 2026-11-30. See "Item 5" below. Fence: `tests/unit/test_egress_card_fit.py` |
 | 6 | A platform Confirm runs only after its own card matches (`9a2147e9be`) | **Not needed. Drop.** | Main stores no platform act. `acts.act_function` takes only `ALLOWED_ACTS` and `PROFILE_ACTS`. An egress Confirm runs no stored tool, and `whatsapp_acts.answer_egress` says yes only to the same tool and arguments. Fences: `test_one_confirm_runs_exactly_the_confirmed_call_once`, `test_a_call_with_other_arguments_at_confirm_is_not_approved` |
 | 7 | The fence reads "go to the app" texts too (`29df43094e`) | **This change lands it** | `tests/unit/test_mail_handoff_incident.py` |
 | 8 | Split the long `AGENTS.md` sentences (`bfccfbdc30`) | **Not on main. Drop.** | The sentences describe branch code that main does not hold |
@@ -15860,24 +15888,64 @@ read main at `7cd65dff59`.
   covered run holds no tool that reaches outside. The two do not agree. No owner decision and no
   test covers the switch on in a covered chain.
 
-**Item 5, the open guard.** `egress.egress_call_view` shows whole each argument whose name is a
-key field or an attachment field, or it gives no card. It joins all other arguments, sorted by
-name, and cuts them at `CALL_OTHER_CHARS` (600) with "…". A yes then runs the whole call.
+**Item 5, built (task 2126).** The owner answered on the task on 2026-11-30: "Refuse a step that
+does not fit on the card". Nothing runs unseen. In a chat that read mail, a long search or a large
+workflow input is refused, and the assistant must make it shorter.
 
-- A long `web_search` query shows only its first 600 characters, and no later guard exists for it.
-- `run_workflow` is the worse case. `workflow` is not a key field and sorts after `payload_json`.
-  With a long payload, the card does not show which workflow runs. A destination under another
-  name, such as `recipient`, hides the same way. This audit did not trace the approval step inside
-  a workflow.
-- A mail recipient, a web address and an attachment name do not hide. A mail send has its own
-  card, which shows the whole mail.
-- The web card and the WhatsApp Confirm use this one builder. On the web it is live with no switch.
-  On WhatsApp it needs writes on.
+Before, `egress.egress_call_view` cut the other arguments at 600 characters with "…", and a yes
+ran the whole call. A long `web_search` query hid its end. `workflow` sorts after `payload_json`,
+so a long payload hid which workflow ran.
 
-The branch refused such a call. The cut is the design of WAC-P4, and
-`test_every_recipient_and_attachment_shows_first_on_whatsapp_and_the_web` pins it. So a change
-needs an owner decision, and task 2126 asks for it. Risk 2 of §12.3.13.8.1 names the same cut for a
-proposal that waits on the owner.
+What the code does now:
+
+- `egress_call_view` shows the tool, then each key field and attachment. Then it shows ALL other
+  arguments as JSON, nested as the call holds them. The last line is `CALL_VIEW_END`. When the
+  whole view does not fit the card of the channel, it gives None. It never cuts and never writes "…".
+  `CALL_OTHER_CHARS` is gone: it only set the cut.
+- The limit is the card of the channel. The web card holds 4000 characters
+  (`WEB_CALL_VIEW_CHARS`, the clip of `ask_tools.request_confirmation`). WhatsApp holds 1024
+  (`EGRESS_VIEW_CHARS`), with the view in one monospace block (`EGRESS_VIEW_ROOM`, 1018).
+- A call that does not fit asks no card, parks nothing, stores no act and does not run. The model
+  reads `egress.EGRESS_CALL_TOO_LONG_TEXT`, the one text of both channels. It names the tool and
+  holds no argument text. It asks for a shorter call.
+- On WhatsApp, a yes whose stored call does not fit runs nothing, and the act closes as unused.
+  This holds for an act stored before this change too (`whatsapp_acts.answer_egress`).
+- The late approve and the resume of a stored call live inside the web card, so a call that never
+  reaches the card takes neither. A hand-off to a held child asks no card, and the child holds no
+  egress tool.
+
+**What the view guarantees (fix round 1, 2026-11-30).** The view shows each character that the
+call holds, so a yes approves only what the member saw.
+
+1. Two arguments never show as one name. The rest keeps its nesting. A name that is not plain
+   letters, digits, `_` or `-` shows as a JSON string. A key that is not a string, or a value that
+   JSON cannot hold, gives no view.
+2. An attachment shows its name first, and the whole attachment shows in the JSON too.
+3. Each character that a person cannot see shows as an escape (`card_body.unseen_escaped`). These
+   are the Unicode categories C and Z but the space. They are also the variation selectors, the
+   tag characters, the combining grapheme joiner and the blank fillers. A space at either end of a value shows as an
+   escape. A backslash in a value shows as an escape, so no text reads as an escape of the view.
+   The MCP card uses the same rule.
+4. A new line in a name or a value shows as an escape, so a value cannot draw a line. The last line
+   of the view is not a `key: value` line. So the web card draws the view as one whole text, and
+   no row rule of `ConfirmationCard.tsx` applies. `isHiddenField` and `withoutRepeats` cannot hide
+   a row.
+5. On WhatsApp, the view sits in one monospace block, so `*`, `_` and `~` stay as text. The view
+   escapes «, » and each backtick, which the summary would take away or which could close the
+   block.
+6. A call that passes an argument by position asks nothing and runs nothing.
+
+What the view does not guarantee:
+
+- Other combining marks show as they are. Each one draws a mark on its letter, so a long run of
+  them is visible noise, not hidden text.
+- A character can look like another character, for example a Cyrillic "а" in a host. The view
+  shows the host first, but it does not mark a mixed script.
+- The MCP card hides a secret value on purpose (`redact_arguments`), and its Approve runs the real
+  value. That card is not this view.
+
+Fence: `tests/unit/test_egress_card_fit.py`. `test_wac_untrusted_confirm.py` now pins a whole body,
+and no "…".
 
 **The guard that this audit adds.** `tests/unit/test_mail_handoff_incident.py` reads the strings
 of `apps/` and `packages/` that match its pattern of "no card here" or "go to the app". Each one
@@ -17166,6 +17234,10 @@ The questions of EM-G11 (§12.3.13, 2026-10-14):
 - **Q-GM-12. Meeting-note dispatch sends mail by itself, and its default is ON.** EM-G11c2 makes
   it draft-only for Gmail. Should Outlook also go draft-only, or should the default go OFF for
   each new member?
+  ✅ **Answered by the owner, 2026-12-01 (task 4728): "Fix now: a background run only makes a
+  draft, for every mailbox."** The default of `auto_dispatch_emails` stays ON, and it now makes a
+  draft only. A member's click still sends, once, and only to an attendee or to the owner
+  (task 4778).
 - **Q-GM-13. The cap of 100 users and the reviewer seat.** After the app is published, each
   member who connects Gmail uses one of the 100. Keep Gmail open to each member, or set a list
   until Google verifies the app? If the reviewer needs a seat past the trial, approve a comp seat.

@@ -1,8 +1,9 @@
 """The playbook prompts (PB-2, D186, ``orchestration_playbook.md`` §5 and §7).
 
-Six MCP prompts that teach an organization how to set up and run agents:
+Seven MCP prompts that teach an organization how to set up and run agents:
 ``set_up_agent_team``, ``plan_slices``, ``write_brief``, ``review_my_fleet``,
-``run_retro`` and ``choose_topology``. Claude Code lists each as ``/mcp__metorite__<name>``.
+``run_retro``, ``choose_topology`` and ``factory_protocol``. Claude Code lists
+each as ``/mcp__metorite__<name>``.
 
 **Fixed text only (EA3-39 item 3).** A message holds server text, the text of
 the playbook topics (``acb_playbook``) and a validated argument. It makes no
@@ -173,6 +174,25 @@ PROMPTS: dict[str, PlaybookPrompt] = {p.name: p for p in (
             " Choose a topology only when it measurably helps, and name the measure.",
             "Answer with ONE recommended topology, or one agent. Give the reason in two sentences"
             " and the first step to take. Do not start any work.",
+        )),
+    PlaybookPrompt(
+        name="factory_protocol",
+        title="Show your work on the map",
+        description="The five things a session sends so the agent map shows its line of work:"
+                    " the wait, the handoff, the role, the job and the topology.",
+        scope=agent_oauth.PROJECTS_READ,
+        argument=None,
+        argument_about="",
+        topics=("kit/factory-protocol",),
+        steps=(
+            "Read the factory protocol below. You can also call read_playbook with the topic"
+            " kit/factory-protocol.",
+            "Call my_work and list_agent_runs. Learn which runs are open now.",
+            "Read the rules file and the hooks of this session, if you can reach them.",
+            "For each of the five things, say what this session sends now and what it does not send."
+            " Write \"unknown\" if you cannot tell.",
+            "For each missing thing, name the moment of the work when the session can send it.",
+            "Show me the result as a short list. Ask me which things to add.",
         )),
 )}
 

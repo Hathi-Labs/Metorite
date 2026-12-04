@@ -178,7 +178,7 @@ The route checks in this order. A refusal writes nothing. MKT-6 adds the flag `M
 4. The listing, from the registry. An unknown listing is 404.
 5. A linked origin of this listing. With one, the route goes to §6.5.
 6. The version. Another version than the current one of the listing is 409 `version_changed`.
-7. The consent. The server computes `manifest_hash(studio_consent.consent(manifest))`. A different hash is 409 `consent_changed`.
+7. The consent. The server computes `studio_consent.consent_hash(manifest)`, the one hash of J6b-1. A different hash is 409 `consent_changed`.
 8. No package of the installer holds the manifest id, a draft included. Else 409 `package_exists`, with a link to it.
 9. The package cap of one member (`MAX_PACKAGES_PER_MEMBER`). Else 409 `package_limit`.
 

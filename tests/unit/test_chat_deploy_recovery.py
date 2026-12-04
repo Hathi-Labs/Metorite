@@ -184,6 +184,12 @@ class _FakeRedis:
         self.store.setdefault(key, []).append((eid, dict(fields)))
         return eid
 
+    async def xrange(self, key, min="-", max="+", count=None):
+        """Oldest first, as Redis gives it. No caller of this fake needs a
+        bound other than ``-`` and ``+`` (task 4838)."""
+        entries = list(self.store.get(key) or [])
+        return entries[:count] if count else entries
+
     async def xread(self, streams, count=None, block=None):
         if block:
             # A real XREAD blocks. Yield to the loop so the run's drain task
@@ -230,7 +236,15 @@ def fake_redis(monkeypatch):
         return r
 
     monkeypatch.setattr(stream_relay, "_get_client", _get_client)
+    # Task 4348: the steer store goes through the real tenant wrapper, over
+    # the same fake, so its keys read ``cc:<org>:steer:<thread>``.
+    from acb_common.tenant_redis import TenantRedis
+    from orchestrator import steer
+
+    monkeypatch.setattr(steer, "get_tenant_redis", lambda **_k: TenantRedis(r))
     monkeypatch.setattr(stream_relay, "_DETACHED_TASKS", {})
+    monkeypatch.setattr(stream_relay, "_DETACHED_ORGS", {})
+    monkeypatch.setattr(stream_relay, "_RUN_TOKENS", {})
     monkeypatch.setattr(stream_relay, "_LOCAL_CONTROL_HANDLERS", {})
     monkeypatch.setattr(stream_relay, "_CONTROL_LISTENERS", {})
     # No real sleep in the zero-subscriber retry.
@@ -287,7 +301,7 @@ def test_the_executor_prologue_keeps_the_run_facts(fake_redis, monkeypatch):
     async def _go():
         async for _ in stream_relay.run_detached(
             tid, _wrapped(), actor=_ALICE, source="schedule",
-            floor=[_ALICE, "bob@recover.test"],
+            floor=[_ALICE, "bob@recover.test"], organization_id=_ORG,
         ):
             pass
         task = stream_relay._DETACHED_TASKS.get(tid)
@@ -378,6 +392,7 @@ def test_an_unheard_steer_alone_never_makes_a_live_run_dead(liveness, no_persist
         decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X")
         return await agent_routes._apply_turn_decision(
             decision, _req(tid, "also X"), "projects-assistant", _ALICE, None,
+            organization_id=_ORG,
         )
 
     out = _run(_go())
@@ -556,7 +571,7 @@ def _store_steer(r: _FakeRedis, tid: str, text: str) -> None:
     from orchestrator import steer
 
     sig = steer.make_signal(thread_id=tid, author=_ALICE, text=text)
-    r.store.setdefault(f"cc:steer:{tid}", []).append(json.dumps(sig))
+    r.store.setdefault(f"cc:{_ORG}:steer:{tid}", []).append(json.dumps(sig))
 
 
 def test_a_message_to_a_dead_run_engages_and_replays_the_lost_steers(
@@ -576,6 +591,7 @@ def test_a_message_to_a_dead_run_engages_and_replays_the_lost_steers(
         req = _req(tid, "Continue")
         out = await agent_routes._apply_turn_decision(
             decision, req, "projects-assistant", _ALICE, None,
+            organization_id=_ORG,
         )
         return decision, out, req
 
@@ -606,7 +622,7 @@ def test_a_steer_no_process_hears_falls_back_to_a_fresh_run(
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
     _store_steer(liveness, tid, "an earlier note")
 
-    async def _publish_as_owner_dies(_tid, _cmd):
+    async def _publish_as_owner_dies(_tid, _cmd, **_k):
         liveness.store.pop(f"cc:instance:{_LIVE_SIBLING}", None)
         return 0
 
@@ -617,6 +633,7 @@ def test_a_steer_no_process_hears_falls_back_to_a_fresh_run(
         req = _req(tid, "Continue")
         out = await agent_routes._apply_turn_decision(
             decision, req, "projects-assistant", _ALICE, None,
+            organization_id=_ORG,
         )
         return decision, out, req
 
@@ -625,7 +642,7 @@ def test_a_steer_no_process_hears_falls_back_to_a_fresh_run(
     assert out is None, "a steer nobody heard must start a run, not answer 202"
     assert req.payload["message"] == f"[steer from {_ALICE}] an earlier note\n\nContinue"
     assert "cc:active:t-window" not in liveness.store
-    assert liveness.store.get("cc:steer:t-window") in (None, [])
+    assert liveness.store.get(f"cc:{_ORG}:steer:t-window") in (None, [])
 
 
 def test_a_steer_a_live_run_heard_still_answers_202(liveness, no_persist):
@@ -636,10 +653,13 @@ def test_a_steer_a_live_run_heard_still_answers_202(liveness, no_persist):
 
     async def _go():
         await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
-        stream_relay.register_control_command(tid, "steer", lambda _c: True)
+        stream_relay.register_control_command(
+            tid, "steer", lambda _c: True, organization_id=_ORG,
+        )
         decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X")
         return await agent_routes._apply_turn_decision(
             decision, _req(tid, "also X"), "projects-assistant", _ALICE, None,
+            organization_id=_ORG,
         )
 
     out = _run(_go())
@@ -1030,7 +1050,7 @@ def test_the_instance_record_holds_no_member_email(fake_redis, monkeypatch):
 
     async def _go():
         async for _ in stream_relay.run_detached(
-            "t-rec", _gen(), actor=_ALICE, organization_id=None,
+            "t-rec", _gen(), actor=_ALICE, organization_id=_ORG,
             record={"messageId": "asst-1", "runId": "run-1"},
         ):
             pass

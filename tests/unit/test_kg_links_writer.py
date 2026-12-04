@@ -251,7 +251,9 @@ def test_the_kg5_forms_hold_no_third_record() -> None:
     records of the candidates, and no other table."""
     tables = {
         ("participant", "email"): {"email_messages", "people", "crm_contacts"},
-        ("participant", "whatsapp"): {"wa_messages", "crm_contacts"},
+        # WS-WB WB-1a: `wa_accounts` only filters the owner kind
+        # (`graph._MEMBER_NUMBER_MESSAGE`). No column of it is a record.
+        ("participant", "whatsapp"): {"wa_messages", "wa_accounts", "crm_contacts"},
         ("domain_company", "email"): {"email_messages", "crm_companies"},
         ("attendee", "meeting"): {"meeting", "people"},
     }
@@ -658,7 +660,9 @@ def test_the_key_form_holds_no_third_record_and_no_private_field() -> None:
 
     (form,) = graph.KEY_FORMS
     named = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_]+)\b", form.select))
-    assert named - {"ids", "cand", "counted", "LATERAL"} == {"wa_messages", "crm_contacts"}
+    # WS-WB WB-1a: `wa_accounts` only filters the owner kind.
+    assert named - {"ids", "cand", "counted", "LATERAL"} == {
+        "wa_messages", "wa_accounts", "crm_contacts"}
     assert "organization_id = CAST(:org AS uuid)" in form.select
     for name in PRIVATE_FIELDS:
         assert not re.search(rf"\bp\.{name}\b", form.select), name
@@ -737,7 +741,11 @@ async def test_with_the_keys_off_the_sweep_runs_the_kg5_statements(keys) -> None
     keys("")
     off = _SweepDb()
     await graph.sweep_org(off, org)
-    assert not any("wa_accounts" in sql for sql, _p in off.seen)
+    # The read of the org's numbers (`_ORG_NUMBERS_SQL`). The WB-1a owner
+    # filter of the WhatsApp forms names `wa_accounts` too, so the test
+    # matches the statement itself.
+    numbers = graph._ORG_NUMBERS_SQL
+    assert not any(numbers in sql for sql, _p in off.seen)
     assert not any("cc" in p or "nsn" in p for _s, p in off.seen)
     selects = {f.select for f in graph.SWEEP_FORMS}
     assert not any(graph.KEY_FORMS[0].select in sql for sql, _p in off.seen)
@@ -746,14 +754,14 @@ async def test_with_the_keys_off_the_sweep_runs_the_kg5_statements(keys) -> None
     keys(org)
     on = _SweepDb()
     await graph.sweep_org(on, org)
-    reads = [sql for sql, _p in on.seen if "wa_accounts" in sql]
+    reads = [sql for sql, _p in on.seen if numbers in sql]
     assert len(reads) == 1
     keyed = [p for sql, p in on.seen if graph.KEY_FORMS[0].select in sql]
     assert len(keyed) == 3  # the delete, the update and the insert
     assert all(p["cc"] is None and p["nsn"] == graph.NATIONAL_DIGITS for p in keyed)
     # Every other statement is the same as with the keys off.
     rest = [(s, p) for s, p in on.seen
-            if "wa_accounts" not in s and graph.KEY_FORMS[0].select not in s]
+            if numbers not in s and graph.KEY_FORMS[0].select not in s]
     phone = graph._PHONE_FORM.select
     assert rest == [(s, p) for s, p in off.seen if phone not in s]
 

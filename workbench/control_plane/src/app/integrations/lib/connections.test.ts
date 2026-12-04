@@ -18,6 +18,7 @@ import {
   mcpBody,
   mcpName,
   needsAttention,
+  managesLine,
   openAppLabel,
   panelPlan,
   refusalText,
@@ -26,7 +27,7 @@ import {
   EMPTY_MCP_FORM,
   type Connection,
 } from "./connections";
-import { parseView, viewHref } from "./views";
+import { SERVICE_PARAM, parseView, viewHref } from "./views";
 
 import { row } from "./testRows";
 
@@ -118,15 +119,20 @@ describe("the panel", () => {
   // sends the owner of a number the API keys address, and another member none.
   it("sends the owner of a WhatsApp number to API keys, never into the app", () => {
     const base = { ...ROWS[2], scope: "member" as const, owner: "dana@x.test", can_disconnect: false };
-    const mine = panelPlan({ ...base, setup_href: "/integrations?view=keys" }, true);
+    // The words that the gateway sends (`_SETUP_HREF["whatsapp"]`). The page reads both keys.
+    const sent = "/integrations?view=keys&service=whatsapp";
+    const query = new URLSearchParams(sent.split("?")[1]);
+    expect(parseView(query.get("view"))).toBe("keys");
+    expect(query.get(SERVICE_PARAM)).toBe("whatsapp");
+    const mine = panelPlan({ ...base, setup_href: sent }, true, "Dana@x.test");
     expect(mine.openLabel).toBe("Disconnect in API keys");
-    expect(mine.href).toBe("/integrations?view=keys");
-    expect(mine.memberNote).toBe("dana@x.test manages this connection.");
+    expect(mine.href).toBe(sent);
+    expect(mine.memberNote).toBe("You manage this connection.");
     expect(mine.disconnect).toBe(false);
     for (const status of ["error", "needs_reconnect"] as const) {
-      expect(panelPlan({ ...base, status, setup_href: "/integrations?view=keys" }, true).reconnect).toBe(false);
+      expect(panelPlan({ ...base, status, setup_href: sent }, true).reconnect).toBe(false);
     }
-    const other = panelPlan({ ...base, setup_href: null }, true);
+    const other = panelPlan({ ...base, setup_href: null }, true, "amy@x.test");
     expect(other.openLabel).toBeNull();
     expect(other.href).toBeNull();
     expect(other.reconnect).toBe(false);
@@ -135,10 +141,15 @@ describe("the panel", () => {
 
   it("explains a refused disconnect of a number with no WhatsApp words", () => {
     const row = { ...ROWS[2], owner: "dana@x.test", setup_href: null };
-    expect(disconnectFailure({ code: "member_connection" }, row)).toEqual({
+    expect(disconnectFailure({ code: "member_connection" }, row, "amy@x.test")).toEqual({
       title: "dana@x.test manages this connection.",
       href: null,
     });
+    expect(disconnectFailure({ code: "member_connection" }, row, "dana@x.test").title).toBe(
+      "You manage this connection.",
+    );
+    // A row with no owner and a viewer with no address never reads "You".
+    expect(managesLine({ ...row, owner: null }, "")).toBe("The owner manages this connection.");
     expect(openAppLabel("whatsapp")).toBe("Disconnect in API keys");
     expect(openAppLabel("email")).toBe("Open in Email");
   });
@@ -270,7 +281,13 @@ describe("IN-2 visual fixes", () => {
     expect(testMessage({ ok: false, error: "url_refused" })).toBe("Metorite cannot reach this address. Use a public https URL.");
     expect(testMessage({ ok: false, error: "timeout" })).toBe("The server did not answer in time.");
     expect(testMessage({ ok: false, error: "connect_failed" })).toBe("Metorite cannot connect to the server.");
-    expect(testMessage({ ok: false, error: "unauthorized" })).toBe("The server refused the stored header.");
+    // Task 4625: the codes of the MCP handshake, and the tool count.
+    expect(testMessage({ ok: false, error: "not_mcp" })).toMatch(/not as an MCP server/);
+    expect(testMessage({ ok: false, error: "too_large" })).toMatch(/too large/);
+    expect(testMessage({ ok: false, error: "redirect" })).toMatch(/final URL/);
+    expect(testMessage({ ok: true, error: null, tools: 1 })).toBe("The server answered with 1 tool.");
+    expect(testMessage({ ok: true, error: null, tools: 3 })).toBe("The server answered with 3 tools.");
+    expect(testMessage({ ok: false, error: "unauthorized" })).toBe("The server refused the stored header or sign-in.");
     expect(testMessage({ ok: false, error: "server_error" })).toBe("The server returned an error.");
     expect(testMessage({ ok: false, error: "no_url" })).toBe("This server has no URL.");
     expect(testMessage({ ok: false, error: "stdio_unsupported" })).toBe("Metorite cannot test a stdio server.");

@@ -83,6 +83,8 @@ def _name(signature: str) -> str:
 
 
 _NAMES = {_name(s) for s in dl.LOOKUPS}
+#: The 9 of 550 and each later lookup (``dl.LATER_LOOKUPS``).
+_ALL_NAMES = {_name(s) for s in dl.ALL_LOOKUPS}
 
 
 def test_each_cross_tenant_definer_is_one_of_the_nine() -> None:
@@ -96,10 +98,10 @@ def test_each_cross_tenant_definer_is_one_of_the_nine() -> None:
         for name, attrs, body in _functions(path):
             if re.search(r"SECURITY\s+DEFINER", attrs, re.I) and "rolbypassrls" in body:
                 found.add(name)
-    assert found == _NAMES, (
-        f"cross-tenant definer lookups {sorted(found - _NAMES)} are not in 550's "
-        f"list (tests/unit/_definer_lookups.py LOOKUPS); "
-        f"{sorted(_NAMES - found)} no longer exist")
+    assert found == _ALL_NAMES, (
+        f"cross-tenant definer lookups {sorted(found - _ALL_NAMES)} are not in "
+        f"the list (tests/unit/_definer_lookups.py LOOKUPS or LATER_LOOKUPS); "
+        f"{sorted(_ALL_NAMES - found)} no longer exist")
 
 
 def test_the_old_lookup_files_are_frozen() -> None:
@@ -126,7 +128,7 @@ def test_a_later_file_that_replaces_a_lookup_takes_the_steps_of_550() -> None:
     after = [p for p in _ladder()
              if int(_NUMBERED.match(p.name).group(1)) > int(_NUMBERED.match(migration.name).group(1))]
     for path in after:
-        names = {n for n, _, _ in _functions(path)} & _NAMES
+        names = {n for n, _, _ in _functions(path)} & _ALL_NAMES
         if not names:
             continue
         sql = path.read_text(encoding="utf-8")
@@ -137,6 +139,26 @@ def test_a_later_file_that_replaces_a_lookup_takes_the_steps_of_550() -> None:
         for name, _, body in _functions(path):
             if name in names:
                 assert _TERM.search(body), f"{path.name}: {name} lost the policy term of its guard"
+
+
+def test_each_later_lookup_is_made_by_one_file_with_the_steps_of_550() -> None:
+    """A lookup of ``LATER_LOOKUPS`` is created as acb_definer, between the
+    grant and the revoke of CREATE, and EXECUTE never goes to PUBLIC."""
+    files = dl.later_migrations()
+    for sig in dl.LATER_LOOKUPS:
+        name = _name(sig)
+        makers = [p for p in files if name in {n for n, _, _ in _functions(p)}]
+        assert len(makers) == 1, f"{sig}: expected one file, found {makers}"
+        code = re.sub(r"--[^\n]*", "", makers[0].read_text(encoding="utf-8"))
+        grant_create = code.index("GRANT CREATE ON SCHEMA public TO acb_definer")
+        set_role = code.index("SET ROLE acb_definer;")
+        create = code.index(f"FUNCTION public.{name}(", set_role)
+        reset_role = code.index("RESET ROLE;")
+        revoke_create = code.index("REVOKE CREATE ON SCHEMA public FROM acb_definer")
+        assert grant_create < set_role < create < reset_role < revoke_create, sig
+        assert f"REVOKE ALL ON FUNCTION public.{name}(text) FROM PUBLIC" in code, sig
+        attrs = next(a for n, a, _ in _functions(makers[0]) if n == name)
+        assert "search_path TO 'pg_catalog', 'pg_temp'" in attrs, sig
 
 
 def _original_bodies() -> dict[str, str]:
@@ -221,3 +243,29 @@ def test_550_gives_the_role_no_power_and_no_write() -> None:
     assert [g[0] for g in tables] == ["SELECT"]
     granted = {t.strip().removeprefix("public.") for t in tables[0][1].split(",")}
     assert granted == set(dl.SELECT_TABLES)
+
+
+def test_a_later_policy_table_gets_the_policy_and_the_grant_of_550() -> None:
+    """A lookup of ``LATER_LOOKUPS`` that reads a NEW table (``public_doors``,
+    STU-O1) adds the read in the shape of 550 step 4 and step 5: one SELECT
+    grant, and one permissive SELECT policy ``USING (true)`` to acb_definer.
+    It is in one later file, and 550 never names the table."""
+    sql550 = dl.definer_migration().read_text(encoding="utf-8")
+    later = [p for p in _ladder()
+             if int(_NUMBERED.match(p.name).group(1))
+             > int(_NUMBERED.match(dl.definer_migration().name).group(1))]
+    for table in dl.LATER_POLICY_TABLES:
+        assert f"public.{table}" not in sql550, table
+        assert table not in dl.POLICY_TABLES, table
+        name = f"{table}_definer_read"
+        makers = [p for p in later if f"CREATE POLICY {name}" in p.read_text(encoding="utf-8")]
+        assert len(makers) == 1, f"{table}: expected one file, found {makers}"
+        code = re.sub(r"--[^\n]*", "", makers[0].read_text(encoding="utf-8"))
+        assert f"GRANT SELECT ON TABLE public.{table} TO acb_definer;" in code, table
+        assert f"DROP POLICY IF EXISTS {name} ON public.{table};" in code, table
+        policy = re.search(rf"CREATE POLICY {name} ON public\.{table}\s+(.*?);", code, re.S)
+        assert policy and " ".join(policy.group(1).split()) == (
+            "AS PERMISSIVE FOR SELECT TO acb_definer USING (true)"), table
+        assert not re.search(rf"GRANT\s+(INSERT|UPDATE|DELETE|ALL)[^;]*public\.{table}"
+                             r"[^;]*TO\s+acb_definer", code, re.I), table
+        assert any(table in ts for ts in dl.LATER_LOOKUPS.values()), table

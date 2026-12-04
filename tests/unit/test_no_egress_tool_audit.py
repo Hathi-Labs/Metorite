@@ -108,6 +108,15 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # a view can be shared with each member, and a delete is class C. No
         # owner decision keeps them.
         "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+        # P-3g (task 3957): a record delete queues a Zoho delete, the removal of a
+        # deal contact is a DELETE, and no owner decision keeps the other two.
+        "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+        "crm_remove_deal_contact",
+        # P-3h (task 3958): Sync now spends the Zoho API credits of the org,
+        # and no owner decision keeps the hold of a module.
+        "crm_sync_now", "crm_set_module_sync",
+        # P-3i (task 3959): no owner decision keeps the rename of a record type.
+        "crm_rename_records",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",

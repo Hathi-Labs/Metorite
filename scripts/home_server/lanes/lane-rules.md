@@ -22,7 +22,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    - Refuse OWNER-GATE work (`work_plan.md` §6).
    - Send your place with each `claim_task`: `agent_label` is your lane name,
      `host` is the machine, `host_kind` is `computer`, `server` or `cloud`, and
-     `model` is your model. `role` is your role: `orchestrator`, `builder`,
+     `model` is your model. Send as `host` the name of the session notice
+     ("Your machine is ..."). That is `METORITE_HOST` of
+     `~/.config/metorite/machine.env`. Send as `agent_label` your lane name
+     exactly, the name in `keeper-lanes.txt`. The Agents map matches these two
+     names to the Claude limit of the machine (`agent_coordination.md`
+     §3.12.20). A different name only loses the mark. `role` is your role: `orchestrator`, `builder`,
      `verifier`, `reviewer` or `merger`. Send a value only when you know it.
      While Remote Control is on, build `external_link` from
      `CLAUDE_CODE_BRIDGE_SESSION_ID` as `https://claude.ai/code/<id>`. The map
@@ -31,6 +36,13 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
      coordination run, and keeps that run open while one of its lanes runs.
      It names that run id in each hand-off. Before a quiet stretch it posts
      `waiting` on `agent`. It does not finish its run while a lane runs.
+   - Before the hand-off, an orchestrator calls `dispatch_task` for each task
+     that it gives out, with the lane's `agent_label` when it knows it. So the
+     link exists when a lane forgets `dispatched_by`. The claim of the lane
+     takes the link from that record when the label matches, or when the record
+     has no label and the lane sends no `dispatched_by`. The tool works only
+     where the organization turned on dispatch records. Where it is off, the
+     tool is not listed, and the lane still needs `dispatched_by`.
    - A lane that gets a run id in its hand-off sends it as `dispatched_by` on
      each claim and each start. It keeps the id in its note header.
 2. **Read the whole task.** After `claim_task`, call `get_task_context`. Read

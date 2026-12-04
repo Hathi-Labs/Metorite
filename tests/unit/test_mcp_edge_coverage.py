@@ -195,6 +195,12 @@ CLASS_X_WRITES: dict[tuple[str, str], str] = {
         " through report_job, under an open run of the same member and"
         " connection. The chat runs no job, and a person gets 422."
     ),
+    # WS-MCP SW-108b-1 (agent_coordination.md SW-108b-1, §3.12.10).
+    ("POST", "/projects/agent-runs/{run_id}/dispatches"): (
+        "SW-108b-1. The MCP door only: an orchestrator records a task that it"
+        " gives out through dispatch_task, from its own open run. The chat gives"
+        " out no task, and a person gets 403."
+    ),
 }
 
 #: The pairs of ``MCP_WRITE_ROUTES`` that are class C in the manifest, each
@@ -308,6 +314,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/projects/agent-runs/{run_id}/children"),
         # WS-MCP SW-116: `report_job` (agent_coordination.md SW-116).
         ("POST", "/projects/agent-runs/{run_id}/jobs"),
+        # WS-MCP SW-108b-1: `dispatch_task` (agent_coordination.md SW-108b-1).
+        ("POST", "/projects/agent-runs/{run_id}/dispatches"),
         # WS-MCP SW-32: `set_run_plan` (agent_coordination.md SW-32). It
         # replaces the plan of the agent's own run.
         ("PUT", "/projects/agent-runs/{run_id}/plan"),
@@ -960,6 +968,33 @@ def test_sw116_report_job_is_the_one_write_of_the_jobs_route():
     assert dict(tool.params) == {"run_id": "run_id", "job_id": "job_id", "kind": "kind",
                                  "name": "name", "state": "state", "link": "link",
                                  "verdict": "verdict", "round": "round", "pr": "pr"}
+    classes = {(r.method, r.path): r.cls for r in m.MANIFEST}
+    assert classes[pair] == "X"
+    assert ("GET", pair[1]) not in classes
+
+
+def test_sw108b_dispatch_task_is_the_one_write_of_the_dispatches_route():
+    """WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10). The tool writes
+    the POST of the dispatch record of a run, and no other route. It needs
+    ``projects:write``, it has the hints of a write, and it shows only while
+    the runs flag is on. The pair is class X in the chat manifest, so it is a
+    named entry of :data:`CLASS_X_WRITES`. No GET of the dispatch records
+    exists. Mutation: drop the pair from ``MCP_WRITE_ROUTES``, and this test
+    and rule 4 fail."""
+    from acb_auth.agent_oauth import PROJECTS_WRITE
+    from agent_edge.tools import TOOLS, WRITE_ANNOTATIONS
+
+    tool = TOOLS["dispatch_task"]
+    pair = ("POST", "/projects/agent-runs/{run_id}/dispatches")
+    assert (tool.method, tool.route) == pair and tool.routes == ()
+    assert pair in MCP_WRITE_ROUTES and pair in CLASS_X_WRITES
+    assert ("GET", pair[1]) not in MCP_ROUTES
+    assert tool.required_scope == PROJECTS_WRITE
+    assert dict(tool.annotations) == dict(WRITE_ANNOTATIONS)
+    assert tool.runs is True and not tool.edge_inputs and not tool.prior_writes
+    assert not tool.alt_writes
+    assert dict(tool.params) == {"run_id": "run_id", "task_id": "task_id",
+                                 "agent_label": "agent_label"}
     classes = {(r.method, r.path): r.cls for r in m.MANIFEST}
     assert classes[pair] == "X"
     assert ("GET", pair[1]) not in classes

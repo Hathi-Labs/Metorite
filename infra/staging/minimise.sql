@@ -119,6 +119,9 @@ BEGIN
   DELETE FROM public.agent_token;
   -- A sandbox run capability holds a token hash (SBX-2). The CHECK and the key refuse a blank, so delete the rows.
   DELETE FROM public.sandbox_capabilities;
+  -- A local connector pairing holds two code hashes, and a link credential row a credential hash (LNK-2, 582).
+  DELETE FROM public.connector_pairing;
+  DELETE FROM public.connector_link_credential;
   DELETE FROM public.provider_keys;
   -- A push subscription is a device credential. Staging must not push to a real phone (WS-66 RE-9b).
   DELETE FROM public.push_subscriptions;

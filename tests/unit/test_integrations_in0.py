@@ -543,6 +543,7 @@ def _client(permissions: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Te
         raise outbound_guard.OutboundRefused("x", "test")
 
     monkeypatch.setattr(integrations, "_db_query", _db)
+    monkeypatch.setattr(integrations, "_custom_api_sql", _db)
     monkeypatch.setattr(integrations.httpx, "AsyncClient", _NoNetwork)
     monkeypatch.setattr(oauth_routes.httpx, "AsyncClient", _NoNetwork)
     monkeypatch.setattr(outbound_guard, "request", _no_guard)

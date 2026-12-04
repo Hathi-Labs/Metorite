@@ -16,7 +16,7 @@
 # Slots (task 4105): several R8 runs at once, each on its own database pair.
 #     eval "$(METORITE_SCRATCH_SLOT=2 bash scripts/dev_db.sh --export)"
 #     METORITE_SCRATCH_SLOT=2 bash scripts/dev_db.sh --down
-# Slot n (1 to 9) names the containers `metorite-scratch-*-s<n>`, and uses the
+# Slot n (1 to 19) names the containers `metorite-scratch-*-s<n>`, and uses the
 # ports 5433+10n and 5434+10n. With no slot, nothing changes. One run at a time
 # for each slot: the caller holds a lock, this script does not.
 #
@@ -41,9 +41,9 @@ SUFFIX=""
 OFFSET=0
 if [ -n "$SLOT" ]; then
     case "$SLOT" in
-        [1-9]) ;;
+        [1-9]|1[0-9]) ;;
         *)
-            say "ERROR: METORITE_SCRATCH_SLOT must be one digit from 1 to 9, not '$SLOT'."
+            say "ERROR: METORITE_SCRATCH_SLOT must be a number from 1 to 19, with no leading zero, not '$SLOT'."
             exit 2
             ;;
     esac
@@ -82,6 +82,19 @@ fi
 EXPORT_ONLY=""
 [ "${1:-}" = "--export" ] && EXPORT_ONLY=1
 
+# LANE-LIFE-2 (task 4630): a slot set has a lease. Each start or --export
+# touches it, and lane_release.sh keeps a set whose lease is younger than 60
+# minutes. So a set shared between the runs of two lanes does not go between
+# them. The default set has no lease, because the release never removes it.
+if [ -n "$SLOT" ]; then
+    LEASE_DIR="${METORITE_SCRATCH_LEASE_DIR:-$HOME/.cache/metorite}"
+    mkdir -p "$LEASE_DIR" 2>/dev/null && touch "$LEASE_DIR/scratch-s$SLOT.lease" 2>/dev/null || true
+fi
+
+# The git top level of the CALLER (its cwd), not of this script. Empty
+# outside a git tree, and then no label.
+STARTER="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+
 if ! docker info >/dev/null 2>&1; then
     say "ERROR: the Docker daemon is not running."
     say "       On Windows, start Docker Desktop and run this again."
@@ -110,7 +123,14 @@ start_one() {
     if [ "${METORITE_SCRATCH_TMPFS:-1}" != "0" ]; then
         tmpfs=(--tmpfs /var/lib/postgresql/data:size=1g)
     fi
-    docker run -d --name "$name" "${tmpfs[@]}" \
+    # LANE-LIFE-2 (task 4630): a HINT of who started the set, never proof of
+    # ownership. Another worktree can reuse a running set. lane_release.sh
+    # checks the live users of a set before it removes it (home_box.md §3.11.4).
+    local label=()
+    if [ -n "$STARTER" ]; then
+        label=(--label "metorite.scratch_starter=$STARTER")
+    fi
+    docker run -d --name "$name" "${tmpfs[@]}" "${label[@]}" \
         -e POSTGRES_USER="$user" -e POSTGRES_PASSWORD="$user" -e POSTGRES_DB="$db" \
         -p "127.0.0.1:${port}:5432" "$image" >/dev/null
     say "  started $name on :$port"
@@ -127,7 +147,7 @@ box_set_cap() {
     esac
     local max="${DEV_DB_MAX_SETS:-3}" sets
     sets="$(docker ps --format '{{.Names}}' 2>/dev/null \
-        | sed -n 's/^metorite-scratch-\(console\|tenant\)\(-s[1-9]\)\{0,1\}$/set\2/p' \
+        | sed -n 's/^metorite-scratch-\(console\|tenant\)\(-s[1-9]\|-s1[0-9]\)\{0,1\}$/set\2/p' \
         | sort -u | grep -vx -- "set$SUFFIX" || true)"
     if [ -n "$sets" ] && [ "$(printf '%s\n' "$sets" | wc -l)" -ge "$max" ]; then
         say "ERROR: $max scratch sets run on this box already, and the box keeps RAM for tests (BOX-RES)."

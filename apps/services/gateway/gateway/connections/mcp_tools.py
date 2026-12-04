@@ -16,8 +16,9 @@ because a service never imports another service.
   ``stale: true`` says that a list is older than :data:`FRESH_S` or missing.
 
 **The one network path** is :func:`_sdk_list`. It takes the client of
-``outbound_guard.mcp_client`` (the SSRF guard, the address pin, one origin,
-no redirect). The headers come from ``mcp.servers_for_org``, which decrypts
+``outbound_guard.client_for``: ``mcp_client`` for a URL row (the SSRF guard,
+the address pin, one origin, no redirect), and the link transport for a
+``link`` row (LNK-3b, ``integrations_console.md`` §3.8.3). The headers come from ``mcp.servers_for_org``, which decrypts
 the stored blob and refreshes an OAuth token inside its own seam. This
 module stores no credential and writes no credential. It gives the headers
 to the pinned client as an argument, and never logs them or returns them.
@@ -117,8 +118,10 @@ Fences: ``tests/unit/test_studio_mcp_tools.py``,
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
+import logging
 import math
 import re
 import time
@@ -138,6 +141,25 @@ from gateway.studio import mcp_actions, mcp_approvals
 
 _log = get_logger("connections.mcp_tools")
 
+#: True inside a console Test, where the SDK must log nothing.
+_QUIET_SDK: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mcp_quiet_sdk", default=False)
+
+
+class _QuietSdk(logging.Filter):
+    """Drop each SDK record while :data:`_QUIET_SDK` is set. The SDK writes the
+    answer of a server into some records, and a server can echo a header."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _QUIET_SDK.get()
+
+
+#: The loggers that the MCP SDK writes an answer to. ``""`` is the root logger,
+#: which ``mcp.shared.session`` calls directly.
+_SDK_LOGGERS = ("mcp.client.streamable_http", "client", "mcp.shared.session", "")
+for _name in _SDK_LOGGERS:
+    logging.getLogger(_name).addFilter(_QuietSdk())
+
 #: The namespace of each cache key: ``cc:<org>:studio-mcp:...``.
 NAMESPACE = "studio-mcp"
 #: The age in seconds past which a cached list is stale. A stale list is
@@ -149,6 +171,10 @@ LIST_TTL_S = 7 * 24 * 3600
 REFRESH_INTERVAL_S = 30
 #: The seconds for the whole read of one server.
 READ_TIMEOUT_S = 20.0
+#: The seconds for the console Test (task 4625). Its BFF relay waits longer.
+HANDSHAKE_TIMEOUT_S = 10.0
+#: The seconds that a Test past its deadline waits for its client to close.
+HANDSHAKE_CLOSE_S = 2.0
 #: The most ``tools/list`` pages that one read follows.
 MAX_PAGES = 5
 #: The most tools that the cache keeps for one server.
@@ -259,6 +285,11 @@ def _scope_open(meta: Any) -> bool:
     return "*" in tuple(getattr(meta, "agent_scope", None) or ())
 
 
+#: The public names of the two checks, for a reader outside this module
+#: (``connections/facts.py``). One rule, never a copy.
+scope_open = _scope_open
+
+
 @dataclass(frozen=True)
 class Refreshed:
     """What a refresh gives the route. It holds no url and no header."""
@@ -333,16 +364,22 @@ def clean_tools(items: Iterable[Any]) -> ToolList:
 # ── The read of one server ──────────────────────────────────────────────────
 
 
-async def _pages(client: Any, url: str) -> list[Any]:
+async def _pages(client: Any, url: str,
+                 on_initialized: Callable[[], None] | None = None,
+                 terminate_on_close: bool = True) -> list[Any]:
     """The ``tools/list`` pages of one session, at most :data:`MAX_PAGES`
-    pages and :data:`MAX_LISTED` + 1 items."""
+    pages and :data:`MAX_LISTED` + 1 items. *on_initialized* runs when the
+    server answered ``initialize``, for :func:`handshake`."""
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
-    async with streamable_http_client(url, http_client=client) as streams:
+    async with streamable_http_client(
+            url, http_client=client, terminate_on_close=terminate_on_close) as streams:
         read, write = streams[0], streams[1]
         async with ClientSession(read, write) as session:
             await session.initialize()
+            if on_initialized is not None:
+                on_initialized()
             items: list[Any] = []
             cursor: str | None = None
             for _ in range(MAX_PAGES):
@@ -355,10 +392,12 @@ async def _pages(client: Any, url: str) -> list[Any]:
             return items
 
 
-async def _sdk_list(server: Any) -> Sequence[Any]:
+async def _sdk_list(
+    server: Any, work: Callable[[Any, str], Awaitable[Any]] = _pages,
+) -> Sequence[Any]:
     """The raw ``tools/list`` items of ONE server, through the pinned client
-    (:func:`_pinned`)."""
-    return await _pinned(server, _pages, total=MAX_READ_BYTES)
+    (:func:`_pinned`). :func:`handshake` gives its own *work*."""
+    return await _pinned(server, work, total=MAX_READ_BYTES)
 
 
 async def _pinned(server: Any, work_of: Callable[[Any, str], Awaitable[Any]], *,
@@ -374,7 +413,10 @@ async def _pinned(server: Any, work_of: Callable[[Any, str], Awaitable[Any]], *,
     from gateway import outbound_guard
 
     budget = outbound_guard.AnswerBudget(per_answer=MAX_ANSWER_BYTES, total=total)
-    client = await outbound_guard.mcp_client(server.url, budget=budget)
+    # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
+    # ``link`` row the link transport with the fixed link URL (§3.8.3).
+    url = outbound_guard.url_for(server)
+    client = await outbound_guard.client_for(server, budget=budget)
     try:
         # The pinned transport sends to the one origin of the URL only, so
         # the headers of the server can never reach another host.
@@ -382,7 +424,7 @@ async def _pinned(server: Any, work_of: Callable[[Any, str], Awaitable[Any]], *,
         # Set AFTER the stored headers, so a stored header cannot ask for a
         # coded answer. The transport sets it on each request too.
         client.headers["Accept-Encoding"] = "identity"
-        work = asyncio.ensure_future(work_of(client, server.url))
+        work = asyncio.ensure_future(work_of(client, url))
         trip = asyncio.ensure_future(budget.tripped.wait())
         try:
             await asyncio.wait({work, trip}, return_when=asyncio.FIRST_COMPLETED)
@@ -393,7 +435,7 @@ async def _pinned(server: Any, work_of: Callable[[Any, str], Awaitable[Any]], *,
             # this read itself still reaches the caller.
             await asyncio.gather(work, trip, return_exceptions=True)
         if budget.tripped.is_set():
-            raise outbound_guard.AnswerTooLarge(_host(server.url), "too large")
+            raise outbound_guard.AnswerTooLarge(_host(url), "too large")
         return work.result()
     finally:
         await client.aclose()
@@ -497,6 +539,83 @@ async def _list_stored(stored: Any, lister: Lister | None) -> ToolList:
         _record_failure(exc, server)  # TOF-2d, C7
         raise ListFailed(reason) from None
     return replace(clean_tools(raw), identity=_identity(stored))
+
+
+# ── The console Test (task 4625) ────────────────────────────────────────────
+
+async def handshake(server: Any) -> int:
+    """One MCP ``initialize`` and ``tools/list`` of *server*, through
+    :func:`_sdk_list`, under a hard deadline. The count of its tools.
+
+    The console Test calls it, with the stored headers of the server. A plain
+    GET said "answered" for any web page. A failure raises, and
+    ``mcp_probe.failure_code`` names it. It writes no cache and no failure
+    record.
+
+    **The deadline is hard** (review of task 4625). It ends the session with no
+    ``DELETE``, it closes the client, and it waits at most
+    :data:`HANDSHAKE_CLOSE_S` for the close. A server that drips bytes cannot
+    hold the request.
+
+    **The SDK logs nothing here.** The SDK writes the answer of a server into
+    its log lines, and a server can echo the stored header.
+
+    The SDK waits for ever for an answer that is not an MCP answer. So a wait
+    that ends after an HTTP answer and before ``initialize`` is
+    :class:`NotMcp`, and not a timeout."""
+    seen: dict[str, Any] = {"answered": False, "initialized": False, "client": None}
+
+    async def _answered(response: Any) -> None:
+        if response.is_success:
+            seen["answered"] = True
+
+    async def _work(client: Any, url: str) -> list[Any]:
+        seen["client"] = client
+        client.event_hooks = {"response": [_answered]}
+        return await _pages(client, url, lambda: seen.update(initialized=True),
+                            terminate_on_close=False)
+
+    quiet = _QUIET_SDK.set(True)
+    try:
+        task = asyncio.ensure_future(_sdk_list(server, _work))
+    finally:
+        _QUIET_SDK.reset(quiet)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=HANDSHAKE_TIMEOUT_S)
+        if not done:
+            raise TimeoutError
+        items = task.result()
+    except Exception as exc:
+        if seen["answered"] and not seen["initialized"]:
+            raise NotMcp() from exc
+        raise
+    finally:
+        if not task.done():
+            await _abandon(task, seen["client"])
+    return len(clean_tools(items).tools)
+
+
+async def _abandon(task: asyncio.Future[Any], client: Any) -> None:
+    """Stop a handshake that passed its deadline: cancel it, close its client,
+    and wait at most :data:`HANDSHAKE_CLOSE_S` for both."""
+    task.cancel()
+    closing = [task]
+    if client is not None:
+        closing.append(asyncio.ensure_future(client.aclose()))
+    await asyncio.wait(closing, timeout=HANDSHAKE_CLOSE_S)
+    for left in closing:
+        # A fault of a task that nobody awaits is read here, and dropped.
+        left.add_done_callback(lambda done: done.cancelled() or done.exception())
+
+
+class NotMcp(Exception):
+    """An address that answered HTTP, but not ``initialize``. The code of it is
+    in ``connections/mcp_probe.py``."""
+
+
+def causes(exc: BaseException) -> list[BaseException]:
+    """:func:`_causes`, for ``connections/mcp_probe.py``."""
+    return _causes(exc)
 
 
 # ── The cache ───────────────────────────────────────────────────────────────
@@ -1292,6 +1411,9 @@ def _may_use(may_use: Callable[[str], bool], server: str) -> bool:
         return may_use(integration_use_permission(mcp_service(server))) is True
     except Exception:
         return False
+
+
+member_may_use = _may_use
 
 
 async def call_read_tool(org: str, member: str, server: str, tool: str, args: dict[str, Any], *,

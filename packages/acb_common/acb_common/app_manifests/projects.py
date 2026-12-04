@@ -128,6 +128,12 @@ STATUS_SET_GUARDS = (
     "the door opens it."
 )
 
+#: SF-7a (task 4380): the GitHub repository of a project.
+REPO_LINK = (
+    "A repository link changes what an integration does, and a write needs "
+    "integrations:manage. The chat sets it behind one card. No MCP tool does."
+)
+
 #: The status-set read names projects with no visibility check.
 STATUS_SET_NAMES = (
     "The answer names the owner project and the project to inherit from, and "
@@ -256,6 +262,11 @@ _FOCUS_LOG = (
 _JOB_REPORT = (
     "The typed tool report_job of §9 serves this route (SW-116). Only a "
     "signed agent reports an external job under its run, through its hook. "
+    "MCP_ROUTES stays its allowlist."
+)
+_DISPATCH_RECORD = (
+    "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
+    "signed agent records a task that it gives out from its own open run. "
     "MCP_ROUTES stays its allowlist."
 )
 _STAGE_TIMES = (
@@ -425,6 +436,12 @@ PROJECTS_DOOR = App(
               off_door=STATUS_GUARD),
         Route("DELETE", "/projects/statuses/{status_id}", "delete_status", "C",
               off_door=HARD_DELETE),
+        Route("GET", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
+        Route("PUT", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
+        Route("DELETE", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
         Route("GET", "/projects/nodes/{project_id}/status-set", "vocabulary", "A",
               off_door=STATUS_SET_NAMES),
         Route("POST", "/projects/nodes/{project_id}/status-set/preview", "set_status_set", "C",
@@ -663,6 +680,8 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_RUN),
         Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_REPORT),
         Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
+        Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X",
+              reason=_DISPATCH_RECORD),
         Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
               reason=_SESSION_RELEASE),
         Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", reason=_AGENT_DELETE),
@@ -685,12 +704,17 @@ PROJECTS_DOOR = App(
         # ── intake.py · notifications.py ──
         Route("POST", "/projects/intake", "capture_intake", "B", off_door=LATER),
         Route("GET", "/projects/intake", "intake_queue", "A", off_door=LATER, sandbox=True),
+        # WS-SF SF-5b (task 4385): the chat tool triage_verdict. Off the door
+        # until SF-5c: D11 keeps a task in triage from a connected agent.
+        Route("GET", "/projects/intake/verdicts", "triage_verdict", "A", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/accept", "triage_intake", "B", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B", off_door=LATER),
+        Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B",
+              off_door=LATER),
         Route("GET", "/projects/notifications", "notifications", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/notifications/read", "mark_notifications_read", "B",
               off_door=LATER),

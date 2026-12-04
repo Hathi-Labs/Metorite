@@ -158,3 +158,91 @@ export function withdrawConfirm(name: string): { title: string; body: string } {
     body: `${who} stops seeing it. This cannot be undone. Ask again if you still need an answer.`,
   };
 }
+
+/** The part of an element that the focus rules read. A test passes a fake. */
+export interface Focusable {
+  isConnected: boolean;
+  focus: (options?: FocusOptions) => void;
+  tagName?: string;
+}
+
+/**
+ * AP-9c (P1-4): the control that opened the form, or `null`. The page body
+ * opens nothing, so it is never the opener. An element that cannot take the
+ * focus back is not one either.
+ */
+export function openerOf(el: unknown): Focusable | null {
+  if (!el || typeof (el as Partial<Focusable>).focus !== "function") return null;
+  const tag = String((el as Partial<Focusable>).tagName ?? "").toUpperCase();
+  if (tag === "BODY" || tag === "HTML") return null;
+  return el as Focusable;
+}
+
+/**
+ * AP-9c repair (F2): a second `W` while the form is open keeps the first
+ * opener. Only a closed form takes a new one.
+ */
+export function keepOpener(formOpen: boolean, current: Focusable | null, from: unknown): Focusable | null {
+  return formOpen && current ? current : openerOf(from);
+}
+
+/** The parts of an element and a document that `openerReachable` reads. */
+export interface Placed {
+  getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
+  contains: (other: unknown) => boolean;
+}
+
+/**
+ * AP-9c repair: true when a person can see the opener now. At 390 px and in
+ * the full card the panel covers the board, so the element on top at the
+ * centre of the opener is not the opener. Then the focus must not go behind
+ * the panel.
+ */
+export function openerReachable(
+  el: Placed,
+  topAt: (x: number, y: number) => unknown,
+): boolean {
+  const box = el.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return false;
+  const top = topAt(box.left + box.width / 2, box.top + box.height / 2);
+  return top != null && (top === el || el.contains(top));
+}
+
+/**
+ * AP-9c (P1-4): give the focus back after Cancel or Send. The opener gets it
+ * when it is still on the page and a person can see it. Else the "Wait on
+ * someone" button gets it, so the focus never falls to the page body, and
+ * never goes behind a panel that covers the opener. Returns the element that
+ * got it.
+ */
+export function focusAfterClose(
+  opener: Focusable | null,
+  fallback: Focusable | null,
+  reachable: (el: Focusable) => boolean = () => true,
+): Focusable | null {
+  const target =
+    opener?.isConnected && reachable(opener) ? opener : fallback?.isConnected ? fallback : null;
+  target?.focus({ preventScroll: false });
+  return target;
+}
+
+/**
+ * AP-9c repair (F4): the page asks the open card for the form with a number
+ * that only grows. The card takes it once, and the page then drops it. So a
+ * new card for the same task (a switch between side and full) opens nothing.
+ */
+export interface WaitRequest {
+  taskId: string;
+  n: number;
+}
+
+/** The request after `W` or the menu: the next number of the page. */
+export function nextWaitRequest(seq: { current: number }, taskId: string): WaitRequest {
+  seq.current += 1;
+  return { taskId, n: seq.current };
+}
+
+/** The request after the card took number `n`: gone, unless a newer one came. */
+export function takenWait(cur: WaitRequest | null, n: number): WaitRequest | null {
+  return cur && cur.n <= n ? null : cur;
+}

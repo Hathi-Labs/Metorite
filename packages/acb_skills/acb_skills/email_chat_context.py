@@ -583,11 +583,26 @@ def label_for(account_id: str, mailboxes: list[Mapping[str, Any]]) -> str:
     return ""
 
 
-def mailboxes_block(mailboxes: list[Mapping[str, Any]]) -> str:
+#: RSA-2 (``one_assistant_context.md`` §10.7). The lines of the two blocks of
+#: the orchestrator for a run that retires the email assistant
+#: (``tool_packs.PackRun.retired``). They name no agent. With the email
+#: assistant in the run, each block keeps its text of before, byte for byte.
+RETIRED_MAILBOX_HINT = (
+    "When the member names no mailbox, the email tools read All inboxes. Ask "
+    "which mailbox before a write. When the member names one, pass its "
+    "account_id.")
+RETIRED_WORKING_SET_HEAD = (
+    "The ids that the email tools worked on last in this chat. Use the ones "
+    "that the member means.")
+
+
+def mailboxes_block(mailboxes: list[Mapping[str, Any]], *, retired: bool = False) -> str:
     """The orchestrator's block of the member's mailboxes, or ``""``.
 
     Labels and addresses are fenced as data, because a member names a
-    mailbox and an address can hold any text.
+    mailbox and an address can hold any text. RSA-2: *retired* is True in a
+    run that retires the email assistant, and the hint then names no agent
+    (:data:`RETIRED_MAILBOX_HINT`).
     """
     if not mailboxes:
         return ""
@@ -605,10 +620,10 @@ def mailboxes_block(mailboxes: list[Mapping[str, Any]]) -> str:
                         "Email app's mailbox menu")
         lines.append(", ".join(bits) + ".")
     if len(mailboxes) >= 2:
-        lines.append(
+        lines.append(RETIRED_MAILBOX_HINT if retired else (
             "When the member names no mailbox, email_assistant reads All inboxes, "
             "and it asks which mailbox before a write. When the member names one, "
-            "put its label or account_id in the task.")
+            "put its label or account_id in the task."))
     return "\n".join(lines)
 
 
@@ -676,15 +691,20 @@ def subrun_preamble(ws: Mapping[str, Any], mailboxes: list[Mapping[str, Any]]) -
     ])
 
 
-def orchestrator_block(ws: Mapping[str, Any], mailboxes: list[Mapping[str, Any]]) -> str:
-    """The working set for the orchestrator's per-turn context, or ``""``."""
+def orchestrator_block(
+    ws: Mapping[str, Any], mailboxes: list[Mapping[str, Any]], *, retired: bool = False,
+) -> str:
+    """The working set for the orchestrator's per-turn context, or ``""``.
+    RSA-2: *retired* gives the head :data:`RETIRED_WORKING_SET_HEAD`, which
+    names no agent."""
     lines = working_set_lines(ws, mailboxes)
     if not lines:
         return ""
     return "\n".join([
         "## Email working set of this chat",
-        "The ids that email_assistant worked on last in this chat. Put the ones "
-        "the member means in each email_assistant task.",
+        RETIRED_WORKING_SET_HEAD if retired else (
+            "The ids that email_assistant worked on last in this chat. Put the ones "
+            "the member means in each email_assistant task."),
         *lines,
     ])
 

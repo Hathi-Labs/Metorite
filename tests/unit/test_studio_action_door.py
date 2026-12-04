@@ -197,8 +197,9 @@ class _FakeDB:
         if sql == objects_store._OBJECT_BY_NAME_SQL:
             for o in w.objects:
                 if (o["org"], o["package"], o["name"]) == (self.org, p["pid"], p["name"]):
+                    # OPM-1a: the two object options close the row.
                     return _Result([(o["id"], o["package"], o["name"], None, ANA, NOW, NOW, [],
-                                     None)])
+                                     None, o.get("append_only", False), o.get("writer"))])
             return _Result()
         if sql == objects_store._VIEW_SQL:
             # C8a: the rules, the grants (an open object) and the owner of the package.
@@ -402,7 +403,7 @@ class TestTheSwitch:
         assert (r.status_code, r.json()) == (404, NOT_FOUND)
         assert world.log == []
 
-    @pytest.mark.parametrize("listed", ["*", f"{OTHER}, {ORG.upper()}"])
+    @pytest.mark.parametrize("listed", ["*", f"{OTHER}, {ORG.upper()}"], ids=["star", "two-orgs"])
     def test_a_listed_org_and_star_get_200(self, monkeypatch, world, listed):
         pid, _, rid = _setup(world)
         _open(monkeypatch, listed)
@@ -418,7 +419,8 @@ class TestTheSwitch:
 
 
 class TestThePackage:
-    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                             ids=["same-org-other-member", "other-org"])
     def test_a_package_of_another_member_or_org_is_404(self, world, org, email):
         pid = _package(world, org=org, owner=email)
         rid = _record(world, _object(world, pid, org=org))
@@ -1182,7 +1184,8 @@ class TestTheBodyRead:
         assert _direct(world, pid, "find", body) == (404, "Not found")
         assert body.reads == 0 and world.log == []
 
-    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                             ids=["same-org-other-member", "other-org"])
     def test_a_non_owner_gets_404_for_no_byte_read(self, world, org, email):
         pid = _package(world, org=org, owner=email)
         _object(world, pid, org=org)
@@ -1283,9 +1286,10 @@ class TestTheTables:
         """The class table and the A2 ``uses`` grammar list the same verbs, in
         the same order. A verb in one and not the other fails here. The
         aggregate (D4b) is the sixth, after the five record verbs, the tree
-        (D18-2a) the seventh and the history (C4a-2) the eighth. The name of the test stays."""
+        (D18-2a) the seventh, the history (C4a-2) the eighth and the render
+        (D13c) the ninth. The name of the test stays."""
         assert tuple(OBJECT_OP_CLASSES) == OBJECT_OPS
-        assert (*RECORD_OPS, "aggregate", "tree", "history") == OBJECT_OPS
+        assert (*RECORD_OPS, "aggregate", "tree", "history", "render") == OBJECT_OPS
         assert len(RECORD_OPS) == 5
         for verb in OBJECT_OPS:
             ref = parse_uses(f"object:visit.{verb}")
@@ -1298,7 +1302,7 @@ class TestTheTables:
         assert set(OBJECT_OP_CLASSES.values()) <= set(CLASSES) - {"X"}
         assert OBJECT_OP_CLASSES == {"list": "A", "get": "A", "create": "B",
                                      "update": "B", "delete": "C", "aggregate": "A",
-                                     "tree": "A", "history": "A"}
+                                     "tree": "A", "history": "A", "render": "B"}
 
     def test_parse_uses_names_the_source_of_each_form(self):
         assert parse_uses(f"workflow:{WORKFLOW}").source == "workflow"
@@ -1349,12 +1353,13 @@ class TestTheTables:
         (``plan_workflow_write``) and the write of a workflow node
         (``run_workflow_write``) each run the same check once. I11a adds one:
         ``_run_live`` runs the same second check after the body read of a
-        live preview read."""
+        live preview read. D13c adds two: ``_render_steps`` runs the same check
+        in session A, after the body read, and in session B, after the render."""
         from pathlib import Path
 
         src = Path(invoke.__file__).read_text(encoding="utf-8")
         assert src.count("packages_store.get_package(") == 1
-        assert src.count("await _check(") == 5
+        assert src.count("await _check(") == 7
         assert src.count("_declared(package") == 1
 
     def test_each_refusal_is_one_short_sentence(self):
@@ -2071,7 +2076,7 @@ class TestTheDelegatedWrites:
         assert (status, detail["code"]) == (422, "field_invalid")
         assert rw.log[-4:] == ["write", "rollback_savepoint", "audit_in", "close"]
 
-    @pytest.mark.parametrize("request_id", [None, RID])
+    @pytest.mark.parametrize("request_id", [None, RID], ids=["no-request", "a-request"])
     def test_a_run_with_no_person_present_reads_no_byte_and_asks_nothing(self, rw, request_id):
         pid, _, _ = _setup(rw)
         with no_person_scope():
@@ -2741,7 +2746,7 @@ class TestTheConnections:
       Both cases of ``test_the_gate_off_changes_nothing_off`` go red.
     """
 
-    @pytest.mark.parametrize("listed", ["", OTHER])
+    @pytest.mark.parametrize("listed", ["", OTHER], ids=["empty", "other-org"])
     def test_the_gate_off_changes_nothing_off(self, cw, monkeypatch, listed):
         """``STUDIO_CONNECTION_GATE_ORGS`` empty, or naming another org: the
         door is as before I1a. Each action of an app with a missing connection

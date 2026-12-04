@@ -757,12 +757,30 @@ async def test_a_step_that_changes_its_agent_to_a_retired_one_is_refused(
     assert "update_workflow" not in gw.handlers()
 
 
-async def test_an_old_retired_step_that_the_draft_holds_stays_and_the_change_saves(
+async def test_a_stored_retired_step_is_refused_before_the_card(
     gw: Gateway, card: Card,
 ) -> None:
-    """An old workflow still takes a change: its kept step names a retired agent."""
+    """WFC-5: the PUT refuses a retired assistant, stored or new. The real
+    Copilot names the stored step with ``retired_agent``, so the tool refuses
+    before its card and sends no PUT. Mutation: read only the graph in
+    ``_wfa_new_retired_steps`` -> a card shows and the PUT goes -> red."""
     wid = gw.add(_workflow(graph=_steps(_agent("n2", "crm-assistant"))))
     gw.copilot_graph = _steps(_agent("n2", "crm-assistant"), {"id": "n3", "type": "wait"})
+    gw.copilot_issues = [{"code": "retired_agent", "message": copilot.RETIRED_AGENT_MESSAGE,
+                          "node_id": "n2"}]
+    out = await st.studio_workflow_build(wid, "wait after the score")
+    assert out["ok"] is False and card.shown == [], out
+    assert "update_workflow" not in gw.handlers()
+    assert out["errors"][0]["message"].startswith(st._WFA_RETIRED_STEP)
+
+
+async def test_a_stored_step_of_an_org_agent_stays_and_the_change_saves(
+    gw: Gateway, card: Card,
+) -> None:
+    """A workflow accepts the org's own agent (WFC-5: accept, not offer). A
+    step that the draft holds with the same id and agent stays."""
+    wid = gw.add(_workflow(graph=_steps(_agent("n2", "lead-scorer"))))
+    gw.copilot_graph = _steps(_agent("n2", "lead-scorer"), {"id": "n3", "type": "wait"})
     out = await st.studio_workflow_build(wid, "wait after the score")
     assert out["ok"] and out["decision"] == "approved", out
     assert gw.calls[-1]["handler"] == "update_workflow"

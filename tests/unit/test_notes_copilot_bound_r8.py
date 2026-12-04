@@ -1,0 +1,424 @@
+"""Task 4778 slice C (HIGH: tenancy): the live copilot reads in the tenant of
+its meeting (R8).
+
+``copilot._run`` is a fire-and-forget task. Before this slice it read the
+settings of the owner, the agenda, the context pack and the deep flag on the
+unbound ``get_db()``. Under FORCE RLS, as the app role, each read saw no row.
+So the copilot ran with the default sensitivity, no instructions, no agenda
+and an empty pack, and it said nothing about it.
+
+Now ``copilot._read_start`` takes the org from ``live.job_meeting_org`` (the
+SECURITY DEFINER ``notes_meeting_org``). It binds that org, reads in ONE
+``_tenant_session()``, closes the session and releases the tenant before the
+live loop starts.
+
+The suite runs the REAL ``_read_start`` and ``_run`` on the phase-4 promoted
+two-org scratch database, as the non-privileged app role, so FORCE RLS binds.
+The live transcript, the agent fan-out and the log are fakes. The unbound
+``_get_db`` of each copilot module raises, so a path that falls back to it
+fails the case.
+
+Fences (R7):
+
+* ``notes-copilot-reads-own-org``: a run for a meeting of org A reads the
+  sensitivity, the instructions, the template key, the agenda and the pack
+  (brief, attendees, a past meeting, an open action) of org A.
+* ``notes-copilot-no-cross-org``: the settings and the agenda of org B never
+  reach a run for a meeting of org A, and the reverse.
+* ``notes-copilot-unresolved-defaults``: a meeting that does not resolve, an
+  ambient tenant of another org, or a failed read gives the defaults, no
+  agenda and an empty pack. The run logs one warning and raises nothing.
+* ``notes-copilot-tenant-released``: after the reads, the ambient tenant is
+  the one from before the call. The agent fan-out runs after the session
+  closes, in the org of the meeting.
+* ``notes-copilot-unbound-path-unchanged``: ``settings.load_for_meeting``
+  with no ``db`` still reads on the unbound session. The branch stays for
+  any caller that has no bound session.
+
+Run (a PRIVATE ladder database)::
+
+    ~/lanes/r8run timeout 600 uv run pytest \\
+        tests/unit/test_notes_copilot_bound_r8.py -q -rs
+
+Without the database every test here SKIPS, and the run reads green. A skip
+is not a pass.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common.db import bind_tenant, current_tenant, release_tenant
+from sqlalchemy import text
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import tenant_engine_scope
+
+# ``promoted`` is a fixture, used by name.
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _APP_ROLE,
+    _DB_GATE,
+    promoted,
+)
+
+pytestmark = _DB_GATE
+
+#: The tenant resolver of a notes job. Production grants it to ``acb_app``
+#: only, so the fixture grants it to the suite's app role.
+_FN = "public.notes_meeting_org(uuid)"
+DEV = "dev@acme-copilot.test"
+TEMPLATE = "pricing_call"
+
+
+class _Log:
+    """A fake log. It records each warning by event name."""
+
+    def __init__(self) -> None:
+        self.warnings: list[tuple[str, dict[str, Any]]] = []
+
+    def warning(self, event: str, **kw: Any) -> None:
+        self.warnings.append((event, kw))
+
+    def info(self, *_a: Any, **_kw: Any) -> None:
+        return None
+
+    def debug(self, *_a: Any, **_kw: Any) -> None:
+        return None
+
+    def exception(self, event: str, **kw: Any) -> None:
+        self.warnings.append((event, kw))
+
+    error = exception
+
+
+def _seed(c: Any, org: str, owner: str, word: str) -> dict[str, str]:
+    """One owner with settings, a live meeting with a brief and an agenda,
+    and one past meeting with an open action. ``word`` marks each value, so
+    a leak names its org."""
+    mid, past = str(uuid.uuid4()), str(uuid.uuid4())
+    people = [{"name": "Dev", "email": DEV}]
+    c.execute(text(
+        "INSERT INTO app_user (email, display_name, role, status, "
+        "organization_id) VALUES (:e, :e, 'employee', 'active', "
+        "CAST(:o AS uuid))"), {"e": owner, "o": org})
+    c.execute(text(
+        "INSERT INTO meeting (id, organization_id, platform, start_at, title, "
+        "status, owner_email, attendees, copilot_brief, agenda, template_key) "
+        "VALUES (CAST(:m AS uuid), CAST(:o AS uuid), 'meet', now(), "
+        "'Pricing', 'recording', :own, CAST(:att AS jsonb), :brief, "
+        "CAST(:ag AS jsonb), :tpl)"),
+        {"m": mid, "o": org, "own": owner, "att": json.dumps(people),
+         "brief": f"Brief {word}",
+         "ag": json.dumps([{"title": f"Price {word}"},
+                           {"title": f"Dates {word}"}]),
+         "tpl": TEMPLATE})
+    c.execute(text(
+        "INSERT INTO meeting (id, organization_id, platform, start_at, title, "
+        "status, owner_email, attendees, summary_md) VALUES "
+        "(CAST(:m AS uuid), CAST(:o AS uuid), 'meet', now() - interval '7 days', "
+        ":t, 'ready', :own, CAST(:att AS jsonb), :s)"),
+        {"m": past, "o": org, "own": owner, "att": json.dumps(people),
+         "t": f"Kickoff {word}", "s": f"We agreed {word}."})
+    c.execute(text(
+        "INSERT INTO action_item (meeting_id, organization_id, description, "
+        "confidence, status, kind) VALUES (CAST(:m AS uuid), CAST(:o AS uuid), "
+        ":d, 0.9, 'draft', 'task')"),
+        {"m": past, "o": org, "d": f"Send the deck {word}"})
+    c.execute(text(
+        "INSERT INTO live_session (meeting_id, organization_id, source, "
+        "owner_email, status, deep_context) VALUES (CAST(:m AS uuid), "
+        "CAST(:o AS uuid), 'bot', :own, 'live', false)"),
+        {"m": mid, "o": org, "own": owner})
+    c.execute(text(
+        "INSERT INTO copilot_config (organization_id, owner_email, "
+        "instructions, copilot_sensitivity, template_instructions) VALUES "
+        "(CAST(:o AS uuid), :e, :i, :s, CAST(:ti AS jsonb))"),
+        {"o": org, "e": owner, "i": f"I sell {word}",
+         "s": "high" if word == "alpha" else "low",
+         "ti": json.dumps({TEMPLATE: f"Flag the {word} discount"})})
+    return {"meeting": mid, "past": past}
+
+
+@pytest.fixture
+def rig(promoted, monkeypatch):  # noqa: F811
+    """A live meeting in org A and one in org B, each with its own values."""
+    from gateway.routes.notes import (
+        copilot,
+        copilot_agenda,
+        copilot_context,
+        live,
+    )
+    from gateway.routes.notes import settings as notes_settings
+
+    p = promoted
+    tag = uuid.uuid4().hex[:8]
+    owner_a, owner_b = f"cop-a-{tag}@c.test", f"cop-b-{tag}@c.test"
+    with p.admin_engine.begin() as c:
+        c.execute(text(f"GRANT EXECUTE ON FUNCTION {_FN} TO {_APP_ROLE}"))
+        a = _seed(c, p.org_a, owner_a, "alpha")
+        b = _seed(c, p.org_b, owner_b, "bravo")
+
+    log = _Log()
+    calls: dict[str, list[Any]] = {"unbound": [], "fanout": [], "open": [],
+                                   "settings_unbound": []}
+    sessions = {"open": 0}
+    real_session = copilot._tenant_session
+    real_settings_db = notes_settings._get_db
+    allow = {"settings_unbound": False}
+
+    @asynccontextmanager
+    async def _counted_session(*a: Any, **kw: Any) -> AsyncIterator[Any]:
+        calls["open"].append(current_tenant())
+        sessions["open"] += 1
+        try:
+            async with real_session(*a, **kw) as db:
+                yield db
+        finally:
+            sessions["open"] -= 1
+
+    def _no_unbound(where: str):
+        async def _raise():
+            calls["unbound"].append((where, current_tenant()))
+            raise AssertionError(f"{where} opened the unbound get_db()")
+        return _raise
+
+    async def _settings_db():
+        if allow["settings_unbound"]:
+            calls["settings_unbound"].append(current_tenant())
+            return await real_settings_db()
+        calls["unbound"].append(("settings", current_tenant()))
+        raise AssertionError("settings opened the unbound get_db()")
+
+    async def _fanout(people: list[str]) -> dict[str, str]:
+        calls["fanout"].append((current_tenant(), sessions["open"], list(people)))
+        return {"tasks": "Open task"}
+
+    monkeypatch.setattr(copilot, "_tenant_session", _counted_session)
+    monkeypatch.setattr(copilot, "_get_db", _no_unbound("copilot"))
+    monkeypatch.setattr(copilot_agenda, "_get_db", _no_unbound("copilot_agenda"))
+    monkeypatch.setattr(copilot_context, "_get_db", _no_unbound("copilot_context"))
+    monkeypatch.setattr(notes_settings, "_get_db", _settings_db)
+    monkeypatch.setattr(copilot_context, "_system_context", _fanout)
+    monkeypatch.setattr(copilot, "_log", log)
+    monkeypatch.setattr(live, "_log", log)
+    copilot_context._CACHE.clear()
+
+    yield SimpleNamespace(p=p, org_a=p.org_a, org_b=p.org_b, a=a, b=b,
+                          owner_a=owner_a, owner_b=owner_b, log=log,
+                          calls=calls, allow=allow, copilot=copilot,
+                          settings=notes_settings, ctx=copilot_context)
+
+    copilot_context._CACHE.clear()
+    with p.admin_engine.begin() as c:
+        ids = [a["meeting"], a["past"], b["meeting"], b["past"]]
+        c.execute(text("DELETE FROM live_session WHERE meeting_id = "
+                       "ANY(CAST(:ids AS uuid[]))"), {"ids": ids})
+        c.execute(text("DELETE FROM action_item WHERE meeting_id = "
+                       "ANY(CAST(:ids AS uuid[]))"), {"ids": ids})
+        c.execute(text("DELETE FROM meeting WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                  {"ids": ids})
+        c.execute(text("DELETE FROM copilot_config WHERE owner_email = ANY(:e)"),
+                  {"e": [owner_a, owner_b]})
+        c.execute(text("DELETE FROM app_user WHERE email = ANY(:e)"),
+                  {"e": [owner_a, owner_b]})
+
+
+@asynccontextmanager
+async def _app_role(rig: Any, org: str | None = None) -> AsyncIterator[None]:
+    """Point the shared engine at the app role. Bind ``org`` when given."""
+    token = bind_tenant(org) if org else None
+    try:
+        url = rig.p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(url):
+            yield
+    finally:
+        release_tenant(token)
+
+
+async def _start(rig: Any, meeting_id: str, *, ambient: str | None = None):
+    async with _app_role(rig, ambient):
+        got = await rig.copilot._read_start(meeting_id)
+        assert current_tenant() == ambient, "_read_start leaked its binding"
+    return got
+
+
+def _set_deep(rig: Any, meeting_id: str) -> None:
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE live_session SET deep_context = true "
+                       "WHERE meeting_id = CAST(:m AS uuid)"), {"m": meeting_id})
+
+
+def _warnings(rig: Any) -> list[str]:
+    return [event for event, _kw in rig.log.warnings]
+
+
+def _is_default(rig: Any, got: Any) -> bool:
+    pack, agenda, cfg, template_key = got
+    return (pack.is_empty and pack.attendees == [] and agenda == []
+            and cfg == rig.settings.NotesSettings() and template_key is None)
+
+
+# ── notes-copilot-reads-own-org ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("ambient", ["none", "same"])
+async def test_a_run_reads_the_values_of_its_own_org(rig, ambient) -> None:
+    pack, agenda, cfg, template_key = await _start(
+        rig, rig.a["meeting"], ambient=None if ambient == "none" else rig.org_a)
+    assert cfg.copilot_sensitivity == "high"
+    assert cfg.copilot_instructions == "I sell alpha"
+    assert template_key == TEMPLATE
+    assert rig.settings.effective_instructions(cfg, template_key) == (
+        "I sell alpha\nFlag the alpha discount")
+    assert [i["title"] for i in agenda] == ["Price alpha", "Dates alpha"]
+    assert pack.brief == "Brief alpha"
+    assert pack.attendees == ["Dev"]
+    assert len(pack.past) == 1 and "Kickoff alpha" in pack.past[0]
+    assert pack.open_actions == ["Send the deck alpha"]
+    assert pack.systems == {}, "the fan-out ran with deep_context off"
+    # ONE bound session, in the org of the meeting, and no unbound read.
+    assert rig.calls["open"] == [rig.org_a]
+    assert rig.calls["unbound"] == []
+    assert rig.calls["fanout"] == []
+    assert _warnings(rig) == []
+
+
+# ── notes-copilot-no-cross-org ───────────────────────────────────────────────
+
+
+async def test_org_b_values_never_reach_a_run_of_org_a(rig) -> None:
+    got_a = await _start(rig, rig.a["meeting"])
+    got_b = await _start(rig, rig.b["meeting"])
+    for (pack, agenda, cfg, _tpl), mine, other in (
+        (got_a, "alpha", "bravo"), (got_b, "bravo", "alpha"),
+    ):
+        blob = json.dumps({"pack": pack.as_prompt(), "agenda": agenda,
+                           "cfg": cfg.model_dump()})
+        assert mine in blob
+        assert other not in blob, f"a value of the other org leaked: {other}"
+    assert got_a[2].copilot_sensitivity == "high"
+    assert got_b[2].copilot_sensitivity == "low"
+    assert rig.calls["open"] == [rig.org_a, rig.org_b]
+    assert rig.calls["unbound"] == []
+
+
+# ── notes-copilot-unresolved-defaults ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("meeting_id", ["not-a-uuid", "missing"],
+                         ids=["non-uuid", "no-row"])
+async def test_an_unresolved_meeting_gives_the_defaults(rig, meeting_id) -> None:
+    mid = str(uuid.uuid4()) if meeting_id == "missing" else meeting_id
+    got = await _start(rig, mid)
+    assert _is_default(rig, got)
+    assert _warnings(rig) == ["notes.job_org_unresolved"]
+    assert rig.calls["open"] == [], "an unresolved meeting opened a session"
+    assert rig.calls["unbound"] == []
+
+
+async def test_an_ambient_tenant_of_another_org_gives_the_defaults(rig) -> None:
+    got = await _start(rig, rig.a["meeting"], ambient=rig.org_b)
+    assert _is_default(rig, got)
+    assert _warnings(rig) == ["notes.job_org_mismatch"]
+    assert rig.calls["open"] == []
+
+
+async def test_a_failed_read_gives_the_defaults_and_one_warning(
+        rig, monkeypatch) -> None:
+    async def _boom(*_a: Any, **_kw: Any):
+        raise RuntimeError("x" * 500)
+
+    monkeypatch.setattr(rig.ctx, "get", _boom)
+    got = await _start(rig, rig.a["meeting"])
+    assert _is_default(rig, got)
+    assert _warnings(rig) == ["notes.copilot_start_read_failed"]
+    [(_event, kw)] = rig.log.warnings
+    assert len(kw["error"]) == 200
+    assert rig.calls["open"] == [rig.org_a]
+
+
+# ── notes-copilot-tenant-released ────────────────────────────────────────────
+
+
+async def test_the_fanout_runs_after_the_session_closes_in_the_org(rig) -> None:
+    _set_deep(rig, rig.a["meeting"])
+    pack, *_rest = await _start(rig, rig.a["meeting"])
+    assert pack.systems == {"tasks": "Open task"}
+    # (tenant, open sessions, people): bound to org A, with no session open.
+    assert rig.calls["fanout"] == [(rig.org_a, 0, ["Dev"])]
+
+
+async def test_run_releases_the_tenant_before_the_loop(rig, monkeypatch) -> None:
+    """The real ``_run`` with an empty transcript. The loop starts with the
+    tenant of before the call, and the status line names what it read."""
+    from gateway.routes.notes import live_transcript
+
+    seen: list[Any] = []
+
+    async def _subscribe(_mid: str):
+        seen.append(current_tenant())
+        return
+        yield  # an async generator with no segment
+
+    monkeypatch.setattr(live_transcript, "subscribe", _subscribe)
+    mid = rig.a["meeting"]
+    rig.copilot._BUSES.pop(mid, None)
+    async with _app_role(rig):
+        await rig.copilot._run(mid)
+        assert current_tenant() is None
+    assert seen == [None], "the live loop ran with the tenant still bound"
+    [status] = [e["text"] for e in rig.copilot._bus(mid).ring]
+    assert "your briefing" in status and "an agenda (2 items)" in status
+    assert "past meetings" in status and "open actions" in status
+    assert rig.calls["unbound"] == []
+    rig.copilot._BUSES.pop(mid, None)
+
+
+async def test_run_of_an_unresolved_meeting_still_listens(rig, monkeypatch) -> None:
+    from gateway.routes.notes import live_transcript
+
+    async def _subscribe(_mid: str):
+        return
+        yield
+
+    monkeypatch.setattr(live_transcript, "subscribe", _subscribe)
+    mid = str(uuid.uuid4())
+    async with _app_role(rig):
+        await rig.copilot._run(mid)
+    [status] = [e["text"] for e in rig.copilot._bus(mid).ring]
+    assert "no background for this meeting" in status
+    assert _warnings(rig) == ["notes.job_org_unresolved"]
+    rig.copilot._BUSES.pop(mid, None)
+
+
+# ── notes-copilot-unbound-path-unchanged ─────────────────────────────────────
+
+
+async def test_load_for_meeting_with_no_db_keeps_the_unbound_read(rig) -> None:
+    """The db=None branch is unchanged. It opens the unbound session, so
+    FORCE RLS hides the meeting and the defaults come back, with or without
+    an ambient tenant. The bound branch reads the row."""
+    rig.allow["settings_unbound"] = True
+    for ambient in (None, rig.org_a):
+        async with _app_role(rig, ambient):
+            cfg, tpl = await rig.settings.load_for_meeting(rig.a["meeting"])
+        assert (cfg, tpl) == (rig.settings.NotesSettings(), None)
+    async with _app_role(rig, rig.org_a), rig.copilot._tenant_session() as db:
+        cfg, tpl = await rig.settings.load_for_meeting(rig.a["meeting"], db)
+    assert cfg.copilot_sensitivity == "high" and tpl == TEMPLATE
+    # Two calls with no db, so two unbound reads. The bound call made none.
+    assert rig.calls["settings_unbound"] == [None, rig.org_a]
+    assert rig.calls["unbound"] == []
+
+
+def test_this_suite_is_in_the_r8_must_run_list() -> None:
+    assert "tests/unit/test_notes_copilot_bound_r8.py" in r8_lists.must_run()

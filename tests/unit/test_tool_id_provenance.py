@@ -96,6 +96,8 @@ CRM_PRINTED: dict[str, tuple[str, list[str]]] = {
     "record_id": ("(id=", ["_row_line"]),
     "deal_id": ("(id=", ["_row_line"]),
     "lead_id": ("(id=", ["_row_line"]),
+    # P-3g (task 3957): search_crm prints each contact id.
+    "contact_id": ("(id=", ["_row_line"]),
     "activity_id": ("activity id", ["get_timeline"]),
     "pipeline_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
     # CRM-M2h (task 3955): crm_list_questions prints each question id.

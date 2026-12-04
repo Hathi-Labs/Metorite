@@ -30,23 +30,38 @@ the phase-4 rehearsal (no superuser, no BYPASSRLS), with two organizations:
     false, and its body passes ``shape_only``;
 12. (SEM-13b) with the decide step in ``on`` and a FAKE decide call, a
     draft of the profiler saves its ``ai`` items through ``save_draft``,
-    with ``made_by`` ``ai``, and its body passes ``shape_only``.
+    with ``made_by`` ``ai``, and its body passes ``shape_only``;
+13. (SEM-13e-1) ``read_shape`` gives the highest row of a hash in any
+    state: an old draft below the approved version, an archived row, and a
+    newer ``ai`` draft before an approved row (B1b, B2). It gives None for
+    another hash, another connection, another org and the flag off (B3).
+    A second profiler run of one shape ends ``same`` with no row (case 11).
+14. (SEM-13e-2) ``read_model_row`` gives one version with its body, or the
+    highest version. It gives None for a missing version, another
+    connection, another org and the flag off (B3).
+15. (SEM-18) a body with the float figures of §10.9 is written, and
+    ``octet_length(body::text)`` equals ``body_bytes`` (case 10).
+16. (SEM-14b) the attach step reads the models of three connections in one
+    session. The read of the second one fails in the database, and the other
+    two keep their model.
 
 A hermetic fake agrees with any SQL that it gets, so none of this could be
 proved without the database.
 
 Mutations, each red here: drop the partial unique index (case 6, the
-second approved row). Drop the policy (case 3, the read of org B). Drop the
+second approved row). Drop the
 connection select ``_LOCK_SQL`` AND the ``FROM integration_connections`` of
 ``_INSERT_SQL`` (case 4: the insert names the connection by its id alone,
 and the foreign key check skips RLS). A drop of only one of the two keeps
 case 4 green, because each one guards the other. Swap the two steps of
 ``approve`` (case 7, the index trips). Count the compact JSON in
 ``body_bytes`` (case 10: the CHECK of the migration trips, not ``too_big``).
+Remove the savepoint of ``_tool_injection._mcp_models`` (case 16: the failed
+statement aborts the transaction, so the third read fails too).
 
-Not a fence here: a drop of ``FORCE`` in the migration. The template of this
-suite applies ``generated/04``, which forces RLS again, and the app role does
-not own the table. The fence of ``FORCE`` is
+Not a fence here: a drop of the policy or of ``FORCE`` in the migration. The
+template of this suite applies ``generated/04``, which makes the policy and
+forces RLS again, and the app role does not own the table. The fence of both is
 ``test_semantic_shape_only.py::test_the_migration_holds_the_shape_of_section_10_4``.
 Case 2 (two concurrent drafts) shows that the lock orders the writers. A drop
 of the lock does not turn it red on each run, because the race window is
@@ -266,9 +281,10 @@ async def test_2_two_concurrent_approves_leave_one_approved_row(db) -> None:
 
 
 async def test_3_org_b_cannot_read_a_row_of_org_a(db) -> None:
-    """Mutation: drop the policy, and org B reads the row of org A. A drop of
-    ``FORCE`` in the migration does not turn this suite red (see the module
-    docstring). Its fence is the hermetic migration-shape test."""
+    """Org B reads and writes nothing of org A, on the real policy. A drop of
+    the policy or of ``FORCE`` in the migration does not turn this suite red
+    (see the module docstring). Their fence is the hermetic migration-shape
+    test."""
     from acb_common.db import tenant_session
 
     cid = _connection(db, db.org_a)
@@ -561,6 +577,35 @@ async def test_10_a_body_at_the_cap_is_written_and_the_check_agrees(db) -> None:
         assert size == target <= BODY_BYTES_MAX
 
 
+async def test_10_a_body_with_float_figures_is_written_and_the_check_agrees(db) -> None:
+    """SEM-18 (§10.9). A body with the sample figures holds floats, such as
+    ``0.88``, ``1.0`` and ``0.0``. jsonb keeps the text of each as Python
+    writes it, so the Python count and ``octet_length(body::text)`` stay the
+    same number. Mutation: count the compact JSON in ``body_bytes``, and
+    the two numbers differ."""
+    from gateway.connections.semantic_model import body_bytes
+    from gateway.crm_sync.catalogue import shape_only
+
+    body: dict[str, Any] = {"v": 1, "code": {
+        "entities": [{"key": "Sales", "records": 10, "sample": 10}],
+        "fields": [
+            {"entity": "Sales", "key": "city", "type": "string", "fill": 0.8, "distinct": 6,
+             "len_min": 3, "len_max": 10,
+             "patterns": [{"word": "word", "share": 0.88}, {"word": "text", "share": 0.12}]},
+            {"entity": "Sales", "key": "qty", "type": "integer", "fill": 1.0, "distinct": 10,
+             "patterns": [{"word": "number", "share": 1.0}]},
+            {"entity": "Sales", "key": "paid", "type": "boolean", "fill": 0.0}]},
+        "ai": {}, "admin": {}}
+    assert shape_only(body) is None
+    cid = _connection(db, db.org_a)
+    assert await _call(db, db.org_a, "save_draft", cid, body, _HASH, False) == 1
+    with db.admin_engine.connect() as c:
+        size = c.execute(text(
+            "SELECT octet_length(body::text) FROM connection_semantic_models "
+            "WHERE connection_id = CAST(:c AS uuid)"), {"c": cid}).scalar_one()
+    assert size == body_bytes(body)
+
+
 def test_the_suite_finds_the_migration_by_its_content() -> None:
     assert re.fullmatch(r"\d+_connection_semantic_models\.sql", _migration().name)
 
@@ -633,6 +678,12 @@ async def test_11_a_profiler_draft_saves_through_the_writer(db, monkeypatch) -> 
     assert body["ai"] == {} and shape_only(body) is None
     assert {f["key"]: f["type"] for f in body["code"]["fields"]} == {
         "Custom_Field_1_0": "integer", "Voucher_Date": "date"}
+    # SEM-13e-1: a second run of the same shape reads the draft through the
+    # real ``read_shape``, ends ``same`` and writes no row.
+    async with tenant_engine_scope(_app_dsn(db)):
+        again = await profiler.profile(db.org_a, cid, lister=_lister, caller=_caller)
+    assert again.outcome == profiler.SAME and again.base == "draft", again
+    assert again.shape_hash == out.shape_hash and len(_rows(db, cid)) == 1
     # An org that is not the org of the row gets no profile and no row.
     async with tenant_engine_scope(_app_dsn(db)):
         other = await profiler.profile(db.org_b, cid, lister=_lister, caller=_caller)
@@ -747,3 +798,158 @@ async def test_12_a_profiler_draft_with_ai_items_saves_through_the_writer(
          "text": "It is the main business date of a record."}]
     assert day.store == {
         f"cc:{db.org_a}:connection_map_model:requests:{mp._utc_date()}": "1"}
+
+
+# ── 13. read_shape (SEM-13e-1, §10.10) ──────────────────────────────────────
+
+_HASH_B = "ab" * 32
+_HASH_C = "cd" * 32
+
+
+def _ai_body() -> dict[str, Any]:
+    """A shape-only body with one ``ai`` item, so ``made_by`` is ``ai``."""
+    from gateway.crm_sync import catalogue as cat
+
+    body = _body()
+    item = {"key": "Sales", "purpose": "invoice"}
+    body["ai"] = {"entities": [{**item, "text": cat.ai_description("entities", item)}]}
+    return body
+
+
+def _shape(row: Any) -> tuple | None:
+    return None if row is None else (row.version, row.state, row.made_by)
+
+
+async def test_13_b1b_read_shape_finds_an_old_draft_below_the_approved_version(db) -> None:
+    """B1b. Hash A is on the draft v1, below the approved v2 of hash B.
+    Mutation: read only the drafts above the approved version, and this
+    fails."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH_B, False)
+    await _call(db, db.org_a, "approve", cid, 2, "admin")
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH)) == (1, "draft", "code")
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH_B)) == (
+        2, "approved", "code")
+
+
+async def test_13_b1b_read_shape_finds_an_archived_row(db) -> None:
+    """B1b. Hash A is on the archived v1. Mutation: read only the drafts
+    above the approved version, and this fails."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
+    await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH_B, False)
+    await _call(db, db.org_a, "approve", cid, 2, "admin")
+    assert [r[2] for r in _rows(db, cid)] == ["archived", "approved"]
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH)) == (
+        1, "archived", "code")
+
+
+async def test_13_b2_read_shape_gives_the_newer_ai_draft_not_the_approved_row(db) -> None:
+    """B2. An approved code-only v1 and a newer ``ai`` draft v2 share a hash.
+    Mutation: prefer the approved row, and this fails."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
+    await _call(db, db.org_a, "save_draft", cid, _ai_body(), _HASH, False)
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH)) == (2, "draft", "ai")
+
+
+async def test_13_b3_read_shape_gives_the_highest_row_of_its_hash_and_none_else(
+        db, monkeypatch) -> None:
+    """B3, as the app role. Mutations: drop the hash, the connection or the
+    flag check of the read, and its case fails. The policy and the
+    ``_BOUND_ORG`` filter have their source cases in
+    ``test_semantic_shape_only.py``."""
+    from acb_common import get_settings
+
+    cid = _connection(db, db.org_a)
+    other = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH, False)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH_B, False)
+    # The highest row of the hash, in org A.
+    assert _shape(await _call(db, db.org_a, "read_shape", cid, _HASH)) == (2, "draft", "code")
+    # Another hash.
+    assert await _call(db, db.org_a, "read_shape", cid, _HASH_C) is None
+    # Another connection of the same org.
+    assert await _call(db, db.org_a, "read_shape", other, _HASH) is None
+    # Another org.
+    assert await _call(db, db.org_b, "read_shape", cid, _HASH) is None
+    # The flag off for org A.
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", db.org_b, raising=False)
+    assert await _call(db, db.org_a, "read_shape", cid, _HASH) is None
+
+
+# ── 14. read_model_row (SEM-13e-2, §10.10) ──────────────────────────────────
+
+
+def _row(row: Any) -> tuple | None:
+    return None if row is None else (row.version, row.state, row.made_by, row.shape_hash)
+
+
+async def test_14_b3_read_model_row_gives_one_version_with_its_body_and_none_else(
+        db, monkeypatch) -> None:
+    """B3 for the read of a body, as the app role. Mutations: drop the
+    connection, the version or the flag check of the read, and its case
+    fails. The ``_BOUND_ORG`` filter and a bad id or version have their
+    source cases in ``test_semantic_shape_only.py``."""
+    from acb_common import get_settings
+
+    cid = _connection(db, db.org_a)
+    other = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "save_draft", cid, _ai_body(), _HASH_B, False)
+    await _call(db, db.org_a, "approve", cid, 2, "admin")
+    # One version, in any state, with its body.
+    first = await _call(db, db.org_a, "read_model_row", cid, 1)
+    assert _row(first) == (1, "draft", "code", _HASH) and first.body == _body()
+    # The highest version, with no version.
+    top = await _call(db, db.org_a, "read_model_row", cid)
+    assert _row(top) == (2, "approved", "ai", _HASH_B) and top.body == _ai_body()
+    # A missing version.
+    assert await _call(db, db.org_a, "read_model_row", cid, 3) is None
+    # Another connection of the same org, by version and with no version.
+    assert await _call(db, db.org_a, "read_model_row", other, 1) is None
+    assert await _call(db, db.org_a, "read_model_row", other) is None
+    # Another org.
+    assert await _call(db, db.org_b, "read_model_row", cid, 1) is None
+    assert await _call(db, db.org_b, "read_model_row", cid) is None
+    # The flag off for org A.
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", db.org_b, raising=False)
+    assert await _call(db, db.org_a, "read_model_row", cid) is None
+    assert await _call(db, db.org_a, "read_model_row", cid, 1) is None
+
+
+# ── 16. SEM-14b: the reads of the attach step ───────────────────────────────
+
+
+async def test_16_a_read_that_fails_in_the_database_loses_its_own_model_only(
+        db, monkeypatch) -> None:
+    """A failed statement aborts a Postgres transaction. The savepoint of each
+    read in ``_mcp_models`` keeps the reads after it alive. Mutation: remove
+    the savepoint, and the third model is lost."""
+    from types import SimpleNamespace
+
+    from acb_common import get_settings
+    from gateway.connections import semantic_model as sm
+    from orchestrator import _tool_injection
+
+    monkeypatch.setattr(get_settings(), "connected_systems_orgs", "*", raising=False)
+    ids = {name: _connection(db, db.org_a) for name in ("one", "bad", "two")}
+    for cid in ids.values():
+        await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+        await _call(db, db.org_a, "approve", cid, 1, "admin")
+    real = sm.read_approved
+
+    async def read(session: Any, connection_id: Any) -> Any:
+        if connection_id == ids["bad"]:
+            await session.execute(text("SELECT 1/0"))
+        return await real(session, connection_id)
+
+    monkeypatch.setattr(sm, "read_approved", read)
+    rows = [SimpleNamespace(name=name, connection_id=cid) for name, cid in ids.items()]
+    async with tenant_engine_scope(_app_dsn(db)):
+        out = await _tool_injection._mcp_models(db.org_a, rows, list(ids))
+    assert out == {"one": _body(), "two": _body()}

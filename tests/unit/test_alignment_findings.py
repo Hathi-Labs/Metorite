@@ -9,7 +9,8 @@ No database here. The R8 half, on a real Postgres, is
 ``tests/unit/test_alignment_findings_r8.py``. This file proves the rules
 that need no SQL: the gate reads no database, the dedupe key, SF-2 missing
 writes no row and makes no model call, a ``None`` verdict writes no row, the
-cap counts only real model calls, the payer rule, the order of the run, and
+cap counts one unit for each check that misses the exact key (SF-3d), over
+the cap no embed and no model call, the payer rule, the order of the run, and
 the source fences of the seam.
 
 **The mutations (R7).** Each line below makes a named test go red.
@@ -18,8 +19,12 @@ the source fences of the seam.
   ``test_the_flag_off_sends_no_sql`` goes red.
 * M2. ``triage.run_job``: drop the ``find is None`` step.
   ``test_sf2_missing_writes_no_row_and_makes_no_call`` goes red.
-* M3. ``triage._capped_ask``: drop the reservation.
+* M3. ``triage._reserve``: drop the reservation.
   ``test_over_the_cap_the_job_queues_for_tomorrow`` goes red.
+* M5. ``verdict.triage_verdict``: call ``reserve`` after the embed.
+  ``test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day`` goes red.
+* M6. ``triage._capped_ask``: reserve a second unit before the call.
+  ``test_the_cap_counts_one_unit_for_each_check`` goes red.
 * M4. ``intake.capture_intake``: drop the ``enqueue_triage`` call.
   ``test_the_seam_capture_enqueues_after_the_intake_insert`` goes red.
 """
@@ -205,6 +210,7 @@ class Box:
         self.written: list[tuple[v.Verdict, str]] = []
         self.asked: list[str] = []
         self.verdict_calls: list[dict[str, Any]] = []
+        self.embeds = 0
         self.redis = FakeRedis()
         from acb_common import tenant_redis
         from acb_common.tenant_redis import TenantRedis
@@ -243,8 +249,13 @@ class Box:
             return {"answer": True}
 
         async def fake_verdict(item_: Any, **kw: Any) -> Any:
+            """The order of the real verdict: an exact hit (``model``
+            False) spends nothing. A miss reserves, then embeds, then asks."""
             self.verdict_calls.append(kw)
             if model:
+                if not await kw["reserve"]():
+                    return None
+                self.embeds += 1
                 raw = await kw["ask"](v.FEATURE, build=None, read=None)
                 if raw is None:
                     return None
@@ -334,27 +345,86 @@ def test_the_mode_shadow_writes_a_shadow_row(gate: Any, monkeypatch: Any) -> Non
     assert box.written == [(NEW, "shadow")]
 
 
-def test_the_cap_counts_only_real_model_calls(gate: Any, monkeypatch: Any) -> None:
+def test_the_cap_counts_one_unit_for_each_check(gate: Any, monkeypatch: Any) -> None:
+    """An exact hit reserves nothing. A miss reserves ONE unit for its embed
+    and its model call, in the mode ``on`` and in the mode ``shadow``. A
+    verdict of None keeps its unit: the count is never given back."""
     exact = v.Verdict(kind="duplicate_of", reason=v.EXACT_REASON, task_id=OTHER,
                       origin="exact", score=1.0)
     box = Box(monkeypatch, model=False, verdict=exact)
     box.run()
     assert box.written == [(exact, "live")] and box.redis.store == {}
-    box = Box(monkeypatch, verdict=NEW)
+    for mode in ("on", "shadow"):
+        box = Box(monkeypatch, verdict=NEW)
+        monkeypatch.setattr(triage, "mode_for", lambda f, m=mode: m)
+        box.run()
+        assert box.redis.store[box.key()] == "1" and box.asked == [v.FEATURE]
+    box = Box(monkeypatch, verdict=None)
     box.run()
-    assert box.redis.store[box.key()] == "1"
+    assert box.redis.store[box.key()] == "1" and box.written == []
 
 
 def test_over_the_cap_the_job_queues_for_tomorrow(gate: Any, monkeypatch: Any) -> None:
     box = Box(monkeypatch, verdict=NEW, used=triage.DAILY_CAP)
     box.run()
-    assert box.asked == [] and box.written == []
+    assert box.asked == [] and box.written == [] and box.embeds == 0
     (again,) = box.enqueued
     assert again["kind"] == trigger.TRIAGE_KIND and again["payload"] == {"task_id": TASK}
     assert again["dedupe_key"] == trigger.triage_dedupe_key(TASK, ITEM.digest)
     assert again["run_at"] == daily_cap.next_utc_day(datetime.now(UTC))
     assert box.redis.store[box.key()] == str(triage.DAILY_CAP), "the count is given back"
     assert triage.DAILY_CAP == 300
+
+
+def _real_verdict(box: Box, monkeypatch: Any) -> list[str]:
+    """Run the REAL ``verdict.triage_verdict`` in *box*: only its reads,
+    its finder and its embed door are fakes. Returns the embed calls."""
+    from gateway.routes.projects import core
+
+    embeds: list[str] = []
+    monkeypatch.setattr(triage.v, "triage_verdict", _TRIAGE_VERDICT)
+
+    async def embed(org: Any, user: Any, words: str) -> list[float]:
+        embeds.append(words)
+        return [0.5]
+
+    async def resolve(db: Any, member: str) -> Any:
+        return SimpleNamespace(email=member, params={})
+
+    async def none(*a: Any, **k: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(v, "default_query_vector", lambda: embed)
+    monkeypatch.setattr(core, "resolve_visibility_for", resolve)
+    monkeypatch.setattr(v, "visible_candidates", none)
+    monkeypatch.setattr(v, "visible_projects", lambda *a, **k: _empty_dict())
+    monkeypatch.setattr(v, "visible_open_epics", none)
+    monkeypatch.setattr(triage, "finder", lambda: none)
+    return embeds
+
+
+async def _empty_dict() -> dict[str, str]:
+    return {}
+
+
+_TRIAGE_VERDICT = v.triage_verdict
+
+
+def test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day(
+        gate: Any, monkeypatch: Any) -> None:
+    """The real verdict, over the cap: no embed and no model call. The job
+    queues itself for tomorrow. Tomorrow, still over, it spends nothing again."""
+    box = Box(monkeypatch, verdict=NEW, used=triage.DAILY_CAP)
+    embeds = _real_verdict(box, monkeypatch)
+    for day in (1, 2):
+        box.run()
+        assert embeds == [] and box.asked == [] and box.written == []
+        assert len(box.enqueued) == day
+        assert box.redis.store[box.key()] == str(triage.DAILY_CAP)
+    box.redis.store[box.key()] = "0"
+    box.run()
+    assert len(embeds) == 1 and box.asked == [v.FEATURE]
+    assert box.redis.store[box.key()] == "1"
 
 
 def test_a_bad_payload_gives_up(gate: Any, monkeypatch: Any) -> None:
@@ -414,7 +484,7 @@ def test_one_cap_helper_and_no_private_copy() -> None:
 
     src = inspect.getsource(note_labels.reserve_request)
     assert "daily_cap.reserve" in src and "incr" not in src
-    assert "daily_cap.reserve" in inspect.getsource(triage._capped_ask)
+    assert "daily_cap.reserve" in inspect.getsource(triage._reserve)
     assert ".incr(" not in inspect.getsource(triage)
 
 
@@ -442,7 +512,9 @@ def test_the_job_registers_detached_idempotent_own_rows(gate: Any) -> None:
 
 
 def test_the_seam_capture_enqueues_after_the_intake_insert() -> None:
-    src = inspect.getsource(intake.capture_intake)
+    # SF-7 (task 4314): the route and the GitHub path share one capture core.
+    assert "await capture_task_in(" in inspect.getsource(intake.capture_intake)
+    src = inspect.getsource(intake.capture_task_in)
     wrapper = src.index('insert_row(db, "pm_intake"')
     call = src.index("await enqueue_triage(")
     assert wrapper < call, "the job is queued after the wrapper exists"
@@ -468,3 +540,145 @@ def test_no_task_text_and_no_other_app_table_in_the_new_modules() -> None:
     # The log line of the job carries ids, a reason and counts only.
     for call in re.findall(r"_line\(([^)]*)\)", inspect.getsource(triage.run_job)):
         assert "title" not in call and "description" not in call and "words" not in call
+
+
+# ── SF-4d (task 4649): the batch read and the verdict route ─────────────────
+
+
+def test_sf4d_one_builder_serves_the_single_and_the_batch_read() -> None:
+    from gateway.routes.projects.core import Visibility, task_visibility_clause
+
+    vis = Visibility(unrestricted=False, email="c@sf3b.test", groups=(),
+                     organization_id=ORG)
+    one, many = triage.read_sql(vis), triage.read_sql(vis, many=True)
+    assert "f.subject_id = CAST(:task_id AS uuid)" in one and one.endswith("LIMIT 1")
+    assert "f.subject_id = ANY(CAST(:task_ids AS uuid[]))" in many
+    assert "LIMIT" not in many and ":task_id " not in many
+    # The two differ only in the subject predicate and the limit.
+    assert many.replace("ANY(CAST(:task_ids AS uuid[]))", "CAST(:task_id AS uuid)") + \
+        " LIMIT 1" == one
+    for alias in ("t", "g", "e"):
+        assert task_visibility_clause(vis, alias) in many
+    assert "f.visibility = 'live'" in many
+
+
+def test_sf4d_the_batch_read_with_no_id_or_no_org_sends_no_sql() -> None:
+    from gateway.routes.projects.core import Visibility
+
+    vis = Visibility(unrestricted=True, email="a@sf3b.test", groups=(),
+                     organization_id=ORG)
+    assert asyncio.run(triage.read_triage_findings(_NoDatabase(), vis, [])) == []
+    assert asyncio.run(triage.read_triage_findings(_NoDatabase(), vis, ["x"])) == []
+    assert asyncio.run(triage.read_triage_findings(_NoDatabase(), None, [TASK])) == []
+
+
+def test_sf4d_both_reads_share_one_row_rule() -> None:
+    """The stale-hash rule and the hidden-suggestion rule live in ONE place."""
+    for read in (triage.read_triage_finding, triage.read_triage_findings):
+        src = inspect.getsource(read)
+        assert "_finding_of(" in src and "content_hash(" not in src
+        assert "project_seen" not in src and "_seen_rung" not in src
+
+
+def _verdict_route() -> Any:
+    from fastapi.routing import APIRoute
+    from gateway.routes.projects import router
+
+    return [r for r in router.routes if isinstance(r, APIRoute)
+            and r.path == "/projects/intake/verdicts"]
+
+
+def test_sf4d_the_route_is_registered_and_no_path_parameter_takes_it() -> None:
+    from fastapi.routing import APIRoute
+    from gateway.routes.projects import router
+    from starlette.routing import Match
+
+    (route,) = _verdict_route()
+    assert route.methods == {"GET"} and route.endpoint is intake.list_intake_verdicts
+    scope = {"type": "http", "method": "GET", "path": "/projects/intake/verdicts",
+             "root_path": ""}
+    first = next(r for r in router.routes if isinstance(r, APIRoute)
+                 and r.matches(scope)[0] == Match.FULL)
+    assert first is route, f"{first.path} takes the verdict path first"
+
+
+def test_sf4d_the_route_is_in_no_door_set_and_takes_no_shadow_switch() -> None:
+    from acb_auth import agent_oauth
+
+    assert ("GET", "/projects/intake/verdicts") not in agent_oauth.MCP_ROUTES
+    params = set(inspect.signature(intake.list_intake_verdicts).parameters)
+    # SF-5b (task 4385) added the one-item filter `task_id`.
+    assert params == {"user", "project_id", "page", "task_id"}
+    assert "include_shadow" not in inspect.getsource(intake.list_intake_verdicts)
+
+
+def test_sf4d_the_flag_off_route_opens_no_session(gate: Any, monkeypatch: Any) -> None:
+    from gateway.routes.projects.core import Page
+
+    def no_session() -> Any:
+        raise AssertionError("the flag-off route opened a session")
+
+    monkeypatch.setattr(gate, "triage_verdict_orgs", "", raising=False)
+    monkeypatch.setattr(intake, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(intake, "_tenant_session", no_session)
+    out = asyncio.run(intake.list_intake_verdicts(
+        user=SimpleNamespace(email=MEMBER), project_id=PROJECT, page=Page(1, 50)))
+    assert out == {"rows": []}
+    # SF-5b (task 4385): the one-item read says that no verdict can come,
+    # still with no session and no SQL.
+    one = asyncio.run(intake.list_intake_verdicts(
+        user=SimpleNamespace(email=MEMBER), project_id=None, page=Page(1, 50),
+        task_id=TASK))
+    assert one == {"rows": [], "waiting": False}
+
+
+@pytest.mark.parametrize(("queued", "waiting"), [([], False), ([TASK], True)])
+def test_sf5b_waiting_comes_from_the_queue_read(
+    gate: Any, monkeypatch: Any, queued: list[str], waiting: bool,
+) -> None:
+    """SF-5b (task 4385): with no verdict row, ``waiting`` is True only when
+    the visibility-scoped queue read finds the item. A hidden item reads as
+    an absent one. The R8 file proves it on a real database."""
+    from gateway.routes.projects.core import Page
+
+    sqls: list[str] = []
+
+    class _Db:
+        async def execute(self, stmt: Any, params: Any) -> Any:
+            sqls.append(str(stmt))
+            assert params["one_tid"] == TASK
+            return SimpleNamespace(fetchall=lambda: [(t,) for t in queued])
+
+    @contextlib.asynccontextmanager
+    async def session() -> Any:
+        yield _Db()
+
+    async def visibility(_db: Any, _user: Any) -> Any:
+        return SimpleNamespace(params={})
+
+    async def no_findings(_db: Any, _vis: Any, _ids: list[str]) -> list:
+        return []
+
+    monkeypatch.setattr(intake, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(intake, "_tenant_session", session)
+    monkeypatch.setattr(intake, "resolve_visibility", visibility)
+    monkeypatch.setattr(intake, "task_visibility_clause", lambda _vis: "TRUE")
+    monkeypatch.setattr(triage, "read_triage_findings", no_findings)
+    out = asyncio.run(intake.list_intake_verdicts(
+        user=SimpleNamespace(email=MEMBER), project_id=None, page=Page(1, 50),
+        task_id=TASK))
+    assert out == {"rows": [], "waiting": waiting}
+    assert len(sqls) == 1 and "pm_intake" in sqls[0]
+
+
+def test_sf4d_the_wire_holds_no_visibility_and_no_score() -> None:
+    found = triage.TriageFinding(
+        id="f", task_id=TASK, verdict="new", target_task_id=None,
+        suggested_project_id=None, suggested_epic_id=None, suggested_rung=None,
+        reason="r", origin="model", score=0.9, visibility="live",
+        raised_at=None, surfaced_at=None)
+    wire = intake._verdict_wire(found)
+    assert set(wire) == {"task_id", "verdict", "target_task_id", "reason", "suggested"}
+    assert wire["suggested"] is None
+    shaped = intake._verdict_wire(SimpleNamespace(**{**found.__dict__, "suggested_rung": 0}))
+    assert shaped["suggested"] == {"project_id": None, "epic_id": None, "rung": 0}

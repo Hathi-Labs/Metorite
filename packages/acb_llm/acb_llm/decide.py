@@ -343,6 +343,9 @@ async def decide(
     agent: str | None = None,
     module_slug: str | None = None,
     run_id: str | None = None,
+    #: STU-J3b-2a: the build key that ``routed.run_attribution`` adds inside
+    #: the executor's ``build_scope``. Passed through to the Console.
+    build_id: str | None = None,
 ) -> Decision:
     """Ask typed questions about ``state``, and get typed answers back.
 
@@ -378,6 +381,7 @@ async def decide(
             agent=agent,
             module_slug=module_slug,
             run_id=run_id,
+            build_id=build_id,
         )
     except console_resolve.ConsoleRouterUnavailable as exc:
         reason = str(exc) or "unavailable"

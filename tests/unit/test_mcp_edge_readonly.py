@@ -123,6 +123,9 @@ def open_edge(armed, monkeypatch):  # noqa: F811 — a fixture
     # SW-77a: `report_box_health` shows only for an organization of
     # `agent_box_health_orgs`.
     monkeypatch.setattr(settings, "agent_box_health_orgs", "*")
+    # SW-108b-1: `dispatch_task` shows only for an organization of
+    # `agent_dispatch_record_orgs`.
+    monkeypatch.setattr(settings, "agent_dispatch_record_orgs", "*")
     monkeypatch.setattr(settings, "agent_box_tokens_enabled", True)
     runner = (agent_oauth.BOX_RUNNER,)
     armed.store.tokens[RUNNER] = dataclasses.replace(

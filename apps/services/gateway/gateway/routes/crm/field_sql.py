@@ -509,6 +509,13 @@ class WhereSql:
 #: date bucket and each filter) reads this copy, through :func:`_reads`.
 #: Production, 2026-11-13: a six-month total over 31,590 invoices of 3 KB
 #: took 7.7 s as built and 3.7 s with one detoast.
+#: MIR-1b (``crm_connectors.md`` §4.7): each statement of this module on
+#: ``crm_module_records`` holds it, so no total, filter or find returns a row
+#: of the Salesforce mirror, also when a Zoho module takes a name
+#: ``SF_<Object>`` after the mirror wrote it. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+NOT_SALESFORCE = "ext_source IS DISTINCT FROM 'salesforce'"
+
 DETOAST_ALIAS = "agf_d"
 DETOAST_COLUMN = f"{DETOAST_ALIAS}.agf_fields"
 DETOAST_JOIN = (
@@ -565,7 +572,13 @@ async def core_scope(db: Any, slug: str) -> FieldScope:
     out), and a retired field is left out here, as ``core.extra_filters``
     refuses it.
     """
-    defs = await custom_defs(db, slug)
+    return core_scope_of(slug, await custom_defs(db, slug))
+
+
+def core_scope_of(slug: str, defs: Sequence[Any]) -> FieldScope:
+    """:func:`core_scope` from the definitions of ``fields.custom_defs`` that
+    the caller read already. A saved view reads them once for the known keys
+    and the scope of its words (CRM-UI-1g). Pure."""
     return FieldScope(
         column=CORE_COLUMN, owner=slug,
         fields={d.key: _ref(d) for d in defs if not d.retired and not d.is_system},
@@ -694,6 +707,8 @@ _ELSEWHERE_SQL = (
     "WHERE organization_id = CAST(:agf_org AS uuid) "
     "AND entity = ANY(CAST(:agf_entities AS text[])) "
     "AND (lower(key) = :agf_name OR lower(label) = :agf_name) "
+    # MIR-12a: no field of the Salesforce mirror (crm_connectors.md §4.7).
+    "AND source IS DISTINCT FROM 'salesforce' "
     f"ORDER BY entity LIMIT {CLOSE_MAX}"
 )
 
@@ -1307,7 +1322,8 @@ def text_numbers_sql(keys: Sequence[str]) -> tuple[str, dict[str, Any]]:
         "END END AS shape "
         f"FROM crm_module_records{DETOAST_JOIN} "
         f"CROSS JOIN LATERAL (VALUES {', '.join(rows)}) AS agf_x(k, num, nv) "
-        f"WHERE organization_id = CAST(:agf_org AS uuid) AND module = :{_MODULE}), "
+        f"WHERE organization_id = CAST(:agf_org AS uuid) AND module = :{_MODULE} "
+        f"AND {NOT_SALESFORCE}), "
         "agf_tc AS (SELECT k, count(*) FILTER (WHERE num) AS numbers, "
         "count(*) FILTER (WHERE nv) AS no_value, "
         "count(*) FILTER (WHERE NOT num AND NOT nv) AS not_numbers "
@@ -2086,6 +2102,113 @@ def _word_filter(scope: FieldScope, ref: FieldRef, end: str, k: str, v: str, val
         pattern, keys, source)
 
 
+# ── The filter words of a core list (CRM-UI-1g, crm_platform.md §21) ───────
+#
+# For an org on CRM_CORE_FILTER_WORDS_ORGS, the custom field filter of the
+# lists of leads, deals, contacts and organizations also takes
+# ``custom.<key>.has``, ``.starts``, ``.not``, ``.empty``, ``.from`` and
+# ``.to``. ``core.extra_filters`` parses each name with :func:`filter_end`,
+# and :func:`core_word_filter` builds its clause. ``=`` and ``.in`` keep the
+# clauses of ``core.custom_value_clauses``, byte for byte.
+#
+# * ``.has``, ``.starts``, ``.empty``, ``.from`` and ``.to`` build through
+#   :func:`_filter`, over the ``custom`` column. No detoast join, no stored
+#   variants and no lookup ids.
+# * ``.not`` is the negation of the exact ``=`` clause of the core list, so a
+#   record with no value matches.
+# * Every key and every value is bound.
+
+#: The words of a core custom filter: the words of CRM-Q34-5 with no ``.in``.
+#: ``.in`` stays the clause of ``core.custom_value_clauses``.
+CORE_WORDS: tuple[str, ...] = (".has", ".starts", ".from", ".to", ".not", ".empty")
+#: The words of a text, a select, a lookup, a multiselect and each other type
+#: that is no number, date or boolean. The core list never reads a text
+#: field as numbers, so a text field takes no range.
+CORE_TEXT_WORDS: tuple[str, ...] = (".has", ".starts", ".not", ".empty")
+#: The prefix of each bound name of a core word: ``cwk<n>`` and ``cwv<n>``.
+#: No ``ck``, ``cv``, ``q<n>``, ``r<n>``, ``n<n>`` or ``agf_`` name of a
+#: list statement starts with it.
+CORE_WORD_PREFIX = "cw"
+#: The order of the words in a 422, with ``.in``, which each core field takes.
+_CORE_SAID_ORDER: tuple[str, ...] = (".has", ".starts", ".from", ".to", ".not", ".in",
+                                     ".empty")
+
+
+def core_words(ref: FieldRef) -> tuple[str, ...]:
+    """The words of :data:`CORE_WORDS` that *ref* takes. The types are those
+    of :func:`_allowed_words`: a number and a date take ``.from``, ``.to``,
+    ``.not`` and ``.empty``, and a boolean takes ``.not`` and ``.empty``.
+    Each other type takes :data:`CORE_TEXT_WORDS`."""
+    allowed = _allowed_words(ref)
+    if allowed is None:
+        return CORE_TEXT_WORDS
+    return tuple(w for w in allowed if w in CORE_WORDS)
+
+
+def core_word_name(name: str, known: Collection[str]) -> tuple[str, str] | None:
+    """The key and the word of a core filter name ``<key><word>``, or None
+    when *name* is no word of :data:`CORE_WORDS` (CRM-UI-1g).
+
+    THE parse of a word, for the list (``core._parse_custom``) and for a
+    saved view (``views``). *known* holds each custom key of the entity, a
+    retired one too. A known key wins over a word, so a key ``Notes.has``
+    stays a key. A word with no key before it is no word. ``.in`` is no
+    word here, so it keeps the clause of ``core.custom_value_clauses``. Pure."""
+    key, end = filter_end(name, known, words=True)
+    if end in CORE_WORDS and key:
+        return key, end
+    return None
+
+
+def core_word_clause(scope: FieldScope, key: str, end: str, value: str,
+                     index: int) -> tuple[str, dict[str, Any]]:
+    """THE check and clause of one core word ``custom.<key><end>=<value>``
+    (CRM-UI-1g). The list builds its clause with it, and a saved view checks
+    each stored word with it. A key that is not in *scope* (gone or retired)
+    is a 422. :func:`core_word_filter` refuses a word that the type does not
+    take and a value that does not fit the type. Pure."""
+    ref = scope.fields.get(key)
+    if ref is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"'{key}{end}' is not a custom field of {scope.owner}.",
+        )
+    return core_word_filter(scope, ref, end, value, index)
+
+
+def core_word_zone(ref: FieldRef, end: str) -> bool:
+    """True when the clause of *end* on *ref* reads :data:`ZONE_PARAM`: a
+    range on a datetime field. The caller binds the zone of
+    :func:`crm_zone`."""
+    return ref.type == "datetime" and end in RANGE_ENDS
+
+
+def core_word_filter(scope: FieldScope, ref: FieldRef, end: str, value: str,
+                     index: int) -> tuple[str, dict[str, Any]]:
+    """The clause of ``custom.<key><end>=<value>`` on a core list, and its
+    bound values (CRM-UI-1g). *index* numbers the bound names
+    (:data:`CORE_WORD_PREFIX`). A word that the type does not take is a 422
+    that names each word the field takes, as ``custom.<key>``. A 422 of the
+    value names ``custom.<key><end>``. Pure."""
+    if scope.column != CORE_COLUMN:
+        raise ValueError("field_sql: core_word_filter reads the custom column only")
+    said = f"'{scope.filter_word(ref.key)}{end}'"
+    taken = core_words(ref)
+    if end not in taken:
+        words = ("", *(w for w in _CORE_SAID_ORDER if w == ".in" or w in taken))
+        raise _word_refusal(scope, ref, end, words, said)
+    k, v = f"{CORE_WORD_PREFIX}k{index}", f"{CORE_WORD_PREFIX}v{index}"
+    if end == ".not":
+        from gateway.routes.crm.core import custom_exact_clause
+
+        return (f"NOT coalesce({custom_exact_clause(scope.column, k, v)}, false)",
+                {k: ref.key, v: value})
+    clause, bound, keys, source = _filter(scope, ref, end, k, v, value, said=said)
+    if source:
+        raise ValueError("field_sql: a core word reads no detoast join")
+    return clause, {**keys, v: bound}
+
+
 #: §18.16 part 6: the types whose filter value counts its stored variants.
 ALIAS_TYPES: tuple[str, ...] = ("text", "select")
 #: The most distinct values that one alias read takes. It is a guard of
@@ -2137,7 +2260,7 @@ _UUID_TEXT = re.compile(
 #: org, the module and the id are bound, and RLS holds the session too.
 _LOOKUP_ID_SQL = (
     "SELECT ext_id FROM crm_module_records WHERE organization_id = CAST(:agf_org AS uuid) "
-    f"AND module = :{_MODULE} AND id = CAST(:agf_id AS uuid)"
+    f"AND module = :{_MODULE} AND {NOT_SALESFORCE} AND id = CAST(:agf_id AS uuid)"
 )
 
 #: CRM-Q34-1: the Zoho id of ONE core record, by its Metorite id, for a
@@ -2270,7 +2393,7 @@ def module_where(
     of :func:`filter_probe`. Without words, the probe is *pairs*, so the SQL
     is the SQL of before, to the byte.
     """
-    clauses = [f"module = :{_MODULE}"]
+    clauses = [f"module = :{_MODULE}", NOT_SALESFORCE]
     params: dict[str, Any] = {_MODULE: module, ZONE_PARAM: zone}
     sources: list[str] = []
     _probe, owners = filter_probe(scope, pairs, words)
@@ -3239,6 +3362,7 @@ async def find_near(db: Any, scope: FieldScope, words: Sequence[str], where: str
 _RECORD_NAMES_SQL = (
     "SELECT name FROM crm_module_records "
     "WHERE module = ANY(CAST(:modules AS text[])) AND name IS NOT NULL "
+    f"AND {NOT_SALESFORCE} "
     "ORDER BY ext_modified_at DESC NULLS LAST, id LIMIT :cap"
 )
 
@@ -3312,7 +3436,7 @@ def _entity_names_sql(narrow: int) -> str:
         f"SELECT agf_t.n AS n FROM (SELECT {name} AS n, count(*) AS c "
         f"FROM crm_module_records{DETOAST_JOIN} "
         "WHERE organization_id = CAST(:agf_org AS uuid) "
-        f"AND module = :{_MODULE} AND coalesce({name}, '') <> '' {like}"
+        f"AND module = :{_MODULE} AND {NOT_SALESFORCE} AND coalesce({name}, '') <> '' {like}"
         "GROUP BY 1) agf_t "
         "ORDER BY lower(agf_t.n) = ANY(CAST(:agf_said AS text[])) DESC, "
         "agf_t.c DESC, agf_t.n LIMIT :agf_limit"
@@ -3707,7 +3831,7 @@ def sum_check_sql(refs: tuple[FieldRef, ...]) -> tuple[str, dict[str, Any]]:
         f"SELECT {', '.join(outer)} FROM (SELECT {', '.join(inner)} "
         f"FROM (SELECT {MODULE_COLUMN} || CAST('{{}}' AS jsonb) AS agf_fields "
         "FROM crm_module_records WHERE organization_id = CAST(:agf_org AS uuid) "
-        f"AND module = :{_MODULE} ORDER BY id LIMIT :agf_limit) d) r"
+        f"AND module = :{_MODULE} AND {NOT_SALESFORCE} ORDER BY id LIMIT :agf_limit) d) r"
     )
     return sql, params
 
@@ -3786,7 +3910,7 @@ def gst_check_sql(keys: list[str], rels: list[Any]) -> tuple[str, dict[str, Any]
         f"SELECT {', '.join(outer)} FROM (SELECT {', '.join(inner)} "
         f"FROM (SELECT {MODULE_COLUMN} || CAST('{{}}' AS jsonb) AS agf_fields "
         "FROM crm_module_records WHERE organization_id = CAST(:agf_org AS uuid) "
-        f"AND module = :{_MODULE} ORDER BY id LIMIT :agf_limit) d) r"
+        f"AND module = :{_MODULE} AND {NOT_SALESFORCE} ORDER BY id LIMIT :agf_limit) d) r"
     )
     return sql, params
 

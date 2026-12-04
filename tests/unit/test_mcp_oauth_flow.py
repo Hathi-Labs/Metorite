@@ -104,6 +104,8 @@ async def test_the_whole_flow_saves_the_credential_as_the_admin(world, reg) -> N
         "issuer": f.ISSUER, "token_endpoint": f"{f.ISSUER}/token",
         "revocation_endpoint": f"{f.ISSUER}/revoke", "client_id": "dcr-client-1",
         "registration": "dcr", "token_auth": "client_secret_post", "resource": f.MCP_URL,
+        # IN-8e: the reuse rule of a customer client compares it (§3.6.12).
+        "authorization_endpoint": f"{f.ISSUER}/authorize",
     }
     assert saved["scopes"] == ("read", "write")
     # The consent URL carries what §3.6.4 step 8 names, and the resource.

@@ -1,0 +1,1034 @@
+{
+ "_about": "Task 1595: the word form `task 3596` (taskRefs.ts rule 8). The chat reply alone reads it, so only vitest runs these rows. `cases` run findTaskRefs with { wordForm: true }: they are CANDIDATES. `used_cases` run findUsedWordRefs, the forms of rule 9 that count only for a used task. `markdown_cases` run the chat reply's MarkdownBody, where every number is a task the reply used: `numbers` with the word form, `default_numbers` without it. `turn_cases` run a whole assistant turn (chatTaskPills.test.ts): `used` is what its Projects tool results hold, `links` the tasks that link, and `asks` the numbers that read the lookup. The lookup knows every number here, so a read of it would link. The gateway's rows are tests/fixtures/task_ref_cases.json.",
+ "cases": [
+  {
+   "name": "the word task and a number",
+   "text": "See task 3596 for the rest",
+   "numbers": [
+    3596
+   ]
+  },
+  {
+   "name": "the word task in any case",
+   "text": "Task 12 and TASK 13 and tAsK 14",
+   "numbers": [
+    12,
+    13,
+    14
+   ]
+  },
+  {
+   "name": "the word task in brackets",
+   "text": "(task 3596) and [task 7] and \"task 8\"",
+   "numbers": [
+    3596,
+    7,
+    8
+   ]
+  },
+  {
+   "name": "the word task with a hash is the hash rule",
+   "text": "task #12 and Task #13",
+   "numbers": [
+    12,
+    13
+   ]
+  },
+  {
+   "name": "the word task, punctuation after",
+   "text": "task 21, task 22. task 23; task 25! task 26? (task 27)",
+   "numbers": [
+    21,
+    22,
+    23,
+    25,
+    26,
+    27
+   ]
+  },
+  {
+   "name": "the word task beside the hash form",
+   "text": "#5, task 6 and (task 7), with task #8",
+   "numbers": [
+    5,
+    6,
+    7,
+    8
+   ]
+  },
+  {
+   "name": "the word task twice",
+   "text": "task task 9",
+   "numbers": [
+    9
+   ]
+  },
+  {
+   "name": "the word task, a no-break space and a tab",
+   "text": "task\u00a012 and task\t13 and task   14",
+   "numbers": [
+    12,
+    13,
+    14
+   ]
+  },
+  {
+   "name": "a position, task N of M, is no reference",
+   "text": "stopped: task 5 of 7, «Step 5», was refused. Task 2 Of 3 and task 4 of 9",
+   "numbers": []
+  },
+  {
+   "name": "a position with no space after of",
+   "text": "task 5 of7 and task 6 OF8",
+   "numbers": []
+  },
+  {
+   "name": "of before a word is no position",
+   "text": "task 5 of the plan and task 6 often fails",
+   "numbers": [
+    5,
+    6
+   ]
+  },
+  {
+   "name": "a count after task reaches the lookup",
+   "text": "repeat the task 3 times",
+   "numbers": [
+    3
+   ]
+  },
+  {
+   "name": "a plural, a longer word and a glued word",
+   "text": "tasks 3 and multitask 5 and subtask 6 and task12 and mytask 7",
+   "numbers": []
+  },
+  {
+   "name": "a hyphen before the word task",
+   "text": "my-task 4 and to-do-task 5 and -task 7",
+   "numbers": []
+  },
+  {
+   "name": "a hyphen before a hash keeps rule 2",
+   "text": "-#12 and my-#13",
+   "numbers": [
+    12,
+    13
+   ]
+  },
+  {
+   "name": "no gap the word task allows",
+   "text": "task-12 and task: 13 and task_14 and task.15 and task/16",
+   "numbers": []
+  },
+  {
+   "name": "the word task at the end of a line",
+   "text": "the task\n12 people came",
+   "numbers": []
+  },
+  {
+   "name": "the word task and a number that cannot be a task number",
+   "text": "task 0 and task 012 and task 3.5 and task 1,000 and task 12a and task 1234567890",
+   "numbers": []
+  },
+  {
+   "name": "the word task and a time, a fraction or a range",
+   "text": "task 10:30 and task 3/4 and task 5-7",
+   "numbers": []
+  },
+  {
+   "name": "the word task and a rank",
+   "text": "task 1 priority and the task 4 spot",
+   "numbers": []
+  },
+  {
+   "name": "the word task after a URL or a rule-2 character",
+   "text": "https://example.com/task 5 and ?task 6 and =task 7 and @task 8 and #task 9 and \task 10",
+   "numbers": []
+  },
+  {
+   "name": "the word task after a unicode letter",
+   "text": "étask 5 and 中task 6",
+   "numbers": []
+  },
+  {
+   "name": "a label, task N and a colon, is no reference",
+   "text": "task 1: #7 «Fix the extruder» and Task 2: set up and task 3 : go",
+   "numbers": [
+    7
+   ]
+  },
+  {
+   "name": "a percent after the number is an amount",
+   "text": "the task 80% done and task 50 % left",
+   "numbers": []
+  },
+  {
+   "name": "a range with an en dash, an em dash or a minus",
+   "text": "task 5\u20137 and task 8\u20149 and task 10\u221211",
+   "numbers": []
+  },
+  {
+   "name": "a dash before words is not a range",
+   "text": "task 5 \u2013 done, and task 6\u2014done",
+   "numbers": [
+    5,
+    6
+   ]
+  },
+  {
+   "name": "a number that starts a URL word",
+   "text": "see task 5?ref=https://example.com/x",
+   "numbers": []
+  },
+  {
+   "name": "the word task that ends a URL",
+   "text": "see https://example.com/a.task 5 and www.example.com/x.Task 6",
+   "numbers": []
+  }
+ ],
+ "used_cases": [
+  {
+   "name": "a colon after the number",
+   "text": "Created task 12: Fix the login. Task 13 : done.",
+   "numbers": [
+    12,
+    13
+   ]
+  },
+  {
+   "name": "a colon at the end of a run",
+   "text": "Created task 12:",
+   "numbers": [
+    12
+   ]
+  },
+  {
+   "name": "the word priority after the number",
+   "text": "Raised task 12 priority to High, and task 13 priorities.",
+   "numbers": [
+    12,
+    13
+   ]
+  },
+  {
+   "name": "task number and task no.",
+   "text": "task number 12, Task Number 13, task no. 14 and TASK NO.15",
+   "numbers": [
+    12,
+    13,
+    14,
+    15
+   ]
+  },
+  {
+   "name": "a list with and",
+   "text": "Tasks 12 and 235 are done.",
+   "numbers": [
+    12,
+    235
+   ]
+  },
+  {
+   "name": "a comma list",
+   "text": "tasks 12, 34 and 235, tasks 5, 6, and 7",
+   "numbers": [
+    12,
+    34,
+    235,
+    5,
+    6,
+    7
+   ]
+  },
+  {
+   "name": "one number after tasks is a count",
+   "text": "the tasks 3 days overdue, tasks 5, and more",
+   "numbers": []
+  },
+  {
+   "name": "a decimal or a joined comma in a list",
+   "text": "tasks 12,13 and tasks 1,000 and tasks 2.5 and 3",
+   "numbers": []
+  },
+  {
+   "name": "a range ends a list element",
+   "text": "tasks 3, 5-7",
+   "numbers": [
+    3
+   ]
+  },
+  {
+   "name": "a time",
+   "text": "task 10:30 and task number 10:30 and tasks 9 and 10:30",
+   "numbers": [
+    9
+   ]
+  },
+  {
+   "name": "the card line of a position",
+   "text": "task 1: #7 and task 2 : #8",
+   "numbers": []
+  },
+  {
+   "name": "a percent, of, a range and a decimal",
+   "text": "task number 12% and task no. 3 of 7 and task number 5-7 and task number 3.5",
+   "numbers": []
+  },
+  {
+   "name": "of or a percent after a list refuses it",
+   "text": "tasks 3 and 4 of 7, then tasks 20 and 30%",
+   "numbers": []
+  },
+  {
+   "name": "another rank word still refuses",
+   "text": "task 4 spot and task number 5 place and task 12 top priority",
+   "numbers": []
+  },
+  {
+   "name": "a letter after the number",
+   "text": "task number 12a and tasks 3rd and 4th",
+   "numbers": []
+  },
+  {
+   "name": "a URL",
+   "text": "see task number 5?x=https://a.example and https://a.example/b.Tasks 5 and 6",
+   "numbers": []
+  },
+  {
+   "name": "a list stops at a word",
+   "text": "tasks 3 and order 4",
+   "numbers": []
+  },
+  {
+   "name": "rule 8 numbers are not repeated",
+   "text": "task 12 and (task 34) done",
+   "numbers": []
+  },
+  {
+   "name": "a longer word, a hyphen and a line break",
+   "text": "subtasks 1 and 2, my-tasks 3 and 4, subtask number 5, tasks\n6 and 7",
+   "numbers": []
+  },
+  {
+   "name": "the colon before the number",
+   "text": "task: 12 and tasks: 3 and 4",
+   "numbers": []
+  }
+ ],
+ "markdown_cases": [
+  {
+   "name": "the word task in a paragraph",
+   "text": "Blocked on task 12, then (task 34).",
+   "numbers": [
+    12,
+    34
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "the word task in a code span",
+   "text": "`task 12` and task 5",
+   "numbers": [
+    5
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "the word task in a fence",
+   "text": "```\ntask 12\n```\ntask 5",
+   "numbers": [
+    5
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "the word task in a link's words",
+   "text": "[see task 12](https://example.com/x) and task 5",
+   "numbers": [
+    5
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "the word task across two lines",
+   "text": "the task\n12 people",
+   "numbers": [],
+   "default_numbers": []
+  },
+  {
+   "name": "emphasis around the word task",
+   "text": "**task 10** and _task 11_",
+   "numbers": [
+    10,
+    11
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "the word task in a heading",
+   "text": "## Fix task 7",
+   "numbers": [
+    7
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "the word task in a list",
+   "text": "- task 1\n- Task 2",
+   "numbers": [
+    1,
+    2
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "the word task beside the hash form, in Markdown",
+   "text": "task #12 and task 13",
+   "numbers": [
+    12,
+    13
+   ],
+   "default_numbers": [
+    12
+   ]
+  },
+  {
+   "name": "the word task before a fenced title",
+   "text": "Made task 12 «T12».",
+   "numbers": [
+    12
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "a position in Markdown",
+   "text": "Stopped at task 5 of 7, then task 1: #9.",
+   "numbers": [
+    9
+   ],
+   "default_numbers": [
+    9
+   ]
+  },
+  {
+   "name": "the word task in a table cell",
+   "text": "| Item |\n| --- |\n| task 12 |",
+   "numbers": [
+    12
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "the word task in a reference link and a URL",
+   "text": "[see task 12][a] at https://example.com/task/13 then task 5\n\n[a]: https://example.com/x",
+   "numbers": [
+    5
+   ],
+   "default_numbers": []
+  },
+  {
+   "name": "an amount after the word task",
+   "text": "The task 80% done, then task 5.",
+   "numbers": [
+    5
+   ],
+   "default_numbers": []
+  }
+ ],
+ "turn_cases": [
+  {
+   "name": "a count, with no use of the task",
+   "text": "do the task 3 times",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "an amount, with no use of the task",
+   "text": "task 5 lakh",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a heading, with no use of the task",
+   "text": "## Task 2 \u2014 Review",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a made task with its title, used",
+   "text": "Created task 235 \u00abSpec the tool\u00bb.",
+   "used": [
+    {
+     "number": 235,
+     "title": "Spec the tool"
+    }
+   ],
+   "links": [
+    235
+   ],
+   "asks": []
+  },
+  {
+   "name": "a task with its title, not used: the title is checked",
+   "text": "Created task 235 \u00abSpec the tool\u00bb.",
+   "used": [],
+   "links": [
+    235
+   ],
+   "asks": [
+    235
+   ]
+  },
+  {
+   "name": "two tasks the reply read",
+   "text": "task 12, then (task 34)",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login page"
+    },
+    {
+     "number": 34,
+     "title": "Order the filament"
+    }
+   ],
+   "links": [
+    12,
+    34
+   ],
+   "asks": []
+  },
+  {
+   "name": "a task the reply did not look up",
+   "text": "task 12, then (task 34)",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login page"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "a mention with no title and no use",
+   "text": "Blocked on task 12.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "an unmarked title with no use stays words",
+   "text": "Start with task 235 Spec the tool.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a written title that disagrees, used",
+   "text": "Made task 235 \u00abBuy milk\u00bb.",
+   "used": [
+    {
+     "number": 235,
+     "title": "Spec the tool"
+    }
+   ],
+   "links": [],
+   "asks": [
+    235
+   ]
+  },
+  {
+   "name": "a written title that disagrees, not used",
+   "text": "Made task 235 \u00abBuy milk\u00bb.",
+   "used": [],
+   "links": [],
+   "asks": [
+    235
+   ]
+  },
+  {
+   "name": "two used tasks share the number",
+   "text": "See task 12 now.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login page"
+    },
+    {
+     "number": 12,
+     "title": "Another twelve"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "two used tasks share the number, one title fits",
+   "text": "See task 12 \u00abAnother twelve\u00bb now.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login page"
+    },
+    {
+     "number": 12,
+     "title": "Another twelve"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "two used tasks share the number and the title",
+   "text": "See task 12 \u00abFix the login page\u00bb now.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login page"
+    },
+    {
+     "number": 12,
+     "title": "Fix the login page"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a count that is a used number links",
+   "text": "do the task 3 times",
+   "used": [
+    {
+     "number": 3,
+     "title": "Set up"
+    }
+   ],
+   "links": [
+    3
+   ],
+   "asks": []
+  },
+  {
+   "name": "a percent stays words, used",
+   "text": "the task 80% done",
+   "used": [
+    {
+     "number": 80,
+     "title": "Eighty"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a position stays words, used",
+   "text": "task 5 of 7",
+   "used": [
+    {
+     "number": 5,
+     "title": "Five"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a made task and a colon, used",
+   "text": "Created task 12: Fix the login.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "a made task and a colon, not used",
+   "text": "Created task 12: Fix the login.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a heading with a colon, used",
+   "text": "Task 12: done.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "a heading with a colon, not used",
+   "text": "Task 12: done.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "the word priority, used",
+   "text": "Raised task 12 priority to High.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "the word priority, not used",
+   "text": "Raised task 12 priority to High.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "two tasks in the plural, used",
+   "text": "Tasks 12 and 235 are done.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    },
+    {
+     "number": 235,
+     "title": "Spec the tool"
+    }
+   ],
+   "links": [
+    12,
+    235
+   ],
+   "asks": []
+  },
+  {
+   "name": "two tasks in the plural, not used",
+   "text": "Tasks 12 and 235 are done.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "task number, used",
+   "text": "I closed task number 12.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "task number, not used",
+   "text": "I closed task number 12.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "task no., used",
+   "text": "I closed task no. 12.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "task no., not used",
+   "text": "I closed task no. 12.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a colon and the title, used",
+   "text": "Created task 12: \u00abFix the login\u00bb.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "a colon and the title, not used",
+   "text": "Created task 12: \u00abFix the login\u00bb.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a person after the number, used",
+   "text": "Gave task 12 \u00abasha@example.com\u00bb today.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "a person after the number, not used",
+   "text": "Gave task 12 \u00abasha@example.com\u00bb today.",
+   "used": [],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "one of a list is used",
+   "text": "Tasks 12 and 235 are done.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "a comma list",
+   "text": "Tasks 12, 34 and 235 are done.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    },
+    {
+     "number": 34,
+     "title": "Order"
+    },
+    {
+     "number": 235,
+     "title": "Spec the tool"
+    }
+   ],
+   "links": [
+    12,
+    34,
+    235
+   ],
+   "asks": []
+  },
+  {
+   "name": "a status after the number, used",
+   "text": "Moved task 12 \u00abTo do\u00bb now.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login",
+     "status": "To do"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "a status after the number, not used",
+   "text": "Moved task 12 \u00abTo do\u00bb now.",
+   "used": [
+    {
+     "number": 34,
+     "title": "Order",
+     "status": "To do"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a status the turn does not know reads as a title",
+   "text": "Moved task 12 \u00abTo do\u00bb now.",
+   "used": [],
+   "links": [],
+   "asks": [
+    12
+   ]
+  },
+  {
+   "name": "another title after a colon stays words",
+   "text": "Task 12: \u00abBuy milk\u00bb.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "another title after task number stays words",
+   "text": "task number 12 \u00abBuy milk\u00bb.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "the title after task number links",
+   "text": "task number 12 \u00abFix the login\u00bb.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [
+    12
+   ],
+   "asks": []
+  },
+  {
+   "name": "a position by of stays words",
+   "text": "task 12 of 20",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a list with of stays words",
+   "text": "tasks 12 and 235 of 300",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    },
+    {
+     "number": 235,
+     "title": "Spec the tool"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a percent stays words after a colon",
+   "text": "task number 12% done",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a time stays words",
+   "text": "Meet about task 12:30.",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "the card line of a position stays words",
+   "text": "task 12: #999",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [],
+   "asks": [
+    999
+   ]
+  },
+  {
+   "name": "one number after tasks stays words",
+   "text": "the tasks 12 days overdue",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "another rank word stays words",
+   "text": "the task 12 spot",
+   "used": [
+    {
+     "number": 12,
+     "title": "Fix the login"
+    }
+   ],
+   "links": [],
+   "asks": []
+  },
+  {
+   "name": "a plan step with a colon links, when its number is used",
+   "text": "Task 3: set up the box.",
+   "used": [
+    {
+     "number": 3,
+     "title": "Set up"
+    }
+   ],
+   "links": [
+    3
+   ],
+   "asks": []
+  }
+ ]
+}

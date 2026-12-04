@@ -57,9 +57,19 @@ with a total mark, up to ``MAX_TOTAL_PAGES``. Each page after the first
 spends one call of the limiter and the budget. A limit stops the loop, and the
 answer says ``incomplete`` with no ``total`` (§2.3a, decision d).
 
+**The chat tools (API-4, §2.4).** :func:`find_for`, :func:`describe_for` and
+:func:`read_for` hold the body of each route. The route calls them with the
+session user, and the chat tools of ``orchestrator/api_tools.py`` call them in
+process with a :class:`ChatCaller`: the org and the verified member of the run
+binding, and the folded permission check of the run. So one code path serves
+both, with the same grant, the same 404, the same limits and the same
+``api.call`` line. :func:`chat_connections` lists the connections that a chat
+caller may use, with the same row read, status rule and grant.
+
 Fences: ``tests/unit/test_api_call_egress.py``,
 ``tests/unit/test_api_call_limits.py``,
-``tests/unit/test_api_connections_r8.py`` (R8) and
+``tests/unit/test_api_connections_r8.py`` (R8),
+``tests/unit/test_api_chat_tools.py`` and
 ``tests/unit/test_api_no_env_credentials.py``.
 """
 
@@ -67,17 +77,17 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeAlias
 
 from acb_auth import UserContext, get_current_user
 from acb_auth.permissions import integration_use_permission
 from acb_common import get_logger, tenant_redis
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from gateway.connections import api as api_templates
-from gateway.connections import api_egress, mcp_tools, store
+from gateway.connections import api_egress, api_org_templates, mcp_tools, store
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
     MAX_TOTAL_PAGES,
@@ -173,6 +183,25 @@ def _limited(retry_after: int, code: str) -> HTTPException:
 
 
 @dataclass(frozen=True)
+class ChatCaller:
+    """The caller of a chat tool (API-4, §2.4): the org and the verified
+    member of the run binding, and the folded permission check of the run.
+
+    It has the three fields of a ``UserContext`` that :func:`_resolve` and
+    :func:`_granted` read, so the route and the chat take one code path. The
+    chat tools build it from the run binding only, never from an argument.
+    """
+
+    organization_id: str
+    email: str
+    has_permission: Callable[[str], bool] = field(repr=False)
+
+
+#: The caller of a route or of a chat tool.
+Caller: TypeAlias = "UserContext | ChatCaller"
+
+
+@dataclass(frozen=True)
 class _Found:
     org: str
     member: str
@@ -221,27 +250,32 @@ def granted(has: Callable[[str], bool], name: str, row: store.Connection) -> boo
     return not needs_manage(row) or has(MANAGE_PERMISSION)
 
 
-def _granted(user: UserContext, name: str, row: store.Connection) -> bool:
+def _granted(user: Caller, name: str, row: store.Connection) -> bool:
     """The grant of §2.3a, decision a, for the caller."""
     return granted(user.has_permission, name, row)
 
 
-async def _resolve(user: UserContext, name: str) -> _Found:
+async def _resolve(user: Caller, name: str) -> _Found:
     """The connection *name* of the caller's org, or the one 404.
 
     ⚠️ ONE code path for every refusal. A name of the right shape always
     reads the row in the caller's tenant session, also when the template is
     unknown or the grant is missing. So the time and the text do not tell a
     member which connections exist.
+
+    API-8a (§2.14): the template comes from ``api_org_templates.load`` in
+    the same tenant session. A T1 id answers the T1 object, and an org id
+    loads only while ``API_DISCOVERY_ORGS`` holds the org.
     """
     org = str(user.organization_id or "")
     member = (user.email or "").strip().lower()
     shaped = bool(org and member and isinstance(name, str) and _TEMPLATE_ID.fullmatch(name))
     row: store.Connection | None = None
+    template: Template | None = None
     if shaped:
         async with tenant_session(org) as db:
             row = await read_row(db, org, name)
-    template = api_templates.template(name)
+            template = await api_org_templates.load(db, org, name)
     if template is None or row is None or not served(row) or not _granted(user, name, row):
         raise _not_found()
     if row.provider_meta.get(connect.META_OPS_HASH) != connect.ops_hash(template):
@@ -393,7 +427,7 @@ def _known_op(found: _Found | None, op: str) -> str | None:
     return op if found is not None and found.template.op(op) is not None else None
 
 
-# ── Routes ──────────────────────────────────────────────────────────────────
+# ── The body of a route ─────────────────────────────────────────────────────
 
 
 async def _body(request: Request) -> CallIn:
@@ -417,13 +451,11 @@ def _words(text: str) -> set[str]:
     return set(_WORD.findall(text.lower().replace("_", " ")))
 
 
-@router.get("/{name}/ops")
-async def find_operations(
-    name: str,
-    user: Annotated[UserContext, Depends(get_current_user)],
-    q: str = Query(default="", max_length=200),
-) -> dict[str, Any]:
-    """The approved ops of the connection that match the words of *q*."""
+# ── The shared bodies of the routes and the chat tools (API-4) ─────────────
+
+
+async def find_for(user: Caller, name: str, q: str) -> dict[str, Any]:
+    """The body of the find route, for a route user or a chat caller."""
     found = await _resolve(user, name)
     await _spend_limiter(found)
     wanted = _words(q)
@@ -444,12 +476,8 @@ async def find_operations(
     }
 
 
-@router.get("/{name}/ops/{op}")
-async def describe_operation(
-    name: str, op: str,
-    user: Annotated[UserContext, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """The arguments of one approved op, with their shapes."""
+async def describe_for(user: Caller, name: str, op: str) -> dict[str, Any]:
+    """The body of the describe route, for a route user or a chat caller."""
     found = await _resolve(user, name)
     await _spend_limiter(found)
     row = _visible_op(found.template, op)
@@ -472,20 +500,22 @@ async def describe_operation(
     }
 
 
-@router.post("/{name}/read")
-async def read_operation(
-    name: str,
-    request: Request,
-    user: Annotated[UserContext, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """Run one class A op (§2.3). With ``total``, the gateway total."""
+async def read_for(user: Caller, name: str,
+                   body_of: Callable[[], Awaitable[CallIn]]) -> dict[str, Any]:
+    """The body of the read route (§2.3), for a route user or a chat caller.
+
+    *body_of* gives the body AFTER the grant and the row, so a dark or
+    refused name is the one 404 for any body. The route reads the request
+    (:func:`_body`), and a chat tool checks its own arguments
+    (:func:`chat_body`). With ``total``, the gateway total. ONE ``api.call``
+    line in each case."""
     started = time.monotonic()
     record = _Record()
     found: _Found | None = None
     op_name = ""
     try:
         found = await _resolve(user, name)
-        body = await _body(request)
+        body = await body_of()
         op_name = body.op
         # A hidden op (class B or C while writes are off) is the same 404 as
         # an unknown op, so a member cannot list the write ops.
@@ -519,6 +549,114 @@ async def read_operation(
         raise
     finally:
         _log_call(found, _known_op(found, op_name), record, started)
+
+
+def chat_body(op: object, args: object, total: object) -> Callable[[], Awaitable[CallIn]]:
+    """The body of a chat read, checked by the model of the route.
+
+    A value of the wrong type is the same 422 ``bad_body`` as the route
+    gives, and the error names no input."""
+
+    async def _of() -> CallIn:
+        try:
+            return CallIn.model_validate({"op": op, "args": {} if args is None else args,
+                                          "total": total})
+        except ValidationError as exc:
+            errors = [{"loc": list(e.get("loc", ())), "type": e.get("type")}
+                      for e in exc.errors(include_url=False, include_input=False)]
+            raise _refused(422, "bad_body", errors=errors[:10]) from None
+
+    return _of
+
+
+@dataclass(frozen=True)
+class ChatConnection:
+    """One connection that a chat caller may use (API-4, §2.4).
+
+    ``usable`` is False for a row whose ops changed or that needs a
+    reconnect. Such a row gets no tool and one fixed brief line. ``ops`` are
+    the op names that the model may see (class A while writes are off).
+    ``first_party`` is True for a T1 template (``api.is_first_party``). It
+    holds no host, no client id and no credential."""
+
+    name: str
+    label: str
+    summary: str
+    ops: tuple[str, ...]
+    usable: bool
+    first_party: bool
+
+
+async def chat_connections(user: Caller) -> list[ChatConnection]:
+    """The connections of the caller's org that the caller may use, in name
+    order. The same row read, status rule and grant as :func:`_resolve`.
+
+    It reads the rows in ONE tenant session of the caller's org, and in a
+    constant number of queries (S3c): the ids, ONE read of the connection
+    rows and ONE read of the template rows. A row that is not served, and a
+    name that the grant refuses, give nothing, so a member never learns of
+    them.
+
+    API-8a (§2.14): the names are the T1 ids and the ids of the org
+    templates (``api_org_templates.org_ids``), and the templates come from
+    ``api_org_templates.load_many``, in the same session. An org template is
+    never first party, so its text is framed."""
+    org = str(user.organization_id or "")
+    member = (user.email or "").strip().lower()
+    if not org or not member:
+        return []
+    async with tenant_session(org) as db:
+        names = sorted(set(api_templates.TEMPLATES) | set(await api_org_templates.org_ids(db, org)))
+        found = await store.get_many(db, org, [f"api:{n}" for n in names], OWNING_APP)
+        rows: dict[str, store.Connection | None] = {n: found.get(f"api:{n}") for n in names}
+        templates = await api_org_templates.load_many(db, org, names)
+    out: list[ChatConnection] = []
+    for name in names:
+        template = templates.get(name)
+        row = rows[name]
+        if template is None or row is None or not served(row) or not _granted(user, name, row):
+            continue
+        usable = (row.status == store.STATUS_CONNECTED
+                  and row.provider_meta.get(connect.META_OPS_HASH) == connect.ops_hash(template))
+        out.append(ChatConnection(
+            name=name, label=template.label, summary=template.summary,
+            ops=tuple(op.name for op in template.operations
+                      if _visible_op(template, op.name) is not None),
+            usable=usable, first_party=api_templates.is_first_party(template),
+        ))
+    return out
+
+
+# ── Routes ──────────────────────────────────────────────────────────────────
+
+
+@router.get("/{name}/ops")
+async def find_operations(
+    name: str,
+    user: Annotated[UserContext, Depends(get_current_user)],
+    q: str = Query(default="", max_length=200),
+) -> dict[str, Any]:
+    """The approved ops of the connection that match the words of *q*."""
+    return await find_for(user, name, q)
+
+
+@router.get("/{name}/ops/{op}")
+async def describe_operation(
+    name: str, op: str,
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """The arguments of one approved op, with their shapes."""
+    return await describe_for(user, name, op)
+
+
+@router.post("/{name}/read")
+async def read_operation(
+    name: str,
+    request: Request,
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Run one class A op (§2.3). With ``total``, the gateway total."""
+    return await read_for(user, name, lambda: _body(request))
 
 
 @router.post("/{name}/write")
@@ -559,4 +697,16 @@ async def write_operation(
         _log_call(found, _known_op(found, op_name), record, started)
 
 
-__all__ = ["API_NAMESPACE", "BUDGET_NAMESPACE", "WRITES_OFF", "router"]
+__all__ = [
+    "API_NAMESPACE",
+    "BUDGET_NAMESPACE",
+    "WRITES_OFF",
+    "ChatCaller",
+    "ChatConnection",
+    "chat_body",
+    "chat_connections",
+    "describe_for",
+    "find_for",
+    "read_for",
+    "router",
+]

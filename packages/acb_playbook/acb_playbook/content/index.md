@@ -1,6 +1,6 @@
 ---
 slug: index
-version: 3
+version: 4
 title: Orchestration playbook
 summary: What this playbook holds, and how to use it in your first week.
 audience: both
@@ -34,6 +34,7 @@ This playbook helps a team set up agents that work on a shared board. It gives p
 - `kit/team-setup`: the setup for a team of people and agents on one board.
 - `kit/paste-in`: one block of rules to paste into the rules file of an agent.
 - `kit/plan-the-work`: plan a goal on the board, with the approval of a person at each gate.
+- `kit/factory-protocol`: five things that a session sends so the agent map shows its line of work.
 - `kit/`: files you can copy into your own repository.
 
 ## How layers work

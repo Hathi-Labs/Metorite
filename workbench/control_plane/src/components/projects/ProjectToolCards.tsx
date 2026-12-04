@@ -259,7 +259,11 @@ const ACTION_META: Record<string, { icon: string; label: string }> = {
   capture_intake: { icon: "Inbox", label: "Captured into intake" },
   create_area: { icon: "Layers", label: "Area made" },
   triage_intake: { icon: "Inbox", label: "Intake decided" },
+  // WS-SF SF-5b: Approve on the card of a triage verdict.
+  check_known_bug: { icon: "Inbox", label: "Report filed" },
   mark_notifications_read: { icon: "BellOff", label: "Bell cleared" },
+  // WS-SF SF-7a: the one tool links a repository and clears the link.
+  set_project_github_repo: { icon: "GitBranch", label: "GitHub repository changed" },
 };
 
 /**

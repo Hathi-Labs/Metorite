@@ -116,7 +116,9 @@ _SAMPLES_SQL = (
 _OPTIONS_SQL = (
     "SELECT entity, key, options FROM crm_field_defs "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "AND entity = ANY(CAST(:entities AS text[])) AND key = ANY(CAST(:keys AS text[]))"
+    "AND entity = ANY(CAST(:entities AS text[])) AND key = ANY(CAST(:keys AS text[])) "
+    # MIR-12a: no field of the Salesforce mirror (crm_connectors.md §4.7).
+    "AND source IS DISTINCT FROM 'salesforce'"
 )
 
 

@@ -20,7 +20,11 @@ same two shapes keep coming back, so this file refuses a new one:
 **Scope, so the next reader knows what this does NOT cover.** It reads
 ``tests/unit`` only. Rule A matches an assignment at module level or in a
 class body whose value calls ``datetime.now``, ``datetime.utcnow``,
-``datetime.today`` or ``date.today``. Rule B matches ``assert NAME < N``
+``datetime.today`` or ``date.today``, outside a ``lambda``: a lambda body
+runs when a test calls it, not at import, so it is not a module instant.
+When the code under test reads SQL ``now()`` and has no ``_now()`` seam, a
+fixed instant cannot work: pin the instant in a fixture at run time
+(``_board_stats_r8.py``). Rule B matches ``assert NAME < N``
 (or ``<=``, or a chain that ends so) where ``N`` is a number and ``NAME``
 was bound in the same function from an expression that calls
 ``time.monotonic`` or ``time.perf_counter``. An inline
@@ -123,8 +127,25 @@ def _dotted(node: ast.expr) -> list[str]:
     return parts[::-1]
 
 
-def _calls(node: ast.AST, names: frozenset[str], roots: frozenset[str] | None) -> bool:
-    for sub in ast.walk(node):
+def _walk_now(node: ast.AST):
+    """``ast.walk``, but it does not go into the body of a ``lambda``: the
+    body runs at call time, so a clock read there is no instant fixed at
+    import. The default values of its arguments run at import, so they are
+    read."""
+    todo = [node]
+    while todo:
+        sub = todo.pop()
+        yield sub
+        if isinstance(sub, ast.Lambda):
+            todo.extend(sub.args.defaults)
+            todo.extend(d for d in sub.args.kw_defaults if d is not None)
+        else:
+            todo.extend(ast.iter_child_nodes(sub))
+
+
+def _calls(node: ast.AST, names: frozenset[str], roots: frozenset[str] | None,
+           *, into_lambdas: bool = True) -> bool:
+    for sub in (ast.walk(node) if into_lambdas else _walk_now(node)):
         if not isinstance(sub, ast.Call):
             continue
         parts = _dotted(sub.func)
@@ -161,7 +182,7 @@ def _module_instants(path: Path, tree: ast.Module) -> set[str]:
                 targets, value = [node.target], node.value
             else:
                 continue
-            if not _calls(value, _NOW_CALLS, _NOW_ROOTS):
+            if not _calls(value, _NOW_CALLS, _NOW_ROOTS, into_lambdas=False):
                 continue
             for target in targets:
                 for name in ast.walk(target):
@@ -252,6 +273,9 @@ def test_the_rules_find_the_shapes_they_name() -> None:
         "FIXED = datetime(2026, 10, 13, tzinfo=UTC)\n"
         "class T:\n"
         "    LATER = datetime.now(UTC)\n"
+        "ROWS = (lambda: {'at': datetime.now(UTC)},)\n"
+        "MIXED = (datetime.now(UTC), lambda: date.today())\n"
+        "DEFAULT = (lambda t=datetime.now(UTC): t)()\n"
         "def test_x():\n"
         "    started = time.monotonic()\n"
         "    took = time.monotonic() - started\n"
@@ -262,5 +286,49 @@ def test_the_rules_find_the_shapes_they_name() -> None:
     )
     path = _UNIT / "test_shape.py"
     assert _module_instants(path, bad) == {
-        "test_shape.py::NOW", "test_shape.py::TODAY", "test_shape.py::LATER"}
+        "test_shape.py::NOW", "test_shape.py::TODAY", "test_shape.py::LATER",
+        "test_shape.py::MIXED", "test_shape.py::DEFAULT"}
     assert _budgets(path, bad) == {"test_shape.py::test_x::took"}
+
+
+def _single_gap_reads(path: Path, tree: ast.AST) -> set[str]:
+    """Rule C: each call of ``_longest_gap`` outside a loop, by ``file::function``."""
+    found: set[str] = set()
+
+    def visit(node: ast.AST, func: str, in_loop: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                visit(child, child.name, False)
+                continue
+            loop = in_loop or isinstance(child, ast.For | ast.AsyncFor | ast.While)
+            if (isinstance(child, ast.Call) and _dotted(child.func)[-1:] == ["_longest_gap"]
+                    and not in_loop):
+                found.add(f"{path.name}::{func}")
+            visit(child, func, loop)
+
+    visit(tree, "<module>", False)
+    return found
+
+
+def test_each_event_loop_gap_read_takes_the_best_of_several() -> None:
+    """CIV-4e-2 (task 4499). A read that measures the longest pause of the
+    event loop (``_longest_gap``) runs in a loop, and the test takes the best
+    try, as test_web_readers.py does. Under 4 xdist workers on 4 vCPU one try
+    measured 153 ms against a bound of 150 ms (pr-check run 46541257528). A
+    read that stops the loop stops it on each try, so the bound stays."""
+    single: set[str] = set()
+    for path in sorted(_UNIT.glob("test_*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "_longest_gap(" in text:
+            single |= _single_gap_reads(path, ast.parse(text))
+    assert not single, f"one try of a loop-gap read, take the best of three: {sorted(single)}"
+
+
+def test_rule_c_finds_a_single_try() -> None:
+    tree = ast.parse(
+        "async def test_once():\n"
+        "    out, gap = await _longest_gap(work())\n"
+        "async def test_best():\n"
+        "    for _ in range(3):\n"
+        "        out, gap = await _longest_gap(work())\n")
+    assert _single_gap_reads(_UNIT / "test_shape.py", tree) == {"test_shape.py::test_once"}

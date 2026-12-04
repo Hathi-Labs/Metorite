@@ -19,6 +19,10 @@
  * list keeps its skeleton until the rules answer, for `ACCESS_WAIT_MS` at
  * most, so no row grows under the pointer.
  *
+ * INT-UX (§3.10): a catalog card sends the browser to `?server=<name>`, and
+ * this view opens that row. With `&signin=1` it also opens the one consent
+ * dialog, and `&own=1` opens its "Use your own app" section.
+ *
  * WS-54 IN-8c (D98): Connect and Reconnect of an OAuth MCP server open a
  * dialog first. It says that the connection acts as this admin for the
  * agents of every member. Its confirm asks the BFF for the consent URL, and
@@ -50,13 +54,17 @@ import {
   heldSwitches,
   mcpConnect,
   mcpName,
+  OWN_APP_NEEDED,
+  ownClientBody,
   rowLabel,
   statusPills,
   switchesSavedText,
   testMessage,
   type AppFilter,
   type HeldSwitches,
+  type McpOAuthClient,
   type McpSwitches,
+  type OwnAppInput,
   type StatusFilter,
   openAppLabel,
 } from "../lib/connections";
@@ -72,7 +80,11 @@ import {
   waitsForRules,
   type AccessItem,
 } from "../lib/whoCanUse";
-import { ApiConnectReturn } from "./ApiConnect";
+import type { ResultCard } from "../lib/apiConnect";
+import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
+import { mcpCatalog } from "@/lib/connectors";
+import { ApiConnectReturn, ConnectResultCardView } from "./ApiConnect";
+import { McpOwnAppFields } from "./McpOwnApp";
 import ApiKeysView from "./ApiKeysView";
 import CalendarConnectionsGroup from "./CalendarConnectionsGroup";
 import ConnectionList from "./ConnectionList";
@@ -88,7 +100,14 @@ export function invalidateConnections(): void {
   invalidate("integrations:");
 }
 
-export default function ConnectionsView({ canManage }: { canManage: boolean }) {
+export default function ConnectionsView({
+  canManage,
+  catalog = false,
+}: {
+  canManage: boolean;
+  /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
+  catalog?: boolean;
+}) {
   const router = useRouter();
   const toast = useToast();
   const res = useCachedResource(CONNECTIONS_KEY, api.getConnections);
@@ -111,9 +130,14 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
   const [askingConnect, setAskingConnect] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
+  // IN-8e: the company's own client. `null` while the gateway serves no form.
+  const [ownForm, setOwnForm] = useState<McpOAuthClient | null>(null);
+  const [ownInput, setOwnInput] = useState<OwnAppInput>({ clientId: "", secret: "" });
+  const [ownOpen, setOwnOpen] = useState(false);
   const { access } = useAccess();
   const searchParams = useSearchParams();
   const returned = useRef(false);
+  const [returnCard, setReturnCard] = useState<ResultCard | null>(null);
 
   // The browser comes back from the consent with one of two params. Show
   // the outcome once, then clear the address so a reload shows nothing.
@@ -131,9 +155,35 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
       variant: outcome.ok ? "success" : "error",
       title: outcome.title,
     });
+    // IN-9b: a sign-in that worked also shows the one result card, dark.
+    const server = searchParams.get("mcp_connected");
+    if (outcome.ok && server && resultCardEnabled()) {
+      const entry = mcpCatalog().find((e) => e.id === server);
+      setReturnCard(connectResultCard(mcpCardProvider(server), { label: entry?.label }));
+    }
     invalidateConnections();
-    router.replace(viewHref("connections"), { scroll: false });
-  }, [searchParams, router, toast, loadedRows]);
+    router.replace(viewHref("connections", {}, catalog), { scroll: false });
+  }, [searchParams, router, toast, loadedRows, catalog]);
+
+  // INT-UX: the server that a catalog card names, once per address, and only
+  // when the list holds it.
+  const opened = useRef<string | null>(null);
+  useEffect(() => {
+    const name = searchParams.get("server");
+    if (!catalog || !name || !loadedRows) return;
+    const key = searchParams.toString();
+    if (opened.current === key) return;
+    const row = loadedRows.find((r) => r.kind === "mcp" && mcpName(r) === name);
+    if (!row) return;
+    opened.current = key;
+    setOpenId(row.id);
+    if (searchParams.get("signin") === "1" && mcpConnect(row, canManage)) {
+      void askConnect(name, searchParams.get("own") === "1");
+    }
+    router.replace(viewHref("connections", {}, true), { scroll: false });
+    // `askConnect` changes on each render. The key holds the one ask.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, router, loadedRows, catalog, canManage]);
 
   // ACC-2: the access rules. `null` for an org off the flag, and for a viewer
   // with no right: then no control draws.
@@ -178,7 +228,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
         </p>
         {/* P3 of the API-5 review: a Zoho Books return never lands in silence. */}
         <ApiConnectReturn onConnected={invalidateConnections} />
-        <ApiKeysView />
+        <ApiKeysView canRead canManage={canManage} />
       </div>
     );
   }
@@ -195,7 +245,8 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
     } catch (err) {
       setConfirming(false);
       // The row stays: nothing here removes it from the list.
-      const fail = disconnectFailure(err instanceof Error ? (err as api.IntegrationsError) : null, open);
+      const refusal = err instanceof Error ? (err as api.IntegrationsError) : null;
+      const fail = disconnectFailure(refusal, open, access.email);
       const href = fail.href;
       toast.show({
         key: "integrations-disconnect",
@@ -298,12 +349,35 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
     setConnecting(true);
     setConnectError(null);
     try {
-      const url = await api.startMcpOAuth(name);
+      const url = await api.startMcpOAuth(name, ownClientBody(ownForm, ownInput));
       // The URL is the gateway's, checked by the BFF: https, no user info.
       window.location.assign(url);
     } catch (err) {
       setConnectError(err instanceof Error ? err.message : `${productName()} cannot start the sign-in.`);
+      // IN-8e: a server that refuses registration opens "Use your own app".
+      const code = err instanceof api.IntegrationsError ? err.code : undefined;
+      if (code && OWN_APP_NEEDED.has(code)) setOwnOpen(true);
       setConnecting(false);
+    }
+  }
+
+  // IN-8e: read the form when the dialog opens. A 404 (the flag is off) or
+  // a fault draws the dialog as before.
+  async function askConnect(
+    name: string | null = open ? mcpName(open) : null,
+    ownFirst: boolean = false,
+  ) {
+    setConnectError(null);
+    setOwnForm(null);
+    setOwnInput({ clientId: "", secret: "" });
+    setOwnOpen(false);
+    setAskingConnect(true);
+    if (!name) return;
+    const form = await api.getMcpOAuthClient(name).catch(() => null);
+    setOwnForm(form);
+    if (form) {
+      setOwnInput({ clientId: form.clientId, secret: "" });
+      setOwnOpen(ownFirst || Boolean(form.clientId));
     }
   }
 
@@ -367,6 +441,14 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
       <GitHubAppReturn onConnected={invalidateConnections} />
       {/* API-5: Zoho sends the browser back here after the Books consent. */}
       <ApiConnectReturn onConnected={invalidateConnections} />
+      {/* IN-9b: the card of an MCP sign-in. It is never a modal. */}
+      {returnCard ? (
+        <ConnectResultCardView
+          card={returnCard}
+          onNext={(href) => router.push(href)}
+          onDismiss={() => setReturnCard(null)}
+        />
+      ) : null}
       {/* CE-10c (D96.1): the calendar connections, read-only, with a link to Calendar settings. */}
       <CalendarConnectionsGroup />
       {res.error && res.data === undefined ? (
@@ -443,13 +525,17 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
         <ConnectionSheet
           row={open}
           canManage={canManage}
+          viewer={access.email}
           busy={busy}
           testing={testing}
           onClose={() => {
             if (confirming || askingConnect) return;
             setOpenId(null);
           }}
-          onNavigate={(href) => router.push(href)}
+          // INT-UX: the bare address is Browse with the catalog on, so a row link stays here.
+          onNavigate={(href) =>
+            router.push(catalog && href === "/integrations" ? viewHref("connections", {}, true) : href)
+          }
           onDisconnect={() => setConfirming(true)}
           onTest={test}
           onSwitches={setSwitches}
@@ -457,10 +543,7 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
           switches={heldView?.switches ?? null}
           onDescription={saveDescription}
           savingDescription={savingDescription}
-          onConnect={() => {
-            setConnectError(null);
-            setAskingConnect(true);
-          }}
+          onConnect={() => void askConnect()}
           connecting={connecting}
         />
       )}
@@ -481,6 +564,16 @@ export default function ConnectionsView({ canManage }: { canManage: boolean }) {
             setConnectError(null);
           }}
         >
+          {ownForm ? (
+            <McpOwnAppFields
+              form={ownForm}
+              value={ownInput}
+              onChange={setOwnInput}
+              open={ownOpen}
+              onOpenChange={setOwnOpen}
+              disabled={connecting}
+            />
+          ) : null}
           {connectError ? (
             <p role="alert" className="text-xs text-destructive">
               {connectError}

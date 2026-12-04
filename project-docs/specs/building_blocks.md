@@ -107,7 +107,7 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 2. **An action has one class.** A is a read. B is a write that the app can undo. C is hard to undo. X is on neither door.
 3. **Each act in the app has a chat twin** (V `acb_skills/chat_parity.py`, fence `test_chat_parity.py`).
 4. **The app joins the shell through its manifest.** It mounts no palette, bell or dock (fence `src/lib/shell/seams.test.ts`, V).
-5. **The app reads other apps through their seams.** It never copies their rows. It never writes its own visibility predicate.
+5. **The app reads other apps through their seams.** It never copies their rows (amended by D247, see `work_plan.md` §3). It never writes its own visibility predicate.
 6. **A new need becomes a contribution point.** It never becomes a second manifest or a second registry.
 7. **One capability set (D207.8).** A standard app that ships with Metorite and an app from the marketplace use the same manifest, blocks and doors. A standard app gets no private API, table or hook. A company customizes both with the same overlay and both take updates through the same merge.
 
@@ -349,7 +349,7 @@ Each epic writes its owning spec in its first slice. Until then this table and t
 | WS-CX CRM complete (2732) | CRX-n | `crm_complete.md` (CRX-0, task 2733) | Records and objects, products and prices, the task store, workflows (D205.5, D205.7) |
 | WS-HX app harness (2757) | HX-n | a contribution point section of `package_host.md` (HX-0, task 2762) | Signals and delivery, setup items, the manifest |
 | WS-CH CRM sales harness (2758) | SLH-n | `crm_complete.md` (SLH-0, task 2770) | Signals and delivery, setup items |
-| WS-MIR CRM mirror and connectors (2790) | MIR-n | `crm_connectors.md` (MIR-0, task 2791) | Import and mapping, connections |
+| WS-MIR CRM mirror and connectors (2790) | MIR-n | `crm_connectors.md` (MIR-0, task 4700) | Import and mapping, connections |
 | WS-MKT app marketplace (2818) | MKT-n | `app_marketplace.md` (MKT-0, task 2820, written) | The manifest, actions and the door, records and objects |
 | WS-OPS operations apps (2819) | OPM-n | `operations_apps.md` (OPM-0, task 2824) | Records and objects, products and prices, the task store, workflows, files |
 | WS-CON company content (3039) | CON-n | `company_context.md` §16 (CON-0, task 3040) | Files, knowledge and retrieval, the organization identity |
@@ -368,7 +368,7 @@ Each epic writes its owning spec in its first slice. Until then this table and t
 
 The graph, memory and the meaning model form ONE layer in five parts: records,
 identity, links, timeline, and meaning and memory. The apps keep the records.
-The graph is the index that joins the parts, and it copies no record.
+The graph is the index that joins the parts, and it copies no record (amended by D247, see `work_plan.md` §3).
 `knowledge_graph.md` §13 owns the layer: its write path, its read path, its
 visibility rule, the traces of the demos and what each member gains. The owner
 accepted its three open parts on 2026-11-28 (D236).
@@ -396,7 +396,7 @@ A thing has ONE home. Code that needs it reads it through the seam of that home.
 1. **The chat picks a source of truth in this order.** The meaning model gives what a field means. The graph gives which records are linked. Search gives text. A skill gives a procedure. A core tool comes before the sandbox. Fence: advisory until KG-7 (task 792) adds the order to the tool text.
 2. **A gap that the sandbox fills twice becomes a core-tool candidate.** Two kept tools for the same need set the core-tool mark in the Tool gaps view. `tool_gaps` (SBX-1a, V `studio/tool_gaps.py`) holds the count. SBX-22 (task 4173, `agent_sandbox.md` §12) sets the mark, and LOOP-16 (task 3456) reads it. Fence: the fence of SBX-22, advisory until it builds.
 3. **No feature writes a fact that another block owns.** Where code needs the fact, it reads it through the seam of that block. Fence: advisory. A reviewer checks each new table against §10.1.
-4. **A model proposes, and a person certifies.** A model may propose a map of a source, a link of two records, a concern or an org term. Each one is kept only after a person says yes (D235.1, D235.4). Retrieval calls no model (D128).
+4. **A model proposes, and a person certifies.** A model may propose a map of a source, a link of two records, a concern or an org term. Each one is kept only after a person says yes (D235.1, D235.4). Retrieval calls no model (D128). The owner opened that one rule on 2026-12-03 (row SEM-V7 of `semantic_model.md` §15.9).
 5. **Memory changes ranking and tone, never access.** A concern or an org term never widens what a member may read (D12).
 6. **A finding's entity is never a person.** Routing picks a person, and a finding is about a record (`finding_contract.py` `ENTITY_TYPES`, fence `test_finding_contract.py`, V).
 
@@ -409,7 +409,7 @@ The order is rung 1, 2, 4, 3, 6, then 5. Each rung ends in its demo on productio
 | 1 | 4164 | "Tell me everything about Acme" gives one card from every app | `knowledge_graph.md` KG-6, KG-7, KG-8 and the R1 rows that lane-kg writes (ids KG-15 to KG-19 are kept for them) |
 | 2 | 4165 | A Zoho Books customer and a CRM company show as one entity, with the reason. An admin splits them with one click | `knowledge_graph.md` KG-20 to KG-23, and KG-31 (D236.2) |
 | 4 | 4167 | "I worry about cash flow" becomes a watch after one tap, and the next answers lead with cash | `personalization.md` PZ-54 to PZ-57, `memory_architecture.md` MEM-10 to MEM-14, KG-11 (task 795) |
-| 3 | 4166 | A new database gets a proposed map. An admin certifies it, and the chat answers over it | `semantic_model.md` SEM-13c, SEM-13e (task 4509), SEM-14, SEM-15, SEM-16, SEM-18, SEM-18a, SEM-18b, SEM-19 to SEM-21, SEM-9b |
+| 3 | 4166 | A new database gets a proposed map. An admin certifies it, and the chat answers over it | `semantic_model.md` SEM-13c, SEM-13e-1 (task 4576), SEM-13e-2 (task 4577), SEM-13e-3 (task 4509), SEM-14, SEM-15, SEM-16, SEM-18, SEM-18a, SEM-18b, SEM-19 to SEM-21, SEM-9b |
 | 6 | 4169 | Three signals of one account give ONE nudge to its owner. The team lead gets it after 2 days with no act | `proactive_loop.md` LOOP-28 to LOOP-34, `proactive_reach.md` RE-11, `knowledge_graph.md` KG-29 and KG-30 (D236.3 and D236.1) |
 | 5 | 4168 | "Why did collections slow in October?" joins four sources, shows the evidence and says "consistent with" | `knowledge_graph.md` KG-24 to KG-28 |
 

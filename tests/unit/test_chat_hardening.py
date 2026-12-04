@@ -145,9 +145,16 @@ async def test_cancel_run_cascades_to_background_children():
     stream_relay.register_background_child("t-cascade", task)
     await started.wait()
 
+    from orchestrator import run_liveness
+
     with patch.object(stream_relay, "mark_inactive", AsyncMock()), \
-         patch.object(stream_relay, "push_event", AsyncMock()):
-        await stream_relay.cancel_run("t-cascade")
+         patch.object(stream_relay, "push_event", AsyncMock()), \
+         patch.object(run_liveness, "run_control_verdict",
+                      AsyncMock(return_value=run_liveness.RUN_IDLE)), \
+         patch.object(stream_relay, "dispatch_control", AsyncMock(return_value=False)):
+        # Task 4348 slice 2b-1: the org is a required keyword. No live run,
+        # so the run check reads idle, and the cascade runs.
+        await stream_relay.cancel_run("t-cascade", organization_id="org-cascade")
 
     assert cancelled.is_set(), "background child must be cancelled with the run"
     assert "t-cascade" not in stream_relay._BACKGROUND_CHILDREN

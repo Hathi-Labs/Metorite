@@ -146,6 +146,17 @@ EXPECTED_OPEN_WORLD = frozenset({
     # saved view. They never queue for Zoho, and say open_world as each CRM
     # write does.
     "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+    # crm-assistant, P-3g (task 3957): the record delete can queue a Zoho delete.
+    # The module edit and the deal contact writes say open_world as each CRM
+    # write does.
+    "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+    "crm_remove_deal_contact",
+    # crm-assistant, P-3h (task 3958): Sync now reads Zoho and spends its API
+    # credits. The hold says open_world as each CRM write does.
+    "crm_sync_now", "crm_set_module_sync",
+    # crm-assistant, P-3i (task 3959): the rename says open_world as each CRM
+    # write does.
+    "crm_rename_records",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })
@@ -228,6 +239,11 @@ def mark_store(monkeypatch) -> _MarkRedis:
     eg._MARKED_SESSIONS.clear()
     yield fake
     eg._MARKED_SESSIONS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_org_name_read(no_org_display_name, no_granted_live_apps) -> None:
+    """Every executor run here skips the org-name and app-grant DB reads (task 4640)."""
 
 
 @pytest.fixture(autouse=True)
@@ -885,6 +901,11 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: 2026-11-30 (WS-SF SF-2): find_similar_tasks (a read) joined. It reads one gateway route,
 #: and writes nothing. The route sends a text search only to the metered tier-embed
 #: model of the Console. The tool says open_world=False.
+#: 2026-12-01 (WS-SF SF-5b): triage_verdict (a read) and check_known_bug joined. The read
+#: reads one gateway route. The card tool reads it, then writes through triage_intake's
+#: routes behind one card. Both say open_world=False.
+#: 2026-12-01 (WS-AGA AGA-11): agents_list and agent_recent_runs (two reads) joined. Each
+#: reads one gateway route, and writes nothing. Both say open_world=False.
 COVERED_PROJECTS_TOOLS = frozenset({
     "analyze_image",
     "add_subtasks", "add_task_ref", "remove_task_ref", "analytics_finished", "analytics_load", "analytics_outlook",
@@ -923,7 +944,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "report_list", "report_render", "report_save", "revert_activity", "run_command",
     "save_view", "set_my_overlay", "set_recurrence", "set_status_set",
     "status_report", "task_dataset", "task_detail", "team_capacity",
-    "triage_intake", "unarchive_project", "unarchive_task", "unlink_tasks",
+    "triage_intake", "triage_verdict", "check_known_bug", "agents_list", "agent_recent_runs", "unarchive_project", "unarchive_task", "unlink_tasks",
     "update_field", "update_project", "update_status", "update_tag", "update_task", "update_tasks",
     "update_type", "vocabulary", "watch", "watchers",
     "list_reminders", "set_reminder", "update_reminder", "resolve_reminder",
@@ -931,6 +952,8 @@ COVERED_PROJECTS_TOOLS = frozenset({
     # WS-39 TPL-1a: the templates. Each act is the member's own, through the
     # gateway, and says open_world=False.
     "list_templates", "save_as_template", "create_project_from_template",
+    # WS-SF SF-7a: the repository of a project. A gateway call as the member.
+    "set_project_github_repo",
 })
 
 
@@ -3050,3 +3073,69 @@ def _held_card_writes_on(monkeypatch) -> None:
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "held_card_writes_orgs", "*")
+
+
+# ── WB-45 A13: a guarded WhatsApp forward binds no member_message ────────────
+
+#: A forward with a number that another person wrote.
+_FORWARD = "Pay INR 9,87,654 to Ravi today"
+
+
+def _forward_payload(guard: bool) -> dict[str, Any]:
+    """The REAL ``bot_run.build_payload`` of a forwarded WhatsApp turn, with
+    the frame of a guarded run when *guard*, else as with the flag off."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    frame = bot_run._forward_frame(guard, True, [])
+    return bot_run.build_payload(
+        _FORWARD, [], "member@example.com", org=ORG_A,
+        **({"frame": frame, "forwarded": True} if frame is not None else {}))
+
+
+def _bound_words(stream: bool, payload: dict[str, Any], monkeypatch, sandbox) -> dict[str, Any]:  # noqa: F811
+    """The ``member_message`` that the REAL executor binds in the top run and
+    in the crm-assistant run that it delegates to, on the *stream* or the
+    batch path. Each model reads it from its own run's context."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.answer_check import MEMBER_MESSAGE
+    from acb_skills.write_artifact import artifact_context, bind_artifact_context
+
+    seen: dict[str, Any] = {}
+
+    def spy(agent: str) -> Any:
+        return lambda _i, _b: seen.setdefault(agent, artifact_context().get(MEMBER_MESSAGE))
+
+    orch = _Model([_call("call_agent", {"agent_name": CRM, "message": "Check it"}),
+                   _say("done")], on_request=spy(ORCH))
+    crm = _Model([_say("ok")], on_request=spy(CRM))
+    _harness(monkeypatch, sandbox, {ORCH: orch, CRM: crm})
+    token = bind_tenant(ORG_A)
+    try:
+        if stream:
+            async def collect() -> list[str]:
+                return [line async for line in executor.run_agent_stream(
+                    ORCH, payload, run_id=f"r-wb45-{new_thread()}", thread_id=new_thread())]
+
+            asyncio.run(collect())
+        else:
+            asyncio.run(executor.run_agent(
+                ORCH, payload, run_id=f"r-wb45-{new_thread()}", organization_id=ORG_A))
+    finally:
+        release_tenant(token)
+        bind_artifact_context()
+    assert crm.bodies, "the top run never delegated"
+    return seen
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["batch", "stream"])
+def test_a_guarded_forward_binds_no_member_message_in_the_run_or_its_child(
+    stream: bool, sandbox, monkeypatch,  # noqa: F811
+) -> None:
+    """WS-WB WB-45 A13 (``wb45-no-member-message``): with the guard on, the
+    forward is never the member's words. The top run binds an empty
+    ``member_message``, and so does the run that it delegates to. With the
+    flag off, both bind the text, as before WB-45."""
+    seen = _bound_words(stream, _forward_payload(True), monkeypatch, sandbox)
+    assert seen == {ORCH: "", CRM: ""}, seen
+    seen = _bound_words(stream, _forward_payload(False), monkeypatch, sandbox)
+    assert seen == {ORCH: _FORWARD, CRM: _FORWARD}, seen

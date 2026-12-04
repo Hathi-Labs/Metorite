@@ -1528,10 +1528,11 @@ display order stays as below.
   and `act_ref`.
 - `id` is `tasks:<task id>`, `approvals:<pending action id>`,
   `projects:<notification id>`, `email:<account id>:<thread id>`,
-  `reminders:<reminder id>` or `providers:<vendor>` (AO-2).
+  `reminders:<reminder id>`, `providers:<vendor>` (AO-2) or
+  `integrations:ask:<provider>` (WS-STU I8b-1b).
 - `kind` is `overdue`, `approval`, `due_today`, `notification`,
   `needs_reply`, `reminder_due`, `reminder_check`, `reminder_unconfirmed` or
-  `provider_alert` (AO-2).
+  `provider_alert` (AO-2) or `connection_ask` (WS-STU I8b-1b).
   The three reminder kinds come last in `KIND_ORDER`, in that order.
 - `act` is `done`, `read` or null. `done` runs
   `POST /projects/tasks/{act_ref}/complete`. `read` runs
@@ -1583,6 +1584,28 @@ is out of credit, is low, or serves again (`customer_console.md` §6A.17b).
 - The row is a link only, to the provider page of the Operator Console. It
   has no act, no feed signal and no sidebar count. Its app id is `providers`,
   and the client has no app entry for it, as for `studio`.
+
+**The connection ask source (WS-STU I8b-1b, task 3276, amended 2026-12-01).**
+This amendment adds the `integrations` source, the
+`integrations:ask:<provider>` item id and the kind `connection_ask`. It tells
+the admins of an org that members asked them to connect a provider
+(`ai_studio.md` §8.2).
+
+- The gate is `feature:integrations` and the right `integrations:manage`. A
+  member without the right gets the source `absent`.
+- Two flags gate it: `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS`. With
+  either flag off, the source reads `absent` and sends no SQL.
+- The rows come from `attention.open_asks`, the one reader of
+  `integration_attention`. The source writes no SQL.
+- The source gives one row for each provider, not one for each asker. The
+  detail gives the count of the askers and names no member. `at` is the
+  oldest ask of the provider.
+- The kind sorts right after `approval`, the oldest first. It yields to the
+  member's own work, as an approval does.
+- The row is a link only, to the connect flow of the owning app
+  (`setup_href_for`). It has no act, no feed signal and no sidebar count.
+  Its Reach class is `none`. The client has no app entry for it yet, so the
+  client drops the row until I8b-2 (see the I8b-1b row, trap 1).
 
 **The order.** Overdue rows come first, the oldest first. Then approvals,
 with the action that waited longest first, because the work of an agent

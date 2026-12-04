@@ -259,6 +259,12 @@ export interface AgentRun {
    */
   stranded?: AgentStranded | null;
   /**
+   * LIMIT-1c (§3.12.20). The run waits on the Claude limit of its machine.
+   * The key is there only while the gateway flag holds the organization. Read
+   * it through `pausedLimitOf`.
+   */
+  paused_limit?: PausedLimit | null;
+  /**
    * SW-32 (task 1049). The checklist that the agent keeps on its run, or
    * null. Each `set_run_plan` call replaces the whole list. The text of a
    * step is the agent's own: draw it as text and nothing else.
@@ -382,6 +388,44 @@ export interface AgentWaiting {
   /** ISO time when the wait ends. */
   until?: string | null;
   note?: string | null;
+}
+
+/* ── The Claude limit of a machine (LIMIT-1c) ────────────────────────────── */
+
+/**
+ * LIMIT-1c (task 4704, `agent_coordination.md` §3.12.20). Why a run waits on
+ * the Claude capacity of its machine: `paused_limit` of the runs wire and of a
+ * map session node. The server sends the key only while
+ * `AGENT_LIMIT_ALERTS_ORGS` holds the organization. Display data only.
+ */
+export type PausedLimit = "usage_limit" | "credits_out";
+
+/** The words of a paused run, the same on every surface. */
+export const PAUSED_LIMIT_TEXT = "Paused: limit";
+
+const PAUSED_LIMIT_TITLES: Readonly<Record<PausedLimit, string>> = {
+  usage_limit: "The Claude subscription of this machine reached its limit.",
+  credits_out: "The API credits of this machine ran out.",
+};
+
+/** The checked word of the wire. A missing key, `null` and any other value read `null`. */
+export function pausedLimitOf(value: unknown): PausedLimit | null {
+  return value === "usage_limit" || value === "credits_out" ? value : null;
+}
+
+/**
+ * The run after a fresh detail. A fresh run with no `paused_limit` key drops
+ * the held one, so an old chip does not stay.
+ */
+export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
+  const next = { ...held, ...fresh };
+  if (!("paused_limit" in fresh)) delete next.paused_limit;
+  return next;
+}
+
+/** The tip of the chip: which of the two limits holds the run. */
+export function pausedLimitTitle(limit: PausedLimit): string {
+  return PAUSED_LIMIT_TITLES[limit];
 }
 
 /** The words for each `on`, for "waiting on CI". */
@@ -1574,6 +1618,10 @@ export function archiveWaitingText(
  * line, or nothing. Only the run's member sees either, because no other
  * member may withdraw. The held line shows only when a reply box shows too,
  * since it says "Reply below".
+ *
+ * SW-120: the live answer may be the answer of the person that the question
+ * named (AP-16 ``for``). It is not the member's answer, so the member sees
+ * neither the button nor "has your answer".
  */
 export function withdrawShown(
   run: AgentRun,
@@ -1582,6 +1630,9 @@ export function withdrawShown(
   canReply: boolean,
 ): boolean {
   if (!answer || !run.answer || !isMember) return false;
+  const by = answer.actor?.trim().toLowerCase();
+  const member = run.member_email?.trim().toLowerCase();
+  if (by && member && by !== member) return false;
   return run.answer.changeable || canReply;
 }
 

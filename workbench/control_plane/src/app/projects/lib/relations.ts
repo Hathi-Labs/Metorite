@@ -55,6 +55,12 @@ export interface Relations {
   progress: { done: number; total: number };
   links: RelatedTask[];
   blocked_by: RelatedTask[];
+  /**
+   * SF-4b: the one report count. This task, and each merge, duplicate
+   * ruling or `duplicates` link that reaches it, when the reader can open it.
+   * Absent from an older gateway.
+   */
+  report_count?: number;
 }
 
 /**

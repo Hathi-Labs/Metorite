@@ -169,6 +169,17 @@ _ATTENDEE_IDS = (
     "WHERE m.organization_id = CAST(:org AS uuid)"
 )
 
+#: The message ``m`` belongs to a MEMBER number. WS-WB WB-1a
+#: (``whatsapp_bots.md`` §6.2): an org number has no member owner, and its
+#: threads reach a member only through the team grant of the route. So no
+#: graph edge reads its messages. ``_ORG_NUMBERS_SQL`` keeps every number,
+#: because an org number still names the org's calling code. Always on, with
+#: no flag. Fence: tests/unit/test_wa_event_pipeline_r8.py.
+_MEMBER_NUMBER_MESSAGE = (
+    "m.account_id IN (SELECT wa.id FROM wa_accounts wa "
+    "WHERE wa.owner_kind = 'member')"
+)
+
 #: Each structural edge of KG-4, from a stored id (§4.1). The source end of
 #: each form holds the id, or the CRM app holds both ends (§4.3).
 STRUCTURAL_FORMS: tuple[EdgeForm, ...] = (
@@ -210,7 +221,8 @@ STRUCTURAL_FORMS: tuple[EdgeForm, ...] = (
              "AND m.chat_id::text = t.origin->>'chat_id' "
              "AND m.wa_message_id = t.origin->>'wa_message_id' "
              "WHERE t.organization_id = CAST(:org AS uuid) AND t.origin IS NOT NULL "
-             "AND t.origin->>'kind' = 'whatsapp'"),
+             "AND t.origin->>'kind' = 'whatsapp' "
+             f"AND {_MEMBER_NUMBER_MESSAGE}"),
     EdgeForm("task_link", "task", "task",
              "SELECT l.source_task_id::text AS s, l.target_task_id::text AS t "
              "FROM pm_task_links l WHERE l.organization_id = CAST(:org AS uuid)"),
@@ -336,7 +348,8 @@ _PHONE_CANDIDATES = (
 _WHATSAPP_PHONES = (
     "SELECT m.id::text AS s, " + _phone_key("m.sender->>'wa_id'") + " AS k "
     "FROM wa_messages m WHERE m.organization_id = CAST(:org AS uuid) "
-    "AND jsonb_typeof(m.sender) = 'object'"
+    "AND jsonb_typeof(m.sender) = 'object' "
+    f"AND {_MEMBER_NUMBER_MESSAGE}"
 )
 
 #: The attendee addresses of each meeting (``meeting.attendees``, migration 99).

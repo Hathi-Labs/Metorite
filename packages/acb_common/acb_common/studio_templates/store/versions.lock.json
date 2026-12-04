@@ -1,7 +1,7 @@
 {
   "field-visits": {
     "1.0.0": {
-      "manifest_hash": "cdc04e2376c0d18668fc7cc1fd2f38ea4695db56cb9aa89f058be26d22bf9511",
+      "manifest_hash": "c9e12679e00b62103c96f948f2b017fd883c7272dcf862092da3c0b9240e1bd5",
       "components": [
         "action:close_visit",
         "action:find",

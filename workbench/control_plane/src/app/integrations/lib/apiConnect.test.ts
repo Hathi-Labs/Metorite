@@ -15,13 +15,21 @@ import {
   parseBooksStatus,
   pickErrorText,
   pickIsOver,
+  listedApis,
+  parseSalesforceStatus,
   resultCardView,
   returnDecision,
+  salesforceErrorText,
+  salesforceFormError,
+  SALESFORCE_CONNECTED_HREF,
+  SALESFORCE_PROVIDER,
+  SALESFORCE_STEPS,
   startErrorText,
   t1Apis,
   usedBy,
   withoutApiReturn,
   type ResultCard,
+  type SalesforceStatus,
 } from "./apiConnect";
 import { disconnectCopy, type Connection } from "./connections";
 
@@ -53,9 +61,9 @@ const READ_CARD: ResultCard = {
 const params = (q: string) => new URLSearchParams(q);
 
 describe("the T1 list", () => {
-  it("is the api: rows of the one connector list, with Zoho Books", () => {
+  it("is the api: rows of the one connector list: Zoho Books, then Salesforce (API-11)", () => {
     const ids = t1Apis().map((r) => r.id);
-    expect(ids).toEqual([BOOKS_PROVIDER]);
+    expect(ids).toEqual([BOOKS_PROVIDER, SALESFORCE_PROVIDER]);
     expect(connector(BOOKS_PROVIDER)?.scope).toBe("org");
   });
 
@@ -92,7 +100,7 @@ describe("the status", () => {
 
 describe("the return from Zoho", () => {
   it("reads the three shapes of the BFF callback, and nothing else", () => {
-    expect(apiReturn(params("api_connected=zoho_books"))).toEqual({ kind: "connected" });
+    expect(apiReturn(params("api_connected=zoho_books"))).toEqual({ kind: "connected", provider: BOOKS_PROVIDER });
     expect(apiReturn(params("api_connected=other"))).toBeNull();
     expect(apiReturn(params("api_pick=AbCdEfGhIjKlMnOpQrStUv"))).toEqual({
       kind: "pick",
@@ -145,7 +153,6 @@ describe("the result card (IN-9)", () => {
     expect(view.title).toBe("Zoho Books is connected.");
     expect(view.lines).toEqual([
       "Connects the invoices and totals of your Zoho Books organization to Metorite.",
-      "No app or chat tool uses it yet.",
       "The chat cannot read Zoho Books yet. That comes in a later release.",
     ]);
     expect(view.lines.join(" ")).not.toContain("Mira can now");
@@ -185,17 +192,17 @@ describe("the one switch, chat_reads (API-5 review, P1-B)", () => {
 describe("the decision of a return (P3)", () => {
   const ok = parseBooksStatus({ connected: true, status: "connected", card: CARD });
   it("does nothing for a null status: the route is dark or the member has no right", () => {
-    for (const ret of [{ kind: "connected" as const }, { kind: "pick" as const, pick: "x".repeat(20) }, null]) {
+    for (const ret of [{ kind: "connected" as const, provider: BOOKS_PROVIDER as typeof BOOKS_PROVIDER }, { kind: "pick" as const, pick: "x".repeat(20) }, null]) {
       expect(returnDecision(ret, null)).toEqual({ kind: "nothing" });
     }
   });
 
   it("shows the card only when the status says connected and carries a card", () => {
-    expect(returnDecision({ kind: "connected" }, ok)).toEqual({ kind: "card", card: CARD });
+    expect(returnDecision({ kind: "connected", provider: BOOKS_PROVIDER }, ok)).toEqual({ kind: "card", card: CARD });
     const not = parseBooksStatus({ connected: false, status: "disconnected", card: CARD });
-    expect(returnDecision({ kind: "connected" }, not).kind).toBe("toast");
+    expect(returnDecision({ kind: "connected", provider: BOOKS_PROVIDER }, not).kind).toBe("toast");
     const noCard = parseBooksStatus({ connected: true, status: "connected" });
-    expect(returnDecision({ kind: "connected" }, noCard).kind).toBe("toast");
+    expect(returnDecision({ kind: "connected", provider: BOOKS_PROVIDER }, noCard).kind).toBe("toast");
   });
 
   it("opens the pick with the gateway's choices, else says the pick expired", () => {
@@ -250,5 +257,64 @@ describe("used by, and the disconnect preview (IN-10)", () => {
     expect(copy.body).toContain("Nothing uses this connection now, so nothing stops.");
     expect(copy.confirmLabel).toBe("Disconnect");
     expect(disconnectCopy(row({ provider: "zoho" })).title).toBe("Disconnect Zoho?");
+  });
+});
+
+// ── API-11: Salesforce (api_connections.md §2.13) ─────────────────────────
+
+describe("Salesforce: the switch, the status and the form", () => {
+  it("lists Salesforce only when its status route answered (SF8)", () => {
+    const ids = (s: SalesforceStatus | null) => listedApis(t1Apis(), s).map((c) => c.id);
+    expect(t1Apis().map((c) => c.id)).toContain(SALESFORCE_PROVIDER);
+    expect(ids(null)).not.toContain(SALESFORCE_PROVIDER);
+    expect(ids(null)).toContain(BOOKS_PROVIDER);
+    expect(ids(parseSalesforceStatus({}))).toContain(SALESFORCE_PROVIDER);
+  });
+
+  it("reads the status safely, with no token and no choices", () => {
+    const s = parseSalesforceStatus({
+      connected: true,
+      status: "connected",
+      domain: "acme.my.salesforce.com",
+      access_token: "never-read",
+      choices: [{ id: "1", name: "x" }],
+    });
+    expect(s).toMatchObject({ connected: true, domain: "acme.my.salesforce.com", choices: [] });
+    expect(JSON.stringify(s)).not.toContain("never-read");
+    expect(apiRowState(s)).toBe("connected");
+    expect(apiRowState(parseSalesforceStatus({ status: "needs_reconnect" }))).toBe("needs_reconnect");
+  });
+
+  it("reads the Salesforce return, and only its own shape", () => {
+    const params = (q: string) => new URLSearchParams(q);
+    expect(apiReturn(params("api_connected=salesforce"))).toEqual({
+      kind: "connected",
+      provider: SALESFORCE_PROVIDER,
+    });
+    expect(apiReturn(params("api_connected=Salesforce"))).toBeNull();
+    expect(SALESFORCE_CONNECTED_HREF).toBe("/integrations?api_connected=salesforce");
+  });
+
+  it("names the field of the first problem of the form", () => {
+    const good = { domain: " acme.my.salesforce.com ", clientId: "3MVG9-CLIENT-ID", clientSecret: "secret-0123" };
+    expect(salesforceFormError(good)).toBeNull();
+    expect(salesforceFormError({ ...good, domain: "" })?.field).toBe("domain");
+    expect(salesforceFormError({ ...good, domain: "acme.salesforce.com" })?.field).toBe("domain");
+    expect(salesforceFormError({ ...good, clientId: "short" })?.field).toBe("clientId");
+    expect(salesforceFormError({ ...good, clientSecret: "has a space" })?.field).toBe("clientSecret");
+  });
+
+  it("says what to do for each refusal, and never reads the prototype", () => {
+    for (const code of ["bad_domain", "sign_in_refused", "untrusted_host", "test_read_failed", "token_failed"]) {
+      expect(salesforceErrorText(code)).not.toBe(salesforceErrorText("nope"));
+    }
+    expect(salesforceErrorText("__proto__")).toBe(salesforceErrorText(null));
+    expect(SALESFORCE_STEPS.length).toBeGreaterThan(2);
+  });
+
+  it("names Salesforce in the disconnect", () => {
+    expect(apiDisconnectCopy({ provider: SALESFORCE_PROVIDER, label: "Salesforce" }).body).toContain(
+      "at Salesforce",
+    );
   });
 });

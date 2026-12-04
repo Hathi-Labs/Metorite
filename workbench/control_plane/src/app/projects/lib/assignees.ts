@@ -187,3 +187,17 @@ export function describePickerRow(row: PickerRow): string {
   parts.push(...row.warnings);
   return parts.join(" · ");
 }
+
+/**
+ * AP-9c repair: Escape with the list open closes the list only. The picker
+ * then stops the key, so the task panel and a dialog around it stay open.
+ * With the list closed, Escape goes on to the host as before. A modifier
+ * means that the key belongs to the browser or the OS.
+ */
+export function pickerTakesEscape(
+  event: { key: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean },
+  listOpen: boolean,
+): boolean {
+  if (event.key !== "Escape" || !listOpen) return false;
+  return !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey);
+}

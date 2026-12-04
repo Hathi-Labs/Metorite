@@ -89,7 +89,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 
@@ -200,7 +200,22 @@ BACKENDS = frozenset({BACKEND_DOCKER, BACKEND_REMOTE})
 #: thread mounts, the skill cover and the partition marker, and
 #: ``app_builder`` needs the build copy and the T2 vendor cache. Each of those
 #: is a path of this box, which a remote daemon cannot see, so both refuse.
-REMOTE_TARGETS = frozenset({"code_task"})
+#:
+#: SBX-15b1 (``agent_sandbox.md`` §12.10 D1): ``tools`` runs there too. The
+#: copy carries ``<tool-data>`` through the fixed layout of
+#: :data:`COPY_LAYOUTS`, and never the working dir of the member. Egress on
+#: the remote backend stays refused (``grant_egress``) until SBX-15b2, so a
+#: build that needs a grant fails closed there.
+REMOTE_TARGETS = frozenset({"code_task", TOOLS_TARGET})
+#: SBX-15b1 (§12.10 D5): the remote ``/workspace`` tmpfs of a ``tools``
+#: container holds the largest ``site/`` plus this much for the package, the
+#: input and the outputs.
+TOOLS_REMOTE_HEADROOM_MB = 64
+#: The largest ``site/`` of a build. It is ``user_tool_build.SITE_MAX_BYTES``.
+#: The broker never imports the step engine (``test_user_tool_build.py``,
+#: decision 13), so it keeps this copy, and
+#: ``test_remote_tools_workspace_fits_site`` fails when the two differ.
+TOOLS_SITE_MAX_BYTES = 300 * 1024 * 1024
 #: The schemes of ``sandbox_docker_host``. A local socket reaches the daemon
 #: of this box, so it is allowed in dev only, for a test of the backend.
 REMOTE_SCHEMES = frozenset({"ssh", "tcp"})
@@ -314,6 +329,14 @@ _RUN_TIMEOUT_SECONDS = 60.0
 #: that timed out. The daemon can make it after the CLI died.
 _LATE_START_WINDOW_SECONDS = 600.0
 _SMALL_TIMEOUT_SECONDS = 30.0
+#: Task 4003: a container of ``docker run --rm`` that stopped is in removal
+#: by the daemon, so an ``rm -f`` answers "already in progress". The broker
+#: polls for at most that much time on its clock, in steps of
+#: :data:`_REMOVAL_POLL_SECONDS`, until the daemon reports the container gone.
+#: Only then is the name free again.
+_REMOVAL_WAIT_SECONDS = 10.0
+_REMOVAL_POLL_SECONDS = 0.2
+_REMOVAL_IN_PROGRESS = "is already in progress"
 _STDERR_KEEP = 8192
 _READ_CHUNK = 65536
 
@@ -998,6 +1021,46 @@ def compute_enabled(org: str | None) -> bool:
     return "*" in items or who in items
 
 
+def tools_enabled(org: str | None) -> bool:
+    """The one gate of the ``tools`` target (SBX-6a, ``agent_sandbox.md`` §12.7
+    decisions 1 to 4). True only when all of these hold:
+
+    - ``MAF_CODING_SCOPE`` holds ``tools:<org>`` or ``tools:*``,
+    - ``user_tool_disabled_orgs`` does not name *org*, and holds no ``*``,
+    - while ``self_serve_signup_enabled`` is true, the scope names *org*
+      itself. A ``tools:*`` entry then reads as off, as in :func:`compute_enabled`.
+
+    Both sides compare in lower case. A missing org, an invalid scope and any
+    other fault read as off. It reads the settings on each call, so a SIGHUP
+    reload of the deny list needs no restart. ``acquire_tool``,
+    ``user_tool_build.build_tool_open`` and ``_tool_injection._build_gate_open``
+    call it, and no other code puts ``tools`` in a scope call (SBX-F24).
+    """
+    try:
+        who = str(org or "").strip().lower()
+        if not who or who == "*":
+            return False
+        settings = get_settings()
+        raw = str(getattr(settings, "maf_coding_scope", "") or "")
+        try:
+            scope = parse_maf_coding_scope(raw)
+        except ValueError as exc:
+            _log.warning("sandbox_broker.scope_invalid", error=str(exc)[:300])
+            return False
+        named = {o.lower() for target, o in scope if target == TOOLS_TARGET}
+        if who not in named and "*" not in named:
+            return False
+        denied_raw = str(getattr(settings, "user_tool_disabled_orgs", "") or "")
+        denied = {item.lower() for item in re.split(r"[,\s]+", denied_raw) if item}
+        if "*" in denied or who in denied:
+            return False
+        signup = str(getattr(settings, "self_serve_signup_enabled", "") or "")
+        # Anyone can sign up, so a wildcard would give tools to a stranger.
+        return not (signup.strip().lower() == "true" and who not in named)
+    except Exception:
+        return False
+
+
 def _production_mode(settings: Any) -> bool:
     """True outside dev: staging counts as production. The one rule is
     :func:`production_mode` (SBX-15), and this name stays for SBX-18."""
@@ -1025,6 +1088,47 @@ def _compute_production_guard(settings: Any) -> None:
         raise SandboxRefused(
             "Compute runs in production only on a remote gVisor backend."
         )
+
+
+TOOLS_PRODUCTION_ONLY_REMOTE = (
+    "A tool build runs outside dev only on the remote sandbox box under runsc "
+    "(gVisor). The sandbox starts nothing."
+)
+
+
+def _tools_production_guard(settings: Any) -> None:
+    """Refuse a ``tools`` start outside dev unless the backend is remote gVisor.
+
+    SBX-15b1 (§12.10 D6, F8): a local ``runc`` backend would run the code of a
+    member on the gateway box. This is the early check, in ``acquire_tool``.
+    ``_start`` checks the argv of the ``tools`` start again
+    (:func:`_check_tools_argv`). It reads the backend and the runtime through
+    the SBX-15 readers, so a bad value refuses too.
+    """
+    if not production_mode(settings):
+        return
+    try:
+        backend = sandbox_backend(settings)
+        runtime = sandbox_runtime(settings, backend)
+    except SandboxError as exc:
+        raise SandboxRefused(TOOLS_PRODUCTION_ONLY_REMOTE) from exc
+    if backend != BACKEND_REMOTE or runtime != RUNTIME_RUNSC:
+        raise SandboxRefused(TOOLS_PRODUCTION_ONLY_REMOTE)
+
+
+def _check_tools_argv(settings: Any, argv: Sequence[str], *, remote: bool) -> None:
+    """The late check of D6: the ``docker run`` argv of a ``tools`` start.
+
+    Outside dev the start must be remote, carry ``--runtime=runsc`` and take
+    no bind mount. Raises :class:`SandboxRefused`.
+    """
+    if not production_mode(settings):
+        return
+    # A bind mount is `--mount X`, `--mount=X`, `-v X` or `--volume X`: refuse each form.
+    mounts = any(a in ("--mount", "--volume", "-v") or a.startswith(("--mount=", "--volume="))
+                 for a in argv)
+    if not remote or "--runtime=runsc" not in argv or mounts:
+        raise SandboxRefused(TOOLS_PRODUCTION_ONLY_REMOTE)
 
 
 # ── The mounts (§7.1 rule 5) ─────────────────────────────────────────────────
@@ -1362,6 +1466,15 @@ class Limits:
         if limits.pids <= 0 or limits.tmpfs_mb <= 0:
             raise SandboxRefused("The sandbox pids or tmpfs setting is not valid.")
         return limits
+
+
+def _memory_bytes(value: str) -> int:
+    """The bytes of a ``--memory`` value that :class:`Limits` accepted (``1g``, ``512m``)."""
+    text = value.strip().lower()
+    scale = {"b": 1, "k": 1024, "m": _MIB, "g": 1024 * _MIB}
+    if text and text[-1] in scale:
+        return int(text[:-1]) * scale[text[-1]]
+    return int(text)
 
 
 def pinned_image(settings: Any) -> str:
@@ -2263,12 +2376,115 @@ _SPOOL_MEMORY = 8 * _MIB
 
 
 @dataclass(frozen=True)
+class CopyLayout:
+    """Where each host name goes in the remote ``/workspace`` (SBX-15b1, §12.10 D1).
+
+    *routes* are ``(host prefix, box prefix)`` pairs, relative and with
+    ``/``. ``""`` is the root. A host name takes the FIRST route whose host
+    prefix holds it, so a more narrow prefix comes first. The table is in
+    code, one entry per target (:data:`COPY_LAYOUTS`), and never comes from
+    a caller.
+    """
+
+    routes: tuple[tuple[str, str], ...]
+
+    @staticmethod
+    def _under(rel: str, prefix: str) -> str | None:
+        """The part of *rel* below *prefix*, ``""`` for the prefix itself, or ``None``."""
+        if not prefix:
+            return rel
+        if rel == prefix:
+            return ""
+        if rel.startswith(prefix + "/"):
+            return rel[len(prefix) + 1:]
+        return None
+
+    @staticmethod
+    def _join(prefix: str, rest: str) -> str:
+        return f"{prefix}/{rest}" if prefix and rest else (prefix or rest)
+
+    def to_box(self, rel: str) -> str:
+        """The box name of the host name *rel*. Each host name has one."""
+        for host, box in self.routes:
+            rest = self._under(rel, host)
+            if rest is not None:
+                return self._join(box, rest)
+        raise ValueError("a copy layout must hold the host root")
+
+    def to_host(self, rel: str) -> str | None:
+        """The host name of the box name *rel*, or ``None`` when no route holds it.
+
+        ``""`` is the root of a route. A box name whose host name goes back to
+        another box name is outside the layout too, so two box names never
+        write one host file.
+        """
+        for host, box in self.routes:
+            rest = self._under(rel, box)
+            if rest is None:
+                continue
+            name = self._join(host, rest)
+            if not name:
+                return ""
+            return name if self.to_box(name) == rel else None
+        return None
+
+    def box_roots(self) -> list[str]:
+        """The box dirs that a copy in makes first, so each route has its dir."""
+        roots: list[str] = []
+        for _host, box in self.routes:
+            parts = box.split("/") if box else []
+            for depth in range(1, len(parts) + 1):
+                here = "/".join(parts[:depth])
+                if here not in roots:
+                    roots.append(here)
+        return roots
+
+
+#: ``code_task`` copies the working dir as itself.
+IDENTITY_LAYOUT = CopyLayout(routes=(("", ""),))
+#: ``tools`` copies ``<tool-data>`` to the two places that the local mounts
+#: show (:func:`tools_mounts`): ``outputs/`` at ``/workspace/outputs``, and
+#: the rest at ``/workspace/.run``.
+TOOLS_LAYOUT = CopyLayout(routes=(
+    (TOOL_OUTPUTS_DIR, PurePosixPath(OUTPUTS_TARGET).relative_to(WORKSPACE_TARGET).as_posix()),
+    ("", PurePosixPath(RUN_DATA_TARGET).relative_to(WORKSPACE_TARGET).as_posix()),
+))
+COPY_LAYOUTS: dict[str, CopyLayout] = {
+    "code_task": IDENTITY_LAYOUT,
+    TOOLS_TARGET: TOOLS_LAYOUT,
+}
+
+
+def copy_layout(target: str) -> CopyLayout:
+    """The layout of *target*. A target with no entry raises :class:`SandboxRefused`."""
+    layout = COPY_LAYOUTS.get(target)
+    if layout is None:
+        raise SandboxRefused(f"The {target} target has no copy layout for a remote sandbox.")
+    return layout
+
+
+@dataclass(frozen=True)
 class PullResult:
     """What one copy out changed on the host."""
 
     written: int
     deleted: int
     skipped: int
+    #: The box names outside the copy layout, which the copy out dropped
+    #: (SBX-15b1, §12.10 D1). A name below a dropped dir is not listed again.
+    strays: tuple[str, ...] = ()
+
+
+def stray_note(strays: Sequence[str]) -> str:
+    """The line that tells the model which box names did not come back."""
+    if not strays:
+        return ""
+    names = ", ".join(shown_name(rel) for rel in strays[:5])
+    more = f" and {len(strays) - 5} more" if len(strays) > 5 else ""
+    return (
+        f"{len(strays)} name(s) in /workspace are outside /workspace/.run and "
+        f"/workspace/outputs, so they did not come back from the sandbox: {names}{more}."
+    )
 
 
 @dataclass(frozen=True)
@@ -2356,16 +2572,23 @@ class PushResult:
 
     sent: frozenset[str]
     unsent: tuple[str, ...]
+    #: The bytes of file data that the copy in sent.
+    nbytes: int = 0
 
 
 def write_push_archive(
     workspace: Path, sink: BinaryIO, *, max_bytes: int, max_entries: int,
+    layout: CopyLayout = IDENTITY_LAYOUT,
 ) -> PushResult:
     """Write the tar of the copy in to *sink*. Returns what it holds.
 
     Each file is read with the safe opener. A file over the size cap of the
     remote workspace raises :class:`SandboxRefused`, so no command runs on a
     part of the dir.
+
+    *workspace* is the host dir of the copy (``mount_root``). *layout* gives
+    each host name its box name (SBX-15b1, §12.10 D1). The result keeps the
+    HOST names, so the copy out compares in host names.
     """
     from acb_skills import safe_open
 
@@ -2375,8 +2598,12 @@ def write_push_archive(
     total = 0
     # GNU format: each name goes as its raw UTF-8 bytes (see PULL_SCRIPT).
     with tarfile.open(fileobj=sink, mode="w", format=tarfile.GNU_FORMAT, encoding="utf-8") as tar:
-        for rel in dirs:
-            info = tarfile.TarInfo(rel)
+        made: set[str] = set()
+        for box_rel in [*layout.box_roots(), *(layout.to_box(rel) for rel in dirs)]:
+            if box_rel in made:
+                continue
+            made.add(box_rel)
+            info = tarfile.TarInfo(box_rel)
             info.type = tarfile.DIRTYPE
             info.mode = 0o755
             tar.addfile(info)
@@ -2396,13 +2623,13 @@ def write_push_archive(
                         "size of the remote sandbox workspace. Delete files, then "
                         "run the command again."
                     )
-                info = tarfile.TarInfo(rel)
+                info = tarfile.TarInfo(layout.to_box(rel))
                 info.size = st.st_size
                 info.mtime = int(st.st_mtime)
                 info.mode = 0o755 if st.st_mode & stat.S_IXUSR else 0o644
                 tar.addfile(info, fh)
             sent.add(rel)
-    return PushResult(frozenset(sent), tuple(tree.unsent))
+    return PushResult(frozenset(sent), tuple(tree.unsent), total)
 
 
 def _pulled_name(name: str) -> str | None:
@@ -2527,34 +2754,50 @@ def _put_file(
 
 def _read_pull_members(
     tar: tarfile.TarFile, *, max_bytes: int, max_entries: int,
-) -> tuple[list[str], list[tuple[str, tarfile.TarInfo]], int]:
-    """``(dirs, files, skipped)`` of the whole archive, read before any write.
+    layout: CopyLayout = IDENTITY_LAYOUT,
+) -> tuple[list[str], list[tuple[str, tarfile.TarInfo]], int, list[str]]:
+    """``(dirs, files, skipped, strays)`` of the whole archive, read before any write.
 
     More than *max_entries* entries or *max_bytes* of file data raises
     :class:`SandboxRefused`. A link, a device, a FIFO and a bad name count
     as skipped. A member of a short archive raises ``tarfile.ReadError``.
+
+    The dirs and the files come back as HOST names through *layout*
+    (SBX-15b1). A box name that no route holds is a stray: it is dropped and
+    listed, once for its top dir. The root of a route is no entry.
     """
     dirs: list[str] = []
     files: list[tuple[str, tarfile.TarInfo]] = []
+    strays: list[str] = []
     skipped = total = count = 0
     while (member := tar.next()) is not None:
         count += 1
         if count > max_entries:
             raise SandboxRefused("The sandbox gave back too many files.")
-        rel = _pulled_name(member.name)
-        if rel is None:
+        box_rel = _pulled_name(member.name)
+        if box_rel is None:
             if member.name.strip("./"):
                 skipped += 1
-        elif member.isdir():
-            dirs.append(rel)
-        elif member.isreg():
+            continue
+        if member.isreg():
+            # Every byte counts against the cap, a stray's too.
             total += member.size
             if total > max_bytes:
                 raise SandboxRefused("The sandbox gave back more bytes than its workspace holds.")
+        rel = layout.to_host(box_rel)
+        if rel is None:
+            if not any(box_rel.startswith(s + "/") for s in strays):
+                strays.append(box_rel)
+            continue
+        if not rel:
+            continue  # the root of a route: the host dir itself
+        if member.isdir():
+            dirs.append(rel)
+        elif member.isreg():
             files.append((rel, member))
         else:
             skipped += 1
-    return dirs, files, skipped
+    return dirs, files, skipped, strays
 
 
 def apply_pull_archive(
@@ -2564,6 +2807,7 @@ def apply_pull_archive(
     pushed: frozenset[str],
     max_bytes: int,
     max_entries: int,
+    layout: CopyLayout = IDENTITY_LAYOUT,
 ) -> PullResult:
     """Apply the tar of the copy out to the working dir on the host.
 
@@ -2573,14 +2817,18 @@ def apply_pull_archive(
     and then nothing is written. Then each changed file goes through the
     safe opener, and a file that the copy in sent and the container removed
     is deleted. No other host file is deleted.
+
+    *workspace* is the host dir of the copy (``mount_root``), and *layout*
+    maps each box name back to its host name (SBX-15b1, §12.10 D1). A box name
+    outside the layout writes nothing, and ``strays`` names it.
     """
     from acb_skills import safe_open
 
     with tarfile.open(
         fileobj=source, mode="r:", encoding="utf-8", errors="surrogateescape",
     ) as tar:
-        dirs, files, skipped = _read_pull_members(
-            tar, max_bytes=max_bytes, max_entries=max_entries,
+        dirs, files, skipped, strays = _read_pull_members(
+            tar, max_bytes=max_bytes, max_entries=max_entries, layout=layout,
         )
         written = 0
         for rel in dirs:
@@ -2608,7 +2856,9 @@ def apply_pull_archive(
                 deleted += 1
         except (safe_open.UnsafePath, OSError):
             skipped += 1
-    return PullResult(written=written, deleted=deleted, skipped=skipped)
+    return PullResult(
+        written=written, deleted=deleted, skipped=skipped, strays=tuple(strays),
+    )
 
 
 # ── Host-side measures ───────────────────────────────────────────────────────
@@ -3390,14 +3640,58 @@ class SandboxBroker:
                 "sandbox_max_per_org is above sandbox_max_total, so one organization "
                 "could take every slot. No sandbox starts until the settings agree."
             )
+        tools = binding.target == TOOLS_TARGET
         backend = sandbox_backend(settings)
         self._check_target(binding, backend)
         sandbox_runtime(settings, backend)
         await self._mounts_for(binding)
         if backend == BACKEND_REMOTE:
             remote_docker_host(settings)
+            if tools:
+                self._check_tools_remote_caps(settings)
+                self._check_tools_remote_size(settings)
+            # SBX-15b1 (F7): the copy carries `mount_root`, so that is what
+            # must fit. For `tools` it is <tool-data>, never the working dir.
             await asyncio.to_thread(
-                self._check_remote_fits, binding.workspace, self._remote_size_mb() * _MIB,
+                self._check_remote_fits, binding.mount_root, self._remote_size_mb() * _MIB,
+            )
+
+    @staticmethod
+    def _check_tools_remote_caps(settings: Any) -> None:
+        """The two tool caps of the remote box agree (SBX-15b1, §12.10 D5).
+
+        As for ``sandbox_max_per_org``: one org must not take every tool slot
+        of the box. Raises :class:`SandboxRefused`.
+        """
+        if int(getattr(settings, "user_tool_max_per_org", 1)) > int(
+            getattr(settings, "user_tool_max_total", 1)
+        ):
+            raise SandboxRefused(
+                "user_tool_max_per_org is above user_tool_max_total, so one "
+                "organization could take every tool slot of the sandbox box. No "
+                "sandbox starts until the settings agree."
+            )
+
+    def _check_tools_remote_size(self, settings: Any) -> None:
+        """The remote tmpfs of a ``tools`` container (SBX-15b1, §12.10 D5).
+
+        It must hold the largest ``site/`` plus :data:`TOOLS_REMOTE_HEADROOM_MB`,
+        and it must stay below ``sandbox_memory``: a tmpfs takes the memory of
+        its container. Raises :class:`SandboxRefused`.
+        """
+        size = self._remote_size_mb() * _MIB
+        need = TOOLS_SITE_MAX_BYTES + TOOLS_REMOTE_HEADROOM_MB * _MIB
+        if size < need:
+            raise SandboxRefused(
+                f"sandbox_remote_workspace_mb is below {need // _MIB} MB, so a tool "
+                "build cannot fit its packages in the remote sandbox. No sandbox starts."
+            )
+        memory = _memory_bytes(Limits.from_settings(settings).memory)
+        if size >= memory:
+            raise SandboxRefused(
+                "sandbox_remote_workspace_mb is not below sandbox_memory, so the "
+                "files of a tool build could use all the memory of its sandbox. No "
+                "sandbox starts."
             )
 
     def _check_remote_fits(self, workspace: Path, max_bytes: int) -> None:
@@ -3572,19 +3866,26 @@ class SandboxBroker:
         ``user_tool_max_per_org`` and ``user_tool_max_total``. Raises
         :class:`SandboxRefused`, :class:`SandboxBusy` or
         :class:`SandboxUnavailable`, and never falls back to the host.
+
+        SBX-15b1 (§12.10 D6, D7): outside dev it refuses unless the backend is
+        ``docker-remote`` under ``runsc``. On that backend the reuse and the
+        claim compare ``remote``, so an idle remote container is reused.
         """
         binding = read_tool_binding()
-        if not maf_coding_scope_allows(TOOLS_TARGET, binding.org):
+        if not tools_enabled(binding.org):
             raise SandboxRefused(
-                "MAF_CODING_SCOPE does not name the tools target for this "
-                "organization, so the sandbox starts nothing."
+                "The tools target is off for this organization: MAF_CODING_SCOPE "
+                "does not name it, or user_tool_disabled_orgs lists it. The "
+                "sandbox starts nothing."
             )
         settings = self._settings()
+        _tools_production_guard(settings)
         if not egress_enabled(settings):
             raise SandboxRefused(EGRESS_OFF)
         check_grant_hosts((DOOR_HOST,), settings)
         backend = self._backend()
         self._check_target(binding, backend)
+        remote = backend == BACKEND_REMOTE
         await self._await_startup()
         self._check_free_disk()
         key = (binding.org, binding.thread)
@@ -3592,9 +3893,9 @@ class SandboxBroker:
             raise SandboxBusy("A tool build already runs in this chat. Try again when it ends.")
         self._tool_builds.add(key)
         try:
-            if not self._reusable(binding):
+            if not self._reusable(binding, remote=remote):
                 await self._preflight(binding)
-            handle, victims, fresh = await self._claim(binding)
+            handle, victims, fresh = await self._claim(binding, remote=remote)
             if not fresh:
                 return await self._join(handle)
             try:
@@ -3925,6 +4226,9 @@ class SandboxBroker:
                 runtime=runtime, workspace_tmpfs_mb=workspace_mb, egress=handle.egress,
                 egress_env_file=env_file,
             )
+            if handle.binding.target == TOOLS_TARGET:
+                # SBX-15b1 (§12.10 D6): the late check of the tools argv.
+                _check_tools_argv(settings, argv, remote=remote)
             handle.remote, handle.pushed = remote, frozenset()
             await asyncio.to_thread(self._record_dir, handle.binding.mount_root)
             # SBX-15 review P2: the admit and `docker run` hold ONE lock, so two
@@ -4108,9 +4412,50 @@ class SandboxBroker:
         if not ids:
             return
         result = await self._docker.run(["rm", "-f", *ids], timeout=_SMALL_TIMEOUT_SECONDS)
-        if result.rc != 0 and "No such container" not in result.stderr:
-            _log.warning("sandbox_broker.remove_failed", ids=ids, error=result.stderr[-300:])
-            self._note_orphans(ids)
+        if result.rc == 0:
+            return
+        if _REMOVAL_IN_PROGRESS in result.stderr:
+            # Task 4003: the daemon already removes it (``--rm``). A gone
+            # container is a success. Only one that stays is an orphan.
+            try:
+                done = await self._removal_done(ids)
+            except asyncio.CancelledError:
+                # A cancel during the wait keeps the orphan record, so the
+                # reaper still removes a container that stays.
+                self._note_orphans(ids)
+                raise
+            if done:
+                return
+        elif "No such container" in result.stderr:
+            return
+        _log.warning("sandbox_broker.remove_failed", ids=ids, error=result.stderr[-300:])
+        self._note_orphans(ids)
+
+    async def _removal_done(self, ids: Sequence[str]) -> bool:
+        """Task 4003: wait until the daemon reports each container in *ids* gone.
+
+        Polls ``docker ps -aq`` by id, never by name, for at most
+        :data:`_REMOVAL_WAIT_SECONDS` of broker clock. Each poll gets only the
+        time that is left, because a slow poll (a new SSH connection on a
+        remote backend) must not hold the start gate for minutes. Returns
+        ``False`` when a container stays, or when Docker gives no clean
+        answer (``rc != 0``), within that time.
+        """
+        argv = ["ps", "-aq"]
+        for container_id in ids:
+            argv += ["--filter", f"id={container_id}"]
+        deadline = self._clock() + _REMOVAL_WAIT_SECONDS
+        while (remaining := deadline - self._clock()) > 0:
+            found = await self._docker.run(
+                argv, timeout=min(_SMALL_TIMEOUT_SECONDS, remaining),
+            )
+            if found.rc == 0 and not found.stdout.strip():
+                return True
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(_REMOVAL_POLL_SECONDS, remaining))
+        return False
 
     def _is_remote(self) -> bool:
         try:
@@ -4792,17 +5137,24 @@ class SandboxBroker:
         return tempfile.SpooledTemporaryFile(max_size=_SPOOL_MEMORY, dir=str(base))
 
     async def _push(self, handle: SandboxHandle) -> None:
-        """Copy the working dir into the remote container, in place of its ``/workspace``.
+        """Copy the host dir of the handle into the remote container, in place
+        of its ``/workspace``.
 
-        The exec holds the dir lock, so no host writer races it. A failure
-        raises :class:`SandboxUnavailable`, and the command does not run.
+        The host dir is ``mount_root``, through the layout of the target
+        (SBX-15b1, §12.10 D1, F1): ``<tool-data>`` for ``tools``, and never the
+        working dir of the member there. The exec holds the dir lock, so no
+        host writer races it. A failure raises :class:`SandboxUnavailable`,
+        and the command does not run. The log holds bytes and ms, no name
+        (SBX-F15).
         """
         size = self._remote_size_mb() * _MIB
+        layout = copy_layout(handle.binding.target)
+        started = time.monotonic()
         with self._spool() as spool:
             try:
                 done = await asyncio.to_thread(
-                    write_push_archive, handle.workspace, spool,
-                    max_bytes=size, max_entries=self._remote_entries(),
+                    write_push_archive, handle.binding.mount_root, spool,
+                    max_bytes=size, max_entries=self._remote_entries(), layout=layout,
                 )
             except OSError as exc:
                 raise SandboxUnavailable(
@@ -4823,18 +5175,29 @@ class SandboxBroker:
                 "so nothing ran."
             )
         handle.pushed, handle.unsent = done.sent, done.unsent
+        _log.info(
+            "sandbox_broker.pushed", name=handle.name, bytes=done.nbytes,
+            ms=int((time.monotonic() - started) * 1000),
+        )
 
     async def _pull(self, handle: SandboxHandle) -> str:
-        """Copy ``/workspace`` back to the working dir. Returns a note, or ``""``.
+        """Copy ``/workspace`` back to the host dir. Returns a note, or ``""``.
 
         It runs after the kill sweep, under the dir lock. A failed copy, a
         copy over its cap or an archive that does not parse writes nothing,
         and the note tells the model that the changes are lost. It never
         raises a sandbox error. An aborted exec does not get here, so it
         keeps no change of the container (``_clean_after_abort``).
+
+        SBX-15b1 (§12.10 D1): the host dir is ``mount_root``, through the
+        layout of the target. A box name outside the layout is dropped, and
+        the note names it. The host stays the one copy of record. The log
+        holds bytes, counts and ms, and no name (SBX-F15).
         """
         size = self._remote_size_mb() * _MIB
+        started = time.monotonic()
         try:
+            layout = copy_layout(handle.binding.target)
             with self._spool() as spool:
                 result = await self._docker.transfer(
                     ["exec", handle.name, "bash", "-c", PULL_SCRIPT],
@@ -4847,10 +5210,12 @@ class SandboxBroker:
                         error=result.stderr[-300:],
                     )
                     return REMOTE_COPY_FAILED
+                nbytes = await asyncio.to_thread(spool.tell)
                 await asyncio.to_thread(spool.seek, 0)
                 done = await asyncio.to_thread(
-                    apply_pull_archive, handle.workspace, spool, pushed=handle.pushed,
-                    max_bytes=size, max_entries=2 * self._remote_entries(),
+                    apply_pull_archive, handle.binding.mount_root, spool,
+                    pushed=handle.pushed, max_bytes=size,
+                    max_entries=2 * self._remote_entries(), layout=layout,
                 )
         except (SandboxError, OSError, tarfile.TarError) as exc:
             _log.warning(
@@ -4860,9 +5225,10 @@ class SandboxBroker:
             return REMOTE_COPY_FAILED
         _log.info(
             "sandbox_broker.pulled", name=handle.name, written=done.written,
-            deleted=done.deleted, skipped=done.skipped,
+            deleted=done.deleted, skipped=done.skipped, strays=len(done.strays),
+            bytes=nbytes, ms=int((time.monotonic() - started) * 1000),
         )
-        return ""
+        return stray_note(done.strays)
 
     @contextlib.asynccontextmanager
     async def host_files(self, handle: SandboxHandle) -> AsyncIterator[SandboxHandle]:
@@ -5029,6 +5395,10 @@ class SandboxBroker:
         On ``docker-remote`` it then removes each orphan of the remote box
         (:meth:`_reap_remote_orphans`), such as a container whose removal
         failed when the ssh link dropped (SBX-15 review P2).
+
+        SBX-6a (§12.7 decision 4): an idle ``tools`` container of an org that
+        :func:`tools_enabled` refuses also stops, before its TTL. A held one
+        (a lease or the lock) stays, so a running step finishes.
         """
         settings = self._settings()
         ttl = float(getattr(settings, "sandbox_idle_ttl_seconds", 600))
@@ -5041,6 +5411,8 @@ class SandboxBroker:
                 and (
                     (h.leases == 0 and now - h.last_used > ttl)
                     or now - h.started_at > lifetime
+                    or (h.leases == 0 and h.binding.target == TOOLS_TARGET
+                        and not tools_enabled(h.org))
                 )
             ]
             for victim in victims:

@@ -92,6 +92,11 @@ const EVIDENCE: readonly string[] = [
   "export_tasks",
   "find_tasks",
   "find_similar_tasks",
+  // WS-SF SF-5b: the stored triage verdicts of the intake queue.
+  "triage_verdict",
+  // WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+  "agents_list",
+  "agent_recent_runs",
   "task_detail",
   "task_dataset",
   "my_work",
@@ -198,6 +203,17 @@ const EVIDENCE: readonly string[] = [
   "crm_list_rules",
   "crm_list_views",
   "crm_list_digests",
+  // P-3g (task 3957): the timeline of a module record.
+  "crm_module_timeline",
+  // P-3h (task 3958): the Zoho connection, the sync status and the sync health.
+  "crm_zoho_connection",
+  "crm_sync_status",
+  "crm_sync_health",
+  // P-3i (task 3959): the cutover preview and status, the settings and the counts.
+  "crm_cutover_preview",
+  "crm_cutover_status",
+  "crm_settings",
+  "crm_record_counts",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -244,6 +260,7 @@ const WRITE: readonly string[] = [
   "update_tasks",
   // SP-8a: the contract of an epic, one card.
   "set_epic_contract",
+  "set_project_github_repo",
   "watch",
   // WS-55 EA-18d: the member answers one agent question, one card.
   "answer_agent_question",
@@ -272,6 +289,8 @@ const WRITE: readonly string[] = [
   "capture_intake",
   "create_area",
   "triage_intake",
+  // WS-SF SF-5b: the card of one triage verdict.
+  "check_known_bug",
   "mark_notifications_read",
   // ── Projects (class C, the guarded acts) ───────────────────────────────
   "archive_project",
@@ -440,6 +459,16 @@ const WRITE: readonly string[] = [
   "crm_delete_rule",
   "crm_edit_view",
   "crm_delete_view",
+  // P-3g (task 3957): a record delete, a module record edit, and a deal contact.
+  "crm_delete_record",
+  "crm_update_module_record",
+  "crm_add_deal_contact",
+  "crm_remove_deal_contact",
+  // P-3h (task 3958): Sync now, and the hold of one module of the Zoho sync.
+  "crm_sync_now",
+  "crm_set_module_sync",
+  // P-3i (task 3959): the rename of a record type.
+  "crm_rename_records",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

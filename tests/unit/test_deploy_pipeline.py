@@ -1432,6 +1432,9 @@ def test_the_shard_step_uses_the_split_of_pr_check(pr_check: dict) -> None:
         assert flag in run and flag in pr_run, flag
     assert "--splits " in pr_run
     assert (WORKFLOW.parents[2] / ".test_durations").is_file(), "pytest-split reads .test_durations"
+    # CIV-4e-2: pr-check's shards run 4 pytest-xdist workers, one file at a
+    # time each. The batch shards of unit-batch.yml do not use xdist yet.
+    assert "-n 4 --dist loadfile" in pr_run
 
 
 def test_the_batch_shards_never_take_the_name_of_a_pr_check_shard() -> None:

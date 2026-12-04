@@ -51,7 +51,8 @@ WHEN = {
         "Also my areas, task inbox and notifications."),
     "projects-reports": "Load for a status report, saved reports, who gets a report and when, or to export tasks.",
     # SP-8a and WS-39 LP-1a share the authority pack.
-    "projects-authority": "Load for agents' questions to the member (list or answer), a project's authority page or update, an epic contract or a known bug.",  # SF-2: a known bug
+    # SF-2: a known bug. AGA-11: the agents at work and their runs.
+    "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
     "projects-waiting": "Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
@@ -66,8 +67,7 @@ WHEN = {
     # so the line says "read and change". STB-6a adds the workflow reads.
     # WS-67 TS-1b: the core builds an app, and studio-more holds the rest.
     "studio": (
-        "Load for AI Studio: build an app from a brief (manifest, actions), check it, "
-        "show the plan card, save and publish it."),
+        "Load for AI Studio, or a new tracker, register, log or approval flow: offer a small app first, then build and publish it."),
     "studio-more": (
         "Load for AI Studio: manage skills, ready apps, delete an app, read workflows, "
         "or read and change the records of a package."),
@@ -80,12 +80,19 @@ WHEN = {
     # STU-AF10b-3 (task 3292): the one-tool pack of the saved views, of the studio owner.
     "studio-views": (
         "Load to list, save, rename, share or delete the saved views of a Studio app."),
+    # WS-STU G16a (task 4787): the two-tool pack of the code files, of the studio owner.
+    "studio-code": "Load to read or change the code files of a custom screen of a Studio app.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
     "studio-share": (
         "Load to share a skill with the organization, end its share, or approve or reject "
         "a skill share."),
+    # PAR-5 (task 3108): the member's settings, of the pack-only owner settings-keeper.
+    # SW-31c (task 1531): the agent guidance joined the settings pack. Task 4662: the read of my access and of the AI tiers.
+    "settings": (
+        "Load to read or change your look, time zone, starred apps, number system, "
+        "profile, logo, access, AI tiers or agent guidance."),
     # PAR-9 (task 3950): the small pack of the Custom Apps, of the studio owner.
     "studio-apps": (
         "Load to read, change, publish, share or pin a Custom App of the App Workshop, its "
@@ -106,10 +113,10 @@ WHEN = {
     "calendar-connections": (
         "Load to sync a connected Google or Outlook calendar now, or to show or hide "
         "your tasks in it."),
-    # Task 3963: the notes pack of the same owner.
+    # Task 3963: the notes pack of the same owner. Task 4271 added the reads of one meeting.
     "notes": (
-        "Load for your meetings or a transcript, or to read or change Note Taker "
-        "settings, copilot instructions or glossary."),
+        "Load for your meetings, transcripts, notes, actions, agenda or notetaker, "
+        "or Note Taker settings, copilot instructions, glossary."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (

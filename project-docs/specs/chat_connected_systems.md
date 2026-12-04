@@ -243,7 +243,8 @@ One pure function, `server_brief(server)`, in a new neutral module
 - **In.** The server's label and name, the admin's description, the server's
   own instructions (§3.5), and the remote names of its tools.
 - **Out.** A short text: the label, what the server holds, and how to use it.
-- **The cap.** 400 characters of the admin's description. 600 characters of
+- **The cap.** 400 characters of the admin's description. 300 characters of
+  the model summary (SEM-14, `semantic_model.md` §5 step 1). 600 characters of
   the server's instructions. A longer text is cut, and the cut ends in "…".
 - **The frame.** The admin's text and the server's text are data. Each one
   sits under a header that says who wrote it, as the guidance blocks of
@@ -302,6 +303,10 @@ path: the read-only pass, the card, and a refusal.
   value reads `job`. CSY-8 counts `source=chat` only.
 - **The outcome** comes from a closed list: `ok`, `error`, `timeout`,
   `refused`, `card_approved`, `card_denied`, `card_refused`.
+- **The kind** comes from a closed list: `mcp` for a tool of an MCP server,
+  and `api` for a call of `api_read` (API-4, `api_connections.md` §2.4). For
+  `kind=api`, `server` is the connection name and `tool` is the op name, each
+  only when the run knows it. CSY-8 counts an API call under its own key.
 - **Never logged.** An argument, a result, a header, a URL path.
 
 The line gives the evidence that §1 could not get: whether the chat calls a
@@ -596,7 +601,7 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 
 ## 5. Cost and speed
 
-- The block costs about 60 words for the rule, plus at most 1,000 characters
+- The block costs about 60 words for the rule, plus at most 1,300 characters
   for each server. It exists only in a run with a server.
 - The lookahead of CSY-4 is one `enabled_meta` read, only with the flag on
   and a sticky mail pack in the turn. `_mcp_may_attach` can read the rows

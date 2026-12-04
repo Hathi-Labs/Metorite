@@ -996,6 +996,24 @@ logs it. Under this spec the Router returns **400** for a non-tier model id. Sil
 coercion was correct for a personal application where the operator was the user; it
 is wrong for a platform, where it hides a misconfigured agent behind a bill.
 
+**A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
+size of each tool schema and each response schema, with each `$ref` resolved.
+The cap is 1,000,000 bytes for one request. Above the cap, `POST
+/v1/chat/completions` answers 400 after the gates and before any provider
+call. The 400 names the rule and the cap, and quotes nothing from the request.
+It writes no usage row, and it gives the credit hold back.
+
+The count runs once, on a worker thread, and never on the event loop. It reads
+the schema as Bedrock sees it and as Gemini sees it after its passes. A count
+that fails refuses the request.
+
+The count is a prediction, and the bound is the guarantee. `main` replaces
+each litellm resolver of a `$ref` at each binding with a bounded copy. These
+are `unpack_defs` and OCI's `resolve_oci_schema_refs`. Each
+expansion runs with a byte budget and is measured, and past the cap no body
+is sent. `customer_console/schema_budget.py` holds both, and
+`tests/unit/test_router_schema_budget.py` is the fence.
+
 ### 4.3 Identity and attribution
 
 The **organization key resolves the tenant**; headers only refine attribution
@@ -11420,6 +11438,64 @@ deployment key needs `serve`.
 **Fences.** `test_provider_alerts.py` and `test_provider_balance.py`.
 `test_console_dependency_boundary.py` admits the one new client.
 
+### 6A.17c The sandbox meter doors — SBX-7a BUILT, dark (task 3806)
+
+`agent_sandbox.md` §12.9 owns the design of SBX-7. This section owns the two
+Console routes. Sandbox time is AI work, so it meters through the one usage
+ledger. The gateway cannot use `POST /usage/record`, because that door takes
+the Internal token of the Router only.
+
+- **The key.** Both doors take a deployment key with the capability
+  `sandbox_meter` (`auth.SANDBOX_METER_CAPABILITY`), through
+  `deployment_or_operator`. It goes on a key of its own. A key without it is
+  403. An org key and the Internal token are 401. The operator arm is 403.
+- **The org.** The member and the proof are the headers `X-CC-Member` and
+  `X-CC-Member-Proven`, as on the Router door. `auth._caller_for_member`
+  derives the org at the admit, the same helper as the Router door. The
+  record reads the org from the hold. The body never names an org: an extra
+  field is 422.
+- **`POST /sandbox/steps/admit`.** The body is `kind` (`build`, `run` or
+  `compute`), an optional `run_id` and `budget_s` (1 to 3,600). The door
+  reads the card `(tier-sandbox, sandbox)`. With no card in effect, an
+  `unpriced` card or a unit that is not `seconds`, it answers 409
+  `sandbox_unpriced` and writes nothing. Then it runs `_spend_refusal`, also
+  with `CUSTOMER_CONSOLE_SPEND_GATE` off. Then it holds the price of
+  `budget_s` plus 60 seconds. It answers `request_id`
+  (`sbx-<kind>-<uuid4>`), `organization_id`, `organization_slug` and
+  `hold_credits`.
+- **`POST /sandbox/steps/record`.** The body is `request_id`, `kind`,
+  `seconds` (0 to 3,660) and `outcome`. It has no `run_id`. The door prices
+  the step with `credits.sandbox_step_credits`: `floor_charge(seconds x
+  rate)`. The bill is never more than the hold of the same `request_id`.
+  `store.record_usage` writes the row (task `sandbox`, unit `seconds`), the
+  draw and the release in one transaction. A replay draws nothing and
+  answers the first figure (`store.usage_billed`).
+- **The step row decides the record.** The admit writes one `sandbox_step`
+  row (migration 039) with the org, the box, the member and the run. The
+  record reads them with `store.sandbox_step`, and applies no lifecycle or
+  seat gate again. The key must hold `sandbox_meter`, and the member must be
+  proven. With no row, a key of another box or another member, the record
+  answers 409 `sandbox_no_admit` and writes nothing.
+- **The hold lives as long as the step.** The sweeper frees a sandbox hold
+  only after `SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS` (6,060 s). When the
+  sweeper freed it first, the record bills no more than the balance, under
+  the lock of the org row. The record releases the hold before it draws, so
+  a sweep in between cannot go unseen.
+- **The refusals.** A 402 or a 403 of the cap writes one refusal row through
+  `_raise_spend_refusal`. A 409 writes only the log line.
+- **The log lines** are `sandbox.meter.admit`, `sandbox.meter.record` and
+  `sandbox.meter.refused`. They hold the org, the kind, the seconds, the
+  outcome and the reason, and never a secret. The fields are in the text, as
+  `key=value`. The refusal is WARNING, so it reaches the journal. The admit
+  and the record are INFO, and plain uvicorn shows no Console INFO line.
+- **The migration.** Console migration 039 seeds the task and the hidden
+  tier, and no rate row. It creates the table `sandbox_step`. The price is the owner's act (SBX-G6).
+
+**Dark by construction.** No key holds `sandbox_meter` until the owner mints
+one (O-b, §8 gate 7). **Fences.** `test_customer_console_sandbox_meter.py`
+(R8), `test_customer_console_sql.py::TestTheSandboxTask` (R8) and
+`test_customer_console_resolve.py`.
+
 ### 6A.18 Model setup in one step (MS) — MS-1 BUILT, MS-2 BUILT, MS-3 AND MS-4 SPEC ONLY (2026-11-09, Metorite epic task 2458)
 
 **Gate: AGENT-SAFE to build.** MS-1 and MS-2 are HIGH tier, because they write credentials and tier chains. The owner approved the preview and all six owner calls on 2026-11-09. The Opus review ran on 2026-11-09 (owner call 6). Its verdict was "GO after spec edits", and this text holds those edits.
@@ -11815,6 +11891,13 @@ the two statements are not read as contradicting each other.
 takes its key per call (D58.2). With BYOK off, that key is the platform key. With BYOK
 on, it is the bound organization's stored key. §6 (f) stays open, because the `/v1` door
 still binds no tenant (task 569).
+
+🆕 **2026-11-30 (task 4382, H-43b):** the first-boot seed is gone. It copied the
+operator's env keys into the store of the sole organization. With BYOK on, that copy
+won over a rotated platform key. The Models page also showed a key that the
+organization never brought. `provider_key` keeps a miss for
+60 s per `(org, provider)`. Fences: `tests/unit/test_llm_call_credentials.py` and
+`tests/unit/test_provider_key_r8.py`.
 
 ### 6B.7 Failure semantics — decided now (D57.7)
 

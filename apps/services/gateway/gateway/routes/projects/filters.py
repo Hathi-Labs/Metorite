@@ -892,11 +892,33 @@ async def attach_parent_context(
         }
         for r in found
     }
+    # H-444 gap 4: for a dispatched run, a hidden parent also drops its id.
+    # The run reads only its tree, and an id is a fact about another task.
+    agent = getattr(vis, "agent", None)
+    run = agent is not None and bool(getattr(agent, "run_task", ""))
     for row in rows:
         parent = row.get("parent_task_id")
         if parent:
             row["parent"] = seen.get(str(parent), {"hidden": True})
+            if run and str(parent) not in seen:
+                row["parent_task_id"] = None
     return rows
+
+async def hide_run_parents(
+    db: Any, vis: Any, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """For a dispatched run, :func:`attach_parent_context`. Else nothing.
+
+    H-444 gap 4. A read that returns a task row with no parent context (the
+    single read, the PATCH answer) calls this. For a run, a parent out of the
+    run's reach then drops its id. For any other caller the rows do not
+    change, so the answer is as before.
+    """
+    agent = getattr(vis, "agent", None)
+    if agent is None or not getattr(agent, "run_task", ""):
+        return rows
+    return await attach_parent_context(db, vis, rows)
+
 
 def open_block_sql(link: str, blocker_status: str) -> str:
     """The ONE SQL text of an open ``blocks`` link: the link *link* is a
@@ -1360,10 +1382,15 @@ _OPEN_LIST = ", ".join(f"'{s}'" for s in AGENT_RUN_OPEN_STATUSES)
 #: the first line of the body of the newest `thought`, `response` or
 #: `elicitation`. A leading blank line is skipped. Python cuts it to
 #: :data:`AGENT_NOTE_MAX` characters.
+#:
+#: SW-123 (``agent_coordination.md`` §5.13, FM 9): a line that the server
+#: wrote (``content.system``, ``agent_runs._system_activity``) is never the
+#: note, so the pill never shows server text as the agent's own line.
 _AGENT_NOTE_SQL = (
     "(SELECT split_part(btrim(a.content->>'body', E' \t\r\n'), E'\n', 1)"
     "   FROM pm_agent_run_activities a"
     "  WHERE a.run_id = r.id AND a.type IN ('thought', 'response', 'elicitation')"
+    "    AND COALESCE(a.content->>'system', '') <> 'true'"
     "  ORDER BY a.seq DESC LIMIT 1)"
 )
 
@@ -1503,18 +1530,53 @@ def answer_changeable_sql(r: str, p: str) -> str:
     )
 
 
+#: AP-16. The key of ``content`` of an elicitation that holds the address of
+#: the person the question is for, in lower case. ``agent_runs.ASK_FOR_KEY``
+#: is this name, and only ``agent_runs.ask_for_of`` fills it.
+ASK_FOR_KEY = "for"
+
+
+def ask_for_is_sql(question: str, who: str) -> str:
+    """SW-120. The ONE text of "the question alias *question* is for *who*".
+    *who* is an SQL expression of an address in lower case. ``ask_for_of``
+    writes the address in lower case, and the test folds it again.
+
+    ``agent_runs.asked_you_sql`` (who may answer, For me) and
+    :func:`live_answer_sql` (whose answer is the run's answer) both read it,
+    so the two rules cannot drift.
+    """
+    return f"lower({question}.content ->> '{ASK_FOR_KEY}') = {who}"
+
+
 def live_answer_sql(where: str) -> str:
-    """SW-43. The newest answer of each run that *where* picks (a member
-    ``prompt`` with ``in_reply_to`` set, written by the run's own member),
-    with ``changeable``. The marker row
-    of a withdraw has no ``in_reply_to``, so it is never an answer."""
+    """SW-43. The newest answer of each run that *where* picks (a ``prompt``
+    with ``in_reply_to`` set), with ``changeable``. The marker row of a
+    withdraw has no ``in_reply_to``, so it is never an answer.
+
+    SW-120 (spec ``agent_coordination.md`` §5.13.3 item 1). The answer is a
+    prompt of the run's member, OR of the addressee of the question that it
+    replies to (:func:`ask_for_is_sql` over ``in_reply_to``). A prompt of any
+    other person, an admin too, is never the run's answer. Who may answer is
+    not here: the route keeps that rule.
+
+    ``changeable`` is the member's right to take the answer back
+    (:func:`answer_changeable_sql`). Only the member withdraws, so an answer
+    of the addressee reads ``changeable`` false, and the withdraw and replace
+    routes refuse it.
+    """
+    member = "lower(p.actor) = lower(r.member_email)"
     return (
         "SELECT DISTINCT ON (p.run_id) p.id, p.seq, p.run_id, p.in_reply_to,"
-        f" {answer_changeable_sql('r', 'p')} AS changeable"
+        f" ({answer_changeable_sql('r', 'p')} AND {member}) AS changeable"
         " FROM pm_agent_run_activities p"
         " JOIN pm_agent_runs r ON r.id = p.run_id AND r.task_id IS NOT NULL"
         " WHERE p.type = 'prompt' AND p.in_reply_to IS NOT NULL"
-        f" AND lower(p.actor) = lower(r.member_email) AND {where}"
+        f" AND ({member}"
+        "      OR EXISTS (SELECT 1 FROM pm_agent_run_activities aq"
+        "                  WHERE aq.id = p.in_reply_to AND aq.run_id = p.run_id"
+        "                    AND aq.type = 'elicitation'"
+        f"                    AND {ask_for_is_sql('aq', 'lower(p.actor)')}))"
+        f" AND {where}"
         " ORDER BY p.run_id, p.seq DESC"
     )
 

@@ -160,6 +160,8 @@ export interface TaskBodyProps {
   onMoveToProject?: () => void;
   /** WS-AP AP-9a — a counter. Each new value opens "Wait on someone". */
   waitRequest?: number;
+  /** AP-9c: the decision block took request `n` (`DecisionPanel`). */
+  onWaitTaken?: (n: number) => void;
 }
 
 /**
@@ -381,6 +383,7 @@ export function TaskBody({
   personalTask,
   onMoveToProject,
   waitRequest,
+  onWaitTaken,
 }: TaskBodyProps) {
   const toast = useToast();
   // RX-6 — "Remind me": a reminder at a time, linked to this task. The due
@@ -1068,6 +1071,7 @@ export function TaskBody({
             personalTask={personalTask}
             onMoveToProject={onMoveToProject}
             waitRequest={waitRequest}
+            onWaitTaken={onWaitTaken}
           />
           {/* The ADD row (owner, 2026-10-19: "all the main, commonly used
               features easily accessible"). Each button opens the tab of what

@@ -22,11 +22,21 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common.app_manifests.base import OP_PATTERN
+from acb_common.brand import branded
 from acb_common.secret_shapes import KEY_SHAPES, PRIVATE_KEY_SHAPE
+from acb_common.studio_manifest import (
+    CONNECTION_NAME_RE,
+    MAX_CONNECTION_SCOPE_CHARS,
+    MAX_CONNECTION_SCOPES,
+    MAX_CONNECTIONS,
+    connection_item,
+    connection_scopes,
+)
 from gateway.routes.workflows.engine.handlers import MAX_WAIT_SECONDS
 from gateway.routes.workflows.engine.templating import (
     RESERVED_ROOTS,
@@ -35,6 +45,14 @@ from gateway.routes.workflows.engine.templating import (
 from gateway.routes.workflows.engine.tool_args import check_args
 
 SERIALIZED_VERSION = 1
+
+#: The issue code and the member words for an agent node that names an
+#: assistant that Metorite retired (WFC-2, WFC-5). This is the ONE copy of the
+#: words: the validator, the Save, the Copilot and the run step all read it.
+#: The caller passes the retired names (``catalog.retired_agent_names()``),
+#: so this engine imports no registry.
+RETIRED_AGENT_CODE = "retired_agent"
+RETIRED_AGENT_MESSAGE = branded("Use Ask Mira: Metorite retired this assistant.")
 
 NODE_TYPES = frozenset(
     {
@@ -73,6 +91,15 @@ NODE_TYPES = frozenset(
 #: assignee is a member email in the graph, never a ``{{ref}}``, so a trigger
 #: payload cannot choose who gets the task.
 HUMAN_STEP_KEYS = frozenset({"assignee", "title", "description"})
+
+#: WS-STU I1b. The issue code of a trigger whose ``connections`` the grammar of
+#: I1a refuses. A workflow names its connections in ``data.config.connections``
+#: of its ONE trigger node, so the canvas Save keeps them, and each version
+#: snapshot carries them. ⚠️ ``serialized.connections`` is the list of EDGES of
+#: the run model. A reader of the names reads the trigger config, never that key.
+CONNECTIONS_INVALID = "connections_invalid"
+#: WS-STU I9a. The keys of one item of ``connections`` that is an object.
+CONNECTION_ITEM_KEYS = frozenset({"name", "as", "scopes"})
 
 #: The config keys of a ``studio_write`` node, and no other (STU-B2c-2d).
 STUDIO_WRITE_KEYS = frozenset({"package_id", "action", "data", "record_id"})
@@ -178,6 +205,38 @@ def _node_config(node: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def is_retired_agent(agent: Any, retired_agents: Collection[str] | None) -> bool:
+    """True when *agent* names one of *retired_agents* (WFC-5).
+
+    The compare ignores case and outer spaces, because the agent loader can
+    reach a repo by a name in another case. This is the ONE rule: the
+    validator, the Save, the Copilot, ``catalog.known_agent_names`` and the
+    run step (``service._agent_runner``) all call it.
+    """
+    if not retired_agents:
+        return False
+    name = str(agent or "").strip().lower()
+    return bool(name) and name in {str(r).strip().lower() for r in retired_agents}
+
+
+def retired_agent_nodes(
+    graph: Any, retired_agents: Collection[str] | None
+) -> list[GraphIssue]:
+    """One ``retired_agent`` issue for each agent node that names a retired
+    assistant (WFC-5). It reads any graph shape, so a Save refuses the node
+    even in a draft that does not parse yet. ``validate_graph`` gives the same
+    issue for a graph that parses."""
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    issues: list[GraphIssue] = []
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict) or _node_type(node) != "agent":
+            continue
+        if is_retired_agent(_node_config(node).get("agent"), retired_agents):
+            node_id = str(node.get("id") or "") or None
+            issues.append(GraphIssue(RETIRED_AGENT_CODE, RETIRED_AGENT_MESSAGE, node_id))
+    return issues
+
+
 def _upstream_map(
     parsed: _Parsed,
 ) -> dict[str, set[str]]:
@@ -214,12 +273,16 @@ def validate_graph(
     known_agents: set[str] | None = None,
     destructive_actions: set[str] | None = None,
     tool_schemas: dict[str, dict[str, str]] | None = None,
+    retired_agents: Collection[str] | None = None,
 ) -> list[GraphIssue]:
     """Design-time validation. Returns ALL issues (empty list = publishable).
 
     ``known_modules`` / ``known_agents``, when provided, let publish verify
-    referenced capabilities actually exist; ``destructive_actions`` names the
-    write-class tool actions that REQUIRE a Human-approval node upstream
+    referenced capabilities actually exist; ``retired_agents`` (WFC-5) gives
+    an agent node that names one of them ``retired_agent`` with
+    ``RETIRED_AGENT_MESSAGE``, before the ``unknown_agent`` check, so each
+    caller that passes ``known_agents`` passes it too; ``destructive_actions``
+    names the write-class tool actions that REQUIRE a Human-approval node upstream
     (spec success criterion #5); ``tool_schemas`` maps each action to its
     declared arguments so a tool node missing a required one is caught here
     rather than at 3am inside a published run. The pure structural checks
@@ -249,6 +312,7 @@ def validate_graph(
             issues,
             known_modules=known_modules,
             known_agents=known_agents,
+            retired_agents=retired_agents,
         )
         if tool_schemas is not None and _node_type(node) == "tool":
             _validate_tool_args(nid, node, tool_schemas, issues)
@@ -539,6 +603,7 @@ def _validate_node(
     *,
     known_modules: set[str] | None,
     known_agents: set[str] | None,
+    retired_agents: Collection[str] | None = None,
 ) -> None:
     """Per-node checks: type, {{ref}} roots, secrets, required config."""
     ntype = _node_type(node)
@@ -576,6 +641,7 @@ def _validate_node(
         issues,
         known_modules=known_modules,
         known_agents=known_agents,
+        retired_agents=retired_agents,
     )
 
 
@@ -587,12 +653,17 @@ def _validate_node_config(
     *,
     known_modules: set[str] | None,
     known_agents: set[str] | None,
+    retired_agents: Collection[str] | None = None,
 ) -> None:
     """Per-type required-config checks."""
     if ntype == "agent":
         agent = str(config.get("agent") or "").strip()
         if not agent:
             issues.append(GraphIssue("missing_config", "agent node needs an agent name", nid))
+        elif is_retired_agent(agent, retired_agents):
+            # WFC-5: before `unknown_agent`, because `known_agent_names()`
+            # holds no retired name. So the member reads why, not "not registered".
+            issues.append(GraphIssue(RETIRED_AGENT_CODE, RETIRED_AGENT_MESSAGE, nid))
         elif known_agents is not None and agent not in known_agents:
             issues.append(GraphIssue("unknown_agent", f"agent '{agent}' is not registered", nid))
     elif ntype == "tool":
@@ -725,11 +796,105 @@ def _flatten_strings(value: Any) -> list[str]:
     return []
 
 
-#: The config checks of the nodes that act on an internal app.
+def _scopes_ok(raw: dict[str, Any]) -> bool:
+    """True when the ``scopes`` of one item pass the grammar of I9a: a list of
+    at most :data:`MAX_CONNECTION_SCOPES` words with no space, each at most
+    :data:`MAX_CONNECTION_SCOPE_CHARS` characters, once each."""
+    scopes = connection_scopes(raw)
+    if scopes is None or len(scopes) > MAX_CONNECTION_SCOPES or len(set(scopes)) != len(scopes):
+        return False
+    return all(
+        s and len(s) <= MAX_CONNECTION_SCOPE_CHARS and s == "".join(s.split()) for s in scopes
+    )
+
+
+def _item_problem(i: int, raw: Any) -> str | None:
+    """The one sentence of what is wrong with item *i* of ``connections``, or
+    None (WS-STU I1b). Each cause has its own sentence: the name, a key, the
+    ``as`` and the ``scopes``. No sentence echoes a value."""
+    name = raw.get("name") if isinstance(raw, dict) else raw
+    if not isinstance(name, str) or not CONNECTION_NAME_RE.fullmatch(name):
+        return (f"connection {i} of the trigger is not mcp:<server> or a provider id, "
+                "such as zoho")
+    if not isinstance(raw, dict):
+        return None
+    if set(raw) - CONNECTION_ITEM_KEYS:
+        return f"connection {i} of the trigger has a key that is not name, as or scopes"
+    if connection_item(raw) is None:
+        return f"the as of connection {i} of the trigger must be org or member"
+    if not _scopes_ok(raw):
+        return (f"the scopes of connection {i} of the trigger must be a list of at most "
+                f"{MAX_CONNECTION_SCOPES} words with no space, each once")
+    return None
+
+
+def trigger_connection_issues(nid: str | None, config: Any) -> list[GraphIssue]:
+    """The grammar issues of the ``connections`` of one trigger config (WS-STU I1b).
+
+    It is the grammar of I1a (``studio_manifest._check_connections``) on the
+    same constants. Each name is ``mcp:<server>`` or a provider id, once each,
+    and at most :data:`MAX_CONNECTIONS` names. An item is a text, or an object
+    with the keys of :data:`CONNECTION_ITEM_KEYS` only. No config, and no
+    ``connections`` key, give no issue. A message never echoes a value, so a
+    hostile name cannot put its own text in a refusal. Pure.
+    """
+    if not isinstance(config, dict) or "connections" not in config:
+        return []
+    items = config["connections"]
+    if not isinstance(items, list):
+        return [GraphIssue(CONNECTIONS_INVALID,
+                           "the connections of a trigger must be a list of names", nid)]
+    if len(items) > MAX_CONNECTIONS:
+        return [GraphIssue(CONNECTIONS_INVALID,
+                           f"a trigger names at most {MAX_CONNECTIONS} connections — "
+                           "remove the extra ones", nid)]
+    issues: list[GraphIssue] = []
+    names: list[str] = []
+    for i, raw in enumerate(items, start=1):
+        problem = _item_problem(i, raw)
+        if problem is not None:
+            issues.append(GraphIssue(CONNECTIONS_INVALID, problem, nid))
+            continue
+        item = connection_item(raw)
+        if item is None:  # unreachable: _item_problem refuses an item with no name
+            continue
+        names.append(item[0])
+    if len(set(names)) != len(names):
+        issues.append(GraphIssue(CONNECTIONS_INVALID,
+                                 "the trigger names a connection twice — remove the copy", nid))
+    return issues
+
+
+def trigger_configs(graph: Any) -> list[tuple[str | None, Any]]:
+    """The id and the config of each trigger node of *graph* (WS-STU I1b).
+
+    It reads any graph shape, as :func:`retired_agent_nodes` does, so the
+    connection check of a rollback or an enable sees each trigger of an old
+    snapshot too. The config is the raw ``data.config``, so a value of a wrong
+    shape stays visible to :func:`trigger_connection_issues`.
+    """
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    found: list[tuple[str | None, Any]] = []
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict) or _node_type(node) != "trigger":
+            continue
+        data = node.get("data")
+        config = data.get("config") if isinstance(data, dict) else None
+        found.append((str(node.get("id") or "") or None, config))
+    return found
+
+
+def _validate_trigger_config(nid: str, config: dict[str, Any], issues: list[GraphIssue]) -> None:
+    issues.extend(trigger_connection_issues(nid, config))
+
+
+#: The config checks of the nodes that act on an internal app, and of the
+#: trigger (its ``connections``, WS-STU I1b).
 _INTERNAL_VALIDATORS = {
     "pm_task": _validate_pm_task_config,
     "studio_write": _validate_studio_write_config,
     "human_step": _validate_human_step_config,
+    "trigger": _validate_trigger_config,
 }
 
 
@@ -740,11 +905,13 @@ def compile_graph(
     known_agents: set[str] | None = None,
     destructive_actions: set[str] | None = None,
     tool_schemas: dict[str, dict[str, str]] | None = None,
+    retired_agents: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Compile the edit-model to the serialized run-model, or raise.
 
     Raises :class:`GraphValidationError` carrying every issue when the graph
-    is not publishable.
+    is not publishable. ``retired_agents`` is the WFC-5 check of
+    :func:`validate_graph`.
     """
     issues = validate_graph(
         graph,
@@ -752,6 +919,7 @@ def compile_graph(
         known_agents=known_agents,
         destructive_actions=destructive_actions,
         tool_schemas=tool_schemas,
+        retired_agents=retired_agents,
     )
     if issues:
         raise GraphValidationError(issues)

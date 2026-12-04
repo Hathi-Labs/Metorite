@@ -1968,11 +1968,12 @@ act, and the member's Confirm button answers it.
    The member's summary comes from `egress.egress_call_view` (review P1-1).
    It shows the tool name first. Then it shows each recipient field (`to`,
    `cc`, `bcc`, `reply_to`), the subject and each attachment name, in full.
-   Then it shows the other arguments, cut with "…". Code sets this order,
-   and the order of the model's arguments changes nothing. When the key
-   fields do not fit in the body limit of an interactive message (1024
-   characters), nothing parks. The tool then tells the model to send the
-   member to the web app.
+   Then it shows the other arguments, whole. Code sets this order, and the
+   order of the model's arguments changes nothing. The view sits in one
+   monospace block, and the block holds at most 1024 characters. When the
+   whole call does not fit, nothing parks. Task 2126 (owner decision,
+   2026-11-30): the view never cuts. The tool then tells the model to make
+   a shorter call (`egress.EGRESS_CALL_TOO_LONG_TEXT`).
 2. **The record.** The act is a row of `whatsapp_pending_acts`. Its tool name
    is `egress__<tool>`, and its card text is the JSON of the tool and ALL its
    arguments. The change adds no migration.
@@ -1999,8 +2000,8 @@ for each egress call, and the call still works through the Confirm above.
 
 **The web card uses the same view.** `_tool_injection._untrusted_answer_card`
 builds its context with `egress.egress_call_view`, with the card's limit of
-4000 characters. A call whose key fields do not fit gets no card, and so a
-no.
+4000 characters. A call that does not fit whole gets no card, and it does not
+run (task 2126).
 
 **The CRM routing line, and the number system.**
 
@@ -2439,6 +2440,8 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 - Done-when 8 (D241.11): a route reads the events only through the bound `group:<slug>`. The R8 test with a second org still reads zero rows.
 
 **Amended by WB-0 (2026-11-30).** Done-when 1 moves to WB-45 (`whatsapp_bots.md` §14, task 4559), which builds it first. This slice keeps half B and done-when 6, and it gains done-when 9. A task that a member asks from a forwarded message in the 1:1 chat parks for the member. The card says that it comes from a forward.
+
+**WB-45 and done-when 9.** WB-45 runs a forwarded turn with writes off and no egress, so it parks no act (`whatsapp_bots.md` §14.3). Done-when 9 (task 4468) relaxes that zero-proposal rule for its own card only. The card parks for the member, and nothing writes before the member confirms. Every other write and each egress call stay off on a forwarded turn.
 
 **Fence.** `tests/unit/test_wac_group_tag.py` (planned), R8 for the group table and the link lookup.
 

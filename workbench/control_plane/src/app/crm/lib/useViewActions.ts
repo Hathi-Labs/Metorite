@@ -12,7 +12,7 @@
 
 import { useMemo, useState } from "react";
 
-import { dirtyState, viewById, type DirtyState } from "@/lib/savedViews";
+import { viewById, type DirtyState } from "@/lib/savedViews";
 
 import * as api from "./api";
 import { CrmError } from "./api";
@@ -21,12 +21,11 @@ import {
   captureView,
   clearFilters,
   deleteCopy,
-  isBlankState,
-  stateOf,
+  screenDirtyState,
   type SavedView,
   type ViewEntity,
 } from "./savedViews";
-import type { CrmView } from "./urlState";
+import { hasLinked, type CrmView } from "./urlState";
 import { invalidateViews, useCrmViews } from "./useSavedViews";
 
 export type ViewActionsInput = {
@@ -87,16 +86,10 @@ export function useViewActions({
   const draftOfView = draft?.viewId === view.viewId ? draft?.keys : undefined;
   const columns: string[] | null = active ? (draftOfView ?? active.columns ?? null) : defaultColumns;
 
-  const dirty = useMemo(() => {
-    if (active) {
-      return dirtyState(
-        { state: stateOf(active) },
-        { state: captureView(view, columns, view.pipelineId), blank: false },
-      );
-    }
-    const state = captureView(view, columns, pipelineId);
-    return dirtyState(null, { state, blank: isBlankState(state) });
-  }, [active, view, columns, pipelineId]);
+  const dirty = useMemo(
+    () => screenDirtyState(active, view, columns, pipelineId),
+    [active, view, columns, pipelineId],
+  );
 
   async function run(act: () => Promise<void>, fallback: string) {
     setBusy(true);
@@ -123,7 +116,7 @@ export function useViewActions({
       go(saved ? applyView(saved) : defaultViewOf(view));
     },
     save: async (name, shared) => {
-      if (!scope) return;
+      if (!scope || hasLinked(view)) return;
       await run(async () => {
         const state = captureView(view, columns, pipelineId);
         const made = await api.createView({ entity: scope, name, shared, ...state });
@@ -134,7 +127,7 @@ export function useViewActions({
       }, "The view was not saved.");
     },
     update: async () => {
-      if (!active) return;
+      if (!active || hasLinked(view)) return;
       await run(async () => {
         await api.patchView(active.id, captureView(view, columns, pipelineId));
         invalidateViews();

@@ -83,10 +83,10 @@ def test_the_review_prompt_holds_hours_by_cause_for_each_lane(tmp_path):
         ],
     )
     assert "Time lost by lane (last 7 days, hours)" in prompt
-    assert "| Lane | network | usage | signout | memory | Total |" in prompt
-    assert "| lane-ci | 0.5 | 4.0 | 0.0 | 0.0 | 4.5 |" in prompt
-    assert "| lane-pro | 0.0 | 0.0 | 2.0 | 1.0 | 3.0 |" in prompt
-    assert "| Total | 0.5 | 4.0 | 2.0 | 1.0 | 7.5 |" in prompt
+    assert "| Lane | network | usage | credits | signout | memory | Total |" in prompt
+    assert "| lane-ci | 0.5 | 4.0 | 0.0 | 0.0 | 0.0 | 4.5 |" in prompt
+    assert "| lane-pro | 0.0 | 0.0 | 0.0 | 2.0 | 1.0 | 3.0 |" in prompt
+    assert "| Total | 0.5 | 4.0 | 0.0 | 2.0 | 1.0 | 7.5 |" in prompt
     assert "lane-old" not in prompt
 
 

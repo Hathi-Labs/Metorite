@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   type AgentMap,
+  adviceOf,
   CHILD_STEP,
   CHILD_OFFSET,
   CHILD_GAP,
@@ -21,6 +22,7 @@ import {
   dispatchGraph,
   groupByMachine,
   groupMachines,
+  hostNameKey,
   machineKey,
   NO_MACHINE_KEY,
   sessionPlace,
@@ -1069,7 +1071,39 @@ describe("groupMachines (AMR-7): the one machine grouping", () => {
   });
 });
 
-describe("AMR-20: the Agents map drops the machine level by default (task 4374)", () => {
+describe("AMR-18: the advice of the map read", () => {
+  const good = {
+    kind: "route_approvals",
+    subject_kind: "person",
+    subject: "ann@x.test",
+    subject_label: "ann@x.test",
+    reason: "One person holds 5 of the 5 open approvals of this project.",
+    action: "Route the approvals for this app to a second person.",
+    numbers: { held: 5, total: 5, share: 1, bad: "x", inf: Infinity },
+    tone: "neutral",
+  };
+  const body = (extra: Record<string, unknown>) => ({ sessions: [], runs: [], ...extra });
+  it("a bad or absent advice parses to null", () => {
+    expect(parseAgentMap(body({}))?.advice).toBeUndefined();
+    expect(parseAgentMap(body({ advice: null }))?.advice).toBeNull();
+    for (const bad of [
+      "x",
+      [],
+      { ...good, kind: "start_now" },
+      { ...good, subject_kind: "team" },
+      { ...good, tone: "red" },
+      { ...good, action: "" },
+      { ...good, reason: 5 },
+      { ...good, subject: "  " },
+    ]) {
+      expect(parseAgentMap(body({ advice: bad }))?.advice).toBeNull();
+      expect(adviceOf(bad)).toBeNull();
+    }
+    expect(parseAgentMap(body({ advice: good }))?.advice).toEqual({ ...good, numbers: { held: 5, total: 5, share: 1 } });
+  });
+});
+
+describe("AMR-20 and AMR-20d: the machine level of the Agents map (tasks 4374, 4597)", () => {
   const map = parseAgentMap({
     sessions: [
       { id: "o", person: "p", name: "orch", client: "C", state: "working", host: "Ingenuity", host_kind: "computer", host_source: "reported" },
@@ -1084,14 +1118,16 @@ describe("AMR-20: the Agents map drops the machine level by default (task 4374)"
   })!;
   const model = buildLensModel(map, new Map(), { email: "p" });
   const base = { ...NEW_VIEW, mode: "all" as const, person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e };
-  it("draws no machine node on the whole map by default, and today's machine level with Group by machine", () => {
+  it("draws no machine node with Group by machine off, and the machine level with it on, the default (AMR-20d)", () => {
     const plain = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });
     expect(plain.nodes.some((n) => n.kind === "machine")).toBe(false);
     expect(wholeTree(model, { person: "" }).byMachine).toBe(false);
     const grouped = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } });
     const machines = grouped.nodes.filter((n) => n.kind === "machine");
-    // The machine of the orchestrator and the unnamed group: the lane hangs from its orchestrator.
-    expect(machines.map((n) => (n.kind === "machine" ? n.label : ""))).toEqual(["Ingenuity", "Machine not named"]);
+    // AMR-20d: each agent stands under the machine of its own host. The lane of
+    // metorite-home leaves its orchestrator on Ingenuity, and keeps its line to it.
+    expect(machines.map((n) => (n.kind === "machine" ? n.label : ""))).toEqual(["Ingenuity", "metorite-home", "Machine not named"]);
+    expect(grouped.edges.some((e) => e.from === "s:o" && e.to === "s:l" && e.kind === "dispatch")).toBe(true);
   });
   it("hangs the lane of Ingenuity's orchestrator under the orchestrator, with its own machine on its chip", () => {
     const plain = layoutGraph(model, { ...base, whole: { folds: OPEN_TREE, subs: new Map() } });
@@ -1100,8 +1136,8 @@ describe("AMR-20: the Agents map drops the machine level by default (task 4374)"
     expect(machineChip(model.byId.get("l")!).label).toBe("metorite-home");
     expect(machineChip(model.byId.get("o")!).label).toBe("Ingenuity");
     expect(machineChip(model.byId.get("n")!).label).toBe("Machine not named");
-    // The chip key is THE machine grouping key.
-    expect(machineChip(model.byId.get("l")!).key).toBe(machineKey({ host: "metorite-home", kind: "server", source: "reported" }));
+    // AMR-20c: the chip key is the key of the host name.
+    expect(machineChip(model.byId.get("l")!).key).toBe(hostNameKey(" Metorite-Home "));
   });
   it("keeps Group by machine of the old map off by default", () => {
     expect(layoutAgentMap(map, NOW).nodes.some((n) => n.kind === "machine")).toBe(false);

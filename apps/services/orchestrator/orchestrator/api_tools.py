@@ -1,0 +1,411 @@
+"""API connections: the shared tools of the chat (API-4, task 3790).
+
+Spec: ``project-docs/specs/api_connections.md`` §2.4 and §4.2. Three tools
+serve every connection of the org. The connection is an argument, so the schema
+cost is the same for one connection or for twenty.
+
+* ``api_find_operations(connection, words)`` and
+  ``api_describe_operation(connection, op)``: plain native reads. They make no
+  outbound call, carry no MCP marker, ask no card and log no ``mcp.call``
+  line. Their risk note says ``read_only`` and ``open_world=False``.
+* ``api_read(connection, op, args, total)``: one class A op through the read
+  route. It carries the MCP marker and Metorite's read hints.
+  ``_maf_mcp.McpPermissionGate`` finds it by identity (``_maf_mcp.ApiTool``),
+  and :func:`attach` installs that gate also when no MCP server attached.
+  ``api_read`` refuses to run outside a call that the gate allowed.
+
+**The call path.** Each tool calls the body of its route in process:
+``gateway.routes.api_connections.find_for``, ``describe_for`` and
+``read_for``. So the chat gets the same grant, the same "not found", the same
+limits, the same egress seam and the same ``api.call`` line as the route. No
+loopback HTTP, no internal token and no ``org_read``.
+
+**The org and the member (R5, R11).** :func:`attach` takes them from the run
+binding: the org of ``executor._current_run_org`` and the verified member of
+``executor._verified_run_member``. Each call reads both again, and refuses when
+either one differs, or when a flag turned off. No tool takes an org, a member,
+a host, a path or a method. The permission check is the folded access of the
+run (``executor._integration_authorizer``), so a shared chat uses the
+intersection of its members.
+
+**The answer.** A tool answers the JSON of the route, or a fixed text for the
+code of a refusal (:func:`refusal_text`). A refusal never carries the text of
+an error, a host, a token or an argument value. The text of a template that is
+not T1 goes in an untrusted frame (:func:`_answer`). The gate frames each answer
+of ``api_read``. Nothing here marks the session (D-API-9).
+
+Fences: ``tests/unit/test_api_chat_tools.py``,
+``tests/unit/test_maf_mcp_confirm.py`` and
+``tests/unit/test_api_connections_r8.py`` (R8).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from acb_common import get_logger
+from acb_common.brand import branded
+
+_log = get_logger("orchestrator.api_tools")
+
+FIND_TOOL = "api_find_operations"
+DESCRIBE_TOOL = "api_describe_operation"
+READ_TOOL = "api_read"
+#: The three tools, in the order of the tool list.
+TOOL_NAMES = (FIND_TOOL, DESCRIBE_TOOL, READ_TOOL)
+
+#: Metorite's own hints of ``api_read``, in the MCP form (§2.4).
+READ_HINTS: Mapping[str, bool] = {"readOnlyHint": True, "destructiveHint": False}
+#: The risk note of find and describe: they read our template, and send
+#: nothing off the platform (H-236).
+_LOCAL_READ_RISK = {"read_only": True, "destructive": False, "idempotent": True,
+                    "open_world": False}
+#: The risk note of ``api_read``: it reaches an outside API.
+_READ_RISK = {"read_only": True, "destructive": False, "idempotent": True,
+              "open_world": True}
+
+#: The longest words of one find, as the route's query allows.
+MAX_WORDS = 200
+
+# ── The fixed texts ─────────────────────────────────────────────────────────
+
+NOT_FOUND_TEXT = "Not found: no API connection of that name is open to you in this chat."
+OP_NOT_FOUND_TEXT = ("Not found: the connection has no operation of that name. Call "
+                     "api_find_operations to see its operations.")
+RECONNECT_TEXT = ("This connection needs an admin to connect it again. Say so, and do not "
+                  "guess its data.")
+BUSY_TEXT = "This connection is busy. Wait {seconds} seconds, then try once more."
+UNAVAILABLE_TEXT = "This connection cannot answer now. Say so, and do not guess its data."
+BAD_ARGUMENT_TEXT = ("An argument is not allowed or has the wrong shape. Call "
+                     "api_describe_operation for the arguments of the operation.")
+BAD_CALL_TEXT = ("The call is not valid. Send the connection, the op and the args as "
+                 "api_describe_operation shows them.")
+NO_TOTAL_TEXT = "This operation has no total. Call it without total."
+TOO_LARGE_TEXT = "The answer is too large. Ask for a smaller page{page}, or use a narrower filter."
+UPSTREAM_TEXT = "The API answered with an error{status}. Say so, and do not guess its data."
+NOT_EXACT_TEXT = ("The gateway cannot add up this total exactly. Say so, and do not add "
+                  "the numbers yourself.")
+MIXED_TEXT = "The pages hold more than one currency, so there is no one total. Say so."
+NOT_GATED_TEXT = branded("api_read did not run: Metorite could not check this call.")
+FAILED_TEXT = "The call failed. Say so, and do not guess its data."
+
+#: The codes of a refusal that mean "the connection cannot serve now".
+_UNAVAILABLE = frozenset({
+    "limiter_unavailable", "budget_unavailable", "refresh_failed", "credential_unusable",
+    "untrusted_host", "sign_in_unsupported", "refused", "transport_error",
+})
+_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
+#: The note of the text of a template that is not T1.
+_DOCUMENT_WHAT = (
+    branded("The answer below comes from the template of an API connection that an admin "
+    "added. Its names and texts come from the API's own document, and Metorite did "
+    "not write them.")
+)
+
+
+def refusal_text(exc: Any) -> str:
+    """The fixed text of one refusal of a route (an ``HTTPException``).
+
+    It reads the status and the code only. It never passes on the text of an
+    error, a reason, a host, a message of the API or an argument."""
+    status = getattr(exc, "status_code", 0)
+    detail = getattr(exc, "detail", None)
+    code = detail.get("code") if isinstance(detail, dict) else None
+    extra = detail if isinstance(detail, dict) else {}
+    if status == 404 and code is None:
+        return NOT_FOUND_TEXT
+    if code == "operation_not_found":
+        return OP_NOT_FOUND_TEXT
+    if code in ("operations_changed", "needs_reconnect"):
+        return RECONNECT_TEXT
+    if status == 429:
+        wait = extra.get("retry_after")
+        return BUSY_TEXT.format(seconds=wait if isinstance(wait, int) and wait >= 0 else 60)
+    if code in _UNAVAILABLE:
+        return UNAVAILABLE_TEXT
+    if code == "bad_argument":
+        return BAD_ARGUMENT_TEXT
+    if code == "bad_body":
+        return BAD_CALL_TEXT
+    if code == "no_total":
+        return NO_TOTAL_TEXT
+    if code == "answer_too_large":
+        page = extra.get("page_argument")
+        return TOO_LARGE_TEXT.format(
+            page=f" with {page}" if isinstance(page, str) and _KEY.fullmatch(page) else "")
+    if code == "upstream_error":
+        got = extra.get("status")
+        return UPSTREAM_TEXT.format(status=f" (status {got})" if isinstance(got, int) else "")
+    if code == "not_exact":
+        return NOT_EXACT_TEXT
+    if code == "mixed_currency":
+        return MIXED_TEXT
+    return FAILED_TEXT
+
+
+# ── The binding of one run ──────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Binding:
+    """What the tools of ONE run hold: the org and the verified member of the
+    run binding, and the folded permission check of the run. No tool argument
+    sets any of them."""
+
+    org: str
+    member: str
+    has: Callable[[str], bool] = field(repr=False)
+
+
+def _bound_org() -> str:
+    """The org of the run on this frame (``executor._current_run_org``)."""
+    try:
+        from orchestrator.executor import _current_run_org
+
+        return str(_current_run_org() or "")
+    except Exception:
+        return ""
+
+
+def _bound_member() -> str:
+    """The verified member of the run on this frame, or ``""``."""
+    try:
+        from orchestrator.executor import _verified_run_member
+
+        return str(_verified_run_member() or "")
+    except Exception:
+        return ""
+
+
+def flags_on(org: str) -> bool:
+    """True when ``API_CONNECTIONS_ORGS`` AND ``API_CHAT_ORGS`` hold *org*."""
+    from acb_common.api_connections_flag import api_chat_allowed, api_connections_allowed
+
+    return api_connections_allowed(org) and api_chat_allowed(org)
+
+
+def _caller(binding: Binding) -> Any:
+    """The ``ChatCaller`` of a call, or None. It reads the flags and the run
+    binding again, so a flag that turned off, or another org or member on
+    this frame, refuses the call."""
+    if not binding.org or not binding.member or not flags_on(binding.org):
+        return None
+    if _bound_org() != binding.org or _bound_member() != binding.member:
+        return None
+    from gateway.routes.api_connections import ChatCaller
+
+    return ChatCaller(organization_id=binding.org, email=binding.member,
+                      has_permission=binding.has)
+
+
+def _first_party(connection: str) -> bool:
+    from gateway.connections import api as api_templates
+
+    return api_templates.is_first_party(api_templates.template(connection))
+
+
+def _answer(out: Mapping[str, Any], *, first_party: bool) -> str:
+    """The text of a find or describe answer. T1 text is our own reviewed
+    text, so it goes as plain JSON. Other text goes ESCAPED (ASCII JSON) in
+    ONE untrusted frame (§2.4)."""
+    if first_party:
+        return json.dumps(out, ensure_ascii=False)
+    from acb_skills.untrusted import UntrustedFrame
+
+    frame = UntrustedFrame.new()
+    body = json.dumps(out, ensure_ascii=True)
+    # The label is a literal, so the frame label fence can read it. It is the
+    # generic label (``untrusted.GENERIC_LABEL``).
+    return f"{frame.note(_DOCUMENT_WHAT)}\n{frame.wrap('TOOL DATA', body)}"
+
+
+async def _guarded(tool: str, call: Callable[[], Any]) -> tuple[Any, str | None]:
+    """Run *call*. A refusal gives its fixed text, and any other fault gives
+    :data:`FAILED_TEXT` with the class of the fault in the log only."""
+    from fastapi import HTTPException
+
+    try:
+        return await call(), None
+    except HTTPException as exc:
+        return None, refusal_text(exc)
+    except Exception as exc:  # the class only: a text can hold a value
+        _log.warning("api.tool_failed", tool=tool, error=type(exc).__name__)
+        return None, FAILED_TEXT
+
+
+# ── The three tools ─────────────────────────────────────────────────────────
+
+_CONNECTION_SCHEMA = {"type": "string", "description": (
+    "The name of the API connection, as the Connected systems block names it.")}
+_FIND_DESCRIPTION = (
+    "Find the operations of one API connection of this organization by words. It "
+    "makes no outside call. Then call api_describe_operation, and then api_read."
+)
+_DESCRIBE_DESCRIPTION = (
+    "Give the arguments of one operation of an API connection, with the shape of "
+    "each. It makes no outside call."
+)
+_READ_DESCRIPTION = (
+    "Run one read operation of an API connection, and get the API's answer as "
+    "data. Send only the arguments that api_describe_operation gives. Set total to "
+    "true to let the gateway add up a list operation that has a total."
+)
+
+
+def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
+    """The three tools of one run, bound to *binding*."""
+    from agent_framework import FunctionTool
+    from gateway.routes import api_connections as routes
+
+    from orchestrator import _maf_mcp
+
+    async def api_find_operations(connection: str, words: str = "") -> str:
+        caller = _caller(binding)
+        if caller is None or not isinstance(connection, str):
+            return NOT_FOUND_TEXT
+        out, refused = await _guarded(FIND_TOOL, lambda: routes.find_for(
+            caller, connection, str(words or "")[:MAX_WORDS]))
+        return refused or _answer(out, first_party=_first_party(connection))
+
+    async def api_describe_operation(connection: str, op: str) -> str:
+        caller = _caller(binding)
+        if caller is None or not isinstance(connection, str) or not isinstance(op, str):
+            return NOT_FOUND_TEXT
+        out, refused = await _guarded(DESCRIBE_TOOL, lambda: routes.describe_for(
+            caller, connection, op))
+        return refused or _answer(out, first_party=_first_party(connection))
+
+    async def api_read(connection: str, op: str, args: dict[str, Any] | None = None,
+                       total: bool = False) -> str:
+        if not _maf_mcp.gate_allowed_this_call():
+            # Fail closed: only a call that the gate allowed may reach out.
+            _log.warning("api.read_not_gated")
+            return NOT_GATED_TEXT
+        caller = _caller(binding)
+        if caller is None or not isinstance(connection, str):
+            return NOT_FOUND_TEXT
+        out, refused = await _guarded(READ_TOOL, lambda: routes.read_for(
+            caller, connection, routes.chat_body(op, args, total)))
+        if refused is not None:
+            return refused
+        # The gateway answered with the API's data: the gate frames it.
+        _maf_mcp._note_server_answer()
+        return json.dumps(out, ensure_ascii=False, default=str)
+
+    # The risk note of each tool rides on its function (``egress._risk_of``).
+    tagged: list[tuple[Any, dict[str, bool]]] = [
+        (api_find_operations, _LOCAL_READ_RISK), (api_describe_operation, _LOCAL_READ_RISK),
+        (api_read, _READ_RISK)]
+    for fn, risk in tagged:
+        fn.__tool_risk__ = dict(risk)
+
+    find = FunctionTool(
+        name=FIND_TOOL, description=_FIND_DESCRIPTION, func=api_find_operations,
+        input_model={"type": "object", "properties": {
+            "connection": _CONNECTION_SCHEMA,
+            "words": {"type": "string", "description": "Words of what to read."},
+        }, "required": ["connection"], "additionalProperties": False},
+    )
+    describe = FunctionTool(
+        name=DESCRIBE_TOOL, description=_DESCRIBE_DESCRIPTION, func=api_describe_operation,
+        input_model={"type": "object", "properties": {
+            "connection": _CONNECTION_SCHEMA,
+            "op": {"type": "string", "description": "The operation name."},
+        }, "required": ["connection", "op"], "additionalProperties": False},
+    )
+    read = FunctionTool(
+        name=READ_TOOL, description=_READ_DESCRIPTION, func=api_read,
+        input_model={"type": "object", "properties": {
+            "connection": _CONNECTION_SCHEMA,
+            "op": {"type": "string", "description": "The operation name."},
+            "args": {"type": "object", "description": "The arguments of the operation."},
+            "total": {"type": "boolean", "description": "True: the gateway adds up the total."},
+        }, "required": ["connection", "op"], "additionalProperties": False},
+        # The MCP marker: the egress rules and the gate treat it as a tool
+        # that reaches outside (H-236, OA-7b). The gate finds it by identity.
+        additional_properties={"_mcp_is_tool": True, "_mcp_remote_name": "read"},
+    )
+    return find, describe, read
+
+
+# ── The attach of one run ───────────────────────────────────────────────────
+
+
+async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool]) -> list[str]:
+    """Give *agent* the three tools, the gate and the brief lines (§2.4).
+
+    The caller checked the flags, the member, the run and the agent
+    (``_tool_injection._inject_api_connections``). This reads the
+    connections that the caller may use (``chat_connections``: the row read,
+    the status rule and the grant of the routes). Nothing attaches when no
+    connection is usable, or when the agent holds a tool of one of the three
+    names. A connection whose ops changed, or that needs a reconnect, gets the
+    fixed ``reconnect`` line and no tool. Returns the names that attached."""
+    from acb_skills import server_brief
+    from gateway.routes import api_connections as routes
+
+    from orchestrator import _maf_mcp
+
+    binding = Binding(org=org, member=member, has=has)
+    caller = routes.ChatCaller(organization_id=org, email=member, has_permission=has)
+    rows = await routes.chat_connections(caller)
+    usable = [c for c in rows if c.usable]
+    # The label of a template that is not T1 is third-party text, so its
+    # reconnect line names the connection only.
+    notes = [(f"api:{c.name}", server_brief.reason_line(
+        c.label if c.first_party else c.name, c.name, "reconnect"))
+             for c in rows if not c.usable]
+    clash = sorted(_maf_mcp._names_held(agent) & set(TOOL_NAMES)) if usable else []
+    if clash:
+        _log.warning("api.name_collision", tools=clash)
+    if not usable or clash:
+        server_brief.set_api_attached([], notes)
+        return []
+    tools = build_tools(binding)
+    opts = getattr(agent, "default_options", None)
+    if not isinstance(opts, dict):
+        server_brief.set_api_attached([], notes)
+        return []
+    # The gate goes on BEFORE the tools, so no fault can leave a tool with no
+    # gate. ``api_read`` also refuses outside the gate.
+    _maf_mcp.install_api_gate(agent, [_maf_mcp.ApiTool(
+        function=tools[2], hints=dict(READ_HINTS), description=_READ_DESCRIPTION,
+        ops={c.name: frozenset(c.ops) for c in usable},
+    )], member_present=True)
+    # A NEW dict and list, so an agent object that another run holds never
+    # changes (a per-run view shares the dict of its agent).
+    agent.default_options = {**opts, "tools": [*list(opts.get("tools") or []), *tools]}
+    if any(not c.first_party for c in usable):
+        # SBX-20c (agent_sandbox.md §12.8): the brief carries the text of a
+        # template that is not T1, and the model reads it with no tool call.
+        from acb_skills.egress import flag_outside_text
+
+        flag_outside_text(agent)
+    server_brief.set_api_attached(
+        [(f"api:{c.name}", server_brief.api_brief(c.label, c.name, c.summary, c.ops,
+                                                  first_party=c.first_party))
+         for c in usable], notes)
+    _log.info("api.attached", connections=[c.name for c in usable],
+              reconnect=[c.name for c in rows if not c.usable])
+    return list(TOOL_NAMES)
+
+
+__all__ = [
+    "BUSY_TEXT",
+    "FAILED_TEXT",
+    "NOT_FOUND_TEXT",
+    "NOT_GATED_TEXT",
+    "OP_NOT_FOUND_TEXT",
+    "READ_HINTS",
+    "RECONNECT_TEXT",
+    "TOOL_NAMES",
+    "Binding",
+    "attach",
+    "build_tools",
+    "flags_on",
+    "refusal_text",
+]

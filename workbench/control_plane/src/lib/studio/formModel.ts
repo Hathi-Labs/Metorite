@@ -8,7 +8,7 @@
  * authority. Its refusal of a field shows under that field.
  */
 import { invalidate } from "@/lib/dataCache";
-import { type Draft, draftToValue, emptyDraft, manyUnsupported, valueToDraft } from "./blocks";
+import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
 import { doorPrefix, type StudioDataDoor } from "./dataDoor";
 import { type FieldSpec, validateRecord } from "./fieldCheck";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
@@ -22,6 +22,32 @@ export function initialDrafts(
 ): Drafts {
   const out: Drafts = {};
   for (const f of fields) out[f.key] = initial ? valueToDraft(f, initial[f.key]) : emptyDraft(f);
+  return out;
+}
+
+/** REL-R2. The stored links of one relation field of an edit form. */
+export interface StoredLinks {
+  /** The ids that the form names and never shows: those of the record at the open, and now. */
+  known: ReadonlySet<string>;
+  /** The ids of the stored record now. "Keep the current link" puts them back. */
+  stored: readonly string[];
+}
+
+/**
+ * REL-R2. The stored links of each relation field. `opened` is the record as the form opened
+ * on it: a later read can change a link while the draft still holds the old id. A field with
+ * no stored link has no entry, so its control is the plain one.
+ */
+export function storedLinks(
+  fields: readonly FieldSpec[], initial?: Record<string, unknown>, opened?: Record<string, unknown>,
+): Record<string, StoredLinks> {
+  const out: Record<string, StoredLinks> = {};
+  for (const f of fields) {
+    if (f.type !== "relation") continue;
+    const stored = relationIds(initial?.[f.key]);
+    const known = new Set([...relationIds(opened?.[f.key]), ...stored]);
+    if (known.size > 0) out[f.key] = { known, stored };
+  }
   return out;
 }
 
@@ -66,7 +92,7 @@ export type FormCheck =
  * Check the whole form. `first` is the first bad field in form order.
  * A field with no control (`manyUnsupported`) is skipped. With `initial` (an
  * edit), a field that held a value and is now blank is sent as `null`, so a
- * merge on the server clears it.
+ * merge on the server clears it. An unchanged `file` field is left out (D13d).
  */
 export function checkForm(
   fields: readonly FieldSpec[],
@@ -77,7 +103,16 @@ export function checkForm(
   const r = validateRecord(drawn, recordOf(drawn, drafts, initial));
   if (r.ok) {
     const value = { ...r.value };
-    if (initial) for (const f of drawn) if (initial[f.key] != null && !(f.key in value)) value[f.key] = null;
+    if (initial) {
+      for (const f of drawn) {
+        if (initial[f.key] == null) continue;
+        // D13d point 7: a render deletes the old file row, so the stored id can be stale.
+        // An unchanged file leaves the written record, and a merge keeps it on the server.
+        if (f.type === "file" && sameDraft(drafts[f.key] ?? emptyDraft(f), valueToDraft(f, initial[f.key]))) {
+          delete value[f.key];
+        } else if (!(f.key in value)) value[f.key] = null;
+      }
+    }
     return { ok: true, value };
   }
   const errors: Record<string, string> = {};

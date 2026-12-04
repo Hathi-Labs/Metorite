@@ -47,7 +47,7 @@ _GATEWAY = _ROOT / "apps/services/gateway/gateway"
 _MODULES = ("gateway.jobs.worker", "gateway.brief.run", "gateway.brief.monitor",
             "gateway.chat_summary_job", "gateway.align.check",
             "gateway.kb_entities.graph", "gateway.kb_entities.graph_connections",
-            "gateway.jobs.headless_turn",
+            "gateway.connections.profile_job", "gateway.jobs.headless_turn",
             "gateway.provider_alerts", "gateway.failures.sync",
             "gateway.routes.projects.task_vectors", "gateway.align.triage",
             "gateway.github_writeback")

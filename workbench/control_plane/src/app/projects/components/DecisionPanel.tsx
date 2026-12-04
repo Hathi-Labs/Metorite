@@ -20,7 +20,7 @@
  * It lives in `TaskBody`, so both hosts (Projects and My Tasks) show it.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import { BADGE_SHAPE } from "@/components/ui/Badge";
@@ -34,7 +34,13 @@ import {
   REASON_MAX,
   type DecisionRow,
   type TaskDecisions,
+  type AnswerSlot,
+  answerBox,
   answerFailure,
+  answerSlot,
+  answerText,
+  answerProblem,
+  askedLine,
   closesText,
   expiredLine,
   hasDecisionBlock,
@@ -45,7 +51,17 @@ import {
 } from "../lib/decisions";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 
-import { ASK_COPY, canOfferAsk, withdrawConfirm, withdrawFailure } from "../lib/askPerson";
+import {
+  ASK_COPY,
+  type Focusable,
+  canOfferAsk,
+  type Placed,
+  focusAfterClose,
+  keepOpener,
+  openerReachable,
+  withdrawConfirm,
+  withdrawFailure,
+} from "../lib/askPerson";
 import { labelWith } from "../lib/grouping";
 import { waitChip } from "../lib/waitChip";
 import { WaitOnSomeone } from "./WaitOnSomeone";
@@ -67,6 +83,11 @@ interface Props {
    * "Wait on someone" raise it. Zero or absent does nothing.
    */
   waitRequest?: number;
+  /**
+   * AP-9c repair (F4): the panel took request `n`. The host drops it, so a
+   * new panel for the same task (side to full) does not open the form again.
+   */
+  onWaitTaken?: (n: number) => void;
 }
 
 export function DecisionPanel({
@@ -76,6 +97,7 @@ export function DecisionPanel({
   personalTask = false,
   onMoveToProject,
   waitRequest,
+  onWaitTaken,
 }: Props) {
   /** `null` until the first read, and when the routes are off. */
   const [data, setData] = useState<TaskDecisions | null>(null);
@@ -94,26 +116,60 @@ export function DecisionPanel({
     }
   }, [task.id]);
 
+  /** True while the form is open. A ref, so `openForm` reads it now. */
+  const formOpen = useRef(false);
   useEffect(() => {
     // Reset FIRST, so the next task never shows the last task's decision.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setData(null);
     setError(null);
     setAsking(false);
+    formOpen.current = false;
     void read();
   }, [read]);
 
+  // AP-9c (P1-4): the control that opened the form. Cancel and Send give the
+  // focus back to it, or to the "Wait on someone" button when it is gone.
+  // Never to the page body.
+  const opener = useRef<Focusable | null>(null);
+  /** The box of the "Wait on someone" button. `Button` takes no ref. */
+  const waitBox = useRef<HTMLDivElement | null>(null);
+  const [giveBack, setGiveBack] = useState(0);
+  /** Each open, and each `W` while open, puts the focus in "Who" (F2). */
+  const [whoFocus, setWhoFocus] = useState(0);
+  const openForm = useCallback((from: Element | null) => {
+    opener.current = keepOpener(formOpen.current, opener.current, from);
+    formOpen.current = true;
+    setAsking(true);
+    setWhoFocus((n) => n + 1);
+  }, []);
+  const closeForm = useCallback(() => {
+    formOpen.current = false;
+    setAsking(false);
+    setGiveBack((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    if (giveBack === 0) return;
+    // At 390 px and in the full card the panel covers the opener. Then the
+    // button of this panel gets the focus, never an element behind it.
+    focusAfterClose(opener.current, waitBox.current?.querySelector("button") ?? null, (el) =>
+      openerReachable(el as unknown as Placed, (x, y) => document.elementFromPoint(x, y)),
+    );
+  }, [giveBack]);
+
   // `W` and the menu entry raise `waitRequest`. The form opens once the read
-  // shows that the person ask is on for the org.
+  // shows that the person ask is on for the org. The shell's command seam
+  // runs the key, so the opener is the element that had the focus then.
   const [handled, setHandled] = useState(0);
   const askOn = data?.asks != null;
   useEffect(() => {
     if ((waitRequest ?? 0) > handled && askOn) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setAsking(true);
+      openForm(typeof document === "undefined" ? null : document.activeElement);
       setHandled(waitRequest ?? 0);
+      onWaitTaken?.(waitRequest ?? 0);
     }
-  }, [waitRequest, handled, askOn]);
+  }, [waitRequest, handled, askOn, openForm, onWaitTaken]);
 
   // The read is a fresh clock for each render of a new `data`.
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -236,7 +292,7 @@ export function DecisionPanel({
                 {ASK_COPY.move}
               </Button>
             ) : null}
-            <Button size="sm" variant="ghost" onClick={() => setAsking(false)}>
+            <Button size="sm" variant="ghost" onClick={closeForm}>
               {ASK_COPY.cancel}
             </Button>
           </div>
@@ -245,22 +301,23 @@ export function DecisionPanel({
       {canAsk && asking && !personalTask ? (
         <WaitOnSomeone
           taskId={task.id}
-          onCancel={() => setAsking(false)}
+          focusRequest={whoFocus}
+          onCancel={closeForm}
           onSent={() => {
-            setAsking(false);
+            closeForm();
             onActivity?.();
             void read();
           }}
         />
       ) : null}
       {canAsk && !asking ? (
-        <div>
+        <div ref={waitBox}>
           <Button
             variant="ghost"
             size="sm"
             icon="Hourglass"
             data-wait-open=""
-            onClick={() => setAsking(true)}
+            onClick={(e) => openForm(e.currentTarget)}
           >
             {ASK_COPY.heading}
           </Button>
@@ -298,11 +355,17 @@ function DecisionRowView({
   onFailed: (text: string, reload: boolean) => void;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
-  const [reason, setReason] = useState("");
+  // AP-9c repair: the reply and the reason are two texts (`answerSlot`).
+  const [texts, setTexts] = useState<Record<AnswerSlot, string>>({ reply: "", reason: "" });
+  const slot = answerSlot(row, picked);
+  const reason = answerText(row, picked, texts);
   const [busy, setBusy] = useState(false);
 
+  const box = answerBox(row, picked);
+  const problem = answerProblem(row, picked, reason);
+
   async function send() {
-    if (!picked) return;
+    if (!picked || problem) return;
     setBusy(true);
     try {
       await decisionsApi.answer(row.id, picked, reason);
@@ -353,7 +416,7 @@ function DecisionRowView({
     <div className="space-y-2" data-decision-state="open">
       {heading}
       <p className="pl-6 text-xs text-muted-foreground">
-        {`${row.asked_by ? `${nameOf(row.asked_by)} asks you to decide. ` : ""}${closesText(row.expires_at)}.`}
+        {askedLine(row, nameOf)}
       </p>
       <div
         role="radiogroup"
@@ -379,17 +442,41 @@ function DecisionRowView({
       </div>
       {picked ? (
         <div className="space-y-2 pl-6">
+          {box.required ? (
+            <label htmlFor={`decision-words-${row.id}`} className="block text-xs text-muted-foreground">
+              {box.label}
+            </label>
+          ) : null}
           <Textarea
+            id={`decision-words-${row.id}`}
             rows={2}
             maxLength={REASON_MAX}
             value={reason}
             disabled={busy}
-            aria-label={DECISION_COPY.reasonLabel}
-            placeholder={DECISION_COPY.reasonPlaceholder}
-            onChange={(e) => setReason(e.target.value)}
+            required={box.required}
+            aria-required={box.required || undefined}
+            aria-label={box.required ? undefined : box.label}
+            aria-describedby={problem ? `decision-problem-${row.id}` : undefined}
+            placeholder={box.placeholder}
+            data-decision-words={box.required ? "required" : "optional"}
+            onChange={(e) => {
+              const next = e.target.value;
+              setTexts((t) => ({ ...t, [slot]: next }));
+            }}
           />
+          {problem ? (
+            <p id={`decision-problem-${row.id}`} className="text-xs text-muted-foreground" data-decision-problem="">
+              {problem}
+            </p>
+          ) : null}
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Button size="sm" loading={busy} disabled={busy} data-decision-send="" onClick={() => void send()}>
+            <Button
+              size="sm"
+              loading={busy}
+              disabled={busy || problem !== null}
+              data-decision-send=""
+              onClick={() => void send()}
+            >
               {DECISION_COPY.send}
             </Button>
             <span className="min-w-0 text-xs text-muted-foreground">{DECISION_COPY.finalHint}</span>

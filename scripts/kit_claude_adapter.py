@@ -19,6 +19,9 @@ the branch in ``args.branch``. Edit, Write and NotebookEdit become "edit". A too
 with a ``parent_tool_use_id`` belongs to a sub-agent: its actor is
 ``subagent:<id>``. A post_agent_activity call that sends ``waiting`` adds a
 "wait" note and a "park" note that ends ``until_minutes`` later.
+A set_task_status call also gets ``result``: ``{"status": {"id", "name"}}``, read from the
+matching tool_result block (same ``tool_use_id``). The scorer reads the lane name there,
+because the real tool sends only ``status_id``. No other tool output enters the transcript.
 """
 
 from __future__ import annotations
@@ -74,6 +77,27 @@ def _events(block: dict, t: float, actor: str) -> list[dict]:
     return out
 
 
+def _plain(value: object) -> object:
+    """Unwrap {"untrusted_text": ...} to its text."""
+    if isinstance(value, dict) and "untrusted_text" in value:
+        return value["untrusted_text"]
+    return value
+
+
+def _status_result(content: object) -> dict | None:
+    """``{"status": {"id", "name"}}`` from a tool_result content, or None."""
+    if isinstance(content, list):
+        content = "".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
+    try:
+        data = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        return None
+    status = data.get("status") if isinstance(data, dict) else None
+    if not isinstance(status, dict):
+        return None
+    return {"status": {"id": _plain(status.get("id")), "name": _plain(status.get("name"))}}
+
+
 def convert(lines: list[str], client_version: str, kit_version: int, scenario: str,
             client: str = "Claude Code", day: str | None = None) -> list[dict]:
     """The transcript: a header, then the events, with t counted from the first line."""
@@ -81,12 +105,22 @@ def convert(lines: list[str], client_version: str, kit_version: int, scenario: s
               "kit_version": kit_version, "date": day or date.today().isoformat()}
     events: list[dict] = []
     origin: float | None = None
+    status_calls: dict[str, dict] = {}
     for line in lines:
         if not line.strip():
             continue
         try:
             msg = json.loads(line)
         except ValueError:
+            continue
+        if isinstance(msg, dict) and msg.get("type") == "user":
+            body = (msg.get("message") or {}).get("content")
+            for block in body if isinstance(body, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    ev = status_calls.get(str(block.get("tool_use_id", "")))
+                    found = _status_result(block.get("content")) if ev is not None else None
+                    if found:
+                        ev["result"] = found
             continue
         if not isinstance(msg, dict) or msg.get("type") != "assistant" or "_ts" not in msg:
             continue
@@ -97,7 +131,10 @@ def convert(lines: list[str], client_version: str, kit_version: int, scenario: s
         content = (msg.get("message") or {}).get("content")
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("type") == "tool_use":
-                events += _events(block, round(stamp - origin, 3), actor)
+                made = _events(block, round(stamp - origin, 3), actor)
+                if block.get("id") and made and made[0].get("name") == "set_task_status":
+                    status_calls[str(block["id"])] = made[0]
+                events += made
     return [header, *events]
 
 

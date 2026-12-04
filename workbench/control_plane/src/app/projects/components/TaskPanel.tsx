@@ -86,6 +86,8 @@ interface Props {
   personalTask?: boolean;
   onMoveToProject?: () => void;
   waitRequest?: number;
+  /** AP-9c: the decision block took request `n`. The page drops it. */
+  onWaitTaken?: (n: number) => void;
   task: TaskRow;
   statuses: StatusRow[];
   onClose: () => void;
@@ -183,6 +185,7 @@ export function TaskPanel({
   personalTask,
   onMoveToProject,
   waitRequest,
+  onWaitTaken,
   actions,
 }: Props) {
   // A copied link names this organization, so it opens in the right account.
@@ -466,6 +469,7 @@ export function TaskPanel({
         personalTask={personalTask}
         onMoveToProject={onMoveToProject}
         waitRequest={waitRequest}
+        onWaitTaken={onWaitTaken}
       />
     </aside>
   );

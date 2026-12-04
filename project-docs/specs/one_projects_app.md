@@ -370,7 +370,7 @@ authority: the route still checks the member's own access.
 `tests/unit/test_projects_chat_x_pin.py` pins the whole list. It names the 29
 routes that stay class X. OP-11 added `GET /projects/my/summary` to the
 plumbing group, because `my_work` and `list_tasks` read the same tasks. Its
-list of pending OP-6 routes is empty since OP-6d. A second list names a route whose chat tool a later slice builds. PJP-6a (2026-11-08) put `GET /projects/plan/analysis`, the read route of the one plan engine, on it. SP-12 gave that route the chat tool `get_plan` and moved it to class A, so the second list was empty again. Since PKG-14a (2026-11-08) the second list holds `GET` and `PUT` on `/projects/tasks/{task_id}/package-fields`. These routes are the door of the package extension values (`package_host.md` §8.3). PKG-14b gives them a chat tool.
+list of pending OP-6 routes is empty since OP-6d. A second list names a route whose chat tool a later slice builds. PJP-6a (2026-11-08) put `GET /projects/plan/analysis`, the read route of the one plan engine, on it. SP-12 gave that route the chat tool `get_plan` and moved it to class A, so the second list was empty again. Since PKG-14a (2026-11-08) the second list holds `GET` and `PUT` on `/projects/tasks/{task_id}/package-fields`. These routes are the door of the package extension values (`package_host.md` §8.3). PKG-14b gives them a chat tool. Since SF-4d the second list also holds `GET /projects/intake/verdicts` (`software_factory.md` §3.4.1). SF-5b gives it a chat tool.
 
 ---
 
@@ -1780,7 +1780,7 @@ HDR-2 depends on HDR-1. The demo of HDR-1 is task 4074.
 
 | # | Question | Decision |
 |---|---|---|
-| HDR-Q1 | The header has an Agents button (the lens Agents at work) beside the Agents tab (the map). Must the button leave the header while the Agents tab shows? | **Yes. Decided by the owner on 2026-11-28, in Claude Code chat ("go ahead with your recommendations").** One name opens one place. HDR-1 builds it, because HDR-1 already changes `headerTools`. Where the Agents tab does not show, the button stays |
+| HDR-Q1 | The header has an Agents button (the lens Agents at work) beside the Agents tab (the map). Must the button leave the header while the Agents tab shows? | **Yes. Decided by the owner on 2026-11-28, in Claude Code chat ("go ahead with your recommendations").** One name opens one place. HDR-1 builds it, because HDR-1 already changes `headerTools`. Where the Agents tab does not show, the button stays. AMR-21 (task 4379, 2026-11-30) keeps this rule. Whether the button goes where the tab does not show is an open question for metorite-78 (`agent_coordination.md` §3.12.22) |
 
 ### 9e.6 Fences
 

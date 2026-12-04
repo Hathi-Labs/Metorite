@@ -92,8 +92,8 @@ def _user(email: str = OWEN, grants: list[str] | None = None) -> UserContext:
 @pytest.mark.parametrize("provider,href", [
     ("zoho", "/crm"),
     ("mailbox", "/email"),
-    # D241.18 (QW-4): no link goes into the WhatsApp app.
-    ("whatsapp", "/integrations?view=keys"),
+    # D241.18 (QW-4): no link goes into the WhatsApp app. The link names the tile.
+    ("whatsapp", "/integrations?view=keys&service=whatsapp"),
     ("google_calendar", "/calendar?settings=1"),
     ("outlook_calendar", "/calendar?settings=1"),
     ("google_drive", "/knowledge/sources"),
@@ -439,7 +439,8 @@ def _registry_writers() -> dict[str, set[str]]:
 
     return {
         "apps/services/gateway/gateway/connections/github.py": {gh.PROVIDER},
-        "apps/services/gateway/gateway/routes/integrations_api_connect.py": {api_connect.PROVIDER},
+        "apps/services/gateway/gateway/routes/integrations_api_connect.py": {
+            api_connect.PROVIDER, api_connect.SALESFORCE_PROVIDER},
         "apps/services/gateway/gateway/connections/mcp.py": {mcp_registry.PREFIX},
         "apps/services/gateway/gateway/routes/crm/connection.py": {crm.PROVIDER},
         "apps/services/gateway/gateway/routes/knowledge/sources.py": {drive.GOOGLE_DRIVE},

@@ -124,9 +124,8 @@ _CARD_NOTE = "Your own Note Taker setup. No other member changes."
 #: What a switch can do when it is on. The card says it.
 _EFFECTS: dict[str, str] = {
     "auto_dispatch_emails": (
-        "With auto-dispatch of emails on, Notes can send an email from your mailbox to a "
-        "meeting attendee after it writes the notes, with no further approval. From a "
-        "Gmail mailbox it makes a draft only."),
+        "With auto-dispatch of emails on, Notes makes an email draft in your mailbox "
+        "after it writes the notes. It sends nothing. You send the draft."),
     "auto_dispatch_tasks": (
         "With auto-dispatch of tasks on, Notes can create tasks after it writes the notes, "
         "with no further approval."),
@@ -172,12 +171,14 @@ def _route_fail(status: int, data: Any) -> _Refused:
     return _Refused(f"Nothing was saved. {words}", status=status)
 
 
-async def _send(method: str, path: str, body: Any = None, act: str = "") -> Any:
+async def _send(method: str, path: str, body: Any = None, act: str = "", *,
+                timeout: float = 15.0) -> Any:
     """One request as the member, and its JSON (or None). *act* names a write,
-    and a read gives none. Raise :class:`_Refused` on each failure."""
+    and a read gives none. Raise :class:`_Refused` on each failure. A route
+    that waits for a model gives a longer *timeout* (task 4727)."""
     headers = _headers()
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(
                 method, f"{reads._gateway_url()}{path}", headers=headers, json=body)
     except httpx.HTTPError as exc:

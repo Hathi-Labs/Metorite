@@ -1,0 +1,892 @@
+{
+  "studio": 1,
+  "id": "operations",
+  "name": "Operations",
+  "purpose": "Stock, buying and production for a manufacturer.",
+  "team": "operations",
+  "objects": [
+    {
+      "name": "item_stock",
+      "label": "Stock item",
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "label": "Item name",
+          "required": true
+        },
+        {
+          "key": "product",
+          "type": "relation",
+          "label": "Product",
+          "to": "crm.product",
+          "required": true,
+          "hot": true
+        },
+        {
+          "key": "kind",
+          "type": "select",
+          "label": "Kind",
+          "options": [
+            "raw",
+            "semi-finished",
+            "finished",
+            "consumable",
+            "spare"
+          ]
+        },
+        {
+          "key": "base_unit",
+          "type": "select",
+          "label": "Stock unit",
+          "options": [
+            "BAG",
+            "BAL",
+            "BDL",
+            "BKL",
+            "BOU",
+            "BOX",
+            "BTL",
+            "BUN",
+            "CAN",
+            "CBM",
+            "CCM",
+            "CMS",
+            "CTN",
+            "DOZ",
+            "DRM",
+            "GGK",
+            "GMS",
+            "GRS",
+            "GYD",
+            "KGS",
+            "KLR",
+            "KME",
+            "LTR",
+            "MLT",
+            "MTR",
+            "MTS",
+            "NOS",
+            "OTH",
+            "PAC",
+            "PCS",
+            "PRS",
+            "QTL",
+            "ROL",
+            "SET",
+            "SQF",
+            "SQM",
+            "SQY",
+            "TBS",
+            "TGM",
+            "THD",
+            "TON",
+            "TUB",
+            "UGS",
+            "UNT",
+            "YDS"
+          ]
+        },
+        {
+          "key": "uqc",
+          "type": "select",
+          "label": "GST unit code (UQC)",
+          "options": [
+            "BAG",
+            "BAL",
+            "BDL",
+            "BKL",
+            "BOU",
+            "BOX",
+            "BTL",
+            "BUN",
+            "CAN",
+            "CBM",
+            "CCM",
+            "CMS",
+            "CTN",
+            "DOZ",
+            "DRM",
+            "GGK",
+            "GMS",
+            "GRS",
+            "GYD",
+            "KGS",
+            "KLR",
+            "KME",
+            "LTR",
+            "MLT",
+            "MTR",
+            "MTS",
+            "NOS",
+            "OTH",
+            "PAC",
+            "PCS",
+            "PRS",
+            "QTL",
+            "ROL",
+            "SET",
+            "SQF",
+            "SQM",
+            "SQY",
+            "TBS",
+            "TGM",
+            "THD",
+            "TON",
+            "TUB",
+            "UGS",
+            "UNT",
+            "YDS"
+          ]
+        },
+        {
+          "key": "tracking",
+          "type": "select",
+          "label": "Tracking",
+          "options": [
+            "none",
+            "batch",
+            "serial"
+          ]
+        },
+        {
+          "key": "valuation",
+          "type": "select",
+          "label": "Valuation",
+          "options": [
+            "moving_average"
+          ]
+        },
+        {
+          "key": "reorder_point",
+          "type": "number",
+          "label": "Reorder point"
+        },
+        {
+          "key": "reorder_qty",
+          "type": "number",
+          "label": "Reorder quantity"
+        },
+        {
+          "key": "safety_stock",
+          "type": "number",
+          "label": "Safety stock"
+        },
+        {
+          "key": "lead_time_days",
+          "type": "number",
+          "label": "Lead time (days)"
+        }
+      ],
+      "rules": [
+        {
+          "name": "one_item_per_product",
+          "kind": "unique",
+          "fields": [
+            "product"
+          ],
+          "message": "This product has a stock item already."
+        }
+      ],
+      "record": {
+        "tabs": [
+          "details",
+          "related"
+        ]
+      }
+    },
+    {
+      "name": "location",
+      "label": "Location",
+      "fields": [
+        {
+          "key": "name",
+          "type": "text",
+          "label": "Name",
+          "required": true
+        },
+        {
+          "key": "parent",
+          "type": "relation",
+          "label": "Parent location",
+          "to": "location",
+          "hot": true
+        },
+        {
+          "key": "kind",
+          "type": "select",
+          "label": "Kind",
+          "options": [
+            "own",
+            "in_transit",
+            "job_worker",
+            "quarantine",
+            "scrap"
+          ]
+        },
+        {
+          "key": "gstin",
+          "type": "text",
+          "label": "GSTIN"
+        },
+        {
+          "key": "party_id",
+          "type": "text",
+          "label": "Job worker company id"
+        }
+      ],
+      "rules": [
+        {
+          "name": "location_tree",
+          "kind": "hierarchy",
+          "field": "parent"
+        }
+      ]
+    },
+    {
+      "name": "stock_ledger",
+      "label": "Stock ledger",
+      "append_only": true,
+      "writer": "ops_post_stock",
+      "fields": [
+        {
+          "key": "entry_no",
+          "type": "autonumber",
+          "label": "Entry",
+          "prefix": "SL-",
+          "pad": 6
+        },
+        {
+          "key": "posted_at",
+          "type": "datetime",
+          "label": "Posted at"
+        },
+        {
+          "key": "item",
+          "type": "relation",
+          "label": "Item",
+          "to": "item_stock"
+        },
+        {
+          "key": "location",
+          "type": "relation",
+          "label": "Location",
+          "to": "location"
+        },
+        {
+          "key": "item_key",
+          "type": "text",
+          "label": "Item id",
+          "required": true,
+          "hot": true
+        },
+        {
+          "key": "location_key",
+          "type": "text",
+          "label": "Location id",
+          "required": true,
+          "hot": true
+        },
+        {
+          "key": "qty",
+          "type": "number",
+          "label": "Quantity",
+          "required": true,
+          "hot": true
+        },
+        {
+          "key": "value",
+          "type": "money",
+          "label": "Value"
+        },
+        {
+          "key": "rate",
+          "type": "money",
+          "label": "Rate"
+        },
+        {
+          "key": "batch",
+          "type": "relation",
+          "label": "Batch",
+          "to": "batch"
+        },
+        {
+          "key": "serial",
+          "type": "relation",
+          "label": "Serial number",
+          "to": "serial"
+        },
+        {
+          "key": "kind",
+          "type": "select",
+          "label": "Kind",
+          "required": true,
+          "options": [
+            "opening",
+            "receipt",
+            "issue",
+            "transfer_out",
+            "transfer_in",
+            "adjustment",
+            "consumption",
+            "production_receipt",
+            "rounding",
+            "reversal"
+          ]
+        },
+        {
+          "key": "posting_id",
+          "type": "text",
+          "label": "Posting id",
+          "hot": true
+        },
+        {
+          "key": "source",
+          "type": "text",
+          "label": "Source document"
+        },
+        {
+          "key": "reverses",
+          "type": "relation",
+          "label": "Reverses",
+          "to": "stock_ledger"
+        }
+      ],
+      "rules": [
+        {
+          "name": "no_negative_stock",
+          "kind": "group_sum_min",
+          "field": "qty",
+          "group_by": [
+            "item_key",
+            "location_key"
+          ],
+          "min": 0,
+          "message": "The stock of an item at a location cannot go below zero."
+        }
+      ]
+    },
+    {
+      "name": "stock_balance",
+      "label": "Stock balance",
+      "writer": "ops_post_stock",
+      "fields": [
+        {
+          "key": "item",
+          "type": "relation",
+          "label": "Item",
+          "to": "item_stock"
+        },
+        {
+          "key": "location",
+          "type": "relation",
+          "label": "Location",
+          "to": "location"
+        },
+        {
+          "key": "item_key",
+          "type": "text",
+          "label": "Item id",
+          "required": true,
+          "hot": true
+        },
+        {
+          "key": "location_key",
+          "type": "text",
+          "label": "Location id",
+          "required": true,
+          "hot": true
+        },
+        {
+          "key": "balance_key",
+          "type": "text",
+          "label": "Balance id",
+          "required": true,
+          "hot": true
+        },
+        {
+          "key": "qty",
+          "type": "number",
+          "label": "Quantity"
+        },
+        {
+          "key": "value",
+          "type": "money",
+          "label": "Value"
+        },
+        {
+          "key": "last_entry_no",
+          "type": "text",
+          "label": "Last entry"
+        }
+      ],
+      "rules": [
+        {
+          "name": "one_balance",
+          "kind": "unique",
+          "fields": [
+            "balance_key"
+          ],
+          "message": "This item has a balance at this location already."
+        }
+      ]
+    },
+    {
+      "name": "item_valuation",
+      "label": "Item valuation",
+      "writer": "ops_post_stock",
+      "fields": [
+        {
+          "key": "item",
+          "type": "relation",
+          "label": "Item",
+          "to": "item_stock"
+        },
+        {
+          "key": "item_key",
+          "type": "text",
+          "label": "Item id",
+          "required": true,
+          "hot": true
+        },
+        {
+          "key": "on_hand_qty",
+          "type": "number",
+          "label": "On hand"
+        },
+        {
+          "key": "stock_value",
+          "type": "money",
+          "label": "Stock value"
+        },
+        {
+          "key": "avg_rate",
+          "type": "money",
+          "label": "Average rate"
+        }
+      ],
+      "rules": [
+        {
+          "name": "one_valuation",
+          "kind": "unique",
+          "fields": [
+            "item_key"
+          ],
+          "message": "This item has a valuation already."
+        }
+      ]
+    },
+    {
+      "name": "unit_conversion",
+      "label": "Unit conversion",
+      "fields": [
+        {
+          "key": "item_stock",
+          "type": "relation",
+          "label": "Item",
+          "to": "item_stock",
+          "required": true
+        },
+        {
+          "key": "unit",
+          "type": "select",
+          "label": "Unit (UQC)",
+          "required": true,
+          "options": [
+            "BAG",
+            "BAL",
+            "BDL",
+            "BKL",
+            "BOU",
+            "BOX",
+            "BTL",
+            "BUN",
+            "CAN",
+            "CBM",
+            "CCM",
+            "CMS",
+            "CTN",
+            "DOZ",
+            "DRM",
+            "GGK",
+            "GMS",
+            "GRS",
+            "GYD",
+            "KGS",
+            "KLR",
+            "KME",
+            "LTR",
+            "MLT",
+            "MTR",
+            "MTS",
+            "NOS",
+            "OTH",
+            "PAC",
+            "PCS",
+            "PRS",
+            "QTL",
+            "ROL",
+            "SET",
+            "SQF",
+            "SQM",
+            "SQY",
+            "TBS",
+            "TGM",
+            "THD",
+            "TON",
+            "TUB",
+            "UGS",
+            "UNT",
+            "YDS"
+          ]
+        },
+        {
+          "key": "factor",
+          "type": "number",
+          "label": "Stock units in one such unit",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "batch",
+      "label": "Batch",
+      "fields": [
+        {
+          "key": "item",
+          "type": "relation",
+          "label": "Item",
+          "to": "item_stock",
+          "required": true
+        },
+        {
+          "key": "batch_no",
+          "type": "text",
+          "label": "Batch number",
+          "required": true
+        },
+        {
+          "key": "mfg_date",
+          "type": "date",
+          "label": "Made on"
+        },
+        {
+          "key": "expiry_date",
+          "type": "date",
+          "label": "Expires on"
+        },
+        {
+          "key": "supplier_lot",
+          "type": "text",
+          "label": "Supplier lot"
+        }
+      ]
+    },
+    {
+      "name": "serial",
+      "label": "Serial number",
+      "fields": [
+        {
+          "key": "item",
+          "type": "relation",
+          "label": "Item",
+          "to": "item_stock",
+          "required": true
+        },
+        {
+          "key": "serial_no",
+          "type": "text",
+          "label": "Serial number",
+          "required": true
+        },
+        {
+          "key": "item_serial",
+          "type": "text",
+          "label": "Item and serial",
+          "hot": true
+        }
+      ],
+      "rules": [
+        {
+          "name": "one_serial",
+          "kind": "unique",
+          "fields": [
+            "item_serial"
+          ],
+          "message": "This item has this serial number already."
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "id": "post_stock",
+      "uses": "logic:ops_post_stock",
+      "title": "Post stock"
+    },
+    {
+      "id": "item_stock_list",
+      "uses": "object:item_stock.list"
+    },
+    {
+      "id": "item_stock_get",
+      "uses": "object:item_stock.get"
+    },
+    {
+      "id": "location_list",
+      "uses": "object:location.list"
+    },
+    {
+      "id": "location_get",
+      "uses": "object:location.get"
+    },
+    {
+      "id": "stock_ledger_list",
+      "uses": "object:stock_ledger.list"
+    },
+    {
+      "id": "stock_ledger_get",
+      "uses": "object:stock_ledger.get"
+    },
+    {
+      "id": "stock_balance_list",
+      "uses": "object:stock_balance.list"
+    },
+    {
+      "id": "stock_balance_get",
+      "uses": "object:stock_balance.get"
+    },
+    {
+      "id": "item_valuation_list",
+      "uses": "object:item_valuation.list"
+    },
+    {
+      "id": "item_valuation_get",
+      "uses": "object:item_valuation.get"
+    },
+    {
+      "id": "unit_conversion_list",
+      "uses": "object:unit_conversion.list"
+    },
+    {
+      "id": "unit_conversion_get",
+      "uses": "object:unit_conversion.get"
+    },
+    {
+      "id": "batch_list",
+      "uses": "object:batch.list"
+    },
+    {
+      "id": "batch_get",
+      "uses": "object:batch.get"
+    },
+    {
+      "id": "serial_list",
+      "uses": "object:serial.list"
+    },
+    {
+      "id": "serial_get",
+      "uses": "object:serial.get"
+    },
+    {
+      "id": "item_stock_create",
+      "uses": "object:item_stock.create"
+    },
+    {
+      "id": "item_stock_update",
+      "uses": "object:item_stock.update"
+    },
+    {
+      "id": "location_create",
+      "uses": "object:location.create"
+    },
+    {
+      "id": "location_update",
+      "uses": "object:location.update"
+    },
+    {
+      "id": "unit_conversion_create",
+      "uses": "object:unit_conversion.create"
+    },
+    {
+      "id": "unit_conversion_update",
+      "uses": "object:unit_conversion.update"
+    },
+    {
+      "id": "batch_create",
+      "uses": "object:batch.create"
+    },
+    {
+      "id": "batch_update",
+      "uses": "object:batch.update"
+    }
+  ],
+  "views": [
+    {
+      "id": "stock",
+      "block": "table",
+      "title": "Stock by location",
+      "source": {
+        "object": "stock_balance"
+      },
+      "columns": [
+        "item",
+        "location",
+        "location_key",
+        "qty",
+        "value",
+        "last_entry_no"
+      ]
+    },
+    {
+      "id": "items",
+      "block": "table",
+      "title": "Stock items",
+      "source": {
+        "object": "item_stock"
+      },
+      "columns": [
+        "name",
+        "product",
+        "kind",
+        "base_unit",
+        "tracking",
+        "reorder_point"
+      ]
+    },
+    {
+      "id": "item_page",
+      "block": "detail",
+      "object": "item_stock",
+      "fields": [
+        "name",
+        "product",
+        "kind",
+        "base_unit",
+        "uqc",
+        "tracking",
+        "valuation",
+        "reorder_point",
+        "reorder_qty",
+        "safety_stock",
+        "lead_time_days"
+      ]
+    },
+    {
+      "id": "new_item",
+      "block": "form",
+      "title": "New stock item",
+      "object": "item_stock",
+      "fields": [
+        "name",
+        "product",
+        "kind",
+        "base_unit",
+        "uqc",
+        "tracking",
+        "valuation",
+        "reorder_point",
+        "reorder_qty",
+        "safety_stock",
+        "lead_time_days"
+      ],
+      "submit": "item_stock_create"
+    },
+    {
+      "id": "new_location",
+      "block": "form",
+      "title": "New location",
+      "object": "location",
+      "fields": [
+        "name",
+        "parent",
+        "kind",
+        "gstin",
+        "party_id"
+      ],
+      "submit": "location_create"
+    },
+    {
+      "id": "new_conversion",
+      "block": "form",
+      "title": "New unit conversion",
+      "object": "unit_conversion",
+      "fields": [
+        "item_stock",
+        "unit",
+        "factor"
+      ],
+      "submit": "unit_conversion_create"
+    },
+    {
+      "id": "new_batch",
+      "block": "form",
+      "title": "New batch",
+      "object": "batch",
+      "fields": [
+        "item",
+        "batch_no",
+        "mfg_date",
+        "expiry_date",
+        "supplier_lot"
+      ],
+      "submit": "batch_create"
+    }
+  ],
+  "skill": {
+    "description": "Use for stock: see the stock of an item at each location, and add a stock item, a location, a unit or a batch.",
+    "instructions": "Show the stock table first. Never change a stock count, a balance or a valuation by hand. Only the posting action writes them.",
+    "actions": [
+      "object:item_stock.create",
+      "object:location.create"
+    ],
+    "cards": [
+      "stock",
+      "new_item"
+    ]
+  },
+  "shell": {
+    "jobs": [
+      {
+        "verb": "Check stock",
+        "view": "stock"
+      }
+    ],
+    "search": [
+      "item_stock"
+    ]
+  },
+  "contributes": {
+    "fields": [
+      {
+        "record": "crm.company",
+        "key": "gstin",
+        "type": "text",
+        "label": "GSTIN"
+      },
+      {
+        "record": "crm.company",
+        "key": "state_code",
+        "type": "text",
+        "label": "State code"
+      },
+      {
+        "record": "crm.company",
+        "key": "party_roles",
+        "type": "multiSelect",
+        "label": "Party roles",
+        "options": [
+          "customer",
+          "vendor",
+          "job_worker"
+        ]
+      },
+      {
+        "record": "crm.company",
+        "key": "payment_terms_days",
+        "type": "number",
+        "label": "Payment terms (days)"
+      }
+    ]
+  }
+}

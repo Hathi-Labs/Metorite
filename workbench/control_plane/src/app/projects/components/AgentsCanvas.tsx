@@ -3,7 +3,6 @@
 import Button from "@/components/ui/Button";
 import { useAgentLensesOn } from "@/lib/shell/shellPrefs";
 import { type AgentMapRead, MAP_ERROR_COPY, PROJECT_MAP_EMPTY_COPY } from "../lib/agentMap";
-import type { MapMode } from "../lib/agentScale";
 import { AgentLenses } from "./AgentLenses";
 import { AgentMapView } from "./AgentMapView";
 import { usePhone } from "./AgentsAtWork";
@@ -27,11 +26,8 @@ export function AgentsCanvas({
   projectId,
   personLabels,
   onPeopleSeen,
-  onModeChange,
 }: {
   read: AgentMapRead;
-  /** AMR-7: the member picked Active or All, so the page reads the summary or the tree. */
-  onModeChange?: (mode: MapMode) => void;
   showQuiet: boolean;
   onShowQuiet: (next: boolean) => void;
   onOpenTask?: (taskId: string) => void;
@@ -72,7 +68,6 @@ export function AgentsCanvas({
           projectId={projectId}
           personLabels={personLabels}
           onPeopleSeen={onPeopleSeen}
-          onModeChange={onModeChange}
           onRefresh={onRetry}
           emptyCopy={PROJECT_MAP_EMPTY_COPY}
         />

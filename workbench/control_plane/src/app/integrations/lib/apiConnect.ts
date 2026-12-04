@@ -22,6 +22,9 @@ import { productName } from "@/lib/brand";
 /** The provider of the Zoho Books connection (`connect.py`, `PROVIDER`). */
 export const BOOKS_PROVIDER = "api:zoho_books";
 
+/** API-11: the provider of the Salesforce connection (`SALESFORCE_PROVIDER`). */
+export const SALESFORCE_PROVIDER = "api:salesforce";
+
 /** The T1 API templates: the `api:` rows of the connector list, in file order. */
 export function t1Apis(): readonly Connector[] {
   return connectorRows().filter((r) => r.id.startsWith("api:"));
@@ -109,7 +112,7 @@ export function parseBooksStatus(body: unknown): BooksStatus {
 export type ApiRowState = "connected" | "needs_reconnect" | "not_connected";
 
 /** The state of the row, from the gateway's answer only. */
-export function apiRowState(status: BooksStatus | null): ApiRowState {
+export function apiRowState(status: Pick<BooksStatus, "connected" | "status"> | null): ApiRowState {
   if (status?.connected === true) return "connected";
   if (status?.status === "needs_reconnect" || status?.status === "needs_reset") return "needs_reconnect";
   return "not_connected";
@@ -211,7 +214,7 @@ export function pickIsOver(code: string | null | undefined): boolean {
 // ── The return from Zoho ──────────────────────────────────────────────────
 
 export type ApiReturn =
-  | { kind: "connected" }
+  | { kind: "connected"; provider: typeof BOOKS_PROVIDER | typeof SALESFORCE_PROVIDER }
   | { kind: "error"; code: string }
   | { kind: "pick"; pick: string }
   | null;
@@ -228,7 +231,9 @@ const CODE = /^[a-z0-9_]{1,40}$/;
  * only after the gateway status answers (the route is dark otherwise).
  */
 export function apiReturn(params: { get(name: string): string | null }): ApiReturn {
-  if (params.get("api_connected") === "zoho_books") return { kind: "connected" };
+  const connected = params.get("api_connected");
+  if (connected === "zoho_books") return { kind: "connected", provider: BOOKS_PROVIDER };
+  if (connected === "salesforce") return { kind: "connected", provider: SALESFORCE_PROVIDER };
   const pick = params.get("api_pick");
   if (pick !== null && PICK_HANDLE.test(pick)) return { kind: "pick", pick };
   const code = params.get("api_connect_error");
@@ -263,9 +268,8 @@ export const STUDIO_HREF = "/studio";
 export function resultCardView(card: ResultCard): CardView {
   const w = card.works_now;
   const lines = [w.unlocks];
-  lines.push(
-    w.apps.length > 0 ? `These use it now: ${w.apps.join(", ")}.` : "No app or chat tool uses it yet.",
-  );
+  // No "nothing uses it" line: it contradicted the Mira line, and the chat line has none.
+  if (w.apps.length > 0) lines.push(`These use it now: ${w.apps.join(", ")}.`);
   lines.push(w.mira);
   let next: CardView["next"] = null;
   // API-5: while no chat tool reads the connection, an app cannot read it
@@ -308,7 +312,11 @@ export function apiDisconnectCopy(row: Pick<Connection, "provider" | "label">): 
     uses && uses.names.length > 0
       ? `These stop: ${uses.names.join(", ")}.`
       : "Nothing uses this connection now, so nothing stops.";
-  const at = row.provider.startsWith("api:zoho") ? "Zoho" : "the provider";
+  const at = row.provider.startsWith("api:zoho")
+    ? "Zoho"
+    : row.provider === SALESFORCE_PROVIDER
+      ? "Salesforce"
+      : "the provider";
   return {
     title: `Disconnect ${row.label}?`,
     body:
@@ -331,7 +339,10 @@ export type ReturnDecision =
  * A `null` status (the route is dark, or no right) does nothing at all. The
  * card shows only when the status says `connected` and carries a card.
  */
-export function returnDecision(ret: ApiReturn, status: BooksStatus | null): ReturnDecision {
+export function returnDecision(
+  ret: ApiReturn,
+  status: Pick<BooksStatus, "connected" | "choices" | "card"> | null,
+): ReturnDecision {
   if (ret === null || status === null) return { kind: "nothing" };
   if (ret.kind === "pick") {
     return status.choices.length > 0
@@ -343,3 +354,108 @@ export function returnDecision(ret: ApiReturn, status: BooksStatus | null): Retu
   }
   return { kind: "toast", text: connectErrorText(ret.kind === "error" ? ret.code : null) };
 }
+
+// ── Salesforce, a host for each customer (API-11) ─────────────────────────
+//
+// Spec: api_connections.md §2.13. The admin makes an External Client App in
+// the Salesforce org, turns on the client credentials flow, and gives the My
+// Domain, the consumer key and the consumer secret here. The gateway route
+// `GET /integrations/api/salesforce` is the switch: while it answers 404 or
+// 403, the dialog does not list Salesforce, so no form shows.
+
+/** `SalesforceStatusOut` of `routes/integrations_api_connect.py`. No token, no secret. */
+export interface SalesforceStatus {
+  connected: boolean;
+  status: string | null;
+  domain: string | null;
+  connected_by: string | null;
+  card: ResultCard | null;
+  /** The form of the dialog has no pick. The return reads this as empty. */
+  choices: BooksChoice[];
+}
+
+/** A safe copy of the gateway's answer. A field of the wrong type reads as absent. */
+export function parseSalesforceStatus(body: unknown): SalesforceStatus {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  return {
+    connected: b.connected === true,
+    status: text(b.status),
+    domain: text(b.domain),
+    connected_by: text(b.connected_by),
+    card: b.connected === true ? parseCard(b.card) : null,
+    choices: [],
+  };
+}
+
+/**
+ * The T1 APIs that the dialog lists. Salesforce shows only when its status
+ * route answered (`salesforce` is not null). Each other row stays.
+ */
+export function listedApis(apis: readonly Connector[], salesforce: SalesforceStatus | null): Connector[] {
+  return apis.filter((c) => c.id !== SALESFORCE_PROVIDER || salesforce !== null);
+}
+
+/** The values of the Salesforce form. The secret lives only in this state. */
+export interface SalesforceForm {
+  domain: string;
+  clientId: string;
+  clientSecret: string;
+}
+
+export const EMPTY_SALESFORCE_FORM: SalesforceForm = { domain: "", clientId: "", clientSecret: "" };
+
+/** The steps in Salesforce, before the admin fills the form. */
+export const SALESFORCE_STEPS: readonly string[] = [
+  "In Salesforce Setup, open External Client App Manager and make a new app.",
+  "Turn on OAuth. Give it any callback URL, and add the scope that manages user data by API (api).",
+  "Turn on the Client Credentials Flow, and pick a Run As user. The connection reads what that user can read.",
+  "Copy the consumer key and the consumer secret of the app.",
+  "Copy your My Domain from Setup, My Domain. It ends in .my.salesforce.com.",
+];
+
+/** The hint under the My Domain field. */
+export const SALESFORCE_DOMAIN_HINT = "Your My Domain, such as acme.my.salesforce.com. No path.";
+
+/** The hint under the secret field. */
+export const SALESFORCE_SECRET_HINT = `${productName()} keeps it sealed. It is never shown again.`;
+
+const CLIENT_TEXT = /^[\x21-\x7e]{8,512}$/;
+
+/**
+ * The first problem of the form, before it goes, or null. The gateway checks
+ * the host rule again. A message names the field and says what to do.
+ */
+export function salesforceFormError(form: SalesforceForm): { field: keyof SalesforceForm; text: string } | null {
+  const domain = form.domain.trim();
+  if (!domain) return { field: "domain", text: "Type your My Domain, such as acme.my.salesforce.com." };
+  if (!/\.my\.salesforce\.com\/?$/.test(domain)) {
+    return { field: "domain", text: "Your My Domain ends in .my.salesforce.com. Copy it from Setup, My Domain." };
+  }
+  if (!CLIENT_TEXT.test(form.clientId)) {
+    return { field: "clientId", text: "Paste the consumer key of the app. It has no spaces." };
+  }
+  if (!CLIENT_TEXT.test(form.clientSecret)) {
+    return { field: "clientSecret", text: "Paste the consumer secret of the app. It has no spaces." };
+  }
+  return null;
+}
+
+const SALESFORCE_TEXT: Record<string, string> = {
+  bad_domain: "This is not a My Domain that ends in .my.salesforce.com. Copy it from Setup, My Domain.",
+  bad_body: "Check the three fields. The key and the secret have no spaces.",
+  sign_in_refused:
+    "Salesforce refused the consumer key or the secret. Check them, and check that the Client Credentials Flow is on.",
+  untrusted_host: "Salesforce answered from another host. Check your My Domain. Nothing was saved.",
+  token_failed: `${productName()} cannot reach Salesforce now. Nothing was saved. Try again.`,
+  test_read_failed:
+    "The Run As user cannot read records, so nothing was saved. Give that user API access and try again.",
+  not_available: "Salesforce is not on for your organization.",
+};
+
+/** The line under the form after a refused connect. An unknown code still says what to do. */
+export function salesforceErrorText(code: string | null | undefined): string {
+  return ownText(SALESFORCE_TEXT, code) ?? `${productName()} cannot connect Salesforce. Nothing was saved. Try again.`;
+}
+
+/** Where the dialog sends the admin after a connect: the result card. */
+export const SALESFORCE_CONNECTED_HREF = "/integrations?api_connected=salesforce";

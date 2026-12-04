@@ -156,6 +156,8 @@ def stored_parts(run: brief_store.Run,
     ``numbers`` section (BR-4c) is not a line, so it makes no pill. The title
     and the count come from the template lead, so ``rest`` counts the brief items
     that the claims do not show, as ``plan.brief_parts`` counts them.
+    Since BR-4f the lead counts the line claims, so ``rest`` is 0 for a new run.
+    The branch reads only runs stored before BR-4f.
     """
     lead = (run.lead or "").strip()
     lines = [c.text for c in sorted(brief_gather.line_claims(claims),

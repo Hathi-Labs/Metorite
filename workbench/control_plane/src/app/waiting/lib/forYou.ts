@@ -4,8 +4,9 @@
  *
  * Two reads fill the list:
  *
- * 1. The read seam, `GET /api/shell/waiting` (§7.3, AP-1a). It gives four
- *    kinds: `decision`, `chat_ask`, `app_request` and `held_write`. Each row
+ * 1. The read seam, `GET /api/shell/waiting` (§7.3, AP-1a and AP-1c). It
+ *    gives five kinds: `decision`, `person_ask`, `chat_ask`, `app_request`
+ *    and `held_write`. A `person_ask` is a member's question to you. Each row
  *    is `{id, kind, title, waiter, href, since, acts}`, and each act is a
  *    link. A 404 means `WAITING_ORGS` does not hold the org: the OFF state.
  * 2. The member's own agent questions, `agentRunsApi.waiting()`
@@ -32,10 +33,10 @@ import { isInAppPath } from "@/lib/inAppLink";
 
 import { askedAt, type WaitingRun } from "./waitingForYou";
 
-/** The kinds of the seam in AP-1a. */
-export type WaitKind = "decision" | "chat_ask" | "app_request" | "held_write";
+/** The kinds of the seam (AP-1a, and `person_ask` of AP-1c). */
+export type WaitKind = "decision" | "person_ask" | "chat_ask" | "app_request" | "held_write";
 
-export const SEAM_KINDS: readonly WaitKind[] = ["decision", "chat_ask", "app_request", "held_write"];
+export const SEAM_KINDS: readonly WaitKind[] = ["decision", "person_ask", "chat_ask", "app_request", "held_write"];
 
 /** The fixed title of a chat question (`CHAT_ASK_TITLE` of `waiting.py`). */
 export const CHAT_ASK_TITLE = "An agent asked you a question in a chat";
@@ -43,6 +44,7 @@ export const CHAT_ASK_TITLE = "An agent asked you a question in a chat";
 /** How each kind is named in a line about it. */
 export const KIND_WORDS: Record<WaitKind, { label: string; plural: string }> = {
   decision: { label: "Decision", plural: "decisions" },
+  person_ask: { label: "Question from a person", plural: "questions from people" },
   chat_ask: { label: "Chat question", plural: "chat questions" },
   app_request: { label: "App request", plural: "app requests" },
   held_write: { label: "Held write", plural: "held writes" },

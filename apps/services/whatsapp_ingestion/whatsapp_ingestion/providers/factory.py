@@ -26,7 +26,8 @@ from whatsapp_ingestion.providers.cloud_api import (
 
 # The two Graph URL guards, named here so the gateway imports no concrete
 # provider (the rule of this module's docstring).
-__all__ = ["build_provider", "is_phone_number_id", "safe_graph_version"]
+__all__ = ["build_provider", "capabilities_of", "is_phone_number_id",
+           "safe_graph_version"]
 
 _PROVIDERS = {
     "cloud_api": WhatsAppCloudProvider,
@@ -41,3 +42,13 @@ def build_provider(name: str, credentials: dict[str, Any]) -> BaseWhatsAppProvid
         supported = ", ".join(sorted(_PROVIDERS))
         raise ValueError(f"Unknown WhatsApp provider: {name}. Supported: {supported}")
     return cls(credentials)
+
+
+def capabilities_of(name: str | None) -> frozenset[str]:
+    """The ``capabilities`` of the driver class that *name* names, or none.
+
+    WS-WB WB-1c (``whatsapp_bots.md`` §5). The org send function reads it
+    before it builds a driver, so a refusal decrypts no token.
+    """
+    cls = _PROVIDERS.get(name or "")
+    return frozenset(cls.capabilities) if cls is not None else frozenset()

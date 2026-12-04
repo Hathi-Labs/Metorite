@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from acb_auth import require_feature_router
 from acb_common import get_logger
 from fastapi import APIRouter, HTTPException
 
@@ -33,9 +34,8 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 # the sites H2 cannot reach from a request: background jobs/pollers and the
 # meeting-bot worker's service-identity paths (H4 threads their tenant).
 from gateway.db import tenant_session as _tenant_session
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 from sqlalchemy import text
-from acb_auth import require_feature_router
 
 _log = get_logger("gateway.notes")
 
@@ -130,6 +130,10 @@ class MeetingDetail(MeetingListItem):
     # indices) — powers tap-to-verify provenance in the UI.
     summary_json: dict | None = None
     scratch_notes: str | None = None
+    #: The briefing of the copilot, as ``PUT /brief`` stored it. Task 4345: the
+    #: chat card of that PUT reads the old text here, because ``/context``
+    #: fills the copilot cache.
+    copilot_brief: str | None = None
     attendees: list[Attendee] = []
     # Human names for diarized speaker labels, {"S1": "Alex Rivera", …}.
     speaker_names: dict[str, str] = {}
@@ -142,13 +146,18 @@ class CreateMeetingRequest(BaseModel):
     title: str | None = None
     platform: str = "upload"        # 'in_person' once the recorder ships
     template_key: str | None = None
-    scheduled_at: str | None = None
+    #: Task 4677: a real datetime with an offset. The route binds it to
+    #: ``CAST(:scheduled AS TIMESTAMPTZ)``, and asyncpg refuses a str there,
+    #: so a str field answered 500. A time with no offset gets 422.
+    #: Fence: tests/unit/test_notes_scheduled_at_r8.py.
+    scheduled_at: AwareDatetime | None = None
 
 
 class PatchMeetingRequest(BaseModel):
     title: str | None = None
     template_key: str | None = None
-    scheduled_at: str | None = None
+    #: Task 4677: as ``CreateMeetingRequest.scheduled_at``.
+    scheduled_at: AwareDatetime | None = None
     #: Tri-state on the wire too: omit to leave the decision alone, send
     #: true/false to pin it. There is no way to clear it back to "use the
     #: default" yet — nothing needs that, and inventing a sentinel for it now

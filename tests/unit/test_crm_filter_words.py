@@ -188,7 +188,7 @@ def test_an_old_call_builds_the_sql_of_before(pairs, digest, words) -> None:
     scope = fs.replace(SCOPE, fields=_BASE_FIELDS)
     w = fs.module_where(scope, "Invoices", pairs, zone="UTC",
                         matches={0: ["abc", "ABC"]}, ids={0: "z1"}, words=words)
-    got = hashlib.sha256(json.dumps([w.sql, w.params, w.source], default=str,
+    got = hashlib.sha256(json.dumps([_before_mir1b(w.sql), w.params, w.source], default=str,
                                     sort_keys=True).encode()).hexdigest()
     assert got == digest
 
@@ -224,6 +224,18 @@ _OLD_MORE = [
 ]
 
 
+#: MIR-1b (``crm_connectors.md`` §4.7) adds ONE clause to each module WHERE,
+#: so no read of the generic store returns a Salesforce row. The pinned hashes
+#: stay the SQL of the base commit: each test checks the clause, takes it out,
+#: and then compares the rest to the byte.
+_MIR1B_CLAUSE = " AND ext_source IS DISTINCT FROM 'salesforce'"
+
+
+def _before_mir1b(sql: str) -> str:
+    assert sql.startswith(" WHERE module = :agf_module" + _MIR1B_CLAUSE), sql[:80]
+    return sql.replace(_MIR1B_CLAUSE, "", 1)
+
+
 def _sha(value) -> str:
     return hashlib.sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
 
@@ -233,7 +245,7 @@ def _sha(value) -> str:
 def test_more_old_calls_build_the_sql_of_before(pairs, digest, words) -> None:
     w = fs.module_where(_SCOPE_MORE, "Invoices", pairs, zone="UTC", matches={0: ["red"]},
                         words=words)
-    assert _sha([w.sql, w.params, w.source]) == digest
+    assert _sha([_before_mir1b(w.sql), w.params, w.source]) == digest
 
 
 def test_the_custom_in_filter_of_a_core_list_builds_the_sql_of_before() -> None:
@@ -338,8 +350,8 @@ def test_a_422_of_a_value_names_the_word(pair, said) -> None:
 def test_not_is_the_negation_of_eq_with_no_value_too() -> None:
     eq = _where([("Amount", "5")])
     no = _where([("Amount.not", "5")])
-    clause = eq.sql.split(" AND ", 1)[1]
-    assert no.sql.split(" AND ", 1)[1] == f"NOT coalesce(({clause}), false)"
+    clause = _before_mir1b(eq.sql).split(" AND ", 1)[1]
+    assert _before_mir1b(no.sql).split(" AND ", 1)[1] == f"NOT coalesce(({clause}), false)"
 
 
 def test_empty_on_a_number_reads_the_guarded_number() -> None:
@@ -394,7 +406,7 @@ def test_a_lowered_word_builds_the_clause_of_the_word(name) -> None:
     assert leaf.op == fs.FILTER_WORDS[name[name.index("."):]]
     query = fs.query_sql(PLAIN, [(leaf,)], zone="UTC")
     renamed = query.sql.replace("agf_qk0_0", "agf_k0").replace("agf_qv0_0", "agf_v0")
-    assert pair.sql == f" WHERE module = :agf_module AND {renamed}"
+    assert _before_mir1b(pair.sql) == f" WHERE module = :agf_module AND {renamed}"
 
 
 def test_no_native_query_takes_a_word() -> None:
@@ -465,3 +477,411 @@ def test_the_field_search_names_the_words() -> None:
 
     for word in fs.FILTER_WORDS:
         assert word in FIELDS_SEARCH_HINT
+
+
+# ── 6. The words of a core list (CRM-UI-1g, task 4622, crm_platform.md §21) ──
+#
+# ``custom.<key><word>`` on leads, deals, contacts and organizations, dark
+# behind CRM_CORE_FILTER_WORDS_ORGS. ``core.extra_filters`` parses, and
+# ``field_sql.core_word_filter`` builds. The R8 half is
+# ``test_crm_filter_ops_r8.py``.
+
+from types import SimpleNamespace as _NS  # noqa: E402
+
+_ORG = "00000000-0000-0000-0000-00000000000a"
+
+#: ``crm_field_defs`` rows of the deals: (key, type, is_system, retired).
+_CORE_DEFS = [
+    ("tier", "select", False, False), ("Tags", "multiselect", False, False),
+    ("Notes", "text", False, False), ("Notes.has", "text", False, False),
+    ("units", "number", False, False), ("price", "currency", False, False),
+    ("due", "date", False, False), ("seen", "datetime", False, False),
+    ("vip", "boolean", False, False), ("site", "lookup", False, False),
+    ("mail", "email", False, False), ("old", "text", False, True),
+    ("amount", "currency", True, False),
+]
+_CORE_SCOPE = fs.FieldScope(column="custom", owner="deals", fields={
+    k: R(k, t, k) for k, t, system, retired in _CORE_DEFS if not system and not retired})
+
+
+class _DefsDB:
+    """The one read of ``extra_filters``: the defs of the entity. A word
+    reads the scope through ``field_sql.core_scope``, patched below."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def execute(self, _stmt, _params=None):
+        self.reads += 1
+        rows = [_NS(key=k, label=k.title(), is_system=s, retired_at="2026-01-01" if r else None)
+                for k, _t, s, r in _CORE_DEFS]
+        return _NS(fetchall=lambda: rows)
+
+
+@pytest.fixture
+def core_words(monkeypatch):
+    """The tenant, the zone and the scope, with no database. Returns a
+    switch: ``core_words(True)`` puts the org on the flag."""
+    from acb_common import get_settings
+    from gateway.routes.crm import core
+
+    from tests.unit._crm_fakes import crm_switch_on
+
+    crm_switch_on(monkeypatch, "*")
+    monkeypatch.setattr(core, "current_tenant", lambda: _ORG)
+
+    async def zone(_db, _org):
+        return "Asia/Kolkata"
+
+    async def scope(_db, slug):
+        assert slug == "deals"
+        return _CORE_SCOPE
+
+    monkeypatch.setattr(fs, "crm_zone", zone)
+    monkeypatch.setattr(fs, "core_scope", scope)
+
+    def switch(on: bool) -> None:
+        monkeypatch.setattr(get_settings(), "crm_core_filter_words_orgs",
+                            "*" if on else "", raising=False)
+
+    switch(False)
+    return switch
+
+
+async def _core(pairs, **kw):
+    from gateway.routes.crm import core
+
+    where, bound = await core.extra_filters(
+        _DefsDB(), core.DEALS, core.ExtraFilterInput(custom=tuple(pairs), **kw))
+    return list(where), bound
+
+
+async def _core_refused(pairs) -> object:
+    with pytest.raises(HTTPException) as caught:
+        await _core(pairs)
+    assert caught.value.status_code == 422
+    return caught.value.detail
+
+
+#: The SQL and the bound values of four old calls of a core list, as sha256,
+#: proven on the base commit 6077e312b (core.py before this slice), with the
+#: flag off and on.
+_CORE_OLD = [
+    ({"custom": (("tier", "g"),)},
+     "fce016379d4252116d9f30acc475d16665b5639b0b3664a02dc994f97c573d61"),
+    ({"custom": (("Tags.in", " a , b,,c "),)},
+     "f316593c1341e0172ae780533fb3b4f93f87e6b9c0cc850b0501fa96533522e9"),
+    ({"custom": (("tier", "g"), ("tier", "s"), ("Tags.in", "x"), ("Notes.has", "y"))},
+     "d080436531621a94f3f7187d79e42e13d1c6591a78b53bb1051c98ac261a3cf6"),
+    ({"updated_from": "2026-01-01", "updated_to": "2026-02-01",
+      "custom": (("units", "3"), ("Tags.in", ",".join(f"v{i}" for i in range(60))))},
+     "41130be1e7e5fdfed1dabd418586b62a1e0964d6caeeeb519ba8c367e3d642b0"),
+]
+
+
+@pytest.mark.parametrize(("given", "digest"), _CORE_OLD)
+@pytest.mark.parametrize("on", [False, True])
+async def test_an_old_call_of_a_core_list_builds_the_sql_of_before(
+        core_words, given, digest, on) -> None:
+    """``=`` and ``.in`` keep their SQL, to the byte, with the flag on and
+    off. The fourth call holds 60 values of ``.in``: no cap of 50, because
+    ``.in`` never goes through the word parser."""
+    from gateway.routes.crm import core
+
+    core_words(on)
+    where, bound = await core.extra_filters(
+        _DefsDB(), core.DEALS, core.ExtraFilterInput(**given))
+    assert _sha([list(where), bound]) == digest
+
+
+@pytest.mark.parametrize(("name", "parsed"), [
+    ("Notes.has", ("legacy", "Notes.has")),     # a known key wins over a word
+    ("Tags.in", ("in", "Tags")),               # .in keeps its clause of before
+    ("Notes.has.in", ("in", "Notes.has")),     # .in on a key that ends in a word
+    ("Notes.starts", ("word", "Notes")),
+    ("units.from", ("word", "units")),
+    ("vip.not", ("word", "vip")),
+    ("due.empty", ("word", "due")),
+])
+async def test_the_parser_order_of_a_core_list(core_words, name, parsed) -> None:
+    core_words(True)
+    value = {"units.from": "5", "due.empty": "true"}.get(name, "x")
+    where, bound = await _core([(name, value)])
+    kind, key = parsed
+    if kind == "word":
+        assert key in (bound.get("cwk0"), bound.get("cwk0_0")), bound
+        assert not any(k.startswith(("ck", "cv")) for k in bound)
+    else:
+        assert bound["ck0"] == key and not any(k.startswith("cw") for k in bound)
+        assert ("ANY(" in where[0]) == (kind == "in")
+
+
+@pytest.mark.parametrize("name", ["Notes.x.in", "Tags.in.in", "units.gt", "units.lt",
+                                  "units.in.from", ".has", "Notes.sideways"])
+async def test_an_unknown_name_keeps_the_old_text(core_words, name) -> None:
+    core_words(True)
+    assert await _core_refused([(name, "1")]) == f"'{name}' is not a custom field of deals."
+
+
+@pytest.mark.parametrize("name", ["Notes.starts", "units.from", "units.to", "vip.not",
+                                  "due.empty", "Notes.has.x"])
+async def test_off_a_core_word_is_the_422_of_before(core_words, name) -> None:
+    assert await _core_refused([(name, "1")]) == f"'{name}' is not a custom field of deals."
+
+
+@pytest.mark.parametrize("on", [False, True])
+async def test_a_word_on_a_retired_key_is_field_retired_on(core_words, on) -> None:
+    core_words(on)
+    detail = await _core_refused([("old.has", "x")])
+    if on:
+        assert detail == {"code": "field_retired",
+                          "message": "Old is retired. Restore it to filter by it."}
+    else:
+        assert detail == "'old.has' is not a custom field of deals."
+
+
+async def test_a_word_on_a_system_column_is_no_custom_key(core_words) -> None:
+    core_words(True)
+    assert await _core_refused([("amount.from", "1")]) == (
+        "'amount.from' is not a custom field of deals.")
+
+
+#: Each type → the words it takes (A2). Every other word is a 422.
+_CORE_MATRIX = {
+    "units": (".from", ".to", ".not", ".empty"),
+    "price": (".from", ".to", ".not", ".empty"),
+    "due": (".from", ".to", ".not", ".empty"),
+    "seen": (".from", ".to", ".not", ".empty"),
+    "vip": (".not", ".empty"),
+    "Notes": (".has", ".starts", ".not", ".empty"),
+    "tier": (".has", ".starts", ".not", ".empty"),
+    "Tags": (".has", ".starts", ".not", ".empty"),
+    "site": (".has", ".starts", ".not", ".empty"),
+    "mail": (".has", ".starts", ".not", ".empty"),
+}
+_GOOD_VALUE = {".from": "2026-01-01", ".to": "2026-02-01", ".empty": "true",
+               ".has": "x", ".starts": "x", ".not": "x"}
+
+
+@pytest.mark.parametrize("key", sorted(_CORE_MATRIX))
+@pytest.mark.parametrize("word", fs.CORE_WORDS)
+async def test_the_matrix_of_a_core_type_and_word(core_words, key, word) -> None:
+    core_words(True)
+    value = _GOOD_VALUE[word]
+    if key in ("units", "price") and word in (".from", ".to"):
+        value = "5"
+    if word in _CORE_MATRIX[key]:
+        where, _bound = await _core([(f"{key}{word}", value)])
+        assert len(where) == 1 and "agf_d" not in where[0]
+        return
+    detail = await _core_refused([(f"{key}{word}", value)])
+    assert detail["code"] == "unfit_field"
+    detail = detail["message"]
+    assert f"field.{key}" not in detail
+    assert detail.startswith(f"'custom.{key}{word}' does not work: '{key}' is a ")
+    taken = [f"custom.{key}{w}" for w in _CORE_MATRIX[key]] + [
+        f"custom.{key}=<value>", f"custom.{key}.in"]
+    assert all(t in detail for t in taken), detail
+
+
+def test_core_words_come_from_the_type_rule_of_a_module() -> None:
+    """A2: the matrix goes through ``_allowed_words``, with no ``.in`` and,
+    for a text type, no range."""
+    assert fs.CORE_WORDS == (".has", ".starts", ".from", ".to", ".not", ".empty")
+    for key, words in _CORE_MATRIX.items():
+        assert fs.core_words(_CORE_SCOPE.fields[key]) == words, key
+
+
+async def test_not_is_the_negation_of_the_exact_clause_of_the_core_list(core_words) -> None:
+    from gateway.routes.crm.core import custom_exact_clause
+
+    core_words(True)
+    where, bound = await _core([("tier.not", "g")])
+    assert where == [f"NOT coalesce({custom_exact_clause('custom', 'cwk0', 'cwv0')}, false)"]
+    assert bound == {"cwk0": "tier", "cwv0": "g"}
+    # The legacy `=` clause is the same text with its own names.
+    from gateway.routes.crm.core import custom_value_clauses
+
+    clauses, _b = custom_value_clauses("custom", {("tier", False): ["g"]})
+    assert clauses == [custom_exact_clause("custom", "ck0", "cv0")]
+
+
+async def test_each_key_and_value_of_a_word_is_bound(core_words) -> None:
+    """A hostile value never reaches the SQL text, and every name of a word
+    starts with ``cw``, so it meets no ``ck``, ``cv`` or ``agf_`` name."""
+    core_words(True)
+    hostile = "x'); DROP TABLE crm_deals; --"
+    where, bound = await _core([("tier", "g"), ("Notes.has", "n"), ("Notes.starts", hostile),
+                                ("tier.not", hostile), ("units.from", "5"),
+                                ("due.to", "2026-01-31"), ("vip.empty", "false")])
+    sql = " ".join(where)
+    assert "DROP" not in sql and "'tier'" not in sql and "'Notes'" not in sql
+    words = {k for k in bound if k not in ("ck0", "cv0", "ck1", "cv1")}
+    assert words and all(k.startswith("cw") for k in words), words
+    assert "x'); DROP TABLE crm\\_deals; --%" in bound.values()
+    assert hostile in bound.values()
+
+
+async def test_a_datetime_range_binds_the_zone_of_the_crm(core_words) -> None:
+    core_words(True)
+    where, bound = await _core([("seen.from", "2026-01-01")])
+    assert bound[fs.ZONE_PARAM] == "Asia/Kolkata"
+    assert f":{fs.ZONE_PARAM}" in where[0]
+    where, bound = await _core([("due.from", "2026-01-01")])
+    assert fs.ZONE_PARAM not in bound
+
+
+@pytest.mark.parametrize(("pair", "said"), [
+    (("units.from", "abc"), "'custom.units.from' must be a number."),
+    (("due.to", "soon"), "'custom.due.to' must be an ISO date (YYYY-MM-DD)."),
+    (("vip.empty", "maybe"), "'custom.vip.empty' must be true or false."),
+    (("Notes.has", "   "), "'custom.Notes.has' needs some text."),
+])
+async def test_a_422_of_a_core_value_names_the_custom_word(core_words, pair, said) -> None:
+    core_words(True)
+    if pair[0] == "Notes.has":
+        # `Notes.has` is a key of the deals: the key wins, so ask `.starts`.
+        pair, said = ("Notes.starts", "   "), "'custom.Notes.starts' needs some text."
+    detail = await _core_refused([pair])
+    assert detail == {"code": "unfit_field", "message": said}
+
+
+def test_a_core_word_reads_the_custom_column_only() -> None:
+    with pytest.raises(ValueError):
+        fs.core_word_filter(PLAIN, PLAIN.fields["Notes"], ".has", "x", 0)
+
+
+# ── 7. A saved view holds the words (CRM-UI-1g, A7) ─────────────────────────
+
+
+@pytest.mark.parametrize(("words", "ok"), [
+    ({"Notes.has": "x"}, True),
+    ({"units.from": "5", "due.empty": "true", "tier.not": "g", "Notes.starts": "a"}, True),
+    ({f"k{i}.has": "x" for i in range(20)}, True),
+    ({f"k{i}.has": "x" for i in range(21)}, False),
+    ({"Notes.in": "a,b"}, False),
+    ({"units.gt": "5"}, False),
+    ({".has": "x"}, False),
+    ({"Notes.has": ""}, False),
+    ({"Notes.has": "x" * 201}, False),
+    ({"Notes.has": "x" * 200}, True),
+    ({"Notes.has": 5}, False),
+    (["Notes.has"], False),
+])
+def test_a_view_checks_its_words(words, ok) -> None:
+    from gateway.routes.crm import views
+
+    if ok:
+        views._check_filters({"custom_words": words})
+        return
+    with pytest.raises(HTTPException) as caught:
+        views._check_filters({"custom_words": words})
+    assert caught.value.status_code == 422
+
+
+def _view(filters):
+    from gateway.routes.crm import views
+
+    return views.ViewOut(id="v", entity="deals", name="V", owner_email="a@b.test",
+                         shared=False, layout="list", filters=filters)
+
+
+_CORE_FIELDS = {
+    "Notes": R("Notes", "text", "Notes"),
+    "units": R("units", "number", "units"),
+    "due": R("due", "date", "due"),
+    "vip": R("vip", "boolean", "vip"),
+    "tier": R("tier", "select", "tier"),
+    "Code.has": R("Code.has", "text", "Code has"),
+}
+
+
+def _check(fields=None, retired=("old",)):
+    from gateway.routes.crm import views
+
+    fields = dict(_CORE_FIELDS if fields is None else fields)
+    scope = fs.FieldScope(column="custom", owner="deals", fields=fields)
+    return views.WordCheck(scope=scope, known=frozenset({*fields, *retired}))
+
+
+def test_a_view_leaves_out_a_word_on_a_retired_key_and_names_it() -> None:
+    from gateway.routes.crm import views
+
+    view = _view({"custom": {"old": ["a"], "tier": ["g"]},
+                  "custom_words": {"old.has": "x", "Notes.starts": "a"}})
+    out = views._without_retired(view, frozenset({"old"}), words=_check())
+    assert out.filters["custom"] == {"tier": ["g"]}
+    assert out.filters["custom_words"] == {"Notes.starts": "a"}
+    assert out.skipped_filters == ["old", "old.has"]
+
+
+def test_off_a_view_leaves_out_every_word_and_names_it() -> None:
+    from gateway.routes.crm import views
+
+    view = _view({"custom": {"tier": ["g"]},
+                  "custom_words": {"units.from": "5", "Notes.starts": "a"}})
+    out = views._without_retired(view, frozenset(), words=None)
+    assert out.filters["custom"] == {"tier": ["g"]}
+    assert out.filters["custom_words"] == {}
+    assert out.skipped_filters == ["Notes.starts", "units.from"]
+    # On, nothing goes, and a view with no word is the view of before.
+    assert views._without_retired(view, frozenset(), words=_check()) is view
+    plain = _view({"custom": {"tier": ["g"]}})
+    assert views._without_retired(plain, frozenset(), words=None) is plain
+
+
+@pytest.mark.parametrize(("name", "value", "why"), [
+    # The field type changed: a number field is a text field now.
+    ("units.from", "5", "is a text field"),
+    ("units.has", "5", "is a number field"),
+    ("due.from", "abc", "must be an ISO date"),
+    ("units.to", "many", "must be a number"),
+    ("vip.empty", "maybe", "must be true or false"),
+    ("Notes.has", "  ", "needs some text"),
+    ("gone.has", "x", "is not a custom field of deals"),
+    ("old.has", "x", "is a retired field"),
+    # A known key wins over a word, as on the list.
+    ("Code.has", "x", "is no filter word"),
+    ("Notes.has", 5, "needs a text value"),
+])
+def test_a_view_skips_each_word_the_list_refuses(name, value, why) -> None:
+    """A7: the read runs the parse and the check of the list on each word.
+    Each word that the list gives 422 is left out and named."""
+    from gateway.routes.crm import views
+
+    fields = dict(_CORE_FIELDS)
+    if name == "units.from":
+        fields["units"] = R("units", "text", "units")
+    check = _check(fields)
+    problem = check.problem(name, value)
+    assert problem is not None and why in problem, problem
+    view = _view({"custom_words": {name: value, "Notes.starts": "a"}})
+    out = views._without_retired(view, frozenset({"old"}), words=check)
+    assert out.filters["custom_words"] == {"Notes.starts": "a"}
+    assert out.skipped_filters == [name]
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("Notes.has", "x"), ("Notes.starts", "a"), ("Notes.not", "a"),
+    ("Notes.empty", "true"), ("units.from", "5"), ("units.to", "-1.5"),
+    ("units.not", "abc"), ("due.from", "2026-01-31"), ("vip.not", "true"),
+    ("tier.empty", "false"), ("Code.has.has", "x"),
+])
+def test_a_view_serves_each_word_the_list_takes(name, value) -> None:
+    assert _check().problem(name, value) is None
+
+
+def test_the_list_and_the_view_read_one_parse() -> None:
+    """``core._parse_custom`` and ``views.WordCheck`` both parse through
+    ``field_sql.core_word_name``, and the view keeps no parser of its own."""
+    from gateway.routes.crm import core, views
+
+    assert "core_word_name(" in inspect.getsource(core._parse_custom)
+    assert "core_word_clause(" in inspect.getsource(core._word_clauses)
+    assert "core_word_name(" in inspect.getsource(views.WordCheck.problem)
+    assert "core_word_clause(" in inspect.getsource(views.WordCheck.problem)
+    assert not hasattr(views, "word_of")
+    assert fs.core_word_name("Notes.has", {"Notes.has"}) is None
+    assert fs.core_word_name("Notes.has", {"Notes"}) == ("Notes", ".has")
+    assert fs.core_word_name(".from", ()) is None
+    assert fs.core_word_name("Notes.in", ()) is None

@@ -121,6 +121,26 @@ values are not read, and the answer is the map of SW-102.
   The node reads ``done`` or ``failed`` and counts no run. The keep read
   (:data:`_MAP_KEEP_SQL`) takes those runs by id, in ONE more statement.
 
+    GET /projects/agents/overview?shape=reviews&pr=<owner/repo#N>
+    GET /projects/agents/overview?shape=reviews[&session=...|&run=...][&project_id=...][&days=28]
+
+**The review-round read (WS-SF SF-10b, ``software_factory.md`` §5.3).** The
+share of the pull requests that passed the first review, and the rounds of one
+pull request, from the review record of SF-10. It is a shape of the overview,
+not a second route, and it writes nothing.
+
+* **The unit** is one pull request. It passed the first review when each
+  round-1 record of it is ``approve``. The verdict of its row is the worst
+  round-1 verdict. A later round changes nothing.
+* **D12.** A pull request with one round-1 record under a run that the caller
+  cannot see is left out, with no count of it. The check reads the ONE ``seen``
+  text with no project, session or run filter. Those filters pick the owner
+  run only: the run of the earliest round-1 record.
+* **The counts** cover the whole group in SQL, so no cap changes the share.
+  Below ``capacity_advice.FLOOR_ITEMS`` the two figures are null.
+* **Behind the flags of the map**, so it is live where the map is live. One
+  statement, :data:`_REVIEW_ROUNDS_SQL`, is the one reader of the record.
+
     GET /projects/agents/{agent_key}/runs
 
 **The drill-down of one agent (WS-AGA AGA-9, ``agents_view.md`` §4).** At
@@ -159,12 +179,16 @@ from typing import Any
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common import active_runs, get_settings
 from acb_common.brand import branded
+from acb_common.capacity_advice import FLOOR_ITEMS
 from fastapi import Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
+from gateway.routes.projects import limit_pause
 from gateway.routes.projects.agent_runs import (
     AGENT_HOST_KINDS,
     AGENT_RUN_ROLES,
     CHILD_COLUMNS,
+    REVIEW_PR_MAX,
+    REVIEW_PR_PATTERN,
     RUN_TOPOLOGIES,
     may_end_any,
 )
@@ -617,8 +641,11 @@ async def _map_shape(
             raise _not_found()
         wanted, node_id = extra
         if wanted is not None:
-            return await _agent_map_summary(
-                user, project_id=pid, tree=wanted == MAP_DETAIL_TREE)
+            # AMR-18: one suggestion of the capacity advisor, from this answer only.
+            from gateway.routes.projects.capacity_advice_map import attach_capacity_advice
+
+            return await attach_capacity_advice(await _agent_map_summary(
+                user, project_id=pid, tree=wanted == MAP_DETAIL_TREE), pid, user)
         if node_id is not None:
             return await _agent_map_session(user, project_id=pid, node_id=node_id)
     return await _agent_map(user, project_id=pid, show_quiet=quiet)
@@ -631,6 +658,9 @@ async def agents_overview(
     show_quiet: str | None = None,
     detail: str | None = None,
     session: str | None = None,
+    pr: str | None = None,
+    run: str | None = None,
+    days: str | None = None,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Every agent that the caller may see, its state and its last run (AGA-7).
@@ -646,6 +676,12 @@ async def agents_overview(
     :func:`_agent_map_summary` and ``session`` is :func:`_agent_map_session`
     (:func:`parse_map_extra`). For any other org, the two values are not read.
 
+    SF-10b: ``shape=reviews`` is the review-round read (:func:`_agent_reviews`),
+    behind the same two flags. It takes ``pr`` alone, or ``session`` or
+    ``run``, with ``project_id`` and ``days`` (:func:`parse_review_query`). It
+    does not read ``show_quiet`` or ``detail``. The map and the plain overview
+    do not read ``pr``, ``run`` or ``days``.
+
     The query values are raw strings with no FastAPI check, so a bad
     value never answers 422 before the flags. The flags come first, then
     :func:`parse_map_query`. Each miss is the one 404 body, which echoes no
@@ -660,6 +696,9 @@ async def agents_overview(
 
         return await attach_map_stages(
             await _map_shape(user, project_id, show_quiet, detail, session))
+    if shape == "reviews":
+        return await _review_shape(
+            user, pr=pr, session=session, run=run, project_id=project_id, days=days)
     if shape not in (None, ""):
         raise _not_found()
     me = actor(user).strip().lower()
@@ -871,6 +910,9 @@ _MAP_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), live AS (
 #: last. The read names no address
 #: (``last_seen_addr``) and no chat table (§3.12.4 rules 4 and 5).
 #: ``total_runs`` counts every open run of every node, before the cap.
+#: LIMIT-1b: ``newest_run_id`` is the run that gives the machine, so the
+#: paused word of the node (:func:`limit_pause.paused_of`) reads the same run.
+#: It stays in the server.
 #: SW-107c: ``refs`` holds the dispatcher runs of the open runs of the node.
 #: They stay in the server: only :data:`_MAP_KEEP_SQL` reads them.
 _MAP_SESSIONS_SQL = _MAP_CTE + """
@@ -886,6 +928,7 @@ SELECT node_id,
        (array_agg(box_checked ORDER BY life_at DESC, id DESC))[1] AS box_checked,
        (array_agg(role ORDER BY life_at DESC, id DESC))[1] AS role,
        (array_agg(topology ORDER BY topology IS NULL, life_at DESC, id DESC))[1] AS topology,
+       (array_agg(id ORDER BY life_at DESC, id DESC))[1] AS newest_run_id,
        count(*) AS run_count,
        count(*) FILTER (WHERE quiet) AS quiet_count,
        max(life_at) AS last_at,
@@ -1059,6 +1102,9 @@ _TOPOLOGY_FIRST_SQL = "ORDER BY topology IS NULL, is_open DESC, life_at DESC, id
 #: quiet and the done ones. ``{node}`` keeps one node for ``session=``.
 #: SW-107c: ``refs`` holds the dispatcher runs of the OPEN runs of the node.
 #: They stay in the server: only :data:`_MAP_KEEP_SQL` reads them.
+#: LIMIT-1b: ``newest_run_id`` is the run that gives the machine (the order
+#: of :data:`_NEWEST_SQL`), so the paused word of the node reads the same
+#: run. It stays in the server.
 _MAP_SUMMARY_SQL = _MAP_CUR_CTE + """
 SELECT node_id,
        array_agg(DISTINCT dispatched_by_run_id)
@@ -1072,6 +1118,7 @@ SELECT node_id,
        (array_agg(box_checked """ + _NEWEST_SQL + """))[1] AS box_checked,
        (array_agg(role """ + _NEWEST_SQL + """))[1] AS role,
        (array_agg(topology """ + _TOPOLOGY_FIRST_SQL + """))[1] AS topology,
+       (array_agg(id """ + _NEWEST_SQL + """))[1] AS newest_run_id,
        count(*) FILTER (WHERE is_open) AS run_count,
        count(*) FILTER (WHERE quiet) AS quiet_count,
        COALESCE(max(life_at) FILTER (WHERE is_open), max(ended_at)) AS last_at,
@@ -1232,6 +1279,31 @@ SELECT node_id, project_id
 
 #: The ``{only}`` of step 2: the runs of ``:refs``.
 _THESE_RUNS = "\n       AND r.id = ANY(CAST(:refs AS uuid[]))"
+
+#: SW-108b-2 (``agent_coordination.md`` §3.12.10, Q7). Does the caller see
+#: one run? The ONE ``seen`` text with no project filter, narrowed to
+#: ``:refs`` by :data:`_THESE_RUNS`, as :data:`_MAP_DISPATCHERS_SQL` reads it.
+_RUN_SEEN_SQL = "WITH seen AS (" + _SEEN_RUNS_SQL + """)
+SELECT EXISTS (SELECT 1 FROM seen) AS seen
+"""
+
+
+async def run_seen_by(db: Any, user: UserContext, vis: Any, run_id: str) -> bool:
+    """SW-108b-2 (Q7). True when *user* sees the task run *run_id* through
+    the ONE sight rule of the map (:data:`_SEEN_RUNS_SQL`, the D12 arm of
+    :func:`_reach_sql` and ``task_visibility_clause``). The claim's pick of a
+    dispatch record calls it, so a record links only a dispatcher that the
+    map would draw for the lane. It adds no second rule of sight."""
+    admin = bool(vis.unrestricted)
+    led = sorted(await led_projects(db, user)) if not admin else []
+    sql = _RUN_SEEN_SQL.format(
+        state=AGENT_RUN_STATE_SQL, gone=connection_gone_sql("r"),
+        visible=task_visibility_clause(vis), reach=_reach_sql(admin), only=_THESE_RUNS,
+    )
+    seen = (await db.execute(text(sql), {
+        **vis.params, "me": actor(user).strip().lower(), "led": led, "refs": [run_id],
+    })).scalar()
+    return bool(seen)
 
 #: The ``{node}`` of step 3: the unscoped summary keeps the nodes of ``:ctx``.
 #: So a context node shows only when the map of everyone lists it.
@@ -1817,6 +1889,25 @@ def _session_row(row: Any, state: str, team: str | None = None) -> dict[str, Any
     }
 
 
+def _paused_node(node: dict[str, Any], row: Any, paused: dict[str, str],
+                 on: bool) -> dict[str, Any]:
+    """LIMIT-1b. *node* with ``paused_limit`` after the keys of
+    :data:`MAP_SESSION_KEYS`, only while the flag holds the org: the word of
+    the newest open run of the node, or None. Display data only."""
+    if on:
+        node["paused_limit"] = paused.get(str(getattr(row, "newest_run_id", None) or ""))
+    return node
+
+
+async def _paused_words(db: Any, rows: list[Any]) -> dict[str, str]:
+    """LIMIT-1b. The paused word of the newest run of each node of *rows*
+    (``newest_run_id``), for :func:`_paused_node`. A row with no such run,
+    such as a kept node of SW-107c, adds nothing. The caller checked the
+    flag, and ``seen`` gave the viewer each run."""
+    ids = [str(r.newest_run_id) for r in rows if getattr(r, "newest_run_id", None)]
+    return await limit_pause.paused_of(db, ids) if ids else {}
+
+
 def _run_row(row: Any, view: _RefView) -> dict[str, Any]:
     """One listed run of an answer (:data:`MAP_RUN_KEYS`). SW-117: *view*
     decides the target of the holder of its wait (:func:`_wait_ref_out`)."""
@@ -2032,6 +2123,9 @@ async def _agent_map_summary(
             [r for r in ranked if r.task_rank == 1], admin=admin, me=me)
         # SW-118: the "handed to" lines of the last 24 hours.
         handoffs = await read(_MAP_HANDOFFS_SQL, cap=MAP_HANDOFFS_MAX + 1)
+        # LIMIT-1b (§3.12.20): the paused word of each listed node, as the map.
+        limits_on = limit_pause.limits_on()
+        paused = await _paused_words(db, kept) if limits_on else {}
 
     counts = {str(c.node_id): c for c in counted}
     job_counts = {str(c.node_id): c for c in jobs_counted}
@@ -2071,14 +2165,16 @@ async def _agent_map_summary(
     return {
         "people": _people_of([*kept, *stays]),
         "sessions": [{
-            **_session_row(s, _summary_state(s), teams.get(str(s.node_id))),
+            **_paused_node(_session_row(s, _summary_state(s), teams.get(str(s.node_id))),
+                           s, paused, limits_on),
             "subagents": _subagent_counts(counts.get(str(s.node_id))),
             # SW-116: the jobs of the node, apart from its sub-agents.
             "jobs": _job_counts(job_counts.get(str(s.node_id))),
             "tasks": tasks.get(str(s.node_id), []),
         } for s in kept]
         # SW-107c: the kept nodes come after the listed ones, with no run row.
-        + [_kept_row(k, teams.get(k.node_id)) for k in stays]
+        + [_paused_node(_kept_row(k, teams.get(k.node_id)), k, paused, limits_on)
+           for k in stays]
         + (outside.contexts if outside else []),
         "runs": [_run_row(r, view)
                  for r in sorted(runs, key=lambda r: order[str(r.node_id)])],
@@ -2308,11 +2404,16 @@ async def _agent_map_session(
         # AMR-11: one line for each task, with its ``task_id``.
         handoffs = await read(_MAP_HANDOFFS_SQL, MAP_HANDOFFS_MAX + 1, node=_HANDOFF_OF_NODE,
                               hand_task=_HANDOFF_BY_TASK)
+        # LIMIT-1b (§3.12.20): the paused word of the node, as the map. A kept
+        # node has no open run, so it reads null.
+        limits_on = limit_pause.limits_on()
+        paused = await _paused_words(db, sessions) if limits_on else {}
 
     return {
         "people": _people_of(sessions),
         # SW-115: the read lists one node, so its team is its own id.
-        "sessions": [_session_row(s, _summary_state(s)) for s in sessions],
+        "sessions": [_paused_node(_session_row(s, _summary_state(s)), s, paused, limits_on)
+                     for s in sessions],
         "runs": [_run_row(r, view) for r in runs[:MAP_RUNS_MAX]],
         "lines": [],
         "handoffs": _handoffs_out(handoffs, view, by_task=True),
@@ -2472,16 +2573,22 @@ async def _agent_map(
             text(_map_sql(_MAP_HANDOFFS_SQL, vis=vis, admin=admin, scoped=scoped)),
             {**params, "cap": MAP_HANDOFFS_MAX + 1},
         )).fetchall())
+        # LIMIT-1b (§3.12.20): the paused word of the newest run of each
+        # node, which `seen` gave the viewer. Only while the flag holds the org.
+        limits_on = limit_pause.limits_on()
+        paused = await _paused_words(db, kept) if limits_on else {}
 
     # SW-115: the kind of each line, and the team of each node.
     pairs = [(str(x.from_id), str(x.to_id)) for x in lines[:MAP_RUNS_MAX]]
     teams = _teams(pairs, {(str(x.from_id), str(x.to_id)): x.last_at for x in lines})
     return {
         "people": _people_of([*kept, *stays]),
-        "sessions": [_session_row(s, _session_state(s), teams.get(str(s.node_id)))
+        "sessions": [_paused_node(_session_row(s, _session_state(s), teams.get(str(s.node_id))),
+                                  s, paused, limits_on)
                      for s in kept]
         # SW-107c: the kept nodes come after every node with an open run.
-        + [_session_row(k, _summary_state(k), teams.get(k.node_id)) for k in stays],
+        + [_paused_node(_session_row(k, _summary_state(k), teams.get(k.node_id)),
+                        k, paused, limits_on) for k in stays],
         "runs": [_run_row(r, view) for r in listed],
         # SW-107: who dispatched whom, from session node to session node.
         "lines": _line_rows(pairs, {str(s.node_id): s.role for s in [*kept, *stays]}),
@@ -2497,6 +2604,270 @@ async def _agent_map(
                       or len(handoffs) > MAP_HANDOFFS_MAX),
         "viewer": viewer,
     }
+
+
+# ── WS-SF SF-10b: the review-round read (software_factory.md §5.3) ──────────
+
+#: The window of the list, in days: the longest one, and the default.
+REVIEW_DAYS_MAX = 90
+REVIEW_DAYS_DEFAULT = 28
+#: The shape of ``days``: a whole number with no sign, space or leading zero.
+_REVIEW_DAYS = re.compile(r"[1-9][0-9]?")
+
+#: The most pull requests of one answer, the newest first, and the most rounds
+#: of one pull request. The read fetches one more pull request, so the next one
+#: sets ``truncated``. No cap changes a count.
+REVIEW_PRS_MAX = 500
+REVIEW_ROUNDS_MAX = 100
+
+#: The keys of the answer, of one pull request and of one round.
+REVIEW_KEYS: tuple[str, ...] = (
+    "floor", "days", "reviewed", "approved_first", "share", "prs", "truncated", "viewer",
+)
+REVIEW_ENTRY_KEYS: tuple[str, ...] = ("pr", "verdict", "first_pass", "first_at")
+REVIEW_ROUND_KEYS: tuple[str, ...] = ("round", "verdict", "at", "run_id")
+
+#: The word of each rank of ``worst``. A higher rank is a worse verdict.
+_REVIEW_WORST: dict[int, str] = {1: "approve", 2: "changes", 3: "block"}
+
+#: The one reader of the review record. One row for each pull request that
+#: holds a record under a run of ``seen``.
+#:
+#: ⚠️ D12. The caller gives ``seen`` NO project, session or run filter, so a
+#: round-1 record under any run that the viewer sees counts in the fold. A
+#: record joins ``seen`` with a LEFT JOIN and no filter on a ``seen`` column,
+#: so a hidden record stays in its group and makes the group incomplete.
+#: ``complete`` is NULL with no round 1. The verdict and the date of a group
+#: leave only when it is complete, and a round leaves only for a record of a
+#: run of ``seen``. The owner is the run of the earliest round-1 record, by the
+#: time of the record and then its id.
+#:
+#: ``{node}`` picks the groups: the owner filters and the window of the list,
+#: or ``true`` for one ``pr``. It runs AFTER the group, so it never changes a
+#: verdict. The two counts cover each group that ``{node}`` keeps, before the
+#: ``LIMIT``. The rounds are read only with ``:pr``, at most ``:rounds`` of
+#: them. With no ``:pr``, ``rec`` takes only a pull request that holds a round-1
+#: record in the window. That pick reads no ``seen`` column and drops no record
+#: of a kept pull request. No index serves this read, so its cost still grows
+#: with the records of the organization.
+_REVIEW_ROUNDS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), node_of AS (
+    SELECT seen.id, seen.task_id, """ + _NODE_SQL + """ AS node_id FROM seen
+), rec AS (
+    SELECT c.id, c.review_pr AS pr, c.review_verdict AS verdict,
+           c.review_round AS round_no, c.ended_at AS at,
+           node_of.id AS run_id, node_of.task_id, node_of.node_id
+      FROM pm_agent_runs c
+      LEFT JOIN node_of ON node_of.id = c.parent_run_id
+     WHERE c.kind = 'child' AND c.review_verdict IS NOT NULL
+       AND (CAST(:pr AS text) IS NULL OR c.review_pr = CAST(:pr AS text))
+       AND (CAST(:pr AS text) IS NOT NULL OR c.review_pr IN (
+               SELECT n.review_pr FROM pm_agent_runs n
+                WHERE n.kind = 'child' AND n.review_verdict IS NOT NULL
+                  AND n.review_round = 1
+                  AND n.ended_at > now() - make_interval(days => CAST(:days AS integer))
+                  AND n.organization_id = """ + BOUND_ORG_SQL + """))
+       AND c.organization_id = """ + BOUND_ORG_SQL + """
+), grp AS (
+    SELECT pr,
+           bool_and(run_id IS NOT NULL) FILTER (WHERE round_no = 1) AS complete,
+           max(CASE verdict WHEN 'approve' THEN 1 WHEN 'changes' THEN 2 ELSE 3 END)
+             FILTER (WHERE round_no = 1) AS worst,
+           min(at) FILTER (WHERE round_no = 1) AS first_at,
+           (array_agg(run_id ORDER BY at, id) FILTER (WHERE round_no = 1))[1] AS owner_run,
+           (array_agg(node_id ORDER BY at, id) FILTER (WHERE round_no = 1))[1] AS owner_node,
+           (array_agg(task_id ORDER BY at, id) FILTER (WHERE round_no = 1))[1] AS owner_task,
+           (array_agg(round_no ORDER BY round_no, at, id)
+             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL)
+           )[1:CAST(:rounds AS integer)] AS round_nos,
+           (array_agg(verdict ORDER BY round_no, at, id)
+             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL)
+           )[1:CAST(:rounds AS integer)] AS verdicts,
+           (array_agg(at ORDER BY round_no, at, id)
+             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL)
+           )[1:CAST(:rounds AS integer)] AS ats,
+           (array_agg(run_id ORDER BY round_no, at, id)
+             FILTER (WHERE run_id IS NOT NULL AND CAST(:pr AS text) IS NOT NULL)
+           )[1:CAST(:rounds AS integer)] AS run_ids
+      FROM rec
+     GROUP BY pr
+    HAVING bool_or(run_id IS NOT NULL)
+)
+SELECT pr,
+       CASE WHEN complete THEN worst END AS shown_worst,
+       CASE WHEN complete THEN first_at END AS shown_at,
+       round_nos, verdicts, ats, run_ids,
+       count(*) FILTER (WHERE complete) OVER () AS reviewed,
+       count(*) FILTER (WHERE complete AND worst = 1) OVER () AS approved_first
+  FROM grp
+ WHERE {node}
+ ORDER BY shown_at DESC NULLS LAST, pr
+ LIMIT :cap
+"""
+
+#: The list: each complete group whose earliest round-1 record is in the
+#: window. The window picks pull requests, never records.
+_REVIEW_IN_WINDOW = (
+    "complete AND first_at > now() - make_interval(days => CAST(:days AS integer))")
+#: The owner filters of the list. Each reads the owner run only.
+_REVIEW_OF_NODE = "owner_node = CAST(:node_id AS text)"
+_REVIEW_OF_RUN = "owner_run = CAST(:run AS uuid)"
+_REVIEW_OF_PROJECT = (
+    "EXISTS (SELECT 1 FROM pm_tasks ot WHERE ot.id = grp.owner_task"
+    " AND ot.project_id IN (SELECT id FROM sub))")
+
+
+@dataclass(frozen=True)
+class ReviewQuery:
+    """The checked values of one review read. ``days`` is ``None`` with a
+    ``pr``, and a number for the list."""
+
+    pr: str | None = None
+    node_id: str | None = None
+    run: str | None = None
+    project_id: str | None = None
+    days: int | None = None
+
+
+def parse_review_query(
+    pr: Any, session: Any, run: Any, project_id: Any, days: Any,
+) -> ReviewQuery | None:
+    """The values of a review read, or ``None`` for a bad value.
+
+    *pr* excludes each other value. It is ``owner/repo#N`` in ASCII, in any
+    case, and it leaves in lower case. *session* is a node id and *run* is a
+    UUID, and at most one of the two comes. *project_id* takes the rule of the
+    map (:func:`parse_map_query`). *days* is 1 to :data:`REVIEW_DAYS_MAX`, and
+    :data:`REVIEW_DAYS_DEFAULT` when absent. The check reads nothing, and it
+    echoes nothing.
+    """
+    if pr is not None:
+        if any(value is not None for value in (session, run, project_id, days)):
+            return None
+        # ASCII first: ``lower`` maps some other letters onto ASCII ones.
+        if not isinstance(pr, str) or len(pr) > REVIEW_PR_MAX or not pr.isascii():
+            return None
+        key = pr.lower()
+        if re.fullmatch(REVIEW_PR_PATTERN, key) is None:
+            return None
+        return ReviewQuery(pr=key)
+    if session is not None and run is not None:
+        return None
+    if session is not None and (
+        not isinstance(session, str) or MAP_NODE_ID.fullmatch(session) is None
+    ):
+        return None
+    run_id: str | None = None
+    if run is not None:
+        if not isinstance(run, str) or len(run) > MAP_PROJECT_ID_MAX:
+            return None
+        try:
+            run_id = str(uuid.UUID(run))
+        except ValueError:
+            return None
+    scope = parse_map_query(project_id, None)
+    if scope is None:
+        return None
+    window = REVIEW_DAYS_DEFAULT
+    if days is not None:
+        if not isinstance(days, str) or _REVIEW_DAYS.fullmatch(days) is None:
+            return None
+        window = int(days)
+        if window > REVIEW_DAYS_MAX:
+            return None
+    return ReviewQuery(node_id=session, run=run_id, project_id=scope[0], days=window)
+
+
+def _review_entry(row: Any, *, with_rounds: bool) -> tuple[dict[str, Any], bool]:
+    """``(one pull request of an answer, True when the round cap applied)``."""
+    worst = None if row.shown_worst is None else int(row.shown_worst)
+    entry: dict[str, Any] = {
+        "pr": row.pr,
+        "verdict": None if worst is None else _REVIEW_WORST[worst],
+        "first_pass": None if worst is None else worst == 1,
+        "first_at": _when(row.shown_at),
+    }
+    if not with_rounds:
+        return entry, False
+    rounds = list(zip(row.round_nos or [], row.verdicts or [], row.ats or [],
+                      row.run_ids or [], strict=True))
+    entry["rounds"] = [
+        {"round": int(number), "verdict": verdict, "at": _when(at), "run_id": str(run_id)}
+        for number, verdict, at, run_id in rounds[:REVIEW_ROUNDS_MAX]
+    ]
+    return entry, len(rounds) > REVIEW_ROUNDS_MAX
+
+
+def _review_answer(rows: list[Any], query: ReviewQuery, viewer: str) -> dict[str, Any]:
+    """The answer of :data:`REVIEW_KEYS`. Below the floor of the capacity
+    advisor, the share and ``approved_first`` are null."""
+    reviewed = int(rows[0].reviewed) if rows else 0
+    approved = int(rows[0].approved_first) if rows else 0
+    enough = reviewed >= FLOOR_ITEMS
+    entries = [_review_entry(row, with_rounds=query.pr is not None)
+               for row in rows[:REVIEW_PRS_MAX]]
+    return {
+        "floor": FLOOR_ITEMS,
+        "days": query.days,
+        "reviewed": reviewed,
+        "approved_first": approved if enough else None,
+        "share": approved / reviewed if enough else None,
+        "prs": [entry for entry, _ in entries],
+        "truncated": len(rows) > REVIEW_PRS_MAX or any(cut for _, cut in entries),
+        "viewer": viewer,
+    }
+
+
+async def _agent_reviews(user: UserContext, query: ReviewQuery) -> dict[str, Any]:
+    """The review-round read of SF-10b (``software_factory.md`` §5.3).
+
+    The records of the bound organization, folded to one row for each pull
+    request through the ONE ``seen`` text (:data:`_REVIEW_ROUNDS_SQL`). A
+    project that the caller cannot see answers the one 404 of
+    :func:`_not_found`. A run or a session that the caller cannot see owns no
+    row, so it gives an empty answer. With agent runs off, the answer is empty.
+    The read writes nothing.
+    """
+    me = actor(user).strip().lower()
+    async with _tenant_session() as db:
+        vis, admin, led, viewer = await _map_scope(db, user, query.project_id)
+        if not agent_runs_enabled():
+            return _review_answer([], query, viewer)
+        scoped = query.project_id is not None
+        params: dict[str, Any] = {
+            **vis.params, "me": me, "led": led, "pr": query.pr, "cap": REVIEW_PRS_MAX + 1,
+            "days": query.days, "rounds": REVIEW_ROUNDS_MAX + 1,
+        }
+        keep: list[str] = []
+        if query.pr is None:
+            keep.append(_REVIEW_IN_WINDOW)
+        if query.node_id is not None:
+            keep.append(_REVIEW_OF_NODE)
+            params["node_id"] = query.node_id
+        if query.run is not None:
+            keep.append(_REVIEW_OF_RUN)
+            params["run"] = query.run
+        if scoped:
+            keep.append(_REVIEW_OF_PROJECT)
+            params["pid"] = query.project_id
+        # ``only=""``: ``seen`` keeps each run that the viewer sees (D12).
+        sql = _map_sql(_REVIEW_ROUNDS_SQL, vis=vis, admin=admin, scoped=scoped,
+                       only="", node=" AND ".join(keep) or "true")
+        rows = list((await db.execute(text(sql), params)).fetchall())
+    return _review_answer(rows, query, viewer)
+
+
+async def _review_shape(
+    user: UserContext, *, pr: str | None, session: str | None, run: str | None,
+    project_id: str | None, days: str | None,
+) -> dict[str, Any]:
+    """``shape=reviews``: the flag of the map, the checks and the read. The
+    route checks ``AGENTS_VIEW_ORGS`` first. Each miss is the one 404."""
+    if not agent_map_allowed(getattr(user, "organization_id", None)):
+        raise _not_found()
+    query = parse_review_query(pr, session, run, project_id, days)
+    if query is None:
+        raise _not_found()
+    return await _agent_reviews(user, query)
 
 
 # ── WS-AGA AGA-9: the drill-down of one agent ───────────────────────────────

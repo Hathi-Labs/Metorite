@@ -119,8 +119,6 @@ _TIER_ALIAS_MAP: dict[str, str] = {
 # not chat completions). Kept separate so chat-only call sites can ignore them.
 _STT_TIER_IDS: frozenset[str] = frozenset({"stt"})
 
-# Track whether keys have been loaded from the store.
-_keys_loaded = False
 _tier_models_initialised = False
 
 
@@ -285,49 +283,25 @@ def set_tier_model(tier_id: str, model: str) -> bool:
 
 
 async def _ensure_keys_loaded() -> None:
-    """Seed the encrypted store from the env on first boot. Once per process.
+    """Do nothing. The hook stays so its callers need no change.
 
     D58.2 (task 625, H-43). This latch used to call
     ``store.configure_litellm()``, which copied every stored provider key into
     ``litellm.<provider>_api_key`` and ``os.environ``. Every later call in the
-    process then sent those keys, for whichever organization it served. A box
-    that started with one organization kept sending that organization's key
-    after a second one signed up.
+    process then sent those keys, for whichever organization it served.
 
-    Now it writes no process-global credential. Each direct call takes its
-    key from :func:`call_credentials`, for the organization bound to the call.
-    This latch only does the one-time migration: on a box whose store is
-    empty, it copies the operator's env keys into the store of the sole
-    organization. With two organizations, ``get_all`` answers ``{}`` and
-    ``put`` raises, so the seed does nothing (MT-0d fails closed).
-
-    H4: the seed reads are untenanted on purpose. The seed is the operator's
-    first-boot act, and it has no request and no tenant. The ``/v1`` door
-    that calls this binds no tenant either (``require_llm_api_auth``, the
-    deployment-wide ``LITELLM_MASTER_KEY``). Its credential-scope redesign is
-    ``work_plan.md`` §6 gate (f), task 569, and stays the owner's act.
+    Task 4382 (H-43b) removed the last thing it did: the first-boot seed,
+    which copied the operator's env provider keys into the store of the sole
+    organization. With BYOK on, :meth:`ProviderKeyStore.provider_key` prefers
+    a stored key. So a seeded copy kept that organization on the old key
+    after the operator rotated the platform key. The Models page also showed
+    a key that the organization never brought. The platform key lives in the
+    env only now. Each direct call
+    takes its key from :func:`call_credentials`, for the organization bound
+    to the call. With BYOK off, no read of the store took a seeded row, so
+    nothing depended on the seed.
     """
-    global _keys_loaded
-    if _keys_loaded:
-        return
-    _keys_loaded = True
-
-    try:
-        from acb_llm.key_store import PROVIDER_ENV_VARS, get_key_store
-        store = get_key_store()
-
-        # Seed from env vars on first boot (one-time migration)
-        existing = await store.get_all()
-        if not existing:
-            for provider, env_var in PROVIDER_ENV_VARS.items():
-                val = os.environ.get(env_var, "")
-                if val and val.strip():
-                    await store.put(provider, val.strip())
-                    _log.info("acb_llm.key_seeded_from_env", provider=provider)
-        _log.info("acb_llm.keys_seed_checked")
-    except Exception as exc:
-        # The platform key still answers each call (`call_credentials`).
-        _log.warning("acb_llm.key_store_unavailable", error=str(exc))
+    return None
 
 
 async def call_credentials(

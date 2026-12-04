@@ -46,6 +46,8 @@ EA-19b adds the box stamp ``mcp:box:<slug>-<8 hex>`` (spec §10.9), and
 SW-77a adds the box scope :data:`BOX_RUNNER`, its pairs
 :data:`BOX_WRITE_ROUTES`, the rules of the heartbeat body, and
 :func:`box_health_allowed`, the one reader of ``agent_box_health_orgs``.
+SW-108b-1 adds :func:`dispatch_record_allowed`, the one reader of
+``agent_dispatch_record_orgs``.
 
 **The app door (MCP-P1a, spec §19).** The app scopes come from
 ``acb_common.app_manifests`` (:data:`APP_SCOPES`), and :func:`covered_scopes`
@@ -65,10 +67,12 @@ Fences: ``tests/unit/test_agent_oauth_server.py``,
 from __future__ import annotations
 
 import base64
+import datetime as _dt
 import functools
 import hashlib
 import hmac
 import re
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
@@ -76,6 +80,7 @@ from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from acb_common import app_manifests, get_settings
+from acb_common import brand as _brand
 
 # ── Scopes (spec §8) ────────────────────────────────────────────────────────
 
@@ -395,6 +400,14 @@ RUN_ASK_FOR_MAX = 254
 #: AP-16. The code of the 422 of a ``for`` that the gateway refuses. The edge
 #: maps it to one fixed text, and no text echoes the input.
 RUN_ASK_FOR_REFUSED = "ask_for_refused"
+#: WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10, "The dispatch
+#: record"). The codes of the two coded refusals of
+#: ``POST /projects/agent-runs/{run_id}/dispatches``. The 403 is a run that
+#: is not the caller's own: another member, client, connection or session.
+#: The 409 is an own run that ended. ONE copy for both units, and the edge
+#: maps each code to one fixed text.
+RUN_DISPATCH_NOT_OWN = "dispatch_run_not_own"
+RUN_DISPATCH_NOT_OPEN = "dispatch_run_not_open"
 
 
 def answer_change_enabled() -> bool:
@@ -810,6 +823,43 @@ def box_health_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def limit_alerts_allowed(organization_id: object) -> bool:
+    """True when ``agent_limit_alerts_orgs`` allows *organization_id*
+    (LIMIT-1b, ``agent_coordination.md`` §3.12.20 rule 9).
+
+    The ONE reader of ``AGENT_LIMIT_ALERTS_ORGS``. It gates the limit state
+    of the machine record, the field ``paused_limit``, the sweep skip and
+    the limit bell. ``AGENT_BOX_HEALTH_ORGS`` still gates the whole route.
+    Only the gateway reads it, at each call, so a reload applies a change.
+    The shape and the parser are those of ``agent_box_health_orgs``, and the
+    default is empty. The caller passes the organization of the session,
+    never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_limit_alerts_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def dispatch_record_allowed(organization_id: object) -> bool:
+    """True when ``agent_dispatch_record_orgs`` allows *organization_id*
+    (SW-108b-1).
+
+    The ONE reader of ``AGENT_DISPATCH_RECORD_ORGS``, for both units. It keeps
+    the dispatch record dark: the edge hides ``dispatch_task`` for an
+    organization that it refuses, and the gateway route answers 404 before
+    any read. The shape and the parser are those of ``agent_box_health_orgs``,
+    and the default is empty. The caller passes the organization of the
+    session or of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_dispatch_record_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 # ── The box heartbeat (SW-77a, agent_coordination.md SW-77a) ────────────────
 #
 # ONE copy of each rule of the heartbeat body, for both units: the gateway
@@ -847,6 +897,47 @@ BOX_NOTE_CONTROL = r"[\x00-\x1f\x7f-\x9f]"
 BOX_LEASE_KINDS_MAX = 16
 BOX_LEASE_KIND_PATTERN = r"[a-z][a-z0-9_]{0,31}"
 BOX_COUNT_MAX = 1_000_000
+#: MCAP-1 (``agent_coordination.md`` §3.12.19). The capacity fields. Memory
+#: and disk totals share :data:`BOX_MB_MAX`. Each field may be null, because a
+#: box sends null for a value that its OS cannot give.
+BOX_CPU_COUNT_MIN = 1
+BOX_CPU_COUNT_MAX = 1024
+#: ``cpu_pct``, ``cpu_pct_peak_15m`` and ``disk_busy_pct``, from 0 to this.
+BOX_PCT_MAX = 100
+#: The closed list of ``os``.
+BOX_OS_WORDS: tuple[str, ...] = ("linux", "windows", "macos")
+#: ``host_label`` and ``reporter_version``: 1 to this many characters, and no
+#: character of :data:`BOX_TEXT_REFUSED_CATEGORIES` (:func:`box_text_refused`).
+BOX_HOST_LABEL_MAX = 60
+BOX_REPORTER_VERSION_MAX = 20
+#: The Unicode categories that the label and the version refuse: a control
+#: character (Cc) and a format character (Cf). A format character, such as the
+#: bidi override U+202E or the zero-width space U+200B, can make a label look
+#: like another label on the map.
+BOX_TEXT_REFUSED_CATEGORIES: tuple[str, ...] = ("Cc", "Cf")
+#: The same rule as a character class of the Basic Multilingual Plane, for
+#: the JSON-Schema pattern of the edge. A ``\u`` escape reads the same in a
+#: Python and an ECMAScript pattern. The few Cf characters above U+FFFF stay
+#: out of the class, and :func:`box_text_refused` refuses them. Fence:
+#: ``tests/unit/test_agent_box_health_r8.py`` pins this class to the
+#: categories of ``unicodedata``.
+BOX_TEXT_REFUSED_BMP = (
+    r"\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f"
+    r"\u0890-\u0891\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064"
+    r"\u2066-\u206f\ufeff\ufff9-\ufffb")
+
+
+def box_text_refused(value: str) -> bool:
+    """True when *value* holds a character of
+    :data:`BOX_TEXT_REFUSED_CATEGORIES`. The one rule of ``host_label`` and
+    ``reporter_version``, for the route and the edge."""
+    return any(unicodedata.category(c) in BOX_TEXT_REFUSED_CATEGORIES for c in value)
+
+
+#: The keys that MCAP-1 adds to the body and to the read.
+BOX_CAPACITY_KEYS: tuple[str, ...] = (
+    "mem_total_mb", "mem_free_min_15m_mb", "cpu_count", "cpu_pct", "cpu_pct_peak_15m",
+    "disk_total_mb", "disk_busy_pct", "os", "host_label", "reporter_version")
 
 #: SW-77b. The read of the machine record, for ``list_agent_machines``. A
 #: pair of :data:`MCP_ROUTES`, never of :data:`BOX_WRITE_ROUTES`, so a
@@ -857,6 +948,70 @@ BOX_MACHINES_ROUTE = "/agent-machines"
 BOX_OFFLINE_AFTER_S = 180
 #: SW-77b. The most rows that one read returns. ``truncated`` says the rest.
 BOX_MACHINES_MAX = 500
+
+# ── The limit of a box (LIMIT-1b, agent_coordination.md §3.12.20) ───────────
+#
+# ``limits`` of a report: the Claude capacity that a machine ran out of. Each
+# value is untrusted display data of the box. The route checks each rule
+# (422), the edge offers them in the input schema of ``report_box_health``,
+# and the CHECK of the LIMIT-1b migration holds the shape of the column.
+
+#: The closed kinds of a limit. ``subscription`` is a usage or rate limit of
+#: the coding subscription. ``api_credits`` is an empty API balance or a
+#: reached API spend limit (rule 2).
+BOX_LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits")
+#: The wire word of a paused run for each kind (``paused_limit``, rule 4).
+BOX_LIMIT_PAUSE_WORDS: Mapping[str, str] = MappingProxyType({
+    "subscription": "usage_limit", "api_credits": "credits_out"})
+#: The keys of one limit item. ``kind``, ``since`` and ``lanes`` are needed.
+BOX_LIMIT_KEYS: tuple[str, ...] = ("kind", "since", "resets_at", "account_masked", "lanes")
+#: At most this many items, each with a distinct kind.
+BOX_LIMITS_MAX = 2
+#: At most this many lanes in one item, each of 1 to this many characters.
+#: A lane takes the rule of ``host_label`` (:func:`box_text_refused`).
+BOX_LIMIT_LANES_MAX = 32
+BOX_LIMIT_LANE_MAX = 40
+#: A lane name also refuses each of these characters. An ``@`` could carry
+#: an address out of the machine (rule 3), so the route and the edge refuse
+#: it, and the reporter drops such a lane.
+BOX_LIMIT_LANE_REFUSED = "@"
+
+
+def box_lane_refused(value: str) -> bool:
+    """True when the lane name *value* breaks the rule of a lane: a control
+    or format character (:func:`box_text_refused`), or a character of
+    :data:`BOX_LIMIT_LANE_REFUSED`. The one rule for the route and the edge."""
+    return box_text_refused(value) or any(c in value for c in BOX_LIMIT_LANE_REFUSED)
+
+#: ``since`` and ``resets_at``: an ISO time with a zone. The route also
+#: parses it, so a time that the pattern takes and the calendar refuses
+#: (month 13) is a 422 too. The pattern reads the same in Python and in
+#: ECMAScript.
+BOX_LIMIT_TIME_PATTERN = (
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+    r"(?:Z|[+-][0-9]{2}:[0-9]{2})")
+_BOX_LIMIT_TIME = re.compile(BOX_LIMIT_TIME_PATTERN)
+
+
+def box_limit_time(value: str) -> _dt.datetime:
+    """LIMIT-1b. The limit time *value* in UTC, else ``ValueError``. The shape
+    of :data:`BOX_LIMIT_TIME_PATTERN` and a real date. A time near the edge
+    of the calendar (``0001-01-01T00:00:00+01:00``) has no UTC time, and it
+    is a ``ValueError`` too, never an ``OverflowError``. The one rule for the
+    route and the edge."""
+    if not _BOX_LIMIT_TIME.fullmatch(value):
+        raise ValueError("a limit time is not an ISO time with a zone")
+    try:
+        return _dt.datetime.fromisoformat(value).astimezone(_dt.UTC)
+    except OverflowError as exc:
+        raise ValueError("a limit time is outside the calendar") from exc
+#: ``account_masked``: one character, then ``***@``, then a domain (rule 3).
+#: ASCII only, so it reads the same in Python and in ECMAScript.
+BOX_ACCOUNT_MASKED_PATTERN = (
+    r"[A-Za-z0-9._%+-][*]{3}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+#: Rule 6. A stored limit counts only while ``limits_at`` is at most this
+#: many seconds old (30 minutes).
+BOX_LIMIT_FRESH_S = 1800
 
 
 #: SW-27c1. The ``detail`` of the 404 of the mark route while
@@ -918,19 +1073,36 @@ def playbook_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def _branded_setting(name: str, host: str, path: str) -> str:
+    """The setting *name*, or ``https://<host><path>`` while it holds its default.
+
+    AROH-3e (task 4808). The defaults name the Metorite hosts. When the setting
+    still holds its default and the brand has *host*, the value comes from the
+    brand. A value that the operator sets always wins. With the default brand,
+    the result is the default itself. The issuer, the resource and the token
+    check all read through here, so the two sides of a check agree.
+    """
+    settings = get_settings()
+    value = str(getattr(settings, name))
+    field = getattr(type(settings), "model_fields", {}).get(name)
+    if field is None or value != field.default or not host:
+        return value
+    return f"https://{host}{path}"
+
+
 def issuer() -> str:
     """The issuer, ``https://mcp.metorite.com`` by default. No trailing slash."""
-    return get_settings().agent_issuer.rstrip("/")
+    return _branded_setting("agent_issuer", _brand.current_brand().mcp_host, "").rstrip("/")
 
 
 def resource() -> str:
     """The canonical resource, ``https://mcp.metorite.com/mcp`` by default."""
-    return get_settings().agent_resource
+    return _branded_setting("agent_resource", _brand.current_brand().mcp_host, "/mcp")
 
 
 def authorize_url() -> str:
     """The consent page that EA-4 builds on the control plane."""
-    return get_settings().agent_authorize_url
+    return _branded_setting("agent_authorize_url", _brand.current_brand().app_host, "/connect/authorize")
 
 
 def token_endpoint() -> str:
@@ -1438,6 +1610,12 @@ MCP_WRITE_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # open run of the same member and connection. Class X in the chat
     # manifest: only a signed agent sends it, and a person gets 422.
     ("POST", "/projects/agent-runs/{run_id}/jobs"),
+    # WS-MCP SW-108b-1: `dispatch_task`. The orchestrator records a task that
+    # it gives out from its own open run. Class X in the chat manifest: only
+    # a signed agent sends it, and a person gets 403. Dark behind
+    # AGENT_DISPATCH_RECORD_ORGS, which the gateway and the edge both read,
+    # and AGENT_MAP_ORGS, which only the gateway reads.
+    ("POST", "/projects/agent-runs/{run_id}/dispatches"),
     # WS-MCP SW-32: `set_run_plan`. It replaces the plan of the agent's own
     # run, and it writes one `action` activity as a heartbeat.
     ("PUT", "/projects/agent-runs/{run_id}/plan"),

@@ -246,6 +246,11 @@ NOT_ON_THE_CALENDAR = {
     # sends it yet. T-2 (task 2533) builds the team chip, and the calendar
     # must take the value in that slice, before the chip sends it.
     "team",
+    # WS-SF SF-7a (task 4380, `software_factory.md` §4.2.1). The Issues filter
+    # of a linked project. The list and the board send it, and the calendar
+    # draws no Issues control, so nothing drops it silently. The calendar does
+    # not take it in that slice.
+    "from_issues",
 }
 
 

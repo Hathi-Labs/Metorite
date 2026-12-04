@@ -106,9 +106,10 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "email", "email-setup", "crm-records",
         "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-waiting",
-        "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "studio",
+        "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
-        "studio-views", "studio-share", "org-admin", "people", "calendar-connections", "notes",
+        "studio-views", "studio-code", "studio-share", "org-admin", "people",
+        "calendar-connections", "notes",
         "chat-threads", "chat-files", "agent-registry",
     )
     for slug in ("email", "email-setup"):
@@ -509,6 +510,7 @@ def test_build_catalog_prices_a_pack_from_its_owner_tools() -> None:
     modules = {EA: _email_module(), CRM: load_agent_module(CRM_DIR),
                PROJECTS: load_agent_module(PROJECTS_DIR),
                "studio-builder": load_agent_module("apps/agents/agent-studio-builder"),
+               "settings-keeper": load_agent_module("apps/agents/agent-settings-keeper"),
                ORG_ADMIN: load_agent_module(ORG_ADMIN_DIR)}
     owner = {tool_name(fn): fn for slug in sf.pack_slugs()
              for fn in tp.owner_tools(slug, modules[sf.SKILL_FAMILIES[slug]["owner"]])}
@@ -607,7 +609,7 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     orchestrator does not hold it. Mutation: add a tool the owner lacks, or
     drop one of the 10 -> red."""
     scope = _crm_own_tool_scope()
-    # 65: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
+    # 80: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
     # crm_create_pipeline of CRM-M3a, the two set-up writes of CRM-M2e (task
     # 3951), the five tools of the suggestions and the AI analysis (P-3, task
     # 3954), the six tools of the Field map and its plan (CRM-M2f, CRM-M2i,
@@ -615,12 +617,16 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # the two deletes and the order of the set-up (task 3994), the Undo of a
     # dismissal, the clear of a pick and the change of an answer (P-3e, task
     # 3955), the eight tools of the Field studio and the lead conversion map
-    # (task 3952), and the seven tools of the business rules, the saved views
-    # and the digests (P-3f, task 3956).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 = 65. The owner chooses the pack
-    # of a tool, so those forty are in no pack yet: with the 12 shared reads, 52
-    # tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 = 52).
-    assert len(scope) == 65, "non-vacuity: the owner declares 65 tools"
+    # (task 3952), the seven tools of the business rules, the saved views and
+    # the digests (P-3f, task 3956), the five tools of the records (P-3g,
+    # task 3957), the five tools of the Zoho connection and the sync (P-3h,
+    # task 3958), and the five tools of the cutover, the settings and the
+    # record names (P-3i, task 3959).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 = 80. The owner
+    # chooses the pack of a tool, so those fifty-five are in no pack yet: with
+    # the 12 shared reads, 67 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
+    # + 8 + 7 + 5 + 5 + 5 = 67).
+    assert len(scope) == 80, "non-vacuity: the owner declares 80 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -641,7 +647,16 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_list_rules", "crm_edit_rule", "crm_delete_rule", "crm_list_views",
         "crm_edit_view", "crm_delete_view", "crm_list_digests"}
-    assert len(scope - set(family["tools"])) == 52
+    assert scope - set(family["tools"]) >= {
+        "crm_delete_record", "crm_module_timeline", "crm_update_module_record",
+        "crm_add_deal_contact", "crm_remove_deal_contact"}
+    assert scope - set(family["tools"]) >= {
+        "crm_zoho_connection", "crm_sync_status", "crm_sync_health", "crm_sync_now",
+        "crm_set_module_sync"}
+    assert scope - set(family["tools"]) >= {
+        "crm_cutover_preview", "crm_cutover_status", "crm_settings", "crm_record_counts",
+        "crm_rename_records"}
+    assert len(scope - set(family["tools"])) == 67
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
@@ -739,9 +754,11 @@ APPS_TOOLS = ("custom_app_read", "custom_app_save", "custom_app_files", "custom_
               "custom_app_share", "custom_app_data")
 #: The one tool of the pack of the saved views (STU-AF10b-3, task 3292).
 VIEW_TOOLS = ("studio_view_manage",)
+#: The two tools of the pack of the code files (WS-STU G16a, task 4787).
+CODE_TOOLS = ("studio_files", "studio_file_save")
 #: Each pack of the Studio owner, in the order of ``PACKS``.
 STUDIO_PACKS = ("studio", "studio-more", "studio-approvals", "studio-workflows", "studio-repair",
-                "studio-apps", "studio-views", "studio-share")
+                "studio-apps", "studio-views", "studio-code", "studio-share")
 
 
 def _studio_scope() -> set[str]:
@@ -762,12 +779,13 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
     # STU-J2b-3a: the approval pack joins the owner's scope. STU-AF10b-3: the view pack too.
     assert (set(family["tools"]) | set(more["tools"]) | set(APPROVAL_TOOLS)
             | set(WORKFLOW_WRITES) | set(SHARE_TOOLS) | set(REPAIR_TOOLS)
-            | set(APPS_TOOLS) | set(VIEW_TOOLS)) == _studio_scope()
+            | set(APPS_TOOLS) | set(VIEW_TOOLS) | set(CODE_TOOLS)) == _studio_scope()
     assert tuple(sf.SKILL_FAMILIES["studio-workflows"]["tools"]) == WORKFLOW_WRITES
     assert tuple(sf.SKILL_FAMILIES["studio-share"]["tools"]) == SHARE_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-repair"]["tools"]) == REPAIR_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-apps"]["tools"]) == APPS_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-views"]["tools"]) == VIEW_TOOLS
+    assert tuple(sf.SKILL_FAMILIES["studio-code"]["tools"]) == CODE_TOOLS  # G16a
     # STU-K1d added two ready-app tools (20 to 22), and STB-6a one workflow read (22 to 23).
     # WS-67 TS-1b split the 23 into a core of 10 and studio-more of 13, with no tool in both.
     assert len(family["tools"]) == 10 and len(more["tools"]) == 13
@@ -785,9 +803,12 @@ def test_the_studio_owner_is_in_no_registry_list() -> None:
     assert STUDIO not in {a["name"] for a in routes._AGENT_REGISTRY}
     assert STUDIO not in routes._KNOWN_AGENTS
     assert STUDIO not in {a["name"] for a in routes._INTERNAL_AGENTS}
-    # PAR-2a: the second owner that never runs.
-    assert [a["name"] for a in routes._PACK_OWNER_AGENTS] == [STUDIO, ORG_ADMIN]
+    # PAR-5 (task 3108): the owner of the settings pack is the second entry.
+    # PAR-2a: the third owner that never runs.
+    assert [a["name"] for a in routes._PACK_OWNER_AGENTS] == [STUDIO, "settings-keeper",
+                                                              ORG_ADMIN]
     assert routes._PACK_OWNER_AGENTS[0]["local_path"] == STUDIO_DIR
+    assert routes._PACK_OWNER_AGENTS[1]["local_path"] == "apps/agents/agent-settings-keeper"
     assert {a["name"] for a in routes._PACK_OWNER_AGENTS} == tp.PACK_ONLY_OWNERS
     # And not in the deploy registry that the gateway reads at start.
     catalog = json.loads((REPO / "agent_registry.json").read_text(encoding="utf-8"))
@@ -841,6 +862,10 @@ def test_the_built_studio_packs_are_the_tools_as_coroutines() -> None:
     # STU-AF10b-3: the pack of the saved views, from the same module.
     views = tp.owner_tools("studio-views", load_agent_module(STUDIO_DIR))
     assert tuple(tool_name(fn) for fn in views) == VIEW_TOOLS
+    # WS-STU G16a: the pack of the code files, from the same module.
+    code = tp.owner_tools("studio-code", load_agent_module(STUDIO_DIR))
+    assert tuple(tool_name(fn) for fn in code) == CODE_TOOLS
+    assert all(inspect.iscoroutinefunction(fn) for fn in code)
     assert all(inspect.iscoroutinefunction(fn) for fn in views)
 
 
@@ -861,6 +886,8 @@ _NOT_TOOLS = {"no_card", "based_on", "request_id"}
     ("studio-apps", APPS_TOOLS, frozenset()),
     # STU-AF10b-3: the view pack names its one tool only.
     ("studio-views", VIEW_TOOLS, frozenset()),
+    # WS-STU G16a: the code pack names its two tools only.
+    ("studio-code", CODE_TOOLS, frozenset()),
 ])
 def test_the_studio_rules_name_only_tools_of_the_pack(
     slug: str, own: tuple[str, ...], extra: frozenset[str],
@@ -912,9 +939,10 @@ def test_each_studio_rule_is_in_one_block_only() -> None:
 
 # -- 8a. The studio-approvals pack (STU-J2b-3a), a dark pack of the studio owner
 
-#: The four approval tools, in the order of the module.
+#: The four approval tools, in the order of the module, and the install of
+#: PAR-9b (task 4816), and the ask of an admin of STU-I8b-2 (task 3298).
 APPROVAL_TOOLS = ("studio_request_approval", "studio_list_approvals", "studio_approve",
-                  "studio_reject")
+                  "studio_reject", "studio_install_package", "studio_connection_ask")
 
 
 def test_the_approval_tools_are_a_dark_pack_of_the_studio_owner(_flag) -> None:
@@ -1000,13 +1028,15 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # Task 3970: the dark agent-registry pack of that owner comes last.
     # STU-J2b-3a: studio-approvals sits between studio-more and studio-workflows.
     # STU-AF10b-3: the dark studio-views sits before the share pack.
-    assert list(tp.PACKS)[-15:-7] == list(STUDIO_PACKS)
+    # WS-STU G16a: the dark studio-code sits after it, before the share pack.
+    assert list(tp.PACKS)[-16:-7] == list(STUDIO_PACKS)
     assert list(tp.PACKS)[-7:] == ["org-admin", "people", "calendar-connections", "notes",
                                    "chat-threads", "chat-files", "agent-registry"]
     assert "studio-share" not in tp.FOLLOWS
     assert "studio-repair" not in tp.FOLLOWS
     assert "studio-apps" not in tp.FOLLOWS
     assert "studio-views" not in tp.FOLLOWS  # STU-AF10b-3. Mutation: add it -> red.
+    assert "studio-code" not in tp.FOLLOWS  # WS-STU G16a. Mutation: add it -> red.
 
 
 def test_the_studio_pack_is_filtered_by_the_owner_key() -> None:
@@ -1253,6 +1283,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert ("studio-approvals" in plan.offered) is offered, who
     assert ("studio-workflows" in plan.offered) is offered, who
     assert ("studio-views" in plan.offered) is offered, who  # STU-AF10b-3
+    assert ("studio-code" in plan.offered) is offered, who  # WS-STU G16a
     assert (STUDIO in plan.via_loader) is offered, who
     # The list of a box that names ``studio``: its follower comes in, and the
     # dark ``studio-workflows`` does not. STU-J2b-3a: nor does the dark
@@ -1265,6 +1296,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert ("studio-more" in alone.offered) is offered, who
     assert "studio-approvals" not in alone.offered, who
     assert "studio-views" not in alone.offered, who  # STU-AF10b-3: dark too
+    assert "studio-code" not in alone.offered, who  # WS-STU G16a: dark too
     assert STUDIO not in alone.via_loader, "the dark pack keeps the owner unreached"
     # A run that holds the core still offers studio-more (WS-67 TS-1b). Only a
     # member who holds Studio can hold the core, so only that row asks it.
@@ -1525,6 +1557,7 @@ async def test_the_loader_offers_the_studio_pack_only_where_studio_orgs_holds_th
     assert ("studio-more" in plan.offered) is open_
     assert ("studio-approvals" in plan.offered) is open_
     assert ("studio-views" in plan.offered) is open_  # STU-AF10b-3
+    assert ("studio-code" in plan.offered) is open_  # WS-STU G16a
     assert ("studio-workflows" in plan.offered) is open_
     assert (STUDIO in plan.via_loader) is open_
 
@@ -1543,7 +1576,9 @@ ORG_ADMIN_TOOLS = ("list_members", "set_member_roles", "set_member_status",
                    "preview_member_removal", "rename_org", "remove_member",
                    "purge_member", "read_seats", "set_seat", "read_integrations",
                    "read_agent_access", "probe_integration", "discover_api_setup",
-                   "revoke_agent_connection", "disconnect_integration", "set_mcp_server")
+                   "revoke_agent_connection", "disconnect_integration", "set_mcp_server",
+                   # SF-7a (task 4380): the issues of a GitHub repository.
+                   "set_github_repo_issues")
 
 
 def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
@@ -1554,7 +1589,7 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
     cfg = json.loads((REPO / ORG_ADMIN_DIR / "config.json").read_text(encoding="utf-8"))
     # P-5b-1 (task 3114): the same owner holds the people pack too. P-1c (task
     # 3923): and the one act of the dark calendar-connections pack. Task 3963:
-    # and the six reads of the notes pack.
+    # and the reads of the notes pack (task 4271 adds eight).
     # PAR-11 part a (task 4012): and the three tools of the dark chat-threads pack.
     # PAR-11c (task 4014): and the four tools of the chat-files pack.
     # PAR-11 part b (task 4013): and its eight tools of who is in a chat.
@@ -1633,15 +1668,26 @@ PEOPLE_SEND = "reach_send_brief"
 #: Each tool of the people pack, in the order of the family.
 PEOPLE_TOOLS = (*PEOPLE_READS, *PEOPLE_WRITES, PEOPLE_SCHEDULE, PEOPLE_SEND)
 
-#: The six reads of the notes pack (task 3963) and the four writes (task 4117),
-#: in the order of the family.
+#: The six reads of the notes pack (task 3963), the eight reads of task 4271,
+#: the four writes (task 4117), the seven meeting writes (task 4345) and the
+#: four lifecycle writes (task 4645), in the order of the family. The AI question
+#: of task 4727 comes last. It says ``open_world=True``, as ``crm_rerun_analysis``
+#: does, because a model run spends AI credits (D169).
 NOTES_READS = (
     "notes_meetings", "notes_meeting", "notes_settings",
-    "notes_templates", "notes_glossary", "notes_copilot_instructions")
+    "notes_templates", "notes_glossary", "notes_copilot_instructions",
+    "notes_meeting_note", "notes_meeting_actions", "notes_meeting_agenda",
+    "notes_agenda_progress", "notes_bot_diagnostics", "notes_live_session",
+    "notes_live_sessions", "notes_bot_status")
 NOTES_WRITES = (
     "notes_update_settings", "notes_set_copilot_instructions",
-    "notes_add_glossary_term", "notes_delete_glossary_term")
-NOTES_TOOLS = NOTES_READS + NOTES_WRITES
+    "notes_add_glossary_term", "notes_delete_glossary_term",
+    "notes_update_meeting", "notes_set_meeting_note", "notes_set_meeting_scratch",
+    "notes_set_meeting_brief", "notes_set_meeting_agenda", "notes_set_meeting_attendees",
+    "notes_name_meeting_speakers", "notes_create_meeting", "notes_delete_meeting",
+    "notes_approve_action", "notes_reject_action")
+NOTES_AI = ("notes_ask_meeting",)
+NOTES_TOOLS = NOTES_READS + NOTES_WRITES + NOTES_AI
 
 #: The one read and the three writes of the chat-files pack (PAR-11c, task
 #: 4014), in the order of the family.
@@ -1724,7 +1770,7 @@ def test_no_org_admin_tool_takes_an_organization_or_a_caller_argument() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("org-admin", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(ORG_ADMIN_TOOLS) == 28
+    assert len(tools) == len(ORG_ADMIN_TOOLS) == 29
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))
@@ -1757,7 +1803,7 @@ def test_the_pack_loader_builds_the_notes_tools_with_their_hints() -> None:
     assert all(inspect.iscoroutinefunction(fn) for fn in tools)
     for name in NOTES_TOOLS:
         hints = get_annotations(name)
-        assert hints and hints["open_world"] is False, name
+        assert hints and hints["open_world"] is (name in NOTES_AI), name
         assert hints["read_only"] is (name in NOTES_READS), name
 
 
@@ -1782,7 +1828,7 @@ def test_no_notes_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("notes", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(NOTES_TOOLS) == 10
+    assert len(tools) == len(NOTES_TOOLS) == 30
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

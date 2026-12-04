@@ -101,6 +101,15 @@ _KEY_WHERE = (
 
 _GET_SQL = f"SELECT {_PUBLIC_COLUMNS} FROM integration_connections WHERE {_KEY_WHERE}"
 
+#: The org-scope rows of several providers in ONE read (API-8a S3c). The
+#: same rows as :data:`_GET_SQL` with ``scope_kind = org``.
+_GET_MANY_SQL = (
+    f"SELECT {_PUBLIC_COLUMNS} FROM integration_connections "
+    "WHERE organization_id = CAST(:org AS uuid) AND owning_app = :owning_app "
+    "AND scope_kind = 'org' AND COALESCE(member_email, '') = '' "
+    "AND provider = ANY(CAST(:providers AS text[]))"
+)
+
 _LIST_SQL = (
     f"SELECT {_PUBLIC_COLUMNS} FROM integration_connections "
     "WHERE organization_id = CAST(:org AS uuid) ORDER BY owning_app, provider, created_at"
@@ -232,6 +241,14 @@ _FORGET_ACCOUNT_SQL = (
 
 _MARK_SYNCED_SQL = (
     "UPDATE integration_connections SET last_sync_at = now() "
+    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
+    "AND status <> 'disconnected'"
+)
+
+#: LNK-3b (D9): the time of the last poll of a local connector, which the
+#: gateway reads from the health key. The status stays as it is.
+_MARK_SYNCED_AT_SQL = (
+    "UPDATE integration_connections SET last_sync_at = :at "
     "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
     "AND status <> 'disconnected'"
 )
@@ -621,6 +638,20 @@ async def get(
     return _connection(row) if row is not None else None
 
 
+async def get_many(
+    db: Any, org: str, providers: list[str], owning_app: str,
+) -> dict[str, Connection]:
+    """The org-scope rows of *providers* in ONE query, by provider. A
+    provider with no row is absent. The same rows as :func:`get`. No query
+    runs for an empty list."""
+    if not providers:
+        return {}
+    params = {"org": str(uuid.UUID(str(org))), "owning_app": owning_app,
+              "providers": sorted(set(providers))}
+    rows = (await db.execute(text(_GET_MANY_SQL), params)).fetchall()
+    return {r.provider: _connection(r) for r in rows}
+
+
 async def list_all(db: Any, org: str) -> list[Connection]:
     """Every connection row of *org*, with no blob (the Integrations console)."""
     org = str(uuid.UUID(str(org)))
@@ -810,6 +841,7 @@ async def save_no_secret(
     provider_meta: dict[str, Any],
     connected_by: str,
     scopes: Sequence[str] = (),
+    clear_asks: bool = True,
 ) -> Connection:
     """Insert or update an org connection that holds no secret (WS-54 GH-3).
 
@@ -817,6 +849,10 @@ async def save_no_secret(
     *provider_meta* goes to a PLAIN column, so it must hold public facts only.
     A unique index of the provider (the GitHub installation, migration 282)
     can refuse the write with an ``IntegrityError``. The caller maps it.
+
+    *clear_asks* False keeps the asks of members (LNK-1a). A caller that sets
+    another status in the same transaction passes it, because the row is not
+    connected when the transaction ends.
     """
     params = _key(org, provider, owning_app, SCOPE_ORG, None)
     params["member_email"] = params.pop("member") or None
@@ -827,7 +863,8 @@ async def save_no_secret(
     )
     row = (await db.execute(text(_UPSERT_NO_SECRET_SQL), params)).first()
     conn = _connection(row)
-    await _clear_asks(db, conn)
+    if clear_asks:
+        await _clear_asks(db, conn)
     return conn
 
 
@@ -986,6 +1023,14 @@ async def disconnect(db: Any, org: str, connection_id: str) -> Connection | None
 async def mark_synced(db: Any, org: str, connection_id: str) -> None:
     """Set ``last_sync_at`` to now. The sync engine calls it after a good run."""
     await db.execute(text(_MARK_SYNCED_SQL), {"id": str(connection_id), "org": str(org)})
+
+
+async def mark_synced_at(db: Any, org: str, connection_id: str, at: datetime) -> None:
+    """Set ``last_sync_at`` to *at*. The row write of a local connector calls
+    it with the time of the last poll (WS-LNK LNK-3b, D9). It changes no
+    status, so it clears no ask."""
+    await db.execute(text(_MARK_SYNCED_AT_SQL),
+                     {"id": str(connection_id), "org": str(org), "at": at})
 
 
 # ── The static-header family (WS-54 IN-4) ───────────────────────────────────

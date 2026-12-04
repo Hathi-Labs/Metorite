@@ -91,7 +91,7 @@ def test_the_page_opens_with_the_key(tmp_path):
     with c:
         r = c.get(f"/setup?k={KEY}")
     assert r.status_code == 200
-    assert "Tally bridge setup" in r.text
+    assert "Tally Connector" in r.text
     assert r.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert r.headers["referrer-policy"] == "no-referrer"
@@ -112,6 +112,8 @@ def test_the_page_opens_with_the_key(tmp_path):
         (f"/setup?k={KEY}", {"CF-Connecting-IP": "203.0.113.9"}),
         ("/setup/app.js", {}),
     ],
+    ids=["no-key", "wrong-key", "wrong-origin", "localhost-origin", "tunnel-host",
+         "localhost-host", "forwarded-for", "funnel", "cloudflare", "app-js-no-key"],
 )
 def test_the_page_refuses(tmp_path, path, headers):
     c, *_ = make(tmp_path)

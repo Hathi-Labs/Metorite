@@ -46,10 +46,14 @@ def test_the_request_path_never_builds_a_cold_owner(monkeypatch) -> None:
 
     monkeypatch.setattr(cta, "_owner_tools", slow)
     monkeypatch.setattr(cta, "_cached_tools", lambda _p: {})  # a loader cold by construction
-    t0 = time.perf_counter()
     rows = cta.chat_tool_rows(defer_cold=True)
-    took = time.perf_counter() - t0
-    assert took < 0.2, "the read does not wait for the build"
+    # The event, not a clock: the read returned while the build still waits
+    # on ``gate``. A read that waits for the build returns only after the
+    # thread ends, so ``is_alive`` is False.
+    assert cta._warm_thread is not None and cta._warm_thread.is_alive(), (
+        "the read does not wait for the build"
+    )
+    assert not gate.is_set()
     assert rows and {r["class"] for r in rows} == {"C"}, "fail closed until warm"
     assert [r["id"] for r in rows] == [f"tool:{n}" for n in sp.chat_tools()], "same rows"
     assert not cta.is_warm()

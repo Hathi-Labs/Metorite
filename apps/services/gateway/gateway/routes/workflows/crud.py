@@ -15,6 +15,9 @@ also needs ``workflows:publish`` (STB-6c, owner decision of 2026-11-13):
 
 A Save by a member who is not the owner may not add or change a
 ``studio_write`` step (WFC-4a-2s): ``_refuse_foreign_studio_write``.
+
+A Save of a graph with an agent step that names a retired assistant gets 422
+``graph_invalid`` (WFC-5): ``refuse_retired_agents``.
 """
 
 from __future__ import annotations
@@ -40,7 +43,11 @@ from gateway.routes.workflows.core import (
     parse_jsonb,
     router,
 )
-from gateway.routes.workflows.engine.graph import studio_write_prints, validate_graph
+from gateway.routes.workflows.engine.graph import (
+    retired_agent_nodes,
+    studio_write_prints,
+    validate_graph,
+)
 from gateway.routes.workflows.triggers import TIMER_ARM_KEY
 
 # `__init__` imports publish before crud, so this import keeps the order in
@@ -267,6 +274,7 @@ async def update_workflow(
         encoded = json.dumps(body.graph, default=str)
         if len(encoded.encode()) > MAX_GRAPH_BYTES:
             raise HTTPException(status_code=413, detail="Graph too large")
+        refuse_retired_agents(body.graph)
     if body.triggers is not None:
         _validate_trigger_specs(body.triggers)
     async with _tenant_session() as db:
@@ -399,7 +407,7 @@ async def validate_workflow(
                 text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
             )
         ).fetchall()
-    from gateway.routes.workflows.catalog import known_agent_names
+    from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
     from gateway.routes.workflows.tools import (
                 destructive_action_names,
                 tool_arg_schemas,
@@ -411,8 +419,28 @@ async def validate_workflow(
         known_agents=known_agent_names(),
         destructive_actions=destructive_action_names(),
         tool_schemas=tool_arg_schemas(),
+        retired_agents=retired_agent_names(),
     )
     return {"ok": not issues, "issues": [i.as_dict() for i in issues]}
+
+
+def refuse_retired_agents(graph: Any) -> None:
+    """422 ``graph_invalid`` when *graph* holds an agent node that names a
+    retired assistant (WFC-5, D242 item 6a).
+
+    A Save keeps every other draft problem, because the editor shows those as
+    badges. This one check runs on each Save, before the session, so the
+    store never takes a retired step. The answer has the publish shape, and
+    each issue names its node.
+    """
+    from gateway.routes.workflows.catalog import retired_agent_names
+
+    issues = retired_agent_nodes(graph, retired_agent_names())
+    if issues:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "graph_invalid", "issues": [i.as_dict() for i in issues]},
+        )
 
 
 def _is_author(row: Any, user: Any) -> bool:

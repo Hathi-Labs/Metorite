@@ -7,10 +7,29 @@
  * Mutation 4: change the header words in `problemsLine`. "writes the header" turns red.
  * Mutation 7: drop the `checkHeaderCounts` call. "warns on a header count with no list action" turns red.
  * Mutation 8: test `uses` with no `verbMap`. "warns when the only list action sets a value" turns red.
+ * Mutation 9 (REL-R4a): take each dotted target again. Six cases of the shared table turn red.
+ * Mutation 10 (REL-R4a): drop the held target. Two cases of the shared table turn red.
+ * Mutation 11 (REL-R4a): add a target to `CORE_RELATION_TARGETS`. "holds the lists of the shared table" turns red.
+ * Mutation 12 (REL-R4c-3): `coreKindOf` takes a declared `task` as the core target. Three cases of the
+ * `core_kind_of` table turn red.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { CHAT_CAP, checkDraft, countProblems, problemsLine } from "./draftProblems";
+import {
+  CHAT_CAP, CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, OTHER_APP_TARGET_RE, SYSTEM_OBJECT_TARGETS,
+  checkDraft, countProblems, problemsLine,
+} from "./draftProblems";
+import { CORE_BARE_TARGETS, coreKindOf } from "./coreTargets";
+
+interface TargetCase { name: string; to: string; objects: string[]; held?: string; held_key?: string; ok: boolean }
+/** The shared table of the target rule (REL-R4a). `test_studio_core_names.py` reads it too. */
+interface KindCase { name: string; to: unknown; objects: string[] | null; kind: string | null }
+const TARGETS: {
+  targets: { core: string[]; aliases: Record<string, string>; system: string[]; bare: string[] };
+  cases: TargetCase[];
+  core_kind_cases: KindCase[];
+} = JSON.parse(readFileSync(new URL("../../../../../tests/fixtures/studio_relation_target_cases.json", import.meta.url), "utf8"));
 
 const ok = {
   studio: 1, id: "train", name: "Train", purpose: "p",
@@ -173,5 +192,71 @@ describe("the count", () => {
     expect(problemsLine([])).toBe("0 errors · 0 warnings");
     expect(problemsLine([{ severity: "warning", path: "x", message: "" }])).toBe("0 errors · 1 warning");
     expect(problemsLine([{ severity: "error", path: "x", message: "" }])).toBe("1 error · 0 warnings");
+  });
+});
+
+describe("the target rule of a relation (REL-R4a, the shared table)", () => {
+  const draftOf = (c: TargetCase, link: Record<string, unknown> | null) => ({
+    studio: 1, id: "visits", name: "Visits", purpose: "Visits.",
+    objects: c.objects.map((name, i) => ({
+      name, fields: [{ key: "title", type: "text" }, ...(i === 0 && link ? [link] : [])],
+    })),
+    actions: [{ id: "find", uses: "object:visit.list" }],
+  });
+
+  it("holds the lists of the shared table", () => {
+    expect(TARGETS.cases.length).toBeGreaterThanOrEqual(20);
+    expect([...CORE_RELATION_TARGETS]).toEqual(TARGETS.targets.core);
+    expect({ ...CORE_TARGET_ALIASES }).toEqual(TARGETS.targets.aliases);
+    expect([...SYSTEM_OBJECT_TARGETS]).toEqual(TARGETS.targets.system);
+    expect([...CORE_BARE_TARGETS]).toEqual(TARGETS.targets.bare);
+  });
+
+  it.each(TARGETS.cases)("gives the answer of the server: $name", (c) => {
+    const draft = draftOf(c, { key: "link", type: "relation", to: c.to });
+    const stored = c.held === undefined ? undefined
+      : draftOf(c, { key: c.held_key ?? "link", type: "relation", to: c.held });
+    const errors = checkDraft(draft, stored).filter((p) => p.severity === "error").map((p) => p.path);
+    expect(errors).toEqual(c.ok ? [] : ["$.objects[0].fields[1].to"]);
+  });
+
+  it("takes a held target that only the stored objects hold, at its own field only", () => {
+    // REL-R4a repair round 2: the draft dropped the field, and the live objects still hold it.
+    const c = { name: "x", to: "crm.organization", objects: ["visit"], ok: true };
+    const draft = draftOf(c, { key: "link", type: "relation", to: c.to });
+    const dropped = draftOf(c, null);
+    const rows = { objects: [{ name: "visit", fields: [{ key: "link", type: "relation", to: c.to }] }] };
+    const errors = (stored: unknown) => checkDraft(draft, stored).filter((p) => p.severity === "error").map((p) => p.path);
+    expect(errors([dropped, rows])).toEqual([]);
+    expect(errors(dropped)).toEqual(["$.objects[0].fields[1].to"]);
+    const moved = { objects: [{ name: "visit", fields: [{ key: "other", type: "relation", to: c.to }] }] };
+    expect(errors([dropped, moved])).toEqual(["$.objects[0].fields[1].to"]);
+  });
+
+  it("names the targets that the server takes in the refusal of a dotted target", () => {
+    const c = { name: "x", to: "crm.widget", objects: ["visit"], ok: false };
+    const [problem] = checkDraft(draftOf(c, { key: "link", type: "relation", to: c.to }));
+    for (const t of [...CORE_RELATION_TARGETS, "crm.account", "crm.product"]) expect(problem.message).toContain(t);
+  });
+
+  it("keeps the dotted shape of the server", () => {
+    const read = (p: string) => readFileSync(new URL(`../../../../../packages/acb_common/acb_common/${p}`, import.meta.url), "utf8");
+    const pattern = (src: string, name: string) => new RegExp(`^${name} = r"([^"]+)"`, "m").exec(src)![1];
+    const app = pattern(read("app_manifests/base.py"), "APP_ID_PATTERN");
+    const name = pattern(read("studio_fields.py"), "NAME_PATTERN");
+    expect(read("studio_fields.py")).toContain('RELATION_TO_PATTERN = rf"{APP_ID_PATTERN}\\.{NAME_PATTERN}"');
+    expect(OTHER_APP_TARGET_RE.source).toBe(`^${app}\\.${name}$`);
+  });
+});
+
+describe("the core kind of a relation target (REL-R4c-3, the shared table)", () => {
+  it("holds a table with each core target and the null answer", () => {
+    expect(TARGETS.core_kind_cases.length).toBeGreaterThanOrEqual(20);
+    const kinds = new Set(TARGETS.core_kind_cases.map((c) => c.kind));
+    for (const k of [...CORE_RELATION_TARGETS, null]) expect(kinds.has(k), String(k)).toBe(true);
+  });
+
+  it.each(TARGETS.core_kind_cases)("gives the answer of core_kind_of: $name", (c) => {
+    expect(coreKindOf(c.to, c.objects)).toBe(c.kind);
   });
 });

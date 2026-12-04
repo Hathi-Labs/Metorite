@@ -24,6 +24,7 @@ import {
 import { CATEGORY_LABEL, EDITABLE_CATEGORIES } from "@/lib/statusCategory";
 
 import { EMPTY_FILTERS, NO_LANES, type Filters } from "../lib/grouping";
+import { resolveMode } from "../lib/commands";
 import { AgentWorkStrip } from "./AgentWorkStrip";
 import { CompactFilterBar, type CompactFilterBarProps } from "./CompactFilterBar";
 import { FilterSheetBody } from "./FilterSheet";
@@ -403,5 +404,25 @@ describe("HDR-1: the header draws the title and the line on two lines", () => {
     expect(guard).toContain("!agentsOn &&");
     // `agentsOn` is the same condition that offers the tab: the modes hide it only when it is false.
     expect(page).toMatch(/agentsOn \? \[\] : DARK_GATED_MODES/);
+  });
+
+  it("gives a phone one Needs attention entry, and no lens in its view sheet (AMR-21)", () => {
+    // A phone has no project header: the one entry is the count above the board.
+    expect(page.match(/data-attention-open=""/g)?.length).toBe(1);
+    // The project's view sheet lists the canvases only. No lens rides in it.
+    expect(page).not.toContain("sheetLenses");
+    const sheet = page.slice(page.indexOf('layout="sheet"') - 200, page.indexOf('layout="sheet"'));
+    expect(sheet).toContain("modes={modeOptions}");
+  });
+
+  it("lands a member who had the Agents at work lens open on a real canvas (AMR-21)", () => {
+    // The lens is page state and never kept: no key, no URL parameter and no
+    // saved view holds it. A reload draws the resolved canvas: the board on a
+    // desktop, the list on a phone, or the Agents tab when it was chosen.
+    expect(page).toContain("const [agentsOpen, setAgentsOpen] = useState(false);");
+    expect(page).not.toMatch(/setAgentsOpen\(true\)/);
+    expect(page).toContain('const defaultMode: ViewMode = isMobile ? "list" : "board";');
+    expect(resolveMode("agents", "dark", "board")).toBe("board");
+    expect(resolveMode("board", "ready", "board")).toBe("board");
   });
 });

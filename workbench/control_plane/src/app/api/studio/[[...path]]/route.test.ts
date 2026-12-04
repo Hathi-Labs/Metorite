@@ -8,7 +8,8 @@
 // source check fails. Sign every POST and the "signs only the action route"
 // test fails. Drop the Retry-After copy and the 503 test fails. Drop the
 // `sameOrigin` check and the "signs only a POST from a page of this origin"
-// test fails (run 2026-11-03, before the fix).
+// test fails (run 2026-11-03, before the fix). J7-UI: drop `ifMatchOf` and the
+// "forwards If-Match of the PUT to settings/code" test fails.
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -257,6 +258,26 @@ POST
     expect(busy.headers.get("Retry-After")).toBe("2");
   });
 
+  it("relays the draft files of a package: the path, based_on, the map and the codes (G8c)", async () => {
+    const parts = ["packages", APP, "files"];
+    reply = () => new Response(JSON.stringify({ files: {}, draft_files_sha256: null, writable: true, refusal: null }), { status: 200 });
+    await GET(req(`http://x/api/studio/packages/${APP}/files`), ctx(parts));
+    expect(seen.at(-1)!.url).toBe(`http://gw.test/studio/packages/${APP}/files`);
+    const files = { "screens/App.tsx": "export default function App() { return null; }" };
+    const put = (status: number) => {
+      reply = () => new Response(JSON.stringify({ detail: { code: "x" } }), { status });
+      return PUT(
+        req(`http://x/api/studio/packages/${APP}/files?based_on=abc`, { method: "PUT", body: JSON.stringify(files) }),
+        ctx(parts),
+      );
+    };
+    expect((await put(200)).status).toBe(200);
+    expect(seen.at(-1)!.url).toBe(`http://gw.test/studio/packages/${APP}/files?based_on=abc`);
+    expect(seen.at(-1)!.init.method).toBe("PUT");
+    expect(seen.at(-1)!.init.body).toBe(JSON.stringify(files));
+    for (const status of [403, 409, 413, 422]) expect((await put(status)).status).toBe(status);
+  });
+
   it("sends no Retry-After when the gateway sends none", async () => {
     const res = await GET(req("http://x/api/studio/skills"), ctx(["skills"]));
     expect(res.headers.get("Retry-After")).toBeNull();
@@ -322,6 +343,39 @@ POST
     };
     const res = await GET(req("http://x/api/studio/skills"), ctx(["skills"]));
     expect(res.status).toBe(502);
+  });
+
+  it("forwards If-Match of the PUT to settings/code, and of no other call (J7-UI)", async () => {
+    // Mutation: drop `ifMatchOf` from the headers and the first expect fails.
+    const token = "2026-12-01T10:00:00+00:00";
+    const put = (path: string[], method: "PUT" | "POST" | "GET" = "PUT") =>
+      (method === "PUT" ? PUT : method === "POST" ? POST : GET)(
+        req(`http://x/api/studio/${path.join("/")}`, {
+          method, headers: { "if-match": token, "x-user-email": "evil@example.com" },
+          ...(method === "GET" ? {} : { body: JSON.stringify({ writers: [] }) }),
+        }),
+        ctx(path),
+      );
+    await put(["settings", "code"]);
+    expect(seen[0].url).toBe("http://gw.test/studio/settings/code");
+    expect(seen[0].init.headers as Record<string, string>).toMatchObject({ "If-Match": token });
+    expect(Object.keys(seen[0].init.headers as Record<string, string>).sort()).toEqual(
+      ["Authorization", "Content-Type", "If-Match"]);
+    seen.length = 0;
+    await put(["settings", "code", "pause"], "POST");
+    await put(["settings", "code"], "GET");
+    await put(["skills"]);
+    await put(["settings", "code", "mine"]);
+    await put(["x", "settings", "code"]);
+    expect(seen).toHaveLength(5);
+    for (const call of seen) {
+      expect(Object.keys(call.init.headers as Record<string, string>)).not.toContain("If-Match");
+    }
+  });
+
+  it("sends no If-Match when the browser sent none", async () => {
+    await PUT(req("http://x/api/studio/settings/code", { method: "PUT", body: "{}" }), ctx(["settings", "code"]));
+    expect(Object.keys(seen[0].init.headers as Record<string, string>)).not.toContain("If-Match");
   });
 
   it("adds no identity, no tenant and no header beyond gatewayHeaders and the proof (source check)", () => {

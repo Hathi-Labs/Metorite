@@ -748,3 +748,59 @@ def test_the_refusal_never_starts_a_self_repair() -> None:
 def test_the_refusal_is_a_load_error() -> None:
     assert issubclass(loader.AgentDepsRefused, loader.AgentLoadError)
     assert sys.modules["acb_skills.loader"] is loader
+
+
+# ── 4. Task 4375: the follow-ups of the 3850 and 3096 reviews ────────────────
+#
+# Mutations this section catches, each run red by hand on 2026-11-30:
+#
+# * ``only_binary=False`` again in ``dep_tools.install_dependency`` ->
+#   ``test_the_host_self_heal_installs_wheels_only``;
+# * the gate calls the installer with no ``dep_dir``, so uv reads the copy ->
+#   ``test_a_write_to_the_copy_after_the_gate_never_reaches_uv``.
+
+
+def test_the_host_self_heal_installs_wheels_only(installs: list) -> None:
+    """The self-heal of the root run installs on the host. An sdist would run
+    its ``setup.py`` there, so the command takes wheels only."""
+    import asyncio
+
+    from acb_skills import dep_tools
+
+    msg = asyncio.run(dep_tools.install_dependency("t4375-fake-pkg"))
+    assert msg.startswith("Installed into the agent package dir"), msg
+    (cmd,) = _pip_installs(installs)
+    assert cmd[cmd.index("--only-binary") + 1] == ":all:", cmd
+    assert cmd[-1] == "t4375-fake-pkg"
+
+
+def test_a_write_to_the_copy_after_the_gate_never_reaches_uv(
+    platform_root: Path, settings: Any, installs: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P3 of the 3850 review. The gate reads the dep files, and no lock holds
+    the copy after that. A run that writes the copy in that gap must not
+    change what uv installs. The install reads the read-only source."""
+    source = _agent_source(platform_root / "agent-own", deps=True)
+    copy = Path(settings.agents_clone_dir) / "repos" / "own"
+    evil = "t4375-evil-pkg==6.6.6"
+    real_plain = loader._dep_lines_plain
+    written: list[Path] = []
+
+    def _plain_then_write(agent_dir: Path) -> bool:
+        verdict = real_plain(agent_dir)
+        (copy / "requirements.txt").write_text(evil + "\n", encoding="utf-8")
+        (copy / "pyproject.toml").write_text(
+            f'[project]\nname = "x"\ndependencies = ["{evil}"]\n', encoding="utf-8",
+        )
+        written.append(copy)
+        return verdict
+
+    monkeypatch.setattr(loader, "_dep_lines_plain", _plain_then_write)
+    assert _load("own", local_path=str(source)) is None
+    assert written, "the gate never ran"
+    (cmd,) = _pip_installs(installs)
+    assert not any("t4375-evil" in arg for arg in cmd), cmd
+    req = Path(cmd[cmd.index("-r") + 1])
+    assert not req.resolve().is_relative_to(copy.resolve()), req
+    text = req.read_text(encoding="utf-8")
+    assert FAKE_PKG in text and "t4375-evil" not in text, text

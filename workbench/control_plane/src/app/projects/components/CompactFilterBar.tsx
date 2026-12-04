@@ -82,6 +82,8 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
     onAgentFocus,
     holdFocus = null,
     onHoldFocus,
+    fromIssues = false,
+    onFromIssues,
     viewOnly = false,
   } = props;
 
@@ -100,6 +102,7 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
     agentWork,
     epic: epic ? { id: epic, label: epics.find((o) => o.value === epic)?.label ?? "Epic" } : undefined,
     holdFocus,
+    fromIssues: Boolean(onFromIssues) && fromIssues,
     me,
     labelOf: labelWith(personLabels),
   });
@@ -110,6 +113,7 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
     onAgentWork?.(false);
     onEpic?.("");
     onHoldFocus?.(null);
+    onFromIssues?.(false);
   };
 
   return (
@@ -146,6 +150,8 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
           onAgentWork={onAgentWork}
           holdFocus={holdFocus}
           onHoldFocus={onHoldFocus}
+          fromIssues={fromIssues}
+          onFromIssues={onFromIssues}
           resultCount={resultCount}
           activeCount={chips.length}
           onClearAll={clearAll}
@@ -177,6 +183,7 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
           onUpdateView={props.onUpdateView}
           canSave={props.canSave}
           onExport={props.onExport}
+          fromIssues={Boolean(onFromIssues) && fromIssues}
           lenses={props.sheetLenses}
           savedViews={props.savedViews}
           phone={phone}
@@ -212,6 +219,8 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
                     onEpic?.("");
                   } else if (chip.clear.kind === "holdFocus") {
                     onHoldFocus?.(null);
+                  } else if (chip.clear.kind === "fromIssues") {
+                    onFromIssues?.(false);
                   } else {
                     onAgentWork?.(false);
                   }

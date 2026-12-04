@@ -50,17 +50,67 @@ SKIP_STEPS = (
 
 _EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 
+#: The outputs of pr-check's `changes` job when it cannot read the diff, so
+#: every area runs (the `diff` step of pr-check.yml). The local lane tests a
+#: whole commit, a FULL result, so a FULL context takes these for each output
+#: that no --ctx names. Fence: tests/unit/test_ci_pc.py.
+CHANGES_FULL = {
+    "needs.changes.outputs.frontend": "true",
+    "needs.changes.outputs.operator": "true",
+    "needs.changes.outputs.database": "true",
+    "needs.changes.outputs.caddy": "true",
+    "needs.changes.outputs.e2e_files": "",
+    "needs.changes.outputs.e2e_shards": "[1,2,3]",
+    "needs.changes.outputs.e2e_total": "3",
+}
+_LITERAL = re.compile(r"^(-?\d+|'[^']*')$")
+_STEP_OUTPUT = re.compile(r"^steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)$")
+
+
+def step_output_read(step_id: str, name: str) -> str:
+    """The shell text that reads output *name* of an earlier step of the job.
+
+    Each step with an ``id`` writes ``$GITHUB_OUTPUT`` to its own file under
+    ``$CI_STEP_OUTPUTS``, as GitHub gives each step its own file."""
+    return f'$(sed -n "s/^{name}=//p" "$CI_STEP_OUTPUTS/{step_id}" 2>/dev/null | tail -n 1)'
+
 
 def load_jobs() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
 
 
-def _sub(text: str, ctx: dict[str, str], where: str) -> str:
+def _with_defaults(ctx: dict[str, str]) -> dict[str, str]:
+    """A FULL context gets the outputs of a FULL `changes` job (CHANGES_FULL)."""
+    if ctx.get("needs.changes.outputs.full") == "true":
+        return {**CHANGES_FULL, **ctx}
+    return ctx
+
+
+def _sub(text: str, ctx: dict[str, str], where: str,
+         step_ids: frozenset[str] = frozenset()) -> str:
+    """Put each ``${{ key }}`` from *ctx*. ``${{ a || 3 }}`` takes ``a`` when it
+    is known and not empty, else the literal (a number or a quoted string).
+
+    In a ``run:`` body, *step_ids* names the steps of this job with an ``id``.
+    An output of one of them that no --ctx gives reads that step's own output
+    file when the script runs (``step_output_read``)."""
+    ctx = _with_defaults(ctx)
+
     def repl(m: re.Match) -> str:
         key = m.group(1)
-        if key not in ctx:
-            raise SystemExit(f"steps.py: unknown expression ${{{{ {key} }}}} in {where}. Pass --ctx {key}=...")
-        return ctx[key]
+        if key in ctx:
+            return ctx[key]
+        step = _STEP_OUTPUT.match(key)
+        if step and step.group(1) in step_ids:
+            return step_output_read(step.group(1), step.group(2))
+        parts = [part.strip() for part in key.split("||")]
+        if len(parts) > 1:
+            for part in parts:
+                if part in ctx and ctx[part] != "":
+                    return ctx[part]
+                if _LITERAL.match(part):
+                    return part.strip("'")
+        raise SystemExit(f"steps.py: unknown expression ${{{{ {key} }}}} in {where}. Pass --ctx {key}=...")
 
     return _EXPR.sub(repl, str(text))
 
@@ -84,8 +134,12 @@ def render(
     workdir = (job.get("defaults", {}).get("run", {}) or {}).get("working-directory", ".")
     out = ["#!/usr/bin/env bash", f"# pr-check job `{job_name}`, rendered by scripts/ci_pc/steps.py", "set -u"]
     # A step that writes a step output (`>> "$GITHUB_OUTPUT"`) needs the file.
-    # Here no later step reads it: --ctx gives `steps.<id>.outputs.*`.
+    # --ctx gives `steps.<id>.outputs.*` when it names them. Otherwise a step
+    # with an `id` writes its own file under $CI_STEP_OUTPUTS, and a later
+    # step of the job reads it (CIV-4e-2: `steps.suite.outputs.code` of e2e).
     out.append('export GITHUB_OUTPUT="${GITHUB_OUTPUT:-/dev/null}"')
+    out.append('export CI_STEP_OUTPUTS="$(mktemp -d)"')
+    step_ids = frozenset(s["id"] for s in job.get("steps", []) if "id" in s)
     job_env = {k: _sub(v, ctx, f"{job_name}.env") for k, v in (job.get("env") or {}).items()}
     for step in job.get("steps", []):
         name = step.get("name", "")
@@ -93,13 +147,15 @@ def render(
             continue
         env = {**job_env, **{k: _sub(v, ctx, f"{job_name}/{name}.env") for k, v in (step.get("env") or {}).items()}}
         env.update(overrides)
-        body = _sub(step["run"], ctx, f"{job_name}/{name}")
+        body = _sub(step["run"], ctx, f"{job_name}/{name}", step_ids)
         for old, new in replace.items():
             if old in body:
                 body = body.replace(old, new)
                 unused.discard(old)
         cwd = step.get("working-directory", workdir)
         exports = "".join(f"export {k}={shlex.quote(str(v))}; " for k, v in env.items())
+        if "id" in step:
+            exports = f'export GITHUB_OUTPUT="$CI_STEP_OUTPUTS/{step["id"]}"; ' + exports
         out.append(f"echo {shlex.quote('== ' + name)}")
         # The shell GitHub uses for `run:` is `bash --noprofile --norc -eo pipefail`.
         out.append(

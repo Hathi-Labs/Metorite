@@ -12,7 +12,11 @@ import {
   BOX_UNREACHABLE,
   probeBoxTokens,
   boxBody,
+  boxConnectCommand,
+  boxMcpUrl,
   boxScopeRows,
+  boxSteps,
+  buildBoxCommand,
   daysProblem,
   expiryView,
   formProblem,
@@ -27,6 +31,7 @@ import {
   rotateBoxToken,
   toggleBoxScope,
 } from "./box";
+import { brandFor } from "@/lib/brand";
 
 const NOW = Date.parse("2026-11-07T12:00:00Z");
 const inDays = (d: number) => new Date(NOW + d * DAY_MS - 1000).toISOString();
@@ -263,3 +268,37 @@ describe("the flag probe", () => {
     expect(await probeBoxTokens()).toBe(true);
   });
 });
+
+// ── BOX-ON-0 (task 4779) ──────────────────────────────────────────────────
+
+describe("the connect command", () => {
+  it("takes the host of the brand, and --replace for a rotation", () => {
+    expect(boxConnectCommand("app.metorite.com")).toBe(
+      "bash <(curl -fsSL https://app.metorite.com/connect-box.sh)",
+    );
+    expect(boxConnectCommand("app.metorite.com", true)).toBe(
+      "bash <(curl -fsSL https://app.metorite.com/connect-box.sh) --replace",
+    );
+  });
+
+  it("holds no pipe into the shell, so the hidden prompt reads the terminal", () => {
+    expect(boxConnectCommand("app.metorite.com", true)).not.toContain("|");
+  });
+
+  it("exists only for a brand with a host and a known MCP host", () => {
+    const aroh = brandFor("aroh");
+    expect(buildBoxCommand(false, brandFor("metorite"))).toContain("https://app.metorite.com/connect-box.sh");
+    expect(buildBoxCommand(false, aroh)).toBeNull();
+    // A host alone is not enough: the brand table holds no MCP host.
+    expect(boxMcpUrl({ ...aroh, app_host: "app.aroh.example" })).toBeNull();
+    expect(boxMcpUrl({ ...brandFor("metorite"), app_host: "" })).toBeNull();
+  });
+
+  it("keeps the other four steps when there is no command", () => {
+    const steps = boxSteps(null);
+    expect(steps.map((s) => s.id)).toEqual(["sign-in", "tools", "connect", "paste", "check"]);
+    expect(steps[2].commands).toEqual([]);
+    expect(steps[2].note).toContain("no connect command yet");
+  });
+});
+

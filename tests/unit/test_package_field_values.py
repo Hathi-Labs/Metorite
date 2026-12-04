@@ -515,3 +515,28 @@ def test_each_read_of_an_install_holds_the_predicates_of_the_resolve() -> None:
     assert fv.LIVE_INSTALL in where and fv.LIVE_APP in where
     assert fv._INSTALL_SQL.endswith("FOR KEY SHARE OF i")
     assert "v.install_id = ANY(CAST(:ids AS uuid[]))" in fv._GET_SQL
+
+
+def test_the_operations_listing_claims_its_party_fields_on_the_crm_company() -> None:
+    """WS-OPS OPM-1 (``operations_apps.md`` §5.2). The ``operations`` listing
+    adds the party fields to a CRM company with ``contributes.fields``. The
+    publish claims each one as ``crm.company:<key>``, and the store reads each
+    claim back to a field that takes a value of its type. No GSTIN check runs
+    here: it moves to OPM-3."""
+    from acb_common import studio_templates
+    from gateway.package_host.studio_app import claims_of
+
+    manifest = studio_templates.get_template("operations")
+    assert manifest is not None
+    claims = [c for c in claims_of(str(uuid.uuid4()), manifest) if c.point == fv.FIELDS_POINT]
+    assert [c.key for c in claims] == [
+        "crm.company:gstin", "crm.company:state_code", "crm.company:party_roles",
+        "crm.company:payment_terms_days"]
+    fields = {c.key.split(":", 1)[1]: fv.declared_field(c.key.split(":", 1)[1], c.payload)
+              for c in claims}
+    assert fields["party_roles"].options == ("customer", "vendor", "job_worker")
+    for key, value in (("gstin", "29ABCDE1234F1Z5"), ("state_code", "29"),
+                       ("party_roles", ["vendor", "job_worker"]), ("payment_terms_days", 30)):
+        fv.value_json(fields[key], value)
+    with pytest.raises(FieldError):
+        fv.value_json(fields["party_roles"], ["supplier"])

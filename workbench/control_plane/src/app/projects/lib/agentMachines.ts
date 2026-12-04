@@ -8,17 +8,34 @@
  *
  * ⚠️ The map copies no formula. "Room for N" and its limit come from the
  * server (MCAP-4). While they are absent, the row says "Not reported".
+ *
+ * LIMIT-1c (task 4704, §3.12.20): `limits` holds the Claude capacity that the
+ * machine ran out of. The server sends the key only while the flag holds the
+ * organization, as a list or as `null`. No key and `null` both draw no badge.
  */
 import { type StatusAccent, accentForHue } from "@/lib/statusAccent";
 
 import { ageWords } from "./agentBaton";
-import { NO_MACHINE_WORD, type MachineTone } from "./agentTree";
+import type { LensSession } from "./agentLenses";
+import { NO_MACHINE_WORD, type MachineTone, sessionsOfMachine } from "./agentTree";
 
 /** SW-77b: the words of the quota of an account. */
 export type QuotaState = "ok" | "near_limit" | "limited" | "unknown";
 
 /** MCAP-4: the limit that binds "room for N". */
 export type RoomLimit = "ram" | "cpu" | "disk" | "quota" | "offline" | "not_reported";
+
+/** LIMIT-1b: the two kinds of a Claude limit. */
+export type LimitKind = "subscription" | "api_credits";
+
+/** LIMIT-1b: one open limit of a machine. The account comes masked from the box. */
+export interface MachineLimit {
+  kind: LimitKind;
+  since: string | null;
+  resets_at: string | null;
+  account_masked: string | null;
+  lanes: string[];
+}
 
 /**
  * One row of the read. The MCAP-1 fields and the MCAP-4 fields are optional:
@@ -53,6 +70,8 @@ export interface AgentMachine {
   // MCAP-4.
   room_for?: number | null;
   room_limit?: RoomLimit | null;
+  // LIMIT-1b. Absent: the flag is off. `null`: none to show. An empty list: no limit.
+  limits?: MachineLimit[] | null;
 }
 
 export interface AgentMachines {
@@ -67,6 +86,28 @@ const OS_WORDS: readonly string[] = ["linux", "windows", "macos"];
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+
+/** The order of the badges: empty API credits first, as the server ranks them. */
+const LIMIT_KINDS: readonly LimitKind[] = ["api_credits", "subscription"];
+
+/** The limits of one row: the known kinds, one of each. No list reads `null`. */
+function parseLimits(raw: unknown): MachineLimit[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: MachineLimit[] = [];
+  for (const kind of LIMIT_KINDS) {
+    const r = raw.find((item): item is Record<string, unknown> => typeof item === "object" && item !== null && item.kind === kind);
+    if (!r) continue;
+    const resets = str(r.resets_at);
+    out.push({
+      kind,
+      since: str(r.since),
+      resets_at: resets !== null && !Number.isNaN(Date.parse(resets)) ? resets : null,
+      account_masked: str(r.account_masked),
+      lanes: Array.isArray(r.lanes) ? r.lanes.filter((lane): lane is string => typeof lane === "string" && lane !== "") : [],
+    });
+  }
+  return out;
+}
 
 function parseMachine(raw: unknown): AgentMachine | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -111,6 +152,8 @@ function parseMachine(raw: unknown): AgentMachine | null {
     reporter_version: str(r.reporter_version),
     room_for: num(r.room_for),
     room_limit: limit && ROOM_LIMITS.includes(limit) ? (limit as RoomLimit) : null,
+    // The key stays distinct: the reread of the hook starts only when it is there.
+    ...("limits" in r ? { limits: parseLimits(r.limits) } : {}),
   };
 }
 
@@ -192,6 +235,69 @@ export function sortMachines(machines: readonly AgentMachine[]): AgentMachine[] 
     if (rank(a) === 0 && a.room_for !== b.room_for) return (b.room_for ?? 0) - (a.room_for ?? 0);
     const label = machineName(a).localeCompare(machineName(b), undefined, { sensitivity: "base" });
     return label !== 0 ? label : a.connection_id.localeCompare(b.connection_id);
+  });
+}
+
+/* ── The Claude limit (LIMIT-1c) ─────────────────────────────────────────── */
+
+export const LIMIT_REACHED_TEXT = "Claude limit reached";
+export const CREDITS_OUT_TEXT = "API credits out";
+
+/**
+ * "09:30": the reset time on the clock of the viewer. A reset of another day
+ * names the day too ("3 Dec 09:30"), so a weekly limit never reads as today.
+ * *timeZone* is for a test. The page leaves it out.
+ */
+export function resetClock(iso: string | null, nowMs: number, timeZone?: string): string | null {
+  const at = Date.parse(iso ?? "");
+  if (Number.isNaN(at)) return null;
+  const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone }).format(at);
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
+  return day.format(at) === day.format(nowMs) ? clock : `${day.format(at)} ${clock}`;
+}
+
+/** The words of the badge of one limit. */
+export function limitWords(limit: Pick<MachineLimit, "kind" | "resets_at">, nowMs: number, timeZone?: string): string {
+  if (limit.kind === "api_credits") return CREDITS_OUT_TEXT;
+  const resets = resetClock(limit.resets_at, nowMs, timeZone);
+  return resets === null ? LIMIT_REACHED_TEXT : `${LIMIT_REACHED_TEXT}, resets ${resets}`;
+}
+
+/** The words and the account, for a screen reader and a tip. */
+export function limitSpoken(limit: Pick<MachineLimit, "kind" | "resets_at" | "account_masked">, nowMs: number): string {
+  const words = limitWords(limit, nowMs);
+  return limit.account_masked ? `${words}, account ${limit.account_masked}` : words;
+}
+
+/** The later of two reset times. One unknown time makes the answer unknown. */
+function laterReset(a: string | null, b: string | null): string | null {
+  if (a === null || b === null) return null;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+/**
+ * The limits of a machine node of the map: those of each record that holds a
+ * session of the node, by THE match (`sessionsOfMachine`). One badge for each
+ * kind, so a node holds at most two. Two accounts share the badge of a kind,
+ * which then names both and the later reset time.
+ */
+export function limitsOfSessions(
+  machines: readonly AgentMachine[],
+  sessions: readonly Pick<LensSession, "person" | "host">[],
+): MachineLimit[] {
+  const found = machines.filter((m) => m.limits?.length && sessionsOfMachine(sessions, m).length > 0).flatMap((m) => m.limits ?? []);
+  return LIMIT_KINDS.flatMap((kind): MachineLimit[] => {
+    const own = found.filter((l) => l.kind === kind);
+    if (own.length === 0) return [];
+    const accounts = [...new Set(own.flatMap((l) => (l.account_masked ? [l.account_masked] : [])))].sort();
+    return [
+      {
+        ...own[0],
+        resets_at: own.map((l) => l.resets_at).reduce(laterReset),
+        account_masked: accounts.length > 0 ? accounts.join(", ") : null,
+        lanes: [...new Set(own.flatMap((l) => l.lanes))],
+      },
+    ];
   });
 }
 

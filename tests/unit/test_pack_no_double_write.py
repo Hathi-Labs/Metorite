@@ -138,7 +138,7 @@ async def _held_projects(agents: list[Any]) -> Any:
 
 
 def _wrote(tool: str) -> str:
-    return tp.WROTE_HANDOFF_REFUSED.format(tool=tool)
+    return tp.LEGACY_WROTE_HANDOFF_REFUSED.format(tool=tool)
 
 
 # ── 1. Forward: a pack write, then a hand-off ───────────────────────────────
@@ -838,7 +838,7 @@ def test_only_an_owner_of_a_pack_is_recorded_and_an_ask_records_nothing() -> Non
 def test_the_texts_name_the_tool_and_no_other_assistant() -> None:
     """The house voice of the pack refusals: "Not run.", and no assistant
     named. Mutation: name the specialist in a text -> red."""
-    for text in (tp.WROTE_HANDOFF_REFUSED, tp.HANDED_WRITE_REFUSED,
+    for text in (tp.WROTE_HANDOFF_REFUSED, tp.LEGACY_WROTE_HANDOFF_REFUSED, tp.HANDED_WRITE_REFUSED,
                  tp.HANDED_FAILED_WRITE_REFUSED):
         assert text.startswith("Not run.") and "{tool}" in text
         filled = text.format(tool="create_task")

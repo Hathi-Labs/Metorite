@@ -34,7 +34,9 @@ from acb_common.brand import branded
 from acb_common.priority import importance_for
 from fastapi import Depends, Header, HTTPException, Query
 from gateway.align.trigger import enqueue_check, enqueue_triage
+from gateway.connections.github_app import github_app_org_allowed
 from gateway.db import current_tenant
+from gateway.github_writeback import on_claim as writeback_on_claim
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
@@ -160,6 +162,7 @@ from gateway.routes.projects.filters import (
     attach_parent_context,
     attach_relation_counts,
     build_task_filters,
+    hide_run_parents,
     holder_sql,
     task_closed_sql,
     unheld_clause,
@@ -687,6 +690,41 @@ def cycle_filter_clauses(cycle: str | None, user: UserContext) -> list[str]:
     return [NO_OPEN_CYCLE_SQL]
 
 
+def check_issue_filter(from_issues: bool, project_id: str | None, user: UserContext) -> bool:
+    """True when the read takes the Issues filter (SF-7a, task 4380,
+    ``software_factory.md`` §4.2.1). Only the value ``True`` asks for it,
+    because other code calls ``list_tasks`` with its defaults.
+
+    The flag comes first: while the GitHub App is off for the session's org, the
+    filter answers 404 as each project link route does. Then the filter needs a
+    project, because it reads the repo that links to that project. Like
+    ``cycle``, it is NOT in ``build_task_filters``: a link can change, so a
+    saved view cannot pin it.
+    """
+    if from_issues is not True:
+        return False
+    if not github_app_org_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not project_id:
+        raise HTTPException(status_code=422, detail="from_issues needs project_id.")
+    return True
+
+
+async def _with_issue_filter(
+    db: Any, vis: Any, project_id: str | None, wanted: bool,
+    clauses: list[str], params: dict[str, Any],
+) -> tuple[list[str], dict[str, Any]]:
+    """*clauses* and *params*, with the Issues filter when *wanted*. The scope
+    ANDs them beside the visibility clause, so the filter only narrows."""
+    if not wanted:
+        return clauses, params
+    # The import is here because `github_issues` imports this package.
+    from gateway.github_issues import issue_filter
+
+    more, extra = await issue_filter(db, vis.organization_id, str(project_id))
+    return [*clauses, *more], {**params, **extra}
+
+
 async def _task_scope(
     db: Any, user: UserContext, vis: Any, *, project_id: str | None,
     include_subtree: bool, parent_task_id: str | None, include_descendants: bool,
@@ -877,6 +915,10 @@ async def list_tasks(
     # WS-39 T-1. A team slug or `all` (`team_scope.py`). A slug narrows the
     # read to the projects of one team of the caller. Dark behind TEAMS_ORGS.
     team: str | None = None,
+    # SF-7a (§4.2.1). With `project_id`: only the tasks that came from the
+    # GitHub repository that links to that project (`check_issue_filter`).
+    # Dark behind `GITHUB_APP_ENABLED` and `GITHUB_APP_ORGS`.
+    from_issues: bool = False,
 ) -> TaskListResponse:
     """The one task-list endpoint every surface reads through.
 
@@ -921,6 +963,8 @@ async def list_tasks(
     )
     # WS-39 SP-3a. ANDed beside the visibility clause, so it only narrows.
     agent_clauses = [*agent_clauses, *cycle_filter_clauses(cycle, user)]
+    # SF-7a. A dark org gets its 404 before any read.
+    issues_only = check_issue_filter(from_issues, project_id, user)
 
     mine = check_scope(scope)
     if type_name is not None and len(type_name) > MAX_TYPE_NAME:
@@ -943,6 +987,9 @@ async def list_tasks(
 
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
+        agent_clauses, agent_params = await _with_issue_filter(
+            db, vis, project_id, issues_only, agent_clauses, agent_params,
+        )
         walk_cte, walk_join, where, params = await _task_scope(
             db, user, vis,
             project_id=project_id, include_subtree=include_subtree,
@@ -1285,6 +1332,8 @@ async def get_task(
 
         await attach_work_stage(db, [result],
                                 organization_id=getattr(user, "organization_id", None))
+        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        await hide_run_parents(db, vis, [result])
         return result
 
 
@@ -1790,6 +1839,8 @@ async def patch_task(
         # SW-18a — what the review rule did with an agent's done, only when it
         # ran: the review lane and its reviewer, or the note of no lane.
         attach_review_outcome(result, review)
+        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        await hide_run_parents(db, vis, [result])
         if include_subtasks:
             result["subtasks_completed"] = len(cascade.ids) if cascade else 0
             result["subtask_changes"] = cascade.changes if cascade else []
@@ -3269,9 +3320,15 @@ async def claim_task(
         # UPDATE writes only the claim's own run, and its foreign key check
         # takes a KEY SHARE lock on the dispatcher row. That lock waits on a
         # delete and on a run write that holds the dispatcher row FOR UPDATE
-        # (`_lock_run`). Such a write locks only its own run and its task, so
-        # it never waits on the claim, and no cycle forms.
-        dropped = await agent_runs.set_run_dispatcher(db, run_id, dispatched_by)
+        # (`_lock_run`). A run write locks only its own run and its task.
+        # SW-108b-2: a dispatch record of the task may give the dispatcher.
+        # The lock order is the own run, then KEY SHARE NOWAIT on the
+        # dispatcher run, then the record FOR UPDATE, then the task row (step
+        # 3). The claim never waits on the dispatcher run: a run that another
+        # transaction holds gives 55P03, and the claim takes no record. A
+        # lock error in the pick rolls back to its savepoint.
+        dropped = await agent_runs.resolve_run_dispatcher(db, user, vis, task_id, run_id,
+                                                          dispatched_by)
 
         # 3. The row lock, and the row as the lock read it (fix round 1).
         # Two claims serialise here, and the second one sees the new
@@ -3317,6 +3374,11 @@ async def claim_task(
             moved = await apply_status_transition(
                 db, task, str(lane.id), created_by=actor(user),
             )
+        # SF-8b: the In progress write-back, only for a claim that moved the
+        # task. A person's and an agent's claim post the same (decision B).
+        # The hook asks the gate first and enqueues in a savepoint.
+        if moved is not None:
+            await writeback_on_claim(db, current_tenant(), task_id)
 
         notified = await notify(
             db, recipients=added, kind="assigned",

@@ -1,15 +1,17 @@
 """The Integrations tools of the ``org-admin`` pack (PAR-6a, Metorite task 3109).
 
-Spec: ``project-docs/specs/chat_parity.md`` section 6.3, rung 3, row 3. Seven
+Spec: ``project-docs/specs/chat_parity.md`` section 6.3, rung 3, row 3. Eight
 tools let a member do from the chat what the Integrations app does with a
-click. Each tool calls the gateway over HTTP as the member of the run.
+click. Each tool calls the gateway over HTTP as the member of the run. SF-7a
+(task 4380, ``software_factory.md`` §4.2.1) added the GitHub repositories.
 
 Reads, with no card:
 
 * :func:`read_integrations` reads the connections (``GET /integrations/connections``),
   the service list (``GET /integrations/status``), the plugins
   (``GET /integrations/plugins``), the GitHub account
-  (``GET /integrations/github/account``) or the skill catalog
+  (``GET /integrations/github/account``), the repositories of the GitHub App
+  (``GET /integrations/github/app/repos``) or the skill catalog
   (``GET /integrations/skills``).
 * :func:`read_agent_access` reads the member's own agent connections
   (``GET /agent-access/connections``), every agent connection of the org
@@ -34,6 +36,9 @@ Writes, each after ONE card:
 * :func:`set_mcp_server` turns the always-confirm switch of one MCP server on,
   turns its read-only-key switch off, or sets its description
   (``PATCH /integrations/mcp/{name}``).
+* :func:`set_github_repo_issues` turns the issues of one repository of the
+  GitHub App on or off, with its intake project
+  (``PUT /integrations/github/app/repos/{id}``).
 
 **The chat never lowers the safety of an MCP server.** ``always_confirm`` off
 and ``read_only_key`` on are refused with plain words, before a card or a
@@ -90,6 +95,7 @@ from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
+from acb_common.brand import branded
 from acb_common.card_body import CardWontFit, card_body
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
@@ -106,6 +112,7 @@ __all__ = [
     "read_agent_access",
     "read_integrations",
     "revoke_agent_connection",
+    "set_github_repo_issues",
     "set_mcp_server",
 ]
 
@@ -118,6 +125,7 @@ PLUGINS_PATH = "/integrations/plugins"
 GITHUB_ACCOUNT_PATH = "/integrations/github/account"
 GITHUB_PATH = "/integrations/github"
 SKILLS_PATH = "/integrations/skills"
+GITHUB_REPOS_PATH = "/integrations/github/app/repos"
 MCP_PATH = "/integrations/mcp"
 TEST_PATH = "/integrations/test"
 DISCOVER_PATH = "/integrations/discover"
@@ -131,7 +139,8 @@ ME_PATH = "/auth/me"
 MANAGE_RIGHT = "integrations:manage"
 
 #: The kinds of :func:`read_integrations` and :func:`read_agent_access`.
-INTEGRATION_KINDS = ("connections", "status", "plugins", "github", "skills")
+INTEGRATION_KINDS = ("connections", "status", "plugins", "github", "github_repos",
+                     "skills")
 AGENT_KINDS = ("mine", "org", "requests")
 #: The kinds of :func:`disconnect_integration`.
 DISCONNECT_KINDS = ("connection", "plugin", "github")
@@ -210,6 +219,19 @@ _DISCOVER_NOTE = ("A model and a web search wrote this proposal. Nothing was sav
 _REQUESTS_NOTE = ("Approve or decline a request on its card in the app. The chat does not "
                   "decide a request, because it acts as you and would approve its own "
                   "change.")
+
+#: ``owner/name``, as GitHub writes a repository.
+_REPOSITORY = re.compile(r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$")
+_BAD_REPOSITORY = ("Send repository as owner/name, as the list shows it, and enabled as true "
+                   "or false. Nothing changed.")
+_BAD_INTAKE = "Send intake_project_id as a project id. Nothing changed."
+_NO_APP = "Your organization has no GitHub App connected. Nothing changed."
+_NO_REPO = ("The GitHub App lists no repository {name}. Nothing changed. Read the list with "
+            "read_integrations, kind github_repos.")
+_PICK_INTAKE = ("Pick the intake project of this repository: send intake_project_id. No card "
+                "shows and nothing changed.")
+_NO_PROJECT = "You cannot open that project. No card shows and nothing changed."
+_SAME_REPO = "The repository holds these settings already. Nothing changed."
 
 #: The words of each act, in a sentence (:data:`_NO_RIGHT`).
 _RIGHT_WHAT = {MANAGE_RIGHT: "manage the Integrations of the organization"}
@@ -528,6 +550,17 @@ def _github_row(d: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _repo_row(r: dict[str, Any]) -> dict[str, Any]:
+    number = r.get("repo_id")
+    return {
+        "repo_id": number if isinstance(number, int) else None,
+        "repository": _text(r.get("full_name"), 201), "private": r.get("private") is True,
+        "issues_on": r.get("issues_enabled") is True, "linked": r.get("linked") is True,
+        "linked_project_id": _uuid_arg(r.get("linked_project_id")),
+        "intake_project_id": _uuid_arg(r.get("intake_project_id")),
+    }
+
+
 def _family_row(f: dict[str, Any]) -> dict[str, Any]:
     return {
         "slug": _text(f.get("slug")), "label": _text(f.get("label")),
@@ -582,6 +615,29 @@ def _page_out(label: str, rows: list[dict[str, Any]], offset: Any, limit: Any,
             "page": page.line, "note": said, **extra}
 
 
+async def _read_repos(offset: Any, limit: Any) -> dict[str, Any]:
+    """The repositories of the GitHub App installation (SF-7a)."""
+    reply = await _get(GITHUB_REPOS_PATH)
+    if not reply.ok:
+        return _fail(reply)
+    rows = _list_of(reply, "repositories")
+    if rows is None:
+        return _refusal(_SHAPE)
+    return _page_out("GITHUB REPOSITORIES", [_repo_row(r) for r in rows], offset, limit,
+                     "repositories", connected=reply.data.get("connected") is True)
+
+
+async def _read_account() -> dict[str, Any]:
+    """The GitHub account of the organization."""
+    reply = await _get(GITHUB_ACCOUNT_PATH)
+    if not reply.ok:
+        return _fail(reply)
+    if not isinstance(reply.data, dict):
+        return _refusal(_SHAPE)
+    block, said = _frame("GITHUB ACCOUNT", _github_row(reply.data), _LIST_NOTE)
+    return {"ok": True, "rows": block, "note": said}
+
+
 async def _read_kind(kind: str, offset: Any, limit: Any) -> dict[str, Any]:
     if kind == "connections":
         reply = await _get(CONNECTIONS_PATH)
@@ -613,13 +669,9 @@ async def _read_kind(kind: str, offset: Any, limit: Any) -> dict[str, Any]:
         return _page_out("INTEGRATIONS PLUGINS", [_plugin_row(r) for r in rows],
                          offset, limit, "plugins")
     if kind == "github":
-        reply = await _get(GITHUB_ACCOUNT_PATH)
-        if not reply.ok:
-            return _fail(reply)
-        if not isinstance(reply.data, dict):
-            return _refusal(_SHAPE)
-        block, said = _frame("GITHUB ACCOUNT", _github_row(reply.data), _LIST_NOTE)
-        return {"ok": True, "rows": block, "note": said}
+        return await _read_account()
+    if kind == "github_repos":
+        return await _read_repos(offset, limit)
     reply = await _get(SKILLS_PATH)
     if not reply.ok:
         return _fail(reply)
@@ -637,10 +689,11 @@ async def _read_kind(kind: str, offset: Any, limit: Any) -> dict[str, Any]:
 
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def read_integrations(
-    kind: Literal["connections", "status", "plugins", "github", "skills"] = "connections",
+    kind: Literal["connections", "status", "plugins", "github", "github_repos",
+                  "skills"] = "connections",
     offset: int = 0, limit: int = MAX_ROWS,
 ) -> dict[str, Any]:
-    """Read the Integrations of your organization: connections, services, plugins, the GitHub account, or the skill catalog."""
+    """Read the Integrations of your organization: connections, services, plugins, the GitHub account, the GitHub repositories, or the skill catalog."""
     want = str(kind or "").strip().lower()
     if want not in INTEGRATION_KINDS:
         return _refusal(_BAD_KIND.format(kinds=", ".join(INTEGRATION_KINDS)))
@@ -838,8 +891,8 @@ _DISCONNECT_NOTES = {
     "api_key": ("Approve to delete the stored keys of this service. Each agent that uses "
                 "them stops reaching it. Reject to keep them."),
 }
-_DISCONNECT_NOTE = ("Approve to disconnect this connection. Metorite stops reading it, and "
-                    "an admin connects it again to undo this. Reject to keep it.")
+_DISCONNECT_NOTE = (branded("Approve to disconnect this connection. Metorite stops reading it, and "
+                    "an admin connects it again to undo this. Reject to keep it."))
 
 
 async def _disconnect_connection(target: str) -> dict[str, Any]:
@@ -973,9 +1026,9 @@ async def _disconnect_github() -> dict[str, Any]:
             ("by", f"Connected by: {_text(account.get('connected_by'), 254) or 'unknown'}")]
     decision = await _decide(
         "Disconnect GitHub?", "disconnect GitHub",
-        "Approve to delete the stored GitHub connection of the organization. Agents stop "
+        branded("Approve to delete the stored GitHub connection of the organization. Agents stop "
         "reading the repositories. Metorite cannot revoke a pasted token at GitHub, so the "
-        "answer names the page where you revoke it. Reject to keep it.", rows)
+        "answer names the page where you revoke it. Reject to keep it."), rows)
     if decision != "approved":
         return _not_done(decision)
     again, problem = await _github_account()
@@ -1115,9 +1168,113 @@ async def set_mcp_server(
             "note": "The MCP server is changed."}
 
 
+# ── The issues of a GitHub repository (SF-7a, task 4380) ───────────────────
+
+
+def _repo_snap(row: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(row.get(k) for k in (
+        "full_name", "issues_enabled", "enabled_at", "intake_project_id",
+        "linked_project_id", "linked"))
+
+
+async def _repo(name: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """``(row, None)`` of the repository *name* in the list of the installation,
+    or ``(None, refusal)``. GitHub compares names with no case."""
+    reply = await _get(GITHUB_REPOS_PATH)
+    if not reply.ok:
+        return None, _fail(reply, write=True)
+    rows = _list_of(reply, "repositories")
+    if rows is None:
+        return None, _refusal(_SHAPE + " Nothing changed.")
+    if reply.data.get("connected") is not True:
+        return None, _refusal(_NO_APP, status=404)
+    row = next((r for r in rows
+                if str(r.get("full_name", "")).casefold() == name.casefold()), None)
+    if row is None or not isinstance(row.get("repo_id"), int):
+        return None, _refusal(_NO_REPO.format(name=name), status=404)
+    return row, None
+
+
+async def _intake_name(project_id: str) -> str | None:
+    """The name of a project that the member can open, fenced, or None."""
+    reply = await _get(f"/projects/nodes/{project_id}")
+    if not reply.ok or not isinstance(reply.data, dict):
+        return None
+    return _fence(reply.data.get("name"))
+
+
+@annotate(read_only=False, destructive=False, idempotent=True, open_world=False)
+async def set_github_repo_issues(
+    repository: str, enabled: bool, intake_project_id: str = "",
+) -> dict[str, Any]:
+    """Turn the GitHub issues of one repository (owner/name) on or off, after one card. New issues become tasks in the intake project, and each person who can open it can read them."""
+    name = str(repository or "").strip()
+    on = _bool_arg(enabled)
+    if not _REPOSITORY.fullmatch(name) or not isinstance(on, bool):
+        return _refusal(_BAD_REPOSITORY)
+    asked = str(intake_project_id or "").strip()
+    intake = _uuid_arg(asked) if asked else None
+    if asked and intake is None:
+        return _refusal(_BAD_INTAKE)
+    try:
+        refused = await _right_refusal(MANAGE_RIGHT)
+        if refused is not None:
+            return refused
+        row, problem = await _repo(name)
+        if problem is not None or row is None:
+            return problem or _refusal(_SHAPE)
+        was = row.get("issues_enabled") is True
+        if was == on and (intake is None or intake == row.get("intake_project_id")):
+            return {"ok": True, "repository": _text(row.get("full_name"), 201),
+                    "note": _SAME_REPO}
+        # The place that the server stores: the one sent, else the stored
+        # intake, else the linked project (`connect._intake_for`).
+        target = intake or _uuid_arg(row.get("intake_project_id")) \
+            or _uuid_arg(row.get("linked_project_id"))
+        if on and target is None:
+            return _refusal(_PICK_INTAKE, status=422)
+        rows = [("repository", f"Repository: {_fence(row.get('full_name'))}"),
+                ("issues", f"Issues: {_switch_word(was)} to {_switch_word(on)}")]
+        if target is not None and (on or intake is not None):
+            project = await _intake_name(target)
+            if project is None:
+                return _refusal(_NO_PROJECT, status=404)
+            rows.append(("intake", f"Intake project: {project}"))
+        note = ("Approve to save. While issues are on, a new issue becomes a task in the "
+                "intake project, and each person who can open that project can read it."
+                if on else
+                "Approve to save. New issues stop becoming tasks. Each task stays.")
+        decision = await _decide(
+            "Turn GitHub issues on?" if on else "Turn GitHub issues off?",
+            "change the GitHub issues of a repository", note, rows)
+        if decision != "approved":
+            return _not_done(decision)
+        again, problem = await _repo(name)
+        if problem is not None or again is None:
+            return {**(problem or _refusal(_SHAPE)), "decision": decision}
+        if _repo_snap(again) != _repo_snap(row):
+            return _refusal(_CHANGED.format(what="repository"), decision=decision)
+        body: dict[str, Any] = {"issues_enabled": on}
+        if intake is not None:
+            body["intake_project_id"] = intake
+        sent = await _send("PUT", f"/integrations/github/app/repos/{int(row['repo_id'])}",
+                           body, act="change", timeout=30.0)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if not sent.ok:
+        return _fail(sent, write=True, decision=decision)
+    data = sent.data if isinstance(sent.data, dict) else {}
+    return {"ok": True, "decision": decision,
+            "repository": _text(data.get("full_name"), 201),
+            "issues_on": data.get("issues_enabled") is True,
+            "intake_project_id": _uuid_arg(data.get("intake_project_id")),
+            "note": "The GitHub issues of the repository are saved."}
+
+
 #: Each tool of PAR-6a, in the order of its skill family. The ``org-admin``
 #: pack holds them after the member tools of ``org_admin_tools``.
 INTEGRATIONS_ADMIN_TOOLS = (
     read_integrations, read_agent_access, probe_integration, discover_api_setup,
     revoke_agent_connection, disconnect_integration, set_mcp_server,
+    set_github_repo_issues,
 )

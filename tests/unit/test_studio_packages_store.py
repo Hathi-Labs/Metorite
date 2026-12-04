@@ -176,8 +176,8 @@ def test_an_invalid_manifest_raises_a2s_paths_and_writes_nothing(
     bad = _manifest(**patch)
     a2_paths = [e.path for e in studio_manifest.validate_manifest(bad)]
     assert path in a2_paths
-    for call in (lambda db: store.create_package(db, "ana@x.test", bad),
-                 lambda db: store.update_manifest(db, "ana@x.test", str(uuid.uuid4()), bad)):
+    for call in (lambda db: store.create_package(db, "ana@x.test", bad, author=store.NO_HISTORY),
+                 lambda db: store.update_manifest(db, "ana@x.test", str(uuid.uuid4()), bad, author=store.NO_HISTORY)):
         db = _FakeDb()
         with pytest.raises(store.PackageStoreError) as exc:
             _run(call(db))
@@ -190,7 +190,7 @@ def test_an_invalid_manifest_raises_a2s_paths_and_writes_nothing(
 def test_a_manifest_that_is_not_an_object_is_refused(doc: Any) -> None:
     db = _FakeDb()
     with pytest.raises(store.PackageStoreError) as exc:
-        _run(store.create_package(db, "ana@x.test", doc))
+        _run(store.create_package(db, "ana@x.test", doc, author=store.NO_HISTORY))
     assert exc.value.paths == ["$"]
     assert db.calls == []
 
@@ -221,7 +221,7 @@ def test_a_manifest_of_exactly_the_limit_passes_and_one_byte_more_is_refused() -
     assert studio_manifest.validate_manifest(over) == []
     db = _FakeDb()
     with pytest.raises(store.PackageStoreError) as exc:
-        _run(store.create_package(db, "ana@x.test", over))
+        _run(store.create_package(db, "ana@x.test", over, author=store.NO_HISTORY))
     assert exc.value.paths == ["$"]
     assert "256 KiB" in exc.value.errors[0].message
     assert db.calls == []
@@ -250,7 +250,7 @@ def test_the_store_refuses_text_that_jsonb_refuses_or_grows(doc: dict[str, Any],
     assert studio_manifest.validate_manifest(doc) == []
     db = _FakeDb()
     with pytest.raises(store.PackageStoreError) as exc:
-        _run(store.create_package(db, "ana@x.test", doc))
+        _run(store.create_package(db, "ana@x.test", doc, author=store.NO_HISTORY))
     assert exc.value.paths == [path]
     assert db.calls == []
 
@@ -266,7 +266,7 @@ def test_the_store_takes_a_number_whose_text_does_not_grow(value: Any) -> None:
 
 def test_the_slug_is_the_manifest_id_and_8_hex_digits_of_the_new_id() -> None:
     db = _EchoDb()
-    pkg = _run(store.create_package(db, " Ana@X.test ", MANIFEST))
+    pkg = _run(store.create_package(db, " Ana@X.test ", MANIFEST, author=store.NO_HISTORY))
     assert len(db.calls) == 1
     _sql, params = db.calls[0]
     new_id = uuid.UUID(params["id"])
@@ -281,7 +281,7 @@ def test_the_slug_is_the_manifest_id_and_8_hex_digits_of_the_new_id() -> None:
 
 def test_a_taken_slug_makes_the_store_try_a_new_id() -> None:
     db = _EchoDb(misses=1)
-    pkg = _run(store.create_package(db, "ana@x.test", MANIFEST))
+    pkg = _run(store.create_package(db, "ana@x.test", MANIFEST, author=store.NO_HISTORY))
     assert len(db.calls) == 2
     (_, first), (_, second) = db.calls
     assert first["id"] != second["id"] and first["slug"] != second["slug"]
@@ -291,7 +291,7 @@ def test_a_taken_slug_makes_the_store_try_a_new_id() -> None:
 def test_when_every_try_is_taken_the_refusal_names_no_slug() -> None:
     db = _EchoDb(misses=store.SLUG_TRIES)
     with pytest.raises(store.PackageStoreError) as exc:
-        _run(store.create_package(db, "ana@x.test", MANIFEST))
+        _run(store.create_package(db, "ana@x.test", MANIFEST, author=store.NO_HISTORY))
     assert len(db.calls) == store.SLUG_TRIES
     assert exc.value.errors == []
     text = str(exc.value)
@@ -452,7 +452,7 @@ def test_update_manifest_refuses_a_new_manifest_id() -> None:
     db = _FakeDb(_current_row(MANIFEST))
     with pytest.raises(store.PackageStoreError) as exc:
         _run(store.update_manifest(db, "ana@x.test", str(uuid.uuid4()),
-                                   _manifest(id="other-id")))
+                                   _manifest(id="other-id"), author=store.NO_HISTORY))
     assert str(exc.value) == store.ID_FIXED
     assert str(exc.value) == "The manifest id cannot change. Create a new package."
     assert exc.value.paths == ["$.id"]
@@ -460,7 +460,7 @@ def test_update_manifest_refuses_a_new_manifest_id() -> None:
     # The same id updates.
     same = _FakeDb(_current_row(MANIFEST), _current_row(_manifest(name="Price quotes")))
     got = _run(store.update_manifest(same, "ana@x.test", str(uuid.uuid4()),
-                                     _manifest(name="Price quotes")))
+                                     _manifest(name="Price quotes"), author=store.NO_HISTORY))
     assert got is not None and got.name == "Price quotes"
     assert [c[0].split()[0] for c in same.calls] == ["SELECT", "UPDATE"]
 
@@ -571,25 +571,39 @@ def _verbs(db: _FakeDb) -> list[str]:
     return [" ".join(c[0].split()[:3]) for c in db.calls]
 
 
+#: G8b: the read of the draft files that a publish with no explicit files
+#: makes under the row lock. A draft with no files reads NULL in both.
+_NO_DRAFT = (None, None)
+_LOCK, _DRAFT, _PATHS = "SELECT id::text, slug,", "SELECT draft_files, draft_files_sha256", \
+    "SELECT CASE WHEN"
+
+
 def test_publish_writes_the_version_the_pointer_and_the_audit_in_order() -> None:
     doc = _manifest()
-    db = _FakeDb(_pkg_row(doc), _ver_row(doc, 1))
+    # The newest draft revision (G17) holds the draft, so the version names it.
+    # G17b: the revision holds no files ({} and its hash), as the draft.
+    latest = (4, json.dumps(doc), studio_manifest.manifest_hash(doc), "{}",
+              store.EMPTY_FILES_SHA)
+    db = _FakeDb(_pkg_row(doc), _NO_DRAFT, latest, _ver_row(doc, 1))
     ver = _run(store.publish_version(db, "Ana@X.test", str(uuid.uuid4()), "First.", catalog={}))
     assert ver is not None and ver.version == 1
-    assert _verbs(db) == ["SELECT id::text, slug,", "INSERT INTO app_versions",
+    assert _verbs(db) == [_LOCK, _DRAFT, "SELECT seq, manifest,", "INSERT INTO app_versions",
                           "UPDATE apps SET", "INSERT INTO app_audit"]
     assert db.calls[0][0].rstrip().endswith("FOR UPDATE")
+    assert db.calls[1][0] == store._DRAFT_FILES_SQL
     encoded = store.check_manifest(doc)
-    assert db.calls[1][1]["sha"] == hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-    assert db.calls[1][1]["manifest"] == encoded
-    assert db.calls[1][1]["m"] == "ana@x.test"
-    sql = db.calls[1][0]
+    assert db.calls[3][1]["sha"] == hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    assert db.calls[3][1]["manifest"] == encoded
+    assert db.calls[3][1]["m"] == "ana@x.test"
+    assert db.calls[3][1]["rev"] == 4
+    sql = db.calls[3][0]
     assert "bundle_html" in sql and "'', :sha" in sql and "'auto'" in sql
     # The pointer and the status move. The draft stays as it is.
-    assert "manifest" not in db.calls[2][0].split("WHERE")[0]
-    assert "live_version = :v" in db.calls[2][0] and "status = 'live'" in db.calls[2][0]
-    assert json.loads(db.calls[3][1]["detail"])["version"] == 1
-    assert db.calls[3][1]["kind"] == "publish"
+    assert "manifest" not in db.calls[4][0].split("WHERE")[0]
+    assert "live_version = :v" in db.calls[4][0] and "status = 'live'" in db.calls[4][0]
+    assert json.loads(db.calls[5][1]["detail"])["version"] == 1
+    assert json.loads(db.calls[5][1]["detail"])["draft_revision"] == 4
+    assert db.calls[5][1]["kind"] == "publish"
 
 
 def test_publish_refuses_an_action_the_catalog_does_not_serve() -> None:
@@ -599,11 +613,12 @@ def test_publish_refuses_an_action_the_catalog_does_not_serve() -> None:
     with pytest.raises(store.PackageStoreError) as exc:
         _run(store.publish_version(db, "ana@x.test", str(uuid.uuid4()), "", catalog={}))
     assert any("catalog" in e.message for e in exc.value.errors)
-    assert _verbs(db) == ["SELECT id::text, slug,"]
+    assert _verbs(db) == [_LOCK, _DRAFT]
     # With the action in the catalog, the same draft publishes.
-    ok = _FakeDb(_pkg_row(doc), _ver_row(doc))
+    ok = _FakeDb(_pkg_row(doc), _NO_DRAFT, _ver_row(doc))
     assert _run(store.publish_version(
-        ok, "ana@x.test", str(uuid.uuid4()), "", catalog={"crm.create_lead": "B"})) is not None
+        ok, "ana@x.test", str(uuid.uuid4()), "", catalog={"crm.create_lead": "B"},
+        name_revision=False)) is not None
     # Class X never publishes.
     nope = _FakeDb(_pkg_row(doc))
     with pytest.raises(store.PackageStoreError):
@@ -617,7 +632,7 @@ def test_publish_refuses_a_draft_that_fails_a2_and_writes_nothing() -> None:
     with pytest.raises(store.PackageStoreError) as exc:
         _run(store.publish_version(db, "ana@x.test", str(uuid.uuid4()), "", catalog={}))
     assert "$.views[0].color" in exc.value.paths
-    assert _verbs(db) == ["SELECT id::text, slug,"]
+    assert _verbs(db) == [_LOCK, _DRAFT]
 
 
 def test_publish_of_a_missing_package_answers_none_and_writes_nothing() -> None:
@@ -639,34 +654,38 @@ def test_bad_release_notes_are_refused_before_the_db(notes: Any) -> None:
 def test_rollback_copies_the_old_manifest_into_a_new_version_and_the_draft() -> None:
     old = _manifest(name="Old name")
     cur = _manifest(name="New name")
-    db = _FakeDb(_pkg_row(cur, live=2), _ver_row(old, 1), _ver_row(old, 3))
-    new = _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={}))
+    db = _FakeDb(_pkg_row(cur, live=2), _ver_row(old, 1), (None,), _ver_row(old, 3))
+    new = _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={},
+                              author=store.NO_HISTORY))
     assert new is not None and new.version == 3
-    assert _verbs(db) == ["SELECT id::text, slug,", "SELECT v.app_id::text, v.version,",
-                          "INSERT INTO app_versions", "UPDATE apps SET",
+    assert _verbs(db) == [_LOCK, "SELECT v.app_id::text, v.version,", _PATHS,
+                          "INSERT INTO app_versions", "UPDATE apps SET", "UPDATE apps SET",
                           "INSERT INTO app_audit"]
     encoded = store.check_manifest(old)
-    assert db.calls[2][1]["manifest"] == encoded
-    point = db.calls[3]
+    assert db.calls[3][1]["manifest"] == encoded
+    point = db.calls[4]
     assert point[1]["manifest"] == encoded and point[1]["name"] == "Old name"
     assert "manifest = CAST" in point[0] and "live_version = :v" in point[0]
-    audit = json.loads(db.calls[4][1]["detail"])
+    # G8b: the draft files follow the target, in SQL. No files clears both.
+    assert db.calls[5] == (store._DRAFT_FILES_ROLLBACK_SQL,
+                           {"m": "ana@x.test", "id": db.calls[0][1]["id"], "from_v": 1})
+    audit = json.loads(db.calls[6][1]["detail"])
     assert (audit["to_version"], audit["new_version"], audit["from_version"]) == (1, 3, 2)
-    assert audit["draft_overwritten"] is True and db.calls[4][1]["kind"] == "rollback"
+    assert audit["draft_overwritten"] is True and db.calls[6][1]["kind"] == "rollback"
 
 
 def test_rollback_refuses_the_live_version_and_a_missing_one() -> None:
     doc = _manifest()
     live = _FakeDb(_pkg_row(doc, live=2), _ver_row(doc, 2))
     with pytest.raises(store.PackageStoreError) as exc:
-        _run(store.rollback(live, "ana@x.test", str(uuid.uuid4()), 2, catalog={}))
+        _run(store.rollback(live, "ana@x.test", str(uuid.uuid4()), 2, catalog={}, author=store.NO_HISTORY))
     assert str(exc.value) == store.ROLLBACK_LIVE
     assert len(live.calls) == 2
     missing = _FakeDb(_pkg_row(doc, live=2))
-    assert _run(store.rollback(missing, "ana@x.test", str(uuid.uuid4()), 9, catalog={})) is None
+    assert _run(store.rollback(missing, "ana@x.test", str(uuid.uuid4()), 9, catalog={}, author=store.NO_HISTORY)) is None
     assert len(missing.calls) == 2
     none = _FakeDb()
-    assert _run(store.rollback(none, "ana@x.test", str(uuid.uuid4()), 1, catalog={})) is None
+    assert _run(store.rollback(none, "ana@x.test", str(uuid.uuid4()), 1, catalog={}, author=store.NO_HISTORY)) is None
     assert len(none.calls) == 1
 
 
@@ -674,7 +693,7 @@ def test_rollback_refuses_the_live_version_and_a_missing_one() -> None:
 def test_rollback_refuses_a_bad_version_number_before_the_db(version: Any) -> None:
     db = _FakeDb()
     with pytest.raises(store.PackageStoreError):
-        _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), version, catalog={}))
+        _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), version, catalog={}, author=store.NO_HISTORY))
     assert db.calls == []
 
 
@@ -744,19 +763,20 @@ def test_publish_and_rollback_run_check_manifest_on_the_stored_manifest(
     seen: list[str] = []
     real = store.check_manifest
 
-    def spy(doc: object) -> str:
+    def spy(doc: object, **kw: Any) -> str:
         seen.append(str(doc.get("name") if isinstance(doc, dict) else doc))
-        return real(doc)
+        return real(doc, **kw)
 
     monkeypatch.setattr(store, "check_manifest", spy)
     doc = _manifest(name="Stored")
     _run(store.publish_version(
-        _FakeDb(_pkg_row(doc), _ver_row(doc)), "ana@x.test", str(uuid.uuid4()), "", catalog={}))
+        _FakeDb(_pkg_row(doc), _NO_DRAFT, _ver_row(doc)), "ana@x.test", str(uuid.uuid4()), "",
+        catalog={}, name_revision=False))
     assert seen == ["Stored"]
     old = _manifest(name="Older")
     _run(store.rollback(
-        _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), _ver_row(old, 3)),
-        "ana@x.test", str(uuid.uuid4()), 1, catalog={}))
+        _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), (None,), _ver_row(old, 3)),
+        "ana@x.test", str(uuid.uuid4()), 1, catalog={}, author=store.NO_HISTORY))
     assert seen == ["Stored", "Older"]
 
 
@@ -766,7 +786,7 @@ def test_a_refusal_of_notes_or_version_echoes_no_value() -> None:
     for call in (
         lambda db: store.publish_version(db, "ana@x.test", str(uuid.uuid4()), sur, catalog={}),
         lambda db: store.publish_version(db, "ana@x.test", str(uuid.uuid4()), secret, catalog={}),
-        lambda db: store.rollback(db, "ana@x.test", str(uuid.uuid4()), 2**31, catalog={}),
+        lambda db: store.rollback(db, "ana@x.test", str(uuid.uuid4()), 2**31, catalog={}, author=store.NO_HISTORY),
         lambda db: store.get_version(db, "ana@x.test", str(uuid.uuid4()), 2**31),
     ):
         db = _FakeDb()
@@ -783,7 +803,7 @@ def test_a_missing_catalog_is_refused_before_any_statement() -> None:
         lambda db: store.publish_version(
             db, "ana@x.test", str(uuid.uuid4()), "", catalog=None),  # type: ignore[arg-type]
         lambda db: store.rollback(
-            db, "ana@x.test", str(uuid.uuid4()), 1, catalog=None),  # type: ignore[arg-type]
+            db, "ana@x.test", str(uuid.uuid4()), 1, catalog=None, author=store.NO_HISTORY),  # type: ignore[arg-type]
     ):
         db = _FakeDb()
         with pytest.raises(store.PackageStoreError):
@@ -795,7 +815,7 @@ def test_a_rollback_to_a_version_the_catalog_no_longer_serves_writes_nothing() -
     old = _manifest(actions=[*MANIFEST["actions"], _CAT_MANIFEST_ACTION])
     db = _FakeDb(_pkg_row(_manifest(), live=2), _ver_row(old, 1))
     with pytest.raises(store.PackageStoreError):
-        _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={}))
+        _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={}, author=store.NO_HISTORY))
     assert _verbs(db) == ["SELECT id::text, slug,", "SELECT v.app_id::text, v.version,"]
 
 
@@ -813,13 +833,15 @@ def test_publish_writes_the_files() -> None:
     doc = _manifest()
     db = _FakeDb(_pkg_row(doc), _ver_row(doc, 1))
     ver = _run(store.publish_version(
-        db, "ana@x.test", str(uuid.uuid4()), "", catalog={}, files=_TOOL_FILES))
+        db, "ana@x.test", str(uuid.uuid4()), "", catalog={}, files=_TOOL_FILES,
+        name_revision=False))
     assert ver is not None
     sql, params = db.calls[1]
     assert sql.startswith("INSERT INTO app_versions")
     columns = sql.split("(", 1)[1].split(")", 1)[0]
-    assert [c.strip() for c in columns.split(",")][-2:] == ["files", "files_sha256"]
-    assert "CAST(:files AS jsonb), :files_sha" in sql
+    assert [c.strip() for c in columns.split(",")][-3:] == [
+        "files", "files_sha256", "draft_revision"]
+    assert "CAST(:files AS jsonb), :files_sha, CAST(:rev AS integer)" in sql
     assert json.loads(params["files"]) == _TOOL_FILES
     canon = json.dumps(_TOOL_FILES, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     assert canon == store.files_text(_TOOL_FILES)
@@ -828,15 +850,17 @@ def test_publish_writes_the_files() -> None:
     flipped = dict(reversed(list(_TOOL_FILES.items())))
     assert store.check_files(flipped)[1] == params["files_sha"]
     # No files: both NULL, the same statement.
-    bare = _FakeDb(_pkg_row(doc), _ver_row(doc, 1))
-    _run(store.publish_version(bare, "ana@x.test", str(uuid.uuid4()), "", catalog={}))
-    assert bare.calls[1][0] == sql
-    assert (bare.calls[1][1]["files"], bare.calls[1][1]["files_sha"]) == (None, None)
+    bare = _FakeDb(_pkg_row(doc), _NO_DRAFT, _ver_row(doc, 1))
+    _run(store.publish_version(bare, "ana@x.test", str(uuid.uuid4()), "", catalog={},
+                               name_revision=False))
+    assert bare.calls[2][0] == sql
+    assert (bare.calls[2][1]["files"], bare.calls[2][1]["files_sha"]) == (None, None)
     # The rollback copies both columns of :from_v, and binds no files of its own.
     old = _manifest(name="Old name")
-    back = _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), _ver_row(old, 3))
-    _run(store.rollback(back, "ana@x.test", str(uuid.uuid4()), 1, catalog={}))
-    copy_sql, copy_params = back.calls[2]
+    back = _FakeDb(_pkg_row(doc, live=2), _ver_row(old, 1), (None,), _ver_row(old, 3))
+    _run(store.rollback(back, "ana@x.test", str(uuid.uuid4()), 1, catalog={},
+                        author=store.NO_HISTORY))
+    copy_sql, copy_params = back.calls[3]
     assert copy_sql == store._VERSION_COPY_SQL and copy_params["from_v"] == 1
     assert "files" not in copy_params and "files_sha" not in copy_params
     assert "SELECT s.files FROM app_versions s" in copy_sql
@@ -880,14 +904,14 @@ def test_a_plain_publish_of_a_stored_tool_refuses() -> None:
 
     doc = _manifest()
     pid = str(uuid.uuid4())
-    db = _FakeDb(_pkg_row(doc, live=2), (True,))
+    db = _FakeDb(_pkg_row(doc, live=2), _NO_DRAFT, (list(_TOOL_FILES),))
     with pytest.raises(store.ToolPublishRefused) as exc:
         _run(store.publish_version(db, "Ana@X.test", pid, "Edit.", catalog={}))
     assert str(exc.value) == store.TOOL_PUBLISH_REFUSED_TEXT
-    assert _verbs(db) == ["SELECT id::text, slug,", "SELECT v.files IS"]
+    assert _verbs(db) == [_LOCK, _DRAFT, _PATHS]
     assert db.calls[0][0].rstrip().endswith("FOR UPDATE"), "the check runs under the lock"
-    sql, params = db.calls[1]
-    assert sql == store._LIVE_HAS_FILES_SQL
+    sql, params = db.calls[2]
+    assert sql == store._VERSION_FILE_PATHS_SQL
     assert params == {"m": "ana@x.test", "id": pid, "v": 2}
     assert f"a.organization_id = {store._BOUND_ORG}" in sql
     assert f"v.organization_id = {store._BOUND_ORG}" in sql
@@ -895,17 +919,24 @@ def test_a_plain_publish_of_a_stored_tool_refuses() -> None:
     assert not any(c[0].startswith(("INSERT", "UPDATE")) for c in db.calls)
 
     # A live version with no files: the publish goes on.
-    plain = _FakeDb(_pkg_row(doc, live=2), (False,), _ver_row(doc, 3))
-    ver = _run(store.publish_version(plain, "ana@x.test", pid, "", catalog={}))
+    plain = _FakeDb(_pkg_row(doc, live=2), _NO_DRAFT, (None,), _ver_row(doc, 3))
+    ver = _run(store.publish_version(plain, "ana@x.test", pid, "", catalog={},
+                                     name_revision=False))
     assert ver is not None and ver.version == 3
-    assert _verbs(plain)[:3] == ["SELECT id::text, slug,", "SELECT v.files IS",
-                                 "INSERT INTO app_versions"]
+    assert _verbs(plain)[:4] == [_LOCK, _DRAFT, _PATHS, "INSERT INTO app_versions"]
+    # G8b decision 3: a live version of TS files is not a tool version, so a
+    # manifest-only publish goes on and stores NULL files.
+    screen = _FakeDb(_pkg_row(doc, live=2), _NO_DRAFT, (["screens/App.tsx"],), _ver_row(doc, 3))
+    assert _run(store.publish_version(screen, "ana@x.test", pid, "", catalog={},
+                                      name_revision=False)) is not None
+    assert (screen.calls[3][1]["files"], screen.calls[3][1]["files_sha"]) == (None, None)
 
     # A publish with files (the build) does not read the live files.
     built = _FakeDb(_pkg_row(doc, live=2), _ver_row(doc, 3))
     assert _run(store.publish_version(
-        built, "ana@x.test", pid, "", catalog={}, files=_TOOL_FILES)) is not None
-    assert "SELECT v.files IS" not in _verbs(built)
+        built, "ana@x.test", pid, "", catalog={}, files=_TOOL_FILES,
+        name_revision=False)) is not None
+    assert _PATHS not in _verbs(built) and _DRAFT not in _verbs(built)
 
     # The route maps the refusal to 409 with its code, and the session rolls back.
     with pytest.raises(HTTPException) as answer, routes._store_errors():
@@ -1026,3 +1057,168 @@ def test_no_code_deletes_a_version_row() -> None:
                    and any(isinstance(x, ast.Name) and x.id == "_CREATE_SQL"
                            for x in ast.walk(n)))
     assert users == ["create_package"]
+
+
+#: The number of positional parameters of ``publish_version`` before its
+#: keyword-only ones (``db, member, package_id, notes``).
+_PUBLISH_POSITIONAL = 4
+
+#: An SQL statement that writes ``files`` or ``files_sha256`` of
+#: ``app_versions``: an INSERT or an UPDATE of the table that names a column.
+_WRITES_FILES = re.compile(
+    r"(?is)\b(?:insert\s+into|update)\s+(?:\"?public\"?\s*\.\s*)?\"?app_versions\"?\b"
+    r"[^;]*?\bfiles(?:_sha256)?\b")
+
+#: The named SQL of ``packages_store`` that may write those columns. The
+#: shared column list, the INSERT of ``_append_version`` (only
+#: ``publish_version`` and ``rollback`` call it, see the scan of the calls),
+#: and the copy of a rollback.
+_FILES_SQL_ALLOWED = {
+    ("apps/services/gateway/gateway/studio/packages_store.py", "_VERSION_INSERT_COLUMNS"),
+    ("apps/services/gateway/gateway/studio/packages_store.py", "_VERSION_INSERT_SQL"),
+    ("apps/services/gateway/gateway/studio/packages_store.py", "_VERSION_COPY_SQL"),
+}
+
+
+def _calls_with_files(tree: ast.AST) -> list[tuple[str, str]]:
+    """Each call of ``publish_version`` or ``_append_version`` that passes
+    ``files``, as (enclosing function, callee). A ``files=`` keyword counts
+    when its value is not ``None``. A positional argument after the fourth
+    of ``publish_version`` counts too, and so does a ``*args`` or a
+    ``**kwargs``, because either one can carry ``files``."""
+    found: list[tuple[str, str]] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+            continue
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Call):
+                continue
+            callee = node.func.attr if isinstance(node.func, ast.Attribute) else (
+                node.func.id if isinstance(node.func, ast.Name) else "")
+            if callee not in ("publish_version", "_append_version"):
+                continue
+            hit = any(kw.arg is None or (kw.arg == "files" and not (
+                isinstance(kw.value, ast.Constant) and kw.value.value is None))
+                for kw in node.keywords)
+            hit = hit or any(isinstance(a, ast.Starred) for a in node.args)
+            if callee == "publish_version" and len(node.args) > _PUBLISH_POSITIONAL:
+                hit = True
+            if hit:
+                found.append((fn.name, callee))
+    return found
+
+
+def _sql_text(node: ast.AST, known: dict[str, str]) -> str | None:
+    """The text of a string expression: a constant, an f-string (its
+    constant parts), a sum of such parts, or a name of the same module."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value for v in node.values
+                       if isinstance(v, ast.Constant) and isinstance(v.value, str))
+    if isinstance(node, ast.Name):
+        return known.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _sql_text(node.left, known), _sql_text(node.right, known)
+        if left is not None or right is not None:
+            return (left or "") + (right or "")
+    return None
+
+
+def _files_sql_sites(root: Path = _ROOT) -> set[tuple[str, str]]:
+    """Each SQL text in apps/ and packages/ that writes ``files`` or
+    ``files_sha256`` of ``app_versions``, as (file, name). A named string
+    gives its name, and a bare alias of a name adds nothing. Any other
+    string gives ``<inline>``."""
+    found: set[tuple[str, str]] = set()
+    for top in ("apps", "packages"):
+        for path in (root / top).rglob("*.py"):
+            parts = set(path.relative_to(root).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if "app_versions" not in source:
+                continue
+            rel = path.relative_to(root).as_posix()
+            tree = ast.parse(source)
+            known: dict[str, str] = {}
+            named: set[int] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                        and isinstance(node.targets[0], ast.Name):
+                    text = _sql_text(node.value, known)
+                    if text is None:
+                        continue
+                    name = node.targets[0].id
+                    known[name] = text
+                    named.update(id(n) for n in ast.walk(node.value))
+                    # A bare alias (``sql = _VERSION_COPY_SQL``) adds no new
+                    # SQL: the scan counts the name that it copies.
+                    if not isinstance(node.value, ast.Name) and _WRITES_FILES.search(text):
+                        found.add((rel, name))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        and id(node) not in named and _WRITES_FILES.search(node.value)):
+                    found.add((rel, "<inline>"))
+    return found
+
+
+def test_only_persist_tool_writes_files() -> None:
+    """SBX-5c1 done-when 39 (``agent_sandbox.md`` §12.6 decisions 3 and 18).
+    Only ``packages_store.persist_tool`` passes ``files`` to
+    ``publish_version``, and only ``publish_version`` passes them on to the
+    INSERT. In ``user_tool_build.py``, only ``_persist`` calls
+    ``persist_tool``, and no path of ``run_tool`` reaches ``_persist``. So
+    the run of a stored tool, also one that writes, never stores a version.
+
+    Fix round (review P3): a positional ``files``, a ``*args`` or a
+    ``**kwargs`` counts, and so does raw SQL that writes ``files`` or
+    ``files_sha256`` of ``app_versions``. Only the named statements of the
+    store may (``_FILES_SQL_ALLOWED``, the rollback copy included).
+
+    Mutation: call ``publish_version(files=...)`` or
+    ``publish_version(db, m, pid, notes, files)`` from another module, write
+    the columns in raw SQL, or call ``_persist`` from the run path -> red."""
+    sites: dict[str, list[tuple[str, str]]] = {}
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            if "publish_version" not in source and "_append_version" not in source:
+                continue
+            found = _calls_with_files(ast.parse(source))
+            if found:
+                sites[path.relative_to(_ROOT).as_posix()] = sorted(set(found))
+    assert sites == {"apps/services/gateway/gateway/studio/packages_store.py": [
+        ("persist_tool", "publish_version"), ("publish_version", "_append_version")]}, sites
+    # ``files`` of publish_version is keyword-only, so a fifth positional
+    # argument is never ``files`` today. The scan counts one anyway.
+    params = list(inspect.signature(store.publish_version).parameters.values())
+    assert params[_PUBLISH_POSITIONAL - 1].name == "notes"
+    assert all(p.kind is p.KEYWORD_ONLY for p in params[_PUBLISH_POSITIONAL:])
+    # Raw SQL: only the named statements of the store write the columns.
+    assert _files_sql_sites() == _FILES_SQL_ALLOWED, _files_sql_sites()
+
+    build = _ROOT / "packages" / "acb_skills" / "acb_skills" / "user_tool_build.py"
+    tree = ast.parse(build.read_text(encoding="utf-8"))
+    uses: dict[str, set[str]] = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+            names = uses.setdefault(fn.name, set())
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Name):
+                    names.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    names.add(node.attr)
+    assert sorted(n for n, used in uses.items() if "persist_tool" in used) == ["_persist"]
+    reached, todo = set(), ["run_tool"]
+    while todo:
+        name = todo.pop()
+        if name in reached:
+            continue
+        reached.add(name)
+        todo.extend(n for n in uses.get(name, ()) if n in uses)
+    assert {"start_run", "stored_run", "_run_step", "_watch"} <= reached, reached
+    assert "_persist" not in reached and "persist_tool" not in reached

@@ -121,12 +121,13 @@ test('a checkout level with main gets no stale notice', () => {
   }
 })
 
-test('outside a git repo the hook exits 0 and says nothing', () => {
+test('outside a git repo the hook exits 0 and says only the machine line (task 4594)', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'wt-notice-'))
   try {
     const r = runHook(root)
     assert.equal(r.status, 0)
-    assert.equal(r.stdout.trim(), '')
+    assert.match(r.stdout, /^## Metorite machine\n\nYour machine is /)
+    assert.doesNotMatch(r.stdout, /Worktree|PRIMARY checkout|commits behind/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

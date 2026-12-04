@@ -620,9 +620,14 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # which passes it on to each ``apply_writes`` call. The loop above checks
     # that this call passes it too. C5a adds the search reader. D13b adds the file
     # serve route: it reads one record with the viewer, so a file never leaves for
-    # a member who may not read its record.
+    # a member who may not read its record. OPM-1b adds the catalog product of the
+    # CRM: its list and its create pass a Viewer of the session member.
+    # OPM-1d adds the opening-stock loader: each read and create passes the
+    # Viewer of the member who runs the load.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
+                       "apps/services/gateway/gateway/routes/crm/products.py",
+                       "apps/services/gateway/gateway/studio/ops_opening_load.py",
                        "apps/services/gateway/gateway/studio/batch_store.py",
                        "apps/services/gateway/gateway/studio/search.py"}
 
@@ -659,7 +664,7 @@ def test_the_second_list_of_hot_types_in_draft_edit_equals_the_first() -> None:
     "_GET_RECORD_SCOPED_SQL", "_LOCK_RECORD_SCOPED_SQL", "_LINE_PARENTS_SCOPED_SQL",
     "_SHARE_OBJECT_SQL", "_VIEW_SQL", "_SOURCE_ACCESS_SQL", "_OBJECT_ACCESS_SQL",
     "_SET_ACCESS_SQL", "_TREE_ALL_SCOPED_SQL", "_TREE_ROOT_SCOPED_SQL",
-    "_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL",
+    "_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL", "_CROSS_TARGETS_SQL",
 ])
 def test_each_statement_of_the_row_rules_names_the_org_and_the_package(name: str) -> None:
     sql = getattr(store, name)

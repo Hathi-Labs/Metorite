@@ -72,6 +72,13 @@ v. A draft that names a connection with no ``connected`` row gets 409
 w. A row of org B, a member row of Ben, and a ``needs_reconnect`` row each
    meet nothing for Ana in org A. Her own member row meets it.
 
+**Acceptance (WS-STU F10b-2a).** The section "F10b-2a" at the end of this
+file. The door merges the declared ``set`` of an action into the write input
+for a direct call, an ask, a preview and a workflow write. A spend runs the
+stored call. A key in both the ``set`` and the body is 422 ``set_conflict``. A
+stored ``set`` on a delete is 422 ``bad_set``. The actions ``add`` and
+``change`` of this suite are plain, and ``close_visit`` is the set-action.
+
 **The mutations (R7).** Commit before each, and restore with git after.
 Each result below was run on 2026-11-01, with both B2a suites.
 
@@ -273,9 +280,13 @@ def _manifest(mid: str, wf_a: str, wf_b: str) -> dict[str, Any]:
             {"id": "peek", "uses": "object:visit.get"},
             {"id": "find", "uses": "object:visit.list"},
             {"id": "tally", "uses": "object:visit.aggregate"},
-            {"id": "add", "uses": "object:visit.create", "set": {"status": "planned"}},
-            {"id": "change", "uses": "object:visit.update", "set": {"status": "done"}},
+            # F10b-2a: the door applies a set now, so the writes of the older
+            # tests are plain. `close_visit` is the one set-action.
+            {"id": "add", "uses": "object:visit.create"},
+            {"id": "change", "uses": "object:visit.update"},
             {"id": "remove", "uses": "object:visit.delete"},
+            {"id": "close_visit", "uses": "object:visit.update", "set": {"status": "done"}},
+            {"id": "visit_update", "uses": "object:visit.update"},
             {"id": "flow", "uses": f"workflow:{wf_a}"},
             {"id": "flow_b", "uses": f"workflow:{wf_b}"},
             {"id": "pages", "uses": "knowledge.list_pages"},
@@ -357,7 +368,7 @@ def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 
 async def _package(org: str, member: str, manifest: dict[str, Any]) -> str:
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, manifest)
+        made = await packages_store.create_package(db, member, manifest, author=packages_store.NO_HISTORY)
     return made.id
 
 
@@ -904,7 +915,7 @@ async def _set_action(world: Any, action: str, uses: str | None) -> None:
         manifest = dict(package.manifest)
         kept = [a for a in manifest["actions"] if a["id"] != action]
         manifest["actions"] = kept + ([{"id": action, "uses": uses}] if uses else [])
-        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest) is not None
+        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
 
 
 async def _change(world: Any, change: str, action: str) -> None:
@@ -3065,7 +3076,7 @@ async def _rel_world(world: Any, reads_team: bool) -> SimpleNamespace:
             reads.append({"id": "see_team", "uses": "object:team.get"})
         manifest["actions"] = [a for a in manifest["actions"]
                                if a["id"] not in ("peek", "find")] + reads
-        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest) is not None
+        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
     return SimpleNamespace(t1=t1.id, r1=r1.id, core=core, gone=gone)
 
 
@@ -3127,3 +3138,243 @@ def test_r8_rel_a_database_error_in_the_names_read_keeps_the_page_and_the_audit_
     assert listed[1]["names"] == {rel.t1: None, rel.gone: None}
     assert _audits(world, world.pkg)[-1] == (world.a, ANA, "action", {
         "action": "find", "uses": "object:task.list", "class": "A", "outcome": "ran"})
+
+
+# ── F10b-2a. The door applies the declared set ─────────────────────────────
+
+
+#: The set of the action `close_visit` of this suite.
+_CLOSE = {"status": "done"}
+
+
+def _preview_request(pid: str, action: str, payload: Any) -> _Request:
+    """A request with ``preview=1`` and no proof, as the IDE sends it (G4)."""
+    return _Request(payload, path=f"/studio/apps/{pid}/actions/{action}",
+                    query={"preview": "1"})
+
+
+async def _add_stored_action(w: Any, entry: dict[str, Any]) -> None:
+    """Add *entry* to the stored draft of ``w.pkg`` as the superuser. The
+    validator never sees it, as for a package that an older validator passed."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE apps SET manifest = jsonb_set(manifest, '{actions}', "
+            "(manifest->'actions') || CAST(:a AS jsonb)) WHERE id = CAST(:p AS uuid)"),
+            {"a": json.dumps([entry]), "p": w.pkg})
+
+
+async def _holds(member: str, org: str) -> bool:
+    return True
+
+
+def test_r8_f10b2a_a_direct_close_visit_writes_the_declared_status(dworld) -> None:
+    """Acceptance 1. A direct POST of `close_visit` with empty data writes
+    ``status=done``. Mutation: drop the ``_with_set`` call in
+    ``_run_object_write``, and this test goes red."""
+    w = dworld
+    assert _data_of(w, w.rec)["status"] == "planned"
+    status, got = _run(w, lambda: _dcall(w.a, ANA, w.pkg, "close_visit",
+                                         {"id": w.rec, "data": {}}))
+    assert status == 200, got
+    assert got["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, **_CLOSE}
+    row = _ran(w, w.pkg, "close_visit")
+    assert [(r["outcome"], r["uses"], r["class"]) for r in row] == [
+        ("ran", "object:visit.update", "B")]
+
+
+def test_r8_f10b2a_an_ask_stores_the_set_and_the_spend_writes_it_once(rworld) -> None:
+    """Acceptance 2. An ask of `close_visit` stores a call whose ``body.data``
+    holds ``status=done``. The card call shows it. The spend runs the stored
+    call as stored, with no second merge, and writes once."""
+    w = rworld
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {"asked": await _delegated(
+            w.a, ANA, w.pkg, "close_visit", {"id": w.rec, "data": {"notes": "Closed"}})}
+        rid = got["asked"][1]["request_id"]
+        got["stored"] = await _request(w, rid)
+        got["open"] = await _open_rows(w)
+        got["before"] = _data_of(w, w.rec)
+        await _decide(w, rid, "approve")
+        got["ran"] = await _delegated(w.a, ANA, w.pkg, "close_visit", {}, rid)
+        got["again"] = await _delegated(w.a, ANA, w.pkg, "close_visit", {}, rid)
+        return got
+
+    got = _run(w, go)
+    assert got["asked"][0] == 202, got["asked"]
+    rid = got["asked"][1]["request_id"]
+    body = got["stored"]["call"]["body"]
+    assert body == {"id": w.rec, "data": {"notes": "Closed", **_CLOSE}}
+    card = [r for r in got["open"] if r["request_id"] == rid]
+    assert len(card) == 1, got["open"]
+    assert card[0]["call"]["body"]["data"]["status"] == "done"
+    # Nothing changed before the approval.
+    assert got["before"]["status"] == "planned"
+    status, ran = got["ran"]
+    assert status == 200, ran
+    assert ran["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, "notes": "Closed", **_CLOSE}
+    assert got["again"][0] == 409 and got["again"][1][0]["code"] == "request_spent"
+    rows = _ran(w, w.pkg, "close_visit")
+    assert [r["outcome"] for r in rows] == ["asked", "ran", "refused"]
+
+
+def test_r8_f10b2a_a_body_that_sends_a_set_key_is_set_conflict(rworld) -> None:
+    """Acceptance 3. A body that sends ``status`` with `close_visit` gets 422
+    ``set_conflict``, which names ``status``. A direct call writes nothing,
+    and an ask opens no card."""
+    w = rworld
+    before, runs = _record_row(w, w.rec), _studio_runs(w)
+    payload = {"id": w.rec, "data": {"status": "planned", "notes": "Clash"}}
+
+    async def go() -> tuple[Any, Any]:
+        return (await _dcall(w.a, ANA, w.pkg, "close_visit", payload),
+                await _delegated(w.a, ANA, w.pkg, "close_visit", payload))
+
+    direct, asked = _run(w, go)
+    for status, (detail, _headers) in (direct, asked):
+        assert status == 422, detail
+        assert detail["code"] == "set_conflict"
+        assert "`status`" in detail["message"] and "planned" not in detail["message"]
+        assert [e["field"] for e in detail["fieldErrors"]] == ["status"]
+    assert _record_row(w, w.rec) == before
+    assert _studio_runs(w) == runs
+    assert "Clash" not in _all_data(w)
+    rows = _ran(w, w.pkg, "close_visit")
+    assert [(r["outcome"], r.get("reason")) for r in rows] == [
+        ("refused", "set_conflict"), ("refused", "set_conflict")]
+
+
+def test_r8_f10b2a_a_preview_shows_the_set_and_commits_nothing(dworld) -> None:
+    """Acceptance 4. A preview of `close_visit` answers ``status=done``, and
+    the record does not change."""
+    w = dworld
+    before = _record_row(w, w.rec)
+
+    async def go() -> Any:
+        token = bind_tenant(w.a)
+        try:
+            return await invoke.invoke_action(
+                w.pkg, "close_visit",
+                request=_preview_request(w.pkg, "close_visit", {"id": w.rec, "data": {}}),
+                user=_user(w.a, ANA))
+        finally:
+            release_tenant(token)
+
+    got = _run(w, go)
+    assert got["record"]["data"]["status"] == "done", got
+    assert _record_row(w, w.rec) == before
+    assert [r["outcome"] for r in _ran(w, w.pkg, "close_visit")] == ["simulated"]
+
+
+def test_r8_f10b2a_a_workflow_write_merges_the_set_at_the_park_and_the_write(
+        dworld, monkeypatch) -> None:
+    """Acceptance 5. The park and the write merge the set the same way, so
+    the digest at the park equals the digest at the write, and the write
+    stores ``status=done``. A node that also sends ``status`` parks nothing
+    and writes nothing."""
+    w = dworld
+    monkeypatch.setattr(invoke, "_holds_studio", _holds)
+    data = {"notes": "Flow"}
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        async with tenant_session(w.a) as db:
+            got["plan"] = await invoke.plan_workflow_write(
+                db, member=ANA, package_id=w.pkg, action="close_visit", data=data,
+                record_id=w.rec)
+            got["clash_plan"] = await invoke.plan_workflow_write(
+                db, member=ANA, package_id=w.pkg, action="close_visit",
+                data={"status": "planned"}, record_id=w.rec)
+        got["clash"] = await invoke.run_workflow_write(
+            organization_id=w.a, member=ANA, package_id=w.pkg, action="close_visit",
+            data={"status": "planned"}, record_id=w.rec, run_id=str(uuid.uuid4()),
+            node_id="write", expected_digest=got["plan"].digest, decision_id="d0")
+        got["clash_data"] = _data_of(w, w.rec)
+        got["wrote"] = await invoke.run_workflow_write(
+            organization_id=w.a, member=ANA, package_id=w.pkg, action="close_visit",
+            data=data, record_id=w.rec, run_id=str(uuid.uuid4()), node_id="write",
+            expected_digest=got["plan"].digest, decision_id="d1")
+        return got
+
+    got = _run(w, go)
+    merged = invoke.workflow_write_digest(
+        package_id=w.pkg, action="close_visit", uses="object:visit.update",
+        record_id=w.rec, data={**data, **_CLOSE})
+    assert got["plan"] is not None and got["plan"].digest == merged
+    assert got["clash_plan"] is None
+    assert got["clash"]["ok"] is False and got["clash"]["code"] == "set_conflict"
+    assert got["clash_data"]["status"] == "planned"
+    assert got["wrote"]["ok"] is True, got["wrote"]
+    assert _data_of(w, w.rec) == {**_DATA, **data, **_CLOSE}
+
+
+def test_r8_f10b2a_a_stored_set_on_a_delete_is_refused_at_the_door(
+        rworld, monkeypatch) -> None:
+    """Acceptance 6. A stored package with a set on a delete, which the
+    validator did not see, gets 422 ``bad_set`` at the door. A direct call,
+    an ask and a workflow write each write nothing."""
+    w = rworld
+    monkeypatch.setattr(invoke, "_holds_studio", _holds)
+    runs = _studio_runs(w)
+
+    async def go() -> dict[str, Any]:
+        await _add_stored_action(w, {"id": "wipe", "uses": "object:visit.delete",
+                                     "set": {"status": "done"}})
+        got: dict[str, Any] = {
+            "direct": await _dcall(w.a, ANA, w.pkg, "wipe", {"id": w.rec}),
+            "asked": await _delegated(w.a, ANA, w.pkg, "wipe", {"id": w.rec})}
+        async with tenant_session(w.a) as db:
+            got["plan"] = await invoke.plan_workflow_write(
+                db, member=ANA, package_id=w.pkg, action="wipe", data=None, record_id=w.rec)
+        got["flow"] = await invoke.run_workflow_write(
+            organization_id=w.a, member=ANA, package_id=w.pkg, action="wipe", data=None,
+            record_id=w.rec, run_id=str(uuid.uuid4()), node_id="write",
+            expected_digest="d", decision_id="d1")
+        return got
+
+    got = _run(w, go)
+    for status, (detail, _headers) in (got["direct"], got["asked"]):
+        assert status == 422, detail
+        assert detail == {"code": "bad_set", "message": invoke.BAD_SET_TEXT}
+    assert got["plan"] is None
+    assert got["flow"]["ok"] is False and got["flow"]["code"] == "bad_set"
+    assert _record_row(w, w.rec) is not None
+    assert _studio_runs(w) == runs
+    rows = _ran(w, w.pkg, "wipe")
+    assert [(r["outcome"], r.get("reason")) for r in rows] == [("refused", "bad_set")] * 3
+
+
+def test_r8_f10b2a_a_plain_update_behaves_as_before(dworld) -> None:
+    """Acceptance 7. `visit_update` declares no set. Its body sends
+    ``status``, and the door writes the body as sent."""
+    w = dworld
+
+    async def go() -> tuple[Any, Any]:
+        return (await _dcall(w.a, ANA, w.pkg, "visit_update",
+                             {"id": w.rec, "data": {"status": "done", "notes": "Plain"}}),
+                await _dcall(w.a, ANA, w.pkg, "visit_update",
+                             {"id": w.rec, "data": {"status": "planned"}}))
+
+    first, second = _run(w, go)
+    assert first[0] == 200 and second[0] == 200, (first, second)
+    assert first[1]["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, "notes": "Plain", "status": "planned"}
+
+
+def test_r8_f10b2a_an_update_body_with_no_data_runs_the_set_action(dworld) -> None:
+    """Review P3. A direct POST of `close_visit` with only the id merges the
+    set into empty data, and writes ``status=done``. A plain update with no
+    data is still 422 ``bad_input``, and writes nothing."""
+    w = dworld
+
+    async def go() -> tuple[Any, Any]:
+        return (await _dcall(w.a, ANA, w.pkg, "close_visit", {"id": w.rec}),
+                await _dcall(w.a, ANA, w.pkg, "visit_update", {"id": w.rec}))
+
+    closed, plain = _run(w, go)
+    assert closed[0] == 200, closed
+    assert closed[1]["record"]["data"]["status"] == "done"
+    assert _data_of(w, w.rec) == {**_DATA, **_CLOSE}
+    assert plain[0] == 422 and plain[1][0]["code"] == "bad_input", plain

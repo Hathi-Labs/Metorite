@@ -14,6 +14,9 @@
  * WS-54 IN-8c (D98): an MCP server that takes an OAuth consent shows
  * "Acts as <admin> at <host>", and offers Connect or Reconnect to an admin.
  * The button opens the dialog of `ConnectionsView`, which starts the consent.
+ *
+ * MIR-2a: the `api:salesforce` row of an admin shows the Salesforce copy
+ * (`SalesforceMirror`). The section draws nothing while its flag is off.
  */
 
 import { useState } from "react";
@@ -42,11 +45,12 @@ import {
 } from "../lib/connections";
 import { Textarea } from "@/components/ui/Input";
 
-import { usedBy } from "../lib/apiConnect";
+import { SALESFORCE_PROVIDER, usedBy } from "../lib/apiConnect";
 
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
 import { ConnectionState } from "./ConnectionList";
+import SalesforceMirror from "./SalesforceMirror";
 
 /**
  * CSY-7: the description of an MCP server, edited in place. The chat reads
@@ -105,6 +109,8 @@ export function DescriptionEditor({
 export interface SheetBodyProps {
   row: Connection;
   canManage: boolean;
+  /** The address of the member who reads the panel, for "You manage this connection." */
+  viewer?: string;
   busy?: boolean;
   testing?: boolean;
   now?: number;
@@ -137,6 +143,7 @@ export interface SheetBodyProps {
 export function SheetBody({
   row,
   canManage,
+  viewer,
   busy,
   testing,
   now,
@@ -151,7 +158,7 @@ export function SheetBody({
   onConnect,
   connecting,
 }: SheetBodyProps) {
-  const plan = panelPlan(row, canManage);
+  const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
   const error = errorMessage(row.last_error);
@@ -250,6 +257,7 @@ export function SheetBody({
           </Button>
         ) : null}
       </div>
+      {row.provider === SALESFORCE_PROVIDER && canManage ? <SalesforceMirror now={now} /> : null}
     </div>
   );
 }

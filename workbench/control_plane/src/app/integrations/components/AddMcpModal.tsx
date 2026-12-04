@@ -36,6 +36,7 @@ import {
   tickFormSwitch,
   type McpForm,
 } from "../lib/connections";
+import { NAMES_UNKNOWN, addServerBlocked, headerPairError, replacedServer, replaceWarning } from "../lib/honest";
 import { productName } from "@/lib/brand";
 
 interface SwitchFieldProps {
@@ -104,7 +105,28 @@ export function ReadOnlyKeyField(props: SwitchFieldProps) {
   return <SwitchField label={READ_ONLY_KEY_LABEL} help={READ_ONLY_KEY_HELP} {...props} />;
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+/** The warning and the tick before an add replaces a server of the same name. */
+export function ReplaceServerNotice({
+  name,
+  agreed,
+  onAgree,
+}: {
+  name: string;
+  agreed: boolean;
+  onAgree: (next: boolean) => void;
+}) {
+  return (
+    <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground">
+      <p>{replaceWarning(name)}</p>
+      <label className="flex items-center gap-2">
+        <Checkbox checked={agreed} onChange={(e) => onAgree(e.target.checked)} />
+        <span>Replace the server {name}</span>
+      </label>
+    </div>
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
       <span className="text-xs text-muted-foreground">{label}</span>
@@ -179,6 +201,7 @@ export default function AddMcpModal({
   onAdded,
   initialName,
   backToStudio = false,
+  existingNames = [],
 }: {
   onClose: () => void;
   onAdded: () => void;
@@ -186,10 +209,19 @@ export default function AddMcpModal({
   initialName?: string;
   /** I8a: the add returns the browser to Studio, so the form says so. */
   backToStudio?: boolean;
+  /**
+   * The MCP server names the org has. A name from this list replaces that
+   * server. Null while the list is not read, and then no add goes out.
+   */
+  existingNames?: readonly string[] | null;
 }) {
   const [form, setForm] = useState<McpForm>(() => prefilledMcpForm(initialName ?? ""));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Task 4624: the member ticks this before an add may replace a server.
+  const [replaceAgreed, setReplaceAgreed] = useState<string | null>(null);
+  const replaces = replacedServer(form.name, existingNames ?? []);
+  const headerError = headerPairError(form.headerName, form.headerValue);
 
   async function save() {
     setSaving(true);
@@ -217,6 +249,23 @@ export default function AddMcpModal({
     >
       <div className="flex flex-col gap-4 p-4">
         <McpFormFields form={form} onChange={setForm} />
+        {headerError ? (
+          <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {headerError}
+          </p>
+        ) : null}
+        {existingNames === null ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {NAMES_UNKNOWN}
+          </p>
+        ) : null}
+        {replaces ? (
+          <ReplaceServerNotice
+            name={replaces}
+            agreed={replaceAgreed === replaces}
+            onAgree={(next) => setReplaceAgreed(next ? replaces : null)}
+          />
+        ) : null}
         {backToStudio ? (
           <p role="note" className="text-xs text-muted-foreground">
             After you add the server, {productName()} takes you back to your app in Studio.
@@ -231,8 +280,23 @@ export default function AddMcpModal({
           <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" size="sm" loading={saving} disabled={!mcpFormReady(form)} onClick={save}>
-            Add server
+          <Button
+            variant="primary"
+            size="sm"
+            loading={saving}
+            disabled={
+              !mcpFormReady(form) ||
+              addServerBlocked({
+                headerName: form.headerName,
+                headerValue: form.headerValue,
+                name: form.name,
+                existing: existingNames,
+                agreed: replaceAgreed,
+              })
+            }
+            onClick={save}
+          >
+            {replaces ? "Replace server" : "Add server"}
           </Button>
         </div>
       </div>

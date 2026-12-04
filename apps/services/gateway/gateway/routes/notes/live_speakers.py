@@ -381,14 +381,14 @@ async def apply_live_names(meeting_id: str, segments: list) -> dict[str, str]:
         if not inferred:
             return {}
 
-        from gateway.routes.notes.core import _get_db
+        from gateway.routes.notes.core import _tenant_session
         from gateway.routes.notes.speaker_id import merge_inferred
 
-        # H4: called from the background transcription pipeline
-        # (`pipeline.run_transcription`). A browser upload's task sees the
-        # member's bound tenant (`create_task` copies the context). The
-        # meeting-bot ingest's task has none. Derive it from the meeting row.
-        async with await _get_db() as db:
+        # Called from the background transcription pipeline
+        # (`pipeline.run_transcription`), which bound the tenant of the
+        # meeting at its entry (task 4778). With nothing bound the session
+        # raises, and this applies nothing.
+        async with _tenant_session() as db:
             row = (
                 await db.execute(
                     text("SELECT speaker_names FROM meeting WHERE id = :id"),
@@ -408,7 +408,6 @@ async def apply_live_names(meeting_id: str, segments: list) -> dict[str, str]:
                 ),
                 {"n": json.dumps(merged), "id": meeting_id},
             )
-            await db.commit()
         _log.info(
             "notes.live_names_reconciled",
             meeting_id=meeting_id, applied=len(applied),

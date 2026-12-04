@@ -417,7 +417,11 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # J2b-4b (task 3377) added the list, the approve and the reject of /studio/approvals,
     # paid by J2b-3 (task 3090) in P-9 (4 to 7).
     # PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
-    assert cp.DEBT_CEILING["studio"] == 0
+    # J6b-2 (task 1426) added the install POST of the consent screen, paid by P-9 (0 to 1).
+    # PAR-9b (task 4816) paid the install with studio_install_package (1 to 0).
+    # G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). G16a pays them.
+    # B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4).
+    assert cp.DEBT_CEILING["studio"] == 8
 
 
 def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
@@ -440,6 +444,35 @@ def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
         assert r.reaches(tool, verb, path), (key, verb, path)
     assert 4129 in cp.WAVES["P-9"][2]
+
+
+def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
+    """PAR-9b (task 4816): the Install button of the consent screen names
+    ``studio_install_package``, whose source sends the install POST. The
+    consent read stays a ``stream`` exemption. Mutation: drop the POST of
+    ``studio_install_package`` -> red."""
+    acts, _ = _read()
+    key = "POST /api/studio/packages/{}/install"
+    assert key in acts, key
+    assert cp.COVERED[key] == "studio_install_package" and key not in cp.DEBT
+    assert r.reaches("studio_install_package", "POST", "/studio/packages/{}/install")
+    assert cp.EXEMPT["GET /api/studio/packages/{}/install/consent"][0] == "stream"
+    assert cp.DEBT_CEILING["studio"] == 8 and cp.P0_CEILING["studio"] == 0  # G8c (4859) and B1b-4 (3374) added two rows each
+    assert 4816 in cp.WAVES["P-9"][2]
+
+
+def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
+    """STU-I8b-2 (task 3298): Ask an admin and Withdraw on the connect line
+    name ``studio_connection_ask``, whose source sends each verb on the ask
+    route. The studio debt stays at 0. Mutation: point the tool at another
+    path -> red."""
+    acts, _ = _read()
+    for verb in ("POST", "DELETE"):
+        key = f"{verb} /api/studio/packages/{{}}/connections/ask"
+        assert key in acts, key
+        assert cp.COVERED[key] == "studio_connection_ask" and key not in cp.DEBT, key
+        assert r.reaches("studio_connection_ask", verb, "/studio/packages/{}/connections/ask"), key
+    assert cp.DEBT_CEILING["studio"] == 8  # G8c (4859) and B1b-4 (3374) hold the rows. I8b-2 adds no debt.
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -512,6 +545,33 @@ def test_a_bad_exemption_fails() -> None:
     assert bad_exemptions(tables) == [
         "POST /api/email/forward: no real reason ('short')",
         "POST /api/email/send: 'convenience' is not a kind of EXEMPT_KINDS",
+    ]
+
+
+#: PAR-13a (task 4928, owner answer cb7b2e30): the four push rows of one device.
+PUSH_ROWS = (
+    "GET /api/push/public-key",
+    "POST /api/push/subscriptions",
+    "POST /api/push/subscriptions/status",
+    "DELETE /api/push/subscriptions",
+)
+
+
+def test_par13a_the_push_rows_are_exempt_as_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation: drop ``device`` from EXEMPT_KINDS -> the four rows fail by name."""
+    assert "device" in cp.EXEMPT_KINDS
+    for key in PUSH_ROWS:
+        assert cp.EXEMPT[key][0] == "device" and key not in cp.DEBT, key
+        assert key.split(" ", 1)[1].startswith("/api/push/"), key
+    tables = _tables()
+    tables["EXEMPT"]["POST /api/email/send"] = ("devices", "A kind that the owner never added.")
+    assert bad_exemptions(tables) == [
+        "POST /api/email/send: 'devices' is not a kind of EXEMPT_KINDS",
+    ]
+    kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "device"}
+    monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
+    assert bad_exemptions(_tables()) == [
+        f"{key}: 'device' is not a kind of EXEMPT_KINDS" for key in sorted(PUSH_ROWS)
     ]
 
 
@@ -714,9 +774,10 @@ def test_a_ceiling_above_its_baseline_names_the_task_that_pays_it() -> None:
         cp.DEBT_CEILING, cp.P0_CEILING, _ceiling_comments(), cp.WAVES) == []
 
 
-def test_five_ceilings_are_above_p0() -> None:
+def test_four_ceilings_are_above_p0() -> None:
     """The owner met eight on 2026-11-13. Email, the shell and the integrations are
-    under their baselines now, so five are left. The calendar is at its baseline. A ceiling may go down, and one that
+    under their baselines now. PAR-5 (task 3108) took settings from 30 to 10, below its
+    baseline of 21. The calendar is at its baseline. A ceiling may go down, and one that
     goes up here must name its task. Mutation: raise a ceiling and the test above is red."""
     up = sorted(a for a, v in cp.DEBT_CEILING.items() if v > cp.P0_CEILING[a])
     # PAR-8b (task 3903) took the shell below its baseline (16 to 7).
@@ -727,7 +788,14 @@ def test_five_ceilings_are_above_p0() -> None:
     # PAR-11 part c (task 4014) took it from 19 to 11.
     # PAR-12 (task 4129) took AI Studio down to its baseline (4 to 0).
     # CAL-6a (task 1680) took the calendar to its baseline (2 to 1).
-    assert up == ["settings"]
+    # PAR-5 (task 3108) took settings below its baseline (30 to 10).
+    # J6b-2 (task 1426) put AI Studio one above its baseline of 0, with the install POST.
+    # PAR-9b (task 4816) took AI Studio back to its baseline (1 to 0).
+    # G8c (task 4859) put AI Studio two above its baseline of 0, with the draft files read and
+    # save of the Files branch. G16a (task 4787, the wave P-9) pays both rows.
+    # CE-19 (task 3774) put the calendar one above its baseline, with the meeting answer.
+    # Task 5000 (the wave P-1) pays it.
+    assert up == ["calendar", "studio"]
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:
@@ -738,10 +806,12 @@ def test_a_raise_with_no_task_in_its_comment_is_found() -> None:
 
 
 def test_a_raise_that_names_a_task_of_another_wave_is_found() -> None:
-    # P-2c (task 3919) took email below its baseline, so the case reads settings (P-8).
+    # PAR-5 (task 3108) took settings below its baseline, and no ceiling is above
+    # its baseline now. So the case raises settings (P-8) by one.
+    ceiling = {**cp.DEBT_CEILING, "settings": cp.P0_CEILING["settings"] + 1}
     comments = {**_ceiling_comments(), "settings": "added a row. Paid by task 3112."}  # P-1, not P-8
     assert [m.split(":")[0] for m in raises_without_a_task(
-        cp.DEBT_CEILING, cp.P0_CEILING, comments, cp.WAVES)] == ["settings"]
+        ceiling, cp.P0_CEILING, comments, cp.WAVES)] == ["settings"]
 
 
 def test_a_ceiling_at_or_below_its_baseline_needs_no_task() -> None:

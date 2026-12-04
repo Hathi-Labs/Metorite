@@ -48,6 +48,35 @@ auto-disable policy starts counting failures from (``service.py``).
 The scans and the hook door read ``t.enabled AND w.status = 'published'``, and
 they run only for an org on ``WORKFLOW_UNATTENDED_ORGS`` (``unattended.py``).
 So the route answers ``live: true`` only when all three hold.
+
+**The stop rights (STU-J3c-2, ``ai_studio_rows/J3c.md`` decision 6).**
+``/disable`` and ``/enable`` check the right in the body, not in a route
+dependency, because the check needs the workflow row. :func:`_stop_gate`
+runs before the session. A holder of ``workflows:publish`` passes, with the
+org on ``WORKFLOW_STOP_ORGS`` or off it. With the org off the flag, each
+other caller gets the 403 of ``require_permission``, as before. With the org
+on the flag, :func:`_check_stop_right` reads the locked row first. Then the
+owner of the workflow (``owner_email``) and a holder of ``studio:publish``
+pass too, and each other member gets 403. A workflow of another org is 404.
+
+With the org on the flag, each real move writes one ``app_audit`` row in the
+transaction of the move (``record_app_audit_in``): ``kind='action'``,
+``detail.op`` ``workflow.disable`` or ``workflow.enable``, ``detail.subject``
+``workflow``, and ``app_id`` the workflow id. A disable of a disabled
+workflow and an enable of a live one write no row. A failed insert rolls
+the move back. The auto-disable of ``service.py`` writes no row. Fences:
+``tests/unit/test_workflows_lifecycle_rls_r8.py`` section 10 and
+``tests/unit/test_workflows_author_gate.py``.
+
+**The connections of a trigger (WS-STU I1b, ``ai_studio_rows/I1b.md``).**
+Publish, rollback and enable call :func:`refuse_unmet_connection` before
+they write. With the org on ``STUDIO_CONNECTION_GATE_ORGS``, a trigger that
+names an unmet connection gets 422 ``graph_invalid`` with the code
+``needs_connection``. A ``member`` need is checked for the member who
+publishes the version. An ``org`` need fails closed until I9b-2. With the
+org off, nothing reads the registry.
+Fences: ``tests/unit/test_workflows_connections.py`` and
+``tests/unit/test_workflows_connections_r8.py``.
 """
 
 from __future__ import annotations
@@ -59,8 +88,13 @@ from collections.abc import Iterable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_permission
+from acb_auth.access import IdentityUnavailable, is_active_member
+from acb_common.db import current_tenant
+from acb_common.studio_flags import connection_gate_on
 from fastapi import Depends, HTTPException
-from gateway.routes.workflows import unattended
+from gateway.package_host import resolve as package_resolve
+from gateway.routes.apps._common import record_app_audit_in
+from gateway.routes.workflows import stop_flag, unattended
 from gateway.routes.workflows.core import (
     _log,
     _tenant_session,
@@ -71,8 +105,11 @@ from gateway.routes.workflows.core import (
     router,
 )
 from gateway.routes.workflows.engine.graph import (
+    GraphIssue,
     GraphValidationError,
     compile_graph,
+    trigger_configs,
+    trigger_connection_issues,
 )
 from gateway.routes.workflows.service import UNATTENDED_TRIGGERS
 from pydantic import BaseModel, ConfigDict, StrictBool
@@ -81,6 +118,17 @@ from sqlalchemy import text
 #: The authority to make a workflow live (spec Q3). Named once so the route
 #: gate and the catalog's capability probe can never drift apart.
 PUBLISH_PERMISSION = "workflows:publish"
+
+#: The ``detail.op`` of the audit row of each stop move (STU-J3c-2).
+DISABLE_OP = "workflow.disable"
+ENABLE_OP = "workflow.enable"
+
+#: The 403 of a member with the org on the flag who is not the owner and holds
+#: none of the two rights.
+STOP_REFUSAL = (
+    "Only the owner of this workflow, or a member who may publish workflows "
+    "or Studio work, can pause it or turn it on."
+)
 
 #: The trigger kinds that have a state. A scan or the hook door reads the
 #: ``enabled`` flag of each one. A ``manual`` or an ``api`` trigger starts a
@@ -93,6 +141,185 @@ ARMING_REFUSAL = (
     "workflow that has been published. Save it with the trigger off, or ask "
     "a publisher."
 )
+
+#: WS-STU I1b. The one sentence of a publish, a rollback or an enable that the
+#: connection check refuses. The name has passed the grammar of I1a
+#: (``graph.trigger_connection_issues``), so it holds no space, no newline and
+#: no character outside ASCII. The code is ``invoke.NEEDS_CONNECTION``.
+CONNECTION_REFUSAL = (
+    "This workflow names a connection that you do not have: `{name}`. It cannot "
+    "publish until that connection exists."
+)
+#: WS-STU I1b. A ``reconnect`` of a publish: the caller has the row, and the
+#: row does not give a scope that the trigger needs.
+PUBLISH_RECONNECT = (
+    "Your connection `{name}` does not give the access that this workflow needs. "
+    "Reconnect it in Integrations, then publish again."
+)
+#: WS-STU I1b. A rollback: the same two cases, with the verb of a rollback.
+ROLLBACK_REFUSAL = (
+    "This workflow names a connection that you do not have: `{name}`. It cannot go "
+    "back to this version until that connection exists."
+)
+ROLLBACK_RECONNECT = (
+    "Your connection `{name}` does not give the access that this workflow needs. "
+    "Reconnect it in Integrations, then go back to this version again."
+)
+#: WS-STU I1b. An enable checks the rows of the member who published the
+#: version, not of the caller. So one sentence covers ``missing`` and
+#: ``reconnect``, and it names no member. The caller cannot learn whether
+#: that member holds a row.
+ENABLE_REFUSAL = (
+    "The member who published this version cannot use the connection `{name}`. "
+    "Publish this workflow again from an account that can use it."
+)
+#: WS-STU I1b. An enable whose publisher is no longer an active member of the
+#: org. Their rows can stay connected, so the check refuses before the read.
+ENABLE_INACTIVE = (
+    "The member who published this version is no longer an active member. Publish "
+    "this workflow again from your account."
+)
+#: WS-STU I1b. The 409 of an enable when the database has no row for the live
+#: version. The check fails closed, because it cannot read the connections.
+MISSING_VERSION = (
+    "This workflow has no live version to turn on. Publish it again."
+)
+
+#: The sentence of each route for ``missing`` and ``reconnect``.
+_ROUTE_TEXT: dict[str, tuple[str, str]] = {
+    "publish": (CONNECTION_REFUSAL, PUBLISH_RECONNECT),
+    "rollback": (ROLLBACK_REFUSAL, ROLLBACK_RECONNECT),
+    "enable": (ENABLE_REFUSAL, ENABLE_REFUSAL),
+}
+
+
+#: WS-STU I1b. Whether the check counts an ``org`` need of a workflow as
+#: approved. It is False, so an ``org`` need fails closed with the reason
+#: ``org_approval``. The owner decided on 2026-11-14 (task 3169, ``I9.md``
+#: points 1 and 2): only a holder of ``studio:publish`` approves an org need,
+#: never the publisher of the version, and a version with no approval record
+#: fails closed. A workflow has no approval record until I9b-2. Change only
+#: this line, and its test ``test_the_org_account_is_not_approved``.
+WORKFLOW_ORG_APPROVED = False
+
+
+def _needs_connection_code() -> str:
+    """``routes/studio/invoke.NEEDS_CONNECTION``, the one code of a missing
+    connection (WS-STU I1a). The import is late, because the Studio routes
+    import this package."""
+    from gateway.routes.studio.invoke import NEEDS_CONNECTION
+
+    return NEEDS_CONNECTION
+
+
+def connection_refusal_text(route: str, reason: str, name: str) -> str:
+    """The one sentence of an unmet need of a trigger (WS-STU I1b).
+
+    ``org_approval`` takes ``invoke.ORG_APPROVAL_TEXT``, the sentence of
+    I9b-1, on each route, so a caller learns nothing of the rows or the scopes
+    of the org account. The spec chose that sentence, and it says "this app".
+    ``reconnect`` and ``missing`` take the sentence of *route*
+    (:data:`_ROUTE_TEXT`)."""
+    from gateway.routes.studio.invoke import ORG_APPROVAL_TEXT
+
+    if reason == package_resolve.REASON_ORG_APPROVAL:
+        return str(ORG_APPROVAL_TEXT)
+    missing, reconnect = _ROUTE_TEXT[route]
+    chosen = reconnect if reason == package_resolve.REASON_RECONNECT else missing
+    return chosen.format(name=name)
+
+
+#: WS-STU I1b. The 503 of an enable when the member read got no database
+#: connection in time (``IdentityUnavailable``). The member did nothing wrong,
+#: so the answer asks for a retry, as the identity 503 of ``acb_auth.deps``
+#: does, and never says that the publisher left.
+PUBLISHER_CHECK_UNAVAILABLE = (
+    "We could not check the member who published this version. Try again in a moment."
+)
+
+
+async def _member_active(member: str) -> bool:
+    """True when *member* is an active member of the bound org now. It asks
+    ``acb_auth.access.is_active_member``, the one reader.
+
+    A pool or connect timeout (``IdentityUnavailable``) raises 503 with
+    :data:`PUBLISHER_CHECK_UNAVAILABLE` and ``Retry-After``, so the member can
+    try again. Each other failure fails closed and answers False.
+
+    ⚠️ The reader opens a second pooled connection while the enable holds the
+    lock on the workflow row. The check cannot move before the ``FOR UPDATE``
+    read, because the member is ``published_by`` of the latest version, and
+    only the locked row names that version. The read is one indexed lookup,
+    so the lock waits for a short time only."""
+    try:
+        return await is_active_member(member, current_tenant())
+    except IdentityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=PUBLISHER_CHECK_UNAVAILABLE,
+                            headers={"Retry-After": "2"}) from exc
+    except Exception as exc:
+        _log.warning("workflows.publisher_active_failed", error=type(exc).__name__)
+        return False
+
+
+def _graph_invalid(issues: list[GraphIssue]) -> HTTPException:
+    return HTTPException(
+        status_code=422,
+        detail={"error": "graph_invalid", "issues": [i.as_dict() for i in issues]},
+    )
+
+
+async def refuse_unmet_connection(db: Any, graph: Any, viewer: str,
+                                  route: str = "publish") -> None:
+    """422 ``graph_invalid`` when a trigger of *graph* names a connection that
+    *viewer* does not meet (WS-STU I1b, ``ai_studio.md`` §8.1 rule 9).
+
+    Publish, rollback and enable call it before they write, because each one
+    makes a version live. The rules:
+
+    1. **Dark.** With the bound tenant off ``STUDIO_CONNECTION_GATE_ORGS``
+       (``studio_flags.connection_gate_on``), it returns at once and reads
+       nothing. The org comes from the session, never from request input.
+    2. **No name, no read.** A trigger with no ``connections`` reads nothing.
+    3. **The grammar first.** A list that the grammar of I1a refuses gets its
+       grammar issues, with no read. An old version can hold such a list,
+       because a rollback and an enable do not compile the graph.
+    4. **The one read and the one rule.** The met set is
+       ``resolve.met_connections`` of *viewer* in the bound org, and the rule
+       is ``resolve.first_unmet_need``. No second reader exists.
+    5. **The viewer** is the member who publishes the version: the caller of
+       a publish or a rollback, and ``published_by`` of the version that an
+       enable makes live. A ``member`` need is met only by a connected row
+       of that member.
+    6. **The org account** is not approved (:data:`WORKFLOW_ORG_APPROVED`).
+       So an ``org`` need always refuses with the sentence of I9b-1, whatever
+       the org rows hold.
+    7. **An enable** first asks whether *viewer* is still an active member
+       (:func:`_member_active`). The rows of a removed member can stay
+       connected, so a removed member never meets a need.
+
+    *route* is ``publish``, ``rollback`` or ``enable``, and picks the sentence
+    (:func:`connection_refusal_text`).
+
+    The issue has the code ``needs_connection`` and the trigger node id.
+    """
+    if not connection_gate_on(current_tenant()):
+        return
+    triggers = [(nid, cfg) for nid, cfg in trigger_configs(graph)
+                if isinstance(cfg, dict) and package_resolve.connection_names(cfg) != ()]
+    if not triggers:
+        return
+    issues = [i for nid, cfg in triggers for i in trigger_connection_issues(nid, cfg)]
+    if issues:
+        raise _graph_invalid(issues)
+    if route == "enable" and not await _member_active(viewer):
+        raise _graph_invalid([GraphIssue(_needs_connection_code(), ENABLE_INACTIVE, nid)
+                              for nid, _cfg in triggers[:1]])
+    met = await package_resolve.met_connections(db, viewer=viewer)
+    for nid, cfg in triggers:
+        unmet = package_resolve.first_unmet_need(cfg, met, org_approved=WORKFLOW_ORG_APPROVED)
+        if unmet is not None:
+            text_ = connection_refusal_text(route, unmet[2], unmet[0] or "")
+            raise _graph_invalid([GraphIssue(_needs_connection_code(), text_, nid)])
 
 
 @router.post("/{workflow_id}/publish", dependencies=[require_permission(PUBLISH_PERMISSION)])
@@ -108,7 +335,7 @@ async def publish_workflow(
                 text("SELECT id FROM workflow_modules WHERE status = 'ready'"),
             )
         ).fetchall()
-        from gateway.routes.workflows.catalog import known_agent_names
+        from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
 
         try:
             from gateway.routes.workflows.tools import (
@@ -116,12 +343,15 @@ async def publish_workflow(
                 tool_arg_schemas,
             )
 
+            # WFC-5: a retired assistant gets `retired_agent`, so no version
+            # that names one is published.
             serialized = compile_graph(
                 graph,
                 known_modules={str(m.id) for m in ready_modules},
                 known_agents=known_agent_names(),
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
+                retired_agents=retired_agent_names(),
             )
         except GraphValidationError as exc:
             raise HTTPException(
@@ -131,6 +361,8 @@ async def publish_workflow(
                     "issues": [i.as_dict() for i in exc.issues],
                 },
             ) from exc
+        # WS-STU I1b: after the compile, before the INSERT.
+        await refuse_unmet_connection(db, graph, _uid(user))
 
         version = int(row.latest_version or 0) + 1
         vrow = (
@@ -205,6 +437,11 @@ async def rollback_workflow(
             raise HTTPException(
                 status_code=409, detail=f"v{version} is already the live version"
             )
+        # WS-STU I1b: a rollback makes the snapshot live, so its trigger
+        # connections must be met, as for a publish.
+        await refuse_unmet_connection(
+            db, parse_jsonb(vrow.graph, {}), _uid(user), route="rollback"
+        )
         new_version = latest + 1
         await db.execute(
             text(
@@ -238,7 +475,7 @@ async def rollback_workflow(
 
     warnings: list[dict[str, Any]] = []
     try:
-        from gateway.routes.workflows.catalog import known_agent_names
+        from gateway.routes.workflows.catalog import known_agent_names, retired_agent_names
         from gateway.routes.workflows.engine.graph import validate_graph
         from gateway.routes.workflows.tools import (
                 destructive_action_names,
@@ -253,6 +490,7 @@ async def rollback_workflow(
                 known_agents=known_agent_names(),
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
+                retired_agents=retired_agent_names(),
             )
         ]
     except Exception:  # warnings are advisory — never fail a rollback over them
@@ -266,7 +504,83 @@ async def rollback_workflow(
     }
 
 
-@router.post("/{workflow_id}/disable", dependencies=[require_permission(PUBLISH_PERMISSION)])
+# ── The stop rights (STU-J3c-2) ──────────────────────────────────────────────
+
+#: The workflow row, locked until the commit. A second stop move waits, then
+#: reads the status that the first move wrote, so one real move writes one
+#: audit row.
+_LOCK_SQL = "SELECT * FROM workflows WHERE id = :id FOR UPDATE"
+
+
+def _stop_gate(user: UserContext) -> bool:
+    """The check of ``/disable`` and ``/enable`` before the session.
+
+    Answers True when the org is on ``WORKFLOW_STOP_ORGS``: then the route
+    reads the row, calls :func:`_check_stop_right`, and writes the audit row.
+    With the org off the flag, a caller without ``workflows:publish`` gets the
+    401 or the 403 of ``require_permission``, as before J3c-2. The org comes
+    from the session, never from request input (R5).
+    """
+    if not user.email:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    stop_on = stop_flag.stop_on(user.organization_id)
+    if not stop_on and not user.has_permission(PUBLISH_PERMISSION):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Forbidden: missing permission(s) {[PUBLISH_PERMISSION]}.",
+        )
+    return stop_on
+
+
+def _is_owner(row: Any, user: UserContext) -> bool:
+    """True when the caller is ``owner_email`` of the workflow. The compare
+    ignores case and outer spaces, as ``crud._is_author`` does."""
+    return str(row.owner_email or "").strip().lower() == str(user.email or "").strip().lower()
+
+
+def _stop_right() -> str:
+    """The Studio right that also stops a workflow, with the org on the flag.
+
+    It is ``routes/studio/packages.SHARE_RIGHT``, the one name of
+    ``studio:publish``, so no file of ``routes/workflows`` names a Studio
+    right by hand (``test_workflows_author_gate.py``). The import is late,
+    because the Studio routes import this package.
+    """
+    from gateway.routes.studio.packages import SHARE_RIGHT
+
+    return SHARE_RIGHT
+
+
+def _check_stop_right(user: UserContext, row: Any) -> None:
+    """403 unless the caller is the owner of *row* or holds one of the two rights.
+
+    The route calls it only with the org on the flag, after the locked read.
+    So a workflow of another org answers 404 first.
+    """
+    if (user.has_permission(PUBLISH_PERMISSION) or user.has_permission(_stop_right())
+            or _is_owner(row, user)):
+        return
+    raise HTTPException(status_code=403, detail=STOP_REFUSAL)
+
+
+async def _lock_workflow_or_404(db: Any, workflow_id: str) -> Any:
+    row = (await db.execute(text(_LOCK_SQL), {"id": workflow_id})).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return row
+
+
+async def _audit_stop(db: Any, user: UserContext, workflow_id: str, op: str,
+                      version: Any) -> None:
+    """The audit row of one stop move, in the transaction of the move. It
+    raises on a failure, so the move rolls back."""
+    await record_app_audit_in(
+        db, app_id=str(workflow_id), user_email=_uid(user), kind="action",
+        detail={"op": op, "subject": "workflow"},
+        app_version=int(version) if version else None)
+
+
+@router.post("/{workflow_id}/disable")
 async def disable_workflow(
     workflow_id: str,
     user: UserContext = Depends(get_current_user),
@@ -276,9 +590,15 @@ async def disable_workflow(
     The reason is recorded the same way the auto-disable policy records its
     own, so the gallery answers "why is this off?" identically whether a human
     or the platform switched it off.
+
+    The right is checked in the body (STU-J3c-2): :func:`_stop_gate`, then
+    :func:`_check_stop_right` with the org on ``WORKFLOW_STOP_ORGS``.
     """
+    stop_on = _stop_gate(user)
     async with _tenant_session() as db:
-        await load_workflow_or_404(db, workflow_id)
+        row = await _lock_workflow_or_404(db, workflow_id)
+        if stop_on:
+            _check_stop_right(user, row)
         reason = f"Disabled by {_uid(user)}"
         await db.execute(
             text(
@@ -289,10 +609,14 @@ async def disable_workflow(
             ),
             {"id": workflow_id, "reason": reason},
         )
+        # A disable of a disabled workflow writes its reason again, as
+        # before J3c-2. It moves nothing, so it writes no audit row.
+        if stop_on and row.status != "disabled":
+            await _audit_stop(db, user, workflow_id, DISABLE_OP, row.latest_version)
     return {"workflow_id": workflow_id, "status": "disabled", "disabled_reason": reason}
 
 
-@router.post("/{workflow_id}/enable", dependencies=[require_permission(PUBLISH_PERMISSION)])
+@router.post("/{workflow_id}/enable")
 async def enable_workflow(
     workflow_id: str,
     user: UserContext = Depends(get_current_user),
@@ -309,10 +633,14 @@ async def enable_workflow(
     that tripped the policy are still the newest rows in ``workflow_runs``, so
     without a fresh window the very next failure would re-disable immediately.
     It carries the same authority as publish because it arms the automation
-    just as surely.
+    just as surely. With the org on ``WORKFLOW_STOP_ORGS``, the owner and a
+    holder of ``studio:publish`` may enable too (STU-J3c-2, decision 6E).
     """
+    stop_on = _stop_gate(user)
     async with _tenant_session() as db:
-        row = await load_workflow_or_404(db, workflow_id)
+        row = await _lock_workflow_or_404(db, workflow_id)
+        if stop_on:
+            _check_stop_right(user, row)
         if not row.latest_version:
             raise HTTPException(
                 status_code=409,
@@ -325,6 +653,24 @@ async def enable_workflow(
                 "version": int(row.latest_version),
                 "already_live": True,
             }
+        if connection_gate_on(current_tenant()):
+            # WS-STU I1b: an enable makes the latest version live again, so
+            # the trigger connections of that snapshot must be met, for the
+            # member who published it. A missing version fails closed.
+            snap = (
+                await db.execute(
+                    text(
+                        "SELECT graph, published_by FROM workflow_versions "
+                        "WHERE workflow_id = :wid AND version = :v"
+                    ),
+                    {"wid": workflow_id, "v": int(row.latest_version)},
+                )
+            ).fetchone()
+            if snap is None:
+                raise HTTPException(status_code=409, detail=MISSING_VERSION)
+            await refuse_unmet_connection(
+                db, parse_jsonb(snap.graph, {}), str(snap.published_by or ""), route="enable"
+            )
         await db.execute(
             text(
                 """UPDATE workflows SET status = 'published',
@@ -334,6 +680,8 @@ async def enable_workflow(
             ),
             {"id": workflow_id},
         )
+        if stop_on:
+            await _audit_stop(db, user, workflow_id, ENABLE_OP, row.latest_version)
     _log.info("workflows.re_enabled", workflow_id=workflow_id, by=_uid(user))
     return {
         "workflow_id": workflow_id,
