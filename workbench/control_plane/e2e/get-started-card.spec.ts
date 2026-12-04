@@ -41,7 +41,11 @@ const STEPS = [
 /** What the server holds for `my_day_prefs`. It lives as long as the test, so a reload reads it back. */
 type Held = { prefs: Record<string, unknown>; puts: unknown[] };
 
-async function setup(page: Page, held: Held, opts: { slowPut?: boolean } = {}) {
+async function setup(
+  page: Page,
+  held: Held,
+  opts: { slowPut?: boolean; slowFirstPut?: boolean; steps?: typeof STEPS } = {},
+) {
   await page.addInitScript(() => {
     localStorage.setItem("cc-shell-bar", "1");
     localStorage.setItem("cc-shell-nav", "1");
@@ -54,11 +58,13 @@ async function setup(page: Page, held: Held, opts: { slowPut?: boolean } = {}) {
     const path = new URL(req.url()).pathname;
     const json = (body: unknown, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-    if (path === "/api/shell/setup") return json({ steps: STEPS });
+    if (path === "/api/shell/setup") return json({ steps: opts.steps ?? STEPS });
     if (path === "/api/shell/feed/prefs") {
       if (req.method() === "PUT") {
         const body = req.postDataJSON() as { key: string; value: unknown };
         held.puts.push(body);
+        // Only the first save is slow: a save that is not queued would arrive last.
+        if (opts.slowFirstPut && held.puts.length === 1) await new Promise((r) => setTimeout(r, 2_500));
         if (opts.slowPut) await new Promise((r) => setTimeout(r, 3_000));
         held.prefs = { ...held.prefs, [body.key]: body.value };
       }
@@ -126,5 +132,54 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(page.getByTestId("get-started-step-invite_team")).toHaveCount(0);
     await expect(page.getByTestId("get-started-count")).toHaveText("1 of 3");
     await expect.poll(() => Object.keys(((held.prefs.setup as { skipped?: object } | undefined)?.skipped) ?? {})).toEqual(["invite_team"]);
+  });
+
+  test("a quick Skip then Hide, with a slow first save, is still hidden after a reload", async ({ page }) => {
+    const held: Held = { prefs: {}, puts: [] };
+    await setup(page, held, { slowFirstPut: true });
+    await page.goto("/");
+    await card(page).getByRole("button", { name: "More for Invite your team" }).click();
+    await page.getByRole("menuitem", { name: "Skip" }).click();
+    await card(page).getByRole("button", { name: "More for Get started" }).click();
+    await page.getByRole("menuitem", { name: "Hide this list" }).click();
+    await expect(card(page)).toHaveCount(0, { timeout: 1_500 });
+    await expect.poll(() => held.puts.length, { timeout: 8_000 }).toBe(2);
+    const last = held.prefs.setup as { hidden_at: string | null; skipped: Record<string, string> };
+    await expect.poll(() => (held.prefs.setup as { hidden_at?: string | null }).hidden_at ?? null, { timeout: 8_000 }).not.toBeNull();
+    expect(Object.keys(last.skipped)).toEqual(["invite_team"]);
+    await page.reload();
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+  });
+
+  test("More steps opens the rest of the list", async ({ page }) => {
+    const more = ["connect_email", "invite_team", "first_project", "ask_assistant", "org_profile", "know_me"].map(
+      (id) => ({ id, app: "x", status: "open", done_at: null }),
+    );
+    await setup(page, { prefs: {}, puts: [] }, { steps: more });
+    await page.goto("/");
+    await expect(card(page).locator("[data-testid^='get-started-step-']")).toHaveCount(4);
+    await page.getByTestId("get-started-more").click();
+    await expect(card(page).locator("[data-testid^='get-started-step-']")).toHaveCount(6);
+    await expect(page.getByTestId("get-started-more")).toHaveCount(0);
+  });
+
+  test("the last step done says You're set up once, saves once, and is gone after a reload", async ({ page }) => {
+    const held: Held = { prefs: {}, puts: [] };
+    const done = STEPS.map((s) => ({ ...s, status: "done", done_at: "2026-11-02T10:00:00+00:00" }));
+    await setup(page, held, { steps: done });
+    await page.goto("/");
+    await expect(page.getByTestId("get-started-set-up")).toContainText("You're set up");
+    await expect.poll(() => held.puts.length).toBe(1);
+    const put = held.puts[0] as { key: string; value: { done_seen_at: string | null } };
+    expect(put.key).toBe("setup");
+    expect(put.value.done_seen_at).not.toBeNull();
+    // A second write would show here (React StrictMode runs an effect twice in dev).
+    await page.waitForTimeout(1_000);
+    expect(held.puts).toHaveLength(1);
+    await page.reload();
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await expect(page.getByTestId("get-started-set-up")).toHaveCount(0);
+    await expect(card(page)).toHaveCount(0);
   });
 });

@@ -28,12 +28,14 @@ import {
   STEP_ORDER,
   cardView,
   countLabel,
+  createSaveQueue,
   hide,
   markDoneSeen,
   parsePref,
   parseSteps,
   putBody,
   skip,
+  type SetupPref,
   type SetupStep,
 } from "./getStartedModel";
 
@@ -187,7 +189,7 @@ describe("Hide this list (§6)", () => {
 describe("every way out is optimistic (§6, P3)", () => {
   it("draws before it saves, and never awaits the save", () => {
     const text = code(src("GetStartedCard.tsx"));
-    expect(text).toMatch(/const commit = useCallback\(\(next: SetupPref\) => \{\s*prefRef\.current = next;\s*setPref\(next\);\s*void saveFeedPref\(SETUP_KEY, next\);/);
+    expect(text).toMatch(/const commit = useCallback\(\(next: SetupPref\) => \{\s*prefRef\.current = next;\s*setPref\(next\);\s*void queue\.current\.push\(next\);/);
     expect(text).not.toMatch(/await saveFeedPref/);
   });
   it("sends the whole object under the `setup` key", () => {
@@ -243,5 +245,56 @@ describe("the flag", () => {
   it("gates the whole card in My Day, and the card makes no request when off", () => {
     expect(code(src("MyDayPage.tsx"))).toMatch(/getStartedOn && !accessLoading \? <GetStartedCard/);
     expect(src("getStartedFlag.ts")).toContain("process.env.NEXT_PUBLIC_GET_STARTED_CARD");
+  });
+});
+
+describe("the save queue", () => {
+  it("runs the saves one at a time, in order, and the last holds every choice", async () => {
+    const log: string[] = [];
+    const bodies: SetupPref[] = [];
+    const gates: Array<() => void> = [];
+    let running = 0;
+    let peak = 0;
+    const queue = createSaveQueue(async (value) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      bodies.push(value);
+      log.push(`start ${bodies.length}`);
+      // The first save is slow. The second would be fast.
+      if (bodies.length === 1) await new Promise<void>((r) => gates.push(r));
+      running -= 1;
+      log.push(`end ${bodies.length}`);
+    });
+    const skipped = skip(EMPTY_PREF, "invite_team", NOW);
+    const hidden = hide(skipped, NOW);
+    const first = queue.push(skipped);
+    const second = queue.push(hidden);
+    await Promise.resolve();
+    // The second save has not started while the first one runs.
+    expect(bodies).toHaveLength(1);
+    gates[0]();
+    await Promise.all([first, second]);
+    expect(peak).toBe(1);
+    expect(log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
+    // Each save sends the latest state at the time it starts.
+    expect(bodies[1].hidden_at).toBe(NOW.toISOString());
+    expect(bodies[1].skipped).toEqual({ invite_team: NOW.toISOString() });
+    expect(bodies.at(-1)).toEqual(hidden);
+  });
+  it("goes on after a failed save, and throws nothing", async () => {
+    const seen: SetupPref[] = [];
+    const queue = createSaveQueue(async (value) => {
+      seen.push(value);
+      if (seen.length === 1) throw new Error("offline");
+    });
+    await expect(queue.push(skip(EMPTY_PREF, "invite_team", NOW))).resolves.toBeUndefined();
+    await queue.push(hide(EMPTY_PREF, NOW));
+    expect(seen).toHaveLength(2);
+  });
+  it("is the only path of a save in the card", () => {
+    const text = code(src("GetStartedCard.tsx"));
+    expect(text).toContain("queue.current.push(next)");
+    expect(text.match(/saveFeedPref\(/g)).toHaveLength(1);
+    expect(text).toContain("setUpWritten.current");
   });
 });

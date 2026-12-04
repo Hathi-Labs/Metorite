@@ -233,3 +233,33 @@ export function putBody(pref: SetupPref): { key: string; value: SetupPref } {
 
 /** The words of the one toast after "Hide this list". */
 export const HIDE_TOAST = "Hidden. Help, then Get started opens it again.";
+
+/**
+ * One queue for every save of the `setup` key. Each save sends the whole
+ * object, so two saves in parallel can land in the wrong order, and the older
+ * one then wipes the newer one (a Skip, then a Hide: the card returns after a
+ * reload). The queue starts each save only when the one before it has ended.
+ * It reads the LATEST state when a save starts, so no save sends a stale
+ * snapshot. A failed save does not stop the chain and does not throw.
+ * Fence: `getStartedModel.test.ts`, "the save queue".
+ */
+export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
+  let latest: SetupPref = EMPTY_PREF;
+  let tail: Promise<void> = Promise.resolve();
+  return {
+    /** Note the new state and queue one save. The caller never waits on it. */
+    push(next: SetupPref): Promise<void> {
+      latest = next;
+      tail = tail.then(
+        async () => {
+          try {
+            await save(latest);
+          } catch {
+            // A failed save keeps the screen as it is. The chain goes on.
+          }
+        },
+      );
+      return tail;
+    },
+  };
+}

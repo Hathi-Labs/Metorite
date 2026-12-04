@@ -29,6 +29,7 @@ import {
   STEP_COPY,
   cardView,
   countLabel,
+  createSaveQueue,
   hide,
   markDoneSeen,
   parsePref,
@@ -146,17 +147,25 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     };
   }, []);
 
+  // One queue for all saves of the key, so an older save never lands last.
+  const queue = useRef(createSaveQueue((value) => saveFeedPref(SETUP_KEY, value)));
+  const setUpWritten = useRef(false);
+
   /** The screen first, then the save. A failed save changes nothing on screen. */
   const commit = useCallback((next: SetupPref) => {
     prefRef.current = next;
     setPref(next);
-    void saveFeedPref(SETUP_KEY, next);
+    void queue.current.push(next);
   }, []);
 
   const view = steps !== null && pref !== null ? cardView(steps, pref) : null;
   const sayingSetUp = view?.mode === "set_up";
   useEffect(() => {
-    if (!sayingSetUp || !prefRef.current) return;
+    // The ref stops a second write when React runs this effect twice (StrictMode).
+    // A failed save may show the line again after a reload, because the server
+    // never learned it. That is fine, so no retry is built.
+    if (!sayingSetUp || !prefRef.current || setUpWritten.current) return;
+    setUpWritten.current = true;
     // "You're set up" shows once: the pref is written as it shows, and the
     // latch keeps the line on screen until the member closes it.
     setSetUp(true);
