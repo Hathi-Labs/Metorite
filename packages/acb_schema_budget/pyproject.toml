@@ -1,0 +1,16 @@
+[project]
+name = "acb-schema-budget"
+version = "0.0.1"
+description = "The schema budget of the AI Router and the litellm bound (tasks 4367, 4949)."
+requires-python = ">=3.12,<3.14"
+# Task 4949: no dependency, on purpose. The module imports the standard library
+# only. `install_litellm_bound` imports litellm when it runs, and each caller
+# (customer-console, acb-llm) already depends on litellm.
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["acb_schema_budget"]
