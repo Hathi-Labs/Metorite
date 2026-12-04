@@ -332,8 +332,8 @@ def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None
     or name ``Stat`` for ``StudioStat`` -> red."""
     rules = " ".join(tp.PACKS["studio-code"].rules.split())
     kit = _kit_exports()
-    assert kit == ["StudioStat", "StudioBlockState", "Tabs", "Button", "Input",
-                   "Textarea", "Checkbox", "useToast", "Icon"], kit
+    assert kit == ["StudioStat", "StudioBlockState", "StudioDetail", "Tabs", "Button",
+                   "Input", "Textarea", "Checkbox", "useToast", "Icon"], kit
     blocks = [name for name in kit if not name.startswith("use")]
     hooks = [name for name in kit if name.startswith("use")]
     assert f"The kit has {len(blocks)} blocks: {', '.join(blocks[:-1])} and {blocks[-1]}." in rules

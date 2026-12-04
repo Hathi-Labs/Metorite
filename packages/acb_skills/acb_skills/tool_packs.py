@@ -1439,8 +1439,9 @@ _STUDIO_VIEWS_WORDS = (
 _STUDIO_CODE_RULES = """STUDIO CODE TOOLS. You hold studio_files and studio_file_save, the tools that read and change the TS and TSX code files of the draft of a Studio app. Use them yourself.
 - Blocks first. Write a file only where no block fits, and say its gap in one
   sentence.
-- The kit has 8 blocks: StudioStat, StudioBlockState, Tabs, Button, Input,
-  Textarea, Checkbox and Icon. It has one hook: useToast.
+- The kit has 9 blocks: StudioStat, StudioBlockState, StudioDetail, Tabs,
+  Button, Input, Textarea, Checkbox and Icon. It has one hook: useToast.
+  StudioDetail draws one record: pass fields (key, type, label) and record.
 - A file imports only react, react/jsx-runtime, react-dom/client,
   @cc/ui/blocks, and a relative path to another file of the draft.
 - Call studio_files with the package id for the paths, the sizes, based_on and

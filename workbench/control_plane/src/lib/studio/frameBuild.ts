@@ -35,6 +35,8 @@ import {
   KIT_BLOCKS_SPECIFIER,
   KIT_ICON_SHIM,
   KIT_LINK_SHIM,
+  KIT_MARKDOWN_MODULE,
+  KIT_MARKDOWN_SHIM,
   frameAliasCss,
   refusedIn,
   refusedSpecifier,
@@ -56,8 +58,8 @@ export interface KitBuildOptions {
 }
 
 /**
- * The plugin of the kit build: the entry, the `next/link` shim, the icon shim
- * when asked, and the refusals. A refusal is a build error that names the file
+ * The plugin of the kit build: the entry, the `next/link` shim, the Markdown
+ * of the Detail block, the icon shim when asked, and the refusals. A refusal is a build error that names the file
  * or the specifier.
  */
 export function kitPlugin(root: string = ROOT, opts: KitBuildOptions = {}): Plugin {
@@ -65,6 +67,8 @@ export function kitPlugin(root: string = ROOT, opts: KitBuildOptions = {}): Plug
     name: "cc-kit-frame",
     setup(b) {
       b.onResolve({ filter: /^@cc\/ui\/blocks$/ }, () => ({ path: path.join(root, KIT_BLOCKS_ENTRY) }));
+      // Always, and for the stylesheet too: `kitClosure` runs this plugin.
+      b.onResolve({ filter: new RegExp(`^${KIT_MARKDOWN_MODULE}$`) }, () => ({ path: path.join(root, KIT_MARKDOWN_SHIM) }));
       if (opts.iconShim) {
         b.onResolve({ filter: /^@\/lib\/icons$/ }, () => ({ path: path.join(root, KIT_ICON_SHIM) }));
       }
