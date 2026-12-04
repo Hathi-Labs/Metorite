@@ -232,7 +232,6 @@ export function BoxTokenPanel({
   /** Rotate now: the old token is dead, so a call is a call with the new token. */
   rotateNow?: boolean;
 }) {
-  const copy = useCopy();
   // BOX-ON-1: the poll gets the id of the connection and never the token.
   const seen = useBoxSeen(issued.connection_id, rotate);
   useEffect(() => {
@@ -295,6 +294,7 @@ export function MachineReporterPanel({
           <div className="flex items-start gap-2">
             <code
               data-testid="machine-command"
+              tabIndex={0}
               className="max-h-[40vh] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-xs"
             >
               {command}
