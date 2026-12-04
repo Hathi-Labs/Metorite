@@ -1133,7 +1133,8 @@ uses them too. A new surface does not write "Retry". This rule is ADVISORY
 for a surface that does not use `SaveMark`.
 
 **Three CRM settings cards use `useAction` and `SaveMark`:** Access, Record
-names and Business rules (`crm_platform.md` §20.21). M2, M3 and M7 stay
+names and Business rules (`crm_platform.md` §20.21). The on-change controls of the
+pipeline settings use them too. M2, M3 and M7 stay
 ADVISORY for a screen that does not use them. Ctrl+Z reaches the stack only when the focus is not in a
 form control, because `isTypingTarget` counts each input and select. The
 Undo button of the SaveMark works from any focus.

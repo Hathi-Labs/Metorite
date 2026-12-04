@@ -57,7 +57,6 @@ const settings = (state: "loading" | "loaded" | "failed", error: string | null =
       onRemoveStatus: noop,
       onSaveLostReason: noop,
       onRemoveLostReason: noop,
-      onReorderLostReasons: async () => undefined,
     }),
   );
 
