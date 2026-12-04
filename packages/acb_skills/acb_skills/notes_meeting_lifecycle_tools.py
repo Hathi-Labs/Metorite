@@ -97,7 +97,7 @@ _DECIDED = ("This action item is decided already (status {status}). Nothing was 
             "The Notes app shows what it became.")
 #: Task 4862: the route marks a held email item with ``held`` (task 4829).
 #: The approve route refuses it, so approve shows no card. Reject stays open.
-_HELD = ("Metorite holds this action item as a possible repeat of an email of this "
+_HELD = ("This action item is held as a possible repeat of an email of this "
          "meeting that was sent or drafted already. Approve refuses it, so nothing was "
          "changed. Look in the Sent and Drafts folders of the mailbox. Reject the item "
          "to close it.")
