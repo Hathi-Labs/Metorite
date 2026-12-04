@@ -505,6 +505,7 @@
       "tests/unit/test_projects_status_slot_r8.py",
       "tests/unit/test_provider_key_r8.py",
       "tests/unit/test_provider_keys.py",
+      "tests/unit/test_public_door_r8.py",
       "tests/unit/test_r8_roles_nonsuper.py",
       "tests/unit/test_resume_continuation_r8.py",
       "tests/unit/test_resume_native_stale_r8.py",
