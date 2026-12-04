@@ -7,7 +7,7 @@ Runs against a REAL Postgres, through the phase-4-promoted catalog of
 ``test_h3_rls_promotion_rehearsal.py``, as the non-privileged app role (no
 superuser, no BYPASSRLS). It pins:
 
-* A valid token reaches one org: the SECURITY DEFINER lookup of migration 600
+* A valid token reaches one org: the SECURITY DEFINER lookup of migration 602
   finds the row across tenants, the door binds that org, and the handler sees
   its own row under FORCE RLS.
 * A forged token, a closed row and the token of org A while only org B is on
@@ -268,6 +268,30 @@ class TestTheTable:
                             public_door.hash_token(token).upper()):
                     assert c.execute(sql, {"h": bad}).all() == [], bad
 
+    def test_the_lookup_gives_no_row_for_a_closed_door(self, world, app_engine) -> None:  # noqa: F811
+        """The function itself keeps a closed door out, as the app role,
+        bound or not. The door code is not the only guard."""
+        p = world.p
+        token = public_door.mint_token()
+        h = public_door.hash_token(token)
+        with p.admin_engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": p.org_a})
+            c.execute(text(
+                "INSERT INTO public_doors (organization_id, kind, ref_id, token_hash, "
+                "status, closed_at) VALUES (CAST(:o AS uuid), :k, CAST(:r AS uuid), :h, "
+                "'closed', now())"),
+                {"o": p.org_a, "k": KIND, "r": str(uuid.uuid4()), "h": h})
+        sql = text(f"SELECT door_id FROM {_FN.removesuffix('(text)')}(:h)")
+        for bind in (None, p.org_a, p.org_b):
+            with app_engine.begin() as c:
+                if bind:
+                    c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": bind})
+                assert c.execute(sql, {"h": h}).all() == [], bind
+        # The row is there: only the status keeps it out of the lookup.
+        with p.admin_engine.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM public_doors WHERE token_hash = :h"),
+                             {"h": h}).scalar_one() == 1
+
 
 # ── The door, end to end ────────────────────────────────────────────────────
 
@@ -408,13 +432,25 @@ class TestTwoProcessesShareTheCount:
         addr = door_limiter.address_hash(door, "192.0.2.44")
         windows = (door_limiter.Window("minute", 60, 10),)
         try:
-            got = []
-            for i in range(11):
-                c = TenantRedis(one if i % 2 else two)
-                got.append(await door_limiter.take(
-                    org, door, "submit", addr, windows, client=c, now=1_800_000_010.0))
-            assert [v.allowed for v in got] == [True] * 10 + [False]
-            assert got[10].retry_after == 50
+            # The first client takes all 10 posts. The second client has
+            # counted nothing in its own process, so only the shared Redis
+            # count can refuse its first post.
+            first = [await door_limiter.take(
+                org, door, "submit", addr, windows, client=TenantRedis(one),
+                now=1_800_000_010.0) for _ in range(10)]
+            assert [v.allowed for v in first] == [True] * 10
+            second = await door_limiter.take(
+                org, door, "submit", addr, windows, client=TenantRedis(two),
+                now=1_800_000_010.0)
+            assert second.allowed is False and second.retry_after == 50
+            # The count is in Redis, and the second client reads it there.
+            with tenant_redis.organization_scope(org):
+                keys = [k async for k in TenantRedis(two).scan_iter(
+                    tenant_redis.match(door_limiter.NAMESPACE))]
+            assert len(keys) == 1, keys
+            assert keys[0].startswith(f"cc:{org}:door-rl:")
+            assert await two.get(keys[0]) == "11"
+            assert await two.ttl(keys[0]) > 0, "the count has an end"
         finally:
             with tenant_redis.organization_scope(org):
                 keys = [k async for k in TenantRedis(one).scan_iter(

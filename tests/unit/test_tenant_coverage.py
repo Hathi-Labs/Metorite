@@ -529,7 +529,7 @@ def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
 
 
 def test_the_public_doors_table_is_tenant_scoped() -> None:
-    """STU-O1 (task 1506, ``crm_conversational.md`` CRM-M10, migration 600).
+    """STU-O1 (task 1506, ``crm_conversational.md`` CRM-M10, migration 602).
     ``public_doors`` holds the public surfaces of one organization. A public
     request finds its org only through the SECURITY DEFINER lookup, so the
     table must never be exempt, and the committed policy phase must carry it

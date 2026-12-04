@@ -15,7 +15,7 @@ each register a surface handler here.
 1. **The size cap.** A post body is read as a stream and stops at
    :data:`BODY_MAX_BYTES` (16 KiB): 413 ``{"error":"too_large"}``.
 2. **The token.** The shape is checked, and the SHA-256 of the token goes to
-   the SECURITY DEFINER ``public_door_for_token`` (migration 600) on an
+   the SECURITY DEFINER ``public_door_for_token`` (migration 602) on an
    unbound session. That is the ONE tenant-discovery read
    (``test_db_engine_seam.H2_TENANT_DISCOVERY_SITES``). A bad shape still
    runs one lookup, of a hash that no row holds, so its time is near the
@@ -193,7 +193,7 @@ async def _door_for_token(token_hash: str) -> list[Any]:
 
     The org is the answer, so the read cannot run bound. It runs on an unbound
     session and reads ONLY through the SECURITY DEFINER lookup of migration
-    600, which sees through FORCE RLS. Only ``acb_app`` may run it.
+    602, which sees through FORCE RLS. Only ``acb_app`` may run it.
     Registered in ``test_db_engine_seam.H2_TENANT_DISCOVERY_SITES``."""
     db = await get_db()
     try:
@@ -204,9 +204,17 @@ async def _door_for_token(token_hash: str) -> list[Any]:
 
 async def resolve(token: str) -> Door | None:
     """The live door of *token*, or ``None``. A bad shape runs one lookup of
-    a hash that no row holds, so it takes about the time of a forged token."""
+    a hash that no row holds, so it takes about the time of a forged token.
+
+    A database fault gives ``None``, so the caller sends the flat 404 with the
+    same bytes. The log names the class of the fault only, never its text,
+    because the text can hold the SQL or the hash."""
     good = isinstance(token, str) and bool(TOKEN_RE.match(token))
-    rows = await _door_for_token(hash_token(token) if good else _NO_ROW_HASH)
+    try:
+        rows = await _door_for_token(hash_token(token) if good else _NO_ROW_HASH)
+    except Exception as exc:  # every fault is the flat 404
+        _log.warning("public_door.lookup_failed", error_class=type(exc).__name__)
+        return None
     if not good or len(rows) != 1:
         return None
     row = rows[0]

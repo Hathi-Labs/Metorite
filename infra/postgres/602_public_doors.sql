@@ -1,5 +1,5 @@
 -- ============================================================================
--- 600_public_doors.sql — the one public door (STU-O1, task 1506): the token
+-- 602_public_doors.sql — the one public door (STU-O1, task 1506): the token
 -- table and the cross-tenant lookup of a token.
 --
 -- What:
@@ -164,7 +164,7 @@ BEGIN
 END
 $owner$;
 
-SELECT pg_catalog.set_config('acb.m600_owner', current_user, true);
+SELECT pg_catalog.set_config('acb.m602_owner', current_user, true);
 
 SET ROLE acb_definer;
 
@@ -243,7 +243,7 @@ BEGIN
     EXECUTE pg_catalog.format(
         'GRANT EXECUTE ON FUNCTION public.public_door_for_token(text) '
         'TO %I WITH GRANT OPTION',
-        pg_catalog.current_setting('acb.m600_owner'));
+        pg_catalog.current_setting('acb.m602_owner'));
 END
 $grants$;
 

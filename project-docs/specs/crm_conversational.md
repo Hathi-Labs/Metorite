@@ -10,7 +10,7 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 **Task 3955 (2026-11-27, in review, no migration, no flag).** It built the open questions of CRM-M2h. The chat reads the questions, the member's own picks and the check of a sum. A CRM admin answers, dismisses or accepts a batch of best guesses on one card each. The card of a batch shows what the route applies, from its own dry run. A chat that read outside mail drops the batch. P-3e builds the last three question rows (2026-11-29, in review, no migration, no flag). The chat undoes a dismissal, clears the member's own pick and changes an answer in use, on one card each. Each path is an entry of `_LISTED_WRITES` (owner answer 47891971 on task 3994). A chat that read outside mail drops all three.
 
-**Task 1506 (STU-O1, CRM-FORMS slice S1) is built (2026-12-02, in review, migration 600, dark behind `PUBLIC_DOOR_ORGS`).** It builds the one public door of CRM-M10, with the token table `public_doors` and the SECURITY DEFINER lookup `public_door_for_token`. The shared limiter is `acb_common.door_limiter`. The Origin check, the 16 KiB cap, the flat 404 and the rule of no cookie are in `gateway/public_door.py`. `GET /f/{token}` and `POST /f/{token}/submit` answer the flat 404 until a surface registers a handler. No CRM form uses the door yet: S2 and S3 add the form.
+**Task 1506 (STU-O1, CRM-FORMS slice S1) is built (2026-12-02, in review, migration 602, dark behind `PUBLIC_DOOR_ORGS`).** It builds the one public door of CRM-M10, with the token table `public_doors` and the SECURITY DEFINER lookup `public_door_for_token`. The shared limiter is `acb_common.door_limiter`. The Origin check, the 16 KiB cap, the flat 404 and the rule of no cookie are in `gateway/public_door.py`. `GET /f/{token}` and `POST /f/{token}/submit` answer the flat 404 until a surface registers a handler. No CRM form uses the door yet: S2 and S3 add the form.
 
 Verified against code on 2026-11-02 at `main` `930839f2e`. The research notes are the comment "Research notes, 2026-11-02" on Metorite epic #477. They were made at `fc1b5edb6`.
 
@@ -632,6 +632,10 @@ A form with no campaign has no end date to close it. It carries its own `closes_
 - A `PUBLIC_ROUTES` entry that authenticates itself (`apps/services/gateway/gateway/main.py:1127`).
 - Its own host with no cookies. The workbench sends no app-wide CSP. The hosted page sets its own CSP, and its `frame-ancestors` comes from the form's allowed origins (any origin when the list is empty).
 - The token in a snippet is public. It is not a secret. The limits are the real guard. A shared limiter in `acb_common` counts over `tenant_redis` (never a raw client). It looks up the token first, binds the org, then counts by form and hashed address. A flood of forged tokens costs one indexed lookup for each post. The spec accepts that cost.
+- A form goes live only when `PUBLIC_DOOR_ORGS` and `CRM_FORMS_ORGS` both hold the org. `PUBLIC_DOOR_ORGS` is the door flag, and only the owner flips it.
+- The door answers 503 `{"error":"unavailable"}` when Redis does not answer. It never counts in process memory.
+- The submit limit is 10 posts a minute and 200 posts a day, for each address on each door. The limiter counts an IPv6 address by its /64.
+- The lookup returns `door_id` with the org, the kind, the surface id, the allowed origins and the status.
 
 **The form.**
 

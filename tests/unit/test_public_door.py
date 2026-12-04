@@ -253,6 +253,50 @@ def test_a_handler_that_fails_is_the_flat_404(world, monkeypatch) -> None:
     assert (res.status_code, res.content) == (404, b'{"error":"not_found"}')
 
 
+_REAL_DOOR_FOR_TOKEN = public_door._door_for_token
+
+
+def test_a_database_fault_in_the_lookup_is_the_flat_404(world, monkeypatch) -> None:
+    """The real unbound read meets a fault. The answer has the bytes of every
+    other failure, and the log names the class of the fault only."""
+    from sqlalchemy.exc import OperationalError
+
+    secret = "SELECT secret_hash FROM public_doors"
+    closed: list[bool] = []
+
+    class _Session:
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            raise OperationalError(secret, {}, Exception("server closed the connection"))
+
+        async def close(self) -> None:
+            closed.append(True)
+
+    async def get_db() -> _Session:
+        return _Session()
+
+    logged: list[tuple[str, dict[str, Any]]] = []
+
+    class _Log:
+        def warning(self, event: str, **kw: Any) -> None:
+            logged.append((event, kw))
+
+    monkeypatch.setattr(public_door, "_door_for_token", _REAL_DOOR_FOR_TOKEN)
+    monkeypatch.setattr(public_door, "get_db", get_db)
+    monkeypatch.setattr(public_door, "_log", _Log())
+    token = public_door.mint_token()
+    want = world.client.get(f"/f/{public_door.mint_token()}")
+    for res in (world.client.get(f"/f/{token}"), _submit(world, token)):
+        assert (res.status_code, res.content, res.headers.get("content-type"),
+                res.headers.get("cache-control")) == (
+            404, b'{"error":"not_found"}', "application/json", "no-store")
+        assert res.content == want.content
+    assert closed and all(closed), "the session closes after the fault"
+    faults = [kw for event, kw in logged if event == "public_door.lookup_failed"]
+    assert faults and all(kw == {"error_class": "OperationalError"} for kw in faults)
+    assert secret not in repr(logged) and token not in repr(logged)
+    assert world.handler.seen == [] and world.sessions == [] and world.raw.data == {}
+
+
 def test_door_allowed_reads_the_list(monkeypatch) -> None:
     for raw, org, want in (("", ORG_A, False), ("*", ORG_A, True),
                            (ORG_A, ORG_A, True), (ORG_A, ORG_B, False),

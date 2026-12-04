@@ -883,7 +883,7 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "STU-O1 (task 1506): which org owns the public door of a token. The "
         "org is the answer, so the read cannot run bound. It reads only "
         "through the SECURITY DEFINER `public_door_for_token` of migration "
-        "600, granted to `acb_app` alone, with the SHA-256 of the token, and "
+        "602, granted to `acb_app` alone, with the SHA-256 of the token, and "
         "the door binds the org it returns with `tenant_session`",
     ("packages/acb_memory/acb_memory/tenant_guard.py",
      "_probe_organizations"):
