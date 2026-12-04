@@ -35,7 +35,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 readonly CHAIN=METORITE-SBX
 readonly TMP_CHAIN=METORITE-SBX-NEW
-readonly DROPIN=/etc/systemd/system/docker.service.d/metorite-firewall.conf
+readonly DROPIN="${SANDBOX_BOX_DROPIN:-/etc/systemd/system/docker.service.d/metorite-firewall.conf}"
 readonly COMMENT=metorite-sandbox-box
 readonly BRIDGE=docker0
 readonly EGRESS_IFACE='mtr-eg-+'
@@ -195,9 +195,12 @@ check() {
   return "$fail"
 }
 
-if [[ "${1:-}" == --check && -z "${SANDBOX_DOOR_UPSTREAM:-}" && -f "$SANDBOX_BOX_ETC/firewall.env" ]]; then
-  # shellcheck disable=SC1091
-  . "$SANDBOX_BOX_ETC/firewall.env"
+# The recorded door (firewall.env, written by --apply) holds when the caller
+# does not set SANDBOX_DOOR_UPSTREAM. So a later push keeps the door, and
+# --check compares with what is on the box. The file is read as data, never
+# sourced. To clear the door, set SANDBOX_DOOR_UPSTREAM to an empty value.
+if [[ -z "${SANDBOX_DOOR_UPSTREAM+set}" && -f "$SANDBOX_BOX_ETC/firewall.env" ]]; then
+  SANDBOX_DOOR_UPSTREAM="$(sed -n 's/^SANDBOX_DOOR_UPSTREAM=//p' "$SANDBOX_BOX_ETC/firewall.env" | head -1)"
 fi
 door >/dev/null
 case "${1:---print}" in

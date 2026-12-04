@@ -2017,6 +2017,7 @@ tenancy and outward writes also get mutation testing
 | SBX-F26 | `tests/unit/test_sandbox_broker_compute.py` | (D227) The `compute` argv holds a mount, a network, or limits other than 1 CPU, 1g and pids 64. The tar reader accepts a link, a nested name, a type outside csv, png, json and txt, more than 5 files, a file over 1 MB or more than 3 MB in total. `compute` is absent from `MAF_CODING_TARGETS`, or `compute:*` does not parse, or an unknown target no longer raises `ValueError`. Production runs without `docker-remote` and `runsc`. A start skips the org lock |
 | SBX-F27 | `tests/unit/test_user_tool_inline_build.py` | (D233) With the flag off, a build starts in a turn without the build card. A silent build runs in a marked session, installs a package that the image lacks, gets a `web:` profile, or starts on an answer that is not `no_match`. A failed smoke test or a failed first run persists a tool, or leaves no gap row or no failure row. Advisory until SBX-20 builds it |
 | SBX-F33 | `tests/unit/test_sandbox_remote_backend.py`, the SBX-15b2 tests | (§12.10 D3, D4) The admit skips a container that is not the one proxy. A remote `code_task` gets a grant. A grant opens when its push to the remote proxy fails. A revoke whose push fails leaves the proxy up. A remote egress network that leaked is never removed |
+| SBX-F34 | `tests/unit/test_sandbox_box_scripts.py` | (task 5057) A step of `scripts/sandbox_box` changes the sandbox box with no `SANDBOX_BOX_GATE_OK` that names its gate. The egress firewall lets the proxy reach a private range, the metadata server on a port other than 53, or a public door. `daemon.json` gets a TCP host with no TLS, on every address, on 2375 or on a public address. Docker TLS opens 2376 to a wide or public source, or prints a key. A prune can remove a live object. A `--check` passes a box with a rule missing |
 | SBX-F28 | `tests/unit/test_user_tool_progress_line.py`, with a `vitest` half | (D233) The member sees a second progress line, the §4.11 line included, a tool name or the word "sandbox" for a build in the turn. The client draws a server string. A write runs with no card. Advisory until SBX-21 builds it |
 
 **Where the Docker halves run.** On `.github/workflows/sandbox-docker.yml`,
@@ -7035,6 +7036,14 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-04: task 5057 (SBX-BOX). `scripts/sandbox_box/` scripts each change
+  to `aroh-sandbox-1`: the egress firewall, the image build, the hardening of
+  the daemon, the prune timer and Docker TLS on 2376. Each changing step
+  refuses without its gate. Fence SBX-F34. The owner said yes to WS43-G1, G2,
+  G4 and G5 and the box half of SBX-G10 for this box (answer `5e02b2bd`).
+  The default runtime stays `runc` for the proxy. `docs/gcp_aroh.md` §4a
+  holds the steps.
 
 - 2026-12-02: SBX-20c (task 3981) built dark, with no migration and no flag.
   The owner answered call O4 with `run_flag` (answer `cf77359e`). A run that

@@ -93,6 +93,7 @@ make_certs() {
 drop_ufw_rules() {
   local n
   while n="$(ufw status numbered | grep -F "# $UFW_COMMENT" | head -1 | sed -E 's/^\[ *([0-9]+)\].*/\1/')" && [[ -n "$n" ]]; do
+    [[ "$n" =~ ^[0-9]+$ ]] || { echo "cannot read the ufw rule number from: $n" >&2; return 1; }
     ufw --force delete "$n" >/dev/null
   done
 }
@@ -107,6 +108,9 @@ apply() {
     make_certs "$addr"
     echo "certs made on the box (not printed)"
   fi
+  # The ufw rule first: a failure here stops before any Docker change.
+  drop_ufw_rules
+  ufw allow from "$src" to "$addr" port "$PORT" proto tcp comment "$UFW_COMMENT" >/dev/null
   tmp="$(mktemp)"
   python3 "$here/daemon_config.py" --file /etc/docker/daemon.json --tls "$addr" >"$tmp"
   cp -p /etc/docker/daemon.json "/etc/docker/daemon.json.bak-$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
@@ -114,8 +118,6 @@ apply() {
   rm -f "$tmp"
   install -d -m 0755 "$(dirname "$DROPIN")"
   install -m 0644 "$here/units/docker-tls.conf" "$DROPIN"
-  drop_ufw_rules
-  ufw allow from "$src" to "$addr" port "$PORT" proto tcp comment "$UFW_COMMENT" >/dev/null
   systemctl daemon-reload
   systemctl restart docker
   check

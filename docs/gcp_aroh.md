@@ -242,7 +242,7 @@ SANDBOX_BOX_GATE_OK=WS43-G2 bash scripts/sandbox_box/push.sh build_image --apply
 |---|---|---|---|
 | Egress firewall | `egress_firewall.sh` | It adds the host rule of `host_firewall.sh` (WS-43g1) and the chain `METORITE-SBX` in `DOCKER-USER`. An egress bridge forwards to no other interface. From `docker0`, the proxy reaches DNS on the metadata server, the door upstream and public addresses. It reaches no private range, and no port 22, 2375 or 2376 of the box. A `docker.service` drop-in applies the rules before dockerd starts and again after. If the rules fail, Docker does not start | WS43-G1, WS43-G4 |
 | Image | `build_image.sh` | It builds `Dockerfile.coding-sandbox` as `metorite-sandbox:<commit12>`. A smoke test runs the image under `runsc` with no network. The image id goes to `/etc/metorite-sandbox/image.env` | WS43-G2 |
-| Runtime | `docker_daemon.sh` | It sets `default-runtime` to `runsc`, live-restore, `icc` off and no-new-privileges, and bounds the logs. `metorite-sandbox.slice` caps the sum of all containers at 1.8 CPU, 6 GB and 4096 tasks | WS43-G5 |
+| Runtime | `docker_daemon.sh` | It sets live-restore, `icc` off and no-new-privileges, and bounds the logs. A smoke test proves that a `runsc` container starts under gVisor. The default runtime stays `runc`, and the broker gives every member container `--runtime runsc` (see below). A probe tests `runsc` under `metorite-sandbox.slice`. Only when the probe passes does every container run under the slice, which caps the sum at 1.8 CPU, 6 GB and 4096 tasks | WS43-G5 |
 | Prune | `prune.sh` | An hourly timer removes stopped containers and unused networks after one hour. It also removes unused anonymous volumes and dangling images | none |
 | Docker TLS | `docker_tls.sh` | dockerd listens on the unix socket and on `10.40.32.2:2376` only, with `tlsverify`. The script makes the CA and the certs on the box, with mode 0600, and never prints them. `ufw` allows one private source | WS43-G1, SBX-G10 |
 
@@ -250,6 +250,15 @@ SANDBOX_BOX_GATE_OK=WS43-G2 bash scripts/sandbox_box/push.sh build_image --apply
 `SANDBOX_BOX_GATE_OK` names its gate. Set the value only after the owner says
 yes to that gate on the task. No grant line opens these gates. Fence:
 `tests/unit/test_sandbox_box_scripts.py` (SBX-F34).
+
+**Why the default runtime stays `runc`.** The broker starts one container
+without `--runtime`: the egress proxy, which runs our own `egress_proxy.py`
+and no member code. The broker joins it to each egress network with
+`docker network connect` while it runs. Nobody has proved that gVisor
+supports this. The broker gives each member container `--runtime runsc`
+(`sandbox_runtime=runsc`), and on `docker-remote` it refuses `runc` outside
+dev (SBX-F21, SBX-F26). **Not proven yet, and proven on the box at apply:**
+`runsc` under the slice with the systemd cgroup driver.
 
 **The caps of one container** are broker settings, not box settings:
 `sandbox_cpus`, `sandbox_memory` and `sandbox_pids_limit`. The `compute`

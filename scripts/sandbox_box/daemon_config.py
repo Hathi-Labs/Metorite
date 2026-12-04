@@ -5,11 +5,15 @@ It reads the current JSON, adds the keys of the chosen parts, and prints the
 result. It never drops a key that it does not own, so the `runtimes.runsc`
 entry of `runsc install` stays.
 
-    daemon_config.py [--file PATH] [--runtime] [--hardening] [--tls ADDR]
+    daemon_config.py [--file PATH] [--hardening] [--slice] [--tls ADDR]
+    daemon_config.py [--file PATH] --verify
 
---runtime     default-runtime runsc (needs runtimes.runsc already registered)
 --hardening   live-restore, icc off, no userland proxy, no-new-privileges,
-              bounded logs, and every container under metorite-sandbox.slice
+              bounded logs
+--slice       every container under metorite-sandbox.slice (cgroup-parent)
+--verify      exit 0 when the file holds every hardening key, else 1
+
+The default runtime stays runc: see docker_daemon.sh for why.
 --tls ADDR    dockerd listens on the unix socket and on tcp://ADDR:2376 only,
               with TLS and a client certificate. ADDR must be a private IPv4.
 
@@ -34,7 +38,6 @@ HARDENING = {
     "no-new-privileges": True,
     "log-driver": "local",
     "log-opts": {"max-size": "10m", "max-file": "3"},
-    "cgroup-parent": SLICE,
 }
 
 
@@ -46,14 +49,12 @@ def private_v4(addr: str) -> str:
     return str(ip)
 
 
-def merge(current: dict, *, runtime: bool, hardening: bool, tls: str | None) -> dict:
+def merge(current: dict, *, hardening: bool, tls: str | None, slice_: bool = False) -> dict:
     out = dict(current)
-    if runtime:
-        if "runsc" not in (out.get("runtimes") or {}):
-            raise ValueError("runsc is not registered in runtimes: run `runsc install` first")
-        out["default-runtime"] = "runsc"
     if hardening:
         out.update(HARDENING)
+    if slice_:
+        out["cgroup-parent"] = SLICE
     if tls is not None:
         addr = private_v4(tls)
         out.update({
@@ -77,14 +78,17 @@ def merge(current: dict, *, runtime: bool, hardening: bool, tls: str | None) -> 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", default="/etc/docker/daemon.json")
-    ap.add_argument("--runtime", action="store_true")
     ap.add_argument("--hardening", action="store_true")
+    ap.add_argument("--slice", action="store_true")
+    ap.add_argument("--verify", action="store_true")
     ap.add_argument("--tls", metavar="ADDR")
     args = ap.parse_args(argv)
     path = Path(args.file)
     current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if args.verify:
+        return 0 if all(current.get(k) == v for k, v in HARDENING.items()) else 1
     try:
-        merged = merge(current, runtime=args.runtime, hardening=args.hardening, tls=args.tls)
+        merged = merge(current, hardening=args.hardening, tls=args.tls, slice_=args.slice)
     except ValueError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 4

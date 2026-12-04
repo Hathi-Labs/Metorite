@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
-# The Docker daemon of the sandbox box: runsc by default, and hardening
-# (task 5057, agent_sandbox.md §4.6 and §13).
+# The Docker daemon of the sandbox box: hardening, and a proof that runsc
+# runs (task 5057, agent_sandbox.md §4.6 and §13).
 #
-# --apply writes /etc/docker/daemon.json through daemon_config.py with
-# --runtime --hardening, installs metorite-sandbox.slice, restarts Docker,
-# and runs a smoke test: the default runtime is runsc, and a container with
-# the proxy's flags (default bridge, ip_forward sysctl, read-only, no caps)
-# starts under it and reports the gVisor kernel.
+# The default runtime stays runc ON PURPOSE. The only container that the
+# broker starts without --runtime is the egress proxy (build_proxy_argv),
+# which runs our own egress_proxy.py and no member code, and the broker
+# attaches it to each egress network with `docker network connect` while it
+# runs. gVisor's support for that is not proven. Every member container gets
+# --runtime runsc from sandbox_runtime, and on docker-remote the broker
+# refuses runc outside dev (SBX-F21, SBX-F26).
+#
+# --apply installs metorite-sandbox.slice, then probes a runsc container
+# with --cgroup-parent on that slice. Only when the probe passes does
+# daemon.json put every container under the slice. Then it writes
+# daemon.json (daemon_config.py --hardening [--slice]), restarts Docker, and
+# runs a smoke test: a runsc container reports the gVisor kernel.
 #
 # The caps of ONE container are not set here. The broker passes them on
 # each `docker run` (sandbox_cpus, sandbox_memory, sandbox_pids_limit, and
@@ -14,6 +22,7 @@
 #
 # Usage:
 #   docker_daemon.sh --print   print the daemon.json that --apply writes
+#                              (without the slice, which needs the probe)
 #   docker_daemon.sh --check   exit 0 when the box matches
 #   docker_daemon.sh --apply   write, restart, smoke (root, gate WS43-G5)
 set -euo pipefail
@@ -26,34 +35,43 @@ readonly SLICE_UNIT=metorite-sandbox.slice
 readonly SMOKE_IMAGE="${SANDBOX_SMOKE_IMAGE:-busybox:1.36}"
 
 render() {
-  python3 "$here/daemon_config.py" --file "$DAEMON_JSON" --runtime --hardening
+  local slice=()
+  [[ "${1:-}" == slice ]] && slice=(--slice)
+  python3 "$here/daemon_config.py" --file "$DAEMON_JSON" --hardening "${slice[@]}"
+}
+
+# runsc with --cgroup-parent on a systemd slice can need --systemd-cgroup,
+# which `runsc install` does not add. Prove it before daemon.json uses it.
+slice_probe() {
+  docker run --rm --runtime runsc --network none --cgroup-parent "$SLICE_UNIT" \
+    "$SMOKE_IMAGE" true >/dev/null 2>&1
 }
 
 smoke() {
-  local rt kernel
-  rt="$(docker info --format '{{.DefaultRuntime}}')"
-  [[ "$rt" == "runsc" ]] || { echo "FAIL default runtime is '$rt'" >&2; return 1; }
+  local kernel
   # dmesg inside gVisor starts with "Starting gVisor...".
-  kernel="$(docker run --rm --network bridge \
-      --sysctl net.ipv4.ip_forward=0 --read-only --cap-drop ALL \
-      --security-opt no-new-privileges --pids-limit 64 --memory 128m \
+  kernel="$(docker run --rm --runtime runsc --network none --read-only \
+      --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 \
+      --memory 1g --memory-swap 1g --user 4242:4242 \
       --entrypoint /bin/sh "$SMOKE_IMAGE" -c 'dmesg | head -1' 2>&1 || true)"
   if [[ "$kernel" != *gVisor* ]]; then
-    echo "FAIL a proxy-shaped container did not start under gVisor: $kernel" >&2
+    echo "FAIL a sandbox-shaped runsc container did not start under gVisor: $kernel" >&2
     return 1
   fi
-  echo "PASS default runtime runsc; a proxy-shaped container runs under gVisor"
+  echo "PASS a sandbox-shaped container runs under gVisor (runsc)"
 }
 
 check() {
-  local want have fail=0
-  want="$(render | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin), sort_keys=True))')"
-  have="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True))' "$DAEMON_JSON")"
-  [[ "$want" == "$have" ]] || { echo "FAIL $DAEMON_JSON lacks the runtime or hardening keys" >&2; fail=1; }
-  systemctl is-active --quiet "$SLICE_UNIT" || systemctl cat "$SLICE_UNIT" >/dev/null 2>&1 \
-    || { echo "FAIL $SLICE_UNIT is not installed" >&2; fail=1; }
-  [[ "$(docker info --format '{{.DefaultRuntime}}')" == "runsc" ]] \
-    || { echo "FAIL default runtime is not runsc" >&2; fail=1; }
+  local fail=0
+  python3 "$here/daemon_config.py" --file "$DAEMON_JSON" --verify \
+    || { echo "FAIL $DAEMON_JSON lacks a hardening key" >&2; fail=1; }
+  docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' \
+    || { echo "FAIL runsc is not registered" >&2; fail=1; }
+  if grep -q '"cgroup-parent"' "$DAEMON_JSON"; then
+    echo "INFO every container runs under $SLICE_UNIT"
+  else
+    echo "INFO no slice: the runsc probe failed at apply, so only the broker caps bound containers"
+  fi
   (( fail == 0 )) && echo "PASS docker daemon config"
   return "$fail"
 }
@@ -61,15 +79,22 @@ check() {
 apply() {
   need_gate WS43-G5
   need_root --apply
-  local tmp
-  tmp="$(mktemp)"
-  render >"$tmp"
+  local tmp use=""
+  docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' \
+    || { echo "refused: runsc is not registered (WS43-G5 install first)" >&2; exit 6; }
   install -m 0644 "$here/units/$SLICE_UNIT" "/etc/systemd/system/$SLICE_UNIT"
+  systemctl daemon-reload
+  systemctl start "$SLICE_UNIT"
+  if slice_probe; then
+    use=slice; echo "PASS runsc runs under $SLICE_UNIT"
+  else
+    echo "WARN runsc does not run under $SLICE_UNIT; daemon.json gets no cgroup-parent" >&2
+  fi
+  tmp="$(mktemp)"
+  render "$use" >"$tmp"
   [[ -f "$DAEMON_JSON" ]] && cp -p "$DAEMON_JSON" "$DAEMON_JSON.bak-$(date -u +%Y%m%dT%H%M%SZ)"
   install -m 0644 "$tmp" "$DAEMON_JSON"
   rm -f "$tmp"
-  systemctl daemon-reload
-  systemctl start "$SLICE_UNIT"
   systemctl restart docker
   smoke
 }

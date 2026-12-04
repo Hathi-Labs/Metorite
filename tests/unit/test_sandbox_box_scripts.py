@@ -226,9 +226,10 @@ def test_firewall_input_rule_on_ipv6_too() -> None:
     assert "ip6tables -I INPUT -i docker0 -p tcp -m multiport --dports 22,2375,2376 -m comment --comment metorite-sandbox-box -j DROP" in _rules()
 
 
-def test_firewall_check_reads_the_recorded_door() -> None:
+def test_firewall_reads_the_recorded_door_as_data() -> None:
     text = _read(BOX / "egress_firewall.sh")
-    assert '. "$SANDBOX_BOX_ETC/firewall.env"' in text
+    assert "sed -n 's/^SANDBOX_DOOR_UPSTREAM=//p' \"$SANDBOX_BOX_ETC/firewall.env\"" in text
+    assert '. "$SANDBOX_BOX_ETC' not in text and 'source "$SANDBOX_BOX_ETC' not in text
 
 
 # ── daemon.json ───────────────────────────────────────────────────────────────
@@ -239,23 +240,36 @@ import daemon_config  # noqa: E402
 RUNSC = {"runtimes": {"runsc": {"path": "/usr/local/bin/runsc"}}, "data-root": "/var/lib/docker"}
 
 
-def test_daemon_runtime_and_hardening_keep_other_keys() -> None:
-    out = daemon_config.merge(RUNSC, runtime=True, hardening=True, tls=None)
-    assert out["default-runtime"] == "runsc"
+def test_daemon_hardening_keeps_other_keys_and_the_default_runtime() -> None:
+    out = daemon_config.merge(RUNSC, hardening=True, tls=None)
+    assert "default-runtime" not in out, "the proxy must stay on runc (docker network connect)"
     assert out["runtimes"] == RUNSC["runtimes"]
     assert out["data-root"] == "/var/lib/docker"
     assert out["icc"] is False and out["no-new-privileges"] is True
-    assert out["cgroup-parent"] == "metorite-sandbox.slice"
-    assert "hosts" not in out
+    assert "cgroup-parent" not in out and "hosts" not in out
 
 
-def test_daemon_runtime_needs_runsc_registered() -> None:
-    with pytest.raises(ValueError):
-        daemon_config.merge({}, runtime=True, hardening=False, tls=None)
+def test_daemon_slice_only_when_asked() -> None:
+    assert daemon_config.merge(RUNSC, hardening=True, tls=None, slice_=True)["cgroup-parent"] == "metorite-sandbox.slice"
+
+
+def test_daemon_slice_only_after_the_runsc_probe() -> None:
+    apply = _read(BOX / "docker_daemon.sh").split("apply() {", 1)[1]
+    assert apply.index("slice_probe") < apply.index('render "$use"')
+    assert "--cgroup-parent" in _read(BOX / "docker_daemon.sh").split("slice_probe() {", 1)[1].split("}", 1)[0]
+
+
+def test_daemon_verify(tmp_path: Path) -> None:
+    f = tmp_path / "daemon.json"
+    f.write_text(json.dumps(RUNSC), encoding="utf-8")
+    cmd = [sys.executable, str(BOX / "daemon_config.py"), "--file", str(f), "--verify"]
+    assert _run(cmd).returncode == 1
+    f.write_text(json.dumps(daemon_config.merge(RUNSC, hardening=True, tls=None)), encoding="utf-8")
+    assert _run(cmd).returncode == 0
 
 
 def test_daemon_tls_on_the_private_address_only() -> None:
-    out = daemon_config.merge(RUNSC, runtime=False, hardening=False, tls="10.40.32.2")
+    out = daemon_config.merge(RUNSC, hardening=False, tls="10.40.32.2")
     assert out["hosts"] == ["unix:///var/run/docker.sock", "tcp://10.40.32.2:2376"]
     assert out["tlsverify"] is True and out["tls"] is True
     assert out["tlskey"].startswith("/etc/docker/tls/")
@@ -264,7 +278,7 @@ def test_daemon_tls_on_the_private_address_only() -> None:
 @pytest.mark.parametrize("addr", ["0.0.0.0", "127.0.0.1", "34.47.154.167", "187.127.172.200", "169.254.169.254"])
 def test_daemon_tls_refuses_a_bad_address(addr: str) -> None:
     with pytest.raises(ValueError):
-        daemon_config.merge(RUNSC, runtime=False, hardening=False, tls=addr)
+        daemon_config.merge(RUNSC, hardening=False, tls=addr)
 
 
 @pytest.mark.parametrize(
@@ -277,7 +291,7 @@ def test_daemon_tls_refuses_a_bad_address(addr: str) -> None:
 )
 def test_daemon_refuses_an_open_tcp_host_already_in_the_file(current: dict) -> None:
     with pytest.raises(ValueError):
-        daemon_config.merge(current, runtime=False, hardening=True, tls=None)
+        daemon_config.merge(current, hardening=True, tls=None)
 
 
 def test_daemon_config_cli_refuses_with_exit_4(tmp_path: Path) -> None:
@@ -341,7 +355,7 @@ def test_tls_never_prints_a_key_or_a_cert() -> None:
 
 def test_prune_removes_only_leftovers() -> None:
     svc = _read(UNITS / "metorite-sandbox-prune.service")
-    cmds = [l.split("=", 1)[1] for l in svc.splitlines() if l.startswith("ExecStart=")]
+    cmds = [line.split("=", 1)[1] for line in svc.splitlines() if line.startswith("ExecStart=")]
     assert "/usr/bin/docker container prune --force --filter until=1h" in cmds
     assert "/usr/bin/docker volume prune --force" in cmds
     for cmd in cmds:
@@ -380,7 +394,7 @@ def test_image_smoke_matches_the_broker() -> None:
 
 def test_push_sends_no_secret() -> None:
     text = _read(BOX / "push.sh")
-    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert ".env" not in code
     assert 'git -C "$repo" archive "$sha" scripts/sandbox_box' in code
     assert "cp -r" not in code, "the working tree must never reach the box"
@@ -401,6 +415,65 @@ def test_check_external_ip_needs_a_404() -> None:
     assert '404) echo "PASS' in text
 
 
-def test_tls_apply_replaces_the_old_source() -> None:
+def test_tls_apply_replaces_the_old_source_before_any_docker_change() -> None:
     body = _read(BOX / "docker_tls.sh").split("apply() {", 1)[1]
-    assert body.index("drop_ufw_rules") < body.index("ufw allow from")
+    assert body.index("drop_ufw_rules") < body.index("ufw allow from") < body.index("daemon_config.py")
+    assert "^[0-9]+$" in _read(BOX / "docker_tls.sh")
+
+
+# ── The --check path, with stub tools (a check must not PASS a wrong box) ─────
+
+_STUB = """#!/bin/bash
+# A stub of iptables, ip6tables and docker for the --check tests.
+name="$(basename "$0")"
+if [[ "$name" == docker ]]; then echo 29.1.0; exit 0; fi
+if [[ "$1" == -C ]]; then
+  [[ "${STUB_MODE}" == ok ]] && exit 0
+  exit 1
+fi
+if [[ "$1" == -S ]]; then
+  for ((i = 0; i < ${STUB_N:-0}; i++)); do echo "-A $2 stub"; done
+  exit 0
+fi
+exit 0
+"""
+
+
+def _stub_env(tmp_path: Path, mode: str, n: int, dropin: bool) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in ("iptables", "ip6tables", "docker"):
+        f = bin_dir / name
+        f.write_text(_STUB, encoding="utf-8")
+        f.chmod(0o755)
+    drop = tmp_path / "metorite-firewall.conf"
+    if dropin:
+        drop.write_text("x", encoding="utf-8")
+    return {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "STUB_MODE": mode,
+        "STUB_N": str(n),
+        "SANDBOX_BOX_DROPIN": str(drop),
+        "SANDBOX_DOOR_UPSTREAM": "",
+    }
+
+
+def _chain_len() -> int:
+    return len([r for r in _rules() if r.startswith("iptables -A METORITE-SBX")])
+
+
+def test_firewall_check_passes_a_whole_box(tmp_path: Path) -> None:
+    res = _sh("egress_firewall.sh", "--check", env=_stub_env(tmp_path, "ok", _chain_len(), True))
+    assert res.returncode == 0, res.stderr
+    assert "PASS egress firewall" in res.stdout
+
+
+@pytest.mark.parametrize(
+    ("mode", "delta", "dropin"),
+    [("missing", 0, True), ("ok", -1, True), ("ok", 1, True), ("ok", 0, False)],
+    ids=["rule-missing", "chain-short", "chain-extra", "no-drop-in"],
+)
+def test_firewall_check_fails_a_wrong_box(tmp_path: Path, mode: str, delta: int, dropin: bool) -> None:
+    res = _sh("egress_firewall.sh", "--check", env=_stub_env(tmp_path, mode, _chain_len() + delta, dropin))
+    assert res.returncode != 0
+    assert "PASS egress firewall" not in res.stdout
