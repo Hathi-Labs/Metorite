@@ -549,6 +549,19 @@ _NO_ORG_RUN_EVENT: dict[str, str] = {
     "type": "RUN_ERROR", "code": "run_org_missing", "message": _NO_ORG_RUN_MESSAGE,
 }
 
+#: Task 4348 slice 2b-2a (review F3): the answer of a start that could not
+#: read or write the run holder (``RunHolderFault``), as in a Redis outage.
+#: It blames no person. It is a refusal: no run starts, and the route never
+#: falls back to the direct stream.
+_HOLDER_FAULT_MESSAGE = "The run state cannot be read now. Try again in a moment."
+_HOLDER_FAULT_DETAIL: dict[str, str] = {
+    "error": "run_state_unavailable", "message": _HOLDER_FAULT_MESSAGE,
+}
+_HOLDER_FAULT_EVENT: dict[str, str] = {
+    "type": "RUN_ERROR", "code": "run_state_unavailable",
+    "message": _HOLDER_FAULT_MESSAGE,
+}
+
 
 async def _apply_turn_decision(
     decision: "TurnDecision",
@@ -3794,7 +3807,7 @@ async def run_agent_stream_endpoint(
     # uvicorn cancels the subscriber but the agent keeps running.  A
     # reconnecting client replays from its cursor via GET .../reconnect.
     from orchestrator.stream_relay import (  # noqa: PLC0415
-        RunOrgMissing, SupersedeRefused, run_detached,
+        RunHolderFault, RunOrgMissing, SupersedeRefused, run_detached,
     )
 
     from gateway.chat_fold import \
@@ -4145,6 +4158,17 @@ async def run_agent_stream_endpoint(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=_NO_ORG_RUN_DETAIL,
                 ) from None
+            except RunHolderFault:
+                # Slice 2b-2a (review F3): the run holder could not be read
+                # or written. Before the SupersedeRefused branch, because it
+                # is a subclass. Nothing began, and nobody is to blame.
+                _resume_launch.phase = "refused"
+                await _release_cap_slot()
+                await _give_back_taken()
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=_HOLDER_FAULT_DETAIL,
+                ) from None
             except SupersedeRefused:
                 _resume_launch.phase = "refused"
                 await _release_cap_slot()
@@ -4223,6 +4247,21 @@ async def run_agent_stream_endpoint(
             await _release_send_claim()  # HRD-17a: no run started
             timing.outcome = "refused"
             yield "data: " + json.dumps(_NO_ORG_RUN_EVENT) + "\n\n"
+            return
+        except RunHolderFault:
+            # Slice 2b-2a (review F3): the run holder could not be read or
+            # written, as in a Redis outage. A refusal that blames nobody,
+            # never the direct stream below. Before SupersedeRefused, its
+            # parent class.
+            _log.warning(
+                "agent.stream_run_state_unavailable",
+                agent=agent_name, thread_id=thread_id[:12],
+            )
+            await _release_cap_slot()
+            await _give_back_taken()
+            await _release_send_claim()  # HRD-17a: no run started
+            timing.outcome = "refused"
+            yield "data: " + json.dumps(_HOLDER_FAULT_EVENT) + "\n\n"
             return
         except SupersedeRefused:
             # The inner §5.2 invariant fired: between routing this turn and

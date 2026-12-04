@@ -252,6 +252,105 @@ def test_row1_each_production_call_names_the_org():
     assert not bad, f"a call with no org: {bad}"
 
 
+#: Review F2 of slice 2b-2a: the gateway and ``send_once`` helpers whose
+#: signature gained the required org. Many callers sit in an ``except
+#: Exception`` that fails open, so a missing org must fail here, before run
+#: time. The value is the owning module, by its import path.
+_THREADED_HELPERS = {
+    "recover_dead_run": "gateway.chat_recovery",
+    "card_answer_after_restart": "gateway.chat_recovery",
+    "card_answer_from_ask": "gateway.chat_recovery",
+    "settle_active_run": "gateway.chat_supersede",
+    "_recover_if_dead": "gateway.chat_supersede",
+    "_route_incoming_turn": "gateway.routes.agent",
+    "_replay_run_events": "gateway.routes.agent",
+    "_close_if_dead": "gateway.routes.agent",
+    "_replay_ok": "gateway.routes.agent",
+    "_refuse_if_another_run_is_active": "gateway.routes.agent",
+    "_refuse_if_any_run_is_active": "gateway.routes.agent",
+    "_thread_at_rest": "gateway.routes.agent",
+    "_send_once_answer": "gateway.routes.agent",
+    "_thread_busy": "gateway.routes.whatsapp_channel.bot_run",
+    "_stream_run_id": "orchestrator.send_once",
+    "_is_stale": "orchestrator.send_once",
+}
+
+
+def _module_file(module: str) -> str:
+    """``gateway.routes.agent`` -> ``gateway/routes/agent.py``."""
+    return module.replace(".", "/") + ".py"
+
+
+def _helper_bindings(tree: ast.AST, rel: str) -> tuple[dict[str, str], dict[str, str]]:
+    """The names of *tree* that reach a helper of ``_THREADED_HELPERS``:
+    a helper name (bare in its own module, or imported with its alias), and
+    a name bound to an owning module (``from gateway.routes import agent``)."""
+    owners = set(_THREADED_HELPERS.values())
+    own = {m for m in owners if rel.endswith("/" + _module_file(m))}
+    local = {n: n for n, m in _THREADED_HELPERS.items() if m in own}
+    mods: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                full = f"{node.module}.{alias.name}"
+                if full in owners:
+                    mods[alias.asname or alias.name] = full
+                elif _THREADED_HELPERS.get(alias.name) == node.module:
+                    local[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in owners and alias.asname:
+                    mods[alias.asname] = alias.name
+    return local, mods
+
+
+def _helper_calls() -> list[tuple[str, int, str, ast.Call]]:
+    """Each call under ``apps/`` and ``packages/`` of a name in
+    ``_THREADED_HELPERS``, through its owning module only: a bare call in
+    that module, a name imported from it (with its alias), or an attribute
+    of a name bound to it (``from gateway.routes import agent as x``)."""
+    owners = set(_THREADED_HELPERS.values())
+    out: list[tuple[str, int, str, ast.Call]] = []
+    for root in ("apps", "packages"):
+        for path in (_REPO / root).rglob("*.py"):
+            rel = path.relative_to(_REPO).as_posix()
+            text = path.read_text(encoding="utf-8-sig")
+            if not any(m.rsplit(".", 1)[-1] in text for m in owners):
+                continue
+            tree = ast.parse(text)
+            local, mods = _helper_bindings(tree, rel)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                f = node.func
+                name = None
+                if isinstance(f, ast.Name) and f.id in local:
+                    name = local[f.id]
+                elif (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+                      and f.value.id in mods
+                      and _THREADED_HELPERS.get(f.attr) == mods[f.value.id]):
+                    name = f.attr
+                if name:
+                    out.append((rel, node.lineno, name, node))
+    return out
+
+
+def test_row1_each_helper_call_names_the_org():
+    """Review F2 of slice 2b-2a. Each production call of a helper in
+    ``_THREADED_HELPERS`` names ``organization_id=`` itself, and no call
+    passes ``**kwargs``, which would hide a missing org. Red when a caller
+    drops the keyword, for example ``recover_dead_run`` in
+    ``_close_if_dead``."""
+    calls = _helper_calls()
+    seen = {name for _rel, _line, name, _node in calls}
+    missing = set(_THREADED_HELPERS) - seen
+    assert not missing, f"the scan found no call of {sorted(missing)}"
+    bad = [f"{rel}:{line} {name}" for rel, line, name, node in calls
+           if not any(k.arg == "organization_id" for k in node.keywords)
+           or any(k.arg is None for k in node.keywords)]
+    assert not bad, f"a helper call with no explicit org: {bad}"
+
+
 def test_row2_the_unchecked_default_of_cancel_run_is_gone():
     """Acceptance row 2 of slice 2b-2a: the name of the unchecked default
     of ``cancel_run`` is absent from each Python file of the tree. Red when
@@ -322,10 +421,83 @@ def test_row1_copilot_chat_answers_a_refusal_and_not_the_direct_stream():
     src = (_REPO / "apps/services/gateway/gateway/main.py").read_text(encoding="utf-8")
     handlers = _handlers_of(ast.parse(src), "relayed_generator")
     names = [ast.unparse(h.type) if h.type else "" for h in handlers]
-    assert names[:3] == ["RunOrgMissing", "SupersedeRefused", "Exception"], names
+    assert names[:4] == [
+        "RunOrgMissing", "RunHolderFault", "SupersedeRefused", "Exception"], names
     body = ast.unparse(handlers[0])
     assert "'run_org_missing'" in body and "return" in body
     assert "event_generator" not in body
+    # Review F3 of slice 2b-2a: a holder fault has its own answer. It blames
+    # nobody, and it never runs the direct stream.
+    fault = ast.unparse(handlers[1])
+    assert "'run_state_unavailable'" in fault and "return" in fault
+    assert "event_generator" not in fault and "participant" not in fault
+
+
+def test_a_holder_fault_has_its_own_answer_before_the_refusal_in_the_run_route():
+    """Review F3 of slice 2b-2a. In ``routes/agent.py``, each ``try`` that
+    catches ``SupersedeRefused`` around a run start catches
+    ``RunHolderFault`` first, and answers ``run_state_unavailable``. Red
+    when a holder fault falls to the "another participant" answer."""
+    src = (_REPO / "apps/services/gateway/gateway/routes/agent.py").read_text(
+        encoding="utf-8")
+    tries = [
+        node for node in ast.walk(ast.parse(src))
+        if isinstance(node, ast.Try)
+        and any(h.type is not None and ast.unparse(h.type) == "RunOrgMissing"
+                for h in node.handlers)
+    ]
+    assert len(tries) == 2, "the stream door and the continuation"
+    for node in tries:
+        names = [ast.unparse(h.type) if h.type else "" for h in node.handlers]
+        assert "RunHolderFault" in names, names
+        assert names.index("RunHolderFault") < names.index("SupersedeRefused"), names
+        fault = ast.unparse(node.handlers[names.index("RunHolderFault")])
+        assert "_HOLDER_FAULT_" in fault and "participant" not in fault
+
+
+def test_the_run_route_answers_run_state_unavailable_on_a_holder_fault(world, monkeypatch):  # noqa: F811
+    """Review F3 of slice 2b-2a. ``POST /agent/run/stream``: the REAL
+    ``run_detached`` meets a holder fault (a Redis outage). The route sends
+    ``run_state_unavailable`` with a text that blames nobody. The agent never
+    runs, and no key is written. Red when the route answers
+    ``run_in_progress`` or falls back to the direct stream."""
+    import orchestrator.executor as executor
+    from acb_auth import UserContext, get_current_user
+    from acb_auth.roles import UserRole
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes.agent import run_agent_stream_endpoint
+
+    iterated: list[str] = []
+
+    async def _agent_lines():
+        iterated.append("agent ran")
+        yield 'data: {"type": "RUN_STARTED"}\n\n'
+
+    async def _fault(thread_id: str, _org: str, actor: str | None) -> object:
+        raise stream_relay.RunHolderFault(thread_id, actor or "")
+
+    monkeypatch.setattr(executor, "run_agent_stream", lambda *_a, **_k: _agent_lines())
+    monkeypatch.setattr(stream_relay, "run_detached", _REAL_RUN_DETACHED)
+    monkeypatch.setattr(stream_relay, "_refuse_start_over_another_org", _fault)
+    user = UserContext(email=_ALICE, role=UserRole.EMPLOYEE, organization_id=_ORG_A)
+    app = FastAPI()
+    app.post("/agent/run/stream")(run_agent_stream_endpoint)
+    app.dependency_overrides[get_current_user] = lambda: user
+    body = _body("t-holder-fault", "hello", typed=True)
+    with TestClient(app).stream("POST", "/agent/run/stream", json=body) as r:
+        text = r.read().decode()
+        status = r.status_code
+    assert status == 200, text
+    events = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+    assert events, text
+    assert events[-1] == {
+        "type": "RUN_ERROR", "code": "run_state_unavailable",
+        "message": "The run state cannot be read now. Try again in a moment.",
+    }, events
+    assert iterated == [], "the route ran the agent (the direct stream)"
+    assert "cc:active:t-holder-fault" not in world.redis.kv
+    assert stream_relay.get_detached_task("t-holder-fault") is None
 
 
 # ---------------------------------------------------------------------------
