@@ -9907,6 +9907,9 @@ def _upstream_refusal(failed: router_mod.UpstreamFailed) -> HTTPException:
     status = failed.status
     _log_refusal("router.provider_error", failed)
     rule = vertex_identity.public_refusal(failed.__cause__)
+    if rule is None and isinstance(failed.__cause__, schema_budget.SchemaTooLarge):
+        # AROH 4946: OUR rule text, and no part of the request.
+        rule = str(failed.__cause__)
     if status == 400 and rule is not None:
         return HTTPException(status_code=400, detail=rule)
     if isinstance(status, int) and 400 <= status < 600:
