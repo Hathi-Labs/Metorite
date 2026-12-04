@@ -62,6 +62,7 @@ import { reminderParam } from "@/lib/shell/reminderOpen";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { productName } from "@/lib/brand";
 import { companyName } from "@/lib/brandText";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 // Agent names that receive the Metorite persona (general-purpose brain).
 // All agents get persistent Mem0 memory — conversations are saved to Mem0
@@ -404,7 +405,7 @@ function SessionList({
 
   if (sessions.length === 0) {
     return (
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1" {...(DESIGN_REFRESH ? { "data-chat-sessions": "" } : {})}>
         <button
           onClick={onNew}
           className="mb-2 w-full rounded-md bg-primary/10 border border-primary/30 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-primary/15 tech-transition"
@@ -419,7 +420,7 @@ function SessionList({
   const searching = query.trim().length > 0;
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1" {...(DESIGN_REFRESH ? { "data-chat-sessions": "" } : {})}>
       <button
         onClick={onNew}
         className="mb-1.5 w-full rounded-md bg-primary/10 border border-primary/30 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-primary/15 tech-transition"
@@ -454,6 +455,7 @@ function SessionList({
             {/* Accordion header — the agent's character fronts its group */}
             <button
               onClick={() => toggleAgent(agentName)}
+              {...(DESIGN_REFRESH ? { "data-chat-agent-group": "" } : {})}
               className={`w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
                 isActiveAgent
                   ? "bg-secondary/60 text-foreground"
@@ -491,12 +493,13 @@ function SessionList({
 
             {/* Sessions for this agent */}
             {isExpanded && (
-              <div className="mt-1 ml-2.5 flex flex-col gap-0.5 border-l border-border/60 pl-1.5">
+              <div className="mt-1 ml-2.5 flex flex-col gap-0.5 border-l border-border/60 pl-1.5" {...(DESIGN_REFRESH ? { "data-chat-session-rows": "" } : {})}>
                 {agentSessions.map((s) => {
                   const isActive = s.id === activeId;
                   return (
                     <div
                       key={s.id}
+                      {...(DESIGN_REFRESH ? { "data-chat-session": isActive ? "active" : "" } : {})}
                       className={`group relative flex items-start justify-between rounded-md py-2 pl-3 pr-1.5 cursor-pointer tech-transition ${
                         isActive
                           ? "bg-primary/10 text-sidebar-foreground"
@@ -1177,7 +1180,7 @@ function ChatPageInner() {
 
   // ── Render ─────────────────────────────────────────────────────────────
   return (
-    <div className="relative flex h-full flex-col overflow-hidden">
+    <div className="relative flex h-full flex-col overflow-hidden" {...(DESIGN_REFRESH ? { "data-design-refresh": "chat" } : {})}>
       {/* NS-2: the command bar's "New chat" is the "+ New conversation"
           press. `handleNewSession` waits by itself while the agent list is
           still out. The job waits for the session load, which sets the
@@ -1363,8 +1366,8 @@ function ChatPageInner() {
                 }}
               />
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-muted-foreground">
-              <div className="text-sm">
+            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-muted-foreground" {...(DESIGN_REFRESH ? { "data-chat-empty": "" } : {})}>
+              <div className="text-sm" {...(DESIGN_REFRESH ? { "data-chat-greeting": "" } : {})}>
                 {agentChoice === "member" ? "Choose an agent to start chatting" : "Start a new conversation"}
               </div>
               <Button size="none" layout="" onClick={handleNewSession} className="px-5 py-2.5 text-sm">
