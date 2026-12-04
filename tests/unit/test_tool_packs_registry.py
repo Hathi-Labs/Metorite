@@ -754,8 +754,9 @@ APPS_TOOLS = ("custom_app_read", "custom_app_save", "custom_app_files", "custom_
               "custom_app_share", "custom_app_data")
 #: The one tool of the pack of the saved views (STU-AF10b-3, task 3292).
 VIEW_TOOLS = ("studio_view_manage",)
-#: The two tools of the pack of the code files (WS-STU G16a, task 4787).
-CODE_TOOLS = ("studio_files", "studio_file_save")
+#: The three tools of the pack of the code files (WS-STU G16a, task 4787, and the
+#: check of G16c-1, task 4902).
+CODE_TOOLS = ("studio_files", "studio_file_save", "studio_check_screen")
 #: Each pack of the Studio owner, in the order of ``PACKS``.
 STUDIO_PACKS = ("studio", "studio-more", "studio-approvals", "studio-workflows", "studio-repair",
                 "studio-apps", "studio-views", "studio-code", "studio-share")
@@ -886,7 +887,7 @@ _NOT_TOOLS = {"no_card", "based_on", "request_id"}
     ("studio-apps", APPS_TOOLS, frozenset()),
     # STU-AF10b-3: the view pack names its one tool only.
     ("studio-views", VIEW_TOOLS, frozenset()),
-    # WS-STU G16a: the code pack names its two tools only.
+    # WS-STU G16a: the code pack names its own tools only (three since G16c-1).
     ("studio-code", CODE_TOOLS, frozenset()),
 ])
 def test_the_studio_rules_name_only_tools_of_the_pack(
