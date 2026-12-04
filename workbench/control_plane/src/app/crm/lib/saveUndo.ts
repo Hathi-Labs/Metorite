@@ -19,8 +19,11 @@ import type { UndoEntry } from "@/lib/undo";
 
 import type { CrmAccess } from "./access";
 import { CrmError } from "./api";
+import { orderLanes } from "./board";
 import { labelsBody, rowsOf, type NameRows } from "./recordNames";
 import { ruleError, type BusinessRule, type RuleScope } from "./rules";
+import { applyPatches, renumber, type PositionPatch } from "./settings";
+import type { LostReason, Status, StatusKind } from "./types";
 import { keepInScope } from "./undoScope";
 import type { SourceLabels } from "./views";
 
@@ -173,5 +176,150 @@ export function removeRuleSpec(opts: {
     write: remove,
     undo: { label: `removed the rule "${body}"`, undo: restore, redo: remove },
     failure: REMOVE_FAILED,
+  });
+}
+
+// ── Pipeline settings (CRM-U17b-2b) ────────────────────────────────────────
+
+export const ORDER_FAILED = "The order did not save. Try again.";
+export const HIDE_FAILED = "The change did not save. Try again.";
+export const RENAME_FAILED = "The name did not save. Try again.";
+
+/** `useCrmStore().settingsWrite`: the write, then the re-read. It throws on a failed write. */
+export type SettingsWrite = (work: () => Promise<unknown>) => Promise<void>;
+
+/**
+ * The order `wanted`, over the ids that exist now. An id that left the list is
+ * dropped. An id that joined it stays, after the id it follows now. So an Undo
+ * of an order never fails on a changed list, and never loses the new row.
+ */
+export function restoreOrder(wanted: readonly string[], current: readonly string[]): string[] {
+  const now = new Set(current);
+  const out = wanted.filter((id) => now.has(id));
+  const placed = new Set(out);
+  current.forEach((id, index) => {
+    if (placed.has(id)) return;
+    out.splice(index === 0 ? 0 : out.indexOf(current[index - 1]) + 1, 0, id);
+    placed.add(id);
+  });
+  return out;
+}
+
+export type StageOrderApi = {
+  listStatuses: (kind: StatusKind) => Promise<Status[]>;
+  orderStatuses: (kind: StatusKind, ids: string[]) => Promise<unknown>;
+  resetStatusOrder: (kind: StatusKind) => Promise<unknown>;
+};
+
+/**
+ * A change of the stage order. A value is every id of the kind, in order, or
+ * null for the Zoho order (no saved order, Mirror mode). Undo writes the value
+ * that was STORED before. Undo and redo read the list first (`restoreOrder`).
+ */
+export function stageOrderSpec(opts: {
+  api: StageOrderApi;
+  write: SettingsWrite;
+  kind: StatusKind;
+  mode: "mirror" | "native";
+  before: string[] | null;
+  after: string[] | null;
+  optimistic?: ActionSpec["optimistic"];
+}): ActionSpec<void> {
+  const { api, write, kind, mode, before, after, optimistic } = opts;
+  const send = (ids: string[] | null) => (ids ? api.orderStatuses(kind, ids) : api.resetStatusOrder(kind));
+  const put = (value: string[] | null) =>
+    write(async () => {
+      if (!value) return send(null);
+      const rows = await api.listStatuses(kind);
+      const lanes = orderLanes(rows.map((status) => ({ status, pipeline_position: null })), mode, new Map());
+      return send(restoreOrder(value, lanes.map((lane) => lane.status.id)));
+    });
+  const what = kind === "deal" ? "the deal stages" : "the lead statuses";
+  return keepInScope({
+    write: () => write(() => send(after)),
+    optimistic,
+    undo: putBack(put, before, after, `moved ${what}`),
+    failure: ORDER_FAILED,
+  });
+}
+
+export type ReasonApi = {
+  listLostReasons: () => Promise<LostReason[]>;
+  patchLostReason: (id: string, body: { label?: string; hidden?: boolean; position?: number }) => Promise<unknown>;
+};
+
+/** Every patch is sent, then the first failure is thrown (`applyPatches`). */
+async function sendPositions(api: ReasonApi, patches: PositionPatch[]): Promise<void> {
+  const failures = await applyPatches(patches, (patch) =>
+    api.patchLostReason(patch.id, { position: patch.position }),
+  );
+  if (failures.length) throw new Error(failures[0]);
+}
+
+/** A drag in the lost reasons. `before` and `after` are the ids in order. */
+export function reasonOrderSpec(opts: {
+  api: ReasonApi;
+  write: SettingsWrite;
+  before: string[];
+  after: string[];
+  patches: PositionPatch[];
+  optimistic?: ActionSpec["optimistic"];
+}): ActionSpec<void> {
+  const { api, write, before, after, patches, optimistic } = opts;
+  const put = (ids: string[]) =>
+    write(async () => {
+      const rows = [...(await api.listLostReasons())].sort((a, b) => a.position - b.position);
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      const target = restoreOrder(ids, rows.map((row) => row.id)).map((id) => byId.get(id)!);
+      await sendPositions(
+        api,
+        renumber(target)
+          .filter((row) => row.position !== byId.get(row.id)!.position)
+          .map((row) => ({ id: row.id, position: row.position })),
+      );
+    });
+  return keepInScope({
+    write: () => write(() => sendPositions(api, patches)),
+    optimistic,
+    undo: putBack(put, before, after, "moved the lost reasons"),
+    failure: ORDER_FAILED,
+  });
+}
+
+/** The Hidden box of one lost reason. Undo writes the stored value again. */
+export function reasonHideSpec(opts: {
+  api: ReasonApi;
+  write: SettingsWrite;
+  reason: Pick<LostReason, "id" | "label" | "hidden">;
+  hidden: boolean;
+  optimistic?: ActionSpec["optimistic"];
+}): ActionSpec<void> {
+  const { api, write, reason, hidden, optimistic } = opts;
+  const put = (value: boolean) => write(() => api.patchLostReason(reason.id, { hidden: value }));
+  return keepInScope({
+    write: () => put(hidden),
+    optimistic,
+    undo: putBack(put, Boolean(reason.hidden), hidden, `${hidden ? "hid" : "showed"} "${reason.label}"`),
+    failure: HIDE_FAILED,
+  });
+}
+
+/** The rename of one lost reason. `onSaved` runs only when the write lands. */
+export function reasonRenameSpec(opts: {
+  api: ReasonApi;
+  write: SettingsWrite;
+  reason: Pick<LostReason, "id" | "label">;
+  label: string;
+  onSaved?: () => void;
+}): ActionSpec<void> {
+  const { api, write, reason, label, onSaved } = opts;
+  const put = (value: string) => write(() => api.patchLostReason(reason.id, { label: value }));
+  return keepInScope({
+    write: async () => {
+      await put(label);
+      onSaved?.();
+    },
+    undo: putBack(put, reason.label, label, `renamed "${reason.label}"`),
+    failure: RENAME_FAILED,
   });
 }

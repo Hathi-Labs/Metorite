@@ -1341,13 +1341,19 @@ export const MINIMAP_SIZE = { width: 168, height: 104 } as const;
 export const MINIMAP_TOGGLE = "Minimap";
 /** The space that Fit leaves at the bottom of the box while the minimap shows: the bar or the minimap, then a gap. */
 const MINIMAP_ROOM = `${MINIMAP_SIZE.height + 24}px` as const;
+/**
+ * AMR-24: the space that Fit leaves at the bottom while the minimap is off: the control bar
+ * (about 40 px) and the gap under it. With the old 6 % pad, a short box at 1280 px left the last
+ * machine row behind the bar.
+ */
+const BAR_ROOM = "64px" as const;
 
 /**
  * The fit of the Fit button. AMR-7: with the minimap docked at the bottom left,
  * the fit leaves its height free, so no card fits under it.
  */
 export function fitPadding(minimap: boolean): NonNullable<FitViewOptions["padding"]> {
-  return minimap ? { top: "24px", right: "24px", left: "24px", bottom: MINIMAP_ROOM } : 0.06;
+  return { top: "24px", right: "24px", left: "24px", bottom: minimap ? MINIMAP_ROOM : BAR_ROOM };
 }
 
 function Controls({
