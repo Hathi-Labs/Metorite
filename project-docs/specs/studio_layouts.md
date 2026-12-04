@@ -513,7 +513,9 @@ Check 8, the image half of check 7 and the live G6 run stay in LOOK-5 (task 3366
 
 **The credit cap (J3).** The tool spends no credit. The next model call of the fix round meets the cap, and the refusal `build_cap_exceeded` ends the run as `credit_cap`.
 
-**The pack.** The tool goes in a new pack `studio-look`. The pack has no surface and is not in `tool_packs.FOLLOWS`, so it ships dark. The reason: `studio` and `studio-more` beside email already hold 110 tools, the limit of one request. `studio-code` is not correct, because it needs the code right. This pack replaces the words "in the studio pack" of task 5074. The owner turns it on with a `TOOL_PACKS` line.
+**The pack.** The tool goes in a new pack `studio-look`. The pack has no surface and is not in `tool_packs.FOLLOWS`, so it ships dark.
+
+The reason: `studio` and `studio-more` beside email already hold 110 tools, the limit of one request. `studio-code` is not correct, because it needs the code right. This pack replaces the words "in the studio pack" of task 5074. The owner turns it on with a `TOOL_PACKS` line.
 
 **Done when (4c-1).**
 1. A replay test on a failing fixture gets one fix round, and a second call gets none.
