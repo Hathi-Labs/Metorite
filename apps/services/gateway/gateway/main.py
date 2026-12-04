@@ -1258,7 +1258,7 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
 
     # STU-O1 (task 1506, CRM-FORMS S1) — the one public door. The door token
     # IS the credential: gateway.public_door looks up its SHA-256 through the
-    # SECURITY DEFINER `public_door_for_token` (migration 602), then binds
+    # SECURITY DEFINER `public_door_for_token` (migration 607), then binds
     # the org of the row with tenant_session. Every failure is the same flat
     # 404, and an org off PUBLIC_DOOR_ORGS gets it too. A 16 KiB body cap,
     # the Origin check and the shared limiter run before any handler. It

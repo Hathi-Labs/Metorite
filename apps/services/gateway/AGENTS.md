@@ -290,7 +290,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - 🔴 The org comes only from the box setting `RELEASE_RECORD_ORG`, in the pattern of GH-1. With no `RELEASE_RECORD_SECRET` or no org, the route answers 404. Do not add a second HMAC verifier.
    - The route only stores. `projects/work_stage.release_records` derives `release` and `live` when a task is read, and only for a merged GitHub reference. No stage store exists.
    - Fences: `test_release_events_r8.py` (R8), `test_deploy_release_record.py`, `test_work_stage.py`.
-5d1. public_door.py and routes/public_door.py -- **The one public door** (STU-O1, task 1506, `crm_conversational.md` CRM-M10, migration 602). Dark behind `PUBLIC_DOOR_ORGS`.
+5d1. public_door.py and routes/public_door.py -- **The one public door** (STU-O1, task 1506, `crm_conversational.md` CRM-M10, migration 607). Dark behind `PUBLIC_DOOR_ORGS`.
    - `GET /f/{token}` and `POST /f/{token}/submit` are in `PUBLIC_ROUTES`. The door token is the credential. No app builds its own public seam: a kind registers a handler with `register_surface`.
    - The order of checks: the 16 KiB cap (413), the token lookup, the flag, the kind, the Origin (403) and the limit (429 with `Retry-After`).
    - A Redis fault gives 503. Then the handler runs in `tenant_session(org)`.

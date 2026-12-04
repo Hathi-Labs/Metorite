@@ -7,7 +7,7 @@ Runs against a REAL Postgres, through the phase-4-promoted catalog of
 ``test_h3_rls_promotion_rehearsal.py``, as the non-privileged app role (no
 superuser, no BYPASSRLS). It pins:
 
-* A valid token reaches one org: the SECURITY DEFINER lookup of migration 602
+* A valid token reaches one org: the SECURITY DEFINER lookup of migration 607
   finds the row across tenants, the door binds that org, and the handler sees
   its own row under FORCE RLS.
 * A forged token, a closed row and the token of org A while only org B is on

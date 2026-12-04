@@ -15,7 +15,7 @@ each register a surface handler here.
 1. **The size cap.** A post body is read as a stream and stops at
    :data:`BODY_MAX_BYTES` (16 KiB): 413 ``{"error":"too_large"}``.
 2. **The token.** The shape is checked, and the SHA-256 of the token goes to
-   the SECURITY DEFINER ``public_door_for_token`` (migration 602) on an
+   the SECURITY DEFINER ``public_door_for_token`` (migration 607) on an
    unbound session. That is the ONE tenant-discovery read
    (``test_db_engine_seam.H2_TENANT_DISCOVERY_SITES``). A bad shape still
    runs one lookup, of a hash that no row holds, so its time is near the
@@ -193,7 +193,7 @@ async def _door_for_token(token_hash: str) -> list[Any]:
 
     The org is the answer, so the read cannot run bound. It runs on an unbound
     session and reads ONLY through the SECURITY DEFINER lookup of migration
-    602, which sees through FORCE RLS. Only ``acb_app`` may run it.
+    607, which sees through FORCE RLS. Only ``acb_app`` may run it.
     Registered in ``test_db_engine_seam.H2_TENANT_DISCOVERY_SITES``."""
     db = await get_db()
     try:
