@@ -20,6 +20,7 @@ times. It never holds ``trigger_payload``, ``variables``, ``node_results``,
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -75,7 +76,26 @@ class RunPage:
     next: str | None
 
 
-# The cursor run must be a run of the same record of the same package.
+#: The runs that one viewer reads (D22c-1): the two cuts of the history.
+#: With ``:cut`` true, a create and a delete show, an update shows only when its
+#: ``changed`` list names a key of ``:keys``, and a breach only when its rule is
+#: in ``:timers``. A missing or malformed ``changed`` and each other event type
+#: show nothing (fail closed). ``:since`` is the scope start of a viewer that a
+#: row rule binds. The cursor and the page share it, so an ``after`` that the
+#: viewer cannot read answers as a run of another record.
+_VISIBLE = """
+   AND (CAST(:cut AS boolean) IS NOT TRUE
+        OR trigger_payload->>'event_type' IN ('studio.record.created', 'studio.record.deleted')
+        OR (trigger_payload->>'event_type' = 'studio.record.updated'
+            AND jsonb_typeof(trigger_payload->'changed') = 'array'
+            AND jsonb_exists_any(trigger_payload->'changed', CAST(:keys AS text[])))
+        OR (trigger_payload->>'event_type' = 'studio.record.breached'
+            AND trigger_payload->>'rule' = ANY(CAST(:timers AS text[]))))
+   AND (CAST(:since AS timestamptz) IS NULL OR started_at >= CAST(:since AS timestamptz))
+"""
+
+# The cursor run must be a run of the same record of the same package, that
+# the viewer reads.
 _CURSOR_SQL = """
 SELECT started_at, id
   FROM workflow_runs
@@ -83,7 +103,7 @@ SELECT started_at, id
    AND package_id = CAST(:pkg AS uuid)
    AND record_id = CAST(:rec AS uuid)
    AND id = CAST(:after AS uuid)
-"""
+""" + _VISIBLE
 
 _PAGE_SQL = """
 SELECT id, workflow_name, status, trigger_payload->>'event_type' AS event_type,
@@ -94,7 +114,7 @@ SELECT id, workflow_name, status, trigger_payload->>'event_type' AS event_type,
    AND record_id = CAST(:rec AS uuid)
    AND (CAST(:after AS uuid) IS NULL
         OR (started_at, id) > (CAST(:after_at AS timestamptz), CAST(:after AS uuid)))
- ORDER BY started_at, id
+""" + _VISIBLE + """ ORDER BY started_at, id
  LIMIT :n
 """
 
@@ -108,11 +128,17 @@ def _canon(value: str, what: str) -> str:
 
 async def read_record_runs(db: Any, *, organization_id: str, package_id: str,
                            record_id: str, after: str | None = None,
-                           limit: int | None = None) -> RunPage:
+                           limit: int | None = None,
+                           shown: Collection[str] | None = None,
+                           timers: Collection[str] = (),
+                           since: datetime | None = None) -> RunPage:
     """One page of the runs of the record *record_id* of the package
     *package_id*, oldest first, with at most *limit* runs past the run
     *after*. The caller checked the gate of the record first. *db* is a
     session bound to *organization_id*.
+
+    *shown*, *timers* and *since* are the cuts of ``objects_store.record_gate``
+    for the viewer. *shown* None means no cut by keys.
 
     Raises :class:`UnknownCursor` when *after* is not a run of this record,
     and ``ValueError`` for an id that is not a UUID or a limit out of range.
@@ -127,6 +153,10 @@ async def read_record_runs(db: Any, *, organization_id: str, package_id: str,
         "after": None,
         "after_at": None,
         "n": size + 1,
+        "cut": shown is not None,
+        "keys": sorted(shown or ()),
+        "timers": sorted(timers),
+        "since": since,
     }
     if after is not None:
         binds["after"] = _canon(after, "after")

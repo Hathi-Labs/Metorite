@@ -1957,11 +1957,14 @@ async def _run_object_runs(db: Any, package: _App, ref: UsesRef,
                            raw: bytes, out: _Outcome, viewer: Viewer) -> None:
     """Read one page of the workflow runs of one record of the object *ref*
     (D22c-1). The body is checked first. ``objects_store.record_gate`` is the
-    gate of a get, with the row rules of *viewer*. Only the owner of the
-    package reads the runs of a deleted record. The page holds no data of a
-    run, so a viewer of an install reads the same page."""
+    gate of a get, with the row rules of *viewer*, and the two cuts of the
+    history: an update of only hidden keys and the time before the scope start
+    of a row rule leave the page. Only the owner of the package reads the runs
+    of a deleted record. A viewer of an install (J2a) reads with the keys of
+    the installed version, as for the history."""
     from gateway.routes.workflows import record_runs
 
+    installed = isinstance(package, _viewer.InstalledApp)
     try:
         found = _runs_input(raw)
         if found is None:
@@ -1973,15 +1976,17 @@ async def _run_object_runs(db: Any, package: _App, ref: UsesRef,
         if obj is None or not _installed_object(package, obj.name):
             out.object_missing = True
             return
-        gate = await objects_store.record_gate(db, obj.id, rid, package_id=package.id,
-                                               viewer=viewer)
+        gate = await objects_store.record_gate(
+            db, obj.id, rid, package_id=package.id, viewer=viewer,
+            only=package.field_keys(obj.name) if installed else None)
         org = current_tenant()
         if gate is None or not org:
             out.missing = True
             return
         page = await record_runs.read_record_runs(
             db, organization_id=org, package_id=package.id, record_id=rid,
-            after=after, limit=limit)
+            after=after, limit=limit, shown=gate.shown, timers=gate.timers,
+            since=gate.since)
     except studio_query.QueryError as exc:
         out.query_error = exc
         return
@@ -1992,7 +1997,7 @@ async def _run_object_runs(db: Any, package: _App, ref: UsesRef,
         # A bad record id. The store checks it before its first statement.
         out.invalid = True
         return
-    if gate is False and not page.runs and after is None:
+    if not gate.live and not page.runs and after is None:
         # The owner names a record that is gone and had no run: not found,
         # as a history of a record that never had a change.
         out.missing = True

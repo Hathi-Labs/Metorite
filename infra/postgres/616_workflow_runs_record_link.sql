@@ -41,8 +41,12 @@
 --
 -- Expand only (R6): two nullable columns with no default and no backfill,
 --   so the ALTER changes only the catalog. The old gateway names each column
---   of its INSERT and never names these, so it writes NULL. The index is new
---   and partial, and the old rows hold NULL, so the build is quick.
+--   of its INSERT and never names these, so it writes NULL.
+--   The index build is NOT free. CREATE INDEX (not CONCURRENTLY) reads each
+--   row of `workflow_runs` while it holds a SHARE lock, so each run write
+--   waits for the length of that scan. The old rows hold NULL, so the index
+--   stays small, but the scan still reads the whole table, as 420 did. The
+--   file runs in one transaction, so CONCURRENTLY is not possible here.
 --   Idempotent: ADD COLUMN IF NOT EXISTS and CREATE INDEX IF NOT EXISTS.
 --
 -- Never wait for the lock: ALTER TABLE takes ACCESS EXCLUSIVE, and each run

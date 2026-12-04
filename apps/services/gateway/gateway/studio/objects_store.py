@@ -945,6 +945,10 @@ _CHANGES_SCOPE_START_SQL = (
     "AND jsonb_exists_any(changes, CAST(:wkeys AS text[]))"
 )
 
+#: D22c-1. The time of one change of the history: the scope start of
+#: :func:`_scope_start`, as a time, for the runs of the record.
+_CHANGE_AT_SQL = f"SELECT at {_CHANGES_OF_RECORD} AND id = :id"
+
 #: The kinds of a ``via`` (C4a-1). The CHECK ``studio_record_changes_via_kind``
 #: holds the same two.
 VIA_KINDS = ("workflow_run", "agent")
@@ -2654,18 +2658,62 @@ async def _read_record(db: Any, object_id: str, record_id: str, *, package_id: s
     return view, None if row is None else _record(row)
 
 
+@dataclass(frozen=True)
+class RecordGate:
+    """D22c-1. What a viewer reads of the runs of one record: the two cuts of
+    :func:`list_record_changes`, for a read that holds no value.
+
+    ``live`` is False for a deleted record, which only the owner reads.
+    ``shown`` is None when no key is hidden from the viewer, so no run is cut
+    by its keys. Else it holds the keys that the history shows to the viewer:
+    an update shows only when it changed one of them, and a breach only when
+    its timer is in ``timers``. ``since`` is the time of the scope start of a
+    viewer that a row rule binds, or None."""
+
+    live: bool
+    shown: frozenset[str] | None = None
+    timers: frozenset[str] = frozenset()
+    since: datetime | None = None
+
+
 async def record_gate(db: Any, object_id: str, record_id: str, *, package_id: str,
-                      viewer: Viewer) -> bool | None:
-    """D22c-1. The gate of a read about one record that holds no value of it,
-    such as its runs. It is the gate of :func:`list_record_changes`: True when
-    *viewer* reads the record, False when the record is gone and *viewer* owns
-    the package, and None for each other case. A bad id raises
-    :class:`ObjectStoreError` before the first statement."""
+                      viewer: Viewer,
+                      only: Collection[str] | None = None) -> RecordGate | None:
+    """D22c-1. The gate and the cuts of a read about one record that holds no
+    value of it, such as its runs. It is the gate of
+    :func:`list_record_changes`, with the same two cuts: the hide and the scope
+    start. *only* narrows the keys, as for the history (J2a). Answers None when
+    the viewer may not read the record. A bad id raises
+    :class:`ObjectStoreError` before the first statement.
+
+    **The hide.** The same hidden set and the same shown keys as the history
+    (``maybe_hidden``, ``hidden`` and :func:`_history_shown`). The cut runs only
+    for a viewer with a hidden key or with *only*, so the owner reads each run.
+    A timer shows when its due field and its pause field are shown.
+
+    **The scope start.** For a viewer that a row rule binds, the time of the
+    change of :func:`_scope_start`."""
     view, rec = await _read_record(db, object_id, record_id, package_id=package_id,
                                    viewer=viewer)
     if view is None or (rec is None and not view.owner):
         return None
-    return rec is not None
+    oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
+    hidden = view.maybe_hidden() | (frozenset() if rec is None else view.hidden(rec.data))
+    shown: frozenset[str] | None = None
+    timers: frozenset[str] = frozenset()
+    if hidden or only is not None:
+        shown = _history_shown(await _fields(db, oid), hidden)
+        if only is not None:
+            shown &= frozenset(only)
+        timers = frozenset(
+            r.name for r in view.rules if r.kind == TIMER and r.field in shown
+            and (r.pause is None or r.pause.field in shown))
+    since = None
+    boundary = await _scope_start(db, view, oid, rid)
+    if boundary is not None:
+        since = (await db.execute(text(_CHANGE_AT_SQL), {
+            "oid": oid, "rid": rid, "id": boundary})).scalar()
+    return RecordGate(rec is not None, shown, timers, since)
 
 
 async def lock_record(db: Any, object_id: str, record_id: str, *, package_id: str,

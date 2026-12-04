@@ -25,6 +25,12 @@ e. A run of another package with the same record id is not in the answer.
 f. A real record event of the door writes the link of its run.
 g. A real timer breach writes the link of its run.
 h. The promoted clone holds the two columns and the index.
+i. Review P2, the hide: a viewer with a hidden key reads no update of only
+   hidden keys, no update with no or a malformed ``changed``, no breach of a
+   timer on a hidden field and no other event. A walk of one run a page skips
+   and repeats nothing, and a cut ``after`` is 422.
+j. Review P2, the scope start: a viewer that a row rule binds reads the runs
+   from the change that brought the record into its rows.
 
 **The mutations (R7).** Each was run before the commit.
 
@@ -33,6 +39,11 @@ h. The promoted clone holds the two columns and the index.
 * RM3. ``scheduler.scan_due_timers`` passes no ``record_id``: g goes red.
 * RM4. ``invoke._emit_record_event`` passes no ``link``: f goes red.
 * RM5. ``_PAGE_SQL`` orders ``DESC``: a goes red.
+* P1. ``record_gate`` never cuts by keys: i goes red.
+* P2. ``_VISIBLE`` drops the array check of ``changed``: i goes red.
+* P3. ``record_gate`` drops the scope start: j goes red.
+* P4. ``_CURSOR_SQL`` drops ``_VISIBLE``: i and j go red.
+* P5. Each timer shows: i goes red.
 
 Run (a PRIVATE database, because the fixture drops ``<db>_wfrecrun``)::
 
@@ -104,11 +115,17 @@ _FIELDS: list[dict[str, Any]] = [
     {"key": "title", "type": "text"},
     {"key": "tech", "type": "person", "hot": True},
     {"key": "due", "type": "datetime", "hot": True},
+    {"key": "cost", "type": "number"},
+    {"key": "secret_due", "type": "datetime", "hot": True},
 ]
 _TIMER = {"name": "sla", "kind": "timer", "field": "due"}
+#: A timer on a field that the role ``tech`` does not see (review P2).
+_SECRET_TIMER = {"name": "secret", "kind": "timer", "field": "secret_due"}
+_RULES = [_TIMER, _SECRET_TIMER]
 _ACCESS: list[dict[str, Any]] = [
     {"role": "lead", "read": "all", "write": "all"},
-    {"role": "tech", "read": {"where": "tech = $me"}, "write": "all"},
+    {"role": "tech", "read": {"where": "tech = $me"}, "write": "all",
+     "hide": ["cost", "secret_due"]},
 ]
 _ANSWER_KEYS = {"id", "workflow_name", "status", "trigger", "started_at", "finished_at"}
 
@@ -130,7 +147,7 @@ def _manifest() -> dict[str, Any]:
     return {
         "studio": 1, "id": f"recrun-{uuid.uuid4().hex[:6]}", "name": "Visits",
         "purpose": "Track the visits of each tech.",
-        "objects": [{"name": "visit", "fields": _FIELDS, "rules": [_TIMER]}],
+        "objects": [{"name": "visit", "fields": _FIELDS, "rules": _RULES}],
         "actions": [{"id": "runs", "uses": "object:visit.runs"}],
     }
 
@@ -219,7 +236,7 @@ async def _make_package(org: str, member: str, *, access: bool) -> SimpleNamespa
         obj = await objects_store.define_object(db, member, package_id=made.id,
                                                 name="visit", fields=_FIELDS)
         assert obj is not None
-        assert await objects_store.set_constraints(db, obj.id, [_TIMER], package_id=made.id)
+        assert await objects_store.set_constraints(db, obj.id, _RULES, package_id=made.id)
         if access:
             assert await objects_store.set_access(db, obj.id, _ACCESS, package_id=made.id)
     return SimpleNamespace(id=made.id, visit=obj.id)
@@ -320,10 +337,16 @@ def _delete(w: Any, rid: str) -> None:
     _on_app_role(w, body)
 
 
+_NO_CHANGED = object()
+
+
 def _seed_runs(w: Any, rid: str, n: int, *, org: str | None = None, pkg: str | None = None,
-               event: str = "studio.record.updated") -> list[str]:
-    """*n* runs of the record *rid*, a second apart, oldest first. Each names
-    a member in ``started_by`` and holds a payload, to show that neither leaves."""
+               event: str = "studio.record.updated", changed: Any = ("title",),
+               rule: str | None = None, at: int = 0) -> list[str]:
+    """*n* runs of the record *rid*, a second apart, oldest first, from *at*
+    seconds after the DB clock. Each names a member in ``started_by`` and holds
+    a payload, to show that neither leaves. *changed* is the ``changed`` of the
+    payload, and ``_NO_CHANGED`` leaves it out."""
     ids: list[str] = []
     with w.admin_engine.begin() as c:
         for i in range(n):
@@ -333,11 +356,15 @@ def _seed_runs(w: Any, rid: str, n: int, *, org: str | None = None, pkg: str | N
                 "trigger_kind, trigger_payload, status, started_by, started_at, "
                 "organization_id, package_id, record_id) VALUES (CAST(:id AS uuid), "
                 "CAST(:wf AS uuid), :name, 1, 'event', CAST(:tp AS jsonb), 'succeeded', "
-                "'secret@a.wfrecrun.test', now() - make_interval(secs => :ago), "
+                "'secret@a.wfrecrun.test', now() + make_interval(secs => :ago), "
                 "CAST(:org AS uuid), CAST(:pkg AS uuid), CAST(:rid AS uuid))"),
                 {"id": rid_run, "wf": w.wf["On update"], "name": f"Run {i}",
-                 "tp": json.dumps({"event_type": event, "secret": "payload text"}),
-                 "ago": 100 - i, "org": org or w.org["A"], "pkg": pkg or w.pkg.id,
+                 "tp": json.dumps({"event_type": event, "secret": "payload text",
+                                   **({} if changed is _NO_CHANGED else {"changed": (
+                                       list(changed) if isinstance(changed, tuple | list)
+                                       else changed)}),
+                                   **({} if rule is None else {"rule": rule})}),
+                 "ago": at + i, "org": org or w.org["A"], "pkg": pkg or w.pkg.id,
                  "rid": rid})
             ids.append(rid_run)
     return ids
@@ -373,7 +400,7 @@ def _door(w: Any, tag: str, email: str, pid: str, payload: Any) -> tuple[int, An
     return _on_app_role(w, body, ambient=org)
 
 
-def _as_viewer(w: Any, viewer: Viewer, rid: str, *, pkg: Any = None) -> Any:
+def _as_viewer(w: Any, viewer: Viewer, rid: str, *, pkg: Any = None, **page: Any) -> Any:
     """The executor of the door, in a session of org A, for a viewer with
     roles. C8b gives a member the roles of a role map, so the door path of a
     member with roles is the executor with that viewer."""
@@ -389,7 +416,8 @@ def _as_viewer(w: Any, viewer: Viewer, rid: str, *, pkg: Any = None) -> Any:
             out = invoke._Outcome(action="runs")
             ref = parse_uses("object:visit.runs")
             await invoke._run_object_runs(db, package, ref,
-                                          json.dumps({"id": rid}).encode(), out, viewer)
+                                          json.dumps({"id": rid, **page}).encode(), out,
+                                          viewer)
             return out
 
     return _on_app_role(w, body, ambient=w.org["A"])
@@ -611,3 +639,97 @@ def test_r8_a_real_timer_breach_writes_the_link(w) -> None:
     assert _links(w, "On breach") == [(w.pkg.id, rid, "succeeded")]
     status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid})
     assert status == 200 and [r["trigger"] for r in got["runs"]] == ["breach"]
+
+
+# ── i. The hide of the history (review P2, cut a) ────────────────────────────
+
+AS_E1 = Viewer(E1, frozenset({"tech"}))
+AS_E2 = Viewer(E2, frozenset({"tech"}))
+AS_LEAD = Viewer(LEAD, frozenset({"lead"}))
+
+
+def _walk(w: Any, viewer: Viewer, rid: str) -> list[tuple[str, str | None]]:
+    """Each page of the runs of *rid* for *viewer*, with a limit of 1: the run
+    of the page and its ``next``."""
+    out: list[tuple[str, str | None]] = []
+    after: str | None = None
+    while True:
+        page = {"limit": 1} if after is None else {"limit": 1, "after": after}
+        got = _as_viewer(w, viewer, rid, **page)
+        assert got.query_error is None and got.runs is not None, got
+        assert len(got.runs.runs) == 1
+        out.append((got.runs.runs[0].id, got.runs.next))
+        if got.runs.next is None:
+            return out
+        after = got.runs.next
+
+
+def test_r8_a_viewer_reads_no_run_of_an_update_of_only_hidden_keys(w) -> None:
+    """``cost`` and ``secret_due`` are hidden from ``tech``. E1 reads a create,
+    an update that names a shown key, and a breach of ``sla``. E1 reads no
+    update of only hidden keys, no update with no or a malformed ``changed``,
+    no breach of the hidden timer and no other event. A walk of one run on each
+    page skips no run and repeats none. An ``after`` that E1 cannot read is
+    the 422 of a run of another record. The owner and ``lead`` read each run."""
+    rid = _create(w, tech=E1)
+    created = _seed_runs(w, rid, 1, event="studio.record.created", changed=_NO_CHANGED)
+    hidden = _seed_runs(w, rid, 1, changed=["cost"], at=1)
+    shown = _seed_runs(w, rid, 1, changed=["cost", "title"], at=2)
+    bare = _seed_runs(w, rid, 1, changed=_NO_CHANGED, at=3)
+    bad = _seed_runs(w, rid, 1, changed="title", at=4)
+    breach = _seed_runs(w, rid, 1, event="studio.record.breached", changed=_NO_CHANGED,
+                        rule="sla", at=5)
+    secret = _seed_runs(w, rid, 1, event="studio.record.breached", changed=_NO_CHANGED,
+                        rule="secret", at=6)
+    other = _seed_runs(w, rid, 1, event="studio.form.submitted", changed=_NO_CHANGED, at=7)
+    tail = _seed_runs(w, rid, 1, changed=["secret_due"], at=8)
+    every = created + hidden + shown + bare + bad + breach + secret + other + tail
+    visible = created + shown + breach
+
+    mine = _as_viewer(w, AS_E1, rid)
+    assert [r.id for r in mine.runs.runs] == visible and mine.runs.next is None
+    assert [r.trigger for r in mine.runs.runs] == ["created", "updated", "breach"]
+    walk = _walk(w, AS_E1, rid)
+    assert [run for run, _ in walk] == visible
+    assert [nxt for _, nxt in walk] == [*visible[:-1], None]
+    for cut in (hidden, bare, bad, secret, other, tail):
+        refused = _as_viewer(w, AS_E1, rid, after=cut[0])
+        assert refused.query_error is not None and refused.runs is None
+        assert refused.query_error.code == "query_value_invalid"
+    # The owner and lead read each run, in order.
+    assert [r.id for r in _as_viewer(w, AS_LEAD, rid).runs.runs] == every
+    status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid})
+    assert status == 200 and [r["id"] for r in got["runs"]] == every
+
+
+# ── j. The scope start of a row rule (review P2, cut b) ──────────────────────
+
+
+def test_r8_a_viewer_who_got_a_record_by_a_move_reads_runs_from_the_move_on(w) -> None:
+    """The visit was E2's. A run started then. The owner moved the visit to
+    E1, and a run started after the move. E1 reads only the run after the
+    move, and an ``after`` of the run before is 422. E2 now reads nothing, and
+    ``lead`` and the owner read both runs."""
+    from gateway.db import tenant_session
+    from gateway.studio import objects_store
+
+    rid = _create(w, tech=E2)
+    before = _seed_runs(w, rid, 1)
+    assert [r.id for r in _as_viewer(w, AS_E2, rid).runs.runs] == before
+
+    async def move() -> None:
+        async with tenant_session(w.org["A"]) as db:
+            assert await objects_store.update_record(
+                db, OWNER_A, w.pkg.visit, rid, {"tech": E1}, package_id=w.pkg.id,
+                viewer=Viewer(OWNER_A))
+
+    _on_app_role(w, move)
+    after = _seed_runs(w, rid, 1, at=1)
+    mine = _as_viewer(w, AS_E1, rid)
+    assert [r.id for r in mine.runs.runs] == after
+    refused = _as_viewer(w, AS_E1, rid, after=before[0])
+    assert refused.query_error is not None and refused.query_error.code == "query_value_invalid"
+    assert _as_viewer(w, AS_E2, rid).missing is True
+    assert [r.id for r in _as_viewer(w, AS_LEAD, rid).runs.runs] == before + after
+    status, got = _door(w, "A", OWNER_A, w.pkg.id, {"id": rid})
+    assert status == 200 and [r["id"] for r in got["runs"]] == before + after
