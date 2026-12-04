@@ -82,7 +82,14 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.pool import NullPool
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._tenant_ladder import INIT_SCHEMA, apply_ladder, ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    INIT_SCHEMA,
+    apply_ladder,
+    ladder,
+    mark_scratch,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _GENERATED = _ROOT / "infra" / "postgres" / "generated"
@@ -132,22 +139,31 @@ def _apply_generated_phase(conn, name: str) -> None:
 
 _PHASES = ("01_add_columns.sql", "02_backfill.sql", "03_constraints.sql", "04_policies.sql")
 _TEMPLATE_LOCK = 8_426_117_001  # a pg_advisory_lock key, private to this helper
-_TEMPLATE_NAME: str | None = None
+_TEMPLATE_NAMES: dict[str, str] = {}
+
+#: The login that builds the template, and whether RLS binds it. Owner parity
+#: (AROH-1i) puts a policy TO that login into the template, so a template built
+#: by one kind of login must never serve another.
+_LOGIN_KEY_SQL = (
+    "SELECT session_user || ':' || CASE WHEN rolsuper OR rolbypassrls "
+    "THEN 'free' ELSE 'bound' END FROM pg_catalog.pg_roles WHERE rolname = session_user"
+)
 
 
-def _template_name(admin_url) -> str:
+def _template_name(admin_url, login_key: str = "") -> str:
     """The name of the migrated template: it carries a hash of every file that
-    builds it, so a changed ladder or phase makes a new template."""
+    builds it, and of the login that builds it (AROH-1i, task 5058), so a
+    changed ladder or phase, or another kind of login, makes a new template."""
     import hashlib
 
-    global _TEMPLATE_NAME
-    if _TEMPLATE_NAME is None:
+    if login_key not in _TEMPLATE_NAMES:
         h = hashlib.sha256()
         for path in (*ladder(), INIT_SCHEMA, *(str(_GENERATED / n) for n in _PHASES)):
             h.update(Path(path).name.encode())
             h.update(Path(path).read_bytes())
-        _TEMPLATE_NAME = f"{admin_url.database}_h3tpl_{h.hexdigest()[:12]}"
-    return _TEMPLATE_NAME
+        h.update(b"login:" + login_key.encode())
+        _TEMPLATE_NAMES[login_key] = f"{admin_url.database}_h3tpl_{h.hexdigest()[:12]}"
+    return _TEMPLATE_NAMES[login_key]
 
 
 def _clone_promoted_database(admin_url, dedicated: str) -> None:
@@ -161,10 +177,10 @@ def _clone_promoted_database(admin_url, dedicated: str) -> None:
     is whole, and a stale one is dropped. An advisory lock serialises the build
     and each copy, because CREATE DATABASE ... TEMPLATE needs the template idle.
     """
-    template = _template_name(admin_url)
     maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
         with maint.connect() as c:
+            template = _template_name(admin_url, c.execute(text(_LOGIN_KEY_SQL)).scalar_one())
             c.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _TEMPLATE_LOCK})
             try:
                 ready = c.execute(
@@ -177,6 +193,8 @@ def _clone_promoted_database(admin_url, dedicated: str) -> None:
                     "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": dedicated})
                 c.execute(text(f'DROP DATABASE IF EXISTS "{dedicated}"'))
                 c.execute(text(f'CREATE DATABASE "{dedicated}" TEMPLATE "{template}"'))
+                # A database comment is not copied from the template.
+                mark_scratch(c, dedicated)
             finally:
                 c.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": _TEMPLATE_LOCK})
     finally:
@@ -199,6 +217,7 @@ def _build_template(c, admin_url, template: str) -> None:
             "WHERE datname = :d AND pid <> pg_backend_pid()"), {"d": old})
         c.execute(text(f'DROP DATABASE IF EXISTS "{old}"'))
     c.execute(text(f'CREATE DATABASE "{building}"'))
+    mark_scratch(c, building)
     eng = create_engine(admin_url.set(database=building), future=True)
     try:
         with eng.begin() as conn:
@@ -206,6 +225,11 @@ def _build_template(c, admin_url, template: str) -> None:
         for phase in _PHASES:
             with eng.begin() as conn:
                 _apply_generated_phase(conn, phase)
+        # AROH-1i (task 5058): where RLS binds the login (Cloud SQL), the login
+        # gets a superuser's view of the template, so every copy carries it. A
+        # superuser login makes nothing here, so CI's template does not change.
+        with eng.begin() as conn:
+            owner_parity(conn)
     finally:
         eng.dispose()
     c.execute(text(f'ALTER DATABASE "{building}" RENAME TO "{template}"'))

@@ -24,6 +24,7 @@
 import Icon from "@/components/Icon";
 import { use, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { ringStopped } from "../../lib/copilotStrip";
 import { speakerEdge, speakerText } from "../../lib/speakers";
 import {
   getAgendaProgress,
@@ -210,6 +211,8 @@ export default function LiveConsolePage({
   const live = session?.status === "live";
   const tips = suggestions.filter((e) => e.kind !== "status");
   const lastStatus = [...suggestions].reverse().find((e) => e.kind === "status");
+  // Task 5075: old suggestions can stay in the ring, so the last status decides.
+  const stopped = ringStopped(suggestions);
   const nameFor = (seg: LiveSegment) =>
     seg.speaker_name ?? seg.speaker_id ?? seg.speaker_label ?? "Speaker";
 
@@ -382,7 +385,7 @@ export default function LiveConsolePage({
           <section>
             <p className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-primary">
               <Icon name="Sparkles" className="h-3.5 w-3.5" /> Copilot
-              {tips.length > 0 && (
+              {tips.length > 0 && !stopped && (
                 <span className="font-mono text-[10px] normal-case tracking-normal opacity-70">
                   {tips.length}
                 </span>
@@ -392,6 +395,14 @@ export default function LiveConsolePage({
               <p className="rounded-xl border border-dashed border-border p-3 text-sm text-muted-foreground">
                 Off for this meeting. Turn it on above and it will listen and
                 chime in when a moment warrants it.
+              </p>
+            ) : stopped ? (
+              <p
+                role="status"
+                className="flex items-start gap-1.5 rounded-xl bg-warning/10 p-3 text-sm text-warning"
+              >
+                <Icon name="AlertTriangle" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{lastStatus?.text}</span>
               </p>
             ) : tips.length === 0 ? (
               <p className="rounded-xl border border-border bg-card p-3 text-sm text-muted-foreground">

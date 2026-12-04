@@ -1,7 +1,7 @@
 """GET and PUT /shell/feed/prefs — My Day's feed preferences (WS-58 MD-2d).
 
 Spec: ``project-docs/specs/my_day_feed.md`` §13.3 and §16 MD-2d. The column
-is ``user_settings.my_day_prefs`` (migration 259). It holds three keys, and
+is ``user_settings.my_day_prefs`` (migration 259). It holds these keys, and
 any other key is a 422:
 
 =================  ==========================================================
@@ -27,6 +27,14 @@ Key                Value
                    setting"). True marks every ``block_soon`` card with
                    ``notify_me``, so exception rule 3 may fire. Reach reads
                    it through :func:`block_notify`. It never changes the feed.
+``setup``          The state of the Get started card (OB-1b, ``onboarding.md``
+                   §7.2): ``{hidden_at, done_seen_at, skipped}``. The two
+                   times are an ISO time with an offset, or null. ``skipped``
+                   maps a step id of ``gateway.setup_status.REGISTRY`` to the
+                   time of the skip, 20 entries at most. An unknown step id,
+                   a time with no offset and an unknown field are a 422.
+                   ``setup_status`` reads ``skipped``. The card reads all
+                   three.
 =================  ==========================================================
 
 A kind is a row of ``feed_rank.BASE``, the one table of the feed's kinds.
@@ -76,7 +84,7 @@ logger = logging.getLogger(__name__)
 #: The keys of ``my_day_prefs``: three of §16 MD-2d, and ``hide_push_details``
 #: (WS-66 RE-9a), a boolean.
 PREF_KEYS: tuple[str, ...] = ("mutes", "open_in_app", "corrections", "hide_push_details",
-                              "push_prompt", "rule_mutes", "block_notify")
+                              "push_prompt", "rule_mutes", "block_notify", "setup")
 #: The longest list of kinds that ``mutes`` and ``open_in_app`` take.
 MAX_KINDS = 35
 #: The most lines that ``corrections`` takes.
@@ -192,6 +200,59 @@ def _push_prompt(value: Any) -> dict[str, Any]:
     return out
 
 
+#: The most skip marks that ``setup`` takes. The registry is smaller, so the
+#: cap only stops a body that is all padding.
+SETUP_MAX_SKIPPED = 20
+
+
+def setup_step_ids() -> frozenset[str]:
+    """The ids of the setup steps: the rows of ``setup_status.REGISTRY``."""
+    from gateway.setup_status import REGISTRY
+
+    return frozenset(s.id for s in REGISTRY)
+
+
+def _setup_time(key: str, value: Any) -> str | None:
+    """A time with an offset as the member sent it, or None for null."""
+    if value is None:
+        return None
+    if _prompt_time(value) is None:
+        raise ValueError(f"{key} is a time with an offset, or null")
+    return value.strip()
+
+
+def _setup(value: Any) -> dict[str, Any]:
+    """The Get started card's state (OB-1b). Strict: an unknown field, an
+    unknown step id, a time with no offset and too many marks are refused."""
+    if not isinstance(value, dict):
+        raise ValueError("the value is an object")
+    unknown = sorted(k for k in value if k not in ("hidden_at", "done_seen_at", "skipped"))
+    if unknown:
+        raise ValueError(f"unknown field: {', '.join(map(str, unknown))[:200]}")
+    out: dict[str, Any] = {
+        "hidden_at": _setup_time("hidden_at", value.get("hidden_at")),
+        "done_seen_at": _setup_time("done_seen_at", value.get("done_seen_at")),
+    }
+    skipped = value.get("skipped", {})
+    if skipped is None:
+        skipped = {}
+    if not isinstance(skipped, dict):
+        raise ValueError("skipped is a map of step id to time")
+    if len(skipped) > SETUP_MAX_SKIPPED:
+        raise ValueError(f"at most {SETUP_MAX_SKIPPED} skipped steps")
+    ids = setup_step_ids()
+    marks: dict[str, str] = {}
+    for step, when in skipped.items():
+        if step not in ids:
+            raise ValueError(f"unknown step: {str(step)[:80]}")
+        stamp = _setup_time("skipped", when)
+        if stamp is None:
+            raise ValueError("a skipped step holds a time")
+        marks[step] = stamp
+    out["skipped"] = marks
+    return out
+
+
 def rule_ids() -> frozenset[str]:
     """The ids of the exception rules: the rows of ``exceptions.RULES``."""
     from gateway.reach import exceptions
@@ -213,7 +274,7 @@ def _rule_mutes(value: Any) -> list[str]:
 
 _CLEAN = {"mutes": _kinds, "open_in_app": _kinds, "corrections": _corrections,
           "hide_push_details": _flag, "push_prompt": _push_prompt,
-          "rule_mutes": _rule_mutes, "block_notify": _flag}
+          "rule_mutes": _rule_mutes, "block_notify": _flag, "setup": _setup}
 
 
 class PrefPut(BaseModel):
@@ -222,7 +283,7 @@ class PrefPut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: Literal["mutes", "open_in_app", "corrections", "hide_push_details", "push_prompt",
-                 "rule_mutes", "block_notify"]
+                 "rule_mutes", "block_notify", "setup"]
     value: Any
 
     @model_validator(mode="after")
@@ -263,6 +324,18 @@ def stored_prefs(raw: Any) -> dict[str, Any]:
         # stale kind does. The member sees the sheet again.
         with contextlib.suppress(ValueError):
             out["push_prompt"] = _push_prompt(raw["push_prompt"])
+    if isinstance(raw.get("setup"), dict):
+        # Same rule: a stored object that fails the check drops, and the card
+        # shows again. An unknown step id in a stored mark drops alone.
+        ids = setup_step_ids()
+        stored = raw["setup"]
+        # The read drops a field that it does not know, so a later slice may add
+        # one and an older gateway still shows the known fields. The write stays strict.
+        clean = {k: stored[k] for k in ("hidden_at", "done_seen_at") if k in stored}
+        if isinstance(stored.get("skipped"), dict):
+            clean["skipped"] = {k: v for k, v in stored["skipped"].items() if k in ids}
+        with contextlib.suppress(ValueError):
+            out["setup"] = _setup(clean)
     return out
 
 
