@@ -294,6 +294,16 @@ export interface RowActionDef {
   confirm?: boolean;
 }
 
+// STU-LY-5a: the caps of the steps of a form view. studio_manifest.py holds the same numbers.
+export const MAX_FORM_STEPS = 10;
+export const MAX_STEP_TITLE = 60;
+
+// STU-LY-5a: one step of a form view.
+export interface StepDef {
+  title: string;
+  fields: string[];
+}
+
 export interface ViewDef {
   id: string;
   block: BlockName;
@@ -323,6 +333,8 @@ export interface ViewDef {
   lines?: LinesDef | null;
   // STU task 4849: a button on each row of a table view. `actions` stays a list of action ids.
   row_actions?: RowActionDef[];
+  // STU-LY-5a: the steps of a form of an object, 1 to MAX_FORM_STEPS. Each field of the form is in one step.
+  steps?: StepDef[] | null;
 }
 
 // STU-D11a: how the views sit on a page. A view stays one block.
@@ -384,6 +396,9 @@ export const PRESET_REGIONS: Record<LayoutName, Record<string, RegionRule>> = {
 
 export const REGION_NAMES = ["list", "main", "detail", "kpis", "charts", "worklist", "recent"] as const;
 
+// STU-LY-2b: the most actions of the bulk bar of a table workspace (`MAX_BULK_ACTIONS` of `studio_manifest.py`).
+export const MAX_BULK_ACTIONS = 3;
+
 // STU-AF7: the count of a page header. It counts the records of one object.
 export interface HeaderCount {
   object: string;
@@ -415,6 +430,8 @@ export interface PageDef {
   side?: SideDef | null;
   layout?: LayoutName | null;
   regions?: Record<string, string[]>;
+  // STU-LY-2b: the ids of the actions of the bulk bar of a table workspace.
+  bulk?: string[];
 }
 
 export interface NavRow {

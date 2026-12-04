@@ -25,7 +25,8 @@ export function useBelowSm(): boolean {
   return useSyncExternalStore(subscribe, () => window.matchMedia(PHONE).matches, () => false);
 }
 
-export interface StudioFormDialogProps extends Omit<StudioFormProps, "title"> {
+/** A dialog has no view, so it sends no view id with its save (STU-E3-2a). */
+export interface StudioFormDialogProps extends Omit<StudioFormProps, "title" | "view"> {
   open: boolean;
   onClose: () => void;
   title: string;

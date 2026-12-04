@@ -739,7 +739,7 @@ def test_a_machine_parses_and_round_trips() -> None:
 
 def test_the_closed_list_of_kinds() -> None:
     kinds = ("range", "unique", "group_sum_min", "state_machine", "formula", "rollup",
-             "hierarchy", "timer")
+             "hierarchy", "timer", "lookup")
     assert kinds == sr.RULE_KINDS
     assert sr.TIMER in sr._PARSERS and sr.TIMER in sr._KIND_KEYS
     assert sr.ROLLUP in sr._PARSERS and sr.ROLLUP in sr._KIND_KEYS

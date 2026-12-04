@@ -829,6 +829,14 @@
     "PageDef": {
       "additionalProperties": false,
       "properties": {
+        "bulk": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 3,
+          "title": "Bulk",
+          "type": "array"
+        },
         "cells": {
           "items": {
             "$ref": "#/$defs/CellDef"
@@ -1299,6 +1307,31 @@
       "title": "Source",
       "type": "object"
     },
+    "StepDef": {
+      "additionalProperties": false,
+      "description": "STU-LY-5a. One step of a form view: a title and the fields that it asks for.\n`_check_form_steps` holds the rules.",
+      "properties": {
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 60,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "fields"
+      ],
+      "title": "StepDef",
+      "type": "object"
+    },
     "TabDef": {
       "additionalProperties": false,
       "properties": {
@@ -1613,6 +1646,23 @@
           ],
           "default": null,
           "title": "Start"
+        },
+        "steps": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/StepDef"
+              },
+              "maxItems": 10,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Steps"
         },
         "submit": {
           "anyOf": [

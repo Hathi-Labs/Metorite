@@ -105,6 +105,15 @@ whose timer ends soon to the member in the person field of the timer.
 :func:`timer_bell_allowed` is its one reader, and it also needs
 ``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``.
 
+``STUDIO_PRESS_ORGS`` (E3-2a, ``ai_studio_rows/E3.md``) has the same grammar
+and the same default. It opens the view check and the form event of the action
+door: a form submit with a ``v2`` direct proof is checked against its view, and
+a submit that commits emits ``studio.form.submitted``. With the org off the
+list, the door ignores the view id, and the call stays a direct call as before.
+:func:`press_allowed` is its one reader, and it also needs ``STUDIO_ORGS``. A
+run of a workflow also needs ``WORKFLOW_UNATTENDED_ORGS``. A flip in
+production is the gate ``enforcement-flip``.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -256,6 +265,16 @@ def timer_bell_allowed(organization_id: str | None) -> bool:
     if not organization_id or not studio_allowed(organization_id):
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_timer_bell_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def press_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_PRESS_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (E3-2a). Default OFF. The one reader of the
+    setting. The org comes from the session, never from request input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_press_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

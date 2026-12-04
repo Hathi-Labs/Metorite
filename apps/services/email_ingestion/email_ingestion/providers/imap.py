@@ -602,7 +602,12 @@ class IMAPProvider(BaseEmailProvider):
             msg = MIMEMultipart()
             msg.attach(MIMEText(body_text, "plain" if not body_html else "html"))
             for att in attachments:
-                part = MIMEBase("application", "octet-stream")
+                if att.get("calendar_method"):
+                    # CE-19b: an iTIP part names its type and method.
+                    part = MIMEBase("text", "calendar",
+                                    method=str(att["calendar_method"]), charset="utf-8")
+                else:
+                    part = MIMEBase("application", "octet-stream")
                 part.set_payload(att.get("content") or b"")
                 encoders.encode_base64(part)
                 part.add_header(

@@ -21,6 +21,8 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 The door gives one static HTML 404 page to a page read. The CRM agent fences the text of a form record, a note and a task (FX-62). Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
 
+**Task 4938 (CRM-FORMS slice S5 part A) is built (2026-12-04, in review, no migration, no flag).** It adds `forms_host` to the brand table, the setting `FORMS_PUBLIC_BASE_URL` and the one reader `brand.forms_base_url()`. The local stack serves the forms on its gateway port with a local session secret. Part B, the Caddy sites, waits for the owner's `CADDY-AUTH-APPROVED` line. See "S5 build notes".
+
 Verified against code on 2026-11-02 at `main` `930839f2e`. The research notes are the comment "Research notes, 2026-11-02" on Metorite epic #477. They were made at `fc1b5edb6`.
 
 **CRM-SIG, customer signals (§14), is specified, and nothing is built (2026-11-09, epic task 2430).**
@@ -914,6 +916,35 @@ The honeypot stays first, so a bot hit still gets the thank-you. The fill time c
 
 **Verification.** The S3 list, plus `tests/unit/test_crm_consent.py` and `test_crm_consent_r8.py` (both new, the R8 suite in `tests/fences.json`). Also run `test_tenant_coverage.py`, `test_org_purge_tenant.py`, `test_crm_reset_r8.py`, `test_admin_member_purge.py`, `test_tenant_policy_nullif.py` and `test_tenant_policy_empty_setting_r8.py`. The R8 suites must not skip.
 
+#### S5 build notes (task 4938, 2026-12-04)
+
+These rules split slice S5 into two pull requests. They win over the text above where they differ.
+
+**Why two parts.** The name `forms.metorite.com` already resolves. So a merge of a Caddy site for it makes the host live at the next release. The Caddy part waits for the owner.
+
+**S5 A (this pull request).** It adds the names, the helper and the local host. It touches no file under `deploy/`.
+
+- `forms_host` is a field of `Brand` in `acb_common/brand.py`. Metorite has `forms.metorite.com` and Aroh has `forms.aroh.si`. The owner must confirm the Aroh name before an Aroh site goes live. Both `brand.ts` copies hold the same table.
+- The setting `forms_public_base_url` (env `FORMS_PUBLIC_BASE_URL`, default `""`) overrides the host. It is not `PUBLIC_API_BASE_URL`, because the API host and the forms host are different hosts.
+- `brand.forms_base_url()` is the one reader. It gives the override with no final slash. With no override, it gives `https://<forms_host>`. With no host, it gives `""`.
+- `scripts/dev_up.sh` sets `FORMS_PUBLIC_BASE_URL=http://localhost:<gateway port>` on the local gateway. The local gateway serves `/f/*` itself.
+- Without `GATEWAY_SESSION_SECRET`, the local gateway reads the public default secret. The fill token `ft` then has no key, and each local post answers `too_fast`. So `dev_up.sh` sets a local secret, made from the random token of the stack. The repo holds no value of it.
+
+**S5 B (a later pull request).** It adds the Caddy sites under `deploy/`. It waits for the owner's `CADDY-AUTH-APPROVED` line in `.claude/OWNER_GRANTS.md`. These rules bind it:
+
+1. The site sends only `/f/*` to `127.0.0.1:8080`. Every other path gets 404.
+2. The site removes `Cookie`, `Authorization`, `X-User-Email`, `X-User-Role` and `X-Actor-Via` before it sends a request upstream. It removes `Set-Cookie` from each answer.
+3. The site sets `X-Real-IP` to `{remote_host}`.
+4. The GCP test VM sets `FORMS_PUBLIC_BASE_URL` to its own forms address.
+
+**B5. Member routes.** S5 changes no member route. S6 serves `GET /crm/forms/{id}/embed`. S6 makes `hosted_url` as `forms_base_url() + "/f/" + token`.
+
+**Done when (S5 A).** `brand.py` and both `brand.ts` copies hold `forms_host` for both brands. `forms_base_url()` gives the override, the brand host or `""`. A local post of a published form through the gateway makes a lead, and does not answer `too_fast`. `tests/unit/test_forms_host.py` passes and is in `tests/fences.json`.
+
+**Done when (S5 B).** The owner's line covers the new Caddyfile. A request to the forms host for a path outside `/f/` gets 404. A request to `/f/<token>` reaches the gateway with no cookie, no `Authorization` and no identity header.
+
+**Demo of S5 A.** On the local stack, a visitor opens `http://localhost:<gateway port>/f/<token>`, sends the form, and the lead shows in the CRM.
+
 **Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
 **Slice ladder (D211).** Each slice ships dark behind `CRM_FORMS_ORGS` (read in `routes/crm/flags.py`). Each slice has one task under task 4933. The slice tasks are in the table.
@@ -925,7 +956,7 @@ The honeypot stays first, so a bot hit still gets the thank-you. The fill time c
 | S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits (see S3 build notes). BUILT 2026-12-04, in review, no migration |
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). BUILT 2026-12-04, in review, migration 617 |
-| S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act |
+| S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
@@ -1016,7 +1047,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 
 **Legend.** **BUILT** means code exists on `main`. S2 serves the member routes of the builder. "BUILT (UI)" still does not mean that the public door takes an answer. **PLANNED** names a slice or task. **GAP** has no slice yet.
 
-**S2 (task 4936) serves the member routes and holds the forms tables.** The public page is not built. Neither `brand.py` nor `brand.ts` has a forms host yet (S5, task 4938).
+**S2 (task 4936) serves the member routes and holds the forms tables.** S3 (task 4937) builds the public page. S5 A (task 4938) adds `forms_host` to `brand.py` and `brand.ts`, and `forms_base_url()`. The Caddy site of the forms host waits for S5 B.
 
 `W` is `workbench/control_plane/src/app/crm`. The word "form host" below means the host that S5 takes from the brand. A customer reads Aroh and never reads another product name. No file in this section fixes a domain.
 

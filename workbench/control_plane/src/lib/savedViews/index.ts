@@ -108,18 +108,20 @@ export type ChipSpec = { id: string | null; label: string; shared: boolean; acti
 /**
  * The chips of row 1: the default view first, then `orderViews`. A view in
  * effect that the list does not hold (deleted, not read yet) leaves the
- * default chip active.
+ * default chip active. `allActive: false` keeps the default chip off too: the list holds a filter that no
+ * chip shows, such as the tile of a Studio dashboard (STU-LY-7c).
  */
 export function chipList<V extends SavedView>(
   allLabel: string,
   views: readonly V[] | null | undefined,
   activeId: string | null,
   me: string | null = null,
+  allActive = true,
 ): ChipSpec[] {
   const ordered = orderViews(views, me);
   const known = viewById(ordered, activeId);
   return [
-    { id: null, label: allLabel, shared: false, active: known === null },
+    { id: null, label: allLabel, shared: false, active: known === null && allActive },
     ...ordered.map((view) => ({
       id: view.id,
       label: view.name,

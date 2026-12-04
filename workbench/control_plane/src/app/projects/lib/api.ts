@@ -11,7 +11,7 @@ import {
   type AgentStartResult,
   type AgentState,
   type AgentPlanSummary,
-  type AgentWaiting,
+  type AgentWaiting, PausedLimit,
   type AgentStrandFacts,
   type ArchiveApprovalBody,
   type ArchiveApprovalResult,
@@ -398,6 +398,32 @@ export interface NodeSummary {
    */
   today_rule?: boolean;
   today_ids?: string[];
+  /**
+   * AH-2 (task 5129): the portfolio summary only (`GET /projects/summary`).
+   * One row for each project of the visible forest, rolled up over its
+   * subtree, for the Projects Home. Absent on a node summary.
+   */
+  project_rows?: PortfolioProjectRow[];
+}
+
+/**
+ * AH-2: one project of the portfolio. `due_next_7d` is open work due from
+ * the reader's today to six days later. `latest_update` is absent when the
+ * project has no live update, or while project updates are off. `space_id`
+ * is null for a project that the member sees under a hidden parent.
+ */
+export interface PortfolioProjectRow {
+  id: string;
+  name: string;
+  space_id: string | null;
+  parent_id: string | null;
+  status: string;
+  lead: string | null;
+  tasks: number;
+  overdue: number;
+  due_next_7d: number;
+  by_category: Record<string, number>;
+  latest_update?: { health: "on_track" | "at_risk" | "off_track"; posted_at: string };
 }
 
 /** WS-MDC CC-2: one row of the Today set. `why` names the arms that hold. */
@@ -1955,6 +1981,13 @@ export interface TaskRow {
    * gateway sets it for an open run (`filters.held_by_of`). Null for a free task.
    */
   held_by?: TaskHeldBy | null;
+  /**
+   * FLEET-4 (task 5084) — the Claude limit that holds the open run, and the
+   * future reset of a subscription limit. The gateway sends both keys only
+   * while `AGENT_LIMIT_ALERTS_ORGS` holds the organization.
+   */
+  paused_limit?: PausedLimit | null;
+  paused_resets_at?: string | null;
   /**
    * WS-55 EA-13d (EA3-41) — the first line of the newest thing the agent said
    * on its open run, at most 140 characters. The pill shows it on hover.

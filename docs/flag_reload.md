@@ -160,11 +160,31 @@ reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
 until the owner approves the walk of S6 (D218).
 
+`APP_HOME_ORGS` lets the sidebar of each listed org open an app with a Home
+on that Home (`navigation_shell.md` §4.6, D253, AH-1). `*` lists every org,
+and the default is empty. Empty opens each app on its old first page. The
+flag opens no data and no route. Its one reader is
+`gateway.app_home_flag.app_home_allowed`, and each shell read asks it.
+`GET /auth/me/shell` serves the answer as `app_home`, so a reload applies at
+the next shell read. The flip is owner-only until the owner approves the
+captures (D145, `work_plan.md` §6.0 D4).
+
 `APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
 Release and Resume an agent run on that project (`agent_coordination.md`
 §3.10.2, SW-48). Its one reader is
 `gateway.routes.projects.filters.app_lead_runs_allowed`. The flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`ASSISTANT_PROFILE_CHAT_DELETES_ORGS` lets the chat tool `profile_delete`
+delete parts of the assistant profile (`chat_parity.md` §6.2, PAR-14). It
+forgets the whole profile, resets the interview or one area, or deletes the
+chat summaries. Each delete shows ONE card that names the count, and only its
+yes sends the route.
+
+`*` lists every org, and the default is empty. Empty keeps each chat call of
+the five routes a 422, as before PAR-14. Its one reader is
+`acb_common.assistant_profile.chat_deletes_for`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
 
 `ASSISTANT_PROFILE_CONCERNS_ORGS` lets the offer card of the chat keep a
 concern (`personalization.md` §20.1, PZ-54). A concern is what the member
@@ -1215,6 +1235,19 @@ can use the index. `*` lists every org, and the default is empty. Its one
 reader is `acb_common.studio_flags.num_f8_allowed`, and each query asks
 it. The query honours it for an org only after the backfill of migration 433 ends (`_warm_f8`), so the records are right at every step. Runbook: after a restore or any trigger work (`DISABLE TRIGGER`, `session_replication_role = replica`, `pg_restore --disable-triggers`), restart the gateway before you trust the flag, because a ready answer is cached for up to 600 seconds.
 A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_PRESS_ORGS` opens the view check and the form event of the Studio
+action door (`ai_studio_rows/E3.md` E3-2a). For each listed org, the door checks
+a form submit with a `v2` direct proof against its view. A submit that commits
+emits `studio.form.submitted`. `*` lists every org, and the default is empty.
+Empty means the door ignores the view id, and the call stays a direct call as
+before.
+
+The one reader of `STUDIO_PRESS_ORGS` is
+`gateway.routes.studio.flags.press_allowed`, and each request asks it. The door
+also needs `STUDIO_ORGS`, and a workflow run also needs
+`WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_RUN_AS_CONSENT_ORGS` opens the consent of a named member
 (`ai_studio_rows/B6c-3.md`, STU-B6c-3b). For each listed org, a member reads

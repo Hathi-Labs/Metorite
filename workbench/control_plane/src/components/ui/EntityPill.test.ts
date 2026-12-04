@@ -3,41 +3,28 @@
  * click that navigates in this tab.
  *
  * vitest here is node-env with no DOM, so a click cannot be dispatched.
- * `ControlLink` is replaced by a stub that keeps the `onActivate` it was
- * handed, and the test calls it: that is the plain left click. The real
- * `ControlLink` decides which clicks those are, and `controlLink.test.ts`
- * holds that decision. The tokens-only rule is `theme/conformance.test.ts`,
+ * `next/link` is a stub that keeps the `onClick` it was handed, and `click()`
+ * plays one click on it (`lib/nextLinkMock.fixture.ts`). The pill reads no
+ * router (task 4883). The tokens-only rule is `theme/conformance.test.ts`,
  * which scans this file with every other one.
  */
-import { createElement, type ReactNode } from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const push = vi.fn();
-const activations: Array<() => void> = [];
+import { click, type RenderedLink } from "@/lib/nextLinkMock.fixture";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
-vi.mock("@/components/ControlLink", () => ({
-  ControlLink: ({
-    href,
-    onActivate,
-    children,
-    ...rest
-  }: {
-    href: string;
-    onActivate: () => void;
-    children?: ReactNode;
-  } & Record<string, unknown>) => {
-    activations.push(onActivate);
-    return createElement("a", { href, ...rest }, children);
-  },
-}));
+const push = vi.fn();
+const links = vi.hoisted(() => [] as unknown[]) as RenderedLink[];
+
+vi.mock("next/link", async () => (await import("@/lib/nextLinkMock.fixture")).nextLinkModule(links));
 
 import EntityPill, {
   ENTITY_ICONS,
   LINKED_LABEL,
   LINKED_TONE,
   isInAppPath,
+  PillNavigateContext,
   pillLinkName,
 } from "./EntityPill";
 
@@ -49,7 +36,7 @@ const render = (props: Parameters<typeof EntityPill>[0]) =>
 
 beforeEach(() => {
   push.mockClear();
-  activations.length = 0;
+  links.length = 0;
 });
 
 describe("a pill that links", () => {
@@ -91,9 +78,34 @@ describe("a pill that links", () => {
 
   it("navigates in this tab on a plain click", () => {
     render({ kind: "task", label: "x", number: "#5", href: TASK });
-    expect(activations).toHaveLength(1);
-    activations[0]();
+    expect(links).toHaveLength(1);
+    expect(click(links[0], push)).toEqual({ stopped: true, leftToBrowser: false });
     expect(push).toHaveBeenCalledWith(TASK);
+  });
+
+  it("leaves a modified click to the browser, so it opens a tab", () => {
+    const before = vi.fn();
+    renderToStaticMarkup(createElement(
+      PillNavigateContext.Provider,
+      { value: before },
+      createElement(EntityPill, { kind: "task", label: "x", href: TASK }),
+    ));
+    for (const modifiers of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+      // It stops there too: a row around the pill must not open as well.
+      expect(click(links[0], push, modifiers)).toEqual({ stopped: true, leftToBrowser: true });
+    }
+    expect(push).not.toHaveBeenCalled();
+    // The surface stays as it is: the phone sheet does not close for a new tab.
+    expect(before).not.toHaveBeenCalled();
+    click(links[0], push);
+    expect(before).toHaveBeenCalledWith(TASK);
+  });
+
+  it("keeps the focus ring, takes no drag and prefetches nothing", () => {
+    const html = render({ kind: "task", label: "x", href: TASK });
+    expect(html).toMatch(/class="cc-link /);
+    expect(html).toContain('draggable="false"');
+    expect(links[0].prefetch).toBe(false);
   });
 
   it("says Projects by default, and the app when one is given", () => {
@@ -118,7 +130,7 @@ describe("a pill that does not link", () => {
   it("is a span, with no router, when it has no href", () => {
     const html = render({ kind: "unknown", label: "Launch" });
     expect(html).toMatch(/^<span /);
-    expect(activations).toHaveLength(0);
+    expect(links).toHaveLength(0);
     // No hover layer: that says a chip clicks when it does not.
     expect(html).not.toContain("cc-control");
   });

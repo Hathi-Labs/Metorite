@@ -27,6 +27,14 @@ export const RUN_PHASE_WORDS = {
 
 export type RunPhaseName = keyof typeof RUN_PHASE_WORDS;
 
+/**
+ * SBX-21c (`agent_sandbox.md` §12.11 decision 3): the fixed words of the row
+ * while a quiet step runs (`quietStep` in `runStatus.ts`). The server sends
+ * only `{"on": bool}`, so the row never draws a server string, a tool name or
+ * the word "sandbox". The hook puts these words in the `quiet` run event.
+ */
+export const QUIET_STEP_WORDS = "Working on your request. This can take a few minutes.";
+
 /** The words of a `run_phase` event value, or null when the value is not a known phase. */
 export function phaseWordOf(value: unknown): string | null {
   if (!value || typeof value !== "object") return null;

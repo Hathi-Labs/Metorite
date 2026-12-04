@@ -120,16 +120,29 @@ def _description(raw: Any) -> str:
     return raw[:DESCRIPTION_CHARS] if isinstance(raw, str) else ""
 
 
+def clean_description_cut(raw: Any) -> tuple[str, bool]:
+    """The clean, capped description, and whether the page shows all of it.
+
+    ``strip_hidden`` runs before and after the cut, because a cut can leave
+    a joiner at the end of the text, where it is hidden. The rule of the flag
+    (fail closed): it means "the page does not show the whole text that the
+    hash covers". A catalog row shows ``raw[:DESCRIPTION_CHARS]``, so the flag
+    is True exactly when the raw text has more than ``DESCRIPTION_CHARS`` code
+    points. Hidden characters count, because the page cannot tell them from
+    visible text it never saw. A clean text that the cut dropped always
+    follows from that. Not a string gives ``("", False)``."""
+    if not isinstance(raw, str):
+        return "", False
+    return strip_hidden(strip_hidden(raw)[:DESCRIPTION_CHARS]), len(raw) > DESCRIPTION_CHARS
+
+
 def clean_description(raw: Any) -> str:
     """The description of a tool as clean, capped text: the ONE cleaning.
 
-    ``strip_hidden`` runs before and after the cut, because a cut can leave
-    a joiner at the end of the text, where it is hidden. The cache of
+    It is :func:`clean_description_cut` without the flag. The cache of
     ``connections.mcp_tools`` and :func:`tool_text_hash` both call it, so a
     cached description and a raw one hash the same."""
-    if not isinstance(raw, str):
-        return ""
-    return strip_hidden(strip_hidden(raw)[:DESCRIPTION_CHARS])
+    return clean_description_cut(raw)[0]
 
 
 def tool_text_hash(tool: Mapping[str, Any]) -> str:
@@ -278,6 +291,8 @@ def mcp_rows(servers: Iterable[Server],
                 "server": server.name,
                 "mcp_tool": name,
                 "description": _description(item.get("description")),
+                # B1b-6 S1: the server's own word that the text was cut.
+                "description_cut": clean_description_cut(item.get("description"))[1],
                 "hints": hints,
                 "changed": changed,
                 "text_hash": text_hash,
