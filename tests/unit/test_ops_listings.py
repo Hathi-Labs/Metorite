@@ -341,7 +341,7 @@ def test_each_line_input_shows_for_the_kinds_that_the_module_takes() -> None:
     """``to_location`` shows for a transfer only and ``direction`` for an
     adjustment only. ``rate`` shows for an inward kind and for an adjustment.
     A `when` names one select, so an adjustment out shows the rate too. The
-    module refuses a rate on it with its own words."""
+    door refuses a rate on it with the one `bad_input` sentence."""
     line = _inputs(_views(_doc())["movement"]["lines"]["fields"])
     assert line["to_location"]["when"] == {"field": "kind", "values": ["transfer"]}
     assert line["direction"]["when"] == {"field": "kind", "values": ["adjustment"]}

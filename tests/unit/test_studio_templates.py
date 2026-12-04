@@ -54,7 +54,7 @@ def test_each_template_names_only_declared_blocks_and_fields(tid: str) -> None:
             # inputs (D32), and validate_manifest checks them above.
             assert v["submit"] in actions, v["id"]
             continue
-        obj =(v.get("source") or {}).get("object") or v.get("object")
+        obj = (v.get("source") or {}).get("object") or v.get("object")
         assert obj in objects, v["id"]
         used = [*v.get("fields", []), *v.get("columns", [])]
         used += [x for x in (v.get("group_by"), v.get("sort")) if x]
