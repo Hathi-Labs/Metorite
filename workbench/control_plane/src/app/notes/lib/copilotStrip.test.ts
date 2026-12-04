@@ -3,7 +3,7 @@
  * recording screen. The gateway marks the stop with `refs.stopped`.
  */
 import { describe, expect, it } from "vitest";
-import { isStopEvent, stripLine } from "./copilotStrip";
+import { isStopEvent, ringStopped, stripFrame, stripLine } from "./copilotStrip";
 
 describe("isStopEvent", () => {
   it("is true only for a status event marked stopped", () => {
@@ -30,5 +30,35 @@ describe("stripLine", () => {
     expect(stripLine(true, false, 0)).toMatch(/^Listening/);
     expect(stripLine(true, false, 1)).toBe("Listening · 1 suggestion so far");
     expect(stripLine(true, false, 2)).toBe("Listening · 2 suggestions so far");
+  });
+});
+
+describe("ringStopped (task 5075)", () => {
+  const tip = { kind: "suggestion" as const, refs: {} };
+  const stop = { kind: "status" as const, refs: { stopped: true } };
+  const listening = { kind: "status" as const, refs: {} };
+
+  it("reads a stop that follows old suggestions of an earlier run", () => {
+    expect(ringStopped([listening, tip, tip, stop])).toBe(true);
+  });
+
+  it("reads a fresh start after a stop as running", () => {
+    expect(ringStopped([tip, listening])).toBe(false);
+  });
+
+  it("is false for an empty ring or one with no status", () => {
+    expect(ringStopped([])).toBe(false);
+    expect(ringStopped([tip])).toBe(false);
+  });
+});
+
+describe("stripFrame (task 5075)", () => {
+  it("gives a stop a frame that differs from on and off", () => {
+    const on = stripFrame(true, false);
+    const off = stripFrame(false, false);
+    const stopped = stripFrame(true, true);
+    expect(new Set([on, off, stopped]).size).toBe(3);
+    expect(stopped).toContain("warning");
+    expect(stripFrame(false, true)).toBe(off);
   });
 });
