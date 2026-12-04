@@ -741,6 +741,11 @@ def pytest_configure(config):
         "direct_arm_guard: the test runs the real guard of the direct AI arm "
         "(task 3554), so _allow_the_direct_ai_arm does not replace it",
     )
+    config.addinivalue_line(
+        "markers",
+        "sandbox_meter_guard: the test runs the real production rule of the "
+        "sandbox meter (SBX-7b), so _the_sandbox_meter_reads_dev does not replace it",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -770,6 +775,31 @@ def _allow_the_direct_ai_arm(request, monkeypatch):
         yield
         return
     monkeypatch.setattr(routed, "direct_arm_allowed", lambda: True)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _the_sandbox_meter_reads_dev(request, monkeypatch):
+    """Let a sandbox step run with the meter off, as before SBX-7b (task 3806).
+
+    ``acb_skills.sandbox_meter.metered_step`` refuses each step outside
+    ``ACB_ENV=dev`` while ``SANDBOX_METER_MODE`` is off, and the suite runs as
+    production. The tests of the broker and the step engine stub the broker
+    and predate the meter, so this fixture makes the meter read dev. It does
+    NOT set ``ACB_ENV=dev``, for the reason of ``_allow_the_direct_ai_arm``.
+
+    A test that proves the production refusal carries the
+    ``sandbox_meter_guard`` marker. Fence: tests/unit/test_sandbox_metering.py.
+    """
+    if request.node.get_closest_marker("sandbox_meter_guard") is not None:
+        yield
+        return
+    try:
+        from acb_skills import sandbox_meter
+    except ImportError:  # acb_skills unavailable: no meter to relax
+        yield
+        return
+    monkeypatch.setattr(sandbox_meter, "_production", lambda: False)
     yield
 
 

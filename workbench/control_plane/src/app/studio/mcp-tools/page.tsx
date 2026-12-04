@@ -37,6 +37,8 @@ import { hasCapability } from "@/lib/access";
 import { approveTool, listMcpTools, refreshServer } from "@/lib/studio/mcpToolsApi";
 import {
   NO_MANAGE,
+  NOT_READ_NOTE,
+  NOT_READ_YET,
   NO_SERVERS,
   STALE_NOTE,
   afterReread,
@@ -58,7 +60,7 @@ type Load =
   | { kind: "loading" }
   | { kind: "refused"; detail: string }
   | { kind: "error"; detail: string }
-  | { kind: "ready"; tools: McpTool[]; stale: boolean };
+  | { kind: "ready"; tools: McpTool[]; stale: boolean; unlisted: string[] };
 
 function McpTools() {
   const { access } = useAccess();
@@ -82,7 +84,7 @@ function McpTools() {
     setReading(true);
     const r = await listMcpTools();
     setReading(false);
-    if (r.ok) setLoad({ kind: "ready", tools: r.data.tools, stale: r.data.stale });
+    if (r.ok) setLoad({ kind: "ready", ...r.data });
     else if (r.status === 403 || r.status === 404) setLoad({ kind: "refused", detail: r.detail });
     else setLoad({ kind: "error", detail: r.detail });
     return r.ok;
@@ -92,7 +94,7 @@ function McpTools() {
     let live = true;
     void listMcpTools().then((r) => {
       if (!live) return;
-      if (r.ok) setLoad({ kind: "ready", tools: r.data.tools, stale: r.data.stale });
+      if (r.ok) setLoad({ kind: "ready", ...r.data });
       else if (r.status === 403 || r.status === 404) setLoad({ kind: "refused", detail: r.detail });
       else setLoad({ kind: "error", detail: r.detail });
     });
@@ -135,7 +137,7 @@ function McpTools() {
   }
 
   const copy = asking ? confirmCopy(asking) : null;
-  const groups = load.kind === "ready" ? groupByServer(load.tools) : [];
+  const groups = load.kind === "ready" ? groupByServer(load.tools, load.unlisted) : [];
   const row = load.kind === "ready" ? (load.tools.find((t) => t.id === picked) ?? null) : null;
   // A new pick opens the text as it is now. A read again keeps what the member opened.
   if (row && seen?.id !== row.id) setSeen({ id: row.id, hash: row.textHash });
@@ -186,14 +188,19 @@ function McpTools() {
                   <PageHeader
                     wrapTitle
                     title={clip(g.server, 60)}
-                    subtitle={`${g.tools.length} ${g.tools.length === 1 ? "tool" : "tools"}`}
+                    subtitle={
+                      load.kind === "ready" && load.unlisted.includes(g.server)
+                        ? NOT_READ_YET
+                        : `${g.tools.length} ${g.tools.length === 1 ? "tool" : "tools"}`
+                    }
                     actions={
                       <Button variant="secondary" size="sm" icon="RefreshCw" disabled={refreshing !== null} onClick={() => void refresh(g.server)}>
                         {refreshing === g.server ? "Refreshing" : "Refresh"}
                       </Button>
                     }
                   />
-                  <ul aria-label={`Tools of ${clip(g.server, 60)}`} className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
+                  {g.tools.length === 0 ? <p className="text-xs text-muted-foreground">{NOT_READ_NOTE}</p> : null}
+                  {g.tools.length > 0 ? <ul aria-label={`Tools of ${clip(g.server, 60)}`} className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
                     {g.tools.map((t) => (
                       <li key={t.id}>
                         <Link
@@ -210,7 +217,7 @@ function McpTools() {
                         </Link>
                       </li>
                     ))}
-                  </ul>
+                  </ul> : null}
                 </section>
               ))}
             </div>
