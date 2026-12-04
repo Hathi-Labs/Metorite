@@ -388,6 +388,11 @@ class TestThePlaybookResources:
         error = (await _read("metorite://playbook/gates"))["error"]
         assert error == {"code": -32002, "message": "Resource not found"}
 
+    async def test_the_fleet_page_is_refused_while_dark(self, on):
+        """FLEET-10a. The fleet text ships dark behind ``playbook_orgs``."""
+        error = (await _read("metorite://playbook/fleet"))["error"]
+        assert error == {"code": -32002, "message": "Resource not found"}
+
     async def test_the_playbook_is_dark_while_agent_resources_orgs_is_empty(self, armed, monkeypatch):  # noqa: F811
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
         assert (await _method("resources/list"))["result"] == {"resources": []}

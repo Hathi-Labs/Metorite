@@ -80,7 +80,7 @@ Guidance comes in layers (D140.6, SW-31). P10 adds one at the bottom. The neares
 
 | # | Place | What it holds | Mechanism |
 |---|---|---|---|
-| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`, `factory_protocol` (`software_factory.md` §5.4), and the session commands of SW-82 | `prompts/list` (EA3-39) |
+| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`, `factory_protocol` (`software_factory.md` §5.4), `run_my_fleet` (§6f), and the session commands of SW-82 | `prompts/list` (EA3-39) |
 | 2 | **MCP resources** | One resource for each topic: `metorite://playbook/{slug}`, such as `metorite://playbook/brief-contract` and `metorite://playbook/patterns/one-agent-first`. The slug is the path of the topic in `acb_playbook`. Each has a version | SW-34a, PB-3b |
 | 3 | **Tips in results** | At most 2 short lines in the result of `claim_task`, `my_work` and `delegate_task`. Example on `claim_task`: "Write a brief before you delegate." Each line names a playbook topic and shows once for each run | SW-56 |
 | 4 | **Guidance layers** | The Metorite default, then the organization, the space and the project | SW-31 |
@@ -301,9 +301,13 @@ The cost column is a rough multiple, and only the figures for a chat and for a r
 
 ## 6f. The fleet skill: machines and accounts (FLEET-10, task 5091)
 
-**Status: TEXT ONLY, 2026-12-04.** FLEET-10 puts this text in `packages/acb_playbook/` and serves it as a prompt, a page and a kit skill file. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
+**Status: FLEET-10a built, dark behind `PLAYBOOK_ORGS`, 2026-12-04.** The page is the topic `fleet` of `packages/acb_playbook/`, and the prompt is `run_my_fleet`. The kit skill file is not built. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
 
-These steps are advisory (R7) until FLEET-10 ships them. A reader with no switch command skips the switch steps. FLEET-10 decides which organizations get those steps (`agent_coordination.md` §3.14, F8).
+The switch steps are advisory (R7). A reader with no switch command skips the switch steps. The text is generic, so it has no sub-flag: each organization on `playbook_orgs` reads it. It ships no switcher, so F8 of `agent_coordination.md` §3.14 does not change.
+
+**What waits.** The prompt reads the machine record as it is today. The account list on that record waits for FLEET-8. The switch record waits for FLEET-9, so the page says only to record the switch on the run. The `hub` commands wait for FLEET-7.
+
+**Fence.** `tests/unit/test_mcp_edge_prompts.py` fails if the page or the prompt names a tool that the edge does not hold.
 
 **Connect a machine.**
 
@@ -564,6 +568,7 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 | KIT-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_download_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
 | KIT-5 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_version.py tests/unit/test_agent_doctor_r8.py` (new file first) |
 | §6e (task 4138) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_topologies.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
+| FLEET-10 (task 5091) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_content.py tests/unit/test_playbook_org_neutral.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
 | SF-11 (task 4319) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_factory_protocol.py tests/unit/test_kit_conformance.py tests/unit/test_mcp_edge_prompts.py` |
 | PB-0 (this file) | `node .claude/hooks/ste-lint.mjs project-docs/specs/orchestration_playbook.md` and `uv run pytest -q -p no:cacheprovider tests/unit/test_doc_names_resolve.py tests/unit/test_index_completeness.py` |
 

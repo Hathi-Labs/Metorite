@@ -2870,7 +2870,7 @@ the verification and the fence of each slice.
 | Slice | Task | State on 2026-12-04 |
 |---|---|---|
 | AH-0, the spec section | 5127 | This text |
-| AH-1, the frame, the `home` field and `APP_HOME_ORGS` | 5128 | Backlog |
+| AH-1, the frame, the `home` field and `APP_HOME_ORGS` | 5128 | Built, dark (PR 3677) |
 | AH-2, the wider `GET /projects/summary` | 5129 | Backlog |
 | AH-3, the Projects Home page | 5130 | Backlog |
 | Rung 1 demo | 5131 | Backlog |

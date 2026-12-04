@@ -1529,7 +1529,7 @@ class FlagRegistry(BaseSettings):
     # PB-2 (D186, `orchestration_playbook.md` §5, §7): the organizations where
     # the edge lists the playbook prompts (`set_up_agent_team`, `plan_slices`,
     # `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`,
-    # `factory_protocol`). The same shape as
+    # `factory_protocol`, `run_my_fleet`). The same shape as
     # `agent_access_orgs`: ids with a comma between them, or `*`. Empty, the
     # default, keeps them dark. The edge and the gateway read it, at each call, through
     # `acb_auth.agent_oauth.playbook_allowed`. 🔴 A change on a box is gate
