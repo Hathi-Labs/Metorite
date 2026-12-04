@@ -62,7 +62,13 @@ rules. :data:`RULE_KINDS` is the closed list of kinds.
   write, and the store writes nothing for it: it reads no key
   (:func:`rule_reads`, :func:`touched_keys`), and ``objects_store`` skips it in
   the checks of a write. It only keeps its two fields hot
-  (:meth:`Rule.hot_keys`).
+  (:meth:`Rule.hot_keys`). E9c-1 adds two optional keys that come together or
+  not at all: ``warn_before``, an int of seconds from
+  :data:`TIMER_WARN_MIN_S` to :data:`TIMER_WARN_MAX_S`, and ``person``, the key
+  of a hot, single ``person`` field. The shell bell names a record to the
+  member in that field while its due time is at most ``warn_before`` ahead
+  (``objects_store.timers_soon``). A saved timer without them parses as
+  before, and neither key changes the arm print of the scan.
 
 **A key.** A ``unique`` field and a group field have a type of
 :data:`KEY_TYPES`. A checkbox has two states and a money value has a currency,
@@ -141,6 +147,10 @@ MAX_ROLLUP_STATEMENTS = 100
 MAX_TREE_DEPTH = 20
 #: The values of the ``pause`` of one ``timer`` (E9a).
 MAX_PAUSE_VALUES = 20
+#: The bounds of the ``warn_before`` of one ``timer``, in seconds (E9c-1):
+#: one minute to seven days.
+TIMER_WARN_MIN_S = 60
+TIMER_WARN_MAX_S = 604_800
 
 #: The closed ops of a guard atom. All but ``not_empty`` are ops of C2a.
 GUARD_OPS: tuple[str, ...] = (
@@ -204,7 +214,7 @@ _KIND_KEYS: Mapping[str, frozenset[str]] = {
     FORMULA: frozenset({"target", "expr", "scale", "rounding", "currency"}),
     ROLLUP: frozenset({"target", "source", "via", "agg", "field", "where", "currency"}),
     HIERARCHY: frozenset({"field"}),
-    TIMER: frozenset({"field", "pause"}),
+    TIMER: frozenset({"field", "pause", "warn_before", "person"}),
 }
 assert tuple(_KIND_KEYS) == RULE_KINDS, "each kind has its keys"
 
@@ -348,6 +358,10 @@ class Rule:
     #: The ``pause`` of a ``timer`` (E9a): an ``in`` atom on a select or text
     #: field. None for a timer with no pause and for each other kind.
     pause: Atom | None = None
+    #: E9c-1. The bell of a ``timer``: the seconds before the due time, and
+    #: the key of the person field that names the member. Both or neither.
+    warn_before: int | None = None
+    person: str | None = None
 
     def stored(self) -> dict[str, Any]:
         """The JSON of this rule, as the store keeps it."""
@@ -387,21 +401,28 @@ class Rule:
         return out
 
     def _stored_pause(self) -> dict[str, Any]:
-        """The ``pause`` of a timer as the store keeps it, or nothing (E9a)."""
-        if self.kind != TIMER or self.pause is None:
+        """The ``pause`` and the bell of a timer as the store keeps them, or nothing (E9a, E9c-1)."""
+        if self.kind != TIMER:
             return {}
-        return {"pause": {"field": self.pause.field, "in": list(self.pause.value)}}
+        out: dict[str, Any] = {}
+        if self.pause is not None:
+            out["pause"] = {"field": self.pause.field, "in": list(self.pause.value)}
+        if self.warn_before is not None and self.person is not None:
+            out.update(warn_before=self.warn_before, person=self.person)
+        return out
 
     def hot_keys(self) -> tuple[str, ...]:
         """The fields of the object of this rule that must stay hot while the
         rule stands. A roll-up reads fields of its source, so it names none here:
         :meth:`source_keys` names them. A timer (E9a) names its due field and
-        its pause field, because the scan reads their hot rows."""
+        its pause field, because the scan reads their hot rows. E9c-1 adds its
+        person field, because the bell reads its hot row."""
         if self.kind in (RANGE, STATE_MACHINE, FORMULA, ROLLUP):
             return ()
         if self.kind == TIMER:
             pause = (self.pause.field,) if self.pause is not None else ()
-            return (str(self.field), *pause)
+            person = (self.person,) if self.person is not None else ()
+            return (str(self.field), *pause, *person)
         return (*self.keys, self.field) if self.field is not None else self.keys
 
     def source_keys(self) -> tuple[str, ...]:
@@ -725,13 +746,34 @@ def _parse_pause(rule: str, spec: Any) -> Atom:
     return Atom(field, "in", values)
 
 
+def _parse_bell(rule: str, spec: Mapping[str, Any], field: str) -> tuple[int | None, str | None]:
+    """The ``warn_before`` and the ``person`` of a timer (E9c-1). Both or neither."""
+    if ("warn_before" in spec) != ("person" in spec):
+        raise ConstraintError(
+            rule, f"Rule `{rule}`: `warn_before` and `person` come together or not at all.")
+    if "warn_before" not in spec:
+        return None, None
+    warn = spec.get("warn_before")
+    # `type` and not `isinstance`: a bool is an int in Python, and it is refused.
+    if type(warn) is not int or not TIMER_WARN_MIN_S <= warn <= TIMER_WARN_MAX_S:
+        raise ConstraintError(
+            rule, f"Rule `{rule}`: `warn_before` is a whole number of seconds from "
+                  f"{TIMER_WARN_MIN_S} to {TIMER_WARN_MAX_S}.")
+    person = _key(rule, "person", spec.get("person"))
+    if person == field:
+        raise ConstraintError(rule, f"Rule `{rule}`: `person` must be another field.")
+    return warn, person
+
+
 def _parse_timer(rule: str, spec: Mapping[str, Any], message: str | None) -> Rule:
-    """A timer (E9a). The due field, and an optional pause on another field."""
+    """A timer (E9a). The due field, and an optional pause on another field.
+    E9c-1: an optional bell, ``warn_before`` and ``person`` together."""
     field = _key(rule, "field", spec.get("field"))
     pause = _parse_pause(rule, spec["pause"]) if "pause" in spec else None
     if pause is not None and pause.field == field:
         raise ConstraintError(rule, f"Rule `{rule}`: `pause.field` must be another field.")
-    return Rule(rule, TIMER, message, field=field, pause=pause)
+    warn, person = _parse_bell(rule, spec, field)
+    return Rule(rule, TIMER, message, field=field, pause=pause, warn_before=warn, person=person)
 
 
 _PARSERS = {RANGE: _parse_range, UNIQUE: _parse_unique, GROUP_SUM_MIN: _parse_group,
@@ -890,13 +932,21 @@ def _fit_hierarchy(rule: Rule, by_key: Mapping[str, FieldSpec], object_name: str
 
 def _fit_timer(rule: Rule, by_key: Mapping[str, FieldSpec]) -> None:
     """The fields of a timer (E9a): one hot datetime field, and for a pause one
-    hot select or text field. Each value of a select pause is an option."""
+    hot select or text field. Each value of a select pause is an option.
+    E9c-1: the person of a bell is one hot ``person`` field."""
     field = by_key.get(str(rule.field))
     if field is None:
         raise _refuse(rule, f"`{rule.field}` is not a field of this object.")
     if field.type != "datetime" or field.many:
         raise _refuse(rule, f"field `{field.key}` must be one datetime field.")
     _hot(rule, field)
+    if rule.person is not None:
+        person = by_key.get(rule.person)
+        if person is None:
+            raise _refuse(rule, f"`{rule.person}` is not a field of this object.")
+        if person.type != "person" or person.many:
+            raise _refuse(rule, f"person field `{person.key}` must be one person field.")
+        _hot(rule, person)
     if rule.pause is None:
         return
     pause = by_key.get(rule.pause.field)

@@ -87,6 +87,12 @@ OPM-1c: a logic module may name ``OPS_APPS_ORGS`` as its ``flag``. Then the
 door and the catalog open the module only for an org on it, through
 :func:`module_flag_allowed`.
 
+``STUDIO_TIMER_BELL_ORGS`` (E9c-1) has the same grammar and the same default.
+It opens the needs source ``studio_timers``: the shell bell names a record
+whose timer ends soon to the member in the person field of the timer.
+:func:`timer_bell_allowed` is its one reader, and it also needs
+``STUDIO_ORGS``. A flip in production is the gate ``enforcement-flip``.
+
 ``STUDIO_SKILL_TESTS_CAP_CREDITS`` (TOF-3b F4b) is the credit cap of one test
 run. It has no default value. :func:`skill_tests_cap` is its one reader, and
 it answers None for an unset or a bad value. The runner then refuses with
@@ -216,6 +222,16 @@ def skill_offer_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_skill_offer_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def timer_bell_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_TIMER_BELL_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (E9c-1). Default OFF. The one reader of the
+    setting. The org comes from the session, never from request input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_timer_bell_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

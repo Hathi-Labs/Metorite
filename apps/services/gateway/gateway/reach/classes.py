@@ -113,6 +113,10 @@ REACH_CLASS: dict[str, str] = {
     # to connect a provider. The item stays in the app: no mail and no push.
     # A wider class waits for an owner decision.
     "connection_ask": "none",
+    # STU-E9c-1 (ai_studio_rows/E9c.md): a Studio record whose timer ends
+    # soon. The item stays in the bell: no mail and no push. A wider class
+    # waits for an owner decision.
+    "timer_soon": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no

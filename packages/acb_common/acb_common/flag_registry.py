@@ -1935,6 +1935,16 @@ class FlagRegistry(BaseSettings):
     # spends credits. Spec: ai_studio_rows/F4.md.
     studio_skill_tests_orgs: str = ""
 
+    # STU-E9c-1: STUDIO_TIMER_BELL_ORGS lists the org ids where the shell bell
+    # names a Studio record whose timer ends soon, to the member that the
+    # person field of the timer names. `*` opens every org. Empty opens none:
+    # the needs source `studio_timers` reads `absent` and sends no SQL.
+    # Reader: `gateway.routes.studio.flags.timer_bell_allowed`, and it also
+    # needs STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # A flip in production is the gate `enforcement-flip`, after the owner
+    # preview. Spec: ai_studio_rows/E9c.md.
+    studio_timer_bell_orgs: str = ""
+
     # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
     #
     # TASK_VECTORS_ORGS: a comma list of organization ids, or `*` for each one.
