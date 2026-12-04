@@ -11,8 +11,8 @@ What this file holds:
   savepoint (a counting fake session).
 * Each enqueue runs inside a savepoint. A failure there is swallowed, and
   the hook answers 0 with no raise.
-* The release hook queues at most ``MAX_LIVE_JOBS`` jobs, and logs a count
-  only when it cuts.
+* The release hook queues one job for each issue. At most ``MAX_LIVE_JOBS``
+  come due together, and each next batch waits ``LIVE_BATCH_GAP`` (SF-8d).
 * A source fence: the claim hook runs only under ``moved is not None``, and
   each Triaged hook only under ``user.agent is None``.
 * The handler reads the repo row again at send time. A repo that opted out
@@ -24,6 +24,7 @@ The R8 suite is ``tests/unit/test_github_writeback_hooks_r8.py``.
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -216,16 +217,25 @@ async def test_release_with_no_live_at_queues_nothing(on, jobs) -> None:
     assert db.statements == 0
 
 
-async def test_release_caps_the_jobs_and_logs_a_count(on, jobs) -> None:
-    n = wb.MAX_LIVE_JOBS + 50
+async def test_release_spreads_the_jobs_over_batches_and_drops_none(on, jobs) -> None:
+    n = 2 * wb.MAX_LIVE_JOBS + 30
     tasks = [f"00000000-0000-0000-0000-{i:012d}" for i in range(n)]
     db = FakeDB(issues=[_issue(t, i + 1) for i, t in enumerate(tasks)],
                 refs=[SimpleNamespace(task_id=t, ref=f"{REPO}#{i + 1}")
                       for i, t in enumerate(tasks)])
+    before = datetime.now(UTC)
     with structlog.testing.capture_logs() as caps:
         got = await wb.on_release(db, ORG, [f"{REPO}#{i + 1}" for i in range(n)], LIVE_AT)
-    assert got == wb.MAX_LIVE_JOBS == len(jobs)
-    lines = [c for c in caps if c["event"] == "github_writeback.live_capped"]
+    assert got == n == len(jobs)
+    assert len({j["dedupe_key"] for j in jobs}) == n
+    first = [j for j in jobs if j["run_at"] is None]
+    assert len(first) == wb.MAX_LIVE_JOBS
+    later = Counter(j["run_at"] for j in jobs if j["run_at"] is not None)
+    due = sorted(later)
+    assert [later[d] for d in due] == [wb.MAX_LIVE_JOBS, 30]
+    assert due[0] >= before + wb.LIVE_BATCH_GAP
+    assert due[1] - due[0] == wb.LIVE_BATCH_GAP
+    lines = [c for c in caps if c["event"] == "github_writeback.live_spread"]
     assert len(lines) == 1 and lines[0]["found"] == n and lines[0]["cap"] == wb.MAX_LIVE_JOBS
     assert set(lines[0]) <= {"event", "log_level", "found", "cap", "timestamp", "logger"}
 

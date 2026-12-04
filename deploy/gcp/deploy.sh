@@ -16,6 +16,7 @@
 #   7. the services, in order, each waited for,
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
+#      8c. with no seed: the first org's name, domain and admins (AROH-ORG),
 #   9. the evidence: the SHA and each public URL with its HTTP code
 #      (AROH-DEPLOYED), then the database read (AROH-PROBE).
 #
@@ -113,6 +114,16 @@ as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
 # heap is the one of scripts/vps_apply.sh (NEXT_BUILD_HEAP_MB). BRAND goes to
 # the build, because next.config inlines it as NEXT_PUBLIC_BRAND. The stamp
 # holds the brand too, so a change of brand builds again.
+# The heap of the build: 60% of the box's memory, at least 3072 MB (the old
+# fixed value) and at most 8192 MB. The fixed 3072 MB ran out on main at
+# 2026-12-02 11:44 UTC on aroh-prod-1 (16 GB): "JavaScript heap out of
+# memory", SIGABRT, no deploy (task 4927). The two builds run one at a time.
+mem_mb="$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)"
+[[ "$mem_mb" =~ ^[0-9]+$ ]] || fail "could not read MemTotal from /proc/meminfo"
+heap_mb=$(( mem_mb * 6 / 10 ))
+[ "$heap_mb" -ge 3072 ] || heap_mb=3072
+[ "$heap_mb" -le 8192 ] || heap_mb=8192
+note "the Next.js builds get a heap of $heap_mb MB (MemTotal $mem_mb MB)"
 build_next() {  # DIR NAME
   local dir="$1" name="$2" stamp="$1/.aroh-build-sha"
   if [ -f "$dir/.next/BUILD_ID" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$sha $BRAND" ]; then
@@ -120,7 +131,7 @@ build_next() {  # DIR NAME
     return 0
   fi
   as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH npm ci --no-audit --no-fund --loglevel=error"
-  as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH BRAND='$BRAND' NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=3072 timeout -k 60 1800 npm run build"
+  as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH BRAND='$BRAND' NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=$heap_mb timeout -k 60 1800 npm run build"
   [ -f "$dir/.next/BUILD_ID" ] || fail "$name: no .next/BUILD_ID after the build"
   as_acb sh -c "printf '%s\n' '$sha $BRAND' > '$stamp'"
   note "$name: built (BRAND=$BRAND)"
@@ -165,7 +176,7 @@ SQL
 if [ "$SEED" = none ]; then
   # Production (aroh-seed=none): no made-up tenant enters the real database.
   # A person makes the first organization in the operator console.
-  note "no seed: aroh-seed=none. The first organization is made in the operator console."
+  note "no seed: aroh-seed=none. Step 8c sets up the ladder's org default, when the metadata names it."
 else
 # A failed read must stop the deploy, not read as "seeded".
 count="$(seeded_count)" || fail "the seed check could not read the database"
@@ -196,6 +207,122 @@ else
   trap - EXIT
   note "seeded Kite & Co. and Northwind"
 fi
+fi
+
+# ── 8c. The first organization (production, task 4927) ─────────────────────
+# With aroh-seed=none, the ladder's org `default` (migration 130) is the one
+# organization. Its owner is the first EXECUTIVE_EMAILS address: the gateway's
+# own ensure_owner_bootstrap made it when the gateway started (step 7). At each
+# boot this step does the FIRST setup only, and never undoes a person's later
+# change in the app: it renames the org while it still has the ladder's name
+# (Fracktal Works), sets its domain while it is still fracktal.in or blank, and
+# makes an aroh-org-admins address an active admin only while that address has
+# no member row, or still has the invited admin row of an earlier boot. A
+# member who was removed, suspended or given another role stays so.
+# To stop the step, clear AROH_ORG_* in the conf AND remove the keys
+# aroh-org-name, aroh-org-domain and aroh-org-admins (README.md §12).
+# Each member write goes through the gateway's own routes, as that owner, on
+# 127.0.0.1. The one hand-written SQL
+# is the domain, which no route sets: a guarded UPDATE of one row. No mail is
+# sent: MEMBER_INVITE_EMAIL_ENABLED=false, and the routes send none.
+org_name_v="$(org_name)"
+org_domain_v="$(org_domain)"
+org_admins_v="$(org_admins)"
+if [ "$SEED" = none ] && [ -n "$org_name_v$org_domain_v$org_admins_v" ]; then
+  say "8c. The first organization"
+  # org_sql [psql -v args...]: SQL on stdin, as acb, rows split by "|".
+  org_sql() {
+    # shellcheck disable=SC2016  # $1, $2 and $POSTGRES_DB expand in the acb shell
+    as_acb bash -c '. "$2"; export_names "$1/.env" "${DB_ENV_NAMES[@]}"; shift 2; psql -X -tA -q -F "|" -v ON_ERROR_STOP=1 -d "$POSTGRES_DB" "$@"' \
+      sh "$APP" "$GCP_DIR/envfile.sh" "$@" | tr -d '\r'
+  }
+  # user_role and app_user force RLS, so each read binds the org first.
+  bind_sql="SELECT set_config('app.tenant_id', id::text, false) FROM organization WHERE slug = 'default' \\gset"
+  owner="$( { printf '%s\n' "$bind_sql"; cat <<'SQL'; } | org_sql | tail -1
+SELECT lower(u.email) FROM user_role ur JOIN org_role r ON r.id = ur.role_id AND r.slug = 'owner'
+  JOIN app_user u ON u.id = ur.user_id
+ WHERE r.organization_id = (SELECT id FROM organization WHERE slug = 'default') AND u.status = 'active'
+ ORDER BY u.created_at LIMIT 1;
+SQL
+)" || fail "8c: could not read the owner of the org default"
+  if ! [[ "$owner" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]]; then
+    note "8c: the org default has no active owner (EXECUTIVE_EMAILS blank, or the gateway's bootstrap failed: read its log for ownership_bootstrap). Nothing changed."
+    no_owner=1
+  else
+    # gw METHOD PATH JSON: one gateway call as the owner. The token goes to
+    # curl on stdin (-K -), never on a command line. It prints the HTTP code.
+    gw() {
+      local token code
+      token="$(val GATEWAY_INTERNAL_TOKEN "$APP/.env")"
+      code="$(printf 'header = "Authorization: Bearer %s"\nheader = "X-User-Email: %s"\nheader = "X-User-Role: executive"\nheader = "Content-Type: application/json"\n' "$token" "$owner" \
+        | curl -sS -K - -o "$AROH_RUN/gw.json" -w '%{http_code}' -X "$1" --data "$3" "http://127.0.0.1:8080$2" || true)"
+      printf '%s' "$code"
+    }
+    json() { python3 -I -c 'import json,sys; print(json.dumps(dict(zip(sys.argv[1::2], sys.argv[2::2]))))' "$@"; }
+    current="$(printf 'SELECT display_name FROM organization WHERE slug = %s;\n' "'default'" | org_sql | tail -1)"
+    # Only the ladder's own name (130_org_access_control.sql) is replaced.
+    if [ -n "$org_name_v" ] && [ "$current" = "Fracktal Works" ]; then
+      c="$(gw PATCH /admin/organization "$(json display_name "$org_name_v")")"
+      [ "$c" = 200 ] || fail "8c: the rename answered HTTP $c: $(head -c 300 "$AROH_RUN/gw.json")"
+      note "org default renamed from '$current' to '$org_name_v' by $owner"
+    fi
+    if [ -n "$org_domain_v" ]; then
+      # The guard: the slug default, and only while it is the one organization.
+      org_sql -v d="$org_domain_v" <<'SQL' >/dev/null || fail "8c: the domain update failed"
+UPDATE organization SET domain = :'d', updated_at = now()
+ WHERE slug = 'default' AND (domain IS NULL OR domain IN ('', 'fracktal.in')) AND domain IS DISTINCT FROM :'d'
+   AND (SELECT count(*) FROM organization) = 1;
+SQL
+    fi
+    for admin in $org_admins_v; do
+      state="$( { printf '%s\n' "$bind_sql"; cat <<'SQL'; } | org_sql -v me="$admin" | tail -1
+SELECT u.status || '|' || coalesce(string_agg(r.slug, ',' ORDER BY r.slug), '')
+  FROM app_user u LEFT JOIN user_role ur ON ur.user_id = u.id LEFT JOIN org_role r ON r.id = ur.role_id
+ WHERE lower(u.email) = lower(:'me') AND u.organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ GROUP BY u.status;
+SQL
+)" || fail "8c: could not read the member $admin"
+      status="${state%%|*}"; roles="${state#*|}"
+      if [ -z "$state" ]; then
+        c="$(gw POST /admin/members "$(python3 -I -c 'import json,sys; print(json.dumps({"email": sys.argv[1], "roles": ["admin"]}))' "$admin")")"
+        [[ "$c" =~ ^20[01]$ ]] || fail "8c: the invite of $admin answered HTTP $c: $(head -c 300 "$AROH_RUN/gw.json")"
+        status="invited"; roles="admin"
+        note "$admin: member row made, role admin (no mail)"
+      fi
+      if [ "$status" != "invited" ] || ! [[ ",$roles," =~ ,admin, ]]; then
+        # removed, suspended, active, or invited with another role: a person's
+        # choice, or a row that this step did not make. Left as it is.
+        note "$admin: $status (${roles:-no role}), left as it is"
+        continue
+      fi
+      if [ "$status" != active ]; then
+        c="$(gw PATCH "/admin/members/$admin" '{"status": "active"}')"
+        [ "$c" = 200 ] || fail "8c: activating $admin answered HTTP $c: $(head -c 300 "$AROH_RUN/gw.json")"
+        note "$admin: active"
+      fi
+    done
+  fi
+  # The evidence, read-only: the org, its domain, the count of organizations,
+  # and each active owner or admin.
+  org_line="$( { printf '%s\n' "$bind_sql"; cat <<'SQL'; } | org_sql | tail -1
+SELECT o.display_name, coalesce(o.domain, ''), (SELECT count(*) FROM organization),
+       coalesce(string_agg(lower(u.email) || ':' || r.slug, ',' ORDER BY u.email), '')
+  FROM organization o
+  LEFT JOIN app_user u ON u.organization_id = o.id AND u.status = 'active'
+  LEFT JOIN user_role ur ON ur.user_id = u.id
+  LEFT JOIN org_role r ON r.id = ur.role_id AND r.slug IN ('owner', 'admin')
+ WHERE o.slug = 'default'
+ GROUP BY o.display_name, o.domain;
+SQL
+)" || fail "8c: could not read the org"
+  IFS='|' read -r o_name o_domain o_count o_admins <<<"$org_line"
+  printf 'AROH-ORG slug=default name="%s" domain=%s orgs=%s admins=%s\n' "$o_name" "$o_domain" "$o_count" "$o_admins"
+  # A name or domain that a person changed later is theirs, so only the
+  # ladder's own values count as a failed setup.
+  if [ -z "${no_owner:-}" ]; then
+    [ "$o_name" != "Fracktal Works" ] || [ -z "$org_name_v" ] || fail "8c: the org still has the ladder's name, not '$org_name_v'"
+    [ "$o_domain" != "fracktal.in" ] || [ -z "$org_domain_v" ] || fail "8c: the org domain is still fracktal.in, not '$org_domain_v'"
+  fi
 fi
 
 # ── 9. The evidence ─────────────────────────────────────────────────────────

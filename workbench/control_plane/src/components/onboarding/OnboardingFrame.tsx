@@ -1,0 +1,93 @@
+"use client";
+
+/**
+ * The onboarding frame of the design refresh (AROH-8, Metorite task 4947,
+ * stage 8a). Sign-in, the email code, the "no organization" page and the
+ * form that creates an organization render inside it, only when
+ * `NEXT_PUBLIC_DESIGN_REFRESH=1`.
+ *
+ * The same layout serves both brands. Only the mark (`ProductMark`), the
+ * name (`productName()`), the picture and the colours differ.
+ *
+ * Layout (Ishaan, 2026-12-02: clean, minimal, little text): a white page, the
+ * brand tile and name at the top left, one short headline, at most one line
+ * under it, and one act. On a wide screen the brand picture fills a rounded
+ * panel on the right. On a phone it is a short band at the top.
+ *
+ * The mark is never black. It is white on a tile of the accent.
+ *
+ * The pictures were made with Gemini 2.5 Flash Image on Vertex AI
+ * (metorite-513907), for this frame. They are decoration, so `alt` is empty.
+ *
+ * The frame is a `div`: the app shell already gives the page its `main`.
+ * The frame is light (`useForceLight`), and the member's own mode is kept for
+ * every other screen.
+ */
+import Image from "next/image";
+import type { ReactNode } from "react";
+
+import { ProductMark } from "@/components/ProductMark";
+import { useForceLight } from "@/components/onboarding/ForcedLight";
+import { brand, productName } from "@/lib/brand";
+
+/** The picture of each brand, under `public/onboarding/`. */
+export function onboardingPicture(key: string): string {
+  return key === "aroh" ? "/onboarding/aroh.webp" : "/onboarding/metorite.webp";
+}
+
+/**
+ * The pictures of the Home band (AROH-8 stage 8b), for the light and the
+ * dark mode. Aroh has a sunlit meadow and a night field. Metorite has one
+ * picture for both, so the two paths are equal and the page draws it once.
+ */
+export function homePictures(key: string): { light: string; dark: string } {
+  if (key === "aroh") return { light: "/onboarding/aroh-home.webp", dark: "/onboarding/aroh-home-dark.webp" };
+  const one = onboardingPicture(key);
+  return { light: one, dark: one };
+}
+
+export function OnboardingFrame({
+  heading,
+  lead,
+  children,
+  full = false,
+}: {
+  heading: ReactNode;
+  lead?: ReactNode;
+  children?: ReactNode;
+  /** Fill the viewport. False inside the app shell, which sizes the page. */
+  full?: boolean;
+}) {
+  useForceLight();
+  const name = productName();
+  const picture = onboardingPicture(brand().key);
+  return (
+    <div
+      data-design-refresh=""
+      className={`rf-frame flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}
+    >
+      <div className="flex w-full flex-col lg:w-1/2">
+        <div className="relative h-36 overflow-hidden lg:hidden" aria-hidden="true">
+          <Image src={picture} alt="" fill priority sizes="100vw" className="object-cover" />
+          <div className="rf-band-fade absolute inset-0" />
+        </div>
+        <div className="flex items-center gap-2.5 px-6 pt-6 sm:px-10">
+          <span className="rf-tile" aria-hidden="true">
+            <ProductMark size={18} mode="dark" />
+          </span>
+          <span className="rf-wordmark">{name}</span>
+        </div>
+        <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
+          <div className="mx-auto w-full max-w-[380px]">
+            <h1 className="rf-display">{heading}</h1>
+            {lead && <p className="rf-lead">{lead}</p>}
+            {children && <div className="mt-8">{children}</div>}
+          </div>
+        </div>
+      </div>
+      <div className="rf-panel relative hidden overflow-hidden lg:block lg:w-1/2" aria-hidden="true">
+        <Image src={picture} alt="" fill priority sizes="50vw" className="object-cover" />
+      </div>
+    </div>
+  );
+}

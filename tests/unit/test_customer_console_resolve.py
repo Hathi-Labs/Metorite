@@ -209,6 +209,10 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     "/registry/billing/orders": "billing_purchase",
     "/registry/billing/orders/{order_id}": "billing_purchase",
     "/registry/billing/orders/{order_id}/redeem": "billing_purchase",
+    # SBX-7a (2026-12-02) — the sandbox meter, on the EIGHTH capability. It
+    # goes on its own key, so neither `resolve` nor `serve` opens it.
+    "/sandbox/steps/admit": "sandbox_meter",
+    "/sandbox/steps/record": "sandbox_meter",
 }
 
 

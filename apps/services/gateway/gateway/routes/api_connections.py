@@ -591,28 +591,28 @@ async def chat_connections(user: Caller) -> list[ChatConnection]:
     """The connections of the caller's org that the caller may use, in name
     order. The same row read, status rule and grant as :func:`_resolve`.
 
-    It reads the row of each template id in ONE tenant session of the
-    caller's org. A row that is not served, and a name that the grant
-    refuses, give nothing, so a member never learns of them.
+    It reads the rows in ONE tenant session of the caller's org, and in a
+    constant number of queries (S3c): the ids, ONE read of the connection
+    rows and ONE read of the template rows. A row that is not served, and a
+    name that the grant refuses, give nothing, so a member never learns of
+    them.
 
     API-8a (§2.14): the names are the T1 ids and the ids of the org
-    templates (``api_org_templates.org_ids``), and each template comes from
-    ``api_org_templates.load``, in the same session. An org template is
+    templates (``api_org_templates.org_ids``), and the templates come from
+    ``api_org_templates.load_many``, in the same session. An org template is
     never first party, so its text is framed."""
     org = str(user.organization_id or "")
     member = (user.email or "").strip().lower()
     if not org or not member:
         return []
-    rows: dict[str, store.Connection | None] = {}
-    templates: dict[str, Template | None] = {}
     async with tenant_session(org) as db:
         names = sorted(set(api_templates.TEMPLATES) | set(await api_org_templates.org_ids(db, org)))
-        for name in names:
-            rows[name] = await read_row(db, org, name)
-            templates[name] = await api_org_templates.load(db, org, name)
+        found = await store.get_many(db, org, [f"api:{n}" for n in names], OWNING_APP)
+        rows: dict[str, store.Connection | None] = {n: found.get(f"api:{n}") for n in names}
+        templates = await api_org_templates.load_many(db, org, names)
     out: list[ChatConnection] = []
     for name in names:
-        template = templates[name]
+        template = templates.get(name)
         row = rows[name]
         if template is None or row is None or not served(row) or not _granted(user, name, row):
             continue
