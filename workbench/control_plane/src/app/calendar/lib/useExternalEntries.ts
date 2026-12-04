@@ -48,6 +48,10 @@ export function useExternalEntries(window: { start: string; end: string }): {
   if (!on) last.current = NONE;
   else if (fresh) last.current = fresh;
   const all = on ? last.current : NONE;
+  // Kept across a move to a window that is not read yet.
+  const served = useRef(false);
+  if (!on) served.current = false;
+  else if (res.data) served.current = Array.isArray(entries);
   const views = useMemo(() => shownViews(all, showDeclined), [all, showDeclined]);
   const label = declinedWords(all, showDeclined);
   return {
@@ -55,6 +59,6 @@ export function useExternalEntries(window: { start: string; end: string }): {
     note: on ? externalReadNote(res.error) : null,
     declined: label ? { label, toggle: () => setShowDeclined((v) => !v) } : null,
     refresh: res.refresh,
-    served: on && Array.isArray(entries),
+    served: served.current,
   };
 }
