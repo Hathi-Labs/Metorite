@@ -12,7 +12,9 @@ shows how much room each machine has.
 **What leaves the machine.** Numbers, the closed OS word, the display label
 and the version of this file. LIMIT-1b (§3.12.20) adds the open Claude
 limits of the lanes: the closed kind, two times, a masked account such as
-``a***@example.com`` and the lane names. Nothing else: no process list, no
+``a***@example.com`` and the lane names. FLEET-3 adds the kind
+``signed_out`` and its closed words ``claude`` and ``metorite``. Nothing
+else: no process list, no
 command line, no file name, no user name, no raw address, no token and no
 error text. :func:`collect` is pure, and it is the one place that builds the
 call, so a test reads exactly what leaves.
@@ -35,7 +37,10 @@ token is a box token with the scope ``box:runner`` only. The owner mints it
 4. One POST of a JSON-RPC ``tools/call`` to ``METORITE_MCP_URL``, with a
    bearer header and a timeout of 10 seconds. A redirect is refused, so the
    token never goes to a second address. The script tries at most once in
-   each minute of the clock, also after a failure.
+   each minute of the clock, also after a failure. FLEET-3 (D9) adds one
+   exception: when Metorite refuses a report that holds a ``signed_out``
+   item, the script sends the same report once more without that item. A
+   server from before FLEET-3 then still stores the report.
 
 **The label.** ``MACHINE_LABEL`` from the env file. With none,
 ``METORITE_HOST`` of ``~/.config/metorite/machine.env``, the name that a
@@ -50,6 +55,9 @@ character (Cc) and a format character (Cf), such as a bidi override.
 minutes adds no field, and the server then keeps what it has. An open limit
 also sets ``quota_state`` to ``limited``. An item that the server bounds
 would refuse drops out, so one bad item never fails the whole report.
+FLEET-3 (task 5083): a ``signed_out`` item does not set ``quota_state``.
+When its ``sign_in`` holds ``claude``, the report sets ``sign_in_state`` to
+``signed_out``.
 
 **Sessions.** The count of the processes named ``claude`` or ``claude.exe``.
 The Claude desktop app does not count: a process under its install folder,
@@ -157,8 +165,13 @@ _NOT_IN_A_HOST_LABEL = ("\\", "/", "@")
 #: LIMIT-1b (§3.12.20). Copies of ``agent_oauth.BOX_LIMIT_*``: the kinds, the
 #: most items, the most lanes, the longest lane, and the shapes of a time and
 #: of a masked account.
-LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits")
-LIMITS_MAX = 2
+LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits", "signed_out")
+LIMITS_MAX = 3
+#: FLEET-3. Copies of ``agent_oauth.BOX_LIMIT_SIGNED_OUT`` and
+#: ``agent_oauth.BOX_LIMIT_SIGN_INS``: the kind that takes ``sign_in``, and
+#: its closed words.
+LIMIT_SIGNED_OUT = "signed_out"
+LIMIT_SIGN_INS: tuple[str, ...] = ("claude", "metorite")
 LIMIT_LANES_MAX = 32
 LIMIT_LANE_MAX = 40
 #: A lane with one of these drops out. A copy of
@@ -223,6 +236,12 @@ class Refusal(Exception):
 
 class SendFailed(Exception):
     """The one try did not land. The text never holds the token."""
+
+
+class ReportRefused(SendFailed):
+    """FLEET-3 (D9). Metorite took the call and refused the report: a tool
+    error, or a JSON-RPC error of invalid params. A server from before
+    FLEET-3 refuses a ``signed_out`` item this way (its 422)."""
 
 
 # ── The one line writer (token rule 3) ──────────────────────────────────────
@@ -657,8 +676,9 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
     server bounds would refuse drops out: a kind outside the list, a second
     item of one kind, or a ``since`` that is not a time. A bad ``resets_at``
     or ``account_masked`` goes as null, and a bad lane (one with an ``@``
-    too) drops out. At most
-    2 items and 32 lanes in each."""
+    too) drops out. At most 3 items and 32 lanes in each. FLEET-3: a
+    ``signed_out`` item keeps the closed words of its ``sign_in``, sorted
+    and each once. No other kind holds the key."""
     if not isinstance(state, dict) or state.get("version") != 1:
         return None
     updated = _limit_time(state.get("updated_at"))
@@ -689,19 +709,21 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
             and not text_refused(lane)
             and not any(c in lane for c in LIMIT_LANE_REFUSED)
         ]
-        out.append(
-            {
-                "kind": kind,
-                "since": since,
-                "resets_at": resets if _limit_time(resets) is not None else None,
-                "account_masked": (
-                    masked
-                    if isinstance(masked, str) and _ACCOUNT_MASKED.fullmatch(masked)
-                    else None
-                ),
-                "lanes": list(dict.fromkeys(good))[:LIMIT_LANES_MAX],
-            }
-        )
+        clean: dict[str, Any] = {
+            "kind": kind,
+            "since": since,
+            "resets_at": resets if _limit_time(resets) is not None else None,
+            "account_masked": (
+                masked if isinstance(masked, str) and _ACCOUNT_MASKED.fullmatch(masked) else None
+            ),
+            "lanes": list(dict.fromkeys(good))[:LIMIT_LANES_MAX],
+        }
+        signs = item.get("sign_in")
+        if kind == LIMIT_SIGNED_OUT and isinstance(signs, list):
+            words = sorted({w for w in signs if isinstance(w, str) and w in LIMIT_SIGN_INS})
+            if words:
+                clean["sign_in"] = words
+        out.append(clean)
     return out[:LIMITS_MAX]
 
 
@@ -911,7 +933,9 @@ def collect(
     goes as null, so one bad reading never fails the whole report.
 
     LIMIT-1b: *limits* of :func:`clean_limits` go as ``limits``, and an open
-    limit sets ``quota_state`` to ``limited``. ``None`` adds no field."""
+    limit sets ``quota_state`` to ``limited``. ``None`` adds no field.
+    FLEET-3 (D4): a ``signed_out`` item does not set ``quota_state``. When
+    its ``sign_in`` holds ``claude``, ``sign_in_state`` is ``signed_out``."""
     word = reading.os_word if reading.os_word in OS_WORDS else None
     mem_free = _mb(reading.mem_free_bytes)
     cpu_pct = _cpu_pct(reading, state, now)
@@ -939,9 +963,27 @@ def collect(
     }
     if limits is not None:
         payload["limits"] = limits
-        if limits:
+        if any(item.get("kind") != LIMIT_SIGNED_OUT for item in limits):
             payload["quota_state"] = "limited"
+        if any(
+            item.get("kind") == LIMIT_SIGNED_OUT and "claude" in (item.get("sign_in") or ())
+            for item in limits
+        ):
+            payload["sign_in_state"] = "signed_out"
     return payload
+
+
+def without_signed_out(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """FLEET-3 (D9). *payload* with no ``signed_out`` item in ``limits``, for
+    the one second try. ``None`` when it holds no such item, so no second
+    try goes. Pure."""
+    limits = payload.get("limits")
+    if not isinstance(limits, list):
+        return None
+    kept = [item for item in limits if item.get("kind") != LIMIT_SIGNED_OUT]
+    if len(kept) == len(limits):
+        return None
+    return {**payload, "limits": kept}
 
 
 def remember(
@@ -1304,6 +1346,10 @@ def _answer(raw: str) -> Any:
     return json.loads(data[-1]) if data else None
 
 
+#: The JSON-RPC code of invalid params: a schema refusal of the edge.
+JSONRPC_INVALID_PARAMS = -32602
+
+
 def send(
     url: str,
     token: str,
@@ -1341,7 +1387,8 @@ def send(
         raise SendFailed("Metorite gave no answer.")
     if "error" in message:
         code = (message.get("error") or {}).get("code")
-        raise SendFailed(f"Metorite refused the call (JSON-RPC error {code}).")
+        failed = ReportRefused if code == JSONRPC_INVALID_PARAMS else SendFailed
+        raise failed(f"Metorite refused the call (JSON-RPC error {code}).")
     result = message.get("result") or {}
     if result.get("isError"):
         # The answer is text of the server. Redact FIRST and cut after, so a
@@ -1351,7 +1398,7 @@ def send(
             for p in result.get("content") or []
             if isinstance(p, dict)
         ]
-        raise SendFailed("Metorite refused the report: " + " ".join(texts))
+        raise ReportRefused("Metorite refused the report: " + " ".join(texts))
     content = result.get("structuredContent") or {}
     return str(content.get("reported_at") or "")
 
@@ -1452,7 +1499,17 @@ def run(
     next_state["last_try"] = now
     save_state(state_file, next_state)
     _say(logging.DEBUG, f"POST {_redacted_url(url)} {json.dumps(rpc_body(payload))}")
-    reported = sender(url, token, payload)
+    try:
+        reported = sender(url, token, payload)
+    except ReportRefused:
+        # FLEET-3 (D9): a server from before FLEET-3 refuses the kind
+        # signed_out. Send the report once more without it, so the box still
+        # reports. Any other refusal fails as before.
+        older = without_signed_out(payload)
+        if older is None:
+            raise
+        _say(logging.INFO, "Metorite refused the signed_out item. The script sends once more.")
+        reported = sender(url, token, older)
     _say(logging.INFO, f"Metorite stored the report at {reported or 'an unknown time'}.")
     return EXIT_OK
 

@@ -13622,14 +13622,23 @@ _BOX_TEXT_KEYS: tuple[str, ...] = ("host_label", "reporter_version")
 #: time that the calendar refuses.
 TEXT_BOX_LIMITS_REFUSED = "The input 'limits' holds a value that is not valid."
 _BOX_LIMIT_TIME = {"type": "string", "pattern": f"^{agent_oauth.BOX_LIMIT_TIME_PATTERN}$"}
+#: FLEET-3 (task 5083). The sign-ins of a ``signed_out`` item: each value of
+#: ``agent_oauth.BOX_LIMIT_SIGN_INS`` at most once.
+_BOX_LIMIT_SIGN_IN: dict[str, Any] = {
+    "type": "array", "minItems": 1, "maxItems": len(agent_oauth.BOX_LIMIT_SIGN_INS),
+    "uniqueItems": True,
+    "items": {"type": "string", "enum": list(agent_oauth.BOX_LIMIT_SIGN_INS)},
+}
 #: LIMIT-1b. One open limit of the box. ``kind``, ``since`` and ``lanes`` are
 #: needed, and null is a value of ``resets_at`` and ``account_masked``.
+#: FLEET-3 adds the kind ``signed_out`` and its optional ``sign_in``.
 _BOX_LIMIT_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "kind": {"type": "string", "enum": list(agent_oauth.BOX_LIMIT_KINDS),
                  "description": "subscription: a usage limit of the coding subscription."
-                                " api_credits: the API credits ran out."},
+                                " api_credits: the API credits ran out."
+                                " signed_out: a sign-in of the box is gone."},
         "since": {**_BOX_LIMIT_TIME, "description": "When the limit started, an ISO time."},
         "resets_at": {**_BOX_LIMIT_TIME, "description": "When the limit resets, or null."},
         "account_masked": {"type": "string",
@@ -13640,6 +13649,9 @@ _BOX_LIMIT_INPUT: dict[str, Any] = {
                             "maxLength": agent_oauth.BOX_LIMIT_LANE_MAX,
                             "pattern": _BOX_LANE_PATTERN},
                   "description": "The lanes that stopped on this limit. No @."},
+        "sign_in": {**_BOX_LIMIT_SIGN_IN,
+                    "description": "signed_out only: the sign-ins that are gone,"
+                                   " claude or metorite."},
     },
     "required": ["kind", "since", "lanes"],
     "additionalProperties": False,
@@ -13740,8 +13752,9 @@ def box_limits_ok(limits: Any) -> bool:
     """LIMIT-1b. The rules of ``limits`` that the schema cannot hold: each
     kind once, each lane by the whole rule of ``host_label`` (above U+FFFF
     too) and with no ``@`` (``agent_oauth.box_lane_refused``), and each time
-    a real date with a UTC time (``agent_oauth.box_limit_time``). The
-    gateway checks them again."""
+    a real date with a UTC time (``agent_oauth.box_limit_time``). FLEET-3:
+    only a ``signed_out`` item holds ``sign_in``, and each word of it comes
+    once. The gateway checks them again."""
     if not isinstance(limits, list):
         return True
     kinds = [item.get("kind") for item in limits if isinstance(item, dict)]
@@ -13749,6 +13762,11 @@ def box_limits_ok(limits: Any) -> bool:
         return False
     for item in limits:
         if not isinstance(item, dict):
+            return False
+        if "sign_in" in item and item.get("kind") != agent_oauth.BOX_LIMIT_SIGNED_OUT:
+            return False
+        signs = item.get("sign_in")
+        if isinstance(signs, list) and len(set(map(str, signs))) != len(signs):
             return False
         for lane in item.get("lanes") or ():
             if isinstance(lane, str) and agent_oauth.box_lane_refused(lane):
@@ -13870,6 +13888,9 @@ _MACHINE_SCHEMA = _object({
         "resets_at": _NULLABLE_STRING,
         "account_masked": _UNTRUSTED_OR_NULL,
         "lanes": {"type": "array", "items": _UNTRUSTED_SCHEMA},
+        # FLEET-3: the sign-ins of a signed_out item, else null.
+        "sign_in": {"anyOf": [{"type": "null"}, {"type": "array", "items": {
+            "type": "string", "enum": list(agent_oauth.BOX_LIMIT_SIGN_INS)}}]},
     })}]},
 })
 # LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
@@ -13919,10 +13940,21 @@ def _box_text(value: Any) -> dict[str, str] | None:
 _BOX_LIMIT_KINDS = frozenset(agent_oauth.BOX_LIMIT_KINDS)
 
 
+def _box_sign_in(item: Mapping[str, Any]) -> list[str] | None:
+    """FLEET-3. The sign-ins of a ``signed_out`` item: the closed words,
+    sorted, each once. ``None`` for any other kind, or for no word."""
+    found = item.get("sign_in")
+    if item.get("kind") != agent_oauth.BOX_LIMIT_SIGNED_OUT or not isinstance(found, list):
+        return None
+    words = sorted({w for w in found if w in agent_oauth.BOX_LIMIT_SIGN_INS})
+    return words or None
+
+
 def _box_limits(value: Any) -> list[dict[str, Any]] | None:
     """LIMIT-1b. The limits of a box with the pinned keys only, at most
     ``BOX_LIMITS_MAX``. An item whose kind is not in the closed list drops
-    out. A time out of the ISO shape reads ``None``."""
+    out. A time out of the ISO shape reads ``None``. FLEET-3 adds
+    ``sign_in`` (:func:`_box_sign_in`)."""
     if not isinstance(value, list):
         return None
     out = []
@@ -13937,6 +13969,7 @@ def _box_limits(value: Any) -> list[dict[str, Any]] | None:
             "account_masked": _box_text(item.get("account_masked")),
             "lanes": [untrusted(lane) for lane in (lanes if isinstance(lanes, list) else ())
                       if isinstance(lane, str)][:agent_oauth.BOX_LIMIT_LANES_MAX],
+            "sign_in": _box_sign_in(item),
         })
     return out[:agent_oauth.BOX_LIMITS_MAX]
 

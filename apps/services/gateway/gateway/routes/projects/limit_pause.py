@@ -19,7 +19,8 @@ data: it grants nothing, opens nothing and shows no row that the viewer
 could not see. A lane that changes its label only loses the mark.
 
 **The readers.** :func:`paused_limit_sql` gives the wire word of a run
-(``usage_limit``, ``credits_out`` or NULL). The runs wire and the map read it
+(``usage_limit``, ``credits_out``, ``signed_out`` or NULL). FLEET-3 (task
+5083) added ``signed_out``. The runs wire and the map read it
 through :func:`paused_of`. The sweep of SW-10a skips a run that reads paused
 (rule 8). The limit bell picks its tasks through :func:`limit_runs`.
 
@@ -87,30 +88,61 @@ YOUNG_SQL = (
 )
 
 
+def _quoted(word: str) -> str:
+    """A closed word of ``agent_oauth`` as a SQL literal. The words are
+    constants of the code, never request input."""
+    assert word.replace("_", "").isalnum(), word
+    return f"'{word}'"
+
+
+_PAUSE_WORDS = agent_oauth.BOX_LIMIT_PAUSE_WORDS
+#: FLEET-3. The wire word of the kind of ``m.lim``: one ``WHEN`` for each
+#: kind, and no ``ELSE``.
+_WORD_SQL = (
+    "CASE m.lim ->> 'kind' "
+    + " ".join(f"WHEN {_quoted(k)} THEN {_quoted(w)}" for k, w in _PAUSE_WORDS.items())
+    + " END"
+)
+#: FLEET-3. The closed kinds, so an unknown kind never matches.
+_KINDS_SQL = "(" + ", ".join(_quoted(k) for k in _PAUSE_WORDS) + ")"
+#: FLEET-3. The rank of a kind by ``BOX_LIMIT_PAUSE_ORDER``: lower wins.
+_RANK_SQL = (
+    "CASE m.lim ->> 'kind' "
+    + " ".join(
+        f"WHEN {_quoted(k)} THEN {agent_oauth.BOX_LIMIT_PAUSE_ORDER.index(w)}"
+        for k, w in _PAUSE_WORDS.items()
+    )
+    + " END"
+)
+
+
 def paused_limit_sql(run: str = "r", *, young: bool = False) -> str:
     """A scalar subquery: the wire word of the newest fresh limit of the
     member's machines that matches the open run *run*, else NULL. The
     organization and the member of the record are those of the run, and the
-    record is at most ``BOX_LIMIT_FRESH_S`` old (rule 6). ``credits_out``
-    wins over ``usage_limit`` when both match.
+    record is at most ``BOX_LIMIT_FRESH_S`` old (rule 6). When more than
+    one kind matches, the order of ``BOX_LIMIT_PAUSE_ORDER`` decides:
+    ``credits_out``, then ``signed_out``, then ``usage_limit``. Each kind has
+    its own ``WHEN``, and a kind outside the closed list never matches
+    (FLEET-3), so it never reads as ``usage_limit``.
 
     With *young* (the sweep only), a limit counts only while
     :data:`YOUNG_SQL` holds. So a stranded run that a limit stopped for
     good gets the ``agent_quiet`` nudge again. The display never passes it."""
     match = limit_match_sql(run, "m.lim -> 'lanes'", "h.host_label")
     return (
-        "(SELECT CASE m.lim ->> 'kind' WHEN 'api_credits' THEN 'credits_out'"
-        " ELSE 'usage_limit' END"
+        f"(SELECT {_WORD_SQL}"
         "  FROM agent_box_health h"
         "  CROSS JOIN LATERAL jsonb_array_elements(h.limits) AS m(lim)"
         f" WHERE h.organization_id = {run}.organization_id"
         f"   AND h.member_email = lower(btrim({run}.member_email))"
         f"   AND {run}.status IN {OPEN_STATUSES_SQL}"
+        f"   AND m.lim ->> 'kind' IN {_KINDS_SQL}"
         "   AND h.limits_at >= now()"
         f"       - make_interval(secs => {int(agent_oauth.BOX_LIMIT_FRESH_S)})"
         f"   AND {match}"
         + (f"   AND {YOUNG_SQL}" if young else "")
-        + "  ORDER BY (m.lim ->> 'kind') = 'api_credits' DESC, h.limits_at DESC"
+        + f"  ORDER BY {_RANK_SQL}, h.limits_at DESC"
         "  LIMIT 1)"
     )
 
