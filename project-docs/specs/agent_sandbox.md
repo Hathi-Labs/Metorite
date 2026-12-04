@@ -41,6 +41,8 @@
   sends one hold beat each minute, so the idle watchdog of the native run
   does not stop it. The Tier 2 shim does not cut it either
   (`chat_run_continuity.md` §4.11). The rest of SBX-20 is not built.
+  SBX-21a is merged dark (PR 3434), and SBX-21b is built dark on a branch
+  (2026-12-04, §12.11).
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12 is not built. Its entry and its
   door 5xx signal need Vijay's decision (§12.12 decisions 1 and 3). No flip on production is recorded (read 2026-11-26).
@@ -6200,8 +6202,11 @@ copy of record, so CE-3 works the same on both backends.
 
 ### 12.11 SBX-21 — the progress-line contract
 
-**Status:** not built. The spec audit of 2026-12-02 (Opus, task 3982) wrote
-this section. Tier HIGH. Every part ships dark behind `USER_TOOL_INLINE_ORGS`
+**Status:** SBX-21a is merged dark (PR 3434). SBX-21b is built dark on a
+branch (2026-12-04, task 3982): the executor filter `_quiet_pack_calls` takes
+its names from `_quiet_names`, on the native, Copilot and Tier 2 paths.
+SBX-21c and SBX-21d are not built. The spec audit of 2026-12-02 (Opus, task
+3982) wrote this section. Tier HIGH. Every part ships dark behind `USER_TOOL_INLINE_ORGS`
 (§12.8 decision 9), and SBX-21 adds no flag. §12.12 and later are free for
 SBX-12.
 
