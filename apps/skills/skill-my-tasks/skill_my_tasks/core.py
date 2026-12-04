@@ -2753,7 +2753,7 @@ async def _new_invites_block() -> str:
     more tool in the pack passes the tool cap of a request."""
     try:
         body = await _request("GET", _NEW_INVITES)
-    except (_GatewayError, httpx.HTTPError):
+    except (_GatewayError, httpx.HTTPError, ValueError):
         return "The new invites from unknown senders could not be read."
     invites = body.get("invites") if isinstance(body, dict) else None
     rows = [i for i in invites or [] if isinstance(i, dict)]

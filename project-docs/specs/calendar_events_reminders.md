@@ -1646,6 +1646,8 @@ offset, limit)` sits in `skill_my_tasks` beside `my_tasks_list_schedule`. It
 joins the `calendar-day` pack. It calls `GET /projects/my/calendar` and reads
 the `entries` key. It adds no SQL, no route and no flag.
 
+Since CE-16e (task 5050), the first page also calls `GET /tasks/calendar/invites/new` when the events are on. It lists the invites of unknown senders in a frame of their own, with the host of a call link only.
+
 The member comes from the run binding. The tool takes no member, org or email
 argument (R5).
 
