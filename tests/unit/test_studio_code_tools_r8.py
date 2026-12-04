@@ -35,6 +35,12 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
    ``draft_changed``, also when the other save lands while the card is open.
    A call with no ``based_on`` sends nothing.
 5. A text with a key shape writes nothing, and the answer holds no file text.
+
+**G16b decision D (task 4901).** A file save needs a live approved plan of the
+app with a custom screen or module. Each save below first records that plan
+(:func:`_planned`), as ``studio_plan`` does after "approved".
+``test_r8_a_save_with_no_plan_writes_nothing`` runs the refusal on the real
+routes.
 """
 
 from __future__ import annotations
@@ -130,6 +136,10 @@ def tool(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(st.httpx, "AsyncClient",
                         lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw))
     monkeypatch.setattr(st, "_current_user_email", lambda: chat.email)
+    monkeypatch.setattr(st, "_run_org", lambda: chat.org)
+    plans = _Plans()
+    monkeypatch.setattr(st, "_plan_redis", lambda: plans)
+    monkeypatch.setattr(st, "_UNWITHDRAWN", {})
     mark = {"held": False}
 
     async def held(ctx=None) -> bool:
@@ -158,6 +168,36 @@ def tool(world, monkeypatch):  # noqa: F811
 
     _run(t, writers)
     return t
+
+
+class _Plans:
+    """The tenant Redis client of the plan record, in memory (G16b)."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    async def setex(self, k: Any, seconds: int, value: str) -> bool:
+        self.data[k.value] = value
+        return True
+
+    async def mget(self, keys: Any) -> list[Any]:
+        return [self.data.get(k.value) for k in keys]
+
+    async def delete(self, *keys: Any) -> int:
+        return sum(self.data.pop(k.value, None) is not None for k in keys)
+
+
+async def _planned(t: Any, key: str, pid: str) -> None:
+    """The approved plan of the app of *pid*, with a custom screen, as the
+    member *key* (G16b decision D). It reads the stored manifest through the
+    REAL route, as the member."""
+    async def record() -> None:
+        reply = await st._pkg_get(f"{st.PACKAGES_PATH}/{pid}")
+        assert reply.ok, reply.status
+        manifest = st._package_of(reply)["manifest"]
+        assert await st._record_plan(manifest, pid=pid, custom=("screen",))
+
+    await _as(t, key, record)
 
 
 def _run(t: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
@@ -246,6 +286,7 @@ def test_r8_a_writer_writes_patches_and_reads_the_files(tool) -> None:
 
     async def go() -> tuple[str, Any, Any, Any, Any]:
         pid = await _create(ana)
+        await _planned(tool, "ana", pid)
         listed = await _as(tool, "ana", lambda: st.studio_files(pid))
         saved = await _as(tool, "ana", lambda: st.studio_file_save(
             pid, listed["based_on"], [{"path": "screens/App.tsx", "op": "write", "text": APP}]))
@@ -274,6 +315,7 @@ def test_r8_a_stale_based_on_writes_nothing(tool) -> None:
 
     async def go() -> tuple[str, Any, Any, Any]:
         pid = await _create(ana)
+        await _planned(tool, "ana", pid)
         first = await _put(ana, pid, {"screens/App.tsx": APP})
         old = first["draft_files_sha256"]
         await _put(ana, pid, other, based_on=old)
@@ -300,6 +342,7 @@ def test_r8_a_save_that_lands_while_the_card_is_open_writes_nothing(tool) -> Non
 
     async def go() -> tuple[str, Any]:
         pid = await _create(ana)
+        await _planned(tool, "ana", pid)
         first = await _put(ana, pid, {"screens/App.tsx": APP})
 
         async def between() -> None:
@@ -326,9 +369,11 @@ def test_r8_a_member_without_the_right_or_a_paused_org_writes_nothing(tool) -> N
 
     async def go() -> tuple[str, str, Any, Any]:
         pid_out = await _create(out_member)
+        await _planned(tool, "out", pid_out)
         refused = await _as(tool, "out", lambda: st.studio_file_save(
             pid_out, st.EMPTY_DRAFT, [{"path": "screens/App.tsx", "op": "write", "text": APP}]))
         pid_ana = await _create(ana)
+        await _planned(tool, "ana", pid_ana)
         async with tenant_session(tool.a) as db:
             await code_right.pause_code(db, by=_email("admin"))
         paused = await _as(tool, "ana", lambda: st.studio_file_save(
@@ -354,6 +399,7 @@ def test_r8_a_key_shape_is_refused_by_the_tool_and_by_the_store(tool, monkeypatc
 
     async def go() -> tuple[str, Any, Any]:
         pid = await _create(ana)
+        await _planned(tool, "ana", pid)
         first = await _as(tool, "ana", lambda: st.studio_file_save(pid, st.EMPTY_DRAFT, change))
         monkeypatch.setattr(st, "_holds_key", lambda *_a: False)
         second = await _as(tool, "ana", lambda: st.studio_file_save(pid, st.EMPTY_DRAFT, change))
@@ -365,4 +411,30 @@ def test_r8_a_key_shape_is_refused_by_the_tool_and_by_the_store(tool, monkeypatc
         dumped = json.dumps(out)
         assert AWS_KEY not in dumped and "private-line-of-the-file" not in dumped
     assert second["status"] == 422
+    assert _stored(tool.w, pid) == (None, None)
+
+
+# ── G16b decision D: a save needs a plan ───────────────────────────────────
+
+
+def test_r8_a_save_with_no_plan_writes_nothing(tool) -> None:
+    """A writer with no approved plan of the app reads no file and writes
+    nothing. A plan of the app of another package opens nothing either."""
+    ana = _user("ana", tool.a)
+    change = [{"path": "screens/App.tsx", "op": "write", "text": APP}]
+
+    async def go() -> tuple[str, Any, Any, list[tuple[str, str]]]:
+        pid = await _create(ana)
+        other = await _create(ana)
+        before = len(tool.seen)
+        bare = await _as(tool, "ana", lambda: st.studio_file_save(pid, st.EMPTY_DRAFT, change))
+        sent = tool.seen[before:]
+        await _planned(tool, "ana", other)
+        crossed = await _as(tool, "ana", lambda: st.studio_file_save(pid, st.EMPTY_DRAFT, change))
+        return pid, bare, crossed, sent
+
+    pid, bare, crossed, sent = _run(tool, go)
+    for out in (bare, crossed):
+        assert out["ok"] is False and out["errors"][0]["message"] == st._FILES_NO_PLAN, out
+    assert sent == [("GET", f"/studio/packages/{pid}")], "no file read and no PUT"
     assert _stored(tool.w, pid) == (None, None)

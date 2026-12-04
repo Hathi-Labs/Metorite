@@ -127,6 +127,26 @@ has the reason ``files_unnamed`` and its own plain sentence.
   ``draft_with_files_gets_one_plain_sentence``.
 * M37, give each 409 ``draft_changed`` the files sentence:
   ``changes_between_the_read_and_the_publish``.
+
+G16b, task 4901 (``G16.md``, section G16b). The plan record names the files,
+and the publish sends the recorded hash. Each fence ran red under its
+mutation, and the code came back after each:
+
+* M38, drop ``pid``, ``files`` or ``custom`` from ``_Plan.value``:
+  ``record_keeps_the_package_the_files_and_the_custom_kinds``.
+* M39, refuse a value with no ``files`` key in ``_approval``:
+  ``old_record_reads_as_no_files_approved``.
+* M40, drop the Files section from ``plan_card_text``:
+  ``plan_with_a_package_names_each_file``.
+* M41, drop the manifest id compare of ``_plan_files``:
+  ``plan_of_another_app_shows_no_card``.
+* M42, cut the Files section in place of the refusal (return the first rows):
+  ``files_that_do_not_fit_refuse_the_plan``.
+* M43, send the hash of a new read of the files as ``files_based_on``:
+  ``file_save_after_the_plan_publishes_nothing``.
+* M44, drop ``files_based_on`` from the POST: ``publish_sends_the_recorded_files_hash``.
+* M45, drop the compare of ``_held_publish``:
+  ``held_publish_names_the_files_and_checks_the_record``.
 """
 from __future__ import annotations
 
@@ -189,6 +209,13 @@ def _visit(mid: str = "visits", fields: list[dict[str, Any]] | None = None,
     }
 
 
+def _files_sha(files: dict[str, str]) -> str | None:
+    """The ``draft_files_sha256`` of a draft, or None for no files (G8a)."""
+    if not files:
+        return None
+    return store.check_files(files)[1]
+
+
 def _jsonb(value: Any) -> Any:
     """*value* as ``jsonb`` keeps it: the keys of each object sorted by length,
     then by bytes, and a negative zero written as ``0.0`` (a numeric has no
@@ -221,6 +248,7 @@ class Gateway:
         self.error_verb: str | None = None
         self.between: Any = None  # runs before a write is served
         self.queries: list[dict[str, str]] = []  # the query of each request
+        self.published_files: list[str | None] = []  # the files_based_on of each publish
 
     def seed(self, manifest: dict[str, Any], owner: str = MEMBER, trust: bool = False) -> str:
         pid = str(uuid.uuid4())
@@ -276,6 +304,8 @@ class Gateway:
             self.between()
         if self.status and method != "GET":
             raise HTTPException(*self.status)
+        if parts[-1:] == ["files"] and method == "GET" and len(parts) == 4:
+            return self._files_read(mine.get(packages._package_id(parts[2])))
         if parts == ["studio", "packages"] and method == "POST":
             manifest = packages._parse_json(raw)
             with packages._store_errors():
@@ -315,9 +345,7 @@ class Gateway:
         with packages._store_errors():
             store._notes(notes)
             store._expect(p["manifest"], expected)
-            if p.get("files") and sent.get("files_based_on") is None:
-                # The strict rule of the store (G8b review, P2), as the store raises it.
-                raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
+            self._files_expect(p, sent.get("files_based_on"))
             if not p["trust"]:
                 store._check_publishable(p["manifest"], CLASSES)
             if self.problems is not None:
@@ -332,6 +360,24 @@ class Gateway:
             "objects": [{"name": n} for n in self.tables[pid]],
             "sync": {"objects_created": list(self.tables[pid]), "fields_added": [],
                      "hot_changed": [], "rules_set": []}})
+
+    def _files_read(self, p: dict[str, Any] | None) -> httpx.Response:
+        """``GET .../files`` (G8a): the draft files and their hash."""
+        if p is None:
+            raise HTTPException(404, "Not found")
+        files = p.get("files") or {}
+        return self._r(200, {"files": dict(files), "draft_files_sha256": _files_sha(files),
+                             "writable": True, "refusal": None})
+
+    def _files_expect(self, p: dict[str, Any], sent: str | None) -> None:
+        """The two file rules of ``publish_version`` (G8b), in its order."""
+        files_sha = _files_sha(p.get("files") or {})
+        if sent is not None and sent != files_sha:
+            raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)  # the compare of the store
+        if files_sha is not None and sent is None:
+            # The strict rule of the store (G8b review, P2), as the store raises it.
+            raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
+        self.published_files.append(sent)
 
     def writes(self) -> list[tuple[str, str]]:
         return [(m, re.sub(r"[0-9a-f-]{36}", "{}", p)) for m, p, _b, _h in self.calls if m != "GET"]
@@ -800,21 +846,201 @@ async def test_a_draft_that_changes_between_the_read_and_the_publish_is_not_publ
 
 
 async def test_a_chat_publish_of_a_draft_with_files_gets_one_plain_sentence(gw, redis) -> None:
-    """G16a, task 4887 (``G8.md``, before a chat path writes files). The store
-    refuses a publish that names no ``files_based_on`` while the draft holds
-    files: 409 ``draft_changed`` with the reason ``files_unnamed``. The tool
-    says the plain sentence, and it names no save, no plan and no retry.
-    Mutation: drop the ``_reason`` branch -> the race text -> red."""
+    """G16a, task 4887, and G16b decision C. The plan named no files, so the
+    publish names no ``files_based_on``, and the store refuses: 409
+    ``draft_changed`` with the reason ``files_unnamed``. The tool sends the
+    member to a new plan card with the package id. Mutation M36: drop the
+    ``_reason`` branch -> the race text -> red."""
     _m, pid = await _built()
-    gw.packages[pid]["files"] = True
+    gw.packages[pid]["files"] = SCREEN
     out = await st.studio_publish(pid)
     assert out["ok"] is False and out["status"] == 409 and out["code"] == "draft_changed"
     assert out["reason"] == "files_unnamed" and _msg(out) == st._PKG_FILES_UNNAMED
-    assert st._PKG_FILES_UNNAMED == ("This draft holds code files, and a chat cannot publish "
-                                     "them yet. Publish it in Studio.")
-    for word in ("studio_save", "plan", "again", "retry", "try"):
-        assert word not in _msg(out).lower(), word
+    assert "studio_plan" in _msg(out) and "package_id" in _msg(out)
+    assert "files_based_on" not in gw.calls[-1][2], "no hash that the plan did not record"
     assert gw.versions[pid] == [] and len(redis.data) == 1, "nothing was published"
+
+
+# -- G16b: the plan names the files, and the publish sends the recorded hash ---
+
+SCREEN = {"screens/Scan.tsx": "export default function Scan() {\n  return null\n}\n",
+          "lib/util.ts": "export const one = 1\n"}
+PIECES = [{"need": "scan a barcode", "source": "custom", "kind": "screen",
+           "gap": "No block scans a barcode."},
+          {"need": "a table of visits", "source": "prebuilt", "id": "table"}]
+
+
+async def _planned_with_files(gw, files: dict[str, str] | None = None) -> tuple[dict[str, Any], str]:
+    """A saved app whose draft holds *files*, and an approved plan that names them."""
+    m = _visit()
+    saved = await _save(m)
+    pid = saved["package_id"]
+    gw.packages[pid]["files"] = dict(SCREEN if files is None else files)
+    out = await st.studio_plan(m, PIECES, package_id=pid)
+    assert out["decision"] == "approved" and out["package_id"] == pid, out
+    return m, pid
+
+
+async def test_the_record_keeps_the_package_the_files_and_the_custom_kinds(gw, card, redis) -> None:
+    """Decision A. Mutation M38: drop a key from ``_Plan.value`` -> red."""
+    m, pid = await _planned_with_files(gw)
+    [value] = redis.records().values()
+    found = json.loads(value)
+    assert found["hash"] == st.manifest_hash(m) and found["pid"] == pid
+    assert found["files"] == _files_sha(SCREEN) and found["custom"] == ["screen"]
+    plain = await st.studio_plan({**m, "name": "Install visits 2"})
+    assert plain["decision"] == "approved"
+    [value] = redis.records().values()
+    assert json.loads(value) | {"hash": "", "at": 0} == {
+        "hash": "", "at": 0, "pid": None, "files": None, "custom": []}
+
+
+async def test_an_old_record_reads_as_no_files_approved(gw, redis) -> None:
+    """Decision A: a value from before G16b holds the hash and the time only.
+    It still parses, and it approves no file. A bad ``files`` or kind reads
+    as none. Mutation M39: refuse a value with no ``files`` key -> red."""
+    old = st._approval(json.dumps({"hash": "h", "at": 1.5}))
+    assert old == st._Plan("h", 1.5) and old.files is None and old.custom == ()
+    bad = st._approval(json.dumps({"hash": "h", "at": 1, "files": "x" * 64,
+                                   "custom": ["screen", "evil"], "pid": None}))
+    assert bad is not None and bad.files is None and bad.custom == ("screen",)
+    assert st._approval(json.dumps({"hash": "h", "at": 1, "pid": "not-a-uuid"})) is None
+    _m, pid = await _built()  # the record of a plan with no package id
+    gw.packages[pid]["files"] = SCREEN
+    out = await st.studio_publish(pid)
+    assert out["reason"] == "files_unnamed" and gw.versions[pid] == []
+
+
+async def test_a_plan_with_a_package_names_each_file(gw, card) -> None:
+    """Decision B. Mutation M40: drop the Files section -> red."""
+    await _planned_with_files(gw)
+    context = card.shown[-1]["context"]
+    digest = _files_sha(SCREEN)
+    assert f"Files: 2 code files, 4 lines, hash {digest[:12]}. They publish with this app." in context
+    assert "- «lib/util.ts»: 1 line, 21 characters" in context
+    assert "- «screens/Scan.tsx»: 3 lines, 49 characters" in context
+    assert context.index("Files:") > context.index("Pieces:")
+
+
+@pytest.mark.parametrize("sep", ["\r", "\u2028", "\x0b", "\r\n"])
+def test_the_files_section_counts_each_line_as_the_save_card_splits_it(sep: str) -> None:
+    """G16b review: a file whose lines end with a lone carriage return (or
+    another line end of ``str.splitlines``) cannot show "1 line". The count
+    is the count of the code rows of a save card. Mutation: count "\\n" only
+    in ``_lines`` -> red."""
+    text = sep.join(["const a = 1", "const b = 2", "const c = 3"])
+    [head, row] = st.files_card_lines({"screens/A.tsx": text}, "f" * 64)
+    assert f"- «screens/A.tsx»: 3 lines, {len(text)} characters" == row
+    assert "1 code file, 3 lines" in head
+    assert st._lines(text) == len(text.splitlines()) == 3
+
+
+async def test_a_plan_with_a_package_of_an_empty_draft_names_no_file(gw, card, redis) -> None:
+    _m, pid = await _planned_with_files(gw, files={})
+    assert "Files:" not in card.shown[-1]["context"]
+    [value] = redis.records().values()
+    assert json.loads(value)["files"] is None and json.loads(value)["pid"] == pid
+
+
+@pytest.mark.parametrize("case", ["other_app", "not_yours", "bad_id"])
+async def test_a_plan_of_another_app_shows_no_card(gw, card, redis, who, case) -> None:
+    """Decision B. Mutation M41: drop the manifest id compare -> red."""
+    m = _visit()
+    pid = (await _save(m))["package_id"]
+    gw.packages[pid]["files"] = SCREEN
+    if case == "other_app":
+        out = await st.studio_plan(_visit(mid="other"), PIECES, package_id=pid)
+    elif case == "not_yours":
+        gw.packages[pid]["owner"] = BEN
+        out = await st.studio_plan(m, PIECES, package_id=pid)
+    else:
+        out = await st.studio_plan(m, PIECES, package_id="nope")
+    assert out["ok"] is False and "decision" not in out, out
+    assert card.shown == [] and redis.records() == {}
+    want = {"other_app": st._PLAN_OTHER_APP, "not_yours": st._PKG_NOT_YOURS,
+            "bad_id": st._PKG_NO_ID}[case]
+    assert _msg(out) == want
+
+
+@pytest.mark.parametrize("shape", ["many", "long"])
+async def test_files_that_do_not_fit_refuse_the_plan(gw, card, redis, shape) -> None:
+    """Decision B: the section never cuts. Too many files, or too many
+    characters, show no card and record nothing. Mutation M42: return the
+    first rows in place of None -> red."""
+    if shape == "many":
+        files = {f"screens/S{i:02d}.tsx": "x\n" for i in range(st.MAX_PLAN_FILE_ROWS + 1)}
+    else:
+        files = {f"screens/{'d' * 60}/{'f' * 60}{i}.tsx": "x\n" for i in range(12)}
+    m = _visit()
+    pid = (await _save(m))["package_id"]
+    gw.packages[pid]["files"] = files
+    out = await st.studio_plan(m, PIECES, package_id=pid)
+    assert out["ok"] is False and _msg(out) == st._PLAN_FILES_WONT_FIT
+    assert card.shown == [] and redis.records() == {}
+    fit = dict(list(files.items())[:st.MAX_PLAN_FILE_ROWS] if shape == "many"
+               else list(files.items())[:3])
+    gw.packages[pid]["files"] = fit
+    assert (await st.studio_plan(m, PIECES, package_id=pid))["decision"] == "approved"
+
+
+async def test_a_plan_card_that_the_channel_would_cut_is_refused(gw, card, redis,
+                                                                 monkeypatch) -> None:
+    """Decision B: a card over the clip of the channel could hide a file."""
+    monkeypatch.setattr(st, "CARD_CLIP", 200)
+    m = _visit()
+    pid = (await _save(m))["package_id"]
+    gw.packages[pid]["files"] = SCREEN
+    out = await st.studio_plan(m, PIECES, package_id=pid)
+    assert out["ok"] is False and _msg(out) == st._PLAN_FILES_WONT_FIT
+    assert card.shown == [] and redis.records() == {}
+
+
+async def test_a_publish_sends_the_recorded_files_hash(gw, card, redis) -> None:
+    """Decision C. Mutation M44: drop ``files_based_on`` from the POST -> red."""
+    _m, pid = await _planned_with_files(gw)
+    out = await st.studio_publish(pid)
+    assert out["ok"] and out["version"] == 1, out
+    assert gw.published_files == [_files_sha(SCREEN)]
+    assert redis.records() == {}, "one approval buys one publish"
+
+
+async def test_a_file_save_after_the_plan_publishes_nothing(gw, card, redis) -> None:
+    """Decision C: the hash is the hash of the plan card, never of a new read.
+    Mutation M43: read the files and send their hash -> the new file goes
+    live -> red."""
+    _m, pid = await _planned_with_files(gw)
+    gw.packages[pid]["files"] = {**SCREEN, "lib/new.ts": "export const planted = 1\n"}
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and out["status"] == 409 and out["code"] == "draft_changed"
+    assert _msg(out) == st._PKG_FILES_MOVED and gw.versions[pid] == []
+    assert len(redis.records()) == 1, "the record stays: nothing was published"
+
+
+async def test_a_held_publish_names_the_files_and_checks_the_record(held, card, redis) -> None:
+    """Decision C. The card of a held publish names each file, and files that
+    differ from the record show no card. Mutation M45: drop the compare ->
+    a card for files that no plan showed -> red."""
+    _m, pid = await _planned_with_files(held)
+    plans = len(card.shown)
+    held.packages[pid]["files"] = {**SCREEN, "lib/new.ts": "export const planted = 1\n"}
+    moved = await st.studio_publish(pid)
+    assert moved["ok"] is False and _msg(moved) == st._PKG_FILES_MOVED
+    assert len(card.shown) == plans and held.versions[pid] == []
+    held.packages[pid]["files"] = dict(SCREEN)
+    out = await st.studio_publish(pid)
+    assert out["ok"] and out["version"] == 1, out
+    context = card.shown[-1]["context"]
+    assert "Files: 2 code files" in context and "- «screens/Scan.tsx»: 3 lines" in context
+    assert held.published_files == [_files_sha(SCREEN)]
+
+
+async def test_a_held_publish_of_files_that_no_plan_named_shows_no_card(held, card) -> None:
+    _m, pid = await _built()
+    plans = len(card.shown)
+    held.packages[pid]["files"] = SCREEN
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and out["reason"] == "files_unnamed"
+    assert _msg(out) == st._PKG_FILES_UNNAMED and len(card.shown) == plans
 
 
 async def test_a_draft_that_changes_between_the_read_and_the_save_is_kept(gw) -> None:
@@ -977,6 +1203,22 @@ async def test_a_moved_approval_keeps_the_old_time_and_a_life_no_longer(gw, redi
     assert new["at"] == old["at"], "the move keeps the time of the approval"
     assert redis.ttls[new_key] == 600 <= st.PLAN_TTL_SECONDS
     assert old_key not in redis.data
+
+
+async def test_a_moved_approval_keeps_the_package_the_files_and_the_custom_kinds(gw, redis) -> None:
+    """G16b decision A: a move of an approval to the adopted id keeps
+    ``pid``, ``files`` and ``custom`` of the plan. Mutation: write only the
+    hash and the time in ``_move_plan`` -> red."""
+    saved = await _save(_visit("new-app-nufdl"))
+    planned = _visit("event-inquiry-tracker", name="Event tracker")
+    digest = "a" * 64
+    assert await st._record_plan(planned, pid=saved["package_id"], files=digest,
+                                 custom=("module", "screen"))
+    out = await st.studio_save(planned, saved["package_id"], saved["based_on"])
+    assert out["ok"] and "publish now" in out["note"], out
+    _key, new = _record_of(redis, "new-app-nufdl")
+    assert (new["pid"], new["files"], new["custom"]) == (
+        saved["package_id"], digest, ["module", "screen"])
 
 
 async def test_a_withdraw_before_the_move_leaves_no_approval(gw, redis, card) -> None:

@@ -251,6 +251,9 @@ CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
      {"from_iso": "2026-09-24T00:00:00+05:30", "to_iso": "2026-09-25T00:00:00+05:30"},
      [("GET", "/projects/my/calendar")]),
     # CE-15 (task 3463): the same read, the `entries` key only.
+    # CE-16e (task 5050): with events on it also reads the new invites. This
+    # recorder answers no ``entries``, so that read does not run here
+    # (``test_calendar_new_invites_tool.py`` pins it).
     ("my_tasks_list_events",
      {"from_iso": "2026-09-24T00:00:00+05:30", "to_iso": "2026-09-25T00:00:00+05:30"},
      [("GET", "/projects/my/calendar")]),

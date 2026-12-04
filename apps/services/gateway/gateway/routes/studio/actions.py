@@ -45,6 +45,13 @@ registry holds only tools with ``integration=None``.
    ``gateway.studio.chat_tool_actions``. A row shows only for an org on
    ``STUDIO_CHAT_TOOLS_ORGS``. No package and no door runs one.
 
+8. ``module`` (CE-4b): each module of an approved version that reaches the
+   member, as ``module:<package uuid>.<name>``, class B and ``runnable:
+   false``. ``module_rows`` builds them for ``?modules=true`` only, behind
+   ``STUDIO_MODULE_ACTIONS_ORGS``. ``catalog_rows`` never holds one, so the
+   door, the skill check, publish and the tool gap never see one. Nothing
+   runs the row, and ``_USES_RE`` does not take ``module:``.
+
 A manifest row takes ``input_schema`` from ``agent_apps.args_schema`` (AD-9).
 
 No row is class X. ``output_schema`` is null for every row until a later
@@ -77,7 +84,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
@@ -241,7 +248,9 @@ def member_check(user: Any) -> Callable[[str], bool] | None:
     return check if callable(check) else None
 
 
-async def _mcp_rows(may_use: Callable[[str], bool] | None) -> tuple[list[dict[str, Any]], bool]:
+async def _mcp_rows(may_use: Callable[[str], bool] | None,
+                    states: list[dict[str, Any]] | None = None,
+                    ) -> tuple[list[dict[str, Any]], bool]:
     """The MCP tools of the bound org from the cache (B1b-2), and ``stale``.
 
     ``mcp_tools.catalog_tools`` reads the cache and the server list of the
@@ -252,7 +261,7 @@ async def _mcp_rows(may_use: Callable[[str], bool] | None) -> tuple[list[dict[st
     org = current_tenant()
     if not org:
         return [], True
-    return await mcp_tools.catalog_tools(str(org), may_use=may_use)
+    return await mcp_tools.catalog_tools(str(org), may_use=may_use, states=states)
 
 
 class CatalogRows(list):
@@ -263,6 +272,8 @@ class CatalogRows(list):
     a list as before."""
 
     stale: bool = True
+    #: B1b-5: the MCP servers of the member, with no tool data.
+    servers: Sequence[dict[str, Any]] = ()
 
 
 async def catalog_rows(*, may_use: Callable[[str], bool] | None) -> CatalogRows:
@@ -279,10 +290,12 @@ async def catalog_rows(*, may_use: Callable[[str], bool] | None) -> CatalogRows:
     ⚠️ It opens its own ``_tenant_session()`` for the workflows. A caller runs
     it BEFORE it opens a session of its own, so no request holds two. The MCP
     read opens a session for the server list of the org."""
-    mcp, stale = await _mcp_rows(may_use)
+    servers: list[dict[str, Any]] = []
+    mcp, stale = await _mcp_rows(may_use, servers)
     rows = CatalogRows([*_manifest_rows(), *_integration_rows(), *await _workflow_rows(),
                         *_logic_rows(), *mcp, *_chat_tool_rows()])
     rows.stale = stale
+    rows.servers = servers
     return rows
 
 
@@ -397,17 +410,73 @@ async def package_rows(
     return rows
 
 
+def _module_row(found: packages_store.ModuleName) -> dict[str, Any]:
+    """The row of one module (CE-4b decision 4). It reads no text of
+    ``tool.json`` or ``SKILL.md``, because a model wrote them. The title is
+    the name from the path."""
+    return {
+        "id": f"module:{found.package_id}.{found.name}",
+        "title": found.name,
+        "source": "module",
+        "class": "B",
+        "input_schema": None,
+        "output_schema": None,
+        "connection": None,
+        "app": found.package_id,
+        "version": found.version,
+        "runnable": False,
+        "tool": None,
+    }
+
+
+async def module_rows(member: str) -> dict[str, Any]:
+    """The answer of ``?modules=true`` (CE-4b): one row for each module of an
+    approved version that reaches *member* in the bound org.
+
+    The reach is ``resolve.reaching_installs``, then ``widest_per_app``. Then
+    only an install with a version whose ``review_status`` is ``approved``
+    stays. The widest install is chosen first, on purpose: a narrower
+    approved install gives no row when the widest one is not approved.
+    ``INSTALLS_SQL`` already drops a paused or archived package or install
+    and an ended install, so this adds no second filter.
+
+    With ``STUDIO_MODULE_ACTIONS_ORGS`` off for the bound org, the answer is
+    ``{"actions": []}``. The org comes from the bound session, and *member*
+    from the session user (R5). It opens ONE ``_tenant_session()``, and the
+    caller holds no other."""
+    if not flags.module_actions_allowed(current_tenant()):
+        return {"actions": []}
+    from gateway.package_host.resolve import reaching_installs, widest_per_app
+
+    async with _tenant_session() as db:
+        seen, _groups = await reaching_installs(db, viewer=member)
+        pairs = [(i.app_id, int(i.version)) for i in widest_per_app(seen)
+                 if i.version is not None and i.review_status == "approved"]
+        found = await packages_store.approved_module_names(db, member, pairs)
+    out: dict[str, Any] = {"actions": [_module_row(m) for m in found.rows]}
+    if found.truncated:
+        out["truncated"] = True
+    return out
+
+
 @router.get("/actions")
 async def list_actions(
     user: UserContext = Depends(get_current_user),
     app: Annotated[str | None, Query()] = None,
+    modules: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
     """The catalog. 404 while ``STUDIO_ORGS`` does not hold the caller's org.
 
     The rows of the caller's own packages come with it (B1c). ``?app=<uuid>``
-    keeps only the rows whose ``app`` is that package."""
+    keeps only the rows whose ``app`` is that package. ``?modules=true``
+    (CE-4b) gives only the module rows of :func:`module_rows`, and with
+    ``app`` too it is 422. The default answer holds no module row."""
     if not flags.studio_allowed(getattr(user, "organization_id", None)):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if modules:
+        if app is not None:
+            raise HTTPException(status_code=422, detail="modules and app do not go together")
+        return await module_rows(user.email)
     only: str | None = None
     if app is not None:
         try:
@@ -420,7 +489,9 @@ async def list_actions(
     if only is not None:
         return {"actions": mine}
     # B1b-2: ``stale`` is true when the cache may not hold every MCP tool.
-    return {"actions": [*base, *mine], "stale": bool(getattr(base, "stale", True))}
+    # B1b-5: ``servers`` names each MCP server of the member, with no tool data.
+    return {"actions": [*base, *mine], "stale": bool(getattr(base, "stale", True)),
+            "servers": list(getattr(base, "servers", ()))}
 
 
 #: The words of a failed refresh. They never hold the text of an exception.

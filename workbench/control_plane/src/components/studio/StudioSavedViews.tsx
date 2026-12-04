@@ -75,7 +75,9 @@ export function StudioSavedViewsStrip({ pkg, object, fields, allLabel, state, ow
   const [picked, setPicked] = useState<string | null>(initialPick);
   const [busy, setBusy] = useState(false);
 
-  const activeId = viewById(views, picked)?.id ?? autoViewId(state, views, fields);
+  // A list that a dashboard tile opened (STU-LY-7c) holds the tile filter, which no chip shows. So no chip is in
+  // effect by match, and "All" is not active. A pick of any chip clears the tile (`defaultListState`).
+  const activeId = viewById(views, picked)?.id ?? (state.tile ? null : autoViewId(state, views, fields));
   const active = viewById(views, activeId);
   const computed = useMemo(() => listDirty(state, active, fields), [state, active, fields]);
   // A failed list hides "Save view": the new chip could not show.
@@ -104,6 +106,7 @@ export function StudioSavedViewsStrip({ pkg, object, fields, allLabel, state, ow
         allLabel={allLabel}
         views={views}
         activeId={activeId}
+        allActive={!state.tile}
         dirty={dirty}
         isAdmin={owner}
         busy={busy}

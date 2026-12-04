@@ -408,7 +408,7 @@ def test_only_the_author_turns_on_a_studio_record_trigger(world) -> None:
 
     got = _run(world, fn)
     assert got["manager"] == (
-        403, "Only the author of this workflow can add or change a Studio record trigger."), got
+        403, "Only the author of this workflow can add or change a Studio trigger."), got
     assert got["after refusal"] == _seeded("live"), got
     assert (got["author"], got["manager off"]) == (200, 200), got
     assert _triggers(world, "live") == _seeded("live")
