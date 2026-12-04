@@ -1907,6 +1907,9 @@ class _Doomed:
     count: int
     done: str
     shown: tuple[str, ...] = ()
+    #: The ids of what goes, in a fixed order. The recheck after the card
+    #: compares them, so a swap that keeps the count still refuses.
+    ids: tuple[str, ...] = ()
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -1936,6 +1939,29 @@ def _areas_of(profile: dict[str, Any]) -> dict[str, Any]:
     return {a: v for a, v in (areas or {}).items() if a in AREAS and isinstance(v, dict)}
 
 
+#: The parts of the profile, other than the lists, that Forget everything
+#: removes, and the words of the card for each. ``learning`` counts only when
+#: the member turned it off.
+_OTHER_PARTS: tuple[tuple[str, str], ...] = (
+    ("address", "your name"),
+    ("style", "your style"),
+    ("interview", "the interview"),
+    ("notes", "your notes"),
+    ("celebrations", "your birthday and festival picks"),
+    ("learning", "your switch that stops learning"),
+)
+
+
+def _others_of(profile: dict[str, Any]) -> list[tuple[str, str]]:
+    """The other parts that *profile* holds, as (key, words)."""
+    return [(key, words) for key, words in _OTHER_PARTS
+            if (profile.get(key) is False if key == "learning" else bool(profile.get(key)))]
+
+
+def _ids_of(rows: list[dict[str, Any]]) -> tuple[str, ...]:
+    return tuple(str(r.get("id") or "") for r in rows)
+
+
 def _summary_line(row: dict[str, Any]) -> str:
     head = " - ".join(p for p in (str(row.get("date") or "")[:10],
                                   _own_text(row.get("title"))) if p)
@@ -1947,29 +1973,36 @@ async def _doomed(headers: dict[str, str], scope: str, item: str) -> _Doomed:
     if scope == "all":
         profile = await _stored_of(headers)
         rows, more = await _summaries_of(headers)
-        facts, names = len(_facts_of(profile)), len(profile.get("aliases") or [])
+        fact_rows = _facts_of(profile)
+        alias_rows = [a for a in profile.get("aliases") or [] if isinstance(a, dict)]
+        facts, names = len(fact_rows), len(alias_rows)
         summaries = "more than 50 chat summaries" if more else _plural(
             len(rows), "chat summary", "chat summaries")
-        words = any(profile.get(k) for k in ("address", "style", "interview", "notes"))
-        count = facts + names + len(rows) + (1 if words else 0)
-        detail = (f"It forgets {_plural(facts, 'fact', 'facts')}, "
-                  f"{_plural(names, 'name of a colleague', 'names of colleagues')}, "
-                  f"{summaries}, your name, your style and the interview. "
+        others = _others_of(profile)
+        count = facts + names + len(rows) + (1 if more else 0) + len(others)
+        parts = [_plural(facts, "fact", "facts"),
+                 _plural(names, "name of a colleague", "names of colleagues"),
+                 summaries, *(words for _key, words in others)]
+        detail = (f"It forgets {', '.join(parts[:-1])} and {parts[-1]}. "
                   "Your app settings stay.")
+        ids = (*(f"fact:{i}" for i in _ids_of(fact_rows)),
+               *(f"alias:{i}" for i in _ids_of(alias_rows)),
+               *(f"summary:{i}" for i in _ids_of(rows)), f"more:{more}",
+               *(f"part:{key}" for key, _words in others))
         return _Doomed("Forget everything about you?", detail, count,
-                       "Forgot everything about you. Your app settings stay.")
+                       "Forgot everything about you. Your app settings stay.", (), ids)
     if scope == "interview":
         areas = _areas_of(await _stored_of(headers))
         n = len(areas)
         return _Doomed(f"Reset the interview of {_plural(n, 'area', 'areas')}?",
                        f"{_plural(n, 'area', 'areas')} open again. Your facts stay.",
                        n, f"Reset the interview. {_plural(n, 'area', 'areas')} open again.",
-                       tuple(sorted(areas)))
+                       tuple(sorted(areas)), tuple(sorted(areas)))
     if scope == "interview_item":
         n = 1 if item in _areas_of(await _stored_of(headers)) else 0
-        return _Doomed(f"Reset the interview area «{item}»?",
-                       "The area opens again. Your facts stay.", n,
-                       f"Reset the interview area «{item}».", (item,))
+        return _Doomed(f"Reset 1 interview area «{item}»?",
+                       "1 area opens again. Your facts stay.", n,
+                       f"Reset the interview area «{item}».", (item,), (item,) if n else ())
     rows, more = await _summaries_of(headers)
     if scope == "summaries":
         n = len(rows)
@@ -1980,12 +2013,14 @@ async def _doomed(headers: dict[str, str], scope: str, item: str) -> _Doomed:
                        "A new summary can come after a new message.",
                        n + (1 if more else 0),
                        f"Deleted {many} chat {'summary' if n == 1 else 'summaries'}.",
-                       tuple(_summary_line(r) for r in rows[:5]))
+                       tuple(_summary_line(r) for r in rows[:5]),
+                       (*_ids_of(rows), f"more:{more}"))
     one = next((r for r in rows if str(r.get("id") or "") == item), None)
     return _Doomed("Delete this 1 chat summary?",
                    "It deletes 1 chat summary. A new summary can come after a new message.",
                    0 if one is None else 1, "Deleted 1 chat summary.",
-                   () if one is None else (_summary_line(one),))
+                   () if one is None else (_summary_line(one),),
+                   () if one is None else (item,))
 
 
 async def _ask_delete(doomed: _Doomed) -> None:
@@ -2011,8 +2046,11 @@ async def _delete(scope: str, item: str) -> str:
     if doomed.count == 0:
         raise _Refused(DELETE_NOTHING)
     await _ask_delete(doomed)
-    # The card waited. A count that moved meanwhile was not the card's.
-    if (await _doomed(headers, scope, item)).count != doomed.count:
+    # The card waited. A count or an id that moved meanwhile was not the card's:
+    # a swap that keeps the count refuses too. For the summaries, the ids are
+    # those of the newest 50 that the route lists.
+    again = await _doomed(headers, scope, item)
+    if (again.count, again.ids) != (doomed.count, doomed.ids):
         raise _Refused(DELETE_CHANGED)
     yes = {**headers, OFFER_HEADER: OFFER_YES}
     if scope == "all":

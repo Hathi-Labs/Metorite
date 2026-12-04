@@ -257,7 +257,7 @@ def test_the_tool_takes_no_member_and_no_org() -> None:
 @pytest.mark.parametrize(("scope", "item", "title", "path"), [
     ("all", "", "Forget everything about you?", ""),
     ("interview", "", "Reset the interview of 2 areas?", "/interview"),
-    ("interview_item", "role", "Reset the interview area «role»?", "/interview/role"),
+    ("interview_item", "role", "Reset 1 interview area «role»?", "/interview/role"),
     ("summaries", "", "Delete these 3 chat summaries?", "/summaries"),
     ("summary_item", "s2", "Delete this 1 chat summary?", "/summaries/s2"),
 ])
@@ -339,6 +339,58 @@ async def test_a_count_that_moved_while_the_card_waited_deletes_nothing(
     out = await pt.profile_delete("summaries")
     assert out.endswith(pt.DELETE_CHANGED)
     assert gate.deletes() == []
+
+
+@pytest.mark.parametrize("scope", ["summaries", "all"])
+async def test_a_swap_that_keeps_the_count_deletes_nothing(tool, monkeypatch, scope) -> None:
+    """Review P2: one summary goes and another comes while the card waits. The
+    count stays 3, and the ids differ, so nothing is deleted."""
+    gate, cards = tool
+
+    async def confirm(shown: str, reasons: Any = None, title: str = "") -> None:
+        cards.append(title)
+        gate.summaries[0] = {"id": "s9", "title": "Swap", "text": "q"}
+
+    monkeypatch.setattr(pt, "_confirm", confirm)
+    out = await pt.profile_delete(scope)
+    assert out.endswith(pt.DELETE_CHANGED), out
+    assert gate.deletes() == []
+
+
+async def test_a_fact_swap_under_forget_all_deletes_nothing(tool, monkeypatch) -> None:
+    gate, cards = tool
+
+    async def confirm(shown: str, reasons: Any = None, title: str = "") -> None:
+        cards.append(title)
+        gate.profile["facts"] = [{"id": "f9", "text": "new", "kind": "about"},
+                                 gate.profile["facts"][1]]
+
+    monkeypatch.setattr(pt, "_confirm", confirm)
+    out = await pt.profile_delete("all")
+    assert out.endswith(pt.DELETE_CHANGED), out
+    assert gate.deletes() == []
+
+
+async def test_forget_all_counts_a_stored_birthday(tool) -> None:
+    """Review P2: only a birthday is stored. The count is above 0, so the card
+    shows, and it names the birthday."""
+    gate, cards = tool
+    gate.profile = {"facts": [], "aliases": [], "address": {}, "style": {},
+                    "celebrations": {"birthday": "03-14"}}
+    gate.summaries = []
+    out = await pt.profile_delete("all")
+    assert out.startswith('profile: {"status":"saved"'), out
+    assert "your birthday and festival picks" in cards[0][1][0]
+    assert [c[0] for c in gate.deletes()] == ["DELETE"]
+
+
+async def test_forget_all_counts_learning_off(tool) -> None:
+    gate, cards = tool
+    gate.profile = {"facts": [], "aliases": [], "learning": False}
+    gate.summaries = []
+    await pt.profile_delete("all")
+    assert "your switch that stops learning" in cards[0][1][0]
+    assert len(gate.deletes()) == 1
 
 
 @pytest.mark.parametrize(("scope", "item"), [
