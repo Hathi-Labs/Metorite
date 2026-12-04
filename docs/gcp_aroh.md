@@ -229,7 +229,9 @@ To check it: `gcloud compute routers nats describe aroh-nat --router=aroh-router
 modes `--print` (the default), `--check` and `--apply`. Run a step from a dev
 machine with `push.sh`. It sends the scripts and the image context of the
 current commit to a new run dir on the box. It sends no key, no `.env` file
-and no token. A push never changes the files that the firewall drop-in runs.
+and no token.
+
+A push never changes the files that the firewall drop-in runs.
 Only the gated firewall step copies them to `/opt/metorite-sandbox-box/firewall`.
 
 ```bash

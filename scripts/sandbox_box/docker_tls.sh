@@ -26,8 +26,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 . "$here/common.sh"
 
-readonly TLS_DIR=/etc/docker/tls
-readonly CLIENT_DIR=/root/metorite-sandbox-client
+# The two dirs can move for the fence test only (stub tools, no root).
+readonly TLS_DIR="${SANDBOX_BOX_TLS_DIR:-/etc/docker/tls}"
+readonly CLIENT_DIR="${SANDBOX_BOX_CLIENT_DIR:-/root/metorite-sandbox-client}"
 readonly DROPIN=/etc/systemd/system/docker.service.d/metorite-tls.conf
 readonly PORT=2376
 readonly DAYS=825

@@ -11,7 +11,8 @@ entry of `runsc install` stays.
 --hardening   live-restore, icc off, no userland proxy, no-new-privileges,
               bounded logs
 --slice       every container under metorite-sandbox.slice (cgroup-parent)
---verify      exit 0 when the file holds every hardening key, else 1
+--verify      exit 0 when the file holds every hardening key and the
+              default runtime is runc (or unset), else 1
 
 The default runtime stays runc: see docker_daemon.sh for why.
 --tls ADDR    dockerd listens on the unix socket and on tcp://ADDR:2376 only,
@@ -55,6 +56,9 @@ def merge(current: dict, *, hardening: bool, tls: str | None, slice_: bool = Fal
         out.update(HARDENING)
     if slice_:
         out["cgroup-parent"] = SLICE
+    elif out.get("cgroup-parent") == SLICE:
+        # The script owns this key: a failed probe takes it out again.
+        del out["cgroup-parent"]
     if tls is not None:
         addr = private_v4(tls)
         out.update({
@@ -86,7 +90,9 @@ def main(argv: list[str]) -> int:
     path = Path(args.file)
     current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     if args.verify:
-        return 0 if all(current.get(k) == v for k, v in HARDENING.items()) else 1
+        hardened = all(current.get(k) == v for k, v in HARDENING.items())
+        runc = current.get("default-runtime", "runc") == "runc"
+        return 0 if hardened and runc else 1
     try:
         merged = merge(current, hardening=args.hardening, tls=args.tls, slice_=args.slice)
     except ValueError as exc:

@@ -477,3 +477,84 @@ def test_firewall_check_fails_a_wrong_box(tmp_path: Path, mode: str, delta: int,
     res = _sh("egress_firewall.sh", "--check", env=_stub_env(tmp_path, mode, _chain_len() + delta, dropin))
     assert res.returncode != 0
     assert "PASS egress firewall" not in res.stdout
+
+
+# ── docker_tls --check, with stub ufw, ss and stat ────────────────────────────
+
+_TLS_STUB = """#!/bin/bash
+name="$(basename "$0")"
+case "$name" in
+  stat) echo "${STUB_MODE_BITS:-600} root" ;;
+  ss) printf '%s\\n' "LISTEN 0 4096 ${STUB_LISTEN:-10.40.32.2:2376} 0.0.0.0:*" | awk '{print}' ;;
+  ufw)
+    echo "Status: active"
+    echo "2376/tcp ALLOW IN ${STUB_UFW_SRC:-10.40.0.2} # metorite-docker-tls"
+    ;;
+esac
+exit 0
+"""
+
+
+def _tls_env(tmp_path: Path, **over: str) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in ("stat", "ss", "ufw"):
+        f = bin_dir / name
+        f.write_text(_TLS_STUB, encoding="utf-8")
+        f.chmod(0o755)
+    tls, client = tmp_path / "tls", tmp_path / "client"
+    tls.mkdir(exist_ok=True)
+    client.mkdir(exist_ok=True)
+    for f in (tls / "ca-key.pem", tls / "server-key.pem", client / "key.pem", client / "cert.pem", client / "ca.pem"):
+        f.write_text("x", encoding="utf-8")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "SANDBOX_BOX_ADDR": "10.40.32.2",
+        "SANDBOX_BOX_TLS_DIR": str(tls),
+        "SANDBOX_BOX_CLIENT_DIR": str(client),
+    }
+    env.update(over)
+    return env
+
+
+def test_tls_check_passes_a_whole_box(tmp_path: Path) -> None:
+    res = _sh("docker_tls.sh", "--check", env=_tls_env(tmp_path))
+    assert res.returncode == 0, res.stderr
+    assert "PASS docker TLS" in res.stdout
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"STUB_MODE_BITS": "644"},
+        {"STUB_UFW_SRC": "Anywhere"},
+        {"STUB_LISTEN": "0.0.0.0:2376"},
+    ],
+    ids=["key-mode-644", "ufw-anywhere", "listen-every-address"],
+)
+def test_tls_check_fails_a_wrong_box(tmp_path: Path, over: dict[str, str]) -> None:
+    res = _sh("docker_tls.sh", "--check", env=_tls_env(tmp_path, **over))
+    assert res.returncode != 0
+    assert "PASS docker TLS" not in res.stdout
+
+
+def test_daemon_slice_key_goes_when_the_probe_fails() -> None:
+    had = {**RUNSC, "cgroup-parent": "metorite-sandbox.slice"}
+    assert "cgroup-parent" not in daemon_config.merge(had, hardening=True, tls=None)
+    other = {**RUNSC, "cgroup-parent": "someone-else.slice"}
+    assert daemon_config.merge(other, hardening=True, tls=None)["cgroup-parent"] == "someone-else.slice"
+
+
+def test_daemon_verify_fails_a_runsc_default(tmp_path: Path) -> None:
+    f = tmp_path / "daemon.json"
+    f.write_text(json.dumps({**daemon_config.merge(RUNSC, hardening=True, tls=None), "default-runtime": "runsc"}), encoding="utf-8")
+    assert _run([sys.executable, str(BOX / "daemon_config.py"), "--file", str(f), "--verify"]).returncode == 1
+
+
+def test_drop_in_marks_itself() -> None:
+    assert "Environment=SANDBOX_BOX_IN_DROPIN=1" in _read(UNITS / "docker-firewall.conf")
+    assert "INVOCATION_ID" not in _read(BOX / "egress_firewall.sh")
+
+
+def test_push_sends_an_empty_door() -> None:
+    assert '${SANDBOX_DOOR_UPSTREAM+set}' in _read(BOX / "push.sh")

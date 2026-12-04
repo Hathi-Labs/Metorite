@@ -40,9 +40,12 @@ if [[ "$mode" != --print && "$mode" != --check ]] \
 fi
 
 envs=()
-for v in SANDBOX_BOX_GATE_OK SANDBOX_DOOR_UPSTREAM SANDBOX_DOCKER_CLIENT_CIDR SANDBOX_BOX_ADDR; do
+for v in SANDBOX_BOX_GATE_OK SANDBOX_DOCKER_CLIENT_CIDR SANDBOX_BOX_ADDR; do
   [[ -n "${!v:-}" ]] && envs+=("$v=$(printf '%q' "${!v}")")
 done
+# The door goes over when it is set, even empty: an empty value clears the
+# recorded door on the box.
+[[ -n "${SANDBOX_DOOR_UPSTREAM+set}" ]] && envs+=("SANDBOX_DOOR_UPSTREAM=$(printf '%q' "$SANDBOX_DOOR_UPSTREAM")")
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT

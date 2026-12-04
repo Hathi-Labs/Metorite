@@ -2,7 +2,8 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. **D130** answers every owner call of §14,
+- **Status:** ACTIVE, 2026-10-27. The box side of `aroh-sandbox-1` is scripted
+  in `scripts/sandbox_box/` (task 5057, 2026-12-04, fence SBX-F34). **D130** answers every owner call of §14,
   and takes each recommendation. **D187** amends the spec on 2026-11-07
   (§0a): a user tool is an AI Studio package. **D224** sets the order of
   work on 2026-11-15 (§0b): chains of existing actions first, code last.

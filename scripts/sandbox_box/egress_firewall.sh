@@ -139,8 +139,8 @@ apply() {
   need_gate WS43-G4
   need_root --apply
   apply_rules
-  # Inside the drop-in (systemd sets INVOCATION_ID) the rules are all.
-  [[ -n "${INVOCATION_ID:-}" ]] && return 0
+  # Inside the drop-in (it sets SANDBOX_BOX_IN_DROPIN=1) the rules are all.
+  [[ "${SANDBOX_BOX_IN_DROPIN:-}" == 1 ]] && return 0
   # Outside it: copy this script and its parts to a fixed dir that only this
   # gated step writes, and make Docker depend on it. A failed apply in
   # ExecStartPre stops Docker from starting (fail closed).
