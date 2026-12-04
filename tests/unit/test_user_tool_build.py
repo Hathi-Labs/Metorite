@@ -1871,7 +1871,10 @@ async def test_the_build_session_holds_its_own_tools_only(
         assert seen[flag] is value, flag
     pin = seen["middleware"]
     assert [type(m) for m in pin] == [WithholdTools, RefuseTools]
-    assert ute.SESSION_FILE_TOOLS | {"run_command", "smoke_test"} == ute.SESSION_TOOLS
+    # CE-3b-2: the two read-only catalog tools of a Studio build join the list.
+    # A plain build (no ``app_id``) still gets only the two tools above.
+    assert ute.SESSION_FILE_TOOLS | {"run_command", "smoke_test", "studio_describe",
+                                     "studio_list_actions"} == ute.SESSION_TOOLS
 
     async def noop() -> str:
         return "ran"

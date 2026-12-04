@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ════════════════════════════════════════════════════════════════════════════
-# Write the four env files of the Aroh VM from deploy/gcp/env/*.template
+# Write the five env files of the Aroh VM from deploy/gcp/env/*.template
 # (AROH-2, task 4239). startup.sh runs it as root at each boot.
 #
 # The secrets come from Secret Manager, read with the VM's own Google identity
 # (sa-aroh-app-test on the test VM, sa-aroh-prod on aroh-prod-1). Root reads them over the REST API
 # with the token of the metadata server. The user acb cannot reach that server
 # (units/aroh-metadata-guard.service). No value is printed, and no value
-# touches the disk outside the four env files and the CA file.
+# touches the disk outside the five env files and the CA file.
 #
 # Each env file keeps its inode. The gateway sandbox binds the inode of .env
 # at start (deploy/hostinger/AGENTS.md, tests/unit/test_env_inode.py). So the
@@ -103,6 +103,7 @@ declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
   [OPERATOR_URL]="https://operator.$base"
+  [MCP_URL]="https://mcp.$base"
   [SQL_HOST]="$sql_ip"
   [SQL_SSLMODE]="$sslmode"
   [SQL_OWNER]="$AROH_SQL_OWNER"
@@ -156,6 +157,9 @@ render "$GCP_DIR/env/app.env.template" "$APP/.env"
 render "$GCP_DIR/env/customer_console.env.template" "$APP/apps/services/customer_console/.env"
 render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane/.env.local"
 render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operator_console/.env.local"
+# The MCP edge (AROH-7b, task 4927). systemd reads this file as root, and the
+# edge, a DynamicUser, cannot open it.
+render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"
 
 # The server CA of Cloud SQL: a public certificate, so 0644.
 install -d -m 0755 "$AROH_ETC"
