@@ -241,8 +241,7 @@ def test_a_failed_holder_write_on_the_executor_re_claim_keeps_the_run_live(relay
     failed holder SET there must not drop the thread from ``_LOCAL_RUNS``.
     Otherwise ``run_liveness()`` answers ``dead`` while the run lives, and
     the next request folds the live run (``recover_dead_run``). Main kept
-    the run live. Red when ``claim_run`` discards a thread that it did not
-    add."""
+    the run live. Red when ``claim_run`` discards the thread on a fault."""
     holder = run_liveness.run_owner_key(_TID)
     active = stream_relay._active_key(_TID)
 
@@ -276,6 +275,80 @@ def test_a_failed_holder_write_on_the_executor_re_claim_keeps_the_run_live(relay
     assert after == before, "the failed re-claim touched the holder or the flag"
     assert local, "the failed re-claim dropped the thread from _LOCAL_RUNS"
     assert live == "live", "the live run reads dead after a holder blip"
+
+
+def test_a_failed_holder_write_strands_no_local_run_when_redis_is_down(relay, monkeypatch):
+    """Review P2-1 of slice 2b-2a. ``claim_run`` keeps the thread in
+    ``_LOCAL_RUNS`` on a fault, so the cleanup of ``start_detached`` removes
+    it. Redis is down, so each DELETE of ``mark_inactive`` raises before it
+    reaches ``release_run``. The cleanup still removes the thread, the run
+    token and the reservation. Red when the cleanup relies on
+    ``mark_inactive`` alone."""
+    holder = run_liveness.run_owner_key(_TID)
+    real_set = relay.set
+    real_delete = relay.delete
+    down: list[bool] = []
+
+    async def _set(key, *a: Any, **k: Any):
+        if key == holder:
+            down.append(True)  # Redis goes down at the holder SET
+            raise ConnectionError("redis down")
+        return await real_set(key, *a, **k)
+
+    async def _delete(*a: Any, **k: Any):
+        if down:
+            raise ConnectionError("redis down")
+        return await real_delete(*a, **k)
+
+    monkeypatch.setattr(relay, "set", _set)
+    monkeypatch.setattr(relay, "delete", _delete)
+
+    async def _go():
+        with pytest.raises(stream_relay.RunHolderFault):
+            await _start(_ORG_A, asyncio.Event(), [], "a", _BOTH)
+
+    asyncio.run(_go())
+    assert _TID not in run_liveness._LOCAL_RUNS, "the refused start stranded a local run"
+    assert _TID not in stream_relay._RUN_TOKENS
+    assert _TID not in stream_relay._DETACHED_TASKS
+    assert stream_relay._STARTING_ORGS == {}
+
+
+def test_a_holder_write_that_applies_then_fails_keeps_a_run_with_no_start_live(relay, monkeypatch):
+    """Review P2-1 of slice 2b-2a. A run through ``run_agent_stream`` with no
+    ``start_detached`` (the Studio skill test) has ONE claim: the executor's
+    ``mark_active(keep_run_facts=True)``, under ``suppress``. The holder SET
+    applies in Redis, and then the client gets an error. The thread must stay
+    in ``_LOCAL_RUNS``, and the heartbeat must start, as on main. Else
+    ``run_liveness()`` answers ``dead``, and the next message folds the live
+    run. Red when ``claim_run`` discards the thread on a fault."""
+    holder = run_liveness.run_owner_key(_TID)
+    beats: list[str] = []
+    monkeypatch.setattr(run_liveness, "ensure_heartbeat", lambda: beats.append("beat"))
+    monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", set())
+    real_set = relay.set
+
+    async def _applied_then_failed(key, *a: Any, **k: Any):
+        out = await real_set(key, *a, **k)
+        if key == holder:
+            raise TimeoutError("the reply was lost after the write")
+        return out
+
+    monkeypatch.setattr(relay, "set", _applied_then_failed)
+
+    async def _go():
+        with contextlib.suppress(Exception):  # as the executor does
+            await stream_relay.mark_active(
+                _TID, keep_run_facts=True, organization_id=_ORG_A,
+            )
+        monkeypatch.setattr(relay, "set", real_set)
+        return await run_liveness.run_liveness(_TID, organization_id=_ORG_A)
+
+    live = asyncio.run(_go())
+    assert relay.store.get(holder) == run_liveness.INSTANCE_ID
+    assert _TID in run_liveness._LOCAL_RUNS, "the fault dropped the thread"
+    assert live == "live", "a live run with no start reads dead after a lost reply"
+    assert beats, "the failure path skipped ensure_heartbeat"
 
 
 def test_the_drain_tee_and_its_end_name_the_run_org(relay, monkeypatch):

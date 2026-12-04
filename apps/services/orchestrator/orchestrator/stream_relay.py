@@ -2307,6 +2307,14 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             # busy for an hour. Best-effort: Redis is likely down.
             with contextlib.suppress(Exception):
                 await mark_inactive(thread_id, organization_id=organization_id)
+            # Review P2-1: claim_run keeps the thread in _LOCAL_RUNS, so this
+            # cleanup removes it. mark_inactive reaches release_run only
+            # after its deletes, and a delete can raise. release_run discards
+            # the thread first, before any Redis call, so call it again here.
+            from orchestrator.run_liveness import release_run
+
+            with contextlib.suppress(Exception):
+                await release_run(thread_id)
             if _RUN_TOKENS.get(thread_id) is _run_token:
                 _RUN_TOKENS.pop(thread_id, None)
             raise

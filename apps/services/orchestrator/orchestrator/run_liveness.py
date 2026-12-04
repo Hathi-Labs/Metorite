@@ -164,18 +164,21 @@ async def claim_run(thread_id: str, *, organization_id: str | None) -> None:
     and it starts the beat loop when none runs.
 
     Slice 2b-2a (task 4348): a failed holder SET raises
-    ``stream_relay.RunHolderFault``, so the start refuses. It removes the
-    thread from ``_LOCAL_RUNS`` only when this call added it. A re-claim of
-    a live run (the executor's ``keep_run_facts`` call) keeps it. A run with no
+    ``stream_relay.RunHolderFault``, so the start refuses. It keeps the
+    thread in ``_LOCAL_RUNS`` and starts the heartbeat, as main did, because
+    the SET may have applied. Only the cleanup of ``start_detached`` removes
+    the thread (``release_run``). A claim with no start, such as the
+    executor's ``keep_run_facts`` call, keeps the run live. A run with no
     holder is invisible to the design G check of another process, so a start
     of another org could pass there. The other writes stay best-effort.
     *organization_id* is the org of the run. The keys do not move in this
     slice.
     """
-    # Review F1: the executor marks the SAME run again (``keep_run_facts``).
-    # A failed SET there must not drop a thread that this call did not add,
-    # or ``run_liveness()`` reads the live run as dead.
-    added = thread_id not in _LOCAL_RUNS
+    # Review P2-1: a failed SET discards nothing here. The SET may have
+    # applied before the client lost the reply, and the executor ignores a
+    # fault of its own claim (``keep_run_facts``). So the thread stays in
+    # ``_LOCAL_RUNS`` and the heartbeat starts, as on main. Only the start's
+    # own cleanup in ``start_detached`` removes it (``release_run``).
     _LOCAL_RUNS.add(thread_id)
     try:
         r = await _client()
@@ -184,9 +187,8 @@ async def claim_run(thread_id: str, *, organization_id: str | None) -> None:
             ex=stream_relay.STREAM_TTL_SECONDS,
         )
     except Exception as exc:
-        if added:
-            _LOCAL_RUNS.discard(thread_id)
         _log.warning("run_liveness.claim_failed", thread_id=thread_id[:12], refused=True)
+        ensure_heartbeat()
         raise stream_relay.RunHolderFault(thread_id) from exc
     stream_relay.note_holder_pushed(thread_id)
     try:
