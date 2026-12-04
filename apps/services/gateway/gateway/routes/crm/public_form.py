@@ -1,0 +1,663 @@
+"""CRM · the hosted page and the submit pipeline of a web form (CRM-FORMS S3).
+
+Spec: ``project-docs/specs/crm_conversational.md`` "CRM-M10. Forms", the
+public routes, the answers of the submit route and the "S3 build notes",
+which win where they differ. Task 4937, epic 4933. No migration.
+
+This module is the surface handler of the door kind ``crm_form``. The door
+(``gateway/public_door.py``) checks the size, the token, ``PUBLIC_DOOR_ORGS``,
+the Origin and the address limit. Then it binds the org of the token row and
+calls :class:`FormSurface` in ``tenant_session(org)``. Each method RETURNS a
+response. It never raises on purpose, because an error becomes the flat 404
+and rolls the transaction back.
+
+**A page read** (``GET /f/{token}``), :meth:`FormSurface.view`:
+
+* The form of the door row, not deleted. An org off ``CRM_FORMS_ORGS``
+  (``flags.forms_allowed``), an org in Mirror mode, a deleted form and a
+  draft give ``public_door.not_found(VIEW)``: one static page, the same bytes
+  as an unknown token.
+* A closed form, and a form past ``closes_at``: 200 with "This form is
+  closed." A paused form: 200 with its own text (FX-19, FX-63).
+* A live form: the page of ``form_page.render_form``, with a fresh nonce, the
+  CSP of ``form_page.page_csp`` and a signed issue time ``ft``.
+
+**A post** (``POST /f/{token}/submit``), :meth:`FormSurface.submit`, in order:
+
+1. The body is a JSON object, else 400 ``invalid``. A NUL byte is 400.
+2. The form, the flag, the mode and the state, as for a page read. Any miss
+   is the flat JSON 404, and so is a closed, paused or past form.
+3. The honeypot ``hp``: a hit answers the thank-you and writes nothing.
+4. The fill time ``ft`` (:func:`check_ft`): missing, false, from the future
+   or younger than 2 seconds is 429 ``too_fast`` with the honest text of
+   Forms UX Decision 2. Older than 24 hours is 422 ``reload``.
+5. The values (:func:`check_values`): 400 ``{error:"invalid", fields}``.
+6. In one savepoint: the form row ``FOR UPDATE``, the daily cap (429
+   ``form_full``) and the limit of 60 stored posts a minute (429
+   ``too_many``), both counted in UTC under the lock. Then the ``create`` of
+   the target in its own savepoint, and the submission row. A failed
+   submission insert rolls the savepoint back and answers 503
+   ``unavailable`` (FX-72). A failed ``create`` stores the row as ``failed``.
+7. The thank-you: ``{ok:true, message}`` or ``{ok:true, redirect_url}``.
+   A new person, a match, a duplicate, a failed write and a honeypot hit get
+   the same bytes. The answer never says who is a contact (FX-61).
+
+**The owner** (:class:`_Owner`). A member rule takes that member when the
+member is active. A round robin skips members who are not active, and moves
+``rr_cursor`` under the form lock for a new lead only. With no active member
+of the rule, the owner is the member who made the form. If that member left
+too, no owner and no task (S3 rule for FX-10 and FX-11).
+
+**The fill-time token.** ``ft`` is ``<issued>.<mac>``. The mac is an
+HMAC-SHA256 of the door id and the issue time, keyed with
+``gateway_session_secret`` under its own domain (:data:`FT_DOMAIN`). An empty
+or public secret (``acb_auth.member_proof._usable``) gives no ``ft``, so
+every post reads as a fast fill. The secret never falls back to a weak key.
+
+**Tenancy (R5).** The org comes only from the door row. No body key and no
+query value names an org, a member or a record. Each statement runs in the
+session of the door, and each call that takes an org gets the door's org.
+
+**Cookies.** None. The door strips a ``Set-Cookie`` and reads none.
+
+This module and ``routes/crm/forms.py`` are the two that run SQL on
+``crm_forms`` and ``crm_form_submissions``. Fences:
+``tests/unit/test_crm_public_form.py`` and
+``tests/unit/test_crm_public_form_r8.py`` (R8).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import re
+import secrets
+import time
+from datetime import UTC, date, datetime
+from typing import Any
+
+from acb_common import get_logger, get_settings
+from fastapi.responses import HTMLResponse, JSONResponse
+from gateway import form_targets, public_door
+from gateway.routes.crm import flags, form_page
+from gateway.routes.crm.core import is_mirror_mode
+from gateway.routes.crm.forms import DOOR_KIND, TAG_RE, redirect_ok
+from gateway.routes.crm.records import ACTIVE_MEMBER_RULE
+from sqlalchemy import text
+from starlette.responses import Response
+
+_log = get_logger("gateway.crm.public_form")
+
+#: The domain of the fill-time HMAC, so no other use of the secret can make one.
+FT_DOMAIN = b"metorite:crm-form-ft:v1:"
+#: A post sooner than this after the page read is a fast fill.
+MIN_FILL_SECONDS = 2
+#: A page older than this asks for a reload.
+FT_MAX_AGE_SECONDS = 24 * 3600
+#: How far in the future an issue time may be (clock skew between processes).
+FT_SKEW_SECONDS = 60
+
+#: The most letters of one answer (FX-36).
+VALUE_MAX = 2000
+#: The most answers that no form field names. They stay on the submission.
+UNKNOWN_MAX = 60
+#: The longest page URL and referrer that a submission keeps.
+URL_MAX = 2048
+#: The utm keys that a submission keeps.
+UTM_KEYS: tuple[str, ...] = ("utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content")
+UTM_MAX = 200
+
+#: The stored posts of one form in one minute, past which a post is 429.
+MINUTE_LIMIT = 60
+#: The window in which the same answers to the same record are a duplicate.
+DUPLICATE_MINUTES = 10
+
+_KEY_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,64}\Z")
+_EMAIL_RE = re.compile(r"\A[^@\s]{1,64}@[^@\s]{1,253}\.[^@\s.]{2,63}\Z")
+_DATE_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+_PHONE_CHARS = re.compile(r"\A\+?[0-9 ().-]{1,32}\Z")
+
+#: The error text of each field check (FX-5, FX-23, FX-36).
+FIELD_TEXT: dict[str, str] = {
+    "required": "Fill in this field.",
+    "email": "Enter an email address.",
+    "phone": "Enter a phone number with 7 to 15 digits.",
+    "number": "Enter a number.",
+    "date": "Enter a date as YYYY-MM-DD.",
+    "select": "Choose one of the options.",
+    "checkbox": "Tick or untick this box.",
+    "text": "Enter text.",
+    "too_long": f"Keep this under {VALUE_MAX} letters.",
+}
+
+
+def _now() -> float:
+    return time.time()
+
+
+# ── The fill-time token ─────────────────────────────────────────────────────
+
+
+def _ft_key() -> bytes | None:
+    """The key of ``ft``, or None when the secret is empty or public."""
+    from acb_auth.member_proof import _usable
+
+    raw = str(getattr(get_settings(), "gateway_session_secret", "") or "")
+    if not _usable(raw):
+        return None
+    return raw.encode("utf-8")
+
+
+def _ft_mac(key: bytes, door_id: str, issued: int) -> str:
+    msg = FT_DOMAIN + f"{door_id}:{issued}".encode("ascii")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()
+
+
+def issue_ft(door_id: str, now: float | None = None) -> str:
+    """A signed issue time for one page read, or ``""`` with no usable secret."""
+    key = _ft_key()
+    if key is None:
+        return ""
+    issued = int(now if now is not None else _now())
+    return f"{issued}.{_ft_mac(key, door_id, issued)}"
+
+
+def check_ft(door_id: str, ft: Any, now: float | None = None) -> str | None:
+    """None for a good ``ft``, else ``"too_fast"`` or ``"reload"``."""
+    key = _ft_key()
+    if key is None or not isinstance(ft, str) or len(ft) > 100 or "." not in ft:
+        return "too_fast"
+    issued_raw, mac = ft.split(".", 1)
+    if not issued_raw.isdigit() or len(issued_raw) > 12:
+        return "too_fast"
+    issued = int(issued_raw)
+    if not hmac.compare_digest(mac, _ft_mac(key, door_id, issued)):
+        return "too_fast"
+    current = now if now is not None else _now()
+    age = current - issued
+    if age < -FT_SKEW_SECONDS or age < MIN_FILL_SECONDS:
+        return "too_fast"
+    if age > FT_MAX_AGE_SECONDS:
+        return "reload"
+    return None
+
+
+# ── The answers ─────────────────────────────────────────────────────────────
+
+
+def _json(value: Any) -> Any:
+    if isinstance(value, str | bytes):
+        return json.loads(value)
+    return value
+
+
+def thank_you_body(thank_you: Any) -> dict[str, Any]:
+    """The 200 body of a post. Only a stored https URL is a redirect."""
+    stored = _json(thank_you) if thank_you is not None else None
+    if isinstance(stored, dict) and stored.get("kind") == "redirect":
+        url = str(stored.get("url") or "").strip()
+        if redirect_ok(url):
+            return {"ok": True, "redirect_url": url}
+    if isinstance(stored, dict) and stored.get("kind") == "message" and stored.get("text"):
+        return {"ok": True, "message": str(stored["text"])}
+    return {"ok": True, "message": form_page.TEXTS["thanks"]}
+
+
+def _thanks(form: Any) -> Response:
+    return JSONResponse(thank_you_body(form.thank_you), status_code=200)
+
+
+def _error(status: int, code: str, **extra: Any) -> Response:
+    return JSONResponse({"error": code, **extra}, status_code=status)
+
+
+def contact_line(contact: str | None) -> str:
+    """The honest text of a fast fill or a rate limit (Forms UX, Decision 2)."""
+    base = "We could not send this. Please try again in a minute"
+    contact = (contact or "").strip()
+    return f"{base}, or write to {contact}." if contact else f"{base}."
+
+
+def _has_nul(value: Any) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_nul(v) for v in value)
+    return False
+
+
+def _phone(raw: str) -> str | None:
+    """A phone as ``+`` and digits, or digits. 7 to 15 digits, else None."""
+    value = raw.strip()
+    if not _PHONE_CHARS.match(value):
+        return None
+    digits = re.sub(r"\D", "", value)
+    if not 7 <= len(digits) <= 15:
+        return None
+    return ("+" if value.startswith("+") else "") + digits
+
+
+def _check_number(raw: Any) -> tuple[Any, str | None]:
+    if isinstance(raw, bool):
+        return None, FIELD_TEXT["number"]
+    try:
+        number = float(raw) if isinstance(raw, int | float) else float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None, FIELD_TEXT["number"]
+    if not math.isfinite(number) or abs(number) >= 1e12:
+        return None, FIELD_TEXT["number"]
+    return (int(number) if number.is_integer() else number), None
+
+
+def _check_text(kind: str, field: dict[str, Any], value: str) -> tuple[Any, str | None]:
+    """A trimmed text answer of *kind*: email, phone, date, select or text."""
+    if kind == "email":
+        value = value.lower()
+        ok = len(value) <= 254 and bool(_EMAIL_RE.match(value))
+        return (value, None) if ok else (None, FIELD_TEXT["email"])
+    if kind == "phone":
+        phone = _phone(value)
+        return (phone, None) if phone else (None, FIELD_TEXT["phone"])
+    if kind == "date":
+        try:
+            ok = bool(_DATE_RE.match(value)) and bool(date.fromisoformat(value))
+        except ValueError:
+            ok = False
+        return (value, None) if ok else (None, FIELD_TEXT["date"])
+    if kind == "select":
+        options = [str(o) for o in field.get("options") or []]
+        return (value, None) if value in options else (None, FIELD_TEXT["select"])
+    return value, None
+
+
+def check_value(field: dict[str, Any], raw: Any) -> tuple[Any, str | None]:
+    """``(value, error)`` of one answer. An empty answer is ``(None, None)``,
+    or the ``required`` error. A date stays as typed (FX-37)."""
+    kind = form_targets.form_type(str(field.get("type") or "text"))
+    required = bool(field.get("required"))
+    if kind == "checkbox":
+        if raw is None or raw is False or raw == "":
+            return (None, FIELD_TEXT["required"]) if required else (False, None)
+        if raw is True or raw in ("1", "on", "true"):
+            return True, None
+        return None, FIELD_TEXT["checkbox"]
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return (None, FIELD_TEXT["required"]) if required else (None, None)
+    if kind == "number":
+        return _check_number(raw)
+    if not isinstance(raw, str):
+        return None, FIELD_TEXT.get(kind, FIELD_TEXT["text"])
+    if len(raw) > VALUE_MAX:
+        return None, FIELD_TEXT["too_long"]
+    return _check_text(kind, field, raw.strip())
+
+
+def check_values(fields: list[dict[str, Any]], given: Any) -> tuple[dict[str, Any], dict[str, str]]:
+    """``(answers, errors)``. The answers hold each form field by key and at
+    most :data:`UNKNOWN_MAX` other keys, each cut to :data:`VALUE_MAX`
+    letters (FX-16: a removed field stays on the submission only)."""
+    given = given if isinstance(given, dict) else {}
+    answers: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    known = set()
+    for field in fields:
+        key = str(field.get("key") or "")
+        known.add(key)
+        value, error = check_value(field, given.get(key))
+        if error:
+            errors[key] = error
+        elif value is not None:
+            answers[key] = value
+    extra = 0
+    for key, raw in given.items():
+        if key in known or extra >= UNKNOWN_MAX or not isinstance(key, str) or not _KEY_RE.match(key):
+            continue
+        if isinstance(raw, bool) or (isinstance(raw, int | float) and math.isfinite(raw)):
+            answers[key] = raw
+        elif isinstance(raw, str) and raw.strip():
+            answers[key] = raw.strip()[:VALUE_MAX]
+        else:
+            continue
+        extra += 1
+    return answers, errors
+
+
+def summary(fields: list[dict[str, Any]], answers: dict[str, Any]) -> str:
+    """Each answer as ``label: value``, one to a line, in the form's order."""
+    lines = []
+    labels = {str(f.get("key")): str(f.get("label") or f.get("key")) for f in fields}
+    for key, value in answers.items():
+        shown = ("Yes" if value else "No") if isinstance(value, bool) else value
+        lines.append(f"{labels.get(key, key)}: {shown}")
+    return "\n".join(lines)
+
+
+def _context(given: Any) -> tuple[str | None, str | None, dict[str, str] | None]:
+    """``(page_url, referrer, utm)`` of the post, each capped. Display only."""
+    ctx = given if isinstance(given, dict) else {}
+
+    def _url(raw: Any) -> str | None:
+        return raw.strip()[:URL_MAX] if isinstance(raw, str) and raw.strip() else None
+
+    utm_in = ctx.get("utm") if isinstance(ctx.get("utm"), dict) else {}
+    utm = {k: str(utm_in[k]).strip()[:UTM_MAX] for k in UTM_KEYS
+           if isinstance(utm_in.get(k), str) and utm_in[k].strip()}
+    return _url(ctx.get("page_url")), _url(ctx.get("referrer")), (utm or None)
+
+
+def _tag(raw: Any, form: Any) -> str | None:
+    tag = raw.strip().lower() if isinstance(raw, str) else ""
+    return tag if tag and TAG_RE.match(tag) and tag in list(form.source_tags or []) else None
+
+
+# ── The SQL ─────────────────────────────────────────────────────────────────
+
+_FORM_COLUMNS = (
+    "id, name, target, lead_pipeline_id, fields, owner_rule, rr_cursor, allowed_origins, "
+    "thank_you, source_tags, daily_cap, privacy_contact, closes_at, status, door_id, "
+    "created_by, deleted_at"
+)
+_FORM_SQL = (
+    f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
+    "AND door_id = CAST(:door AS uuid) AND deleted_at IS NULL"
+)
+_COUNTS_SQL = (
+    "SELECT count(*) FILTER (WHERE created_at >= "
+    "(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) AS today, "
+    "count(*) FILTER (WHERE created_at > now() - interval '60 seconds') AS minute "
+    "FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid) "
+    "AND created_at >= now() - interval '1 day'"
+)
+_INSERT_SQL = (
+    "INSERT INTO crm_form_submissions (form_id, outcome, tag, utm, page_url, referrer, "
+    "answers, record_kind, record_id, address_hash) VALUES (CAST(:form AS uuid), :outcome, "
+    ":tag, CAST(:utm AS jsonb), :page_url, :referrer, CAST(:answers AS jsonb), :record_kind, "
+    "CAST(:record_id AS uuid), :address_hash) RETURNING id"
+)
+_TOTAL_SQL = (
+    "UPDATE crm_forms SET submissions_total = submissions_total + 1 WHERE id = CAST(:f AS uuid)"
+)
+_RECENT_SQL = (
+    "SELECT 1 FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid) "
+    "AND record_kind = :k AND record_id = CAST(:r AS uuid) "
+    "AND answers = CAST(:a AS jsonb) "
+    f"AND created_at > now() - interval '{DUPLICATE_MINUTES} minutes' LIMIT 1"
+)
+_ACTIVE_SQL = (
+    "SELECT lower(email) AS email FROM app_user "
+    f"WHERE {ACTIVE_MEMBER_RULE} AND organization_id = CAST(:org AS uuid) "
+    "AND lower(email) = ANY(CAST(:emails AS text[]))"
+)
+_CURSOR_SQL = "SELECT rr_cursor FROM crm_forms WHERE id = CAST(:f AS uuid)"
+_MOVE_CURSOR_SQL = "UPDATE crm_forms SET rr_cursor = :c WHERE id = CAST(:f AS uuid)"
+
+
+async def load_form(db: Any, door: public_door.Door, *, lock: bool = False) -> Any:
+    """The form of a door row, or None. The form names the door, and the door
+    names the form, so a row of another form never answers."""
+    sql = _FORM_SQL + (" FOR UPDATE" if lock else "")
+    return (await db.execute(text(sql), {"id": door.ref_id, "door": door.id})).first()
+
+
+async def _open_org(db: Any, org: str) -> bool:
+    """True when the org takes forms now: on ``CRM_FORMS_ORGS`` and Native."""
+    if not flags.forms_allowed(org):
+        return False
+    return not await is_mirror_mode(db, org, lock=True)
+
+
+def _past(form: Any, now: datetime | None = None) -> bool:
+    closes = form.closes_at
+    if closes is None:
+        return False
+    if closes.tzinfo is None:
+        closes = closes.replace(tzinfo=UTC)
+    return closes <= (now or datetime.now(UTC))
+
+
+# ── The owner ───────────────────────────────────────────────────────────────
+
+
+class _Owner:
+    """The owner callbacks of one post (see the module docstring)."""
+
+    def __init__(self, db: Any, org: str, form: Any) -> None:
+        self.db, self.org, self.form = db, org, form
+        rule = _json(form.owner_rule) or {}
+        if rule.get("kind") == "round_robin":
+            self.emails = [str(e).strip().lower() for e in rule.get("emails") or [] if e]
+            self.round_robin = True
+        else:
+            self.emails = [str(rule.get("email") or "").strip().lower()]
+            self.round_robin = False
+
+    async def _active_set(self, emails: list[str]) -> set[str]:
+        wanted = [e for e in emails if e]
+        if not wanted:
+            return set()
+        rows = (await self.db.execute(text(_ACTIVE_SQL), {"org": self.org, "emails": wanted})).fetchall()
+        return {r.email for r in rows}
+
+    async def active(self, email: str | None) -> bool:
+        who = str(email or "").strip().lower()
+        return bool(who) and who in await self._active_set([who])
+
+    async def owner(self, advance: bool) -> str | None:
+        fallback = str(self.form.created_by or "").strip().lower()
+        live = await self._active_set([*self.emails, fallback])
+        if self.round_robin and self.emails:
+            n = len(self.emails)
+            cursor = int((await self.db.execute(text(_CURSOR_SQL), {"f": str(self.form.id)})).scalar_one() or 0)
+            for step in range(n):
+                index = (cursor + step) % n
+                if self.emails[index] in live:
+                    if advance:
+                        await self.db.execute(text(_MOVE_CURSOR_SQL),
+                                              {"c": (index + 1) % n, "f": str(self.form.id)})
+                    return self.emails[index]
+        elif self.emails and self.emails[0] in live:
+            return self.emails[0]
+        return fallback if fallback in live else None
+
+
+# ── The surface ─────────────────────────────────────────────────────────────
+
+
+def _answers_json(answers: dict[str, Any]) -> str:
+    return json.dumps(answers, sort_keys=True, separators=(",", ":"))
+
+
+class FormSurface:
+    """The handler of the door kind ``crm_form``."""
+
+    async def view(self, req: public_door.DoorRequest) -> Response:
+        db, org = req.db, req.door.organization_id
+        form = await load_form(db, req.door)
+        if form is None or form.status == "draft" or not await _open_org(db, org):
+            return public_door.not_found(public_door.VIEW)
+        nonce = secrets.token_urlsafe(16)
+        origins = list(form.allowed_origins or [])
+        if form.status == "closed" or _past(form):
+            return _page(form_page.render_message(form.name, form_page.CLOSED_TEXT, nonce),
+                         form_page.page_csp(nonce, origins, script=False))
+        if form.status == "paused":
+            return _page(form_page.render_message(form.name, form_page.PAUSED_TEXT, nonce),
+                         form_page.page_csp(nonce, origins, script=False))
+        fields = list(_json(form.fields) or [])
+        page_url, referrer, utm = _context({
+            "page_url": req.query.get("page_url"), "referrer": req.query.get("referrer"),
+            "utm": {k: req.query.get(k) for k in UTM_KEYS},
+        })
+        rate = contact_line(form.privacy_contact)
+        config = {
+            "fields": [{"key": str(f.get("key")),
+                        "type": form_targets.form_type(str(f.get("type") or "text"))}
+                       for f in fields],
+            "ft": issue_ft(req.door.id),
+            "tag": _tag(req.query.get("tag"), form),
+            "context": {"page_url": page_url, "referrer": referrer, "utm": utm or {}},
+            "t": form_page.TEXTS,
+            "codes": {
+                "rate_limited": rate, "too_many": rate, "form_full": form_page.TEXTS["full"],
+                "origin": form_page.TEXTS["origin"], "reload": form_page.TEXTS["reload"],
+                "not_found": form_page.TEXTS["gone"], "too_large": form_page.TEXTS["too_large"],
+                "unavailable": form_page.TEXTS["error"],
+            },
+        }
+        return _page(form_page.render_form(form.name, fields, nonce, config),
+                     form_page.page_csp(nonce, origins, script=True))
+
+    async def submit(self, req: public_door.DoorRequest) -> Response:
+        db, org = req.db, req.door.organization_id
+        try:
+            body = json.loads(req.body or b"null")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict) or _has_nul(body):
+            return _error(400, "invalid", fields={})
+        form = await load_form(db, req.door)
+        if (form is None or form.status != "live" or _past(form)
+                or not await _open_org(db, org)):
+            return public_door.not_found(public_door.SUBMIT)
+        hp = body.get("hp")
+        if hp not in (None, "", False):
+            _log.info("crm.public_form.refused", reason="honeypot", form_id=str(form.id))
+            return _thanks(form)
+        verdict = check_ft(req.door.id, body.get("ft"))
+        if verdict == "reload":
+            _log.info("crm.public_form.refused", reason="reload", form_id=str(form.id))
+            return _error(422, "reload")
+        if verdict is not None:
+            _log.info("crm.public_form.refused", reason="too_fast", form_id=str(form.id))
+            return _error(429, "too_fast", message=contact_line(form.privacy_contact))
+        fields = list(_json(form.fields) or [])
+        answers, errors = check_values(fields, body.get("fields"))
+        if errors:
+            return _error(400, "invalid", fields=errors)
+        return await _store(req, form, fields, answers, body)
+
+
+def _page(content: bytes, csp: str) -> Response:
+    return HTMLResponse(content, status_code=200, headers={
+        "Content-Security-Policy": csp,
+        "Referrer-Policy": "same-origin",
+    })
+
+
+async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str, Any]],
+                 answers: dict[str, Any], body: dict[str, Any]) -> Response:
+    """Step 6 of the module docstring, in one savepoint."""
+    db, org, fid = req.db, req.door.organization_id, str(form.id)
+    target = form_targets.target_for(str(form.target))
+    page_url, referrer, utm = _context(body.get("context"))
+    tag = _tag(body.get("tag"), form)
+    outer = await db.begin_nested()
+    try:
+        locked = await load_form(db, req.door, lock=True)
+        if locked is None or locked.status != "live" or _past(locked):
+            await outer.rollback()
+            return public_door.not_found(public_door.SUBMIT)
+        counts = (await db.execute(text(_COUNTS_SQL), {"f": fid})).first()
+        if int(counts.today or 0) >= int(locked.daily_cap):
+            await outer.rollback()
+            _log.info("crm.public_form.refused", reason="form_full", form_id=fid)
+            return _error(429, "form_full")
+        if int(counts.minute or 0) >= MINUTE_LIMIT:
+            await outer.rollback()
+            _log.info("crm.public_form.refused", reason="too_many", form_id=fid)
+            return _error(429, "too_many")
+        made = await _create(db, org, locked, target, fields, answers, tag)
+        await db.execute(text(_INSERT_SQL), {
+            "form": fid, "outcome": made.outcome, "tag": tag,
+            "utm": json.dumps(utm) if utm else None, "page_url": page_url, "referrer": referrer,
+            "answers": _answers_json(answers), "record_kind": made.record_kind,
+            "record_id": made.record_id, "address_hash": req.address[:128] or None,
+        })
+        await db.execute(text(_TOTAL_SQL), {"f": fid})
+        await outer.commit()
+    except Exception as exc:  # FX-72: never the thank-you without a stored row
+        if outer.is_active:
+            await outer.rollback()
+        _log.warning("crm.public_form.store_failed", form_id=fid, error_class=type(exc).__name__)
+        return _error(503, "unavailable")
+    _log.info("crm.public_form.stored", form_id=fid, outcome=made.outcome, kind=made.record_kind)
+    return _thanks(form)
+
+
+async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget | None,
+                  fields: list[dict[str, Any]], answers: dict[str, Any],
+                  tag: str | None) -> form_targets.Made:
+    """The ``create`` of the target, in its own savepoint. Any error is the
+    outcome ``failed``, and the submission row still goes in."""
+    if target is None or target.create is None:
+        _log.warning("crm.public_form.no_create", form_id=str(form.id), target=str(form.target))
+        return form_targets.Made("failed")
+    owner = _Owner(db, org, form)
+    try:
+        by_key = {f.field_key for f in await target.fields(db)}
+        values: dict[str, Any] = {}
+        broken = False
+        for field in fields:
+            maps = field.get("maps_to") if isinstance(field.get("maps_to"), dict) else None
+            key = str(field.get("key") or "")
+            if not maps or key not in answers:
+                continue
+            if maps.get("target_id") != target.target_id or maps.get("field_key") not in by_key:
+                broken = True
+                continue
+            values[str(maps["field_key"])] = answers[key]
+
+        async def recent(kind: str, record_id: str) -> bool:
+            return (await db.execute(text(_RECENT_SQL), {
+                "f": str(form.id), "k": kind, "r": record_id, "a": _answers_json(answers),
+            })).first() is not None
+
+        ctx = form_targets.SubmitContext(
+            db=db, org=org, form_id=str(form.id), form_name=str(form.name), values=values,
+            summary=summary(fields, answers), tag=tag,
+            pipeline_id=str(form.lead_pipeline_id) if form.lead_pipeline_id else None,
+            broken=broken, owner=owner.owner, active=owner.active, recent=recent,
+        )
+        async with db.begin_nested():
+            made = await target.create(ctx)
+        if made.outcome not in form_targets.OUTCOMES:
+            raise ValueError("unknown outcome")
+        return made
+    except Exception as exc:  # the row stays, as `failed`
+        _log.warning("crm.public_form.create_failed", form_id=str(form.id),
+                     error_class=type(exc).__name__)
+        return form_targets.Made("failed")
+
+
+SURFACE = FormSurface()
+
+
+def register() -> None:
+    """Register the surface of ``crm_form`` once. A second call does nothing."""
+    if public_door.surface_for(DOOR_KIND) is None:
+        public_door.register_surface(DOOR_KIND, SURFACE)
+
+
+register()
+
+
+__all__ = [
+    "FIELD_TEXT",
+    "FT_DOMAIN",
+    "MINUTE_LIMIT",
+    "SURFACE",
+    "FormSurface",
+    "check_ft",
+    "check_value",
+    "check_values",
+    "contact_line",
+    "issue_ft",
+    "load_form",
+    "register",
+    "summary",
+    "thank_you_body",
+]

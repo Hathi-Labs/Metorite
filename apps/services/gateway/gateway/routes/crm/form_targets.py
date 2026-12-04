@@ -18,8 +18,16 @@ A contact needs a first name, so ``contact.first_name`` is required.
 :data:`CUSTOM_TYPES` takes the form types beside it. A multi-select and a
 lookup take no form field, so they are not in the list.
 
-S2 registers ``fields`` and ``dedupe_keys``, and no ``create``. ``lead`` is
+S2 registers ``fields`` and ``dedupe_keys``. S3 (task 4937) gives ``lead``
+its ``create`` (``routes/crm/form_lead.py``). ``FormTarget`` is frozen, so
+the ``create`` is set where ``LEAD`` is built. ``lead`` is
 ``publish_ready``. ``deal`` is not, until S7 adds its ``create``.
+
+**The publish rule of a lead** (S3 build notes). A lead form needs a
+required form field mapped to one of :data:`LEAD_NAME_KEYS`, so each post
+gives the lead a name, an email or a phone. :data:`LEAD_NAME_KEYS` is the
+``name_keys`` of ``LEAD``. Publish, resume and an edit of a live or paused
+form give 422 ``required_unmapped`` without one.
 
 Each read names a native entity in its SQL (``entity = 'lead'``), so the
 Salesforce copy never reaches it (``test_salesforce_mirror_fence.py``).
@@ -33,6 +41,7 @@ from typing import Any
 
 from gateway import form_targets
 from gateway.form_targets import FormTarget, TargetField
+from gateway.routes.crm.form_lead import create_lead
 from sqlalchemy import text
 
 #: The form types that a text column takes.
@@ -100,6 +109,10 @@ _DEFS_SQL: dict[str, str] = {
 }
 
 LEAD_DEDUPE: tuple[str, ...] = ("email", "phone", "mobile")
+
+#: The lead fields that give a lead its name, email or phone. A lead form
+#: needs a required form field mapped to one of them (S3 publish rule).
+LEAD_NAME_KEYS: tuple[str, ...] = ("first_name", "last_name", "email", "phone", "mobile")
 DEAL_DEDUPE: tuple[str, ...] = ("contact.email", "contact.phone", "contact.mobile")
 
 
@@ -149,7 +162,8 @@ async def deal_fields(db: Any) -> list[TargetField]:
 
 
 LEAD = FormTarget(target_id="lead", label="Lead", fields=lead_fields,
-                  dedupe_keys=LEAD_DEDUPE, publish_ready=True)
+                  dedupe_keys=LEAD_DEDUPE, create=create_lead, publish_ready=True,
+                  name_keys=LEAD_NAME_KEYS)
 DEAL = FormTarget(target_id="deal", label="Deal", fields=deal_fields,
                   dedupe_keys=DEAL_DEDUPE, publish_ready=False)
 

@@ -71,6 +71,7 @@ from acb_common.tool_refusals import (
     safe_detail,
     strip_kind_prefix,
 )
+from acb_common.tool_refusals import data as _fenced
 
 # WS-53 CRM-C7: the twelve CRM read tools have ONE implementation, in
 # ``acb_skills.crm_tools``. Every other agent gets the same functions as the
@@ -646,30 +647,52 @@ def _money(row: dict[str, Any]) -> str:
     return f" · {row.get('currency') or 'INR'} {float(amount):,.0f}"
 
 
+#: The ``source`` of a record that a web form made (CRM-FORMS S3, FX-62).
+FORM_SOURCE = "form"
+
+#: The activity types whose subject and body a reader fences (FX-62). A form
+#: writes its answers into a note and a task.
+FENCED_ACTIVITY_TYPES = frozenset({"note", "task"})
+
+
+def _is_form_record(row: dict[str, Any]) -> bool:
+    """A record that a web form made. A visitor typed its values, so each
+    value is outside data for the model (CRM-FORMS S3, FX-62)."""
+    return str(row.get("source") or "").lower() == FORM_SOURCE
+
+
 def _row_line(slug: str, row: dict[str, Any]) -> str:
-    """One search-result / lane line: what it is, and the id to follow it with."""
-    bits = [f"• {_row_title(slug, row)}"]
+    """One search-result / lane line: what it is, and the id to follow it with.
+
+    A record that a web form made shows each typed value inside a « » fence
+    (``tool_refusals.data``), so an instruction in it reads as data (FX-62)."""
+    form = _is_form_record(row)
+
+    def _v(value: Any) -> Any:
+        return data(value) if form else value
+
+    bits = [f"• {_v(_row_title(slug, row))}"]
     if slug == "deals":
         bits.append(_money(row))
         if row.get("organization_name"):
-            bits.append(f" @ {row['organization_name']}")
+            bits.append(f" @ {_v(row['organization_name'])}")
         if row.get("expected_close_date"):
             bits.append(f" · closes {row['expected_close_date']}")
     elif slug == "leads":
         if row.get("organization_name"):
-            bits.append(f" @ {row['organization_name']}")
+            bits.append(f" @ {_v(row['organization_name'])}")
         if row.get("email"):
-            bits.append(f" · {row['email']}")
+            bits.append(f" · {_v(row['email'])}")
     elif slug == "contacts":
         if row.get("title"):
-            bits.append(f" · {row['title']}")
+            bits.append(f" · {_v(row['title'])}")
         if row.get("email"):
-            bits.append(f" · {row['email']}")
+            bits.append(f" · {_v(row['email'])}")
     else:  # organizations
         if row.get("industry"):
-            bits.append(f" · {row['industry']}")
+            bits.append(f" · {_v(row['industry'])}")
         if row.get("website"):
-            bits.append(f" · {row['website']}")
+            bits.append(f" · {_v(row['website'])}")
     if row.get("owner_email"):
         bits.append(f" · owner {row['owner_email']}")
     bits.append(f" (id={row.get('id')})")
@@ -845,14 +868,21 @@ async def get_record(entity: str, record_id: str) -> str:
     row = await _get(f"/crm/{slug}/{record}")
     if not isinstance(row, dict):
         return f"{ENTITY_LABELS[slug]} {record} returned no fields."
-    lines = [f"{ENTITY_LABELS[slug]}: {_row_title(slug, row)} (id={row.get('id')})"]
+    # CRM-FORMS S3 (FX-62): a visitor typed each value of a form record, so
+    # each one shows inside a « » fence. An id stays plain: no visitor sets it.
+    form = _is_form_record(row)
+    title = data(_row_title(slug, row)) if form else _row_title(slug, row)
+    lines = [f"{ENTITY_LABELS[slug]}: {title} (id={row.get('id')})"]
     # Print every populated field: this is the "open the record" tool, so
     # choosing a subset here would silently hide whichever column the question
     # was about. Ids are kept — they are what the follow-up tool call needs.
     for key, value in row.items():
         if key == "id" or value in (None, "", [], {}):
             continue
-        lines.append(f"• {key}: {value}")
+        plain = key.endswith("_id") or key in ("source", "created_at", "updated_at")
+        shown = data(json.dumps(value) if isinstance(value, dict | list) else value) \
+            if form and not plain else value
+        lines.append(f"• {key}: {shown}")
     if slug == "leads" and row.get("converted_deal_id"):
         lines.append(
             "⚠ This lead is converted — its deal is "
@@ -970,12 +1000,19 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
             continue
         act = entry.get("activity") or {}
         body = (act.get("body") or "").strip().replace("\n", " ")
+        subject = act.get("subject") or "(no subject)"
+        fence = act.get("type") in FENCED_ACTIVITY_TYPES
+        if fence and act.get("subject"):
+            # CRM-FORMS S3 (FX-62): a form writes a visitor's answers into a
+            # note and a task, so their text shows inside a « » fence.
+            subject = _fenced(subject)
         out.append(
             f"• {when}{inherited} — {act.get('type') or entry.get('kind')}: "
-            f"{act.get('subject') or '(no subject)'}"
+            f"{subject}"
             # HRD-2: the id that crm_update_task takes.
             + (f" (activity id {act['id']})" if act.get("id") else "")
-            + (f" — {body[:160]}" if body else "")
+            # One text value cut to 160 characters, fenced for a form note.
+            + (f" — {_fenced(f'{body:.160}') if fence else f'{body:.160}'}" if body else "")
             + (f" (by {act['created_by']})" if act.get("created_by") else "")
         )
     if line:
