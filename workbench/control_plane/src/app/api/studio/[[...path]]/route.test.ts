@@ -357,7 +357,7 @@ POST
 
   // STU-D13d fence: the file of a record is bytes. Mutation: parse each answer as JSON again,
   // and the PDF case fails, because the body turns into `{}`.
-  it("passes a PDF answer through byte for byte, with its type, disposition and length only", async () => {
+  it("passes a PDF answer through byte for byte, with its type, disposition, length, nosniff and cache rule only", async () => {
     const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff, 0xfe, 0x0d]);
     reply = () => new Response(bytes, {
       status: 200,
@@ -365,6 +365,8 @@ POST
         "Content-Type": "application/pdf",
         "Content-Disposition": "inline; filename=\"a.pdf\"",
         "Content-Length": String(bytes.length),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
         "Set-Cookie": "s=1",
         "X-Other": "no",
       },
@@ -376,6 +378,8 @@ POST
     expect(res.headers.get("content-type")).toBe("application/pdf");
     expect(res.headers.get("content-disposition")).toBe("inline; filename=\"a.pdf\"");
     expect(res.headers.get("content-length")).toBe(String(bytes.length));
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(res.headers.get("set-cookie")).toBeNull();
     expect(res.headers.get("x-other")).toBeNull();
     expect(seen[0].url).toBe(`http://gw.test/studio/${path.join("/")}`);
