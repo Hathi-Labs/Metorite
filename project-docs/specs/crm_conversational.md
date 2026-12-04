@@ -648,7 +648,7 @@ A form with no campaign has no end date to close it. It carries its own `closes_
 - Dedupe by email (`lower(email)`) and by phone (digits only, the last 10 digits when the number has 10 or more).
 - A consent record: a notice and an unticked marketing box (CRM-M11).
 - `thank_you` is `{kind:"message",text}` or `{kind:"redirect",url}` with an https URL. The confirmation mail is CRM-M12.
-- Bot limits: a honeypot, a minimum fill time of 2 seconds, a per-minute limit and a daily cap for each form. A honeypot hit or a fast fill gets the same 200 answer and writes nothing. The log line names the reason.
+- Bot limits: a honeypot, a minimum fill time of 2 seconds, a per-minute limit and a daily cap for each form. A honeypot hit gets the same 200 answer and writes nothing. A fast fill writes nothing and gets an honest message (Forms UX, Decision 2). The log line names the reason.
 - A duplicate and a new submission get the same answer, byte for byte. The answer never says who is a contact.
 - Submitted text is outside data for Mira (an untrusted marker on every field).
 
@@ -672,16 +672,17 @@ A `form` value needs a migration on the `source` CHECK of four tables (`crm_comp
 | `POST /crm/forms` (`FormIn`) | 201 `Form` |
 | `GET /crm/forms/{id}` | 200 `Form` |
 | `PATCH /crm/forms/{id}` (`FormIn` fields and `version`) | 200 `Form`, 409 `version_conflict`, 409 `form_live` for a change of target or pipeline on a live form |
-| `POST /crm/forms/{id}/publish` | 200 `Form` |
+| `POST /crm/forms/{id}/publish` | 200 `Form`. It also resumes a paused form |
+| `POST /crm/forms/{id}/pause` | 200 `Form` with status `paused`, 409 `form_closed` |
 | `POST /crm/forms/{id}/close` | 200 `Form`, 409 `form_closed` |
 | `POST /crm/forms/{id}/rotate-token` | 200 `{token}`. The old token gives a flat 404 at once |
-| `DELETE /crm/forms/{id}` | 204 for a draft, 409 `form_live` |
+| `DELETE /crm/forms/{id}` | 204 for a draft or a closed form, 409 `form_live` for a live or paused form |
 | `GET /crm/forms/{id}/embed` | 200 `{hosted_url, script_snippet, iframe_snippet, links:[{tag,url}], qr:[{tag,svg_url}]}`, 409 `form_not_live` for a draft |
 | `GET /crm/forms/{id}/qr.svg?tag=` | `image/svg+xml` |
 | `GET /crm/forms/{id}/preview` | `text/html` from the same renderer, submit off |
 | `GET /crm/forms/{id}/submissions?cursor=` | 200 `{items:[{id,created_at,outcome,tag,utm,record:{kind,id}}], next_cursor}` |
 
-`FormSummary` is `{id, name, target, status, submissions_7d, updated_at}`.
+`FormSummary` is `{id, name, target, status, submissions_7d, updated_at}`. `status` is `draft`, `live`, `paused` or `closed` (Forms UX, Decision 4).
 
 `FormIn` holds these keys:
 
@@ -703,7 +704,7 @@ A `field_key` of the `lead` target is a lead column, for example `email`, or `cu
 | Field `id` and `kind` | Field `key` and `type` |
 | `maps_to: {entity, field, custom}` | `maps_to: {target_id, field_key}` |
 | `allowed_domains`: host names, with `*.` | `allowed_origins`: https origins, no wildcard |
-| `setStatus` with any status | The publish and close routes. A form never goes back to draft |
+| `setStatus` with any status | The publish, pause and close routes. A form never goes back to draft |
 | `MappableField {target, label, kinds, required_by_crm}` | `GET /crm/forms/targets` |
 | No `source_tags`, `privacy_contact`, `campaign_id`, `closes_at` | The `FormIn` keys above |
 | `/embed/form.js` with `page`, `ref` and `?src=` | `/f/embed.js` with `page_url`, `referrer`, `origin`, `tag`, `embed=1` and `utm_*` |
@@ -720,7 +721,7 @@ Public routes, on the forms host:
 
 Answers of the submit route:
 
-- 200 `{ok:true, message}` or `{ok:true, redirect_url}`, from `thank_you`. A new person, a duplicate, a honeypot hit and a fast fill get the same body.
+- 200 `{ok:true, message}` or `{ok:true, redirect_url}`, from `thank_you`. A new person, a duplicate and a honeypot hit get the same body. A fast fill gets the honest message of Forms UX Decision 2.
 - 400 `{error:"invalid", fields}`.
 - 403 `{error:"origin"}`.
 - 404 `{error:"not_found"}` for every bad, closed, flag-off or Mirror token, flat and the same each time.
@@ -734,7 +735,7 @@ Answers of the submit route:
 - A target write that fails keeps the submission with the outcome `failed`. A job tries again, and the form owner gets a CRM task to check it (S3). The bell notice is S8.
 - A mapping whose field no longer exists never loses the submission. The answer stays on the row, and the form owner gets a CRM task to check it (S3).
 - A disconnected mailbox leaves the mail in the queue (S13).
-- `GET /f/{token}` for a closed, deleted or unknown token answers 404 with one plain page, "This form is not available". Each case gets the same bytes (S3).
+- `GET /f/{token}` for a deleted or unknown token answers 404 with one plain page, "This form is not available" (S3). Each of these two cases gets the same bytes. A closed or paused form shows its own page text (Forms UX, Decisions 1 and 4).
 
 **Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
@@ -764,9 +765,9 @@ Answers of the submit route:
 3. The public routes set no cookie and read none.
 4. A post with a valid token makes one lead in the right org and pipeline. The lead has its owner from the rule, one first task and one submission row.
 5. A second post with the same email or phone links to the same person. The answer is the same byte for byte.
-6. A honeypot hit and a fill under 2 seconds write nothing and answer 200.
+6. A honeypot hit and a fill under 2 seconds write nothing. The honeypot hit answers 200. The fast fill answers with the honest message.
 7. A post from an Origin that is not on the list gives 403. A form with `allowed_origins` sets `frame-ancestors` to that list.
-8. The daily cap gives 429 `form_full`. A closed form, and a form past `closes_at`, give a flat 404.
+8. The daily cap gives 429 `form_full`. A closed form, and a form past `closes_at`, give a flat 404 on submit. The page answers 200 with "This form is closed".
 9. A Mirror org gives 409 on a form write. The flag off gives 404.
 10. A second org reads no form (R8). A non-admin publish gives 403.
 11. The script embed stores `page_url`, `referrer` and five utm keys. A parent origin that is not on the list gets no resize message.
@@ -776,7 +777,7 @@ Answers of the submit route:
 
 **Owner and board points.** None blocks the dark build.
 
-- The owner flips `CRM_FORMS_ORGS` after the preview (D218). `PUBLIC_DOOR_ORGS` must hold the org too. `CRM_FORMS_MAIL_ORGS` turns the mail on, and only the owner flips it. The owner adds the DNS record and the Caddy block of the forms host. Proposed names: `forms.metorite.com` and `forms.aroh.si`.
+- The owner flips `CRM_FORMS_ORGS` after the preview (D218). `PUBLIC_DOOR_ORGS` must hold the org too. `CRM_FORMS_MAIL_ORGS` turns the mail on, and only the owner flips it. The owner adds the DNS record and the Caddy block of the forms host. The host name comes from the brand (S5, task 4938). A customer of the Aroh build reads Aroh.
 - OPEN-3 stays open: go live with wording v1 marked "Not read by a lawyer", or wait for the lawyer.
 - The board links S1 to task 1506 and S4 to task 1439.
 
@@ -829,6 +830,254 @@ Browser Back from an edited form is not guarded. A router-level leave guard is a
 - `lib/forms/embedBridge.ts` is the one import of the embed library of task 4933 slice A.
 
 Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fails when a forms source file names the product.
+
+#### Forms UX: the three flows and the edge cases (task 4963)
+
+**Status 2026-12-04. Docs only. It adds slices and cases.** metorite-78 decided the open points on 2026-12-02 (task 4963, UX is delegated). Those decisions are in "Decisions" and "Settled points" below. The owner asked for a proper path from "build a form" to "see the lead in the app", with every edge case named.
+
+**Legend.** **BUILT** means code exists on `main`. The builder client of task 4934 (merge `2d5c372809`) is BUILT on a mock API, so "BUILT (UI)" does not mean a live route. **PLANNED** names a slice or task. **GAP** has no slice yet.
+
+**No gateway code for forms exists today.** Migration 600 is `studio_draft_revisions` and holds no forms table. Neither `brand.py` nor `brand.ts` has a forms host yet (S5, task 4938).
+
+`W` is `workbench/control_plane/src/app/crm`. The word "form host" below means the host that S5 takes from the brand. A customer reads Aroh and never reads another product name. No file in this section fixes a domain.
+
+##### Flow 1. Build a form
+
+| Step | What the person does | Status | Evidence or slice |
+|---|---|---|---|
+| 1.1 | Starts from a template: contact us, demo request, quote request, event sign-up | GAP | Only `blankModel` exists (`W/components/forms/FormEditor.tsx`). Slice CRM-M10-UX-3 |
+| 1.2 | Starts from blank | BUILT (UI) | `FormsList.tsx` "Create form", `FormEditor.tsx` |
+| 1.3 | Starts from chat ("make a demo request form") | PLANNED | S10, task 4943. One card shows the form first |
+| 1.4 | Adds fields. The list of CRM fields comes from the target | BUILT (UI) on mock data | `FieldRow.tsx`, `lib/forms/formsMock.ts` `MAPPABLE`. The real list is PLANNED in task 4933 (`crm_field_defs`) |
+| 1.5 | Sees the mapping on each field ("Saves to") and what it does not map | BUILT (UI) | `FieldRow.tsx`, `lib/forms/editorState.ts` |
+| 1.6 | Sees a live preview that matches the embed | BUILT in part | `FormPreview.tsx` is inert and local. The hosted page is PLANNED (S3). A parity test is a GAP (CRM-M10-UX-3) |
+| 1.7 | Sends a test submit that makes no real record | GAP | CRM-M10-UX-4. The record carries `is_test` and shows a "Test" tag |
+| 1.8 | Publishes. The first go-live asks once | BUILT (UI) | `FormEditor.tsx` status control. The route is PLANNED (S2, task 4936) |
+| 1.9 | Pauses a form for a while | BUILT (UI) as a row action. No route | `FormsList.tsx` `pause`. S2 adds the `paused` status (Decision 4) |
+| 1.10 | Closes a form on a date | PLANNED in the API (`closes_at`). UI GAP | `FormIn.closes_at`. The editor has no date field (CRM-M10-UX-3) |
+| 1.11 | Clones a form | GAP | CRM-M10-UX-3 |
+| 1.12 | Deletes a form | BUILT (UI), to change | A live form cannot be deleted (Decision 3). The client confirm must follow |
+
+##### Flow 2. Connect it to a website
+
+| Step | What the person does | Status | Evidence or slice |
+|---|---|---|---|
+| 2.1 | Opens the Embed tab. It shows script, iframe, link and QR | BUILT (UI) | `EmbedTab.tsx`, `lib/forms/embed.ts` |
+| 2.2 | Reads install steps for the site builder | GAP | CRM-M10-UX-5. The table below gives the words |
+| 2.3 | Sets the allowed websites | BUILT (UI) | `DomainsInput.tsx`. The server check is PLANNED (S1, S3) |
+| 2.4 | Sees "Connected" after the first load on a real site | GAP | CRM-M10-UX-5. It needs a load beacon in the hosted page |
+| 2.5 | Sees why the form does not load | GAP | CRM-M10-UX-5. The cases are FX-30 to FX-34 |
+| 2.6 | Sets style: light, dark, auto, accent, corners, transparent background, width, auto height | Auto height BUILT (script resize). The rest GAP | `public/embed/form.js` `form:resize`. CRM-M10-UX-6 for the rest |
+| 2.7 | Copies the code | BUILT (UI) | `EmbedTab.tsx` Copy button |
+
+**Install steps for the Embed tab.** Each platform gets four short steps. Each step is one sentence. The tab shows the one for the chosen platform and a "Test it" button.
+
+| Platform | Where the code goes | Which code | Known limit |
+|---|---|---|---|
+| Plain HTML | Paste in the page where the form shows | Script | None |
+| WordPress | Block editor, add a "Custom HTML" block, paste | Script. The iframe if a security plugin strips scripts | Some plans strip `<script>` for authors |
+| Webflow | Add an "Embed" element, paste, then publish the site | Script | The Designer preview does not run it. Publish first |
+| Wix | Add "Embed code", then "Embed HTML", paste | iframe | Wix blocks external scripts on some plans |
+| Squarespace | Add a "Code" block, untick "Display Source", paste | Script | The Code block needs a paid plan |
+| Shopify | Online Store, Customize, add a "Custom Liquid" section, paste | Script | Checkout pages take no custom code |
+| Framer | Add an "Embed" component, choose "HTML", paste | Script | The canvas preview may stay blank. Use Preview |
+| Google Sites | Insert, "Embed", "By URL", paste the link | Link in an iframe only | Google Sites runs no script |
+
+##### Flow 3. In the app
+
+| Step | What the person sees | Status | Evidence or slice |
+|---|---|---|---|
+| 3.1 | A new lead or deal with source "Form: {name} / {tag}", linked to the person when found | PLANNED | S3 (4937), S7 (4940). The `source` CHECK change is in S2 |
+| 3.2 | A Submissions tab for each form, with a status on each row | GAP in the UI. The route is PLANNED | `GET /crm/forms/{id}/submissions` has `outcome`. UI CRM-M10-UX-2 |
+| 3.3 | A task for the owner, due today, in My Day | PLANNED | S3 |
+| 3.4 | A bell notice | PLANNED | S8, task 4941 |
+| 3.5 | Counts for each source tag | GAP | CRM-M10-UX-2. The list has `submissions_total` and `submissions_7d` only |
+| 3.6 | "Show today's form leads" in chat | PLANNED | S10, task 4943 |
+
+**Submission statuses** (Flow 3.2). Each row shows one: **Created**, **Linked to existing**, **Duplicate**, **Blocked as spam**, **Failed, retrying**, **Needs a fix** (the mapping broke), **Test**. The `outcome` field of the route must carry these values (CRM-M10-UX-1).
+
+##### Edge-case catalogue
+
+Copy is the exact short text. "Fence" names a plausible test. Where a test file exists in the CRM-M10 fence list, the row reuses it.
+
+**Mapping**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-1 | A required CRM field has no form field | "Add a field for Last name. Your CRM needs it." The Publish button stays off | Refuses publish with 422 `required_unmapped` | `forms/editorState.test.ts`, `test_crm_forms.py` | GAP (UI, S9). Server PLANNED (S2) |
+| FX-2 | Two form fields map to one CRM field | "Two fields save to Email. Pick one." | Refuses the save with 422 | `forms/editorState.test.ts` | BUILT (UI). Server PLANNED (S2) |
+| FX-3 | A field has no CRM mapping | The choice "No CRM field (keep on the submission only)" | Stores the answer on the submission. It goes to no CRM field | `test_crm_public_form.py` | BUILT (UI). Server PLANNED (S3) |
+| FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server PLANNED (S2) |
+| FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | PLANNED (S3) |
+| FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_forms_broken_mapping_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-8 | A CRM field becomes required after publish | The same banner as FX-7 | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | GAP (CRM-M10-UX-1) |
+| FX-9 | The Deal stage or pipeline is deleted | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | GAP (CRM-M10-UX-1) |
+
+**Owner rule**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-10 | The owner member is deactivated | Banner: "The owner of this form left. New leads go to {fallback}." | Uses the fallback owner. Writes no lead with no owner | `test_crm_public_form_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-11 | Round robin has no member available (all away or removed) | Same banner | Uses the fallback owner, set at publish. The cursor does not move | same file | GAP (CRM-M10-UX-1) |
+| FX-12 | Round robin with two posts at the same time | Nothing | Takes the cursor under `FOR UPDATE`. The two leads get two owners | `test_crm_public_form_r8.py` | PLANNED (S3) |
+
+**Editing a live form**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-13 | An admin saves a live form | "Changes go live at once. Visitors see them on the next load." | Saves with `version`. The live embed keeps working. A second editor gets 409 `version_conflict` | `test_crm_forms.py` | PLANNED (S2). The warning is a GAP (CRM-M10-UX-3) |
+| FX-14 | An admin removes a field from a live form | "Old submissions keep this answer." | Keeps the stored answers on old submissions. Shows the field as "Removed" in the Submissions tab | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-2) |
+| FX-15 | An admin changes the target (Lead to Deal) after submissions | "This form has {n} submissions. Make a copy to change where they go." | Refuses with 409 `form_live`. The copy keeps the fields | `test_crm_forms.py` | PLANNED (S2). The copy button is a GAP (CRM-M10-UX-3) |
+| FX-16 | A page still serves an older version of the form from a cache | Nothing | The hosted page is `no-store`. A post for a removed field is kept on the submission only | `test_crm_public_form.py` | PLANNED (S3) |
+
+**Limits and state**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-17 | The daily cap is reached | Visitor: "This form is full today. Please try again tomorrow." | 429 `form_full`. Tells the owner once per day | `test_crm_public_form.py` | PLANNED (S3). The owner notice is a GAP (CRM-M10-UX-1) |
+| FX-18 | One address posts too fast | Visitor: "We could not send this. Please try again in a minute, or write to {contact}." | 429 `rate_limited` with `Retry-After`. Keeps the typed answers on the page | `test_public_door.py` | PLANNED (S1) |
+| FX-19 | The form is closed or past `closes_at` | The page shows "This form is closed." | The page answers 200 with that text. The submit route stays a flat 404 | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
+| FX-63 | The form is paused | The page shows "This form is not taking answers right now." The owner sets it back at once | The page answers 200 with that text. The submit route stays a flat 404. S2 adds the `paused` status | `test_crm_public_form.py` | GAP (S2 and CRM-M10-UX-1) |
+| FX-20 | The form is deleted, or the token was rotated | The page shows "This form is not available." Never a broken frame | The same page for both. The script keeps the iframe at a small height | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
+| FX-21 | The org is suspended or off `CRM_FORMS_ORGS` | The page shows "This form is not available." | Flat 404 on submit. Stores nothing | `test_public_door_r8.py` | PLANNED (S1). The page text is a GAP |
+| FX-22 | The org is over its plan limit (seats or credits) | Owner banner: "Your plan is at its limit. Forms keep taking leads." | A form never drops a lead for a credit limit. The submission is stored and the owner is told. The thank-you mail waits | `test_crm_forms_plan.py` | GAP (CRM-M10-UX-8) |
+
+**Visitor side**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-23 | A required field is empty | Under the field: "Enter your email." Focus moves to the first error | Checks on the page and on the server | `forms.test.tsx`, `test_crm_public_form.py` | PLANNED (S3) |
+| FX-24 | A keyboard or screen reader visitor | Labels tied to inputs. Errors read out. A visible focus ring | Uses the shared inputs. No placeholder as a label | `test_crm_form_a11y.py` (axe on the hosted page) | GAP (CRM-M10-UX-6) |
+| FX-25 | A phone width of 320 px | One column. Buttons 44 px high. No sideways scroll | The hosted page has a viewport meta and fluid width | Browser test at 320 px | GAP (CRM-M10-UX-6) |
+| FX-26 | The network fails or is slow on send | "No connection. We keep your answers. Try again." The Send button shows "Sending" | Retries with one idempotency key. A retry never makes a second lead | `test_crm_public_form_idem_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-27 | The visitor presses Send twice | Nothing extra | Disables the button. The idempotency key of FX-26 covers the rest | same file | GAP (CRM-M10-UX-1) |
+| FX-28 | The visitor uses Back after sending | The thank-you shows again. The form does not refill | The page sets `no-store`. The thank-you state sits in the page | Browser test | GAP (CRM-M10-UX-6) |
+| FX-29 | A spam rule blocks a real person (fast fill or rate limit) | "We could not send this. Please try again in a minute, or write to {contact}." A honeypot hit gets a silent 200 | The fast fill gets an honest answer and writes nothing. `{contact}` is the org contact address | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
+| FX-35 | Right-to-left text (Arabic, Urdu) | The form and the labels mirror | Sets `dir="auto"` on inputs and `lang` on the page | Browser test | GAP (CRM-M10-UX-6) |
+| FX-36 | A very long answer | "Keep this under 2000 letters." A counter shows | 413 over 16 KiB. A field cap of 2000 letters | `test_public_door.py` | PLANNED (S1). The field cap is a GAP |
+| FX-37 | A date field in another time zone | Nothing | Stores the date as typed (`YYYY-MM-DD`). It never converts a time zone | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
+| FX-38 | Browser autofill fills the honeypot or the phone with a country code | Nothing | The honeypot name is not a common autofill name. A phone keeps `+91` and digits | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
+| FX-39 | A file upload field | Not offered in v1 | The door caps the body at 16 KiB, so no file goes through. A later design is needed | none | Not in v1 (Decision 5) |
+
+**Embed and website**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-30 | The site is not on the allowed list | The form shows "This website may not show this form." Embed tab: "Add {site} to Where the form may show up." | The page sets `frame-ancestors` from the list. The submit route gives 403 | `test_crm_form_embed.py` | PLANNED (S3, S6). The Embed tab hint is a GAP |
+| FX-31 | The site's CSP blocks the frame | Embed tab: "Your site blocks frames. Add this to `frame-src`: `{form host}`" | The install check sees no load. The tab shows the exact line for `frame-src` | `forms/embedDiagnose.test.ts` | GAP (CRM-M10-UX-5) |
+| FX-32 | The site's CSP blocks the script | Embed tab: "Your site blocks scripts. Add `{form host}` to `script-src`, or use the iframe." | Same check. The tab shows the line for `script-src` | same file | GAP (CRM-M10-UX-5) |
+| FX-33 | An ad blocker blocks the script | Visitor sees nothing from the script | The iframe code still works. The Embed tab says: "Use the iframe if visitors use ad blockers." | none | GAP (CRM-M10-UX-5) |
+| FX-34 | The page builder shows a preview mode | The Embed tab says: "The preview may stay blank. Publish the page." | The form host does not count a load from a builder preview host as "Connected" | `forms/embedDiagnose.test.ts` | GAP (CRM-M10-UX-5) |
+| FX-40 | The form shows on two sites | Embed tab lists "Seen on: a.example, b.example" | Stores `page_url` on each submission. The load beacon keeps a host list | `test_crm_form_embed.py` | GAP (CRM-M10-UX-5) |
+| FX-41 | A cookie-consent banner hides the form or blocks it until accepted | Embed tab: "Your cookie banner may hide the form." | The forms host sets no cookie and needs no consent. The doc says so | none | GAP (CRM-M10-UX-5) |
+| FX-42 | The embed token rotates | Embed tab: "Old snippets stopped. Paste the new code." | The old token gives FX-20 at once | `test_crm_forms.py` | PLANNED (S2) |
+| FX-43 | The same snippet is pasted twice on one page | One form shows | The script skips a second frame for the same token | `forms/embedScript.test.ts` | BUILT (`public/embed/form.js`) |
+| FX-44 | The parent page is not on the list and asks for a resize | Nothing | The script accepts a message only from the form host and the frame | `forms/embedScript.test.ts` | BUILT |
+
+**Confirmation mail**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-45 | The visitor's address is bad or bounces | Owner sees "Mail not delivered" on the row | Marks the address. Sends no retry after a hard bounce | `test_crm_thank_you_queue.py` | PLANNED (CRM-M12) |
+| FX-46 | The address is on the suppression list | Row note "No mail: opted out" | Sends nothing | `test_crm_suppression.py` | PLANNED (CRM-M11) |
+| FX-47 | The form owner's mailbox is disconnected | Owner notice: "Reconnect your mailbox. {n} thank-you mails wait." | Queues the mails. Sends them after the reconnect. Drops a mail older than 7 days | `test_crm_thank_you_queue.py` | PLANNED (CRM-M12). The notice is a GAP |
+| FX-48 | The org's outbound switch is off | The form says "Thank-you mail is off" | Sends nothing. The submission still saves | `test_crm_thank_you_queue.py` | PLANNED (CRM-M12) |
+| FX-49 | The visitor types no email | No mail field shows. The form owner sees "No email on this form" | Sends nothing | same file | PLANNED (CRM-M12) |
+
+**The org and its people**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-50 | The CRM is in Mirror mode | "Forms are not available while your CRM is synced from Zoho." It then offers "Set up Native mode" and nothing else | The rail hides Forms. Every write gives 409 `mirror_mode_create` | `forms.test.tsx`, `test_crm_forms.py` | BUILT (UI). Server PLANNED (S2). The offer is a GAP |
+| FX-51 | A member without CRM admin publishes | The Publish button is off with "Ask a CRM admin." | 403 `not_crm_admin` | `test_crm_forms_r8.py` | PLANNED (S2). The off state is a GAP |
+| FX-52 | Who sees submissions | Members with CRM access see the Submissions tab. Others see nothing | The route checks the CRM feature. A private lead follows the visibility rule | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-2) |
+| FX-53 | A person asks to delete their data (DPDP) | Owner finds the person, uses "Delete this person" | The delete removes the submission rows and the consent rows of that person. Writes an audit line | `test_crm_forms_erasure_r8.py` | GAP (CRM-M10-UX-7) |
+| FX-54 | An admin deletes one submission | "Delete this submission? The lead stays." | Deletes the row. Keeps the lead and the audit line | same file | GAP (CRM-M10-UX-7) |
+| FX-55 | The audit trail | A "History" list on the form: who published, paused, closed, changed the mapping | Writes a Change history row for each form write | `test_crm_forms_audit_r8.py` | GAP (CRM-M10-UX-7) |
+| FX-56 | A member is removed who made a form | The form stays. The owner rule of FX-10 applies | Keeps `created_by` as text | `test_crm_forms_r8.py` | PLANNED (S2) |
+
+**A write to the CRM fails**
+
+| ID | Trigger | The person sees | The system does | Fence | Status |
+|---|---|---|---|---|---|
+| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | PLANNED (S7) |
+| FX-59 | The same person sends the form twice | One person, two submissions. Row 2 shows "Linked to existing" | Dedupes by email and phone. Adds a note and a task. Makes no second lead | `test_crm_public_form_r8.py` | PLANNED (S3). The row text is a GAP |
+| FX-60 | A bot burst of 500 posts | Owner notice once: "Spam burst blocked on {form}." | The limiter counts by form and by address. The daily cap stops the rest | `test_public_door_r8.py` | PLANNED (S1). The notice is a GAP |
+| FX-61 | A visitor types an email of a member of the org | Nothing different | The answer is the same byte for byte as for a new person | `test_crm_public_form.py` | PLANNED (S3) |
+| FX-62 | A visitor writes an instruction for Mira in a field | Nothing | The text carries the untrusted marker on every read by Mira | `test_crm_public_form.py` | PLANNED (S3) |
+
+##### Cases from the missing-case review (proposed, 2026-12-04)
+
+An Opus reviewer added these. Nobody has decided them. "Must" marks a case to settle before the door opens to a real site.
+
+| ID | Trigger | Proposed behaviour | Weight |
+|---|---|---|---|
+| FX-64 | The embedded page posts from the forms host | The `Origin` header never names the customer site. Use `frame-ancestors` or a signed parent origin. The "Seen on" beacon has the same limit | must |
+| FX-65 | The spec body and Decision 2 differ on a fast fill | Repaired in this change | done |
+| FX-66 | An attacker types the address of a stranger | Cap thank-you mails for each address. An unconfirmed address is never marketing consent | must |
+| FX-67 | A post uses the email of a real contact | A public post never overwrites a contact, company or deal field. It adds a note | must |
+| FX-68 | Two posts with one new email arrive together | A lock or a unique key for each org and email stops two leads | must |
+| FX-69 | Text or a label holds HTML, or an export cell starts with `=` | Escape on every render. Neutralise formulas on export | must |
+| FX-70 | A DPDP erasure removes the suppression row | Keep a hashed suppression entry. Erase notes, activities, Mira memory and the search index too | must |
+| FX-71 | A bot fills the daily cap just after the reset | Add a challenge step before the cap. Name the reset time zone | must |
+| FX-72 | The submission store itself fails | Answer 503 and keep the typed answers. Never show the thank-you | must |
+| FX-73 | A site builder wraps the embed in its own frame | `frame-ancestors` sees the builder domain. Name those domains, or tell the person | should |
+| FX-74 | The site uses `www.` or `http://` | Say if `www.` is allowed with the bare domain. Explain the refusal of `http` | should |
+| FX-75 | A single-page site re-renders or changes route | Give a mount call, and remove old message listeners | should |
+| FX-76 | `page_url` holds personal data in its query | Keep only `utm_*` from the query. Drop the fragment | should |
+| FX-77 | Old submissions stay for ever | Set a retention period and purge after it | should |
+| FX-78 | The visitor is in the EU, or is a child | A notice for that law. Parental consent for a child | should |
+| FX-79 | The form is in Hindi or Arabic | Set a form language. Translate the system text and the notice | should |
+| FX-80 | An international phone number | Check the country code. Match on the full number, not the last 10 digits | should |
+| FX-81 | A person has one name only | One name field is enough for Last name | should |
+| FX-82 | The form changes while a visitor fills it | Check against the version that the page showed. Keep the answers and say what happened | should |
+| FX-83 | A page stays open for hours | Set an age limit for the signed issue time, and refuse a replay | should |
+| FX-84 | A redirect address as the thank-you, inside a frame | Move the top window or tell the parent. Put no answer in the address | should |
+| FX-85 | A lead pipeline is deleted, or the fallback owner leaves too | Fall back to the default pipeline and to a CRM admin. Tell the admin | should |
+| FX-86 | A test submit uses a real address | A test moves no turn order, gives no other member a task and is purged | should |
+| FX-87 | An event form takes hundreds of sign-ups | Above a set rate, send one digest in place of many tasks | should |
+| FX-88 | The status words have no rule | Define each status. A honeypot hit writes nothing, so "Blocked as spam" needs a counter. Send the retry key in the submit body | should |
+
+##### Gaps and proposed slices
+
+metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each slice has its task. UX slices ship dark behind `CRM_FORMS_ORGS`.
+
+| Slice | What it builds | Tier | Closes | Layer |
+|---|---|---|---|---|
+| CRM-M10-UX-1 (task 5011) | Server rules that keep a lead safe: submission-first write, retry with back-off, idempotency key, broken-mapping check, fallback owner, "closed" and "not available" page text, owner notices | HIGH (public door, tenancy, migration for `outcome` values and `is_test`) | FX-6 to FX-11, FX-17, FX-19 to FX-21, FX-26, FX-27, FX-37, FX-38, FX-57 | Gateway, with a small UI banner |
+| CRM-M10-UX-2 (task 5012) | Submissions tab, status for each row, counts for each source tag, removed-field display, who may see | STANDARD (UI over the route of S2) | FX-14, FX-52, Flow 3.2, 3.5 | UI |
+| CRM-M10-UX-3 (task 5013) | Templates, clone, test mode switch in the editor, "closes on" date, "changes go live" warning, copy-to-change-target | STANDARD | FX-13, FX-15, Flow 1.1, 1.7 (UI half), 1.10, 1.11 | UI |
+| CRM-M10-UX-4 (task 5014) | Test submit: a post flagged `is_test` that makes a lead tagged "Test" and no mail | HIGH (a write on the public door) | Flow 1.7 | Both |
+| CRM-M10-UX-5 (task 5015) | Install steps for eight platforms, a load beacon, "Connected" state, diagnostics for CSP and ad blockers, "Seen on" list | HIGH (the beacon is a public-door write) for the beacon. STANDARD for the text | FX-30 to FX-34, FX-40, FX-41, Flow 2.2, 2.4, 2.5 | Both |
+| CRM-M10-UX-6 (task 5016) | Style panel (light, dark, auto, accent, corners, transparent, width), accessibility, 320 px, right-to-left, Back button | STANDARD | FX-24, FX-25, FX-28, FX-35, Flow 2.6 | Both (the hosted page is gateway) |
+| CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history | HIGH (personal data, deletes) | FX-53 to FX-55 | Both |
+| CRM-M10-UX-8 (task 5018) | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway |
+
+##### Decisions (metorite-78, 2026-12-02, task 4963)
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | A closed or past-date form | The page shows "This form is closed". The submit route stays a flat 404 |
+| 2 | A spam rule fires | A honeypot hit gets a silent 200. A fast fill and a rate limit get an honest message with the org contact address |
+| 3 | Delete a live form | Blocked with 409 `form_live`. The owner closes the form first. The client confirm follows this |
+| 4 | Pause and Close | Two states. Pause is temporary ("This form is not taking answers right now"). Close is final and can have a date. S2 adds the `paused` status |
+| 5 | Files and plan limits in v1 | No file upload. The 16 KiB cap stays. A lead is never dropped for a credit or plan limit |
+
+##### Settled points: older text and the winner
+
+| # | Point | What wins | Who changes |
+|---|---|---|---|
+| 1 | Query keys | The spec names `page_url` and `referrer` | `public/embed/form.js` |
+| 2 | Allowed sites | The spec's `allowed_origins` (https with the scheme). The UI takes a host and stores `https://<host>` | The client |
+| 3 | Script path | The spec's `/f/embed.js` | The client |
+| 4 | Preview | The server preview route from the one renderer. The client preview calls it | The client, so "matches the embed" becomes testable |
+| 5 | Domain | The forms host comes from the brand. A customer reads Aroh | S5 and this spec |
+| 6 | Failed write | FX-57: store the submission first, then write, and retry | The server |
+| 7 | Delete, pause, spam, closed | Decisions 1 to 4 above | Client and server |
+
+Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4933. UX-2 and UX-3 go to the builder UI lane after the walkthrough. UX-4, UX-5, UX-7 and UX-8 are HIGH and keep the full review loop.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 
