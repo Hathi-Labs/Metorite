@@ -72,6 +72,23 @@ tool, no pack, no flag and no migration.** Ruling 2 of the owner answer
 The settings ceiling goes from 6 to 5, and the whatsapp ceiling from 6 to 5.
 §6.4 holds the row.
 
+**PAR-14 (task 5117, the profile deletes) is BUILT, 2026-12-04, dark, with no
+migration.** The owner answer cda8cbf1 (option a_allow_card) lets the chat
+delete the assistant profile. ONE card names the count of what goes. The new
+tool `profile_delete` of the pack `settings` pays five rows. They are Forget
+everything, the interview reset, the reset of one area, and the two summary
+deletes. The settings ceiling goes from 5 to 0.
+
+The flag `ASSISTANT_PROFILE_CHAT_DELETES_ORGS` is off by default. Off, the tool
+refuses, and the gateway answers each chat call of the five routes with 422.
+On, the gateway takes a chat call only with `X-Profile-Offer: 1`, the yes of
+the card. A WhatsApp call stays a 422. Each other route that refuses
+`X-Profile-Via` still refuses it. A held chat drops the tool
+(`egress.HELD_OFF_PACK_WRITES`).
+
+Fences: `tests/unit/test_profile_chat_delete.py` and
+`tests/unit/test_profile_chat_delete_r8.py` (R8). §6.4 holds the row.
+
 The tool reads the install terms of the consent screen first. It always shows
 them on one card, in every chat. Then it sends the POST with the
 `consent_hash` and the `version` of that read. An org install of a version
@@ -102,9 +119,10 @@ to the default look, the number system of the organization or the logo shows
 one card. Ten Settings rows stayed in the debt:
 
 - The guidance read and save stay with SW-31c (task 1531).
-- Forget everything, the interview reset and the summary deletes stay because
-  `personalization.md` makes each one a Settings act. The gateway refuses a
-  chat write of them with 422. The owner decides first.
+- Forget everything, the interview reset and the summary deletes stayed
+  because `personalization.md` made each one a Settings act. The gateway
+  refused a chat write of them with 422. The owner answer cda8cbf1 allowed
+  them behind one card, and PAR-14 (task 5117) paid all five.
 - The write of the agent switch stayed because EA-6h says that only the member
   sets it, in Metorite. PAR-13b (task 4948) later exempted it as `member-only`.
 - `GET /auth/me` and `GET /settings/llm` were not in the slice. Task 4662
@@ -1055,7 +1073,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 1 | P-7 | 3115. PAR-13c exempted the two file uploads as `file-upload` |
 | shell | 15 | 5 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them. PAR-13a exempted four push rows as `device` |
-| settings | 21 | 30 | P-8 | 3108, 4662. PAR-13b exempted the agent-access switch as `member-only` |
+| settings | 21 | 30 | P-8 | 3108, 4662. PAR-13b exempted the agent-access switch as `member-only`. PAR-14 (task 5117) paid the five profile deletes |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
 | studio | 0 | 3 | P-9 | 3115 |
@@ -1493,12 +1511,17 @@ J6b-2 took studio to 1, and PAR-9b took it back to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` is 93, the sum of its rows on
-2026-12-04 after task 4727, task 4018, task 4816 (PAR-9b), task 1531 (SW-31c),
-task 4834 (PAR-10b-2a), task 4928 (PAR-13a), task 5006 (PAR-13c) and task 4948
-(PAR-13b). The code of main summed to 102 before PAR-13c. PAR-13c takes 7 off. PAR-13c took people from 5 to 1, email from 2 to 1, and chat from 3 to 1.
-The code of main summed to 95 before PAR-13b. PAR-13b took settings from 6 to
-5 and whatsapp from 6 to 5.
+from 11 to 9.
+
+The total of `DEBT_CEILING` is 99. PAR-14 (task 5117) counted it from the code
+on 2026-12-04. The code of main summed to 104 before PAR-14. So the total 93 of
+an earlier version of this sentence was wrong. PAR-14 took settings from 5
+to 0.
+
+Before PAR-14, eight tasks changed the total: 4727, 4018, 4816 (PAR-9b), 1531
+(SW-31c), 4834 (PAR-10b-2a), 4928 (PAR-13a), 5006 (PAR-13c) and 4948 (PAR-13b).
+PAR-13c took people from 5 to 1, email from 2 to 1, and chat from 3 to 1.
+PAR-13b took settings from 6 to 5 and whatsapp from 6 to 5.
 PAR-10b-2a took agents from 9 to 6.
 The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
@@ -2023,6 +2046,13 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   added the exempt kind `member-only`. The agent-access switch and the
   WhatsApp link code are `member-only` exemptions. Settings goes from 6 to 5,
   and whatsapp from 6 to 5. Fence: `test_chat_parity.py`.
+- **PAR-14 (task 5117) is BUILT, 2026-12-04, dark, with no migration.** The
+  owner answer cda8cbf1 allowed the profile deletes behind one card.
+  `profile_delete` of the pack `settings` pays the five DELETE rows of
+  `/api/auth/me/assistant-profile`, and settings goes from 5 to 0. The flag is
+  `ASSISTANT_PROFILE_CHAT_DELETES_ORGS`, off by default. The demo needs the
+  owner to approve the card, then to add the org to the flag and `settings` to
+  `TOOL_PACKS`. Fences: `test_profile_chat_delete.py` and its R8 twin.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **The P-4g slice (rung 6, task 4727).** The demo is task 3906. The owner

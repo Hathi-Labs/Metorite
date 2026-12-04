@@ -1558,6 +1558,10 @@ _SETTINGS_RULES = """SETTINGS TOOLS. You hold the tools of the member's settings
   settings_set_logo_style and settings_remove_logo show ONE card. Only an admin
   can. Never call one unless the member asked for that change.
 - A new logo is an upload. Send the member to Settings for it.
+- profile_delete forgets the whole assistant profile, resets the interview or
+  one area, or deletes the chat summaries or one summary. It shows ONE card
+  with the count. Call it only when the member asked for that delete in this
+  message. It has no undo.
 - Agent guidance is the organization's written rules for how agents work, for
   the whole organization, a space or a project. agent_guidance reads it nearest
   first. set_agent_guidance saves the whole new text of ONE scope after ONE
@@ -1575,6 +1579,8 @@ _SETTINGS_WORDS = (
     "star the app", "unstar the app", "my sidebar", "the sidebar", "default look",
     "default theme", "our logo", "the logo", "remove the logo", "logo in dark mode",
     "my assistant profile", "what do you know about me", "my chat summaries",
+    # PAR-14 (task 5117): the forget of the whole profile.
+    "forget everything about me",
     "agent switch", "let my ai agents delete",
     # SW-31c (task 1531): the read and the save of the agent guidance.
     "agent guidance", "guidance for agents", "guidance for the agents",
