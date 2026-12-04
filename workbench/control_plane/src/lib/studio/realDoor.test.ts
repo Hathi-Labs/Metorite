@@ -261,6 +261,30 @@ describe("a write", () => {
     expect(res.ok).toBe(false);
     expect(calls.length).toBe(1);
   });
+  // STU-E3-2a. A form view sends its id in `X-Studio-View`. Mutation: drop the header in `post`, and
+  // the first case turns red. Mutation: send it with each write, and the second case turns red.
+  it("sends the view id of a form view as X-Studio-View, and only on the grammar", async () => {
+    const { impl, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("object:visit.create", { data: { site: "A" } }, { view: "new_visit" });
+    const sent = spy.mock.calls[0][1]?.headers as Record<string, string>;
+    expect(sent).toEqual({ "Content-Type": "application/json", "X-Studio-View": "new_visit" });
+    for (const bad of ["New", "a b", "", "a".repeat(49)]) {
+      await door.run("object:visit.create", { data: {} }, { view: bad });
+      expect(spy.mock.calls.at(-1)?.[1]?.headers).toEqual({ "Content-Type": "application/json" });
+    }
+  });
+  it("sends no view id for a row action, a board move or a dialog", async () => {
+    const { impl, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("close_visit", { id: "a" });
+    await door.run("object:visit.update", { id: "a", data: { status: "done" } });
+    await door.run("object:visit.create", { data: { site: "A" } }, {});
+    expect(spy).toHaveBeenCalledTimes(3);
+    for (const call of spy.mock.calls) {
+      expect(call[1]?.headers).toEqual({ "Content-Type": "application/json" });
+    }
+  });
   it("answers a network failure with a plain sentence", async () => {
     const impl = (async () => { throw new TypeError("fetch failed: ECONNRESET"); }) as unknown as typeof fetch;
     const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });

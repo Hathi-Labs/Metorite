@@ -1196,6 +1196,16 @@ reader is `acb_common.studio_flags.num_f8_allowed`, and each query asks
 it. The query honours it for an org only after the backfill of migration 433 ends (`_warm_f8`), so the records are right at every step. Runbook: after a restore or any trigger work (`DISABLE TRIGGER`, `session_replication_role = replica`, `pg_restore --disable-triggers`), restart the gateway before you trust the flag, because a ready answer is cached for up to 600 seconds.
 A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_PRESS_ORGS` opens the view check and the form event of the Studio
+action door (`ai_studio_rows/E3.md` E3-2a). For each listed org, a form submit
+with a `v2` direct proof is checked against its view, and a submit that commits
+emits `studio.form.submitted`. `*` lists every org, and the default is empty.
+Empty means the door ignores the view id, and the call stays a direct call as
+before. Its one reader is `gateway.routes.studio.flags.press_allowed`, and each
+request asks it. The door also needs `STUDIO_ORGS`, and a workflow run also
+needs `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the

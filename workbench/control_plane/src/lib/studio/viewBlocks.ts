@@ -69,6 +69,8 @@ export interface ViewForm {
   fields: FieldSpec[];
   /** The typed action of the submit: `object:<name>.create`, or the id of a declared logic action. */
   action: string;
+  /** STU-E3-2a. The id of the form view. The submit sends it, and the gateway checks it. */
+  view: string;
   title: string;
   /**
    * STU task 4848. Set for a form whose `submit` is a logic action: its own inputs, its lines
@@ -236,7 +238,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     const logic = logicFormSpec(view);
     // A2 refuses a logic form with no inputs and no lines. The renderer draws nothing for one.
     if (logic.fields.length === 0 && !logic.lines) return null;
-    return { kind: "form", fields: logic.fields, action: view.submit, title: label, logic };
+    return { kind: "form", fields: logic.fields, action: view.submit, view: view.id, title: label, logic };
   }
 
   if (view.block === "chart" || view.block === "stat") {
@@ -349,7 +351,10 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       // A declared submit that is not a create needs a chosen record. It is not built yet, so the
       // member sees the "not built yet" card and no door text.
       if (!submit || !WRITE_CREATE.test(submit)) return null;
-      return { kind: "form", fields: formFields(shown, computed), action: submit, title: view.title ?? `New ${object.label ?? object.name}` };
+      return {
+        kind: "form", fields: formFields(shown, computed), action: submit, view: view.id,
+        title: view.title ?? `New ${object.label ?? object.name}`,
+      };
     }
     default:
       return null;
