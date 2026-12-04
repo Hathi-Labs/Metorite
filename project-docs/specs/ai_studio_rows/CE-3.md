@@ -27,7 +27,7 @@ The audit gave NO-GO for the row as one slice. CE-3a touches no sandbox code, so
 | CE-3a | 4957 | The store side. The path rule takes `modules/<name>/<file>`, with its browser twin. A store function merges a checked module into the draft under `based_on`. A member save keeps each module as it is. Publish keeps a module as inert source. R8 tests | HIGH | 3 | G8a, G8b-1, G17b (all merged) |
 | CE-3b-1 | 4958 | The Studio form of `build_tool`, and a build with the fake model that calls the CE-3a store function after a good smoke run. The fence `tests/unit/test_user_tool_build_studio.py` | HIGH | 3 | CE-3a, a NOTE to gcp-sbx, and the audit of 2026-12-04 |
 | CE-3b-2 | 5020 | The read-only catalog tools of the session (`studio_describe`, `studio_list_actions`) | HIGH | 3 | CE-3b-1 |
-| CE-3c | 5021 | A store follow-up. `revert_to_revision` and `rollback` skip the module check, and the `modules/` prefix check is case-sensitive | HIGH | 3 | CE-3a |
+| CE-3c | 5021 | A store follow-up. `revert_to_revision` and `rollback` skip the module check, and the `modules/` prefix check is case-sensitive. BUILT (2026-12-04) | HIGH | 3 | CE-3a |
 
 ## CE-3a, the store side
 
