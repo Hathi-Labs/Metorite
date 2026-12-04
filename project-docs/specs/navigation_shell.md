@@ -913,6 +913,135 @@ report section already computes. The shell computes nothing.
 other team apps go live, it shows Projects, People and Approvals only. A
 placeholder card for an app that is not live is a defect.
 
+### 4.6 App Home — each app opens on one page that shows its whole world (D253, owner 2026-12-04)
+
+**The verdict: a good idea for the apps that hold many parts, and a bad one for an app that is one list.** Projects, CRM, People, Knowledge, Studio and the admin area hold many parts, and a member needs one page to see them all and to choose where to go. Calendar, Email, Chat, Approvals and Artifacts are one list each, and that list already is their home.
+
+**The cost, and how this section pays it.** A member who lives in one list gets one more click each morning. HubSpot members objected when HubSpot forced a home page on them and removed their choice. So each member chooses, for each app, "Open on Home" or "Open where I left off" (§4.6.5). Home also shows the member's own top items in Needs me, so the click often ends on Home.
+
+#### 4.6.1 What the owner said, and what this section chose
+
+**The owner, 2026-12-04, in chat:** "Right now, we are just selecting one particular surface to open. Say, for example, in the projects app, we open in my tasks. But ideally, every app would be nice to have a main home page or dashboard page that is configured specifically as a main navigational surface (from which they can navigate to the subsections of that particular app). This would show up like a high-level single dashboard where you can see all the different kinds of spaces that you have access to, what projects are there, and what projects are in what state. A very high-level, easy-to-navigate report, unlike the current project-based dashboard that we have. […] Not every subapp needs to possibly have a dashboard, but wherever we think is best, it should be there. […] I leave to you what you think should be displayed."
+
+**D253 — App Home (DECIDED, 2026-12-04).** Items 1 and 2 are the owner's. Items 3 to 7 are the choices of metorite-78, under "I leave to you".
+
+1. **D253.1 (owner)** An app with many parts gets a Home. Home is the main door to the parts of the app, and it shows the state of each part at a high level.
+2. **D253.2 (owner)** Home is not the Projects Reports Overview. It is a page to navigate from, not an analytics report.
+3. **D253.3** Home is a view. It adds no grouping object, no route for each team and no feature check of its own. D49, §4.2 and D-PM-8 stay as they are.
+4. **D253.4** One frame serves core apps and Studio apps. It is the Studio App Home preset L0 (`studio_layouts.md` §11.3) plus one region, Places (§4.6.2).
+5. **D253.5** Home computes nothing new. Each number is the number of the page that owns it, from that page's read.
+6. **D253.6** Home is the default first page, behind `APP_HOME_ORGS`. Each member may choose "Open where I left off" for each app.
+7. **D253.7** §4.6.4 lists which apps get a Home. A new app decides in its own spec, through the `home` field of its manifest (§5.1, R9).
+
+#### 4.6.2 The frame
+
+| # | Region | What it holds | Limit | From L0 |
+|---|---|---|---|---|
+| 1 | **Header** | The app name, one sentence about the state of the app for this member, and the main job of the app | One main job | `PageHeader` |
+| 2 | **Numbers** | Stat tiles: a label, a number, an optional trend, and a link to the list behind it | 4 tiles | `kpis` |
+| 3 | **Places** | One tile for each part of the app that the member may open: a space, a pipeline, a department, a knowledge space, an app. Each tile states its state in one line and opens that part | 12 tiles, then "All <places>" | **New** |
+| 4 | **Needs me** | The items of this app that wait for this member | 5 rows, then "See all" | `worklist` |
+| 5 | **Recent** | What changed lately in the app | 6 rows, then "See all" | `recent` |
+
+**Places is the region that the owner asked for.** It is the door to each part. The research of `studio_layouts.md` §11.2 found link tiles in two sources (Airtable bookmarks, Softr quick links). L0 takes this region in a later rung, for a Studio app with more than one object.
+
+**One set of parts.** LOOK-1 (task 3361) and LOOK-2 (task 3362) build the stat tile with a trend, the card list, the hero header and the empty state with an icon. They build each part once, in `src/components/ui/`, and the Studio renderer wraps it. The App Home frame (AH-1) reuses those parts, and LOOK-1 then draws L0 through the frame (Rung 3). No second stat tile and no second empty state.
+
+#### 4.6.3 The rules
+
+1. **Home computes nothing new** (D253.5). A number on Home equals the number on the page that owns it. The page derives no figure in the browser, as `crm/components/Reports.tsx` already states.
+2. **Home shows only what the member may open.** Each read uses the app's own authorized function. A private task stays private (§4.2 rule 4). A place that the member cannot open never shows as a tile.
+3. **Each number, tile and row links to the page that owns the full answer.**
+4. **At most one read for each region.** Each read goes through `useCachedResource`, and a true miss shows `Skeleton`. A return to Home never blanks. A warm Home draws in one second or less.
+5. **Scope.** Until the team scope of §4.2a (T-4) and NS-5 are built, Home shows everything that the member may open, and Needs me shows the member's own items. After T-4, Home reads the one scope value of the shell and builds no scope of its own.
+6. **No ranking of people.** Home ranks work by urgency. It never ranks people by output (D-PC-14). The CRM owner table stays in CRM Reports.
+7. **An empty Home teaches.** A new organization sees one next act in each empty region, never a row of zeros. An empty Needs me says "All clear".
+8. **One look.** Parts from `src/components/ui/` and the tokens only (`DESIGN_SYSTEM.md`). Check it in light and dark, at compact density, under a changed accent and at 390 px.
+9. **The phone shows one column**, in the order of §4.6.2. The numbers scroll in one row. The phone bar of the app keeps its tabs (§9).
+10. **Chat parity.** A new or widened read of a Home gets a `chat_parity` row, and the app's pack answers "how are my projects doing?" from the same read.
+
+**Home, My Day and the company Home.** My Day (`/`) answers "what needs me today, in every app". An App Home answers "what is the state of this app, and where do I go". The company Home (NS-5) later shows one card for each app, with that App Home's numbers from the same read. A click on the card opens the App Home. So the company Home holds no second sum.
+
+#### 4.6.4 Which apps get a Home
+
+| App | Home | Rung |
+|---|---|---|
+| **Projects** | Yes. The owner's example | 1 |
+| **CRM** | Yes. Pipelines, leads, contacts and companies | 2 |
+| **People** | Yes. `/people/overview` (WS-28l) moves into the frame | 3 |
+| **Knowledge** | Yes. `KnowledgeHome` moves into the frame | 3 |
+| **Studio** | Yes. The library becomes a Home, and a Studio app keeps L0 through the same frame | 3 |
+| **Admin area** | Yes. One Home for Organisation, Integrations and Approvals | 4 |
+| Calendar, Email, Chat, Approvals alone, Artifacts, My Profile, Appearance | No. Each is one list or one page | — |
+
+#### 4.6.5 "Open on"
+
+Each member chooses, for each app with a Home, "Home" or "Where I left off". The default is Home. The choice lives with the pins and presets of §8.2, and it adds no table. "Where I left off" opens the last route of the app on this device.
+
+#### 4.6.6 The manifest field (§5.1)
+
+| Field | Type | Required | Who reads it |
+|---|---|---|---|
+| `home` | `{ href, regions }` | no | The sidebar opens the app on `home.href` while `APP_HOME_ORGS` holds the org. "Open on" and the company Home card read it too |
+
+`home.href` is a new route, such as `/projects/home`. The old first page keeps its route, so every old link still works (R6). `home.regions` names the card component of each region. A Home card is the same component that the app may declare in `cards` for the altitudes of §4.4. One card, two places.
+
+#### 4.6.7 Rung 1 — the Projects Home
+
+**The demo (on production, flag on for Hathi Labs).** The owner opens Projects. It opens on a Home. The Home shows every space that the owner may open, with its state, the projects that need attention, and the owner's own overdue and due-today tasks. A click on a space opens its roll-up. The owner switches "Open on" to "Where I left off", and Projects opens on My tasks again.
+
+**The page.**
+
+- **Header:** "Projects", with a sentence such as "12 active projects. 3 need attention." Main job: New project.
+- **Numbers:** Active projects · Need attention · Overdue tasks · Due this week. Each tile opens the list behind it.
+- **Places:** one tile for each space: its project count, one bar of its tasks by state group, its overdue count and its share done. The tile opens the space roll-up (`NodeDashboard`).
+- **Need attention:** a short list under the tiles. A project is on it when it holds overdue tasks, or when its latest update says at risk or off track. Each row states which of the two, with the project, its space and its lead. **Not built:** the due date of a project, and "passed its due date". `pm_projects` has no due date column, so both wait for a migration slice (AH-2 audit, task 5129). The list states facts. It computes no health score.
+- **Needs me:** my overdue tasks and my tasks due today, then my newest `pm_notifications`. "See all" opens My tasks.
+- **Recent:** the newest project updates (LP-1) and the newest completed projects.
+
+**Health, measured 2026-12-04.** `PROJECTS_UPDATES_ORGS=*` is on in production, but `pm_project_updates` holds one row. So Rung 1 shows the update health where an update exists, and the facts above everywhere else. The health rule of LP-1 (task 988, the open part of its row) computes health later. Home then shows that value, and computes none of its own.
+
+**The read.** `GET /projects/summary` (`routes/projects/tree.py`) already returns every space that the caller may see, in the shape of a node summary. `SpaceSummary.tsx` draws it in Reports. AH-2 widens it, additively (R6): for each visible project, its overdue count, its due-this-week count and the health of its latest update. It keeps the same visibility clause, and it adds no query for each project. Reports and Home read the same route, so the two pages never disagree.
+
+#### 4.6.8 Later rungs, one line each (plan them after the Rung 1 demo)
+
+- **Rung 2, CRM Home:** pipeline value, deals that close this month, a tile for each pipeline, and the deals that need the member. The slice audit names the reads, starting from `/crm/reports/pipeline`.
+- **Rung 3, People, Knowledge and Studio** on the frame. LOOK-1 draws L0 through the frame.
+- **Rung 4, the admin Home:** seats, credits, setup health (WS-SH), invites and approvals.
+- **Rung 5, the company Home** shows one card for each App Home (NS-5).
+- **Rung 6,** a member hides and reorders the regions of a Home.
+
+#### 4.6.9 The Rung 1 slices
+
+| Slice | What | Tier | Gate | Needs | Done when | Verify |
+|---|---|---|---|---|---|---|
+| **AH-0** (5127) | This section, the `home` row of §5.1, the §11 ticket block, D253 and the WS-44 line of `work_plan.md` §2 | LOW | AGENT-SAFE | — | The doc fences pass | `uv run pytest tests/unit/test_doc_names_resolve.py tests/unit/test_fence_lists.py tests/unit/test_decision_ids.py` and `node .claude/hooks/ste-lint.test.mjs` |
+| **AH-1** (5128) | The frame in `src/components/appHome/` with the five regions and their states. The `home` field. "Open on". `APP_HOME_ORGS` in the flag registry and in `GET /auth/me/shell` | STANDARD, UI gate | AGENT-SAFE (build), OWNER-GATE (flip) | The parts of LOOK-1 and LOOK-2 in `src/components/ui/` | A fixture Home draws in light, dark, compact and 390 px. The sidebar opens `home.href` only with the flag on | `npx tsc --noEmit && npx vitest run src/components/appHome src/lib/nav.test.ts`, and the visual-review skill |
+| **AH-2** (5129) | `GET /projects/summary` widened (§4.6.7), with a `chat_parity` row and the answer in the projects pack | HIGH | AGENT-SAFE | — | An R8 test proves that a private task of another member never counts, and that one call serves the page | `uv run pytest tests/unit/test_projects_summary_r8.py` on a real database (R8) |
+| **AH-3** (5130) | The Projects Home page on AH-1 and AH-2, at `/projects/home`. Owner preview (D145) | STANDARD, UI gate | AGENT-SAFE (build), OWNER-GATE (flip) | AH-1, AH-2 | The demo script of §4.6.7 passes on the dev stack, with captures on the task | `bash scripts/dev_up.sh`, then the demo script, then `scripts/stage_local.sh` |
+| **Demo** (5131) | Rung 1 demo task: the script of §4.6.7 on production for Hathi Labs | — | OWNER-GATE (`APP_HOME_ORGS`) | AH-3 merged and released | The owner says so on the demo task | — |
+
+**Fences (R7).** `src/components/appHome/appHome.test.tsx` (AH-1) fails when a region draws past its limit or when the page derives a number. `src/lib/nav.test.ts` (AH-1) fails when a `home.href` is no route, or when the sidebar opens it with the flag off. `tests/unit/test_projects_summary_r8.py` (AH-2) fails when a row that the member may not open counts. Until each slice builds its fence, its rule is advisory.
+
+#### 4.6.10 Open questions, each with the default that an agent builds to
+
+1. **AH-Q1. Is Home the default for every member?** Default: yes, behind the flag, with "Open on" for each member (D253.6).
+2. **AH-Q2. Does the Projects Home show Goals?** Default: not in Rung 1. Goals join Places when the Goal type is live (`project_management_app.md` §13).
+3. **AH-Q3. Does a plain sales member see the team pipeline value on the CRM Home?** Default: only what the CRM visibility rules already show that member. Rung 2 asks it again.
+
+#### 4.6.11 Research (2026-12-04) and links
+
+| Product | Its home | What this section takes |
+|---|---|---|
+| Asana Home | Widgets: upcoming tasks, recent projects, status updates, completion stats. Members ask for My tasks and charts on Home | Needs me first. Project state on Home |
+| HubSpot Home | "Your day at a glance": meetings, tasks, deals, metrics. Members objected when the choice of the first page went away | "Open on" (D253.6) |
+| Linear | Initiatives roll up the health of the latest project update. A missed update shows | Health from LP-1 updates, and facts where none exists |
+| Plane | A KPI strip, then children with a progress figure | Already in `SpaceSummary` and `NodeDashboard` |
+
+Sources: asana.com/features/project-management/home · knowledge.hubspot.com/help-and-resources/use-your-home-page · linear.app/docs/initiative-and-project-updates.
+
+**Related tasks:** LOOK-1 3361 and LOOK-2 3362 (the shared parts), PKG-8d 1965 (a Studio app's Home cards), STU-H 1143 (Studio apps join the shell), LP-1 988 (project health), NS-5 (the team altitudes).
+
 ---
 
 ## 5. The app manifest — the contract every app follows (D89)
@@ -932,6 +1061,7 @@ registry.
 | `search` | the name of a server search provider | no | The command bar, tier 1 |
 | `needs` | the name of a server needs provider | no | The bell, My Day |
 | `cards` | a list of `{ id, title, altitudes, component }` | no | Home |
+| `home` | `{ href, regions }` | no | The sidebar and "Open on" (§4.6.6) |
 | `agent` | an agent slug | no | The dock |
 | `door` | `"sidebar"` (the default) or `"account"` | no | The sidebar and the account menu (§3.2a, §3.3) |
 | `setting` | `true` for a preference about the member | no | All apps leaves it out |
@@ -2731,6 +2861,19 @@ NS-1 → NS-2 → NS-3 → NS-4a → NS-5 → NS-6 → NS-4b → NS-4c → NS-7 
 NS-8.
 NS-1 to NS-3 change nothing about AI or cost. They give the product its shell
 first.
+
+### AH · App Home — AGENT-SAFE (build), OWNER-GATE (turn on) · Rung 1 not built (D253, epic 5126)
+
+§4.6 owns the design. The slice table of §4.6.9 holds the scope, the done-when,
+the verification and the fence of each slice.
+
+| Slice | Task | State on 2026-12-04 |
+|---|---|---|
+| AH-0, the spec section | 5127 | This text |
+| AH-1, the frame, the `home` field and `APP_HOME_ORGS` | 5128 | Backlog |
+| AH-2, the wider `GET /projects/summary` | 5129 | Backlog |
+| AH-3, the Projects Home page | 5130 | Backlog |
+| Rung 1 demo | 5131 | Backlog |
 
 ---
 

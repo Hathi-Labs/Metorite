@@ -91,7 +91,7 @@ import {
 } from "../lib/agentGraph";
 import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
 import { limitSpoken } from "../lib/agentMachines";
-import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
+import { pausedLimitText } from "../lib/agentRuns";
 import {
   type LensModel,
   type LensSession,
@@ -666,7 +666,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${PAUSED_LIMIT_TEXT}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
+          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           className={CARD_FACE}
@@ -677,7 +677,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               <ZoomCue state={s.state} />
             ) : namesOnly && s.pausedLimit ? (
               // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
-              <span data-agent-paused={s.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
+              <span data-agent-paused={s.pausedLimit} title={pausedLimitText(s.pausedLimit)} className="shrink-0 text-destructive">
                 <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
               </span>
             ) : (
