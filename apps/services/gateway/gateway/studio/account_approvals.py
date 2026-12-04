@@ -85,6 +85,11 @@ _UPSERT_SQL = (
     "RETURNING approved_at"
 )
 
+#: The refusal of an approval whose org row has a new consent now: a connect
+#: ran between the read of the admin and the approval. Nothing was written.
+ACCOUNT_CHANGED = ("This account was connected again after you read it, so nothing was "
+                   "approved. Read the connections again, then approve the account you see.")
+
 #: The refusal of a body that names no connected org row of the provider.
 NO_SUCH_ACCOUNT = ("Your organization has no connected org account of this provider with "
                    "this id, so nothing was approved. Read the connections again, then send "
@@ -94,6 +99,13 @@ NO_SUCH_ACCOUNT = ("Your organization has no connected org account of this provi
 class AccountNotConnected(packages_store.PackageStoreError):
     """The body names no ``connected`` org row of the provider in the bound
     org. Nothing was written. The route answers 422."""
+
+
+class AccountChanged(Exception):
+    """The ``consent_id`` of the body is not the ``consent_id`` of the org
+    row now, under the lock. A connect ran after the admin read the row.
+    Nothing was written. The route answers 409. It is not a
+    ``PackageStoreError``, so the 422 of the store never takes it."""
 
 
 @dataclass(frozen=True)
@@ -106,6 +118,7 @@ class AccountApproval:
     review_status: str
     provider: str
     connection_id: str
+    consent_id: str
     approved_scopes: tuple[str, ...]
     approved_by: str
     approved_at: datetime | None
@@ -161,27 +174,47 @@ def check_provider(provider: object) -> str:
     return provider
 
 
+def _uuid_or_none(raw: object) -> str | None:
+    if isinstance(raw, str):
+        try:
+            return str(uuid.UUID(raw))
+        except ValueError:
+            return None
+    return None
+
+
 def check_connection_id(connection_id: object) -> str:
     """The connection id of a body: a UUID, as text. Each other value raises
     :class:`~gateway.studio.packages_store.PackageStoreError`."""
-    if isinstance(connection_id, str):
-        try:
-            return str(uuid.UUID(connection_id))
-        except ValueError:
-            pass
-    raise packages_store.PackageStoreError(
-        "connection_id is the id of a connected org account: a UUID.")
+    found = _uuid_or_none(connection_id)
+    if found is None:
+        raise packages_store.PackageStoreError(
+            "connection_id is the id of a connected org account: a UUID.")
+    return found
+
+
+def check_consent_id(consent_id: object) -> str:
+    """The consent id of a body: the ``consent_id`` of the org row that the
+    admin read, a UUID, as text. It is required. Each other value raises
+    :class:`~gateway.studio.packages_store.PackageStoreError`."""
+    found = _uuid_or_none(consent_id)
+    if found is None:
+        raise packages_store.PackageStoreError(
+            "consent_id is the consent id of the org account that you read: a UUID.")
+    return found
 
 
 async def approve_account(db: Any, approver: str, package_id: str, version: int, *,
-                          org: str, provider: object, connection_id: object, can_publish: bool,
+                          org: str, provider: object, connection_id: object,
+                          consent_id: object, can_publish: bool,
                           code_approval: bool = False) -> AccountApproval | None:
     """Approve the org account *connection_id* of *provider* for *version*
     (WS-STU I9b-2), in the transaction of *db*.
 
     *can_publish* is the check of ``studio:publish`` that the route made for
     *approver*. *org* is the org of the session, the org that *db* binds.
-    The steps:
+    *consent_id* is the consent id of the org row that the admin read. The
+    steps:
 
     1. ``packages_store.review_for_account``: the right, the version row
        ``FOR UPDATE OF v``, the refusal of the publisher and the owner, and
@@ -189,7 +222,10 @@ async def approve_account(db: Any, approver: str, package_id: str, version: int,
        no such version.
     2. ``connections/store.org_account``: the ``connected`` org row of the
        provider with this id, under ``FOR KEY SHARE``. No row raises
-       :class:`AccountNotConnected`.
+       :class:`AccountNotConnected`. A ``consent_id`` that is not the one of
+       the body raises :class:`AccountChanged`, before any write. So a
+       connect of another account between the read and the approval never
+       gets approved.
     3. ``packages_store.record_account_review``: a ``pending`` version moves
        to ``approved``, an ``approved`` one keeps its state, and ONE audit row
        names the account.
@@ -202,6 +238,7 @@ async def approve_account(db: Any, approver: str, package_id: str, version: int,
         raise packages_store.ApprovalRefused(packages_store.NO_PUBLISH_RIGHT)
     p = check_provider(provider)
     cid = check_connection_id(connection_id)
+    expected = check_consent_id(consent_id)
     review = await packages_store.review_for_account(
         db, approver, package_id, version, can_publish=can_publish,
         code_approval=code_approval)
@@ -210,6 +247,8 @@ async def approve_account(db: Any, approver: str, package_id: str, version: int,
     account = await connections_store.org_account(db, org, cid, p)
     if account is None or account.consent_id is None:
         raise AccountNotConnected(NO_SUCH_ACCOUNT)
+    if account.consent_id != expected:
+        raise AccountChanged(ACCOUNT_CHANGED)
     scopes = sorted(account.scopes)
     state = await packages_store.record_account_review(
         db, review, {"provider": p, "connection_id": account.id, "scopes": scopes})
@@ -219,10 +258,11 @@ async def approve_account(db: Any, approver: str, package_id: str, version: int,
         "by": review.approver})).first()
     return AccountApproval(
         package_id=review.package_id, version=review.version, review_status=state,
-        provider=p, connection_id=account.id, approved_scopes=tuple(scopes),
+        provider=p, connection_id=account.id, consent_id=account.consent_id,
+        approved_scopes=tuple(scopes),
         approved_by=review.approver, approved_at=None if row is None else row[0])
 
 
-__all__ = ["MAX_PROVIDER_CHARS", "NO_SUCH_ACCOUNT", "AccountApproval", "AccountNotConnected",
-           "approve_account", "check_connection_id", "check_provider", "pins_of",
-           "pins_of_many"]
+__all__ = ["ACCOUNT_CHANGED", "MAX_PROVIDER_CHARS", "NO_SUCH_ACCOUNT", "AccountApproval",
+           "AccountChanged", "AccountNotConnected", "approve_account", "check_connection_id",
+           "check_consent_id", "check_provider", "pins_of", "pins_of_many"]

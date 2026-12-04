@@ -99,7 +99,7 @@ CRM_OWNING_APP = "crm"
 _PUBLIC_COLUMNS = (
     "id, organization_id, provider, owning_app, scope_kind, member_email, "
     "status, provider_meta, scopes, connected_by, last_sync_at, last_error, "
-    "created_at, updated_at"
+    "created_at, updated_at, consent_id"
 )
 
 #: The where clause of one connection. ``COALESCE`` matches the unique index.
@@ -481,6 +481,9 @@ class Connection:
     last_error: str | None
     created_at: datetime | None
     updated_at: datetime | None
+    #: WS-STU I9b-2: the consent of the row. Each connect writes a new one. It
+    #: is not a secret. An admin reads it to approve this account for an app.
+    consent_id: str | None = None
 
 
 def _connection(row: Any) -> Connection:
@@ -502,7 +505,12 @@ def _connection(row: Any) -> Connection:
         last_error=row.last_error,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        consent_id=_text_or_none(getattr(row, "consent_id", None)),
     )
+
+
+def _text_or_none(value: Any) -> str | None:
+    return None if value is None else str(value)
 
 
 async def _clear_asks(db: Any, conn: Connection | None) -> None:

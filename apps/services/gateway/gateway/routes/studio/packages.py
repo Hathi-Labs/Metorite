@@ -615,6 +615,9 @@ NO_PRIVATE_INSTALL = ("Keep and Restore act only on your own private install, an
 #: The 409 of a review move that the state of the version does not allow
 #: (J2b-1). The answer names the state that the store read.
 REVIEW_CONFLICT = "review_conflict"
+#: WS-STU I9b-2: the 409 of an account approval whose org row has a new
+#: consent id since the read of the admin. Nothing was written.
+ACCOUNT_CHANGED = "account_changed"
 #: The one state that ``GET /approvals`` reads (J2b-1).
 PENDING = "pending"
 BAD_STATE = "state is pending, the one state that this list reads. Send it, or leave it out."
@@ -2618,8 +2621,11 @@ async def approve_account_approval(
 ) -> dict[str, Any]:
     """A holder of ``studio:publish`` approves the org ACCOUNT of one version
     (WS-STU I9b-2, ``ai_studio_rows/I9b-2.md``). The body is
-    ``{"provider": <name>, "connection_id": <uuid>}``, because one org can
-    hold more than one org row of a provider.
+    ``{"provider": <name>, "connection_id": <uuid>, "consent_id": <uuid>}``.
+    One org can hold more than one org row of a provider, so the body names
+    the row. ``consent_id`` is the one that the admin read
+    (``GET /integrations/connections``). A connect after that read writes a
+    new one, so the route answers 409 ``account_changed`` and writes nothing.
 
     The store (``studio/account_approvals.approve_account``) does it in ONE
     transaction: the right (the answer of ``user.has_permission`` goes to
@@ -2644,18 +2650,22 @@ async def approve_account_approval(
     can = user.has_permission(SHARE_RIGHT)
     async with _tenant_session() as db:
         with _store_errors(), _review_errors():
-            found = await account_approvals.approve_account(
-                db, user.email, pid, v, org=str(user.organization_id),
-                provider=body.get("provider"), connection_id=body.get("connection_id"),
-                can_publish=can,
-                code_approval=flags.code_approval_allowed(user.organization_id))
+            try:
+                found = await account_approvals.approve_account(
+                    db, user.email, pid, v, org=str(user.organization_id),
+                    provider=body.get("provider"), connection_id=body.get("connection_id"),
+                    consent_id=body.get("consent_id"), can_publish=can,
+                    code_approval=flags.code_approval_allowed(user.organization_id))
+            except account_approvals.AccountChanged as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": ACCOUNT_CHANGED, "message": str(exc)}) from None
         if found is None:
             raise _not_found()
     _log.info("studio.packages.account_approved", package_id=pid, version=v,
               provider=found.provider)
     return {"package_id": found.package_id, "version": found.version,
             "review_status": found.review_status, "provider": found.provider,
-            "connection_id": found.connection_id,
+            "connection_id": found.connection_id, "consent_id": found.consent_id,
             "approved_scopes": list(found.approved_scopes),
             "approved_by": found.approved_by, "approved_at": _iso(found.approved_at)}
 

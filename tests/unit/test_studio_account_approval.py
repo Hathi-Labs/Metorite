@@ -16,6 +16,10 @@ f. The migration holds FORCE RLS, the two keys that start with
    ``organization_id`` and cascade, and an expand-only ``consent_id``.
 g. The route refuses a member with no ``studio:publish`` before any
    statement, and the store refuses each other value of the right.
+h. The body names the ``consent_id`` that the admin read. A row with another
+   ``consent_id`` now raises ``AccountChanged`` before any write, and the
+   route answers 409 ``account_changed``. The console read and the store
+   read carry the ``consent_id`` of a row.
 
 **R7.** Mutations, run on 2026-12-04:
 
@@ -24,6 +28,8 @@ g. The route refuses a member with no ``studio:publish`` before any
   red. The R8 twin stays green, because FORCE RLS still binds the read.
 * H2. ``resolve._pinned_rows``: drop the ``consent_id`` test.
   ``test_the_pin_needs_the_id_and_the_consent_id`` goes red.
+* H3. ``account_approvals.approve_account``: drop the test of the consent of
+  the body. ``test_a_changed_consent_writes_nothing`` goes red.
 """
 
 from __future__ import annotations
@@ -107,7 +113,8 @@ def test_four_writers_write_a_new_consent_id_and_a_refresh_keeps_it() -> None:
              "_UPDATE_OAUTH_PUBLIC_SQL", "_MERGE_META_SQL", "_MERGE_META_BY_KEY_SQL",
              "_DISCONNECT_SQL", "_DISCONNECT_OTHER_SQL", "_FORGET_ACCOUNT_SQL")
     for name in keeps:
-        assert "consent_id" not in getattr(connections_store, name), name
+        # A RETURNING of ``_PUBLIC_COLUMNS`` names the column. No keeper sets it.
+        assert "consent_id =" not in getattr(connections_store, name), name
     tree = ast.parse(Path(connections_store.__file__).read_text(encoding="utf-8"))
     named = sorted(t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                    for t in n.targets if isinstance(t, ast.Name)
@@ -242,19 +249,86 @@ def test_the_store_refuses_each_value_of_the_right_but_true(can: Any) -> None:
         asyncio.run(account_approvals.approve_account(
             _NoDb(), "ada@x.test", "11111111-2222-3333-4444-555555555555", 1,
             org="11111111-2222-3333-4444-555555555555", provider="zoho",
-            connection_id="11111111-2222-3333-4444-555555555555", can_publish=can))
+            connection_id="11111111-2222-3333-4444-555555555555",
+            consent_id="11111111-2222-3333-4444-555555555555", can_publish=can))
 
 
-@pytest.mark.parametrize(("provider", "connection_id"), [
-    ("", "11111111-2222-3333-4444-555555555555"), (3, "11111111-2222-3333-4444-555555555555"),
-    ("x" * 61, "11111111-2222-3333-4444-555555555555"), (" zoho", "11111111-2222-3333-4444-555555555555"),
-    ("zoho", "not-a-uuid"), ("zoho", None), ("zoho", 7)])
-def test_a_bad_body_is_refused_before_any_statement(provider: Any, connection_id: Any) -> None:
+_U = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.mark.parametrize(("provider", "connection_id", "consent_id"), [
+    ("", _U, _U), (3, _U, _U), ("x" * 61, _U, _U), (" zoho", _U, _U),
+    ("zoho", "not-a-uuid", _U), ("zoho", None, _U), ("zoho", 7, _U),
+    # I9b-2 review: the consent that the admin read is required.
+    ("zoho", _U, None), ("zoho", _U, ""), ("zoho", _U, "not-a-uuid"), ("zoho", _U, 7)])
+def test_a_bad_body_is_refused_before_any_statement(provider: Any, connection_id: Any,
+                                                    consent_id: Any) -> None:
     with pytest.raises(packages_store.PackageStoreError):
         asyncio.run(account_approvals.approve_account(
-            _NoDb(), "ada@x.test", "11111111-2222-3333-4444-555555555555", 1,
-            org="11111111-2222-3333-4444-555555555555", provider=provider,
-            connection_id=connection_id, can_publish=True))
+            _NoDb(), "ada@x.test", _U, 1, org=_U, provider=provider,
+            connection_id=connection_id, consent_id=consent_id, can_publish=True))
+
+
+def _review() -> Any:
+    return packages_store.AccountReview(
+        package_id=_U, version=1, approver="ada@x.test", requested_by=None,
+        row=packages_store._ReviewRow(version=1, published_by="owen@x.test",
+                                      review_status="approved", owner_email="owen@x.test"))
+
+
+@pytest.mark.parametrize(("now", "raises"), [
+    ("22222222-2222-3333-4444-555555555555", True), (_U, False)])
+def test_a_changed_consent_writes_nothing(monkeypatch, now: str, raises: bool) -> None:
+    """The admin read consent *_U*. A connect since then wrote *now*. The
+    store raises ``AccountChanged`` after the locked reads, before the review
+    record and the upsert."""
+    writes: list[str] = []
+
+    async def _review_for(*_a: Any, **_k: Any) -> Any:
+        return _review()
+
+    async def _account(*_a: Any, **_k: Any) -> OrgAccount:
+        return OrgAccount(id=_U, consent_id=now, scopes=frozenset({"read"}))
+
+    async def _record(*_a: Any, **_k: Any) -> str:
+        writes.append("review")
+        return "approved"
+
+    class Db:
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            writes.append("upsert")
+
+            class R:
+                def first(self) -> None:
+                    return None
+            return R()
+
+    monkeypatch.setattr(packages_store, "review_for_account", _review_for)
+    monkeypatch.setattr(connections_store, "org_account", _account)
+    monkeypatch.setattr(packages_store, "record_account_review", _record)
+    call = account_approvals.approve_account(
+        Db(), "ada@x.test", _U, 1, org=_U, provider="zoho", connection_id=_U,
+        consent_id=_U, can_publish=True)
+    if raises:
+        with pytest.raises(account_approvals.AccountChanged) as exc:
+            asyncio.run(call)
+        assert str(exc.value) == account_approvals.ACCOUNT_CHANGED
+        assert not isinstance(exc.value, packages_store.PackageStoreError)
+        assert writes == []
+    else:
+        out = asyncio.run(call)
+        assert out is not None and out.consent_id == _U
+        assert writes == ["review", "upsert"]
+
+
+def test_the_console_and_the_store_read_the_consent_of_a_row() -> None:
+    from gateway.routes import integrations_connections
+
+    assert "consent_id" in connections_store._PUBLIC_COLUMNS
+    assert "credentials" not in connections_store._PUBLIC_COLUMNS
+    fields = integrations_connections.Row.model_fields
+    assert fields["connection_id"].annotation == str | None
+    assert fields["consent_id"].annotation == str | None
 
 
 def test_the_route_passes_the_share_verb_to_the_store() -> None:
@@ -267,3 +341,9 @@ def test_the_route_passes_the_share_verb_to_the_store() -> None:
     assert "user.has_permission(SHARE_RIGHT)" in body
     assert "can_publish=can" in body and "account_approvals.approve_account(" in body
     assert "_review_errors()" in body and "_store_errors()" in body
+    # I9b-2 review: the consent of the body, and the 409 of a changed account.
+    assert "consent_id=body.get('consent_id')" in body
+    assert "except account_approvals.AccountChanged" in body
+    assert "status_code=409" in body and "ACCOUNT_CHANGED" in body
+    assert packages.ACCOUNT_CHANGED == "account_changed"
+    assert "'consent_id': found.consent_id" in body

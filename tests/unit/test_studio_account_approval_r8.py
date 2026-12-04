@@ -40,6 +40,9 @@ names the red test of each.
   keeps the old approval). ``test_widened_version_asks_again`` goes red.
 * P6. The migration: drop ``ON DELETE CASCADE`` of the connection key.
   ``test_deleted_connection_cascades_unmet`` goes red.
+* P7 (review P2). ``account_approvals.approve_account``: drop the test of the
+  consent of the body. ``test_reconnect_between_read_and_approve_409`` goes
+  red.
 """
 
 from __future__ import annotations
@@ -374,6 +377,40 @@ def test_non_holder_403(world) -> None:
     got = _run(world, go)
     assert got["mel"][0] == 403 and got["bad_body"][0] == 403
     assert got["rows"] == []
+
+
+def test_reconnect_between_read_and_approve_409(world) -> None:
+    """I9b-2 review P2. The admin reads the org row and its consent. A connect
+    of the same row (another account) writes a new consent. The approval with
+    the consent that the admin read is 409 ``account_changed``. It writes no
+    record and no audit row, and the version keeps its state. An approval of
+    the consent now succeeds."""
+    async def go() -> dict[str, Any]:
+        pid = await _live(world.a, OWEN, _need())
+        assert (await _ask(world.a, pid, 1))[0] == 202
+        row, read = await _connect(world.a)                     # the read of the admin
+        again, now = await _connect(world.a)                    # account B, same row
+        out: dict[str, Any] = {"same_row": again == row, "consents": (read, now)}
+        out["stale"] = await _approve_account(world, world.a, pid, 1, connection_id=row,
+                                              consent_id=read)
+        out["state"] = _state(world, pid)
+        out["rows"] = _rows(world, world.a, pid)
+        out["audits"] = _audits(world, pid)
+        out["fresh"] = await _approve_account(world, world.a, pid, 1, connection_id=row,
+                                              consent_id=now)
+        out["pid"] = pid
+        return out
+
+    got = _run(world, go)
+    assert got["same_row"] and got["consents"][0] != got["consents"][1]
+    status, detail = got["stale"]
+    assert status == 409 and detail["code"] == "account_changed", got["stale"]
+    assert detail["message"].startswith("This account was connected again")
+    assert got["state"] == "pending" and got["rows"] == [] and got["audits"] == []
+    assert got["fresh"][0] == 200 and got["fresh"][1]["consent_id"] == got["consents"][1]
+    assert _state(world, got["pid"]) == "approved"
+    (row,) = _rows(world, world.a, got["pid"])
+    assert row[4] == got["consents"][1]
 
 
 def test_account_approval_waits_for_the_version_lock(world) -> None:

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -176,28 +177,45 @@ class _Body:
         yield self._raw
 
 
+def _is_uuid(raw: str) -> bool:
+    try:
+        uuid.UUID(raw)
+    except ValueError:
+        return False
+    return True
+
+
 async def _approve_account(world: Any, org: str, pid: str, v: int, *, provider: str = TALLY,
-                           connection_id: str | None = None, who: str = ADA,
+                           connection_id: str | None = None, consent_id: str | None = None,
+                           who: str = ADA,
                            grants: tuple[str, ...] = ("feature:studio", "studio:publish"),
                            ) -> tuple[int, Any]:
     """WS-STU I9b-2: *who* approves the org account of version *v* through the
     real route. With no *connection_id*, the one connected org row of
-    *provider* in *org*."""
+    *provider* in *org*. With no *consent_id*, the consent of that row now,
+    as an admin reads it just before the approval."""
     from gateway.routes.studio import packages
 
-    if connection_id is None:
-        with world.p.admin_engine.begin() as c:
+    with world.p.admin_engine.begin() as c:
+        if connection_id is None:
             connection_id = str(c.execute(text(
                 "SELECT id FROM integration_connections WHERE organization_id = CAST(:o AS uuid)"
                 " AND provider = :p AND scope_kind = 'org' AND status = 'connected'"),
                 {"o": org, "p": provider}).scalar_one())
+        if consent_id is None and _is_uuid(connection_id):
+            found = c.execute(text(
+                "SELECT CAST(consent_id AS text) FROM integration_connections "
+                "WHERE id = CAST(:i AS uuid)"), {"i": connection_id}).scalar()
+            consent_id = str(found or "00000000-0000-0000-0000-000000000000")
+    consent_id = consent_id or "00000000-0000-0000-0000-000000000000"
     user = UserContext(email=who, role=UserRole.EMPLOYEE, access=build_access(list(grants)),
                        organization_id=org)
     token = bind_tenant(org)
     try:
         return 200, await packages.approve_account_approval(
             package_id=pid, version=str(v), user=user,
-            request=_Body({"provider": provider, "connection_id": connection_id}))  # type: ignore[arg-type]
+            request=_Body({"provider": provider, "connection_id": connection_id,
+                           "consent_id": consent_id}))  # type: ignore[arg-type]
     except HTTPException as exc:
         return exc.status_code, exc.detail
     finally:
