@@ -197,7 +197,7 @@ describe("RunAsConsent (STU-B6c-3)", () => {
 
   it("names the setter with a Consent action, then a Withdraw action after a consent", () => {
     const named = drawRunAs(rv());
-    expect(named).toContain("admin@x.io named you to run this app as you.");
+    expect(named).toContain("admin named you to run this app as you.");
     expect(named).toContain("Consent");
     // STU-B6c-3b: a named member can decline, so both buttons clear the item.
     expect(named).toContain("Decline");

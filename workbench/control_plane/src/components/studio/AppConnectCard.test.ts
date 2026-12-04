@@ -64,6 +64,9 @@ describe("AppConnectCard", () => {
     expect(page).toContain("{controls.owner ? <AppConnectCard pkg={pkg} /> : null}");
     expect(page).toContain("{controls.owner ? <AppConnectCard pkg={pkg} /> : null}");
     expect(read("app/studio/package-preview/AppFrame.tsx")).toContain("{above ?");
+    // STU-B6c-3c: a non-owner whose line is hidden leaves the strip empty, and an empty strip takes no room.
+    // Mutation: drop `empty:hidden` from the strip -> red.
+    expect(read("app/studio/package-preview/AppFrame.tsx")).toMatch(/pt-3 empty:hidden sm:px-4 sm:pt-4">\{above\}/);
   });
 });
 

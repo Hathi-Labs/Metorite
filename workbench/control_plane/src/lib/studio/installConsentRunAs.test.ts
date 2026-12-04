@@ -6,12 +6,14 @@
  * turns red. Mutation 4: drop the `done` of `load`. "a page that loads after a consent" turns red.
  * Review R4. Mutation 5: read a 500 as no install. "a failed read says so" turns red.
  * Mutation 6: keep the error phase on a Retry. "Retry reads again" turns red.
+ * STU-B6c-3c. Mutation 7: drop the `package` query of `readRunAsWaits`. "the page asks for its own app" turns
+ * red. Mutation 8: show the full address in `runAsLine`. "one label" turns red.
  */
 import { describe, expect, it, vi } from "vitest";
 
 import {
   RUN_AS_READ_FAILED_LINE, type RunAsView, createRunAsFlow, parseRunAsWaits, pendingWaits, runAsConsentOn,
-  runAsLine,
+  readRunAsWaits, runAsLine, setterLabel,
 } from "@/lib/studio/installConsent";
 
 const row = (over: Record<string, unknown> = {}) =>
@@ -88,8 +90,26 @@ describe("the consent of the named member", () => {
     expect(f).toHaveBeenCalledTimes(2);
   });
 
+  it("the page asks for its own app, so an install past the newest 50 is found (STU-B6c-3c)", async () => {
+    const f = vi.fn(async (_u: string) => reply({ items: [row({ package_id: "p 1/x" })] }));
+    await readRunAsWaits(f as never, "p 1/x");
+    expect(f.mock.calls[0][0]).toBe("/api/studio/run-as/consent?package=p%201%2Fx");
+    await readRunAsWaits(f as never);
+    expect(f.mock.calls[1][0]).toBe("/api/studio/run-as/consent");
+    const flow = createRunAsFlow("p1", "org", { onChange: () => {}, fetchImpl: f as never });
+    await flow.load();
+    expect(f.mock.calls[2][0]).toBe("/api/studio/run-as/consent?package=p1");
+  });
+
+  it("one label: the needs row and the line say the local part (STU-B6c-3c)", () => {
+    expect(setterLabel("arjun@x.io")).toBe("arjun");
+    expect(setterLabel("agent:mira")).toBe("mira");
+    expect(setterLabel(null)).toBe("Someone");
+    expect(setterLabel("  ")).toBe("Someone");
+  });
+
   it("names who set the run_as in one line", () => {
-    expect(runAsLine(parseRunAsWaits({ items: [row()] })[0])).toBe("admin@x.io named you to run this app as you.");
+    expect(runAsLine(parseRunAsWaits({ items: [row()] })[0])).toBe("admin named you to run this app as you.");
   });
 
   it("a member who named self sees no line", async () => {

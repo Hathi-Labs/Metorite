@@ -404,9 +404,22 @@ export const pendingWaits = (waits: RunAsWait[]): RunAsWait[] =>
 export const waitAt = (waits: RunAsWait[], pkg: string, scope: string): RunAsWait | null =>
   waits.find((w) => w.package_id === pkg && w.scope === scope) ?? null;
 
+/**
+ * The short name of who set the `run_as`: the local part of an address, and an agent's name. It
+ * matches `_who` of `routes/shell/needs.py`, so the needs row and the line say the same word
+ * (STU-B6c-3c).
+ */
+export function setterLabel(setBy: string | null): string {
+  const raw = (setBy ?? "").trim();
+  if (!raw) return "Someone";
+  if (raw.startsWith("agent:")) return raw.slice("agent:".length) || raw;
+  const at = raw.indexOf("@");
+  return at > 0 ? raw.slice(0, at) : raw;
+}
+
 /** The one line of the J6 screen. It names who set the `run_as`. */
 export function runAsLine(w: RunAsWait): string {
-  return `${w.set_by ?? "Someone"} named you to run this app as you.`;
+  return `${setterLabel(w.set_by)} named you to run this app as you.`;
 }
 
 export type RunAsRead = { ok: true; waits: RunAsWait[] } | { ok: false; message: string };
@@ -415,9 +428,11 @@ export type RunAsRead = { ok: true; waits: RunAsWait[] } | { ok: false; message:
  * The read of the named member. A 401, 403 or 404 is a switch that is off or a member with no
  * access, so it reads as no install. Each other failure is an error that the line says (review R4).
  */
-export async function readRunAsWaits(fetchImpl: typeof fetch = fetch): Promise<RunAsRead> {
+export async function readRunAsWaits(fetchImpl: typeof fetch = fetch, pkg?: string): Promise<RunAsRead> {
   try {
-    const res = await fetchImpl("/api/studio/run-as/consent");
+    // The page asks for its own app, so an install past the newest 50 still shows (STU-B6c-3c).
+    const query = pkg ? `?package=${encodeURIComponent(pkg)}` : "";
+    const res = await fetchImpl(`/api/studio/run-as/consent${query}`);
     if (res.status === 401 || res.status === 403 || res.status === 404) return { ok: true, waits: [] };
     if (!res.ok) return { ok: false, message: RUN_AS_READ_FAILED_LINE };
     return { ok: true, waits: parseRunAsWaits(await res.json().catch(() => null)) };
@@ -509,7 +524,7 @@ export function createRunAsFlow(
     dispose: () => { alive = false; },
     async load() {
       if (view.phase === "error") set({ phase: "loading", problem: null });
-      const read = await readRunAsWaits(fetchImpl);
+      const read = await readRunAsWaits(fetchImpl, pkg);
       if (!read.ok) { set({ phase: "error", wait: null, problem: read.message }); return; }
       const w = waitAt(read.waits, pkg, scope);
       if (!w || !namedByOther(w)) set({ phase: "hidden", wait: null });
