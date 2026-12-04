@@ -94,7 +94,7 @@ describe("layout report builder", () => {
 
   it("a strip is no outside scroll", () => {
     const root = parse(`<main data-m="root"><div data-table-strip="" data-m="s"><span data-m="w">Wide cell</span></div></main>`);
-    const table = { root: { right: 390, scrollWidth: 600, clientWidth: 390 }, s: { right: 600 }, w: { right: 600 } };
+    const table = { root: { right: 390, scrollWidth: 600, clientWidth: 390 }, s: { right: 600 }, w: { right: 700 } };
     const r = buildViewportReport(root, measureOf(table, root), null);
     expect(r.scroll_x).toBe(true);
     expect(r.scroll_x_outside_table).toBe(false);
