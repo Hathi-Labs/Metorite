@@ -3,7 +3,8 @@
 import { CrmError, TRY_AGAIN } from "../api";
 
 export const FORM_ERROR_WORDS: Record<string, string> = {
-  not_crm_admin: "Only a CRM admin can publish, pause or close a form. Ask a CRM admin.",
+  not_crm_admin: "Only a CRM admin can publish, pause or close a form, or change one that is not a draft. Ask a CRM admin.",
+  door_missing: "The public link of this form is gone. Make a new form.",
   version_conflict: "Someone else saved this form after you opened it.",
   form_live: "This form is in use. Close a live form before you delete it. To send answers somewhere else, make a new form.",
   form_closed: "This form is closed. A closed form cannot open again.",
