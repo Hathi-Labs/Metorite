@@ -120,3 +120,72 @@ timeout 600 uv run pytest -q tests/unit/test_doc_names_resolve.py
 ```
 
 No R8 test may skip.
+
+## CE-3c decisions (audit of 2026-12-04)
+
+**Decisions.** The audit of 2026-12-04 gave GO-NARROWED for task 5021. These rules bind the build. The tier is HIGH, because the slice changes the shared package store. It adds no migration.
+
+1. **Rule B: a revert and a rollback restore the module set of their target.** Only `merge_module_files` writes a module. So the history holds only modules that passed a smoke run (D245.8). D245.6 promises a one-step undo of a Studio build. `revert_to_revision` and `rollback` (`packages_store.py`) both call ONE new helper before any write. The helper does two checks:
+   - a. When the restored map holds a module and the live version is a tool version, the helper raises `ToolPublishRefused` with `TOOL_MODULE_REFUSED_TEXT`. It uses the tool-version test of `merge_module_files`.
+   - b. The helper runs `check_file_paths` on the restored map. A rollback reads the files of its target in Python on both author paths, before any write and under the existing row lock. The write stays one SQL statement (`_DRAFT_FILES_ROLLBACK_SQL`). So the store refuses a version from before CE-3a that holds `modules/x/a.ts`, and writes nothing.
+   - c. `code_refusal` still runs when the restored map holds a module. The revert and the rollback call it as they do today.
+
+   Everything else in G17 and G17b stays as it is: the revision rows, `restores`, the hashes and the lock order.
+2. **Rule C: the case of `modules/`.** In `check_file_paths` and its twin `filePaths.ts`, a path whose first segment is `modules` in any case must pass `is_module_path`. Otherwise the check refuses it with `MODULE_PATH_TEXT`. The check does not normalise the path. `is_module_path` keeps `MODULES_DIR` exact, so the check refuses `Modules/x/main.py`. The shared fixture `tests/fixtures/studio_file_path_cases.json` changes the sentence of "a module folder in the wrong case". It adds `Modules/x.ts`, `MODULES/count/helper.ts` and `Modules/count/helper.ts`.
+3. **The fence (R7).** `tests/unit/test_studio_code_right.py::test_only_listed_scopes_write_draft_files` holds three rules. Only `_write_draft_files`, `revert_to_revision`, `rollback` and the new helper name `_DRAFT_FILES_UPDATE_SQL` or `_DRAFT_FILES_ROLLBACK_SQL`. No other `_*_SQL` constant of the store holds both `UPDATE apps SET` and `draft_files`. No other file under `apps/` or `packages/` names the two constants. A twin test proves that the fence fails on a synthetic source. `test_only_the_merge_writes_a_module` stays green.
+
+**Non-goals.** No route, no UI, no module delete and no module run (CE-4). No migration, and no change to `user_tool_build.py`.
+
+**Files.** `apps/services/gateway/gateway/studio/packages_store.py`, `workbench/control_plane/src/lib/studio/filePaths.ts`, `tests/fixtures/studio_file_path_cases.json`, `tests/unit/test_studio_code_right.py`, the R8 tests below, the hermetic tests whose call order changes, and this row.
+
+**Done when.** These tests pass on a real database (R8):
+
+- A revert to the revision before a merge drops the module. The new revision holds that file set.
+- A revert to a revision that holds a module brings the module back.
+- A rollback to a version that holds a module restores it.
+- The store refuses a rollback to a version row from before CE-3a with `modules/x/a.ts`. The draft and the revision count do not change.
+- The store refuses a revert that adds a module under a live tool version, and writes nothing.
+- The save path refuses `Modules/x.ts`.
+- The fence fails on a writer that is not in the list.
+
+**Verify.** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1800 uv run pytest -q -rs tests/unit/test_studio_code_right.py tests/unit/test_studio_file_path_cases.py tests/unit/test_studio_packages_store.py tests/unit/test_studio_draft_revisions.py tests/unit/test_studio_draft_revisions_r8.py tests/unit/test_studio_draft_revisions_files_r8.py tests/unit/test_studio_draft_files.py tests/unit/test_studio_draft_files_r8.py tests/unit/test_studio_publish_files.py tests/unit/test_studio_publish_files_r8.py tests/unit/test_app_versions_files_r8.py tests/unit/test_studio_packages_versions_r8.py tests/unit/test_studio_module_merge.py tests/unit/test_studio_module_merge_r8.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_fence_lists.py tests/unit/test_sort_fence_lists.py
+cd workbench/control_plane && timeout 600 npx vitest run src/lib/studio/ && timeout 600 npx tsc --noEmit
+python3 scripts/ai_studio_rows.py check
+```
+
+No R8 test may skip.
+
+**Before merge: production count.** Rule C refuses a stored path that the old rule took. So before the merge, an operator runs this read-only count on the production tenant database. The role must bypass RLS, or the count reads 0 for each table. A count above 0 names the stored drafts, versions and revisions that a save, a revert or a rollback now refuses. The PR names the count.
+
+```sql
+WITH paths AS (
+  SELECT 'apps.draft_files' AS src, k
+  FROM apps a, jsonb_object_keys(a.draft_files) AS k
+  WHERE jsonb_typeof(a.draft_files) = 'object'
+  UNION ALL
+  SELECT 'app_versions.files', k
+  FROM app_versions v, jsonb_object_keys(v.files) AS k
+  WHERE jsonb_typeof(v.files) = 'object'
+  UNION ALL
+  SELECT 'studio_draft_revisions.files', k
+  FROM studio_draft_revisions r, jsonb_object_keys(r.files) AS k
+  WHERE jsonb_typeof(r.files) = 'object'
+)
+SELECT src, count(*) AS bad_paths
+FROM paths
+WHERE lower(split_part(k, '/', 1)) = 'modules'
+  AND NOT (k ~ '^modules/[a-z][a-z0-9_]{0,39}/(SKILL\.md|tool\.json|main\.py|requirements\.lock|smoke\.json)$'
+           AND split_part(k, '/', 2) !~ '^(con|prn|aux|nul|com[1-9]|lpt[1-9])$')
+GROUP BY src
+UNION ALL
+SELECT 'total', count(*)
+FROM paths
+WHERE lower(split_part(k, '/', 1)) = 'modules'
+  AND NOT (k ~ '^modules/[a-z][a-z0-9_]{0,39}/(SKILL\.md|tool\.json|main\.py|requirements\.lock|smoke\.json)$'
+           AND split_part(k, '/', 2) !~ '^(con|prn|aux|nul|com[1-9]|lpt[1-9])$');
+```
+
+A revision keeps its files in `studio_draft_revisions.files` (jsonb), beside `files_sha256`. The manifest column holds no files. The count ran on scratch slot 14 on 2026-12-04, and it gave `total | 0`.
