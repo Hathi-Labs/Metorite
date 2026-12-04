@@ -47,6 +47,69 @@ const ctx = (over: Partial<ViewMapContext> = {}): ViewMapContext => ({
 });
 const view = (v: Partial<ViewDef> & { id: string; block: ViewDef["block"] }): ViewDef => v;
 
+/**
+ * STU-LOOK-2c fence: a table view with `emphasis: "card"` draws the Gallery block of D19a, and no
+ * second renderer. Mutation: drop the `emphasis` branch of `mapView`. "draws the gallery" turns red.
+ */
+describe("mapView: a card list (LOOK-2c)", () => {
+  const pictured = {
+    ...visit,
+    fields: [
+      ...(visit.fields as unknown as object[]),
+      { key: "photo", type: "file", label: "Photo", required: false, many: false, options: null, to: null, hot: false },
+      { key: "visit_day", type: "date", label: "Visit day", required: false, many: false, options: null, to: null, hot: true },
+    ],
+  } as unknown as ObjectRow;
+  const cardCtx = (over: Partial<ViewMapContext> = {}) => ctx({ objects: [pictured], recordBase: () => "?ro=visit&rec=", ...over });
+
+  it("draws the gallery on the list of the object, with a title, two fields and the cover", () => {
+    const m = mapView(view({ id: "recent", block: "table", object: "visit", emphasis: "card", cover: "photo", title: "Recent" }), cardCtx());
+    expect(m?.kind).toBe("node");
+    if (m?.kind !== "node") return;
+    expect(m.node.props.name).toBe("gallery");
+    expect(m.node.props.source).toEqual({ action: "object:visit.list", args: { limit: VIEW_LIMIT } });
+    const data = m.node.props.data as Record<string, unknown>;
+    expect(data.titleField).toBe("title");
+    expect(data.coverField).toBe("photo");
+    expect(data.showCover).toBe(true);
+    expect(data.cardFields).toEqual(["status", "visit_day"]);
+    expect(data.openBase).toBe("?ro=visit&rec=");
+    expect(data.title).toBe("Recent");
+  });
+
+  it("takes card.title for the title, and draws no image box with no cover", () => {
+    const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card", card: { title: "status" } }), cardCtx());
+    if (m?.kind !== "node") throw new Error("no node");
+    const data = m.node.props.data as Record<string, unknown>;
+    expect(data.titleField).toBe("status");
+    expect(data.showCover).toBe(false);
+    expect(data).not.toHaveProperty("coverField");
+    expect(data.cardFields).toEqual(["title", "visit_day"]);
+  });
+
+  it("keeps the view's own filter and sort", () => {
+    const m = mapView(view({
+      id: "c", block: "table", object: "visit", emphasis: "card",
+      source: { object: "visit", args: { sort: { field: "visit_day", dir: "desc" } } },
+    }), cardCtx());
+    if (m?.kind !== "node") throw new Error("no node");
+    expect(m.node.props.source).toEqual({ action: "object:visit.list", args: { limit: VIEW_LIMIT, sort: { field: "visit_day", dir: "desc" } } });
+  });
+
+  it("draws the table when the member picks the table layout, and a table view with no emphasis stays a table", () => {
+    const lens = { view: "c", layout: "table" as const };
+    const picked = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card" }), cardCtx({ lens }));
+    expect(picked?.kind === "node" && picked.node.props.name).toBe("dataGrid");
+    const plain = mapView(view({ id: "c", block: "table", object: "visit" }), cardCtx());
+    expect(plain?.kind === "node" && plain.node.props.name).toBe("dataGrid");
+  });
+
+  it("refuses an undeclared list as the table does", () => {
+    const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card" }), cardCtx({ actions: [] }));
+    expect(m).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });
+  });
+});
+
 describe("mapView: table", () => {
   it("draws the dataGrid on the list of the object, and edits when update is declared", () => {
     const m = mapView(view({ id: "v", block: "table", object: "visit", title: "All visits" }), ctx());

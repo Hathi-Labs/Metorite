@@ -89,7 +89,7 @@ export function GalleryGrid({
               <li key={key} ref={watch} data-gallery-key={key} className="list-none">
                 {/* A gallery tile has no done state and no keyboard cursor, so both are false. */}
                 <TaskCardShell ariaLabel={title || "Untitled"} completed={false} atCursor={false} className="h-full">
-                  <Cover src={coverSrc(config, row, key, seen, address)} />
+                  {config.showCover ? <Cover src={coverSrc(config, row, key, seen, address)} /> : null}
                   <TaskCardTitle>
                     {id !== null && config.openBase ? (
                       // A record link (STU-AF5). The app frame opens it in the record panel.

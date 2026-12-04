@@ -32,6 +32,8 @@ export interface GalleryConfig {
   titleField: FieldSpec | null;
   /** The file fields that may give the cover, in order: the named cover field, else each file field. */
   coverFields: FieldSpec[];
+  /** False for a card list with no `cover` (STU-LOOK-2c): its cards draw no image box. True by default. */
+  showCover: boolean;
   cardFields: FieldSpec[];
   /** The card field that draws as a status chip, or null. A single select named status, stage or state. */
   statusField: FieldSpec | null;
@@ -48,8 +50,10 @@ export function parseGallery(data: unknown): ParsedGallery {
   if (fields.length === 0) return { ok: false, reason: "This gallery needs the fields of its object." };
   const byKey = (k: unknown) => (typeof k === "string" ? fields.find((f) => f.key === k) : undefined);
 
-  let coverFields = fields.filter((f) => f.type === "file");
-  if (d.coverField !== undefined && d.coverField !== null && d.coverField !== "") {
+  // STU-LOOK-2c: `showCover: false` turns the image box off. Only a card list sets it.
+  const showCover = d.showCover !== false;
+  let coverFields = showCover ? fields.filter((f) => f.type === "file") : [];
+  if (showCover && d.coverField !== undefined && d.coverField !== null && d.coverField !== "") {
     const named = byKey(d.coverField);
     if (!named || named.type !== "file") {
       const name = named ? labelOf(named) : String(d.coverField);
@@ -74,7 +78,7 @@ export function parseGallery(data: unknown): ParsedGallery {
   return {
     ok: true,
     config: {
-      fields, titleField, coverFields, cardFields: shown, statusField,
+      fields, titleField, coverFields, showCover, cardFields: shown, statusField,
       openBase: typeof d.openBase === "string" && d.openBase ? d.openBase : null,
     },
   };
@@ -89,6 +93,7 @@ export function galleryBlock(
     cardFields?: readonly string[];
     openBase?: string;
     title?: string;
+    showCover?: boolean;
   },
   source: { action: string; args?: Record<string, unknown> },
 ): { type: "template"; props: Record<string, unknown> } {

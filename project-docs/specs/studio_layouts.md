@@ -2,7 +2,7 @@
 
 **Status: DRAFT (2026-11-14, task 3312). The owner answered the three questions of §9 on 2026-11-14, and the spec is not yet ACTIVE. LY-0 is BUILT, dark (2026-11-15, task 3313, PR 2354): the model, the validator and the TS twin, with no renderer.** Board: WS-STU, Metorite task 3312, slices 3313 to 3322. Parent spec: `ai_studio.md` (§5.5 is the app frame, D219). Research note: the lane file `studio_layouts.md` of 2026-11-14. This spec holds the result, and the note is not a source of record.
 
-**§11 status.** §11, the look of an app (LOOK-0, task 3358), is added on 2026-11-26. The owner answered its three questions on 2026-11-15 (§11.8). LOOK-2 slice 1 is BUILT, dark (task 3362, PR 2401): the icon on a stat view. LOOK-2b is BUILT, dark (task 3387, PR 2412): the stat target as a progress bar.
+**§11 status.** §11, the look of an app (LOOK-0, task 3358), is added on 2026-11-26. The owner answered its three questions on 2026-11-15 (§11.8). LOOK-2 slice 1 is BUILT, dark (task 3362, PR 2401): the icon on a stat view. LOOK-2b is BUILT, dark (task 3387, PR 2412): the stat target as a progress bar. LOOK-2c is BUILT, dark (task 3388): the card list and its cover.
 
 **LOOK-1 status.** LOOK-1 part 1 is BUILT, dark (task 3361, 2026-11-29). It adds `app_home` to the validator, the schema and the TS twin, and it draws the greeting, the numbers, "Needs you" and "Recent". These parts are not built yet: the page `header` key (AF-7), the fixture copy of the field-visit template and the default-first-page flag. The quick actions, "See all" and the side-by-side desktop width are not built either. Mira's word table (§7) gets one `app_home` row, because the LY-8 fence wants a row for each preset.
 
@@ -347,8 +347,8 @@ D12 forbids a colour key and a size key. It does not forbid a choice of presenta
 
 | Variant | Key (proposed) | Draws | Uses |
 |---|---|---|---|
-| Card list | `emphasis: "card"` on a table view | Each row as a card: a title, two fields, and an optional cover, avatar or icon | The board card parts, `ValueElement` for a person, `Badge` |
-| Cover | `cover: <file field key>` with `emphasis: "card"` | An image at the top of a card. A failed image shows a plain plate with the icon | An `attachments` image, never a raw id |
+| Card list | `emphasis: "card"` on a table view | Each row as a card: a title, two fields, and an optional cover, avatar or icon. BUILT, dark (task 3388): `mapView` draws the Gallery block of D19a. The title is `card.title`, else the first text field. The card avatar and the card icon are still to come. | The board card parts, `ValueElement` for a person, `Badge` |
+| Cover | `cover: <file field key>` with `emphasis: "card"` | An image at the top of a card. A failed image shows a plain plate with the icon. BUILT, dark (task 3388): the validator takes only a file field of the view's object. A card list with no cover draws no image box. A live card draws the plate until D24 serves the file. | An `attachments` image, never a raw id |
 | Icon | `icon: <name of NAV_ICONS>` on a stat or card view | A small icon before the title. The stat view is BUILT (PR 2401), and the card view is still to come. | `Icon`, the 42 names of the icon list |
 | Stat with trend | exists (D4) | The number and the change against the last period | `StudioStat` |
 | Progress | `target: <number>` on a stat view | A bar for the share of the target, capped at 100 percent. BUILT (PR 2412): above 0, at most 1e12. | `ProgressBar` |

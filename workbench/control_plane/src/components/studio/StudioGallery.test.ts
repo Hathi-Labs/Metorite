@@ -93,6 +93,17 @@ describe("the grid", () => {
     expect(out).not.toMatch(/<img\b/);
     expect(out.match(/data-gallery-placeholder/g)?.length).toBe(200);
   });
+  it("draws no image box when a card list has no cover (STU-LOOK-2c)", () => {
+    const config = configOf({ ...DATA, coverField: undefined, showCover: false });
+    expect(config.showCover).toBe(false);
+    expect(config.coverFields).toEqual([]);
+    const out = renderToStaticMarkup(createElement(GalleryGrid, { config, rows: ROWS.slice(0, 5), seen: EVERY_CARD, address: sampleFileAddress }));
+    expect(out).not.toMatch(/<img\b/);
+    expect(out).not.toContain("data-gallery-placeholder");
+    expect(out.match(/data-gallery-key=/g)?.length).toBe(5);
+    // A gallery with no showCover key keeps its image box (D19a).
+    expect(configOf().showCover).toBe(true);
+  });
   it("links a card with an id to openBase plus the id", () => {
     const out = view();
     expect(card(out, "s5")).toContain(`href="?ro=asset&amp;rec=s5"`);
