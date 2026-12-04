@@ -1,0 +1,287 @@
+// ── The contract stub of the forms routes (CRM-M10, task 4942) ─────────────
+//
+// TEST AND RIG USE ONLY. No file of the app imports it (`forms.test.ts` holds
+// that). It answers the member routes with the shapes and the error codes of
+// `project-docs/specs/crm_conversational.md` CRM-M10. The real gateway client
+// runs against it through `stub.fetch`, and the browser rig calls `handle`.
+// It holds only what the builder needs. It is no second server.
+
+import type { Form, FormIn, FormStatus, FormSummary, FormTargetDef } from "../types";
+import type { DealPipeline } from "../../types";
+import type { CrmOwner } from "../../filterBar";
+
+export const PIPELINES: DealPipeline[] = [
+  {
+    id: "pl-sales",
+    name: "Sales pipeline",
+    is_default: true,
+    position: 0,
+    kind: "deal",
+    stages: [
+      { id: "st-new", name: "New enquiry", position: 0, type: "open", probability: 10 },
+      { id: "st-qual", name: "Qualified", position: 1, type: "ongoing", probability: 30 },
+      { id: "st-won", name: "Won", position: 2, type: "won", probability: 100 },
+    ],
+  },
+  {
+    id: "pl-ent",
+    name: "Enterprise",
+    is_default: false,
+    position: 1,
+    kind: "deal",
+    stages: [{ id: "en-intro", name: "Intro call", position: 0, type: "open", probability: 5 }],
+  },
+];
+
+export const OWNERS: CrmOwner[] = [
+  { email: "asha@example.com", name: "Asha Rao", member: true },
+  { email: "dev@example.com", name: "Dev Menon", member: true },
+  { email: "isha@example.com", name: "Isha Nair", member: true },
+];
+
+type Types = FormTargetDef["fields"][number]["types"];
+const f = (field_key: string, label: string, types: Types, required = false) => ({ field_key, label, types, required });
+const EMAIL: Types = ["email"];
+const PHONE: Types = ["phone"];
+
+export const TARGETS: FormTargetDef[] = [
+  {
+    target_id: "lead",
+    label: "Lead",
+    fields: [
+      f("first_name", "First name", ["text", "select"]),
+      f("last_name", "Last name", ["text", "select"]),
+      f("email", "Email", EMAIL),
+      f("phone", "Phone", PHONE),
+      f("organization_name", "Company", ["text", "select"]),
+      f("description", "Description", ["textarea", "text"]),
+      f("custom.budget", "Budget (custom)", ["number", "select"]),
+    ],
+  },
+  {
+    target_id: "deal",
+    label: "Deal",
+    fields: [
+      f("contact.first_name", "First name", ["text", "select"], true),
+      f("contact.last_name", "Last name", ["text", "select"]),
+      f("contact.email", "Email", EMAIL),
+      f("contact.phone", "Phone", PHONE),
+      f("company.name", "Name", ["text", "select"]),
+      f("deal.name", "Deal name", ["text", "select"]),
+      f("deal.amount", "Amount", ["number"]),
+      f("deal.custom.use_case", "Use case (custom)", ["textarea", "select", "text"]),
+    ],
+  },
+];
+
+const base: FormIn = {
+  name: "",
+  target: "lead",
+  lead_pipeline_id: null,
+  deal_pipeline_id: null,
+  deal_stage_id: null,
+  fields: [],
+  owner_rule: { kind: "member", email: OWNERS[0].email },
+  allowed_origins: [],
+  thank_you: { kind: "message", text: "Thank you. We will be in touch." },
+  show_marketing_box: true,
+  source_tags: [],
+  daily_cap: 500,
+  privacy_contact: null,
+  campaign_id: null,
+  closes_at: null,
+};
+
+function seedForm(id: string, status: FormStatus, patch: Partial<FormIn>, total: number): Form {
+  return {
+    ...base,
+    ...patch,
+    id,
+    status,
+    version: 1,
+    token: status === "live" ? `demo_${id.replace(/-/g, "_")}` : null,
+    submissions_total: total,
+    created_by: OWNERS[0].email,
+    created_at: "2026-11-01T09:00:00Z",
+    updated_at: "2026-11-28T09:30:00Z",
+  };
+}
+
+const map = (target_id: string, field_key: string) => ({ target_id, field_key });
+
+export function seedForms(): Form[] {
+  const contact = [
+    { key: "f1", label: "Your name", type: "text" as const, required: true, placeholder: "Jane Doe", maps_to: map("lead", "last_name") },
+    { key: "f2", label: "Work email", type: "email" as const, required: true, maps_to: map("lead", "email") },
+    { key: "f3", label: "How can we help?", type: "textarea" as const, required: false, maps_to: map("lead", "description") },
+  ];
+  return [
+    seedForm("form-live", "live", {
+      name: "Website contact form",
+      fields: contact,
+      owner_rule: { kind: "round_robin", emails: [OWNERS[0].email, OWNERS[1].email] },
+      allowed_origins: ["https://www.shop.example"],
+      source_tags: ["website", "poster"],
+      privacy_contact: "privacy@example.com",
+    }, 128),
+    seedForm("form-draft", "draft", {
+      name: "Demo request",
+      target: "deal",
+      deal_pipeline_id: "pl-sales",
+      deal_stage_id: "st-new",
+      fields: [
+        { key: "f1", label: "Contact name", type: "text", required: true, maps_to: map("deal", "contact.last_name") },
+        { key: "f2", label: "Company", type: "text", required: true, maps_to: map("deal", "company.name") },
+        { key: "f3", label: "Deal name", type: "text", required: true, maps_to: map("deal", "deal.name") },
+        { key: "f4", label: "Team size", type: "select", required: false, options: ["1 to 10", "11 to 50"], maps_to: null },
+      ],
+    }, 0),
+    seedForm("form-paused", "paused", { name: "Newsletter sign-up", fields: contact.slice(0, 2) }, 57),
+    seedForm("form-closed", "closed", { name: "Open house sign-up", fields: contact.slice(0, 2) }, 342),
+  ];
+}
+
+export type StubReply = { status: number; contentType: string; body: string };
+export type StubOptions = {
+  forms?: Form[];
+  /** False: publish, pause and close answer 403 `not_crm_admin`. */
+  admin?: boolean;
+  /** True: each write answers 409 `mirror_mode_create`. */
+  mirror?: boolean;
+  /** The page size of the list. */
+  pageSize?: number;
+};
+
+const json = (status: number, value: unknown): StubReply => ({ status, contentType: "application/json", body: JSON.stringify(value) });
+const refuse = (status: number, code: string, extra: Record<string, unknown> = {}) =>
+  json(status, { detail: { code, ...extra } });
+const NOT_FOUND = () => json(404, { detail: "Not found" });
+const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/** The 422 of a save, or null. */
+function check(input: FormIn): StubReply | null {
+  const target = TARGETS.find((t) => t.target_id === input.target);
+  if (!target) return refuse(422, "unknown_target");
+  if (!input.fields.length || input.fields.some((x) => !x.label || !/^[a-z][a-z0-9_]{0,47}$/.test(x.key))) {
+    return refuse(422, "invalid_field_spec", { problems: [{ message: "Each field needs a key and a label." }] });
+  }
+  if (input.fields.some((x) => x.maps_to && !target.fields.some((t) => t.field_key === x.maps_to?.field_key))) {
+    return refuse(422, "unknown_field_key");
+  }
+  if (input.target === "deal") {
+    const pipeline = PIPELINES.find((p) => p.id === input.deal_pipeline_id);
+    if (!pipeline) return refuse(422, "pipeline_not_found");
+    if (!pipeline.stages.some((s) => s.id === input.deal_stage_id)) return refuse(422, "stage_not_in_pipeline");
+  }
+  if (input.allowed_origins.some((o) => !/^https:\/\/[^/*\s]+$/.test(o))) return refuse(422, "bad_origin");
+  if (input.thank_you.kind === "redirect" && !input.thank_you.url.startsWith("https://")) return refuse(422, "bad_redirect");
+  const emails = input.owner_rule.kind === "member" ? [input.owner_rule.email] : input.owner_rule.emails;
+  if (emails.some((e) => !OWNERS.some((o) => o.email === e))) return refuse(422, "owner_not_member");
+  return null;
+}
+
+export function createFormsStub(options: StubOptions = {}) {
+  const forms: Form[] = options.forms ?? seedForms();
+  const admin = options.admin ?? true;
+  const pageSize = options.pageSize ?? 50;
+  const calls: { method: string; path: string; body: unknown }[] = [];
+  let next = 1;
+  const now = () => new Date().toISOString();
+  const tokenOf = (id: string) => `demo_form_${id.replace(/-/g, "_")}`;
+
+  const summary = (x: Form): FormSummary => ({
+    id: x.id,
+    name: x.name,
+    target: x.target,
+    status: x.status,
+    submissions_7d: Math.min(x.submissions_total, 12),
+    updated_at: x.updated_at,
+  });
+
+  /** `path` is the address after the origin, for example `/api/crm/forms?cursor=2`. */
+  function handle(method: string, path: string, body?: unknown): StubReply {
+    calls.push({ method, path, body });
+    const url = new URL(path, "http://stub.local");
+    const p = url.pathname.replace(/^\/api\/crm/, "");
+    if (method === "GET" && p === "/pipelines") return json(200, PIPELINES);
+    if (method === "GET" && p === "/owners") return json(200, { owners: OWNERS });
+    if (method === "GET" && p === "/forms/targets") return json(200, { items: TARGETS });
+    if (options.mirror && method !== "GET") return refuse(409, "mirror_mode_create");
+    if (p === "/forms") {
+      if (method === "POST") {
+        const input = body as FormIn;
+        const bad = check(input);
+        if (bad) return bad;
+        const made: Form = {
+          ...copy(input),
+          id: `form-new-${next++}`,
+          status: "draft",
+          version: 1,
+          token: null,
+          submissions_total: 0,
+          created_by: OWNERS[0].email,
+          created_at: now(),
+          updated_at: now(),
+        };
+        forms.unshift(made);
+        return json(201, made);
+      }
+      const start = Number(url.searchParams.get("cursor") ?? 0);
+      const status = url.searchParams.get("status");
+      const rows = forms.filter((x) => !status || x.status === status);
+      const end = start + pageSize;
+      return json(200, { items: rows.slice(start, end).map(summary), next_cursor: end < rows.length ? String(end) : null });
+    }
+    const hit = /^\/forms\/([^/]+)(?:\/(publish|pause|close))?$/.exec(p);
+    if (!hit) return NOT_FOUND();
+    const form = forms.find((x) => x.id === decodeURIComponent(hit[1]));
+    if (!form) return NOT_FOUND();
+    const action = hit[2];
+    const move = (status: FormStatus) => {
+      Object.assign(form, { status, version: form.version + 1, updated_at: now() });
+      form.token = status === "live" ? (form.token ?? tokenOf(form.id)) : null;
+      return json(200, form);
+    };
+    if (method === "POST" && action) {
+      if (!admin) return refuse(403, "not_crm_admin");
+      if (form.status === "closed") return refuse(409, "form_closed");
+      if (action === "publish") {
+        if (form.status === "live") return json(200, form);
+        return form.target === "deal" ? refuse(422, "target_not_ready") : move("live");
+      }
+      if (form.status === "draft") return refuse(409, "form_not_live");
+      if (action === "close") return move("closed");
+      return form.status === "paused" ? json(200, form) : move("paused");
+    }
+    if (action) return NOT_FOUND();
+    if (method === "GET") return json(200, form);
+    if (method === "PATCH") {
+      const { version, ...input } = body as FormIn & { version: number };
+      if (version !== form.version) return refuse(409, "version_conflict");
+      const moved = input.target !== form.target || input.deal_pipeline_id !== form.deal_pipeline_id;
+      if (form.status === "live" && moved) return refuse(409, "form_live");
+      const bad = check(input);
+      if (bad) return bad;
+      Object.assign(form, copy(input), { version: form.version + 1, updated_at: now() });
+      return json(200, form);
+    }
+    if (method === "DELETE") {
+      if (form.status === "live" || form.status === "paused") return refuse(409, "form_live");
+      forms.splice(forms.indexOf(form), 1);
+      return { status: 204, contentType: "application/json", body: "" };
+    }
+    return NOT_FOUND();
+  }
+
+  /** A `fetch` that answers from the stub, so a test runs the real client. */
+  const stubFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    const reply = handle(init?.method ?? "GET", input, body);
+    return new Response(reply.status === 204 ? null : reply.body, {
+      status: reply.status,
+      headers: { "Content-Type": reply.contentType },
+    });
+  };
+
+  return { handle, fetch: stubFetch, calls, forms };
+}
