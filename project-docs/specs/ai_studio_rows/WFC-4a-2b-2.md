@@ -19,11 +19,11 @@ The card shows the title of the record. A gone record ends the run with `record_
 Verdict GO-NARROWED. Tier HIGH. No new flag: the path runs only for an org on all four unattended flags, and each new refusal moves a failure of today to the park. Demo: the owner sees `Let "Weekly check" change "Plant 4" in visit of "Visits"?` on the card.
 
 1. `WorkflowWritePlan` gets `title`, `title_hidden` and `record_gone`. The title never enters `workflow_write_digest`.
-2. `plan_workflow_write` returns None for a create with a record id, an update with no UUID record id, and any delete.
-3. For an update, the plan reads the title with `objects_store.record_titles` and `_row_viewer(owner)` on the run's session. No answer sets `record_gone`.
+2. `plan_workflow_write` refuses a create with a record id and an update with no UUID record id with `write_verb_mismatch`. It refuses each delete with `workflow_delete_refused`. Fix round: it raises `WorkflowPlanRefused` with the reason, and the park passes the reason on.
+3. For an update, the plan reads the title with `objects_store.record_titles` and `_row_viewer(owner)` on the run's session. No answer makes the plan ask `objects_store.get_record` with the same viewer. A record that it reads keeps the card with the title hidden (fix round). Only a record that it does not read sets `record_gone`.
 4. `park.py` adds `RECORD_GONE = "record_gone"`. The park refuses with it when the record is gone.
-5. `service.py` treats `RECORD_GONE` as it treats `WRITE_UNRESOLVED`: the run fails, and no card is filed. The error says "The record that this step changes is gone. Nothing was written (record_gone)."
-6. The question names the title: `Let "{name}" change "{title}" in {obj} of "{package}"?`. The detail reads `Record: {title} ({id})`. A title key with a secret word shows `(hidden)` and keeps the id. The clips of `park.py` still bind.
+5. `service.py` treats `RECORD_GONE` as it treats `WRITE_UNRESOLVED`: the run fails, and no card is filed. The error says "The record that this step changes is gone. Nothing was written (record_gone)." Fix round: a delete and a verb mismatch take the same branch. Their errors are "This step deletes a record, and a workflow cannot delete. Nothing was written (workflow_delete_refused)." and "This step's action and its record do not match. Nothing was written (write_verb_mismatch)."
+6. The question names the title: `Let "{name}" change "{title}" in {obj} of "{package}"?`. The detail reads `Record: {title} ({id})`. A title key with a secret word shows `(hidden)` and keeps the id. The clips of `park.py` still bind. Fix round: the title gets the room that the other parts leave, so the question stays within 140 characters and ends with the package name and "?".
 7. A record deleted after the park ends the run with `record_gone`, not `not_found`, and writes nothing.
 8. The engine refuses a delete. Before this row, only the editor refused it. A workflow delete needs a row of its own.
 9. The title parity fence exists already (`tests/fixtures/studio_title_rule.json`). The park reuses `title_key_of` and adds no second rule.
