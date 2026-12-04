@@ -234,6 +234,19 @@ describe("a settled local row keeps its place above rows from somewhere else (ta
     expect(ids(mergePolledRows([p1, card], [p1, brief]))).toEqual(["p1", "card", "brief"]);
   });
 
+  it("the saved partial reply of the card's own turn draws above the card", () => {
+    const own = msg("c2", "system", '__ERROR__{"code":"x"}', { turnReplyId: "r1" });
+    const r1 = msg("r1", "assistant", "I found");
+    expect(ids(mergePolledRows([p1, own], [p1, r1]))).toEqual(["p1", "r1", "c2"]);
+    expect(ids(mergePolledRows([p1, own], [p1, r1, p2]))).toEqual(["p1", "r1", "c2", "p2"]);
+  });
+
+  it("a local reply never makes a new prompt draw below it", () => {
+    const h = msg("h", "assistant");
+    const reply = msg("reply", "assistant", "words");
+    expect(ids(mergePolledRows([h, reply], [h, p2]))).toEqual(["h", "p2", "reply"]);
+  });
+
   it("an unsent row and the turn in flight stay below the new row", () => {
     const waiting = msg("mine", "user", "mine", { pendingDelivery: true });
     expect(ids(mergePolledRows([p1, card, waiting], [p1, p2]))).toEqual(["p1", "card", "p2", "mine"]);

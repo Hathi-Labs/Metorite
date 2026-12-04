@@ -23,8 +23,9 @@
  *    the prompt first.
  * 3. **A local row that the server does not know keeps its place.** A turn
  *    in flight stays after every row that the server returned with it. A
- *    settled one, such as an error card or a notice, stays above a new row
- *    that comes after its predecessor (task 4207).
+ *    settled error card or notice stays above a new row that comes after its
+ *    predecessor, unless that row is the reply of the card's own turn
+ *    (`turnReplyId`, task 4207). No other local row moves a new row down.
  * 4. **The content of a row only grows** (`growRow`), as the poll did.
  *
  * Pure. Callers: the recovery poll and the re-attach in
@@ -98,10 +99,12 @@ export function mergeServerRows(
   // 3. Each new row goes after its nearest server predecessor in the list,
   //    else before its nearest server successor, else where `noAnchor` says.
   const present = new Set(out.map((m) => m.id));
-  //    A settled local row after the predecessor stays above the new row.
-  //    Only a row of the turn in flight, or an unsent row, stays below.
+  //    A settled card or notice after the predecessor stays above the new
+  //    row. A local prompt or reply never does: the new row may be its own.
   const flying = liveTurnIds(out, out.find((m) => m.streaming)?.id ?? null);
-  const settled = (m: ChatMessage) => !at.has(m.id) && !unsent(m) && !flying.has(m.id);
+  const staysAbove = (m: ChatMessage, next: ChatMessage) =>
+    m.role === "system" && m.content.startsWith("__ERROR__") &&
+    !at.has(m.id) && !flying.has(m.id) && m.turnReplyId !== next.id;
   rows.forEach((s, i) => {
     if (present.has(s.id)) return;
     let pos = atEnd ? out.length : 0;
@@ -109,7 +112,7 @@ export function mergeServerRows(
     while (j >= 0 && !present.has(rows[j].id)) j--;
     if (j >= 0) {
       pos = out.findIndex((m) => m.id === rows[j].id) + 1;
-      while (pos < out.length && settled(out[pos])) pos++;
+      while (pos < out.length && staysAbove(out[pos], s)) pos++;
     } else {
       let k = i + 1;
       while (k < rows.length && !present.has(rows[k].id)) k++;
