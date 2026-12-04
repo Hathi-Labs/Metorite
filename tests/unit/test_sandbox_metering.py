@@ -540,7 +540,7 @@ def test_every_lease_call_is_inside_metered_step() -> None:
 def test_the_sandbox_key_never_reaches_the_broker_or_a_child() -> None:
     """Decision 2 (🔴): the ``sandbox_meter`` key stays in the gateway
     process. The broker never names it, no child env carries it, and only
-    the Console client reads the setting.
+    the Console client reads the value.
 
     Mutation: read the key in the broker, or copy it into ``docker_env`` ->
     red."""
@@ -567,7 +567,9 @@ def test_the_sandbox_key_never_reaches_the_broker_or_a_child() -> None:
             if "customer_console_sandbox_key" in path.read_text(encoding="utf-8",
                                                                 errors="ignore"):
                 readers.append(rel)
+    # secret_check.py only lists the setting name as optional. It reads no value.
     assert sorted(readers) == ["packages/acb_auth/acb_auth/console_resolve.py",
+                               "packages/acb_auth/acb_auth/secret_check.py",
                                "packages/acb_common/acb_common/settings.py"]
 
 
