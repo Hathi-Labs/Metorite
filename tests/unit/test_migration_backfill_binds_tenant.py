@@ -73,8 +73,8 @@ _DO_HEAD = re.compile(r"^\s*DO\b", re.IGNORECASE)
 _WRITE = re.compile(
     r"\b(UPDATE|DELETE\s+FROM|MERGE\s+INTO)\s+(?:ONLY\s+)?(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?",
     re.IGNORECASE)
-# The word before UPDATE or DELETE in a trigger, a lock or a privilege.
-_NOT_A_WRITE = frozenset({"on", "for", "before", "after", "or", "of", "instead", "no", "key"})
+# The word before UPDATE or DELETE in a trigger, a lock, a privilege or ON CONFLICT DO.
+_NOT_A_WRITE = frozenset({"on", "for", "before", "after", "or", "of", "instead", "no", "key", "do"})
 _BIND = re.compile(r"set_config\s*\(\s*'app\.tenant_id'", re.IGNORECASE)
 # The other way out of a DO body: the owner turns RLS off on the very table,
 # runs the statement and turns RLS on again, as 206 and 233 do.
@@ -534,3 +534,9 @@ def test_a_self_update_and_a_plain_join_are_not_joins() -> None:
       PERFORM set_config('app.tenant_id', org::text, true);
       UPDATE a SET x = 1 FROM pm_tasks t WHERE t.id = a.id; END LOOP; END $$;"""
     assert unbound_joins(bound, _RLS) == []
+
+
+def test_on_conflict_do_update_is_not_a_join() -> None:
+    sql = "INSERT INTO a (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET x = 1;"
+    assert unbound_joins(sql, _RLS) == []
+    assert unbound_writes(sql, _RLS) == []
