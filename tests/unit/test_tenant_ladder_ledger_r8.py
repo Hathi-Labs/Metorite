@@ -44,7 +44,6 @@ import contextlib
 import os
 import shutil
 import subprocess
-import time
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -347,6 +346,10 @@ def test_the_one_connection_path_follows_the_ledger_and_rolls_back(owner, built)
         eng.dispose()
 
 
+# The hang guard: pytest-timeout fails the test after 30 s, and only a hang
+# reaches it. The event is the 55P03 of the 2 s lock_timeout, asserted below.
+# test_no_new_clock_flakes refuses a wall-clock budget here (task 5169).
+@pytest.mark.timeout(30)
 def test_a_held_ledger_row_fails_the_write_and_does_not_hang(owner, built) -> None:
     """The caller's open transaction holds the row that ``_record`` must
     upsert. The ledger connection has the lock timeout of a file connection,
@@ -374,15 +377,12 @@ def test_a_held_ledger_row_fails_the_write_and_does_not_hang(owner, built) -> No
                     conn.execute(text(
                         "SELECT 1 FROM schema_migrations WHERE filename = :f FOR UPDATE"),
                         {"f": _CHANGED_FILE})
-                    started = time.monotonic()
                     with pytest.raises(DBAPIError) as err:
                         apply_ladder(conn, per_file=True)
-                    waited = time.monotonic() - started
                 finally:
                     tx.rollback()
         assert getattr(err.value.orig, "sqlstate", None) == "55P03"
         assert done == [_CHANGED_FILE], "the file ran, and then the ledger write failed"
-        assert waited < 30
         # The next call writes the true checksum back.
         with eng.begin() as conn:
             apply_ladder(conn)
