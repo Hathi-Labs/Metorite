@@ -581,7 +581,13 @@ def test_a_child_run_is_a_row_of_the_tenant_scoped_runs_table() -> None:
         assert word not in body, word
     from gateway.routes.projects import agent_runs
 
-    assert "organization_id" not in agent_runs._INSERT_CHILD_SQL
+    # Task 5005: the live arm of the insert reads the org of the bound
+    # session (``OWN_CONNECTION_LIVE_SQL``). So the fence reads the column
+    # list only, and the insert still never writes the column.
+    columns = agent_runs._INSERT_CHILD_SQL.split(")", 1)[0]
+    assert columns.startswith("INSERT INTO pm_agent_runs (task_id,"), columns
+    assert "organization_id" not in columns
+    assert agent_runs.OWN_CONNECTION_LIVE_SQL in agent_runs._INSERT_CHILD_SQL
     assert "bound_org" in agent_runs._CHILDREN_SQL
 
 

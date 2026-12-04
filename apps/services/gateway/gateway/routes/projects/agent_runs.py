@@ -2960,7 +2960,8 @@ async def _take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
 #: Task 4996. The caller's own connection as a row of the bound org, so
 #: ``filters.connection_gone_sql`` reads it as it reads the connection of a
 #: run. ONE text for the gate check (:data:`_OWN_CONNECTION_GONE_SQL`) and
-#: the live arm of :data:`_INSERT_RUN_SQL`. ``:own`` is NULL for a person.
+#: the live arm of each insert (:data:`OWN_CONNECTION_LIVE_SQL`, task 5005).
+#: ``:own`` is NULL for a person.
 _OWN_CONNECTION_ROW = (
     f"(SELECT CAST(:own AS uuid) AS connection_id, {BOUND_ORG_SQL} AS organization_id)"
     " own_conn"
@@ -2968,6 +2969,18 @@ _OWN_CONNECTION_ROW = (
 
 _OWN_CONNECTION_GONE_SQL = (
     f"SELECT {connection_gone_sql('own_conn')} FROM {_OWN_CONNECTION_ROW}"
+)
+
+#: Task 5005. The live arm of each insert of ``pm_agent_runs``: a FROM and a
+#: WHERE that give no row when the caller's own connection (``:own``) is
+#: revoked or expired. ``:own`` NULL passes: a person, or a Studio request.
+#: ONE text for :data:`_INSERT_RUN_SQL`, :data:`_INSERT_CHILD_SQL` and
+#: ``gateway.app_requests._INSERT_APP_RUN_SQL``, so the three inserts and
+#: :data:`_OWN_CONNECTION_GONE_SQL` read one rule. The predicate is in
+#: parentheses, so an insert can add an arm with AND.
+OWN_CONNECTION_LIVE_SQL = (
+    f" FROM {_OWN_CONNECTION_ROW}"
+    f" WHERE (own_conn.connection_id IS NULL OR NOT {connection_gone_sql('own_conn')}) "
 )
 
 #: The detail of the default deny. Branch 0 answers it for a revoked or an
@@ -3131,8 +3144,7 @@ _INSERT_RUN_SQL = (
     "       CAST(:key AS text), CAST(:sk AS text), "
     "       CAST(:label AS text), CAST(:host AS text), CAST(:model AS text), "
     "       CAST(:kind AS text), CAST(:role AS text) "
-    f"  FROM {_OWN_CONNECTION_ROW} "
-    f" WHERE own_conn.connection_id IS NULL OR NOT {connection_gone_sql('own_conn')} "
+    f"{OWN_CONNECTION_LIVE_SQL}"
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -3990,6 +4002,12 @@ NO_REVIEW: dict[str, Any] = {
 #: is a child too, so this statement writes it, with its status, its
 #: ``job_kind`` and its link (:func:`_child_binds`). A sub-agent binds the
 #: status ``in_progress`` and NULL for the two job columns.
+#:
+#: Task 5005: the live arm of :data:`OWN_CONNECTION_LIVE_SQL`. ``:own`` is the
+#: caller's own connection, so a revoke that commits after
+#: :func:`_check_open_parent` still writes no child. The caller then reads
+#: the connection again and answers the 401. A SELECT gives no column type
+#: to its binds, so each value has its own CAST.
 _INSERT_CHILD_SQL = (
     "INSERT INTO pm_agent_runs "
     "(task_id, app, kind, parent_run_id, member_email, connection_id, client_via,"
@@ -3997,13 +4015,17 @@ _INSERT_CHILD_SQL = (
     " idempotency_key, session_key, agent_label, agent_host, agent_model,"
     " agent_host_kind, job_kind, external_link,"
     " review_verdict, review_round, review_pr) "
-    "VALUES (NULL, NULL, 'child', CAST(:parent AS uuid), :me, CAST(:cid AS uuid), :via,"
-    "        :status, :via, CAST(:started AS timestamptz), CAST(:ended AS timestamptz),"
-    "        :ts, :ts, :key, NULL, CAST(:label AS text),"
-    "        CAST(:host AS text), CAST(:model AS text), CAST(:kind AS text),"
-    "        CAST(:job_kind AS text), CAST(:link AS text),"
-    "        CAST(:review_verdict AS text), CAST(:review_round AS integer),"
-    "        CAST(:review_pr AS text)) "
+    "SELECT CAST(NULL AS uuid), CAST(NULL AS text), 'child', CAST(:parent AS uuid),"
+    "       CAST(:me AS text), CAST(:cid AS uuid), CAST(:via AS text),"
+    "       CAST(:status AS text), CAST(:via AS text), CAST(:started AS timestamptz),"
+    "       CAST(:ended AS timestamptz), CAST(:ts AS timestamptz),"
+    "       CAST(:ts AS timestamptz), CAST(:key AS text), CAST(NULL AS text),"
+    "       CAST(:label AS text),"
+    "       CAST(:host AS text), CAST(:model AS text), CAST(:kind AS text),"
+    "       CAST(:job_kind AS text), CAST(:link AS text),"
+    "       CAST(:review_verdict AS text), CAST(:review_round AS integer),"
+    "       CAST(:review_pr AS text) "
+    f"{OWN_CONNECTION_LIVE_SQL}"
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -4176,7 +4198,14 @@ async def _check_open_parent(db: Any, user: UserContext, parent: Any) -> None:
     """SW-39. The rest of the parent check of a start: the parent is open, it
     holds its task, and the caller still sees that task. Any miss is 404
     :data:`CHILD_PARENT_REFUSED`. :func:`_parent_for_child` locked the
-    parent row first. SW-116 calls it apart, for the first report of a job."""
+    parent row first. SW-116 calls it apart, for the first report of a job.
+
+    Task 5005: a caller whose own connection is revoked or expired gets the
+    401 of branch 0 (:func:`_refuse_dead_connection`). The check comes
+    first, so the dead connection gets the 401 and not a replay, a 404 or
+    the 429 of a cap. :data:`_INSERT_CHILD_SQL` reads the connection too,
+    for a revoke that commits after this check."""
+    await _refuse_dead_connection(db, _agent_connection(user))
     refused = HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     if parent.status not in OPEN_STATUSES:
         raise refused
@@ -4290,10 +4319,14 @@ async def start_child_run(
         ts = await _clock(db)
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
+            "own": _agent_connection(user),
             "via": parent.client_via, "ts": ts, "key": key, "label": label,
             **_place_binds(place), **_child_binds(status="in_progress", ts=ts),
         })).fetchone()
         if made is None:
+            # Task 5005: the connection died after the checks, so the live arm
+            # wrote no row. That is the 401, not a used key.
+            await _refuse_dead_connection(db, _agent_connection(user))
             raise HTTPException(status_code=409, detail=CHILD_KEY_USED)
         row = (await db.execute(text(_CHILDREN_SQL), {
             "rid": parent_id, "child": str(made.id), "limit": 1})).fetchone()
@@ -4636,12 +4669,15 @@ async def report_job(
         ts = await _clock(db)
         made = (await db.execute(text(_INSERT_CHILD_SQL), {
             "parent": parent_id, "me": parent.member_email, "cid": _agent_connection(user),
+            "own": _agent_connection(user),
             "via": parent.client_via, "ts": ts, "key": key, "label": label,
             **_place_binds(None),
             **_child_binds(status=status, ts=ts, job_kind=payload.kind, link=link,
                            review=review),
         })).fetchone()
         if made is None:
+            # Task 5005: as for a sub-agent, a dead connection is the 401.
+            await _refuse_dead_connection(db, _agent_connection(user))
             raise HTTPException(status_code=409, detail=JOB_KEY_USED)
         row = (await db.execute(text(_CHILDREN_SQL), {
             "rid": parent_id, "child": str(made.id), "limit": 1})).fetchone()
