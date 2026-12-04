@@ -13,8 +13,15 @@
  *   browser, as that account (WS-66 PN-1, `forgetSlotDevice`).
  * - `signout-all` empties every slot, and names every account it held, so the
  *   page can clear their chat namespaces before it signs the active one out.
+ * - `push-status {push_endpoint?}` answers, for the active account and each
+ *   other account, whether `PUSH_INTERRUPTS_ORGS` holds its org and whether
+ *   it holds a web push row of this browser's endpoint. Each read goes AS
+ *   that account (PUSH-ASK, `pushReachOf`).
+ * - `push-enable {slot, subscription}` saves this browser's subscription for
+ *   the account in a slot, AS that account (PUSH-ASK, `saveSlotDevice`). The
+ *   active account saves through `/api/push/subscriptions`.
  *
- * All four need the flag, a same-origin request and a good active session
+ * All six need the flag, a same-origin request and a good active session
  * (`loadState`). None mints a token: each moves a token Auth.js issued.
  */
 import { NextResponse, type NextRequest } from "next/server";
@@ -27,6 +34,7 @@ import {
   setSlot,
   slotFromBody,
   slotOf,
+  subscriptionOf,
 } from "@/lib/accountsServer";
 import { SLOT_COUNT, stashIndex } from "@/lib/accountSlots";
 import { GATEWAY_URL, currentIdentity, gatewayFetch, headersActingAs } from "@/lib/gateway";
@@ -62,6 +70,70 @@ async function forgetSlotDevice(email: string, endpoint: string): Promise<void> 
     });
   } catch {
     /* the remove goes on */
+  }
+}
+
+/**
+ * The second lock of the two PUSH-ASK acts, as `GET /api/accounts` has it:
+ * Auth.js's own reading of the session must name the account of the cookie
+ * that `loadState` decoded.
+ */
+async function sameSession(email: string): Promise<boolean> {
+  const me = await currentIdentity();
+  return !!me && same(me.email, email);
+}
+
+/**
+ * What one account's push reach is on this browser (PUSH-ASK, task 4960):
+ * `interrupts` is the `interrupts` key of `GET /push/public-key`, and
+ * `registered` is `POST /push/subscriptions/status` for `endpoint`. Both
+ * read AS `email`, with the proof of `forgetSlotDevice`: the slot holds a
+ * valid Auth.js session for that email. Each read is that member's own, so
+ * it can see no other member and no other org. A refusal or a fault reads
+ * false, and each call has 3 seconds.
+ */
+async function pushReachOf(email: string, endpoint: string | null): Promise<{ interrupts: boolean; registered: boolean }> {
+  const off = { interrupts: false, registered: false };
+  try {
+    const key = await gatewayFetch(`${GATEWAY_URL}/push/public-key`, {
+      headers: headersActingAs(email),
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!key.ok) return off;
+    const interrupts = ((await key.json()) as { interrupts?: unknown }).interrupts === true;
+    if (!interrupts || !endpoint) return { interrupts, registered: false };
+    const res = await gatewayFetch(`${GATEWAY_URL}/push/subscriptions/status`, {
+      method: "POST",
+      headers: headersActingAs(email, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ endpoint }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return { interrupts, registered: false };
+    return { interrupts, registered: ((await res.json()) as { registered?: unknown }).registered === true };
+  } catch {
+    return off;
+  }
+}
+
+/**
+ * Save this browser's subscription for the account in a slot, AS that
+ * account (PUSH-ASK, task 4960). The third act of this tier as an email that
+ * is not the active session's, with the proof of `forgetSlotDevice`. The act
+ * is one save of that member's own row: the gateway takes the member and the
+ * org from the identity, never from the body. Answers the gateway status.
+ */
+async function saveSlotDevice(email: string, subscription: Record<string, unknown>): Promise<number> {
+  try {
+    const res = await gatewayFetch(`${GATEWAY_URL}/push/subscriptions`, {
+      method: "POST",
+      headers: headersActingAs(email, { "Content-Type": "application/json" }),
+      body: JSON.stringify(subscription),
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.status;
+  } catch {
+    return 502;
   }
 }
 
@@ -134,6 +206,40 @@ export async function POST(
     const res = NextResponse.json({ ok: true, emails });
     for (let i = 0; i < SLOT_COUNT; i++) clearSlot(res, s, i);
     return res;
+  }
+
+  if (action === "push-status") {
+    // PUSH-ASK: the active account first, then each other account once.
+    if (!(await sameSession(s.account.email))) return NextResponse.json({ detail: "not signed in" }, { status: 401 });
+    const endpoint = pushEndpointOf(await jsonBody(req));
+    const seen = new Set([s.account.email.toLowerCase()]);
+    const rows: { email: string; slot: number | null }[] = [{ email: s.account.email, slot: null }];
+    s.slots.forEach((o, i) => {
+      if (!o || seen.has(o.account.email.toLowerCase())) return;
+      seen.add(o.account.email.toLowerCase());
+      rows.push({ email: o.account.email, slot: i });
+    });
+    const reach = await Promise.all(rows.map((r) => pushReachOf(r.email, endpoint)));
+    return NextResponse.json(
+      { accounts: rows.map((r, i) => ({ ...r, ...reach[i] })) },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  if (action === "push-enable") {
+    // PUSH-ASK: only an account in a slot, and never the active one, which
+    // saves through `/api/push/subscriptions` as itself.
+    if (!(await sameSession(s.account.email))) return NextResponse.json({ detail: "not signed in" }, { status: 401 });
+    const body = await jsonBody(req);
+    const index = slotOf(body);
+    const target = index === null ? null : s.slots[index];
+    if (index === null || !target || same(target.account.email, s.account.email)) {
+      return NextResponse.json({ detail: "That account is no longer signed in here" }, { status: 409 });
+    }
+    const subscription = subscriptionOf(body);
+    if (!subscription) return NextResponse.json({ detail: "bad subscription" }, { status: 400 });
+    const status = await saveSlotDevice(target.account.email, subscription);
+    return NextResponse.json({ ok: status >= 200 && status < 300 }, { status: status >= 200 && status < 300 ? 200 : status });
   }
 
   return NextResponse.json({ detail: "unknown action" }, { status: 404 });

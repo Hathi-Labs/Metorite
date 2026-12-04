@@ -233,7 +233,7 @@ const NO_OTHERS: OthersStay = async () => false;
  * Where `enablePush` sends the subscription: the body of
  * `PushSubscription.toJSON()` and the user agent. The default saves it for the
  * signed-in account (`POST /api/push/subscriptions`). The account switcher
- * passes `saveForSlot` (`accountSwitch.ts`), so a tap saves it for another
+ * passes `saveForSlot` (`accountPush.ts`), so a tap saves it for another
  * account of this browser, as that account (PUSH-ASK).
  */
 export type SaveSubscription = (body: Record<string, unknown>) => Promise<Response>;

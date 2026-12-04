@@ -246,6 +246,22 @@ describe("no permission prompt without a tap", () => {
     expect(shared.unsubscribe).not.toHaveBeenCalled();
   });
 
+  it("a save step of the switcher takes the body, and the default save sends nothing (PUSH-ASK)", async () => {
+    const b = fakeBrowser({ subscribed: true, permission: "granted" });
+    const save = vi.fn(async () => Response.json({ ok: true }));
+    expect(await enablePush(async () => true, save)).toEqual({ ok: true });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect((save.mock.calls[0] as unknown[])[0]).toMatchObject({ endpoint: ENDPOINT, keys: { p256dh: "p", auth: "a" } });
+    expect(b.fetch.mock.calls.find(([u]) => u === "/api/push/subscriptions")).toBeUndefined();
+  });
+
+  it("a save step that fails keeps a subscription another account needs (PUSH-ASK)", async () => {
+    const b = fakeBrowser();
+    const save = vi.fn(async () => Response.json({ detail: "x" }, { status: 409 }));
+    expect((await enablePush(async () => true, save)).ok).toBe(false);
+    expect(b.unsubscribe).not.toHaveBeenCalled();
+  });
+
   it("a browser another account subscribed turns on for me with no second prompt", async () => {
     // One subscription serves every account of the switcher. The first
     // account granted the permission and subscribed. I only need my row.
@@ -366,7 +382,17 @@ describe("no permission prompt without a tap", () => {
       "app/people/components/NotificationsSection.tsx",
       // OB-8: the chat sheet. Its Turn on tap calls it as the first thing it does.
       "components/PushPromptSheet.tsx",
+      // PUSH-ASK: the account switcher's Turn on, through `turnOnFor`.
+      "lib/accountPush.ts",
     ]);
+
+    // PUSH-ASK: `turnOnFor` is the only caller in the switcher, and the tap
+    // calls it before any await.
+    const switcher = code(read("components/AccountSwitcher.tsx"));
+    const turn = switcher.indexOf("const turnOn = (");
+    expect(turn).toBeGreaterThan(-1);
+    expect(switcher.slice(turn, switcher.indexOf("turnOnFor(", turn))).not.toMatch(/\bawait\b/);
+    expect([...switcher.matchAll(/\bturnOnFor\s*\(/g)]).toHaveLength(1);
 
     const sheet = code(read("components/PushPromptSheet.tsx"));
     const tap = sheet.indexOf("function onTurnOn(");

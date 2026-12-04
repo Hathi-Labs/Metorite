@@ -53,7 +53,7 @@ vi.mock("next-auth/react", () => ({
   signOut: vi.fn(async () => undefined),
 }));
 
-import { AccountFoot, AccountFootMenu, OrglessAccounts, footBox } from "@/components/AccountSwitcher";
+import { AccountFoot, AccountFootMenu, OrglessAccounts, PushTurnOn, footBox, type AccountPushView } from "@/components/AccountSwitcher";
 import { PANES, visibleSections } from "@/lib/nav";
 import type { Accounts } from "@/lib/accountSwitch";
 import { ShellBarRow } from "./ShellBar";
@@ -388,5 +388,74 @@ describe("the frames", () => {
     expect(shell).toMatch(/<DrawerAccountHeader onClose=\{close\} \/>/);
     expect(shell).toMatch(/<DrawerAccountFoot /);
     expect(shell).not.toMatch(/(?<!Drawer)AccountFoot\b/);
+  });
+});
+
+describe("the push column of the foot menu (PUSH-ASK, task 4960)", () => {
+  const ACTIVE = { email: "asha@example.com", name: "Asha Rao" };
+  const ACCOUNTS: Accounts = {
+    enabled: true,
+    active: ACTIVE,
+    others: [
+      { slot: 2, email: "asha@fracktal.in", name: "Asha R", organization: "Fracktal Works" },
+      { slot: 0, email: "ops@acme.com", name: null, organization: null },
+    ],
+  };
+  const view = (rows: Record<string, ReturnType<AccountPushView["rowOf"]>>, over: Partial<AccountPushView> = {}): AccountPushView => ({
+    rowOf: (email) => rows[email] ?? "hidden",
+    busy: null,
+    error: null,
+    turnOn: vi.fn(),
+    ...over,
+  });
+  const menu = (push?: AccountPushView) =>
+    renderToStaticMarkup(createElement(AccountFootMenu, { accounts: ACCOUNTS, orgName: "Acme", sections: SECTIONS, layout: true, onChanged: () => {}, push }));
+  const turnOns = (html: string) => [...html.matchAll(/data-account-turn-on="([^"]+)"/g)].map((m) => m[1]);
+
+  it("shows each account's state, with Turn on beside each account that does not get its pushes", () => {
+    const html = menu(view({ "asha@example.com": "on", "asha@fracktal.in": "off", "ops@acme.com": "blocked" }));
+    expect(text(html)).toContain("Notifications on this browser");
+    expect(text(html)).toContain("No notifications on this browser");
+    expect(text(html)).toContain("Notifications blocked in this browser");
+    // Turn on only beside the account that is off, and it saves for that account's slot.
+    expect(turnOns(html)).toEqual(["2"]);
+    expect(html).toContain('aria-label="Turn on notifications for asha@fracktal.in on this browser"');
+  });
+
+  it("the active account that is off saves as itself", () => {
+    const html = menu(view({ "asha@example.com": "off" }));
+    expect(turnOns(html)).toEqual(["active"]);
+    const head = html.slice(html.indexOf("data-current-account"), html.indexOf("Switch account"));
+    expect(head).toContain('data-account-push="off"');
+  });
+
+  it("an account that gets its pushes, or is blocked, has no Turn on", () => {
+    expect(turnOns(menu(view({ "asha@example.com": "on", "asha@fracktal.in": "on", "ops@acme.com": "blocked" })))).toEqual([]);
+  });
+
+  it("the flag off draws no column at all, and no push view draws none", () => {
+    for (const html of [menu(view({})), menu()]) {
+      expect(html).not.toContain("data-account-push");
+      expect(html).not.toContain("notifications");
+      expect(turnOns(html)).toEqual([]);
+    }
+  });
+
+  it("a failed Turn on says so", () => {
+    const html = menu(view({ "asha@example.com": "off" }, { error: "This browser blocks notifications." }));
+    expect(html).toMatch(/role="alert"[^>]*>This browser blocks notifications\.</);
+  });
+
+  it("a tap calls turnOn with the account and its slot, and the busy row shows loading", () => {
+    const push = view({});
+    const slot = PushTurnOn({ email: "asha@fracktal.in", slot: 2, push }) as unknown as { props: { onClick: () => void } };
+    slot.props.onClick();
+    expect(push.turnOn).toHaveBeenCalledWith("asha@fracktal.in", 2);
+    const mine = PushTurnOn({ email: ACTIVE.email, slot: null, push }) as unknown as { props: { onClick: () => void } };
+    mine.props.onClick();
+    expect(push.turnOn).toHaveBeenLastCalledWith(ACTIVE.email, null);
+    const busy = renderToStaticMarkup(createElement(PushTurnOn, { email: "ops@acme.com", slot: 0, push: { ...push, busy: "ops@acme.com" } }));
+    const idle = renderToStaticMarkup(createElement(PushTurnOn, { email: "ops@acme.com", slot: 0, push }));
+    expect(busy).not.toBe(idle);
   });
 });

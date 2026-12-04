@@ -21,6 +21,12 @@
  *
  * `useAccounts()` reads `/api/accounts`. While the flag is off it answers
  * `enabled: false`, and the callers keep the footer they had.
+ *
+ * **The push column** (PUSH-ASK, task 4960). In `AccountFoot`'s menu, each
+ * account shows whether this browser gets its pushes, with "Turn on" beside
+ * one that does not (`useAccountPush`, `lib/accountPush.ts`). It draws only
+ * while `PUSH_INTERRUPTS_ORGS` holds that account's org. The phone drawer and
+ * the classic frame do not show it.
  */
 
 import Link from "next/link";
@@ -48,6 +54,15 @@ import {
   type Accounts,
   type OtherAccount,
 } from "@/lib/accountSwitch";
+import {
+  fetchPushReach,
+  pushRowOf,
+  reachFor,
+  turnOnFor,
+  type PushReach,
+  type PushRow,
+} from "@/lib/accountPush";
+import { permissionState, pushSupport, thisDeviceEndpoint } from "@/lib/push";
 import type { NavSection } from "@/lib/nav";
 import { TOUR_HREF, useGuideAllowed } from "@/lib/shell/guide";
 import { TAKE_TOUR_ITEM, accountMenu, type AccountLink, type AccountMenuItem } from "@/lib/shell/shellNav";
@@ -117,6 +132,96 @@ export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover 
     }
   };
   return { switching, error, pick };
+}
+
+/**
+ * The push column of the foot menu, as `AccountFootMenu` draws it
+ * (PUSH-ASK). `rowOf` names what a row shows (`pushRowOf`). `busy` is the
+ * address whose Turn on runs now.
+ */
+export interface AccountPushView {
+  rowOf: (email: string) => PushRow;
+  busy: string | null;
+  error: string | null;
+  turnOn: (email: string, slot: number | null) => void;
+}
+
+/** The words of each row state that draws. */
+export const PUSH_ROW_TEXT: Record<Exclude<PushRow, "hidden">, string> = {
+  on: "Notifications on this browser",
+  off: "No notifications on this browser",
+  blocked: "Notifications blocked in this browser",
+};
+
+/**
+ * The push reach of every account, read each time the menu opens. Turn on
+ * calls `turnOnFor` FIRST in the tap, so the browser may still ask. After a
+ * good Turn on, the menu reads the reach again.
+ */
+export function useAccountPush(open: boolean): AccountPushView {
+  const [reach, setReach] = useState<PushReach[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Bumped after a good Turn on, so the effect reads the reach again.
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    // A browser that cannot take push draws no column and makes no request.
+    if (!open || pushSupport() !== "supported") return;
+    let alive = true;
+    void (async () => {
+      const endpoint = await thisDeviceEndpoint().catch(() => null);
+      const fresh = await fetchPushReach(endpoint);
+      if (alive) setReach(fresh);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [open, round]);
+  const turnOn = (email: string, slot: number | null) => {
+    // FIRST: the tap must still count when the browser asks.
+    const run = turnOnFor(slot);
+    setBusy(email);
+    setError(null);
+    void run.then(
+      (res) => {
+        setBusy(null);
+        if (res.ok) setRound((n) => n + 1);
+        else if (res.reason !== "dismissed") setError(res.message);
+      },
+      () => {
+        setBusy(null);
+        setError(`${productName()} could not turn on notifications. Try again.`);
+      },
+    );
+  };
+  return {
+    rowOf: (email) => pushRowOf(reachFor(reach, email), pushSupport(), permissionState()),
+    busy,
+    error,
+    turnOn,
+  };
+}
+
+/**
+ * The Turn on button of one account's push row. `slot` is null for the
+ * active account. It holds no hook, so a test calls it as a function, and
+ * `data-account-turn-on` names the slot that a tap saves for.
+ */
+export function PushTurnOn({ email, slot, push }: { email: string; slot: number | null; push: AccountPushView }) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      loading={push.busy === email}
+      onClick={() => push.turnOn(email, slot)}
+      aria-label={`Turn on notifications for ${email} on this browser`}
+      data-account-turn-on={slot === null ? "active" : String(slot)}
+      className="shrink-0"
+    >
+      Turn on
+    </Button>
+  );
 }
 
 /** What the cover says: a switch to an email, or a sentence of its own. */
@@ -514,6 +619,8 @@ export function AccountFoot({
   const accounts = withSessionFallback(switcher, fallback);
   const orgName = access.organization?.display_name?.trim() || access.organization?.slug?.trim() || "";
   const [open, setOpen] = useState(false);
+  // PUSH-ASK: the push column, read each time the menu opens.
+  const push = useAccountPush(open);
   // Where the menu sits: its BOTTOM edge just above the button, its left
   // edge on the button's. ⚠️ Not AnchoredPanel, which places a flipped panel
   // by its top edge from its MAXIMUM height. A short menu then floated about
@@ -635,6 +742,7 @@ export function AccountFoot({
               onChanged={() => void reload(true)}
               onCover={setCover}
               onDone={close}
+              push={push}
             />
           </div>
         )}
@@ -684,9 +792,12 @@ export function AccountFootMenu({
   agents = false,
   tour = false,
   go,
+  push,
 }: {
   accounts: Accounts;
   orgName: string;
+  /** The push column (PUSH-ASK). `AccountFoot` passes `useAccountPush`. Absent, no column. */
+  push?: AccountPushView;
   sections: readonly NavSection[];
   layout: boolean;
   /** False drops You and Settings, for a member with no organization. */
@@ -719,6 +830,8 @@ export function AccountFootMenu({
   if (!active) return null;
   const others = accounts.enabled ? accounts.others.filter((o) => o.email.toLowerCase() !== active.email.toLowerCase()) : [];
   const done = () => onDone?.();
+  // PUSH-ASK: what each account's push row shows. No `push`, no column.
+  const pushRow = (email: string): PushRow => push?.rowOf(email) ?? "hidden";
 
   // The cover stays up while the page leaves, so this tab cannot act as
   // either account in between. Each good path ends in a navigation, so the
@@ -755,6 +868,15 @@ export function AccountFootMenu({
                   {orgName}
                 </div>
               )}
+              {pushRow(active.email) !== "hidden" && (
+                <div data-account-push={pushRow(active.email)} className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+                  <Icon name={pushRow(active.email) === "on" ? "BellRing" : "BellOff"} size={11} className="shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{PUSH_ROW_TEXT[pushRow(active.email) as Exclude<PushRow, "hidden">]}</span>
+                  {pushRow(active.email) === "off" && push && (
+                    <PushTurnOn email={active.email} slot={null} push={push} />
+                  )}
+                </div>
+              )}
             </div>
             <span className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary">
               <Icon name="Check" size={13} />
@@ -784,8 +906,16 @@ export function AccountFootMenu({
                           {[o.organization, o.name ? o.email : null].filter(Boolean).join(" · ")}
                         </span>
                       )}
+                      {pushRow(o.email) !== "hidden" && (
+                        <span data-account-push={pushRow(o.email)} className="block truncate text-[11px] text-muted-foreground">
+                          {PUSH_ROW_TEXT[pushRow(o.email) as Exclude<PushRow, "hidden">]}
+                        </span>
+                      )}
                     </span>
                   </button>
+                  {pushRow(o.email) === "off" && push && (
+                    <PushTurnOn email={o.email} slot={o.slot} push={push} />
+                  )}
                   <Button
                     variant="ghost"
                     size="icon-xs"
@@ -888,6 +1018,8 @@ export function AccountFootMenu({
           ))}
           {/* A switch that failed says so under the accounts. */}
           {g.id === "accounts" && error && <p className="px-3 pb-2 pt-1 text-xs text-destructive">{error}</p>}
+          {/* A Turn on that failed says so under the current account. */}
+          {g.id === "current" && push?.error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{push.error}</p>}
         </div>
       ))}
       {/* Only a test render, with no `AccountFoot` above, draws it here. */}

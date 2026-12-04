@@ -28,8 +28,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useSession } from "next-auth/react";
 
+import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
@@ -274,8 +274,9 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
   const toast = useToast();
   const [kind, setKind] = useState<SheetKind | "none">("none");
   // PUSH-ASK: the desktop card asks once a day for EACH account of this
-  // browser, so it needs the signed-in address.
-  const email = useSession().data?.user?.email ?? null;
+  // browser, so it needs the signed-in address. `useAccess` has a default
+  // context, so a render with no provider reads null and the card waits.
+  const email = useAccess().access.email || null;
   const [phase, setPhase] = useState<SheetPhase>("ask");
   const [note, setNote] = useState<string | null>(null);
   // The check ran to its end. Without it, a re-render would check again.
