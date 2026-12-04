@@ -1831,3 +1831,205 @@ class TestAChildOfADeadConnection:
         assert over.status_code == 401, over.text
         assert over.json()["detail"] == _SIGNED_OUT
         assert len(_child_rows(w, parent)) == 20
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 5008: an update of a dead connection changes no row
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _update_snapshot(w: Any, parent: str) -> list[tuple[Any, ...]]:
+    """Each child of *parent*, with every column that a move or a stop can
+    change. Task 5008 compares it before and after a refused update."""
+    return [tuple(r) for r in _rows(
+        w.p, "SELECT id, status, started_at, ended_at, last_activity_at,"
+             " last_agent_activity_at, external_link, review_verdict, review_round,"
+             " review_pr, waiting_on FROM pm_agent_runs"
+             " WHERE parent_run_id = CAST(:parent AS uuid) ORDER BY created_at",
+        parent=parent)]
+
+
+async def _review(call: Any, user: Any, parent: str, job_id: str, state: str,
+                  **record: Any) -> Any:
+    """One report of a review job, with the review record in *record*."""
+    return await call(user, "POST", f"/projects/agent-runs/{parent}/jobs",
+                      {"job_id": job_id, "kind": "review", "name": "verifier",
+                       "state": state, **record})
+
+
+@_DB_GATE
+class TestAnUpdateOfADeadConnection:
+    """Task 5008. The sign-in reads the connection live, but a revoke can
+    commit after that read. Then a move of a job, a replay of a job and a
+    stop of a sub-agent must answer the 401 of branch 0. Each one changes no
+    row: not the status, the times, the link, the review record or the
+    activity. A replay of a job agrees with a replayed start of a sub-agent.
+
+    Each test forces the order, as :class:`TestAChildOfADeadConnection`
+    does. "Before" kills the connection before the route's own checks.
+    "After" kills it at the clock read that comes after every check and
+    right before the UPDATE.
+
+    The mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
+
+    * O-M5008a. ``G`` ``report_job``: no call of ``_refuse_dead_connection``
+      before a move or a replay. The UPDATE's live arm and the re-check
+      still give the 401 for a move.
+      ``test_a_replayed_job_of_a_dead_connection_gets_the_401[queued]`` (200).
+    * O-M5008b. ``G`` ``_MOVE_JOB_SQL``: no live arm, a ``WHERE true``.
+      ``test_a_move_of_a_dead_connection_after_the_checks_changes_nothing``
+      (200, ``moved`` true).
+    * O-M5008c. ``G`` ``report_job``: no re-check after a move that changed
+      no row. The same test (200, ``moved`` false).
+    * O-M5008d. ``G`` ``_stop_child``: no call of ``_refuse_dead_connection``
+      before the stop. No test fails alone: each stop runs the UPDATE, and
+      its live arm and the re-check of ``_stop_under`` are a second wall.
+      The two "before" tests of the stop pin the answer.
+    * O-M5008e. ``G`` ``_STOP_CHILD_SQL``: no live arm, a ``WHERE true``.
+      ``test_a_stop_of_a_dead_connection_after_the_checks_ends_nothing``
+      (200, ``ended`` true).
+    * O-M5008f. ``G`` ``_stop_under``: no re-check after a stop that ended
+      no row. The same test (200, ``ended`` false).
+    * O-M5008g. ``G`` ``report_job``: the re-check refuses a live caller too.
+      ``test_a_live_report_that_is_not_forward_keeps_the_200`` (401).
+    """
+
+    async def _parent(self, w: Any, name: str) -> tuple[str, Any, str]:
+        """A fresh live connection of Alice, its user, and an open run of it
+        on a fresh task. Each test kills its own connection."""
+        cid = _connection(w.p, w.org, ALICE, CLIENT_ID, f"Claude Code {name}")
+        user = _agent(ALICE, w.org, cid, R8_VIA)
+        async with _session(w.p) as call:
+            parent = await _claim(call, user, _fresh(w))
+        return cid, user, parent
+
+    def _refused(self, w: Any, answer: Any, parent: str, rows: list[Any],
+                 acts: int) -> None:
+        assert answer.status_code == 401, answer.text
+        assert answer.json()["detail"] == _SIGNED_OUT
+        assert _update_snapshot(w, parent) == rows
+        assert _status(w, parent) == "in_progress"
+        assert _activities(w, parent) == acts
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_move_of_a_dead_connection_before_the_checks_changes_nothing(
+            self, w, monkeypatch, how):
+        from gateway.routes.projects import agent_runs
+
+        cid, user, parent = await self._parent(w, f"move-before-{how}")
+        async with _session(w.p) as call:
+            first = await _job(call, user, parent, "move-before", "running")
+        assert first.status_code == 201, first.text
+        rows, acts = _update_snapshot(w, parent), _activities(w, parent)
+        real = agent_runs._parent_for_child
+
+        async def kill_then_parent(db, caller, parent_id, **kw):
+            _kill(w, cid, how)
+            return await real(db, caller, parent_id, **kw)
+
+        monkeypatch.setattr(agent_runs, "_parent_for_child", kill_then_parent)
+        async with _session(w.p) as call:
+            moved = await _job(call, user, parent, "move-before", "passed")
+        self._refused(w, moved, parent, rows, acts)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_move_of_a_dead_connection_after_the_checks_changes_nothing(
+            self, w, monkeypatch, how):
+        """The connection is live at every check, and dies right before the
+        UPDATE. The live arm of the UPDATE changes no row, and the route
+        answers the 401, not the old row with ``moved`` false. The review
+        record stays empty."""
+        from gateway.routes.projects import agent_runs
+
+        cid, user, parent = await self._parent(w, f"move-after-{how}")
+        async with _session(w.p) as call:
+            first = await _review(call, user, parent, "move-after", "running")
+        assert first.status_code == 201, first.text
+        rows, acts = _update_snapshot(w, parent), _activities(w, parent)
+        real = agent_runs._clock
+
+        async def kill_then_clock(db):
+            _kill(w, cid, how)
+            return await real(db)
+
+        monkeypatch.setattr(agent_runs, "_clock", kill_then_clock)
+        async with _session(w.p) as call:
+            moved = await _review(call, user, parent, "move-after", "passed",
+                                  verdict="approve", round=1, pr="acme/app#5008")
+        self._refused(w, moved, parent, rows, acts)
+
+    @pytest.mark.parametrize("state", ["queued", "passed"])
+    async def test_a_replayed_job_of_a_dead_connection_gets_the_401(self, w, state):
+        """The first report wrote the job. The connection then dies, and a
+        replay of the same state gets the 401, as a replayed start of a
+        sub-agent does. ``queued`` reaches no UPDATE. ``passed`` reaches the
+        UPDATE of a job that already ended."""
+        cid, user, parent = await self._parent(w, f"replay-{state}")
+        async with _session(w.p) as call:
+            first = await _job(call, user, parent, f"replay-{state}", state)
+            assert first.status_code == 201, first.text
+            rows, acts = _update_snapshot(w, parent), _activities(w, parent)
+            _kill(w, cid, "revoked")
+            again = await _job(call, user, parent, f"replay-{state}", state)
+        self._refused(w, again, parent, rows, acts)
+
+    async def test_a_live_report_that_is_not_forward_keeps_the_200(self, w):
+        """A live caller keeps the answer of SW-116: a report of a lower
+        state changes nothing, and answers the row with ``moved`` false."""
+        _cid, user, parent = await self._parent(w, "live-back")
+        async with _session(w.p) as call:
+            first = await _job(call, user, parent, "live-back", "passed")
+            assert first.status_code == 201, first.text
+            rows = _update_snapshot(w, parent)
+            back = await _job(call, user, parent, "live-back", "running")
+        assert back.status_code == 200, back.text
+        assert back.json()["moved"] is False
+        assert back.json()["run"]["status"] == "completed"
+        assert _update_snapshot(w, parent) == rows
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_stop_of_a_dead_connection_before_the_checks_ends_nothing(
+            self, w, monkeypatch, how):
+        from gateway.routes.projects import agent_runs
+
+        cid, user, parent = await self._parent(w, f"stop-before-{how}")
+        async with _session(w.p) as call:
+            first = await _child(call, user, parent, agent_id="sub-stop-before")
+        assert first.status_code == 201, first.text
+        rows, acts = _update_snapshot(w, parent), _activities(w, parent)
+        real = agent_runs._child_session
+
+        async def kill_then_session(db, caller, target):
+            _kill(w, cid, how)
+            return await real(db, caller, target)
+
+        monkeypatch.setattr(agent_runs, "_child_session", kill_then_session)
+        async with _session(w.p) as call:
+            stopped = await _stop(call, user, parent, "sub-stop-before")
+        self._refused(w, stopped, parent, rows, acts)
+        assert [r.status for r in _child_rows(w, parent)] == ["in_progress"]
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_stop_of_a_dead_connection_after_the_checks_ends_nothing(
+            self, w, monkeypatch, how):
+        """The connection is live at every check, and dies right before the
+        UPDATE. The live arm ends no child, and the route answers the 401,
+        not ``ended`` false."""
+        from gateway.routes.projects import agent_runs
+
+        cid, user, parent = await self._parent(w, f"stop-after-{how}")
+        async with _session(w.p) as call:
+            first = await _child(call, user, parent, agent_id="sub-stop-after")
+        assert first.status_code == 201, first.text
+        rows, acts = _update_snapshot(w, parent), _activities(w, parent)
+        real = agent_runs._clock
+
+        async def kill_then_clock(db):
+            _kill(w, cid, how)
+            return await real(db)
+
+        monkeypatch.setattr(agent_runs, "_clock", kill_then_clock)
+        async with _session(w.p) as call:
+            stopped = await _stop(call, user, parent, "sub-stop-after")
+        self._refused(w, stopped, parent, rows, acts)
+        assert [r.status for r in _child_rows(w, parent)] == ["in_progress"]
