@@ -265,7 +265,9 @@ function checkCard(
   objects: Record<string, unknown>[],
   err: (path: string, message: string) => void,
 ): void {
-  if (v.emphasis !== undefined && v.emphasis !== null && block !== "table") {
+  if (v.emphasis !== undefined && v.emphasis !== null && v.emphasis !== "card") {
+    err(`${at}.emphasis`, `The ${id || "view"} view has an emphasis that Studio does not know. The one value is "card".`);
+  } else if (v.emphasis !== undefined && v.emphasis !== null && block !== "table") {
     err(`${at}.emphasis`, `The ${id || "view"} view is not a table, so it cannot draw cards. Remove emphasis, or use a table view.`);
   }
   if (v.cover === undefined || v.cover === null) return;

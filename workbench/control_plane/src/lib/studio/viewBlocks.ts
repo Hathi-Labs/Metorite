@@ -218,7 +218,8 @@ export const CARD_LIST_FIELDS = 2;
 /**
  * STU-LOOK-2c. The Gallery node of a table view with `emphasis: "card"`. The title is `card.title`, else
  * the first text field of the view. The card shows the next two fields of the view. A file is never a
- * card field. The cover comes from `cover` only: a card list with no `cover` draws no image box.
+ * card field. The cover comes from `cover` only: a card list with no `cover` draws no image box. A
+ * member who hides a column hides it on the cards too (`hideNode`), and a hidden cover drops the box.
  */
 export function cardListBlock(
   view: Pick<ViewDef, "card" | "cover">,
@@ -242,7 +243,7 @@ export function cardListBlock(
     if (f && !fields.includes(f)) fields.push(f);
   }
   return galleryBlock({
-    fields, cardFields, title, showCover: cover !== undefined,
+    fields, cardFields, title, cardList: true,
     ...(titleKey ? { titleField: titleKey } : {}),
     ...(cover ? { coverField: cover } : {}),
     ...(openBase ? { openBase } : {}),

@@ -94,15 +94,34 @@ describe("the grid", () => {
     expect(out.match(/data-gallery-placeholder/g)?.length).toBe(200);
   });
   it("draws no image box when a card list has no cover (STU-LOOK-2c)", () => {
-    const config = configOf({ ...DATA, coverField: undefined, showCover: false });
+    const config = configOf({ ...DATA, coverField: undefined, cardList: true });
     expect(config.showCover).toBe(false);
     expect(config.coverFields).toEqual([]);
     const out = renderToStaticMarkup(createElement(GalleryGrid, { config, rows: ROWS.slice(0, 5), seen: EVERY_CARD, address: sampleFileAddress }));
     expect(out).not.toMatch(/<img\b/);
     expect(out).not.toContain("data-gallery-placeholder");
     expect(out.match(/data-gallery-key=/g)?.length).toBe(5);
-    // A gallery with no showCover key keeps its image box (D19a).
+  });
+  it("draws no image box, and no error, when the cover column of a card list is hidden (STU-LOOK-2c)", () => {
+    const fields = SAMPLE_ASSET_FIELDS.filter((f) => f.key !== "photo");
+    const p = parseGallery({ ...DATA, fields, cardList: true });
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+    expect(p.config.showCover).toBe(false);
+    // A D19a gallery with the same data keeps its error state.
+    expect(parseGallery({ ...DATA, fields }).ok).toBe(false);
+  });
+  it("draws the title row of a card list as a table draws it, and none for a D19a gallery (STU-LOOK-2c)", () => {
+    const listed = renderToStaticMarkup(createElement(GalleryGrid, {
+      config: configOf({ ...DATA, cardList: true, title: "Recent assets" }), rows: ROWS.slice(0, 2), seen: EVERY_CARD, address: null,
+    }));
+    expect(listed).toContain("Recent assets");
+    const gallery = renderToStaticMarkup(createElement(GalleryGrid, {
+      config: configOf({ ...DATA, title: "Recent assets" }), rows: ROWS.slice(0, 2), seen: EVERY_CARD, address: null,
+    }));
+    expect(gallery).not.toContain("Recent assets");
     expect(configOf().showCover).toBe(true);
+    expect(configOf().title).toBeNull();
   });
   it("links a card with an id to openBase plus the id", () => {
     const out = view();

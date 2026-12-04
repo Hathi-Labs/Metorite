@@ -12,6 +12,9 @@ import type { ViewDef } from "./manifest";
 import { NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, type DeclaredAction, type ObjectRow } from "./realDoor";
 import { CALENDAR_START_SENTENCE, MAX_FILTERS, TREE_RULE_SENTENCE, VIEW_LIMIT, mapView, type ViewMapContext } from "./viewBlocks";
 import { MAX_TREE_NODES } from "./treeModel";
+import { hideNode } from "./columnModel";
+import { barLens, layoutsFor, type BarField } from "./filterBarModel";
+import { parseGallery } from "./galleryModel";
 import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 
 const visit = {
@@ -71,7 +74,7 @@ describe("mapView: a card list (LOOK-2c)", () => {
     const data = m.node.props.data as Record<string, unknown>;
     expect(data.titleField).toBe("title");
     expect(data.coverField).toBe("photo");
-    expect(data.showCover).toBe(true);
+    expect(data.cardList).toBe(true);
     expect(data.cardFields).toEqual(["status", "visit_day"]);
     expect(data.openBase).toBe("?ro=visit&rec=");
     expect(data.title).toBe("Recent");
@@ -82,7 +85,6 @@ describe("mapView: a card list (LOOK-2c)", () => {
     if (m?.kind !== "node") throw new Error("no node");
     const data = m.node.props.data as Record<string, unknown>;
     expect(data.titleField).toBe("status");
-    expect(data.showCover).toBe(false);
     expect(data).not.toHaveProperty("coverField");
     expect(data.cardFields).toEqual(["title", "visit_day"]);
   });
@@ -94,6 +96,56 @@ describe("mapView: a card list (LOOK-2c)", () => {
     }), cardCtx());
     if (m?.kind !== "node") throw new Error("no node");
     expect(m.node.props.source).toEqual({ action: "object:visit.list", args: { limit: VIEW_LIMIT, sort: { field: "visit_day", dir: "desc" } } });
+  });
+
+  it("draws cards through the lens that the app frame builds when the member has not picked a layout", () => {
+    const cards = view({ id: "c", block: "table", object: "visit", emphasis: "card" });
+    const fields = pictured.fields as unknown as BarField[];
+    const layouts = layoutsFor(["status"]);
+    const plain = barLens(cards, fields, layouts, { filters: {} }, false);
+    expect(plain.layout).toBe("table");
+    expect(plain.lens.layout).toBeNull();
+    const m = mapView(cards, cardCtx({ lens: plain.lens }));
+    expect(m?.kind === "node" && m.node.props.name).toBe("gallery");
+    // A member's pick of the table in the switch draws the table. A pick of the board draws the board.
+    const picked = barLens(cards, fields, layouts, { filters: {}, layout: "table" }, false);
+    expect(picked.lens.layout).toBe("table");
+    const t = mapView(cards, cardCtx({ lens: picked.lens }));
+    expect(t?.kind === "node" && t.node.props.name).toBe("dataGrid");
+    const board = barLens(cards, fields, layouts, { filters: {}, layout: "board" }, false);
+    const b = mapView(cards, cardCtx({ lens: board.lens }));
+    expect(b?.kind === "node" && b.node.props.name).toBe("board");
+    // A queue offers the table only: the lens of a board view names the table, as before.
+    const queued = barLens(view({ id: "q", block: "board", object: "visit" }), fields, ["table"], { filters: {} }, true);
+    expect(queued.lens.layout).toBe("table");
+  });
+
+  it("drops the cover, and keeps the cards, when the member hides the cover column", () => {
+    const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card", cover: "photo" }), cardCtx());
+    if (m?.kind !== "node") throw new Error("no node");
+    const hidden = hideNode(m.node, ["photo"]);
+    const p = parseGallery(hidden.props.data);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+    expect(p.config.showCover).toBe(false);
+    expect(p.config.cardList).toBe(true);
+  });
+
+  it("keeps the cards when the member hides the title or a card field", () => {
+    const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card", cover: "photo" }), cardCtx());
+    if (m?.kind !== "node") throw new Error("no node");
+    const noTitle = parseGallery(hideNode(m.node, ["title"]).props.data);
+    expect(noTitle.ok).toBe(true);
+    // The first column never hides (`visibleFields`), and the title is the first field here, so it stays.
+    if (noTitle.ok) expect(noTitle.config.titleField?.key).toBe("title");
+    // A title that is not the first field can hide. The card then takes the next text field, or "Untitled".
+    const late = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card", fields: ["status", "title", "photo"] }), cardCtx());
+    if (late?.kind !== "node") throw new Error("no node");
+    const lateHidden = parseGallery(hideNode(late.node, ["title"]).props.data);
+    expect(lateHidden.ok && lateHidden.config.titleField).toBeNull();
+    const noStatus = parseGallery(hideNode(m.node, ["status"]).props.data);
+    expect(noStatus.ok && noStatus.config.cardFields.map((f) => f.key)).toEqual(["visit_day"]);
+    expect(noStatus.ok && noStatus.config.showCover).toBe(true);
   });
 
   it("draws the table when the member picks the table layout, and a table view with no emphasis stays a table", () => {

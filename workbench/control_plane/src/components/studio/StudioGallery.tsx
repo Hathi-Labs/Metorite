@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
+import { TemplateHead } from "@/components/genUITemplates";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { BoardError, CardValue } from "@/components/studio/StudioBoard";
 import EntityPill from "@/components/ui/EntityPill";
@@ -78,6 +79,8 @@ export function GalleryGrid({
 }) {
   return (
     <div className="space-y-2">
+      {/* STU-LOOK-2c: a card list draws the title row of its table. A D19a gallery has no title, and draws none. */}
+      {config.title !== null ? <TemplateHead icon="table-2" title={config.title} /> : null}
       {more ? <p role="status" className="text-xs text-muted-foreground">{more}</p> : null}
       {rows.length === 0 ? <p className="text-xs text-muted-foreground">No cards</p> : (
         <ul aria-label="Gallery" className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3">

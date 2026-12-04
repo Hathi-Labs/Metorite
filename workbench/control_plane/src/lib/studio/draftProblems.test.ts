@@ -183,6 +183,8 @@ describe("checkDraft, the card list (LOOK-2c)", () => {
     expect(only(cards({ cover: "t" }), "error")).toEqual(["$.views[0].cover"]);
     expect(only(cards({ cover: "nope" }), "error")).toEqual(["$.views[0].cover"]);
     expect(only(cards({ object: undefined }), "error")).toEqual(["$.views[0].object"]);
+    expect(only(cards({ emphasis: "hero", cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
+    expect(only(cards({ emphasis: 1, cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
   });
 });
 
