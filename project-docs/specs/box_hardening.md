@@ -1,8 +1,9 @@
 # Box hardening — an app compromise must not become root
 
 **Status: ACTIVE, specified 2026-10-08, built in part. Re-dated 2026-12-04:
-BH-3a is built dark (task 5066), and BH-3b to BH-3d are open. The builder of
-BH-3a verified the BH-3 part of this spec against the code on 2026-12-04. BH-2 full MERGED as
+BH-3a is built dark (task 5066). BH-3b is built dark for the `tools` target
+(task 5067), and its `code_task` half, BH-3c and BH-3d are open. The builder of
+BH-3b verified the BH-3 part of this spec against the code on 2026-12-04. BH-2 full MERGED as
 #758 (`762ab5870`) on 2026-10-10.** BH-6a, the value guard, MERGED as #764
 (`373453b83`) on 2026-10-09. **BH-6 MERGED as #825
 (`6912a3431`) and live** on 2026-10-10. Next: the backup checks of BH-6, then
@@ -2126,7 +2127,7 @@ were read in the code on 2026-12-04.
 | Slice | Task | What it builds | Done when | Rung |
 |---|---|---|---|---|
 | BH-3a | 5066 | The broker socket, compute only, dark. `orchestrator/sandbox_broker_server.py` and `orchestrator/sandbox_broker_client.py`. The setting `sandbox_broker_socket` (default `""`) and `sandbox_broker_peer_uids`. The verbs `status` and `compute_run` | **Built dark, 2026-12-04.** `tests/unit/test_sandbox_broker_socket.py` passes, and `test_sandbox_broker_seam.py` holds that the server and the client start no process | 6e (the sandbox rung) |
-| BH-3b | 5067 | The verbs of the `tools` target and of `code_task`: acquire, exec, release, through the socket | The socket fence covers each new verb. The server refuses a frame with a mount outside the sandbox root before any Docker call | 6e (the sandbox rung) |
+| BH-3b | 5067 | The verbs of the `tools` target and of `code_task`: acquire, exec, release, through the socket | **Built dark for the `tools` target, 2026-12-04.** The verbs are `tool_acquire`, `tool_exec`, `tool_release`, `grant_egress`, `revoke_egress` and `end_run`. The `code_task` half is open: `acquire` still raises `SandboxUnavailable` in socket mode, and `covers()` stays False. The socket fence covers each new verb. The server refuses a frame with a mount outside the sandbox root before any Docker call | 6e (the sandbox rung) |
 | BH-3c | 5068 | The `acb-sandbox-broker` unit and the `acb-sandbox` user. The docker-remote key is only in the env of the broker unit. The BH-F3 lines for the new unit | BH-F3 asserts the unit. Acceptance 1 to 3 below pass on the box. Its merge is the WS43-G1 act | The WS43-G1 install |
 | BH-3d | 5069 | WS43-F1: the gateway imports only the client. The in-process path refuses `docker-remote` in production | `test_sandbox_broker_seam.py` fails when a gateway module imports `sandbox_broker` to start a container. Outside dev, the in-process path refuses `docker-remote` | After BH-3c |
 
@@ -2151,6 +2152,54 @@ were read in the code on 2026-12-04.
 - When the client leaves during a run, the server cancels the run, and the
   broker removes the container.
 - BH-3a adds no unit file, no user and no file under `deploy/`.
+
+**BH-3b, the built shape (the `tools` target).**
+
+- Six verbs. `tool_acquire` and `end_run` carry the six keys of the run
+  binding: `org`, `agent`, `thread`, `instance`, `workspace` and `member`.
+  `tool_exec` carries `org`, `lease`, `command`, `timeout_s` and `env`.
+  `tool_release` and `revoke_egress` carry `org` and `lease`. `grant_egress`
+  adds `run`, `approver`, `reason` and `hosts`.
+- `tool_binding_for` checks the six keys in the server. It runs
+  `_mount_source_for`, so a working dir outside the sandbox roots, or of
+  another org, is refused before any Docker call. An extra key, such as a
+  mount or a Docker argument, is refused too.
+- `tool_acquire`, `tool_exec` and `grant_egress` check `tools_enabled(org)`
+  with the settings of the server. Through the socket the `tools` target
+  runs on `docker-remote` only, so the server mounts no host dir.
+- A lease id is 32 random bytes, bound to the org that acquired it. The
+  server gives one refusal for an unknown id and for the id of another org,
+  and logs `sandbox_broker_server.lease_refused` with the reason.
+- Three rules end a lease that the gateway lost. The `end_run` verb first
+  releases each lease of its (org, thread). Each lease carries the boot id
+  of its gateway process. At its start the gateway sends `hello` with a new
+  boot id, and the server releases each lease of another boot id. A lease
+  that no request used for 3660 s ends. That is the longest lease of the
+  SBX-7b meter plus its slack, and never more than
+  `sandbox_max_lifetime_seconds`. The rule of one boot id assumes one
+  gateway process for each broker unit.
+- The server checks the lease, the org scope, the command, the timeout and
+  the env before it reads the copy-in stream. A command keeps its newlines
+  and tabs, as in process. Only a NUL byte and a length over 100 000 are
+  refused.
+- A byte stream follows the `tool_exec` frame. It holds the copy-in archive,
+  which the gateway builds from its own host dir. When the reply says
+  `"copy": "pulled"`, a second stream follows with the copy-out archive, and
+  the gateway applies it. Only the server runs `docker exec` for a copy.
+- The gateway keeps the quota, the host lock (`host_files`) and the notes of
+  the copy. The SBX-7b meter (`acb_skills/sandbox_meter.py`) stays on the
+  gateway, around the same `acquire_tool` call, so it writes the same rows.
+- The kind `failed` is an error that is not a sandbox error. The client
+  raises `BrokerRunFailed`, which is not a `SandboxError`, so `compute_run`
+  keeps the cap slot as the in-process path does.
+- At most `2 x compute_max_total + 2 x user_tool_max_total + 8` connections
+  run at once. The next connection gets `busy` at once.
+- With the setting empty, the in-process path does not change. The broker
+  suites pass with no edit.
+- Open for BH-3c: in socket mode the server still makes `<tool-data>`,
+  checks its size and deletes it at the end of the run, on its own view of
+  the state root. With its own user, it needs access to that dir, or these
+  steps move to the gateway.
 
 **Why this shape (BH-D5).**
 

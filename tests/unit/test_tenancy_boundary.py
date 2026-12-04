@@ -209,6 +209,9 @@ EXPECTED_SCOPED = {
     # API-8a S3b (2026-12-02, task 4833): migration 591, the API templates
     # that an org approved, keyed at CREATE time, FORCE RLS.
     "api_org_templates",
+    # WS-STU C23b-1 (2026-12-04, task 3348): migration 616, the code lists of
+    # an org and their codes, keyed at CREATE time, FORCE RLS.
+    "studio_code_lists", "studio_codes",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`

@@ -10,7 +10,7 @@ Both are dark behind ``PLAYBOOK_ORGS``: 404 (not 403) while the BOUND tenant is
 not listed, with a fixed body that echoes no input. An unknown client is the
 same 404. The tenant comes from the session (R5), never from the request. The
 zip holds no token and no organization data. The routes write nothing, so they
-need no database session and no audit row.
+write no audit row. The Claude Code kit reads one slug (task 5120).
 
 Fence: ``tests/unit/test_kit_download_route.py`` and ``tests/unit/test_kit_zip.py``.
 """
@@ -21,11 +21,31 @@ from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common.brand import current_brand
-from acb_common.db import current_tenant
+from acb_common.db import current_tenant, tenant_session
 from acb_playbook import CLIENTS, build_kit_zip, kit_version
 from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import text
 
 NOT_FOUND = "The agent kit is not available."
+
+_ORG_SLUG_SQL = "SELECT slug FROM organization WHERE id = CAST(:id AS uuid)"
+
+
+async def _own_org_slug() -> str:
+    """The slug of the BOUND tenant's organization record, or "" when it cannot be read.
+
+    Task 5120. The tenant comes from the session (R5). The request sends none. A read
+    that fails gives "" and the README then names the server with the brand alone.
+    """
+    org = current_tenant()
+    if not org:
+        return ""
+    try:
+        async with tenant_session(org) as db:
+            row = (await db.execute(text(_ORG_SLUG_SQL), {"id": org})).mappings().first()
+    except Exception:  # a name is not worth a failed download
+        return ""
+    return str(row["slug"] or "") if row else ""
 
 
 async def require_kit(user: UserContext = Depends(get_current_user)) -> None:
@@ -51,7 +71,8 @@ async def kit_download(client: str) -> Response:
     """The zip of one client. 404 for an unknown client."""
     if client not in CLIENTS:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
-    body = build_kit_zip(client, agent_oauth.resource())
+    org = await _own_org_slug() if client == "claude" else None
+    body = build_kit_zip(client, agent_oauth.resource(), org)
     return Response(
         content=body,
         media_type="application/zip",
