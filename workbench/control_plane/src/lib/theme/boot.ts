@@ -26,6 +26,10 @@
  * `Providers`, so it reads the account's mode. `scope.ts` has the rules.
  * The copy has its own try/catch: a full storage quota must not skip the
  * density and the accent after it.
+ *
+ * THEME-1 (task 4966): with no pointer, the script copies the answer to the
+ * sign-up question (`MODE_CHOICE_KEY`) into the bare `theme` key. So the
+ * first screen after sign-up paints the answer, before the bind takes it.
  */
 
 import { DENSITY_SCALE } from "./types";
@@ -37,6 +41,7 @@ import {
   ACCENT_PROPERTIES,
   APPEARANCE_SCOPE_KEY,
   DENSITY_PROPERTY,
+  MODE_CHOICE_KEY,
   MODE_STORAGE_KEY,
   SCOPE_SEPARATOR,
   STORAGE_KEYS,
@@ -68,6 +73,7 @@ var d=document.documentElement,ls=window.localStorage;
 var s=ls.getItem(${JSON.stringify(APPEARANCE_SCOPE_KEY)});
 function k(n){return s?n+${sep}+s:n;}
 ${look}if(s){try{var m=ls.getItem(k(${mode}));if(m)ls.setItem(${mode},m);else ls.removeItem(${mode});}catch(e){}}
+else{try{var c=ls.getItem(${JSON.stringify(MODE_CHOICE_KEY)});if(c==="light"||c==="dark")ls.setItem(${mode},c);}catch(e){}}
 var scale=${scales};
 var den=ls.getItem(k(${JSON.stringify(STORAGE_KEYS.density)}))||ls.getItem(k(${JSON.stringify(STORAGE_KEYS.orgDensity)}));
 if(scale[den])d.style.setProperty(${JSON.stringify(DENSITY_PROPERTY)},String(scale[den]));

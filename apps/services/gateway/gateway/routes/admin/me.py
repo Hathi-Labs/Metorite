@@ -107,6 +107,44 @@ async def _install_slugs(db: Any, user: UserContext) -> list[str]:
         return []
 
 
+async def _joined_at(db: Any, email: str) -> str | None:
+    """The time the member joined the bound organization, or None (THEME-1).
+
+    It is ``app_user.created_at`` of the session member. ``app_user`` is under
+    FORCE RLS, and this runs in the tenant session, so the row is the member's
+    row in THIS organization. The email comes from the session, never from
+    request input (R5).
+
+    The client keys the default colour mode on it
+    (``workbench/control_plane/src/lib/theme/defaultMode.ts``). A member who
+    joined before the cut-over keeps dark, and a new member gets light.
+
+    It fails to None: the read runs in a savepoint, and an error gives None
+    and a log line, never a 500. None keeps the old default, dark.
+    """
+    if not email:
+        return None
+    from sqlalchemy import text
+
+    try:
+        async with db.begin_nested():
+            row = (
+                await db.execute(
+                    text(
+                        "SELECT created_at FROM app_user "
+                        " WHERE lower(email) = lower(:e) "
+                        " ORDER BY created_at LIMIT 1"
+                    ),
+                    {"e": email},
+                )
+            ).first()
+        at = row[0] if row else None
+    except Exception as exc:
+        _log.warning("auth.me.joined_at_failed", error=type(exc).__name__)
+        return None
+    return at.isoformat() if isinstance(at, datetime) else None
+
+
 def resolve_features(
     access: Any, catalog: list[str], installed: list[str] | None = None,
 ) -> dict[str, list[Any]]:
@@ -228,6 +266,7 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
     organization: dict[str, str | None] = {}
     catalog: list[str] = []
     installed: list[str] = []
+    joined_at: str | None = None
     try:
         async with _tenant_session() as db:
             # The CALLER's organization, not the deployment's. This line used to
@@ -259,6 +298,9 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
             catalog = await _catalog_slugs(db)
             # PKG-7: the slugs of the installs. Flag off, no statement runs.
             installed = await _install_slugs(db, user)
+            # THEME-1: last, in its own savepoint, so a fault here cannot
+            # change any answer above it.
+            joined_at = await _joined_at(db, user.email or "")
     except Exception:  # noqa: BLE001
         # An unprovisioned org must not stop a member from loading the app —
         # the access set is authoritative either way. An unreachable catalog
@@ -298,6 +340,9 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
         ],
         "denied": sorted(access.denied),
         "is_admin": access.has("admin:members:read"),
+        # THEME-1: when the member joined this organization (ISO 8601), or
+        # None. Display data for the default colour mode, never a gate.
+        "joined_at": joined_at,
     }
 
 

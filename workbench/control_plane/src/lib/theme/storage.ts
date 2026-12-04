@@ -128,6 +128,16 @@ export const APPEARANCE_UNSENT_PREFIX = "cc-appearance-unsent:";
  */
 export const APPEARANCE_ADOPTED_KEY = "cc-appearance-adopted";
 
+/**
+ * The answer to the sign-up question "Light or dark?" (THEME-1, task 4966).
+ * The question shows before the new organization exists, so the account has
+ * no scope yet. `SignUpForm` writes this bare key when the organization is
+ * made. The first bind of the new account takes it into the account's own
+ * `theme:<scope>` and deletes it (`scope.ts`). The boot script paints it
+ * when no pointer names an account. A sign-out deletes it.
+ */
+export const MODE_CHOICE_KEY = "cc-mode-choice";
+
 /** Joins a key and its scope. The boot script takes it from here. */
 export const SCOPE_SEPARATOR = ":";
 
@@ -276,6 +286,13 @@ export const themeStorage = {
   /** The colour mode of this tab's scope, or the bare key with no scope. */
   getMode: () => read(inTab(MODE_STORAGE_KEY)) as ThemeMode | null,
   /**
+   * Write the colour mode of this tab's scope directly (THEME-1). The first
+   * bind of an account with no saved mode uses it. next-themes does not
+   * change its state when the mode is already the one it shows, so the
+   * mirror below would write nothing then.
+   */
+  setMode: (mode: ThemeMode) => tabWrite(MODE_STORAGE_KEY, mode),
+  /**
    * Record a colour mode chosen IN this tab, for this tab's scope. It skips a
    * mode that next-themes took from another tab's `storage` event, a passive
    * tab, and a tab with no scope (next-themes already wrote the bare key).
@@ -288,6 +305,22 @@ export const themeStorage = {
     if (scope && !tab.passive) write(scopedKey(MODE_STORAGE_KEY, scope), mode);
   },
 };
+
+/** Keep the answer to the sign-up question until the first bind (THEME-1). */
+export function saveModeChoice(mode: ThemeMode): void {
+  write(MODE_CHOICE_KEY, mode);
+}
+
+/** The answer to the sign-up question, or null. It stays in storage. */
+export function readModeChoice(): ThemeMode | null {
+  const v = read(MODE_CHOICE_KEY);
+  return v === "light" || v === "dark" ? v : null;
+}
+
+/** Delete the answer to the sign-up question. */
+export function clearModeChoice(): void {
+  write(MODE_CHOICE_KEY, null);
+}
 
 /** Low-level access for `scope.ts`, which moves the pointer. */
 export const rawStorage = { read, write };

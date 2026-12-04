@@ -35,10 +35,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import { useAccess } from "@/components/AccessProvider";
-import { reconcileAppearanceScope } from "@/lib/theme/scope";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { asksModeQuestion, defaultModeFor } from "@/lib/theme/defaultMode";
+import { openModeQuestion } from "@/lib/theme/modeQuestion";
+import { reconcileAppearanceScope, type FirstMode } from "@/lib/theme/scope";
 import { themeStorage, watchAppearanceStorage } from "@/lib/theme/storage";
 import { useAppearanceStore } from "@/lib/theme/store";
-import { startAppearanceSync } from "@/lib/theme/syncAppearance";
+import { noteMemberMode, startAppearanceSync } from "@/lib/theme/syncAppearance";
 import type { AppearanceSettings } from "@/lib/theme/types";
 
 export default function ThemeProvider() {
@@ -49,6 +52,7 @@ export default function ThemeProvider() {
   const { access, loading } = useAccess();
   const email = access.email ?? null;
   const orgId = access.organization?.id ?? null;
+  const joinedAt = access.joined_at ?? null;
   const [org, setOrg] = useState<AppearanceSettings["org"] | null>(null);
   // True once the org defaults answered or failed, so the sync knows the lock.
   const [orgSettled, setOrgSettled] = useState(false);
@@ -78,10 +82,28 @@ export default function ThemeProvider() {
   }, [theme]);
 
   // Once for each identity: the deps are the account and nothing else.
+  // `joinedAt` arrives with the identity, in the same answer of `/auth/me`.
   useEffect(() => {
     if (loading) return;
-    reconcileAppearanceScope(email, orgId, { rehydrate, setMode: (m) => setThemeRef.current(m) });
-  }, [loading, email, orgId, rehydrate]);
+    reconcileAppearanceScope(email, orgId, {
+      rehydrate,
+      setMode: (m) => setThemeRef.current(m),
+      // THEME-1 (task 4966): with the design refresh flag on, an account with
+      // no saved mode takes the member's default, keyed on the join date
+      // (`defaultMode.ts`). The flag off passes nothing, as before.
+      ...(DESIGN_REFRESH
+        ? {
+            fallbackMode: defaultModeFor(joinedAt),
+            onFirstMode: (first: FirstMode) => {
+              // The sign-up answer is the member's own choice: send it to the
+              // server copy too (PKG-20). A default is not a choice.
+              if (first.chosen) noteMemberMode(first.mode);
+              else if (asksModeQuestion(joinedAt)) openModeQuestion();
+            },
+          }
+        : {}),
+    });
+  }, [loading, email, orgId, joinedAt, rehydrate]);
 
   // The org defaults land only after the bind, or they would be cached in the
   // scope of the account the pointer named before it moved.

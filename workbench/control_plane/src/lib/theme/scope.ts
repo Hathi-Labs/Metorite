@@ -43,11 +43,14 @@ import {
   APPEARANCE_SCOPE_KEY,
   APPEARANCE_UNSENT_PREFIX,
   DEFAULT_MODE,
+  MODE_CHOICE_KEY,
   MODE_STORAGE_KEY,
   SCOPED_KEYS,
   SCOPE_SEPARATOR,
   STORAGE_KEYS,
+  clearModeChoice,
   isAppearancePassive,
+  readModeChoice,
   resumeAppearance,
   rawStorage,
   scopedKey,
@@ -157,12 +160,63 @@ export function pointAppearanceAt(email: string | null | undefined): void {
 export function reconcileAppearanceScope(
   email: string | null | undefined,
   organizationId: string | null | undefined,
-  apply: { rehydrate: () => void; setMode: (mode: ThemeMode) => void },
+  apply: {
+    rehydrate: () => void;
+    setMode: (mode: ThemeMode) => void;
+    /**
+     * THEME-1: the mode of this member when the account has no saved mode
+     * (`defaultMode.ts`). Absent, as with the design refresh flag off, the
+     * bind is the same as before THEME-1.
+     */
+    fallbackMode?: ThemeMode;
+    /** THEME-1: the bind gave the account its first mode. See {@link FirstMode}. */
+    onFirstMode?: (first: FirstMode) => void;
+  },
 ): boolean {
-  if (!bindAppearanceScope(email, organizationId)) return false;
-  apply.rehydrate();
-  apply.setMode(themeStorage.getMode() ?? DEFAULT_MODE);
-  return true;
+  const moved = bindAppearanceScope(email, organizationId);
+  const first = apply.fallbackMode ? settleFirstMode(email, organizationId, apply.fallbackMode) : null;
+  if (moved) {
+    apply.rehydrate();
+    apply.setMode(themeStorage.getMode() ?? DEFAULT_MODE);
+  } else if (first) {
+    apply.setMode(first.mode);
+  }
+  if (first) apply.onFirstMode?.(first);
+  return moved;
+}
+
+/**
+ * The first mode of an account (THEME-1). `chosen` is true when it is the
+ * answer to the sign-up question. Otherwise it is the member's default.
+ */
+export type FirstMode = { mode: ThemeMode; chosen: boolean };
+
+/**
+ * Give the bound account a saved mode when it has none (THEME-1, task 4966).
+ *
+ * - An answer to the sign-up question (`MODE_CHOICE_KEY`) wins, and goes.
+ * - Else an account with no saved mode takes `fallback`.
+ * - Else nothing changes, and the result is null.
+ *
+ * It writes the browser copy of this account only. It does nothing when the
+ * tab is passive, or when the tab shows another scope.
+ */
+function settleFirstMode(
+  email: string | null | undefined,
+  organizationId: string | null | undefined,
+  fallback: ThemeMode,
+): FirstMode | null {
+  const scope = appearanceScopeFor(email, organizationId);
+  if (!scope || isAppearancePassive() || tabAppearanceScope() !== scope) return null;
+  const choice = readModeChoice();
+  if (choice) {
+    clearModeChoice();
+    themeStorage.setMode(choice);
+    return { mode: choice, chosen: true };
+  }
+  if (themeStorage.getMode() !== null) return null;
+  themeStorage.setMode(fallback);
+  return { mode: fallback, chosen: false };
 }
 
 /**
@@ -191,6 +245,8 @@ export function clearAppearanceForAccounts(emails: readonly string[]): void {
     }
     for (const k of doomed) ls.removeItem(k);
     for (const e of who) ls.removeItem(APPEARANCE_LAST_SCOPE_PREFIX + e);
+    // THEME-1: an answer to the sign-up question that no bind took.
+    ls.removeItem(MODE_CHOICE_KEY);
     if (owns(ls.getItem(APPEARANCE_SCOPE_KEY))) ls.removeItem(APPEARANCE_SCOPE_KEY);
   } catch {
     /* storage unavailable: nothing is stored */
