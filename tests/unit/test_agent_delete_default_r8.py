@@ -127,7 +127,8 @@ def world():
         # as this login. A superuser needs no right for that, but Cloud SQL's
         # ``postgres`` is not one, and after the hand-over it is not the owner.
         # So it takes its table rights BEFORE the hand-over (a no-op for a
-        # superuser), and it joins the owner role to run ALTER TABLE on it.
+        # superuser). After the hand-over it joins the owner role, to run
+        # ALTER TABLE on the table (`_back_to_295`).
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON user_settings"
                        " TO CURRENT_USER"))
         # A new owner needs CREATE on the schema, which a superuser's ALTER skips.
@@ -394,7 +395,7 @@ class TestTheCaseOfTheAddress:
 
 
 def _back_to_295(world) -> None:
-    """Put the column back in the shape of 295, as the admin (a superuser)."""
+    """Put the column back in the shape of 295, as the admin login."""
     with world.admin.begin() as c:
         for oid in (world.org, world.org_b):
             c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": oid})
