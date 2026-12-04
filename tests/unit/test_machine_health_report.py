@@ -1846,7 +1846,10 @@ class TestTheSignedOutKind:
         refused = {
             "jsonrpc": "2.0",
             "id": 1,
-            "result": {"isError": True, "content": [{"type": "text", "text": "no"}]},
+            "result": {
+                "isError": True,
+                "content": [{"type": "text", "text": "The input 'limits' holds a value."}],
+            },
         }
         with pytest.raises(mhr.ReportRefused):
             mhr.send(URL, TOKEN, _payload(), opener=_opener(refused))
@@ -1890,3 +1893,28 @@ class TestTheDeclaredHost:
         (folder / "machine.env").write_text("METORITE_HOST=metorite-home\n", encoding="utf-8")
         assert _READ_MACHINE_HOST({"HOME": str(tmp_path)}) == "metorite-home"
         assert _READ_MACHINE_HOST({"HOME": str(tmp_path / "none")}) is None
+
+
+def test_fleet_3_only_a_payload_refusal_is_retried() -> None:
+    """A busy answer must not send a report without ``signed_out``, because the
+    server would read that as a recovery. The texts are the ones of the edge."""
+    from agent_edge import tools
+
+    def answer(text: str):
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"isError": True, "content": [{"type": "text", "text": text}]},
+        }
+        return lambda _request, _timeout: io.BytesIO(json.dumps(body).encode())
+
+    for text, kind in (
+        (tools.TEXT_BOX_HEALTH_REFUSED, mhr.ReportRefused),
+        (tools.TEXT_BOX_LIMITS_REFUSED, mhr.ReportRefused),
+        (tools.TEXT_BUSY, mhr.SendFailed),
+        (tools.TEXT_CAP, mhr.SendFailed),
+        (tools.TEXT_BOX_ONLY, mhr.SendFailed),
+    ):
+        with pytest.raises(mhr.SendFailed) as failed:
+            mhr.send("https://example.test/mcp", "t" * 32, {}, opener=answer(text))
+        assert type(failed.value) is kind, text

@@ -239,9 +239,16 @@ class SendFailed(Exception):
 
 
 class ReportRefused(SendFailed):
-    """FLEET-3 (D9). Metorite took the call and refused the report: a tool
-    error, or a JSON-RPC error of invalid params. A server from before
-    FLEET-3 refuses a ``signed_out`` item this way (its 422)."""
+    """FLEET-3 (D9). Metorite refused a VALUE of the report: an input error of
+    the edge, the edge text of the gateway 422, or a JSON-RPC error of invalid
+    params. A server from before FLEET-3 refuses a ``signed_out`` item this
+    way. A busy or capped answer is NOT this class: a second report without
+    the item would read as a recovery."""
+
+
+#: The parts of the edge texts that refuse a value. The first starts each
+#: input error, and the second is in the text of the gateway 422.
+PAYLOAD_REFUSALS = ("The input ", "refused a value of the heartbeat")
 
 
 # ── The one line writer (token rule 3) ──────────────────────────────────────
@@ -1398,7 +1405,11 @@ def send(
             for p in result.get("content") or []
             if isinstance(p, dict)
         ]
-        raise ReportRefused("Metorite refused the report: " + " ".join(texts))
+        joined = " ".join(texts)
+        refused = any(part in joined for part in PAYLOAD_REFUSALS)
+        raise (ReportRefused if refused else SendFailed)(
+            "Metorite refused the report: " + joined
+        )
     content = result.get("structuredContent") or {}
     return str(content.get("reported_at") or "")
 

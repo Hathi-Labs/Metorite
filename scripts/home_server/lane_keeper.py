@@ -97,8 +97,8 @@ no PC and no person. One pass:
     by the rule above. ``metorite``: an error result of a ``mcp__metorite__*``
     tool in the newest turn says the MCP sign-in is gone
     (:func:`metorite_signout_of`). A good answer of the model does not clear
-    it. A later good result of a Metorite tool clears it, and so does a newest
-    turn with an answer and no such error. A wake with no answer keeps it.
+    it. Only a later good result of a Metorite tool clears it. A wake, or a
+    turn with no Metorite call, keeps it.
     The wake plan does not read this kind (``LIMIT_KINDS`` stays).
 
 12. LANE-LIFE-1 (task 4629, ``docs/home_box.md`` §3.11.3). :func:`classify`
@@ -568,16 +568,6 @@ def _newest_turn(tail: str) -> list[dict]:
         if _is_prompt(rec):
             break
     return turn[::-1]
-
-
-def _answers(rec: dict) -> bool:
-    """True when *rec* is an answer of the model or an API error, not the
-    synthetic record ``No response requested.``"""
-    if rec.get("type") != "assistant":
-        return False
-    msg = rec.get("message")
-    synthetic = isinstance(msg, dict) and msg.get("model") == "<synthetic>"
-    return bool(rec.get("isApiErrorMessage")) or not synthetic
 
 
 def metorite_signout_of(tail: str) -> tuple[str, float | None]:
