@@ -28,6 +28,9 @@ Fences (R7):
 * ``notes-copilot-unresolved-defaults``: a meeting that does not resolve, an
   ambient tenant of another org, or a failed read gives the defaults, no
   agenda and an empty pack. The run logs one warning and raises nothing.
+* ``notes-copilot-failed-read-no-cache`` (task 5004): a statement that
+  fails in the shared transaction leaves no pack in the cache. The next
+  bound read, as the owner ``/context`` route makes it, builds the full pack.
 * ``notes-copilot-tenant-released``: after the reads, the ambient tenant is
   the one from before the call. The agent fan-out runs after the session
   closes, in the org of the meeting.
@@ -345,6 +348,64 @@ async def test_a_failed_read_gives_the_defaults_and_one_warning(
     [(_event, kw)] = rig.log.warnings
     assert len(kw["error"]) == 200
     assert rig.calls["open"] == [rig.org_a]
+
+
+# ── notes-copilot-failed-read-no-cache ───────────────────────────────────────
+
+
+async def _time_out(db: Any) -> None:
+    """One statement that hits a statement timeout. Postgres then aborts the
+    transaction, so each later statement in it fails."""
+    await db.execute(text("SET LOCAL statement_timeout = '20ms'"))
+    await db.execute(text("SELECT pg_sleep(2)"))
+
+
+@pytest.mark.parametrize("where", ["first-read", "pack-read"])
+async def test_a_failed_statement_leaves_no_pack_in_the_cache(
+        rig, monkeypatch, where) -> None:
+    """Task 5004. Before the fix, the failed build stored an empty pack
+    marked bound. The owner route then showed that empty pack."""
+    fail = {"on": True}
+    if where == "first-read":
+        real_deep = rig.copilot._deep_context
+
+        async def _deep(mid: str, db: Any) -> bool:
+            if fail["on"]:
+                try:
+                    await _time_out(db)
+                except Exception:
+                    return False
+            return await real_deep(mid, db)
+
+        monkeypatch.setattr(rig.copilot, "_deep_context", _deep)
+    else:
+        real_read = rig.ctx._read_local_context
+
+        async def _read(db: Any, meeting_id: str):
+            if fail["on"]:
+                await _time_out(db)
+            return await real_read(db, meeting_id)
+
+        monkeypatch.setattr(rig.ctx, "_read_local_context", _read)
+
+    mid = rig.a["meeting"]
+    got = await _start(rig, mid)
+    if where == "first-read":
+        assert _is_default(rig, got)
+    # The pack read runs last, so in "pack-read" only the pack fails.
+    assert got[0].is_empty
+    assert rig.ctx._CACHE == {}, "a failed build left a pack in the cache"
+    assert got[0].failed
+
+    # The owner route reads in its own bound session, with the cache as the
+    # copilot left it. It builds the full pack and stores it.
+    fail["on"] = False
+    async with _app_role(rig, rig.org_a), rig.copilot._tenant_session() as db:
+        pack = await rig.ctx.get(mid, db=db)
+    assert pack.brief == "Brief alpha", "the route served an empty pack"
+    assert not pack.failed
+    assert list(rig.ctx._CACHE) == [(rig.org_a, mid)]
+    assert rig.ctx._CACHE[(rig.org_a, mid)] == (pack, True)
 
 
 # ── notes-copilot-tenant-released ────────────────────────────────────────────
