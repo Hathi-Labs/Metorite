@@ -1473,7 +1473,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 🔨 BUILT, dark (2026-12-02, task 4847) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
-| **J7** | 🔨 J7a BUILT, dark (2026-12-01, task 4805). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
+| **J7** | 🔨 J7a and J7-UI BUILT, dark (2026-12-02, task 4868). Rest open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
 | **J10** | 🔨 FLAG AND REGISTRY BUILT (2026-11-11) | HIGH | OWNER-GATE | [row](ai_studio_rows/J10.md) |
@@ -1691,6 +1691,13 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `apps/services/gateway/gateway/connections/store.py` (`_clear_asks`) — the hook that the six registry writers call
 - `apps/services/gateway/gateway/routes/studio/connections.py` — the two routes of an ask, and `asked` on the read of I8a
 - `apps/services/gateway/gateway/routes/admin/members.py` (`connection_asks`) and `gateway/jobs/worker.py` (`prune_hooks`) — the purge and the retention
+
+**J7-UI, the page "Who can write code" (task 4868)**
+
+- `workbench/control_plane/src/lib/studio/codeRightModel.ts` — the pure half: the type of the setting, `checkWriter`, `listAfterAdd`, `listAfterRemove`, `ifMatchOf` and `failureWords`
+- `workbench/control_plane/src/lib/studio/codeRightApi.ts` — the one client of the four admin routes of `routes/studio/code_settings.py`
+- `workbench/control_plane/src/components/studio/CodeRightCard.tsx` — the card, and `src/app/studio/settings/page.tsx`, the page `/studio/settings`
+- `workbench/control_plane/src/app/api/studio/[[...path]]/route.ts` — forwards `If-Match` for a PUT to `settings/code`, and for nothing else
 
 **Frontend** (`workbench/control_plane/src/`)
 
