@@ -189,6 +189,8 @@ page: { id, title,
 
 **The bulk bar.** The `main` table draws a checkbox on each row for a member who may write. The bar shows on the first selection, with the count and one button for each action. A button asks first, and then the app sends `{id}` through the door once for each selected record. The bar lists by name each record that fails or waits for an approval. A failed record stays selected.
 
+**A card view.** The main table of a page with `bulk` draws as a table, also when its view has `emphasis: "card"`. The `emphasis` and `cover` keys then have no effect, for a viewer too. Fence: `viewBlocks.test.ts`.
+
 **The selection.** The "Filter rows" box keeps the selection of the rows that it hides, and the bar and the question count them. A read drops each selected record that it no longer holds. A change of a server filter can reload the table, and then the whole selection goes. Fences: `bulkAction.test.ts` and `StudioBulkBar.test.ts`.
 
 **A run and the pages.** Each page and view has its own selection. A run goes on when the member leaves the table, and a return shows that run, so no second run starts. A member who is gone gets a toast that names the rows that failed or wait. A full reload of the browser stops the run. Fences: `bulkAction.test.ts` and `StudioBulkBar.test.ts`.
