@@ -4,7 +4,7 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17 and CE-16a are BUILT, 2026-12-03, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer, with no mail caller. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16b to CE-16d, CE-19b and CE-19c are not built. The owner answers Q11 to Q13.** **Reminders
+- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16c, CE-16d, CE-19b and CE-19c are not built. The owner answers Q11 to Q13.** **Reminders
   (§5) are DECIDED, 2026-10-25 (D114).** **PN-1 (the web push platform) is
   BUILT, 2026-10-25, dark behind `WEB_PUSH_ENABLED`** (migration 306,
   `gateway/push/`, `public/sw.js`). **RM-1 (the reminder store and API) is
@@ -1918,7 +1918,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - When Google and Outlook both hold one meeting, one copy shows, when the two start together. A live copy wins over a cancelled one. After that the order is fixed. When the starts differ, both show.
 - On Outlook, Exchange wraps the UID of a Google or Zoom meeting in its own id. `acb_common.ical` takes it out. No live Graph reply has proved that form yet, so check one before the Outlook flip.
 
-**What CE-16a builds (2026-12-03).** No mail path calls the writer yet.
+**What CE-16a builds (2026-12-03).** The writer and its read rules.
 
 - `acb_common.invite` reads an `.ics` file or a `text/calendar` part. It is bounded, and it never raises. `gateway.calendar_sync.invites.apply_invite` writes the entry.
 - A call link is `https` on Zoom, Meet or Teams only. A named conference property follows the same rule.
@@ -1929,6 +1929,16 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A known address is a member of the org, a contact that a person added, or an address that the member wrote to. When the sender or the organizer is not known, the entry goes to the list `new`. The `entries` key leaves it out.
 - A synced copy hides, links or cancels an invite only when both name the same organizer, under that rule. So a stranger's copy with a known UID shows beside the invite, and it changes nothing.
 - No `GET /tasks/calendar/entries/{id}` route exists. `PATCH` and `DELETE` answer 404 for an invite.
+
+**What CE-16b builds (2026-12-03).** Gmail mail reaches the writer.
+
+- The sync marks a new mail row that holds a `text/calendar` part, an `application/ics` part or an `.ics` file (migration 609, `email_messages.invite_tries`). A part inside an attached mail does not count.
+- After the sync, `email_ingestion.mail_invites` reads the part and calls the writer through the post-sync registry. A cycle reads 20 mails at most, with 2 requests for each. It takes the fewest failed reads first, then the oldest mail. "Load older" marks its mails too.
+- The mark goes only in the transaction that wrote the entry. So a failed write is read again, also after the provider cursor moved. A rate limit counts no try. After 100 failed reads a mail waits.
+- A part over 256 KiB, a part that is no invite and a mail that is gone clear the mark.
+- An import takes only future events. The mail path makes no new row for a request of one meeting that is over, with one day of margin for an all-day date. A series stays. An old cancel with no stored row keeps a row that no screen draws, so an older request cannot bring the meeting back. A change or a cancel of a stored row still applies.
+- A mail in spam, junk, trash or drafts waits. When it leaves that folder, the next cycle reads it.
+- With the flag off for the org, no mail is marked and no request goes out. Mail that arrives while it is off is never read. A shared mailbox costs no read.
 
 **Open before any flip of `CALENDAR_INVITES_ORGS`.**
 
@@ -1944,7 +1954,10 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A repeating invite shows only its first start until CE-8.
 - No index serves `upper(folder)` in the known-address read. So each invite from a stranger can read all the mail of the owner.
 - A title keeps the escape and the right-to-left override characters. CE-16d must clean them before the screen draws them.
-- CE-16b and CE-16c must send a folder name in the list above. `outbox`, `junkemail`, `deleteditems` and `bin` are not in that list.
+- CE-16c must send a folder name in the list above. `outbox`, `junkemail`, `deleteditems` and `bin` are not in that list.
+- The mail poll is 300 seconds, so an invite can miss the 2 minutes of the demo.
+- A first import or "Load older" can mark more than 1,000 mails. The read takes the oldest first, so a new invite can wait some hours. Read new mail before import mail, before the flip.
+- A mail purge that reads a mailbox again marks its mails again. The writer answers `unchanged`, and the entry can then name a mail row that is gone.
 
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.
 
@@ -2004,7 +2017,7 @@ needs no decision change.
 | **CE-15** The chat reads the events (task 3463, CHAT-REACH-1) | AGENT-SAFE to build, dark. The live effect needs `CALENDAR_EVENTS` and `feature:tasks`, an enforcement-flip, and D218 adds the owner preview. The untrusted-text ruling is decided: the read marks the chat | §6.7: one read tool `my_tasks_list_events` in `skill_my_tasks`, in the `calendar-day` pack. It reads the `entries` key of `GET /projects/my/calendar`. No SQL, no route, no flag | "What is on my calendar" lists the synced Google and Outlook events with the provider of each. With no `entries` key the tool gives one fixed line and sends one request. The titles and places sit in one `UntrustedFrame` block, and notes and links never show. The tool has no identity argument. The tool refuses a window above the cap. The pack holds 17 tools (20 since P-1a, task 3112). P-1c (task 3923) adds no tool to it | `tests/unit/test_calendar_day_pack.py`, `test_calendar_day_held.py`, `test_pack_requests.py`, `test_studio_split_matrix.py`, `test_connector_chat_reach.py`, `test_read_tool_paging.py`, and a new `tests/unit/test_calendar_events_tool.py` |
 | **CE-16** Invites from a connected inbox (task 3772) | AGENT-SAFE, dark. After CE-4 and CE-17 | §8.4 rules 1, 2, 4 and 8: read the `text/calendar` part or the `.ics` attachment in the Gmail and Outlook ingestion. Write the `invite` entry with the source `email`. Change it by `SEQUENCE`, cancel it, and put a stranger's invite in "New invites" | A mailed invite to the member shows on the grid within 2 minutes, with its call link. A later change moves it, and a cancel strikes it. An invite in a shared mailbox adds nothing. A stranger's invite shows only in "New invites". A long or hostile field is cut and framed | `tests/unit/test_calendar_mail_invites.py` (R8, new), with recorded Gmail and Graph mails |
 | **CE-16a** The invite parser, the writer and the read rules (task 3772) | HIGH, dark. A migration (R1, R6): the organizer, the sequence, the stamp, the list, the cancel time and the mailbox of an invite, and one unique index | §8.4 rules 1, 2, 4 and 8, with no mail caller | A request that names my mailbox makes one private entry with its call link, and a replay adds none. A higher sequence moves it. A cancel strikes it, and it hides after 24 hours. A shared mailbox, or an invite that does not name me, adds nothing. A stranger's invite is not in `entries`. A stranger's synced copy with the same UID hides and cancels nothing. Another sender changes and blocks nothing. Org B sees nothing of org A. With the flag off, the writer writes nothing | `tests/unit/test_calendar_mail_invites.py` (R8) |
-| **CE-16b** Gmail invites into the writer (task 4991) | HIGH, dark. After CE-16a | The text/calendar part or the `.ics` in the Gmail ingestion, with a post-sync hook | A recorded Gmail invite makes one entry, a replay adds none, and a failed write is not lost | `tests/unit/test_calendar_mail_invites_gmail.py` (new) |
+| **CE-16b** Gmail invites into the writer (task 4991) | HIGH, dark. After CE-16a. ✅ **BUILT 2026-12-03, dark.** Migration 609 | The text/calendar part or the `.ics` in the Gmail ingestion, with a post-sync hook | A recorded Gmail invite makes one entry, a replay adds none, and a failed write is not lost | `tests/unit/test_calendar_mail_invites_gmail.py` |
 | **CE-16c** Outlook invites into the writer (task 4992) | HIGH, dark. After CE-16b | The calendar part of an `eventMessage` in the Outlook ingestion | A recorded Outlook invite makes one entry, and its UID matches the synced copy | `tests/unit/test_calendar_mail_invites_outlook.py` (new) |
 | **CE-16d** Invites on the grid and the "New invites" list (task 4993) | STANDARD UI, owner preview. After CE-16a | Rules 4 and 8 on the screen | A mailed invite shows on the grid, a cancelled one shows struck, and a stranger's invite shows only in "New invites" | `vitest` in `src/app/calendar` and the visual review |
 | **CE-17** One event across sources (the UID) (task 3771) | AGENT-SAFE, dark. A migration (R1, R6): `ical_uid` and `recurrence_id` on `calendar_entries`, the kind `invite` and the source `email` in the two checks, and one index for the match. The other checks of migration 331 do not change | §8.4 rule 3: CE-10 writes the UID from the provider, and the match rule lets the synced copy win | The same meeting from the mail and from Google shows once. The synced copy keeps the link to the mail. A UID of org A never matches in org B | `tests/unit/test_calendar_uid_match_r8.py` (R8, new) |
