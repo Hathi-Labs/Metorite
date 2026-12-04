@@ -422,6 +422,10 @@ CRM = App(
               off_door=_DOOR_WRITE),
         Route("GET", "/crm/forms/{form_id}/submissions", "", "A", planned="CRM-M10 S10",
               off_door=_DOOR_READ),
+        # CRM-FORMS S3 (task 4937): the preview page of a form, from the renderer
+        # of the hosted page. S10 gives it its chat tool. The ceiling rises by one.
+        Route("GET", "/crm/forms/{form_id}/preview", "", "A", planned="CRM-M10 S10",
+              off_door=_DOOR_READ),
         # ── source-profile ──
         Route("GET", "/crm/source-profile", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
         # ── questions ──

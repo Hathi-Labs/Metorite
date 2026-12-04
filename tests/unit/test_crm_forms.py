@@ -48,6 +48,8 @@ S2_ROUTES = {
     ("POST", "/crm/forms/{form_id}/close"), ("POST", "/crm/forms/{form_id}/rotate-token"),
     ("DELETE", "/crm/forms/{form_id}"), ("GET", "/crm/forms/{form_id}/submissions"),
 }
+#: S3 (task 4937) adds the preview page. S6 adds ``/embed`` and ``/qr.svg``.
+S3_ROUTES = {("GET", "/crm/forms/{form_id}/preview")}
 ADMIN_ACTS = ("publish_form", "pause_form", "close_form", "rotate_form_token")
 
 
@@ -67,10 +69,10 @@ def _migration() -> str:
 # ── The routes ──────────────────────────────────────────────────────────────
 
 
-def test_the_router_serves_the_routes_of_s2_and_no_other() -> None:
+def test_the_router_serves_the_routes_of_s2_and_s3_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
-    assert served == S2_ROUTES
-    assert not any(p.endswith(("/preview", "/embed", "/qr.svg")) for _, p in served)
+    assert served == S2_ROUTES | S3_ROUTES
+    assert not any(p.endswith(("/embed", "/qr.svg")) for _, p in served)
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:
@@ -299,7 +301,8 @@ def test_lead_is_ready_to_publish_and_deal_is_not() -> None:
     assert [t.target_id for t in form_targets.targets()][:2] == ["lead", "deal"]
     lead, deal = form_targets.target_for("lead"), form_targets.target_for("deal")
     assert lead.publish_ready and not deal.publish_ready
-    assert lead.create is None and deal.create is None
+    # S3 (task 4937) gives the lead its create. S7 gives the deal its create.
+    assert lead.create is not None and deal.create is None
     assert lead.dedupe_keys == ("email", "phone", "mobile")
     assert deal.dedupe_keys == ("contact.email", "contact.phone", "contact.mobile")
 

@@ -1319,7 +1319,9 @@ def test_crm_timeline_pages_with_no_repeat_and_no_gap(monkeypatch, crm_agent) ->
     rid = "0f8fad5b-d9cb-469f-a165-70867728950e"
     pages = [asyncio.run(crm_agent.get_timeline("deal", rid, offset=k)) for k in (0, 20, 40)]
     assert [q.get("offset") for _, q in seen] == [0, 20, 40]
-    subjects = [ln.split(": ", 1)[1] for page in pages for ln in page.splitlines()
+    # CRM-FORMS S3 (FX-62): a note shows its subject inside a « » fence.
+    subjects = [ln.split(": ", 1)[1].replace("«", "").replace("»", "")
+                for page in pages for ln in page.splitlines()
                 if ln.startswith("• ") and ": " in ln]
     want = [f"mail {k}" for k in range(30)] + [f"note {k}" for k in range(30)]
     assert len(subjects) == 60 and len(set(subjects)) == 60

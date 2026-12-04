@@ -14,7 +14,8 @@ What it pins:
 * Every failure is the same flat 404: an unknown token, a forged token, a bad
   shape, a closed row, an org off ``PUBLIC_DOOR_ORGS``, a token of another org,
   a kind with no handler and a handler that fails. The body, the status and
-  the headers are the same bytes, and nothing counts in Redis.
+  the headers are the same bytes, and nothing counts in Redis. A post gets
+  the JSON body. A page read gets one static HTML page (CRM-FORMS S3).
 * An Origin that is not on the list gives 403 ``{"error":"origin"}``.
 * A body over 16 KiB gives 413 ``{"error":"too_large"}``, before the lookup.
 * The door reads no cookie and sets none, and each answer is ``no-store``.
@@ -47,6 +48,12 @@ ORG_A = str(uuid.uuid4())
 ORG_B = str(uuid.uuid4())
 KIND = "test_form"
 NOW = 1_800_000_030.0  # 30 s into a minute, so a minute window has 30 s left
+
+#: The flat 404 of each action: status, body, content type, cache, cookie.
+FLAT_404 = {
+    "submit": (404, b'{"error":"not_found"}', "application/json", "no-store", None),
+    "view": (404, public_door.NOT_FOUND_PAGE, "text/html; charset=utf-8", "no-store", None),
+}
 
 
 # ── Fakes ───────────────────────────────────────────────────────────────────
@@ -211,7 +218,7 @@ def test_every_failure_is_the_same_flat_404(world, action: str) -> None:
                          res.headers.get("content-type"), res.headers.get("cache-control"),
                          res.headers.get("set-cookie"))
     first = next(iter(answers.values()))
-    assert first == (404, b'{"error":"not_found"}', "application/json", "no-store", None)
+    assert first == FLAT_404[action]
     assert all(a == first for a in answers.values()), answers
     assert world.handler.seen == [], "no failure reaches a handler"
     assert world.sessions == [], "no failure opens a tenant session"
@@ -224,9 +231,12 @@ def test_an_empty_flag_is_the_flat_404_with_no_lookup(world, monkeypatch) -> Non
     tokens = [world.add(ORG_A), public_door.mint_token(), "abc"]
     for raw in ("", " , "):
         monkeypatch.setattr(get_settings(), "public_door_orgs", raw)
-        answers = {(r.status_code, r.content, r.headers.get("cache-control"))
-                   for t in tokens for r in (world.client.get(f"/f/{t}"), _submit(world, t))}
-        assert answers == {(404, b'{"error":"not_found"}', "no-store")}
+        views = {(r.status_code, r.content, r.headers.get("cache-control"))
+                 for r in (world.client.get(f"/f/{t}") for t in tokens)}
+        posts = {(r.status_code, r.content, r.headers.get("cache-control"))
+                 for r in (_submit(world, t) for t in tokens)}
+        assert views == {(404, public_door.NOT_FOUND_PAGE, "no-store")}
+        assert posts == {(404, b'{"error":"not_found"}', "no-store")}
     assert world.lookups == [] and world.raw.data == {} and world.handler.seen == []
 
 
@@ -249,8 +259,43 @@ def test_the_flag_off_is_the_flat_404_and_on_opens_the_org(world, monkeypatch) -
 
 def test_a_handler_that_fails_is_the_flat_404(world, monkeypatch) -> None:
     monkeypatch.setitem(public_door._SURFACES, KIND, _Handler(fail=True))
-    res = _submit(world, world.add(ORG_A))
+    token = world.add(ORG_A)
+    res = _submit(world, token)
     assert (res.status_code, res.content) == (404, b'{"error":"not_found"}')
+    page = world.client.get(f"/f/{token}")
+    assert (page.status_code, page.content) == (404, public_door.NOT_FOUND_PAGE)
+
+
+def test_the_404_page_names_nothing_and_runs_nothing(world) -> None:
+    """CRM-FORMS S3 "Plain pages": one static page, no org, no form, no
+    product name, no script. A frame may show it."""
+    res = world.client.get(f"/f/{public_door.mint_token()}")
+    assert res.status_code == 404
+    assert b"This page is not available" in res.content
+    assert b"<script" not in res.content.lower()
+    csp = res.headers["content-security-policy"]
+    assert "default-src 'none'" in csp and "frame-ancestors" not in csp
+    for word in (b"Metorite", b"Aroh", b"form"):
+        assert word.lower() not in res.content.lower(), word
+
+
+def test_the_handler_runs_with_the_org_of_the_row_bound(world, monkeypatch) -> None:
+    """S3: the door binds the org of the token row for the handler, so a CRM
+    helper that reads ``current_tenant()`` sees it. The bind ends with the
+    request."""
+    from acb_common.db import current_tenant
+
+    seen: list[str | None] = []
+
+    class _Bound(_Handler):
+        def _answer(self, req: public_door.DoorRequest) -> JSONResponse:
+            seen.append(current_tenant())
+            return JSONResponse({"ok": True})
+
+    monkeypatch.setitem(public_door._SURFACES, KIND, _Bound())
+    assert _submit(world, world.add(ORG_A)).status_code == 200
+    assert seen == [ORG_A]
+    assert current_tenant() is None
 
 
 _REAL_DOOR_FOR_TOKEN = public_door._door_for_token
@@ -285,11 +330,10 @@ def test_a_database_fault_in_the_lookup_is_the_flat_404(world, monkeypatch) -> N
     monkeypatch.setattr(public_door, "_log", _Log())
     token = public_door.mint_token()
     want = world.client.get(f"/f/{public_door.mint_token()}")
-    for res in (world.client.get(f"/f/{token}"), _submit(world, token)):
+    for res, action in ((world.client.get(f"/f/{token}"), "view"), (_submit(world, token), "submit")):
         assert (res.status_code, res.content, res.headers.get("content-type"),
-                res.headers.get("cache-control")) == (
-            404, b'{"error":"not_found"}', "application/json", "no-store")
-        assert res.content == want.content
+                res.headers.get("cache-control"), res.headers.get("set-cookie")) == FLAT_404[action]
+    assert world.client.get(f"/f/{token}").content == want.content
     assert closed and all(closed), "the session closes after the fault"
     faults = [kw for event, kw in logged if event == "public_door.lookup_failed"]
     assert faults and all(kw == {"error_class": "OperationalError"} for kw in faults)

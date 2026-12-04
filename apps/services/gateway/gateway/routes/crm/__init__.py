@@ -163,6 +163,12 @@ submissions (tables ``crm_forms`` and ``crm_form_submissions``).
 ``form_targets.py`` registers the ``lead`` and ``deal`` targets in
 ``gateway/form_targets.py``. An org outside ``CRM_FORMS_ORGS`` gets 404.
 
+``public_form.py`` is CRM-FORMS S3 (task 4937): the handler of the door kind
+``crm_form`` in ``gateway/public_door.py``, for the hosted page and its
+submit. It registers on import and adds no ``/crm`` route. ``form_page.py``
+is the one renderer, for the page and the member preview. ``form_lead.py``
+is the ``create`` of the ``lead`` target.
+
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
@@ -193,6 +199,7 @@ from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
+from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401
