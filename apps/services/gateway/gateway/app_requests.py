@@ -522,12 +522,22 @@ _REPLAY_SQL = (
     " ORDER BY e.seq LIMIT 1"
 )
 
+#: Task 5005: the live arm of ``agent_runs.OWN_CONNECTION_LIVE_SQL``. ``:own``
+#: is the connection of an MCP request, so a revoke that commits after the
+#: check of :func:`open_request` still opens no run. A Studio request binds
+#: NULL, and the arm holds. The org arm names the org of the request, as
+#: each statement of this module does. A SELECT gives no column type to its
+#: binds, so each value has its own CAST.
 _INSERT_APP_RUN_SQL = (
     "INSERT INTO pm_agent_runs "
     "(task_id, app, member_email, connection_id, client_via, status, started_by, "
     " started_at, last_activity_at, last_agent_activity_at, idempotency_key) "
-    "VALUES (NULL, :app, :me, CAST(:cid AS uuid), :via, 'created', :via, "
-    "        :ts, :ts, :ts, :key) "
+    "SELECT CAST(NULL AS uuid), CAST(:app AS text), CAST(:me AS text), "
+    "       CAST(:cid AS uuid), CAST(:via AS text), 'created', CAST(:via AS text), "
+    "       CAST(:ts AS timestamptz), CAST(:ts AS timestamptz), "
+    "       CAST(:ts AS timestamptz), CAST(:key AS text) "
+    f"{agent_runs.OWN_CONNECTION_LIVE_SQL}"
+    "  AND own_conn.organization_id = CAST(:org AS uuid) "
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -677,6 +687,9 @@ async def open_request(
 
     # One writer at a time under one cap, so the count and the replay hold.
     await _lock_scope(db, org_id, conn if conn is not None else f"{me}:{app}")
+    # Task 5005: a dead connection gets the 401 of branch 0, before a replay
+    # or the 429 of the cap. A Studio request has no connection, and passes.
+    await agent_runs._refuse_dead_connection(db, conn)
     replay = await _replay(db, org_id, me, key_hash, app=app, op=op, digest=digest)
     if replay is not None:
         return replay
@@ -691,8 +704,12 @@ async def open_request(
     expires = (ts + REQUEST_TTL).isoformat()
     made = (await db.execute(text(_INSERT_APP_RUN_SQL), {
         "app": app, "me": me, "cid": conn, "via": via, "ts": ts, "key": key_hash,
+        "own": conn, "org": org_id,
     })).fetchone()
     if made is None:  # the key index decided a race that the lock missed
+        # Task 5005: or the connection died after the check, and the live
+        # arm wrote no row. That is the 401, not a replay.
+        await agent_runs._refuse_dead_connection(db, conn)
         replay = await _replay(db, org_id, me, key_hash, app=app, op=op, digest=digest)
         if replay is None:
             raise HTTPException(status_code=409, detail="Send the request again.")
