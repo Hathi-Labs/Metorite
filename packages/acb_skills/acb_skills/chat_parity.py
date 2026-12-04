@@ -1240,6 +1240,17 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "session",
         "Switches or signs out an account of this browser. The browser owns its session.",
     ),
+    # PUSH-ASK (task 4960). Both act on the web push subscription of this browser.
+    "POST /api/accounts/push-enable": (
+        "session",
+        "Saves this browser's own push subscription for another signed-in account. A chat has "
+        "no browser subscription and runs inside one account.",
+    ),
+    "POST /api/accounts/push-status": (
+        "session",
+        "Reads which accounts of this browser get its pushes, for the account switcher. A chat "
+        "runs inside one account.",
+    ),
     "POST /api/auth/callback/resend": (
         "session",
         "Sends the sign-in code again from the sign-in form. A chat runs only after sign-in.",
