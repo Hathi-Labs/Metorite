@@ -627,7 +627,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         floor={parts.floor} subtitle={floorSubtitle(parts, session?.user)}
         rail={railed && parts.rail ? { sections, activePage: built.page.id, onPick: setPage, counts } : undefined}>
       <div className="flex h-full flex-col" onClickCapture={onLinkClick}>
-      {above ? <div className="shrink-0 px-3 pt-3 sm:px-4 sm:pt-4">{above}</div> : null}
+      {above ? <div className="shrink-0 px-3 pt-3 empty:hidden sm:px-4 sm:pt-4">{above}</div> : null}
       <div className="min-h-0 flex-1">
       <StudioPage bare title={detail.name.trim() || "App"}
         manifest={manifest} pageId={built.page.id} state={state} onTab={setTab} foldScope={pkg}
