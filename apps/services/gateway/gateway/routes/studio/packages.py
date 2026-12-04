@@ -221,8 +221,12 @@ The right that installs the app names its member (D180.3).
   ``run_as_refused`` with one text, so the answer says nothing about another
   org. A clear asks none of them.
 * One session finds the install at the scope under the org lock
-  (``host_store.install_at_scope``, 404 ``install_not_found`` when none),
-  checks the sight of the member, writes the value with
+  (``host_store.install_at_scope``, 404 ``install_not_found`` when none).
+  Under that lock it checks again that the member is an active member of
+  the org (``_member_in_org``, STU-B6c-1), with the same 422. So a purge
+  that commits after ``may_run_as`` stops the change, and a purge that waits
+  for the lock clears it. Then it checks the sight of the member, writes the
+  value with
   ``host_store.set_run_as``, and writes one ``app_audit`` row (op
   ``package.run_as``, with the old value) in the same transaction. The
   route takes no ``apps`` row lock, because the UPDATE changes no key that a
@@ -426,7 +430,7 @@ from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
-from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via
+from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_organization_id
 from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
@@ -662,6 +666,9 @@ def _store_errors() -> Iterator[None]:
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
+    except store.ModuleReadOnly as exc:  # CE-3a: a member save keeps each module
+        raise HTTPException(status_code=409, detail={
+            "code": exc.code, "message": str(exc)}) from None
     except store.CodeRefused as exc:  # G8a: the code-right gate, nothing written
         raise HTTPException(status_code=403, detail={
             "code": exc.code, "message": ERROR_CODES[exc.code]}) from None
@@ -1128,7 +1135,9 @@ async def save_draft_files(
     no files. A different hash is 409 ``draft_changed``. The code-right gate
     runs under the row lock: 403 ``code_off`` or ``code_paused``. A bad path,
     a file with a key shape or a bad body is 422, and a draft over the limits
-    is 422 ``limit_exceeded``. Each refusal writes nothing. A manifest save
+    is 422 ``limit_exceeded``. A save that changes, adds or drops a file
+    under ``modules/<name>/`` is 409 ``module_read_only`` (CE-3a). Each
+    refusal writes nothing. A manifest save
     (``PUT .../draft``) never touches the files. A save writes a draft
     revision that holds the manifest and the files, with the author of
     ``_draft_author`` (G17b)."""
@@ -1826,6 +1835,18 @@ def _run_as_refused() -> HTTPException:
         "code": RUN_AS_REFUSED, "message": NO_RUN_AS_MEMBER})
 
 
+async def _member_in_org(db: Any, member: str, org: str) -> bool:
+    """True when *member* is an ACTIVE member of *org*, read on *db* (STU-B6c-1).
+
+    ``core.resolve_organization_id`` is the one directory seam, and it answers
+    None for a member who is not active. A member of another org resolves to
+    that org, so the compare refuses them. The idiom of
+    ``workflows/park._owner_in_org``. The route calls it in its own session,
+    after the org lock, so a purge that committed before the lock is seen."""
+    member_org = await resolve_organization_id(db, member)
+    return bool(member_org) and str(member_org).strip().lower() == org.strip().lower()
+
+
 @router.put("/packages/{package_id}/install/run-as")
 async def set_install_run_as(
     package_id: str,
@@ -1860,16 +1881,23 @@ async def set_install_run_as(
     # D180.3: the right that installs the app names its member. Fail closed.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_RUN_AS_RIGHT)
+    org = str(user.organization_id or "")
     # Each read of the access opens its own session, so it runs before ours.
-    if member is not None and not await invoke.may_run_as(
-            member, str(user.organization_id or "")):
+    if member is not None and not await invoke.may_run_as(member, org):
         raise _run_as_refused()
     async with _tenant_session() as db:
         try:
+            # install_at_scope takes the org lock of package_install first.
             found = await host_store.install_at_scope(
                 db, app_id=pid, scope_kind=kind, scope_subject=subject)
             if found is None:
                 raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_RUN_AS)
+            # STU-B6c-1: check the member again, under the org lock and in this
+            # session. A purge that committed after may_run_as is seen here.
+            # A purge that waits for the lock clears the value after our commit
+            # (store.clear_run_as_of always takes the lock first).
+            if member is not None and not await _member_in_org(db, member, org):
+                raise _run_as_refused()
             if member is not None and await host_resolve.install_seen_by(
                     db, viewer=member, install_id=found.id) is None:
                 raise _run_as_refused()

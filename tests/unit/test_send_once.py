@@ -1020,7 +1020,7 @@ def route(monkeypatch, world) -> Any:  # noqa: C901 — one fixture holds every 
     async def _false(*_a, **_k):
         return False
 
-    async def _dispatch(_tid, _cmd):
+    async def _dispatch(_tid, _cmd, **_k):
         return True
 
     async def _was_stopped(_tid, *, organization_id):
