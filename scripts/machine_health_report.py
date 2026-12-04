@@ -751,7 +751,7 @@ def read_idle_counts(path: Path, now: float) -> dict[str, dict[str, int]] | None
     stamp = rows[-1][0]
     try:
         when = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=datetime.UTC).timestamp()
+            tzinfo=datetime.timezone.utc).timestamp()  # noqa: UP017 (old Python on a box)
     except ValueError:
         return None
     if not -300 <= now - when <= IDLE_MAX_AGE_S:
@@ -1478,7 +1478,8 @@ def write_sent_stamp(state_file: Path, now: float) -> None:
     try:
         path = sent_stamp_path(state_file)
         path.parent.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.datetime.fromtimestamp(now, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        utc = datetime.timezone.utc  # noqa: UP017 (old Python on a box)
+        stamp = datetime.datetime.fromtimestamp(now, utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         path.write_text(stamp + "\n", encoding="utf-8")
     except OSError:
         _say(logging.WARNING, "The sent-stamp could not be written.")

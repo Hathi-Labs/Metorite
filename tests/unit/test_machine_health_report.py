@@ -1858,3 +1858,9 @@ class TestTheSentStamp:
         with pytest.raises(mhr.SendFailed):
             self._run(tmp_path, fail)
         assert not (tmp_path / "state" / "machine-health.sent").exists()
+
+
+def test_the_reporter_avoids_datetime_utc_for_old_python():
+    """MCAP-5b review P2: ``datetime.UTC`` needs Python 3.11, and macOS runs 3.9."""
+    src = (Path(__file__).resolve().parents[2] / "scripts" / "machine_health_report.py").read_text(encoding="utf-8")
+    assert "datetime.UTC" not in src
