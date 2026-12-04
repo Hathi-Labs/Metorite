@@ -210,7 +210,8 @@ def _parse_card(context: str) -> dict[str, Any]:
 def test_the_three_tools_join_the_pack_after_the_other_nine() -> None:
     """Mutation: drop a tool from the pack, the family or the owner scope -> red."""
     names = tuple(fn.__name__ for fn in ar.AGENT_REGISTRY_TOOLS)
-    assert names[-3:] == TOOLS
+    # PAR-10b-2b (task 4835) adds the four queue writes after these three.
+    assert names[9:12] == TOOLS
     assert tuple(sf.SKILL_FAMILIES["agent-registry"]["tools"]) == names
     config = (REPO / "apps/agents/agent-org-admin/config.json").read_text(encoding="utf-8")
     for name in TOOLS:
@@ -275,7 +276,8 @@ def test_the_three_rows_are_covered() -> None:
     for row, tool in rows.items():
         assert cp.COVERED[row] == tool
         assert row not in cp.DEBT and row not in cp.EXEMPT
-    assert cp.DEBT_CEILING["agents"] == 6
+    # PAR-10b-2b (task 4835) took the ceiling on from 6 to 2.
+    assert cp.DEBT_CEILING["agents"] == 2
     assert 4834 in cp.WAVES["P-6"][2]
 
 
