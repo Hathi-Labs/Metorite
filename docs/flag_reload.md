@@ -1214,6 +1214,15 @@ sets `STUDIO_SKILL_TESTS_CAP_CREDITS`. That cap has no default, and it needs a
 restart, because it is no `*_ORGS` key. A reload applies a change to this
 flag. Any value other than empty is OWNER-ONLY, because it spends credits.
 
+`STUDIO_TIMER_BELL_ORGS` opens the needs source `studio_timers`
+(`ai_studio_rows/E9c.md`, E9c-1). For each listed org, the shell bell names a
+Studio record whose timer ends soon to the member in the person field of the
+timer. `*` lists every org, and the default is empty. Empty means the source
+reads `absent` and sends no SQL. Its one reader is
+`gateway.routes.studio.flags.timer_bell_allowed`, and each needs read asks it.
+The source also needs `STUDIO_ORGS`. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`), after the owner preview.
+
 `TASK_VECTORS_ORGS` turns on the task vectors of each listed org
 (`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
 enqueues one `task.embed` job. The job keeps one vector of each open Bug or
