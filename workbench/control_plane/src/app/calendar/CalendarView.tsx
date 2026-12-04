@@ -88,6 +88,7 @@ import {
 } from "./lib/reminders";
 import { calendarEventsOn } from "@/lib/shell/calendarEventsFlag";
 import { ExternalSheet } from "./components/ExternalSheet";
+import { NewInvites } from "./components/NewInvites";
 import { useExternalEntries, visibleWindow } from "./lib/useExternalEntries";
 import { runReminderAct } from "@/lib/shell/reminderOpen";
 import { ShellJob } from "@/lib/shell/doJob";
@@ -840,6 +841,7 @@ export function CalendarView() {
         </div>
       )}
 
+      <NewInvites zone={remZone} />
       {declined && (
         <div className="flex justify-end border-b border-border px-4 py-1">
           <Button variant="ghost" size="sm" onClick={declined.toggle}>
