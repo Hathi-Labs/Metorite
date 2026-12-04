@@ -28,7 +28,7 @@ const ROOT = path.resolve(__dirname, "..");
 // A secure origin: the compile cache needs `crypto.subtle`. `page.route` serves it, so no server listens.
 const ORIGIN = "http://localhost:3989";
 const PKG = "11111111-2222-4333-8444-555555555555";
-const SHOTS = process.env.DRAFT_SCREEN_SHOTS;
+const SHOTS = process.env.CUSTOM_SCREEN_SHOTS;
 
 const VISITS = [
   'import { useEffect, useState } from "react";',
