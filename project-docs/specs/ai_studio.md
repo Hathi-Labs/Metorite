@@ -2443,7 +2443,7 @@ Each block reuses the seam that exists, and §14 Group O holds the rows.
 5. **Outside people (O5).** `crm_contacts` is the one store for each person outside the org: a patient, a visitor, a customer. A Studio `relation` field can point at a CRM contact. Consent is the record of CRM-M11. A contact found by phone or email is reused, never copied.
 6. **Org channel numbers (O6).** An org owns a WhatsApp number that answers outside people. The member numbers of today stay. A package claims a number and an entry keyword through a new WS-PKG point, `channels`. Each pair has one owner. It reuses the webhook split and the SECURITY DEFINER lookup of migration 230.
    - **Amended 2026-11-30 (`whatsapp_bots.md` §7.2).** A route claims the number and a purpose, and one route holds each keyword.
-7. **Channel events and conversation runs (O7).** An inbound message on an org number emits `channel.message`, with the contact found or created (O5). A conversation run on the workflow engine keeps its state for each contact and each flow. The state is the step, the values so far and a timeout. It needs H-328.
+7. **Channel events and conversation runs (O7).** An inbound message on an org number starts each published `channel.message` workflow of the org, with ids only. A conversation run on the workflow engine keeps its state for each chat and each flow. The state is the step, the values so far and a timeout. `whatsapp_bots.md` §14.3 WB-46 holds the design.
 8. **Conversation steps (O8).** These are workflow nodes:
    - **Ask:** a field type from `studio_fields`, with the same checks.
    - **Choose:** WhatsApp lists and buttons.
@@ -2540,7 +2540,7 @@ These are the apps an org will ask for first. Each row names its audiences and t
 Group O starts after Stage 2 delivers its first apps (A5, B2c-1, D2b, D11b, PKG-8, F10). The waves follow the examples:
 
 1. **Public forms and kiosks:** O1, O2, O3, O4 and O5, with CRM-M8 and CRM-M11. This is the event example, after STU-Q16.
-2. **WhatsApp flows:** O6, O7, O8 and O9, after H-328 and B6.
+2. **WhatsApp flows:** O6, O7, O8 and O9. O7 is WB-46a and WB-46b (`whatsapp_bots.md` §14.3).
 3. **Money and bookings:** O10, O11 and O13. This is the hospital example, after STU-Q18.
 4. **Any outside system:** O12, with I1, I2 and B1b.
 5. **Insights:** O14, with C5 and C2b.
