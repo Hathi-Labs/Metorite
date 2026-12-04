@@ -133,6 +133,8 @@ The chat tools call the gateway as that member. So the route applies the checks 
 
 **The framing.** Each answer is fenced as data with `_result_text`, the frame of the first run (§6.4). The limit is `STUDIO_READ_MAX`, so a whole `studio_describe` part fits. The slice adds no second frame.
 
+**The cap.** One build makes at most `STUDIO_READS_MAX` (12) catalog reads, across both tools. `ToolBuild.studio_reads` counts them for each build. A read past the cap answers a fixed text and reads nothing (review of CE-3b-2).
+
 **Read only.** Neither wrapper can reach a write path. Fence: `test_user_tool_build_studio.py`, the read-only scan and its non-vacuity twin. The scan reads the wrapper bodies and each function of `studio_tools` that the two chat tools reach. The `gaps` branch is skipped, because the wrapper sends `gaps=False`.
 
 **Non-goals.** No write tool, no store change, no `_tool_injection` change, no broker or sandbox change, no UI and no migration.

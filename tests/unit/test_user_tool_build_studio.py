@@ -804,12 +804,47 @@ async def test_each_describe_part_fits_the_frame_uncut(gateway: type[_Gateway]) 
         for part in st.DESCRIBE_PARTS:
             out = await st.studio_describe(part=part, need="tasks list")
             assert out["ok"] is True, (part, out)
-            size = len(json.dumps(out, ensure_ascii=False, sort_keys=True))
-            assert size < _UTE.STUDIO_READ_MAX, (part, size)
+            # The text exactly as ``_result_text`` frames it, with its own
+            # separators: the cap must not cut it.
+            framed = _UTE._result_text(out, _UTE.STUDIO_READ_MAX)
+            assert framed == _UTE._result_text(out, 10**9), (part, len(framed))
+            assert json.loads(framed[1:-1]) == out, part
+
+
+async def test_the_reads_of_one_build_stop_at_the_cap(
+        studio: Any, gateway: type[_Gateway]) -> None:
+    """Review of CE-3b-2. The 12 reads of one build count across both tools.
+    The 13th read refuses with a fixed text and sends nothing. A second build
+    has its own count. Mutation: keep the count in a module global, or drop
+    the cap -> red."""
+    ute = studio.ute
+    async with ute.start_build({"crm:read"}, app_id=PKG) as build:
+        tools = {t.name: t for t in ute._studio_session_tools(build)}
+        with _as_member(ENGINE_MEMBER):
+            for i in range(ute.STUDIO_READS_MAX):
+                name = "studio_describe" if i % 2 else "studio_list_actions"
+                answer = await _invoke(tools, name, part="fields")
+                assert _decode(answer, name)["ok"] is True, (i, answer)
+            sent = len(gateway.calls)
+            late = await _invoke(tools, "studio_list_actions")
+            late_d = await _invoke(tools, "studio_describe", part="fields")
+    assert late == ute.STUDIO_READS_USED.format(tool="studio_list_actions",
+                                                cap=ute.STUDIO_READS_MAX)
+    assert late_d == ute.STUDIO_READS_USED.format(tool="studio_describe",
+                                                  cap=ute.STUDIO_READS_MAX)
+    assert len(gateway.calls) == sent, "a read past the cap sends nothing"
+    assert build.studio_reads == ute.STUDIO_READS_MAX
+    async with ute.start_build({"crm:read"}, app_id=PKG) as second:
+        tools = {t.name: t for t in ute._studio_session_tools(second)}
+        with _as_member(ENGINE_MEMBER):
+            fresh = await _invoke(tools, "studio_list_actions")
+    assert _decode(fresh, "studio_list_actions")["ok"] is True
+    assert second.studio_reads == 1 and len(gateway.calls) == sent + 1
 
 
 def test_the_catalog_texts_hold_no_semicolon() -> None:
-    for text in (_UTE.STUDIO_READ_REFUSED, _UTE.STUDIO_READ_FAILED, _UTE.STUDIO_READ_DATA):
+    for text in (_UTE.STUDIO_READ_REFUSED, _UTE.STUDIO_READ_FAILED, _UTE.STUDIO_READ_DATA,
+                 _UTE.STUDIO_READS_USED):
         assert ";" not in text
 
 
