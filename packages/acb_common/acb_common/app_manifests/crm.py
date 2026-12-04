@@ -398,6 +398,30 @@ CRM = App(
         # pipeline. It ships dark with no UI, and CRM-M2j gives the chat its tool.
         Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "", "B",
               planned="CRM-M2j", off_door=_SETUP),
+        # ── forms ──
+        # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
+        # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its
+        # chat tool. The S2 build notes record the raise of the ceiling.
+        Route("GET", "/crm/forms", "", "A", planned="CRM-M10 S10", off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/targets", "", "A", planned="CRM-M10 S10",
+              off_door=_DOOR_READ),
+        Route("POST", "/crm/forms", "", "B", planned="CRM-M10 S10", off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/{form_id}", "", "A", planned="CRM-M10 S10",
+              off_door=_DOOR_READ),
+        Route("PATCH", "/crm/forms/{form_id}", "", "B", planned="CRM-M10 S10",
+              off_door=_DOOR_WRITE),
+        Route("POST", "/crm/forms/{form_id}/publish", "", "C", planned="CRM-M10 S10",
+              off_door=_DOOR_WRITE),
+        Route("POST", "/crm/forms/{form_id}/pause", "", "B", planned="CRM-M10 S10",
+              off_door=_DOOR_WRITE),
+        Route("POST", "/crm/forms/{form_id}/close", "", "C", planned="CRM-M10 S10",
+              off_door=_DOOR_WRITE),
+        Route("POST", "/crm/forms/{form_id}/rotate-token", "", "C", planned="CRM-M10 S10",
+              off_door=_DOOR_WRITE),
+        Route("DELETE", "/crm/forms/{form_id}", "", "C", planned="CRM-M10 S10",
+              off_door=_DOOR_WRITE),
+        Route("GET", "/crm/forms/{form_id}/submissions", "", "A", planned="CRM-M10 S10",
+              off_door=_DOOR_READ),
         # ── source-profile ──
         Route("GET", "/crm/source-profile", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
         # ── questions ──
