@@ -50,4 +50,14 @@ describe("the mode question", () => {
     expect(radioKeyTarget("Enter", 0, 2)).toBeNull();
     expect(radioKeyTarget("ArrowRight", 0, 0)).toBeNull();
   });
+
+  it("THEME-1c: each tile draws a picture of its own mode, hidden from a screen reader", () => {
+    const html = renderToStaticMarkup(<ModeTiles value="light" onChange={() => {}} />);
+    for (const mode of ["light", "dark"]) {
+      const tile = html.split("<button").find((t) => t.includes(`data-mode="${mode}"`)) ?? "";
+      expect(tile).toMatch(new RegExp(`aria-hidden="true"[^>]*data-mode-preview="${mode}"|data-mode-preview="${mode}"[^>]*aria-hidden="true"`));
+    }
+    // The picture carries no text: the label under it names the mode.
+    expect(html.match(/data-mode-preview/g)).toHaveLength(2);
+  });
 });

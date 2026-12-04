@@ -693,6 +693,25 @@ html[data-refresh][data-brand="aroh"]:not(.light) {
   --sidebar-accent-foreground: var(--rf-ink);
   --sidebar-border: var(--rf-card-line);
 }
+/* The mode tiles of "Light or dark?" (THEME-1c, task 5164). Each tile draws a
+   small picture of the app in its own mode, so the surface tokens of the
+   picture are set here, whatever mode the page is in. The values are the
+   shell blocks above (canvas, card, line, second ink, text). Fence:
+   lib/brandLayer.test.ts. */
+html[data-refresh][data-brand="aroh"] [data-mode-preview="light"] {
+  --background: #eef0e3;
+  --card: #fbfbf6;
+  --border: #d0e5d2;
+  --foreground: #1d3427;
+  --muted-foreground: #426848;
+}
+html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
+  --background: #0a2116;
+  --card: #1d3427;
+  --border: #215039;
+  --foreground: #e3f4e5;
+  --muted-foreground: #b4d2b7;
+}
 /* BRAND-LAYER-END */
 
 /* The variant: `glass:<class>` applies only under the attribute. Under
