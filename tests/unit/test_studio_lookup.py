@@ -329,7 +329,7 @@ def _counted(monkeypatch: pytest.MonkeyPatch) -> _Reads:
 
 def _batch() -> Any:
     batch = store._Batch("ana@x.test", "p", [], Viewer("ana@x.test"))
-    batch.lookups.sources["card"] = ("o", list(_CARD))
+    batch.lookups.sources["card"] = ("o", list(_CARD), ())
     return batch
 
 
@@ -448,3 +448,82 @@ def test_the_store_reads_the_scope_of_a_lookup_table() -> None:
     assert "LOOKUP" in src and "rollup_hidden" in src
     held = store._Held(name="quote", fields=list(_QUOTE), rules=(_rule(_RATE),))
     assert "rate" in held.computed
+
+
+# -- a lookup never reads a value of a third object (review P0) --------------
+#
+# A field of the table that a roll-up or a lookup fills comes from a third
+# object. The scope of a viewer on the table says nothing of that object, so a
+# lookup or a roll-up may not read such a field, in either order of declaration.
+
+_ZONE_RATE: dict[str, Any] = {
+    "name": "rate_of_zone", "kind": "lookup", "target": "rate", "source": "zone",
+    "field": "rate", "match": [{"field": "lane", "ref": "lane"}]}
+_CARD_TOTAL: dict[str, Any] = {
+    "name": "total", "kind": "formula", "target": "note",
+    "expr": {"fn": "text", "args": [{"ref": "rate"}]}}
+
+
+def test_a_lookup_cannot_read_a_field_that_a_lookup_of_the_table_fills() -> None:
+    tainted = {"card": RollupSource("card", _CARD, (_rule(_ZONE_RATE),))}
+    with pytest.raises(ConstraintError, match="a lookup cannot read such a field"):
+        _fit(_RATE, sources=tainted)
+
+
+def test_a_lookup_cannot_read_a_field_that_a_roll_up_of_the_table_fills() -> None:
+    rollup = sr.parse_rule({"name": "sum_rate", "kind": "rollup", "target": "rate",
+                            "source": "line", "via": "card", "agg": "sum", "field": "amt",
+                            "currency": "INR"})
+    tainted = {"card": RollupSource("card", _CARD, (rollup,))}
+    with pytest.raises(ConstraintError, match="a lookup cannot read such a field"):
+        _fit(_RATE, sources=tainted)
+
+
+def test_a_lookup_key_that_a_lookup_fills_is_refused_too() -> None:
+    lane = {**_ZONE_RATE, "target": "lane", "field": "lane",
+            "match": [{"field": "slab", "ref": "slab"}]}
+    tainted = {"card": RollupSource("card", _CARD, (_rule(lane),))}
+    with pytest.raises(ConstraintError, match="field `lane` of `card`"):
+        _fit(_RATE, sources=tainted)
+
+
+def test_the_taint_of_a_table_counts_lookups_and_their_formulas() -> None:
+    rules = (_rule(_ZONE_RATE),)
+    assert sr.rollup_tainted(rules) == {"rate"}
+    assert sr.source_reads(_rule(_RATE)) == ("lane", "slab", "starts", "rate")
+
+
+def test_a_later_change_of_the_table_is_refused_while_a_lookup_reads_it() -> None:
+    """The other order: the quote reads `card.rate`, and then the card gets a
+    lookup that fills `rate`. `check_rollup_inputs` refuses the change."""
+    with pytest.raises(ConstraintError, match="cannot read a roll-up or a lookup"):
+        sr.check_rollup_inputs("card", (_rule(_ZONE_RATE),), [("quote", _rule(_RATE))])
+    sr.check_rollup_inputs("card", (), [("quote", _rule(_RATE))])  # a plain table passes
+
+
+def test_a_roll_up_cannot_read_a_lookup_target() -> None:
+    with pytest.raises(ConstraintError, match="cannot read a roll-up or a lookup"):
+        sr.check_rollup_inputs("card", (_rule(_ZONE_RATE),), [("lane_sum", sr.parse_rule({
+            "name": "sum_rate", "kind": "rollup", "target": "t", "source": "card",
+            "via": "parent", "agg": "sum", "field": "rate", "currency": "INR"}))])
+
+
+def test_the_store_checks_the_rules_of_the_table_at_each_write() -> None:
+    src = ast.unparse(_functions()["_lookup_source"])
+    assert "stored_rules" in src and "RollupSource(name, tuple(fields), tuple(rules))" in src
+    src = ast.unparse(_functions()["set_constraints"])
+    assert "_package_lookups" in src and "check_rollup_inputs" in src
+
+
+# -- a key that the store fills (review P2) ----------------------------------
+
+
+def test_a_key_of_a_tainted_lookup_that_the_store_filled_counts_as_set() -> None:
+    held = store._Held(name="quote", fields=list(_QUOTE), rules=(_rule(_RATE),),
+                       taint=frozenset({"rate_of_lane"}))
+    assert store._lookup_pins(held, {"lane": "BLR-DEL", "kg": 1}) == {"lane"}
+    assert store._lookup_pins(held, {"lane": "", "kg": 1}) == set()
+    free = store._Held(name="quote", fields=list(_QUOTE), rules=(_rule(_RATE),))
+    assert store._lookup_pins(free, {"lane": "BLR-DEL"}) == set()
+    src = ast.unparse(_functions()["_apply_write"])
+    assert "_sent(held, step.data) | _lookup_pins(held, checked)" in src

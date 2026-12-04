@@ -398,6 +398,7 @@ from acb_common.studio_fields import (
     check_can_be_hot,
     entry_bytes,
     hot_value,
+    is_blank,
     lines_problem,
     max_entry_bytes,
     off_list_target,
@@ -455,6 +456,7 @@ from acb_common.studio_rules import (
     lookup_filter,
     lookup_inputs,
     lookup_missing,
+    lookup_reads,
     lookup_result,
     lookup_source_keys,
     lookup_stale,
@@ -972,6 +974,8 @@ class OrgCapReached(BudgetExceeded):
     delete and an update that makes a record smaller always pass."""
 
     code = "org_cap_reached"
+
+
 class LookupBudgetExceeded(BudgetExceeded):
     """The lookups of one batch ran more reads than
     :data:`~acb_common.studio_rules.MAX_LOOKUP_STATEMENTS` (C19). A route
@@ -1622,6 +1626,9 @@ async def set_constraints(db: Any, object_id: str, constraints: Any, *,
     check_rules_fit(rules, fields, object_name=name, sources=await _rollup_sources(db, pid, rules))
     readers = [(owner, rule) for _, owner, rule in await _package_rollups(db, pid)
                if rule.source == name]
+    # C19: the lookups of other objects that read this one, as the roll-ups.
+    readers += [(owner, rule) for owner, rule in await _package_lookups(db, pid)
+                if rule.source == name]
     check_rollup_inputs(name, rules, readers)
     await _check_formulas_first(db, oid, stored_rules(_json(locked[7])), rules)
     row = (await db.execute(text(_SET_RULES_SQL), {
@@ -4798,6 +4805,16 @@ def _sent(held: _Held, data: Any) -> set[str]:
     return (sent | (set(initial) & pinned)) - held.computed
 
 
+def _lookup_pins(held: _Held, checked: Mapping[str, Any]) -> set[str]:
+    """C19. The keys of a tainted lookup that a create holds with a value, also
+    when the store filled one (an autonumber, or the initial state of a
+    machine). They count as set, so ``_check_write`` refuses them for a viewer
+    who cannot read the table. A tainted lookup then never runs, and save
+    against refuse tells the viewer nothing of the rows of the table."""
+    return {k for r in held.rules if r.kind == LOOKUP and r.name in held.taint
+            for k in lookup_reads(r) if not is_blank(checked.get(k))}
+
+
 def _check_row(held: _Held, before: Mapping[str, Any] | None) -> None:
     """Fix round 1 (P1-1). Before a change, ONE grant must read and write the
     record. The text is the one of ``_check_write``."""
@@ -5101,7 +5118,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         data = await _fill_autonumbers(db, batch, oid, held, data)
         checked = validate_record(plain, data)
         # Fix round 3 (rule 2): the access rules come before each formula.
-        _check_write(held, None, checked, _sent(held, step.data))
+        _check_write(held, None, checked, _sent(held, step.data) | _lookup_pins(held, checked))
         # D13b-2: a new record holds no file yet.
         _refuse_files_on_create(held, checked)
         # C19: the lookups come after the access rules and before the formulas.
@@ -6442,11 +6459,12 @@ async def _bell_titles(db: Any, found: Sequence[tuple[Any, ...]], who: Viewer,
 
 @dataclass
 class _Lookups:
-    """The lookup state of one batch: each source by name, as its object id and
-    fields, the one deadline, the count of the statements, and the rows of
+    """The lookup state of one batch: each source by name, as its object id,
+    fields and rules, the one deadline, the count of the statements, and the rows of
     each read, by the source object id and then by the read."""
 
-    sources: dict[str, tuple[str, list[FieldSpec]]] = dc_field(default_factory=dict)
+    sources: dict[str, tuple[str, list[FieldSpec], tuple[Rule, ...]]] = dc_field(
+        default_factory=dict)
     deadline: float | None = None
     statements: int = 0
     rows: dict[str, dict[str, list[tuple[Any, Any]]]] = dc_field(default_factory=dict)
@@ -6466,17 +6484,24 @@ def _read_key(sql: str, params: Mapping[str, Any]) -> str:
 _LOOKUP_PROBE = '[{"kind": "lookup"}]'
 
 
+async def _package_lookups(db: Any, pid: str) -> list[tuple[str, Rule]]:
+    """Each lookup rule of the package *pid*, as ``(object name, rule)``. The
+    org lock is held. A stored lookup that this code cannot read is MALFORMED,
+    and it refuses each write of its own object (``check_kind_known``)."""
+    rows = (await db.execute(text(_ROLLUP_OBJECTS_SQL), {
+        "pid": pid, "probe": _LOOKUP_PROBE})).all()
+    return [(str(found[1]), rule) for found in rows
+            for rule in stored_rules(_json(found[2])) if rule.kind == LOOKUP]
+
+
 async def _check_no_lookup_reads(db: Any, row: Any, key: str) -> None:
     """A field of a source that a lookup of the package finds its row by stays
     hot: the lookup reads its hot rows. *row* is the locked object row."""
-    rows = (await db.execute(text(_ROLLUP_OBJECTS_SQL), {
-        "pid": str(row[1]), "probe": _LOOKUP_PROBE})).all()
-    for found in rows:
-        for rule in stored_rules(_json(found[2])):
-            if rule.kind == LOOKUP and rule.source == str(row[2]) and key in lookup_source_keys(rule):
-                raise ObjectStoreError(
-                    f"Field `{key}` must stay hot, because rule `{rule.name}` of object "
-                    f"`{found[1]}` reads it. Remove the rule first.")
+    for owner, rule in await _package_lookups(db, str(row[1])):
+        if rule.source == str(row[2]) and key in lookup_source_keys(rule):
+            raise ObjectStoreError(
+                f"Field `{key}` must stay hot, because rule `{rule.name}` of object "
+                f"`{owner}` reads it. Remove the rule first.")
 
 
 def _lookup_key(rule: Rule) -> str:
@@ -6521,14 +6546,18 @@ async def _lookup_source(db: Any, batch: _Batch, rule: Rule,
     found = batch.lookups.sources.get(name)
     if found is None:
         row = (await db.execute(text(_OBJECT_BY_NAME_SQL), {"pid": batch.pid, "name": name})).first()
-        found = ("", []) if row is None else (str(row[0]), await _fields(db, str(row[0])))
+        found = ("", [], ()) if row is None else (
+            str(row[0]), await _fields(db, str(row[0])), stored_rules(_json(row[7])))
         batch.lookups.sources[name] = found
-    oid, fields = found
+    oid, fields, rules = found
     try:
         if not oid:
             raise ConstraintError(rule.name, f"Rule `{rule.name}`: `{name}` is not an object "
                                   "of this package.")
-        check_lookups([rule], held.fields, held.name, {name: RollupSource(name, tuple(fields))})
+        # The rules of the source too: a field that a roll-up or a lookup of the
+        # source fills fails closed, also when the source changed after this rule.
+        check_lookups([rule], held.fields, held.name,
+                      {name: RollupSource(name, tuple(fields), tuple(rules))})
     except ConstraintError as exc:
         raise LookupRefused(rule.name, held.name, "declaration",
                             f"Object `{held.name}`: {exc.message}", field=str(rule.target)) from None

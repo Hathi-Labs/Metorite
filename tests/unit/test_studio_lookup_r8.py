@@ -41,6 +41,10 @@ the rate. Org B never reads a row of org A.
 * M8. ``studio_rules.MAX_LOOKUP_STATEMENTS``: set the old cap of 100.
   ``test_r8_a_full_batch_with_three_lookups_on_each_write_saves`` goes red
   with ``LookupBudgetExceeded``.
+* M9. ``studio_rules._fit_lookup``: drop the ``rollup_tainted`` test.
+  ``test_r8_a_lookup_of_a_lookup_target_is_refused_in_each_order`` goes red.
+* M10. ``objects_store._apply_write``: drop ``_lookup_pins``.
+  ``test_r8_a_key_that_a_machine_fills_does_not_run_a_tainted_lookup`` goes red.
 """
 
 from __future__ import annotations
@@ -513,6 +517,117 @@ def test_r8_the_rate_is_hidden_from_a_viewer_who_cannot_read_the_card(world) -> 
     assert cara is not None and cara.data["rate"] == _inr(1000)
     assert cara.data["freight"] == _inr(4000)
     assert own[0].data["rate"] == _inr(700)
+
+
+# -- no read of a third object (review P0) and no store-filled key (P2) -----
+
+_ZONE_FIELDS: list[dict[str, Any]] = [
+    {"key": "lane", "type": "text", "hot": True}, {"key": "rate", "type": "money"}]
+#: A rule of the CARD: it fills `card.rate` from the zone table.
+_ZONE_RATE: dict[str, Any] = {
+    "name": "rate_of_zone", "kind": "lookup", "target": "rate", "source": "zone",
+    "field": "rate", "match": [{"field": "lane", "ref": "lane"}]}
+
+
+async def _rules(org: str, pkg: str, obj: store.StudioObject, rules: list[dict[str, Any]]) -> None:
+    async with tenant_session(org) as db:
+        assert await store.set_constraints(db, obj.id, rules, package_id=pkg)
+
+
+def test_r8_a_lookup_of_a_lookup_target_is_refused_in_each_order(world) -> None:
+    """Order 1: the card fills `rate` by a lookup, then the quote declares a
+    lookup of `card.rate`. Order 2: the quote reads `card.rate`, then the card
+    declares the lookup. Both are refused."""
+    async def go() -> tuple[str, str]:
+        await _object(world.a, world.pkg_a, "zone", _ZONE_FIELDS)
+        card = await _object(world.a, world.pkg_a, "card", _CARD_FIELDS, [_ZONE_RATE])
+        with pytest.raises(ConstraintError) as first:
+            await _object(world.a, world.pkg_a, "quote", _QUOTE_FIELDS, [_RATE])
+        await _rules(world.a, world.pkg_a, card, [])
+        await _object(world.a, world.pkg_a, "quote", _QUOTE_FIELDS, [_RATE])
+        async with tenant_session(world.a) as db:
+            with pytest.raises(ConstraintError) as second:
+                await store.set_constraints(db, card.id, [_ZONE_RATE], package_id=world.pkg_a)
+        return str(first.value), str(second.value)
+
+    first, second = _go(world, go)
+    assert "field `rate` of `card`" in first and "a lookup cannot read" in first
+    assert "rate_of_lane" in second and "cannot read a roll-up or a lookup" in second
+
+
+def test_r8_a_table_changed_by_raw_sql_refuses_the_write(world) -> None:
+    """A later change of the card that skips the store fails closed at the
+    write with `declaration`, and the quote reads no zone value."""
+    async def go() -> BatchError:
+        card, quote = await _freight(world.a, world.pkg_a)
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE studio_objects SET constraints = CAST(:r AS jsonb) "
+                           "WHERE id = CAST(:o AS uuid)"),
+                      {"r": json.dumps([_ZONE_RATE]), "o": card.id})
+        return await _refused(world.a, world.pkg_a,
+                              _quote(quote, lane="BLR-DEL", slab=500, on="2026-03-15", kg=1))
+
+    cause = _go(world, go).cause
+    assert isinstance(cause, LookupRefused) and cause.code == "declaration"
+
+
+def test_r8_a_roll_up_of_a_lookup_target_is_refused_in_each_order(world) -> None:
+    lot_fields = [{"key": "total", "type": "money"}]
+    line_fields = [*_QUOTE_FIELDS, {"key": "lot", "type": "relation", "to": "lot", "hot": True}]
+    line_fields = [{**f, "hot": True} if f["key"] == "rate" else f for f in line_fields]
+    total = {"name": "sum_rate", "kind": "rollup", "target": "total", "source": "line",
+             "via": "lot", "agg": "sum", "field": "rate", "currency": "INR"}
+
+    async def go() -> tuple[str, str]:
+        await _object(world.a, world.pkg_a, "card", _CARD_FIELDS)
+        line = await _object(world.a, world.pkg_a, "line", line_fields, [_RATE])
+        lot = await _object(world.a, world.pkg_a, "lot", lot_fields)
+        async with tenant_session(world.a) as db:
+            with pytest.raises(ConstraintError) as first:
+                await store.set_constraints(db, lot.id, [total], package_id=world.pkg_a)
+        await _rules(world.a, world.pkg_a, line, [])
+        await _rules(world.a, world.pkg_a, lot, [total])
+        async with tenant_session(world.a) as db:
+            with pytest.raises(ConstraintError) as second:
+                await store.set_constraints(db, line.id, [_RATE], package_id=world.pkg_a)
+        return str(first.value), str(second.value)
+
+    first, second = _go(world, go)
+    assert "cannot read a roll-up or a lookup" in first
+    assert "sum_rate" in second and "cannot read a roll-up or a lookup" in second
+
+
+def test_r8_a_key_that_a_machine_fills_does_not_run_a_tainted_lookup(world) -> None:
+    """The machine fills `tier` on each create, so BEN would learn from save
+    or refuse whether the card has a row for the initial tier. The key counts
+    as set, so BEN gets the one access refusal whatever the card holds."""
+    tier_card = [{"key": "tier", "type": "select", "options": ["std", "pro"], "hot": True},
+                 {"key": "rate", "type": "money"}]
+    tier_quote = [{"key": "tier", "type": "select", "options": ["std", "pro"]},
+                  {"key": "rate", "type": "money"}, {"key": "note", "type": "text"}]
+    flow = {"name": "tier_flow", "kind": "state_machine", "field": "tier", "initial": "std",
+            "moves": [{"from": "std", "to": "pro"}]}
+    by_tier = {"name": "rate_of_tier", "kind": "lookup", "target": "rate", "source": "tcard",
+               "field": "rate", "match": [{"field": "tier", "ref": "tier"}]}
+
+    async def go() -> tuple[BatchError, BatchError, list[Any]]:
+        card = await _object(world.a, world.pkg_a, "tcard", tier_card)
+        quote = await _object(world.a, world.pkg_a, "tquote", tier_quote, [flow, by_tier])
+        async with tenant_session(world.a) as db:
+            assert await store.set_access(db, card.id, _CARD_ACCESS, package_id=world.pkg_a)
+            assert await store.set_access(db, quote.id, _QUOTE_ACCESS, package_id=world.pkg_a)
+        empty = await _refused(world.a, world.pkg_a, _quote(quote, note="a"), viewer=BEN)
+        await _put(world.a, world.pkg_a, Write("create", card.id, data={
+            "tier": "std", "rate": _inr(500)}))
+        full = await _refused(world.a, world.pkg_a, _quote(quote, note="a"), viewer=BEN)
+        own = await _put(world.a, world.pkg_a, _quote(quote, note="a"), viewer=CARA)
+        return empty, full, own
+
+    empty, full, own = _go(world, go)
+    for refused in (empty, full):
+        assert isinstance(refused.cause, store.AccessDenied)
+    assert str(empty.cause) == str(full.cause)
+    assert own[0].data["rate"] == _inr(500)
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

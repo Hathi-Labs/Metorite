@@ -83,8 +83,8 @@ from acb_common.studio_rules import (
     STATE_MACHINE,
     UNIQUE,
     Rule,
-    lookup_source_keys,
     rule_reads,
+    source_reads,
 )
 
 #: The roles of one package, and the grants of one object.
@@ -494,13 +494,6 @@ def scope_for(grants: Sequence[Grant] | None, viewer: Viewer, *, owner: bool,
                  access_reads(grants), tuple(rules))
 
 
-def _source_reads(rule: Rule) -> tuple[str, ...]:
-    """The keys of the source that a roll-up or a lookup (C19) reads."""
-    if rule.kind == LOOKUP:
-        return (*lookup_source_keys(rule), str(rule.field))
-    return rule.source_keys()
-
-
 def rollup_hidden(rules: Sequence[Rule], sources: Mapping[str, Scope]) -> frozenset[str]:
     """The roll-up and lookup (C19) targets of an object that the viewer may
     not read. A roll-up adds the records of its source, and a lookup picks one
@@ -512,7 +505,7 @@ def rollup_hidden(rules: Sequence[Rule], sources: Mapping[str, Scope]) -> frozen
         if rule.kind not in (ROLLUP, LOOKUP) or rule.target is None:
             continue
         scope = sources.get(str(rule.source))
-        if scope is None or not scope.shows_all(_source_reads(rule)):
+        if scope is None or not scope.shows_all(source_reads(rule)):
             out.add(rule.target)
     return frozenset(out)
 

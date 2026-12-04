@@ -1605,10 +1605,13 @@ class RollupSource:
 
 
 def rollup_tainted(rules: Sequence[Rule]) -> frozenset[str]:
-    """The fields of an object that a roll-up fills, directly or through a
-    formula that reads one. A roll-up of another object may not read them:
-    a roll-up of a roll-up needs a second recompute, and v1 has none."""
-    tainted = {str(r.target) for r in rules if r.kind == ROLLUP}
+    """The fields of an object that a roll-up or a lookup (C19) fills, directly
+    or through a formula that reads one. A roll-up or a lookup of another
+    object may not read them. A roll-up of a roll-up needs a second recompute,
+    and v1 has none. A value that a lookup or a roll-up gives comes from a
+    third object, and the scope of a viewer on the source does not cover that
+    object. So a read of it could show rows that the viewer cannot read."""
+    tainted = {str(r.target) for r in rules if r.kind in (ROLLUP, LOOKUP)}
     formulas = [r for r in rules if r.kind == FORMULA and r.expr is not None]
     grown = True
     while grown:
@@ -1683,8 +1686,8 @@ def _fit_rollup(rule: Rule, own_name: str, by_key: Mapping[str, FieldSpec],
     bad = sorted(set(rule.source_keys()) & rollup_tainted(source.rules))
     if bad:
         raise _refuse(
-            rule, f"field `{bad[0]}` of `{source.name}` is filled by a roll-up, "
-            "and a roll-up cannot read a roll-up.")
+            rule, f"field `{bad[0]}` of `{source.name}` is filled by a roll-up or a lookup, "
+            "and a roll-up cannot read a roll-up or a lookup.")
 
 
 def check_rollups(rules: Sequence[Rule], fields: Sequence[FieldSpec], object_name: str | None,
@@ -1724,15 +1727,24 @@ def check_rollup_inputs(object_name: str, rules: Sequence[Rule],
                         readers: Sequence[tuple[str, Rule]]) -> None:
     """The other direction of :func:`check_rollups`. *rules* are the new rules of
     the object *object_name*, and *readers* are the roll-ups of other objects
-    of the package that read it, each with the name of its object. A roll-up
-    that reads a field which these rules fill is refused."""
+    and the lookups (C19) of other objects of the package that read it, each
+    with the name of its object. A roll-up or a lookup that reads a field
+    which these rules fill is refused."""
     tainted = rollup_tainted(rules)
     for owner, rule in readers:
-        bad = sorted(set(rule.source_keys()) & tainted)
+        bad = sorted(set(source_reads(rule)) & tainted)
         if bad:
             raise ConstraintError(
                 rule.name, f"Rule `{rule.name}` of object `{owner}` reads field `{bad[0]}` of "
-                f"`{object_name}`, and a roll-up or a formula fills it. A roll-up cannot read a roll-up.")
+                f"`{object_name}`, and a roll-up, a lookup or a formula of one fills it. "
+                "A roll-up or a lookup cannot read a roll-up or a lookup.")
+
+
+def source_reads(rule: Rule) -> tuple[str, ...]:
+    """The fields of the SOURCE that a roll-up or a lookup (C19) reads."""
+    if rule.kind == LOOKUP:
+        return (*lookup_source_keys(rule), str(rule.field))
+    return rule.source_keys()
 
 
 def _parent_id(rule: Rule, data: Mapping[str, Any] | None) -> str | None:
@@ -2025,6 +2037,10 @@ def _fit_lookup(rule: Rule, own_name: str, by_key: Mapping[str, FieldSpec],
         _source_hot(rule, source, start)
         if _fit_own_input(rule, by_key, str(rule.as_of), computed).type != "date":
             raise _refuse(rule, "`as_of` must be one date field of this object.")
+    bad = sorted(set(source_reads(rule)) & rollup_tainted(source.rules))
+    if bad:
+        raise _refuse(rule, f"field `{bad[0]}` of `{source.name}` is filled by a roll-up, a "
+                      "lookup or a formula of one, and a lookup cannot read such a field.")
 
 
 def check_lookups(rules: Sequence[Rule], fields: Sequence[FieldSpec], object_name: str | None,
