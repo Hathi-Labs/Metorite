@@ -201,7 +201,7 @@ def test_cancel_run_has_no_default_org():
     """Task 4348 slice 2b-2a, acceptance row 2: ``cancel_run`` takes the org
     as a required keyword. The unchecked default of slice 2b-1 is gone, so
     each Stop runs the run check. Red when a default comes back."""
-    import inspect  # noqa: PLC0415
+    import inspect
 
     param = inspect.signature(stream_relay.cancel_run).parameters["organization_id"]
     assert param.kind is inspect.Parameter.KEYWORD_ONLY

@@ -2593,7 +2593,7 @@ async def cancel_run(thread_id: str, *, organization_id: str | None) -> bool:
     """
     # The org of the Stop mark and of the terminal give-back: only a real org.
     mark_org: str | None = organization_id if isinstance(organization_id, str) else None
-    from orchestrator.run_liveness import (  # noqa: PLC0415
+    from orchestrator.run_liveness import (
         RUN_FOREIGN,
         run_control_verdict,
     )
