@@ -5732,7 +5732,7 @@ answer) and SBX-21 (§12.11).
   So `build_tool` there shows the card.
 - **The reader.** `build_tool` reads
   `marked = egress.run_read_outside_text() or await egress.session_is_marked()`.
-  A marked run gets the card of decision 12 with `CARD_MARKED`.
+  A marked run gets the card of decision 12.
 - **What the seam costs.** An inline build skips the card only in a run
   whose earlier calls were all clear tools. A turn that reads the CRM, a
   project, the web, mail or a delegated agent before `build_tool` shows the
@@ -5743,7 +5743,14 @@ answer) and SBX-21 (§12.11).
 - **Limits that stay.** `call_agent_background` gives its answer to a later
   run. A later turn is a new run, so the history of a turn that read a page
   does not mark it. That follows the owner answer `run_flag`, which keys the
-  mark on the run.
+  mark on the run. A pasted part of the member's message reaches the model
+  with no tool call, so it does not mark the run. A resumed card runs its
+  stored call outside the seam, and only a first-party write can be that call
+  (`is_card_write_tool`).
+- **The card text does not change.** The line "This request came after content
+  from outside your organization" shows for a marked session only. The run mark
+  picks card or inline, and nothing else. Done-when 30:
+  `test_the_run_mark_adds_no_line_to_the_card`.
 - **No migration, no flag, no table.** The mark is read only by the inline
   gate, so with `USER_TOOL_INLINE_ORGS` empty nothing changes.
 

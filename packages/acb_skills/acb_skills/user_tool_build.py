@@ -1962,7 +1962,12 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
         else:
             # The card (decision 12). Only the member of the run may answer it.
             settings = get_settings()
-            title, detail, context = _card(row.need, scopes, marked)
+            # The run mark only picks card or inline. The line of the card
+            # keeps the session mark, so the flag off changes nothing
+            # (done-when 6), and a read of the organization's own records is
+            # not "from outside".
+            title, detail, context = _card(
+                row.need, scopes, marked and await egress.session_is_marked())
             approved = await request_confirmation(
                 title, detail, context,
                 non_interactive_default="deny",

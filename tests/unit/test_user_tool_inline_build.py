@@ -168,6 +168,25 @@ async def test_flag_off_changes_nothing(chat: Any, monkeypatch: pytest.MonkeyPat
     assert failures == []
 
 
+@pytest.mark.parametrize("flag_on", [False, True])
+async def test_the_run_mark_adds_no_line_to_the_card(
+    chat: Any, monkeypatch: pytest.MonkeyPatch, flag_on: bool,  # noqa: F811
+) -> None:
+    """Done-when 6 and 30. A marked run changes only card or inline. The card
+    does not say that the request came from outside the organization.
+
+    Mutation: pass the run mark to ``_card`` -> red."""
+    from acb_skills import egress
+
+    w = chat
+    if flag_on:
+        monkeypatch.setattr(w.ute, "inline_on", lambda org: True)
+    monkeypatch.setattr(egress, "run_read_outside_text", lambda: True)
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert len(w.cards) == 1
+    assert w.ute.CARD_MARKED not in str(w.cards[0])
+
+
 @pytest.mark.parametrize("case", ["off", "on", "not_in_request", "mcp_named", "other_org"])
 async def test_the_no_match_sentence_names_build_tool_only_inline(
         monkeypatch: pytest.MonkeyPatch, case: str) -> None:
@@ -367,7 +386,7 @@ async def test_a_tool_call_marks_the_run_unless_the_tool_is_clear(
         inline: Any, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """SBX-20c done-when 21 (fail closed). A real MAF turn calls one tool,
     then the real ``build_tool``. A tool off ``RUN_CLEAR_TOOLS`` marks the
-    run, so the build shows the card with its marked line: the routes of
+    run, so the build shows the card: the routes of
     the verify (company search, GitHub search, a workflow run) and a tool
     that no list names yet. A clear tool leaves the run clear, so the build
     is inline and shows no card.
@@ -390,7 +409,6 @@ async def test_a_tool_call_marks_the_run_unless_the_tool_is_clear(
     if clear:
         assert w.builds[0].image_only is True
     else:
-        assert w.ute.CARD_MARKED in w.cards[0]["context"]
         assert w.builds[0].image_only is False
 
 

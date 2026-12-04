@@ -382,7 +382,7 @@ async def test_the_real_run_carries_the_seam_and_its_clear_tools_are_owned(
         staging_shape, orchestrator, store, monkeypatch) -> None:  # noqa: F811
     """SBX-20c done-when 28 (``agent_sandbox.md`` §12.8). After the real
     pack step and the real injection of the orchestrator, the run mark seam
-    is the FIRST middleware of the agent. Each clear tool that the run holds
+    is a middleware of the agent. Each clear tool that the run holds
     (``build_tool`` and ``run_tool`` here) is the platform's own object, and
     so are the two loaders. Else a clear call would mark the run, and no
     inline build could skip the card. A Copilot-shaped agent gets no seam,
