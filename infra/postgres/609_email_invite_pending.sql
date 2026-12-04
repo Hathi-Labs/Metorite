@@ -1,5 +1,5 @@
 -- ============================================================================
--- 605_email_invite_pending.sql — a mail that holds an invite, not yet read
+-- 609_email_invite_pending.sql — a mail that holds an invite, not yet read
 -- (WS-CAL CE-16b).
 --
 -- What: one nullable column on `email_messages`, `invite_tries`, and one partial
