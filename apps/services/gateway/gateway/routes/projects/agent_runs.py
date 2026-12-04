@@ -2568,11 +2568,13 @@ async def _move_run(
 
     Task 5019, the live arm (:data:`OWN_CONNECTION_LIVE_SQL`). ``:own`` is
     the connection of an AGENT *user*. A person binds NULL, and so does a
-    move that the server makes with no *user*, unless it passes *own*: the
-    put-back of a task names the connection of the agent that moved the
-    task (:func:`reopen_run_of_reopened_task`). The arm reads the CALLER's
-    connection, never the run's, so a person's Stop on a run of a dead
-    connection still moves it. A move that changes no row reads the
+    move that the server makes with no *user*, unless it passes *own*. The
+    two task-side moves pass the connection of the agent that moved the
+    task: the close (:func:`end_runs_of_closed_task`, through
+    :func:`close_closed_task_run`) and the put-back
+    (:func:`reopen_run_of_reopened_task`). The sweep passes none. The arm
+    reads the CALLER's connection, never the run's, so a person's Stop on a
+    run of a dead connection still moves it. A move that changes no row reads the
     connection again, and a dead one is the 401 of branch 0. So a revoke
     that commits after the route's checks moves no run.
 
@@ -6493,7 +6495,8 @@ async def closed_task_runs(db: Any, *, limit: int) -> list[tuple[str, str]]:
 
 
 async def close_closed_task_run(db: Any, run: Any, why: str,
-                                undo: dict[str, Any] | None = None) -> list[str]:
+                                undo: dict[str, Any] | None = None, *,
+                                own: str | None = None) -> list[str]:
     """Close a run whose task is closed (SW-10a fix round). The run moves to
     ``completed`` and gets the line of :data:`CLOSED_TASK_BODIES`. The task is
     never touched. Nobody can claim a closed task, so a nudge would be false,
@@ -6507,10 +6510,17 @@ async def close_closed_task_run(db: Any, run: Any, why: str,
 
     It returns the members whose question bells the move marked read
     (AP-BUG-3), for a caller that moves their My Day after its commit. The
-    sweep and :func:`end_runs_of_closed_task` call it."""
+    sweep and :func:`end_runs_of_closed_task` call it.
+
+    Task 5019. *own* is the connection of an agent that closed the task.
+    The move reads it (the live arm of :func:`_move_run`), so a revoke that
+    commits after the check of :func:`end_runs_of_closed_task` moves no run
+    and writes no line: the move answers the 401 first. The sweep passes
+    none."""
     new_status = transition(run.status, "task_close")
     pending = await _unread_question_bells(db, run) if undo is not None else []
-    cleared = await _move_run(db, run, new_status, ts=await _clock(db), user=None, via=None)
+    cleared = await _move_run(db, run, new_status, ts=await _clock(db), user=None, via=None,
+                              own=own)
     if pending:
         # Fix round 2: the exact rows that THIS close marked read. The bell
         # writer stamps `now()`, the start of this transaction, so a click of
@@ -6602,11 +6612,18 @@ async def end_runs_of_closed_task(db: Any, task_id: str, why: str,
     * Exactly once. The runs are locked first, and only an open run moves. A
       second close of the task finds none.
     * While ``agent_runs_enabled`` is off, no statement runs.
+    * Task 5019: an AGENT *closer* whose own connection is revoked or
+      expired gets the 401 of branch 0 before the lock, and the 401 rolls
+      the close back. Each move reads that connection too (the live arm of
+      :func:`_move_run`), for a revoke that commits after this check. A
+      person binds no connection.
 
     It returns the members whose question bells closed (AP-BUG-3).
     """
     if not agent_runs_enabled():
         return []
+    own = _agent_connection(closer)
+    await _refuse_dead_connection(db, own)
     locked = (await db.execute(
         text(_LOCK_OPEN_TASK_RUNS_SQL),
         {"tid": str(task_id), "open": list(AGENT_RUN_OPEN_STATUSES), **_closer_binds(closer)},
@@ -6621,7 +6638,7 @@ async def end_runs_of_closed_task(db: Any, task_id: str, why: str,
             "waiting_on": run.waiting_on, "waiting_until": wire(run.waiting_until),
             "status_id": status_id,
         }
-        cleared.extend(await close_closed_task_run(db, run, why, undo))
+        cleared.extend(await close_closed_task_run(db, run, why, undo, own=own))
     return sorted(set(cleared))
 
 
