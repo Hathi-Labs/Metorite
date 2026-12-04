@@ -594,6 +594,17 @@ list filters and the read of the saved views ask it on each call. A reload
 applies a change. A name in the list spends nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_FORMS_ORGS` turns on the web forms of a Native CRM (`crm_conversational.md`
+CRM-M10, CRM-FORMS S2). For each listed org, the `/crm/forms` routes list, save,
+publish, pause, close and delete forms. `*` lists every org, and the default is
+empty. Empty answers 404 on each route before any other check, and `GET /crm/mode`
+leaves out `forms`. A form takes posts only while `PUBLIC_DOOR_ORGS` holds the org
+too.
+
+Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it on
+each call. A reload applies a change. The flip is the owner's act (CRM-M10
+"Gate").
+
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
 module or core entity adds one line when its Zoho mirror is held, not
@@ -633,17 +644,6 @@ so the flip is `enforcement-flip`.
 ⚠️ Since task 3870 the same flag turns on the delete walk of that weekly read.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
-
-`CRM_FORMS_ORGS` turns on the web forms of a Native CRM (`crm_conversational.md`
-CRM-M10, CRM-FORMS S2). For each listed org, the `/crm/forms` routes list, save,
-publish, pause, close and delete forms. `*` lists every org, and the default is
-empty. Empty answers 404 on each route before any other check, and `GET /crm/mode`
-leaves out `forms`. A form takes posts only while `PUBLIC_DOOR_ORGS` holds the org
-too.
-
-Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it on
-each call. A reload applies a change. The flip is the owner's act (CRM-M10
-"Gate").
 
 `CRM_PRODUCTS_ORGS` turns on the catalog product of the CRM
 (`operations_apps.md` §5.1, OPM-1b). For each listed org, `GET /crm/products`
