@@ -32,6 +32,8 @@ export function useExternalEntries(window: { start: string; end: string }): {
   note: string | null;
   declined: { label: string; toggle: () => void } | null;
   refresh: () => void;
+  /** The server sends events (`CALENDAR_EVENTS` is on there). */
+  served: boolean;
 } {
   const [showDeclined, setShowDeclined] = useState(false);
   const on = calendarEventsOn();
@@ -53,5 +55,6 @@ export function useExternalEntries(window: { start: string; end: string }): {
     note: on ? externalReadNote(res.error) : null,
     declined: label ? { label, toggle: () => setShowDeclined((v) => !v) } : null,
     refresh: res.refresh,
+    served: on && Array.isArray(entries),
   };
 }

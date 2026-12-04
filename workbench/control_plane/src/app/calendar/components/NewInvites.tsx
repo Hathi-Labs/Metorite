@@ -40,9 +40,11 @@ export function NewInviteList({ invites, zone }: { invites: NewInvite[]; zone: s
   );
 }
 
-export function NewInvites({ zone }: { zone: string }) {
+/** `served`: the server sends events. Without it the route answers 404, and a
+ *  call would leave an error in the console of each member. */
+export function NewInvites({ zone, served }: { zone: string; served: boolean }) {
   const [open, setOpen] = useState(false);
-  const on = calendarEventsOn();
+  const on = calendarEventsOn() && served;
   const res = useCachedResource<unknown>(on ? "calendar/invites/new" : null, () => fetchNewInvites());
   const invites = useMemo(() => (on ? readNewInvites(res.data) : []), [on, res.data]);
   const label = newInvitesWords(invites.length);
