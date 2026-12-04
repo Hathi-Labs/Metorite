@@ -6,6 +6,8 @@ Gate: AGENT-SAFE. After E9a. The flip of `STUDIO_TIMER_BELL_ORGS` is OWNER-GATE 
 
 ## What
 
+🔨 BUILT, dark (2026-12-04, task 3123)
+
 **The bell of a timer near its end** (task 3123). Design: a needs provider of the shell names each record whose timer ends soon, and the shell bell shows it (D89, R9: no bell of its own). **Not in this slice:** the pause clock (E9b) and working hours (E9d).
 
 **Audit (Opus, 2026-12-04, on `21c2912503`).** Verdict GO-NARROWED: E9c-1 is the backend and the bell kind, dark behind a new flag. A first build of 2026-11-15 was lost, and its review findings P1 to P4 are in the decisions.
