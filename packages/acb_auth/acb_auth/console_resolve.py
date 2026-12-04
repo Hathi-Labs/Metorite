@@ -175,6 +175,8 @@ __all__ = [
     "CONSOLE_UNAVAILABLE",
     "RUN_CEILING_HEADER",
     "RUN_SPEND_DOOR",
+    "SANDBOX_ADMIT_DOOR",
+    "SANDBOX_RECORD_DOOR",
     "TRANSCRIBE_TIER",
     "WORKSPACE_CHOOSER_REQUIRED",
     "ConsoleBillingUnavailable",
@@ -182,6 +184,7 @@ __all__ = [
     "ConsoleProviderHealthUnavailable",
     "ConsoleProvisionUnavailable",
     "ConsoleRouterUnavailable",
+    "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
     "ReconcileSummary",
     "ResolveDecision",
@@ -205,6 +208,9 @@ __all__ = [
     "resolve_for_signin",
     "router_is_wired",
     "run_spend_on_console",
+    "sandbox_admit_on_console",
+    "sandbox_meter_credential",
+    "sandbox_record_on_console",
     "seat_overview_on_console",
     "transcribe_on_console",
 ]
@@ -725,6 +731,9 @@ async def _post_deployment_door(
     payload: dict[str, Any],
     *,
     unavailable: type[Exception],
+    key: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+    timeout: float = _HTTP_TIMEOUT_SECONDS,
 ) -> tuple[int, dict[str, Any]]:
     """The ONE deployment-key door transport: bearer, timeout, verdict policy.
 
@@ -733,17 +742,30 @@ async def _post_deployment_door(
     exception names an outage, so the caller passes it. A second copy of this
     body would be a second verdict-vs-outage policy, and the copy is the one
     that drifts.
+
+    SBX-7b: the sandbox meter presents its OWN key (``sandbox_meter``) and the
+    member headers, so *key*, *extra_headers* and *timeout* are parameters.
+    With none of them, the hop is unchanged: the deployment key, no member
+    header and the default timeout.
     """
     settings = get_settings()
     base = settings.customer_console_url.strip().rstrip("/")
-    key = settings.customer_console_deployment_key.strip()
+    if key is None:
+        key = settings.customer_console_deployment_key.strip()
+    headers = {"Authorization": f"Bearer {key}"}
+    if extra_headers:
+        headers.update(extra_headers)
 
     try:
-        client = _new_http_client()
+        # The default timeout calls the factory with no argument, as before.
+        client = (
+            _new_http_client() if timeout == _HTTP_TIMEOUT_SECONDS
+            else _new_http_client(timeout)
+        )
         async with client:
             response = await client.post(
                 f"{base}{endpoint}",
-                headers={"Authorization": f"Bearer {key}"},
+                headers=headers,
                 json=payload,
             )
     except Exception as exc:
@@ -1161,6 +1183,107 @@ async def run_spend_on_console(
         RUN_SPEND_DOOR,
         {"actor_email": actor_email, "run_id": run_id},
         unavailable=ConsoleBillingUnavailable,
+    )
+
+
+# ── The sandbox meter doors (SBX-7b, agent_sandbox.md §12.9) ────────────────
+#
+# The gateway half of the doors that SBX-7a built (customer_console.md
+# §6A.17c). The one caller is `acb_skills.sandbox_meter.metered_step`. The
+# broker holds no Console call (decision 5).
+#
+# 🔴 **Its own key, never the Router key** (decision 1). The key holds the
+# capability `sandbox_meter` only, so a sandbox step can never spend tokens
+# with it. It stays in this process: no child env and no broker call takes it.
+
+#: The two doors of SBX-7a.
+SANDBOX_ADMIT_DOOR = "/sandbox/steps/admit"
+SANDBOX_RECORD_DOOR = "/sandbox/steps/record"
+
+#: One admit or one record is a short ledger write. A slow Console must not
+#: hold a chat turn, and the step fails closed when it gives up.
+_SANDBOX_TIMEOUT_SECONDS = 10.0
+
+
+class ConsoleSandboxUnavailable(Exception):
+    """The sandbox meter door gave no answer: the box is unwired, the network
+    failed, or the status was 5xx, 401, 408 or 429. Each refuses the step
+    (decision 9). A 402, 403, 409 or 422 is a verdict, and comes back as a
+    value."""
+
+
+def sandbox_meter_credential() -> str | None:
+    """The ``sandbox_meter`` key of this box, or ``None`` when it is unwired.
+
+    The address AND the key, for :func:`is_wired`'s reason. The one reader of
+    ``customer_console_sandbox_key``.
+    """
+    settings = get_settings()
+    if not settings.customer_console_url.strip():
+        return None
+    key = str(getattr(settings, "customer_console_sandbox_key", "") or "").strip()
+    return key or None
+
+
+async def _post_sandbox_door(
+    endpoint: str, payload: dict[str, Any], *, member: str, member_proven: bool
+) -> tuple[int, dict[str, Any]]:
+    """One sandbox door call on the one deployment-door transport.
+
+    🔴 **Only a PROVEN member travels.** On these doors the member picks the
+    org that pays, so the local refusal mirrors the Console's
+    (``auth._proven_member``). An unproven member costs no request.
+    """
+    key = sandbox_meter_credential()
+    if key is None:
+        raise ConsoleSandboxUnavailable("unwired")
+    who = (member or "").strip()
+    if not who or not member_proven:
+        raise ConsoleSandboxUnavailable("no proven member")
+    return await _post_deployment_door(
+        endpoint, payload, unavailable=ConsoleSandboxUnavailable, key=key,
+        extra_headers={"X-CC-Member": who, "X-CC-Member-Proven": "1"},
+        timeout=_SANDBOX_TIMEOUT_SECONDS,
+    )
+
+
+async def sandbox_admit_on_console(
+    *, member: str, member_proven: bool, kind: str, budget_s: int,
+    run_id: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Console to admit one sandbox step (``POST /sandbox/steps/admit``).
+
+    The body is ``kind``, ``budget_s`` and an optional ``run_id``. It never
+    names an org: the Console derives it from the key and the member (R11).
+    A 200 holds ``request_id``, ``organization_id``, ``organization_slug``
+    and ``hold_credits``. ⚠️ There is no retry. A retry would place a second
+    hold, and the sweeper frees a lost one.
+    """
+    body: dict[str, Any] = {"kind": kind, "budget_s": int(budget_s)}
+    if run_id:
+        body["run_id"] = run_id
+    return await _post_sandbox_door(
+        SANDBOX_ADMIT_DOOR, body, member=member, member_proven=member_proven
+    )
+
+
+async def sandbox_record_on_console(
+    *, member: str, member_proven: bool, request_id: str, kind: str,
+    seconds: int, outcome: str,
+) -> tuple[int, dict[str, Any]]:
+    """Record one sandbox step (``POST /sandbox/steps/record``).
+
+    The body is ``request_id``, ``kind``, ``seconds`` and ``outcome``. It has
+    NO ``run_id``: the Console reads the run of the admit from its step row.
+    It sends no credits: the Console prices the step. A retry with the same
+    ``request_id`` draws once (decision 6). The caller retries.
+    """
+    body = {
+        "request_id": request_id, "kind": kind, "seconds": int(seconds),
+        "outcome": outcome,
+    }
+    return await _post_sandbox_door(
+        SANDBOX_RECORD_DOOR, body, member=member, member_proven=member_proven
     )
 
 

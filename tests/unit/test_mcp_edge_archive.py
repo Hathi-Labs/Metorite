@@ -293,7 +293,9 @@ class TestTheToolAtTheEdge:
             assert "post one response" not in text_, tool.name
 
     def test_the_activity_keys_carry_archived(self):
-        assert tools.RUN_ACTIVITY_KEYS[-1] == "archived"
+        # SW-121d (task 5040) adds the three answer keys after it.
+        assert tools.RUN_ACTIVITY_KEYS[-4:] == (
+            "archived", "answered_as", "on_behalf_of", "steers")
         row = {"id": "a", "type": "prompt", "content": {"selected": ["approve"],
                                                         "archived": True}}
         assert tools.run_activity(row)["archived"] is True
