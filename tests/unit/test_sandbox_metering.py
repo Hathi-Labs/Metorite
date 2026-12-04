@@ -175,7 +175,7 @@ class TestTheModeOff:
         assert all("credits" not in r for r in proven.stores.rows)
 
     async def test_off_in_dev_compute_calls_no_console(
-            self, box: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+            self, box: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
         calls: list[Any] = []
         monkeypatch.setattr(console_resolve, "_new_http_client",
                             lambda *a, **k: calls.append(1))
@@ -198,13 +198,13 @@ class TestTheModeOff:
 
     @pytest.mark.sandbox_meter_guard
     async def test_off_in_production_refuses_compute(
-            self, box: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+            self, box: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
         monkeypatch.setattr(get_settings(), "acb_env", "prod")
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
         assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
 
     @pytest.mark.sandbox_meter_guard
-    async def test_off_in_dev_with_the_real_rule_runs(self, box: Any,
+    async def test_off_in_dev_with_the_real_rule_runs(self, box: Any,  # noqa: F811
                                                       monkeypatch: pytest.MonkeyPatch) -> None:
         """The real production rule reads ``acb_env``: dev runs the step."""
         monkeypatch.setattr(get_settings(), "acb_env", "dev")
@@ -233,7 +233,7 @@ class TestTheRefusals:
         assert _acquires(proven) == 0 and proven.stores.rows == []
         assert console.records() == [], "no admit, so no record"
 
-    async def test_no_price_never_calls_run_compute(self, box: Any,
+    async def test_no_price_never_calls_run_compute(self, box: Any,  # noqa: F811
                                                     console: FakeConsole) -> None:
         console.admit_status, console.admit_detail = 409, {"reason": "sandbox_unpriced"}
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
@@ -241,7 +241,7 @@ class TestTheRefusals:
         assert console.records() == []
         assert box["redis"].n and set(box["redis"].n.values()) == {0}, "the slot came back"
 
-    async def test_an_org_at_its_cap_is_refused(self, box: Any, console: FakeConsole) -> None:
+    async def test_an_org_at_its_cap_is_refused(self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         console.admit_status = 402
         console.admit_detail = {"reason": "insufficient_credits"}
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
@@ -255,7 +255,7 @@ class TestTheRefusals:
         assert exc.value.text == sm.CAP_TEXT and _acquires(proven) == 0
 
     async def test_an_unset_key_refuses_with_no_request(
-            self, box: Any, console: FakeConsole, monkeypatch: pytest.MonkeyPatch) -> None:
+            self, box: Any, console: FakeConsole, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
         """Mutation: send the deployment key when the sandbox key is unset ->
         a request -> red."""
         monkeypatch.setattr(get_settings(), "customer_console_sandbox_key", "")
@@ -265,19 +265,19 @@ class TestTheRefusals:
         assert console.requests == [] and box["calls"] == []
 
     @pytest.mark.parametrize("status", [500, 503, 401, 429, 403])
-    async def test_a_console_fault_refuses(self, box: Any, console: FakeConsole,
+    async def test_a_console_fault_refuses(self, box: Any, console: FakeConsole,  # noqa: F811
                                            status: int) -> None:
         console.admit_status = status
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
         assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
 
-    async def test_a_transport_fault_refuses(self, box: Any, console: FakeConsole) -> None:
+    async def test_a_transport_fault_refuses(self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         console.raise_transport = True
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
         assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
 
     async def test_an_unproven_member_refuses_with_no_request(
-            self, box: Any, console: FakeConsole) -> None:
+            self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         """Only a PROVEN member may pick the org that pays (H-73).
 
         Mutation: send the claimed member -> a request -> red."""
@@ -304,7 +304,7 @@ class TestTheRefusals:
         assert console.requests == []
 
     async def test_an_org_mismatch_refuses_and_gives_the_hold_back(
-            self, box: Any, console: FakeConsole) -> None:
+            self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         """Decision 2: the Console org is compared by SLUG, and a mismatch
         refuses. The step posts a record of 0 seconds, so the hold of the
         other org goes back at once.
@@ -365,7 +365,7 @@ class TestTheRecord:
                                ("run", proven.ute.RUN_BUDGET_S)], (ENGINE_MEMBER,))
 
     async def test_each_compute_call_posts_one_admit_and_one_record(
-            self, box: Any, console: FakeConsole) -> None:
+            self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)], timeout_s=20)
         assert isinstance(out, dict) and len(box["calls"]) == 1
         _check_pairs(console, [("compute", 20 + cr.COMPUTE_LEASE_SLACK_S)], ("ann@a.test",))
@@ -409,7 +409,7 @@ class TestTheRecord:
             ("build", "fault"), ("run", "cancelled")]
         assert [c[0] for c in proven.broker.calls].count("release") == 2
 
-    async def test_a_fault_of_compute_posts_a_record(self, box: Any,
+    async def test_a_fault_of_compute_posts_a_record(self, box: Any,  # noqa: F811
                                                      console: FakeConsole) -> None:
         box["raises"] = RuntimeError("compute fault")
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
@@ -417,14 +417,14 @@ class TestTheRecord:
         assert [(r["kind"], r["outcome"]) for r in console.records()] == [("compute", "fault")]
 
     async def test_a_broker_refusal_records_zero_seconds(
-            self, box: Any, console: FakeConsole) -> None:
+            self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         box["raises"] = broker.SandboxBusy("full")
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
         assert "could not start" in out
         assert [(r["seconds"], r["outcome"]) for r in console.records()] == [(0, "fault")]
 
     async def test_a_record_tries_three_times_with_one_request_id(
-            self, box: Any, console: FakeConsole) -> None:
+            self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         """Decision 6: a 5xx tries again with the same request id, 3 tries in
         all. A 409 ``sandbox_no_admit`` stops at once.
 
@@ -690,7 +690,7 @@ def real_console(monkeypatch: pytest.MonkeyPatch, as_run: Any) -> Any:  # noqa: 
 
 
 @_r8
-async def test_r8_no_card_refuses_at_the_real_door(real_console: Any, box: Any) -> None:
+async def test_r8_no_card_refuses_at_the_real_door(real_console: Any, box: Any) -> None:  # noqa: F811
     """Done-when 7 on the real door: no card, so 409 ``sandbox_unpriced``.
     The step never calls ``run_compute``, and the Console wrote no row."""
     out = await cr.compute_run("print(1)", [real_console.keep(ROWS)])
@@ -700,7 +700,7 @@ async def test_r8_no_card_refuses_at_the_real_door(real_console: Any, box: Any) 
 
 @_r8
 async def test_r8_a_priced_step_draws_once_with_the_real_doors(
-        real_console: Any, box: Any) -> None:
+        real_console: Any, box: Any) -> None:  # noqa: F811
     """The whole contract end to end: the admit, the slug compare, the lease,
     the record with whole seconds and no run id, one ``usage_event`` (task
     ``sandbox``, unit ``seconds``) on the real Console database, and the
@@ -722,7 +722,7 @@ async def test_r8_a_priced_step_draws_once_with_the_real_doors(
 
 @_r8
 async def test_r8_an_absorbed_card_bills_zero_and_a_slug_mismatch_refuses(
-        real_console: Any, box: Any) -> None:
+        real_console: Any, box: Any) -> None:  # noqa: F811
     """An absorbed card bills 0 at the real door. A bound org whose slug is
     not the Console's slug refuses the step, and the 0-second record frees
     the hold at once."""
