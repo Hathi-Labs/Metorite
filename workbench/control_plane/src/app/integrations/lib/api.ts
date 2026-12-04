@@ -34,7 +34,7 @@ import {
   type AccessPerson,
   type RuleBody,
 } from "./whoCanUse";
-import { linkFlagOf, accessStateOf, type AccessState } from "./connectorPairing";
+import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
 import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
@@ -79,6 +79,21 @@ export async function getLinkConnectorsFlag(): Promise<boolean> {
     const res = await fetch("/api/integrations/connections", { cache: "no-store" });
     if (!res.ok) return false;
     return linkFlagOf(await res.json().catch(() => null));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * LNK-5: true when `LINK_DOWNLOAD_ON` is on. The connections read carries it.
+ * Any failure reads as false, so the dialog never offers a download that the
+ * server did not offer.
+ */
+export async function getLinkDownloadFlag(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/integrations/connections", { cache: "no-store" });
+    if (!res.ok) return false;
+    return linkDownloadOf(await res.json().catch(() => null));
   } catch {
     return false;
   }
