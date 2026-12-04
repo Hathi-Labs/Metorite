@@ -287,6 +287,7 @@ _ROUND_5_MASKED = [
     "mode=a,b,c,d,e",
     "mode=abcd efgh",
     "mode=abcd=efgh",
+    "mode=r-o;abcdefg",  # R7: only the shape rule catches a lone ";"
 ]
 
 
