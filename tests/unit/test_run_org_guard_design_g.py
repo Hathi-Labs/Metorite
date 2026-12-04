@@ -16,6 +16,7 @@ Hermetic: no SQL changes, so no database (R8 does not apply).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
@@ -232,6 +233,81 @@ def test_a_failed_holder_write_fails_the_start(relay, monkeypatch):
     assert _TID not in run_liveness._LOCAL_RUNS
     assert holder not in relay.store
     assert stream_relay._active_key(_TID) not in relay.store, "the thread reads busy"
+
+
+def test_a_failed_holder_write_on_the_executor_re_claim_keeps_the_run_live(relay, monkeypatch):
+    """Review F1 of slice 2b-2a. The executor marks the SAME run again with
+    ``keep_run_facts=True``, inside ``contextlib.suppress(Exception)``. A
+    failed holder SET there must not drop the thread from ``_LOCAL_RUNS``.
+    Otherwise ``run_liveness()`` answers ``dead`` while the run lives, and
+    the next request folds the live run (``recover_dead_run``). Main kept
+    the run live. Red when ``claim_run`` discards a thread that it did not
+    add."""
+    holder = run_liveness.run_owner_key(_TID)
+    active = stream_relay._active_key(_TID)
+
+    async def _go():
+        await stream_relay.mark_active(
+            _TID, reset=True, actor=_BOTH, organization_id=_ORG_A,
+        )
+        before = (relay.store.get(holder), relay.store.get(active))
+        real_set = relay.set
+
+        async def _set(key, *a: Any, **k: Any):
+            if key == holder:
+                raise ConnectionError("redis blip")
+            return await real_set(key, *a, **k)
+
+        monkeypatch.setattr(relay, "set", _set)
+        with contextlib.suppress(Exception):  # as the executor does
+            await stream_relay.mark_active(
+                _TID, keep_run_facts=True, organization_id=_ORG_A,
+            )
+        monkeypatch.setattr(relay, "set", real_set)
+        after = (relay.store.get(holder), relay.store.get(active))
+        live = await run_liveness.run_liveness(_TID, organization_id=_ORG_A)
+        return before, after, live, _TID in run_liveness._LOCAL_RUNS
+
+    try:
+        before, after, live, local = asyncio.run(_go())
+    finally:
+        run_liveness._LOCAL_RUNS.discard(_TID)
+    assert before[0] == run_liveness.INSTANCE_ID and before[1] == "1"
+    assert after == before, "the failed re-claim touched the holder or the flag"
+    assert local, "the failed re-claim dropped the thread from _LOCAL_RUNS"
+    assert live == "live", "the live run reads dead after a holder blip"
+
+
+def test_the_drain_tee_and_its_end_name_the_run_org(relay, monkeypatch):
+    """Review F4 of slice 2b-2a. The drain of ``start_detached`` tees each
+    line of the run under the run's org, and its ``finally`` marks the run
+    inactive under that org. The terminal event gives the run's unread
+    steers back under the org it gets (``cc:<org>:steer``), so a wrong org
+    there moves another org's notes. Red when the tee or the end passes
+    another org."""
+    teed: list[Any] = []
+    ended: list[Any] = []
+    real_inactive = stream_relay.mark_inactive
+
+    async def _tee(_tid: str, _line: str, *, organization_id: Any) -> None:
+        teed.append(organization_id)
+
+    async def _inactive(tid: str, *, organization_id: Any) -> None:
+        ended.append(organization_id)
+        await real_inactive(tid, organization_id=organization_id)
+
+    monkeypatch.setattr(stream_relay, "push_sse_event", _tee)
+    monkeypatch.setattr(stream_relay, "mark_inactive", _inactive)
+
+    async def _go():
+        gate = asyncio.Event()
+        gate.set()
+        task = await _start(_ORG_A, gate, [], "a", _BOTH)
+        await asyncio.wait_for(task, timeout=5)
+
+    asyncio.run(_go())
+    assert teed and set(teed) == {_ORG_A}, teed
+    assert ended and set(ended) == {_ORG_A}, ended
 
 
 @pytest.mark.parametrize("first", [_ORG_A, _ORG_B])

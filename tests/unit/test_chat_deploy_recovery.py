@@ -368,6 +368,43 @@ def _seed_events(r: _FakeRedis, tid: str, events: list[dict]) -> None:
         _run(r.xadd(f"cc:stream:{tid}", {"event": json.dumps(e)}))
 
 
+@pytest.mark.parametrize("record_org", ["rec", None])
+def test_interrupt_run_names_the_record_org_at_each_call(liveness, monkeypatch, record_org):
+    """Review F4 and N5 of slice 2b-2a. ``interrupt_run`` takes the org of
+    the dead run's record, not the caller's org, for each call it makes: the
+    actor read, the marker, ``RUN_FINISHED`` (its steer give-back writes
+    under that org) and ``mark_inactive``. With no record org, each call
+    takes the caller's org. Red when the caller's org wins over the record
+    org."""
+    run_org = "dddddddd-dddd-4ddd-8ddd-ddddddddf4f4" if record_org else None
+    session_org = "eeeeeeee-eeee-4eee-8eee-eeeeeeeef4f4"
+    tid = "t-f4-interrupt"
+    record = dict(_record(tid), org=run_org) if run_org else {
+        k: v for k, v in _record(tid).items() if k != "org"}
+    _seed_run(liveness, tid, _DEAD, record=record)
+    seen: list[tuple[str, Any]] = []
+
+    async def _actor(_tid: str, *, organization_id: Any) -> str:
+        seen.append(("get_run_actor", organization_id))
+        return _ALICE
+
+    async def _push(_tid: str, event: dict, *, organization_id: Any) -> str:
+        seen.append((str(event.get("type")), organization_id))
+        return "1-0"
+
+    async def _inactive(_tid: str, *, organization_id: Any) -> None:
+        seen.append(("mark_inactive", organization_id))
+
+    monkeypatch.setattr(stream_relay, "get_run_actor", _actor)
+    monkeypatch.setattr(stream_relay, "push_event", _push)
+    monkeypatch.setattr(stream_relay, "mark_inactive", _inactive)
+    _run(run_liveness.interrupt_run(tid, organization_id=session_org))
+    want = run_org or session_org
+    assert [name for name, _org in seen] == [
+        "get_run_actor", "CUSTOM", "RUN_FINISHED", "mark_inactive"], seen
+    assert all(org == want for _name, org in seen), seen
+
+
 def test_a_run_whose_owner_has_no_heartbeat_is_dead(liveness):
     _seed_run(liveness, "t-dead", _DEAD)
     assert _run(run_liveness.run_liveness("t-dead", organization_id=_ORG)) == "dead"

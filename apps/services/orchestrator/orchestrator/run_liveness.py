@@ -164,12 +164,18 @@ async def claim_run(thread_id: str, *, organization_id: str | None) -> None:
     and it starts the beat loop when none runs.
 
     Slice 2b-2a (task 4348): a failed holder SET raises
-    ``stream_relay.RunHolderFault``, so the start refuses. A run with no
+    ``stream_relay.RunHolderFault``, so the start refuses. It removes the
+    thread from ``_LOCAL_RUNS`` only when this call added it. A re-claim of
+    a live run (the executor's ``keep_run_facts`` call) keeps it. A run with no
     holder is invisible to the design G check of another process, so a start
     of another org could pass there. The other writes stay best-effort.
     *organization_id* is the org of the run. The keys do not move in this
     slice.
     """
+    # Review F1: the executor marks the SAME run again (``keep_run_facts``).
+    # A failed SET there must not drop a thread that this call did not add,
+    # or ``run_liveness()`` reads the live run as dead.
+    added = thread_id not in _LOCAL_RUNS
     _LOCAL_RUNS.add(thread_id)
     try:
         r = await _client()
@@ -178,7 +184,8 @@ async def claim_run(thread_id: str, *, organization_id: str | None) -> None:
             ex=stream_relay.STREAM_TTL_SECONDS,
         )
     except Exception as exc:
-        _LOCAL_RUNS.discard(thread_id)
+        if added:
+            _LOCAL_RUNS.discard(thread_id)
         _log.warning("run_liveness.claim_failed", thread_id=thread_id[:12], refused=True)
         raise stream_relay.RunHolderFault(thread_id) from exc
     stream_relay.note_holder_pushed(thread_id)
@@ -633,9 +640,11 @@ async def interrupt_run(
        the dead owner's record goes.
 
     *organization_id* is the caller's org, a required keyword (task 4348
-    slice 2b-2a): the session's org, or the record's org for the sweep. The
-    calls below take the org of the dead run's record, and the caller's org
-    when the record has none. The keys do not move in this slice.
+    slice 2b-2a): the session's org, or the record's org for the sweep.
+    Review N5: each call below takes ONE org, ``key_org``: the org of the
+    dead run's record, and the caller's org when the record has none. So
+    the actor read, the marker, ``RUN_FINISHED`` (and its steer give-back)
+    and ``mark_inactive`` agree. The keys do not move in this slice.
     """
     r = await _client()
     owner = None
@@ -666,7 +675,7 @@ async def interrupt_run(
             "type": "RUN_FINISHED",
             "threadId": thread_id,
             "interrupted": True,
-        }, organization_id=run_org)
+        }, organization_id=key_org)
     rec = {"threadId": thread_id, "owner": owner, **record, "actor": actor}
     if persist is not None:
         try:
