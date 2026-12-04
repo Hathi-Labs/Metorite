@@ -158,6 +158,18 @@ describe("mapView: a card list (LOOK-2c)", () => {
     expect(plain?.kind === "node" && plain.node.props.name).toBe("dataGrid");
   });
 
+  // Task 5156. Mutation: drop the `ctx.bulk` test of the card branch. "draws the main table of a bulk page" turns red.
+  it("draws the main table of a bulk page, for a writer and for a viewer", () => {
+    const cards = view({ id: "c", block: "table", object: "visit", emphasis: "card" });
+    const bulk = { view: "c", ids: ["update_visit"] };
+    for (const owner of [true, false]) {
+      const m = mapView(cards, cardCtx({ owner, bulk }));
+      expect(m?.kind === "node" && m.node.props.name, String(owner)).toBe("dataGrid");
+    }
+    const other = mapView(cards, cardCtx({ bulk: { view: "other", ids: ["update_visit"] } }));
+    expect(other?.kind === "node" && other.node.props.name).toBe("gallery");
+  });
+
   it("refuses an undeclared list as the table does", () => {
     const m = mapView(view({ id: "c", block: "table", object: "visit", emphasis: "card" }), cardCtx({ actions: [] }));
     expect(m).toEqual({ kind: "problem", reason: NOT_DECLARED_SENTENCE });

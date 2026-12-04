@@ -301,6 +301,16 @@ export interface RowActionDef {
   confirm_text?: string | null;
 }
 
+// STU-LY-5a: the caps of the steps of a form view. studio_manifest.py holds the same numbers.
+export const MAX_FORM_STEPS = 10;
+export const MAX_STEP_TITLE = 60;
+
+// STU-LY-5a: one step of a form view.
+export interface StepDef {
+  title: string;
+  fields: string[];
+}
+
 export interface ViewDef {
   id: string;
   block: BlockName;
@@ -330,6 +340,8 @@ export interface ViewDef {
   lines?: LinesDef | null;
   // STU task 4849: a button on each row of a table view. `actions` stays a list of action ids.
   row_actions?: RowActionDef[];
+  // STU-LY-5a: the steps of a form of an object, 1 to MAX_FORM_STEPS. Each field of the form is in one step.
+  steps?: StepDef[] | null;
 }
 
 // STU-D11a: how the views sit on a page. A view stays one block.

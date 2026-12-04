@@ -549,6 +549,28 @@ class RowActionDef(_Strict):
                                      max_length=MAX_CONFIRM_TEXT_CHARS, pattern=r"\S")
 
 
+def _plain_text(v: str) -> str:
+    """Text for a person: not blank, and no control character (the NUL, the tab, the escape)."""
+    if not v.strip():
+        raise ValueError("Write some text. A blank value is not allowed.")
+    if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in v):
+        raise ValueError("Write plain text with no control character.")
+    return v
+
+
+#: STU-LY-5a. The caps of the steps of a form view. `manifest.ts` holds the same numbers.
+MAX_FORM_STEPS = 10
+MAX_STEP_TITLE = 60
+
+
+class StepDef(_Strict):
+    """STU-LY-5a. One step of a form view: a title and the fields that it asks for.
+    `_check_form_steps` holds the rules."""
+
+    title: Annotated[str, AfterValidator(_plain_text)] = Field(max_length=MAX_STEP_TITLE)
+    fields: list[str] = Field(min_length=1)
+
+
 class ViewDef(_Strict):
     id: str = Field(pattern=rf"^{_DASHED}$")
     block: Literal[
@@ -585,6 +607,9 @@ class ViewDef(_Strict):
     #: STU task 4849. A button on each row of a table view. `actions` stays a
     #: list of action ids, so this key is new and optional.
     row_actions: list[RowActionDef] = Field(default_factory=list, max_length=MAX_ROW_ACTIONS)
+    #: STU-LY-5a: the steps of a form of an object. Each field of the form sits in one step.
+    #: None is a form with no steps. `_check_form_steps` allows them on such a form only.
+    steps: list[StepDef] | None = Field(default=None, min_length=1, max_length=MAX_FORM_STEPS)
 
 
 #: The caps of the page shape (STU-D11a). `pageModel.ts` holds the same numbers, and
@@ -600,15 +625,6 @@ MAX_CELLS_PER_SECTION = 6
 MAX_HEADER_TEXT = 160
 MAX_SECTION_TITLE = 60
 MAX_COUNT_LABEL = 40
-
-
-def _plain_text(v: str) -> str:
-    """Text for a person: not blank, and no control character (the NUL, the tab, the escape)."""
-    if not v.strip():
-        raise ValueError("Write some text. A blank value is not allowed.")
-    if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in v):
-        raise ValueError("Write plain text with no control character.")
-    return v
 
 
 class CellDef(_Strict):
@@ -1404,6 +1420,67 @@ def _check_form_inputs(vi: int, v: ViewDef, uses_by_id: Mapping[str, str],
         _check_input_group(f"{p}.lines.fields", v.lines.fields, v.inputs, objects, out)
 
 
+def _form_object(v: ViewDef, uses_by_id: Mapping[str, str]) -> str | None:
+    """STU-LY-5a. The object of a form view, as ``pageModel.viewObjectName`` reads it:
+    ``object``, else ``source.object``, else the object of the action that
+    ``source.action`` or ``submit`` names."""
+    if v.object:
+        return v.object
+    if v.source and v.source.object:
+        return v.source.object
+    for ref_id in (v.source.action if v.source else None, v.submit):
+        ref = parse_uses(uses_by_id.get(ref_id)) if ref_id else None
+        if ref is not None and ref.source == "object":
+            return ref.object
+    return None
+
+
+def _check_form_steps(vi: int, v: ViewDef, objects: Mapping[str, ObjectDef],
+                      uses_by_id: Mapping[str, str], out: list[ManifestError]) -> None:
+    """STU-LY-5a. ``steps`` sit on a form of an object, and put each field of the
+    form in one step. The fields of the form are those of
+    ``packagePreview.formFields``: ``fields`` of the view, else each field of the
+    object. An autonumber, a lines relation and the target of a `formula` or a
+    `rollup` rule are left out, because no form writes them."""
+    if v.steps is None:
+        return
+    p = f"$.views[{vi}].steps"
+    if v.block != "form":
+        out.append(_err(p, "Steps sit on a form view. Remove them, or use a form view."))
+        return
+    if _submits_logic(v, uses_by_id) or v.inputs or v.lines is not None:
+        out.append(_err(p, "A form with own `inputs`, `lines` or a logic `submit` takes "
+                           "no steps. Remove them."))
+        return
+    name = _form_object(v, uses_by_id)
+    if name is None:
+        out.append(_err(p, "A form with steps names its object. Add `object`."))
+        return
+    obj = objects.get(name)
+    if obj is None:
+        return  # `_check_view` or `_check_uses` refuses an object that is not declared.
+    specs = {f.key: f for f in obj.fields}
+    computed = {r.get("target") for r in obj.rules
+                if r.get("kind") in ("formula", "rollup") and isinstance(r.get("target"), str)}
+    shown = list(dict.fromkeys(k for k in v.fields if k in specs)) or list(specs)
+    wanted = [k for k in shown if k not in computed
+              and specs[k].type != "autonumber" and specs[k].lines is None]
+    seen: set[str] = set()
+    for si, step in enumerate(v.steps):
+        for fi, key in enumerate(step.fields):
+            where = f"{p}[{si}].fields[{fi}]"
+            if key not in wanted:
+                out.append(_err(where, "This is not a field that the form asks for. "
+                                       "Remove it from the step." + _got(key)))
+            elif key in seen:
+                out.append(_err(where, "A field sits in one step only. Remove this second "
+                                       "use." + _got(key)))
+            seen.add(key)
+    for key in wanted:
+        if key not in seen:
+            out.append(_err(p, f"No step holds the field `{_short(key)}`. Add it to one step."))
+
+
 def _row_action_writes(uses: str, catalog: Mapping[str, str] | None) -> bool:
     """STU task 4849. True unless the action is known to be a read (class A). A
     logic module writes. With no catalog, the class of a door op is unknown, so
@@ -2174,10 +2251,12 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
         uses_by_id.setdefault(a.id, a.uses)
     specs = {o.name: {f.key: f for f in o.fields} for o in m.objects}
     all_uses = {a.uses for a in m.actions}
+    object_defs = {o.name: o for o in m.objects}
     for vi, v in enumerate(m.views):
         _check_view(vi, v, objects, action_ids, out, specs=specs, uses=all_uses)
         _check_view_source(vi, v, uses_by_id, catalog, out)
         _check_form_inputs(vi, v, uses_by_id, objects, out)
+        _check_form_steps(vi, v, object_defs, uses_by_id, out)
         _check_row_actions(vi, v, objects, uses_by_id, catalog, out)
     _check_pages(m, {v.id for v in m.views}, out)
     _check_nav(m, out)

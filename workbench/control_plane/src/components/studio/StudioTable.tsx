@@ -4,7 +4,7 @@
  * The Table block with inline edit (`ai_studio.md` §14 D2b-1, slice STU-D2b).
  *
  * A Table whose node says `data.editable` draws here. It is the one `dataGrid`
- * template, with a `GridEdit` supplied (`genUITemplates.tsx`). A click on a
+ * template, with a `GridEdit` supplied (`genui/DataGrid.tsx`). A click on a
  * cell of a scalar field opens its editor. A text-like cell commits on Enter
  * or on blur, and Escape cancels. A tick commits at once. A select opens its
  * list and commits on a pick. The store is `lib/studio/inlineEdit.ts`: the
@@ -27,7 +27,7 @@
  */
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { DataGrid, type GridEdit, type GridRowEnd, type GridSelect } from "@/components/genUITemplates";
+import { DataGrid, type GridEdit, type GridRowEnd, type GridSelect } from "@/components/genui/DataGrid";
 import StudioBulkBar from "@/components/studio/StudioBulkBar";
 import { cellEditor } from "@/components/studio/StudioCellEditors";
 import StudioRowAction from "@/components/studio/StudioRowAction";

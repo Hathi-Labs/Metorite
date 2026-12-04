@@ -258,6 +258,11 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   custom_app_publish: { kind: "edit", verb: V.update, object: "the live version of a custom app" },
   custom_app_share: { kind: "edit", verb: V.change, object: "who can open a custom app" },
   custom_app_data: { kind: "edit", verb: V.change, object: "the stored data of a custom app" },
+  // ── The build in the chat turn (SBX-21c, `agent_sandbox.md` §12.11) ──────
+  // The member copy names no tool and never says "sandbox" (D233). The derived
+  // words would read "Building tool" and "Running tool".
+  build_tool: { kind: "other", verb: V.build, object: "the steps for your request" },
+  run_tool: { kind: "other", verb: V.ran, object: "the steps for your request" },
 };
 
 /** First word of a verb-first name → its verb and its step kind. */

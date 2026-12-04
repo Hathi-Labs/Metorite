@@ -678,7 +678,7 @@ function ProjectNav({
                     active
                       ? "bg-primary/15 text-primary"
                       : preview
-                        ? "cursor-not-allowed text-muted-foreground/50"
+                        ? "cursor-not-allowed text-muted-foreground"
                         : "text-foreground hover:bg-muted"
                   }`}
                 >

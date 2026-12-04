@@ -50,7 +50,9 @@ export interface ExternalView {
   /** The organizer cancelled a mailed invite. Struck for 24 hours (CE-16d). */
   cancelled: boolean;
   /** Where I answer it (CE-19): in this app, at the provider, or nowhere (null). */
-  answer: "here" | "provider" | null;
+  answer: "here" | "provider" | "mail" | null;
+  /** With `answer` = `mail` (CE-19b), the address that my reply goes to. */
+  replyTo?: string | null;
   /** The answer I gave, or null while it is open. */
   myAnswer: Answer | null;
   location: string | null;
@@ -107,7 +109,9 @@ export function readExternal(value: unknown): ExternalView | null {
     cancelled,
     answer: v.answer === "here" && source === "outlook" ? ("here" as const)
       : v.answer === "provider" && source === "google" ? ("provider" as const)
+      : v.answer === "mail" && source === "email" && !cancelled && cleanText(v.reply_to) ? ("mail" as const)
         : null,
+    replyTo: v.answer === "mail" ? cleanText(v.reply_to) : null,
     myAnswer: ANSWERS.find((a) => a.value === v.my_rsvp)?.value ?? null,
     location: cleanText(v.location),
     conferenceUrl: str(v.conference_url),
@@ -425,6 +429,8 @@ export interface SheetFacts {
   openUrl: string | null;
   /** The sheet draws Accept, Maybe and Decline (CE-19). */
   answerHere: boolean;
+  /** A mailed invite that takes my answer by mail, and to whom (CE-19b). */
+  replyTo: string | null;
 }
 
 export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
@@ -452,6 +458,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     openLabel: v.answer === "provider" ? `Answer in ${p.name}` : p.open,
     openUrl: safeHttps(v.externalUrl),
     answerHere: v.answer === "here",
+    replyTo: v.answer === "mail" ? (v.replyTo ?? null) : null,
   };
 }
 
