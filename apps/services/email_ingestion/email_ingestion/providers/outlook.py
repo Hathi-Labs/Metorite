@@ -2667,10 +2667,13 @@ class OutlookProvider(BaseEmailProvider):
     async def get_calendar_text(self, provider_message_id: str) -> str | None:
         """The text of the calendar part of one mail (CE-16c). One read of the
         raw mail (``$value``). None means that there is no invite to read: no
-        such mail, no calendar part, a mail over ``INVITE_MIME_MAX`` or a part
-        over the size bound of the parser. A rate limit raises
-        ``ProviderRateLimited``, and each other failure raises, so the caller
-        tries again.
+        calendar part, a mail over ``INVITE_MIME_MAX`` or a part over the size
+        bound of the parser. A rate limit raises ``ProviderRateLimited``, and
+        each other failure raises, so the caller tries again.
+
+        ⚠️ A 404 raises too. A move changes the id of an Outlook mail, so a 404
+        does not say that the mail is gone. The next sweep gives the row its
+        new id (``persist.upsert_message``), and the mark must still be there.
 
         ⚠️ A stranger writes this mail, so the read stops at the bound."""
         client = await self._get_client()
@@ -2678,8 +2681,6 @@ class OutlookProvider(BaseEmailProvider):
         async with client.stream(
             "GET", f"/me/messages/{provider_message_id}/$value",
         ) as resp:
-            if resp.status_code == 404:
-                return None
             if resp.status_code == 429:
                 raise ProviderRateLimited("Graph refused the read for a rate limit")
             resp.raise_for_status()

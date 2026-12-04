@@ -19,6 +19,8 @@ step of CE-16b: ``tests/unit/test_calendar_mail_invites_gmail.py``.
   ``test_only_a_meeting_mail_is_marked``.
 * M3. ``outlook.py``: drop the ``INVITE_MIME_MAX`` stop.
   ``test_the_read_takes_one_request_and_bounds_the_size``.
+* M5. ``outlook.py``: answer None for a 404.
+  ``test_the_read_takes_one_request_and_bounds_the_size``.
 * M4. ``outlook.py``: drop the ``message`` branch of the walk.
   ``test_the_calendar_part_is_found_and_an_attached_mail_stays_closed``.
 """
@@ -188,10 +190,12 @@ async def test_the_read_takes_one_request_and_bounds_the_size() -> None:
     })
     assert f"UID:{GOID}" in (await box.get_calendar_text("m1") or "")
     assert box.requests == ["m1/$value"]
-    for gone in ("plain", "big", "missing"):
-        assert await box.get_calendar_text(gone) is None
-    with pytest.raises(httpx.HTTPStatusError):
-        await box.get_calendar_text("down")
+    for empty in ("plain", "big"):
+        assert await box.get_calendar_text(empty) is None
+    # "moved": a 404 raises, so the mark stays for the new id of the mail.
+    for failed in ("down", "moved"):
+        with pytest.raises(httpx.HTTPStatusError):
+            await box.get_calendar_text(failed)
     with pytest.raises(ProviderRateLimited):
         await box.get_calendar_text("slow")
 
@@ -239,6 +243,14 @@ def _marks(w: Any) -> dict[str, int | None]:
     return {r.provider_message_id: r.invite_tries for r in _rows(
         w, "SELECT provider_message_id, invite_tries FROM email_messages "
            "WHERE account_id = ANY(CAST(:i AS uuid[]))", i=list(w.boxes.values()))}
+
+
+@_DB_GATE
+@pytest.mark.asyncio
+async def test_r8_a_mail_that_moved_before_its_read_keeps_its_mark(outlook) -> None:
+    outlook.outlook.replies = {}  # Graph answers 404 for the old id
+    assert "error" not in await _cycle(outlook, "m1")
+    assert _marks(outlook) == {"m1": 1} and _entries(outlook) == []
 
 
 @_DB_GATE
