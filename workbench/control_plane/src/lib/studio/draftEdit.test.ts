@@ -363,3 +363,66 @@ describe("the cascade output passes the validator (P2 round 2)", () => {
     expect(rulesNaming(rollup, "site", "zip")).toEqual(["visit: n"]);
   });
 });
+
+// STU-LY-5a. Mutation: drop `syncSteps` from `removeField`, `addField` or `updateField`, or keep
+// `steps` in `viewShape`. A test below turns red.
+describe("the steps of a form view", () => {
+  const form = (extra: Record<string, unknown> = {}) => ({
+    ...base(),
+    views: [{ id: "new-visit", block: "form", object: "visit",
+      steps: [{ title: "Who", fields: ["title", "site"] }, { title: "State", fields: ["status"] }], ...extra }],
+  });
+  const view = (m: unknown) => (m as { views: Array<{ fields?: string[]; steps?: Array<{ title: string; fields: string[] }> }> }).views[0]!;
+  const stepFields = (m: unknown) => view(m).steps?.map((s) => s.fields);
+
+  it("drops a deleted field from its step", () => {
+    expect(stepFields(removeField(form(), "visit", "title"))).toEqual([["site"], ["status"]]);
+  });
+
+  it("drops a step that a delete empties, and never changes its input", () => {
+    const m = form();
+    const before = JSON.stringify(m);
+    expect(stepFields(removeField(m, "visit", "status"))).toEqual([["title", "site"]]);
+    expect(JSON.stringify(m)).toBe(before);
+  });
+
+  it("drops `steps` when no step is left", () => {
+    const m = form({ fields: ["status"], steps: [{ title: "State", fields: ["status"] }] });
+    const out = removeField(m, "visit", "status");
+    expect(view(out).steps).toBeUndefined();
+    expect(view(out).fields).toEqual([]);
+  });
+
+  it("reaches a form that takes its object from its submit action", () => {
+    const m = { ...form({ object: undefined, submit: "add" }), actions: [{ id: "add", uses: "object:visit.create" }] };
+    expect(stepFields(removeField(m, "visit", "title"))).toEqual([["site"], ["status"]]);
+  });
+
+  it("puts a new field in the last step", () => {
+    const { manifest, key } = addField(form(), "visit", "Notes");
+    expect(stepFields(manifest)).toEqual([["title", "site"], ["status", key]]);
+  });
+
+  it("leaves a form that lists its own fields as it was", () => {
+    const m = form({ fields: ["title", "site", "status"] });
+    expect(stepFields(addField(m, "visit", "Notes").manifest)).toEqual(stepFields(m));
+  });
+
+  it("adds no autonumber to a step, and follows a type change", () => {
+    const added = addField(form(), "visit", "Number", "autonumber");
+    expect(stepFields(added.manifest)).toEqual(stepFields(form()));
+    const asText = updateField(added.manifest, "visit", added.key!, { type: "text" });
+    expect(stepFields(asText)).toEqual([["title", "site"], ["status", added.key]]);
+    expect(stepFields(updateField(asText, "visit", added.key!, { type: "autonumber" }))).toEqual(stepFields(form()));
+  });
+
+  it("drops the steps when the view changes its object", () => {
+    expect(view(updateView(form(), "new-visit", { object: "site" })).steps).toBeUndefined();
+  });
+
+  it("drops the steps of a form that loses the action that gave it its object", () => {
+    const m = { ...form({ object: undefined, submit: "site_add" }), actions: [{ id: "site_add", uses: "object:site.create" }] };
+    const bare = { ...m, objects: base().objects.map((o: { name: string; fields: Array<{ key: string }> }) => (o.name === "visit" ? { ...o, fields: o.fields.filter((f: { key: string }) => f.key !== "site") } : o)) };
+    expect(view(removeObject(bare, "site")).steps).toBeUndefined();
+  });
+});

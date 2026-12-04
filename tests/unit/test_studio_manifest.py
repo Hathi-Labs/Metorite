@@ -18,6 +18,8 @@ from acb_common.studio_manifest import (
     BLOCKS,
     FIELD_TYPES,
     LAYOUTS,
+    MAX_FORM_STEPS,
+    MAX_STEP_TITLE,
     NAV_ICONS,
     PRESET_REGIONS,
     REGION_NAMES,
@@ -2570,3 +2572,146 @@ def test_a_row_action_never_sends_a_tenant_a_member_or_the_form_key() -> None:
             contains="from the session")
         one(_ledger({**_REVERSAL, "args": {**_REVERSAL["args"], name: "row.id"}}),
             "$.views[0].row_actions[0].args", contains="from the session")
+
+
+# --- STU-LY-5a: the steps of a form view -------------------------------------
+
+
+def _stepped(steps: object = None, **view) -> dict:
+    """An object with an autonumber, a lines relation and a computed field, and one form."""
+    fields = [
+        {"key": "name", "type": "text"}, {"key": "qty", "type": "number"},
+        {"key": "note", "type": "text"}, {"key": "total", "type": "number"},
+        {"key": "no", "type": "autonumber"},
+        {"key": "rows", "type": "relation", "to": "row", "lines": "parent"},
+    ]
+    form = {"id": "new", "block": "form", "object": "order", **view}
+    if steps is not None:
+        form["steps"] = steps
+    return {
+        "studio": 1, "id": "orders", "name": "Orders", "purpose": "Orders.",
+        "objects": [
+            {"name": "order", "fields": fields, "rules": [
+                {"name": "t", "kind": "formula", "target": "total",
+                 "expr": {"fn": "mul", "args": [{"ref": "qty"}, {"num": "2"}]},
+                 "rounding": "half_up"}]},
+            {"name": "row", "fields": [{"key": "parent", "type": "relation", "to": "order"}]},
+        ],
+        "actions": [{"id": "add_order", "uses": "object:order.create"},
+                    {"id": "run", "uses": "logic:run"}],
+        "views": [form],
+    }
+
+
+def _step(*fields: str, title: str = "Step") -> dict:
+    return {"title": title, "fields": list(fields)}
+
+
+ALL_STEPS = [_step("name", "qty"), _step("note")]
+
+
+def test_a_form_without_steps_is_valid_as_before() -> None:
+    assert validate_manifest(_stepped()) == []
+    assert Manifest.model_validate(_stepped()).views[0].steps is None
+
+
+def test_steps_over_each_writable_field_are_valid() -> None:
+    assert validate_manifest(_stepped(ALL_STEPS)) == []
+
+
+@pytest.mark.parametrize("view", [
+    {"source": {"object": "order"}, "object": None},
+    {"object": None, "submit": "add_order"},
+])
+def test_steps_find_the_object_as_the_renderer_does(view) -> None:
+    assert validate_manifest(_stepped(ALL_STEPS, **view)) == []
+    one(_stepped([_step("name", "qty")], **view), "$.views[0].steps", contains="`note`")
+
+
+def test_steps_cover_the_view_fields_when_it_names_them() -> None:
+    assert validate_manifest(_stepped([_step("note")], fields=["note", "total", "no"])) == []
+    one(_stepped([_step("note", "qty")], fields=["note"]), "$.views[0].steps[0].fields[1]")
+
+
+def test_a_field_in_two_steps_is_refused() -> None:
+    d = _stepped([_step("name", "qty"), _step("note", "name")])
+    one(d, "$.views[0].steps[1].fields[1]", contains="one step only")
+    d = _stepped([_step("name", "name", "qty", "note")])
+    one(d, "$.views[0].steps[0].fields[1]", contains="one step only")
+
+
+def test_a_field_in_no_step_is_refused() -> None:
+    one(_stepped([_step("name", "qty")]), "$.views[0].steps", contains="`note`")
+
+
+@pytest.mark.parametrize("key", ["ghost", "no", "rows", "total"])
+def test_a_step_names_only_a_field_that_the_form_asks_for(key) -> None:
+    d = _stepped([_step("name", "qty"), _step("note", key)])
+    one(d, "$.views[0].steps[1].fields[1]", contains="not a field")
+
+
+def test_a_rollup_target_is_left_out_too() -> None:
+    d = _stepped(ALL_STEPS)
+    d["objects"][1]["fields"][0]["hot"] = True
+    d["objects"][0]["rules"] = [{"name": "t", "kind": "rollup", "target": "total",
+                                 "source": "row", "via": "parent", "agg": "count"}]
+    assert validate_manifest(d) == [], validate_manifest(d)
+
+
+@pytest.mark.parametrize("block", ["table", "detail"])
+def test_steps_on_another_block_are_refused(block) -> None:
+    one(_stepped(ALL_STEPS, block=block), "$.views[0].steps", contains="form view")
+
+
+_INPUT = [{"key": "a", "type": "text"}]
+
+
+@pytest.mark.parametrize("view", [
+    {"object": None, "submit": "run", "inputs": _INPUT},
+    {"object": None, "submit": "run", "lines": {"fields": _INPUT, "max": 3}},
+    {"object": None, "submit": "run"},
+    {"inputs": _INPUT},
+    {"lines": {"fields": _INPUT, "max": 3}},
+])
+def test_steps_on_a_logic_form_are_refused(view) -> None:
+    one(_stepped(ALL_STEPS, **view), "$.views[0].steps", contains="takes no steps")
+
+
+def test_steps_need_an_object() -> None:
+    one(_stepped(ALL_STEPS, object=None), "$.views[0].steps", contains="names its object")
+
+
+@pytest.mark.parametrize("title", ["", "   ", "a\tb", "a\x00", "a\x9f", "x" * (MAX_STEP_TITLE + 1)])
+def test_a_step_title_is_plain_and_short(title) -> None:
+    d = _stepped([_step("name", "qty", "note", title=title)])
+    one(d, "$.views[0].steps[0].title")
+
+
+def test_a_step_title_at_the_cap_is_valid() -> None:
+    d = _stepped([_step("name", "qty", "note", title="x" * MAX_STEP_TITLE)])
+    assert validate_manifest(d) == []
+
+
+def test_a_step_needs_a_title_and_a_field() -> None:
+    one(_stepped([{"fields": ["name", "qty", "note"]}]), "$.views[0].steps[0].title")
+    d = _stepped([_step("name", "qty", "note"), _step()])
+    one(d, "$.views[0].steps[1].fields")
+
+
+def test_an_empty_step_list_is_refused() -> None:
+    one(_stepped([]), "$.views[0].steps")
+
+
+@pytest.mark.parametrize("count", range(1, MAX_FORM_STEPS + 1))
+def test_each_step_count_up_to_the_cap_is_valid(count) -> None:
+    keys = [f"f{i}" for i in range(count)]
+    d = _stepped([_step(k) for k in keys])
+    d["objects"] = [{"name": "order", "fields": [{"key": k, "type": "text"} for k in keys]}]
+    assert validate_manifest(d) == [], validate_manifest(d)
+
+
+def test_one_step_over_the_cap_is_refused() -> None:
+    keys = [f"f{i}" for i in range(MAX_FORM_STEPS + 1)]
+    d = _stepped([_step(k) for k in keys])
+    d["objects"] = [{"name": "order", "fields": [{"key": k, "type": "text"} for k in keys]}]
+    one(d, "$.views[0].steps")

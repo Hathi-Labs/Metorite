@@ -14,7 +14,10 @@
  * delete, because that field is the member's data model to change.
  * What happens at publish is in `publishEffect`.
  */
+import { computedKeys } from "./inlineEdit";
 import { PRESET_REGIONS, type FieldType, type LayoutName } from "./manifest";
+import { fieldSpecs, formFields } from "./packagePreview";
+import { viewObjectName } from "./pageModel";
 
 /** Every string inside a rule, for a scan. */
 function ruleStrings(v: unknown, out: string[] = []): string[] {
@@ -233,6 +236,9 @@ function dropActions(m: Obj, gone: ReadonlySet<string>, object?: string): Obj {
       const next: Obj = { ...v };
       if (Array.isArray(v.actions)) next.actions = v.actions.filter((a) => !gone.has(str(a)));
       if (gone.has(str(v.submit))) delete next.submit;
+      // STU-LY-5a: a form that got its object from a deleted action keeps no step.
+      const lost = gone.has(str(v.submit)) || (isObj(v.source) && gone.has(str(v.source.action)));
+      if (lost && !str(v.object) && !(isObj(v.source) && str(v.source.object))) delete next.steps;
       if (isObj(v.source) && gone.has(str(v.source.action))) {
         const { action: _a, ...rest } = v.source;
         void _a;
@@ -306,6 +312,40 @@ export interface FieldPatch {
 
 const fieldsOf = (o: Obj): Obj[] => list(o.fields);
 
+/**
+ * STU-LY-5a: keep the `steps` of the forms of an object valid after an edit of one field. A field
+ * that the form no longer asks for leaves its step, and a step with no field goes. A field that the
+ * form now asks for, and that no step holds, joins the last step. A view with no step left loses
+ * `steps`. `_check_form_steps` of the server gives the same set of fields.
+ */
+function syncSteps(m: unknown, object: string, key: string): unknown {
+  if (!isObj(m) || !Array.isArray(m.views)) return m;
+  const o = objectsOf(m).find((x) => str(x.name) === object);
+  if (!o) return m;
+  const specs = fieldSpecs({ fields: fieldsOf(o) } as unknown as Parameters<typeof fieldSpecs>[0]);
+  const computed = computedKeys(o.rules);
+  const actions = list(m.actions).map((a) => ({ id: str(a.id), uses: str(a.uses) }));
+  return {
+    ...m,
+    views: m.views.map((v) => {
+      if (!isObj(v) || v.block !== "form" || !Array.isArray(v.steps)) return v;
+      if (viewObjectName(v as Parameters<typeof viewObjectName>[0], actions) !== object) return v;
+      const named = specs.filter((f) => Array.isArray(v.fields) && v.fields.includes(f.key));
+      const wanted = formFields(named.length ? named : specs, computed).some((f) => f.key === key);
+      const held = v.steps.some((s) => isObj(s) && Array.isArray(s.fields) && s.fields.includes(key));
+      if (wanted === held) return v;
+      if (wanted) {
+        const last = v.steps.length - 1;
+        return { ...v, steps: v.steps.map((s, i) => (i === last && isObj(s) && Array.isArray(s.fields) ? { ...s, fields: [...s.fields, key] } : s)) };
+      }
+      const steps = v.steps
+        .map((s) => (isObj(s) && Array.isArray(s.fields) ? { ...s, fields: s.fields.filter((x) => x !== key) } : s))
+        .filter((s) => !isObj(s) || !Array.isArray(s.fields) || s.fields.length > 0);
+      return steps.length > 0 ? { ...v, steps } : withoutKey(v, "steps");
+    }),
+  };
+}
+
 /** Add a field to an object. A select field starts with two options, so it validates. */
 export function addField(m: unknown, object: string, label: string, type: FieldType = "text"): { manifest: unknown; key: string | null } {
   const o = objectsOf(m).find((x) => str(x.name) === object);
@@ -314,15 +354,15 @@ export function addField(m: unknown, object: string, label: string, type: FieldT
   const key = nameFrom(shown, new Set(fieldsOf(o).map((f) => str(f.key))), "field");
   const field: Obj = { key, type, ...(shown ? { label: shown } : {}) };
   if (type === "select" || type === "multiSelect") field.options = ["Option 1", "Option 2"];
-  return {
-    manifest: mapObject(m, object, (x) => ({ ...x, fields: [...(Array.isArray(x.fields) ? x.fields : []), field] })),
-    key,
-  };
+  const added = mapObject(m, object, (x) => ({ ...x, fields: [...(Array.isArray(x.fields) ? x.fields : []), field] }));
+  return { manifest: syncSteps(added, object, key), key };
 }
 
 /** Change the label, the type, the required flag or the options of one field. */
 export function updateField(m: unknown, object: string, key: string, patch: FieldPatch): unknown {
-  const out = changeField(m, object, key, patch);
+  const changed = changeField(m, object, key, patch);
+  // STU-LY-5a: a type change can move a field into or out of the fields that a form asks for.
+  const out = patch.type === undefined ? changed : syncSteps(changed, object, key);
   // A Board groups by a select field. A field that stops being one cannot be the lanes.
   if (patch.type === undefined || patch.type === "select" || !isObj(out) || !Array.isArray(out.views)) return out;
   return {
@@ -393,9 +433,11 @@ export function removeField(m: unknown, object: string, key: string): unknown {
       }
     : removed;
   if (!Array.isArray(cleaned.views)) return cleaned;
+  // STU-LY-5a: the steps drop the key first, and then the other names of the view go.
+  const stepped = syncSteps(cleaned, object, key) as Obj;
   return {
-    ...cleaned,
-    views: cleaned.views.map((v) => {
+    ...stepped,
+    views: (stepped.views as unknown[]).map((v) => {
       if (!isObj(v) || viewObject(v) !== object) return v;
       const next: Obj = { ...v };
       for (const a of ["fields", "columns"] as const) if (Array.isArray(v[a])) next[a] = v[a].filter((x) => x !== key);
@@ -428,7 +470,7 @@ function viewShape(m: unknown, block: string, object: string, base: Obj): Obj {
   const o = objectsOf(m).find((x) => str(x.name) === object);
   const next: Obj = { ...base, block, source: { object } };
   delete next.object;
-  for (const k of ["group_by", "card", "fields", "columns", "sort", "start", "end"]) delete next[k];
+  for (const k of ["group_by", "card", "fields", "columns", "sort", "start", "end", "steps"]) delete next[k];
   if (block === "board") {
     const lane = laneField(o);
     const first = o ? fieldsOf(o).find((f) => str(f.type) === "text" || str(f.type) === "longText") : undefined;

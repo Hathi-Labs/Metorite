@@ -110,6 +110,7 @@ from acb_common.studio_manifest import (
     MAX_CELLS_PER_SECTION,
     MAX_COLS,
     MAX_COUNT_LABEL,
+    MAX_FORM_STEPS,
     MAX_HEADER_TEXT,
     MAX_NAV_COUNTS,
     MAX_NAV_ROWS,
@@ -117,6 +118,7 @@ from acb_common.studio_manifest import (
     MAX_PAGES,
     MAX_SECTION_TITLE,
     MAX_SECTIONS_PER_PAGE,
+    MAX_STEP_TITLE,
     MAX_TABS_PER_PAGE,
     NAV_ICONS,
     OBJECT_OPS,
@@ -1498,6 +1500,14 @@ SECTIONS_EXAMPLE: dict[str, Any] = {
                  {"id": "stats", "title": "Stats", "cells": [_C1]}],
 }
 
+#: One form view with `steps` for the `frame` part (STU-LY-5a). The test adds the object `visit`
+#: with these three fields, and validates the result.
+FORM_STEPS_EXAMPLE: dict[str, Any] = {
+    "id": "new-visit", "block": "form", "object": "visit", "fields": ["customer", "day", "notes"],
+    "steps": [{"title": "Who", "fields": ["customer"]},
+              {"title": "Details", "fields": ["day", "notes"]}],
+}
+
 #: The tab and cell acts for the `frame` part (AF-8e). `studio_patch` has no `move`, so each act
 #: is more than one op. A cell or a tab is copied BY VALUE. Each `ops` list is an example that
 #: runs on `FRAME_EXAMPLE`, and the test applies it and validates the result.
@@ -1642,6 +1652,8 @@ def _describe_frame() -> dict[str, Any]:
             "header_text_chars": MAX_HEADER_TEXT,
             "section_title_chars": MAX_SECTION_TITLE,
             "count_label_chars": MAX_COUNT_LABEL,
+            "form_steps": MAX_FORM_STEPS,
+            "step_title_chars": MAX_STEP_TITLE,
         },
         "rules": [
             "A page has `tabs`, `cells` or `sections`, only one of them. A page with a `layout` has `regions` instead.",
@@ -1663,6 +1675,9 @@ def _describe_frame() -> dict[str, Any]:
             "The whole `nav` has at most `nav_counts` rows with a count. The filter and the sort stay on the view.",
             "A rename of a page id needs a second op that fixes each nav row that named it.",
             "Use no colour and no pixel size. Use only the icon names of the list.",
+            "A form view of an object may have `steps`: 1 to `form_steps` items of `title` and `fields`.",
+            "Each field of the form is in exactly one step: its `fields`, else each field of the object.",
+            "No step holds an autonumber, a lines or a computed field. A logic form takes no `steps`.",
         ],
         "defaults": {
             "note": "A default is what the app draws when the key is absent. "
@@ -1676,6 +1691,7 @@ def _describe_frame() -> dict[str, Any]:
         "icons": list(NAV_ICONS),
         "example": FRAME_EXAMPLE,
         "sections_example": SECTIONS_EXAMPLE,
+        "form_steps_example": FORM_STEPS_EXAMPLE,
     }
 
 
