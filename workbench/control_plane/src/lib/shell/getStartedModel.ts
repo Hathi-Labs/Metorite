@@ -46,8 +46,8 @@ export interface StepCopy {
 
 /**
  * The steps whose slice has shipped. A step id that the server sends and this
- * table lacks stays out of the list. `invite_team` opens the invite place in
- * Settings, Organization, until OB-1c puts the form on the card.
+ * table lacks stays out of the list. The `invite_team` act is the shared
+ * `InviteForm` in the card (OB-1c). Its `href` stays as the fallback place.
  */
 export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
   connect_email: {

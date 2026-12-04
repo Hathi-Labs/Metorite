@@ -87,6 +87,7 @@ export const CARD_BOX: React.CSSProperties = {
  * the row the template always drew. With no title, a chat card still gets
  * the toggle while it folds, and draws nothing while it is open.
  */
+/** The title row of a template. A Studio card list (STU-LOOK-2c) draws it too, so it matches its table. */
 export function TemplateHead({ icon, title, href = null, words, aside, end, actions, foldOnly = false, gap = 8 }: {
   icon: string;
   /** The title's words, or null for a template with no title. */

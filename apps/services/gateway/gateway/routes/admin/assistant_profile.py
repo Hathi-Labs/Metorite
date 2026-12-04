@@ -92,6 +92,15 @@ concern. The block drops it (``without_concerns``). Fences:
 ``tests/unit/test_assistant_profile.py`` and
 ``tests/unit/test_assistant_profile_concern_r8.py`` (R8).
 
+**A delete from the chat** (PAR-14, ``chat_parity.md`` §6.2). Forget all,
+the interview reset, the reset of one area and the two summary deletes take
+``X-Profile-Via`` only through :func:`_chat_delete`. The call must be
+``X-Profile-Via: chat`` with ``X-Profile-Offer: 1``, the yes of the ONE card
+of ``profile_tools.profile_delete``, while
+``ASSISTANT_PROFILE_CHAT_DELETES_ORGS`` names the session's org
+(``chat_deletes_for``). Any other chat call of the five routes is a 422, as
+before PAR-14. No other route reads the yes for a delete.
+
 The member comes from the session and the tenant from the bound session,
 never from the body (R5, R11). Each body forbids an extra field. The routes
 need no feature, as ``/auth/me/shell`` needs none. The routes take no flag.
@@ -158,6 +167,7 @@ from acb_common.assistant_profile import (  # noqa: F401 — re-exported names
     _text,
     apply_interview_mark,
     area_has_answer,
+    chat_deletes_for,
     clean_app_prefs,
     concerns_for,
     empty_profile,
@@ -613,8 +623,10 @@ VIA_VALUES: tuple[str, ...] = ("chat", "whatsapp")
 
 #: The header that ``profile_tools`` sends with a concern, only after the
 #: member's yes on the offer card (PZ-54). Its one value is
-#: :data:`OFFER_YES`. The web relay builds its own headers and forwards no
-#: header of the browser, so only the chat tool can send it.
+#: :data:`OFFER_YES`. ``profile_delete`` sends it too, only after the yes on
+#: its delete card (PAR-14, :func:`_chat_delete`). The web relay builds its
+#: own headers and forwards no header of the browser, so only the chat tool
+#: can send it.
 OFFER_HEADER = "X-Profile-Offer"
 OFFER_YES = "1"
 #: The 422 of a concern that does not come from the offer card (PZ-54).
@@ -686,6 +698,25 @@ def _check_caps(stored: Any) -> None:
 FORGET_ALL_IN_SETTINGS = "forget everything in Settings, not from the chat"
 #: The 422 of a summary delete from the chat (PZ-35).
 SUMMARIES_IN_SETTINGS = "delete chat summaries in Settings, not from the chat"
+
+
+def _chat_delete(user: UserContext, via: str | None, card: Any, refusal: str) -> None:
+    """Refuse a chat call of one of the five delete routes, unless the member
+    said yes on the card (PAR-14).
+
+    A Settings call (*via* ``None``) passes. A chat call passes only as
+    ``chat``, with :data:`OFFER_HEADER` at :data:`OFFER_YES`, the yes that
+    ``profile_tools.profile_delete`` sends after its ONE card, while
+    ``chat_deletes_for`` names the org of the server-side ``UserContext``
+    (R5). A WhatsApp call and a chat call with no yes are a 422 with
+    *refusal*, as before PAR-14. The relay builds its own headers, so a
+    browser cannot send the yes."""
+    if via is None:
+        return
+    if (via == "chat" and _offer_yes(card)
+            and chat_deletes_for(getattr(user, "organization_id", None))):
+        return
+    raise _refuse(refusal)
 
 
 def _last(record: dict[str, Any]) -> str:
@@ -1222,13 +1253,14 @@ async def put_assistant_profile(
 async def delete_assistant_profile(
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
     """The member's words go: the column becomes NULL, or keeps only
     ``apps``, the app settings. The settings row and its other columns stay.
-    Forget-all is a Settings act: a chat write (``X-Profile-Via``) is a 422."""
+    A chat call is a 422 unless the member said yes on the card
+    (:func:`_chat_delete`, PAR-14)."""
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(FORGET_ALL_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, FORGET_ALL_IN_SETTINGS)
 
     async def _run(db: Any) -> None:
         await db.execute(_sql(_FORGET_SQL), {"uid": uid})
@@ -1275,13 +1307,14 @@ async def delete_chat_summary(
     session_id: str,
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
     """The summary goes, and a new one may come after a new message (owner
     decision of 2026-11-02). A chat of another member answers 404 and stays
-    as it was. A chat write (``X-Profile-Via``) is a 422, as for Forget."""
+    as it was. A chat call is a 422 unless the member said yes on the card
+    (:func:`_chat_delete`, PAR-14)."""
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(SUMMARIES_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, SUMMARIES_IN_SETTINGS)
 
     async def _run(db: Any) -> None:
         if not await clear_one_for_member(db, session_id, uid):
@@ -1297,12 +1330,12 @@ async def delete_chat_summary(
 async def delete_chat_summaries(
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
-    """Delete all: each summary goes, as Delete does for one. A chat write
-    (``X-Profile-Via``) is a 422."""
+    """Delete all: each summary goes, as Delete does for one. A chat call is
+    a 422 unless the member said yes on the card (:func:`_chat_delete`)."""
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(SUMMARIES_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, SUMMARIES_IN_SETTINGS)
 
     async def _run(db: Any) -> None:
         await clear_for_member(db, uid)
@@ -1715,16 +1748,17 @@ async def reset_assistant_interview_area(
     area: str,
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
-    """The area is open again. The facts stay. A Settings act: a chat call
-    (``X-Profile-Via``) is a 422. ``reset_at`` records the time, so a fact
-    from before the reset never answers the area again. A reset ends a stop,
-    and only this area opens (``reset_interview_area``, PZ-32 repair)."""
+    """The area is open again. The facts stay. A chat call is a 422 unless
+    the member said yes on the card (:func:`_chat_delete`, PAR-14).
+    ``reset_at`` records the time, so a fact from before the reset never
+    answers the area again. A reset ends a stop, and only this area opens
+    (``reset_interview_area``, PZ-32 repair)."""
     from acb_common.assistant_profile import reset_interview_area
 
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(INTERVIEW_RESET_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, INTERVIEW_RESET_IN_SETTINGS)
     _area(area)
     await _interview_write(uid, None, lambda cur: reset_interview_area(cur, area, _now()))
     return Response(status_code=204)
@@ -1736,12 +1770,13 @@ async def reset_assistant_interview_area(
 async def reset_assistant_interview(
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
     """The key ``interview`` goes, so the offer can come again. The facts
-    stay. A Settings act: a chat call is a 422."""
+    stay. A chat call is a 422 unless the member said yes on the card
+    (:func:`_chat_delete`, PAR-14)."""
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(INTERVIEW_RESET_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, INTERVIEW_RESET_IN_SETTINGS)
 
     async def _run(db: Any) -> None:
         await db.execute(_sql(_INTERVIEW_CLEAR_SQL), {"uid": uid})

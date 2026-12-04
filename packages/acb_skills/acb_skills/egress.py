@@ -2181,7 +2181,9 @@ HELD_OFF_PACK_WRITES: Mapping[str, frozenset[str]] = {
     # only this entry drops it from a held build. Guidance steers each later
     # agent of the org, so mail that a held chat read must not write it. The
     # read ``agent_guidance`` stays. Fence: ``tests/unit/test_guidance_chat_tools.py``.
-    "settings": frozenset({"set_agent_guidance"}),
+    # PAR-14 (task 5117): the delete of the assistant profile, on the same
+    # terms. Mail that a held chat read must not delete the member's profile.
+    "settings": frozenset({"set_agent_guidance", "profile_delete"}),
 }
 
 

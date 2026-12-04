@@ -601,7 +601,7 @@ export function genUiTitle(spec: unknown): string {
 /**
  * The title of a template that names itself by another field than `title`:
  * a weather card by its place, a flight by its number. The template draws
- * this as its one header (`TemplateHead` in `genUITemplates.tsx`), and the
+ * this as its one header (`TemplateHead` in `genui/templateFrame.tsx`), and the
  * fold's toggle is named by it too, so the name a screen reader hears is the
  * words on the row. Any other template reads `data.title`.
  */

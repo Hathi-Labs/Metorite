@@ -11,7 +11,8 @@
  *
  * A viewer (`canSign` false) sees each step and its result. It gets no sign-off, and the player
  * makes no `run` call. A row that lacks a field draws that part empty.
- * ⚠️ D14a runs on sample data. The live door waits for D14b.
+ * ⚠️ D14a runs on sample data. The live door waits for D14b. The sign-off line reads the record
+ * meta of a row (`recordMeta`), so a copy of a row keeps it with `withRecordMeta` (STU-D14b-1).
  */
 import { useId, useMemo, useState } from "react";
 
@@ -22,7 +23,7 @@ import EntityPill from "@/components/ui/EntityPill";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { statusAccent } from "@/lib/statusAccent";
 import type { Draft } from "@/lib/studio/blocks";
-import type { FileAddress, Row, StudioDataDoor } from "@/lib/studio/dataDoor";
+import { type FileAddress, type RecordMeta, type Row, type StudioDataDoor, withRecordMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
   doneLine, donePercent, initialTick, isDone, orderSteps, photoSrc, progressLine, requiresCheck,
@@ -143,8 +144,14 @@ export interface StudioStepPlayerProps {
 
 export function StudioStepPlayer({ rows, door, object, canSign }: StudioStepPlayerProps) {
   const formId = useId().replace(/:/g, "");
-  const [signs, setSigns] = useState<Record<string, Row>>({});
-  const steps = useMemo(() => orderSteps(rows).map((s) => ({ ...s, ...(signs[String(s.id)] ?? {}) })), [rows, signs]);
+  // A sign-off of this sitting: the result keys, and the meta of the answer as record meta.
+  const [signs, setSigns] = useState<Record<string, { data: Row; meta: RecordMeta }>>({});
+  // A step with no sign-off keeps its own row, so its record meta stays. A spread drops the meta
+  // (`withRecordMeta`), so a signed copy takes the meta of the answer again.
+  const steps = useMemo(() => orderSteps(rows).map((s) => {
+    const signed = signs[String(s.id)];
+    return signed ? withRecordMeta({ ...s, ...signed.data }, signed.meta) : s;
+  }), [rows, signs]);
   const [index, setIndex] = useState(() => resumeAt(orderSteps(rows)));
   const step = steps[Math.min(index, steps.length - 1)];
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
@@ -169,7 +176,8 @@ export function StudioStepPlayer({ rows, door, object, canSign }: StudioStepPlay
       return;
     }
     const note = (notes[id] ?? "").trim();
-    setSigns((s) => ({ ...s, [id]: { done: true, ...(note ? { note } : {}), ...(out.meta ?? {}) } }));
+    const meta: RecordMeta = out.meta ?? { updated_by: null, updated_at: null };
+    setSigns((s) => ({ ...s, [id]: { data: { done: true, ...(note ? { note } : {}) }, meta } }));
     // The member stays here and reads the sign-off. Next moves on.
   };
 

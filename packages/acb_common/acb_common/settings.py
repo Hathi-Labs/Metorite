@@ -1621,6 +1621,17 @@ class Settings(FlagRegistry):
     sandbox_egress_door_upstream: str = ""
     # The longest life of a grant. The run's end revokes it first.
     sandbox_egress_grant_ttl_seconds: int = 1800
+    # BH-3a (box_hardening.md §5 BH-3) — the broker socket. It ships DARK.
+    # Empty (the default) keeps the in-process broker. A path makes the
+    # gateway a client of the broker unit (`python -m
+    # orchestrator.sandbox_broker_server`): compute goes through the socket,
+    # and the gateway starts no container and sweeps none. The server listens
+    # on the same path. Fence: tests/unit/test_sandbox_broker_socket.py.
+    sandbox_broker_socket: str = ""
+    # The uids that the server takes a connection from, by SO_PEERCRED. A
+    # comma or space list of numbers. Empty (the default) is the server's own
+    # uid only. A value that does not parse refuses every connection.
+    sandbox_broker_peer_uids: str = ""
 
     # Agent dependency installs (packages/acb_skills/acb_skills/loader.py
     # _install_agent_deps) — RCE guard (BO-7 fast pass). Agent repos'
@@ -2128,6 +2139,21 @@ class Settings(FlagRegistry):
     agent_edge_signing_key: str = ""
     agent_edge_signing_key_previous: str = ""
     agent_edge_gateway_url: str = "http://127.0.0.1:8080"
+
+    # WS-LNK LNK-5 (integrations_console.md §3.8.13): the download of the
+    # program on the customer's machine. `link_download_on` is ONE plain on/off
+    # flag, default OFF. While it is off, the three public routes of the agent
+    # edge (`/connectors/download/*`) answer 404, and the console shows no
+    # Download button. `connector_dist_dir` is the one folder that holds the
+    # update file, its signature and the installer. It is empty by default, and
+    # then each route answers 404. No request sets either one.
+    # `acb_auth.connector_download` is the one reader of both. The edge reads
+    # its own env file, so a box needs the same value in the gateway env and
+    # the edge env. 🔴 A flip on a box is gate `enforcement-flip`, and the place
+    # that serves the files is the owner's choice (LNK-Q4).
+    # Fence: tests/unit/test_connector_download.py.
+    link_download_on: bool = False
+    connector_dist_dir: str = ""
 
     # STU-B2c-1, the direct proof of a Studio write (`ai_studio.md` §20.4).
     # The workbench BFF signs the direct-proof header under this key, and the action

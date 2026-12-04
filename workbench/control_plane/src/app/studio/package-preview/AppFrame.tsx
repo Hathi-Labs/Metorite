@@ -49,7 +49,7 @@ import { homeGreeting } from "@/lib/studio/homeGreeting";
 import { floorPages, floorSubtitle, floorView, isFloor, recordFull } from "@/lib/studio/floorView";
 import { buildHref } from "@/lib/studio/packageDraft";
 import {
-  activeCount, barOf, barTarget, chipsOf, clearedBar, layoutsFor, searchKeyOf, toListArgs, withFilter,
+  activeCount, barLens, barTarget, chipsOf, clearedBar, layoutsFor, searchKeyOf, withFilter,
   showNoMatch, withGroup, withLayout, withQ, withSort, type BarField,
 } from "@/lib/studio/filterBarModel";
 import { newButtons } from "@/lib/studio/dialogModel";
@@ -303,14 +303,9 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       .map((k) => ({ key: k, label: fields.find((f) => f.key === k)?.label || k }));
     // A queue offers the table only, so its bar draws no Table and Board switch (STU-LY-6).
     const layouts = barLayoutsFor(built.page.layout, layoutsFor(lanes.map((l) => l.key)));
-    const own = target.view.block === "board" ? "board" : "table";
-    const layout = state.layout && layouts.includes(state.layout) ? state.layout : layouts.includes(own) ? own : "table";
-    const value = barOf(state);
-    const lens: ViewLens = {
-      view: target.view.id, layout, group: isQueue(built.page.layout) ? null : state.group,
-      args: toListArgs(fields, value),
-    };
-    return { fields, lanes, layouts, layout, value, lens };
+    // The lens names a layout only when the member chose one, so a card list draws cards by default (STU-LOOK-2c).
+    const { layout, value, lens } = barLens(target.view, fields, layouts, state, isQueue(built.page.layout));
+    return { fields, lanes, layouts, layout, value, lens: lens as ViewLens };
   }, [target, detail.objects, state, built.page.layout]);
   // The record page (STU-AF5). A row or a card links to its record only when the app declares the get.
   const getters = useMemo(() => new Set(detail.objects
@@ -632,7 +627,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         floor={parts.floor} subtitle={floorSubtitle(parts, session?.user)}
         rail={railed && parts.rail ? { sections, activePage: built.page.id, onPick: setPage, counts } : undefined}>
       <div className="flex h-full flex-col" onClickCapture={onLinkClick}>
-      {above ? <div className="shrink-0 px-3 pt-3 sm:px-4 sm:pt-4">{above}</div> : null}
+      {above ? <div className="shrink-0 px-3 pt-3 empty:hidden sm:px-4 sm:pt-4">{above}</div> : null}
       <div className="min-h-0 flex-1">
       <StudioPage bare title={detail.name.trim() || "App"}
         manifest={manifest} pageId={built.page.id} state={state} onTab={setTab} foldScope={pkg}

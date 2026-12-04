@@ -18,6 +18,9 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
   ``/connectors/link/revoke`` — the link door of a local connector (WS-LNK
   LNK-3a), :mod:`agent_edge.connector_link`. Each takes the link credential
   as a bearer, and each answers 404 while ``LINK_CONNECTOR_ORGS`` is empty.
+* ``GET /connectors/download/manifest``, ``/manifest.sig`` and ``/installer`` — the
+  download door of the program (WS-LNK LNK-5), :mod:`agent_edge.connector_download`.
+  Public, GET only, and each answers 404 while ``LINK_DOWNLOAD_ON`` is off.
 
 ⚠️ **The flag.** While ``agent_access_enabled`` is false, EVERY request
 answers 404 and does nothing else: every path, every method, ``OPTIONS`` and
@@ -45,7 +48,14 @@ from acb_auth.secret_check import check_startup_secrets
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from agent_edge import connector_link, connector_pairing, mcp, metadata, token_endpoint
+from agent_edge import (
+    connector_download,
+    connector_link,
+    connector_pairing,
+    mcp,
+    metadata,
+    token_endpoint,
+)
 
 #: The discovery documents may be cached for a short time.
 _METADATA_HEADERS = {"Cache-Control": "public, max-age=300"}
@@ -148,6 +158,12 @@ def create_app() -> FastAPI:
     app.add_api_route(connector_link.POLL_PATH, connector_link.poll, methods=["POST"])
     app.add_api_route(connector_link.REPLY_PATH, connector_link.reply, methods=["POST"])
     app.add_api_route(connector_link.REVOKE_PATH, connector_link.revoke, methods=["POST"])
+    # WS-LNK LNK-5: the download door of the program. Public, GET only, three
+    # fixed files of one folder. Each answers 404 while LINK_DOWNLOAD_ON is off.
+    # Fence: tests/unit/test_connector_download.py.
+    app.add_api_route(connector_download.MANIFEST_PATH, connector_download.manifest, methods=["GET"])
+    app.add_api_route(connector_download.SIGNATURE_PATH, connector_download.signature, methods=["GET"])
+    app.add_api_route(connector_download.INSTALLER_PATH, connector_download.installer, methods=["GET"])
     return app
 
 

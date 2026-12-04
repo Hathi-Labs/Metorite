@@ -91,7 +91,7 @@ const CHAT_CARDS: Record<string, { seam: true } | { exempt: string }> = {
   "components/Readout.tsx": { exempt: "the body of a read card, under the card's own header" },
   "components/RecommendedBadge.tsx": { exempt: "a badge inside an option row" },
   "components/TodoPanel.tsx": { exempt: "the plan above the composer, not a card of the transcript" },
-  "components/PlanCardBody.tsx": { exempt: "the body of the plan card, under its TemplateHead in genUITemplates" },
+  "components/PlanCardBody.tsx": { exempt: "the body of the plan card, under its TemplateHead (genui/templateFrame)" },
   // AO-3: the picture of the resting card. ChatErrorCard draws its title row.
   "components/AiRestingArt.tsx": { exempt: "the picture in the body of the resting card, under ChatErrorCard's RollupHeader" },
 };
