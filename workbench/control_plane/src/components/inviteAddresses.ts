@@ -7,6 +7,8 @@
  * of each outcome stay in `app/settings/organization/lib/inviteSeat.ts`.
  */
 
+import { memberExists, shouldStayOpen, type InviteOutcome } from "@/app/settings/organization/lib/inviteSeat";
+
 /** The most addresses one Send takes. Each address is one call, one after the other. */
 export const MAX_ADDRESSES = 20;
 
@@ -52,4 +54,16 @@ export function addressHint(text: string): string {
   if (invalid.length > 0) return `Not an email address: ${invalid.join(", ")}`;
   if (valid.length > MAX_ADDRESSES) return `Invite at most ${MAX_ADDRESSES} people at a time.`;
   return "";
+}
+
+export type ResultTone = "success" | "warning" | "destructive";
+
+/**
+ * The tone of one result line. A refusal is destructive. A member whose
+ * notification mail failed is a warning, because the member must tell them.
+ * Every other member is success. The words stay in `inviteSeat.ts`.
+ */
+export function resultTone(outcome: InviteOutcome): ResultTone {
+  if (!memberExists(outcome)) return "destructive";
+  return shouldStayOpen(outcome) ? "warning" : "success";
 }

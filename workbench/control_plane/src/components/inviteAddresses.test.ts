@@ -1,6 +1,21 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_ADDRESSES, addressHint, canSend, parseAddresses } from "./inviteAddresses";
+import { afterInvite, fromInviteFailure } from "@/app/settings/organization/lib/inviteSeat";
+
+import { MAX_ADDRESSES, addressHint, canSend, parseAddresses, resultTone } from "./inviteAddresses";
+
+describe("resultTone", () => {
+  it("gives a clean member the success tone, never the destructive one", () => {
+    expect(resultTone(afterInvite("disabled"))).toBe("success");
+    expect(resultTone(afterInvite("sent"))).toBe("success");
+  });
+  it("gives a member whose mail failed the warning tone", () => {
+    expect(resultTone(afterInvite("failed"))).toBe("warning");
+  });
+  it("gives a refusal the destructive tone", () => {
+    expect(resultTone(fromInviteFailure("Seat limit reached."))).toBe("destructive");
+  });
+});
 
 describe("parseAddresses", () => {
   it("splits on comma, semicolon, space and new line", () => {

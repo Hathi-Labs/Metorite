@@ -30,7 +30,20 @@ import Button from "@/components/ui/Button";
 import { Input, Select, Textarea } from "@/components/ui/Input";
 import { emailPlaceholder } from "@/lib/brandText";
 
-import { addressHint, canSend, parseAddresses } from "./inviteAddresses";
+import Icon from "@/components/Icon";
+
+import { addressHint, canSend, parseAddresses, resultTone, type ResultTone } from "./inviteAddresses";
+
+/**
+ * Each tone has its own border and fill. The text stays `text-foreground`,
+ * because the warning token is a red-orange in the glass light theme and
+ * would read as a refusal. An icon says the tone as well, so colour is not alone.
+ */
+const TONE: Record<ResultTone, { box: string; icon: string; name: string }> = {
+  success: { box: "border-success/30 bg-success/10", icon: "Check", name: "Done" },
+  warning: { box: "border-warning/40 bg-warning/10", icon: "AlertTriangle", name: "Needs you" },
+  destructive: { box: "border-destructive/30 bg-destructive/10", icon: "X", name: "Refused" },
+};
 
 /** Used when the role list cannot load. The default role is always there. */
 const FALLBACK_ROLES: Role[] = [
@@ -245,15 +258,15 @@ export default function InviteForm({
         {results.map(({ address, outcome }) => (
           <p
             key={address || "sent-error"}
-            className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
-              memberExists(outcome)
-                ? "border-warning/30 bg-warning/10 text-warning"
-                : "border-destructive/30 bg-destructive/10 text-destructive"
-            }`}
+            data-tone={resultTone(outcome)}
+            className={`mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs text-foreground ${TONE[resultTone(outcome)].box}`}
           >
+            <Icon name={TONE[resultTone(outcome)].icon} size={14} className="mt-0.5 shrink-0" aria-label={TONE[resultTone(outcome)].name} role="img" />
+            <span className="min-w-0">
             {/* A refusal does not name the address, so many addresses need it named. */}
             {multi && address && !memberExists(outcome) ? `${address}: ` : ""}
             {describeInvite(outcome, (multi ? "" : displayName.trim()) || address)}
+            </span>
           </p>
         ))}
       </div>

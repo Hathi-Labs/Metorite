@@ -319,6 +319,14 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     const result = form.getByTestId("invite-form-result");
     await expect(result).toContainText("bad@example.com: Seat limit reached.");
     await expect(result).toContainText("did NOT go out");
+    // Three tones: a clean member is success, a failed mail is warning, a refusal is destructive.
+    await expect(result.locator("p[data-tone]")).toHaveCount(3);
+    await expect(result.locator("p", { hasText: "ok@example.com is now a member" })).toHaveAttribute("data-tone", "success");
+    await expect(result.locator("p", { hasText: "ok@example.com is now a member" })).not.toHaveClass(/destructive/);
+    await expect(result.locator("p", { hasText: "did NOT go out" })).toHaveAttribute("data-tone", "warning");
+    await expect(result.locator("p", { hasText: "bad@example.com: Seat limit reached." })).toHaveAttribute("data-tone", "destructive");
+    // One full stop at the end of the sign-in sentence.
+    expect(await result.innerText()).not.toContain("..");
     // Only the refused address stays in the field, so a retry sends no repeat.
     await expect(form.getByLabel("Work emails")).toHaveValue("bad@example.com");
     await expect(result).toBeFocused();
