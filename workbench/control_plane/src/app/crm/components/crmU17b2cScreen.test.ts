@@ -75,7 +75,7 @@ vi.mock("@/components/ui/Badge", () => ({ default: (p: any) => createElement("sp
 vi.mock("@/components/ui/ProgressBar", () => ({ default: () => null }));
 vi.mock("@/components/ui/Skeleton", () => ({ Skeleton: () => null, SkeletonRows: () => null }));
 vi.mock("@/components/ui/Collapsible", () => ({ CollapsibleSection: () => null }));
-vi.mock("./FieldStudioFieldDialog", () => ({ default: () => null }));
+vi.mock("./FieldStudioFieldDialog", () => ({ default: (p: any) => createElement("x-field-dialog", p) }));
 vi.mock("./FieldStudioSectionDialog", () => ({ default: () => null }));
 vi.mock("./SettingsCards", () => ({
   Card: ({ title, children }: any) => createElement("section", null, createElement("h2", null, title), children),
@@ -343,6 +343,28 @@ const gate = () => {
   };
 };
 
+/** The write lands after "Saving…" shows, so the mark holds it for 400 ms. */
+async function intoTheHold(start: () => void): Promise<void> {
+  const release = gate();
+  start();
+  await new Promise((r) => setTimeout(r, 330));
+  release();
+  await new Promise((r) => setTimeout(r, 30));
+  draw();
+  expect(server.writes.length).toBeGreaterThan(0);
+}
+
+/** The member leaves the section while the write runs: it records no Undo. */
+async function landElsewhere(start: () => void): Promise<void> {
+  const release = gate();
+  start();
+  claimCrmScope(crmUndoScope("settings", "access"));
+  release();
+  await settle();
+  expect(server.writes).toHaveLength(1);
+  expect(h.stack.size()).toBe(0);
+}
+
 // ── When a lead converts ──────────────────────────────────────────────────
 
 const select = (label: string) => tag("x-select").find((p) => p.label === label)!;
@@ -451,6 +473,18 @@ describe("When a lead converts", () => {
     await start();
     await pick("LEAD1 to Deal", "_auto");
     expect(server.writes).toEqual([]);
+  });
+
+  it("a select stays off while its mark still holds 'Saving…'", async () => {
+    await start();
+    await intoTheHold(() => select("LEAD1 to Deal").onChange("t1"));
+    expect(select("LEAD1 to Deal").disabled).toBe(true);
+    await new Promise((r) => setTimeout(r, 450));
+  });
+
+  it("a write that lands in another section records no Undo", async () => {
+    await start();
+    await landElsewhere(() => select("LEAD1 to Deal").onChange("t1"));
   });
 
   it("each cell has its own mark line, and idle it takes no room", async () => {
@@ -562,6 +596,33 @@ describe("Sync health", () => {
     expect(box("Big").disabled).toBe(true);
     release();
     await settle();
+  });
+
+  it("a box stays off while its mark still holds 'Saving…'", async () => {
+    await start();
+    await intoTheHold(() => box("Contacts").onChange({ currentTarget: { checked: false } }));
+    expect(box("Contacts").disabled).toBe(true);
+    await new Promise((r) => setTimeout(r, 450));
+  });
+
+  it("a write that lands in another section records no Undo", async () => {
+    await start();
+    await landElsewhere(() => box("Contacts").onChange({ currentTarget: { checked: false } }));
+  });
+
+  it("reads the health again after a write, and a new answer wins over the written value", async () => {
+    await start();
+    server.holds.contacts = { held: false, by: "admin", count: null, at: null };
+    await toggle("Contacts", false);
+    // Another admin releases it. The next read shows that.
+    server.holds.contacts = { held: false, by: "admin", count: 7, at: null };
+    rereadAll();
+    await settle();
+    expect(box("Contacts").checked).toBe(true);
+    // The re-read after a write is the card's own: it shows a hold of another admin.
+    server.holds["module:Big"] = { held: true, by: "admin", count: null, at: null };
+    await toggle("Contacts", false);
+    expect(box("Big").checked).toBe(false);
   });
 
   it("an idle mark row takes no room", async () => {
@@ -680,6 +741,66 @@ describe("the field studio", () => {
     expect(labelled("Move A down").disabled).toBe(true);
     release();
     await settle();
+  });
+
+  it("controls stay off while a mark still holds 'Saving…'", async () => {
+    await start();
+    await intoTheHold(() => labelled("Move A down").onClick());
+    expect(labelled("Move A down").disabled).toBe(true);
+    await new Promise((r) => setTimeout(r, 450));
+  });
+
+  it("a drop or an arrow while a Restore writes sends nothing", async () => {
+    await start();
+    const release = gate();
+    labelled("Restore OLD").onClick();
+    draw();
+    labelled("Move A down").onClick();
+    release();
+    await settle();
+    expect(server.writes).toEqual(["POST fields/leads/old/restore"]);
+  });
+
+  it("reads the layout again after a write", async () => {
+    await start();
+    server.fields.push(field("z", 9));
+    await move("Move A down");
+    expect(names()).toContain("Z");
+  });
+
+  it("an Undo of an order reads the layout first, so a field that came since stays", async () => {
+    await start();
+    await move("Move A down");
+    server.fields.push(field("z", 9));
+    await h.stack.ctrlZ();
+    await settle();
+    expect(server.writes.at(-1)).toContain('"z"');
+  });
+
+  it("a write of the order, or a Restore, that lands in another section records no Undo", async () => {
+    await start();
+    await landElsewhere(() => labelled("Move A down").onClick());
+    server.writes = [];
+    claimCrmScope(crmUndoScope("settings", "fields"));
+    await new Promise((r) => setTimeout(r, 450));
+    draw();
+    await landElsewhere(() => labelled("Restore OLD").onClick());
+  });
+
+  it("a retire shows its result in the mark, with no Undo", async () => {
+    await start();
+    // The field dialog asks for the retire. It is a stand-in here, so ask it directly.
+    const dialog = tag("x-field-dialog")[0];
+    dialog.onRetire({ key: "a", label: "A" });
+    draw();
+    server.fail = "write";
+    tag("x-confirm")[0].onConfirm();
+    await settle();
+    expect(shownMarks()).toEqual(["That was not removed. Try again.Try again"]);
+    server.fail = null;
+    await press("Try again");
+    expect(labelled("Restore A")).toBeDefined();
+    expect(shownMarks()).toEqual(["Saved ✓"]);
   });
 
   it("Restore saves with a mark, and Undo retires the field again", async () => {
