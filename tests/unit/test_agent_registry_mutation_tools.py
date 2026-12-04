@@ -706,10 +706,81 @@ async def test_the_agent_alone_takes_the_newest_commit_that_waits(
 
 def test_the_on_top_texts_give_a_true_next_step() -> None:
     """A decided commit has no button on the page, so its text sends the member
-    nowhere. Neither text names a tool."""
-    assert "Agents page" in ar._NOT_NEWEST and "Agents page" not in ar._UNDER_DECIDED
+    nowhere. Neither text names a tool. Round 4: the page shows only the newest
+    rows, so ``_NOT_NEWEST`` gives the step in the chat first."""
+    assert "Agents page" not in ar._UNDER_DECIDED
     assert "decided already" in ar._UNDER_DECIDED
+    assert "The chat can reject it when the member names the agent alone." in ar._NOT_NEWEST
+    assert "the page shows the newest rows" in ar._NOT_NEWEST
+    assert "Decide the newer commit first, on the Agents page" not in ar._NOT_NEWEST
     assert lc._named_tools([ar._NOT_NEWEST, ar._UNDER_DECIDED]) == set()
+
+
+@pytest.mark.parametrize(("tool", "tops"), [
+    (REJECT, ("pending",)), (REJECT, ("eval_failed",)), (REMUTATE, ("pending",)),
+    (REMUTATE, ("eval_failed",)), (REJECT, ("pending", "rejected")),
+])
+async def test_the_step_of_not_newest_is_true(gw: MutGateway, card: wt.Card, tool: str,
+                                              tops: tuple[str, ...]) -> None:
+    """Round 4, P1. ``_NOT_NEWEST`` says that the chat can reject the newer
+    commit when the member names the agent alone. The reject with the agent
+    alone then shows the card of that newer commit. Mutation: refuse the newest
+    waiting commit -> red."""
+    _stack(gw, "triage", tops)
+    with _run():
+        out = await _call(tool, commit=SHA_FAILED[:8])
+    assert out == {"ok": False, "error": ar._NOT_NEWEST}
+    with _run():
+        out = await _call(REJECT, agent="triage")
+    assert out["ok"] is True, out
+    assert _shown(card.cards[0]["context"], "Row") == ["55555550-5555-4555-8555-555555555555"]
+
+
+#: The texts of a row that the Agents page can fail to show: it reads the 50
+#: newest rows, and the tools read 200 (round 4, P1).
+NO_PAGE_STEP = ("_QUEUE_CUT", "_QUEUE_FULL", "_BAD_RUN", "_BAD_SEGMENT", "_NONE_TO_DISMISS",
+                "_QUEUE_UNCONFIRMED", "_QUEUE_FAULT", "_UNDER_DECIDED", "_NO_COMMIT",
+                "_TWO_COMMITS", "_TWO_RUNS", "_NAME_A_COMMIT", "_EARLIER")
+
+
+@pytest.mark.parametrize("name", NO_PAGE_STEP)
+def test_no_text_sends_the_member_to_the_page_for_a_row(name: str) -> None:
+    """Round 4, P1. Mutation: put "Use the Agents page" back in ``_QUEUE_CUT``
+    -> red."""
+    text = getattr(ar, name)
+    assert "Agents page" not in text and "Agent Registry page" not in text, name
+    assert "reload" not in text.lower(), name
+
+
+def test_the_cut_texts_give_a_step_that_the_chat_can_do() -> None:
+    """Round 4, P1. The read holds the newest rows only, and an older row can
+    fit. The step makes the queue shorter, and each of its acts is a tool of
+    this pack. Mutation: say that a SHA reaches an older row -> red."""
+    for text in (ar._QUEUE_CUT, ar._QUEUE_FULL):
+        assert "newest rows" in text and ar._SHORTER in text
+    assert "An older row can fit, and the chat cannot reach it." in ar._QUEUE_CUT
+    assert "SHA" not in ar._QUEUE_CUT
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+async def test_a_success_says_nothing_about_the_page(gw: MutGateway, card: wt.Card,
+                                                     tool: str) -> None:
+    """Round 4, P1. The page can fail to show the row. Mutation: add
+    ``_RELOAD`` back to an answer -> red."""
+    with _run():
+        out = await _call(tool)
+    assert out["ok"] is True and "page" not in out["answer"].lower()
+
+
+def test_the_docstrings_say_that_a_rejected_commit_can_stay() -> None:
+    """Round 4, P2. Mutation: say "the newest commit of the agent" with no
+    "not rejected" -> red."""
+    for fn in (ar.agent_registry_reject_mutation, ar.agent_registry_remutate):
+        doc = " ".join((inspect.getdoc(fn) or "").split())
+        assert "that is not rejected gets no card" in doc, fn.__name__
+        assert "A rejected commit can still sit in the clone." in doc, fn.__name__
+    doc = " ".join((inspect.getdoc(ar.agent_registry_remutate) or "").split())
+    assert "the newest commit of the agent that is not rejected, when" in doc
 
 
 UNCONDITIONAL = re.compile(r"leaves the clone of the agent(?! when it is the last commit there)")
@@ -732,7 +803,9 @@ def test_no_text_says_that_the_commit_always_leaves_the_clone() -> None:
 @pytest.mark.parametrize("tool", ["agent_registry_reject_mutation", "agent_registry_remutate"])
 async def test_a_newer_rejected_commit_is_not_on_top(gw: MutGateway, card: wt.Card,
                                                      tool: str) -> None:
-    """A rejected commit left the clone, or never reached the last place."""
+    """The rule skips a rejected commit. Such a commit can still sit in the
+    clone (its reject resets nothing when it is not the last commit), so the
+    card says that the commit leaves only when it is the last commit there."""
     _on_top(gw, "triage", "rejected")
     gw.queue.insert(0, _commit("66666666-6666-4666-8666-666666666666", "sales",
                                "ffffffff" + "6" * 32, "rejected", "2026-12-03T12:00:00"))

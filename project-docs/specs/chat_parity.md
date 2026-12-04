@@ -2253,7 +2253,7 @@ PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
 
 The interaction: a member asks the chat to reject, clear, delete or dismiss a
 row of the self-mutation queue. The member sees ONE card that names the row.
-After the approve, the row changes on the Agents page.
+After the approve, the route changes the row, and the answer says so.
 
 - **The routes.** Each route of the queue has the gate `_MUTATION_QUEUE_GATE`:
   `agents:manage`, then an org that may review (`_require_mutation_reviewer`).
@@ -2288,15 +2288,25 @@ After the approve, the row changes on the Agents page.
   newer commit then pushes the old commit too, as its parent. So the reject and
   the re-mutate refuse a commit with a newer commit of the agent on top, unless
   that newer commit was rejected. This is stricter than the page, which offers
-  Re-mutate on each failed commit. The card says that the commit leaves the
-  clone when it is the last commit there.
+  Re-mutate on each failed commit. A rejected commit can still sit in the
+  clone, because its reject resets nothing when it is not the last commit. The
+  tool does not check that case. So the card says that the commit leaves the
+  clone only when it is the last commit there.
 - **The answer under a newer commit (round 3).** When the newer commit still
-  waits, the answer tells the member to decide it first on the Agents page.
+  waits, the answer tells the member to decide it first. That commit is the
+  newest commit of the agent that is not rejected. So the chat can reject it
+  when the member names the agent alone. Only the Agents page approves it.
   When it is decided already, such as a pull request that opened, the page has
   no button for it. Then the answer says that the chat cannot reject or clear
   the older commit while it is under that commit. For the agent alone, this
   answer comes in place of "no commit fits", because that text is then false.
   Without a SHA, the tool takes the newest commit of the agent that waits.
+- **The page reads fewer rows (round 4).** The Agents page reads the 50 newest
+  rows of the queue, the default of `list_mutations`. The tools read 200. So
+  no text sends the member to the page for a row, and no answer of a success
+  speaks of the page. A cut read says that an older row can fit and that the
+  chat cannot reach it. A shorter queue is the next step: the member can delete
+  decided rows or dismiss old runs.
 - **The path.** The agent and the commit key never go into a path. Each path
   carries one row id or one run id. `unsafe_segment` copies the BFF rule
   `unsafeGatewayPath`.
@@ -2356,8 +2366,9 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "card_row or card_says"`
 - **M3.** Each rule copies the button of the page. An earlier pending commit
   cannot be rejected, and a commit that waits cannot be deleted. The reject and
-  the re-mutate refuse a commit with a newer commit of the agent on top, also
-  for the agent alone, and no text says that the commit always leaves the clone.
+  the re-mutate refuse a commit under a newer commit that is not rejected. This
+  also holds for the agent alone. No text says that the commit always leaves
+  the clone.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "rule or earlier or waits or on_top or leaves_the_clone"`
 - **M4.** A SHA or an id that fits two rows gets no card. An agent with two
   allowed rows, or two runs, gets no card. A display name finds one agent.
@@ -2375,10 +2386,13 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   that shows the change is a success. A cut read, a failed read and an
   unchanged row give "not confirmed", and never "nothing changed".
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "lost or fault or proves"`
+- **M14.** No text sends the member to the page for a row, and each step that a
+  text gives is true.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "page or step or rejected_commit"`
 - **M9.** `tests/unit/test_agent_registry_mutation_tools_r8.py` (R8) runs each
   tool through the real routes on a real database with two orgs. The row of
   the card is the row that changed, and the rows of org A with the same SHA and
-  run stay the same. A commit with a newer commit on top gets no card.
+  run stay the same. A commit under a newer commit that waits gets no card.
   `cd <worktree> && ~/lanes/r8run timeout 540 uv run pytest tests/unit/test_agent_registry_mutation_tools_r8.py -q -rs`
 - **M10.** The four say `destructive=True` and `open_world=False`, and none is
   a held card write. With `HELD_CARD_WRITES_ORGS` on, a held chat drops them, and

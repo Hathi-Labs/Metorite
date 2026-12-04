@@ -2138,39 +2138,48 @@ _REVIEW_ONLY = ("Only an admin of a first-party organization or of the platform 
                 "done.")
 #: No text of the four names a tool: a read of this pack marks the chat, and a
 #: marked chat holds these writes. The member names the agent or the SHA.
-_NAME_A_COMMIT = ("Name the agent, or give the commit SHA that the Agents page shows on the "
-                  "row. Nothing changed.")
+_NAME_A_COMMIT = ("Name the agent, or give the commit SHA of the row. Nothing changed.")
 _BAD_COMMIT = ("Give the commit SHA as the Agents page shows it: 7 to 40 characters, each a "
                "digit or a letter from a to f. Nothing changed.")
+# Round 4 of the review: the Agents page reads the 50 newest rows of the queue
+# (the default of ``list_mutations``), and the tools read 200. So no text sends
+# the member to the page for a row: the page can fail to show it.
 _NO_COMMIT = ("No row of the self-mutation queue matches. Ask the member for the agent, or "
-              "for the commit SHA that the Agents page shows on the row. Nothing changed.")
-_TWO_COMMITS = ("Two or more rows of the self-mutation queue match. Ask the member for the "
-                "commit SHA that the Agents page shows on the row. Nothing changed.")
+              "for the commit SHA of the row. Nothing changed.")
+_TWO_COMMITS = ("Two or more rows of the self-mutation queue match. Ask the member for a "
+                "longer commit SHA of the one row. Nothing changed.")
 _NOT_REJECTABLE = ("The commit reads {status}. Only a commit that waits for review or failed "
                    "its tests can be rejected. Nothing changed.")
 _NOT_REMUTABLE = ("The commit reads {status}. Only a commit that failed its tests can be "
                   "cleared for a new try. Nothing changed.")
 _NOT_DELETABLE = ("The commit reads {status} and waits for a decision, so its row stays. Ask "
                   "the member to reject it first. Nothing changed.")
-_EARLIER = ("The commit is earlier in a chain of pending commits of the agent. As on the "
-            "Agents page, only the latest pending commit can be rejected. Nothing changed.")
+_EARLIER = ("The commit is earlier in a chain of pending commits of the agent. Only the "
+            "latest pending commit of the agent can be rejected. Nothing changed.")
 _NONE_TO_REJECT = ("No commit of that agent waits for review or failed its tests. Nothing "
                    "changed.")
 _NONE_TO_REMUTATE = "No commit of that agent failed its tests. Nothing changed."
 _NONE_TO_DELETE = ("No decided commit of that agent is in the self-mutation queue. Nothing "
                    "changed.")
-_NONE_TO_DISMISS = ("No event of the self-mutation queue that matches names a run. Use the "
-                    "Agents page. Nothing changed.")
+_NONE_TO_DISMISS = ("No event of the self-mutation queue that matches names a run, so no "
+                    "dismiss can take it. Nothing changed.")
 _TWO_RUNS = ("The events that match belong to two or more runs. Ask the member for the "
-             "commit SHA that the Agents page shows on the row. Nothing changed.")
-_BAD_RUN = ("The run of these events has an id that the dismiss cannot send whole. Use the "
-            "Agents page. Nothing changed.")
-_QUEUE_FULL = ("The self-mutation queue holds more rows than one read gives, so the count of "
-               "the rows that the dismiss deletes is not known. Use the Agents page. Nothing "
-               "changed.")
-#: A newer commit of the agent that still waits is on top of the commit.
+             "commit SHA of one event row. Nothing changed.")
+_BAD_RUN = ("The run of these events has an id that no dismiss can send whole, so the events "
+            "stay. Ask the platform operator. Nothing changed.")
+#: The next step of a cut read: a shorter queue. The chat can delete a decided
+#: row and dismiss a run, so the step is true for the member of this chat.
+_SHORTER = ("When the member deletes decided rows or dismisses old runs, the queue gets "
+            "shorter.")
+_QUEUE_FULL = ("The chat reads only the newest rows of the self-mutation queue, so it cannot "
+               "count each row of this run. " + _SHORTER + " Nothing changed.")
+#: A newer commit of the agent that still waits is on top of the commit. It is
+#: the newest commit of the agent that is not rejected, so the reject takes it
+#: when the member names the agent alone (``_reject_rule``).
 _NOT_NEWEST = ("A newer commit of the agent waits for a decision on top of this one in its "
-               "clone. Decide the newer commit first, on the Agents page. Nothing changed.")
+               "clone. Decide that commit first. The chat can reject it when the member names "
+               "the agent alone. Only the Agents page approves a commit, and the page shows "
+               "the newest rows. Nothing changed.")
 #: A newer commit of the agent that is approved already is on top of the commit
 #: (a pull request opened, or an auto-push). The page has no button for it, so
 #: the text gives no step on the page.
@@ -2179,22 +2188,23 @@ _UNDER_DECIDED = ("A newer commit of the agent is on top of this one in its clon
                   "reject it or clear it for a new try. Nothing changed.")
 #: The refusals of a commit that only a newer commit on top blocks.
 _ON_TOP = (_NOT_NEWEST, _UNDER_DECIDED)
-_QUEUE_CUT = ("The self-mutation queue holds more rows than one read gives. No row of the "
-              "read fits, but an older row can. Use the Agents page. Nothing changed.")
-_BAD_SEGMENT = ("The row has an id that the route cannot take as one part of its path. Use "
-                "the Agents page. Nothing changed.")
+_QUEUE_CUT = ("The chat reads only the newest rows of the self-mutation queue, and no row of "
+              "them fits. An older row can fit, and the chat cannot reach it. " + _SHORTER
+              + " Nothing changed.")
+_BAD_SEGMENT = ("The row has an id that the route cannot take as one part of its path, so the "
+                "row stays. Ask the platform operator. Nothing changed.")
 _QUEUE_ROW_CHANGED = ("The row changed after the card showed, so nothing was sent. Ask again "
                       "to see the new card.")
 _QUEUE_ROW_GONE = "The row is not in the self-mutation queue now, so nothing was sent."
 #: No answer, or a 502, 503 or 504, after a send. The route can have acted, so
 #: the tool reads the queue again and says this only when the read does not
 #: prove the change. It never says that nothing changed.
-_QUEUE_UNCONFIRMED = ("The Agent Registry did not confirm the change. Ask the member to look at "
-                      "the self-mutation commits on the Agents page before you ask again.")
+_QUEUE_UNCONFIRMED = ("The Agent Registry did not confirm the change. If the member asks again, "
+                      "the chat reads the queue first and shows the row as it is then.")
 #: Another 5xx after a send, when the read again does not prove the change.
-_QUEUE_FAULT = ("The Agent Registry answered with a fault, so the result is not known. Ask the "
-                "member to look at the self-mutation commits on the Agents page, and ask the "
-                "platform operator.")
+_QUEUE_FAULT = ("The Agent Registry answered with a fault, so the result is not known. If the "
+                "member asks again, the chat reads the queue first. Ask the platform operator "
+                "about the fault.")
 
 _STATUS_WORDS = {"pending": "waits for review", "eval_failed": "failed its tests",
                  "approved": "approved", "rejected": "rejected", "pr_open": "pull request open"}
@@ -2320,7 +2330,12 @@ def _newer_on_top(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None
     commit is on top of the commit of *row* in the clone, so the route of the
     reject or the re-mutate only marks *row* and resets nothing. A later
     approve of the newer commit then pushes the commit of *row* too, as its
-    parent. The text says whether that newer commit still waits."""
+    parent. The text says whether that newer commit still waits.
+
+    The rule skips a rejected row. A rejected commit can still sit in the clone
+    (its reject resets nothing when it is not the last commit), so the route
+    can reset nothing under a card too. The card says so: the commit leaves the
+    clone only when it is the last commit there."""
     for r in rows:
         if r is row or (r.get("type") == "pending_commit" and r.get("id") == row.get("id")):
             return None
@@ -2518,7 +2533,7 @@ async def agent_registry_reject_mutation(agent: str = "", commit: str = "") -> d
         agent: the name or the display name of the agent, as the member gave it. The tool reads the queue itself, so read nothing first.
         commit: the commit SHA that the Agents page shows on the row. Without it, the tool takes the newest commit of the agent that waits for a decision.
 
-    The commit leaves the clone of the agent when it is the last commit there, and nobody can approve it after. A commit with a newer commit of the agent on top gets no card. Only the Agents page approves a commit.
+    The commit leaves the clone of the agent when it is the last commit there, and nobody can approve it after. A commit under a newer commit of the agent that is not rejected gets no card. A rejected commit can still sit in the clone. Only the Agents page approves a commit.
     """
     member, refused = _member_or_refusal()
     if refused:
@@ -2553,7 +2568,7 @@ async def agent_registry_reject_mutation(agent: str = "", commit: str = "") -> d
     short, _whole = _sha_of(row)
     who = _shown(row.get("agent"), 64)
     done = {"ok": True, "agent": who, "commit": short,
-            "answer": f"The commit {short} of the agent {who} is rejected." + _RELOAD}
+            "answer": f"The commit {short} of the agent {who} is rejected."}
     if code != 200:
         return await _queue_after(
             code, body, member,
@@ -2567,9 +2582,9 @@ async def agent_registry_remutate(agent: str = "", commit: str = "") -> dict[str
 
     Args:
         agent: the name or the display name of the agent, as the member gave it. The tool reads the queue itself, so read nothing first.
-        commit: the commit SHA that the Agents page shows on the row. Without it, the tool takes the newest commit of the agent, when that commit failed its tests.
+        commit: the commit SHA that the Agents page shows on the row. Without it, the tool takes the newest commit of the agent that is not rejected, when that commit failed its tests.
 
-    The commit leaves the clone of the agent when it is the last commit there, and the next run of the agent can try a new fix. A commit with a newer commit of the agent on top gets no card.
+    The commit leaves the clone of the agent when it is the last commit there, and the next run of the agent can try a new fix. A commit under a newer commit of the agent that is not rejected gets no card. A rejected commit can still sit in the clone.
     """
     member, refused = _member_or_refusal()
     if refused:
@@ -2598,7 +2613,7 @@ async def agent_registry_remutate(agent: str = "", commit: str = "") -> dict[str
     who = _shown(row.get("agent"), 64)
     done = {"ok": True, "agent": who, "commit": short,
             "answer": (f"The commit {short} of the agent {who} is cleared. The next run of the "
-                       "agent can try a new fix." + _RELOAD)}
+                       "agent can try a new fix.")}
     if code != 200:
         return await _queue_after(
             code, body, member,
@@ -2640,7 +2655,7 @@ async def agent_registry_delete_mutation(agent: str = "", commit: str = "") -> d
     short, _whole = _sha_of(row)
     who = _shown(row.get("agent"), 64)
     done = {"ok": True, "agent": who, "commit": short, "rows_deleted": 1,
-            "answer": f"The row of the commit {short} of the agent {who} is deleted." + _RELOAD}
+            "answer": f"The row of the commit {short} of the agent {who} is deleted."}
     if code != 200:
         # Only a whole read with no row of that id proves the delete.
         return await _queue_after(
@@ -2650,7 +2665,7 @@ async def agent_registry_delete_mutation(agent: str = "", commit: str = "") -> d
     if deleted == 0:
         return {"ok": True, "agent": who, "commit": short, "rows_deleted": 0,
                 "answer": f"The row of the commit {short} was gone already, so nothing was "
-                          "deleted." + _RELOAD}
+                          "deleted."}
     return done
 
 
@@ -2740,7 +2755,7 @@ async def agent_registry_dismiss_mutation(agent: str = "", commit: str = "") -> 
     _log.info("agent_registry_tool.dismiss_sent", status=code)
     done = {"ok": True, "run": run, "rows_deleted": count,
             "answer": (f"{count} event row{'' if count == 1 else 's'} of the run {run} "
-                       f"{'is' if count == 1 else 'are'} dismissed." + _RELOAD)}
+                       f"{'is' if count == 1 else 'are'} dismissed.")}
     if code != 200:
         return await _queue_after(
             code, body, member,
@@ -2750,7 +2765,7 @@ async def agent_registry_dismiss_mutation(agent: str = "", commit: str = "") -> 
         return {**done, "rows_deleted": deleted,
                 "answer": (f"The dismiss deleted {deleted} event rows of the run {run}, and the "
                            f"card showed {count}. The queue changed after the last read."
-                           + _RELOAD)}
+)}
     return done
 
 
