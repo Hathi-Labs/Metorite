@@ -346,10 +346,12 @@ def test_the_one_connection_path_follows_the_ledger_and_rolls_back(owner, built)
         eng.dispose()
 
 
-# The hang guard: pytest-timeout fails the test after 30 s, and only a hang
-# reaches it. The event is the 55P03 of the 2 s lock_timeout, asserted below.
-# test_no_new_clock_flakes refuses a wall-clock budget here (task 5169).
-@pytest.mark.timeout(30)
+# The hang guard: pytest-timeout fails the test after 120 s, and only a hang
+# reaches it. It also counts the setup of the module fixtures (about 25 s when
+# this test runs alone), so 120 s leaves room on a loaded box. The event is the
+# 55P03 of the 2 s lock_timeout, asserted below. test_no_new_clock_flakes
+# refuses a wall-clock budget here (task 5169).
+@pytest.mark.timeout(120)
 def test_a_held_ledger_row_fails_the_write_and_does_not_hang(owner, built) -> None:
     """The caller's open transaction holds the row that ``_record`` must
     upsert. The ledger connection has the lock timeout of a file connection,
