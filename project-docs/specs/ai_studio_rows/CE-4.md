@@ -46,3 +46,40 @@ The audit chose this guard over two others. A code review before the first run d
 2. §6.6.1 says that `run_tool` serves both callers. The code binds `run_tool` to a chat turn and to a tool version.
 3. §19.10 rule 7 names a fence that is "new with SBX-6". SBX-6a and SBX-6b merged, but the file does not exist.
 4. §20.1 and §20.5 use "CE-4" for the Calendar event store. That is a second item with the same id.
+
+## CE-4a decisions (audit of 2026-12-04, task 5044)
+
+**Status.** Checked against main `fb0ff9850` on 2026-12-04. The audit gave NO-GO for the bare row, because three choices were open. These decisions close them, and they bind the build. The slice is backend only, and it adds no migration.
+
+**What exists.** The version states exist. Only the owner requests an approval. Another holder of `studio:publish` approves, but the owner and the publisher cannot (PKG-Q10). The route takes the right and the email from `UserContext` (R5).
+
+Reach is already private before an approval. An org install needs `approved` (`_org_gate`). A group install and a share of a code package need `approved` (`_approval_gate`). No version that is not a tool runs, because `_tool_files` gives no files. So CE-4a only lifts the refusal in `request_org_approval` and `approve_version`.
+
+1. **Only a version of modules opens.** A version can hold screen files and modules together. A new predicate keeps the refusal (409 `SCREEN_REVIEW_WAITS`) for each version that holds any file outside `modules/`. Only a version whose files are all module files may be requested and approved. The screen lift stays with L1b.
+2. **No blind approval.** The approve body carries `files_sha256`, which the approver reads from the review reader (`tool_version_for_review`, `GET /approvals/{id}/versions/{n}`). The pattern is that of `consent_hash` in J6b-1. A missing or wrong hash gives 409, and the store writes nothing. The approval page sends no hash today, so it fails closed with no UI change. A file view in the approval page is a later slice, and it needs the owner preview (D145).
+3. **Dark.** A new org flag in `routes/studio/flags.py`, default off, gates the lift. With the flag off, a version of modules keeps the 409 of today.
+4. **A module still runs nowhere.** `runnable_tool_files` gives no files after the approval too.
+
+**Non-goals.** No screen lift (L1b), no run (CE-4c), no catalog row (CE-4b), no UI and no migration.
+
+**Files.** `apps/services/gateway/gateway/studio/packages_store.py`, `apps/services/gateway/gateway/routes/studio/packages.py`, `apps/services/gateway/gateway/routes/studio/flags.py`, the new `tests/unit/test_studio_code_approval_r8.py`, and the tests that assert the old 409 (`test_studio_module_merge.py`, `test_studio_module_merge_r8.py`).
+
+**Done when.** These tests pass on a real database (R8):
+
+- With the flag on, a request and an approve of a version of modules move it to `pending`, then to `approved`.
+- A version with a screen file, alone or beside modules, keeps 409 `SCREEN_REVIEW_WAITS`.
+- With the flag off, a version of modules keeps the 409.
+- A missing or wrong `files_sha256` gives 409, and nothing changes.
+- A self-approval gives 403. Another org gives 404.
+- `runnable_tool_files` gives no files after the approval.
+
+**Verify.** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1800 uv run pytest -q -rs tests/unit/test_studio_code_approval_r8.py tests/unit/test_studio_module_merge.py tests/unit/test_studio_module_merge_r8.py tests/unit/test_studio_package_approval.py tests/unit/test_studio_package_approval_r8.py tests/unit/test_studio_package_approval_routes.py tests/unit/test_studio_package_install.py tests/unit/test_studio_publish_install.py tests/unit/test_studio_code_right.py tests/unit/test_flag_registry.py
+python3 scripts/ai_studio_rows.py check
+```
+
+No R8 test may skip.
+
+**Drift.** The text of `SCREEN_REVIEW_WAITS`, the docstring of `approve_version` and the module docstring say that no reader shows the files. SBX-6c built that reader. G8.md decision 5 says that the reader reads the five tool files only, but the code reads every file. §19.10 rule 7 credits its fence to "SBX-6 and B8". CE-4a builds it.
