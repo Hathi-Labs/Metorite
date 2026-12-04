@@ -13,6 +13,9 @@
 
 The parser half is SBX-F24, ``test_sandbox_scope_all_orgs.py``.
 
+SBX-15b2 adds done-when 15 of §12.10: a tool build, its smoke test and the
+one-org lock on a second daemon, through the remote proxy with no mount.
+
 SBX-4b1 adds done-when 20 (the token reaches the command by an env file
 only) and 23 (the two mounts of ``<tool-data>``, no overlap with
 ``projects_mounts``, and ``end_run`` removes ``<tool-data>``). It also holds
@@ -21,6 +24,7 @@ the scope check, the two caps and the lock of (org, thread) of
 """
 from __future__ import annotations
 
+import json
 import stat
 import uuid
 from pathlib import Path
@@ -36,6 +40,7 @@ from tests.unit._sandbox_broker_fakes import (
     flag_values,
     mounts_of,
 )
+from tests.unit.test_coding_sandbox_image import coding_sandbox_image  # noqa: F401
 
 ORG = "aaaaaaaa-0000-0000-0000-00000000004b"
 
@@ -479,3 +484,92 @@ async def test_tools_production_guard(
     assert len(docker.runs()) == 1, "the late check refused before docker run"
     monkeypatch.setattr(s, "acb_env", "dev")
     await broker.stop()
+
+
+# ── SBX-15b2: the build on a second daemon (§12.10 done-when 15) ────────────
+
+
+@pytest.fixture
+def remote_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_image: str,  # noqa: F811
+) -> Any:
+    """The world of ``real_build`` on ``docker-remote``, at the daemon of
+    ``SANDBOX_REMOTE_TEST_DOCKER_HOST`` (the default daemon by its explicit
+    address when unset). The stub index and the proxy image are there too."""
+    from tests.unit.test_sandbox_remote_backend import _test_host
+    from tests.unit.test_user_tool_build import build_world
+
+    with build_world(monkeypatch, tmp_path, coding_sandbox_image, host=_test_host()) as world:
+        yield world
+
+
+@pytest.mark.sandbox_docker
+async def test_remote_tools_build_smoke_run_on_second_daemon(remote_build: Any) -> None:
+    """Done-when 15 (§12.10 D3, D4). A tool build goes to the remote daemon
+    through the step engine. pip installs through the remote proxy, which has
+    no bind mount, from a stub index. The smoke test reaches a stub door and
+    writes ``result.json``. While org A holds the box, org B gets
+    ``SandboxBusy``. After A's run ends, the proxy stays up, and the admit
+    lets org B start: it ignores the proxy. The runtime comes from
+    ``SANDBOX_REMOTE_TEST_RUNTIME``."""
+    from acb_skills.write_artifact import derive_artifact_context
+
+    from tests.unit.test_user_tool_build import (
+        _READ_TWO_PAGES,
+        WHEEL_NAME,
+        WHEEL_VERSION,
+        _docker,
+        _fixture_package,
+        _proxy_lines,
+        _stop,
+        write_package,
+    )
+
+    real = remote_build
+    kit = real.kit
+    lock = f"{WHEEL_NAME}=={WHEEL_VERSION} --hash=sha256:{real.sha}\n"
+    files = _fixture_package(_READ_TWO_PAGES, reads=["crm:read", "projects:read"], lock=lock)
+    try:
+        with bound_run(kit.ORG_A, member=kit.MEMBER, thread=str(uuid.uuid4())):
+            derive_artifact_context(run_id=f"run-{uuid.uuid4().hex[:8]}")
+            try:
+                async with real.ute.start_build({"crm:read", "projects:read"}) as build:
+                    write_package(build.tool_data / "pkg", files)
+                    result = await build.run_smoke()
+                    handle = build.handle
+                    with bound_run(kit.ORG_B, member=kit.MEMBER, thread=str(uuid.uuid4())), \
+                            pytest.raises(sb.SandboxBusy):
+                        await real.broker.acquire_tool()
+            finally:
+                await real.broker.end_run()
+        await real.broker.settle()
+        gone = _docker("ps", "-aq", "--filter", f"label={sb.LABEL_START}={handle.start_id}",
+                       host=real.host)
+        proxy = _docker(
+            "inspect", "--format", "{{json .Mounts}}|{{json .HostConfig.Tmpfs}}", real.proxy,
+            host=real.host,
+        )
+        lines = _proxy_lines(real.proxy, real.host)
+        with bound_run(kit.ORG_B, member=kit.MEMBER, thread=str(uuid.uuid4())):
+            other = await real.broker.acquire_tool()
+            await real.broker.release_tool(other)
+            await real.broker.end_run()
+        await real.broker.settle()
+    finally:
+        await _stop(real.broker, real.host)
+    assert handle.remote
+    assert proxy.returncode == 0, proxy.stderr
+    mounts, tmpfs = proxy.stdout.strip().split("|", 1)
+    assert json.loads(mounts) in ([], None), f"the remote proxy mounts nothing: {mounts}"
+    assert sb.EGRESS_GRANTS_TARGET in json.loads(tmpfs)
+    allowed = {(x["host"], x["decision"]) for x in lines}
+    assert ("pypi-stub.test", "allow") in allowed, "pip did not reach the index through the proxy"
+    assert other.org == kit.ORG_B and other.remote
+    assert gone.returncode == 0 and gone.stdout.strip() == "", (
+        "the remote tools container outlived its run"
+    )
+    # Last: the door half needs a route from the bridge of the daemon to the
+    # door kit on this host. A host firewall that drops it fails only here.
+    assert (sb.DOOR_HOST, "allow") in allowed
+    assert result.passed, (result.outcome, result.error_class, result.output[-1500:])
+    assert result.api_reads == 2 and result.refusals == 0
