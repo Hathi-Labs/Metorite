@@ -41,6 +41,7 @@ returns no row, so an empty answer alone would pass on a broken build.
 
 from __future__ import annotations
 
+import json
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -989,10 +990,33 @@ _TB_ACCESS = [
 ]
 #: tag -> object -> (rules, access).
 _TB_OBJECTS: dict[str, dict[str, tuple[list, list | None]]] = {
-    "A": {"claim": ([_TB_RULE], None), "case": ([_TB_RULE], _TB_ACCESS)},
+    "A": {"claim": ([_TB_RULE], None), "case": ([_TB_RULE], _TB_ACCESS),
+          "memo": ([_TB_RULE], None), "note": ([_TB_RULE], None),
+          "slim": ([_TB_RULE], None)},
     "B": {"claim": ([_TB_RULE], None)},
     "C": {"visit": ([_TB_NO_BELL], None)},
 }
+
+
+#: P1 of the review: what version 1 of package A, the installed version,
+#: declares for each object. `memo` is in the draft only. `note` has no
+#: `title` field, and `slim` has no pause field `state`.
+_TB_INSTALLED_KEYS: dict[str, set[str]] = {
+    "claim": {f["key"] for f in _TB_FIELDS},
+    "case": {f["key"] for f in _TB_FIELDS},
+    "note": {f["key"] for f in _TB_FIELDS} - {"title"},
+    "slim": {f["key"] for f in _TB_FIELDS} - {"state"},
+}
+
+
+def _tb_installed_manifest() -> dict:
+    """The manifest of the installed version 1 of package A."""
+    return {
+        "studio": 1, "id": "tb-installed", "name": "Claims", "purpose": "Chase late claims.",
+        "objects": [{"name": n, "fields": [f for f in _TB_FIELDS if f["key"] in keys],
+                     "rules": [_TB_RULE]} for n, keys in _TB_INSTALLED_KEYS.items()],
+        "actions": [{"id": "add", "uses": "object:claim.create"}],
+    }
 
 
 def _tb_manifest(objects: dict[str, tuple[list, list | None]]) -> dict:
@@ -1074,8 +1098,9 @@ def timer_world():
         c.execute(text(
             "INSERT INTO app_versions (app_id, version, manifest, bundle_html, bundle_sha256, "
             "published_by, organization_id) VALUES (CAST(:id AS uuid), 1, "
-            "CAST('{\"studio\": 1}' AS jsonb), '', '', :o, CAST(:org AS uuid))"),
-            {"id": w.pkg["A"], "o": TB_OWNER_A, "org": w.org["A"]})
+            "CAST(:m AS jsonb), '', '', :o, CAST(:org AS uuid))"),
+            {"id": w.pkg["A"], "o": TB_OWNER_A, "org": w.org["A"],
+             "m": json.dumps(_tb_installed_manifest())})
         c.execute(text(
             "INSERT INTO package_install (app_id, version, scope_kind, scope_subject, "
             "installed_by, organization_id) VALUES (CAST(:id AS uuid), 1, 'org', 'org', :o, "
@@ -1187,9 +1212,11 @@ class _Counting:
     def __init__(self, db) -> None:
         self.db = db
         self.n = 0
+        self.sql: list[str] = []
 
     async def execute(self, *args, **kwargs):
         self.n += 1
+        self.sql.append(str(args[0]))
         return await self.db.execute(*args, **kwargs)
 
     def begin_nested(self):
@@ -1198,22 +1225,24 @@ class _Counting:
 
 def _tb_read(w, tag: str, viewer: Viewer, *, count: bool = False, limit: int = 15):
     """`objects_store.timers_soon` for *viewer* in org *tag*, with the real
-    package check. With *count*, it answers ``(result, statements)``."""
+    package check of `timer_bell`. With *count*, it answers ``(result,
+    statements)``, where statements is the list of the SQL texts."""
     from gateway.db import tenant_session as _ts
-    from gateway.studio import access, objects_store
+    from gateway.studio import access, objects_store, timer_bell
 
     async def body():
         async with _ts(w.org[tag]) as db:
             counted = _Counting(db)
+            session = counted if count else db
 
-            async def reads(pid: str) -> bool:
-                return await access.member_reads_package(
-                    db, member=viewer.email, package_id=pid, organization_id=w.org[tag],
-                    studio_held=True)
+            async def package_of(pid: str):
+                return timer_bell.reach(await access.member_package(
+                    session, member=viewer.email, package_id=pid, organization_id=w.org[tag],
+                    studio_held=True))
 
-            got = await objects_store.timers_soon(counted if count else db, viewer, limit=limit,
-                                                  reads_package=reads)
-            return (got, counted.n) if count else got
+            got = await objects_store.timers_soon(session, viewer, limit=limit,
+                                                  package_of=package_of)
+            return (got, counted.sql) if count else got
 
     return _tb_on_app_role(w, body)
 
@@ -1323,13 +1352,60 @@ class TestTheTimerBell:
         assert _tb_rows(_tb_needs(tw, "B", TB_OWNER_B)) == []
 
     def test_with_no_bell_timer_in_the_org_the_read_is_one_statement(self, tw):
+        """P2 and P3: one read of the store. The deadline adds three
+        statements that read no table: read, set and restore the LOCAL
+        statement_timeout. The list runs under the deadline."""
         _tb_record(tw, "C", "visit", due=_tb_db_iso(tw, "20 minutes"), agent=TB_OWNER_C)
         got, statements = _tb_read(tw, "C", Viewer(TB_OWNER_C), count=True)
         assert got.rows == () and got.next_edge is None
-        assert statements == 1
-        # Control: an org with a bell timer sends more.
+        store = [i for i, q in enumerate(statements) if "studio_" in q]
+        assert len(store) == 1
+        assert len(statements) == 4
+        # The timeout is set before the list, and no statement reads a table.
+        assert "set_config('statement_timeout'" in statements[store[0] - 1]
+        # Control: an org with a bell timer sends more reads of the store.
         _, more = _tb_read(tw, "A", Viewer(TB_ANA), count=True)
-        assert more > 1
+        assert len([q for q in more if "studio_" in q]) > 1
+
+    def test_the_package_check_runs_under_the_deadline(self, tw):
+        """P3: the LOCAL statement_timeout is set to what is left just before
+        the package check, which sends its statements on the same session."""
+        _tb_record(tw, "A", "claim", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA)
+        _, statements = _tb_read(tw, "A", Viewer(TB_ANA), count=True)
+        listed = next(i for i, q in enumerate(statements) if "studio_objects" in q)
+        assert "set_config('statement_timeout'" in statements[listed + 1]
+
+    def test_an_install_viewer_gets_no_row_of_a_draft_only_object(self, tw):
+        """P1: `memo` is in the draft, not in the installed version 1."""
+        _tb_record(tw, "A", "memo", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA)
+        assert _tb_read(tw, "A", Viewer(TB_ANA)).rows == ()
+        assert _tb_rows(_tb_needs(tw, "A", TB_ANA)) == []
+        # Control: the owner reads the draft, and the record names the owner.
+        _tb_record(tw, "A", "memo", due=_tb_db_iso(tw, "21 minutes"), agent=TB_OWNER_A)
+        assert len(_tb_read(tw, "A", Viewer(TB_OWNER_A)).rows) == 1
+
+    def test_an_install_viewer_gets_no_title_key_the_version_does_not_declare(self, tw):
+        """P1: `note` of version 1 has no `title` field. The title rule of
+        REL-R1 (`title_key_of`) then takes the first field of THAT version,
+        `due`, as the record doors of `invoke.py` do. The title of the draft
+        stays out."""
+        due = _tb_db_iso(tw, "20 minutes")
+        _tb_record(tw, "A", "note", due=due, agent=TB_ANA, title="Secret draft title")
+        [row] = _tb_read(tw, "A", Viewer(TB_ANA)).rows
+        assert row.title == due
+        assert "Secret" not in repr(_tb_needs(tw, "A", TB_ANA))
+        # Control: the owner reads the draft title.
+        _tb_record(tw, "A", "note", due=_tb_db_iso(tw, "21 minutes"), agent=TB_OWNER_A,
+                   title="Secret draft title")
+        [own] = _tb_read(tw, "A", Viewer(TB_OWNER_A)).rows
+        assert own.title == "Secret draft title"
+
+    def test_an_install_viewer_gets_no_row_when_the_version_lacks_the_pause_field(self, tw):
+        """P1: `slim` of version 1 has no pause field `state`."""
+        _tb_record(tw, "A", "slim", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA)
+        assert _tb_read(tw, "A", Viewer(TB_ANA)).rows == ()
+        _tb_record(tw, "A", "slim", due=_tb_db_iso(tw, "21 minutes"), agent=TB_OWNER_A)
+        assert len(_tb_read(tw, "A", Viewer(TB_OWNER_A)).rows) == 1
 
     def test_with_the_flag_off_the_source_is_absent_and_sends_no_statement(
         self, tw, monkeypatch,

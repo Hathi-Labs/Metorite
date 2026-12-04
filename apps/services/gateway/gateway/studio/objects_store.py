@@ -352,7 +352,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common import studio_query
@@ -3511,6 +3511,16 @@ class _Timed:
         await self._db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
         return await self._db.execute(stmt, params)
 
+    async def arm(self) -> None:
+        """Set the LOCAL ``statement_timeout`` to the time that is left, for
+        a statement that another module sends on the same session (E9c-1:
+        the package check). It refuses with ``query_timeout`` when none is
+        left."""
+        left = self._deadline - _clock()
+        if left <= 0:
+            raise QueryError(studio_query.TIMEOUT, self._message)
+        await self._db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
+
 
 @asynccontextmanager
 async def _time_limit(db: Any, deadline: float,
@@ -6214,51 +6224,100 @@ class TimersSoon:
 _NO_TIMERS = TimersSoon((), False, None)
 
 
+@runtime_checkable
+class InstalledView(Protocol):
+    """The installed version of an app, as an install viewer reads it (J2a):
+    ``package_host.viewer.InstalledApp``. This module cannot import that
+    class, because ``viewer`` imports this module."""
+
+    @property
+    def object_names(self) -> frozenset[str]: ...
+
+    def field_keys(self, object_name: str) -> frozenset[str]: ...
+
+
+#: The answer of a package check for the owner of the package: the owner reads
+#: the draft, so every object and every field of it.
+OWNER_READ = object()
+
+
+def _bell_reach(app: Any, name: str, rule: Rule) -> tuple[bool, Collection[str] | None]:
+    """``(reads, only_keys)`` of the timer *rule* of object *name* for the
+    answer *app* of a package check. The owner reads every key. An install
+    viewer reads only an object that the installed version declares, and only
+    when that version declares the due field, the person field and the pause
+    field. Its title keys are the keys of that version. Any other answer reads
+    nothing (fail closed)."""
+    if app is OWNER_READ:
+        return True, None
+    if not isinstance(app, InstalledView) or name not in app.object_names:
+        return False, None
+    keys = app.field_keys(name)
+    needed = {str(rule.field), str(rule.person)}
+    if rule.pause is not None:
+        needed.add(rule.pause.field)
+    return needed <= keys, keys
+
+
 async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
-                      reads_package: Callable[[str], Awaitable[bool]]) -> TimersSoon:
+                      package_of: Callable[[str], Awaitable[Any]]) -> TimersSoon:
     """The records of the bound org whose timer ends soon and that name
     *viewer* in the person field of the timer, the oldest due first, at most
     *limit* (1 to :data:`MAX_TIMER_READ`). E9c-1.
 
-    One statement lists the timers with a ``person`` key. With none, the read
-    ends there (P2). It reads at most :data:`MAX_BELL_TIMERS` timers, by
-    package, object and rule, and past that it sets ``capped``. Each check
-    fails closed. A package counts only when the awaitable ``reads_package``
-    answers True for its id (``access.member_reads_package``). An object
-    counts only when the scope of *viewer* reads a record of it, and its due
-    field and its person field are not in ``maybe_hidden``. A row-bound scope
-    adds the row rule to the SQL. A record in a pause never shows. A timer
-    whose fields no longer fit is left out.
+    One read of the store lists the timers with a ``person`` key. With none,
+    the read ends there (P2). It reads at most :data:`MAX_BELL_TIMERS` timers,
+    by package, object and rule, and past that it sets ``capped``. Each check
+    fails closed.
 
-    The read after the list runs under ONE :func:`_time_limit` of
-    :data:`TIMER_BELL_TIMEOUT_MS`, and the deadline starts before the list.
-    A timeout raises ``QueryError`` (``query_timeout``). The title comes from
-    :func:`record_titles` with the same viewer. A record with no title that
-    the viewer may read is "A record of <object label>". No other field value
-    leaves the read."""
+    * **The package.** The awaitable ``package_of`` answers how *viewer* reads
+      a package: :data:`OWNER_READ`, an :class:`InstalledView`, or None. An
+      install viewer reads only an object of the installed version, and only
+      when that version declares the due, person and pause fields. Its titles
+      take only the keys of that version, as the record doors of
+      ``routes/studio/invoke.py`` do.
+    * **The object.** It counts only when the scope of *viewer* reads a record
+      of it, and its due field and its person field are not in
+      ``maybe_hidden``. A row-bound scope adds the row rule to the SQL. A
+      record in a pause never shows. A timer whose fields no longer fit is
+      left out.
+
+    The WHOLE read runs under ONE :func:`_time_limit` of
+    :data:`TIMER_BELL_TIMEOUT_MS`: the list, each package check, each timer
+    and the titles. A timeout raises ``QueryError`` (``query_timeout``). The
+    title comes from :func:`record_titles` with the same viewer. A record with
+    no title that the viewer may read is "A record of <object label>". No
+    other field value leaves the read."""
     who = _check_viewer(viewer)
     if type(limit) is not int or not 1 <= limit <= MAX_TIMER_READ:
         raise ObjectStoreError(f"limit is 1 to {MAX_TIMER_READ}")
     deadline = _clock() + TIMER_BELL_TIMEOUT_MS / 1000
-    listed = (await db.execute(text(_BELL_OBJECTS_SQL), {"n": MAX_BELL_TIMERS + 1})).all()
-    if not listed:
-        return _NO_TIMERS
-    timers: list[tuple[str, str, str, str, Rule]] = []
-    for row in listed:
-        label = str(row[3] or "").strip() or str(row[2])
-        for rule in stored_rules(_json(row[4])):
-            if rule.kind == TIMER and rule.person is not None and rule.warn_before is not None:
-                timers.append((str(row[1]), str(row[2]), str(row[0]), label, rule))
-    timers.sort(key=lambda t: (t[0], t[1], t[4].name))
-    capped = len(timers) > MAX_BELL_TIMERS
     found: list[tuple[str, str, str, str, Rule, str, str]] = []
     edges: list[str] = []
-    packages: dict[str, bool] = {}
+    capped = False
+    keys_of: dict[tuple[str, str], Collection[str] | None] = {}
     async with _time_limit(db, deadline, _BELL_TIMEOUT_MESSAGE) as timed:
+        listed = (await timed.execute(text(_BELL_OBJECTS_SQL),
+                                      {"n": MAX_BELL_TIMERS + 1})).all()
+        if not listed:
+            return _NO_TIMERS
+        timers: list[tuple[str, str, str, str, Rule]] = []
+        for row in listed:
+            label = str(row[3] or "").strip() or str(row[2])
+            for rule in stored_rules(_json(row[4])):
+                if rule.kind == TIMER and rule.person is not None and rule.warn_before is not None:
+                    timers.append((str(row[1]), str(row[2]), str(row[0]), label, rule))
+        timers.sort(key=lambda t: (t[0], t[1], t[4].name))
+        capped = len(timers) > MAX_BELL_TIMERS
+        packages: dict[str, Any] = {}
         for pid, name, oid, label, rule in timers[:MAX_BELL_TIMERS]:
             if pid not in packages:
-                packages[pid] = await reads_package(pid) is True
-            if not packages[pid]:
+                # The check runs on the same session, so the LOCAL timeout of
+                # the deadline binds its statements too (decision 9).
+                await timed.arm()
+                packages[pid] = await package_of(pid)
+            reads, only_keys = _bell_reach(packages[pid], name, rule)
+            if not reads:
                 continue
             view = await _view(timed, oid, pid, who)
             if view is None or not view.scope.reads:
@@ -6283,9 +6342,10 @@ async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
             capped = capped or len(soon) > limit
             for r in rows:
                 edges.append(str(r[1]))
+            keys_of[(pid, oid)] = only_keys
             for r in soon[:limit]:
                 found.append((pid, name, oid, label, rule, str(r[0]), str(r[1])))
-        titles = await _bell_titles(db, found, who, deadline)
+        titles = await _bell_titles(db, found, who, deadline, keys_of)
     found.sort(key=lambda f: (f[6], f[5]))
     capped = capped or len(found) > limit
     out = tuple(
@@ -6297,16 +6357,21 @@ async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
 
 
 async def _bell_titles(db: Any, found: Sequence[tuple[Any, ...]], who: Viewer,
-                       deadline: float) -> dict[tuple[str, str], str]:
+                       deadline: float,
+                       keys_of: Mapping[tuple[str, str], Collection[str] | None],
+                       ) -> dict[tuple[str, str], str]:
     """The title of each found record, by ``(object id, record id)``, through
-    :func:`record_titles` with *who*, inside what is left of *deadline*. A
-    title that is only the record id counts as no title."""
+    :func:`record_titles` with *who*, inside what is left of *deadline*. For an
+    install viewer, ``keys_of`` holds the keys of the installed version, and
+    the title takes no other key. A title that is only the record id counts
+    as no title."""
     by_object: dict[tuple[str, str], list[str]] = {}
     for pid, _name, oid, _label, _rule, rid, _due in found:
         by_object.setdefault((pid, oid), []).append(rid)
     out: dict[tuple[str, str], str] = {}
     for (pid, oid), ids in by_object.items():
         named = await record_titles(db, oid, ids, package_id=pid, viewer=who,
+                                    only_keys=keys_of.get((pid, oid)),
                                     budget_s=deadline - _clock())
         for rid, title in named.items():
             if title and title != rid:

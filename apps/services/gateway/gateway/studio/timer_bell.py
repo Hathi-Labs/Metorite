@@ -12,10 +12,13 @@ no bell of its own).
 * **The viewer is the member.** ``Viewer(user.email)``, as the routes build it
   (``routes/studio/invoke._row_viewer``). So the row rules and the ``hide`` of
   C8a bind the read as they bind that member.
-* **The package check.** ``access.member_reads_package`` decides each package,
-  in the same session. The provider runs only for a member who holds
-  ``feature:studio`` (the ``features`` of its registry entry), so the call
-  passes ``studio_held=True``, as the HTTP door does.
+* **The package check.** ``access.member_package`` resolves each package, in
+  the same session. It answers the owner's draft, the installed version of an
+  install (J2a), or None. An install viewer reads only the objects and the
+  fields of the installed version (``objects_store.InstalledView``). The
+  provider runs only for a member who holds ``feature:studio`` (the
+  ``features`` of its registry entry), so the call passes
+  ``studio_held=True``, as the HTTP door does.
 * **The read.** ``objects_store.timers_soon`` holds the SQL and each
   visibility check, and it fails closed.
 
@@ -29,7 +32,19 @@ from typing import Any
 from acb_common.studio_access import Viewer
 
 from gateway.db import tenant_session
-from gateway.studio import access, objects_store
+from gateway.package_host.viewer import InstalledApp
+from gateway.studio import access, objects_store, packages_store
+
+
+def reach(app: Any) -> Any:
+    """The answer of a package check, in the form of ``timers_soon``: the
+    owner's draft is :data:`~objects_store.OWNER_READ`, an install is its
+    ``InstalledApp``, and any other answer is None (fail closed)."""
+    if isinstance(app, packages_store.Package):
+        return objects_store.OWNER_READ
+    if isinstance(app, InstalledApp):
+        return app
+    return None
 
 
 async def bell_rows(user: Any, *, limit: int) -> objects_store.TimersSoon:
@@ -44,10 +59,9 @@ async def bell_rows(user: Any, *, limit: int) -> objects_store.TimersSoon:
     viewer = Viewer(member)
     async with tenant_session(org) as db:
 
-        async def reads_package(package_id: str) -> bool:
-            return await access.member_reads_package(
+        async def package_of(package_id: str) -> Any:
+            return reach(await access.member_package(
                 db, member=viewer.email, package_id=package_id, organization_id=org,
-                studio_held=True)
+                studio_held=True))
 
-        return await objects_store.timers_soon(db, viewer, limit=limit,
-                                               reads_package=reads_package)
+        return await objects_store.timers_soon(db, viewer, limit=limit, package_of=package_of)

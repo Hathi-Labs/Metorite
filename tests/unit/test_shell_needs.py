@@ -1609,6 +1609,33 @@ class TestTheTimerBell:
         assert order.index("studio_timers") == order.index("studio") + 1
         assert order.index("studio_timers") == order.index("providers") - 1
 
+    def test_the_package_check_maps_the_owner_the_install_and_nothing(self):
+        """Review P1: the owner reads the draft, an install reads its version,
+        and any other answer reads nothing (fail closed)."""
+        from acb_common.studio_rules import parse_rules
+        from gateway.package_host.viewer import InstalledApp
+        from gateway.studio import objects_store, packages_store, timer_bell
+
+        app = InstalledApp(id="a", version=1, manifest={"objects": [
+            {"name": "claim", "fields": [{"key": k} for k in ("due", "agent", "state")]},
+            {"name": "slim", "fields": [{"key": k} for k in ("due", "agent")]},
+        ]})
+        owned = packages_store.Package.__new__(packages_store.Package)
+        assert timer_bell.reach(owned) is objects_store.OWNER_READ
+        assert timer_bell.reach(app) is app
+        for other in (None, True, "a", object()):
+            assert timer_bell.reach(other) is None
+        [rule] = parse_rules([{"name": "sla", "kind": "timer", "field": "due",
+                               "pause": {"field": "state", "in": ["waiting"]},
+                               "warn_before": 3600, "person": "agent"}])
+        reach = objects_store._bell_reach
+        assert reach(objects_store.OWNER_READ, "memo", rule) == (True, None)
+        assert reach(app, "claim", rule) == (True, frozenset({"due", "agent", "state"}))
+        assert reach(app, "memo", rule) == (False, None)
+        assert reach(app, "slim", rule)[0] is False
+        assert reach(None, "claim", rule) == (False, None)
+        assert reach(True, "claim", rule) == (False, None)
+
 
 _CONTROL_PLANE = Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src"
 
