@@ -7,6 +7,8 @@ fixture, whose template build calls ``owner_parity`` once) or its own call to
 ``owner_parity``. No database is needed. The fence parses source files (``ast``), so a word in
 a comment, a docstring or a string never counts as a build or as cover. An
 import alias (``apply_ladder as apply_tenant_ladder``) still counts.
+A file that also runs ``CREATE DATABASE`` and builds the schema there needs its
+own ``owner_parity`` call: the template import does not cover that copy.
 
 ``_FROZEN`` lists the files that are not covered today. They build the ladder
 in the shared ladder database or in a database of their own, and on a login that
@@ -23,104 +25,100 @@ import ast
 import functools
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 _HERE = Path(__file__).resolve().parent
 _SELF = Path(__file__).name
 
 _H3 = "tests.unit.test_h3_rls_promotion_rehearsal"
 _LADDER = "tests.unit._tenant_ladder"
+_LADDER_LEAF = "_tenant_ladder"
 #: The names whose use builds the tenant schema, when they come from _tenant_ladder.
 _BUILD_NAMES = frozenset({"apply_ladder", "ladder", "INIT_SCHEMA"})
+_POLICY_CATALOG = re.compile(r"\bpg_polic(?:y|ies)\b")
+_CREATE_DB = re.compile(r"\bCREATE\s+DATABASE\b", re.IGNORECASE)
+_SKIP = ("_tenant_ladder.py", _SELF, "test_r8_owner_parity.py")
 
 
-@functools.cache
-def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8-sig")  # a BOM is not code
+class _Facts(NamedTuple):
+    """What the fences need from one file. Only these flags are kept, never the
+    tree, so a run holds one parsed file at a time."""
+
+    builds: bool          # it builds the tenant schema
+    covered: bool         # the template or an owner_parity call covers it
+    reads_policies: bool  # code reads pg_policies or pg_policy
+    leaves_out: bool      # code leaves the harness policy out
 
 
-@functools.cache
-def _parse(path: Path) -> ast.AST:
-    """Each file is parsed once per run: three tests read the same tree."""
-    return ast.parse(_read(path), filename=str(path))
-
-
-def _imports(tree: ast.AST, module: str) -> dict[str, str]:
-    """{imported name: local name} for ``from module import a, b as c`` in *tree*."""
-    out: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == module:
-            out.update((a.name, a.asname or a.name) for a in node.names)
-    return out
-
-
-def _calls(tree: ast.AST) -> set[str]:
-    """The plain or attribute names that *tree* calls (``f(...)`` or ``m.f(...)``)."""
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            f = node.func
-            if isinstance(f, ast.Name):
-                out.add(f.id)
-            elif isinstance(f, ast.Attribute):
-                out.add(f.attr)
-    return out
-
-
-def _names(tree: ast.AST) -> set[str]:
-    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-
-
-def _builds_tenant_schema(text: str, tree: ast.AST) -> bool:
-    """Code, not prose: a name from _tenant_ladder that builds the schema is used,
-    or the code holds the path of ``04_policies.sql``. Comments and docstrings
-    are not code, so they never count."""
-    used = _names(tree) | _calls(tree)
-    built = [n for n, local in _imports(tree, _LADDER).items()
-             if n in _BUILD_NAMES and local in used]
-    policies = any(
-        isinstance(n, ast.Constant) and isinstance(n.value, str)
-        and "04_policies" in n.value and n not in _docstrings(tree)
-        for n in ast.walk(tree))
-    return bool(built) or policies
-
-
-def _docstrings(tree: ast.AST) -> set[ast.AST]:
-    out: set[ast.AST] = set()
+def _docstrings(tree: ast.AST) -> set[int]:
+    out: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            body = getattr(node, "body", [])
+            body = node.body
             if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
-                out.add(body[0].value)
+                out.add(id(body[0].value))
     return out
 
 
-def _covered(tree: ast.AST) -> bool:
-    """Covered by the template (the ``promoted`` fixture or a call to
-    ``_clone_promoted_database``, both imported from the H3 module), or by a
-    call to ``owner_parity``. A word in a comment or a string covers nothing."""
-    from_h3 = _imports(tree, _H3)
-    calls = _calls(tree)
-    if "promoted" in from_h3:
-        return True
-    if from_h3.get("_clone_promoted_database", "") in calls:
-        return True
-    return "owner_parity" in calls
+@functools.cache
+def _facts(path: Path) -> _Facts:
+    """Code, not prose: comments never reach the tree, and docstrings are left out."""
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))  # BOM is not code
+    docs = _docstrings(tree)
+    from_h3: dict[str, str] = {}
+    from_ladder: dict[str, str] = {}
+    ladder_modules: set[str] = set()  # local names bound to the _tenant_ladder module
+    used: set[str] = set()            # names read or called
+    attrs: set[tuple[str, str]] = set()  # (module alias, attribute) pairs
+    strings: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            pairs = {a.name: a.asname or a.name for a in node.names}
+            if mod == _H3:
+                from_h3.update(pairs)
+            elif mod == _LADDER or (node.level and mod == _LADDER_LEAF):
+                from_ladder.update(pairs)
+            elif mod in ("tests.unit", "") and _LADDER_LEAF in pairs:
+                ladder_modules.add(pairs[_LADDER_LEAF])
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == _LADDER and a.asname:
+                    ladder_modules.add(a.asname)
+        elif isinstance(node, ast.Name):
+            used.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            used.add(node.attr)
+            if isinstance(node.value, ast.Name):
+                attrs.add((node.value.id, node.attr))
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+              and id(node) not in docs):
+            strings.append(node.value)
+    built = any(n in _BUILD_NAMES and local in used for n, local in from_ladder.items())
+    built = built or any(m in ladder_modules and a in _BUILD_NAMES for m, a in attrs)
+    builds = built or any("04_policies" in t for t in strings)
+    parity_call = "owner_parity" in used
+    template = "promoted" in from_h3 or (
+        "_clone_promoted_database" in from_h3 and from_h3["_clone_promoted_database"] in used)
+    # A file that also makes a database of its own (CREATE DATABASE) and builds
+    # the schema in it is not covered by the template: that copy needs its own
+    # owner_parity call (after mark_scratch).
+    own_db = builds and any(_CREATE_DB.search(t) for t in strings)
+    covered = parity_call or (template and not own_db)
+    reads = any(_POLICY_CATALOG.search(t) for t in strings)
+    leaves_out = (any("r8_owner_parity" in t for t in strings)
+                  or "product_policies" in used or "HARNESS_POLICY" in used)
+    return _Facts(builds, covered, reads, leaves_out)
+
+
+def _files() -> list[Path]:
+    return [p for p in sorted(_HERE.glob("*.py")) if p.name not in _SKIP]
 
 
 def _scan() -> tuple[set[str], set[str]]:
     """(the files that build a tenant schema, the ones of those that are not covered)."""
-    builders: set[str] = set()
-    uncovered: set[str] = set()
-    for path in sorted(_HERE.glob("*.py")):
-        if path.name in ("_tenant_ladder.py", _SELF, "test_r8_owner_parity.py"):
-            continue
-        text = _read(path)
-        tree = _parse(path)
-        if not _builds_tenant_schema(text, tree):
-            continue
-        builders.add(path.name)
-        if not _covered(tree):
-            uncovered.add(path.name)
+    builders = {p.name for p in _files() if _facts(p).builds}
+    uncovered = {p.name for p in _files() if _facts(p).builds and not _facts(p).covered}
     return builders, uncovered
 
 
@@ -139,8 +137,12 @@ _FROZEN = frozenset({
     "test_deployment_resolve_cache.py",
     "test_dev_up.py",
     "test_dev_up_prod_r8.py",
+    "test_email_account_unique_per_tenant.py",
     "test_email_auto_draft_defaults.py",
     "test_email_from_nul_r8.py",
+    "test_email_import_floor.py",
+    "test_email_mailbox_identity.py",
+    "test_email_n_plus_one.py",
     "test_email_otp_token.py",
     "test_email_upsert_guard.py",
     "test_every_app_by_default.py",
@@ -212,6 +214,7 @@ _FROZEN = frozenset({
     "test_task_fields_at_backfill_r8.py",
     "test_tenant_coverage.py",
     "test_tenant_ladder_ledger_r8.py",
+    "test_tenant_policy_empty_setting_r8.py",
     "test_tenant_policy_nullif.py",
 })
 
@@ -233,7 +236,7 @@ def test_the_frozen_list_has_no_stale_entry() -> None:
 
 def test_the_template_build_calls_owner_parity() -> None:
     """The template path covers a file only while ``_build_template`` calls the seam."""
-    text = _read(_HERE / "test_h3_rls_promotion_rehearsal.py")
+    text = (_HERE / "test_h3_rls_promotion_rehearsal.py").read_text(encoding="utf-8")
     build = text.split("def _build_template", 1)[1].split("\n@pytest.fixture", 1)[0]
     assert "owner_parity(" in build
 
@@ -248,30 +251,17 @@ _POLICY_READERS_EXEMPT = frozenset({
     "test_h3_rls_promotion_rehearsal.py",
     "test_tenant_policy_empty_setting_r8.py",
 })
-_POLICY_CATALOG = re.compile(r"\bpg_polic(?:y|ies)\b")
-_LEAVES_OUT = ("r8_owner_parity", "product_policies", "HARNESS_POLICY")
 
 
 def test_each_policy_reader_leaves_out_the_harness_policy() -> None:
-    """A test that reads the policy catalog leaves out the harness policy, by the
-    literal name, by product_policies() or by HARNESS_POLICY. CI cannot see a
-    miss (a superuser login makes no harness policy), so this fence does."""
-    readers: set[str] = set()
-    missing: list[str] = []
-    for path in sorted(_HERE.glob("*.py")):
-        if path.name in ("_tenant_ladder.py", _SELF, "test_r8_owner_parity.py"):
-            continue
-        tree = _parse(path)
-        docs = _docstrings(tree)
-        sql = [n.value for n in ast.walk(tree)
-               if isinstance(n, ast.Constant) and isinstance(n.value, str)
-               and n not in docs and _POLICY_CATALOG.search(n.value)]
-        if not sql:
-            continue
-        readers.add(path.name)
-        if path.name not in _POLICY_READERS_EXEMPT and not any(
-                k in _read(path) for k in _LEAVES_OUT):
-            missing.append(path.name)
+    """Code that reads the policy catalog leaves out the harness policy, by the
+    literal in its SQL, by product_policies() or by HARNESS_POLICY. A comment does
+    not count. CI cannot see a miss (a superuser login makes no harness policy),
+    so this fence does."""
+    readers = {p.name for p in _files() if _facts(p).reads_policies}
+    missing = sorted(p.name for p in _files()
+                     if _facts(p).reads_policies and not _facts(p).leaves_out
+                     and p.name not in _POLICY_READERS_EXEMPT)
     assert readers, "the scan found no policy reader: the fence reads nothing"
     assert missing == [], f"these files count the harness policy: {missing}"
     assert sorted(_POLICY_READERS_EXEMPT - readers) == [], "a stale exempt entry"
