@@ -40,6 +40,7 @@ import { isChromeless, visibleSections } from "@/lib/nav";
 import AccessGate from "@/components/AccessGate";
 import AccountStateBanner from "@/components/AccountStateBanner";
 import WelcomeDialog from "@/components/WelcomeDialog";
+import { ModeQuestion } from "@/components/onboarding/ModeQuestion";
 import { useAccess } from "@/components/AccessProvider";
 import { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { DrawerAccountFoot, DrawerAccountHeader } from "@/components/AccountSwitcher";
@@ -339,6 +340,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <AccessGate>{children}</AccessGate>
           </main>
         ) : null}
+        {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
+        <ModeQuestion />
         <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, in every frame. Under the shell
             bar's right end when the bar is on. Near the top, beside the
@@ -400,6 +403,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </main>
         )}
         <GuideHost phone />
+        {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
+        <ModeQuestion />
         <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, as a bottom sheet. The Menu
             drawer holds the control, with the shell bar flag on or off. */}

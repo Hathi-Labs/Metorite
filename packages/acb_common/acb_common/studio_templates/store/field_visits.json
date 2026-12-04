@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0",
+  "publisher": "metorite",
+  "category": "Field service",
+  "description": "Plan the visits of your engineers to customer sites. Each visit has a customer, an engineer, a time, a status, a site and photos. The board shows each visit by status, and the dashboard counts the open ones.",
+  "support": "Metorite supports this app. Ask in the chat of Metorite.",
+  "data_statement": "The app keeps its visit records in your company only. It sends no data to another system.",
+  "licence": "Metorite first-party app. Free to install for a company on Metorite.",
+  "locked": [],
+  "deprecated": [],
+  "standard": false
+}
