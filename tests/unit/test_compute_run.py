@@ -279,27 +279,6 @@ class TestTheOutput:
         await cr.compute_run("pass", [ref])
         assert box["marked"] == 0
 
-    @pytest.mark.parametrize(("untrusted", "tool", "marked"), [
-        (True, "mcp_page", True), (False, "web_search", True),
-        (False, "crm_list_records", False)])
-    async def test_an_input_of_outside_text_marks_the_run(
-            self, box, monkeypatch, untrusted, tool, marked) -> None:
-        """SBX-20c done-when 26 (``agent_sandbox.md`` §12.8): an untrusted
-        input, or an input of ``web_search`` (its text has no frame), marks
-        the bound run, so ``build_tool`` shows its card. A member data input
-        marks nothing.
-
-        Mutation: drop ``_mark_outside_run(outside)`` -> the two marked
-        cases red. Mark every input -> the CRM case red."""
-        from acb_skills import egress
-        from acb_skills.write_artifact import derive_artifact_context
-
-        monkeypatch.setattr(egress, "_OUTSIDE_RUNS", egress._RunMarks(egress.RUN_MARK_MAX))
-        derive_artifact_context(run_id="run-compute")
-        ref = box["keep"](ROWS, untrusted, tool)
-        await cr.compute_run("pass", [ref])
-        assert egress.run_read_outside_text() is marked
-
     async def test_the_model_sees_names_and_sizes_of_files_only(self, box) -> None:
         box["result"] = _Result(files={"chart.png": b"\x89PNG-bytes", "../a b.csv": b"1,2\n"})
         out = await cr.compute_run("pass", [])

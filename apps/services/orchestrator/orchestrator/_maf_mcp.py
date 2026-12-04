@@ -123,10 +123,7 @@ The rules:
     a Copilot agent's repo ``.mcp.json`` server and the gateway's own MCP client
     (``gateway.connections.mcp_tools``) are not framed here. The gate frames
     only when the remote call answered (:func:`_note_server_answer`). The frame changes no card and marks no
-    session: MCP-NC1 stays as it is. A ``link`` row is the one exception (rule 15).
-    The frame marks the bound RUN, before it frames (SBX-20c,
-    ``agent_sandbox.md`` §12.8, owner call O4), so ``build_tool`` shows its
-    card in that run. A fault of the frame gives
+    session: MCP-NC1 stays as it is. A ``link`` row is the one exception (rule 15). A fault of the frame gives
     :data:`RESULT_UNFRAMED_TEXT`, never the raw answer. Fence:
     ``tests/unit/test_mcp_result_untrusted_frame.py``.
 13. **The error of a server is data too** (task 3896, ``chat_connected_systems.md``
@@ -150,8 +147,7 @@ The rules:
     asks the map of ``failure_log.mcp_error_code`` first. So a timeout, a
     closed or lost session, an HTTP status and a connect fault still raise,
     and the attach path (rule 9) does not change. The text marks no session,
-    as an answer marks none, except for a ``link`` row (rule 15). It marks the
-    bound run, as an answer does (SBX-20c). Fence:
+    as an answer marks none, except for a ``link`` row (rule 15). Fence:
     ``tests/unit/test_mcp_tool_error_text.py``.
 14. **A listed tool loads when the model calls it** (task 3924,
     ``chat_connected_systems.md`` §3.5). The model can call a tool of a server
@@ -1395,6 +1391,12 @@ async def attach_mcp_tools(
 
     if not tools:
         return []
+    # SBX-20c (agent_sandbox.md §12.8): the model reads each server's
+    # instructions and tool descriptions with no tool call, so the run is
+    # marked at its first tool call.
+    from acb_skills.egress import flag_outside_text
+
+    flag_outside_text(agent)
     _fit_run_budget(tools)
     # New lists, so an agent object that another run holds never changes.
     agent.mcp_tools = [*list(getattr(agent, "mcp_tools", None) or []), *tools]
@@ -1732,12 +1734,6 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
     finally:
         _SERVER_ANSWERED.reset(token)
     if flag[0]:
-        # SBX-20c (owner call O4): the server answered, so this run read
-        # outside text. The mark comes before the frame, and a frame fault
-        # keeps it.
-        from acb_skills.egress import mark_run_outside_text
-
-        mark_run_outside_text()
         context.result = frame_mcp_result(
             getattr(context, "result", None), what, label=label, tool=tool,
             spill_ref=spilled[-1] if spilled else "")
@@ -2047,11 +2043,6 @@ def _answer_server_error(context: Any, exc: BaseException, *, server: str, remot
     if count >= ERROR_RETRY_MAX:
         context.result = error_stop_text(shown, count)
     else:
-        # SBX-20c: the error text holds the server's words, so the run is
-        # marked as for an answer.
-        from acb_skills.egress import mark_run_outside_text
-
-        mark_run_outside_text()
         context.result = server_error_text(server, shown, error, held=_held_values(owner))
     _log.warning("mcp.call_error", server=server, tool=remote, error=error.error,
                  kind=error.kind, code=error.code, reason_chars=len(error.message))

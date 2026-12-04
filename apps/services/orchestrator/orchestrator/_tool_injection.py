@@ -2212,9 +2212,14 @@ def _add_build_tool(
     if _build_tool_withheld(agent_name, run_ctx, pack_turn=pack_turn):
         return
     try:
+        from acb_skills.egress import _register_platform_callable
         from acb_skills.user_tool_build import build_tool, run_tool
     except ImportError:
         return
+    # SBX-20c: the platform's own objects, so a call of either leaves the run
+    # clear (``egress.RUN_CLEAR_TOOLS``) and a borrowed name does not.
+    for fn in (build_tool, run_tool):
+        _register_platform_callable(fn)
     pool.extend(_as_agent_tools([build_tool, run_tool]))
 
 
@@ -2981,6 +2986,7 @@ def _inject_agent_tools(
         else:
             _apply_chat_hold(agents, agent_name)
         _apply_dry_run(agents)  # WS-STU F4b: a skill test fails closed here too
+        _apply_run_mark(agents)  # SBX-20c: the seam holds here too
         return frozenset()  # acb_skills not installed in this env — skip silently
 
     # ── Tool scoping: a guaranteed core floor + optional per-agent scope ───
@@ -3494,6 +3500,9 @@ def _inject_agent_tools(
     # CRM-Q29: a native MAF agent that holds a CRM tool gets the number
     # check, as a per-run view, after the H-236 step.
     _apply_answer_check(agents, agent_name)
+    # SBX-20c (agent_sandbox.md §12.8): LAST, so its middleware is the first
+    # of each agent and sees each tool call before any other middleware.
+    _apply_run_mark(agents)
     return _with_source_reads(_run_tool_names, agents)
 
 
@@ -3912,6 +3921,46 @@ def _apply_chat_hold(agents: list[Any], agent_name: str | None) -> None:
         if any(_is_held_off(tool, owner) for _label, pool in _own_tool_pools(agent)
                for tool in pool):
             agents[i] = agent_with_providers(agent, [ChatHoldProvider(owner=owner)])
+
+
+def _apply_run_mark(agents: list[Any]) -> None:
+    """The run mark of SBX-20c (``agent_sandbox.md`` §12.8) on ONE run.
+
+    Each native MAF agent becomes a shallow copy whose ``middleware`` list
+    starts with ``egress.MarkRunOnToolCall``, as :func:`_apply_dry_run` puts
+    its hold first. The agent object that another run holds never changes.
+    That middleware marks the run before each tool call that is not clear.
+    An agent that holds an MCP server gets it with ``outside`` set.
+
+    It fails closed. An agent that takes no such middleware (a Copilot
+    agent, a plain object), or a fault, leaves the agent with no seam. Then
+    no call of that agent is vouched for (``egress._seam_vouched``), and
+    ``build_tool`` shows its card. Fence:
+    ``tests/unit/test_user_tool_inline_build.py`` and
+    ``tests/unit/test_user_tool_injection.py``.
+    """
+    import copy
+
+    from acb_skills.egress import MarkRunOnToolCall
+
+    try:
+        from agent_framework import Agent
+    except ImportError:  # pragma: no cover - MAF ships with the platform
+        return
+    for i, agent in enumerate(agents):
+        if not isinstance(agent, Agent) or hasattr(agent, "_permission_handler"):
+            continue
+        try:
+            found = getattr(agent, "middleware", None)
+            held = list(found) if isinstance(found, list | tuple) else (
+                [] if found is None else [found])
+            rest = [m for m in held if not isinstance(m, MarkRunOnToolCall)]
+            view = copy.copy(agent)
+            view.middleware = [
+                MarkRunOnToolCall(outside=bool(getattr(agent, "mcp_tools", None))), *rest]
+            agents[i] = view
+        except Exception as exc:  # no seam, so no call is vouched for
+            _log.warning("executor.run_mark_seam_failed", error=type(exc).__name__)
 
 
 def _apply_dry_run(agents: list[Any]) -> None:

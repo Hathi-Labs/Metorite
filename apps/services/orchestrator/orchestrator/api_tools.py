@@ -32,8 +32,7 @@ intersection of its members.
 code of a refusal (:func:`refusal_text`). A refusal never carries the text of
 an error, a host, a token or an argument value. The text of a template that is
 not T1 goes in an untrusted frame (:func:`_answer`). The gate frames each answer
-of ``api_read``. Nothing here marks the session (D-API-9). That frame, and the
-gate frame of ``api_read``, mark the bound RUN (SBX-20c).
+of ``api_read``. Nothing here marks the session (D-API-9).
 
 Fences: ``tests/unit/test_api_chat_tools.py``,
 ``tests/unit/test_maf_mcp_confirm.py`` and
@@ -215,12 +214,8 @@ def _answer(out: Mapping[str, Any], *, first_party: bool) -> str:
     ONE untrusted frame (§2.4)."""
     if first_party:
         return json.dumps(out, ensure_ascii=False)
-    from acb_skills.egress import mark_run_outside_text
     from acb_skills.untrusted import UntrustedFrame
 
-    # SBX-20c (agent_sandbox.md §12.8, owner call O4): the text of a template
-    # that is not T1 is outside text, so the bound run is marked.
-    mark_run_outside_text()
     frame = UntrustedFrame.new()
     body = json.dumps(out, ensure_ascii=True)
     # The label is a literal, so the frame label fence can read it. It is the
@@ -384,6 +379,12 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     # A NEW dict and list, so an agent object that another run holds never
     # changes (a per-run view shares the dict of its agent).
     agent.default_options = {**opts, "tools": [*list(opts.get("tools") or []), *tools]}
+    if any(not c.first_party for c in usable):
+        # SBX-20c (agent_sandbox.md §12.8): the brief carries the text of a
+        # template that is not T1, and the model reads it with no tool call.
+        from acb_skills.egress import flag_outside_text
+
+        flag_outside_text(agent)
     server_brief.set_api_attached(
         [(f"api:{c.name}", server_brief.api_brief(c.label, c.name, c.summary, c.ops,
                                                   first_party=c.first_party))

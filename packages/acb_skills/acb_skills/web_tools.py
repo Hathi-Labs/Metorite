@@ -61,8 +61,7 @@ fetch_page(url, max_chars=8000, render=False) -> str
        it has a value. Jina's text names the URL that Jina read, and the
        direct text names the last hop. The note sits before the block. The
        cut to ``max_chars`` comes before the frame, so the close line is
-       never cut. It also marks the bound run (SBX-20c,
-       ``egress.mark_run_outside_text``), so ``build_tool`` shows its card.
+       never cut.
     8. **Readers (WEB-2).** ``WEB_RESEARCH_ORGS`` turns them on for the org
        of the run (:func:`web_research_on`). The tool reads the flag on each
        call, and the org comes from the run binding, never from input (R5).
@@ -191,12 +190,6 @@ async def web_search(query: str, max_results: int = 5, source: str = "web") -> s
         A plain-text block with one result per section, or an error message
         if the search could not be completed.
     """
-    # SBX-20c (agent_sandbox.md §12.8, owner call O4): the titles and the
-    # snippets are outside text with no frame. So the call marks the bound
-    # run first, on every provider branch, and also when the search fails.
-    from acb_skills.egress import mark_run_outside_text
-
-    mark_run_outside_text()
     max_results = max(1, min(10, int(max_results)))
 
     # WEB-4: an org of WEB_RESEARCH_ORGS gets the provider list (spec 3.3).
@@ -1491,14 +1484,7 @@ def frame_page(text: str, url: object, content_type: str = "",
     date become one line each (:func:`_one_line`). No code parses the
     header. The cut to :func:`char_limit` comes before the frame, so the
     close line is never cut. The eval fixture of ``fetch_page`` calls it too,
-    so the fixture gives the shape of the real tool.
-
-    SBX-20c (``agent_sandbox.md`` §12.8, owner call O4): it marks the bound
-    run first, because the page is outside text. Then ``build_tool`` shows
-    its card in this run. A frame with no run marks nothing."""
-    from acb_skills.egress import mark_run_outside_text
-
-    mark_run_outside_text()
+    so the fixture gives the shape of the real tool."""
     limit = char_limit(max_chars)
     cut = len(text) > limit and not uncut
     if cut:

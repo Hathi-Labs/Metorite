@@ -39,8 +39,7 @@ time of the copy, and says that a deleted record can still show. One answer
 is at most :data:`MAX_ANSWER_BYTES`. A refusal is a fixed text
 (:func:`refusal_text`). The ``mirror.read`` log line holds the tool, the
 object, the count and the code only. Nothing here marks the session (D-API-9,
-MR16). Each framed answer marks the bound RUN (SBX-20c,
-``egress.mark_run_outside_text``), so ``build_tool`` shows its card.
+MR16).
 
 Fences: ``tests/unit/test_mirror_chat_tools.py`` and
 ``tests/unit/test_mirror_chat_r8.py`` (R8).
@@ -228,12 +227,8 @@ def _note(as_of: str | None, *, cut: bool = False) -> str:
 def _frame_text(text: str, as_of: str | None, *, cut: bool = False) -> str:
     """The note and ONE ``TOOL DATA`` frame around *text*, JSON that the
     caller cleaned and wrote already."""
-    from acb_skills.egress import mark_run_outside_text
     from acb_skills.untrusted import UntrustedFrame
 
-    # SBX-20c (agent_sandbox.md §12.8, owner call O4): the values come from
-    # Salesforce, so the bound run is marked, as api_read marks it.
-    mark_run_outside_text()
     frame = UntrustedFrame.new()
     # The label is a literal, so the frame label fence can read it.
     return f"{frame.note(_note(as_of, cut=cut))}\n{frame.wrap('TOOL DATA', text)}"

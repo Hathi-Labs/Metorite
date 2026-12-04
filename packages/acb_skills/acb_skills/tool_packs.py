@@ -5901,6 +5901,15 @@ def plan_loader(
     return LoaderPlan(offered=tuple(offered), via_loader=frozenset(via), index=index)
 
 
+def _platform_clear(fn: Any, name: str) -> None:
+    """Record the loader *fn* as the platform's own tool *name*, so a call of
+    it leaves the run clear (SBX-20c, ``egress.RUN_CLEAR_TOOLS``). Its answer
+    is the catalog and the rules of the packs, both from this module."""
+    from acb_skills.egress import _register_platform_callable
+
+    _register_platform_callable(fn, name)
+
+
 def load_tool(
     offered: Sequence[str], index: Sequence[str] | None = None, *, multi: bool = False,
 ) -> Any:
@@ -5921,6 +5930,7 @@ def load_tool(
             return LOAD_REFUSED
 
         load_skill_tools.__tool_risk__ = dict(_LOAD_RISK)  # type: ignore[attr-defined]
+        _platform_clear(load_skill_tools, LOAD_TOOL)
         return tool(
             load_skill_tools, name=LOAD_TOOL,
             description=_LOAD_DESCRIPTION_MANY.format(catalog=text),
@@ -5932,6 +5942,7 @@ def load_tool(
         return LOAD_REFUSED
 
     load_skill_tools.__tool_risk__ = dict(_LOAD_RISK)  # type: ignore[attr-defined]
+    _platform_clear(load_skill_tools, LOAD_TOOL)
     return tool(
         load_skill_tools, name=LOAD_TOOL,
         description=_LOAD_DESCRIPTION.format(catalog=text),
@@ -7011,6 +7022,7 @@ def find_tool(packs: Sequence[str]) -> Any:
         return FIND_REFUSED
 
     find_tools.__tool_risk__ = dict(_LOAD_RISK)  # type: ignore[attr-defined]
+    _platform_clear(find_tools, FIND_TOOL)
     return tool(
         find_tools, name=FIND_TOOL,
         description=_FIND_DESCRIPTION.format(catalog=catalog(packs)),

@@ -24,9 +24,7 @@ Rules that bind:
    stranger text, or when the session is marked. A failed check counts as
    marked. The preview closes an open frame with that frame's own END line.
    A read of an untrusted entry marks the session first, then frames each page
-   in a NEW :class:`UntrustedFrame`. A read of an untrusted entry, or of an
-   entry of ``egress.OUTSIDE_TEXT_TOOLS``, marks the run too (SBX-20c,
-   ``egress.mark_run_outside_text``).
+   in a NEW :class:`UntrustedFrame`.
 4. **The number check sees the full text.** The provider goes first in the
    provider list, so this middleware is outermost. ``RecordToolResults`` reads
    the full result inside it, and only then does the spill replace it.
@@ -55,9 +53,7 @@ from agent_framework import ContextProvider, FunctionMiddleware
 from acb_skills.egress import (
     UNTRUSTED_INPUT_AGENTS,
     _from_mcp,
-    entry_is_outside_text,
     is_delegation_tool,
-    mark_run_outside_text,
     mark_untrusted_answer,
     session_is_marked,
 )
@@ -663,11 +659,6 @@ async def read_tool_result(ref: str, offset: int = 0) -> str:
     end = min(start + PAGE_CHARS, stored)
     page = entry.text[start:end]
     footer = _page_footer(key, start, end, entry.total)
-    # SBX-20c (owner call O4): a page of outside text marks the run, so
-    # build_tool shows its card. That holds for an untrusted entry and for an
-    # entry of web_search, whose text has no frame.
-    if entry_is_outside_text(entry.untrusted, entry.tool):
-        mark_run_outside_text()
     if not entry.untrusted:
         return f"{page}\n{footer}"
     # Stranger text: hold the chat first, then frame the page afresh.

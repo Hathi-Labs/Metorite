@@ -1369,6 +1369,8 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(egress, "session_is_marked", session_is_marked)
     # SBX-20c: an empty store of run marks, so no other test marks this run.
     monkeypatch.setattr(egress, "_OUTSIDE_RUNS", egress._RunMarks(egress.RUN_MARK_MAX))
+    # SBX-20c: a direct call stands for a call that the run's seam vouched for.
+    monkeypatch.setattr(egress, "_seam_vouched", lambda: True)
     monkeypatch.setattr(ute, "_build_session", session)
     token = bind_tenant(ENGINE_ORG)
     try:

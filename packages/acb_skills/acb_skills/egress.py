@@ -54,6 +54,7 @@ and the call-time refusal: :class:`EgressGuardProvider` on the MAF path, and
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import re
 import sys
@@ -65,7 +66,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded
-from agent_framework import ContextProvider
+from agent_framework import ContextProvider, FunctionMiddleware
 
 from acb_skills.tool_guard import RefuseTools, WithholdTools, tool_name
 
@@ -111,24 +112,24 @@ __all__ = [
     "MARK_UNKNOWN",
     "MCP_LOADER_KEY",
     "NO_EGRESS_KEY",
-    "OUTSIDE_TEXT_TOOLS",
     "PACK_CALL_KEY",
+    "RUN_CLEAR_TOOLS",
     "RUN_MARK_MAX",
     "RUN_MARK_TTL_S",
     "STORE_WRITES",
     "UNTRUSTED_INPUT_AGENTS",
     "ChatHoldProvider",
     "EgressGuardProvider",
+    "MarkRunOnToolCall",
     "RefuseEgressTools",
     "WithholdEgressTools",
-    "adopt_run_mark",
     "chat_is_held",
     "chat_marked_now",
     "covered_chain",
     "egress_held_answer",
     "egress_hold_note",
     "egress_tool_names",
-    "entry_is_outside_text",
+    "flag_outside_text",
     "has_explicit_open_world",
     "held_card_writes_on",
     "held_class_c_on",
@@ -150,6 +151,7 @@ __all__ = [
     "no_egress_for_this_run",
     "offer_continue",
     "read_untrusted_answer",
+    "run_clear_call",
     "run_holds_mail",
     "run_read_outside_text",
     "session_is_known_marked",
@@ -483,23 +485,30 @@ async def session_is_marked(ctx: Mapping[str, Any] | None = None) -> bool:
 # ── The run that read outside text (SBX-20c, agent_sandbox.md §12.8, O4) ────
 #
 # The owner answer of 2026-12-02 (call O4): a run that reads outside text
-# gets a mark for that run only. These sites set it, and no other:
+# gets a mark for that run only. ``build_tool`` reads it beside the session
+# mark, so such a run shows the build card.
 #
-# * ``web_tools.web_search`` (each provider branch) and ``web_tools.frame_page``
-#   (each framed page of ``fetch_page``);
-# * an answer or an error text that the MCP gate frames (``_maf_mcp``), which
-#   covers ``api_read``;
-# * ``api_tools._answer`` for a template that is not T1, and each answer of
-#   ``mirror_tools`` (Salesforce values);
-# * a read of a spill entry of outside text (``tool_result_spill.read_tool_result``
-#   and ``compute_run``), by :func:`entry_is_outside_text`;
-# * the end of a delegated run: :func:`adopt_run_mark` copies the mark of the
-#   child run to the calling run, at each seam that starts a child.
+# FAIL CLOSED (repair round 2). The mark is not set per route. ONE seam sets
+# it: :class:`MarkRunOnToolCall`, the first function middleware of each native
+# agent of a run (``_tool_injection._apply_run_mark``). Each tool call marks
+# the run before it runs, unless :func:`run_clear_call` says the call is
+# clear. A call is clear only when ALL of these hold:
 #
-# ``build_tool`` reads it beside the session mark, so such a run shows the
-# build card. The mark does not hook ``UntrustedFrame.wrap``. The CRM, people
-# and home tools frame member data too, and a mark there would turn inline off
-# for most turns.
+# * its name is in :data:`RUN_CLEAR_TOOLS`;
+# * the tool object is the platform's own (``_platform_owned``), so a tool of
+#   another repo that borrows the name marks;
+# * it is no MCP tool, and the live tool list of the run holds no MCP tool
+#   (the server writes the tool descriptions, and the model reads them).
+#
+# A new tool is outside the list, so it marks. The model reads some text with
+# no tool call. ``_maf_mcp.attach_mcp_tools`` (a server's instructions and
+# tool descriptions) and ``api_tools.attach`` (the text of a template that is
+# not T1) call :func:`flag_outside_text`, so each call of that run marks.
+#
+# The reader fails closed too. :func:`run_read_outside_text` reads True on a
+# frame that no seam vouched for (:func:`_seam_vouched`): a Copilot agent, an
+# agent where the seam did not attach, or a direct call. The mark does not
+# hook ``UntrustedFrame.wrap``.
 #
 # The key is the bound tenant and the bound run id, never a tool argument
 # (R5). The store is a bounded process map (:class:`_RunMarks`), because a run
@@ -507,14 +516,20 @@ async def session_is_marked(ctx: Mapping[str, Any] | None = None) -> bool:
 # ends with the run. Fence: ``tests/unit/test_user_tool_inline_build.py``.
 
 #: The most runs that the process keeps with the mark.
-RUN_MARK_MAX = 16384
+RUN_MARK_MAX = 65536
 #: A mark this old belongs to a run that ended. An eviction of a younger mark
 #: turns every unknown run to marked for this long (fail closed).
 RUN_MARK_TTL_S = 24 * 3600
 
-#: The tools whose answer is outside text with no frame. A spill entry of one
-#: of them counts as outside text when a later read takes it.
-OUTSIDE_TEXT_TOOLS: frozenset[str] = frozenset({"web_search", "fetch_page"})
+#: SBX-20c: the tools whose answer holds only the platform's fixed text or the
+#: organization's own first-party records. A call of one leaves the run clear.
+#: A tool you are not sure of is NOT here. ``agent_sandbox.md`` §12.8 lists
+#: each entry and why it is safe, and ``test_the_clear_list_is_the_spec_list``
+#: fails when this set and that list differ.
+RUN_CLEAR_TOOLS: frozenset[str] = frozenset({
+    "find_tools", "load_skill_tools", "build_tool", "run_tool",
+    "load_design_system", "load_artifact_kit",
+})
 
 
 class _RunMarks:
@@ -557,16 +572,14 @@ def _now() -> float:
     return time.monotonic()
 
 
-def _run_key(run: str | None = None) -> tuple[str, str] | None:
-    """``(org, run)`` of the run on this frame, or of *run* in the bound
-    tenant, or None when either part is missing. The tenant comes from the
-    run binding, never from input (R5). *run* is a run id that a seam of
-    this process minted, never a tool argument."""
+def _run_key() -> tuple[str, str] | None:
+    """``(org, run)`` of the run on this frame, or None when either is
+    missing. Both come from the run binding, never from input (R5)."""
     from acb_common.db import current_tenant
 
     org = str(current_tenant() or "").strip().lower()
-    rid = str(run if run is not None else _bound_context().get("run_id") or "").strip()
-    return (org, rid) if org and rid else None
+    run = str(_bound_context().get("run_id") or "").strip()
+    return (org, run) if org and run else None
 
 
 def mark_run_outside_text() -> bool:
@@ -588,7 +601,11 @@ def mark_run_outside_text() -> bool:
 def run_read_outside_text() -> bool:
     """True when the run on this frame holds the mark of
     :func:`mark_run_outside_text`. A fault reads as True, so the caller
-    fails closed. A frame with no tenant or no run reads as False."""
+    fails closed. A frame outside a tool call that the seam checked reads as
+    True too (:func:`_seam_vouched`), because no seam saw the calls before
+    it. A vouched frame with no tenant or no run reads as False."""
+    if not _seam_vouched():
+        return True
     try:
         key = _run_key()
     except Exception as exc:  # the class only
@@ -600,28 +617,76 @@ def run_read_outside_text() -> bool:
         return _OUTSIDE_RUNS.holds(key, _now())
 
 
-def adopt_run_mark(child_run: str) -> bool:
-    """Mark the run on this frame when the delegated run *child_run* holds
-    the mark (SBX-20c). Each seam that starts a child calls it after the
-    child ends, on the caller's own frame, so the child's text reaches the
-    caller marked. A grandchild's mark reaches the top run step by step.
-    A fault marks the caller (fail closed). Returns True when it marked."""
-    try:
-        child = _run_key(child_run)
-        if child is None:
-            return False
-        with _RUN_MARK_LOCK:
-            held = _OUTSIDE_RUNS.holds(child, _now())
-    except Exception as exc:  # the class only
-        _log.warning("egress.outside_run_adopt_failed", error=type(exc).__name__)
-        held = True
-    return mark_run_outside_text() if held else False
+def run_clear_call(function: Any, live: Iterable[Any] | None) -> bool:
+    """True when a call of the tool object *function* leaves the run clear
+    (SBX-20c). *live* is the run's live tool list. See the rules above."""
+    name = tool_name(function)
+    if name not in RUN_CLEAR_TOOLS or _from_mcp(function):
+        return False
+    if not _platform_owned(function, name):
+        return False
+    return not any(_from_mcp(item) for item in (live or ()))
 
 
-def entry_is_outside_text(untrusted: bool, tool: str) -> bool:
-    """True for a stored tool result that holds outside text: an untrusted
-    entry, or an entry of a tool of :data:`OUTSIDE_TEXT_TOOLS`."""
-    return bool(untrusted) or str(tool or "") in OUTSIDE_TEXT_TOOLS
+#: True only inside a tool call that :class:`MarkRunOnToolCall` passed. A
+#: call that no seam saw (a Copilot agent, a direct call) is not vouched for.
+_SEAM_CALL: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "acb_run_mark_seam", default=False)
+
+
+def _seam_vouched() -> bool:
+    """True when this frame is inside a tool call that the seam checked."""
+    return _SEAM_CALL.get()
+
+
+class MarkRunOnToolCall(FunctionMiddleware):
+    """SBX-20c: mark the run before each tool call that is not clear.
+
+    The mark comes before ``call_next``, so a middleware further in that
+    answers the call itself, a fault and a parallel call all find the run
+    marked. A fault in the check marks the run (fail closed). *outside* is
+    set when the model reads server-written text with no tool call
+    (:func:`flag_outside_text`). Then each call marks. Inside ``call_next``
+    the frame is vouched for (:func:`_seam_vouched`)."""
+
+    def __init__(self, *, outside: bool = False) -> None:
+        self.outside = outside
+
+    async def process(self, context: Any, call_next: Callable[[], Any]) -> None:
+        try:
+            clear = not self.outside and run_clear_call(
+                getattr(context, "function", None), getattr(context, "tools", None))
+        except Exception as exc:  # the class only
+            _log.warning("egress.run_clear_check_failed", error=type(exc).__name__)
+            clear = False
+        if not clear:
+            mark_run_outside_text()
+        token = _SEAM_CALL.set(True)
+        try:
+            await call_next()
+        finally:
+            _SEAM_CALL.reset(token)
+
+
+def flag_outside_text(agent: Any) -> bool:
+    """Set *outside* on each :class:`MarkRunOnToolCall` of *agent* (SBX-20c).
+
+    An attach step calls it when it puts server-written text in the model's
+    context: an MCP server's instructions and tool descriptions, or the text
+    of an API template that is not T1. The run id is not bound yet at that
+    step, so the flag marks the run at its first tool call. Returns True when
+    a seam took the flag. With none, ``build_tool`` is not vouched for, and
+    it shows the card anyway."""
+    found = getattr(agent, "middleware", None)
+    items = list(found) if isinstance(found, list | tuple) else (
+        [] if found is None else [found])
+    took = False
+    for m in items:
+        if isinstance(m, MarkRunOnToolCall):
+            m.outside = True
+            took = True
+    mark_run_outside_text()
+    return took
 
 
 async def session_is_known_marked(ctx: Mapping[str, Any] | None = None) -> bool:
