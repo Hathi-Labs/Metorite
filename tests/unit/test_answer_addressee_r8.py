@@ -38,7 +38,8 @@ Run::
 **SW-121 (task 4825, spec §5.13.8).** With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on,
 only the addressee answers an addressed question. One named mutation for each
 row of the rule table that names no stand-in, and for each rule that SW-121
-builds. ``T`` is ``tests/unit/test_answerer_one_text.py``.
+builds. ``T`` is ``tests/unit/test_answerer_one_text.py``, and ``A`` is
+``routes/projects/analytics_waiting.py``.
 
 * M7. Row "the addressee": ``R`` ``answer_right`` drops the ``addressee`` arm.
   ``test_rule_the_addressee_answers_with_the_stamp``.
@@ -74,6 +75,14 @@ builds. ``T`` is ``tests/unit/test_answerer_one_text.py``.
   ``test_with_the_addressee_flag_off_each_case_is_as_on_main``.
 * M22. ``agent_questions`` or ``_comment`` read the new flag.
   ``test_for_me_and_the_bell_are_as_on_main_in_both_states``.
+* M23. ``R`` ``_stamp_answer`` drops the refusal, so a door that writes a
+  prompt with no rule of its own answers for the member.
+  ``test_rule_the_member_start_on_an_addressed_question_gets_403``.
+* M24. ``F`` ``answerer_sql`` or ``answer_taker_sql`` keys the stamp arm on
+  ``answered_as`` and not on ``rule_bound``.
+  ``test_a_flag_off_answer_stays_live_after_the_flip``.
+* M25. ``A`` ``analytics_waiting._questions`` drops ``person``.
+  ``test_analytics_waiting_names_the_addressee_with_the_flag_on``.
 """
 
 from __future__ import annotations
@@ -523,8 +532,8 @@ async def test_rule_the_outside_decision_on_an_addressed_question_is_409(
 async def test_rule_a_replace_by_a_person_who_lost_the_right_gets_403(
         loose, monkeypatch) -> None:
     """Rule 7. With the flag off the member answers the addressed question.
-    The flag goes on, and the member's replace runs ``answer_right`` again
-    under the lock: 403, and the old answer stays."""
+    The flag goes on, and the member's replace writes a new answer, so the
+    rule runs again under the lock: 403, and the old answer stays."""
     w = loose
     async with _session(w.p) as call:
         run, _q = await _asked(w, call, LEAD)
@@ -534,13 +543,81 @@ async def test_rule_a_replace_by_a_person_who_lost_the_right_gets_403(
         _flag(monkeypatch, True)
         sent = await call(w.member, "POST", f"/projects/agent-runs/{run}/answer/replace",
                           {"answer_id": old, "selected": ["my"], "idempotency_key": _key()})
-        withdraw = await call(w.member, "POST", f"/projects/agent-runs/{run}/answer/withdraw",
-                              {"answer_id": old, "idempotency_key": _key()})
     _refused_as_addressee_only(sent)
-    _refused_as_addressee_only(withdraw)
     stored = _row(w, old)
     assert "withdrawn" not in stored and stored["answered_as"] == "member"
     assert _prompts(w, run) == 1
+
+
+@_DB_GATE
+async def test_a_flag_off_answer_stays_live_after_the_flip(loose, monkeypatch) -> None:
+    """Items 4 and 8 (review P3-a). The stamp decides, not the flag of today.
+    The member answers the addressed question with the flag off, so the row
+    holds ``rule_bound`` false. After the flip the answer is still the run's
+    answer, ``steers`` stays null, and the member is still its taker (SW-43)."""
+    w = loose
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        mine = await _send(call, w.member, run)
+        assert mine.status_code == 201, mine.text
+        old = mine.json()["activity"]["id"]
+        _flag(monkeypatch, True)
+        got = (await call(w.member, "GET", f"/projects/agent-runs/{run}")).json()["run"]["answer"]
+        withdraw = await call(w.member, "POST", f"/projects/agent-runs/{run}/answer/withdraw",
+                              {"answer_id": old, "idempotency_key": _key()})
+    assert _row(w, old)["rule_bound"] is False
+    assert got is not None and got["id"] == old, got
+    assert (got["steers"], got["changeable"]) == (None, True)
+    assert withdraw.status_code == 200, withdraw.text
+
+
+@_DB_GATE
+async def test_rule_the_member_start_on_an_addressed_question_gets_403(strict) -> None:
+    """Review P1. The member's start with a body on the open run writes a
+    prompt through the shared write. It answers the addressed question, so the
+    rule binds there too: 403, the run stays ``awaiting``, and no prompt row."""
+    w = strict
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        sent = await call(w.member, "POST", f"/projects/tasks/{w.task}/agent-runs",
+                          {"connection_id": w.conn, "body": "Merge it now"})
+        status, state = await _status(call, w.agent, run)
+        theirs = await _send(call, w.lead, run)
+    _refused_as_addressee_only(sent)
+    assert (status, state) == ("awaiting", "awaiting")
+    # Only the addressee's answer is a prompt row: the start wrote nothing.
+    assert theirs.status_code == 201, theirs.text
+    assert _prompts(w, run) == 1
+
+
+async def _waiting_rows(w: Any, call: Any, run: str) -> list[dict[str, Any]]:
+    body = {"project_id": w.proj["id"], "config": {
+        "sections": ["waiting"], "weeks": 12, "skip_current_week": False}}
+    got = await call(w.named_admin, "POST", "/projects/reports/preview", body)
+    assert got.status_code == 200, got.text
+    return [r for r in got.json()["sections"]["waiting"]["questions"] if r["run_id"] == run]
+
+
+@_DB_GATE
+async def test_analytics_waiting_names_the_addressee_with_the_flag_on(
+        on, monkeypatch) -> None:
+    """FM 7 (review G3). With the flag on, a question row of analytics
+    waiting names the addressee as ``person``, as the roll-up does. A question
+    with no ``for`` names the run's member. With the flag off the key is
+    absent, as on ``main``."""
+    async with _session(on.p) as call:
+        run, _q = await _asked(on, call, LEAD)
+        _flag(monkeypatch, False)
+        off = await _waiting_rows(on, call, run)
+        _flag(monkeypatch, True)
+        addressed = await _waiting_rows(on, call, run)
+        _clear_runs(on)
+        plain, _q2 = await _asked(on, call, None)
+        unaddressed = await _waiting_rows(on, call, plain)
+    assert len(off) == 1 and "person" not in off[0], off
+    assert len(addressed) == 1 and addressed[0]["person"] == LEAD, addressed
+    assert addressed[0]["member"] == MEMBER
+    assert len(unaddressed) == 1 and unaddressed[0]["person"] == MEMBER, unaddressed
 
 
 @_DB_GATE

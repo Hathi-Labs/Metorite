@@ -13,12 +13,15 @@ This file is the structural fence (R7). It needs no database.
 
 **The mutations.** Each one turns the named test red.
 
-* M1. ``live_answer_sql`` compares ``p.actor`` with ``r.member_email`` again.
-  ``test_no_answer_sql_compares_actor_inline`` and
-  ``test_the_answer_reads_compare_nobody_outside_the_helper``.
+* M1. ``live_answer_sql`` compares ``p.actor`` (or ``actor`` with no alias)
+  with ``r.member_email`` again. ``test_no_answer_sql_compares_actor_inline``
+  and ``test_the_answer_reads_compare_nobody_outside_the_helper``.
+* M1b. Any SQL of the five modules gains an inline ``member_email`` compare.
+  ``test_no_new_sql_compares_member_email_inline``.
 * M2. ``live_answer_sql`` drops ``answerer_sql``.
   ``test_the_live_answer_reads_the_helper``.
-* M3. ``answerer_sql`` drops the stamp arm, or the text of SW-120.
+* M3. ``answerer_sql`` drops the stamp arm, or the text of SW-120, or keys
+  the stamp arm on ``answered_as`` and not on ``rule_bound``.
   ``test_the_answerer_holds_both_arms``.
 * M4. A route decides an answer with its own text, not ``answer_right``.
   ``test_the_routes_call_answer_right``.
@@ -47,17 +50,46 @@ PROJECTS = ROOT / "apps/services/gateway/gateway/routes/projects"
 SQL_MODULES = ("filters.py", "agent_runs.py", "analytics_waiting.py", "rollup.py",
                "agent_questions.py")
 
-#: An inline comparison of the author of a prompt (``<alias>.actor``).
-#: ``}`` also counts, so an f-string alias such as ``{prompt}.actor`` matches.
+#: An inline comparison of the author of a prompt: ``actor`` with an alias
+#: (``p.actor``, ``{prompt}.actor``) or with none, on either side, with or
+#: without ``lower()``. ``actor_via`` does not match. The fence reads only the
+#: string literals of the modules (review P3-b), so Python code that names a
+#: variable ``actor`` is not SQL and does not count.
 _ACTOR_COMPARE = re.compile(
-    r"[\w}]+\.actor\)?\s*(=|<>|!=)|(=|<>|!=)\s*(lower\()?[\w{}]+\.actor\b")
+    r"\bactor\)?\s*(=|<>|!=)|(=|<>|!=)\s*(lower\()?[\w.{}]*\bactor\b")
 
-#: An inline comparison of the run's member (``<alias>.member_email``).
+#: An inline comparison of the run's member, in the same forms.
 _MEMBER_COMPARE = re.compile(
-    r"[\w}]+\.member_email\)?\s*(=|<>|!=)|(=|<>|!=)\s*(lower\()?[\w{}]+\.member_email\b")
+    r"\bmember_email\)?\s*(=|<>|!=)|(=|<>|!=)\s*(lower\()?[\w.{}]*\bmember_email\b")
 
 #: The one function that may compare the author with the run's member.
 _ACTOR_HELPERS = {"_member_wrote_sql"}
+
+#: Each top-level name of the SQL modules whose SQL compares ``member_email``
+#: inline, and why that is no answer rule. A new name fails the fence until
+#: someone decides. Keys are ``<module>:<name>``.
+MEMBER_COMPARE_ALLOWED: dict[str, str] = {
+    "filters.py:_member_wrote_sql": "The helper of the two answerer texts.",
+    "filters.py:agent_state_sql": "The display name of the member (a directory lookup).",
+    "filters.py:agent_focus_clause": "Waiting on me with the flag off. SW-121e moves it.",
+    "agent_runs.py:_RUN_SELECT": "The display name of the member (a directory lookup).",
+    "agent_runs.py:_HOLDER_SQL": "The display name of the holder (a directory lookup).",
+    "agent_runs.py:_SESSION_PLACE_SQL": "The own runs of a session. No answer.",
+    "agent_runs.py:_SESSION_MODEL_SQL": "The own runs of a session. No answer.",
+    "agent_runs.py:_SESSION_RUN_SQL": "The own runs of a session. No answer.",
+    "agent_runs.py:_SESSION_CHILD_SQL": "The child runs of a session. No answer.",
+    "agent_runs.py:_STOP_CHILD_SQL": "The child runs of a member. No answer.",
+    "agent_runs.py:_MOVE_JOB_SQL": "The jobs of the own run. No answer.",
+    "agent_runs.py:_OPEN_RUN_SQL": "The open run of a member on a task (the start gate).",
+    "agent_runs.py:_replay_start": "The replay of the member's own start.",
+    "agent_runs.py:start_agent_run": "The member's own run on a task (the start gate).",
+    "agent_runs.py:list_my_agent_runs": "The runs of the caller. A list, no answer.",
+    "agent_runs.py:_earlier_archive_request": "A typed archive request: only the member.",
+    "agent_runs.py:person_may_end_sql": "Who may END a run (Release, Resume). No answer.",
+    "agent_runs.py:answer_reason_sql": "For me and the bell: SW-121e moves it to the rule.",
+    "agent_runs.py:listed_question_sql": "For me: SW-121e moves it to the rule.",
+    "agent_runs.py:question_reason_sql": "For me: SW-121e moves it to the rule.",
+}
 
 AO = filters.ADDRESSEE_ONLY_PARAM
 
@@ -72,32 +104,84 @@ def _helpers_out(sql: str) -> str:
     return sql
 
 
-def _functions_with(pattern: re.Pattern[str], path: Path) -> set[str]:
-    """The top-level functions of *path* whose source matches *pattern*."""
-    source = path.read_text(encoding="utf-8")
+def _literals(node: ast.AST) -> str:
+    """The string literals of *node*. An f-string keeps its constant parts,
+    with ``{}`` for each value, so ``f"lower({p}.actor) = x"`` reads
+    ``lower({}.actor) = x``."""
+    out: list[str] = []
+    for item in ast.walk(node):
+        if isinstance(item, ast.JoinedStr):
+            out.append("".join(
+                v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "{}"
+                for v in item.values))
+        elif isinstance(item, ast.Constant) and isinstance(item.value, str):
+            out.append(item.value)
+    return " ".join(out)
+
+
+def _name_of(node: ast.stmt) -> str | None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node.name
+    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+        return node.targets[0].id
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return node.target.id
+    return None
+
+
+def compares_in(source: str, pattern: re.Pattern[str]) -> set[str]:
+    """The top-level names of *source* whose string literals match *pattern*."""
     found: set[str] = set()
     for node in ast.parse(source).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            text = ast.get_source_segment(source, node) or ""
-            if pattern.search(text):
-                found.add(node.name)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            text = ast.get_source_segment(source, node) or ""
-            if pattern.search(text):
-                found.add(f"<assign line {node.lineno}>")
+        name = _name_of(node)
+        if name is not None and pattern.search(_literals(node)):
+            found.add(name)
+    return found
+
+
+def _module_compares(pattern: re.Pattern[str]) -> set[str]:
+    found: set[str] = set()
+    for name in SQL_MODULES:
+        source = (PROJECTS / name).read_text(encoding="utf-8")
+        found |= {f"{name}:{n}" for n in compares_in(source, pattern)}
     return found
 
 
 class TestTheOneText:
 
     def test_no_answer_sql_compares_actor_inline(self) -> None:
-        """Only the helper compares the author of a prompt with the member."""
-        for name in SQL_MODULES:
-            found = _functions_with(_ACTOR_COMPARE, PROJECTS / name)
-            if name == "filters.py":
-                assert found == _ACTOR_HELPERS, found
-            else:
-                assert not found, (name, found)
+        """Only the helper compares the author of a prompt, in any module."""
+        assert _module_compares(_ACTOR_COMPARE) == {f"filters.py:{n}" for n in _ACTOR_HELPERS}
+
+    def test_no_new_sql_compares_member_email_inline(self) -> None:
+        """Each inline compare of ``member_email`` in the SQL modules is on the
+        list, with its reason. An answer or question text is never on it."""
+        found = _module_compares(_MEMBER_COMPARE)
+        unknown = found - set(MEMBER_COMPARE_ALLOWED)
+        assert not unknown, f"Read the answerer helper, or list it with a reason: {unknown}"
+        stale = set(MEMBER_COMPARE_ALLOWED) - found
+        assert not stale, f"These no longer compare member_email: {stale}"
+        for name in ("live_answer_sql", "answer_changeable_sql", "answerer_sql",
+                     "answer_taker_sql", "steers_sql", "addressed_answer_sql",
+                     "questions_sql", "_waits_sql", "answer_right", "_answer_right_of",
+                     "_refuse_a_taker", "_stamp_answer", "may_answer_run",
+                     "_ANSWER_TAKER_SQL", "_LIVE_ANSWER_ONE_SQL", "_LIVE_PROBE"):
+            assert not any(k.endswith(f":{name}") for k in found), name
+
+    def test_the_fence_sees_each_form(self) -> None:
+        """The patterns catch a compare with an alias, with none, and through
+        an f-string, and leave ``actor_via`` alone."""
+        for sql in ('X = "lower(actor) = lower(member_email)"',
+                    'X = "WHERE p.actor = r.member_email"',
+                    'def f(p):\n    return f"lower({p}.actor) = lower({p}.member_email)"',
+                    'X = "WHERE :me = lower(actor)"'):
+            assert compares_in(sql, _ACTOR_COMPARE), sql
+        for sql in ('X = "WHERE member_email = :me"',
+                    'X = "WHERE :me = lower(r.member_email)"',
+                    'def f(r):\n    return f"lower({r}.member_email) = :me"'):
+            assert compares_in(sql, _MEMBER_COMPARE), sql
+        assert not compares_in('X = "WHERE actor_via = :v"', _ACTOR_COMPARE)
+        assert not compares_in('def f(u):\n    actor = u.email\n    return actor', _ACTOR_COMPARE)
 
     def test_the_answer_reads_compare_nobody_outside_the_helper(self) -> None:
         """The readers of item 5. Each rendered text, with the helpers taken
@@ -130,7 +214,12 @@ class TestTheOneText:
     def test_the_answerer_holds_both_arms(self) -> None:
         on = filters.answerer_sql("p", "r", AO)
         # Item 3: the stamp of the addressee or a stand-in, while the flag binds.
-        assert "'addressee', 'stand_in'" in on and "content ? 'answered_as'" in on
+        assert "'addressee', 'stand_in'" in on
+        # Items 4 and 8 (review P3-a): the stamp arm keys on `rule_bound`, so
+        # the flip changes no old row. The taker keeps the same guard.
+        assert filters.rule_bound_sql("p") in on and "content ? 'answered_as'" not in on
+        assert filters.rule_bound_sql("p") in filters.answer_taker_sql("p", "r", AO)
+        assert filters.rule_bound_sql("p") in filters.steers_sql("p", "r")
         # Item 4 and SW-120: the member, or the addressee of `in_reply_to`.
         assert filters._member_wrote_sql("p", "r") in on
         assert filters.ask_for_is_sql("aq", "lower(p.actor)") in on

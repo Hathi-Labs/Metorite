@@ -1588,6 +1588,12 @@ def _member_wrote_sql(prompt: str, run: str) -> str:
     return f"lower({prompt}.actor) = lower({run}.member_email)"
 
 
+def rule_bound_sql(prompt: str) -> str:
+    """The server stamped the prompt alias *prompt* with ``rule_bound`` true:
+    the flag bound it, on an addressed question (item 8)."""
+    return f"(({prompt}.content ->> '{RULE_BOUND_KEY}') = 'true')"
+
+
 def _stamped_answerer_sql(prompt: str) -> str:
     stamps = ", ".join(f"'{s}'" for s in ANSWERER_STAMPS)
     return f"coalesce({prompt}.content ->> '{ANSWERED_AS_KEY}' IN ({stamps}), false)"
@@ -1602,10 +1608,12 @@ def answerer_sql(prompt: str, run: str, addressee_only: str) -> str:
     (:data:`ADDRESSEE_ONLY_PARAM`), or passes ``TRUE`` for the rule that bound
     a stamped row.
 
-    * Off, or a prompt with no stamp (item 4), it is the text of SW-120: the
-      run's member wrote it, or the addressee of the question in
-      ``in_reply_to`` wrote it (:func:`ask_for_is_sql`).
-    * On, an addressed question needs the stamp ``addressee`` or ``stand_in``.
+    * Off, or a row that the rule did not bind (no stamp, or ``rule_bound``
+      false, items 4 and 8), it is the text of SW-120: the run's member wrote
+      it, or the addressee of the question in ``in_reply_to`` wrote it
+      (:func:`ask_for_is_sql`). So the flip changes no old row.
+    * On, a row that the rule bound needs the stamp ``addressee`` or
+      ``stand_in``.
     * A question with no ``for`` reads the run's member in both states.
 
     No other SQL compares ``actor`` or ``member_email`` to decide an answer.
@@ -1616,7 +1624,7 @@ def answerer_sql(prompt: str, run: str, addressee_only: str) -> str:
         f" OR {_question_of_sql(prompt, ask_for_is_sql('aq', f'lower({prompt}.actor)'))})"
     )
     return (
-        f"(CASE WHEN {addressee_only} AND {prompt}.content ? '{ANSWERED_AS_KEY}'"
+        f"(CASE WHEN {addressee_only} AND {rule_bound_sql(prompt)}"
         f" AND {addressed_answer_sql(prompt)}"
         f" THEN {_stamped_answerer_sql(prompt)} ELSE {sw120} END)"
     )
@@ -1626,14 +1634,19 @@ def answer_taker_sql(prompt: str, run: str, addressee_only: str) -> str:
     """SW-121 rule 7 (FM 15). The address, in lower case, of the person who
     may take back the answer alias *prompt*, or NULL.
 
-    * Off, or a question with no ``for``: the run's member, when the member
+    * Off, a question with no ``for``, or a row that the rule did not bind
+      (no stamp, or ``rule_bound`` false): the run's member, when the member
       wrote it (SW-43). An answer of anybody else has no taker.
-    * On, an addressed question: the person who wrote it, when the stamp is
-      ``addressee`` or ``stand_in``. The run's member has no such right.
+    * On, a row that the rule bound: the person who wrote it, when the stamp
+      is ``addressee`` or ``stand_in``. The run's member has no such right.
       SW-121a adds the addressee for the answer of a stand-in.
+
+    The guard is the one of :func:`answerer_sql`, so the stamp decides here
+    too, never the flag of today alone.
     """
     return (
-        f"(CASE WHEN {addressee_only} AND {addressed_answer_sql(prompt)}"
+        f"(CASE WHEN {addressee_only} AND {rule_bound_sql(prompt)}"
+        f" AND {addressed_answer_sql(prompt)}"
         f" THEN (CASE WHEN {_stamped_answerer_sql(prompt)} THEN lower({prompt}.actor) END)"
         f" WHEN {_member_wrote_sql(prompt, run)} THEN lower({run}.member_email) END)"
     )
@@ -1645,10 +1658,7 @@ def steers_sql(prompt: str, run: str) -> str:
     :func:`answerer_sql` under the rule, true or false. Else NULL. It reads
     the stamp and not the flag of today, so a row written with the flag off
     keeps NULL after the flip. :func:`steers_of` is the twin for one row."""
-    return (
-        f"(CASE WHEN ({prompt}.content ->> '{RULE_BOUND_KEY}') = 'true'"
-        f" THEN {answerer_sql(prompt, run, 'TRUE')} END)"
-    )
+    return f"(CASE WHEN {rule_bound_sql(prompt)} THEN {answerer_sql(prompt, run, 'TRUE')} END)"
 
 
 def steers_of(content: Any) -> bool | None:

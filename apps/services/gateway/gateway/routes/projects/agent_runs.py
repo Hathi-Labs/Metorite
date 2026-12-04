@@ -193,6 +193,7 @@ from gateway.routes.projects.filters import (
     live_answer_sql,
     open_recovery_sql,
     open_strand_sql,
+    rule_bound_sql,
     run_idle_s_sql,
     run_life_at_sql,
     steers_of,
@@ -2171,6 +2172,15 @@ async def _stamp_answer(
     *content* of a person's answer: a ``prompt`` that answers the question
     *in_reply_to* of *run*. Any other activity gets no stamp.
 
+    It also holds the rule table for EVERY door that writes such a prompt
+    (review P1): the activities route, the member's start on an open run,
+    Resume, and the new answer of a replace. On an ``awaiting`` run, with the
+    flag on, an answer to an addressed question from a person with no right
+    gets 403 ``answer_addressee_only`` before any row is written. The archive
+    approval and a review wake never answer an addressed question: a typed
+    request names nobody in ``for``, and a wake skips a run with an open
+    question (:func:`review_wake_skip`).
+
     ``answered_as`` is :func:`answer_right`, with the flag off too (item 6).
     ``rule_bound`` is true when the flag binds and the question names a
     person, the only case that the rule table changes. ``steers`` reads it,
@@ -2189,9 +2199,13 @@ async def _stamp_answer(
              " WHERE id = CAST(:qid AS uuid) AND run_id = CAST(:rid AS uuid)"),
         {"qid": in_reply_to, "rid": str(run.id)},
     )).fetchone()
-    content["answered_as"] = await answer_right(db, run, question, user)
-    content["rule_bound"] = addressee_of(question) is not None and answer_addressee_only(
+    right = await answer_right(db, run, question, user)
+    bound = addressee_of(question) is not None and answer_addressee_only(
         getattr(user, "organization_id", None))
+    if bound and right is None and run.status == "awaiting":
+        raise await _addressee_only_refusal(db, question)
+    content["answered_as"] = right
+    content["rule_bound"] = bound
 
 
 def _addressed(addressee: str | None) -> dict[str, str]:
@@ -6324,6 +6338,7 @@ _WITHDRAW_MARK_SQL = (
 #: still names the question, so a replay finds the same taker.
 _ANSWER_TAKER_SQL = (
     f"SELECT p.question_id, {addressed_answer_sql('p')} AS addressed,"
+    f" {rule_bound_sql('p')} AS bound,"
     f" {answer_taker_sql('p', 'r', 'TRUE')} AS taker"
     " FROM (SELECT x.id, x.run_id, x.type, x.actor, x.content, q.id AS question_id,"
     "              q.id AS in_reply_to"
@@ -6343,18 +6358,20 @@ async def _refuse_a_taker(
     """SW-121 rule 7 (FM 15), with the flag on, on a LOCKED run. Who may
     withdraw or replace the answer *answer_id*.
 
-    * An answer to a question with no ``for``, or an id that names no answer:
-      the run's member only, as on ``main`` (SW-43).
-    * An answer to an addressed question: the person who wrote it, with the
-      stamp of the addressee (:func:`filters.answer_taker_sql`). The run's
-      member has no such right. Else 403 ``answer_addressee_only``.
+    * An answer that the rule did not bind (a question with no ``for``, or
+      ``rule_bound`` not true), or an id that names no answer: the run's
+      member only, as on ``main`` (SW-43). The stamp decides, not the flag.
+    * An answer that the rule bound: the person who wrote it, with the stamp
+      of the addressee (:func:`filters.answer_taker_sql`). The run's member
+      has no such right. Else 403 ``answer_addressee_only``.
     * A replace writes a new answer, so *replace* runs :func:`answer_right`
       again. A person who lost the right gets the 403 of the rule table, and
-      the old answer stays.
+      the old answer stays. The shared write (:func:`_stamp_answer`) checks
+      the new answer too, so a replace of an old row cannot pass the rule.
     """
     row = (await db.execute(text(_ANSWER_TAKER_SQL),
                             {"aid": answer_id, "rid": str(run.id)})).fetchone()
-    if row is None or not row.addressed:
+    if row is None or not (row.addressed and row.bound):
         if run.member_email != _member(user):
             raise HTTPException(status_code=403, detail="This agent run belongs to another member.")
         return
