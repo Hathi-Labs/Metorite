@@ -721,7 +721,7 @@ Answers of the submit route:
 - A disconnected mailbox leaves the mail in the queue (S13).
 - `GET /f/{token}` for a closed, deleted or unknown token answers 404 with one plain page, "This form is not available". Each case gets the same bytes (S3).
 
-**Later (v2).** Popup and slide-in embeds, show and hide rules, URL prefill of visible fields, a view counter with no cookie, file upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
+**Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
 **Slice ladder (D211).** Each slice ships dark behind `CRM_FORMS_ORGS` (read in `routes/crm/flags.py`). Each slice has one task under task 4933. The slice tasks are in the table.
 
@@ -852,7 +852,9 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 
 **Moved to rung 2, 2026-12-02** (slice S13 of CRM-M10). The code ships dark behind `CRM_FORMS_MAIL_ORGS`.
 
-**Build.** One template for each form, with merge fields. The first send comes from the form owner's mailbox, through a queue that claims each row. `routes/email/automation/send_later.py` is the model. Meeting follow-ups are the precedent. A send never uses a platform address (D205.2). Sending from sales@ waits for the shared mailbox work (SM-3 to SM-9).
+**Build.** One template for each form, with merge fields. The first send comes from the form owner's mailbox, through a queue that claims each row. `routes/email/automation/send_later.py` is the model. Meeting follow-ups are the precedent.
+
+A send never uses a platform address (D205.2). Sending from sales@ waits for the shared mailbox work (SM-3 to SM-9).
 
 Before each send, the queue checks the org switch, the suppression list and a named privacy contact. A duplicate submission gets the same mail as a new one, so the mail shows nothing about contacts. One address gets at most one confirmation from one form in 24 hours (a working default). This limit stops a person who uses a form to flood the mailbox of another person.
 
