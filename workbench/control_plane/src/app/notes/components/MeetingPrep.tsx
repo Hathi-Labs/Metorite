@@ -460,12 +460,15 @@ export default function MeetingPrep({ meeting, onChanged, onSendBot }: Props) {
                 className="mb-2 text-[11px] text-muted-foreground"
               >
                 The context did not load.{" "}
-                <button
+                <Button
+                  variant="text"
+                  size="none"
+                  layout="inline"
+                  className="underline"
                   onClick={() => void refresh()}
-                  className="text-primary hover:underline"
                 >
                   Retry
-                </button>
+                </Button>
               </p>
             )}
             {ctx && (
@@ -485,7 +488,7 @@ export default function MeetingPrep({ meeting, onChanged, onSendBot }: Props) {
                     <span className="uppercase text-foreground">{k}:</span> {v}
                   </p>
                 ))}
-                {filled === 0 && (
+                {filled === 0 && !ctx.failed && (
                   <p>
                     Nothing yet — a briefing above is the fastest way to make it
                     useful.
