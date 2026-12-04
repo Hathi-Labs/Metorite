@@ -704,7 +704,7 @@ A `field_key` of the `lead` target is a lead column, for example `email`, or `cu
 | Field `id` and `kind` | Field `key` and `type` |
 | `maps_to: {entity, field, custom}` | `maps_to: {target_id, field_key}` |
 | `allowed_domains`: host names, with `*.` | `allowed_origins`: https origins, no wildcard |
-| `setStatus` with any status | The publish and close routes. A form never goes back to draft |
+| `setStatus` with any status | The publish, pause and close routes. A form never goes back to draft |
 | `MappableField {target, label, kinds, required_by_crm}` | `GET /crm/forms/targets` |
 | No `source_tags`, `privacy_contact`, `campaign_id`, `closes_at` | The `FormIn` keys above |
 | `/embed/form.js` with `page`, `ref` and `?src=` | `/f/embed.js` with `page_url`, `referrer`, `origin`, `tag`, `embed=1` and `utm_*` |
@@ -735,7 +735,7 @@ Answers of the submit route:
 - A target write that fails keeps the submission with the outcome `failed`. A job tries again, and the form owner gets a CRM task to check it (S3). The bell notice is S8.
 - A mapping whose field no longer exists never loses the submission. The answer stays on the row, and the form owner gets a CRM task to check it (S3).
 - A disconnected mailbox leaves the mail in the queue (S13).
-- `GET /f/{token}` for a deleted or unknown token answers 404 with one plain page, "This form is not available" (S3). A closed or paused form shows its own page text (Forms UX, Decisions 1 and 4).
+- `GET /f/{token}` for a deleted or unknown token answers 404 with one plain page, "This form is not available" (S3). Each of these two cases gets the same bytes. A closed or paused form shows its own page text (Forms UX, Decisions 1 and 4).
 
 **Later (v2).** Popup and slide-in embeds. Show and hide rules, and URL prefill of visible fields. A view counter with no cookie. File upload with a scan, and double opt-in for a ticked marketing box. After v2: more than one step, and progressive profiling. Profiling needs a visitor cookie, and D246.4 forbids it.
 
