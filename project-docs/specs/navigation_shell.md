@@ -1080,6 +1080,18 @@ AH-4 adds the deal list filters that these links need. A test proves that each l
 
 **Fence (R7).** `tests/unit/test_crm_home_r8.py` (AH-4) fails when a row of another organization counts. Until AH-4 builds it, rules 1 to 10 are advisory.
 
+**AH-4 build note (2026-12-04, task 5135).** `routes/crm/home.py` serves `GET /crm/home`. The CRM router gates run first, and then the handler answers 404 `app_home_off` while `APP_HOME_ORGS` does not hold the organization.
+
+- The answer holds `mode`, `hidden`, `zone`, `crm_zone`, `today`, `month_start`, `header`, `numbers`, `places`, `needs_me` and `recent`. Each Needs me row and each Recent row carries `record_id`.
+- `reports.pipeline_totals` is the body of the pipeline report, and Home calls it. So the open totals are equal by construction (rule 1).
+- "Closing this month" and "Won this month" take their filter from `records.list_query`. The deal list takes three new filters: `state` (`open` or `won`), `closed_from` and `closed_to`.
+- A pipeline tile reads the lanes of the board. With fewer than 2 deal pipelines, one tile counts the whole board, and `scoped` is false. A tile has no weighted value.
+- "My overdue follow-ups" is `activities.my_overdue_followup_count`, the count form of `_MY_DUE_SQL`. The two reads use the same filter.
+- In mirror mode, `won_this_month` and `needs_me.overdue_deals` are null, Recent holds leads only, and `hidden` names the four parts.
+- `crm_report` takes the kind `home`, which reads `GET /crm/home`. The app manifest has its route row.
+- The R8 fence runs as the app role and as a role that RLS does not hold. It proves that each list count equals its tile.
+- Limit: in mirror mode, `created_at` of a lead is the time of its first import. So in the first week after an import, "my new leads" shows imported leads.
+
 #### 4.6.10 Open questions, each with the default that an agent builds to
 
 1. **AH-Q1. Is Home the default for every member?** Default: yes, behind the flag, with "Open on" for each member (D253.6).
@@ -2931,7 +2943,7 @@ the verification and the fence of each slice.
 | AH-2, the wider `GET /projects/summary` | 5129 | Backlog |
 | AH-3, the Projects Home page | 5130 | Backlog |
 | Rung 1 demo | 5131 | Backlog |
-| AH-4, the `GET /crm/home` read (§4.6.9a) | 5135 | In progress |
+| AH-4, the `GET /crm/home` read (§4.6.9a) | 5135 | Built 2026-12-04 on `crm-ah4-mt-9e5326dd`, not merged. Dark behind `APP_HOME_ORGS` |
 | AH-5, the CRM Home page (§4.6.9a) | 5136 | Backlog |
 | Rung 2 demo | 5137 | Backlog |
 

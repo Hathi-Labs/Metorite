@@ -165,7 +165,9 @@ _ENTITY_ALIASES: dict[str, str] = {
 _STATUS_KIND: dict[str, str] = {"leads": "lead", "deals": "deal"}
 
 #: ``GET /crm/reports/{kind}``. The kind is a key here, never caller text.
-REPORT_KINDS: tuple[str, ...] = ("pipeline", "funnel", "win-loss", "owners")
+#: ``home`` reads ``GET /crm/home`` (AH-4, ``navigation_shell.md`` §4.6.9a
+#: rule 10), the read of the CRM Home page.
+REPORT_KINDS: tuple[str, ...] = ("pipeline", "funnel", "win-loss", "owners", "home")
 
 #: The gateway's own module-name rule (``core._MODULE_NAME``).
 _MODULE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,99}$")
@@ -2040,11 +2042,17 @@ def _crm_report_spec(report: str, data: dict[str, Any],
 async def crm_report(kind: str, page: int = 1, make_report: bool = False) -> str:
     """A CRM report: kind 'pipeline' (forecast by open stage), 'funnel'
     (entered, conversion and median dwell by stage), 'win-loss' (the last 90
-    days) or 'owners' (each owner's open deals, weighted and won). For a
+    days), 'owners' (each owner's open deals, weighted and won) or 'home'
+    (the CRM Home: how the CRM is doing and what needs me). For a
     report the member keeps, pass make_report=true, only when you hold
     make_report: code then makes the report card and its PDF from the same
     numbers, with no number from you."""
     report = _report_kind(kind)
+    if report == "home":
+        # AH-4: the same read as the CRM Home page. No kept report.
+        home = _page_of(_home_lines(await _get("/crm/home") or {}), page, "lines")
+        return "CRM report home:\n" + "\n".join(
+            [*home.items, *([home.line] if home.line else [])])
     data = await _get(f"/crm/reports/{report}") or {}
     if _no_deals(report, data):
         # CRM-Q20-3a: a report with no deal may be an overlaid slot.
@@ -2110,6 +2118,70 @@ async def crm_report(kind: str, page: int = 1, make_report: bool = False) -> str
                             say="Say in one or two lines what the report shows.")
     return f"CRM report {report}:\n" + "\n".join(
         [*head, *shown.items, *tail, *outcome.lines])
+
+
+def _amount_line(row: dict[str, Any]) -> str:
+    """"INR 1,200 · plus USD 300" for a Home figure. Never adds currencies."""
+    text = f"{_code(row)} {float(row.get('amount') or 0):,.0f}"
+    for other in row.get("others") or []:
+        if isinstance(other, dict):
+            text += f" · plus {_code(other)} {float(other.get('amount') or 0):,.0f}"
+    return text
+
+
+def _home_lines(data: dict[str, Any]) -> list[str]:
+    """The lines of ``GET /crm/home`` (AH-4). Each number is the route's."""
+    numbers = data.get("numbers") or {}
+    places = data.get("places") or {}
+    needs = data.get("needs_me") or {}
+    opened = numbers.get("open") or {}
+    lines = [
+        f"Open pipeline: {int(opened.get('count') or 0)} deals · {_amount_line(opened)}"
+        f" · weighted {_code(opened)} {float(opened.get('weighted') or 0):,.0f}"
+        + "".join(f" · plus weighted {_code(o)} {float(o.get('weighted') or 0):,.0f}"
+                  for o in opened.get("others") or [] if isinstance(o, dict)),
+    ]
+    closing = numbers.get("closing_this_month") or {}
+    lines.append(f"Closing this month (from {data.get('month_start')}): "
+                 f"{int(closing.get('count') or 0)} deals · {_amount_line(closing)}")
+    won = numbers.get("won_this_month")
+    if isinstance(won, dict):
+        lines.append(f"Won this month: {int(won.get('count') or 0)} deals · "
+                     f"{_amount_line(won)}. Won with no close date: "
+                     f"{int(won.get('closed_without_date') or 0)}.")
+    else:
+        lines.append("Won this month: not known, because the Zoho sync writes no "
+                     "close time.")
+    lines.append(f"My overdue follow-ups: {int(numbers.get('my_overdue_followups') or 0)}")
+    for tile in places.get("pipelines") or []:
+        lines.append(f"- Pipeline {tile.get('name')}: {int(tile.get('open_count') or 0)} "
+                     f"open deals · {_amount_line(tile)}")
+    shown = len(places.get("pipelines") or [])
+    if int(places.get("pipelines_total") or 0) > shown > 1:
+        lines.append(f"{int(places['pipelines_total']) - shown} more pipelines are not "
+                     "shown.")
+    lines.append(f"Leads: {int(places.get('leads') or 0)} · Contacts: "
+                 f"{int(places.get('contacts') or 0)} · Companies: "
+                 f"{int(places.get('companies') or 0)}")
+    more = needs.get("more") or {}
+    for key, words in (("overdue_deals", "my deals past their stage limit"),
+                       ("close_passed_deals", "my deals past their close date"),
+                       ("due_today", "my follow-ups due today"),
+                       ("new_leads", "my new leads of the last 7 days")):
+        rows = needs.get(key)
+        if rows is None:
+            continue
+        mark = " (and more)" if more.get(key) else ""
+        names = ", ".join(str(r.get("name") or "no name") for r in rows)
+        lines.append(f"Needs me, {words}: {len(rows)}{mark}" + (f": {names}" if names else ""))
+    for item in (data.get("recent") or {}).get("items") or []:
+        kind = str(item.get("kind") or "")
+        what = {"lead": "new lead", "won": "won", "lost": "lost"}.get(kind, "moved stage")
+        move = (f" from {item.get('from')} to {item.get('to')}"
+                if kind == "stage_move" and item.get("to") else "")
+        lines.append(f"- Recent: {item.get('name') or 'no name'} {what}{move} at "
+                     f"{item.get('at')}")
+    return lines
 
 
 def _no_deals(report: str, data: dict[str, Any]) -> bool:
