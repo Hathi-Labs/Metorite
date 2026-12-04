@@ -104,8 +104,8 @@ describe("the consent of the named member", () => {
   it("one label: the needs row and the line say the local part (STU-B6c-3c)", () => {
     expect(setterLabel("arjun@x.io")).toBe("arjun");
     expect(setterLabel("agent:mira")).toBe("mira");
-    expect(setterLabel(null)).toBe("Someone");
-    expect(setterLabel("  ")).toBe("Someone");
+    expect(setterLabel(null)).toBe("Somebody");
+    expect(setterLabel("  ")).toBe("Somebody");
   });
 
   it("names who set the run_as in one line", () => {

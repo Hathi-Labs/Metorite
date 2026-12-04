@@ -407,11 +407,12 @@ export const waitAt = (waits: RunAsWait[], pkg: string, scope: string): RunAsWai
 /**
  * The short name of who set the `run_as`: the local part of an address, and an agent's name. It
  * matches `_who` of `routes/shell/needs.py`, so the needs row and the line say the same word
- * (STU-B6c-3c).
+ * (STU-B6c-3c). One gap: an `mcp:<slug>` stamp shows raw here and as the client name there. A
+ * `run_as` is set by a member, so no such stamp reaches this line today.
  */
 export function setterLabel(setBy: string | null): string {
   const raw = (setBy ?? "").trim();
-  if (!raw) return "Someone";
+  if (!raw) return "Somebody";
   if (raw.startsWith("agent:")) return raw.slice("agent:".length) || raw;
   const at = raw.indexOf("@");
   return at > 0 ? raw.slice(0, at) : raw;
