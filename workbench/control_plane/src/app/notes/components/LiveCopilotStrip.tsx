@@ -16,6 +16,7 @@
  * suggestion you never see is the same as no copilot.
  */
 
+import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -102,13 +103,15 @@ export default function LiveCopilotStrip({ meetingId }: { meetingId: string }) {
             {stripLine(on, stopped, count)}
           </p>
         </div>
-        <button
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={toggle}
           disabled={busy}
-          className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs font-medium hover:bg-secondary disabled:opacity-50"
+          className="shrink-0"
         >
           {busy ? "…" : on ? "Turn off" : "Turn on"}
-        </button>
+        </Button>
       </div>
 
       {on && !stopped && latest && (
