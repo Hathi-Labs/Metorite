@@ -20,6 +20,13 @@ export { default as Tabs } from "@/components/Tabs";
 export type { TabDef, TabsProps } from "@/components/Tabs";
 export { default as Button } from "@/components/ui/Button";
 export type { ButtonProps, ButtonSize, ButtonVariant } from "@/components/ui/Button";
+export { Input, Textarea } from "@/components/ui/Input";
+export type { InputProps, InputSize, TextareaProps } from "@/components/ui/Input";
+export { default as Checkbox } from "@/components/ui/Checkbox";
+export type { CheckboxProps, CheckboxSize } from "@/components/ui/Checkbox";
+// The runtime of the frame mounts the provider of these toasts (`screenRuntime.ts`).
+export { useToast } from "@/components/ui/Toast";
+export type { ToastAction, ToastApi, ToastPromiseSpec, ToastVariant } from "@/components/ui/Toast";
 export { default as Icon } from "@/components/Icon";
 export type { IconProps } from "@/components/Icon";
 export type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";

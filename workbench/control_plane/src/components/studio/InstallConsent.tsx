@@ -19,6 +19,8 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import CollapsibleSection from "@/components/ui/Collapsible";
 import {
+  INITIAL_RUN_AS_VIEW, RUN_AS_CONSENTED_LINE, RUN_AS_DECLINED_LINE, RUN_AS_WITHDRAWN_LINE, type RunAsFlow, type RunAsView,
+  createRunAsFlow, runAsConsentOn, runAsLine,
   CHANGED_LINE, GONE_LINE, INITIAL_VIEW, PENDING_LINE, type ConsentSection, type InstallFlow, type InstallView,
   actionOf, createInstallFlow, emptyLineOf, scopeTitle, sectionsOf,
 } from "@/lib/studio/installConsent";
@@ -155,4 +157,78 @@ export default function InstallConsent({ pkg, scope }: InstallConsentProps) {
     return () => { f.dispose(); flow.current = null; };
   }, [pkg, scope]);
   return <InstallConsentView view={view} scope={scope} onInstall={() => { void flow.current?.install(); }} />;
+}
+
+/**
+ * The consent line of the named member (STU-B6c-3). One line names who set the `run_as`, with
+ * Consent and Withdraw. It draws nothing while the flag is off, while it loads, and for a member
+ * that nobody else named. A failed read draws one sentence and Retry. Same panel, same buttons, no new colour.
+ */
+export function RunAsConsentView({ view, onConsent, onWithdraw, onRetry }: {
+  view: RunAsView; onConsent: () => void; onWithdraw: () => void; onRetry?: () => void;
+}) {
+  const { wait, busy, problem, done } = view;
+  if (view.phase === "error") {
+    // Review R4: a failed read says so, and never draws nothing.
+    return (
+      <section aria-label="Run as you" className={PANEL} data-run-as-consent>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="alert" className="min-w-0 text-xs text-destructive">{problem}</p>
+          {onRetry ? <Button type="button" variant="secondary" size="sm" onClick={onRetry}>Retry</Button> : null}
+        </div>
+      </section>
+    );
+  }
+  if (view.phase !== "ready" || !wait) return null;
+  return (
+    <section aria-label="Run as you" className={PANEL} data-run-as-consent>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 text-sm text-foreground">{runAsLine(wait)}</p>
+        <div className="flex items-center gap-2">
+          {wait.consented ? (
+            <Button type="button" variant="secondary" size="sm" loading={busy} onClick={onWithdraw}>Withdraw</Button>
+          ) : (
+            <>
+              {wait.declined ? null : (
+                <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onWithdraw}>Decline</Button>
+              )}
+              <Button type="button" variant="primary" size="sm" loading={busy} onClick={onConsent}>Consent</Button>
+            </>
+          )}
+        </div>
+      </div>
+      {done ? (
+        <p role="status" className="mt-2 text-xs text-muted-foreground">
+          {done === "consented" ? RUN_AS_CONSENTED_LINE
+            : done === "declined" ? RUN_AS_DECLINED_LINE : RUN_AS_WITHDRAWN_LINE}
+        </p>
+      ) : null}
+      {problem ? <p role="alert" className="mt-2 text-xs text-destructive">{problem}</p> : null}
+    </section>
+  );
+}
+
+const RUN_AS_ON = runAsConsentOn(process.env.NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT);
+
+export function RunAsConsent({ pkg, scope, on = RUN_AS_ON, onDone }: {
+  pkg: string; scope: string; on?: boolean;
+  /** A write succeeded. The page tells the shell to read the needs list again (STU-B6c-3b). */
+  onDone?: () => void;
+}) {
+  const [view, setView] = useState<RunAsView>(INITIAL_RUN_AS_VIEW);
+  const flow = useRef<RunAsFlow | null>(null);
+  // The latest callback, so a new function from the page does not start a new flow.
+  const done = useRef(onDone);
+  useEffect(() => { done.current = onDone; }, [onDone]);
+  useEffect(() => {
+    if (!on) return;
+    const f = createRunAsFlow(pkg, scope, { onChange: setView, onDone: () => done.current?.() });
+    flow.current = f;
+    setView(INITIAL_RUN_AS_VIEW);
+    void f.load();
+    return () => { f.dispose(); flow.current = null; };
+  }, [pkg, scope, on]);
+  if (!on) return null;
+  return <RunAsConsentView view={view} onConsent={() => { void flow.current?.consent(); }}
+    onWithdraw={() => { void flow.current?.withdraw(); }} onRetry={() => { void flow.current?.load(); }} />;
 }

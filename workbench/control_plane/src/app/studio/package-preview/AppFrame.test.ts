@@ -40,10 +40,13 @@ const stub = vi.hoisted(() => (marker: string) => async () => {
 const nodes = vi.hoisted(() => [] as Array<{ props: Record<string, unknown> }>);
 vi.mock("@/components/GenerativeUINode", async () => {
   const react = await import("react");
+  const { GridCurrentRow } = await import("@/components/genUITemplates");
   return {
     default: ({ spec }: { spec: (typeof nodes)[number] }) => {
       nodes.push(spec);
-      return react.createElement("i", { "data-stub-node": "" });
+      // The row that the list marks (STU-LY-6c), from the real context.
+      const current = react.useContext(GridCurrentRow);
+      return react.createElement("i", { "data-stub-node": "", "data-stub-current": current ?? undefined });
     },
   };
 });
@@ -281,6 +284,30 @@ describe("the queue (STU-LY-6)", () => {
     expect(html).toContain('data-queue-item="r2"');
     expect(html).toContain("Oil the belt");
     expect(html).not.toContain('data-record-page="panel"');
+  });
+
+  it("marks in the list the row that the pane shows (STU-LY-6c)", () => {
+    expect(drawQueue("pkg=p1&page=q&sel=r2", ROWS)).toContain('data-stub-current="r2"');
+    clearCache();
+    // With no choice the pane shows the first row, so the list marks it.
+    expect(drawQueue("pkg=p1&page=q", ROWS)).toContain('data-stub-current="r1"');
+    clearCache();
+    expect(drawQueue("pkg=p1&page=q&sel=gone", ROWS)).not.toContain("data-stub-current");
+  });
+
+  it("marks no row when the item view reads another object, so the pane shows no item", () => {
+    putCache(sourceKey(DOOR, LIST), ROWS);
+    nav.query = "pkg=p1&page=q";
+    const views = QUEUE.views.map((v) => (v.id === "item" ? { ...v, object: "part" } : v));
+    const objects = [...QUEUE.objects, { ...QUEUE.objects[0], id: "o2", name: "part", label: "Part" }];
+    const actions = [...ACTIONS, { id: "parts", uses: "object:part.list" }, { id: "onePart", uses: "object:part.get" }];
+    const html = renderToStaticMarkup(createElement(AppFrame, {
+      pkg: "p1", detail: { ...QUEUE, views, objects, actions }, door: DOOR, controls: { owner: true, actions },
+      onDeleted: () => {}, above: null,
+    }));
+    expect(html).toContain("The item and the list show different objects.");
+    expect(html).toContain("data-stub-node");
+    expect(html).not.toContain("data-stub-current");
   });
 
   it("shows no other record when the choice is not in the list, and says so", () => {

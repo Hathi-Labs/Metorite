@@ -439,6 +439,9 @@ async def get_context(
         "open_actions": pack.open_actions,
         "systems": pack.systems,
         "is_empty": pack.is_empty,
+        # True when the build failed (task 5061). The pack is then empty
+        # because the read failed, not because no context exists yet.
+        "failed": pack.failed,
     }
 
 

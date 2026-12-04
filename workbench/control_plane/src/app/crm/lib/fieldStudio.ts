@@ -20,6 +20,8 @@
 // file and compares them with the Python. A change on one side only turns it
 // red.
 
+import { failureWords } from "@/lib/failureWords";
+
 import { call, CrmError } from "./api";
 import { humanizeKey } from "./connect";
 import { type FieldDef } from "./fields";
@@ -543,7 +545,7 @@ const CODE_PARTS: Record<string, FormPart> = {
  * its control. Any other refusal shows at the top of the form.
  */
 export function errorPart(err: unknown): { part: FormPart; message: string } {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = failureWords(err);
   if (err instanceof CrmError) {
     const byCode = err.code ? CODE_PARTS[err.code] : undefined;
     if (byCode) return { part: byCode, message };
@@ -669,20 +671,6 @@ export function stepSection(layout: StudioLayout, id: string, dir: -1 | 1): Stud
 export function sectionFieldCount(layout: StudioLayout, id: string): number {
   const live = layout.groups.find((g) => g.section?.id === id)?.fields.length ?? 0;
   return live + layout.retired.filter((f) => f.section_id === id).length;
-}
-
-/**
- * The order to show after a failed drop (review P2). The studio goes back to
- * the served layout only while the admin is still on the entity of the drop.
- * On another tab, that tab keeps its order (`undefined`).
- */
-export function revertedOrder(
-  moved: EntitySlug,
-  now: EntitySlug,
-  served: FieldLayout | null,
-): StudioLayout | null | undefined {
-  if (moved !== now) return undefined;
-  return served ? studioLayout(served) : null;
 }
 
 export type LayoutBody = {

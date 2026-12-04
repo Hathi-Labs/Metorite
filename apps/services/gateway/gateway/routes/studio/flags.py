@@ -24,6 +24,12 @@ With the org off the list, the catalog lists no render row.
 :func:`documents_allowed` is its one reader. A flip in production is the
 gate ``enforcement-flip``.
 
+``STUDIO_RUN_AS_CONSENT_ORGS`` (STU-B6c-3b) has the same grammar and the
+same default. It opens the list of the installs that name the session member
+in ``run_as``, and the run-as rows of the Studio needs source.
+:func:`run_as_consent_allowed` is its one reader. A flip in production is the
+gate ``enforcement-flip``.
+
 ``STUDIO_CHAT_TOOLS_ORGS`` (TOF-1a) has the same grammar and the same
 default. It opens the catalog source ``tool``: one ``tool:<name>`` row for
 each chat tool of the CRM, Email, Projects and Calendar packs.
@@ -162,6 +168,18 @@ def documents_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_documents_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def run_as_consent_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_RUN_AS_CONSENT_ORGS`` holds the org, or holds ``*``
+    (STU-B6c-3b). Default OFF. The one reader of the setting. It opens the
+    read ``GET /studio/run-as/consent`` and the run-as rows of the Studio
+    needs source. The org comes from the session, never from request input
+    (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_run_as_consent_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

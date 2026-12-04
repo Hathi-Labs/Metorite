@@ -67,7 +67,7 @@ export default function ProgressBar({
     <div className="flex flex-col gap-1">
       {bar}
       <div className="flex justify-between text-[11px] text-muted-foreground">
-        <span>{detail}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{detail}</span>
         <span>{value === null ? "Not reported" : `${value}%`}</span>
       </div>
     </div>

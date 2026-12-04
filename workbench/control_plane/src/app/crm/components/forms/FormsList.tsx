@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * The list of forms (CRM-FORMS-UI, task 4934): a table on a desktop and a
+ * The list of forms (CRM-M10, tasks 4934 and 4942): a table on a desktop and a
  * card on a phone. Each row has a name, a status pill, where submissions go,
- * the submissions so far, the last change and a menu. With no form it shows
+ * the submissions of the last 7 days, the last change and a menu. With no form it shows
  * the shared empty state with one primary button.
  */
 
@@ -22,7 +22,7 @@ import {
   updatedText,
   type RowAction,
 } from "../../lib/forms/listModel";
-import type { FormDef, FormsLists } from "../../lib/forms/types";
+import type { FormSummary, FormTargetDef } from "../../lib/forms/types";
 import { DEFAULT_VIEW, openForm, viewHref } from "../../lib/urlState";
 import RowMenu from "./RowMenu";
 
@@ -36,21 +36,26 @@ const ICONS: Record<RowAction, string> = {
   embed: "Code",
   pause: "CirclePause",
   close: "CircleX",
-  reopen: "Radio",
+  publish: "Radio",
   delete: "Trash2",
 };
 
 export default function FormsList({
   forms,
-  lists,
+  targets,
+  hasMore = false,
+  onMore,
   loading,
   error,
   onRetry,
   onNew,
   onAction,
 }: {
-  forms: readonly FormDef[] | null;
-  lists: FormsLists | null;
+  forms: readonly FormSummary[] | null;
+  targets: readonly FormTargetDef[];
+  /** The server has more rows than the list shows. */
+  hasMore?: boolean;
+  onMore?: () => void;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -116,7 +121,7 @@ export default function FormsList({
           <span>Name</span>
           <span>Status</span>
           <span>Goes to</span>
-          <span className="text-right">Submissions</span>
+          <span className="text-right">Last 7 days</span>
           <span>Updated</span>
           <span />
         </div>
@@ -146,10 +151,10 @@ export default function FormsList({
               <span className="hidden md:block">
                 <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
               </span>
-              <span className="min-w-0 truncate text-xs text-muted-foreground md:text-sm">{targetText(f, lists)}</span>
+              <span className="min-w-0 truncate text-xs text-muted-foreground md:text-sm">{targetText(f, targets)}</span>
               <span className="text-xs tabular-nums text-muted-foreground md:text-right md:text-sm">
-                {submissionsText(f.submissions_total)}
-                <span className="md:hidden"> submissions</span>
+                {submissionsText(f.submissions_7d)}
+                <span className="md:hidden"> in 7 days</span>
               </span>
               <span className="text-xs text-muted-foreground md:text-sm">{updatedText(f.updated_at)}</span>
               <span className="justify-self-end md:justify-self-auto">
@@ -162,6 +167,13 @@ export default function FormsList({
             </li>
           ))}
         </ul>
+        {hasMore ? (
+          <div className="flex justify-center p-3">
+            <Button variant="secondary" size="sm" onClick={onMore}>
+              Show more
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );

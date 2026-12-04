@@ -11,17 +11,21 @@
  *  1. the bundle runs under the CSP of the frame with no page error;
  *  2. the colours of a kit block follow `--cc-*`, in light mode and in dark mode,
  *     and after a live theme patch of the bridge;
- *  3. the React in the frame is the React of package.json.
+ *  3. the React in the frame is the React of package.json;
+ *  4. L4b (task 4882): a screen that `__ccScreen.mount` draws gets the controls of
+ *     the app (`Input`, `Textarea`, `Checkbox`) and a toast, with each glyph.
  *
  * Set `KIT_FRAME_SHOTS=<dir>` to write the captures of the visual review.
  */
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
+import { build } from "esbuild";
 
 import { buildFrameBundle, buildFrameCss, kitClosure } from "../src/lib/studio/frameBuild";
-import { frameMarkup } from "../src/lib/studio/frameRuntime";
+import { frameMarkup, screenIconNames } from "../src/lib/studio/frameRuntime";
 import { buildSrcDoc } from "../src/lib/theme/sandbox-frame";
 import { THEME } from "../src/lib/theme/themes";
 import type { ThemeMode } from "../src/lib/theme/types";
@@ -44,12 +48,62 @@ document.documentElement.setAttribute("data-react", version);
 createRoot(document.getElementById("root")!).render(createElement(Screen, { door: makeSampleDoor(undefined, undefined, 30) }));
 `;
 
+/** L4b: a screen with the controls of the kit, drawn by the mount of the runtime. */
+const CONTROLS = `
+import { useState } from "react";
+import "./src/lib/studio/screenRuntime";
+import { Button, Checkbox, Input, Textarea, useToast } from "@cc/ui/blocks";
+const report = (kind: string, message: unknown) => parent.postMessage({ __cc: true, kind, message: String(message) }, "*");
+window.addEventListener("error", (e) => report("kit-error", e.message));
+window.addEventListener("unhandledrejection", (e) => report("kit-error", e.reason));
+document.addEventListener("securitypolicyviolation", (e) => report("kit-csp", e.violatedDirective + " " + e.blockedURI));
+function Controls() {
+  const toast = useToast();
+  const [name, setName] = useState("");
+  const [done, setDone] = useState(false);
+  return (
+    <div data-controls="" className="flex flex-col gap-3 p-3">
+      <Input icon="Search" aria-label="Name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} />
+      <Textarea aria-label="Note" placeholder="Note" rows={3} />
+      <label className="flex items-center gap-2 text-sm text-foreground">
+        <Checkbox checked={done} onChange={(e) => setDone(e.target.checked)} /> Visit done
+      </label>
+      <div className="flex gap-2">
+        <Button size="sm" onClick={() => toast.show({ key: "ok", title: "Visit saved", description: name })}>Save</Button>
+        <Button size="sm" variant="secondary" onClick={() => toast.show({ key: "bad", variant: "error", title: "The save failed" })}>Fail</Button>
+      </div>
+    </div>
+  );
+}
+(window as unknown as { __ccScreen: { mount: (s: unknown) => void } }).__ccScreen.mount(Controls);
+`;
+
+/**
+ * The icon map that the parent sends, from `buildIconMap` of the app. esbuild
+ * builds it for node, because the loader of the spec does not map `@/`.
+ */
+async function iconMap(names: string[]): Promise<Record<string, string>> {
+  const out = await build({
+    entryPoints: [path.join(ROOT, "src/lib/iconSvg.ts")],
+    bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
+    tsconfig: path.join(ROOT, "tsconfig.json"), logLevel: "silent",
+  });
+  const mod = { exports: {} as { buildIconMap: (n: unknown) => Record<string, string> } };
+  new Function("module", "exports", "require", out.outputFiles[0].text)(mod, mod.exports, createRequire(__filename));
+  return mod.exports.buildIconMap(names);
+}
+
+let icons: Record<string, string> = {};
 let js = "";
+let controlsJs = "";
 let css = "";
 
 test.beforeAll(async () => {
   css = await buildFrameCss(await kitClosure(ROOT), ROOT);
   js = (await buildFrameBundle(ENTRY, ROOT, ROOT)).js;
+  // The icon shim, as in the runtime asset, so each glyph comes from the map of the bridge.
+  controlsJs = (await buildFrameBundle(CONTROLS, ROOT, ROOT, { iconShim: true })).js;
+  icons = await iconMap(screenIconNames({ "index.tsx": CONTROLS }));
 });
 
 function host(srcDoc: string, width: number): string {
@@ -142,6 +196,43 @@ test("a live theme patch recolours the kit block, and the tabs work", async ({ p
   expect(errors).toEqual([]);
 });
 
+async function openControls(page: Page, mode: ThemeMode, width = 720): Promise<{ frame: Frame; errors: string[] }> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
+  await page.setContent(host(buildSrcDoc(frameMarkup(controlsJs, css), THEME, mode, icons, "classic", "screen"), width));
+  const frame = page.frames().find((f) => f !== page.mainFrame());
+  if (!frame) throw new Error("the frame did not load");
+  await expect(frame.locator("[data-controls]")).toBeVisible({ timeout: 10_000 });
+  return { frame, errors };
+}
+
+/** Fill the controls and raise one toast of each kind. */
+async function fillControls(frame: Frame): Promise<void> {
+  await frame.getByRole("textbox", { name: "Name" }).fill("Asha");
+  await frame.getByRole("textbox", { name: "Note" }).fill("Called at noon");
+  await frame.getByRole("checkbox").check();
+  await frame.getByRole("button", { name: "Save" }).click();
+  await expect(frame.locator('[data-cc-toast="success"]')).toContainText("Visit saved");
+  await frame.getByRole("button", { name: "Fail" }).click();
+  await expect(frame.locator('[data-cc-toast="error"]')).toBeVisible();
+}
+
+test("the controls and a toast draw in a screen that the runtime mounts", async ({ page }) => {
+  const { frame, errors } = await openControls(page, "light");
+  await fillControls(frame);
+  await expect(frame.getByRole("checkbox")).toBeChecked();
+  await expect(frame.locator('[data-cc-toast="success"]')).toContainText("Asha");
+  // Each glyph of the field and of a toast holds shapes, so its name is in the map.
+  for (const name of ["Search", "CheckCircle2", "AlertCircle", "X"]) {
+    const glyph = frame.locator(`svg[data-cc-glyph="${name}"]`).first();
+    await expect.poll(() => glyph.evaluate((el) => el.childElementCount), { message: name }).toBeGreaterThan(0);
+  }
+  const msgs = await page.evaluate(() => (window as unknown as { __msgs: { kind: string }[] }).__msgs);
+  expect(msgs.filter((m) => m.kind.startsWith("kit-")), "an error inside the frame").toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("captures for the visual review", async ({ page }) => {
   test.skip(!SHOTS, "set KIT_FRAME_SHOTS to write the captures");
   const dir = SHOTS as string;
@@ -170,4 +261,20 @@ test("captures for the visual review", async ({ page }) => {
   await shot("mobile-light-390-focus");
   await frame.getByRole("button", { name: "Reload" }).click();
   await shot("loading-light-390");
+  for (const [name, mode, width] of [
+    ["controls-light-720", "light", 720], ["controls-dark-720", "dark", 720],
+    ["controls-light-390", "light", 390], ["controls-dark-390", "dark", 390],
+  ] as const) {
+    ({ frame } = await openControls(page, mode, width));
+    await fillControls(frame);
+    await shot(name);
+  }
+  ({ frame } = await openControls(page, "dark"));
+  await shot("controls-empty-dark-720");
+  ({ frame } = await openControls(page, "light"));
+  await setRoot(frame, "--ui-scale", "0.875");
+  await setRoot(frame, "--cc-primary", "hsl(268 70% 50%)");
+  await fillControls(frame);
+  await frame.getByRole("textbox", { name: "Name" }).focus();
+  await shot("controls-compact-violet-light-720");
 });
