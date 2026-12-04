@@ -592,6 +592,16 @@ describe("Sync health", () => {
     expect(server.writes.every((w) => w === put("module:Big", false))).toBe(true);
   });
 
+  it("a failed write leaves no entry, so the next click offers no Undo", async () => {
+    await start();
+    server.fail = "all";
+    await toggle("Contacts", false);
+    server.fail = null;
+    await toggle("Contacts", false);
+    expect(shownMarks()).toEqual(["Saved ✓"]);
+    expect(h.stack.size()).toBe(0);
+  });
+
   it("the second write of a key has an entry, so it offers Undo, also with no re-read", async () => {
     await start();
     server.fail = "reads";
