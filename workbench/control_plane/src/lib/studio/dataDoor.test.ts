@@ -15,6 +15,7 @@ import { ACTION_FAILED, pressOnce, runTyped } from "./TypedActionButton";
 import {
   type ActionResult, type Row, type StudioDataDoor,
   actionDisabled, boundView, sourceKey, stableJson, bindsSource, gridData, parseAction, parseSource, pressAction,
+  recordMeta, withRecordMeta,
 } from "./dataDoor";
 import { StudioDataContext } from "./dataContext";
 
@@ -280,5 +281,28 @@ describe("TypedActionButton", () => {
     const door = { ...mockDoor(), run: async () => { throw new Error("HTTP 500 boom"); } };
     const out = await runTyped(door, typed);
     expect(out).toEqual({ ok: false, message: "That did not work. Try again." });
+  });
+});
+
+describe("STU-D14b-1: the record meta of a row", () => {
+  it("is read through the accessor, and is never a data key", () => {
+    const row = withRecordMeta({ id: "r1", updated_by: "Mallory" }, { updated_by: "Asha Rao", updated_at: "2026-11-15T10:20:00Z" });
+    expect(recordMeta(row)).toEqual({ updated_by: "Asha Rao", updated_at: "2026-11-15T10:20:00Z" });
+    expect(row.updated_by).toBe("Mallory");
+    expect(Object.keys(row)).toEqual(["id", "updated_by"]);
+  });
+
+  it("a spread copy holds no meta, and a row with none reads null", () => {
+    const row = withRecordMeta({ id: "r1" }, { updated_by: "Asha Rao", updated_at: null });
+    expect(recordMeta({ ...row })).toBeNull();
+    expect(recordMeta({ id: "r2" })).toBeNull();
+    expect(recordMeta(null)).toBeNull();
+  });
+
+  it("keeps a text value only, and the meta cannot be changed through the row", () => {
+    const row = withRecordMeta({ id: "r1" }, { updated_by: 7 as unknown as string, updated_at: "2026-11-15T10:20:00Z" });
+    const meta = recordMeta(row)!;
+    expect(meta.updated_by).toBeNull();
+    expect(Object.isFrozen(meta)).toBe(true);
   });
 });
