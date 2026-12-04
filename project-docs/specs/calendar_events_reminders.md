@@ -4,7 +4,7 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17 and CE-16a are BUILT, 2026-12-03, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer, with no mail caller. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-16b to CE-16d and CE-19 are not built. The owner answers Q11 to Q13.** **Reminders
+- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17 and CE-16a are BUILT, 2026-12-03, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer, with no mail caller. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16b to CE-16d, CE-19b and CE-19c are not built. The owner answers Q11 to Q13.** **Reminders
   (§5) are DECIDED, 2026-10-25 (D114).** **PN-1 (the web push platform) is
   BUILT, 2026-10-25, dark behind `WEB_PUSH_ENABLED`** (migration 306,
   `gateway/push/`, `public/sw.js`). **RM-1 (the reminder store and API) is
@@ -42,6 +42,9 @@
   **OB-8 (the chat asks a phone member to turn on notifications) is
   BUILT, 2026-10-30, dark** behind `PUSH_PROMPT_ORGS` (§10.4). No box
   has the flag on.
+  **PUSH-ASK (task 4960) is BUILT, 2026-12-04, dark** behind
+  `PUSH_INTERRUPTS_ORGS` (§10.5). An agent question then sends a web push.
+  No box has the flag on.
   **CE-4 (the event store) is BUILT, 2026-10-31, dark** behind
   `CALENDAR_EVENTS` (migration 331, `routes/tasks/entries.py`, the
   `entries` key of `GET /projects/my/calendar`). No box has the flag on.
@@ -1755,7 +1758,8 @@ CE-11 and CE-13.
    never change the member's own events (CE-11 will need `calendar.events`,
    a later consent). Microsoft asks `Calendars.ReadWrite` and
    `offline_access`. Graph has no narrower write scope, so the Metorite
-   code writes only to the "Metorite" calendar. `User.Read` is already in
+   code writes only to the "Metorite" calendar. The one exception is CE-19:
+   the member's own answer to a meeting. `User.Read` is already in
    `GRAPH_SCOPES`. Never ask a mail scope in the calendar leg.
 2. **Incremental consent.** Google: send `include_granted_scopes=true`. The
    calendar grant adds to the Gmail grant. Microsoft: the new grant lists the
@@ -1844,6 +1848,7 @@ together. The owner gates of §8.3 still bind the live flips.
 | Put the client secrets on the box with `scripts/secrets.sh` | Owner | Live credentials. They exist for mail already |
 | Turn `CALENDAR_SYNC_READ` on for a real member | Owner | D54.6 |
 | Turn `CALENDAR_SYNC_WRITE` on | Owner | The provider sends mail to real people (CLAUDE.md §3a rule 3) |
+| Turn `CALENDAR_RSVP_ORGS` on | Owner | An answer from Metorite makes Microsoft send a reply to a real person |
 
 ### 8.4 Invites in a connected inbox (owner, 2026-11-18)
 
@@ -1875,7 +1880,7 @@ that that is an event that is not confirmed yet.
 4. **Changes and cancels.** A later invite with the same UID and a higher `SEQUENCE` changes the entry. A `CANCEL` marks it cancelled. The grid shows a cancelled entry struck for 24 hours, and then hides it.
 5. **Not accepted yet.** An entry whose own answer is `needs_action` or `tentative` draws light: a dashed border and a light fill. The sheet says "You have not accepted this yet." This holds for a mailed invite and for a synced event. An accepted entry draws as normal. A declined entry hides by default, and "Show declined" shows it muted and struck (§6.2).
 6. **The answer from the provider.** CE-10 also reads the member's own answer from the provider into the member's attendee row. Google gives it in `attendees[].self` and `responseStatus`, and Graph gives it in `responseStatus.response`. So an accept in Gmail or Outlook draws the entry solid at the next sync.
-7. **Accept or decline in Metorite (CE-19).** The sheet has Accept, Maybe and Decline. With a synced calendar, the answer goes through the API of the provider. With no synced calendar, it goes as an iTIP `REPLY` from the member's own mailbox, after one confirm. Each path reaches a real person, so the live flip is the owner's.
+7. **Accept or decline in Metorite (CE-19).** The sheet has Accept, Maybe and Decline for a synced Outlook meeting. The answer goes through the API of Microsoft. A synced Google meeting links to Google Calendar, because no scope of ours changes an answer there (owner, task 3774, 2026-12-03). That path is task 4998. With no synced calendar, the answer goes later as an iTIP `REPLY` from the member's own mailbox, after one confirm (task 4997). Each path reaches a real person, so the live flip is the owner's.
 8. **Invites from strangers.** Anyone can send an invite, and calendar spam is a known attack. Some senders are strangers: not in the org, not in the contacts, and never mailed by the member. Their invites go to a "New invites" list, not onto the grid. Its call link shows its host, and it opens only after a click on **Open link**. The title, the place and the notes are untrusted text. The chat reads them framed (§6.7), and they never become an instruction.
 9. **Two-way sync stays as planned.** CE-10 reads Google and Outlook, CE-13 writes task blocks out, and CE-11 writes events out. The owner gates of §8.3 bind each live flip.
 
@@ -1889,6 +1894,20 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - The button does not keep its state after a reload.
 - The chat read of the calendar does not treat a declined event as free time.
 - The owner preview gates the flip of `CALENDAR_SYNC_READ` for this look (D218).
+
+**My answer from Metorite (CE-19, built 2026-12-03).** The chat has no tool for it yet (parity debt of wave P-1, task 5000). `POST /tasks/calendar/entries/{id}/rsvp` answers one synced Outlook meeting of the member.
+
+- The route reads the live event first. A meeting that the member organizes, a cancelled one and a whole series get no reply. The same answer again sends nothing.
+- Microsoft sends the reply to the organizer only when the organizer asked for one. The answer covers one date of a series.
+- The answer is stored only after Microsoft takes it. A call with no known result stores nothing, and Metorite never sends it again. The words then say to check Outlook.
+- A grant with no `Calendars.ReadWrite` asks for a new connection. `CALENDAR_SYNC_WRITE` is not needed.
+- Each failure with no reply from Microsoft counts as not known, also a refusal of the network guard before the send.
+- A double press in one worker sends one reply. Two gateway workers can each send one.
+- The route waits 8 seconds for the read that follows. A read that was already in flight can show the old answer until the next read.
+- Outlook usually removes a declined meeting, so the next sync takes it off the grid. No live account has proved this yet.
+- A meeting that was stored before CE-18 has no answer row, so it shows no button until Outlook changes it.
+- With the invite match on, a Google copy and an Outlook copy with equal answers show the Google one, which has the link only.
+- Before the flip: check one live reply and one live decline of an instance.
 
 **How the match works (CE-17, built 2026-12-03).** `acb_common.ical` holds the one normal form of a UID and of a `RECURRENCE-ID`. The match is a rule of the read, and it deletes nothing.
 
@@ -1940,12 +1959,13 @@ Every flag is OFF by default. Off gives today's behaviour.
 | `WEB_PUSH_ENABLED` | Gateway. The client has no flag of its own: the Notifications section shows only when `/push/public-key` answers | PN-1, RE-9 | Every `/push` route answers 404, so the section draws nothing, and nothing registers or sends. ✅ ON for every org is approved (D114.8) |
 | `DUE_PUSH_ORGS` | Gateway, a per-org list, or `*` | RX-5 (§5.11) | No morning summary of due tasks. 🔴 A production flip is the owner's |
 | `PUSH_PROMPT_ORGS` | Gateway, a per-org list. The client reads `prompt` in the `/push/public-key` answer | OB-8 (§10.4) | The chat shows no sheet that asks a phone member to turn on notifications |
+| `PUSH_INTERRUPTS_ORGS` | Gateway, a per-org list, or `*`. The client reads `interrupts` in the `/push/public-key` answer | PUSH-ASK (§10.5) | An agent question, a decision, an assignment and a mention make only a bell row and a Needs-you item. The desktop chat shows no card, and the account menu shows no push column. 🔴 A production flip is the owner's: it reaches a real person |
 | `NEXT_PUBLIC_CALENDAR_COMPOSER` | Control plane | CE-3 | No drag to draw. The Gap Filler as today |
 | `CALENDAR_EVENTS` and `NEXT_PUBLIC_CALENDAR_EVENTS` | Both. `events_enabled()` in `routes/tasks/entries.py` is the one reader of the gateway flag. CE-5 reads the client flag | CE-4 to CE-9, CE-12 | No events. Each `/tasks/calendar/entries` route answers 404, and the read has no `entries` key. `/version` carries `calendar_events` |
 | `CALENDAR_SYNC_READ` | Gateway | CE-10 | No sync. 🔴 Owner flip |
 | `CALENDAR_SYNC_WRITE` | Gateway | CE-11 | No write-out. 🔴 Owner flip |
 | `CALENDAR_INVITES_ORGS` | Gateway, a per-org list, or `*` | CE-16, CE-17 | No invite is read from a mailbox, and no UID match runs |
-| `CALENDAR_RSVP_ORGS` | Gateway, a per-org list | CE-19 | The sheet shows no Accept, Maybe or Decline. 🔴 Owner flip: a reply reaches a real person |
+| `CALENDAR_RSVP_ORGS` | Gateway, a per-org list. The org also needs `CALENDAR_SYNC_READ` | CE-19 | The sheet shows no Accept, Maybe or Decline, and the route answers 404. 🔴 Owner flip: a reply reaches a real person |
 
 **The UID needs no invites flag (CE-17).** The sync of CE-10 stores the UID and
 the `RECURRENCE-ID` of each copy under `CALENDAR_SYNC_READ`. Nothing that a
@@ -1989,7 +2009,9 @@ needs no decision change.
 | **CE-16d** Invites on the grid and the "New invites" list (task 4993) | STANDARD UI, owner preview. After CE-16a | Rules 4 and 8 on the screen | A mailed invite shows on the grid, a cancelled one shows struck, and a stranger's invite shows only in "New invites" | `vitest` in `src/app/calendar` and the visual review |
 | **CE-17** One event across sources (the UID) (task 3771) | AGENT-SAFE, dark. A migration (R1, R6): `ical_uid` and `recurrence_id` on `calendar_entries`, the kind `invite` and the source `email` in the two checks, and one index for the match. The other checks of migration 331 do not change | §8.4 rule 3: CE-10 writes the UID from the provider, and the match rule lets the synced copy win | The same meeting from the mail and from Google shows once. The synced copy keeps the link to the mail. A UID of org A never matches in org B | `tests/unit/test_calendar_uid_match_r8.py` (R8, new) |
 | **CE-18** My answer, and the "not accepted" look (task 3773) — ✅ **BUILT 2026-12-03, dark** | AGENT-SAFE, dark. After CE-5a and CE-10a. The provider half rides `CALENDAR_SYNC_READ` | §8.4 rules 5 and 6: CE-10 writes my answer from the provider. A light fill token in `src/app/globals.css` and `lib/theme/themes.ts`. "Show declined" | An event that I have not answered draws dashed and light. An accept at the provider draws it solid at the next sync. A declined event hides by default | Vitest for `externalLook.ts`, `themes.test.ts`, `test_calendar_my_answer.py` (R8), and a visual review in four contexts |
-| **CE-19** Accept or decline in Metorite (task 3774) | 🔴 OWNER-GATE for the live flip, because a reply reaches a real person. The code is AGENT-SAFE, dark. After CE-18, and CE-11 for the provider path | §8.4 rule 7 | Accept with a synced Google calendar changes my answer at Google and sends no mail of ours. Accept with no synced calendar sends one iTIP `REPLY` from my mailbox, after one confirm. The flag off sends nothing | `tests/unit/test_calendar_rsvp_reply.py` (new) |
+| **CE-19** Accept or decline an Outlook meeting in Metorite (task 3774). ✅ **BUILT 2026-12-03, dark** | 🔴 OWNER-GATE for the live flip, because a reply reaches a real person. The code is AGENT-SAFE, dark. After CE-18. It needs no CE-11 | §8.4 rule 7, the Outlook path | Accept sends one reply through Microsoft and stores my answer, and sends no mail of ours. A Google meeting links to Google Calendar. The flag off sends nothing | `tests/unit/test_calendar_rsvp_reply.py` (R8), `ExternalSheet.test.tsx` |
+| **CE-19b** Answer a mailed invite by iTIP (task 4997) | HIGH, dark. After CE-16b and CE-16d | §8.4 rule 7, the mail path | One `REPLY` goes from my mailbox after one confirm. The flag off sends nothing | `tests/unit/test_calendar_rsvp_itip.py` (new) |
+| **CE-19c** Answer a Google meeting in Metorite (task 4998) | 🔴 OWNER-GATE: a new Google scope and a console step | §8.4 rule 7 | An Accept changes my answer at Google | `tests/unit/test_calendar_rsvp_reply.py`, widened |
 
 **The order.** CE-1 and CE-3 now. CE-0 is decided (D138). Then CE-4, CE-5,
 CE-6, CE-7b, CE-8, CE-9 and CE-12. Then CE-10 and CE-11 together, for Google
@@ -2255,6 +2277,92 @@ pins `prompt` and the flag.
 `uv run pytest tests/unit/test_my_day_prefs.py tests/unit/test_my_day_prefs_r8.py tests/unit/test_push_subscriptions.py`,
 then in `workbench/control_plane`:
 `npx tsc --noEmit && npx vitest run src/lib/push.test.ts src/lib/pushPrompt.test.ts src/components src/app/people`.
+
+### 10.5 PUSH-ASK — a question that needs me reaches my devices
+
+Metorite task 4960. Owner ask, 2026-12-02: an agent question
+(`ask_on_task`) makes only a bell row and a Needs-you item, so no web push
+arrives. No D-number. Tier STANDARD: it edits the reach and push seams and
+the account switcher. No migration. It ships dark behind
+`PUSH_INTERRUPTS_ORGS` (§9).
+
+**BUILT, 2026-12-04, dark.** The build is AGENT-SAFE. The flag flip is
+OWNER-GATE, because a push reaches a real person.
+
+1. **The push of an interrupt bell row.** `notify()` in
+   `routes/projects/notifications.py` calls
+   `reach/interrupt_push.plan_bell_push` for each bell row of the kinds
+   `agent_question`, `decision`, `assigned` and `mention`. It plans ONE
+   `web_push` row through `outbox.plan_push`, in the caller's transaction.
+   The key is `interrupt:<pm_notifications id>`. The send phase of the
+   reminder tick sends it through `push_channel.send_planned`. The outbox
+   kind `interrupt` takes the interrupt cap (`reach.flags.daily_cap()`).
+   It never breaks quiet hours, and its TTL is 4 h. The send reads the bell
+   row again. A read row, a gone row or a member who lost the task sends
+   nothing. The RE-9a builder makes the words: the task title, a fixed
+   phrase and the org name. The outbox holds no title.
+2. **The desktop chat card.** On a desktop, the own assistant chat shows a
+   small card. It has ONE button, Turn on, and the close button. It shows
+   only when every rule holds:
+   - `interrupts` is true.
+   - Push is off for THIS account on THIS browser
+     (`POST /push/subscriptions/status`).
+   - The permission is not `denied`.
+   - The chat holds a message, and no run streams.
+   - The member did not stop the asks on the phone sheet (`never`).
+   - The card did not ask today. A `localStorage` key for each account
+     (`cc-push-desk-ask:<email>`) holds the local date of the last ask.
+
+   The tap runs `enablePush`, the one enable path of OB-8. The OB-8 phone
+   sheet does not change. The rule is `shouldShowDeskCard` in `lib/pushPrompt.ts`, and
+   the check is `checkDesk` in `components/PushPromptSheet.tsx`.
+3. **The push column of the switcher.** The foot menu shows a state for
+   each account (`AccountFootMenu`):
+   - "Notifications on this browser".
+   - "No notifications on this browser", with Turn on.
+   - "Notifications blocked in this browser".
+
+   Each state has its own full-width line, so the words never cut. The line
+   keeps its space while the read runs. The menu does that only when the
+   active account's `GET /push/public-key` says `interrupts`. A blocked
+   browser also gets one line of steps (`BLOCKED_STEP`).
+
+   The column draws
+   only for an account whose org `PUSH_INTERRUPTS_ORGS` holds. Two actions
+   of `/api/accounts` read and save AS the slot account. The proof is the
+   slot's own Auth.js session, as for `remove`:
+   - `push-status {push_endpoint?}` reads `GET /push/public-key` and
+     `POST /push/subscriptions/status` for each account.
+   - `push-enable {slot, subscription}` saves this browser's subscription
+     for the account in a slot. It refuses the active account, which saves
+     as itself.
+
+   No member, org or address comes from the body. `subscriptionOf` keeps
+   the fields of `PushSubscription.toJSON()` by name. Turn on for another
+   account does not switch the account: `enablePush` takes the save step
+   `saveForSlot`. The phone drawer and the classic frame show no column.
+
+**Non-goals.** A WhatsApp send for an interrupt. A change to the service
+worker or the sender. A new table or migration.
+
+**Fence (R7).**
+
+| Rule | Fence |
+|---|---|
+| One push for each bell row, quiet hours, the cap, the TTL and two orgs. A read row, or a row the member cannot see, sends nothing | `tests/unit/test_interrupt_push_r8.py` (R8) |
+| With the flag off, a plan runs no statement and `notify` plans nothing | `tests/unit/test_interrupt_push.py` |
+| `interrupts` follows the flag, and `PUSH_INTERRUPTS_` is a platform prefix | `tests/unit/test_push_platform.py` |
+| The card's show rule and the once-a-day rule for each account | `src/lib/pushPrompt.test.ts` |
+| The card's check: hidden with the flag off, hidden with push on, no request after an ask today | `src/components/PushPromptSheet.test.ts` |
+| The row rule, the read and the save of a slot account | `src/lib/accountPush.test.ts` |
+| The two actions read and save AS the slot account, and drop every other field | `src/app/api/accounts/route.test.ts` |
+| The menu draws each state, and Turn on only beside an account that is off | `src/lib/shell/shellAccount.test.ts` |
+| Only a tap calls `enablePush` | `src/lib/push.test.ts` |
+
+**Verify.** `METORITE_SCRATCH_SLOT=5 bash scripts/dev_db.sh`, then
+`uv run pytest tests/unit/test_interrupt_push.py tests/unit/test_interrupt_push_r8.py tests/unit/test_push_platform.py`,
+then in `workbench/control_plane`:
+`npx tsc --noEmit && npx vitest run src/lib/pushPrompt.test.ts src/components/PushPromptSheet.test.ts src/lib/accountPush.test.ts src/app/api/accounts src/lib/shell/shellAccount.test.ts src/lib/push.test.ts`.
 
 ## 11. Owner questions
 

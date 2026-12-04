@@ -22,6 +22,7 @@ import {
   putBack,
   storedAccess,
 } from "../lib/saveUndo";
+import { shownSection } from "../lib/settingsSections";
 import { CRM_SCOPE, CRM_SETTINGS_SCOPE, crmUndoScope, undoFailureWords } from "../lib/undoScope";
 import AccessPanel from "./AccessPanel";
 
@@ -73,7 +74,9 @@ describe("the call sites (source checks: a hook needs React and a DOM)", () => {
     expect(html).toContain('data-mark="x"');
   });
   it("the CRM root claims the scope, once, and no card claims one", () => {
-    expect(PAGE).toContain("useUndoScope(crmUndoScope(view.tab))");
+    expect(PAGE).toContain("const undoScope = crmUndoScope(view.tab, settingsSection);");
+    expect(PAGE).toContain("useUndoScope(undoScope)");
+    expect(PAGE).toContain("const settingsSection = shownSection(view.section, sectionCtx);");
     const calls: string[] = [];
     const walk = (dir: string) => {
       for (const f of readdirSync(dir)) {
@@ -89,32 +92,54 @@ describe("the call sites (source checks: a hook needs React and a DOM)", () => {
 });
 
 describe("crmUndoScope", () => {
-  it("is crm:settings on the settings tab and crm on every other tab", () => {
-    expect(crmUndoScope("settings")).toBe(CRM_SETTINGS_SCOPE);
+  it("names the section on the settings tab and is crm on every other tab", () => {
+    expect(crmUndoScope("settings", "rules")).toBe(`${CRM_SETTINGS_SCOPE}:rules`);
+    expect(crmUndoScope("settings", "access")).toBe(`${CRM_SETTINGS_SCOPE}:access`);
     for (const tab of ["deals", "leads", "contacts", "reports", "module"]) {
-      expect(crmUndoScope(tab)).toBe(CRM_SCOPE);
+      expect(crmUndoScope(tab, "setup")).toBe(CRM_SCOPE);
     }
     expect(CRM_SETTINGS_SCOPE).not.toBe(CRM_SCOPE);
   });
 
-  it("clears the stack on a scope change, so Ctrl+Z on a list does nothing", async () => {
-    // The scope clear is `setStack(EMPTY_UNDO)` inside the React provider and
-    // has no pure seam. This test drives the same step with the real runner.
+  it("gives one scope to a URL with no section and to the section it draws", () => {
+    for (const ctx of [
+      { isAdmin: true, mode: "native" as const },
+      { isAdmin: false, mode: "mirror" as const },
+    ]) {
+      const drawn = shownSection(null, ctx);
+      const bare = crmUndoScope("settings", drawn);
+      expect(crmUndoScope("settings", shownSection(drawn, ctx))).toBe(bare);
+      expect(crmUndoScope("settings", shownSection("no-such-section", ctx))).toBe(bare);
+    }
+  });
+
+  /**
+   * The scope clear is `setStack(EMPTY_UNDO)` inside the React provider and has
+   * no pure seam. This drives the same step with the real runner.
+   */
+  async function ctrlZAfter(from: [string, string], to: [string, string]): Promise<string[]> {
     expect(readFileSync(new URL("../../../components/UndoProvider.tsx", import.meta.url), "utf-8")).toMatch(
       /if \(scopeRef\.current === next\) return;[\s\S]*?setStack\(EMPTY_UNDO\)/,
     );
-    let stack = record(EMPTY_UNDO, { label: "x", undo: async () => void ran.push("undo"), redo: async () => {} });
     const ran: string[] = [];
+    let stack = record(EMPTY_UNDO, { label: "x", undo: async () => void ran.push("undo"), redo: async () => {} });
     const runner = createUndoRunner({ read: () => stack, write: (s) => void (stack = s), busy: () => {} });
-    let scope = crmUndoScope("settings");
-    const enter = (tab: string) => {
-      const next = crmUndoScope(tab);
-      if (next !== scope) stack = EMPTY_UNDO;
-      scope = next;
-    };
-    enter("deals");
+    if (crmUndoScope(...to) !== crmUndoScope(...from)) stack = EMPTY_UNDO;
     await runner.undo();
-    expect(ran).toEqual([]);
+    return ran;
+  }
+
+  it("a record in rules, then Access: Ctrl+Z runs nothing", async () => {
+    expect(await ctrlZAfter(["settings", "rules"], ["settings", "access"])).toEqual([]);
+  });
+
+  it("a record in Access, then Fields or a list: Ctrl+Z runs nothing", async () => {
+    expect(await ctrlZAfter(["settings", "access"], ["settings", "fields"])).toEqual([]);
+    expect(await ctrlZAfter(["settings", "access"], ["deals", "access"])).toEqual([]);
+  });
+
+  it("the same section keeps its Undo", async () => {
+    expect(await ctrlZAfter(["settings", "rules"], ["settings", "rules"])).toEqual(["undo"]);
   });
 });
 

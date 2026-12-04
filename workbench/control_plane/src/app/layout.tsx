@@ -32,6 +32,7 @@ import AppShell from "@/components/AppShell";
 import StagingBand from "@/components/StagingBand";
 import { deployTitle } from "@/lib/deploy/deployEnv";
 import { brand, brandAttributes } from "@/lib/brand";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import Providers from "@/components/Providers";
 import { UndoProvider } from "@/components/UndoProvider";
 import { ToastProvider } from "@/components/ui/Toast";
@@ -86,6 +87,9 @@ export default function RootLayout({
       // AROH-3d: `data-brand` only for a brand that is not Metorite, so a
       // Metorite page renders the same <html> as before (`lib/brand.ts`).
       {...brandAttributes()}
+      // AROH-8 stage 8b: the warm shell, only when the refresh flag is on.
+      // With the flag off the <html> carries no mark (`designRefresh.ts`).
+      data-refresh={DESIGN_REFRESH ? "" : undefined}
     >
       <body className="h-full bg-background text-foreground antialiased">
         {/* Applies the stored density and accent before anything paints, so

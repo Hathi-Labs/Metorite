@@ -35,6 +35,17 @@ export function onboardingPicture(key: string): string {
   return key === "aroh" ? "/onboarding/aroh.webp" : "/onboarding/metorite.webp";
 }
 
+/**
+ * The pictures of the Home band (AROH-8 stage 8b), for the light and the
+ * dark mode. Aroh has a sunlit meadow and a night field. Metorite has one
+ * picture for both, so the two paths are equal and the page draws it once.
+ */
+export function homePictures(key: string): { light: string; dark: string } {
+  if (key === "aroh") return { light: "/onboarding/aroh-home.webp", dark: "/onboarding/aroh-home-dark.webp" };
+  const one = onboardingPicture(key);
+  return { light: one, dark: one };
+}
+
 export function OnboardingFrame({
   heading,
   lead,

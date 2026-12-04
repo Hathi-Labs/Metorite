@@ -190,8 +190,12 @@ function sameKey(sub: PushSubscription, key: Uint8Array): boolean {
 
 /** The gateway's answer to `GET /push/public-key`. */
 export type KeyAnswer =
-  /** `prompt`: `PUSH_PROMPT_ORGS` holds the org (OB-8). Absent reads false. */
-  | { kind: "key"; key: string; prompt: boolean }
+  /**
+   * `prompt`: `PUSH_PROMPT_ORGS` holds the org (OB-8). `interrupts`:
+   * `PUSH_INTERRUPTS_ORGS` holds it (PUSH-ASK), which opens the desktop chat
+   * card and the push column of the account switcher. Absent reads false.
+   */
+  | { kind: "key"; key: string; prompt: boolean; interrupts: boolean }
   | { kind: "off" }
   | { kind: "not-configured" }
   | { kind: "error" };
@@ -202,9 +206,9 @@ export async function fetchPublicKey(): Promise<KeyAnswer> {
     if (res.status === 404) return { kind: "off" };
     if (res.status === 503) return { kind: "not-configured" };
     if (!res.ok) return { kind: "error" };
-    const body = (await res.json()) as { public_key?: unknown; prompt?: unknown };
+    const body = (await res.json()) as { public_key?: unknown; prompt?: unknown; interrupts?: unknown };
     return typeof body.public_key === "string" && body.public_key
-      ? { kind: "key", key: body.public_key, prompt: body.prompt === true }
+      ? { kind: "key", key: body.public_key, prompt: body.prompt === true, interrupts: body.interrupts === true }
       : { kind: "error" };
   } catch {
     return { kind: "error" };
@@ -226,6 +230,22 @@ export type OthersStay = () => Promise<boolean>;
 const NO_OTHERS: OthersStay = async () => false;
 
 /**
+ * Where `enablePush` sends the subscription: the body of
+ * `PushSubscription.toJSON()` and the user agent. The default saves it for the
+ * signed-in account (`POST /api/push/subscriptions`). The account switcher
+ * passes `saveForSlot` (`accountPush.ts`), so a tap saves it for another
+ * account of this browser, as that account (PUSH-ASK).
+ */
+export type SaveSubscription = (body: Record<string, unknown>) => Promise<Response>;
+
+const SAVE_FOR_ME: SaveSubscription = (body) =>
+  fetch(`${API}/subscriptions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+/**
  * Turn push on for this device. **Call it from a click handler only**: the
  * browser shows its permission prompt here, and only here.
  *
@@ -234,7 +254,10 @@ const NO_OTHERS: OthersStay = async () => false;
  * browser holds the subscription, and this member only needs a row, so it
  * POSTs the subscription that exists and shows no second prompt.
  */
-export async function enablePush(othersStay: OthersStay = NO_OTHERS): Promise<EnableResult> {
+export async function enablePush(
+  othersStay: OthersStay = NO_OTHERS,
+  save: SaveSubscription = SAVE_FOR_ME,
+): Promise<EnableResult> {
   if (pushSupport() !== "supported") {
     return { ok: false, reason: "unsupported", message: `This browser cannot show notifications from ${productName()}.` };
   }
@@ -264,11 +287,7 @@ export async function enablePush(othersStay: OthersStay = NO_OTHERS): Promise<En
     const sub = reuse
       ? held
       : await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-    const res = await fetch(`${API}/subscriptions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...sub.toJSON(), user_agent: navigator.userAgent }),
-    });
+    const res = await save({ ...sub.toJSON(), user_agent: navigator.userAgent });
     if (!res.ok) {
       // The server did not keep it. Unsubscribe only a subscription this tap
       // made, and only when no other account of this browser needs it.

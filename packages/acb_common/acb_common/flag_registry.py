@@ -414,6 +414,15 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_calendar_uid_match_r8.py.
     calendar_invites_orgs: str = ""
 
+    # CALENDAR_RSVP_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default. On, the member can Accept, Maybe or Decline a synced Outlook
+    # meeting from Metorite, and Microsoft sends the reply to the organizer, a
+    # real person. The org also needs CALENDAR_SYNC_READ. The one reader is
+    # `gateway.calendar_sync.flags.rsvp_allowed`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). The flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_calendar_rsvp_reply.py.
+    calendar_rsvp_orgs: str = ""
+
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────
     #
     # CELEBRATIONS_ORGS: a comma list of organization ids, or `*`. Empty: off,
@@ -1603,6 +1612,17 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_public_door.py, tests/unit/test_flag_reload.py.
     public_door_orgs: str = ""
 
+    # PUSH-ASK (task 4960): PUSH_INTERRUPTS_ORGS lists the org ids whose
+    # members get a web push for each bell row of an interrupt kind: an agent
+    # question, a decision, an assignment and a mention. It also opens the
+    # desktop chat card and the "Turn on" of the account switcher. `*` opens
+    # every org. Empty opens none, the default. It reaches a real person, so a
+    # production flip is the owner's. Reader:
+    # `gateway.push.flags.interrupts_allowed`. A SIGHUP reload applies a
+    # change. Spec: calendar_events_reminders.md section 10.5. Fence:
+    # tests/unit/test_interrupt_push.py.
+    push_interrupts_orgs: str = ""
+
     # OB-8: PUSH_PROMPT_ORGS lists the org ids whose phone members see the
     # chat sheet that asks them to turn on push. `*` opens every org. Empty
     # opens none. Reader: `gateway.push.flags.prompt_allowed`. Spec:
@@ -2130,6 +2150,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
+    calendar_rsvp_orgs
     chat_continue_orgs
     chat_packs_batch_orgs
     chat_paste_frame_orgs
@@ -2163,6 +2184,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_templates_orgs
     provider_alert_orgs
     public_door_orgs
+    push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     spawn_subagents_orgs

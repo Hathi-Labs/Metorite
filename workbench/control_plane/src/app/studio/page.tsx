@@ -18,6 +18,10 @@
  * (STU-F2b). An org outside `STUDIO_ORGS` gets 404, and then that section
  * keeps a plain empty state, with no button and no error.
  *
+ * "Studio settings" in the bar links to `/studio/settings`, the card "Who can
+ * write code" (J7-UI). The link shows for every member, and the page says in
+ * plain words when the member has no right.
+ *
  * Data:  apps       GET /api/apps       (AppsGallery)
  *        workflows  GET /api/workflows  (WorkflowsGallery)
  *        skills     GET /api/studio/skills (SkillsGallery)
@@ -34,6 +38,7 @@ import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
 import { startApp } from "@/lib/studio/startApp";
 import { AppTopBar } from "@/components/AppTopBar";
 import FilterPills from "@/components/FilterPills";
+import Button from "@/components/ui/Button";
 import Tabs from "@/components/Tabs";
 import ModuleStudio from "@/app/workflows/components/ModuleStudio";
 import { useLiveRefresh } from "@/lib/liveRefresh";
@@ -104,7 +109,11 @@ function StudioLibrary() {
 
   return (
     <div className="flex flex-col h-full">
-      <AppTopBar title="Studio" subtitle="Apps, workflows and skills in one library" />
+      <AppTopBar
+        title="Studio"
+        subtitle="Apps, workflows and skills in one library"
+        actions={<Button href="/studio/settings" variant="ghost" size="sm" icon="Settings">Studio settings</Button>}
+      />
 
       {view.tabs.length > 1 && !isMobile && (
         <Tabs tabs={view.tabs} activeTab={view.tab} onTabChange={(id) => go({ tab: id })} />
