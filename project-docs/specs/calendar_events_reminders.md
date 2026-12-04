@@ -1952,6 +1952,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - Check one real Graph invite. No test proves that Graph sends `@odata.type` on the message list and on the delta, or that `$value` holds the calendar part (CE-16c).
 - A plain mail with an `.ics` file that Exchange did not turn into a meeting mail is not read by Outlook.
 - A meeting mail with a file that takes it over 2 MiB makes no invite.
+- The parse of a raw mail runs on the loop of the sync. A hostile 2 MiB mail costs about 0.5 s of that loop. Move it to a thread before the flip.
 - A move of an Outlook mail changes its id. The sweep gives the same row the new id, and the mark stays. A read of the old id answers 404, which counts one try. A move after the read does not read the mail again.
 - A mail that is gone keeps its mark, and it is read 100 times at most.
 
