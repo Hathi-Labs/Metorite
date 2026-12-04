@@ -19,7 +19,10 @@ d. The rules: ``group_sum_min`` on the ledger, ``unique`` on each key, and the
    hierarchy on ``location``.
 e. The party fields of §5.2 sit on ``crm.company``.
 f. The views: the stock table, the detail of a stock item with its ledger in the
-   Related tab, and a form for each object that a person edits. No movement form.
+   Related tab, and a form for each object that a person edits. OPM-1e-2 (task
+   4729) adds the movement form, which submits to ``post_stock`` with the
+   inputs of ``PostInput``, and the ledger table with the Reverse row action.
+   The §11 job ``receive-goods`` opens the movement form.
 g. With ``OPS_APPS_ORGS`` off, the list leaves out ``operations``, and the install
    answers 422 before any read of the database.
 
@@ -36,7 +39,7 @@ import asyncio
 import copy
 import json
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from acb_common import get_settings
@@ -282,10 +285,101 @@ def test_the_item_detail_shows_its_ledger_in_the_related_tab() -> None:
 def test_a_form_for_each_object_that_a_person_edits_and_no_other() -> None:
     doc = _doc()
     uses = {a["id"]: a["uses"] for a in doc["actions"]}
-    forms = {v["object"]: uses[v["submit"]] for v in doc["views"] if v["block"] == "form"}
+    forms = {v["object"]: uses[v["submit"]] for v in doc["views"]
+             if v["block"] == "form" and "object" in v}
     assert forms == {o: f"object:{o}.create" for o in EDITED}
-    # The movement form calls post_stock and moves to OPM-1c. No view names it now.
-    assert not any("post_stock" in json.dumps(v) for v in doc["views"])
+    # OPM-1e-2: only the movement form and the ledger table name post_stock.
+    assert {v["id"] for v in doc["views"] if "post_stock" in json.dumps(v)} == {
+        "movement", "ledger"}
+
+
+# --- OPM-1e-2 (task 4729): the movement form, the Reverse button and the job ----
+
+
+def _post_input() -> Any:
+    pytest.importorskip("pydantic")
+    from gateway.studio.logic import ops_post_stock
+
+    return ops_post_stock
+
+
+def _inputs(group: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {f["key"]: f for f in group}
+
+
+def test_the_movement_form_submits_to_the_posting_module() -> None:
+    """§5.7: one form for the four kinds, submitted to ``post_stock``. It reads no
+    object, so the client sends its own body with the client key."""
+    doc = _doc()
+    form = _views(doc)["movement"]
+    uses = {a["id"]: a["uses"] for a in doc["actions"]}
+    assert (form["block"], uses[form["submit"]]) == ("form", LOGIC)
+    assert not {"object", "source", "fields"} & set(form)
+    kind = _inputs(form["inputs"])["kind"]
+    assert (kind["type"], kind["required"]) == ("select", True)
+    assert kind["options"] == ["receipt", "issue", "transfer", "adjustment"]
+    assert form["lines"].get("key", "lines") == "lines"
+    assert 1 <= form["lines"]["max"] <= 50
+
+
+def test_the_form_keys_are_the_keys_of_post_input() -> None:
+    """Each input names a key of ``PostInput`` and each line input a key of
+    ``PostLine``, so the module never refuses a key that the form sends. Each
+    kind of the select is a kind that the module takes. No input takes ``key``:
+    the client sends it (§5.6 item 9)."""
+    mod = _post_input()
+    form = _views(_doc())["movement"]
+    top, line = _inputs(form["inputs"]), _inputs(form["lines"]["fields"])
+    assert set(top) <= set(mod.PostInput.model_fields) - {"key", "lines", "reverses"}
+    assert set(line) == set(mod.PostLine.model_fields) - {"serial"}
+    kinds = get_args(mod.PostInput.model_fields["kind"].annotation)
+    assert set(top["kind"]["options"]) <= set(kinds)
+    assert "key" not in top and "key" not in line
+
+
+def test_each_line_input_shows_for_the_kinds_that_the_module_takes() -> None:
+    """``to_location`` shows for a transfer only and ``direction`` for an
+    adjustment only. ``rate`` shows for an inward kind and for an adjustment.
+    A `when` names one select, so an adjustment out shows the rate too. The
+    module refuses a rate on it with its own words."""
+    line = _inputs(_views(_doc())["movement"]["lines"]["fields"])
+    assert line["to_location"]["when"] == {"field": "kind", "values": ["transfer"]}
+    assert line["direction"]["when"] == {"field": "kind", "values": ["adjustment"]}
+    assert line["direction"]["options"] == ["in", "out"]
+    assert line["rate"]["when"] == {"field": "kind", "values": ["receipt", "adjustment"]}
+    assert (line["rate"]["type"], line.get("required", False)) == ("money", False)
+    for key in ("item", "location", "to_location", "batch"):
+        assert line[key]["type"] == "relation"
+    assert {line[k]["to"] for k in ("item", "location", "to_location", "batch")} == {
+        "item_stock", "location", "batch"}
+    assert all(line[k].get("required") for k in ("item", "location", "qty"))
+
+
+def test_the_ledger_table_has_the_reverse_row_action() -> None:
+    """§5.7: the Reverse button sends ``reverses`` from the row and the constant
+    kind ``reversal``, and it asks first, because the posting module writes."""
+    view = _views(_doc())["ledger"]
+    assert (view["block"], view["source"]["object"]) == ("table", "stock_ledger")
+    assert view["row_actions"] == [{
+        "action": "post_stock", "label": "Reverse", "args": {"reverses": "row.posting_id"},
+        "fixed": {"kind": "reversal"}, "confirm": True}]
+    assert _fields(_doc(), "stock_ledger")["posting_id"]["hot"] is True
+
+
+def test_the_reverse_body_is_a_reversal_that_post_input_takes() -> None:
+    mod = _post_input()
+    view = _views(_doc())["ledger"]
+    ra = view["row_actions"][0]
+    pid = "3f1c2b8e-0d6a-4a8e-9b0c-1f2e3d4c5b6a"
+    body = {**ra["fixed"], **{a: pid for a in ra["args"]}}
+    got = mod.PostInput.model_validate(body)
+    assert (got.kind, str(got.reverses)) == ("reversal", pid)
+
+
+def test_the_receive_goods_job_opens_the_movement_form() -> None:
+    """§11: the job ``receive-goods`` ("Receive goods")."""
+    jobs = _doc()["shell"]["jobs"]
+    assert {"verb": "Receive goods", "view": "movement"} in jobs
 
 
 # --- g. The flag ----------------------------------------------------------------
