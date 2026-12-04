@@ -183,6 +183,18 @@ page: { id, title,
   regions: { list?, main?, detail?, kpis?, charts?, worklist?, recent? /* LOOK-1, app_home only */, outline?, body? } }
 ```
 
+**`bulk` (LY-2b, task 3356).** A page with the layout `table_workspace` may hold `bulk`: at most 3 action ids. Each id is a declared update (with a non-empty `set`) or delete of the `main` object. The validator refuses each other action, a repeated id and `bulk` on each other page. The consent counts these ids under `sends`. Fences: `test_studio_manifest.py` and `test_studio_consent.py`.
+
+**The bulk bar.** The `main` table draws a checkbox on each row for a member who may write. The bar shows on the first selection, with the count and one button for each action. A button asks first, and then the app sends `{id}` through the door once for each selected record. The bar lists by name each record that fails or waits for an approval. A failed record stays selected.
+
+**The selection.** The "Filter rows" box keeps the selection of the rows that it hides, and the bar and the question count them. A read drops each selected record that it no longer holds. A change of a server filter can reload the table, and then the whole selection goes. Fences: `bulkAction.test.ts` and `StudioBulkBar.test.ts`.
+
+**A run and the pages.** Each page and view has its own selection. A run goes on when the member leaves the table, and a return shows that run, so no second run starts. A member who is gone gets a toast that names the rows that failed or wait. A full reload of the browser stops the run. Fences: `bulkAction.test.ts` and `StudioBulkBar.test.ts`.
+
+**Edits in the IDE.** An edit takes out each `bulk` id that it makes unfit. Such an edit changes the layout, the `main` view or its object, or empties the `set` of an action (`lib/studio/bulkEdit.ts`). Fence: `bulkEdit.test.ts`.
+
+**Not built.** The table has no "select all", and no IDE control writes `bulk`.
+
 **Two patterns are not page layouts.** Record 360 (L6) is the quality bar of the AF-5 record page and the `record` key (task 3254). A page in `pages` has no record context. Form wizard (L9) is a step mode of the Form block that the AF-6 dialog opens. LY-3 and LY-5 build them there.
 
 So the enum holds 12 values. LOOK-1 adds a 13th, `app_home` (§11.3). Its row is the last row of the table below.
@@ -256,7 +268,7 @@ Each layout slice has four parts: the preset component built on `StudioPage` and
 | LY-0 | 3313 | Preset model: `layout`, `regions`, validator, TS twin, golden, the four validator changes of §6 | An old manifest validates. A bad region fails to publish. First six values only. HIGH, dark **Status: BUILT, dark (2026-11-15, PR 2354).** LY-2 adds the first renderer (the table workspace). Nothing writes `layout` before LY-8. |
 | LY-1 | 3314 | Shared states component | Every preset uses it. A test refuses a local copy. |
 | LY-2 | 3315 | Table workspace: the layout, the shared states, the count line, and a table that keeps 40rem and scrolls in its own strip | The layout and states of the L2 bar. The column hide and the bulk bar are in LY-2b (task 3356), by the LY-2 audit on task 3315 (2026-11-15). The active-filter chips, the phone card list and the tablet panel overlay have no slice yet. **Status: BUILT, dark behind `NEXT_PUBLIC_STUDIO_APP_FRAME` (PR 2363).** |
-| LY-2b | 3356 | Table workspace: column hide, kept in the URL | A member hides columns. The first column never hides, and one column stays. **Status: BUILT, dark behind `NEXT_PUBLIC_STUDIO_APP_FRAME` (PR 2386): the column hide.** The bulk bar is not built. The owner chose "Only a bulk action that the app declares" (task 3356, answer `5e83e927`, 2026-11-15). |
+| LY-2b | 3356 | Table workspace: column hide, kept in the URL | A member hides columns. The first column never hides, and one column stays. **Status: BUILT, dark behind `NEXT_PUBLIC_STUDIO_APP_FRAME` (PR 2386): the column hide.** The owner chose "Only a bulk action that the app declares" (task 3356, answer `5e83e927`, 2026-11-15). **BUILT, dark behind the same flag (2026-12-04, task 3356): the bulk bar. §6 holds its rules.** |
 | LY-3 | 3316 | Record 360, as the AF-5 record page | Meets the L6 bar. Needs `record` (task 3254). **Status: PARTLY BUILT, dark behind `NEXT_PUBLIC_STUDIO_APP_FRAME` (PR 2364): the key facts in the header, the Files count and the not-found sentence.** Left: the main action in the header, the cap of 4 related lists and their counts, the Activity tab (D22), the side panel and the draft keep. |
 | LY-4 | 3317 | Board | Shared filters with L2, phone stage switcher. **Status: PARTLY BUILT, dark behind `NEXT_PUBLIC_STUDIO_APP_FRAME` (PR 2365): the board preset with the shared states, the count line and the sideways-scroll cue.** Left: filters shared between a table page and a board page, the tablet column rules and the drop hint of an empty column. **LY-4b status (task 3354): BUILT, dark behind `NEXT_PUBLIC_STUDIO_APP_FRAME` (PR 2383): on a phone the board shows one lane at a time, and the shown lane follows a keyboard move.** |
 | LY-5 | 3318 | Form wizard, as a step mode of Form | Steps, progress, review step, draft keep. |

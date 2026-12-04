@@ -26,6 +26,7 @@ import { hierarchyField, MAX_TREE_NODES } from "./treeModel";
 import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 import { resolveMe } from "./meToken";
 import { rowActionsFor } from "./rowAction";
+import { bulkActionsFor } from "./bulkAction";
 import {
   NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, verbMap, type DeclaredAction, type ObjectRow,
 } from "./realDoor";
@@ -41,6 +42,8 @@ export interface ViewMapContext {
   owner: boolean;
   /** The list bar's choices for one view. Absent when the bar is off. */
   lens?: ViewLens | null;
+  /** The bulk bar of a table workspace (STU-LY-2b): its main table and the action ids of the page. */
+  bulk?: { view: string; ids: readonly string[]; page?: string } | null;
   /** The email of the signed-in member. It replaces the `me` token of a view filter (STU-AF3b). */
   email?: string | null;
   /** The start of the record link for rows of an object (STU-AF5), or null. Absent when the frame has no record page. */
@@ -357,10 +360,14 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
       // STU task 4849: a button on each row, for a member who may run it. A viewer sees none.
       const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key));
+      // STU-LY-2b: the bulk bar, on the main table of a table workspace only.
+      const bulk = ctx.bulk?.view === view.id ? bulkActionsFor(ctx.bulk.ids, ctx, name) : [];
       return {
         kind: "node",
         node: tableBlock(tableFields(shown), list, view.title ?? object.label ?? object.name,
-          { editable: canUpdate, computed: [...computed], openBase: ctx.recordBase?.(name) ?? undefined, rowActions }),
+          { editable: canUpdate, computed: [...computed], openBase: ctx.recordBase?.(name) ?? undefined, rowActions, bulk,
+            // The page and the view: each pair keeps its own selection.
+            bulkScope: ctx.bulk?.page ? `${ctx.bulk.page}:${view.id}` : undefined }),
       };
     }
     case "board": {
