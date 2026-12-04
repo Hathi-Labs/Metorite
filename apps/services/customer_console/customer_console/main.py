@@ -65,6 +65,7 @@ from decimal import ROUND_CEILING, Decimal
 from typing import Annotated, Any, Literal, NoReturn
 from zoneinfo import ZoneInfo
 
+import acb_schema_budget as schema_budget
 import anyio
 from fastapi import (
     FastAPI,
@@ -101,7 +102,6 @@ from customer_console import (
     provider_balance,
     provider_keys,
     provider_registry,
-    schema_budget,
     store,
     try_media,
     vertex_identity,
