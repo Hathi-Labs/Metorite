@@ -664,16 +664,17 @@ A `form` value needs a migration on the `source` CHECK of four tables (`crm_comp
 | `POST /crm/forms` (`FormIn`) | 201 `Form` |
 | `GET /crm/forms/{id}` | 200 `Form` |
 | `PATCH /crm/forms/{id}` (`FormIn` fields and `version`) | 200 `Form`, 409 `version_conflict`, 409 `form_live` for a change of target or pipeline on a live form |
-| `POST /crm/forms/{id}/publish` | 200 `Form` |
+| `POST /crm/forms/{id}/publish` | 200 `Form`. It also resumes a paused form |
+| `POST /crm/forms/{id}/pause` | 200 `Form` with status `paused`, 409 `form_closed` |
 | `POST /crm/forms/{id}/close` | 200 `Form`, 409 `form_closed` |
 | `POST /crm/forms/{id}/rotate-token` | 200 `{token}`. The old token gives a flat 404 at once |
-| `DELETE /crm/forms/{id}` | 204 for a draft, 409 `form_live` |
+| `DELETE /crm/forms/{id}` | 204 for a draft or a closed form, 409 `form_live` for a live or paused form |
 | `GET /crm/forms/{id}/embed` | 200 `{hosted_url, script_snippet, iframe_snippet, links:[{tag,url}], qr:[{tag,svg_url}]}`, 409 `form_not_live` for a draft |
 | `GET /crm/forms/{id}/qr.svg?tag=` | `image/svg+xml` |
 | `GET /crm/forms/{id}/preview` | `text/html` from the same renderer, submit off |
 | `GET /crm/forms/{id}/submissions?cursor=` | 200 `{items:[{id,created_at,outcome,tag,utm,record:{kind,id}}], next_cursor}` |
 
-`FormSummary` is `{id, name, target, status, submissions_7d, updated_at}`.
+`FormSummary` is `{id, name, target, status, submissions_7d, updated_at}`. `status` is `draft`, `live`, `paused` or `closed` (Forms UX, Decision 4).
 
 `FormIn` is `name`, `target` (`lead` or `deal`), `lead_pipeline_id`, `deal_pipeline_id`, `deal_stage_id`, `fields` (`[{key,label,type,required,options,maps_to}]`), `owner_rule`, `source_tags`, `allowed_origins`, `daily_cap` (default 500), `thank_you_message`, `privacy_contact`, `campaign_id` (null for now) and `closes_at`. `Form` is `FormIn` plus `{id, status, version, token (live only), created_by, created_at, updated_at}`. A save gives 422 with a code: `invalid_field_spec` (with `problems`), `pipeline_not_found`, `stage_not_in_pipeline`, `bad_origin` (not https, or has a path), `owner_not_member`.
 
@@ -720,7 +721,7 @@ Answers of the submit route:
 5. A second post with the same email or phone links to the same person. The answer is the same byte for byte.
 6. A honeypot hit and a fill under 2 seconds write nothing. The honeypot hit answers 200. The fast fill answers with the honest message.
 7. A post from an Origin that is not on the list gives 403. A form with `allowed_origins` sets `frame-ancestors` to that list.
-8. The daily cap gives 429 `form_full`. A closed form, and a form past `closes_at`, give a flat 404.
+8. The daily cap gives 429 `form_full`. A closed form, and a form past `closes_at`, give a flat 404 on submit. The page answers 200 with "This form is closed".
 9. A Mirror org gives 409 on a form write. The flag off gives 404.
 10. A second org reads no form (R8). A non-admin publish gives 403.
 11. The script embed stores `page_url`, `referrer` and five utm keys. A parent origin that is not on the list gets no resize message.
@@ -857,9 +858,9 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-1 | A required CRM field has no form field | "Add a field for Last name. Your CRM needs it." The Publish button stays off | Refuses publish with 422 `required_unmapped` | `forms/editorState.test.ts`, `test_crm_forms.py` | BUILT (UI). Server PLANNED (S2) |
+| FX-1 | A required CRM field has no form field | "Add a field for Last name. Your CRM needs it." The Publish button stays off | Refuses publish with 422 `required_unmapped` | `forms/editorState.test.ts`, `test_crm_forms.py` | GAP (UI, S9). Server PLANNED (S2) |
 | FX-2 | Two form fields map to one CRM field | "Two fields save to Email. Pick one." | Refuses the save with 422 | `forms/editorState.test.ts` | BUILT (UI). Server PLANNED (S2) |
-| FX-3 | A field has no CRM mapping | A grey line "Kept on the submission only" | Stores the answer on the submission. It goes to no CRM field | `test_crm_public_form.py` | BUILT (UI). Server PLANNED (S3) |
+| FX-3 | A field has no CRM mapping | The choice "No CRM field (keep on the submission only)" | Stores the answer on the submission. It goes to no CRM field | `test_crm_public_form.py` | BUILT (UI). Server PLANNED (S3) |
 | FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server PLANNED (S2) |
 | FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | PLANNED (S3) |
 | FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-1) |
@@ -942,7 +943,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-50 | The CRM is in Mirror mode | The Forms row says "Forms need a Native CRM." It offers "Set up Native mode" and nothing else | The rail hides Forms. Every write gives 409 `mirror_mode_create` | `forms.test.tsx`, `test_crm_forms.py` | BUILT (UI). Server PLANNED (S2). The offer is a GAP |
+| FX-50 | The CRM is in Mirror mode | "Forms are not available while your CRM is synced from Zoho." It then offers "Set up Native mode" and nothing else | The rail hides Forms. Every write gives 409 `mirror_mode_create` | `forms.test.tsx`, `test_crm_forms.py` | BUILT (UI). Server PLANNED (S2). The offer is a GAP |
 | FX-51 | A member without CRM admin publishes | The Publish button is off with "Ask a CRM admin." | 403 `not_crm_admin` | `test_crm_forms_r8.py` | PLANNED (S2). The off state is a GAP |
 | FX-52 | Who sees submissions | Members with CRM access see the Submissions tab. Others see nothing | The route checks the CRM feature. A private lead follows the visibility rule | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-2) |
 | FX-53 | A person asks to delete their data (DPDP) | Owner finds the person, uses "Delete this person" | The delete removes the submission rows and the consent rows of that person. Writes an audit line | `test_crm_forms_erasure_r8.py` | GAP (CRM-M10-UX-7) |
