@@ -57,6 +57,12 @@ DATE_TOKENS: dict[str, str] = {
     "19020331": "AS-OF",
     "19020101": "MONTH-FROM",
     "19020131": "MONTH-TO",
+    # The same dates as TDL date text, in the FILTER formula of a voucher
+    # collection (TLR-11). recorder/record.ps1 writes them as 01-Nov-2026.
+    "01-Apr-1901": "TDL-YEARSTART",
+    "31-Mar-1902": "TDL-ASOF",
+    "01-Jan-1902": "TDL-MONTHSTART",
+    "31-Jan-1902": "TDL-MONTHEND",
 }
 SAMPLE_GUID = "00000000-0000-0000-0000-000000000000-00000000"
 
@@ -66,11 +72,14 @@ RECORDINGS: tuple[Recording, ...] = (
         "The open companies, for status and the allow-list",
         lambda c, led, d: envelope.collection("BridgeCompanies", company=None),
     ),
+    # R03b (every ledger with its balance on a date) hung a real TallyPrime for
+    # 300 s in run 5, and port 9000 stayed silent until a restart. It is gone,
+    # and a fence keeps it out (tests/unit/test_tally_bridge_run5.py).
     Recording(
-        "R03b_ledgers_to_date.xml",
-        "find_ledgers: every ledger with its balance on the as-of date. R03 sent no "
-        "period, and 3,390 of 4,012 closing balances came back empty",
-        lambda c, led, d: envelope.ledgers_to_date(d.year_from, d.as_of, company=c),
+        "R03c_ledger_names.xml",
+        "find_ledgers: every ledger with its name and group only, no balance "
+        "(R03b, with balances, hung Tally). Note the size and the time",
+        lambda c, led, d: envelope.ledger_names(company=c),
     ),
     Recording(
         "R04_trial_balance.xml",
@@ -117,8 +126,8 @@ RECORDINGS: tuple[Recording, ...] = (
     ),
     Recording(
         "R09b_vouchers_in_range.xml",
-        "list_vouchers over one month: a voucher collection with the period and "
-        "named fields (R09, the Day Book report, ignored the range)",
+        "list_vouchers over one month: a voucher collection with named fields, "
+        "and the month as a $Date FILTER formula (run 5: SVFROMDATE alone gave the whole year)",
         lambda c, led, d: envelope.vouchers_in_range(d.month_from, d.month_to, company=c),
     ),
     Recording(
@@ -139,8 +148,8 @@ RECORDINGS: tuple[Recording, ...] = (
     ),
     Recording(
         "R13b_vouchers_since.xml",
-        "TLY-4 local copy: the vouchers of the month changed after AlterID 0, with "
-        "the period in SVFROMDATE and SVTODATE (R13, with date variables, came back empty)",
+        "TLY-4 local copy: the vouchers of the month changed after AlterID 0. The "
+        "month is a $Date FILTER formula (run 5: the static variables gave the whole year)",
         lambda c, led, d: envelope.vouchers_since(0, d.month_from, d.month_to, company=c),
     ),
 )

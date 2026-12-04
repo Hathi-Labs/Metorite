@@ -12,6 +12,8 @@
 
 import { relativeTime } from "@/lib/taskCard";
 import { productName } from "@/lib/brand";
+import type { ResultCard } from "../../integrations/lib/apiConnect";
+import { connectResultCard, resultCardEnabled } from "../../integrations/lib/connectResult";
 
 export type CrmMode = "native" | "mirror" | null;
 
@@ -208,6 +210,19 @@ export function returnNotice(search: string): ReturnNotice | null {
   }
   if (params.get("connected") === "zoho") return { kind: "connected" };
   return null;
+}
+
+/**
+ * IN-9d: the result card of a successful Zoho return, or null. An error
+ * return, no return and the flag off all give null. `env` is for tests.
+ * The `zoho` row has a built-in app, so the card has no build offer.
+ */
+export function zohoResultCard(
+  notice: ReturnNotice | null | undefined,
+  env?: Record<string, string | undefined>,
+): ResultCard | null {
+  if (notice?.kind !== "connected" || !resultCardEnabled(env)) return null;
+  return connectResultCard("zoho");
 }
 
 /** The query with the two return parameters removed. Others stay. */

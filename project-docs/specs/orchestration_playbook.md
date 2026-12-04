@@ -299,6 +299,39 @@ The cost column is a rough multiple, and only the figures for a chat and for a r
 
 ---
 
+## 6f. The fleet skill: machines and accounts (FLEET-10, task 5091)
+
+**Status: TEXT ONLY, 2026-12-04.** FLEET-10 puts this text in `packages/acb_playbook/` and serves it as a prompt, a page and a kit skill file. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
+
+These steps are advisory (R7) until FLEET-10 ships them. A reader with no switch command skips the switch steps. FLEET-10 decides which organizations get those steps (`agent_coordination.md` §3.14, F8).
+
+**Connect a machine.**
+
+1. A person installs the coding agent on the machine and signs in there.
+2. A person mints a machine token in Metorite, and puts it on that machine only.
+3. Install the health reporter and the lane keeper. Check that the machine shows in Metorite.
+4. Give the orchestrator a key that the machine accepts for the status, switch and wake commands only.
+
+**Start and wake the lanes.**
+
+1. Give each lane one name, and send that name and the machine name with each claim.
+2. Start each lane with one task and a brief.
+3. Wake a stopped lane only after its cause is gone.
+
+**Switch an account and prove it.**
+
+1. Read the machine: `hub status --json`. Find the cause: a usage limit, no credits or no sign-in.
+2. For no sign-in, ask a person to sign in. Do not try to sign in.
+3. Pick an account that is already signed in on that machine and has room. Prefer an account that no other machine uses now.
+4. Switch: `hub switch <account>`.
+5. Prove it: `hub verify`. It makes one test call. If it fails, switch back and tell the person.
+6. Wake the lanes, and record the switch on your run with masked names only.
+7. Never copy a token, a key or a login file off the machine. Never print one.
+
+**Topology recipes.** §6e holds the catalog and the pick rule. The default of §6e stays one agent. When code needs a check, use `creator_critic`, also named maker-checker. The agent that verifies is never the agent that built. FLEET-18 writes the recipe for each harness.
+
+---
+
 ## 7. The slices
 
 Each names its scope, its done-when, its fence (R7), its risk tier and its gate. All are AGENT-SAFE and ship dark behind `PLAYBOOK_ORGS`, unless they say more. A migration makes a slice HIGH.
