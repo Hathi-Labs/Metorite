@@ -26,6 +26,13 @@ its only build name and it uses ``module_clone``. A stale entry fails its own
 test. ``_KEPT_ON_BASE`` names a file that stays on the shared base on purpose,
 because it tests the ladder itself. Each entry has a reason, and it must stay
 an uncovered builder.
+
+``_SAFE_WITHOUT_PARITY`` lists the uncovered files that do not need parity
+(slice 2e, task 5148): no path through them writes or reads a row of an RLS
+table through the owner login with no tenant bound. They read SQL text only,
+bind a tenant before each tenant row, or touch only tables with no RLS. Each
+entry carries its reason. The list is checked for stale entries like
+``_FROZEN``, and a file may not be on both lists.
 """
 from __future__ import annotations
 
@@ -171,27 +178,48 @@ _KEPT_ON_BASE = {
 
 #: Frozen. May only shrink.
 _FROZEN = frozenset({
-    "test_credential_tenant_threading.py",
-    "test_deployment_resolve_cache.py",
-    "test_dev_up.py",
     "test_dev_up_prod_r8.py",
-    "test_gtd_backfill.py",
-    "test_integrations_env_hardening.py",
-    "test_memory_tenant_guard.py",
-    "test_operator_door.py",
-    "test_projects_delta.py",
-    "test_provider_key_r8.py",
-    "test_signup_reconciler.py",
-    "test_studio_autonumber.py",
-    "test_tenant_coverage.py",
-    "test_tenant_policy_nullif.py",
 })
 
 
-def test_each_file_that_builds_the_tenant_schema_is_covered_or_frozen() -> None:
+#: Uncovered files that need no parity, each with its reason (slice 2e, task
+#: 5148). A file goes here only when no path writes or reads a row of an RLS
+#: table through the owner login with no tenant bound. Do not add a file that
+#: seeds or reads tenant rows unbound: it fails on Cloud SQL. Use the template.
+_SAFE_WITHOUT_PARITY: dict[str, str] = {
+    "test_credential_tenant_threading.py":
+        "seeds through provision_organization, which binds; provider_keys and model_config have no RLS",
+    "test_deployment_resolve_cache.py":
+        "touches only organization, user_identity and org_membership, which have no RLS",
+    "test_dev_up.py":
+        "reads and runs the dev_up shell script, with no database connection",
+    "test_gtd_backfill.py":
+        "reads SQL text and the catalog only, after a ladder replay",
+    "test_integrations_env_hardening.py":
+        "touches only provider_keys and organization, which have no RLS",
+    "test_memory_tenant_guard.py":
+        "counts and inserts organization rows only, which have no RLS",
+    "test_operator_door.py":
+        "inserts, reads and deletes organization rows only, which have no RLS",
+    "test_projects_delta.py":
+        "uses a fake database plus SQL and source text only",
+    "test_provider_key_r8.py":
+        "seeds through provision_organization, which binds; provider_keys has no RLS",
+    "test_signup_reconciler.py":
+        "touches organization, org_membership and user_identity only, through the binding provisioner",
+    "test_studio_autonumber.py":
+        "reads migration SQL text only, with no database connection",
+    "test_tenant_coverage.py":
+        "reads the catalog (pg_class, pg_policies, pg_roles) and SQL text only",
+    "test_tenant_policy_nullif.py":
+        "reads SQL text only, with no database connection",
+}
+
+
+def test_each_file_that_builds_the_tenant_schema_is_covered_or_listed() -> None:
     builders, uncovered = _scan()
     assert builders, "the scan found no file: the fence reads nothing"
-    new = sorted(uncovered - _FROZEN - set(_KEPT_ON_BASE))
+    new = sorted(uncovered - _FROZEN - set(_SAFE_WITHOUT_PARITY) - set(_KEPT_ON_BASE))
     assert new == [], (
         "these files build the tenant schema with no owner parity: use the H3 "
         f"template, or call owner_parity (after mark_scratch): {new}")
@@ -201,6 +229,18 @@ def test_the_frozen_list_has_no_stale_entry() -> None:
     _, uncovered = _scan()
     stale = sorted(_FROZEN - uncovered)
     assert stale == [], f"remove these from _FROZEN, they are covered or gone: {stale}"
+
+
+def test_the_safe_list_has_no_stale_entry_and_a_reason_for_each() -> None:
+    _, uncovered = _scan()
+    safe = set(_SAFE_WITHOUT_PARITY)
+    stale = sorted(safe - uncovered)
+    assert stale == [], (
+        f"remove these from _SAFE_WITHOUT_PARITY, they are covered or gone: {stale}")
+    both = sorted(safe & _FROZEN)
+    assert both == [], f"a file is on _FROZEN and _SAFE_WITHOUT_PARITY: {both}"
+    bare = sorted(n for n, why in _SAFE_WITHOUT_PARITY.items() if len(why.split()) < 4)
+    assert bare == [], f"give each safe file a reason of a few words: {bare}"
 
 
 def test_the_template_build_calls_owner_parity() -> None:
@@ -332,6 +372,7 @@ def test_the_kept_on_base_list_has_no_stale_entry() -> None:
     _, uncovered = _scan()
     assert sorted(set(_KEPT_ON_BASE) - uncovered) == []
     assert sorted(set(_KEPT_ON_BASE) & _FROZEN) == []
+    assert sorted(set(_KEPT_ON_BASE) & set(_SAFE_WITHOUT_PARITY)) == []
     assert all(_KEPT_ON_BASE.values()), "each entry needs a reason"
 
 
