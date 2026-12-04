@@ -1602,6 +1602,8 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 **Status: LIMIT-1a and LIMIT-1b are MERGED and dark (2026-12-01, migration 580), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1c is BUILT and waits for its merge. No machine runs the new keeper or reporter yet.** MCAP-1 (PR 3192, task 4489) is merged. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
 
+**Status of FLEET-4 (task 5084):** BUILT, dark, and not merged. It shows the chip on the task card and the task page.
+
 **The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
 
 > "when we hit session limits, on any of the agents or any of the boxes online, is it possible to have Metorite's agent graph show up an error or something like that (which will intimate me and give me clarity about which VPS or which PC has run out of API credits or run out of coding subscription)? So that I can then look into it and fix it."
@@ -1706,6 +1708,15 @@ Fences: `tests/unit/test_agent_box_health_r8.py` gains the third kind (planned, 
 - The SW-103 map reads the machines only when a session has the `paused_limit` key. With the flag off, the page sends no extra request.
 - **Accepted.** Two members with one host label share one node of the SW-103 map, and its badge can name both accounts.
 - The summary, tree and session reads of the map send `paused_limit` (the LIMIT-1b fix of 2026-12-01), so the lens map shows the chip too.
+
+**FLEET-4: the chip on the task (task 5084, UI and two read keys).** Dark behind `AGENT_LIMIT_ALERTS_ORGS`.
+
+- The chip is `PausedLimitChip` with `onTask`. It stands beside the agent pill on the board card and the list row, also in My tasks. On the task page it stands in the run panel.
+- The words are "Resumes at HH:MM UTC" (`usage_limit`), "Needs credits" (`credits_out`) and "Needs a sign-in" (`signed_out`). The tip of a known reset adds the date. With no future reset time, a `usage_limit` chip reads "Paused: limit".
+- The map, the outline and the dock keep the words of LIMIT-1c.
+- A task row and a run of the runs wire carry `paused_limit` and `paused_resets_at`, only while the flag holds the org. A task row takes them from the open run of its pill. One query serves the page (`limit_pause.paused_marks`).
+- The chip clears at the next read of the task after the box report drops the limit. The board reads again on focus and on reload, as it does for the pill. The open task card reads each poll.
+- Fences: `tests/unit/test_agent_limit_alerts_r8.py` (`test_the_task_rows_carry_the_chip_facts`) and `pausedTaskChip.test.ts`.
 
 **Done when.** On a local stack on aroh-dev-1, a test lane with a fixture usage error shows the badge and the "Paused: limit" run within 10 minutes. The owner gets exactly one notification. A recovery clears the badge and the chip, and sends one "back".
 

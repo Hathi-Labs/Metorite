@@ -54,7 +54,7 @@ import {
 } from "../lib/agentLenses";
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
 import { hostKindWord } from "../lib/agentPlace";
-import { type PausedLimit, pausedLimitText, pausedLimitTitle } from "../lib/agentRuns";
+import { type PausedLimit, pausedLimitText, pausedLimitTitle, pausedTaskText, pausedTaskTitle } from "../lib/agentRuns";
 import { machineChip, machineUnnamed, noMachineHint } from "../lib/agentTree";
 import { roleChip } from "../lib/runRole";
 import { JobShort } from "./AgentJobs";
@@ -76,13 +76,25 @@ export function StatePill({ state }: { state: LensState }) {
  * LIMIT-1c. "Paused: limit": a run or a session that waits on the Claude limit
  * of its machine. It stands beside the state and never replaces it. No limit
  * draws nothing. The map, the outline, the dock and the run panel draw it.
+ *
+ * FLEET-4: with `onTask` (the task card and the task page), the words name
+ * what comes next (`pausedTaskText`), with the reset time of `resetsAt`.
  */
-export function PausedLimitChip({ limit }: { limit: PausedLimit | null | undefined }) {
+export function PausedLimitChip({
+  limit,
+  onTask = false,
+  resetsAt,
+}: {
+  limit: PausedLimit | null | undefined;
+  onTask?: boolean;
+  resetsAt?: string | null;
+}) {
   if (!limit) return null;
+  const title = onTask ? pausedTaskTitle(limit, resetsAt) : pausedLimitTitle(limit);
   return (
-    <span data-agent-paused={limit} title={pausedLimitTitle(limit)} className={`${STATE_PILL} ${agentPausedLimitChip()}`}>
+    <span data-agent-paused={limit} title={title} className={`${STATE_PILL} ${agentPausedLimitChip()}`}>
       <Icon name={AGENT_PAUSED_LIMIT.icon} size={11} aria-hidden />
-      {pausedLimitText(limit)}
+      {onTask ? pausedTaskText(limit, resetsAt) : pausedLimitText(limit)}
     </span>
   );
 }
