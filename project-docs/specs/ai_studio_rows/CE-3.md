@@ -78,7 +78,9 @@ The audit of CE-3b decides these five points before a build. The audit of 2026-1
 - **d. The gate.** The Studio form reads all four switches of `build_tool_open`, the same four as `_tool_injection._build_gate_open`. The code right (J7) is a fifth check, before the card. `_tool_injection` does not change.
 - **e. The catalog tools: not in this slice.** CE-3b-2 (task 5020) adds them.
 
-**The arguments.** `build_tool` gets three keyword arguments: `package_id`, `based_on` and `module`. Exactly one of `gap_id` and `package_id` is set, or the tool refuses. `inputs` defaults to `{}`. The docstring tells the model to get `based_on` from `studio_files` with no path. That tool answers `"empty"` (`EMPTY_DRAFT`) for a draft with no files, and the build reads that as None.
+**The arguments.** `build_tool` gets three keyword arguments: `package_id`, `based_on` and `module`. Exactly one of `gap_id` and `package_id` is set, or the tool refuses.
+
+**The inputs.** `inputs` is optional in the schema, and a Studio build does not read it. A tool build still refuses a call with no `inputs` object (§12.6 decision 11), so its fence `test_the_inputs_rule` stays as it is. The docstring tells the model to get `based_on` from `studio_files` with no path. That tool answers `"empty"` (`EMPTY_DRAFT`) for a draft with no files, and the build reads that as None.
 
 **R5.** The org, the member and the thread come from `_chat_turn` and `_member_refusal`, never from a model argument. The build asks `members_holding_studio([member], org)` before it opens a session, and passes `studio_held`.
 
@@ -98,7 +100,8 @@ A failed smoke run and a stale `based_on` write nothing.
 
 **The fences.**
 
-- The new `tests/unit/test_user_tool_build_studio.py` uses a fake model and a fake broker. Its R8 part runs the real store merge on a scratch database. `tests/fences.json` names it beside the CE-3a R8 file.
+- The new `tests/unit/test_user_tool_build_studio.py` uses a fake model and a fake broker. Its R8 part, `tests/unit/test_user_tool_build_studio_r8.py`, runs the real store merge on a scratch database. The R8 part is a file of its own, as each R8 suite of the repo is. `tests/fences.json` names it in `must_run`, beside the CE-3a R8 file.
+- The SBX-F27 scan (`test_user_tool_inline_build.py`) takes the one Studio `start_build` in the body of `if _studio_form(...)`, beside its card. That start names `app_id` and no `image_only`. Each other start still takes `image_only=inline`.
 - `test_only_the_merge_writes_a_module` (`tests/unit/test_studio_code_right.py`) lets `user_tool_build.py` call the merge, as the one caller outside the store.
 - The SBX-F12 scan stays green, so `build_tool` stays the only caller of `start_build`.
 
@@ -106,12 +109,12 @@ A failed smoke run and a stale `based_on` write nothing.
 
 **The risk.** The new keyword arguments change the schema of `build_tool` in each chat turn. The build checks the injection tests and the schema tests, and it changes a golden only when the golden records the schema on purpose.
 
-**Files.** `packages/acb_skills/acb_skills/user_tool_build.py`, `tests/unit/test_user_tool_build_studio.py`, `tests/unit/test_studio_code_right.py`, `tests/fences.json`, and this row.
+**Files.** `packages/acb_skills/acb_skills/user_tool_build.py`, `tests/unit/test_user_tool_build_studio.py`, `tests/unit/test_user_tool_build_studio_r8.py`, `tests/unit/test_studio_code_right.py`, `tests/unit/test_user_tool_inline_build.py`, `tests/fences.json`, and this row.
 
 **Verify.** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
 
 ```
-timeout 1800 uv run pytest -q -rs tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_inline_build.py tests/unit/test_sandbox_scope_all_orgs.py tests/unit/test_user_tool_injection.py tests/unit/test_studio_code_right.py tests/unit/test_studio_module_merge_r8.py tests/unit/test_fence_lists.py
+timeout 1800 uv run pytest -q -rs tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build_studio_r8.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_inline_build.py tests/unit/test_sandbox_scope_all_orgs.py tests/unit/test_user_tool_injection.py tests/unit/test_studio_code_right.py tests/unit/test_studio_module_merge_r8.py tests/unit/test_fence_lists.py
 python3 scripts/ai_studio_rows.py check
 timeout 600 uv run pytest -q tests/unit/test_doc_names_resolve.py
 ```

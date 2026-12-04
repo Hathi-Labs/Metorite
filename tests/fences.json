@@ -616,6 +616,7 @@
       "tests/unit/test_triggers_off_r8.py",
       "tests/unit/test_user_settings_per_org_r8.py",
       "tests/unit/test_user_tool_build.py",
+      "tests/unit/test_user_tool_build_studio_r8.py",
       "tests/unit/test_user_tool_registry.py",
       "tests/unit/test_user_tool_review_r8.py",
       "tests/unit/test_wa_handover_acts_r8.py",
