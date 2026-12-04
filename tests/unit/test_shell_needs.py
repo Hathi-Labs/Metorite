@@ -1579,7 +1579,7 @@ class TestTheTimerBell:
         first = rows[0]
         assert (first["app"], first["title"], first["act"], first["act_ref"]) == (
             "studio", "Claim 7", None, None)
-        assert first["detail"] == "Its timer ends soon."
+        assert first["detail"] == "Its timer ends soon"
         assert first["href"] == "/studio/package-preview?pkg=p-1&ro=claim&rec=r-1"
         assert first["at"] == soon.isoformat()
 

@@ -28,6 +28,7 @@ Gate: AGENT-SAFE. After E9a. The flip of `STUDIO_TIMER_BELL_ORGS` is OWNER-GATE 
 11. **The item.** Its id is `studio-timer:<pkg>:<object>:<rule>:<record>`. Its href is `/studio/package-preview?pkg=<pkg>&ro=<object>&rec=<record>`.
 12. **The client.** `timer_soon` joins `NeedsKind`, `KIND_ORDER` and `KIND_LABELS` ("Timer ends soon") in `needs.ts`. `studio` joins `NeedsApp`. The client lines ship in the same PR as the server kind. `navigation_shell.md` §7.2 gets a row.
 13. **Defaults taken by the lane, for the owner preview.** The row leaves the bell at the due time, because E9a owns the breach. `MAX_BELL_TIMERS` is 10.
+14. **Known limits (review of 2026-12-04).** For an install viewer, the bell rule (`warn_before`, `person`, `pause`) comes from the draft row. So a draft edit can send a row that the live version would not send. The row still shows only the record id, the due value and the declared title, and the record doors show the same. The fallback title uses the draft label of the object, because the installed manifest holds no label. A timeout inside a package check skips the package and does not read `failed`. Each of these fails closed.
 
 **Files.** `acb_common/studio_rules.py`, `acb_common/flag_registry.py`, `gateway/studio/objects_store.py`, `gateway/studio/timer_bell.py` (new), `gateway/routes/studio/flags.py`, `gateway/routes/shell/needs.py`, `workbench/control_plane/src/lib/shell/needs.ts`, `.env.example`, `docs/flag_reload.md`, `navigation_shell.md` §7.2.
 

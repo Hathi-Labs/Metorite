@@ -137,7 +137,7 @@ describe("readFeed", () => {
   it("keeps a timer row of Studio, right after the overdue rows", () => {
     const timer = item({
       id: "studio-timer:p-1:claim:sla:r-1", app: "studio", kind: "timer_soon", title: "Claim 7",
-      detail: "Its timer ends soon.", href: "/studio/package-preview?pkg=p-1&ro=claim&rec=r-1",
+      detail: "Its timer ends soon", href: "/studio/package-preview?pkg=p-1&ro=claim&rec=r-1",
       act: null, act_ref: null,
     });
     const feed = readFeed({ count: 1, total: 1, items: [timer], sources: { studio_timers: "ok" } as NeedsFeed["sources"] });

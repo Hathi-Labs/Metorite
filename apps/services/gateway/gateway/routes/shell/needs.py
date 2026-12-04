@@ -1359,7 +1359,7 @@ async def _studio_timers(user: UserContext) -> Found:
     found = await timer_bell.bell_rows(user, limit=PER_APP)
     items = [
         _item(id=f"studio-timer:{row.package_id}:{row.object_name}:{row.rule}:{row.record_id}",
-              app="studio", kind="timer_soon", title=row.title, detail="Its timer ends soon.",
+              app="studio", kind="timer_soon", title=row.title, detail="Its timer ends soon",
               href=timer_href(row.package_id, row.object_name, row.record_id), at=row.due_at)
         for row in found.rows
     ]
