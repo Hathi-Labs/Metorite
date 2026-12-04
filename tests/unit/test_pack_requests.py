@@ -570,6 +570,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "settings_set_org_appearance": ("set the default look of the company to light mode",),
     "settings_set_logo_style": ("show the logo in dark mode on a plate",),
     "settings_remove_logo": ("remove the logo of our company",),
+    # PAR-14 (task 5117): the deletes of the assistant profile.
+    "profile_delete": ("forget everything about me", "delete my chat summaries"),
     # SW-31c (task 1531): the agent guidance of Settings, Agents.
     "agent_guidance": ("show the agent guidance of the Website project",
                        "what are the rules for agents in Marketing?"),

@@ -46,6 +46,11 @@ from sqlalchemy import text
 #: names the rule of a timer trigger (STU-E9a), with ``op`` = :data:`BREACH_OP`.
 RECORD_FILTER_KEYS = ("package_id", "object", "op", "timer")
 
+#: The keys of the ``filter`` of a Studio form trigger (STU-E3-2a, source
+#: ``studio.form``). The payload of ``studio.form.submitted`` holds ids and
+#: names only. A form filter takes no ``op`` and no ``timer``.
+FORM_FILTER_KEYS = ("package_id", "view")
+
 #: The op of a timer trigger (STU-E9a). No record write emits it, and
 #: :func:`event_trigger_matches` never matches it. Only
 #: ``scheduler.scan_due_timers`` reads such a trigger.
@@ -76,7 +81,9 @@ def event_trigger_matches(
 
     An optional ``filter`` (STU-E3) narrows a trigger to one package, one
     object or one op. It fails closed: a key that the payload does not hold,
-    or holds with another value, is no match.
+    or holds with another value, is no match. A trigger of the source
+    ``studio.form`` (STU-E3-2a) takes only the keys of
+    :data:`FORM_FILTER_KEYS`, ``package_id`` and ``view``.
 
     A timer trigger (STU-E9a) never matches, whatever the payload holds. A
     record write never starts it. Only the timer scan does.
@@ -93,9 +100,12 @@ def event_trigger_matches(
         return True
     if not isinstance(flt, dict):
         return False
+    from gateway.studio.preview import FORM_EVENT_SOURCE
+
     data = payload or {}
+    keys = FORM_FILTER_KEYS if source == FORM_EVENT_SOURCE else RECORD_FILTER_KEYS
     return all(
-        k in RECORD_FILTER_KEYS and str(data.get(k) or "") == str(v) and str(v) != ""
+        k in keys and str(data.get(k) or "") == str(v) and str(v) != ""
         for k, v in flt.items()
     )
 
@@ -106,8 +116,9 @@ async def _author_may_hear(
 ) -> bool:
     """True when the event may start the workflow of *row* (STU-E3 fix).
 
-    Only a Studio record event is checked. Its payload names a package, and
-    the run shows the actor, the object and the record id to every member who
+    Only a Studio event is checked: a record event, and a form event
+    (STU-E3-2a, source ``studio.form``). Its payload names a package, and
+    the run shows the actor and the ids of the payload to every member who
     reads runs. So the workflow starts only when its AUTHOR
     (``workflows.owner_email``, the person the run is attributed to) can READ
     that package, by the one Studio read rule (``studio.access``). It runs in
@@ -119,9 +130,9 @@ async def _author_may_hear(
     are unchanged.
     """
     from gateway.studio.access import member_reads_package
-    from gateway.studio.preview import RECORD_EVENT_SOURCE
+    from gateway.studio.preview import STUDIO_EVENT_SOURCES
 
-    if source != RECORD_EVENT_SOURCE:
+    if source not in STUDIO_EVENT_SOURCES:
         return True
     who = str(row.owner_email or "").strip().lower()
     if await member_reads_package(
@@ -143,7 +154,7 @@ async def dispatch_event(
     receivers that call it. Returns ``[{workflow_id, run_id}, …]``.
     """
     from gateway.studio.access import members_holding_studio
-    from gateway.studio.preview import RECORD_EVENT_SOURCE
+    from gateway.studio.preview import STUDIO_EVENT_SOURCES
 
     started: list[dict[str, str]] = []
     org = current_tenant()
@@ -188,7 +199,7 @@ async def dispatch_event(
         # The access of each DISTINCT author, asked once and outside any
         # session: the resolver opens a session of its own.
         studio_held: dict[str, bool] = {}
-        if source == RECORD_EVENT_SOURCE and candidates:
+        if source in STUDIO_EVENT_SOURCES and candidates:
             studio_held = await members_holding_studio(
                 (r.owner_email for r in candidates), org
             )
