@@ -286,10 +286,14 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   }
   // A form with a result to read keeps the card on screen, even with no open step.
   const stepsView = view?.mode === "steps" ? view : null;
-  if (!pref || (!stepsView && !inviteOpen)) return null;
+  // A hidden list shows nothing, even with the form open. Hide acts at once.
+  if (!pref || pref.hidden_at || (!stepsView && !inviteOpen)) return null;
 
   const hideList = () => {
     focusNext.current = { kind: "capture" };
+    // The form goes with the card. A send in flight may end after this: its
+    // late result changes nothing on screen, and Undo brings the card back with no form.
+    setInviteOpen(false);
     commit(hide(prefRef.current ?? EMPTY_PREF, new Date()));
     // Undo brings the card back through the same queue. The toast says nothing of Help
     // until the Help entry exists (HLP-1).
@@ -315,6 +319,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
    */
   const inviteSent = async ({ clean }: { clean: boolean }) => {
     const next = await refreshSteps();
+    // The member hid the list while the send ran. Focus is the capture box's now.
+    if (prefRef.current?.hidden_at) return;
     if (clean && next !== null && !next.some((s) => s.id === INVITE_STEP && s.status === "open")) {
       focusNext.current = { kind: "heading" };
       setInviteOpen(false);

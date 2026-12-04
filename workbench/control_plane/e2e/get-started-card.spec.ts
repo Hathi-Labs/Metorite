@@ -342,4 +342,19 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await page.keyboard.press("Escape");
     await expect(form).toBeVisible();
   });
+  test("Hide this list with the invite form open hides the card at once, and Undo brings it back with no form (OB-1c)", async ({ page }) => {
+    await setup(page, { prefs: {}, puts: [] });
+    await page.route("**/api/admin/roles", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+    await page.goto("/");
+    await page.getByTestId("get-started-act-invite_team").click();
+    await expect(page.getByTestId("get-started-invite-form")).toBeVisible();
+    await card(page).getByRole("button", { name: "More for Get started" }).click();
+    await page.getByRole("menuitem", { name: "Hide this list" }).click();
+    await expect(card(page)).toHaveCount(0);
+    await expect(page.getByTestId("get-started-invite-form")).toHaveCount(0);
+    await expect(page.getByText("Get started list hidden.")).toBeVisible();
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(card(page)).toBeVisible();
+    await expect(page.getByTestId("get-started-invite-form")).toHaveCount(0);
+  });
 });
