@@ -32,6 +32,12 @@ f. TOF-1c (``ai_studio_rows/TOF-1c.md``): a turn loads a skill by its
    description only when the member may load that skill.
 g. TOF-5a-1 (``ai_studio_rows/TOF-5a.md``): an approval of org B never
    serves an ``mcp:`` action of a skill of org A.
+h. I1c (``ai_studio_rows/I1c.md``): with ``STUDIO_CONNECTION_GATE_ORGS``
+   on, a skill with a missing connection is not in the pack of a turn, and a
+   skill whose connections are met loads as before. The met set is the set of
+   the member of the turn: a row of another member, and a row of org B, meet
+   no need. An ``org`` need fails closed. With the flag off, the turn reads
+   no row of the registry.
 
 **The mutations (R7).** Commit before each, and restore with git after.
 
@@ -50,6 +56,13 @@ g. TOF-5a-1 (``ai_studio_rows/TOF-5a.md``): an approval of org B never
   description, so ``test_r8_a_description_loads_only_a_skill_the_member_may_load``
   goes red. Run on 2026-11-16: red as expected.
 * M6 (TOF-5a-1). See ``test_r8_an_approval_of_org_b_never_serves_org_a``.
+* M7 (I1c). ``_tool_injection._turn_with_skills``: drop the
+  ``_connection_gated`` call. ``test_r8_a_skill_with_a_missing_connection_never_loads``
+  goes red.
+* M8 (I1c). ``connections/store._MET_SQL``: drop ``AND member_email =
+  :member``. Ben's row meets Ana's need, so the same test goes red.
+* M9 (I1c). ``_connection_gated``: pass ``org_approved=True``.
+  ``test_r8_an_org_need_of_a_skill_fails_closed`` goes red.
 """
 from __future__ import annotations
 
@@ -409,6 +422,146 @@ def test_r8_an_approval_of_org_b_never_serves_org_a(world, monkeypatch) -> None:
         with world.p.admin_engine.begin() as c:
             c.execute(text("DELETE FROM studio_mcp_tool_approvals WHERE server = :s"),
                       {"s": server})
+
+
+# ── h. I1c: a skill with a missing connection does not load ───────────────
+
+CRM = f"mcp:crm-{TAG}"
+
+
+def _connect(world: Any, org: str, *, member: str | None = None) -> None:
+    """One ``connected`` row of :data:`CRM`: a member row of *member*, or an
+    org row. The superuser writes it, so this suite needs no connect flow."""
+    with world.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+            "scope_kind, member_email, status, scopes) VALUES (CAST(:o AS uuid), :p, "
+            "'integrations', :k, :m, 'connected', CAST('{}' AS text[]))"),
+            {"o": org, "p": CRM, "k": "member" if member else "org",
+             "m": member.lower() if member else None})
+
+
+@pytest.fixture
+def gate(world, monkeypatch):
+    """The world of this suite, with the switches of a skill turn open, the
+    connection gate on for every org, and a list of the log lines. The rows
+    of :data:`CRM` go after the test."""
+    from acb_common import get_settings
+    from orchestrator import _tool_injection as ti
+
+    monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "*")
+    monkeypatch.setattr(ti, "_studio_open", lambda: True)
+
+    async def _open() -> bool:
+        return True
+
+    monkeypatch.setattr(ti, "_studio_member_open", _open)
+    world.lines = []
+    monkeypatch.setattr(ti._log, "info", lambda event, **kw: world.lines.append((event, kw)))
+    yield world
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM integration_connections WHERE provider = :p"), {"p": CRM})
+
+
+async def _make_with(org: str, member: str, name: str, connections: list[Any]) -> str:
+    """A published skill of *member* whose body names *connections*."""
+    slug = f"{name.lower().replace(' ', '-')}-{TAG}"
+    async with tenant_session(org) as db:
+        skill = await store.create_skill(db, member, name=name, slug=slug)
+        await store.add_version(db, member, skill.id,
+                                {**_body(name), "connections": connections})
+        await store.set_state(db, member, skill.id, "published")
+    return skill.id
+
+
+def _skills_of(world: Any, monkeypatch: Any, org: str, member: str, words: str) -> list[str]:
+    """The skill ids in the pack of one turn of *member* in *org*."""
+    from orchestrator import _tool_injection as ti
+    from orchestrator import executor as ex
+
+    monkeypatch.setattr(ex, "_verified_run_member", lambda: member)
+
+    async def go() -> Any:
+        with _tenant(org):
+            turn = tp.PackTurn(org, "chat-i1c-r8", tp._member_part(member), 1, (), words, True)
+            return await ti._turn_with_skills(turn)
+
+    return sorted(s.skill_id for s in _go(world, go).skills)
+
+
+def _refusals(world: Any) -> list[tuple[str, str]]:
+    return [(kw["reason"], kw.get("unmet", "")) for e, kw in world.lines
+            if e == "executor.skill_refused"]
+
+
+def test_r8_a_skill_with_a_missing_connection_never_loads(gate, monkeypatch) -> None:
+    """h. Ana's skill needs her own CRM account. A member row of Ben in org
+    A, and a member row of Ana in org B, meet no need of hers. So the skill
+    is not in the pack, and the log says why. A skill with no connections
+    loads beside it as before. Once Ana connects in org A, her skill loads.
+    Mutations M7 and M8 of the header turn it red."""
+    w = gate
+    a, b = w.p.org_a, w.p.org_b
+
+    async def seed() -> dict[str, str]:
+        return {
+            "needs": await _make_with(a, ANA, "Lead desk", [{"name": CRM, "as": "member"}]),
+            "plain": await _make(a, ANA, "Quote desk"),
+        }
+
+    ids = _go(w, seed)
+    _connect(w, a, member=BEN)
+    _connect(w, b, member=ANA)
+    _connect(w, b)
+    words = "Use the lead desk and the quote desk for Acme"
+    assert _skills_of(w, monkeypatch, a, ANA, words) == [ids["plain"]]
+    assert _refusals(w) == [("needs_connection", "missing")]
+    # Non-vacuity: Ana's own row in org A meets the need, so the words match.
+    _connect(w, a, member=ANA)
+    w.lines.clear()
+    assert _skills_of(w, monkeypatch, a, ANA, words) == sorted([ids["needs"], ids["plain"]])
+    assert _refusals(w) == []
+
+
+def test_r8_an_org_need_of_a_skill_fails_closed(gate, monkeypatch) -> None:
+    """h. An ``org`` need fails closed until I9b-2: a skill is no approved
+    org install. So an org row in org A does not load it. Mutation M9 turns
+    it red."""
+    w = gate
+    a = w.p.org_a
+    sid = _go(w, lambda: _make_with(a, ANA, "Org ledger", [{"name": CRM, "as": "org"}]))
+    _connect(w, a)
+    assert _skills_of(w, monkeypatch, a, ANA, "Open the org ledger") == []
+    assert _refusals(w) == [("needs_connection", "org_approval")]
+    assert sid
+
+
+def test_r8_the_gate_off_reads_no_registry_row(gate, monkeypatch) -> None:
+    """h. With ``STUDIO_CONNECTION_GATE_ORGS`` off for the org, the turn
+    sends no statement to the registry, and the skill loads as before I1c.
+    A spy on ``met_providers``, the one reader of the registry for a
+    connection need, counts the calls. With the flag on, the same turn reads
+    once and drops the skill."""
+    from acb_common import get_settings
+    from gateway.connections import store as connections
+
+    w = gate
+    a = w.p.org_a
+    sid = _go(w, lambda: _make_with(a, ANA, "Lead board", [{"name": CRM, "as": "member"}]))
+    calls: list[str] = []
+    real = connections.met_providers
+
+    async def spy(db: Any, org: str, member: str) -> Any:
+        calls.append(member)
+        return await real(db, org, member)
+
+    monkeypatch.setattr(connections, "met_providers", spy)
+    monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", w.p.org_b)
+    assert _skills_of(w, monkeypatch, a, ANA, "Open the lead board") == [sid]
+    assert calls == [] and _refusals(w) == []
+    monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", a)
+    assert _skills_of(w, monkeypatch, a, ANA, "Open the lead board") == []
+    assert calls == [ANA]
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
