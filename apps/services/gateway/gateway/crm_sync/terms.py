@@ -211,7 +211,10 @@ def _norm(text: Any) -> str:
 def rule_pick(rules: Sequence[str], term: str, cands: Sequence[Candidate]) -> str | None:
     """The key of the one candidate that a business rule names for *term*,
     or None. The rule must hold each word of the term, and the label or the
-    key of exactly one candidate."""
+    key of exactly one candidate. A rule reads ASCII words only, so it
+    decides no term that :func:`_plain_term` refuses."""
+    if not _plain_term(term.strip()):
+        return None
     wanted = term_words(term)
     for rule in rules:
         said = _norm(rule)
@@ -717,8 +720,14 @@ def _own_term(word: str) -> bool:
     "gst %" must not read the answer of "gst". :func:`words` must keep each
     letter and digit of it, because it drops a letter that is not ASCII, and
     then "<other script> fee" reads the answer of "fee"."""
-    return (len("-".join(words(word))) < SLUG_MAX
-            and not any(ch.isalnum() and not ch.isascii() for ch in word)
+    return len("-".join(words(word))) < SLUG_MAX and _plain_term(word)
+
+
+def _plain_term(word: str) -> bool:
+    """True when :func:`words` keeps all that tells *word* apart: each letter
+    and digit, and each mark that :func:`_fold` keeps. So "gst %" and
+    "<other script> fee" are not plain."""
+    return (not any(ch.isalnum() and not ch.isascii() for ch in word)
             and _fold(word) == "".join(words(word)))
 
 
