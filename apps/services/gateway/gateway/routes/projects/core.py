@@ -4527,6 +4527,7 @@ async def _runs_follow_the_task(
     return await reopen_run_of_reopened_task(
         db, str(row.id), status_id=str(old_status.id),
         task_open=getattr(row, "archived_at", None) is None,
+        closer=closer,  # task 5019: an agent closer of a dead connection is 401
     )
 
 

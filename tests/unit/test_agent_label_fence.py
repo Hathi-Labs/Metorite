@@ -1173,11 +1173,17 @@ class TestTheDispatchRecordGrantsNothing:
             " WHERE id = CAST(:id AS uuid) AND used_by_run_id IS NULL")
         assert "_DISPATCH_MARK_SQL" in inspect.getsource(agent_runs._take_dispatch_steps)
         sql = _squash(agent_runs._INSERT_DISPATCH_SQL)
-        assert sql.startswith("INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id,"
-                              " agent_label, created_by) VALUES"), sql
-        # The org comes from the DEFAULT, the bound tenant, never a bind.
-        assert "organization_id" not in sql
-        assert "WHERE" not in sql
+        # The org comes from the DEFAULT, the bound tenant, never a bind: the
+        # four columns and their four values are the whole write. Task 5019:
+        # the one tail is the shared live arm of the caller's connection, and
+        # the org of that arm is the bound tenant too.
+        arm = _squash(agent_runs.OWN_CONNECTION_LIVE_SQL)
+        assert filters.BOUND_ORG_SQL in arm
+        assert sql == (
+            "INSERT INTO pm_agent_dispatches (task_id, dispatcher_run_id, agent_label,"
+            " created_by) SELECT CAST(:tid AS uuid), CAST(:rid AS uuid),"
+            f" CAST(:label AS text), CAST(:by AS text) {arm}"
+            " RETURNING id, task_id, dispatcher_run_id, agent_label, created_at"), sql
         assert "_INSERT_DISPATCH_SQL" in inspect.getsource(agent_runs.dispatch_task)
 
     def test_the_pick_is_the_one_label_read_of_the_table(self) -> None:

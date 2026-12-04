@@ -425,7 +425,10 @@ class TestOneSessionOneOwner:
         import inspect
 
         source = " ".join(inspect.getsource(agent_runs._move_run).split())
-        assert ("session_key = CASE WHEN connection_id IS DISTINCT FROM CAST(:cid AS uuid)"
+        # Task 5019: the FROM of the live arm has a `connection_id` too, so
+        # the CASE names the run's own column.
+        assert ("session_key = CASE WHEN pm_agent_runs.connection_id"
+                " IS DISTINCT FROM CAST(:cid AS uuid)"
                 " THEN CAST(:sk AS text) ELSE COALESCE(session_key, CAST(:sk AS text))"
                 " END") in source.replace('" "', "")
         assert 'sets.append("session_key = NULL")' in source
@@ -486,9 +489,11 @@ class _FakeGateDb:
                                        and run.session_key in (None, params["sk"]))))
             return SimpleNamespace(fetchone=lambda: run if mine else None)
         if sql == agent_runs._ADOPT_SQL:
-            if run.session_key is None:
+            # Task 5019: the adoption returns the row that it wrote.
+            adopted = run.session_key is None
+            if adopted:
                 run.session_key = params["sk"]
-            return SimpleNamespace(fetchone=lambda: None)
+            return SimpleNamespace(fetchone=lambda: run if adopted else None)
         if sql == agent_runs._HOLDER_SQL:
             return SimpleNamespace(fetchone=lambda: run)
         if sql == agent_runs._OWN_CONNECTION_GONE_SQL:
@@ -1357,8 +1362,11 @@ class TestOneAiForEachTask:
             run = (await _claim(call, w.alice, task)).json()["agent_run_id"]
         sa, sb = "TerminalA_of-22chars__", "TerminalB_of-22chars__"
         with w.p.admin_engine.begin() as c:
-            first = c.execute(text(agent_runs._ADOPT_SQL), {"rid": run, "sk": sa}).rowcount
-            second = c.execute(text(agent_runs._ADOPT_SQL), {"rid": run, "sk": sb}).rowcount
+            # Task 5019: `own` NULL is a caller with no connection to read.
+            first = c.execute(text(agent_runs._ADOPT_SQL),
+                              {"rid": run, "sk": sa, "own": None}).rowcount
+            second = c.execute(text(agent_runs._ADOPT_SQL),
+                               {"rid": run, "sk": sb, "own": None}).rowcount
         assert (first, second) == (1, 0)
         [row] = _rows(w.p, "SELECT session_key FROM pm_agent_runs WHERE id = CAST(:i AS uuid)",
                       i=run)
