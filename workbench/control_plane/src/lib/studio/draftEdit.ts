@@ -221,12 +221,22 @@ function dropViews(m: Obj, ids: ReadonlySet<string>): Obj {
   return out;
 }
 
-/** The references to a set of actions: view `actions`, `submit` and `source.action`, and the skill. */
+/** The references to a set of actions: view `actions`, `submit` and `source.action`, page `bulk`, and the skill. */
 function dropActions(m: Obj, gone: ReadonlySet<string>, object?: string): Obj {
   // A skill names an action by its id, or by its `uses` (such as `object:visit.create`).
   const isGone = (a: unknown) => gone.has(str(a)) || (object !== undefined && usesObject(a, object));
   if (gone.size === 0 && object === undefined) return m;
   const out: Obj = { ...m };
+  // STU-LY-2b: the bulk bar of a page names action ids. An empty list goes with its key.
+  if (Array.isArray(m.pages)) {
+    out.pages = m.pages.map((p) => {
+      if (!isObj(p) || !Array.isArray(p.bulk) || !p.bulk.some((a) => gone.has(str(a)))) return p;
+      const { bulk: _b, ...rest } = p;
+      void _b;
+      const left = p.bulk.filter((a) => !gone.has(str(a)));
+      return left.length > 0 ? { ...rest, bulk: left } : rest;
+    });
+  }
   if (Array.isArray(m.views)) {
     out.views = m.views.map((v) => {
       if (!isObj(v)) return v;

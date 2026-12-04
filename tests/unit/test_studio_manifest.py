@@ -2016,6 +2016,100 @@ def test_the_region_table_matches_the_validator_and_the_names():
     assert schema["$defs"]["PageDef"]["properties"]["layout"]["anyOf"][0]["enum"] == list(LAYOUTS)
 
 
+# ── The bulk bar of a table workspace (STU-LY-2b, studio_layouts.md section 4 L2, task 3356) ──
+
+_BULK_ACTIONS = [
+    {"id": "list_all", "uses": "object:visit.list"},
+    {"id": "get_one", "uses": "object:visit.get"},
+    {"id": "mark_done", "uses": "object:visit.update", "set": {"status": "closed"}},
+    {"id": "reopen", "uses": "object:visit.update", "set": {"status": "planned"}},
+    {"id": "park", "uses": "object:visit.update", "set": {"status": "done"}},
+    {"id": "remove_one", "uses": "object:visit.delete"},
+    {"id": "remove_empty", "uses": "object:visit.delete", "set": {}},
+    {"id": "edit_any", "uses": "object:visit.update"},
+    {"id": "edit_empty", "uses": "object:visit.update", "set": {}},
+    {"id": "add_one", "uses": "object:visit.create", "set": {"status": "planned"}},
+    {"id": "render_one", "uses": "object:visit.render"},
+    {"id": "other_object", "uses": "object:note.delete"},
+    {"id": "run_logic", "uses": "logic:stock_check"},
+    {"id": "run_flow", "uses": "workflow:11111111-1111-1111-1111-111111111111"},
+    {"id": "mail", "uses": "integration:zoho"},
+    {"id": "tool", "uses": "mcp:tally.post"},
+    {"id": "door", "uses": "crm.create_deal"},
+]
+_BULK_PATH = "$.pages[0].bulk"
+
+
+def _bulk_doc(*bulk: str, page: dict | None = None) -> dict:
+    d = _ly({**(page or _lp("table_workspace", main=["all_visits"])), "bulk": list(bulk)})
+    d["objects"] = [*d["objects"], {"name": "note", "fields": [{"key": "t", "type": "text"}]}]
+    d["actions"] = [*d["actions"], *_BULK_ACTIONS]
+    return d
+
+
+def test_a_page_with_no_bulk_is_unchanged() -> None:
+    d = _ly(_lp("table_workspace", main=["all_visits"]))
+    assert validate_manifest(d) == []
+    assert Manifest.model_validate(d).pages[0].bulk == []
+
+
+@pytest.mark.parametrize(
+    "bulk",
+    [("mark_done",), ("remove_one",), ("remove_empty",), ("mark_done", "reopen", "remove_one")],
+)
+def test_an_update_with_a_set_and_the_delete_are_bulk_actions(bulk) -> None:
+    assert validate_manifest(_bulk_doc(*bulk)) == []
+
+
+def test_the_main_object_may_come_from_the_source_action() -> None:
+    d = _bulk_doc("remove_one")
+    d["views"] = [{**v, "source": {"action": "list_all"}} if v["id"] == "all_visits" else v
+                  for v in d["views"]]
+    assert validate_manifest(d) == []
+
+
+@pytest.mark.parametrize(
+    "ident",
+    ["list_all", "get_one", "edit_any", "edit_empty", "add_one", "render_one", "other_object",
+     "run_logic", "run_flow", "mail", "tool", "door"],
+)
+def test_an_action_that_one_record_id_cannot_run_is_refused(ident) -> None:
+    """Mutation: accept an update with no `set` in `_runs_in_bulk`, and `edit_any` turns red."""
+    one(_bulk_doc(ident), f"{_BULK_PATH}[0]", contains="updates the `main` object")
+
+
+def test_an_undeclared_and_a_repeated_bulk_action_are_refused() -> None:
+    one(_bulk_doc("ghost"), f"{_BULK_PATH}[0]", contains="ghost")
+    one(_bulk_doc("mark_done", "mark_done"), f"{_BULK_PATH}[1]", contains="used twice")
+
+
+def test_a_fourth_bulk_action_is_refused() -> None:
+    from acb_common.studio_manifest import MAX_BULK_ACTIONS
+
+    assert MAX_BULK_ACTIONS == 3
+    one(_bulk_doc("mark_done", "reopen", "park", "remove_one"), _BULK_PATH, contains="at most 3")
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        _lp("board", main=["board"]),
+        _lp("work_queue", list=["all_visits"], detail=["one_visit"]),
+        {"id": "main", "cells": [{"view": "all_visits"}]},
+        {"id": "main", "cells": [{"view": "board"}], "regions": {"main": ["all_visits"]}},
+    ],
+)
+def test_bulk_needs_a_table_workspace(page) -> None:
+    one(_bulk_doc("remove_one", page=page), _BULK_PATH, contains="`table_workspace`")
+
+
+def test_a_main_table_with_no_object_takes_no_bulk_action() -> None:
+    d = _bulk_doc("remove_one")
+    d["views"] = [{"id": v["id"], "block": "table"} if v["id"] == "all_visits" else v
+                  for v in d["views"]]
+    one(d, _BULK_PATH, contains="names an object")
+
+
 # ── The icon of a stat view (STU-LOOK-2, studio_layouts.md section 11.4) ──────────────────────
 
 
@@ -2104,7 +2198,8 @@ _NO_HEADER: dict = {
 #: The hash of `_NO_HEADER` as the store keeps it.
 _NO_HEADER_HASH = "606e95e7f90fb60b8182e4cb147c0e7c5e790e1b554627e67bc4ac193be6ee39"
 #: The hash of the parsed page of `_NO_HEADER`, with each default of `PageDef` and `CellDef` filled in.
-_NO_HEADER_PAGE_HASH = "6e3df06fe5cbbd773fee2edf04c563de5d07458b6fe638b1ea545f17b7ef3f0b"
+#: STU-LY-2b moved it: a page has the new key `bulk`. The stored hash above did not move.
+_NO_HEADER_PAGE_HASH = "705c99cc05f1660b9ca0c905b4496ce2c1d22a645deea890254d7155862dd50e"
 
 
 def test_the_manifest_hash_does_not_change_without_the_new_keys():
