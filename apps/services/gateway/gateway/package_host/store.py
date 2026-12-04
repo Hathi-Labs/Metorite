@@ -1491,18 +1491,24 @@ async def clear_run_as_of(db: Any, *, member: str, set_by: str) -> list[RunAsCle
     *db* is the session of the member purge (``routes/admin/members.py``),
     opened with ``tenant_session(org)``. *member* is the address of the
     leaver. *set_by* is the purging actor: a member, or a ``system:`` actor.
-    A plain read comes first, so a purge of a member that no install names
-    takes no lock. Else the function takes the org lock, reads the installs
-    again, and clears each one through :func:`set_run_as`, the one writer.
-    Every writer of ``run_as`` takes the org lock first, so the second read
-    is the set that the clears change. An install of another org, or one
-    that names another member, stays as it is.
+    The function takes the org lock BEFORE its first read, also when no
+    install names *member* (STU-B6c-1). Then it reads the installs, and it
+    clears each one through :func:`set_run_as`, the one writer. Every writer
+    of ``run_as`` takes the org lock first, so the read is the set that the
+    clears change. An install of another org, or one that names another
+    member, stays as it is.
 
-    A value that is not an address names no install, so it clears nothing."""
+    ⚠️ Do not add a read before the lock. A purge that reads no row and
+    takes no lock does not wait for a ``PUT .../install/run-as`` that holds
+    the lock and has not committed. That PUT then names the leaver after the
+    purge commits. The PUT checks the member again under the lock
+    (``routes/studio/packages.py::set_install_run_as``), so the two halves
+    close the race together.
+
+    A value that is not an address names no install, so it clears nothing
+    and takes no lock."""
     who = (member or "").strip().lower()
     if "@" not in who:
-        return []
-    if (await db.execute(text(_RUN_AS_OF_SQL), {"member": who})).first() is None:
         return []
     by = _run_as_setter(set_by, clear=True)
     await _lock_org(db, "a run_as clear")

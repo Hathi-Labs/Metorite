@@ -46,6 +46,7 @@ import { chatScope } from "@/lib/sessions";
 import { ContextMenu } from "@/components/ContextMenu";
 import { useToast } from "@/components/ui/Toast";
 import Button from "@/components/ui/Button";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /** Mirrors gateway/routes/apps/pins.py's PinnedApp — GET /api/apps/pins. */
 type PinnedApp = { slug: string; name: string; icon?: string };
@@ -426,6 +427,8 @@ export default function Sidebar() {
     <aside
       ref={asideRef}
       data-collapsed={collapsed ? "true" : "false"}
+      // The design refresh (AROH-8 stage 8b): larger rows, scoped in globals.css.
+      data-design-refresh={DESIGN_REFRESH ? "" : undefined}
       data-peek={peekOpen ? "open" : peeking ? "closing" : undefined}
       onPointerEnter={storedCollapsed ? (e) => { if (e.pointerType !== "touch") openPeek(PEEK_OPEN_MS); } : undefined}
       onPointerLeave={storedCollapsed ? (e) => { if (e.pointerType !== "touch") closePeek(PEEK_CLOSE_MS); } : undefined}

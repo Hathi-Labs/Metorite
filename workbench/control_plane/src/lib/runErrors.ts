@@ -47,6 +47,7 @@ export type RunErrorCode =
   | "ai_unavailable"
   | "answered_once"
   | "answered_by_you"
+  | "credit_cap"
   | "unknown";
 
 export interface RunErrorWords {
@@ -101,6 +102,14 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
     body:
       `${productName()} refused this request. You may not have access to it, or your organization ` +
       "reached a spending limit. Ask an admin of your organization.",
+    retry: false,
+  },
+  // STU-J3b-2b: a 403 `build_cap_exceeded` or `run_ceiling_exceeded`.
+  credit_cap: {
+    title: "Credit cap reached",
+    body:
+      `This build used its 500 credits, so ${productName()} stopped. Your draft is saved. ` +
+      "An admin can see the spend in Settings, Billing.",
     retry: false,
   },
   cancelled: {
