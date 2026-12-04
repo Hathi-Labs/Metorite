@@ -37,6 +37,7 @@ import { StatTile } from "@/components/ui/StatTile";
 
 import {
   HOME_LIMITS,
+  HOME_LIST_ANCHOR,
   NEEDS_CLEAR,
   regionError,
   regionView,
@@ -102,13 +103,13 @@ function Region({
   more,
   children,
 }: {
-  id: string;
+  id: "places" | "needs" | "recent" | "list";
   title: string;
   /** The link to all rows, shown when the region holds more than it draws. */
   more?: { label: string; href: string } | null;
   children: ReactNode;
 }) {
-  const head = `app-home-${id}`;
+  const head = id === "list" ? HOME_LIST_ANCHOR : `app-home-${id}`;
   return (
     <section data-home-region={id} aria-labelledby={head} className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 items-baseline justify-between gap-2">
@@ -292,7 +293,14 @@ function Rows({ rows, name }: { rows: readonly HomeRow[]; name: string }) {
             className="cc-link flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-sm hover:bg-muted/40"
           >
             {r.icon ? <Icon name={r.icon} size={14} className="shrink-0 text-muted-foreground" aria-hidden /> : null}
-            <span className="min-w-0 flex-1 truncate text-foreground">{r.title}</span>
+            {r.sub ? (
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-foreground">{r.title}</span>
+                <span className="truncate text-xs text-muted-foreground">{r.sub}</span>
+              </span>
+            ) : (
+              <span className="min-w-0 flex-1 truncate text-foreground">{r.title}</span>
+            )}
             {r.meta ? <span className="shrink-0 text-xs text-muted-foreground">{r.meta}</span> : null}
           </Link>
         </li>
@@ -310,7 +318,7 @@ function RowRegion({
   empty,
   tone,
 }: {
-  id: "needs" | "recent";
+  id: "needs" | "recent" | "list";
   title: string;
   read: RegionRead<HomeRow>;
   limit: number;
@@ -339,21 +347,43 @@ export function HomeRecent({ read, all, empty }: { read: RegionRead<HomeRow>; al
   return <RowRegion id="recent" title="Recent" read={read} limit={HOME_LIMITS.recent} all={all} empty={empty} />;
 }
 
+/**
+ * The props of the optional list under the places (AH-3). An app may draw one
+ * short list there, such as the projects that need attention (§4.6.7). Its
+ * title is the anchor of a number tile that opens it: `app-home-list`.
+ */
+export interface HomeListProps {
+  title: string;
+  read: RegionRead<HomeRow>;
+  /** The most rows it draws. The app passes a larger limit to show every row. */
+  limit: number;
+  all: string;
+  empty: HomeEmpty;
+  tone?: "muted" | "success";
+}
+
+export function HomeList({ title, read, limit, all, empty, tone }: HomeListProps) {
+  return <RowRegion id="list" title={title} read={read} limit={limit} all={all} empty={empty} tone={tone} />;
+}
+
 // ── The frame ───────────────────────────────────────────────────────────────
 
 export interface AppHomeFrameProps {
   header: HomeHeaderProps;
   numbers: { read: RegionRead<HomeNumber>; empty: HomeEmpty };
   places: { read: RegionRead<HomePlace>; title: string; all: { label: string; href: string }; empty: HomeEmpty };
+  /** An optional short list under the places (AH-3), such as "Need attention". */
+  list?: HomeListProps;
   needs: { read: RegionRead<HomeRow>; all: string; empty?: HomeEmpty };
   recent: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty };
 }
 
 /**
  * The five regions, in the spec order, in one column. A wide page puts Needs
- * you and Recent side by side, and keeps the order for a screen reader.
+ * you and Recent side by side, and keeps the order for a screen reader. An
+ * app's optional list sits under the places, before Needs me.
  */
-export function AppHomeFrame({ header, numbers, places, needs, recent }: AppHomeFrameProps) {
+export function AppHomeFrame({ header, numbers, places, list, needs, recent }: AppHomeFrameProps) {
   return (
     <div data-app-home="" className="@container flex min-w-0 flex-col gap-5">
       <RegionBoundary what="the header">
@@ -365,6 +395,11 @@ export function AppHomeFrame({ header, numbers, places, needs, recent }: AppHome
       <RegionBoundary what={places.title.toLowerCase()}>
         <HomePlaces {...places} />
       </RegionBoundary>
+      {list ? (
+        <RegionBoundary what={list.title.toLowerCase()}>
+          <HomeList {...list} />
+        </RegionBoundary>
+      ) : null}
       <div className="grid min-w-0 grid-cols-1 gap-5 @4xl:grid-cols-2">
         <RegionBoundary what="what needs you">
           <HomeNeeds {...needs} />

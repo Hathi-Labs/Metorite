@@ -432,14 +432,25 @@ describe("the Studio library pane (ai_studio.md §14 A1)", () => {
 });
 
 describe("App Home: the home field and the href the sidebar opens (AH-1, navigation_shell.md §4.6)", () => {
-  // A fixture pane. AH-1 sets `home` on no real pane: AH-3 sets it on Projects.
+  // A fixture pane, for the rules of `paneOpenHref`. AH-3 sets the real
+  // `home` on Projects, and the next case holds it.
   const PANE: Pick<NavPane, "href" | "home"> = {
     href: "/projects",
     home: { href: "/projects/home", regions: { places: "SpaceTile" } },
   };
 
+  it("Projects names its Home, /projects/home, and keeps its own route (AH-3, R6)", () => {
+    const projects = PANES.find((p) => p.href === "/projects");
+    expect(projects?.home?.href).toBe("/projects/home");
+    expect(routeHasPage("/projects")).toBe(true);
+    expect(featureForPath("/projects/home")).toBe(featureForPath("/projects"));
+    // No pane is a Home, and no Home is a pane.
+    expect(PANES.some((p) => p.href === "/projects/home")).toBe(false);
+  });
+
   it("every home.href is a route (the check refuses a path with no page, so the fence is not empty)", () => {
     expect(routeHasPage("/projects/no-such-home")).toBe(false);
+    expect(PANES.filter((p) => p.home).length).toBeGreaterThan(0);
     for (const p of PANES) {
       if (!p.home) continue;
       expect(routeHasPage(p.home.href), `${p.href}: home.href ${p.home.href} has no src/app page`).toBe(true);
