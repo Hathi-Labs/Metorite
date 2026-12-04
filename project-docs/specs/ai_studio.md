@@ -1107,6 +1107,14 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B6** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6.md) |
 | **B6a** | 🔨 BUILT, dark (2026-11-13, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6a.md) |
 | **B6b** | 🔨 BUILT, dark (2026-12-02, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6b.md) |
+| **B6c-1** | 🔨 BUILT, dark (2026-12-04, PR 3577, task 5023) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-1.md) |
+| **B6c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-2.md) |
+| **B6c-3** | open | STANDARD UI | AGENT-SAFE | [row](ai_studio_rows/B6c-3.md) |
+| **B6c-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-4.md) |
+| **B6c-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-5.md) |
+| **B6c-6** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-6.md) |
+| **B6c-7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6c-7.md) |
+| **B6c-8** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/B6c-8.md) |
 | **B7** | 🔨 BUILT, dark (2026-11-13, task 1414) | STD | AGENT-SAFE | [row](ai_studio_rows/B7.md) |
 | **B8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B8.md) |
 | **B9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B9.md) |
@@ -1849,7 +1857,7 @@ The same gates bind a skill (a tool set), a workflow and an app.
 | **Run** | One door, the viewer's rights, approval by action class, the trust ladder (D131), a credit cap, the kill switch (J3), the audit row | Door and audit built for class A. The stop of a package is built dark (J3a). The reads of a run with no viewer are built dark (B6a). The rest are not built |
 | **Data** | Row rules, field sensitivity, retention and org caps (§19.7, C8 to C10) | The org caps are built dark (C10a). The rest are not built |
 
-**A package with no chat run has one named human.** A scheduled run has no viewer. B6 makes an admin name a `run_as` member at install. The run holds the rights of that member, cut down to the `uses` of the package. Each write carries `system:package:<id>` and the name of that member. In B6a, a holder of `studio:publish` names the member, because that right installs the app (D180.3).
+**A package with no chat run has one named human.** A scheduled run has no viewer. A holder of `studio:publish` names a `run_as` member at install, not an admin (D180.3). The run holds the rights of that member, cut down to the `uses` of the package. Each write carries `system:package:<id>` and the name of that member. B6a built that rule, because the right to name the member is the right that installs the app.
 
 ### 19.3 How an app says what it needs to run
 
