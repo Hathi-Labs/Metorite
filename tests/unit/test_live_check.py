@@ -215,3 +215,72 @@ def test_done5_unit_text() -> None:
     body = "\n".join(ln for ln in lines if not ln.startswith("#")).lower()
     for word in ("token", "secret", "password", "api_key", "bearer"):
         assert word not in body
+
+
+# ── LBB-1b: mode `on` ───────────────────────────────────────────────────────
+
+
+def _mode(tmp_path: Path, env_file: str | None, var: str | None = None) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LIVE_CHECK_")}
+    path = tmp_path / "live-check.env"
+    if env_file is not None:
+        path.write_text(env_file, encoding="utf-8")
+    env["LIVE_CHECK_ENV_FILE"] = str(path)
+    env["LIVE_CHECK_LANES"] = str(tmp_path / "lanes-of-mode")
+    if var is not None:
+        env["LIVE_CHECK_MODE"] = var
+    done = subprocess.run([sys.executable, str(SCRIPT), "--mode"], capture_output=True,
+                          text=True, env=env, check=True)
+    assert not (tmp_path / "lanes-of-mode").exists()  # a read only
+    return done.stdout.strip()
+
+
+@pytest.mark.parametrize(("env_file", "var", "want"), [
+    (None, None, "off"),
+    ("LIVE_CHECK_GATEWAY_URL=x\n", None, "off"),
+    ("LIVE_CHECK_MODE=dry\n", None, "dry"),
+    ('LIVE_CHECK_MODE=dry\nLIVE_CHECK_MODE="ON"\n', None, "on"),
+    ("# LIVE_CHECK_MODE=on\n", None, "off"),
+    ("LIVE_CHECK_MODE=yes\n", None, "off"),
+    ("LIVE_CHECK_MODE=on\n", "off", "off"),
+])
+def test_lbb1b_mode_reader(tmp_path: Path, env_file, var, want) -> None:
+    assert _mode(tmp_path, env_file, var) == want
+
+
+def test_lbb1b_on_keeps_a_merge_that_waits_until_one_live_line(rig: Rig) -> None:
+    base = rig.commit("2026-11-01T01:00:00")
+    merge = rig.commit("2026-11-01T02:00:00")
+    rig.bot_log(("7", merge))
+    behind = rig.version({"applied_sha": base})
+    _, rows = rig.run("2026-11-01T03:00:00", behind, mode="on")
+    assert [r[4] for r in rows] == ["WAITING"]
+    _, rows = rig.run("2026-11-06T03:00:00", behind, mode="on")  # past 72 h
+    assert [r[4] for r in rows] == ["WAITING", "STUCK"]
+    ahead = rig.version({"applied_sha": merge})
+    _, rows = rig.run("2026-11-07T03:00:00", ahead, mode="on")
+    assert [r[4] for r in rows] == ["WAITING", "STUCK", "LIVE"]
+    _, rows = rig.run("2026-11-08T03:00:00", ahead, mode="on")
+    assert len(rows) == 3  # after one LIVE line it leaves
+
+
+def test_lbb1b_dry_still_drops_it_and_on_adds_no_old_merge(rig: Rig) -> None:
+    base = rig.commit("2026-11-01T01:00:00")
+    merge = rig.commit("2026-11-01T02:00:00")
+    rig.bot_log(("7", merge))
+    behind = rig.version({"applied_sha": base})
+    _, rows = rig.run("2026-11-06T03:00:00", behind, mode="on")  # never held
+    assert rows == []
+    _, rows = rig.run("2026-11-01T03:00:00", behind)
+    _, rows = rig.run("2026-11-06T03:00:00", behind)
+    assert [r[4] for r in rows] == ["WAITING"]
+
+
+def test_lbb1b_lane_merge_reads_the_mode_and_keeps_step_f_when_not_on() -> None:
+    text = " ".join((HOME_SERVER / "lanes" / "lane-merge.md").read_text(encoding="utf-8").split())
+    assert "live_check.py --mode" in text
+    assert "missing, or it prints `off` or `dry`, do step f as written" in text
+    assert "When it prints `on`**, do not set Done at the merge" in text
+    assert "Close what is live (only when the mode is `on`)" in text
+    assert "A `WAITING` or `UNKNOWN` line moves nothing" in text
+

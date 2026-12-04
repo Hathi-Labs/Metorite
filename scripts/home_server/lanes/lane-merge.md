@@ -183,6 +183,23 @@ f. **Close it.** Move the task to Done with `set_task_status`, using the
    `bash scripts/worktree.sh remove <slug>`. The slug is the folder name
    without `wt-`. The bot appends `DONE <pull request> <sha>` to its log.
    After a manual merge, append nothing.
+   - **First read the mode (LBB-1b):**
+     `python3 ~/.local/lib/metorite/live_check.py --mode`. When the file is
+     missing, or it prints `off` or `dry`, do step f as written.
+   - **When it prints `on`**, do not set Done at the merge. Comment
+     `merged, not live: <merge sha>` with the pull request URL, and leave the
+     status. Do the other parts of step f. Step f2 closes the task.
+f2. **Close what is live (only when the mode is `on`).** After each release
+   slot, read the newest run of `~/lanes/live-check.tsv`. Those are the lines
+   with the time of its last line. The columns are time, pull request, merge
+   SHA, task, state and deployed SHA. A task of `-` comes from the pull
+   request body.
+   - Move a task to Done only when each of its lines in that run is `LIVE`,
+     and it has no open pull request. Comment the deployed SHA.
+   - Never close the culprit of a revert (`~/lanes/auto-revert.log`).
+   - A `STUCK` line of a task that is Done: move the task back to a status of
+     the category `in_progress`, and comment the merge SHA.
+   - A `WAITING` or `UNKNOWN` line moves nothing.
 g. **Watch `main`.** Every 3 merges, or every 30 minutes, read
    `gh run list --branch main --limit 10`. When a required job of a `main` run
    is red, find the merged pull request that caused it. Comment on that task.

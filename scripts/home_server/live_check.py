@@ -10,6 +10,11 @@ It appends one line for each merge to ``<lanes>/live-check.tsv``.
 **What it never does.** It writes only that report file, its own clone, and
 one stderr line. It sends no credential. It does not touch the board.
 
+**Modes (LBB-1b).** ``off`` (the default) does nothing. ``dry`` writes the
+report. ``on`` writes the same report, and it keeps a merge that was not LIVE
+in the report after the 72 hours, until one LIVE line. The merger lane reads
+``--mode`` and moves the board itself (``lanes/lane-merge.md``).
+
 **The deployed SHA** is ``applied_sha`` of ``GET <url>/version``. The field
 ``sha`` names the gateway checkout, so a failed web build could read LIVE.
 
@@ -44,6 +49,41 @@ def _git(src: Path, *args: str) -> subprocess.CompletedProcess:
         capture_output=True, text=True, encoding="utf-8",
         timeout=GIT_TIMEOUT_S, check=False,
     )
+
+
+MODES = ("off", "dry", "on")
+
+
+def raw_mode() -> str:
+    """LIVE_CHECK_MODE from the environment, else from the env file of the unit.
+
+    The timer gets the variable from systemd. The merger lane has no such
+    variable, so ``--mode`` reads the same file as the unit.
+    """
+    value = _env("LIVE_CHECK_MODE")
+    if not value:
+        path = Path(_env("LIVE_CHECK_ENV_FILE",
+                         str(Path.home() / ".config" / "metorite" / "live-check.env")))
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        for line in text.splitlines():
+            key, sep, rest = line.strip().partition("=")
+            if sep and key == "LIVE_CHECK_MODE":
+                value = rest.strip().strip("\"'")
+    return value.lower() or "off"
+
+
+def last_states(report: Path) -> dict[tuple[str, str], str]:
+    """The newest state of each (pr, sha) of the report file."""
+    states: dict[tuple[str, str], str] = {}
+    if report.is_file():
+        for line in report.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 5 and parts[1] != "-":
+                states[(parts[1], parts[2])] = parts[4]
+    return states
 
 
 def slots_between(start: int, now: int) -> int:
@@ -136,7 +176,7 @@ def stamp(now: int) -> str:
 
 def run() -> int:
     mode = _env("LIVE_CHECK_MODE", "off").lower()
-    if mode != "dry":
+    if mode not in ("dry", "on"):
         if mode != "off":
             print(f"live_check: LIVE_CHECK_MODE={mode!r} reads as off", file=sys.stderr)
         return 0
@@ -156,13 +196,16 @@ def run() -> int:
         merges = read_merges(lanes)
         have_clone = ensure_clone(src, [applied, *(s for _, s in merges)])
         deployed = resolve(src, applied) if have_clone else None
+        # ``on`` only: the merger closes a task from a LIVE line, so a merge
+        # that still waits must not age out of the report.
+        before = last_states(report) if mode == "on" else {}
         for (pr, sha), task in merges.items():
             full = resolve(src, sha) if have_clone else None
             when = commit_time(src, full) if full else None
             if when is None:
                 emit(pr, sha, task, "UNKNOWN", applied)
                 continue
-            if now - when > WINDOW_S:
+            if now - when > WINDOW_S and before.get((pr, sha), "LIVE") == "LIVE":
                 continue
             if deployed is None:
                 state = "UNKNOWN"
@@ -181,5 +224,16 @@ def run() -> int:
     return 0
 
 
+def main(argv: list[str]) -> int:
+    if argv == ["--mode"]:  # a read only: no log, no network, no write
+        mode = raw_mode()
+        print(mode if mode in MODES else "off")
+        return 0
+    if argv:
+        print("usage: live_check.py [--mode]", file=sys.stderr)
+        return 2
+    return run()
+
+
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(main(sys.argv[1:]))

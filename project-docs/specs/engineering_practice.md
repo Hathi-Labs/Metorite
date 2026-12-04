@@ -1458,17 +1458,17 @@ uv run ruff check scripts/home_server/landing_sweeper.py tests/unit/test_landing
 
 ### 7b.6 LBB-1: done means live (task 4044)
 
-**Status: LBB-1a built (report only). LBB-1b not built (verified against code 2026-11-27).** Rung 1. The demo:
+**Status: LBB-1a built (report only). LBB-1b built, dark (2026-12-04). `on` is not set, and the units are not installed.** Rung 1. The demo:
 the owner reads `~/lanes/live-check.tsv` on the box and sees, for each merge
 of the last three days, whether production runs it. LBB-1 has two parts.
 - **LBB-1a (this build): a report.** After each release slot, a box script
   lists each recent merge and says whether production runs it. It writes only
   its own file. Tier STANDARD. The build is AGENT-SAFE.
-- **LBB-1b (later): the board.** The merger lane moves a task to Done only
-  when the report says LIVE, and leaves a "merged, not live" comment before
-  that. This changes step f of `scripts/home_server/lanes/lane-merge.md`.
-  metorite-78 makes that change after one day of the report. A script cannot
-  write the board yet: the box has no Metorite credential (task 1819).
+- **LBB-1b (built dark): the board.** In mode `on`, the merger lane moves a
+  task to Done only when the report says LIVE, and leaves a "merged, not live"
+  comment before that. Steps f and f2 of
+  `scripts/home_server/lanes/lane-merge.md` hold the work. The script writes
+  no board: the box has no Metorite credential (task 1819).
 
 **What runs.** `scripts/home_server/live_check.py` (Python standard library,
 plus `git`). The units `scripts/home_server/metorite-live-check.service` and
@@ -1481,8 +1481,9 @@ answer-watcher timer does.
 
 **The env file** (mode 0600, no secret). Its full key set:
 - `LIVE_CHECK_MODE`: a missing file or `off` (the default) exits 0 with no
-  call. `dry` writes the report. Any other value reads as `off` and logs one
-  line to stderr, which journald keeps.
+  call. `dry` writes the report. `on` writes the report, and the merger acts
+  on it (LBB-1b). Any other value reads as `off` and logs one line to stderr,
+  which journald keeps.
 - `LIVE_CHECK_GATEWAY_URL`: the production gateway, with no default. When it
   is missing, the run writes one `UNKNOWN` line and exits 0.
 
@@ -1562,9 +1563,24 @@ PYTEST_ADDOPTS="-o timeout_method=thread" uv run pytest -p no:cacheprovider \
 uv run ruff check scripts/home_server/live_check.py tests/unit/test_live_check.py
 ```
 
+**LBB-1b, the rules of mode `on`.**
+- `live_check.py --mode` prints `off`, `dry` or `on`. It reads the variable,
+  else the env file of the unit. It does no other work.
+- In `on`, a merge older than 72 hours stays in the report while its last line
+  is not `LIVE`. It then gets one `LIVE` line and leaves. `dry` does not do
+  this, and neither mode adds an old merge that the report never held.
+- The merger closes a task only when each of its merges in the newest run is
+  `LIVE`. `WAITING` and `UNKNOWN` move nothing.
+
+**Done when (LBB-1b):** `tests/unit/test_live_check.py` holds the mode reader,
+the kept merge, and the mode words of `lane-merge.md` steps f and f2. The
+agent that follows those steps is advisory: no test runs it.
+
 **Rollout (not in the build).** Install and enable the units, and set
-`LIVE_CHECK_MODE=dry` with the production gateway URL: gate `deploy`. After
-one day, metorite-78 changes lane-merge.md step f (LBB-1b).
+`LIVE_CHECK_MODE=dry` with the production gateway URL: gate `deploy`. Read one
+day of the report. **Before `on`:** `next-ticket.md` and CLAUDE.md still let a
+lane set Done at the merge. Change that rule in the same change as the flip,
+else a lane closes a task that is not live.
 
 ### 7b.7 LBB-6: visibility (task 4045)
 
