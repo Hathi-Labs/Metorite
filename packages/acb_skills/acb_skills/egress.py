@@ -2142,11 +2142,11 @@ def _held_write_pin(name: str) -> frozenset[str] | None:
 #: the planner tools too. **The choice.** In a held chat the
 #: pack holds off its twelve writes. They have no card: a plan is
 #: proposed in text and applied by a second call, so mail that the chat read
-#: could steer the apply. The pack keeps its eight reads (``my_tasks_day_digest``,
+#: could steer the apply. The pack keeps its nine reads (``my_tasks_day_digest``,
 #: ``my_tasks_enrich``, ``my_tasks_get_calendar_settings``,
 #: ``my_tasks_list_calendar_connections``, ``my_tasks_list_day_rules``,
-#: ``my_tasks_list_events``, ``my_tasks_list_schedule`` and
-#: ``my_tasks_suggest_title``, ``read_only=True``). The two P-1a proposals write
+#: ``my_tasks_list_events``, ``my_tasks_list_new_invites``,
+#: ``my_tasks_list_schedule`` and ``my_tasks_suggest_title``, ``read_only=True``). The two P-1a proposals write
 #: nothing, so mail that the chat read cannot steer a write through them.
 #: **Why a pack-slug table
 #: and not a bare name.** :func:`is_held_off_write` matches on the bare name

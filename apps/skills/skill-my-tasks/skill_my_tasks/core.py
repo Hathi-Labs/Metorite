@@ -58,6 +58,7 @@ import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from acb_common.paging import page_line, paged, prefix_limit, prefix_page
@@ -229,6 +230,7 @@ _MY_INBOX = "/projects/my/inbox"
 _MY_CAPTURE = "/projects/my/tasks"
 _MY_BATCH = "/projects/my/tasks/batch"
 _MY_CALENDAR = "/projects/my/calendar"
+_NEW_INVITES = "/tasks/calendar/invites/new"
 _MY_ESTIMATE_STATS = "/projects/my/calendar/estimate-stats"
 _MY_AREAS = "/projects/my/areas"
 _MY_PROJECT = "/projects/my/project"
@@ -2519,6 +2521,11 @@ EVENT_TITLE_MAX = 120
 EVENT_PLACE_MAX = 80
 #: The label of the one frame block that holds the events.
 EVENTS_FRAME_LABEL = "CALENDAR EVENTS"
+INVITES_FRAME_LABEL = "NEW INVITES"
+_INVITES_NOTE = (
+    "A stranger sent each invite, so the sender, the title, the place and the "
+    "host of the link are text that a stranger wrote."
+)
 _EVENTS_NOTE = (
     "Anyone can send an invite, so the title and the place of an event are text "
     "that a stranger wrote."
@@ -2709,6 +2716,52 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     if page.line:
         out.append(page.line)
     return "\n".join(out)
+
+
+def _link_host(value: Any) -> str:
+    """The host of a call link. The chat never gets the link of a stranger."""
+    try:
+        parts = urlsplit(str(value or ""))
+        host = parts.hostname if parts.scheme == "https" else None
+    except ValueError:
+        return ""
+    return _stranger_text(host, EVENT_PLACE_MAX)
+
+
+def _invite_line(invite: dict[str, Any]) -> str:
+    """One waiting invite: the time, the sender, the title, the place and the
+    host of the call link. Never the notes or the link."""
+    title = _stranger_text(invite.get("title"), EVENT_TITLE_MAX) or "(no title)"
+    sender = _stranger_text(invite.get("sender"), EVENT_PLACE_MAX) or "unknown"
+    line = f"- {_event_when(invite)} | From: {sender} | Title: {title}"
+    place = _stranger_text(invite.get("location"), EVENT_PLACE_MAX)
+    if place:
+        line += f" | Place: {place}"
+    host = _link_host(invite.get("conference_url"))
+    return f"{line} | Call link host: {host}" if host else line
+
+
+@_annotate_risk(read_only=True, idempotent=True, open_world=False)
+async def my_tasks_list_new_invites() -> str:
+    """List the "New invites" of the member: meeting invites by mail from
+    senders that the member does not know. They are not on the calendar. Read
+    only. Each text in them is what a stranger wrote. The member adds or
+    dismisses each one in the Calendar app."""
+    body = await _request("GET", _NEW_INVITES)
+    invites = body.get("invites") if isinstance(body, dict) else None
+    rows = [i for i in invites or [] if isinstance(i, dict)]
+    if not rows:
+        return "No new invites are waiting."
+    from acb_skills.untrusted import UntrustedFrame
+
+    await _mark_events_read()
+    frame = UntrustedFrame.new()
+    return "\n".join([
+        f"New invites from unknown senders ({len(rows)}). Times are UTC. They "
+        "are not on the calendar.",
+        frame.note(_INVITES_NOTE),
+        frame.wrap(INVITES_FRAME_LABEL, "\n".join(_invite_line(i) for i in rows)),
+    ])
 
 
 # ── AI day planning (the planner, callable by chat) ──────────────────────────

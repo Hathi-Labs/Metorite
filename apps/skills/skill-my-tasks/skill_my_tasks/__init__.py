@@ -27,6 +27,7 @@ from skill_my_tasks.core import (
     my_tasks_list_calendar_connections,
     my_tasks_list_day_rules,
     my_tasks_list_events,
+    my_tasks_list_new_invites,
     my_tasks_list_projects,
     my_tasks_list_schedule,
     my_tasks_move,
@@ -69,6 +70,7 @@ PACK_ONLY_TOOLS = (
     "my_tasks_rollover_log",
     # CE-15 (task 3463): the read of the synced events.
     "my_tasks_list_events",
+    "my_tasks_list_new_invites",
     # P-1a (task 3112): the connected calendars, and the two task proposals.
     "my_tasks_list_calendar_connections",
     "my_tasks_suggest_title",
@@ -108,6 +110,7 @@ __all__ = [
     "my_tasks_list_calendar_connections",
     "my_tasks_list_day_rules",
     "my_tasks_list_events",
+    "my_tasks_list_new_invites",
     "my_tasks_list_projects",
     "my_tasks_list_schedule",
     "my_tasks_move",

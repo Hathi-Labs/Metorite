@@ -37,10 +37,12 @@ DAY_RULES = ("my_tasks_list_day_rules", "my_tasks_add_day_rule",
              "my_tasks_edit_day_rule", "my_tasks_delete_day_rule")
 #: CE-15 (task 3463): the read of the synced events. The pack held seventeen.
 EVENTS = ("my_tasks_list_events",)
+#: CE-16e (task 5050): the read of the new invites. The pack holds twenty-one.
+INVITES = ("my_tasks_list_new_invites",)
 #: P-1a (task 3112): the connected calendars and the two task proposals. The pack
 #: holds twenty.
 P1A = ("my_tasks_list_calendar_connections", "my_tasks_suggest_title", "my_tasks_enrich")
-TWENTY = tuple(sorted((*EIGHT, *SETTINGS, *DAY_RULES, *FLOWS, *EVENTS, *P1A)))
+TWENTY = tuple(sorted((*EIGHT, *SETTINGS, *DAY_RULES, *FLOWS, *EVENTS, *INVITES, *P1A)))
 
 
 def test_the_family_is_the_twenty_planner_settings_day_rule_flow_event_and_p1a_tools() -> None:
@@ -48,7 +50,7 @@ def test_the_family_is_the_twenty_planner_settings_day_rule_flow_event_and_p1a_t
     twenty-first (estimate_stats), or name one that skill_my_tasks lacks -> red."""
     fam = sf.SKILL_FAMILIES[SLUG]
     assert tuple(fam["tools"]) == TWENTY == tuple(sorted(TWENTY))
-    assert len(TWENTY) == 20
+    assert len(TWENTY) == 21
     assert fam["owner"] == PA and sf.is_pack(SLUG) and not fam["core"]
     assert set(TWENTY) <= set(skill_my_tasks.__all__)
     assert len(TWENTY) <= tp.MAX_PACK_TOOLS

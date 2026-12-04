@@ -868,6 +868,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_tasks_list_calendar_connections",
             "my_tasks_list_day_rules",
             "my_tasks_list_events",
+            "my_tasks_list_new_invites",
             "my_tasks_list_schedule",
             "my_tasks_plan_day",
             "my_tasks_replan_day",

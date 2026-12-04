@@ -254,6 +254,8 @@ CASES: list[tuple[str, dict[str, Any], list[tuple[str, str]]]] = [
     ("my_tasks_list_events",
      {"from_iso": "2026-09-24T00:00:00+05:30", "to_iso": "2026-09-25T00:00:00+05:30"},
      [("GET", "/projects/my/calendar")]),
+    # CE-16e (task 5050): the invites of unknown senders.
+    ("my_tasks_list_new_invites", {}, [("GET", "/tasks/calendar/invites/new")]),
     # P-1a (task 3112): the connected calendars and the two task proposals.
     ("my_tasks_list_calendar_connections", {}, [("GET", "/tasks/calendar/connections")]),
     ("my_tasks_suggest_title", {"item_id": TID}, [("POST", f"/tasks/items/{TID}/suggest-title")]),
@@ -465,6 +467,7 @@ STORE_NEUTRAL: dict[str, str] = {
     "/tasks/people": "people — slice 1 of the rename (2026-09-21)",
     "/tasks/settings": "user_settings — the calendar fields of the member, no task (CAL-2, task 1676)",
     "/tasks/calendar/connections": "the member's calendar connections, no task (P-1a, task 3112)",
+    "/tasks/calendar/invites/new": "calendar_entries only: the mailed invites of strangers, no task (CE-16e, task 5050)",
     "/tasks/capture/from-email/enhance": (
         "email_messages and people only. It drafts a task and reads or writes none "
         "(P-1b, task 3922)"),
