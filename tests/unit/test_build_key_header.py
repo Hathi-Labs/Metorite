@@ -457,7 +457,13 @@ def test_both_arms_read_the_header() -> None:
         assert "x_cc_build" in inspect.signature(arm).parameters, arm.__name__
     src = inspect.getsource(auth.organization_from_key_or_deployment)
     assert "x_cc_build=x_cc_build" in src
-    assert src.count("build_id=_build_id_of(x_cc_build)") == 2
+    # SBX-7a moved the member half of the deployment arm into
+    # `_caller_for_member`, so the two parses live there now. The arm must
+    # still pass the header on to it.
+    assert src.count("x_cc_build=x_cc_build") == 2
+    member_half = inspect.getsource(auth._caller_for_member)
+    assert "x_cc_build" in inspect.signature(auth._caller_for_member).parameters
+    assert member_half.count("build_id=_build_id_of(x_cc_build)") == 2
 
 
 @pytest.mark.parametrize("raw", ["", "abc", "b-" + "A" * 32])
