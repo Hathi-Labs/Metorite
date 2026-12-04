@@ -392,6 +392,8 @@ export function removeField(m: unknown, object: string, key: string): unknown {
     fields: (Array.isArray(o.fields) ? o.fields : []).filter((f) => !(isObj(f) && str(f.key) === key)),
   })) as Obj;
   // An action of this object may name the field in its `set`. The check refuses a key that is no field.
+  // STU-LY-2b: an action that loses its whole `set` can no longer run from the bulk bar.
+  const emptied = new Set<string>();
   const cleaned: Obj = Array.isArray(removed.actions)
     ? {
         ...removed,
@@ -399,12 +401,16 @@ export function removeField(m: unknown, object: string, key: string): unknown {
           if (!isObj(a) || !usesObject(a.uses, object) || !isObj(a.set) || !(key in a.set)) return a;
           const set = { ...a.set };
           delete set[key];
-          return Object.keys(set).length > 0 ? { ...a, set } : withoutKey(a, "set");
+          if (Object.keys(set).length > 0) return { ...a, set };
+          emptied.add(str(a.id));
+          return withoutKey(a, "set");
         }),
       }
     : removed;
-  if (!Array.isArray(cleaned.views)) return cleaned;
-  return {
+  const fit = (next: Obj): unknown => (emptied.size === 0 ? next
+    : pruneBulk(next, (p) => Array.isArray(p.bulk) && p.bulk.some((a) => emptied.has(str(a)))));
+  if (!Array.isArray(cleaned.views)) return fit(cleaned);
+  return fit({
     ...cleaned,
     views: cleaned.views.map((v) => {
       if (!isObj(v) || viewObject(v) !== object) return v;
@@ -419,7 +425,7 @@ export function removeField(m: unknown, object: string, key: string): unknown {
       }
       return next;
     }),
-  };
+  });
 }
 
 // ── Views ───────────────────────────────────────────────────────────────────

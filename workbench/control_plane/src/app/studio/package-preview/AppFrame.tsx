@@ -334,8 +334,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   // The bulk bar of a table workspace (STU-LY-2b): its main table and the action ids of the page.
   const bulk = useMemo(() => {
     const view = built.page.layout === "table_workspace" ? built.page.regions.main?.[0] : undefined;
-    return view && built.page.bulk.length > 0 ? { view, ids: built.page.bulk } : null;
-  }, [built.page.layout, built.page.regions, built.page.bulk]);
+    return view && built.page.bulk.length > 0 ? { view, ids: built.page.bulk, page: built.page.id } : null;
+  }, [built.page.layout, built.page.regions, built.page.bulk, built.page.id]);
   const ctx: ViewMapContext = useMemo(
     () => ({ actions: controls.actions, objects: detail.objects, owner: controls.owner, lens: bar?.lens ?? null, bulk, recordBase, email }),
     [controls.actions, controls.owner, detail.objects, bar?.lens, bulk, recordBase, email]);

@@ -10,6 +10,8 @@
  *   open while the run is in flight, and then it closes.
  * - A run with a record that failed or waits lists each one by name, with the words of the door.
  *   A run with none says so in one toast (`DESIGN_SYSTEM.md` §12).
+ * - When the member leaves the table during a run (browser Back), the run goes on and a toast
+ *   names each row that failed or waits.
  *
  * Fence: `StudioBulkBar.test.ts`.
  */
@@ -20,7 +22,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
 import {
   type BulkAction, type BulkResult, type BulkState, type BulkStore, type BulkTarget,
-  bulkCopy, bulkCountLine, bulkSummary,
+  bulkCopy, bulkCountLine, bulkLeftNote, bulkSummary,
 } from "@/lib/studio/bulkAction";
 
 export interface StudioBulkBarProps {
@@ -102,8 +104,16 @@ export default function StudioBulkBar({ store, actions, rows, shown }: StudioBul
     ? bulkCopy(asked.action, asked.targets.length, hiddenCount(asked.targets.map((t) => t.id), shown))
     : { heading: "", body: "", note: null, confirmLabel: "" };
   const confirm = () => {
+    // The toast channel sits at the root of the app, so it still speaks after this bar is gone.
     void store.confirm().then((r) => {
-      if (r && r.problems.length === 0) toast.show({ variant: "success", title: bulkSummary(r) });
+      if (!r) return;
+      if (r.problems.length === 0) toast.show({ variant: "success", title: bulkSummary(r) });
+      else if (!store.watched()) {
+        toast.show({
+          variant: r.problems.some((p) => !p.waiting) ? "error" : "success",
+          title: bulkSummary(r), description: bulkLeftNote(r),
+        });
+      }
     });
   };
   return (

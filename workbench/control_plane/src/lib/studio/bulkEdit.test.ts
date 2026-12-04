@@ -5,11 +5,12 @@
  * Mutation 2: drop the `pruneBulk` call of `setRegionViews`. "another main view" turns red.
  * Mutation 3: drop the `pruneBulk` call of `updateView`. "a new object of the main view" turns red.
  * Mutation 4: prune on a title change too. "a title change keeps each id" turns red.
+ * Mutation 5: drop the `fit` call of `removeField`. "a field that empties a set" turns red.
  */
 import { describe, expect, it } from "vitest";
 
 import { pruneBulk } from "./bulkEdit";
-import { updateView } from "./draftEdit";
+import { removeField, removeObject, removeView, renameObject, updateField, updateView } from "./draftEdit";
 import { setPageLayout, setRegionViews } from "./layoutEdit";
 
 const deepFreeze = <T,>(x: T): T => {
@@ -76,6 +77,52 @@ describe("a change of the main view", () => {
     const m = draft(["close_visit", "ghost"]);
     expect(pageOf(updateView(m, "visits", { title: "All" })).bulk).toEqual(["close_visit", "ghost"]);
     expect(pageOf(updateView(m, "visits_two", { object: "note" })).bulk).toEqual(["close_visit", "ghost"]);
+  });
+});
+
+describe("each other edit of the draft", () => {
+  const two = () => {
+    const m = draft();
+    return deepFreeze({
+      ...m,
+      objects: [{ name: "visit", fields: [{ key: "name", type: "text" }, { key: "state", type: "text" }] }, m.objects[1]],
+      actions: [
+        ...m.actions,
+        { id: "park_visit", uses: "object:visit.update", set: { name: "parked", state: "parked" } },
+      ],
+      pages: [{ ...m.pages[0], bulk: ["close_visit", "park_visit", "remove_visit"] }, m.pages[1]],
+    });
+  };
+
+  it("a field that empties a set takes its action out of bulk", () => {
+    const out = removeField(two(), "visit", "name");
+    expect(pageOf(out).bulk).toEqual(["park_visit", "remove_visit"]);
+    expect(pageOf(out, 1).bulk).toEqual(["remove_note"]);
+    // With one action only, the key goes.
+    const one = deepFreeze({ ...two(), pages: [{ ...two().pages[0], bulk: ["close_visit"] }] });
+    expect("bulk" in pageOf(removeField(one, "visit", "name"))).toBe(false);
+  });
+
+  it("a field that leaves a set with a key keeps each id", () => {
+    expect(pageOf(removeField(two(), "visit", "state")).bulk).toEqual(["close_visit", "park_visit", "remove_visit"]);
+  });
+
+  it("a deleted object takes its actions out of bulk, and its table page goes", () => {
+    const out = removeObject(two(), "note") as { pages: Page[] };
+    expect(out.pages.map((p) => p.id)).toEqual(["p"]);
+    expect(out.pages[0].bulk).toEqual(["close_visit", "park_visit", "remove_visit"]);
+  });
+
+  it("a deleted main view takes its page, and the bulk of the page with it", () => {
+    const out = removeView(two(), "visits") as { pages: Page[] };
+    expect(out.pages.map((p) => p.id)).toEqual(["q"]);
+    expect(out.pages[0].bulk).toEqual(["remove_note"]);
+  });
+
+  it("a new label or a new field type keeps each id, because no action loses its set", () => {
+    const kept = ["close_visit", "park_visit", "remove_visit"];
+    expect(pageOf(renameObject(two(), "visit", "Site visit")).bulk).toEqual(kept);
+    expect(pageOf(updateField(two(), "visit", "name", { type: "longText", label: "Site" })).bulk).toEqual(kept);
   });
 });
 

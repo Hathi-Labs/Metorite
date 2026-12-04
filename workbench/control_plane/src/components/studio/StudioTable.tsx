@@ -21,7 +21,8 @@
  * STU-LY-2b: a node with `data.bulk` draws a checkbox on each row and the bulk
  * bar (`StudioBulkBar.tsx`). The store `lib/studio/bulkAction.ts` runs the
  * actions, one record at a time. A new read drops each selected id that its rows
- * do not hold.
+ * do not hold. `data.bulkScope` names the page and the view, so each has its own
+ * store and no selection moves to another page.
  */
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
@@ -30,7 +31,7 @@ import StudioBulkBar from "@/components/studio/StudioBulkBar";
 import { cellEditor } from "@/components/studio/StudioCellEditors";
 import StudioRowAction from "@/components/studio/StudioRowAction";
 import { parseFields } from "@/lib/studio/blocks";
-import { type BulkStore, type BulkTarget, createBulkStore, parseBulkActions } from "@/lib/studio/bulkAction";
+import { type BulkStore, type BulkTarget, bulkStoreFor, parseBulkActions } from "@/lib/studio/bulkAction";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { gridData, rowsMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
@@ -136,7 +137,8 @@ export default function StudioTable({ data, rows, door, source, bulkStore }: Stu
   // STU-LY-2b: the bulk bar. Each record of a run takes its name from the row as the door read it.
   const bulkKey = JSON.stringify(data.bulk ?? null);
   const bulkActions = useMemo(() => parseBulkActions(data.bulk), [bulkKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const bulk = useMemo(() => bulkStore ?? createBulkStore(door), [bulkStore, door, bulkKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bulkScope = typeof data.bulkScope === "string" ? data.bulkScope : "";
+  const bulk = useMemo(() => bulkStore ?? bulkStoreFor(door, bulkScope), [bulkStore, door, bulkScope, bulkKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const bulkState = useSyncExternalStore(bulk.subscribe, bulk.getState, bulk.getState);
   const targets = useMemo<BulkTarget[]>(() => rows.flatMap((r) => (r.id === undefined || r.id === null ? []
     : [{ id: String(r.id), name: rowSubject(fields, r) ?? String(r.id) }])), [rows, fields]);

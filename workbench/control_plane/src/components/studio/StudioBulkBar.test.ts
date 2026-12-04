@@ -13,6 +13,8 @@
  * Mutation 5: drop `gridProps.bulk` from `needsDoor`. "a table with bulk only" turns red.
  * Mutation 6: put the tick inside the title link. "a tick is outside" turns red.
  * Mutation 7: give `bar` all rows in place of `kept`. "the filter box" turns red.
+ * Mutation 8: drop the `watched` branch of the confirm handler. "a member who left" turns red.
+ * Mutation 9: take `bulkScope` out of the memo of the store. "each page and view" turns red.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -20,6 +22,9 @@ import { resolve } from "node:path";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const toasts = vi.hoisted(() => ({ show: vi.fn() }));
+vi.mock("@/components/ui/Toast", () => ({ useToast: () => toasts }));
 
 const seen = vi.hoisted(() => ({
   buttons: [] as Array<Record<string, unknown>>,
@@ -73,6 +78,7 @@ beforeEach(() => {
   seen.buttons.length = 0;
   seen.dialog = null;
   seen.runEffects = false;
+  toasts.show.mockClear();
 });
 
 type Run = (action: string, args?: Record<string, unknown>) => Promise<ActionResult>;
@@ -217,6 +223,44 @@ describe("the ticks and the bar", () => {
     }));
     expect(html).toContain('role="status"');
     expect(html).not.toContain('role="alert"');
+  });
+});
+
+describe("a run that ends after the member left", () => {
+  const failing = () => fakeDoor(async (_a, args) => (args?.id === "b" ? { ok: false, message: "Visit is locked." } : { ok: true }));
+  const startRun = async (watch: boolean, door = failing()) => {
+    const store = createBulkStore(door);
+    ["a", "b"].forEach((id) => store.toggle(id));
+    drawTable(door, store);
+    press("mark_done");
+    drawTable(door, store);
+    // A static render subscribes to nothing, so a view that stays is a listener that the test adds.
+    if (watch) store.subscribe(() => {});
+    (seen.dialog?.onConfirm as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+  };
+
+  it("a member who left the table gets a toast that names the failed rows", async () => {
+    await startRun(false);
+    expect(toasts.show.mock.calls).toEqual([[{
+      variant: "error", title: "Mark done: 1 of 2 records done. 1 failed.", description: "Failed: Bolt.",
+    }]]);
+  });
+
+  it("with the table still there, the list says it and no toast does", async () => {
+    await startRun(true);
+    expect(toasts.show).not.toHaveBeenCalled();
+  });
+
+  it("a run with no problem says so in one toast", async () => {
+    await startRun(true, fakeDoor());
+    expect(toasts.show.mock.calls).toEqual([[{ variant: "success", title: "Mark done: 2 of 2 records done." }]]);
+  });
+
+  it("each page and view has its own store in the Table", () => {
+    // No DOM, so no test can switch a page of a mounted Table. This pins what makes the store new.
+    const src = readFileSync(resolve(__dirname, "StudioTable.tsx"), "utf8");
+    expect(src).toContain("bulkStore ?? bulkStoreFor(door, bulkScope), [bulkStore, door, bulkScope, bulkKey]");
   });
 });
 

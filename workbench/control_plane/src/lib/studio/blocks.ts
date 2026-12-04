@@ -345,7 +345,7 @@ export function tableBlock(
    * that the member may run. `bulk` draws a checkbox on each row and the bulk bar (STU-LY-2b),
    * and `bulkAction.ts` gives only the actions that the member may run.
    */
-  opts?: { editable?: boolean; computed?: readonly string[]; openBase?: string; rowActions?: readonly RowAction[]; bulk?: readonly BulkAction[] },
+  opts?: { editable?: boolean; computed?: readonly string[]; openBase?: string; rowActions?: readonly RowAction[]; bulk?: readonly BulkAction[]; bulkScope?: string },
 ): { type: "template"; props: Record<string, unknown> } {
   return {
     type: "template",
@@ -358,7 +358,7 @@ export function tableBlock(
         ...(opts?.openBase ? { openBase: opts.openBase } : {}),
         ...(opts?.editable ? { editable: true, computed: [...(opts.computed ?? [])] } : {}),
         ...(opts?.rowActions?.length ? { rowActions: opts.rowActions.map((a) => ({ ...a, args: { ...a.args }, fixed: { ...a.fixed } })) } : {}),
-        ...(opts?.bulk?.length ? { bulk: opts.bulk.map((a) => ({ ...a })) } : {}),
+        ...(opts?.bulk?.length ? { bulk: opts.bulk.map((a) => ({ ...a })), ...(opts.bulkScope ? { bulkScope: opts.bulkScope } : {}) } : {}),
       },
     },
   };

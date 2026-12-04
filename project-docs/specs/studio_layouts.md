@@ -187,7 +187,9 @@ page: { id, title,
 
 **The selection.** The "Filter rows" box keeps the selection of the rows that it hides, and the bar and the question count them. A read drops each selected record that it no longer holds. A change of a server filter can reload the table, and then the whole selection goes. Fences: `bulkAction.test.ts` and `StudioBulkBar.test.ts`.
 
-**Edits in the IDE.** A change of layout, of the `main` view or of its object takes out each `bulk` id that no longer fits (`lib/studio/bulkEdit.ts`). Fence: `bulkEdit.test.ts`.
+**A run and the pages.** Each page and view has its own selection. A run goes on when the member leaves the table, and a return shows that run, so no second run starts. A member who is gone gets a toast that names the rows that failed or wait. A full reload of the browser stops the run. Fences: `bulkAction.test.ts` and `StudioBulkBar.test.ts`.
+
+**Edits in the IDE.** An edit takes out each `bulk` id that it makes unfit. Such an edit changes the layout, the `main` view or its object, or empties the `set` of an action (`lib/studio/bulkEdit.ts`). Fence: `bulkEdit.test.ts`.
 
 **Not built.** The table has no "select all", and no IDE control writes `bulk`.
 

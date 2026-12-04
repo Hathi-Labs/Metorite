@@ -14,6 +14,9 @@
  * - After the run the reads of the door drop once. A done record and a record that waits for an
  *   approval leave the selection, so a second press does not ask for them again. A failed record
  *   stays selected.
+ * - A table has one store for each page and view, so no selection moves to another page. A run goes
+ *   on when the member leaves the table. A table that mounts again during the run takes the same
+ *   store back, so it cannot start a second run (`bulkStoreFor`).
  *
  * Fence: `bulkAction.test.ts`.
  */
@@ -125,9 +128,24 @@ export interface BulkStore {
   confirm(): Promise<BulkResult | null>;
   /** Close the result. */
   dismiss(): void;
+  /** True while a view listens. False after the member leaves the table, so no list can show a result. */
+  watched(): boolean;
 }
 
-export function createBulkStore(door: StudioDataDoor): BulkStore {
+/** The stores with a run in flight, by table. */
+const inFlight = new Map<string, BulkStore>();
+const tableKey = (door: StudioDataDoor, table: string): string => (table ? `${door.scope}|${table}` : "");
+
+/**
+ * The store of the table `table` (a page and a view) of this door. While a run of that table is in
+ * flight, it is the store of the run. Else it is a new store with no selection.
+ */
+export function bulkStoreFor(door: StudioDataDoor, table: string): BulkStore {
+  return inFlight.get(tableKey(door, table)) ?? createBulkStore(door, table);
+}
+
+export function createBulkStore(door: StudioDataDoor, table = ""): BulkStore {
+  const key = tableKey(door, table);
   let state: BulkState = { selected: new Set(), asking: null, running: false, answered: 0, result: null };
   const listeners = new Set<() => void>();
   const busy = { current: false };
@@ -135,8 +153,9 @@ export function createBulkStore(door: StudioDataDoor): BulkStore {
     state = { ...state, ...next };
     listeners.forEach((fn) => fn());
   };
-  return {
+  const store: BulkStore = {
     getState: () => state,
+    watched: () => listeners.size > 0,
     subscribe(fn) {
       listeners.add(fn);
       return () => { listeners.delete(fn); };
@@ -172,7 +191,9 @@ export function createBulkStore(door: StudioDataDoor): BulkStore {
       let result: BulkResult | null = null;
       await pressOnce(busy, async () => {
         const asked = state.asking;
-        if (!asked) return;
+        // One run of a table at a time, also when a second store of that table asks.
+        if (!asked || (key && inFlight.has(key))) return;
+        if (key) inFlight.set(key, store);
         set({ running: true, answered: 0 });
         const problems: BulkProblem[] = [];
         const gone = new Set<string>();
@@ -196,6 +217,7 @@ export function createBulkStore(door: StudioDataDoor): BulkStore {
           set({ answered: state.answered + 1 });
         }
         invalidate(doorPrefix(door));
+        if (key) inFlight.delete(key);
         result = { label: asked.action.label, total: asked.targets.length, done, problems };
         set({
           running: false, asking: null, result,
@@ -205,6 +227,7 @@ export function createBulkStore(door: StudioDataDoor): BulkStore {
       return result;
     },
   };
+  return store;
 }
 
 const records = (n: number): string => `${n} ${n === 1 ? "record" : "records"}`;
@@ -228,6 +251,14 @@ export function bulkCopy(action: BulkAction, count: number, hidden: number): {
       : null,
     confirmLabel: action.remove ? `Delete ${records(count)}` : action.label,
   };
+}
+
+/** The rows of a result that did not finish, by name. A toast shows it when no list can. */
+export function bulkLeftNote(r: BulkResult): string {
+  const names = (waiting: boolean) => r.problems.filter((p) => p.waiting === waiting).map((p) => p.name).join(", ");
+  const failed = names(false);
+  const waiting = names(true);
+  return [failed ? `Failed: ${failed}.` : "", waiting ? `Waiting for approval: ${waiting}.` : ""].filter(Boolean).join(" ");
 }
 
 /** The one line of a result: what is done, what waits and what failed. */

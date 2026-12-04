@@ -14,6 +14,9 @@
  * Mutation 7: count a 202 as done. "a 202 is waiting, not done" turns red.
  * Mutation 8: make `keep` a no-op. "a new read drops the ids" turns red.
  * Mutation 9: drop the `pages` filter of `dropActions`. "a deleted action leaves no id" turns red.
+ * Mutation 10: let `bulkStoreFor` keep each store. "a return after a run starts with no selection" turns red.
+ * Mutation 11: drop `inFlight.set` in `confirm`. "takes the store of the run back" turns red.
+ * Mutation 12: drop the `inFlight.has` test of `confirm`. "a second store of the table" turns red.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,8 +27,8 @@ vi.mock("@/lib/dataCache", async (original) => ({
 }));
 
 import {
-  type BulkAction, bulkActionsFor, bulkCopy, bulkCountLine, bulkSummary, createBulkStore, parseBulkActions,
-  plainActionName,
+  type BulkAction, bulkActionsFor, bulkCopy, bulkCountLine, bulkLeftNote, bulkStoreFor, bulkSummary, createBulkStore,
+  parseBulkActions, plainActionName,
 } from "@/lib/studio/bulkAction";
 import type { ActionResult, StudioDataDoor } from "@/lib/studio/dataDoor";
 import { removeObject } from "@/lib/studio/draftEdit";
@@ -288,7 +291,94 @@ describe("a new read", () => {
   });
 });
 
+describe("one store for each page and view", () => {
+  it("another page or view gets its own store, so no selection moves there", () => {
+    const door = fakeDoor(async () => ({ ok: true }));
+    const first = bulkStoreFor(door, "p:all");
+    first.toggle("a");
+    expect(selectedOf(bulkStoreFor(door, "q:all"))).toEqual([]);
+    expect(selectedOf(bulkStoreFor(door, "p:open"))).toEqual([]);
+  });
+
+  it("a return after a run starts with no selection", async () => {
+    const door = fakeDoor(async () => ({ ok: true }));
+    const first = bulkStoreFor(door, "p:all");
+    first.toggle("a");
+    expect(bulkStoreFor(door, "p:all")).not.toBe(first);
+    first.ask(DONE, ROWS);
+    await first.confirm();
+    expect(bulkStoreFor(door, "p:all")).not.toBe(first);
+  });
+
+  it("a table that mounts again during a run takes the store of the run back, and starts no second run", async () => {
+    let release: (r: ActionResult) => void = () => {};
+    const door = fakeDoor(() => new Promise((r) => { release = r; }));
+    const first = bulkStoreFor(door, "p:all");
+    first.toggle("a");
+    first.ask(DONE, ROWS);
+    const run = first.confirm();
+    await tick();
+    // A new door of the same app, as a return to the page may give.
+    const again = bulkStoreFor(fakeDoor(async () => ({ ok: true })), "p:all");
+    expect(again).toBe(first);
+    expect(again.getState().running).toBe(true);
+    again.ask(DONE, ROWS);
+    await expect(again.confirm()).resolves.toBeNull();
+    expect(door.run).toHaveBeenCalledTimes(1);
+    release({ ok: true });
+    await run;
+  });
+
+  it("a second store of the table that was made before the run cannot start one either", async () => {
+    let release: (r: ActionResult) => void = () => {};
+    const door = fakeDoor(() => new Promise((r) => { release = r; }));
+    const early = bulkStoreFor(door, "p:two");
+    const other = bulkStoreFor(door, "p:two");
+    for (const s of [early, other]) {
+      s.toggle("a");
+      s.ask(DONE, ROWS);
+    }
+    const run = early.confirm();
+    await expect(other.confirm()).resolves.toBeNull();
+    await tick();
+    expect(door.run).toHaveBeenCalledTimes(1);
+    release({ ok: true });
+    await run;
+    // The run ended, so the table is free again.
+    const next = other.confirm();
+    await tick();
+    release({ ok: true });
+    await next;
+    expect(door.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("knows whether a view listens", () => {
+    const store = bulkStoreFor(fakeDoor(async () => ({ ok: true })), "p:all");
+    expect(store.watched()).toBe(false);
+    const off = store.subscribe(() => {});
+    expect(store.watched()).toBe(true);
+    off();
+    expect(store.watched()).toBe(false);
+  });
+
+  it("the mapper names the page and the view", () => {
+    const scopeOf = (page: string) => {
+      const m = mapView(VIEWS[0], { actions: ACTIONS, objects: OBJECTS, owner: true, bulk: { view: "all", ids: ["mark_done"], page } });
+      return m?.kind === "node" ? (m.node.props.data as { bulkScope?: string }).bulkScope : undefined;
+    };
+    expect(scopeOf("p")).toBe("p:all");
+    expect(scopeOf("q")).toBe("q:all");
+  });
+});
+
 describe("the words", () => {
+  it("name each row that a run did not finish", () => {
+    expect(bulkLeftNote({ label: "Mark done", total: 4, done: 1, problems: [
+      { id: "a", name: "Acme", waiting: false, message: "x" }, { id: "b", name: "Bolt", waiting: true, message: "y" },
+      { id: "c", name: "Core", waiting: false, message: "z" },
+    ] })).toBe("Failed: Acme, Core. Waiting for approval: Bolt.");
+  });
+
   it("name the action and the count, and a delete says that it stays done", () => {
     expect(bulkCopy(DONE, 3, 0)).toMatchObject({ heading: "Mark done?", confirmLabel: "Mark done", note: null });
     expect(bulkCopy(DONE, 3, 0).body).toContain("3 records");
