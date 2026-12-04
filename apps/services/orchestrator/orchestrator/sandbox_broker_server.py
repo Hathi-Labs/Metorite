@@ -1,4 +1,4 @@
-"""The server of the broker socket (BH-3a, ``box_hardening.md`` §5 BH-3).
+"""The server of the broker socket (BH-3a and BH-3b, ``box_hardening.md`` §5 BH-3).
 
 Start it with ``python -m orchestrator.sandbox_broker_server [--socket PATH]``.
 With no ``--socket`` it listens on ``sandbox_broker_socket``, the path that
@@ -18,11 +18,30 @@ starts no process of its own (fence ``tests/unit/test_sandbox_broker_seam.py``).
 3. It reads one frame (the format is in ``sandbox_broker_client``). It refuses
    a frame over the cap, an unknown verb and an extra key before any Docker
    call. No caller sends a Docker argument.
-4. Two verbs: ``status`` and ``compute_run``. ``compute_run`` checks the org
-   with :func:`compute_enabled` and the settings of THIS process, then runs
-   :meth:`SandboxBroker.run_compute_bound`.
-5. When the client closes the connection during a run, it cancels the run,
-   and the broker removes the container.
+4. The verbs ``status`` and ``compute_run`` (BH-3a). ``compute_run`` checks
+   the org with :func:`compute_enabled` and the settings of THIS process,
+   then runs :meth:`SandboxBroker.run_compute_bound`.
+5. The verbs of the ``tools`` target (BH-3b): ``tool_acquire``,
+   ``tool_exec``, ``tool_release``, ``grant_egress``, ``revoke_egress`` and
+   ``end_run``. ``tool_acquire`` and ``end_run`` carry the six keys of the
+   run binding, and :func:`tool_binding_for` checks them, so a working dir
+   outside the sandbox roots or of another org is refused. ``tool_acquire``,
+   ``tool_exec`` and ``grant_egress`` check :func:`tools_enabled` with the
+   settings of THIS process. Through the socket the ``tools`` target runs
+   on ``docker-remote`` only, so this process mounts no host dir and the
+   copies travel in the frame.
+6. A lease id is 32 random bytes, and it is bound to the org that acquired
+   it. A request with an unknown id, or with the id of another org, is
+   refused before any Docker call. A lease that no request used for
+   ``sandbox_max_lifetime_seconds`` ends, so a gateway that died frees its
+   thread.
+7. When the client closes the connection during an acquire, a command or a
+   grant, it cancels that work, and the broker cleans up as it does for a
+   cancel in process. Each other verb runs to its end.
+8. At most :func:`connection_limit` connections run at once. A connection
+   past the limit gets ``busy`` at once.
+9. An error that is not a sandbox error gives the kind ``failed``, so the
+   client keeps the accounting of the in-process path.
 
 The tenant comes from the gateway's run binding. The server checks each key
 (:func:`compute_binding_for`) and the org again. It opens no database
@@ -37,38 +56,62 @@ import asyncio
 import contextlib
 import os
 import re
+import secrets
 import signal
 import socket
 import stat
 import struct
 import sys
+from collections.abc import Awaitable
+from dataclasses import dataclass
 from typing import Any
 
 from acb_common import configure_logging, get_logger, get_settings
 
 from orchestrator.sandbox_broker import (
+    BACKEND_REMOTE,
+    TOOLS_TARGET,
+    RunBinding,
     SandboxBroker,
     SandboxError,
+    SandboxHandle,
     SandboxRefused,
+    WireCopy,
     broker_socket_path,
+    check_exec_env,
     compute_binding_for,
     compute_enabled,
     get_broker,
+    tool_binding_for,
+    tools_enabled,
 )
 from orchestrator.sandbox_broker_client import (
+    FAILED,
+    KIND_BUSY,
+    KIND_FAILED,
     KIND_REFUSED,
     KIND_UNAVAILABLE,
     REPLY_MAX_BYTES,
     REQUEST_MAX_BYTES,
     VERB_COMPUTE_RUN,
+    VERB_END_RUN,
+    VERB_GRANT_EGRESS,
     VERB_KEYS,
+    VERB_REVOKE_EGRESS,
     VERB_STATUS,
+    VERB_TOOL_ACQUIRE,
+    VERB_TOOL_EXEC,
+    VERB_TOOL_RELEASE,
     FrameError,
     decode_files,
     encode_frame,
+    exec_to_wire,
+    grant_to_wire,
     kind_of,
     read_frame,
+    read_stream,
     result_to_wire,
+    write_stream,
 )
 
 _log = get_logger("orchestrator.sandbox_broker_server")
@@ -79,6 +122,24 @@ SOCKET_MODE = 0o660
 _READ_WAIT_S = 30.0
 _MESSAGE_MAX = 500
 _PEER_REFUSED = "This peer may not use the sandbox broker."
+_BUSY = "The sandbox broker serves its maximum of connections. Try again in a minute."
+_LEASE_REFUSED = "This sandbox lease is not known. Acquire the sandbox again."
+_TOOLS_OFF = "The tools target is off for this organization."
+_REMOTE_ONLY = (
+    "Through the broker socket the tools target runs on docker-remote only, so "
+    "no sandbox starts."
+)
+#: The connections past the two caps: status, release and the ends of runs.
+CONNECTION_MARGIN = 8
+#: The longest wait for the copy-in stream of a command.
+_STREAM_WAIT_S = 120.0
+_MIB = 1024 * 1024
+#: The longest command, reason, run id and approver of a tools request.
+_COMMAND_MAX = 100_000
+_REASON_MAX = 2000
+_RUN_MAX = 512
+_APPROVER_MAX = 320
+_HOSTS_MAX = 32
 
 
 def allowed_uids(settings: Any) -> frozenset[int] | None:
@@ -114,6 +175,66 @@ def peer_uid(writer: asyncio.StreamWriter) -> int | None:
     return int(uid)
 
 
+def connection_limit(settings: Any) -> int:
+    """The connections that run at once (BH-3b review P3).
+
+    Two for each compute slot (a run, and a client that waits), two for each
+    tools slot (a command, and a grant or a file call), and
+    :data:`CONNECTION_MARGIN`.
+    """
+    def cap(name: str) -> int:
+        try:
+            return max(1, int(getattr(settings, name, 1)))
+        except (TypeError, ValueError):
+            return 1
+
+    return 2 * cap("compute_max_total") + 2 * cap("user_tool_max_total") + CONNECTION_MARGIN
+
+
+def _text(value: object, limit: int, *, what: str, empty: bool = False) -> str:
+    if (
+        not isinstance(value, str) or len(value) > limit or (not empty and not value)
+        or not value.isprintable()
+    ):
+        raise SandboxRefused(f"The {what} of this request is not valid.")
+    return value
+
+
+def _seconds(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SandboxRefused("The timeout of a command is not a number.")
+    return float(value)
+
+
+def _env(value: object) -> dict[str, str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    ):
+        raise SandboxRefused("The env of a command is not a map of names to text.")
+    return check_exec_env(value)
+
+
+def _hosts(value: object) -> list[str]:
+    if (
+        not isinstance(value, list) or len(value) > _HOSTS_MAX
+        or not all(isinstance(h, str) and len(h) <= 253 for h in value)
+    ):
+        raise SandboxRefused("The hosts of a grant are not a list of names.")
+    return list(value)
+
+
+@dataclass
+class _Lease:
+    """One ``tools`` handle that the gateway holds (BH-3b)."""
+
+    org: str
+    handle: SandboxHandle
+    seen: float
+    busy: int = 0
+
+
 def _int_value(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise SandboxRefused("The timeout of a compute run is not a number.")
@@ -143,6 +264,10 @@ class BrokerServer:
         self.broker = broker if broker is not None else get_broker()
         self._server: asyncio.AbstractServer | None = None
         self._runs: set[asyncio.Task[Any]] = set()
+        #: BH-3b: each lease id of a ``tools`` handle, with its org.
+        self._leases: dict[str, _Lease] = {}
+        #: BH-3b review P3: the connections that run at once.
+        self._gate = asyncio.Semaphore(connection_limit(get_settings()))
 
     async def start(self) -> None:
         """Sweep once, then listen. Raises :class:`OSError` for a path that is not free."""
@@ -178,7 +303,13 @@ class BrokerServer:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            await self._serve_one(reader, writer)
+            if self._gate.locked():
+                # Full: refuse at once, and hold no slot of the semaphore.
+                _log.warning("sandbox_broker_server.busy")
+                await _reply_error(writer, KIND_BUSY, _BUSY)
+                return
+            async with self._gate:
+                await self._serve_one(reader, writer)
         except Exception as exc:  # one bad connection never stops the server
             _log.warning("sandbox_broker_server.connection_failed", error=type(exc).__name__)
         finally:
@@ -210,14 +341,242 @@ class BrokerServer:
             await _reply(writer, {"ok": True, "result": self._status()})
         elif verb == VERB_COMPUTE_RUN:
             await self._compute(request, reader, writer)
+        else:
+            await self._tools(verb, request, reader, writer)
 
     def _status(self) -> dict[str, Any]:
         """The ``status`` verb. It makes no Docker call."""
         return {
             "serving": True,
             "compute_live": len(self.broker._compute_live),
+            "tools_live": sum(
+                1 for h in self.broker._live.values() if h.binding.target == TOOLS_TARGET
+            ),
+            "leases": len(self._leases),
             **self.broker._backend_fields(),
         }
+
+    async def _watched(
+        self, work: Awaitable[Any], reader: asyncio.StreamReader,
+    ) -> tuple[asyncio.Task[Any], bool]:
+        """Run *work* while the client stays. Gives back the task and True
+        when the client left. A client that leaves first cancels the work."""
+        run = asyncio.ensure_future(work)
+        self._runs.add(run)
+        run.add_done_callback(self._runs.discard)
+        gone = asyncio.create_task(reader.read(1))
+        try:
+            await asyncio.wait({run, gone}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not run.done():
+                # The client left, or this server stops: the broker cleans
+                # up in the finally of the work.
+                run.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await run
+                _log.info("sandbox_broker_server.client_gone")
+            left = gone.done()
+            gone.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await gone
+        return run, left
+
+    async def _reply_failure(self, writer: asyncio.StreamWriter, error: BaseException) -> None:
+        """The reply of a failed work. A sandbox error keeps its class (BH-3a).
+        Each other error is ``failed`` (BH-3b review P3)."""
+        kind = kind_of(error)
+        if kind == KIND_FAILED:
+            _log.warning("sandbox_broker_server.work_failed", error=type(error).__name__)
+            await _reply_error(writer, KIND_FAILED, FAILED)
+        else:
+            await _reply_error(writer, kind, str(error))
+
+    # ── BH-3b: the tools verbs ──────────────────────────────────────────────
+
+    def _lifetime(self) -> float:
+        try:
+            return float(getattr(get_settings(), "sandbox_max_lifetime_seconds", 7200))
+        except (TypeError, ValueError):
+            return 7200.0
+
+    def _expire_leases(self) -> None:
+        """End each idle lease that no request used for the lifetime of a container."""
+        now, lifetime = self.broker._clock(), self._lifetime()
+        for lease_id, entry in list(self._leases.items()):
+            if entry.busy or now - entry.seen <= lifetime:
+                continue
+            self._leases.pop(lease_id, None)
+            _log.info("sandbox_broker_server.lease_expired", org=entry.org)
+            self.broker._spawn_background(self.broker.release_tool(entry.handle))
+
+    def _resolve(self, request: dict[str, Any]) -> _Lease:
+        """The lease of *request*. Raises :class:`SandboxRefused` for an
+        unknown id, or for the id of another org. Both give one text."""
+        lease_id, org = request["lease"], request["org"]
+        entry = self._leases.get(lease_id) if isinstance(lease_id, str) else None
+        if entry is None or not isinstance(org, str) or not secrets.compare_digest(
+            entry.org.encode("utf-8"), org.encode("utf-8"),
+        ):
+            _log.warning(
+                "sandbox_broker_server.lease_refused",
+                reason="unknown" if entry is None else "other_org",
+            )
+            raise SandboxRefused(_LEASE_REFUSED)
+        entry.seen = self.broker._clock()
+        return entry
+
+    @staticmethod
+    def _check_tools_org(org: str) -> None:
+        """The scope of the tools target, with the settings of THIS process."""
+        if not tools_enabled(org):
+            _log.info("sandbox_broker_server.org_refused", org=org)
+            raise SandboxRefused(_TOOLS_OFF)
+
+    def _binding(self, request: dict[str, Any]) -> RunBinding:
+        return tool_binding_for(*(request[key] for key in (
+            "org", "agent", "thread", "instance", "workspace", "member",
+        )))
+
+    async def _tools(
+        self, verb: str, request: dict[str, Any], reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        self._expire_leases()
+        if verb == VERB_TOOL_EXEC:
+            await self._tool_exec(request, reader, writer)
+            return
+        try:
+            if verb == VERB_TOOL_ACQUIRE:
+                await self._tool_acquire(request, reader, writer)
+            elif verb == VERB_TOOL_RELEASE:
+                entry = self._resolve(request)
+                self._leases.pop(request["lease"], None)
+                await self.broker.release_tool(entry.handle)
+                await _reply(writer, {"ok": True, "result": True})
+            elif verb == VERB_GRANT_EGRESS:
+                await self._grant(request, reader, writer)
+            elif verb == VERB_REVOKE_EGRESS:
+                entry = self._resolve(request)
+                entry.busy += 1
+                try:
+                    revoked = await self.broker.revoke_egress(entry.handle)
+                finally:
+                    entry.busy -= 1
+                await _reply(writer, {"ok": True, "result": revoked})
+            elif verb == VERB_END_RUN:
+                binding = self._binding(request)
+                ended = await self.broker.end_run_for(binding.workspace, binding.thread)
+                await _reply(writer, {"ok": True, "result": ended})
+        except SandboxRefused as exc:
+            _log.info("sandbox_broker_server.request_refused", verb=verb, reason=str(exc)[:200])
+            await _reply_error(writer, KIND_REFUSED, str(exc))
+        except Exception as exc:
+            await self._reply_failure(writer, exc)
+
+    async def _tool_acquire(
+        self, request: dict[str, Any], reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        binding = self._binding(request)
+        self._check_tools_org(binding.org)
+        if self.broker._backend() != BACKEND_REMOTE:
+            raise SandboxRefused(_REMOTE_ONLY)
+        run, left = await self._watched(self.broker.acquire_tool_bound(binding), reader)
+        if run.cancelled():
+            return
+        error = run.exception()
+        if error is not None:
+            await self._reply_failure(writer, error)
+            return
+        handle: SandboxHandle = run.result()
+        if left:
+            # The client left as the start ended. No one holds this lease.
+            await self.broker.release_tool(handle)
+            return
+        lease_id = secrets.token_urlsafe(32)
+        self._leases[lease_id] = _Lease(org=binding.org, handle=handle, seen=self.broker._clock())
+        await _reply(writer, {"ok": True, "result": {
+            "lease": lease_id, "name": handle.name, "remote": handle.remote,
+        }})
+
+    async def _grant(
+        self, request: dict[str, Any], reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        entry = self._resolve(request)
+        self._check_tools_org(entry.org)
+        inputs = (
+            _text(request["run"], _RUN_MAX, what="run"),
+            _text(request["approver"], _APPROVER_MAX, what="approver"),
+        )
+        reason = _text(request["reason"], _REASON_MAX, what="reason", empty=True)
+        hosts = _hosts(request["hosts"])
+        entry.busy += 1
+        try:
+            run, _left = await self._watched(
+                self.broker.grant_egress_bound(entry.handle, reason, hosts, inputs=inputs),
+                reader,
+            )
+        finally:
+            entry.busy -= 1
+        if run.cancelled():
+            return
+        error = run.exception()
+        if error is not None:
+            await self._reply_failure(writer, error)
+            return
+        await _reply(writer, {"ok": True, "result": grant_to_wire(run.result())})
+
+    def _push_cap(self) -> int:
+        """The largest copy-in stream: as the copy-out limit of ``_pull``."""
+        return 2 * self.broker._remote_size_mb() * _MIB + 16 * _MIB
+
+    async def _tool_exec(
+        self, request: dict[str, Any], reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        with self.broker._spool() as source, self.broker._spool() as sink:
+            try:
+                await asyncio.wait_for(
+                    read_stream(reader, source, cap=self._push_cap()), _STREAM_WAIT_S,
+                )
+                entry = self._resolve(request)
+                self._check_tools_org(entry.org)
+                command = _text(request["command"], _COMMAND_MAX, what="command", empty=True)
+                seconds = _seconds(request["timeout_s"])
+                env = _env(request["env"])
+            except (FrameError, SandboxRefused) as exc:
+                _log.info(
+                    "sandbox_broker_server.request_refused", verb=VERB_TOOL_EXEC,
+                    reason=str(exc)[:200],
+                )
+                await _reply_error(writer, KIND_REFUSED, str(exc))
+                return
+            except SandboxError as exc:
+                await _reply_error(writer, kind_of(exc), str(exc))
+                return
+            except (asyncio.IncompleteReadError, TimeoutError, OSError):
+                return
+            copy = WireCopy(source=source, sink=sink)
+            entry.busy += 1
+            try:
+                run, _left = await self._watched(
+                    self.broker.exec(entry.handle, command, seconds, env_file=env, copy=copy),
+                    reader,
+                )
+            finally:
+                entry.busy -= 1
+                entry.seen = self.broker._clock()
+            if run.cancelled():
+                return
+            error = run.exception()
+            if error is not None:
+                await self._reply_failure(writer, error)
+                return
+            await _reply(writer, {"ok": True, "result": exec_to_wire(run.result(), copy.state)})
+            if copy.state == "pulled":
+                with contextlib.suppress(OSError):
+                    await write_stream(writer, sink)
 
     async def _compute(
         self, request: dict[str, Any], reader: asyncio.StreamReader,
@@ -259,11 +618,10 @@ class BrokerServer:
         error = run.exception()
         if error is None:
             await _reply(writer, {"ok": True, "result": result_to_wire(run.result())})
-        elif isinstance(error, SandboxError):
-            await _reply_error(writer, kind_of(error), str(error))
         else:
-            _log.warning("sandbox_broker_server.compute_failed", error=type(error).__name__)
-            await _reply_error(writer, KIND_UNAVAILABLE, "The compute run failed in the broker.")
+            # BH-3b review P3: an error that is not a sandbox error is
+            # `failed`, so compute_run keeps the cap slot as in process.
+            await self._reply_failure(writer, error)
 
 
 def _free_path(path: str) -> None:

@@ -14,7 +14,16 @@ error kind comes back as another class. A down server gives anything but
 ``SandboxUnavailable``, or the gateway falls back to its own broker. A client
 that leaves keeps its container. The server does not sweep once at its start.
 
-Task 5066, parent task 579.
+BH-3b (task 5067) adds the verbs of the ``tools`` target. What breaks it: the
+tools cycle through the socket gives another result, other Docker calls,
+another copy in or other removals than in process. The gateway starts a
+``docker`` child, a container or a reaper for it. The server takes a working
+dir outside the sandbox roots or of another org, a mount, an unknown lease or
+the lease of another org, or an org off its own settings, before Docker. An
+error that is not a sandbox error comes back as one. A full server queues a
+connection instead of ``busy``.
+
+Tasks 5066 and 5067, parent task 579.
 """
 from __future__ import annotations
 
@@ -206,7 +215,9 @@ async def test_in_socket_mode_the_gateway_starts_no_docker_child(
         result = await sb.run_compute({"main.py": MAIN}, timeout_s=5)
         with pytest.raises(sb.SandboxUnavailable):
             await gateway.acquire()
-        with pytest.raises(sb.SandboxUnavailable):
+        # BH-3b: acquire_tool goes to the broker unit, and its settings name
+        # no tools target, so it refuses before any Docker call.
+        with pytest.raises(sb.SandboxRefused):
             await gateway.acquire_tool()
         with pytest.raises(sb.SandboxUnavailable):
             await gateway.grant_egress(None, "why", ["pypi.org"])  # type: ignore[arg-type]
@@ -360,17 +371,25 @@ async def test_each_error_kind_comes_back_as_the_same_class(
     assert type(caught.value) is cls
 
 
-async def test_another_error_in_the_server_is_unavailable(
+async def test_another_error_in_the_server_is_failed_and_not_a_sandbox_error(
     served: BrokerServer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """BH-3b review P3 (a). In process, an error that is not a sandbox error
+    reaches ``compute_run`` as it is, so the cap slot is not given back. The
+    socket keeps that: the kind ``failed`` is :class:`BrokerRunFailed`.
+    Mutation: map it to ``unavailable`` again -> red."""
     async def fail(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(served.broker, "run_compute_bound", fail)
-    with pytest.raises(sb.SandboxUnavailable):
+    with pytest.raises(client.BrokerRunFailed) as caught:
         await client.run_compute(
             served.path, org=ORG, member="", thread="t-1", files={"main.py": MAIN}, timeout_s=5,
         )
+    assert not isinstance(caught.value, sb.SandboxError)
+    assert "boom" not in str(caught.value), "the server's error text stays in the server"
+    assert client.kind_of(RuntimeError()) == client.KIND_FAILED
+    assert client.kind_of(sb.SandboxError("x")) == client.KIND_UNAVAILABLE
 
 
 async def test_a_real_busy_and_a_real_failed_start_keep_their_class(
@@ -491,3 +510,429 @@ def test_the_server_module_refuses_to_start_with_no_path(
     # The real call configures structlog for the whole process.
     monkeypatch.setattr(server, "configure_logging", lambda *_a, **_k: None)
     assert server.main([]) == 2
+
+
+# ── BH-3b: the tools target through the socket (task 5067) ─────────────────
+
+from tests.unit.test_sandbox_remote_backend import (  # noqa: E402
+    HOST,
+    TOOL_TOKEN,
+    RemoteEgressDocker,
+    _seed_tool_data,
+)
+
+TOOL_COMMAND = "python3 /workspace/.run/pkg/main.py"
+
+
+class _NoDocker:
+    """The Docker of the gateway in socket mode. Each call is a failure."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the gateway used docker.{name} in socket mode")
+
+
+class _Recording(RemoteEgressDocker):
+    """``RemoteEgressDocker`` that keeps each copy-in archive as it came."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.push_archives: list[list[tuple[str, str, bytes]]] = []
+
+    async def transfer(self, args: Sequence[str], **kw: Any) -> sb.DockerResult:
+        source = kw.get("source")
+        if source is not None and sb.PUSH_SCRIPT in args:
+            raw = source if isinstance(source, bytes) else source.read()
+            self.push_archives.append(_members(raw))
+            kw["source"] = raw
+        return await super().transfer(args, **kw)
+
+
+def _members(raw: bytes) -> list[tuple[str, str, bytes]]:
+    """The members of a tar as (name, type, content). The mtime is left out:
+    a file that a test writes again has a new one."""
+    import io
+    import tarfile
+
+    out = []
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+        for member in tar:
+            data = tar.extractfile(member).read() if member.isreg() else b""  # type: ignore[union-attr]
+            out.append((member.name, member.type.decode(), data))
+    return out
+
+
+def _scrub(argv: Sequence[str]) -> list[str]:
+    """An argv with the start id and the env file path taken out."""
+    out, skip = [], False
+    for part in argv:
+        if skip:
+            out.append("<env-file>")
+            skip = False
+            continue
+        if part.startswith(f"{sb.LABEL_START}="):
+            continue
+        skip = part == "--env-file"
+        out.append(part)
+    return out
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+@pytest.fixture
+def tools_env(env: dict[str, Any]) -> dict[str, Any]:
+    """The remote env of a tool build, as ``test_sandbox_remote_backend`` sets it."""
+    s = env["settings"]
+    s.acb_env = "prod"
+    s.sandbox_backend = "docker-remote"
+    s.sandbox_docker_host = HOST
+    s.sandbox_runtime = "runsc"
+    s.maf_coding_scope = "code_task:*,compute:*,tools:*"
+    s.sandbox_egress_enabled = True
+    s.sandbox_egress_door_upstream = "10.0.0.5:8080"
+    s.sandbox_max_per_org = 4
+    s.sandbox_max_total = 8
+    return env
+
+
+@pytest.fixture
+def tools_docker() -> _Recording:
+    return _Recording()
+
+
+@pytest.fixture
+async def tools_served(
+    tools_env: dict[str, Any], tools_docker: _Recording, sock_path: str,
+) -> AsyncIterator[BrokerServer]:
+    broker = sb.SandboxBroker(docker=tools_docker)  # type: ignore[arg-type]
+    server = BrokerServer(sock_path, broker=broker)
+    await server.start()
+    await until(
+        lambda: broker._startup is not None and broker._startup.done(),
+        "the startup sweep must end",
+    )
+    try:
+        yield server
+    finally:
+        await server.close()
+
+
+@pytest.fixture
+def gateway(
+    tools_served: BrokerServer, tools_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> sb.SandboxBroker:
+    """The gateway in socket mode: its Docker fails on any use."""
+    tools_env["settings"].sandbox_broker_socket = tools_served.path
+    broker = sb.SandboxBroker(docker=_NoDocker())  # type: ignore[arg-type]
+    monkeypatch.setattr(sb, "_BROKER", broker)
+    return broker
+
+
+async def _cycle(
+    broker: sb.SandboxBroker, docker: _Recording, thread: str,
+) -> tuple[sb.ExecResult, bool, int, dict[str, bytes], bool]:
+    """acquire -> exec -> read the quota -> release -> end of the run.
+
+    The command changes a file, so the copy out writes the host dir.
+    """
+    with bound_run(ORG, thread=thread):
+        data = _seed_tool_data(sb.read_tool_binding())
+        handle = await broker.acquire_tool()
+
+        async def command(_argv: list[str]) -> None:
+            files = docker.fs[handle.name]
+            files["outputs/result.json"] = b'{"ok": true}\n'
+            files[".local/bin/stray"] = b"x\n"
+
+        docker.on_stream = command
+        ran = await broker.exec(
+            handle, TOOL_COMMAND, 10, env_file={"METORITE_API_TOKEN": TOOL_TOKEN},
+        )
+        docker.on_stream = None
+        async with broker.host_files(handle):
+            tree = _tree(data)
+        over = broker.quota_exceeded(handle)
+        used = await broker.measure_workspace(handle)
+        await broker.release_tool(handle)
+        ended = await broker.end_run()
+    return ran, over, used, tree, ended
+
+
+async def test_the_tools_cycle_through_the_socket_equals_the_in_process_cycle(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+    tools_env: dict[str, Any],
+) -> None:
+    """BH-3b criterion 7. The same result, the same docker argv, the same
+    copy in and the same removals, for acquire -> exec -> quota -> release ->
+    end of the run. Mutation: skip the apply of the copy out on the gateway,
+    send the stream twice, or let the server measure the quota -> red."""
+    import dataclasses
+    import uuid
+
+    thread = str(uuid.uuid4())
+    base = len(tools_docker.calls)  # the startup sweep of the server
+    local_docker = _Recording()
+    local = sb.SandboxBroker(docker=local_docker)  # type: ignore[arg-type]
+    settings = tools_env["settings"]
+    path, settings.sandbox_broker_socket = settings.sandbox_broker_socket, ""
+    want = await _cycle(local, local_docker, thread)  # the in-process path
+    await local.settle()
+    assert local_docker.push_archives, "the in-process cycle must run its own docker"
+    settings.sandbox_broker_socket = path
+    got = await _cycle(gateway, tools_docker, thread)
+    await tools_served.broker.settle()
+
+    def same(result: sb.ExecResult) -> sb.ExecResult:
+        return dataclasses.replace(result, duration_s=0.0)
+
+    assert same(got[0]) == same(want[0])
+    assert ".local/bin/stray" in got[0].message, "the gateway names the stray"
+    assert got[1:] == want[1:]
+    assert got[3]["outputs/result.json"] == b'{"ok": true}\n'
+    assert got[4] is True
+    calls = [_scrub(c) for c in tools_docker.calls[base:]]
+    assert calls == [_scrub(c) for c in local_docker.calls]
+    assert tools_docker.push_archives == local_docker.push_archives
+    assert tools_docker.removals() == local_docker.removals() == ["cid-1"]
+    assert tools_served.broker._live == {} and tools_served._leases == {}
+    assert gateway._live == {} and gateway._proxy_runs == set()
+
+
+async def test_in_socket_mode_the_tools_cycle_starts_no_docker_child(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BH-3b criterion 3. acquire, grant, exec, revoke, release and the end
+    of the run go through the socket. The gateway starts no process, no
+    container and no reaper. The token of the grant stays in the broker unit.
+    Mutation: drop the ``lease`` branch of ``exec`` or ``grant_egress`` -> red."""
+    import uuid
+
+    async def no_child(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the gateway side started a process in socket mode")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", no_child)
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", no_child)
+    with bound_run(ORG, thread=str(uuid.uuid4())):
+        _seed_tool_data(sb.read_tool_binding())
+        handle = await gateway.acquire_tool()
+        assert handle.lease and handle.remote
+        grant = await gateway.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+        assert grant.token == "" and grant.hosts == (sb.DOOR_HOST,)
+        ran = await gateway.exec(handle, TOOL_COMMAND, 10)
+        assert ran.exit_code == 0 and ran.output == "ok\n"
+        assert await gateway.revoke_egress(handle) is True
+        assert await gateway.revoke_egress(handle) is False
+        await gateway.release_tool(handle)
+        assert await sb.end_sandbox_run() is True
+    await tools_served.broker.settle()
+    server_grants = [c for c in tools_docker.sandbox_runs() if grant.network in c]
+    assert server_grants, "the grant must reach the server's broker"
+    assert gateway._startup is None and gateway._reaper is None
+    assert gateway._live == {} and gateway._grants == {} and gateway._tool_builds == set()
+    assert tools_served.broker._grants == {}
+
+
+def _tool_keys(**override: Any) -> dict[str, Any]:
+    from acb_skills.agent_paths import agent_state_dir, tenant_instance
+
+    keys: dict[str, Any] = {
+        "org": ORG, "agent": "agent-x", "thread": "11111111-2222-4333-8444-555555555555",
+        "instance": tenant_instance(ORG),
+        "workspace": str(agent_state_dir("agent-x", tenant_instance(ORG))),
+        "member": "m@example.com",
+    }
+    keys.update(override)
+    return keys
+
+
+def _bad_tool_frames() -> list[tuple[str, dict[str, Any]]]:
+    from acb_skills.agent_paths import agent_state_dir, tenant_instance
+
+    acquire = {"verb": "tool_acquire"}
+    return [
+        ("a mount", {**acquire, **_tool_keys(), "mounts": ["/:/host"]}),
+        ("a docker argument", {**acquire, **_tool_keys(), "argv": ["run", "-v", "/:/host"]}),
+        ("a working dir outside the roots", {**acquire, **_tool_keys(workspace="/etc")}),
+        ("a working dir with dots", {**acquire, **_tool_keys(
+            workspace=_tool_keys()["workspace"] + "/../../..")}),
+        ("another org's tenant dir", {**acquire, **_tool_keys(
+            instance=tenant_instance(OTHER),
+            workspace=str(agent_state_dir("agent-x", tenant_instance(OTHER))))}),
+        ("no store key", {**acquire, **_tool_keys(instance="")}),
+        ("star org", {**acquire, **_tool_keys(org="*")}),
+        ("org not text", {**acquire, **_tool_keys(org=7)}),
+        ("empty thread", {**acquire, **_tool_keys(thread="")}),
+        ("a bad agent", {**acquire, **_tool_keys(agent="../x")}),
+        ("a missing key", {"verb": "tool_acquire", **{
+            k: v for k, v in _tool_keys().items() if k != "workspace"}}),
+        ("an unknown lease to release", {"verb": "tool_release", "org": ORG, "lease": "x" * 43}),
+        ("an unknown lease to revoke", {"verb": "revoke_egress", "org": ORG, "lease": "x"}),
+        ("an unknown lease to grant", {
+            "verb": "grant_egress", "org": ORG, "lease": "x", "run": "r",
+            "approver": "m@example.com", "reason": "", "hosts": [sb.DOOR_HOST]}),
+        ("end_run outside the roots", {"verb": "end_run", **_tool_keys(workspace="/tmp")}),
+    ]
+
+
+@pytest.mark.parametrize("label", [label for label, _ in _bad_tool_frames()])
+async def test_a_bad_tools_frame_is_refused_before_any_docker_call(
+    label: str, tools_served: BrokerServer, tools_docker: _Recording,
+) -> None:
+    """BH-3b criterion 4. Each frame is refused, and Docker sees nothing.
+    Mutation: drop ``_mount_source_for`` from ``tool_binding_for``, or the
+    org check of a lease -> red."""
+    with bound_run(ORG, thread=_tool_keys()["thread"]):
+        pass  # makes the tenant dir of ORG
+    frame = dict(_bad_tool_frames())[label]
+    before = list(tools_docker.calls)
+    reply = await _raw(tools_served.path, _frame(frame))
+    assert reply["ok"] is False and reply["error"] == "refused", (label, reply)
+    assert tools_docker.calls == before, label
+    assert tools_served.broker._live == {}
+
+
+async def test_a_lease_of_another_org_or_an_unknown_lease_is_refused(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+) -> None:
+    """BH-3b criterion 4. A lease id is unguessable, and it is bound to the
+    org that acquired it. Another org's request with the right id, and a
+    request with a wrong id, get one refusal and no Docker call. Mutation:
+    look a lease up by id alone -> red."""
+    import uuid
+
+    with bound_run(ORG, thread=str(uuid.uuid4())):
+        _seed_tool_data(sb.read_tool_binding())
+        handle = await gateway.acquire_tool()
+    assert len(handle.lease) >= 40
+    before = list(tools_docker.calls)
+    frames = [
+        {"verb": "tool_exec", "org": OTHER, "lease": handle.lease, "command": "id",
+         "timeout_s": 5, "env": None},
+        {"verb": "tool_exec", "org": ORG, "command": "id", "timeout_s": 5, "env": None,
+         "lease": handle.lease[:-1] + ("B" if handle.lease.endswith("A") else "A")},
+        {"verb": "tool_release", "org": OTHER, "lease": handle.lease},
+        {"verb": "revoke_egress", "org": OTHER, "lease": handle.lease},
+        {"verb": "grant_egress", "org": OTHER, "lease": handle.lease, "run": "r",
+         "approver": "m@example.com", "reason": "", "hosts": [sb.DOOR_HOST]},
+    ]
+    with structlog.testing.capture_logs() as logs:
+        for frame in frames:
+            payload = _frame(frame)
+            if frame["verb"] == "tool_exec":
+                payload += struct.pack(">I", 0)  # an empty copy-in stream
+            reply = await _raw(tools_served.path, payload)
+            assert reply == {"ok": False, "error": "refused", "message": reply["message"]}
+            assert "not known" in reply["message"]
+    assert tools_docker.calls == before
+    reasons = [e["reason"] for e in logs if e["event"] == "sandbox_broker_server.lease_refused"]
+    assert "other_org" in reasons and "unknown" in reasons
+    assert handle.lease in tools_served._leases, "a refused request keeps the real lease"
+    await gateway.release_tool(handle)
+    assert tools_served._leases == {}
+
+
+async def test_an_org_off_the_servers_tools_scope_is_refused(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_docker: _Recording,
+    tools_env: dict[str, Any],
+) -> None:
+    """BH-3b criterion 4. The broker unit's settings decide. The tools scope
+    off, a kill switch for the org, and the local backend refuse before any
+    Docker call. Mutation: drop ``_check_tools_org`` or the remote-only
+    check -> red."""
+    import uuid
+
+    s = tools_env["settings"]
+    before = list(tools_docker.calls)
+    for change in (
+        {"maf_coding_scope": "code_task:*"},
+        {"user_tool_disabled_orgs": ORG},
+        {"sandbox_backend": "docker"},
+    ):
+        for name, value in change.items():
+            old = getattr(s, name)
+            setattr(s, name, value)
+            with bound_run(ORG, thread=str(uuid.uuid4())), pytest.raises(sb.SandboxRefused):
+                await gateway.acquire_tool()
+            setattr(s, name, old)
+    assert tools_docker.calls == before
+    assert tools_served._leases == {} and tools_served.broker._live == {}
+
+
+async def test_a_tools_error_that_is_not_a_sandbox_error_is_failed(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BH-3b review P3 (a), for a command."""
+    import uuid
+
+    with bound_run(ORG, thread=str(uuid.uuid4())):
+        _seed_tool_data(sb.read_tool_binding())
+        handle = await gateway.acquire_tool()
+
+        async def fail(*_a: Any, **_k: Any) -> Any:
+            raise KeyError("boom")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(tools_served.broker, "exec", fail)
+            with pytest.raises(client.BrokerRunFailed) as caught:
+                await gateway.exec(handle, TOOL_COMMAND, 10)
+        assert not isinstance(caught.value, sb.SandboxError)
+        await gateway.release_tool(handle)
+
+
+async def test_a_full_server_answers_busy_at_once(
+    served: BrokerServer, docker: ComputeDocker,
+) -> None:
+    """BH-3b review P3 (b). The semaphore holds the connections. A connection
+    past it gets ``busy`` at once, and holds no slot. Mutation: ``async with``
+    the semaphore with no ``locked()`` check -> red (the client waits)."""
+    from orchestrator.sandbox_broker_server import CONNECTION_MARGIN, connection_limit
+
+    settings = sb.get_settings()
+    assert connection_limit(settings) == (
+        2 * settings.compute_max_total + 2 * settings.user_tool_max_total + CONNECTION_MARGIN
+    )
+    served._gate = asyncio.Semaphore(1)
+    _reader, writer = await asyncio.open_unix_connection(served.path)
+    try:
+        await until(lambda: served._gate.locked(), "the first connection must hold the slot")
+        async with asyncio.timeout(5):
+            with pytest.raises(sb.SandboxBusy):
+                await client.status(served.path)
+    finally:
+        writer.close()
+    await until(lambda: not served._gate.locked(), "the slot must come back")
+    assert (await client.status(served.path))["serving"] is True
+
+
+async def test_an_idle_lease_ends_after_the_lifetime(
+    gateway: sb.SandboxBroker, tools_served: BrokerServer, tools_env: dict[str, Any],
+) -> None:
+    """A gateway that died never sends its release. The next request ends
+    each lease that no request used for ``sandbox_max_lifetime_seconds``, so
+    the thread can build again. Mutation: drop ``_expire_leases`` -> red."""
+    import uuid
+
+    now = [1000.0]
+    tools_served.broker._clock = lambda: now[0]
+    thread = str(uuid.uuid4())
+    with bound_run(ORG, thread=thread):
+        _seed_tool_data(sb.read_tool_binding())
+        await gateway.acquire_tool()  # never released
+    assert (ORG, thread) in tools_served.broker._tool_builds
+    now[0] += float(tools_env["settings"].sandbox_max_lifetime_seconds) + 1
+    await client.status(tools_served.path)
+    assert len(tools_served._leases) == 1, "status reads, and ends no lease"
+    # Any tools verb sweeps the leases, a refused one too.
+    reply = await _raw(tools_served.path, _frame(
+        {"verb": "tool_release", "org": ORG, "lease": "unknown"}))
+    assert reply["error"] == "refused"
+    assert tools_served._leases == {}
+    await until(
+        lambda: (ORG, thread) not in tools_served.broker._tool_builds,
+        "the expired lease must free its thread",
+    )
