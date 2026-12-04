@@ -35,6 +35,7 @@ import {
   unhide,
   UNDO_LABEL,
   parsePref,
+  readAndMerge,
   parseSteps,
   putBody,
   skip,
@@ -332,10 +333,35 @@ describe("two tabs: the merge of a fresh read", () => {
     );
     expect(m.skipped).toEqual({ a: T1, b: T2, c: T1 });
   });
-  it("is read on window focus, and only when no save runs", () => {
+  it("is read on window focus through readAndMerge", () => {
     const text = code(src("GetStartedCard.tsx"));
     expect(text).toContain("mergePref(prefRef.current");
-    expect(text).toContain("queue.current?.idle()");
+    expect(text).toContain("readAndMerge(");
+  });
+  it("drops a read that a save overtook, even when that save has ended", async () => {
+    const q = createSaveQueue(async () => {});
+    let answer: (v: SetupPref | null) => void = () => {};
+    const applied: SetupPref[] = [];
+    // The read starts. The server will say hidden_at is T1.
+    const run = readAndMerge(q, () => new Promise((r) => (answer = r)), (remote) => applied.push(remote));
+    // The member clicks Undo, and the save ends before the older read answers.
+    await q.push(unhide(hide(EMPTY_PREF, NOW)));
+    expect(q.idle()).toBe(true);
+    answer(hide(EMPTY_PREF, NOW));
+    await run;
+    expect(applied).toEqual([]);
+  });
+  it("applies a read that no save overtook", async () => {
+    const q = createSaveQueue(async () => {});
+    const applied: SetupPref[] = [];
+    await readAndMerge(q, async () => hide(EMPTY_PREF, NOW), (r) => applied.push(r));
+    expect(applied).toHaveLength(1);
+    await readAndMerge(q, async () => null, (r) => applied.push(r));
+    expect(applied).toHaveLength(1);
+  });
+  it("sets no focus want when the last skip leaves no card (no done step)", () => {
+    const text = code(src("GetStartedCard.tsx"));
+    expect(text).toMatch(/: view\.finished\.length > 0\s*\? \{ kind: "heading" \}\s*: null/);
   });
   it("the queue is idle only when every save has ended", async () => {
     let release: () => void = () => {};

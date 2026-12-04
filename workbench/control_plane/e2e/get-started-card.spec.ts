@@ -221,4 +221,20 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(card(page)).toHaveCount(0);
     await expect(page.getByTestId("my-day-capture").locator("input, textarea").first()).toBeFocused();
   });
+
+  test("skipping the last open step with no done step leaves no stale focus", async ({ page }) => {
+    const held: Held = { prefs: {}, puts: [] };
+    const open = [{ id: "connect_email", app: "email", status: "open", done_at: null }];
+    await setup(page, held, { steps: open });
+    await page.goto("/");
+    await card(page).getByRole("button", { name: "More for Connect your email" }).click();
+    await page.getByRole("menuitem", { name: "Skip" }).click();
+    await expect(card(page)).toHaveCount(0);
+    // The member goes on to type in the capture box. A later focus read must not steal focus.
+    const input = page.getByTestId("my-day-capture").locator("input, textarea").first();
+    await input.click();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.waitForTimeout(500);
+    await expect(input).toBeFocused();
+  });
 });

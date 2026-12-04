@@ -281,13 +281,17 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
   let latest: SetupPref = EMPTY_PREF;
   let tail: Promise<void> = Promise.resolve();
   let pending = 0;
+  let started = 0;
   return {
+    /** How many saves were queued so far. A read that starts at N is stale if this is not N when it answers. */
+    count: () => started,
     /** True when no save waits or runs. A read of the server is safe to merge then. */
     idle: () => pending === 0,
     /** Note the new state and queue one save. The caller never waits on it. */
     push(next: SetupPref): Promise<void> {
       latest = next;
       pending += 1;
+      started += 1;
       tail = tail.then(
         async () => {
           try {
@@ -302,4 +306,20 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
       return tail;
     },
   };
+}
+
+/**
+ * Run one read of the server and give its pref to `apply`, only when it is
+ * still the newest word. A save that was queued while the read ran makes the
+ * read stale, even when that save has ended by the time the read answers.
+ */
+export async function readAndMerge(
+  queue: Pick<ReturnType<typeof createSaveQueue>, "idle" | "count">,
+  read: () => Promise<SetupPref | null>,
+  apply: (remote: SetupPref) => void,
+): Promise<void> {
+  const before = queue.count();
+  const remote = await read();
+  if (remote === null || !queue.idle() || queue.count() !== before) return;
+  apply(remote);
 }

@@ -34,6 +34,7 @@ import {
   markDoneSeen,
   mergePref,
   parsePref,
+  readAndMerge,
   parseSteps,
   skip,
   unhide,
@@ -155,12 +156,19 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     // a stale pref never wipes what another tab saved. A read that comes while a
     // save is in flight is not joined: the save is the newer word.
     const readPref = () =>
-      void loadFeedPrefs().then((prefs) => {
-        if (!live || prefs === null || !prefRef.current || !queue.current?.idle()) return;
-        const merged = mergePref(prefRef.current, parsePref(prefs[SETUP_KEY]));
-        prefRef.current = merged;
-        setPref(merged);
-      });
+      void readAndMerge(
+        queue.current!,
+        async () => {
+          const prefs = await loadFeedPrefs();
+          return prefs === null ? null : parsePref(prefs[SETUP_KEY]);
+        },
+        (remote) => {
+          if (!live || !prefRef.current) return;
+          const merged = mergePref(prefRef.current, remote);
+          prefRef.current = merged;
+          setPref(merged);
+        },
+      );
     const onFocus = () => {
       readSteps();
       readPref();
@@ -245,7 +253,13 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     const open = [...view.shown, ...view.more].map((s) => s.id);
     const at = open.indexOf(id);
     const target = open[at + 1] ?? open[at - 1];
-    focusNext.current = target ? { kind: "act", id: target } : { kind: "heading" };
+    // With no row left, focus has a target only when a done step keeps the card
+    // on screen ("You're set up"). With none, the card goes, and no want is set.
+    focusNext.current = target
+      ? { kind: "act", id: target }
+      : view.finished.length > 0
+        ? { kind: "heading" }
+        : null;
     commit(skip(prefRef.current ?? EMPTY_PREF, id, new Date()));
   };
 
