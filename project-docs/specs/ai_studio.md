@@ -1302,7 +1302,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **E8c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E8c.md) |
 | **E9a** | 🔨 BUILT, dark (2026-11-13, task 2376) | HIGH | OWNER-GATE | [row](ai_studio_rows/E9a.md) |
 | **E9b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9b.md) |
-| **E9c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/E9c.md) |
+| **E9c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9c.md) |
 | **E9d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E9d.md) |
 | **E10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E10.md) |
 | **E11** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/E11.md) |
