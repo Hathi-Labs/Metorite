@@ -205,7 +205,8 @@ export function useAccountPush(open: boolean, enabled: boolean): AccountPushView
   const [round, setRound] = useState(0);
   useEffect(() => {
     // A browser that cannot take push draws no column and makes no request.
-    if (!open || pushSupport() !== "supported") return;
+    // With the flag off (`expected` is false) the menu makes no push request.
+    if (!open || !expected || pushSupport() !== "supported") return;
     let alive = true;
     void (async () => {
       const endpoint = await thisDeviceEndpoint().catch(() => null);
@@ -215,7 +216,7 @@ export function useAccountPush(open: boolean, enabled: boolean): AccountPushView
     return () => {
       alive = false;
     };
-  }, [open, round]);
+  }, [open, expected, round]);
   const turnOn = (email: string, slot: number | null) => {
     // FIRST: the tap must still count when the browser asks.
     const run = turnOnFor(slot);
