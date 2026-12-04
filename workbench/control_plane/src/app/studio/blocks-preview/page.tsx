@@ -243,6 +243,8 @@ export default function BlocksPreviewPage() {
               </p>
             </section>
 
+            {/* The PDF block sits under the Detail block, as a page puts the two side by side (D13d). */}
+            <div className="flex flex-col gap-3 sm:gap-4" data-detail-and-pdf>
             <section aria-label="Detail" className={PANEL}>
               <div className="mb-3 flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-foreground">Detail</h2>
@@ -254,6 +256,7 @@ export default function BlocksPreviewPage() {
             </section>
 
             <RecordPdfPreview />
+            </div>
           </div>
         </StudioDataContext.Provider>
       </div>
