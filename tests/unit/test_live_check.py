@@ -279,6 +279,20 @@ def test_lbb1b_live_prints_each_named_commit_and_writes_no_report(rig: Rig) -> N
     assert live(new) == ["UNKNOWN"]  # git cannot say, so nothing closes
 
 
+def test_lbb1b_live_takes_the_gateway_url_from_the_env_file(rig: Rig) -> None:
+    sha = rig.commit("2026-11-01T01:00:00")
+    rig.git("update-ref", "refs/remotes/origin/main", sha)
+    (rig.lanes / "version").write_text(json.dumps({"applied_sha": sha}), encoding="utf-8")
+    env_file = rig.lanes / "live-check.env"
+    env_file.write_text(f"LIVE_CHECK_GATEWAY_URL={rig.lanes.as_uri()}\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LIVE_CHECK_")}
+    env.update(LIVE_CHECK_LANES=str(rig.lanes), LIVE_CHECK_SRC=str(rig.src),
+               LIVE_CHECK_ENV_FILE=str(env_file))
+    done = subprocess.run([sys.executable, str(SCRIPT), "--live", sha],
+                          capture_output=True, text=True, env=env, check=True)
+    assert done.stdout.split(" ")[:2] == [sha, "LIVE"]
+
+
 def test_lbb1b_on_writes_the_report_of_dry(rig: Rig) -> None:
     base = rig.commit("2026-11-01T01:00:00")
     merge = rig.commit("2026-11-01T02:00:00")

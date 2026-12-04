@@ -110,7 +110,7 @@ def read_merges(lanes: Path) -> dict[tuple[str, str], str]:
     return merges
 
 
-def read_version() -> str | None:
+def read_version(url: str = "") -> str | None:
     """The ``applied_sha`` of /version, or None when it cannot be read."""
     cmd = _env("LIVE_CHECK_VERSION_CMD")
     try:
@@ -120,7 +120,7 @@ def read_version() -> str | None:
                 encoding="utf-8", timeout=60, check=True,
             ).stdout
         else:
-            url = _env("LIVE_CHECK_GATEWAY_URL")
+            url = url or _env("LIVE_CHECK_GATEWAY_URL")
             if not url:
                 return None
             with urllib.request.urlopen(url.rstrip("/") + "/version", timeout=20) as r:
@@ -230,12 +230,9 @@ def live_states(shas: list[str]) -> int:
     It writes no report line. Only ``LIVE`` is a proof: a failed read, an
     unknown commit and a short or odd name all give ``UNKNOWN``.
     """
-    url = setting("LIVE_CHECK_GATEWAY_URL")
-    if url:
-        os.environ["LIVE_CHECK_GATEWAY_URL"] = url
     lanes = Path(_env("LIVE_CHECK_LANES", str(Path.home() / "lanes")))
     src = Path(_env("LIVE_CHECK_SRC", str(lanes / "live-check-src")))
-    applied = read_version()
+    applied = read_version(setting("LIVE_CHECK_GATEWAY_URL"))
     have = applied is not None and ensure_clone(src, [applied, *shas])
     deployed = resolve(src, applied) if have else None
     for sha in shas:
