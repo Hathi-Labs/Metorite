@@ -14,6 +14,7 @@
 import type { FieldSpec } from "./fieldCheck";
 import { tableBlock } from "./blocks";
 import { chartViewBlock, statViewBlock } from "./aggregateModel";
+import { galleryBlock } from "./galleryModel";
 import { logicFormSpec, type LogicFormSpec } from "./formModel";
 import { computedKeys } from "./inlineEdit";
 import type { ViewDef } from "./manifest";
@@ -214,6 +215,44 @@ const WRITE_CREATE = /^object:[a-z][a-z0-9_]{0,47}\.create$/;
 /** STU task 4848. The `uses` of an action that runs a logic module. */
 const LOGIC_USES = /^logic:[a-z][a-z0-9_]{0,47}$/;
 
+/** A card of a card list shows this many fields under its title (`studio_layouts.md` §11.4). */
+export const CARD_LIST_FIELDS = 2;
+
+/**
+ * STU-LOOK-2c. The Gallery node of a table view with `emphasis: "card"`. The title is `card.title`, else
+ * the first text field of the view. The card shows the next two fields of the view. A file is never a
+ * card field. The cover comes from `cover` only: a card list with no `cover` draws no image box. A
+ * member who hides a column hides it on the cards too (`hideNode`), and a hidden cover drops the box.
+ */
+export function cardListBlock(
+  view: Pick<ViewDef, "card" | "cover">,
+  specs: readonly FieldSpec[],
+  shown: readonly FieldSpec[],
+  source: { action: string; args?: Record<string, unknown> },
+  title: string,
+  openBase: string | undefined,
+): ViewNode["node"] {
+  const titleKey = specs.find((f) => f.key === view.card?.title)?.key
+    ?? shown.find((f) => f.type === "text" && !f.many)?.key;
+  const cardFields = tableFields(shown)
+    .filter((f) => f.key !== titleKey && f.type !== "file")
+    .slice(0, CARD_LIST_FIELDS)
+    .map((f) => f.key);
+  const cover = view.cover ? specs.find((f) => f.key === view.cover && f.type === "file")?.key : undefined;
+  // The fields of the view, and the title and the cover when the view does not name them.
+  const fields = [...shown];
+  for (const key of [titleKey, cover]) {
+    const f = key ? specs.find((x) => x.key === key) : undefined;
+    if (f && !fields.includes(f)) fields.push(f);
+  }
+  return galleryBlock({
+    fields, cardFields, title, cardList: true,
+    ...(titleKey ? { titleField: titleKey } : {}),
+    ...(cover ? { coverField: cover } : {}),
+    ...(openBase ? { openBase } : {}),
+  }, source);
+}
+
 /**
  * The block of one view, or `null` when its kind is not built. Never throws.
  */
@@ -308,6 +347,11 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
 
   switch (block) {
     case "table": {
+      // STU-LOOK-2c: a card list draws the Gallery block (D19a). A member who picks the table layout in the
+      // list bar gets the table.
+      if (view.emphasis === "card" && lens?.layout !== "table") {
+        return { kind: "node", node: cardListBlock(view, specs, shown, list, view.title ?? object.label ?? object.name, ctx.recordBase?.(name) ?? undefined) };
+      }
       const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
       // STU task 4849: a button on each row, for a member who may run it. A viewer sees none.
       const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key));

@@ -42,3 +42,23 @@ export function stripFrame(on: boolean, stopped: boolean): string {
   if (stopped) return "border-warning/40 bg-warning/[0.06]";
   return "border-primary/35 bg-primary/[0.06]";
 }
+
+/**
+ * The identity of one copilot event (task 5132). The stream replays its ring
+ * on every reconnect, so a surface that counts or lists events dedupes by
+ * this key. The recording strip and the live console share it.
+ */
+export function eventKey(e: Pick<CopilotEvent, "ts" | "kind" | "text">): string {
+  return `${e.ts ?? ""}|${e.kind}|${e.text}`;
+}
+
+/** Whether this event is new to `seen`. It records the event as seen. */
+export function takeNew(
+  seen: Set<string>,
+  e: Pick<CopilotEvent, "ts" | "kind" | "text">,
+): boolean {
+  const key = eventKey(e);
+  if (seen.has(key)) return false;
+  seen.add(key);
+  return true;
+}

@@ -1646,6 +1646,8 @@ offset, limit)` sits in `skill_my_tasks` beside `my_tasks_list_schedule`. It
 joins the `calendar-day` pack. It calls `GET /projects/my/calendar` and reads
 the `entries` key. It adds no SQL, no route and no flag.
 
+Since CE-16e (task 5050), the first page also calls `GET /tasks/calendar/invites/new` when the events are on. It lists the invites of unknown senders in a frame of their own, with the host of a call link only.
+
 The member comes from the run binding. The tool takes no member, org or email
 argument (R5).
 
@@ -1964,11 +1966,11 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A stranger who copies the UID, the organizer and the start of a meeting can still put a copy that passes the match.
 - The demo asks for 2 minutes, and the mail poll is 300 seconds.
 - What a disconnect of the mailbox does to its invites.
-- The chat has no tool for **Add to calendar** or **Dismiss** (task 5050).
+- The chat has no tool for **Add to calendar** or **Dismiss** (CE-16g, task 5071).
 - An added invite of a stranger reaches the calendar read of the chat. Check its framing (§6.7) before the flip.
 - An added invite keeps its place when the stranger changes the title or the link. After the Undo toast goes, no act takes it back.
 - A dismissed invite stays dismissed when the sender changes it or one date of it. After the Undo toast goes, no act brings it back.
-- The chat does not read the "New invites" list yet (CE-16e, task 5050).
+- The chat reads the "New invites" list in `my_tasks_list_events` (CE-16e, task 5050): framed text, and the host of a call link only. A dispatched run reads nothing.
 - The list holds 50 invites at most, by start time. Many invites of strangers can push a later one off it.
 - A repeating invite shows only its first start until CE-8.
 - No index serves `upper(folder)` in the known-address read. So each invite from a stranger can read all the mail of the owner.
