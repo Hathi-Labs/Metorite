@@ -1609,7 +1609,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 **The rules.**
 
 1. **One channel (SW-77).** The state travels in the body of `report_box_health`. No new tool, table, route or write path.
-2. **Two kinds.** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
+2. **Two kinds, and D252 adds a third (`signed_out`, below).** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
 3. **No secret leaves the machine.** The state holds the kind, the times, the lane names and a masked account such as `a***@example.com`. It holds no raw address, no token and no error text.
 4. **A paused run is derived.** A read computes it from the machine record. The owner brief asks for the stranded reason `usage_limit` or `credits_out`, and the wire field `paused_limit` carries that reason. It is never a row in `pm_agent_run_strands`, which keeps its one writer and its two reasons. So a recovery clears it at the next report.
 5. **The match** is rule 4 of §3.12.19. The organization and the member are the same. `agent_host` equals `host_label` after a trim and a case fold. The `agent_label` equals one of the lanes of the limit after the same trim and fold. Only open runs (`in_progress`, `awaiting`) match.
@@ -1629,10 +1629,12 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 - A third kind, `signed_out`, joins `subscription` and `api_credits` (rule 2). It covers two causes: the Claude login of the machine expired, or the Metorite MCP sign-in of a lane broke.
 - The wire word of a paused run is `signed_out`. The map and the board read "Needs a sign-in", and the run counts in "Needs you".
 - It has no reset time. A person signs in, and Metorite never does that.
+- **The bounds change.** The CHECK of `580_agent_box_health_limits.sql` and the two schemas hold at most 2 items. FLEET-3 raises each to 3, with an expand-only migration (R6).
+- The audit of FLEET-3 decides whether `signed_out` sets `quota_state` to `limited`.
 - A report that no longer holds the kind clears it, as rule 4 says. A wake alone is never a recovery.
 - Rule 3 stays: no token, no raw address and no error text leaves the machine.
-- A lane with a broken MCP sign-in cannot report for itself. The machine reporter holds its own box token, so it reports for the lane. The audit of FLEET-3 names how the keeper detects each of the two causes.
-- **The task card chip (FLEET-4, task 5084).** The card and the page of a task show why the agent stopped: "Resumes at 14:00 UTC", "Needs a sign-in" or "Needs credits". The chip reads the paused field of the run (rule 4), and it adds no store.
+- A lane with a broken MCP sign-in cannot report for itself. The machine reporter holds its own box token, so it reports for the lane. `lane_keeper.py` already names a `signout` cause, with `MCP_SIGNOUT_RE` for Metorite. The audit of FLEET-3 starts from it.
+- **The task card chip (FLEET-4, task 5084).** The card and the page of a task show why the agent stopped: "Resumes at <time>", "Needs a sign-in" or "Needs credits". The time shows in the local time of the viewer, as LIMIT-1c does. The chip reads the paused field of the run (rule 4), and it adds no store.
 
 Fences: `tests/unit/test_agent_box_health_r8.py` gains the third kind (planned, FLEET-3). The chip test is planned with FLEET-4. Until each slice lands, its rule is advisory (R7).
 
@@ -1653,7 +1655,7 @@ Fences: `tests/unit/test_agent_box_health_r8.py` gains the third kind (planned, 
 
 - `scripts/machine_health_report.py` reads the state file (`MACHINE_LIMIT_STATE`, default `~/lanes/limit-state.json`). It adds `limits` to the report. A file that is absent, damaged or older than 30 minutes adds no field. An open limit also sets `quota_state` to `limited`, which MCAP-4 reads. The limit flag does not mask `quota_state`, because it is a true MCAP value. The script sends the lane names, so "What leaves the machine" of MCAP-1 adds them. The host label is `MACHINE_LABEL`, else `METORITE_HOST` of `machine.env`, else the MCAP-1 fallback.
 - The edge schema of `report_box_health` and `BoxHealthIn` take `limits`, with these bounds. Any other key or value gets 422.
-  - At most 2 items, each with a distinct kind.
+  - At most 2 items, each with a distinct kind. FLEET-3 raises this to 3.
   - At most 32 lanes of at most 40 characters. Each lane follows the character rule of `host_label`.
   - `since` and `resets_at` are times, and `resets_at` can be null.
   - `account_masked` is one character, then `***@`, then a domain, or null.

@@ -303,6 +303,8 @@ The cost column is a rough multiple, and only the figures for a chat and for a r
 
 **Status: TEXT ONLY, 2026-12-04.** FLEET-10 puts this text in `packages/acb_playbook/` and serves it as a prompt, a page and a kit skill file. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
 
+These steps are advisory (R7) until FLEET-10 ships them. A reader with no switch command skips the switch steps. FLEET-10 decides which organizations get those steps (`agent_coordination.md` §3.14, F8).
+
 **Connect a machine.**
 
 1. A person installs the coding agent on the machine and signs in there.
@@ -320,13 +322,13 @@ The cost column is a rough multiple, and only the figures for a chat and for a r
 
 1. Read the machine: `hub status --json`. Find the cause: a usage limit, no credits or no sign-in.
 2. For no sign-in, ask a person to sign in. Do not try to sign in.
-3. Pick an account that is already signed in on that machine and has room. Do not use one account on two machines at once.
+3. Pick an account that is already signed in on that machine and has room. Prefer an account that no other machine uses now.
 4. Switch: `hub switch <account>`.
 5. Prove it: `hub verify`. It makes one test call. If it fails, switch back and tell the person.
 6. Wake the lanes, and record the switch on your run with masked names only.
 7. Never copy a token, a key or a login file off the machine. Never print one.
 
-**Topology recipes.** §6e holds the catalog and the pick rule. The skill adds one default: code uses maker-checker, so the agent that verifies is never the agent that built. FLEET-18 writes the recipe for each harness.
+**Topology recipes.** §6e holds the catalog and the pick rule. The default of §6e stays one agent. When code needs a check, use `creator_critic`, also named maker-checker. The agent that verifies is never the agent that built. FLEET-18 writes the recipe for each harness.
 
 ---
 
