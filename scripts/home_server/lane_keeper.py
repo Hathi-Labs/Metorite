@@ -91,6 +91,16 @@ no PC and no person. One pass:
     list leaves the file. The file holds no raw address and no error text. A
     failure of this step logs one line and never stops the pass.
 
+    FLEET-3 (task 5083, D252) adds the kind ``signed_out``, last in the
+    list, with the key ``sign_in`` (``claude``, ``metorite``) and no reset
+    time. ``claude``: the last answer is a sign-out API error, and it clears
+    by the rule above. ``metorite``: an error result of a ``mcp__metorite__*``
+    tool in the newest turn says the MCP sign-in is gone
+    (:func:`metorite_signout_of`). A good answer of the model does not clear
+    it. Only a later good result of a Metorite tool clears it. A wake, or a
+    turn with no Metorite call, keeps it.
+    The wake plan does not read this kind (``LIMIT_KINDS`` stays).
+
 12. LANE-LIFE-1 (task 4629, ``docs/home_box.md`` §3.11.3). :func:`classify`
     puts each lane of ``keeper-lanes.txt`` in one state: ``working``,
     ``waiting`` (with an ``on`` value and a deadline), ``free`` or ``dead``.
@@ -245,6 +255,12 @@ USAGE_DEFAULT_S = 3600
 FAULT_CAUSES = ("network", "usage", "credits", "signout", "memory")
 # LIMIT-1a (task 4702): the limit kind of limit-state.json for each stop cause.
 LIMIT_KINDS = {"usage": "subscription", "credits": "api_credits"}
+# FLEET-3 (task 5083, D2): the kind of a sign-out. It is not in LIMIT_KINDS,
+# because the wake plan reads that map, and a sign-out never waits on a reset.
+SIGNED_OUT = "signed_out"
+# The kinds of limit-state.json in their order. signed_out goes last, so a
+# reporter that knows two kinds keeps the first two.
+LIMIT_ORDER = (*LIMIT_KINDS.values(), SIGNED_OUT)
 END_SUBTYPES = ("turn_duration", "stop_hook_summary")
 MEANINGFUL_TYPES = ("user", "assistant", "system")
 TAIL_BYTES = 262144
@@ -527,13 +543,63 @@ def _last_good_answer(tail: str) -> dict | None:
 def limit_of(tail: str) -> Limit | None:
     """The limit that the last answer of a transcript tail names, or None. Pure.
 
-    A later user record does not clear it. A later good answer does."""
+    A later user record does not clear it. A later good answer does. FLEET-3:
+    a sign-out of the Claude login is the kind ``signed_out``."""
     rec = _last_answer(tail)
     if rec is None or not rec.get("isApiErrorMessage"):
         return None
     stop = _api_cause(rec)
-    kind = LIMIT_KINDS.get(stop.cause)
+    kind = SIGNED_OUT if stop.cause == "signout" else LIMIT_KINDS.get(stop.cause)
     return Limit(kind, _epoch(rec.get("timestamp")), stop.reset_at) if kind else None
+
+
+def _newest_turn(tail: str) -> list[dict]:
+    """The user and assistant records of the newest turn, oldest first: from
+    the last prompt to the end of the tail."""
+    turn: list[dict] = []
+    for ln in reversed(tail.splitlines()):
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant"):
+            continue
+        turn.append(rec)
+        if _is_prompt(rec):
+            break
+    return turn[::-1]
+
+
+def metorite_signout_of(tail: str) -> tuple[str, float | None]:
+    """FLEET-3 (D3). The Metorite MCP sign-in of the newest turn. Pure.
+
+    ``("out", at)``: an error result of a ``mcp__metorite__*`` tool says the
+    sign-in is gone, and no later result of a Metorite tool in the turn is
+    good. ``at`` is the time of that result, or None. ``("in", None)``: a
+    later good result of a Metorite tool. ``("unknown", None)``: each other
+    turn. A good answer of the model alone never clears it, and a turn with
+    no Metorite call proves nothing."""
+    turn = _newest_turn(tail)
+    ids: set = set()
+    state, at = "", None
+    for rec in turn:
+        for x in _parts(rec):
+            if x.get("type") == "tool_use" and str(x.get("name", "")).startswith(
+                "mcp__metorite__"
+            ):
+                ids.add(x.get("id"))
+            if x.get("type") != "tool_result" or x.get("tool_use_id") not in ids:
+                continue
+            c = x.get("content")
+            if not x.get("is_error"):
+                state, at = "in", None
+            elif MCP_SIGNOUT_RE.search(c if isinstance(c, str) else json.dumps(c)):
+                state, at = "out", _epoch(rec.get("timestamp"))
+    if state == "out":
+        return "out", at
+    if state == "in":
+        return "in", None
+    return "unknown", None
 
 
 def mask_account(email: object) -> str | None:
@@ -556,7 +622,7 @@ def _lane_limits(
     lanes = {
         name: row
         for name, row in (old if isinstance(old, dict) else {}).items()
-        if name in listed and isinstance(row, dict) and row.get("kind") in LIMIT_KINDS.values()
+        if name in listed and isinstance(row, dict) and row.get("kind") in LIMIT_ORDER
     }
     for name, at in answers.items():
         row = lanes.get(name)
@@ -573,6 +639,27 @@ def _lane_limits(
     return lanes
 
 
+def _mcp_limits(
+    old: object, listed: set[str], mcp: dict[str, tuple[str, float | None]]
+) -> dict[str, dict]:
+    """FLEET-3. The Metorite sign-out of each listed lane after one pass. A
+    lane that ``mcp`` holds as ``unknown``, or does not hold, keeps its old
+    state. ``out`` keeps the first ``at``."""
+    lanes = {
+        name: row
+        for name, row in (old if isinstance(old, dict) else {}).items()
+        if name in listed and isinstance(row, dict)
+    }
+    for name, (state, at) in mcp.items():
+        if name not in listed:
+            continue
+        if state == "in":
+            lanes.pop(name, None)
+        elif state == "out" and name not in lanes:
+            lanes[name] = {"at": at}
+    return lanes
+
+
 def update_limits(
     held: dict,
     listed: set[str],
@@ -580,36 +667,47 @@ def update_limits(
     answers: dict[str, float | None],
     account: str | None,
     now: float,
+    mcp: dict[str, tuple[str, float | None]] | None = None,
 ) -> list[dict]:
     """The ``limits`` list of one pass. Pure, and it updates ``held``.
 
     ``hit`` holds the lanes whose last answer is a limit error. ``answers`` holds
     the lanes whose last answer is good, with its time. ``held["kinds"]`` keeps
-    ``since`` and ``account_masked`` of the pass that opened each kind."""
+    ``since`` and ``account_masked`` of the pass that opened each kind.
+    FLEET-3: ``mcp`` holds :func:`metorite_signout_of` of each lane, and
+    ``held["mcp"]`` keeps the lanes whose Metorite sign-in is gone."""
     lanes = _lane_limits(held.get("lanes"), listed, hit, answers)
+    mcp_lanes = _mcp_limits(held.get("mcp"), listed, mcp or {})
     opened = held.get("kinds") if isinstance(held.get("kinds"), dict) else {}
     kinds: dict[str, dict] = {}
     out: list[dict] = []
-    for kind in LIMIT_KINDS.values():
-        names = sorted(n for n, row in lanes.items() if row["kind"] == kind)
+    for kind in LIMIT_ORDER:
+        rows_of = {n: row for n, row in lanes.items() if row["kind"] == kind}
+        if kind == SIGNED_OUT:
+            rows_of = {**mcp_lanes, **rows_of}
+        names = sorted(rows_of)
         if not names:
             continue
-        rows = [lanes[n] for n in names]
+        rows = [rows_of[n] for n in names]
         first = opened.get(kind)
         if not (isinstance(first, dict) and isinstance(first.get("since"), str)):
             first = {"since": _iso(min([now, *_numbers(rows, "at")])), "account_masked": account}
         kinds[kind] = first
         resets = _numbers(rows, "resets_at")
-        out.append(
-            {
-                "kind": kind,
-                "since": first["since"],
-                "resets_at": _iso(max(resets)) if resets else None,
-                "account_masked": first.get("account_masked"),
-                "lanes": names,
-            }
-        )
-    held["lanes"], held["kinds"] = lanes, kinds
+        item = {
+            "kind": kind,
+            "since": first["since"],
+            "resets_at": _iso(max(resets)) if resets else None,
+            "account_masked": first.get("account_masked"),
+            "lanes": names,
+        }
+        if kind == SIGNED_OUT:
+            claude = any(row.get("kind") == SIGNED_OUT for row in lanes.values())
+            item["sign_in"] = (["claude"] if claude else []) + (
+                ["metorite"] if mcp_lanes else []
+            )
+        out.append(item)
+    held["lanes"], held["kinds"], held["mcp"] = lanes, kinds, mcp_lanes
     return out
 
 
@@ -1241,11 +1339,13 @@ def _causes(
 
 def _read_limits(
     agents: list[dict], lanes: set[str], projects: Path
-) -> tuple[dict[str, Limit], dict[str, float | None]]:
-    """(hit, answers) of :func:`update_limits`, from the newest session of each
-    listed lane. A lane with no transcript or no answer is in neither."""
+) -> tuple[dict[str, Limit], dict[str, float | None], dict[str, tuple[str, float | None]]]:
+    """(hit, answers, mcp) of :func:`update_limits`, from the newest session of
+    each listed lane. A lane with no transcript or no answer is in neither.
+    FLEET-3: ``mcp`` holds :func:`metorite_signout_of` of each read lane."""
     hit: dict[str, Limit] = {}
     answers: dict[str, float | None] = {}
+    mcp: dict[str, tuple[str, float | None]] = {}
     for name, a in newest_per_lane(agents).items():
         sid = a.get("sessionId")
         if name not in lanes or not sid:
@@ -1261,9 +1361,10 @@ def _read_limits(
                 answers[name] = _epoch(good.get("timestamp"))
             if limit := limit_of(tail):
                 hit[name] = limit
+            mcp[name] = metorite_signout_of(tail)
         except Exception as exc:  # one bad tail must not hide the limits of other lanes
             log(f"limit {name}: read failed ({type(exc).__name__}), so no change")
-    return hit, answers
+    return hit, answers, mcp
 
 
 def _write_limits(
@@ -1282,9 +1383,9 @@ def _write_limits(
     if not lanes:
         return
     try:
-        hit, answers = _read_limits(agents, lanes, projects)
+        hit, answers, mcp = _read_limits(agents, lanes, projects)
         held = state.get("_limits") if isinstance(state.get("_limits"), dict) else {}
-        limits = update_limits(held, lanes, hit, answers, mask_account(email), now)
+        limits = update_limits(held, lanes, hit, answers, mask_account(email), now, mcp)
         state["_limits"] = held
         doc = {"version": 1, "updated_at": _iso(now), "limits": limits}
         LANES_DIR.mkdir(parents=True, exist_ok=True)
