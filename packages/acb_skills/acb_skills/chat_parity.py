@@ -1161,11 +1161,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "download",
         "The bytes of a chat file for the viewer and the download button. The chat writes and reads its files itself.",
     ),
-    # PAR-13c (task 5006, the owner answer 5072291e on task 4920): the two file
-    # uploads of the chat come from the device, through the paperclip.
+    # PAR-13c (task 5006, the owner answer 5072291e on task 4920): two file
+    # uploads from the device. The chat paperclip calls the workspace upload,
+    # and the email rule editor calls the artifacts upload.
     "POST /api/agent/artifacts/upload": (
         "file-upload",
-        "The member attaches a file from the device with the chat paperclip. The bytes come "
+        "The member uploads a file from the device in the email rule editor. The bytes come "
         "from that device, and a model cannot hold them.",
     ),
     "POST /api/agent/workspace/{}/upload": (
