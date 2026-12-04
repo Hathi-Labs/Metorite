@@ -523,6 +523,7 @@
       "tests/unit/test_resume_native_stale_r8.py",
       "tests/unit/test_resume_stored_call_r8.py",
       "tests/unit/test_sandbox_capability.py",
+      "tests/unit/test_sandbox_metering.py",
       "tests/unit/test_seat_admin_proxy_route.py",
       "tests/unit/test_semantic_refusal_r8.py",
       "tests/unit/test_sent_record_r8.py",

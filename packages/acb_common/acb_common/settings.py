@@ -758,6 +758,27 @@ class Settings(FlagRegistry):
     # `console_resolve.router_credential`.
     customer_console_router_uses_deployment_key: bool = False
 
+    # ── The sandbox meter (SBX-7b, agent_sandbox.md §12.9 decisions 1 and 9) ──
+    #
+    # `CUSTOMER_CONSOLE_SANDBOX_KEY` is a FOURTH Console credential: a
+    # `cc_depl_` key that holds the capability `sandbox_meter` only. It opens
+    # `POST /sandbox/steps/admit` and `/record`, and nothing else. A sandbox
+    # must not spend tokens, so this key is never the Router key. The one
+    # reader is `acb_auth.console_resolve.sandbox_meter_credential`.
+    # 🔴 The key stays in the gateway process. It never reaches a sandbox
+    # container or the broker: `child_env` passes no name by a pattern, and
+    # `tests/unit/test_sandbox_metering.py` scans the broker for it.
+    #
+    # `SANDBOX_METER_MODE` is `off` (the default) or `on`. Any other value
+    # reads as `off`. On, each sandbox step (a build, a run of a tool, a
+    # `compute_run` call) asks the Console first, and no answer, no key or a
+    # 5xx refuses the step. Off in dev, nothing changes. Off outside dev
+    # refuses each step, so production never runs an unmetered step. The one
+    # reader is `acb_skills.sandbox_meter.meter_mode`. A flip is the gate
+    # `enforcement-flip`. Fence: tests/unit/test_sandbox_metering.py.
+    customer_console_sandbox_key: str = ""
+    sandbox_meter_mode: str = "off"
+
     # ── The serving hop (CP-11 slice 3, D57) ────────────────────────────────
     #
     # OFF sends `/v1/chat/completions` to the local litellm SDK, exactly as
@@ -1600,6 +1621,17 @@ class Settings(FlagRegistry):
     sandbox_egress_door_upstream: str = ""
     # The longest life of a grant. The run's end revokes it first.
     sandbox_egress_grant_ttl_seconds: int = 1800
+    # BH-3a (box_hardening.md §5 BH-3) — the broker socket. It ships DARK.
+    # Empty (the default) keeps the in-process broker. A path makes the
+    # gateway a client of the broker unit (`python -m
+    # orchestrator.sandbox_broker_server`): compute goes through the socket,
+    # and the gateway starts no container and sweeps none. The server listens
+    # on the same path. Fence: tests/unit/test_sandbox_broker_socket.py.
+    sandbox_broker_socket: str = ""
+    # The uids that the server takes a connection from, by SO_PEERCRED. A
+    # comma or space list of numbers. Empty (the default) is the server's own
+    # uid only. A value that does not parse refuses every connection.
+    sandbox_broker_peer_uids: str = ""
 
     # Agent dependency installs (packages/acb_skills/acb_skills/loader.py
     # _install_agent_deps) — RCE guard (BO-7 fast pass). Agent repos'

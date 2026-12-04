@@ -15,8 +15,11 @@ row. No production module calls the step engine until SBX-4b2.
 **The columns that SBX-4b fills.** ``api_reads``, ``wall_ms``, ``outcome``,
 ``exit_code`` and ``error_class``. The three write counts are 0, because
 SBX-4b holds no write. ``cpu_ms``, ``peak_mem_mb``, ``egress_bytes`` and
-``credits`` stay NULL. SBX-7 adds the credits, and no row writes a
-``usage_event``.
+``credits`` stay NULL. SBX-7b writes ``credits``: the figure that the
+Console sandbox meter billed for the step (``agent_sandbox.md`` §12.9
+decision 6). It goes on the ``build`` row of a build and on the ``run`` row
+of a stored run. NULL means the meter is off, or its record failed. This
+module writes no ``usage_event``: the Console owns the ledger.
 
 **Tenancy (R5).** :func:`record_run` takes a session that the caller opened
 with ``tenant_session()``, so RLS binds the statement. It takes no org. The
@@ -41,6 +44,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
@@ -62,17 +66,17 @@ _ERROR_CLASS = re.compile(r"[a-z0-9_]{1,64}")
 
 #: The insert. It selects the chat under the bound tenant, so a chat of
 #: another org, or no chat, gives no row. The org comes from the column
-#: DEFAULT, and the policy checks it. The write counts take their DEFAULT 0,
-#: and the measures of SBX-7 stay NULL. ``started_at`` is clamped to the
+#: DEFAULT, and the policy checks it. The write counts take their DEFAULT 0.
+#: ``credits`` is the bill of SBX-7b, or NULL. ``started_at`` is clamped to the
 #: clock of the database (``LEAST(..., now())``): a host clock that runs
 #: ahead would else break the CHECK ``ended_at >= started_at``.
 _INSERT_SQL = (
     "INSERT INTO user_tool_runs (member_email, run_id, thread_id, phase, backend, "
     "outcome, exit_code, wall_ms, api_reads, error_class, gap_id, app_id, version, "
-    "started_at, ended_at) "
+    "credits, started_at, ended_at) "
     "SELECT :member, :run, s.id, :phase, :backend, :outcome, :exit_code, :wall_ms, "
     ":api_reads, :error_class, CAST(:gap AS uuid), CAST(:app AS uuid), :version, "
-    "LEAST(COALESCE(CAST(:started AS timestamptz), now()), now()), now() "
+    "CAST(:credits AS numeric), LEAST(COALESCE(CAST(:started AS timestamptz), now()), now()), now() "
     "FROM chat_session s WHERE s.id = :thread "
     "RETURNING CAST(id AS text)"
 )
@@ -133,11 +137,24 @@ def _uuid(value: object, code: str) -> str | None:
         raise ToolRunError(code) from None
 
 
+def _credits(value: object) -> str | None:
+    """A bill of 0 or more as text for the NUMERIC column, or None (SBX-7b).
+
+    Only a finite :class:`~decimal.Decimal` passes. A float would carry a
+    binary error into a money column, so it is refused."""
+    if value is None:
+        return None
+    if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+        raise ToolRunError("credits")
+    return str(value)
+
+
 def check_row(
     *, member: str, run_id: str, thread_id: str, phase: str, backend: str, outcome: str,
     exit_code: int | None = None, wall_ms: int | None = None, api_reads: int = 0,
     error_class: str | None = None, gap_id: str | None = None, app_id: str | None = None,
     version: int | None = None, started_at: datetime | None = None,
+    credits: Decimal | None = None,
 ) -> dict[str, Any]:
     """The parameters of the INSERT, or :class:`ToolRunError`. Pure. Each
     check is a CHECK of the migration, so the database refuses nothing that
@@ -171,7 +188,7 @@ def check_row(
             "backend": backend, "outcome": outcome, "exit_code": exit_code,
             "wall_ms": wall, "api_reads": reads, "error_class": error_class,
             "gap": _uuid(gap_id, "gap_id"), "app": _uuid(app_id, "app_id"),
-            "version": version, "started": started_at}
+            "version": version, "started": started_at, "credits": _credits(credits)}
 
 
 async def record_run(
@@ -179,7 +196,7 @@ async def record_run(
     outcome: str, exit_code: int | None = None, wall_ms: int | None = None,
     api_reads: int = 0, error_class: str | None = None, gap_id: str | None = None,
     app_id: str | None = None, version: int | None = None,
-    started_at: datetime | None = None,
+    started_at: datetime | None = None, credits: Decimal | None = None,
 ) -> str | None:
     """Write one ``user_tool_runs`` row in the bound org, and give its id.
 
@@ -188,12 +205,12 @@ async def record_run(
     A bad value raises :class:`ToolRunError` before any statement. A chat
     that the bound tenant cannot see gives no row and None. ``ended_at`` is
     the clock of the database at the write, and ``started_at`` defaults to
-    it."""
+    it. *credits* is the bill of the sandbox meter (SBX-7b), or None."""
     params = check_row(member=member, run_id=run_id, thread_id=thread_id, phase=phase,
                        backend=backend, outcome=outcome, exit_code=exit_code,
                        wall_ms=wall_ms, api_reads=api_reads, error_class=error_class,
                        gap_id=gap_id, app_id=app_id, version=version,
-                       started_at=started_at)
+                       started_at=started_at, credits=credits)
     row = (await db.execute(text(_INSERT_SQL), params)).first()
     return None if row is None else str(row[0])
 
