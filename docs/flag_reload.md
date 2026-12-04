@@ -1107,6 +1107,19 @@ the run base does not hold.
 A row runs nothing itself. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_APPROVAL_ORGS` opens the approval of a version of modules
+(`ai_studio_rows/CE-4.md`, CE-4a). For each listed org, the owner may ask for
+the approval of a version whose files are all module files. Another holder of
+`studio:publish` approves it with the `files_sha256` of the review read. A
+missing or wrong hash is 409, and nothing changes. A version with a screen
+file keeps 409 `SCREEN_REVIEW_WAITS`, and no module runs after the approval.
+
+`*` lists every org, and the default is empty. Empty means each version of
+modules keeps the 409 of today. Its one reader is
+`gateway.routes.studio.flags.code_approval_allowed`, and each request asks it.
+The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the
 install `needs_setup`, and the action door refuses each action with 409
