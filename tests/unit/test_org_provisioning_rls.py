@@ -30,12 +30,14 @@ function, proves provisioning then fails, and restores it.
 from __future__ import annotations
 
 import uuid
+import warnings
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from tests.unit._projects_clone import clone_url, module_clone
@@ -78,6 +80,11 @@ def _drop_probe_role(eng) -> None:
     A role belongs to the cluster, and the GRANTs belong to the clone. So the
     grants go first (``DROP OWNED`` in the clone, before ``module_clone`` drops
     it), then the role goes on a plain autocommit connection.
+
+    Another database of the cluster may still hold grants to the role, for
+    example a parallel run or a run before this fixture existed. Then Postgres
+    refuses the drop (2BP01). This fixture never touches another database, so
+    it leaves the role in place and warns.
     """
     with eng.begin() as c:
         exists = c.execute(
@@ -89,6 +96,12 @@ def _drop_probe_role(eng) -> None:
     try:
         with maint.connect() as c:
             c.execute(text(f"DROP ROLE IF EXISTS {_APP_ROLE}"))
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "2BP01":
+            raise
+        warnings.warn(
+            f"{_APP_ROLE} still has grants in another database, so it stays: {exc.orig}",
+            stacklevel=1)
     finally:
         maint.dispose()
 
@@ -276,9 +289,8 @@ class TestTheFenceIsNotVACUOUS:
             # what the gateway starts from.
             fresh = create_engine(_TENANT_URL, future=True, poolclass=NullPool)
             try:
-                with pytest.raises(Exception) as caught:
-                    with fresh.begin() as c:
-                        _provision_as_app_role(c, _slug())
+                with pytest.raises(Exception) as caught, fresh.begin() as c:
+                    _provision_as_app_role(c, _slug())
             finally:
                 fresh.dispose()
             assert "row-level security" in str(caught.value).lower(), (
