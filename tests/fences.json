@@ -93,6 +93,7 @@
       "tests/unit/test_email_upsert_unsubscribe_parity.py",
       "tests/unit/test_fence_lists.py",
       "tests/unit/test_fleet_gate.py",
+      "tests/unit/test_forms_host.py",
       "tests/unit/test_gcp_deploy.py",
       "tests/unit/test_github_issues_one_writer.py",
       "tests/unit/test_gtd_backfill.py",

@@ -254,6 +254,12 @@ tool_build_env() {
   fi
 }
 
+# CRM-M10 S5 A (task 4938). The local gateway serves the public forms itself,
+# so FORMS_PUBLIC_BASE_URL is its own loopback origin. GATEWAY_SESSION_SECRET
+# comes from the random TOKEN of this stack (new_state), and the repo holds no
+# value. Without it, the gateway reads the public default secret, the fill
+# token of a form has no key, and every local form post answers too_fast.
+# Fence: tests/unit/test_forms_host.py.
 gateway_env() {
   base_env
   flag_env root
@@ -266,7 +272,9 @@ gateway_env() {
     "EXECUTIVE_EMAILS=$ME" \
     "STUDIO_ORGS=*" \
     "APP_REQUESTS_ORGS=*" \
-    "GATEWAY_URL=http://127.0.0.1:$GW_PORT"
+    "GATEWAY_URL=http://127.0.0.1:$GW_PORT" \
+    "FORMS_PUBLIC_BASE_URL=http://localhost:$GW_PORT" \
+    "GATEWAY_SESSION_SECRET=dev-session-$TOKEN"
   tool_packs_env
   studio_key_env
   tool_build_env
