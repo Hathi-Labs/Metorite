@@ -1744,3 +1744,19 @@ def test_the_real_e2e_spec_change_selects_the_env_fence() -> None:
     assert (_ROOT / spec).exists() and (_ROOT / fence).exists()
     assert fence in sel.gate([spec])["files"]
     assert fence in sel.select([spec])[0]
+
+
+def test_a_test_text_is_searched_for_a_scan_idiom_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CIV-33d. Each ``gate()`` call searched every test file again."""
+    real, seen = sel._SCAN_IDIOM, []
+
+    class Counting:
+        def search(self, body: str):
+            seen.append(body)
+            return real.search(body)
+
+    monkeypatch.setattr(sel, "_SCAN_IDIOM", Counting())
+    tests = {"tests/unit/test_x.py": "D.iterdir()  # CIV-33d once-only probe\n"}
+    for _ in range(3):
+        assert sel.scanning_tests(tests) == set(tests)
+    assert len(seen) == 1
