@@ -85,7 +85,7 @@ vi.mock("../lib/store", async (load) => {
 const { EMPTY_UNDO, createUndoRunner, record } = await import("@/lib/undo");
 const { useCrmStore } = await import("../lib/store");
 const { claimCrmScope, crmUndoScope } = await import("../lib/undoScope");
-const { rowMarkClass } = await import("../lib/pipelineSaves");
+const { headMarkClass, rowMarkClass } = await import("../lib/pipelineSaves");
 const { default: PipelineSettings } = await import("./PipelineSettings");
 
 function undoStack() {
@@ -366,6 +366,15 @@ describe("the lost reasons on screen", () => {
     expect(rowMarkClass("failed")).toBe("w-full sm:w-32");
   });
 
+  it("below sm, a list mark takes its own line only when it failed", async () => {
+    expect(headMarkClass("idle")).toContain("max-sm:absolute");
+    expect(headMarkClass("done")).toContain("max-sm:absolute");
+    expect(headMarkClass("failed")).not.toContain("absolute");
+    await open("lost-reasons");
+    expect(h.marks[0].className).toBe(headMarkClass("idle"));
+    expect(h.marks[1].className).toBe(rowMarkClass("idle"));
+  });
+
   it("draws one mark for the order and one for each row", async () => {
     await open("lost-reasons");
     expect(h.marks).toHaveLength(4);
@@ -408,6 +417,16 @@ describe("the lost reasons on screen", () => {
     draw();
     await drag(0, 2);
     expect(server.writes).toEqual([]);
+  });
+
+  it("after a failed re-read, the Undo of a second drag puts back the first", async () => {
+    await open("lost-reasons");
+    server.fail = "reads";
+    await drag(0, 2);
+    await drag(0, 2);
+    server.fail = null;
+    await markUndo(0);
+    expect(order()).toBe("Timing,Scope,Price");
   });
 
   for (const isMirror of [false, true]) {
@@ -468,6 +487,16 @@ describe("the lost reasons on screen", () => {
     expect(useCrmStore.getState().settingsDrafts).toEqual({});
     await markUndo(1);
     expect(server.reasons[0].label).toBe("Price");
+  });
+
+  it("after a failed re-read, the Undo of a second rename gives the first name", async () => {
+    await open("lost-reasons");
+    server.fail = "reads";
+    await type("Cost");
+    await type("Budget");
+    server.fail = null;
+    await markUndo(1);
+    expect(server.reasons[0].label).toBe("Cost");
   });
 
   it("the name box is read-only while its save runs, and so is Save", async () => {

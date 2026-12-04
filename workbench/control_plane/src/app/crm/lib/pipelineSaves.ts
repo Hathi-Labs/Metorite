@@ -169,3 +169,14 @@ export function rowMarkClass(phase: string): string {
     ? `${over} max-sm:pointer-events-none`
     : `${over} max-sm:rounded-md max-sm:bg-card max-sm:px-1.5`;
 }
+
+/**
+ * The room of a list mark, beside the title. Below `sm` it lies at the right
+ * end of the title line, so a button beside the title never pushes it to a new
+ * line. Only a failure takes its own line.
+ */
+export function headMarkClass(phase: string): string {
+  if (phase === "failed") return "-my-0.5";
+  const over = "-my-0.5 w-auto max-sm:absolute max-sm:right-0 max-sm:top-1/2 max-sm:-translate-y-1/2 sm:w-48";
+  return phase === "idle" ? `${over} max-sm:pointer-events-none` : over;
+}

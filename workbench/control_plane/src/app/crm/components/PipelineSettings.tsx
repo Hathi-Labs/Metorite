@@ -77,6 +77,7 @@ import { colorOptions } from "../lib/colorOptions";
 import { defaultDealName, defaultFeedWords, type PipelineKind } from "../lib/newPipeline";
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
 import {
+  headMarkClass,
   hideSave,
   reasonDraftKey,
   reasonDrop,
@@ -744,9 +745,9 @@ export function StageList({
       <header className="space-y-3 border-b border-border px-4 py-3">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center justify-between gap-x-3">
+            <div className="relative flex flex-wrap items-center justify-between gap-x-3">
               <h2 className="text-sm font-semibold text-foreground">{words.title}</h2>
-              <SaveMark action={order} className="-my-0.5" />
+              <SaveMark action={order} className={headMarkClass(order.phase)} />
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">{words.line}</p>
           </div>
@@ -1711,9 +1712,9 @@ function ReasonGrid({
   return (
     <section className="rounded-xl border border-border bg-card/40">
       <header className="border-b border-border px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-x-3">
+        <div className="relative flex flex-wrap items-center justify-between gap-x-3">
           <h2 className="text-sm font-semibold text-foreground">Lost reasons</h2>
-          <SaveMark action={order} className="-my-0.5" />
+          <SaveMark action={order} className={headMarkClass(order.phase)} />
         </div>
         <p className="mt-0.5 text-xs text-muted-foreground">
           A member must pick one of these when a deal is lost.
