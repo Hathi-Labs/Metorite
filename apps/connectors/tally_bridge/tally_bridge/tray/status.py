@@ -24,11 +24,13 @@ from typing import Any
 log = logging.getLogger("tally_bridge.tray")
 
 STATUS_FILE = "status.json"
-#: The service writes this often. With the icon's poll of 2 s, a change shows
-#: within 10 s (the acceptance line of TLY-3).
-WRITE_EVERY_S = 5.0
+#: The service writes this often. With the icon's poll of 2 s, a stale file
+#: shows as Not connected within 7 + 2 = 9 s (the 10 s line of TLY-3).
+#: A probe of Tally that takes longer than PROBE_S counts as closed.
+WRITE_EVERY_S = 3.0
 #: A file older than this means that the service is not running.
-FRESH_S = 20.0
+FRESH_S = 7.0
+PROBE_S = 2.0
 
 CONNECTED = "connected"
 TALLY_CLOSED = "tally_closed"
@@ -98,7 +100,7 @@ async def status_loop(
     try:
         while not stop.is_set():
             try:
-                up = bool(await tally_up())
+                up = bool(await asyncio.wait_for(tally_up(), PROBE_S))
             except Exception:
                 up = False
             try:

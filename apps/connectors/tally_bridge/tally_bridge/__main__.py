@@ -649,8 +649,11 @@ async def _serve_with_copy(
         if status_task is not None:
             try:
                 await asyncio.wait_for(status_task, 5)
-            except (TimeoutError, asyncio.CancelledError):
+            except TimeoutError:
                 pass
+            except asyncio.CancelledError:
+                if not status_task.cancelled():
+                    raise
             except Exception:
                 logging.getLogger("tally_bridge.tray").exception("the status loop failed")
         for task in (loop_task, stop_task):

@@ -23,6 +23,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from tally_bridge.brand import product_name
 from tally_bridge.tray.status import (
@@ -45,8 +46,6 @@ LABELS = {
 #: Green, amber, grey. A state never rests on colour alone: the title names it.
 COLOURS = {CONNECTED: (46, 160, 67), TALLY_CLOSED: (219, 160, 0), NOT_CONNECTED: (130, 130, 130)}
 SETUP_TIMEOUT_S = 30
-#: The setup address always points at this computer, on the bridge's port.
-_LOCAL = "http://127.0.0.1:"
 
 OpenSetup = Callable[[], str | None]
 
@@ -81,10 +80,26 @@ def open_setup_page(
             url = url_file.read_text(encoding="utf-8").strip()
         except OSError:
             return "The setup page did not start. Try again in a minute."
-    if not url.startswith(_LOCAL):
+    if not _is_local(url):
         return "The setup page did not start. Ask your administrator for help."
     open_url(url)
     return None
+
+
+def _is_local(url: str) -> bool:
+    """Only ``http://127.0.0.1:<port>/...``, with no user name or password."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "http"
+        and parts.hostname == "127.0.0.1"
+        and port is not None
+        and parts.username is None
+        and parts.password is None
+    )
 
 
 class Tray:

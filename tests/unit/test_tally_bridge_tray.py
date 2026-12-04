@@ -228,3 +228,50 @@ def test_serve_loop_runs_the_status_task(tmp_path):
 
     asyncio.run(m._serve_with_copy(Server(), None, None, None, None, None, None, status))
     assert ran == ["start", "stop"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:80@evil.com/",
+        "http://127.0.0.1:8765.evil.com/setup",
+        "https://127.0.0.1:8765/setup",
+        "http://127.0.0.1/setup",
+        "http://user:pw@127.0.0.1:8765/setup",
+    ],
+)
+def test_click_refuses_tricky_addresses(tmp_path, url):
+    opened = []
+    note = tray_app.open_setup_page(
+        ["tb"], run=_run_writing(url), open_url=opened.append, folder=str(tmp_path)
+    )
+    assert note and not opened
+
+
+def test_a_slow_probe_counts_as_closed_and_the_file_stays_fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "PROBE_S", 0.02)
+    path = tmp_path / st.STATUS_FILE
+
+    async def slow():
+        await asyncio.sleep(5)
+        return True
+
+    async def go():
+        stop = asyncio.Event()
+        task = asyncio.create_task(st.status_loop(path, slow, lambda: "linked", stop, every_s=0.01))
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if path.exists():
+                break
+        got = st.read_status(path)
+        stop.set()
+        await task
+        return got
+
+    got = asyncio.run(go())
+    assert got["tally_up"] is False
+
+
+def test_the_ten_second_line():
+    assert st.FRESH_S + tray_app.POLL_S <= 10
+    assert st.WRITE_EVERY_S + st.PROBE_S + tray_app.POLL_S <= 10
