@@ -1,0 +1,69 @@
+{
+  "manifest": {
+    "studio": 1,
+    "id": "clerk-app",
+    "name": "Clerk",
+    "purpose": "Enter visit rows.",
+    "views": [
+      {
+        "id": "visits",
+        "block": "table",
+        "title": "Visits",
+        "object": "visit"
+      }
+    ],
+    "pages": [
+      {
+        "id": "all",
+        "title": "All",
+        "layout": "table_workspace",
+        "regions": {
+          "main": [
+            "visits"
+          ]
+        }
+      }
+    ]
+  },
+  "report": {
+    "mobile_390": {
+      "overflow_nodes": 0,
+      "scroll_x": false,
+      "scroll_x_outside_table": false,
+      "stat_tiles": 3,
+      "first_element": {
+        "kind": "text",
+        "text": "Good morning, 4 visits today."
+      },
+      "empty_states": [
+        {
+          "view_id": "visits",
+          "sentences": 1,
+          "actions": 1
+        }
+      ]
+    },
+    "desktop": {
+      "overflow_nodes": 0,
+      "scroll_x": false,
+      "scroll_x_outside_table": false,
+      "stat_tiles": 3,
+      "first_element": {
+        "kind": "text",
+        "text": "Good morning, 4 visits today."
+      },
+      "empty_states": [
+        {
+          "view_id": "visits",
+          "sentences": 1,
+          "actions": 1
+        }
+      ]
+    }
+  },
+  "audience": null,
+  "expect": {
+    "check": 1,
+    "status": "fail"
+  }
+}
