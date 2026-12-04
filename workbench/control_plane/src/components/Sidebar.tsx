@@ -7,7 +7,7 @@ import { useSession, signOut } from "next-auth/react";
 import { forgetThisDevice } from "@/lib/push";
 import { clearOutbox } from "@/lib/chatOutbox";
 import { useHeldWithInstalls, useInstallNav } from "@/lib/shell/packageManifest";
-import { NAV_SECTIONS, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
+import { NAV_SECTIONS, PANES, paneOpenHref, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import { useAccess } from "@/components/AccessProvider";
 import { shouldPollWorkspace } from "@/lib/access";
 import { autoFoldEnabled, floatingOpen, isWorkEvent, shouldFold } from "@/lib/sidebarFold";
@@ -36,7 +36,8 @@ import {
 } from "@/lib/shell/shellNav";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
-import { latestShell, saveShellPrefs, useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
+import { latestShell, openOnOf, saveShellPrefs, useAppHomeOn, useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
+import { readLastRoutes, routeToKeep, writeLastRoute, type LastRoutes } from "@/lib/shell/lastRoute";
 import { EMPTY_SHELL, starBase, toggleStar } from "@/lib/shell/presets";
 import { foldHeading, isFolded, readFolds, writeFolds, type Folds } from "@/lib/shell/sidebarFolds";
 import { needsLabel, needsSuffix, rowMeta, rowName } from "@/lib/shell/navNeeds";
@@ -224,6 +225,30 @@ export default function Sidebar() {
   useEffect(() => {
     setFoldedSections(readFolds(foldScope));
   }, [foldScope]);
+  // App Home (AH-1, `navigation_shell.md` §4.6). A pane with a `home` opens
+  // on it while the shell read says `app_home`, unless the member chose
+  // "Where I left off". `paneOpenHref` is the one rule. The last route of
+  // each such app is kept per account on this device (`lastRoute.ts`).
+  // ⚠️ `home` above is the Home pane of the shell. These names differ on purpose.
+  const appHomeOn = useAppHomeOn();
+  const [lastRoutes, setLastRoutes] = useState<LastRoutes>({});
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the browser copy loads after the first frame, as the folds do
+    setLastRoutes(readLastRoutes(foldScope));
+  }, [foldScope]);
+  useEffect(() => {
+    const keep = routeToKeep(pathname, PANES);
+    if (!keep || !foldScope) return;
+    writeLastRoute(foldScope, keep.pane, keep.route);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the kept route follows the page
+    setLastRoutes((prev) => (prev[keep.pane] === keep.route ? prev : { ...prev, [keep.pane]: keep.route }));
+  }, [pathname, foldScope]);
+  const openHrefOf = (pane: NavPane): string =>
+    paneOpenHref(pane, {
+      appHome: appHomeOn,
+      openOn: openOnOf(shell.stored, pane.href),
+      lastRoute: lastRoutes[pane.href] ?? null,
+    });
   const toggleSection = (id: string) =>
     setFoldedSections((prev) => {
       const next = { ...prev, [id]: !prev[id] };
@@ -547,6 +572,7 @@ export default function Sidebar() {
               appFloors={navNeeds.floors}
               pinnedApps={pinnedApps}
               shellNav={shellNav}
+              openHref={openHrefOf}
             />
             );
           })}
@@ -932,6 +958,7 @@ export function NavSectionBlock({
   onRowMenu,
   menuHref = null,
   holdsCurrent = false,
+  openHref,
 }: {
   section: NavSection;
   pathname: string | null;
@@ -964,6 +991,8 @@ export function NavSectionBlock({
    * row would stay in view).
    */
   holdsCurrent?: boolean;
+  /** The href each row opens (`paneOpenHref`, AH-1). Absent: `pane.href`. */
+  openHref?: (pane: NavPane) => string;
 }) {
   const badgeFor = (href: string) => paneBadge(href, agentUpdateCount, runCounts, needsCounts, unreadCounts);
   if (collapsed) {
@@ -993,6 +1022,7 @@ export function NavSectionBlock({
               shellNav={shellNav}
               onRowMenu={onRowMenu}
               menuOpen={menuHref === p.href}
+              href={openHref?.(p)}
             />
           ))}
         </div>
@@ -1060,6 +1090,7 @@ export function NavSectionBlock({
                 shellNav={shellNav}
                 onRowMenu={onRowMenu}
                 menuOpen={menuHref === p.href}
+                href={openHref?.(p)}
               />
             );
             // A sub-app sits under its host: the same row, one step in, with
@@ -1125,6 +1156,7 @@ export function NavLink({
   shellNav = false,
   onRowMenu,
   menuOpen = false,
+  href,
 }: {
   pane: NavPane;
   pathname: string | null;
@@ -1153,7 +1185,13 @@ export function NavLink({
   onRowMenu?: RowMenuOpen;
   /** This row's menu is open, so its "···" stays in view (`data-pinned`). */
   menuOpen?: boolean;
+  /**
+   * Where the row opens (`paneOpenHref`, AH-1): the app's Home, the route
+   * where the member left off, or `pane.href`. Absent: `pane.href`.
+   */
+  href?: string;
 }) {
+  const opens = href ?? pane.href;
   // The shell nav matches by segment, so Home ("/") is active on Home only.
   const active = shellNav ? isActive(pathname, pane.href) : pathname?.startsWith(pane.href);
   // ⚠️ The shell nav draws ONE line per item, and the purpose is the hover
@@ -1178,7 +1216,7 @@ export function NavLink({
     return (
       <Link
         key={pane.href}
-        href={pane.href}
+        href={opens}
         title={
           (shellNav ? `${pane.label}: ${purpose}` : pane.label) +
           (spoken && needs !== undefined ? ` (${needsLabel(needs, needsFloor)})` : "")
@@ -1227,7 +1265,7 @@ export function NavLink({
   const link = (
       <Link
         key={pane.href}
-        href={pane.href}
+        href={opens}
         onClick={onNavigate}
         onContextMenu={
           onRowMenu
