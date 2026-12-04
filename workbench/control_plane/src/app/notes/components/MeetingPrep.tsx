@@ -454,6 +454,20 @@ export default function MeetingPrep({ meeting, onChanged, onSendBot }: Props) {
             >
               {filled} of {layers.length} context layers filled
             </p>
+            {ctx?.failed && (
+              <p
+                role="status"
+                className="mb-2 text-[11px] text-muted-foreground"
+              >
+                The context did not load.{" "}
+                <button
+                  onClick={() => void refresh()}
+                  className="text-primary hover:underline"
+                >
+                  Retry
+                </button>
+              </p>
+            )}
             {ctx && (
               <div className="space-y-1 text-[11px] leading-relaxed text-muted-foreground">
                 {ctx.past.slice(0, 2).map((p, i) => (
