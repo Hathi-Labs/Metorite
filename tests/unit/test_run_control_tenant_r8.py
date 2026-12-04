@@ -529,10 +529,26 @@ def test_an_own_reconnect_stops_when_another_run_resets_the_stream(graph_as_app,
     assert lines and '"RUN_FINISHED"' in lines[-1], lines
 
 
-def test_an_own_live_tail_stops_when_another_run_resets_the_stream(graph_as_app, fake_redis):  # noqa: F811
+def test_an_own_live_tail_stops_when_another_run_resets_the_stream(
+    graph_as_app, fake_redis, monkeypatch,  # noqa: F811
+):
     """Bob (org A) follows Alice's live run. A run of org B with no actor
     resets the stream (``start_detached`` fails open for no actor). Bob's
-    reconnect stops at the reset, and sends no event of org B."""
+    reconnect stops at the reset, and sends no event of org B.
+
+    Design G (task 4922, answer 70025e60) refuses that start in one process
+    (``test_run_org_guard_design_g.py``). A start in a second process can
+    still pass in the gap between its holder read and its holder write. The
+    test turns the design G check off to stand for that start, so the read
+    door is still fenced."""
+
+    async def _second_process_in_the_gap(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(
+        stream_relay, "_refuse_start_over_another_org", _second_process_in_the_gap,
+        raising=False,
+    )
     a, b = graph_as_app.org_a, graph_as_app.org_b
     tid = _tid()
 

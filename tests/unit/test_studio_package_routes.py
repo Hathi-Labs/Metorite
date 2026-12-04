@@ -1007,7 +1007,7 @@ def _handlers(tree: ast.Module) -> list[ast.AsyncFunctionDef]:
     return out
 
 
-def test_there_are_twenty_six_handlers():
+def test_there_are_twenty_seven_handlers():
     """A5 holds six, A5c-1 adds the delete preview and the delete, WS-PKG PKG-8b
     adds the org and group install, and G5 adds one version read. STU-K1a adds the
     template list and the one-step create from a template. WS-PKG PKG-10d adds Keep
@@ -1016,7 +1016,8 @@ def test_there_are_twenty_six_handlers():
     reject of the approval for the org. WS-STU J2b-2 adds the share with people.
     WS-STU B6a adds the member of a run with no viewer. WS-STU J2b-5 adds the
     per-person unshare. WS-STU J6b-1 adds the consent read of an install. WS-STU
-    G8a adds the read and the save of the draft files."""
+    G8a adds the read and the save of the draft files. SBX-6c adds the
+    approver's read of one pending version."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_approval", "create_from_template", "create_package",
                      "delete_package", "delete_preview", "get_draft_files", "get_package",
@@ -1024,7 +1025,8 @@ def test_there_are_twenty_six_handlers():
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
                      "list_approvals", "list_packages", "list_versions",
-                     "package_lifetime", "publish", "reject_approval", "request_approval",
+                     "package_lifetime", "publish", "read_approval", "reject_approval",
+                     "request_approval",
                      "restore_package", "save_draft", "save_draft_files", "set_install_run_as",
                      "share_package", "uninstall_package", "unshare_package"]
 

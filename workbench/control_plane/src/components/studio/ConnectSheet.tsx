@@ -12,6 +12,11 @@
  * so and names the next step, with no button. A read that failed shows one line with Retry, so it never
  * looks like a draft with no connection. Retry shows its busy state while the next read runs.
  *
+ * Ask an admin (WS-STU I8b-2, `ai_studio.md` §8.2): the line of a member who may not connect has Ask an
+ * admin. One press sends the ask, and the line then reads "You asked an admin to connect X" with
+ * Withdraw. Withdraw puts the line back. The gateway decides if the member may ask, and a refusal
+ * shows its words under the line. The line says that admins see the name of the member and of the app.
+ *
  * The sheet is the AF-6 pattern (`StudioFormDialog.tsx`): the shared `Modal`, a sheet on a phone. The
  * button is a link to the server's `setup_href` (`lib/studio/connect.ts`), so the leave guard of the
  * IDE asks before an unsaved draft goes. Studio copies no connect flow and no link of its own.
@@ -22,7 +27,10 @@ import Icon from "@/components/Icon";
 import { useBelowSm } from "@/components/studio/StudioFormDialog";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
-import { sheetCopy, subject, type ConnectLine } from "@/lib/studio/connect";
+import { invalidate } from "@/lib/dataCache";
+import {
+  ASK_PRIVACY, askAdmin, askedText, connectionsKey, sheetCopy, subject, withdrawAsk, type ConnectLine,
+} from "@/lib/studio/connect";
 import { productName } from "@/lib/brand";
 
 const LINE_ICON: Record<ConnectLine["kind"], { name: string; className: string }> = {
@@ -81,6 +89,23 @@ export interface ConnectLinesProps {
 /** The lines of the connections, with the one sheet that a Connect opens. */
 export function ConnectLines({ lines, failure = null, onRetry, retrying = false }: ConnectLinesProps) {
   const [open, setOpen] = useState<Extract<ConnectLine, { kind: "connect" }> | null>(null);
+  // The state of an ask that this page changed. It wins over the last read, which the next read replaces.
+  const [asked, setAsked] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<Record<string, string>>({});
+  const send = async (line: Extract<ConnectLine, { kind: "ask" }>, ask: boolean) => {
+    const name = line.row.name;
+    setBusy(name);
+    setRefusal((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== name)));
+    const result = await (ask ? askAdmin(line.pkg, name) : withdrawAsk(line.pkg, name));
+    setBusy(null);
+    if (result.ok) {
+      setAsked((a) => ({ ...a, [name]: ask }));
+      invalidate(connectionsKey(line.pkg));
+    } else {
+      setRefusal((r) => ({ ...r, [name]: result.message }));
+    }
+  };
   if (lines.length === 0 && failure === null) return null;
   return (
     <>
@@ -100,16 +125,37 @@ export function ConnectLines({ lines, failure = null, onRetry, retrying = false 
         ) : null}
         {lines.map((line) => {
           const icon = LINE_ICON[line.kind];
+          const isAsked = line.kind === "ask" ? asked[line.row.name] ?? line.asked : false;
+          const text = line.kind === "ask" && isAsked ? askedText(line.row) : line.text;
+          const note = line.kind === "ask" ? refusal[line.row.name] : undefined;
           return (
-            <li key={line.row.name} className="flex min-h-7 items-center gap-2 text-xs">
-              <Icon name={icon.name} size={14} className={`shrink-0 ${icon.className}`} />
-              <span className="min-w-0 flex-1 break-words text-foreground">{line.text}</span>
+            <li key={line.row.name} className="flex min-h-7 flex-wrap items-center gap-x-2 text-xs">
+              <Icon name={line.kind === "ask" && isAsked ? "Send" : icon.name} size={14}
+                className={`shrink-0 ${icon.className}`} />
+              <span className="min-w-0 flex-1 break-words text-foreground">{text}</span>
+              {line.kind === "ask" ? (
+                isAsked ? (
+                  <Button variant="ghost" size="sm" icon="Undo2" onClick={() => void send(line, false)}
+                    loading={busy === line.row.name} aria-label={`Withdraw the ask to connect ${subject(line.row)}`}>
+                    Withdraw
+                  </Button>
+                ) : (
+                  <Button variant="secondary" size="sm" icon="Send" onClick={() => void send(line, true)}
+                    loading={busy === line.row.name} aria-label={`Ask an admin to connect ${subject(line.row)}`}>
+                    Ask an admin
+                  </Button>
+                )
+              ) : null}
               {line.kind === "connect" ? (
                 <Button variant="secondary" size="sm" icon="Plug" onClick={() => setOpen(line)}
                   aria-label={`Connect ${subject(line.row)}`}>
                   Connect
                 </Button>
               ) : null}
+              {line.kind === "ask" && !isAsked ? (
+                <span className="basis-full pl-6 text-muted-foreground">{ASK_PRIVACY}</span>
+              ) : null}
+              {note ? <span role="alert" className="basis-full pl-6 text-destructive">{note}</span> : null}
             </li>
           );
         })}

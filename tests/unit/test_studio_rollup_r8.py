@@ -987,6 +987,16 @@ _BIG_HOT_SQL = (
 )
 
 
+def _analyze_records(p: Any) -> None:
+    """Refresh the statistics of `studio_records` before a bulk insert into
+    `studio_record_hot`. Each hot row checks its foreign key to its record. When
+    autovacuum read the table while it was small, that check takes a plan that
+    scans the rows, and the seed grows with the square of the row count.
+    Measured for task 1637: 184 s of setup, and 12 s with this call."""
+    with p.admin_engine.begin() as c:
+        c.execute(text("ANALYZE studio_records"))
+
+
 @pytest.fixture(scope="module")
 def big(promoted):  # noqa: F811
     """One parent with 50,000 children, in a package of org B."""
@@ -1000,6 +1010,8 @@ def big(promoted):  # noqa: F811
         async with tenant_session(p.org_b) as db:
             binds = {"oid": ent.id, "pid": parent.id, "a": ANA, "big": BIG}
             await db.execute(text(_BIG_RECORDS_SQL), binds)
+        _analyze_records(p)
+        async with tenant_session(p.org_b) as db:
             await db.execute(text(_BIG_HOT_SQL), binds)
         return SimpleNamespace(acc=acc, ent=ent, parent=parent)
 

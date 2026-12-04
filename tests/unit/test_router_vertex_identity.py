@@ -1555,3 +1555,127 @@ class TestTheLastFreeValues:
     def test_any_other_tool_choice_is_refused(self, vertex_on: None, choice: Any) -> None:
         with pytest.raises(vertex_identity.VertexRefused):
             vertex_identity.signed_call(_chat(tool_choice=choice))
+
+
+class TestTheConsoleSeesVertex:
+    """AROH-4c (task 4812). The operator console reads the same rule."""
+
+    def test_a_refused_identity_counts_as_401(
+        self, vertex_on: None, vendor: list, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import google.auth.exceptions
+        from customer_console import provider_balance
+
+        def _refused(scopes: Any = None, **_: Any) -> Any:
+            raise google.auth.exceptions.RefreshError("the identity was refused")
+
+        monkeypatch.setattr(google.auth, "default", _refused)
+        provider_balance.drain_refusals()
+        with pytest.raises(vertex_identity.VertexNoToken):
+            asyncio.run(router_mod._litellm_call(**_chat()))
+        rows = provider_balance.drain_refusals()
+        assert [(r["provider"], r["status"], r["refusals"]) for r in rows] == [
+            ("vertex_ai", vertex_identity.TOKEN_FAILED_STATUS, 1)
+        ]
+        assert vendor == []
+
+    def test_a_hung_token_source_is_a_503_never_key_rejected(
+        self, vertex_on: None, vendor: list, hung_token: None
+    ) -> None:
+        """Review P2-a: a deadline is a local fault. It must not read as
+        "key rejected" on the panel."""
+        from datetime import UTC, datetime
+
+        from customer_console import provider_balance
+
+        provider_balance.drain_refusals()
+        with pytest.raises(vertex_identity.VertexNoToken):
+            asyncio.run(router_mod._litellm_call(**_chat()))
+        rows = provider_balance.drain_refusals()
+        assert [(r["provider"], r["status"]) for r in rows] == [
+            ("vertex_ai", vertex_identity.TOKEN_FAULT_STATUS)
+        ]
+        now = datetime.now(UTC)
+        verdict = provider_balance.assess(
+            provider_balance.HealthInput(
+                provider="vertex_ai", probe_status="not_exposed",
+                last_refusal_by_status={503: now}, recent_count_by_status={503: 1},
+            ),
+            now=now,
+        )
+        assert verdict.cause != "key" and verdict.status != "refusing"
+
+    def test_a_pool_timeout_is_a_503(
+        self, vertex_on: None, vendor: list, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from customer_console import provider_balance
+
+        async def _full_pool(awaitable: Any, timeout: float) -> Any:
+            awaitable.cancel()
+            raise TimeoutError("the pool is full")
+
+        monkeypatch.setattr(vertex_identity.asyncio, "wait_for", _full_pool)
+        provider_balance.drain_refusals()
+        with pytest.raises(vertex_identity.VertexNoToken):
+            asyncio.run(router_mod._litellm_call(**_chat()))
+        assert [r["status"] for r in provider_balance.drain_refusals()] == [503]
+
+    def test_one_token_failure_strikes_every_vertex_step_of_the_walk(
+        self, vertex_on: None, vendor: list, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review P3: two Vertex steps must not wait for the token twice, and
+        must not count the outage twice."""
+        import google.auth.exceptions
+        from customer_console import provider_balance
+
+        tries: list[str] = []
+
+        def _refused(scopes: Any = None, **_: Any) -> Any:
+            tries.append("token")
+            raise google.auth.exceptions.RefreshError("refused")
+
+        monkeypatch.setattr(google.auth, "default", _refused)
+        provider_balance.drain_refusals()
+
+        async def _attempt(step: ResolvedTier) -> str:
+            if vertex_identity.is_vertex(step.model):
+                await router_mod._litellm_call(**_chat(model=step.model))
+            return "answered"
+
+        steps = _steps(MODEL, "vertex_ai/gemini-2.5-flash", "deepseek/deepseek-chat")
+        answer, step = asyncio.run(walk_chain(steps, _attempt))
+        assert (answer, step.model) == ("answered", "deepseek/deepseek-chat")
+        rows = provider_balance.drain_refusals()
+        assert [(r["provider"], r["refusals"]) for r in rows] == [("vertex_ai", 1)]
+        assert vendor == []
+
+    def test_a_good_token_step_counts_nothing(self, vertex_on: None, vendor: list) -> None:
+        from customer_console import provider_balance
+
+        provider_balance.drain_refusals()
+        asyncio.run(router_mod._litellm_call(**_chat()))
+        assert provider_balance.drain_refusals() == []
+
+    @pytest.mark.parametrize(
+        ("model", "verb", "served"),
+        [
+            (MODEL, "acompletion", True),
+            ("vertex_ai/gemini-2.0-flash", "acompletion", True),
+            (MODEL, "aspeech", False),
+            ("vertex_ai/claude-sonnet-4", "acompletion", False),
+            ("vertex_ai-language-models/gemini-2.5-flash", "acompletion", False),
+            ("gemini/gemini-2.5-flash", "acompletion", False),
+        ],
+    )
+    def test_serves_is_the_rule_signed_call_applies(
+        self, vertex_on: None, model: str, verb: str, served: bool
+    ) -> None:
+        assert vertex_identity.serves(model, verb) is served
+        if not vertex_identity.is_vertex(model):
+            return
+        kwargs = {"model": model, "messages": [{"role": "user", "content": "x"}]}
+        if served:
+            vertex_identity.signed_call(kwargs, verb)
+        else:
+            with pytest.raises(vertex_identity.VertexUnserved):
+                vertex_identity.signed_call(kwargs, verb)

@@ -24,7 +24,7 @@ Gate: AGENT-SAFE. After I8b-1a. Rung 7, demo task 3167
 
 **Verify:** `uv run pytest tests/unit/test_shell_needs.py tests/unit/test_shell_needs_r8.py tests/unit/test_shell_feed.py tests/unit/test_feed_rank.py tests/unit/test_feed_fold_fingerprint.py tests/unit/test_kb_my_day.py tests/unit/test_my_day_prefs.py tests/unit/test_reach_plan.py -p no:xdist -rs`. Run `bash scripts/dev_db.sh` first, so the R8 class runs and does not skip.
 
-**Trap 1: the badge counts a row that the client drops.** `isItem` in `needs.ts` drops a kind that is not in its `KIND_ORDER`, so the client shows no row. But the bell badge reads the `total` of the server, and that count holds the row. So an admin sees a badge with no row. Do not put a real org on either flag before I8b-2 merges.
+**Trap 1: the badge counts a row that the client drops.** `isItem` in `needs.ts` drops a kind that is not in its `KIND_ORDER`, so the client shows no row. But the bell badge reads the `total` of the server, and that count holds the row. So an admin sees a badge with no row. **Closed by I8b-2 (2026-12-02, task 3298):** `connection_ask` is now in the `KIND_ORDER` of `needs.ts`, so the row shows. Do not put a real org on either flag before I8b-2 reaches production.
 
 **Trap 2: the feed cache.** With `MY_DAY_CACHE` on, the `/shell/feed` cache can hold the row for up to 600 s after a connect, because a connect bumps no version. The acceptance holds on `GET /shell/needs`.
 

@@ -584,3 +584,109 @@ def test_one_billing_400_shows_the_vendor_out_with_cause_payment():
     v = pb.assess(h, now=NOW)
     assert (v.status, v.cause) == ("out", "payment")
     assert msg not in repr(rows)
+
+
+# ── AROH-4c (task 4812): a vendor that signs with the machine's identity ────
+
+
+class _NoConn:
+    """The store is patched, so no statement may reach a connection."""
+
+    def execute(self, *a: Any, **k: Any) -> Any:  # pragma: no cover
+        raise AssertionError("the store was not patched")
+
+
+def _patch_report_store(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    names: list[str],
+    refusals: dict[str, dict[str, Any]] | None = None,
+    health: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    from customer_console import store
+
+    monkeypatch.setattr(store, "provider_platform_names", lambda conn: list(names))
+    monkeypatch.setattr(store, "provider_health_rows", lambda conn: dict(health or {}))
+    monkeypatch.setattr(store, "provider_refusal_summary",
+                        lambda conn, **kw: dict(refusals or {}))
+    monkeypatch.setattr(store, "spend_by_provider", lambda conn, **kw: [])
+
+
+def _one_401(at: datetime) -> dict[str, Any]:
+    return {"by_status": {401: at}, "recent_by_status": {401: 1}, "refusals": 1,
+            "server_errors": 0, "last_status": 401, "last_at": at}
+
+
+@pytest.fixture
+def no_vertex(monkeypatch: pytest.MonkeyPatch) -> None:
+    from customer_console import vertex_identity
+
+    monkeypatch.delenv(vertex_identity.PROJECT_ENV, raising=False)
+
+
+@pytest.fixture
+def vertex_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    from customer_console import vertex_identity
+
+    monkeypatch.setenv(vertex_identity.PROJECT_ENV, "aroh-test-project")
+
+
+def test_with_the_setting_off_the_report_is_the_platform_rows_only(monkeypatch, no_vertex):
+    """Metorite sets nothing, so no row is added and no reason changes."""
+    _patch_report_store(monkeypatch, names=["deepseek"],
+                        refusals={"deepseek": _one_401(NOW)})
+    rows = pb.health_report(_NoConn(), now=NOW, env={})
+    assert [r["provider"] for r in rows] == ["deepseek"]
+    assert rows[0]["reason"] == "The vendor rejected our key on recent calls (401)."
+
+
+def test_the_off_report_has_the_same_bytes_as_a_report_with_no_signed_vendor(
+    monkeypatch, no_vertex,
+):
+    """The off state calls nothing new: the set is empty, so the rows match a
+    report built with the machine identity forced off."""
+    import json
+
+    from customer_console import vertex_identity
+
+    _patch_report_store(monkeypatch, names=["anthropic", "deepseek"],
+                        refusals={"deepseek": _one_401(NOW)},
+                        health={"anthropic": {"probe_status": None}})
+    off = json.dumps(pb.health_report(_NoConn(), now=NOW, env={}), sort_keys=False)
+    monkeypatch.setattr(vertex_identity, "machine_identity_vendors", lambda: frozenset())
+    forced = json.dumps(pb.health_report(_NoConn(), now=NOW, env={}), sort_keys=False)
+    assert off == forced
+
+
+def test_with_the_setting_on_vertex_has_a_row_with_no_probe(monkeypatch, vertex_on):
+    _patch_report_store(monkeypatch, names=["deepseek"])
+    rows = {r["provider"]: r for r in pb.health_report(_NoConn(), now=NOW, env={})}
+    assert sorted(rows) == ["deepseek", "vertex_ai"]
+    vx = rows["vertex_ai"]
+    assert (vx["status"], vx["cause"]) == ("unknown", "invisible")
+    assert vx["reason"] == "This vendor does not expose its balance. Watch for refusals."
+    assert vx["balance_exposed"] is False
+
+
+def test_a_failed_token_step_shows_vertex_refusing(monkeypatch, vertex_on):
+    """🔴 The outage the console could not see: the token step fails, the walk
+    reports no status, and the chain falls over in silence."""
+    from customer_console import vertex_identity
+
+    vertex_identity._note_token_failure()
+    assert [(r["provider"], r["status"]) for r in pb.drain_refusals()] == [("vertex_ai", 401)]
+
+    _patch_report_store(monkeypatch, names=[], refusals={"vertex_ai": _one_401(NOW)})
+    (vx,) = pb.health_report(_NoConn(), now=NOW, env={})
+    assert (vx["provider"], vx["status"], vx["cause"]) == ("vertex_ai", "refusing", "key")
+    assert vx["reason"] == pb._SIGNED_KEY_REASON
+    assert vx["last_refusal_status"] == 401
+
+
+def test_a_served_call_after_the_token_failure_clears_it(monkeypatch, vertex_on):
+    _patch_report_store(
+        monkeypatch, names=[], refusals={"vertex_ai": _one_401(NOW - timedelta(minutes=5))},
+        health={"vertex_ai": {"last_success_at": NOW - timedelta(minutes=1)}},
+    )
+    (vx,) = pb.health_report(_NoConn(), now=NOW, env={})
+    assert vx["status"] == "unknown"

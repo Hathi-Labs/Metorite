@@ -51,6 +51,7 @@ export const TOKEN_FLOW_THROUGH = {
   "--violet": "inherit",
   "--violet-foreground": "inherit",
   "--hatch-stripe": "inherit",
+  "--external-pending": "inherit",
   "--cat-1": "inherit",
   "--cat-2": "inherit",
   "--cat-3": "inherit",
