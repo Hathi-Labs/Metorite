@@ -1134,7 +1134,7 @@ def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
     lines: list[str] = []
     def plain(value: str, room: int) -> str:
         # No format character (a direction override) and no mark of the fence.
-        kept = "".join(c for c in value if c not in "«»" and unicodedata.category(c) != "Cf")
+        kept = strip_hidden(value).replace("«", "").replace("»", "")
         return _line_of(kept, room)
 
     if isinstance(audience, str):
