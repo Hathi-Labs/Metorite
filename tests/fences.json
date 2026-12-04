@@ -116,6 +116,7 @@
       "tests/unit/test_member_habits.py",
       "tests/unit/test_member_seal.py",
       "tests/unit/test_memory_isolation_r8.py",
+      "tests/unit/test_migration_backfill_binds_tenant.py",
       "tests/unit/test_migration_prefixes.py",
       "tests/unit/test_narrowing_one_seam.py",
       "tests/unit/test_nightly_release_box.py",
