@@ -1106,6 +1106,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **STU-Q15a** | 🔨 BUILT, dark (2026-11-06) | HIGH | AGENT-SAFE | [row](ai_studio_rows/STU-Q15a.md) |
 | **B6** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6.md) |
 | **B6a** | 🔨 BUILT, dark (2026-11-13, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6a.md) |
+| **B6b** | 🔨 BUILT, dark (2026-12-02, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6b.md) |
 | **B7** | 🔨 BUILT, dark (2026-11-13, task 1414) | STD | AGENT-SAFE | [row](ai_studio_rows/B7.md) |
 | **B8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B8.md) |
 | **B9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B9.md) |
@@ -1207,7 +1208,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
 | **D13b-2** | 🔨 BUILT, dark (2026-11-30, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
 | **D13c** | 🔨 BUILT, dark (2026-12-01, task 1421) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
-| **D13c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
+| **D13c-2** | 🔨 BUILT, dark (2026-12-02, defaults Q1 A, Q2 A, Q3 A) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
 | **D13c-3** | 🔨 4771a and 4771b BUILT, dark (2026-12-01, task 4771, migration 595) | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
 | **D13d** | open | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
@@ -1409,7 +1410,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 |---|---|---|---|---|
 | **I1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1.md) |
 | **I1a** | 🔨 BUILT, dark (2026-11-14), task 1197 | STD | AGENT-SAFE | [row](ai_studio_rows/I1a.md) |
-| **I1b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
+| **I1b** | 🔨 BUILT, dark (2026-12-02), task 3204 | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
 | **I1c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
 | **I2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I2.md) |
 | **I3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I3.md) |
@@ -1461,7 +1462,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2d** | 🔨 BUILT, dark (2026-11-19, task 3765) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2d.md) |
 | **J3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
 | **J3a** | 🔨 BUILT, dark (2026-11-11, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3a.md) |
-| **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
+| **J3b** | 🔨 J3b-1 BUILT. J3b-2a BUILT, dark (2026-12-02, task 1201). J3b-2b is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
 | **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 🔨 BUILT, dark (2026-12-02, task 4847) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
@@ -1521,7 +1522,7 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 | Id | Status | Tier | Gate | Row |
 |---|---|---|---|---|
 | **CE-1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-1.md) |
-| **CE-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
+| **CE-3** | 🔨 CE-3a, CE-3b-1 BUILT, dark (2026-12-04, tasks 4957, 4958). CE-3b-2, CE-3c open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-3.md) |
 | **CE-4** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/CE-4.md) |
 | **CE-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-5.md) |
 | **CE-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/CE-6.md) |
@@ -1744,6 +1745,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A manifest names no colour, px size, unknown block or class X action | New with A2 and D12: `tests/unit/test_studio_manifest.py` |
 | The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
 | A connection name has the grammar of I1a, and a field key names no secret. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, an install with a missing connection is `needs_setup`, and the door refuses each action of it. In any other org, nothing changes | New with I1a: `tests/unit/test_studio_manifest.py`, `tests/unit/test_package_host_resolve.py`, `tests/unit/test_studio_action_door.py`, and the R8 suites `test_package_host_resolve_r8.py`, `test_studio_action_door_r8.py` and `test_studio_run_as_r8.py` |
+| A workflow names its connections in the config of its trigger, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a publish, a rollback and an enable refuse a trigger with a missing `member` connection. An `org` connection fails closed until I9b-2, even with a connected org row | New with I1b: `tests/unit/test_workflows_connections.py` and `tests/unit/test_workflows_connections_r8.py` (R8) |
 | Studio copies no connect flow. It sends the browser to the server's `setup_href`, and a return goes only to a path of this site under `/studio/` | New with I8a: `src/components/studio/ConnectSheet.test.ts`, `src/lib/studio/connect.test.ts`, `src/app/integrations/components/mcpConnect.test.ts` and `tests/unit/test_studio_connect_in_place.py`. R8: `tests/unit/test_studio_connect_in_place_r8.py` |
 | One module runs SQL on `integration_attention`, and it names no credential column. Each of the six registry writers clears the asks of a provider only for a `connected` org row, in a savepoint, and only while the gate holds the org. An ask of org A never reaches org B | New with I8b-1a: `tests/unit/test_studio_connection_ask.py` and `tests/unit/test_studio_connection_ask_r8.py` (R8) |
 | A package reaches data only through a declared catalog action | New with B2a: `tests/unit/test_studio_action_door_r8.py` (R8) and `tests/unit/test_studio_action_door.py` |
@@ -2008,7 +2010,7 @@ Kind `none` for the whole app. K5 ships it as a first-party template, so the HR 
 | 5. It shows everywhere | Approved leave appears in Calendar and in Out today | A People door that writes `people_absences` | **I4** and MCP-P4 |
 | 6. Pay run | HR opens the month, and each person gets a pay line | Schedule trigger (E3), formulas and roll-ups (C7), statutory rates as data | E3 and H-328, C7 with exact money rounding, **E8** (a batch), **B6** (no viewer) |
 | 7. Pay review | HR sees totals and each line, and approves once | State machine (C6), one card for the run | STU-Q14 |
-| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c** (built, dark): `object:<name>.render` makes one PDF of one record, with no template and no lines. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store, and D13c is its first writer. D13d adds the template, and D13c-2 adds the lines |
+| 8. Slips | Each line gets a PDF slip from one template | `render_pdf`, a template block | **D13c** (built, dark): `object:<name>.render` makes one PDF of one record, with no template and no lines. D13a built the record layout, with a lines table, a logo on page 1, and PNG or JPEG. D13b built the file store, and D13c is its first writer. D13d adds the template. **D13c-2** (built, dark) prints the lines of the first lines field in the one table |
 | 9. Email | Each person gets one mail with one attachment | The Email door, the throttle of `whatsapp.broadcast` | **I3**: no bulk send, no merge, no org sender, no send limit. STU-Q13 |
 | 10. Self-service | An employee asks "show my last slip", and only their slip shows | Row rule, a chat card | **C8**, **C9**. STU-Q12 for a person with no seat |
 | 11. Native | Sidebar, ⌘K, the bell ("3 leaves wait"), a Home card | PKG-8, H1, H2 | PKG-5b part 2, PKG-6, PKG-7, PKG-8 |

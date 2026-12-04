@@ -210,6 +210,9 @@ async def test_push_sse_event_parses_both_frame_formats(fake_redis):
 
 # ── Cross-worker control bus (P1-2) ─────────────────────────────────────────
 
+#: The server-side org of each run and command (task 4348 slice 2b-1).
+_CTL_ORG = "org-traj-ctl"
+
 
 @pytest.fixture(autouse=True)
 def _clean_control_state():
@@ -230,8 +233,11 @@ async def test_dispatch_control_applies_locally_without_publishing(fake_redis):
     seen: list[dict] = []
     stream_relay.register_control_command(
         tid, "cancel", lambda cmd: (seen.append(cmd), True)[-1],
+        organization_id=_CTL_ORG,
     )
-    ok = await stream_relay.dispatch_control(tid, {"cmd": "cancel"})
+    ok = await stream_relay.dispatch_control(
+        tid, {"cmd": "cancel"}, organization_id=_CTL_ORG,
+    )
     assert ok is True
     assert seen == [{"cmd": "cancel"}]
 
@@ -245,6 +251,7 @@ async def test_dispatch_control_relays_to_owning_worker(fake_redis):
     # "Owning worker": register the local applier + subscribe its listener.
     stream_relay.register_control_command(
         tid, "respond_input", lambda cmd: (applied.append(cmd), True)[-1],
+        organization_id=_CTL_ORG,
     )
     stream_relay._start_control_listener(tid)
     await asyncio.sleep(0.02)  # let the subscribe land
@@ -253,6 +260,7 @@ async def test_dispatch_control_relays_to_owning_worker(fake_redis):
     # travels through Redis pub/sub, not the in-proc handler call).
     delivered = await stream_relay.publish_control(
         tid, {"cmd": "respond_input", "request_id": "r1", "answer": "yes"},
+        organization_id=_CTL_ORG,
     )
     assert delivered == 1  # the owning worker's listener received it
 
@@ -270,7 +278,9 @@ async def test_dispatch_control_relays_to_owning_worker(fake_redis):
 
 async def test_dispatch_control_false_when_no_run_anywhere(fake_redis):
     """No local handler AND no subscriber AND not active → not delivered."""
-    ok = await stream_relay.dispatch_control("traj-ctl-dead", {"cmd": "cancel"})
+    ok = await stream_relay.dispatch_control(
+        "traj-ctl-dead", {"cmd": "cancel"}, organization_id=_CTL_ORG,
+    )
     assert ok is False
 
 
@@ -284,12 +294,13 @@ async def test_cancel_run_relays_over_bus_when_task_not_local(fake_redis):
     # Stand in for the owning worker: local cancel applier + live listener.
     stream_relay.register_control_command(
         tid, "cancel", lambda cmd: (cancelled.append(cmd), True)[-1],
+        organization_id=_CTL_ORG,
     )
     stream_relay._start_control_listener(tid)
     await asyncio.sleep(0.02)
 
     # No _DETACHED_TASKS entry on "this" worker → cancel_run must relay.
-    found = await stream_relay.cancel_run(tid)
+    found = await stream_relay.cancel_run(tid, organization_id=_CTL_ORG)
     assert found is True  # relayed to a live subscriber
 
     for _ in range(50):

@@ -70,7 +70,7 @@ _RUN = (
     "(member emails) are keyed by a thread id"
 )
 _OWNER = (
-    "cc:run-owner and cc:recover are keyed by a thread id and sit beside "
+    "cc:runowner and cc:recover are keyed by a thread id and sit beside "
     "cc:active, so they move with stream_relay's keys"
 )
 _INGEST = (
@@ -89,8 +89,13 @@ ALLOWED: dict[str, Allow] = {
         "the raw pool of every stream_relay and run_liveness key below. "
         "It goes when the last of them moves",
     ),
-    f"{_SR}::push_event": Allow(
-        "a", "2", {"key:xadd": 1, "key:expire": 1, "key:set": 1}, _RUN),
+    f"{_SR}::push_event": Allow("a", "2", {"key:xadd": 1, "key:expire": 1}, _RUN),
+    f"{_SR}::_keep_run_alive": Allow(
+        "a", "2", {"key:set": 1, "key:expire": 1},
+        f"{_RUN}. Slice 2b-1 (task 4348) moved the cc:active refresh of "
+        "push_event and touch_active here, and added the refresh of the "
+        "holder cc:runowner, so the count did not move",
+    ),
     f"{_SR}::replay_events": Allow("a", "2", {"key:xread": 1}, _RUN),
     f"{_SR}::subscribe_events": Allow(
         "a", "2", {"key:get": 1, "key:xread": 2, "key:exists": 1}, _RUN),
@@ -104,7 +109,7 @@ ALLOWED: dict[str, Allow] = {
     f"{_SR}::stream_head_ms": Allow("a", "2", {"key:xrange": 1}, _RUN),
     f"{_SR}::stream_head": Allow("a", "2", {"key:xrange": 1}, _RUN),
     f"{_SR}::is_active": Allow("a", "2", {"key:get": 1}, _RUN),
-    f"{_SR}::touch_active": Allow("a", "2", {"key:set": 1, "key:expire": 1}, _RUN),
+    f"{_SR}::touch_active": Allow("a", "2", {"key:expire": 1}, _RUN),
     f"{_SR}::list_live_runs": Allow(
         "a", "2", {"key:get": 1},
         "reads cc:active of each run of the org's liveruns hash. The hash is "
@@ -172,7 +177,7 @@ ALLOWED: dict[str, Allow] = {
         {"key:smembers": 1, "key:exists": 1, "key:set": 1, "key:hgetall": 1,
          "key:get": 2, "key:delete": 1, "key:srem": 1},
         "the sweep of dead processes. Its process keys are b, and its reads "
-        "of cc:run-owner and cc:active (keyed by a thread id) move in slice 2",
+        "of cc:runowner and cc:active (keyed by a thread id) move in slice 2",
     ),
     "apps/services/orchestrator/orchestrator/pending_ask.py::_run_facts": Allow(
         "b", "", {"key:hget": 1},
