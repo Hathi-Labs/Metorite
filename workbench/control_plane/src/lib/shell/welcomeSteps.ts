@@ -4,8 +4,10 @@
  * each rule is an assertion. Fence: `welcomeSteps.test.ts`.
  *
  * One small store joins them (WS-62 CF-2): whether the dialog is open NOW,
- * so the chat-first landing and the nudge can wait for it to close. The
- * dialog writes it, and nothing else does.
+ * so the chat-first landing and the nudge can wait for it to close. Two
+ * first sign-in dialogs write it, each under its own name: this dialog
+ * ("welcome") and the THEME-1 question "Light or dark?" ("mode",
+ * `lib/theme/modeQuestion.ts`). It reads open while either holds it.
  */
 
 import { useSyncExternalStore } from "react";
@@ -55,11 +57,21 @@ export function withoutWelcome(href: string, param = "welcome"): string {
 
 // ── Is the dialog open now? ──────────────────────────────────────────────────
 
+/** Who holds the signal open. Each first sign-in dialog writes its own name. */
+export type WelcomeHolder = "welcome" | "mode";
+
+const _holders = new Set<WelcomeHolder>();
 let _welcomeOpen = false;
 const _welcomeListeners = new Set<() => void>();
 
-/** The dialog reports its open state here, on every change. */
-export function setWelcomeOpen(open: boolean): void {
+/**
+ * A dialog reports its open state here, on every change. `who` names the
+ * dialog. The signal is open while any dialog holds it.
+ */
+export function setWelcomeOpen(holds: boolean, who: WelcomeHolder = "welcome"): void {
+  if (holds) _holders.add(who);
+  else _holders.delete(who);
+  const open = _holders.size > 0;
   if (_welcomeOpen === open) return;
   _welcomeOpen = open;
   // The guide waits while the dialog is open and starts when it closes (GD-4).
@@ -89,5 +101,6 @@ export function useWelcomeOpen(): boolean {
 /** Tests only. */
 export function __resetWelcomeForTests(): void {
   _welcomeOpen = false;
+  _holders.clear();
   _welcomeListeners.clear();
 }

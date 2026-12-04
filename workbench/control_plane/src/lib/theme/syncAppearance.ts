@@ -50,6 +50,9 @@
  *    the newest change.
  * 9. The write goes only to the bound scope. A passive tab (another tab moved
  *    the pointer to another account) writes nothing.
+ * 10. THEME-1: the read tells its caller what it found (`AppearanceRead`).
+ *    A failed read tells null. So `ThemeProvider` asks "Light or dark?" only
+ *    after the read settled, and never over a server copy with a mode.
  *
  * Fence: `syncAppearance.test.ts`. The colour rule is `css.ts::isSafeColor`,
  * and `tests/fixtures/accent_samples.json` holds it to the gateway's port.
@@ -90,6 +93,15 @@ export type ServerAppearance = {
   updated_at: string | null;
 };
 
+/**
+ * What the one read found (THEME-1). `mode` is the mode of the server copy,
+ * or null with no copy, an all-null copy or the feature off (404).
+ * `applied` is true when the server copy won and the page applied it. It is
+ * false when a member change in this page, an unsent mark or another
+ * account won. A failed read gives null in place of this record.
+ */
+export type AppearanceRead = { mode: ThemeMode | null; applied: boolean };
+
 /** How the apply reaches next-themes. `ThemeProvider` gives its `setTheme`. */
 export type AppearanceApply = { setMode: (mode: ThemeMode) => void };
 
@@ -100,6 +112,8 @@ const sync = {
   bound: null as string | null,
   /** The scope whose one read has started. */
   readFor: null as string | null,
+  /** THEME-1: the one read of `readFor`, so a second caller hears the same answer. */
+  reading: null as Promise<AppearanceRead | null> | null,
   /** A member change came before the bind. The bind sends it. */
   pending: false,
   timer: null as ReturnType<typeof setTimeout> | null,
@@ -321,7 +335,7 @@ export function applyServerAppearance(server: ServerAppearance, apply: Appearanc
   return applied;
 }
 
-async function readAndApply(scope: string, apply: AppearanceApply): Promise<void> {
+async function readAndApply(scope: string, apply: AppearanceApply): Promise<AppearanceRead | null> {
   let body: unknown;
   try {
     const res = await fetch(APPEARANCE_URL, { cache: "no-store" });
@@ -329,18 +343,19 @@ async function readAndApply(scope: string, apply: AppearanceApply): Promise<void
       // The feature is dark for this org. No mark stays, and no PUT goes.
       if (sync.bound === scope) sync.off = true;
       clearUnsent(scope);
-      return;
+      return { mode: null, applied: false };
     }
-    if (!res.ok) return;
+    if (!res.ok) return null;
     body = await res.json();
   } catch {
     // A failed read changes nothing. A mark stays for the next bind.
-    return;
+    return null;
   }
+  const server = parseServerAppearance(body);
+  const mode = server?.mode ?? null;
   // A member change while the read was out wins, and its own write follows.
   // Another account wins too.
-  if (sync.touched || sync.bound !== scope || !owns(scope)) return;
-  const server = parseServerAppearance(body);
+  if (sync.touched || sync.bound !== scope || !owns(scope)) return { mode, applied: false };
   const mark = unsentMark(scope);
   if (mark !== null) {
     const serverAt = server?.updated_at ? Date.parse(server.updated_at) : NaN;
@@ -348,13 +363,14 @@ async function readAndApply(scope: string, apply: AppearanceApply): Promise<void
       // A choice of this browser never reached the server, and it is newer
       // than the server copy. Send it, and do not apply the server copy.
       void send(scope);
-      return;
+      return { mode, applied: false };
     }
     // The server copy is as new as the mark, or newer: another device wrote
     // it after the choice of this browser. The server copy wins.
     clearUnsent(scope, mark);
   }
   if (server) applyServerAppearance(server, apply);
+  return { mode, applied: !!server };
 }
 
 /**
@@ -363,14 +379,18 @@ async function readAndApply(scope: string, apply: AppearanceApply): Promise<void
  * each scope. The read decides between an unsent mark and the server copy by
  * their times. It does nothing with no full scope, in a passive tab, or when
  * this tab shows another scope.
+ *
+ * It resolves with what the read found (`AppearanceRead`), or null when no
+ * read ran or the read failed. A second call for the same scope gets the
+ * answer of the first read, and starts no read.
  */
 export function startAppearanceSync(
   email: string | null | undefined,
   organizationId: string | null | undefined,
   apply: AppearanceApply,
-): Promise<void> {
+): Promise<AppearanceRead | null> {
   const scope = appearanceScopeFor(email, organizationId);
-  if (!scope || !owns(scope)) return Promise.resolve();
+  if (!scope || !owns(scope)) return Promise.resolve(null);
   if (sync.bound && sync.bound !== scope) {
     // Another account in the same page. The old account's change stays with
     // the old account: it is not sent to this one.
@@ -391,9 +411,10 @@ export function startAppearanceSync(
     if (!sync.off) markUnsent(scope, sync.lastChange);
     void send(scope);
   }
-  if (sync.readFor === scope) return Promise.resolve();
+  if (sync.readFor === scope) return sync.reading ?? Promise.resolve(null);
   sync.readFor = scope;
-  return readAndApply(scope, apply);
+  sync.reading = readAndApply(scope, apply);
+  return sync.reading;
 }
 
 /** Tests only: start a new page session. The store listener stays. */
@@ -402,6 +423,7 @@ export function __resetAppearanceSyncForTests(): void {
   sync.touched = false;
   sync.bound = null;
   sync.readFor = null;
+  sync.reading = null;
   sync.pending = false;
   sync.timer = null;
   sync.memberMode = null;
