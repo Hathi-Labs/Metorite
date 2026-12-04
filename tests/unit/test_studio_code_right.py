@@ -742,12 +742,19 @@ _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
 #: the module ``code_right`` in many scopes (the admin routes read and write
 #: the setting), so for that file the scan watches ``code_refusal`` alone.
 _CODE_SETTINGS = "apps/services/gateway/gateway/routes/studio/code_settings.py"
+#: CE-3b-1 (task 4958) widens the scan by ONE file: the build engine. Its
+#: Studio form reads the draft before the card (``_studio_draft_refusal``,
+#: through ``get_draft_files``) and writes the module after a good smoke run
+#: (``_studio_merge``, through ``merge_module_files``). No other scope of it
+#: names a draft-files function, and none names the gate.
+_USER_TOOL_BUILD = "packages/acb_skills/acb_skills/user_tool_build.py"
 _SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # (the scopes that name the gate, the scopes that name a draft-files function)
     _PACKAGES: (frozenset(), _DRAFT_FILES),
     _PACKAGES_STORE: (_STORE_GATE, frozenset({"save_draft_files", _MODULE_MERGE})),
     _OBJECTS_STORE: (frozenset(), frozenset()),
     _CODE_SETTINGS: (frozenset({"get_my_code_right"}), frozenset()),
+    _USER_TOOL_BUILD: (frozenset(), frozenset({"_studio_draft_refusal", "_studio_merge"})),
 }
 #: The names that the scan watches as the gate, for each file. The default is
 #: :data:`_GATE`.
@@ -1024,15 +1031,19 @@ def module_writers(src: str) -> dict[str, list[object]]:
 def test_only_the_merge_writes_a_module() -> None:
     """CE-3a decision 4 (R7 fence). ``save_draft_files`` calls the writer with
     ``modules=False``, and only ``merge_module_files`` passes ``modules=True``.
-    No other store scope calls the writer. No file of ``apps`` or ``packages``
-    outside the store names ``merge_module_files`` yet: the slice is dark
-    until CE-3b widens this list with the build."""
+    No other store scope calls the writer. CE-3b-1 (task 4958) widens the
+    list by ONE file: the build engine ``user_tool_build.py`` is the one
+    caller of ``merge_module_files`` outside the store, and only its scope
+    ``_studio_merge`` names it (the scan of :data:`_SCAN`). No route names
+    it."""
     src = _store_src()
     assert module_writers(src) == {"save_draft_files": [False], _MODULE_MERGE: [True]}
     sources = {p.relative_to(_ROOT).as_posix(): p.read_text(encoding="utf-8")
                for p in _python_files()}
     naming = {rel for rel, text_ in sources.items() if _MODULE_MERGE in text_}
-    assert naming == {_PACKAGES_STORE}
+    assert naming == {_PACKAGES_STORE, _USER_TOOL_BUILD}
+    engine = sources[_USER_TOOL_BUILD]
+    assert _naming(engine, frozenset({_MODULE_MERGE})) == {"_studio_merge"}
 
 
 def test_a_second_module_writer_fails_the_fence() -> None:
