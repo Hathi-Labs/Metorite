@@ -917,8 +917,22 @@ async def test_a_plan_with_a_package_names_each_file(gw, card) -> None:
     context = card.shown[-1]["context"]
     digest = _files_sha(SCREEN)
     assert f"Files: 2 code files, 4 lines, hash {digest[:12]}. They publish with this app." in context
-    assert "- «lib/util.ts»: 1 line" in context and "- «screens/Scan.tsx»: 3 lines" in context
+    assert "- «lib/util.ts»: 1 line, 21 characters" in context
+    assert "- «screens/Scan.tsx»: 3 lines, 49 characters" in context
     assert context.index("Files:") > context.index("Pieces:")
+
+
+@pytest.mark.parametrize("sep", ["\r", "\u2028", "\x0b", "\r\n"])
+def test_the_files_section_counts_each_line_as_the_save_card_splits_it(sep: str) -> None:
+    """G16b review: a file whose lines end with a lone carriage return (or
+    another line end of ``str.splitlines``) cannot show "1 line". The count
+    is the count of the code rows of a save card. Mutation: count "\\n" only
+    in ``_lines`` -> red."""
+    text = sep.join(["const a = 1", "const b = 2", "const c = 3"])
+    [head, row] = st.files_card_lines({"screens/A.tsx": text}, "f" * 64)
+    assert f"- «screens/A.tsx»: 3 lines, {len(text)} characters" == row
+    assert "1 code file, 3 lines" in head
+    assert st._lines(text) == len(text.splitlines()) == 3
 
 
 async def test_a_plan_with_a_package_of_an_empty_draft_names_no_file(gw, card, redis) -> None:
@@ -1189,6 +1203,22 @@ async def test_a_moved_approval_keeps_the_old_time_and_a_life_no_longer(gw, redi
     assert new["at"] == old["at"], "the move keeps the time of the approval"
     assert redis.ttls[new_key] == 600 <= st.PLAN_TTL_SECONDS
     assert old_key not in redis.data
+
+
+async def test_a_moved_approval_keeps_the_package_the_files_and_the_custom_kinds(gw, redis) -> None:
+    """G16b decision A: a move of an approval to the adopted id keeps
+    ``pid``, ``files`` and ``custom`` of the plan. Mutation: write only the
+    hash and the time in ``_move_plan`` -> red."""
+    saved = await _save(_visit("new-app-nufdl"))
+    planned = _visit("event-inquiry-tracker", name="Event tracker")
+    digest = "a" * 64
+    assert await st._record_plan(planned, pid=saved["package_id"], files=digest,
+                                 custom=("module", "screen"))
+    out = await st.studio_save(planned, saved["package_id"], saved["based_on"])
+    assert out["ok"] and "publish now" in out["note"], out
+    _key, new = _record_of(redis, "new-app-nufdl")
+    assert (new["pid"], new["files"], new["custom"]) == (
+        saved["package_id"], digest, ["module", "screen"])
 
 
 async def test_a_withdraw_before_the_move_leaves_no_approval(gw, redis, card) -> None:

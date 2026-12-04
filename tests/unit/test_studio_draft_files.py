@@ -290,7 +290,7 @@ def test_a_file_with_a_hidden_character_is_refused_with_no_leak(
 def test_a_draft_file_with_a_joiner_beside_ascii_is_refused(gate: dict[str, Any],
                                                             body: str) -> None:
     """G16b decision F (task 4901): the store reads code with the strict mode
-    of the one rule. A ZWJ or a ZWNJ next to an ASCII character is refused,
+    of the one rule. A ZWJ or a ZWNJ next to an ASCII identifier character is refused,
     and nothing is written. The skill store keeps the plain rule, which takes
     ``a`` + ZWJ + ``b``. Mutation: drop ``strict=True`` in
     ``check_draft_files`` -> red."""

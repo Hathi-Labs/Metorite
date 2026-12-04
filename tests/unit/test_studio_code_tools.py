@@ -49,7 +49,7 @@ and the code came back after each:
 * ``test_a_draft_file_with_a_joiner_beside_ascii_is_refused``. Mutation:
   call ``hidden_problem`` with no ``strict`` -> a PUT -> red.
 * ``test_each_file_save_shows_one_card_in_every_chat`` (decision E, the
-  owner answer is open on task 4901). Mutation: put the card back behind
+  owner answered fix 1 on task 4901). Mutation: put the card back behind
   ``_must_ask`` -> a clear chat writes with no card -> red.
 """
 from __future__ import annotations
@@ -877,13 +877,15 @@ async def test_a_hidden_character_is_refused_in_every_chat(gw: Gateway, card: Ca
 async def test_a_draft_file_with_a_joiner_beside_ascii_is_refused(gw: Gateway, card: Card,
                                                                   text: str) -> None:
     """G16b decision F: code takes the strict mode of ``hidden_text``. A ZWJ
-    or a ZWNJ next to an ASCII character is refused before any call. The
-    joiner of a Hindi word in a string stays legal."""
+    or a ZWNJ next to an ASCII identifier character is refused before any
+    call. The joiner of a Hindi word in a string stays legal, and so does a
+    Malayalam chillu before the closing quote (G16b review)."""
     out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/J.tsx", text)])
     assert out["ok"] is False and out["status"] == 422, out
     assert out["errors"][0]["message"] == st._FILES_HIDDEN
     assert gw.calls == [] and card.shown == []
-    hindi = "const word = '\u0915\u094d\u200d\u0937'\n"
+    hindi = ("const word = '\u0915\u094d\u200d\u0937'\n"
+             "const him = '\u0d05\u0d35\u0d28\u0d4d\u200d'\n")
     ok = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/J.tsx", hindi)])
     assert ok["ok"] is True, ok
 
@@ -948,8 +950,8 @@ async def test_a_plan_read_that_fails_writes_nothing(gw: Gateway, monkeypatch) -
 async def test_each_file_save_shows_one_card_in_every_chat(
     gw: Gateway, card: Card, mark: Mark, held: bool, answer: Any, decision: str,
 ) -> None:
-    """G16b decision E (review R3, fix 1). ⚠️ The owner answer is open on
-    task 4901. A save shows ONE card in a clear chat too, and only
+    """G16b decision E (review R3, fix 1). The owner answered fix 1 on task
+    4901 (answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494). A save shows ONE card in a clear chat too, and only
     ``approved`` sends the PUT. The card names the app and each path."""
     mark.held = held
     card.answer = answer

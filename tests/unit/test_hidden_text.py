@@ -67,7 +67,10 @@ This file proves:
   ``strict`` clause of ``_hits``, and
   ``test_strict_mode_refuses_a_joiner_beside_ascii`` goes red. Apply the
   clause with no ``strict``, and the same test goes red, because the plain
-  rule must still take ``a`` + ZWJ + ``b``.
+  rule must still take ``a`` + ZWJ + ``b``. Test any ASCII character in
+  ``_beside_ascii``, and
+  ``test_strict_mode_keeps_a_word_end_joiner_beside_space_or_punctuation``
+  goes red.
 """
 
 from __future__ import annotations
@@ -124,8 +127,8 @@ def test_a_refused_case_has_the_hits_and_the_strip_of_the_fixture(case: dict[str
 @pytest.mark.parametrize("text", [f"a{ZWJ}b", f"a{ZWNJ}b", f"x{ZWJ}\u0915", f"\u0915{ZWNJ}1",
                                   f"const a{ZWJ}dmin = 1", f"'ok{ZWNJ}'"])
 def test_strict_mode_refuses_a_joiner_beside_ascii(text: str) -> None:
-    """G16b decision F: in code, a joiner next to an ASCII character on either
-    side is hidden. The plain rule takes the first four (a joiner between two
+    """G16b decision F: in code, a joiner next to an ASCII identifier
+    character (a letter, a digit, ``_`` or ``$``) on either side is hidden. The plain rule takes the first four (a joiner between two
     visible characters), so only strict mode refuses them."""
     hits = ht.find_hidden(text, strict=True)
     assert hits and all(ch in (ZWJ, ZWNJ) for _, ch in hits), hits
@@ -137,8 +140,8 @@ def test_strict_mode_refuses_a_joiner_beside_ascii(text: str) -> None:
 @pytest.mark.parametrize("case", KEPT, ids=[c["id"] for c in KEPT])
 def test_strict_mode_adds_only_a_joiner_beside_ascii(case: dict[str, Any]) -> None:
     """Strict mode never refuses less than the plain rule, and each hit that
-    it adds is a joiner next to an ASCII character. So Hindi, Persian and
-    emoji text, with no ASCII next to its joiners, stays legal in code."""
+    it adds is a joiner next to an ASCII identifier character. So Hindi,
+    Persian and emoji text stays legal in code."""
     text = case["text"]
     plain = set(ht.find_hidden(text))
     strict = set(ht.find_hidden(text, strict=True))
@@ -146,9 +149,25 @@ def test_strict_mode_adds_only_a_joiner_beside_ascii(case: dict[str, Any]) -> No
     for at, ch in strict - plain:
         i = at - 1
         assert ch in (ZWJ, ZWNJ), (case["id"], at)
-        assert ord(text[i - 1]) < 0x80 or (i + 1 < len(text) and ord(text[i + 1]) < 0x80)
+        ident = ht._ASCII_IDENTIFIER
+        assert text[i - 1] in ident or (i + 1 < len(text) and text[i + 1] in ident)
     if not any(ch in (ZWJ, ZWNJ) for ch in text):
         assert strict == plain
+
+
+@pytest.mark.parametrize("text", [
+    "\u0915\u094d\u200c \u0916",          # 'क्‌ ख': a halant and a ZWNJ at a word end
+    "\u0d05\u0d35\u0d28\u0d4d\u200d",    # 'അവന്‍': a Malayalam chillu
+    "const s = '\u0d05\u0d35\u0d28\u0d4d\u200d'\n",
+    "const s = \"\u0915\u094d\u200c \u0916\";\n",
+])
+def test_strict_mode_keeps_a_word_end_joiner_beside_space_or_punctuation(text: str) -> None:
+    """G16b review: a legal word-end joiner sits next to a space, a quote or
+    the end of the text. None of these is an identifier character, so strict
+    mode keeps it. Mutation: test any ASCII character in ``_beside_ascii``
+    -> red."""
+    assert ht.find_hidden(text) == []
+    assert ht.find_hidden(text, strict=True) == [], text
 
 
 def test_strict_mode_keeps_the_joiners_of_hindi_persian_and_emoji() -> None:

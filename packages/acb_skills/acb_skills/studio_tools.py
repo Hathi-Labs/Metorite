@@ -1142,13 +1142,15 @@ def files_card_lines(files: dict[str, str], digest: str) -> list[str] | None:
     hash *digest* (G16b decision B), or None when it does not fit.
 
     The first line holds the count, the total lines and the short hash. Then
-    one line for each path, in path order, with its line count. Each path is
+    one line for each path, in path order, with its line count
+    (:func:`_lines`) and its character count. Each path is
     inside « » (:func:`_shown`). The section never cuts, because an approval
     covers each file: more than :data:`MAX_PLAN_FILE_ROWS` files, or more
     than :data:`MAX_PLAN_FILES_CHARS` characters, give None."""
     if not files:
         return []
-    rows = [f"- {_shown(path)}: {_plural(_lines(text), 'line')}"
+    rows = [f"- {_shown(path)}: {_plural(_lines(text), 'line')}, "
+            f"{_plural(len(text), 'character')}"
             for path, text in sorted(files.items())]
     total = sum(_lines(text) for text in files.values())
     head = (f"Files: {_plural(len(files), 'code file')}, {_plural(total, 'line')}, hash "
@@ -10491,8 +10493,11 @@ MAX_CARD_WRITE_LINES = 12
 
 
 def _lines(text: str) -> int:
-    """The count of lines of *text*. A last line with no newline counts."""
-    return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+    """The count of lines of *text*, by ``str.splitlines``, as the code rows
+    of a save card split it (G16b review). A last line with no newline
+    counts, and a lone carriage return or U+2028 ends a line too, so a file
+    cannot hide lines from a count."""
+    return len(text.splitlines())
 
 
 def _files_path(raw: Any) -> str | None:
@@ -10917,7 +10922,8 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
     # G16b decision E (review R3, fix 1): a card for each save, in every chat,
     # as ``studio_workflow_module`` does. The session mark misses many reads
     # of text that other people wrote, and a file can go live at a publish.
-    # ⚠️ The owner answer is open on task 4901: this commit is the one to swap.
+    # The owner answer is fix 1: answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494 on task
+    # 4901, 2026-12-04 15:43 UTC, given by ishaanpilar@hathilabs.com.
     card = [("package", app), *_card_code(draft.files, after, rows)]
     context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
     decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
