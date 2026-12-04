@@ -1255,6 +1255,16 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # published workflows with an enabled webhook trigger. See
     # routes/workflows/hooks.py.
     "/workflows/hooks/{hook_token}",
+
+    # STU-O1 (task 1506, CRM-FORMS S1) — the one public door. The door token
+    # IS the credential: gateway.public_door looks up its SHA-256 through the
+    # SECURITY DEFINER `public_door_for_token` (migration 607), then binds
+    # the org of the row with tenant_session. Every failure is the same flat
+    # 404, and an org off PUBLIC_DOOR_ORGS gets it too. A 16 KiB body cap,
+    # the Origin check and the shared limiter run before any handler. It
+    # reads no cookie and sets none. routes/public_door.py.
+    "/f/{token}",
+    "/f/{token}/submit",
 })
 
 def docs_enabled(env: str) -> bool:
@@ -2205,6 +2215,16 @@ try:
     from gateway.routes.releases import router as _releases_router
 
     app.include_router(_releases_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # STU-O1 (task 1506) — GET /f/{token} and POST /f/{token}/submit, in
+    # PUBLIC_ROUTES above. The door token authenticates each request, and
+    # PUBLIC_DOOR_ORGS keeps the door dark: an org off the list gets 404.
+    from gateway.routes.public_door import router as _public_door_router
+
+    app.include_router(_public_door_router)
 except Exception:  # pragma: no cover
     pass
 
