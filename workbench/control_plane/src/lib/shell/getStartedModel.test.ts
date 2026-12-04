@@ -1,0 +1,247 @@
+/**
+ * The Get started card (`onboarding.md` §6, OB-1b). One test group for each
+ * rule of §6, over the pure model, and source fences for what the component
+ * draws and does (vitest runs in `node` here and renders no component).
+ *
+ *   1. Header: "Get started", the count "2 of 4", a menu with "Hide this list".
+ *   2. At most four open steps, and "More steps" for the rest.
+ *   3. Each step: icon, title, one line on why, one button for its act.
+ *   4. A done step goes to the foot, with a tick, muted.
+ *   5. Each open step has "Skip" in its row menu.
+ *   6. It shows while a step is open and the list is not hidden.
+ *   7. The last step done: "You're set up" once, then never.
+ *   8. "Hide this list" hides at once, with one toast that names Help.
+ *   9. Every way out is optimistic, and a failed save does not throw.
+ *  10. The order is the founder's (D-OB-5), and a step with no copy stays out.
+ *  11. The flag reads the literal member expression.
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  EMPTY_PREF,
+  HIDE_TOAST,
+  MAX_OPEN,
+  STEP_COPY,
+  STEP_ORDER,
+  cardView,
+  countLabel,
+  hide,
+  markDoneSeen,
+  parsePref,
+  parseSteps,
+  putBody,
+  skip,
+  type SetupStep,
+} from "./getStartedModel";
+
+const step = (id: string, status: SetupStep["status"] = "open"): SetupStep => ({
+  id,
+  app: "x",
+  status,
+  done_at: status === "done" ? "2026-11-02T10:00:00+00:00" : null,
+});
+const NOW = new Date("2026-11-02T10:00:00Z");
+
+const src = (file: string) => fs.readFileSync(path.join(__dirname, file), "utf8");
+const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*/g, "");
+
+describe("the header (§6)", () => {
+  it("counts the done steps over the steps that count", () => {
+    const view = cardView([step("connect_email", "done"), step("invite_team"), step("first_project"), step("ask_assistant")], EMPTY_PREF);
+    expect(countLabel(view!)).toBe("1 of 4");
+  });
+  it("does not count a skipped step", () => {
+    const view = cardView([step("connect_email", "done"), step("invite_team", "skipped"), step("first_project")], EMPTY_PREF);
+    expect(countLabel(view!)).toBe("1 of 2");
+  });
+  it("draws the title, the count and the menu", () => {
+    const text = src("GetStartedCard.tsx");
+    expect(text).toContain("Get started");
+    expect(text).toContain("get-started-count");
+    expect(text).toContain('label: "Hide this list"');
+  });
+});
+
+describe("at most four open steps (§6)", () => {
+  const six = ["connect_email", "invite_team", "first_project", "ask_assistant", "org_profile", "know_me"].map((id) => step(id));
+  it("shows four and leaves the rest under More steps", () => {
+    const view = cardView(six, EMPTY_PREF)!;
+    expect(view.shown.map((s) => s.id)).toEqual(["connect_email", "invite_team", "first_project", "ask_assistant"]);
+    expect(view.more.map((s) => s.id)).toEqual(["org_profile", "know_me"]);
+    expect(view.shown).toHaveLength(MAX_OPEN);
+  });
+  it("has no More steps with four or fewer", () => {
+    expect(cardView(six.slice(0, 4), EMPTY_PREF)!.more).toEqual([]);
+    expect(src("GetStartedCard.tsx")).toContain("More steps");
+  });
+});
+
+describe("each step (§6)", () => {
+  it("has an icon, a title, a line on why and one act with a real route", () => {
+    for (const [id, c] of Object.entries(STEP_COPY)) {
+      expect(c.icon, id).toMatch(/^[A-Z]/);
+      expect(c.title, id).not.toBe("");
+      expect(c.why, id).not.toBe("");
+      expect(c.act, id).not.toBe("");
+      expect(c.href, id).toMatch(/^\/[a-z]/);
+    }
+  });
+  it("opens the invite place in Settings, Organization, and builds no form", () => {
+    expect(STEP_COPY.invite_team.href).toBe("/settings/organization");
+    expect(code(src("GetStartedCard.tsx"))).not.toMatch(/InviteForm|<input|<textarea/i);
+  });
+  it("has a copy row for every step that the server registry holds", () => {
+    const registry = fs.readFileSync(
+      path.join(__dirname, "../../../../../apps/services/gateway/gateway/setup_status.py"),
+      "utf8",
+    );
+    const ids = [...registry.matchAll(/^\s{4}Step\(\n\s+"([a-z_]+)"/gm)].map((m) => m[1]);
+    expect(ids.length).toBeGreaterThanOrEqual(7);
+    for (const id of ids) expect(STEP_COPY[id], id).toBeDefined();
+  });
+});
+
+describe("a done step (§6)", () => {
+  it("moves to the foot and leaves the open list", () => {
+    const view = cardView([step("connect_email", "done"), step("invite_team"), step("first_project")], EMPTY_PREF)!;
+    expect(view.shown.map((s) => s.id)).toEqual(["invite_team", "first_project"]);
+    expect(view.finished.map((s) => s.id)).toEqual(["connect_email"]);
+  });
+  it("draws a tick and the muted tone", () => {
+    const text = src("GetStartedCard.tsx");
+    expect(text).toMatch(/function DoneRow[\s\S]*text-muted-foreground[\s\S]*name="Check"/);
+  });
+});
+
+describe("Skip (§6)", () => {
+  it("is in the row menu of an open step", () => {
+    expect(src("GetStartedCard.tsx")).toMatch(/label: "Skip"/);
+  });
+  it("takes the step off the card at once, and keeps the other marks", () => {
+    const first = skip(EMPTY_PREF, "invite_team", NOW);
+    expect(first.skipped).toEqual({ invite_team: NOW.toISOString() });
+    const second = skip(first, "first_project", NOW);
+    expect(Object.keys(second.skipped)).toEqual(["invite_team", "first_project"]);
+    const view = cardView([step("connect_email"), step("invite_team"), step("first_project")], second)!;
+    expect(view.shown.map((s) => s.id)).toEqual(["connect_email"]);
+  });
+  it("does not hide a done step that was skipped before", () => {
+    const view = cardView([step("connect_email", "done"), step("first_project")], skip(EMPTY_PREF, "connect_email", NOW))!;
+    expect(view.finished.map((s) => s.id)).toEqual(["connect_email"]);
+  });
+});
+
+describe("when the card shows (§6)", () => {
+  it("shows while one step is open", () => {
+    expect(cardView([step("connect_email")], EMPTY_PREF)?.mode).toBe("steps");
+  });
+  it("shows nothing for no steps, or only skipped ones", () => {
+    expect(cardView([], EMPTY_PREF)).toBeNull();
+    expect(cardView([step("connect_email", "skipped")], EMPTY_PREF)).toBeNull();
+  });
+  it("shows nothing once hidden", () => {
+    expect(cardView([step("connect_email")], hide(EMPTY_PREF, NOW))).toBeNull();
+  });
+  it("lets a member see only their own steps: the server list is the whole list", () => {
+    // The server filters by audience. A member's list holds no `invite_team`.
+    const view = cardView([step("connect_email"), step("ask_assistant")], EMPTY_PREF)!;
+    expect(view.shown.map((s) => s.id)).toEqual(["connect_email", "ask_assistant"]);
+  });
+});
+
+describe("the last step done (§6)", () => {
+  const all = [step("connect_email", "done"), step("invite_team", "done")];
+  it("says You're set up", () => {
+    expect(cardView(all, EMPTY_PREF)?.mode).toBe("set_up");
+    expect(src("GetStartedCard.tsx")).toContain("You&apos;re set up");
+  });
+  it("writes done_seen_at, and then never shows again", () => {
+    const seen = markDoneSeen(EMPTY_PREF, NOW);
+    expect(seen.done_seen_at).toBe(NOW.toISOString());
+    expect(cardView(all, seen)).toBeNull();
+    // A new open step does not bring it back (D-OB-4).
+    expect(cardView([...all, step("first_project")], seen)).toBeNull();
+  });
+  it("a skipped step does not hold the card open", () => {
+    expect(cardView([step("connect_email", "done"), step("invite_team", "skipped")], EMPTY_PREF)?.mode).toBe("set_up");
+  });
+});
+
+describe("Hide this list (§6)", () => {
+  it("sets hidden_at, so the card goes at once", () => {
+    const next = hide(EMPTY_PREF, NOW);
+    expect(next.hidden_at).toBe(NOW.toISOString());
+    expect(cardView([step("connect_email")], next)).toBeNull();
+  });
+  it("shows one toast that names Help and Get started", () => {
+    expect(HIDE_TOAST).toMatch(/Help.*Get started/);
+    const text = code(src("GetStartedCard.tsx"));
+    expect(text.match(/toast\.show\(/g)).toHaveLength(1);
+    expect(text).toContain("HIDE_TOAST");
+  });
+});
+
+describe("every way out is optimistic (§6, P3)", () => {
+  it("draws before it saves, and never awaits the save", () => {
+    const text = code(src("GetStartedCard.tsx"));
+    expect(text).toMatch(/const commit = useCallback\(\(next: SetupPref\) => \{\s*prefRef\.current = next;\s*setPref\(next\);\s*void saveFeedPref\(SETUP_KEY, next\);/);
+    expect(text).not.toMatch(/await saveFeedPref/);
+  });
+  it("sends the whole object under the `setup` key", () => {
+    const body = putBody(skip(EMPTY_PREF, "invite_team", NOW));
+    expect(body.key).toBe("setup");
+    expect(Object.keys(body.value).sort()).toEqual(["done_seen_at", "hidden_at", "skipped"]);
+  });
+  it("a failed save does not throw and does not undo the screen", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("offline");
+    }));
+    const { saveFeedPref } = await import("./feed");
+    await expect(saveFeedPref("setup", hide(EMPTY_PREF, NOW))).resolves.toBeNull();
+    // `commit` ignores the answer, so nothing in it reverts the pref.
+    expect(code(src("GetStartedCard.tsx"))).not.toMatch(/saveFeedPref\([^)]*\)\s*\.then/);
+  });
+  it("draws nothing until both reads answer, and nothing when one fails", () => {
+    expect(cardView([step("connect_email")], parsePref(undefined))?.mode).toBe("steps");
+    const text = code(src("GetStartedCard.tsx"));
+    expect(text).toContain("steps !== null && pref !== null");
+    expect(text).toMatch(/prefs === null\) return/);
+  });
+});
+
+describe("the order (D-OB-5) and the reads", () => {
+  it("sorts by the founder's order, whatever order the server sends", () => {
+    const view = cardView(["first_project", "invite_team", "connect_email"].map((id) => step(id)), EMPTY_PREF)!;
+    expect(view.shown.map((s) => s.id)).toEqual(["connect_email", "invite_team", "first_project"]);
+    expect(STEP_ORDER.slice(0, 5)).toEqual(["company_context", "connect_email", "connect_surfaces", "invite_team", "first_project"]);
+  });
+  it("keeps a step with no copy out of the list", () => {
+    const view = cardView([step("company_context"), step("connect_email")], EMPTY_PREF)!;
+    expect(view.shown.map((s) => s.id)).toEqual(["connect_email"]);
+  });
+  it("reads a wrong shape as no state, and drops a bad step row", () => {
+    expect(parsePref("x")).toEqual(EMPTY_PREF);
+    expect(parsePref({ hidden_at: 5, skipped: { a: 1, b: "t" } })).toEqual({ hidden_at: null, done_seen_at: null, skipped: { b: "t" } });
+    expect(parseSteps({ steps: [{ id: "a", status: "open" }, { id: "b", status: "weird" }, 3] })).toHaveLength(1);
+    expect(parseSteps(null)).toEqual([]);
+  });
+});
+
+describe("the flag", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("is off by default, and on with the build value", async () => {
+    const { getStartedCardOn, getStartedCardOnServer } = await import("./getStartedFlag");
+    vi.stubEnv("NEXT_PUBLIC_GET_STARTED_CARD", "");
+    expect(getStartedCardOnServer()).toBe(false);
+    vi.stubEnv("NEXT_PUBLIC_GET_STARTED_CARD", "1");
+    expect(getStartedCardOn()).toBe(true);
+    expect(getStartedCardOnServer()).toBe(true);
+  });
+  it("gates the whole card in My Day, and the card makes no request when off", () => {
+    expect(code(src("MyDayPage.tsx"))).toMatch(/getStartedOn && !accessLoading \? <GetStartedCard/);
+    expect(src("getStartedFlag.ts")).toContain("process.env.NEXT_PUBLIC_GET_STARTED_CARD");
+  });
+});

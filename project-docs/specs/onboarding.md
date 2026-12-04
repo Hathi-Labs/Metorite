@@ -183,7 +183,7 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **OB-0b** | Signup invalidates the access cache of the new owner (§2 row 2). Task 1339 | A route test with the real access resolve reads `/auth/me` within the TTL and gets the owner's features. It fails with the call removed | AGENT-SAFE · HIGH (auth) |
 | **OB-0c** | The invite copy tells the truth (§2 rows 6 and 7) | The dialog names the email. The email's button opens `/signin` with the address filled. `inviteEmail.test.ts` holds it | AGENT-SAFE · LOW |
 | **OB-1a** | `setup_status` and `GET /shell/setup`, with the steps of §4 and §5 | A test per step shows `open`, then `done` after its row lands. R8: a real database | AGENT-SAFE · MEDIUM |
-| **OB-1b** | The Get started card on My Day (§6), and the `setup` prefs key (§7.2) | A vitest test per rule of §6. An e2e test: hide, reload, still hidden | AGENT-SAFE · MEDIUM |
+| **OB-1b** | The Get started card on My Day (§6), and the `setup` prefs key (§7.2) | A vitest test per rule of §6. An e2e test: hide, reload, still hidden | AGENT-SAFE · MEDIUM. BUILT 2026-12-04, dark behind `NEXT_PUBLIC_GET_STARTED_CARD` (task 1342). `setup` is in `PREF_KEYS`. The card steps are the ids of `setup_status.REGISTRY`, and `company_context` and `connect_surfaces` join when their slices ship |
 | **OB-1c** | Invite on the card. One `InviteForm`, moved out of `OrganizationAdmin.tsx`, serves the card and Settings | One component in both places, with `lib/inviteSeat.ts` unchanged. An e2e test sends from the card | AGENT-SAFE · MEDIUM |
 | **OB-4** | One welcome dialog (F2, M2). The invite step leaves it, because the card does that now | A founder sees one dialog, then My Day with the card. The welcome e2e cases change in the same PR | AGENT-SAFE · LOW |
 | **HLP-1** | Help → Get started opens the card again. It is part of task 673 | Clears `hidden_at`. One e2e test | AGENT-SAFE · LOW |
@@ -234,6 +234,15 @@ From OB-0b on, also:
 ```bash
 bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
 uv run pytest tests/unit/test_signup_provision_route.py -q -rs
+```
+
+OB-1b adds:
+
+```bash
+cd workbench/control_plane
+npx vitest run src/lib/shell/getStartedModel.test.ts
+npx playwright test e2e/get-started-card.spec.ts --project=chromium
+uv run pytest tests/unit/test_my_day_prefs.py tests/unit/test_my_day_prefs_r8.py -q -rs
 ```
 
 Each later slice adds its own command here, in the same PR.
@@ -425,7 +434,8 @@ and we run a split only with enough volume.
 
 ### 12.10 Decisions
 
-The owner accepted each default on 2026-11-02, recorded as **D153**.
+The owner accepted each default on 2026-11-02, recorded as **D153**. OB-1b is built dark (2026-12-04): the Get started card
+behind `NEXT_PUBLIC_GET_STARTED_CARD`, and the `setup` prefs key.
 
 1. **D-OB-5. `company_context` is the founder's first step.** The list of §12.3
    replaces D-OB-3. *Why:* the owner asked that a new admin set up context first.

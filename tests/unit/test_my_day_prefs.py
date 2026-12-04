@@ -114,7 +114,7 @@ class TestTheAllowlist:
     def test_the_keys_are_the_spec_s(self) -> None:
         assert prefs.PREF_KEYS == ("mutes", "open_in_app", "corrections",
                                    "hide_push_details", "push_prompt", "rule_mutes",
-                                   "block_notify")
+                                   "block_notify", "setup")
         assert set(prefs._CLEAN) == set(prefs.PREF_KEYS)
 
     @pytest.mark.parametrize("body", [
@@ -431,3 +431,62 @@ class TestPushPrompt:
         for bad in ("yes", {"never": "yes"}, {"last_shown_at": "2026-10-30T09:00:00"}):
             fake.row = {"push_prompt": bad}
             assert _client(_user()).get("/shell/feed/prefs").json() == {}
+
+
+class TestSetup:
+    """WS-OB OB-1b: ``setup`` is the state of the Get started card."""
+
+    _AT = "2026-11-02T10:00:00Z"
+
+    def test_the_object_is_written_and_read_back(self, fake: _FakeDB) -> None:
+        value = {"hidden_at": self._AT, "done_seen_at": None,
+                 "skipped": {"first_project": self._AT}}
+        res = _put({"key": "setup", "value": value})
+        assert res.status_code == 200, res.text
+        [(_, params)] = _writes(fake)
+        assert (params["pkey"], json.loads(params["pval"])) == ("setup", value)
+        fake.row = {"setup": value}
+        assert _client(_user()).get("/shell/feed/prefs").json() == {"setup": value}
+
+    def test_a_missing_field_is_null_and_the_marks_are_empty(self, fake: _FakeDB) -> None:
+        assert _put({"key": "setup", "value": {}}).status_code == 200
+        [(_, params)] = _writes(fake)
+        assert json.loads(params["pval"]) == {"hidden_at": None, "done_seen_at": None, "skipped": {}}
+
+    def test_every_step_of_the_registry_may_be_skipped(self, fake: _FakeDB) -> None:
+        from gateway.setup_status import REGISTRY
+
+        marks = {s.id: self._AT for s in REGISTRY}
+        assert _put({"key": "setup", "value": {"skipped": marks}}).status_code == 200
+
+    @pytest.mark.parametrize("value", [
+        None, [], "x", 1, True,
+        {"evil": 1},                                    # an unknown field
+        {"hidden_at": "2026-11-02T10:00:00"},           # no offset
+        {"hidden_at": 5},
+        {"done_seen_at": "not a time"},
+        {"skipped": []},
+        {"skipped": {"no_such_step": "2026-11-02T10:00:00Z"}},
+        {"skipped": {"first_project": None}},
+        {"skipped": {"first_project": "2026-11-02T10:00:00"}},
+    ])
+    def test_a_bad_value_is_refused(self, fake: _FakeDB, value: Any) -> None:
+        res = _put({"key": "setup", "value": value})
+        assert res.status_code == 422, res.text
+        assert fake.sql == []
+
+    def test_the_marks_are_bounded(self, fake: _FakeDB) -> None:
+        marks = {f"s{i}": self._AT for i in range(prefs.SETUP_MAX_SKIPPED + 1)}
+        assert _put({"key": "setup", "value": {"skipped": marks}}).status_code == 422
+
+    def test_a_stored_value_of_the_wrong_shape_drops_from_the_read(self, fake: _FakeDB) -> None:
+        for bad in ("yes", {"hidden_at": "2026-11-02T10:00:00"}, {"evil": 1}):
+            fake.row = {"setup": bad}
+            assert _client(_user()).get("/shell/feed/prefs").json() == {}
+
+    def test_a_stored_step_that_left_the_registry_drops_alone(self, fake: _FakeDB) -> None:
+        fake.row = {"setup": {"hidden_at": None, "done_seen_at": None,
+                              "skipped": {"gone": self._AT, "first_project": self._AT}}}
+        got = _client(_user()).get("/shell/feed/prefs").json()
+        assert got == {"setup": {"hidden_at": None, "done_seen_at": None,
+                                 "skipped": {"first_project": self._AT}}}
