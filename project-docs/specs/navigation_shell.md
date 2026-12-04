@@ -1023,6 +1023,40 @@ Each member chooses, for each app with a Home, "Home" or "Where I left off". The
 
 **Fences (R7).** `src/components/appHome/appHome.test.tsx` (AH-1) fails when a region draws past its limit or when the page derives a number. `src/lib/nav.test.ts` (AH-1) fails when a `home.href` is no route, or when the sidebar opens it with the flag off. `tests/unit/test_projects_summary_r8.py` (AH-2) fails when a row that the member may not open counts. Until each slice builds its fence, its rule is advisory.
 
+#### 4.6.9a Rung 2 — the CRM Home
+
+The orchestrator started this rung on 2026-12-04, before the Rung 1 demo. The audit of task 5135 names the reads.
+
+**The read.** `GET /crm/home` is one read on the CRM router, so the CRM gate applies. It also answers 404 when `APP_HOME_ORGS` does not hold the organization. This section owns the read, and `crm_platform.md` owns the CRM rules that it reuses.
+
+**The page.**
+
+- **Numbers:** open pipeline with its weighted value, deals that close this month, won this month, and my overdue follow-ups.
+- **Places:** one tile for each deal pipeline, with its count, its amount and its deals by stage. Then Leads, Contacts and Companies with their counts. A pipeline tile shows no weighted value.
+- **Needs me:** my overdue deals, my deals past their close date, my activities due today, and my new leads. At most 5 rows of each kind.
+- **Recent:** deals that moved stage, were won or were lost in the last 7 days, and the newest leads. At most 6 rows.
+
+**The rules.**
+
+1. The open pipeline comes from the same function as `GET /crm/reports/pipeline`, so the two numbers are equal.
+2. Money never adds two currencies. Each money figure uses the shape of the pipeline report.
+3. "Today" uses the zone of the member. "This month" for a won deal uses the CRM zone. Won counts `closed_at` from the month start to now.
+4. "My new leads" are leads that I own and that were created in the last 7 days. No column records the time of assignment.
+5. Stage moves come from `crm_status_changes`. The CRM change log holds set-up changes only.
+6. In mirror mode the sync writes no close date and no stage move. The read says so, and the page hides those tiles. It never shows a false zero.
+7. Each statement names `organization_id`, on both sides of each join. The member comes from the session, never from the request.
+8. Converted leads do not count, so the Leads number equals the Leads page.
+9. A member who passes the CRM gate sees the CRM rows of the organization (D-CRM-3). This answers AH-Q3.
+10. The chat answers from the same read, through a `home` kind of `crm_report`. No new tool.
+
+| Slice | What | Tier | Gate | Needs | Done when | Verify |
+|---|---|---|---|---|---|---|
+| **AH-4** (5135) | `GET /crm/home` as above, its app manifest route, and the chat answer | HIGH | AGENT-SAFE | AH-1 (the flag) | An R8 test with two organizations proves that no row of the other counts. A member without CRM access gets 403. The open total equals the pipeline report in two currencies | `uv run pytest tests/unit/test_crm_home_r8.py tests/unit/test_crm_reports.py tests/unit/test_crm_ui_actions.py tests/unit/test_chat_parity.py` on a real database (R8) |
+| **AH-5** (5136) | The CRM Home page on AH-1 and AH-4, at `/crm/home`. The cache key holds the organization and the member. Owner preview (D145) | STANDARD, UI gate | AGENT-SAFE (build), OWNER-GATE (flip) | AH-1, AH-4 | The page draws the five regions with captures on the task | `npx tsc --noEmit && npx vitest run src/components/appHome src/app/crm`, and the visual-review skill |
+| **Demo** (5137) | The CRM opens on its Home on production for Hathi Labs | — | OWNER-GATE (`APP_HOME_ORGS`) | AH-5 merged and released | The owner says so on the demo task | — |
+
+**Fence (R7).** `tests/unit/test_crm_home_r8.py` (AH-4) fails when a row of another organization counts. Until AH-4 builds it, rules 1 to 10 are advisory.
+
 #### 4.6.10 Open questions, each with the default that an agent builds to
 
 1. **AH-Q1. Is Home the default for every member?** Default: yes, behind the flag, with "Open on" for each member (D253.6).
