@@ -80,12 +80,13 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from gateway import form_targets, public_door
 from gateway.routes.crm import flags, form_page
 from gateway.routes.crm.core import is_mirror_mode
 from gateway.routes.crm.forms import DOOR_KIND, TAG_RE, redirect_ok
-from gateway.routes.crm.records import ACTIVE_MEMBER_RULE
+from gateway.routes.crm.records import ACTIVE_MEMBER_RULE, refuse_nul_tree
 from sqlalchemy import text
 from starlette.responses import Response
 
@@ -227,17 +228,28 @@ def contact_line(contact: str | None) -> str:
 #: A NUL byte, or a lone UTF-16 surrogate. JSON can carry ``\ud800``, and
 #: Python decodes it to a ``str`` that no UTF-8 write takes, so the store
 #: would answer 503 for each retry. The door refuses both with 400.
-_BAD_CHAR = re.compile("[\x00\ud800-\udfff]")
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
-def _has_nul(value: Any) -> bool:
-    """True when a key or a value, at any depth, holds a NUL or a surrogate."""
-    if isinstance(value, str):
-        return _BAD_CHAR.search(value) is not None
-    if isinstance(value, dict):
-        return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
-    if isinstance(value, list):
-        return any(_has_nul(v) for v in value)
+def _unstorable(body: Any) -> bool:
+    """True when a key or a value, at any depth, holds a character that
+    Postgres cannot store: a NUL, by the ONE guard of ``records.py``, or a
+    lone surrogate."""
+    try:
+        refuse_nul_tree(body)
+    except HTTPException:
+        return True
+    todo = [body]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, str):
+            if _SURROGATE.search(node):
+                return True
+        elif isinstance(node, dict):
+            todo.extend(node.keys())
+            todo.extend(node.values())
+        elif isinstance(node, list):
+            todo.extend(node)
     return False
 
 
@@ -537,7 +549,7 @@ class FormSurface:
             body = json.loads(req.body or b"null")
         except (json.JSONDecodeError, UnicodeDecodeError):
             body = None
-        if not isinstance(body, dict) or _has_nul(body):
+        if not isinstance(body, dict) or _unstorable(body):
             return _error(400, "invalid", fields={})
         form = await load_form(db, req.door)
         if (form is None or form.status != "live" or _past(form)
