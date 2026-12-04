@@ -20,12 +20,14 @@ Fence: `tests/unit/test_user_tool_build_studio.py`. A live model check runs on m
 
 ## The split (audit of 2026-12-02, task 4792)
 
-The audit gave NO-GO for the row as one slice. CE-3a touches no sandbox code, so it goes first. CE-3b waits for CE-3a and gets its own audit.
+The audit gave NO-GO for the row as one slice. CE-3a touches no sandbox code, so it goes first. CE-3b waits for CE-3a and gets its own audit. The audit of 2026-12-04 split CE-3b into CE-3b-1 and CE-3b-2, and added CE-3c.
 
 | Slice | Task | What | Tier | Rung | Needs |
 |---|---|---|---|---|---|
 | CE-3a | 4957 | The store side. The path rule takes `modules/<name>/<file>`, with its browser twin. A store function merges a checked module into the draft under `based_on`. A member save keeps each module as it is. Publish keeps a module as inert source. R8 tests | HIGH | 3 | G8a, G8b-1, G17b (all merged) |
-| CE-3b | 4958 | The Studio form of `build_tool`, the read-only catalog tools of the session, and a build with the fake model that calls the CE-3a store function. The fence `tests/unit/test_user_tool_build_studio.py` | HIGH | 3 | CE-3a, a NOTE to gcp-sbx, and its own audit |
+| CE-3b-1 | 4958 | The Studio form of `build_tool`, and a build with the fake model that calls the CE-3a store function after a good smoke run. The fence `tests/unit/test_user_tool_build_studio.py` | HIGH | 3 | CE-3a, a NOTE to gcp-sbx, and the audit of 2026-12-04 |
+| CE-3b-2 | 5020 | The read-only catalog tools of the session (`studio_describe`, `studio_list_actions`) | HIGH | 3 | CE-3b-1 |
+| CE-3c | 5021 | A store follow-up. `revert_to_revision` and `rollback` skip the module check, and the `modules/` prefix check is case-sensitive | HIGH | 3 | CE-3a |
 
 ## CE-3a, the store side
 
@@ -56,7 +58,7 @@ No R8 test may skip.
 
 ## CE-3b, open points for its audit
 
-The audit of CE-3b decides these five points before a build. They are not decided here.
+The audit of CE-3b decides these five points before a build. The audit of 2026-12-04 decided them. The next section holds the answers.
 
 1. Does a Studio build show a card to the member, as a chat build does?
 2. Does a Studio build make a first run with `inputs`?
@@ -65,3 +67,53 @@ The audit of CE-3b decides these five points before a build. They are not decide
 5. How `studio_describe` and `studio_list_actions` join `SESSION_TOOLS` read only.
 
 **Drift that the audit found.** The Gate line above names `tools_enabled` as the gate, but the code reads `build_tool_open`. It also names `STUDIO_ORGS` as a dark switch, but `G16.md` says `STUDIO_ORGS=*` is live on production. So `tools:<org>` in `MAF_CODING_SCOPE` (SBX-G1, an owner flip) is the only dark switch of a Studio build.
+
+## CE-3b-1 decisions (audit of 2026-12-04)
+
+**Decisions.** The audit of 2026-12-04 decided the five open points. These rules bind the build of task 4958.
+
+- **a. The card: yes.** A Studio build shows `request_confirmation` with a Studio title, the package, the module, the read scopes and `CARD_PYPI`. The SBX-F12 scan (`_starts_after_the_card` in `tests/unit/test_user_tool_build.py`) needs the card before `start_build`. A Studio build is never inline.
+- **b. The first run: no.** D245.8: a Studio build writes after a good smoke run. It does not use `_persist_refusal`, because that function refuses an empty `run_token`. A smoke-only twin keeps the same member check and the same `refusal_marked` read.
+- **c. `_package_refusal`: yes.** The host package check must pass before the store write.
+- **d. The gate.** The Studio form reads all four switches of `build_tool_open`, the same four as `_tool_injection._build_gate_open`. The code right (J7) is a fifth check, before the card. `_tool_injection` does not change.
+- **e. The catalog tools: not in this slice.** CE-3b-2 (task 5020) adds them.
+
+**The arguments.** `build_tool` gets three keyword arguments: `package_id`, `based_on` and `module`. Exactly one of `gap_id` and `package_id` is set, or the tool refuses. `inputs` defaults to `{}`. The docstring tells the model to get `based_on` from `studio_files` with no path. That tool answers `"empty"` (`EMPTY_DRAFT`) for a draft with no files, and the build reads that as None.
+
+**R5.** The org, the member and the thread come from `_chat_turn` and `_member_refusal`, never from a model argument. The build asks `members_holding_studio([member], org)` before it opens a session, and passes `studio_held`.
+
+**The checks before the card.** The package must exist and be the member's. The member must hold the code right, and `based_on` must be fresh. The build checks the draft again after the card. So no stale call starts a build of 600 s.
+
+**The seam.** `start_build` gets an `app_id` keyword for the `user_tool_runs` row. The store calls use the seam of `_persist`: `gateway.studio.packages_store` in `tenant_session(org)`. The slice adds no seam.
+
+**After a good smoke run.** The engine closes the build first. Then it calls `merge_module_files` in `tenant_session(org)`, with the checked copy of the round that passed. Each outcome maps to one fixed model text:
+
+- `DraftChanged`: "The draft changed during the build. Nothing was written. Read the files again for a new based_on."
+- None: no package of the member has this id.
+- `ToolPublishRefused`: `TOOL_MODULE_REFUSED_TEXT`.
+- `CodeRefused`: the `ERROR_CODES` text of `code_off` or `code_paused`.
+- `FilesLimitExceeded` or `PackageStoreError`: the cap text.
+
+A failed smoke run and a stale `based_on` write nothing.
+
+**The fences.**
+
+- The new `tests/unit/test_user_tool_build_studio.py` uses a fake model and a fake broker. Its R8 part runs the real store merge on a scratch database. `tests/fences.json` names it beside the CE-3a R8 file.
+- `test_only_the_merge_writes_a_module` (`tests/unit/test_studio_code_right.py`) lets `user_tool_build.py` call the merge, as the one caller outside the store.
+- The SBX-F12 scan stays green, so `build_tool` stays the only caller of `start_build`.
+
+**Non-goals.** No catalog tools, no store change, no `_tool_injection` change, no UI, no migration, no module run and no broker change.
+
+**The risk.** The new keyword arguments change the schema of `build_tool` in each chat turn. The build checks the injection tests and the schema tests, and it changes a golden only when the golden records the schema on purpose.
+
+**Files.** `packages/acb_skills/acb_skills/user_tool_build.py`, `tests/unit/test_user_tool_build_studio.py`, `tests/unit/test_studio_code_right.py`, `tests/fences.json`, and this row.
+
+**Verify.** Run `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Then:
+
+```
+timeout 1800 uv run pytest -q -rs tests/unit/test_user_tool_build_studio.py tests/unit/test_user_tool_build.py tests/unit/test_user_tool_inline_build.py tests/unit/test_sandbox_scope_all_orgs.py tests/unit/test_user_tool_injection.py tests/unit/test_studio_code_right.py tests/unit/test_studio_module_merge_r8.py tests/unit/test_fence_lists.py
+python3 scripts/ai_studio_rows.py check
+timeout 600 uv run pytest -q tests/unit/test_doc_names_resolve.py
+```
+
+No R8 test may skip.
