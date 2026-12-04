@@ -362,9 +362,14 @@ def _needs_attention(payload: dict[str, Any]) -> list[str]:
             line += f" · lead {data(row['lead'])}"
         flagged.append(line + " · why: " + ", ".join(reasons))
         flagged.append(f"  full_id: {row.get('id')}")
+    # The rows hold only the projects the member can open, and a subproject
+    # under a hidden parent is in none. So the words say "listed".
     if not flagged:
-        return [f"Projects that need attention: none of {len(rows)}."]
-    return [f"Projects that need attention ({len(flagged) // 2} of {len(rows)}):", *flagged]
+        return [f"Projects that need attention: none among the {len(rows)} projects listed."]
+    return [
+        f"Projects that need attention ({len(flagged) // 2} of the {len(rows)} projects listed):",
+        *flagged,
+    ]
 
 
 # ── Finding and listing tasks ────────────────────────────────────────────────

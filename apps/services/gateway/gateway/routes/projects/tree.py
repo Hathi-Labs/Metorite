@@ -227,15 +227,21 @@ async def _project_generation(db, node_id: str) -> int:
 #: The walk goes UP each node's ancestry over ``pm_projects``, because the
 #: generation is a structural fact. A node whose parent the caller cannot
 #: see is still a project or a subproject, not a space.
+#:
+#: AH-2 (task 5129) adds ``archived_line``: true when the node or any node
+#: above it is archived. ``attach_levels`` does not read it.
 _GENERATIONS_SQL = (
     "WITH RECURSIVE lineage AS ("
-    "  SELECT id AS node_id, id, parent_project_id, kind FROM pm_projects"
+    "  SELECT id AS node_id, id, parent_project_id, kind, archived_at"
+    "    FROM pm_projects"
     "    WHERE id = ANY(CAST(:ids AS uuid[]))"
     "  UNION ALL"
-    "  SELECT l.node_id, p.id, p.parent_project_id, p.kind FROM pm_projects p"
+    "  SELECT l.node_id, p.id, p.parent_project_id, p.kind, p.archived_at"
+    "    FROM pm_projects p"
     "    JOIN lineage l ON p.id = l.parent_project_id"
     ") SELECT node_id, count(*) FILTER ("
-    "    WHERE coalesce(kind, 'project') = 'project') AS generation"
+    "    WHERE coalesce(kind, 'project') = 'project') AS generation,"
+    "  bool_or(archived_at IS NOT NULL) AS archived_line"
     "  FROM lineage GROUP BY node_id"
 )
 
@@ -899,14 +905,21 @@ def portfolio_counts_sql(visibility_clause: str) -> str:
 
 def portfolio_projects(
     roots: list[Any], by_parent: dict[str, list],
+    orphans: list[tuple[Any, int]] = (),
 ) -> tuple[list[Any], dict[str, str]]:
     """The PROJECTS of the forest (level ``project``, generation 2), and the
     project that each node of the forest rolls up to.
 
     Pure. It walks the rows that :func:`get_portfolio_summary` already read,
-    down from the roots, so a node under a hidden or an archived parent is in
-    no subtree, as it is in no space. A folder adds no generation
-    (``core.node_level``). A node above the project level maps to nothing.
+    down from the roots. A folder adds no generation (``core.node_level``).
+    A node above the project level maps to nothing.
+
+    *orphans* are the visible rows whose parent the caller cannot see, each
+    with the count of PROJECT generations above it (``_GENERATIONS_SQL``).
+    The walk starts there too, so a project that the caller sees only
+    through its own grant gets a row (review of PR 3668). A subproject whose
+    parent is hidden is below the project level, and gets none. The caller
+    leaves out an orphan under an archived node.
     """
     tops: list[Any] = []
     project_of: dict[str, str] = {}
@@ -924,6 +937,8 @@ def portfolio_projects(
 
     for root in roots:
         _walk(root, 0, None)
+    for node, above in orphans:
+        _walk(node, above, None)
     return tops, project_of
 
 
@@ -985,9 +1000,43 @@ def fold_project_rows(
     return out
 
 
+async def _portfolio_orphans(
+    db: Any, rows: list[Any],
+) -> list[tuple[Any, int]]:
+    """The visible rows whose parent is not among *rows*, each with the count
+    of PROJECT generations above it. ONE read for all of them, or none.
+
+    An orphan with an archived node in its line is left out: an archived
+    project is out of the portfolio, and so is everything under it.
+    """
+    ids = {str(r.id) for r in rows}
+    orphans = [
+        r for r in rows
+        if r.parent_project_id is not None
+        and str(r.parent_project_id) not in ids
+    ]
+    if not orphans:
+        return []
+    lines = {
+        str(r.node_id): r
+        for r in (await db.execute(
+            text(_GENERATIONS_SQL), {"ids": [str(o.id) for o in orphans]},
+        )).fetchall()
+    }
+    out: list[tuple[Any, int]] = []
+    for node in orphans:
+        line = lines.get(str(node.id))
+        if line is None or line.archived_line:
+            continue
+        own = 0 if node_kind(getattr(node, "kind", None)) == "folder" else 1
+        out.append((node, int(line.generation or 0) - own))
+    return out
+
+
 async def portfolio_project_rows(
     db: Any,
     vis: Any,
+    rows: list[Any],
     roots: list[Any],
     by_parent: dict[str, list],
     space_of: dict[str, str],
@@ -996,14 +1045,17 @@ async def portfolio_project_rows(
     """AH-2 (task 5129, ``navigation_shell.md`` §4.6.7): the project rows of
     ``GET /projects/summary``.
 
-    The counts come from the grouped read that the route already ran. The
-    health comes from ONE ``DISTINCT ON`` read
+    The counts come from the grouped read that the route already ran. A
+    project under a hidden parent gets a row with ``space_id`` null
+    (:func:`_portfolio_orphans`, one read). The health comes from ONE
+    ``DISTINCT ON`` read
     (``rollup.latest_update_heads``), only while ``PROJECTS_UPDATES_ORGS``
     holds the org of the session. No statement runs for each project.
     """
     from gateway.routes.projects.rollup import latest_update_heads
 
-    tops, project_of = portfolio_projects(roots, by_parent)
+    orphans = await _portfolio_orphans(db, rows)
+    tops, project_of = portfolio_projects(roots, by_parent, orphans)
     with_updates = updates_allowed(vis.organization_id)
     heads = (
         await latest_update_heads(db, vis, [str(t.id) for t in tops])
@@ -1068,7 +1120,7 @@ async def get_portfolio_summary(
         )).fetchall()
         # AH-2 (task 5129): one row per project, on the SAME forest.
         project_rows = await portfolio_project_rows(
-            db, vis, roots, by_parent, space_of, counts,
+            db, vis, rows, roots, by_parent, space_of, counts,
         )
 
     totals: dict[str, int] = {}

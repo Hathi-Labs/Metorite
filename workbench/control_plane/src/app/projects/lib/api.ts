@@ -409,7 +409,8 @@ export interface NodeSummary {
 /**
  * AH-2: one project of the portfolio. `due_next_7d` is open work due from
  * the reader's today to six days later. `latest_update` is absent when the
- * project has no live update, or while project updates are off.
+ * project has no live update, or while project updates are off. `space_id`
+ * is null for a project that the member sees under a hidden parent.
  */
 export interface PortfolioProjectRow {
   id: string;

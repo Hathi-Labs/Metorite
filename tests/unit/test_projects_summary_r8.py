@@ -19,6 +19,11 @@ OWNER_B has a personal tree. A LEAVER has a SEALED personal tree. Each task
 there is assigned to MEMBER and to READER (``data:org:read``). Org B holds
 one project with an overdue task and an update.
 
+Org C (review of PR 3668) holds a space that GRANTEE cannot see. GRANTEE
+sees one project in it through a grant on that project alone, one
+subproject under a hidden project, and one project under an archived space.
+Only the first gets a row. C_READER (``data:org:read``) sees the space.
+
 Mutations, one per rule. Each one fails a test here:
 
 * M1 (the forest). Key the rows on the count rows, not on
@@ -95,6 +100,10 @@ READER = f"reader@{DOMAIN}"
 OWNER_B = f"ownerb@{DOMAIN}"
 LEAVER = f"leaver@{DOMAIN}"
 OUTSIDER = f"outsider@{DOMAIN}"
+#: Org C: a plain member who sees one project through a grant on it alone,
+#: and a member there with ``data:org:read``.
+GRANTEE = f"grantee@{DOMAIN}"
+C_READER = f"creader@{DOMAIN}"
 #: The text of every update. No answer may carry it.
 SECRET = "The vendor quietly dropped the order"
 
@@ -132,6 +141,7 @@ class _Seeder:
     def project(self, name: str, *, parent: str | None = None,
                 kind: str = "project", personal_owner: str | None = None,
                 grant_org: bool = False, archived: bool = False,
+                grant_to: str | None = None,
                 lead: str | None = None) -> str:
         pid = str(self.one(
             "INSERT INTO pm_projects (name, status, source, created_by,"
@@ -142,12 +152,12 @@ class _Seeder:
             " RETURNING id",
             n=name, a=personal_owner or MEMBER, o=self.org, parent=parent,
             po=personal_owner, k=kind, arch=archived, lead=lead))
-        if grant_org:
+        for subject in (["org"] if grant_org else []) + ([grant_to] if grant_to else []):
             self.one(
                 "INSERT INTO pm_project_grants (project_id, subject, created_by,"
-                " organization_id) VALUES (CAST(:p AS uuid), 'org', :a,"
+                " organization_id) VALUES (CAST(:p AS uuid), :s, :a,"
                 " CAST(:o AS uuid)) RETURNING project_id",
-                p=pid, a=MEMBER, o=self.org)
+                p=pid, s=subject, a=MEMBER, o=self.org)
         return pid
 
     def status(self, root: str, category: str) -> str:
@@ -311,7 +321,36 @@ def world():
     b.task(p["other"], p["b_space"], due="-2 days")
     b.update(p["other"], "off_track", ago="1 day")
 
-    w = SimpleNamespace(admin=eng, org=org, org2=org2, p=p, a=a)
+    # Org C (review of PR 3668): GRANTEE sees HIDDEN_P through a grant on it
+    # alone. Its space is hidden from GRANTEE.
+    org3 = str(uuid.uuid4())
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO organization (id, slug, display_name) "
+                       "VALUES (:id, 'ah2-c', 'ah2-c')"), {"id": org3})
+    cc = _Seeder(eng, org3)
+    cc.member(GRANTEE, ["feature:projects"])
+    cc.member(C_READER, ["feature:projects", "data:org:read"])
+    p["c_space"] = cc.project("Hidden space")
+    cs = p["c_space"]
+    p["hidden_p"] = cc.project("Granted", parent=cs, grant_to=GRANTEE,
+                               lead=GRANTEE)
+    p["hidden_sub"] = cc.project("Granted sub", parent=p["hidden_p"])
+    cc.task(p["hidden_p"], cs, due="-2 days")
+    cc.task(p["hidden_p"], cs, due="3 days")
+    cc.task(p["hidden_sub"], cs, due="10 days")
+    cc.update(p["hidden_p"], "at_risk", ago="1 day")
+    # A subproject that GRANTEE sees under a hidden project: no row.
+    p["c_other"] = cc.project("Not granted", parent=cs)
+    p["c_subonly"] = cc.project("Sub only", parent=p["c_other"],
+                                grant_to=GRANTEE)
+    cc.task(p["c_subonly"], cs, due="-2 days")
+    # A project under an ARCHIVED space, with a live grant: no row.
+    p["c_arch_space"] = cc.project("Archived space", archived=True)
+    p["c_under_arch"] = cc.project("Under archived", parent=p["c_arch_space"],
+                                   grant_to=GRANTEE)
+    cc.task(p["c_under_arch"], p["c_arch_space"], due="-2 days")
+
+    w = SimpleNamespace(admin=eng, org=org, org2=org2, org3=org3, p=p, a=a)
     w.app_dsn = admin_url.set(
         database=dedicated, username=_APP_ROLE, password=_APP_PW,
     ).render_as_string(hide_password=False)
@@ -533,7 +572,8 @@ class TestTheChat:
         w = armed
         lines = _needs_attention(await _summary(w, MEMBER))
         text_ = "\n".join(lines)
-        assert lines[0] == "Projects that need attention (2 of 2):", text_
+        assert lines[0] == (
+            "Projects that need attention (2 of the 2 projects listed):"), text_
         assert "1 overdue tasks" in text_ and "latest update At risk" in text_
         assert "latest update Off track" in text_
         assert f"full_id: {w.p['alpha']}" in text_
@@ -544,3 +584,62 @@ class TestTheChat:
         from skill_projects.reads import _needs_attention
 
         assert _needs_attention({"tasks": 1, "children": []}) == []
+
+
+class TestAProjectUnderAHiddenParent:
+    """Review of PR 3668 (P1). A project that the member sees through a grant
+    on it alone gets a row, with ``space_id`` null. Mutations: H1, drop the
+    orphan walk, and GRANTEE gets no row. H2, drop ``archived_line``, and
+    ``Under archived`` gets a row. H3, walk an orphan at generation 0, and
+    ``Sub only`` gets a row."""
+
+    async def test_the_granted_project_has_a_row(self, armed):
+        w = armed
+        body = await _summary(w, GRANTEE)
+        assert [r["id"] for r in body["project_rows"]] == [w.p["hidden_p"]], body
+        row = _rows(body)[w.p["hidden_p"]]
+        assert row == {
+            "id": w.p["hidden_p"], "name": "Granted", "space_id": None,
+            "parent_id": w.p["c_space"], "status": "active", "lead": GRANTEE,
+            "tasks": 3, "overdue": 1, "due_next_7d": 1,
+            "by_category": {"todo": 3},
+            "latest_update": row["latest_update"],
+        }
+        assert row["latest_update"]["health"] == "at_risk"
+        node = (await _get(w, GRANTEE,
+                           f"/projects/nodes/{w.p['hidden_p']}/summary")).json()
+        for field in ("tasks", "overdue", "by_category"):
+            assert row[field] == node[field], (field, row, node)
+
+    async def test_the_old_keys_do_not_move(self, armed):
+        """No space is visible, so the old totals stay at zero."""
+        body = await _summary(armed, GRANTEE)
+        assert body["children"] == []
+        assert (body["tasks"], body["overdue"], body["by_category"]) == (0, 0, {})
+
+    async def test_a_reader_of_the_org_sees_both_projects(self, armed):
+        """C_READER sees the space, so both projects are rows of it. The
+        project under the archived space has no row for anybody."""
+        w = armed
+        body = await _summary(w, C_READER)
+        assert [r["id"] for r in body["project_rows"]] == [
+            w.p["hidden_p"], w.p["c_other"]], body
+        assert {r["space_id"] for r in body["project_rows"]} == {w.p["c_space"]}
+        assert w.p["c_under_arch"] not in str(body)
+
+    async def test_no_org_sees_the_rows_of_another(self, armed):
+        w = armed
+        mine = {w.p[k] for k in ("hidden_p", "c_other", "c_subonly",
+                                 "c_under_arch")}
+        for who in (MEMBER, READER, OUTSIDER):
+            assert not mine & set(_rows(await _summary(w, who))), who
+        theirs = set(_rows(await _summary(w, GRANTEE)))
+        assert not theirs & {w.p["alpha"], w.p["beta"], w.p["other"]}
+
+    async def test_the_chat_names_the_granted_project(self, armed):
+        from skill_projects.reads import _needs_attention
+
+        lines = _needs_attention(await _summary(armed, GRANTEE))
+        assert lines[0] == (
+            "Projects that need attention (1 of the 1 projects listed):"), lines
+        assert "space" not in lines[1], lines
