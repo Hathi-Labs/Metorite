@@ -114,3 +114,16 @@ def test_module_is_pure() -> None:
               "io", "shutil", "subprocess", "sqlite3", "redis", "asyncpg", "psycopg", "tempfile"}
     assert not (mods & banned), mods & banned
     assert mods <= {"__future__", "typing", "pydantic", "acb_common"}, mods
+
+
+def test_check6_probe_flag() -> None:
+    v = _run("check6_unprobed_nm")[1]
+    assert _status(v, 6) == "not_measured" and v.failed == []
+    assert _status(_run("check6_empty_probed_pass")[1], 6) == "pass"
+    assert _status(_run("check6_fail")[1], 6) == "fail"
+
+
+def test_check4_name_and_evidence_are_honest() -> None:
+    c = _run("check4_pass")[1].checks[3]
+    assert c.name == "At most 2 actions on a page"
+    assert "not measured from the manifest" in c.evidence

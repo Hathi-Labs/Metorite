@@ -409,6 +409,7 @@ After a change, the member's browser or the preview route captures the first pag
 | `scroll_x_outside_table` | The page scrolls sideways and the scroller is not a table strip |
 | `stat_tiles` | Count of stat tiles on the first page |
 | `first_element` | `kind` (`text`, `number`, `table` or `other`) and `text` |
+| `empty_states_probed` | The browser opened the empty state of each view on the page. LOOK-4b must open them and set this flag |
 | `empty_states` | One row for each empty state that the browser opened: `view_id`, `sentences` and `actions` |
 
 **The verdict** (`LookVerdict`). It holds `checks` and `failed`. Each check has `n` (1 to 8), `name`, `status` (`pass`, `fail` or `not_measured`), `evidence` and `fix`. The `fix` is one plain sentence for a failed check, with no value of the member in it. `failed` lists the numbers of the failed checks.
@@ -420,13 +421,15 @@ After a change, the member's browser or the preview route captures the first pag
 | 1 | Manifest, audience | The first page holds table views only, and the audience is not `clerk`. The first page is the page of the first rail row, else the first page. An app with no page is one page of all its views. |
 | 2 | Report | At either viewport, `first_element` is not `text` or `number`, or its text is blank. |
 | 3 | Report, manifest | A viewport has more than 4 stat tiles. Or a stat view on the first page has no `title`. |
-| 4 | Manifest | A page lists more than 2 distinct action ids, in view `actions` and in a form `submit`. |
+| 4 | Manifest | A page lists more than 2 distinct action ids, in view `actions` and in a form `submit`. The check is named "At most 2 actions on a page". It does not measure the main action or its place. |
 | 5 | Report | At 390 px, `overflow_nodes` is above 0, or `scroll_x_outside_table` is true. |
-| 6 | Report | An empty state has other than 1 sentence or other than 1 action, at either viewport. |
+| 6 | Report | An empty state has other than 1 sentence or other than 1 action, at either viewport. The check is `not_measured` when `empty_states_probed` is false at either viewport. An empty list with the flag true passes. |
 | 7 | Manifest | An icon of a view or of a rail row is not in `NAV_ICONS`. |
 | 8 | None | Never. It is always `not_measured`. |
 
-**What the checks do not cover.** The manifest holds no quick actions and no empty-state text. So check 4 only counts the actions that a page lists. It does not test that the main action sits in the same place on each page. Check 7 reads the icon names only, so the image half is `not_measured`. Check 8 needs a person or a vision model (G9).
+**What the checks do not cover.** The manifest holds no quick actions and no empty-state text.
+
+So check 4 only counts the actions that a page lists. It does not measure the main action, and it does not test that it sits in the same place on each page. LOOK-4b measures that place, from the report. Check 7 reads the icon names only, so the image half is `not_measured`. Check 8 needs a person or a vision model (G9).
 
 No report gives `not_measured` for checks 2, 3, 5 and 6, and never `pass`. Check 3 reads the label from the manifest, and it needs the report first.
 

@@ -93,6 +93,7 @@
         "kind": "text",
         "text": "Good morning, 4 visits today."
       },
+      "empty_states_probed": true,
       "empty_states": [
         {
           "view_id": "visits",
@@ -110,6 +111,7 @@
         "kind": "text",
         "text": "Good morning, 4 visits today."
       },
+      "empty_states_probed": true,
       "empty_states": [
         {
           "view_id": "visits",

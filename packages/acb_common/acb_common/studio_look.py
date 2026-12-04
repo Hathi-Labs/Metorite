@@ -29,7 +29,7 @@ CHECK_NAMES: dict[int, str] = {
     1: "first screen is not a bare table",
     2: "first thing to read is a sentence or a number",
     3: "at most 4 numbers, each with a label",
-    4: "one main action",
+    4: "At most 2 actions on a page",
     5: "no overflow at 390 px",
     6: "each empty state has one sentence and one action",
     7: "icons come from the icon list",
@@ -60,6 +60,9 @@ class ViewportReport(_Strict):
     scroll_x_outside_table: bool
     stat_tiles: int = Field(ge=0)
     first_element: FirstElement
+    #: The browser opened the empty state of each view on the page. Check 6 reads the list
+    #: only when this is true. An empty list with no probe is not a pass.
+    empty_states_probed: bool
     empty_states: list[EmptyState] = Field(default_factory=list)
 
 
@@ -196,9 +199,10 @@ def _check4(manifest: dict[str, Any]) -> CheckResult:
     crowded = [i for i, p in enumerate(_pages(manifest), 1)
                if len(_page_actions(p)) > MAX_PAGE_ACTIONS]
     if crowded:
-        return _res(4, "fail", f"Pages with more than {MAX_PAGE_ACTIONS} actions: {crowded}.",
+        return _res(4, "fail", f"Pages with more than {MAX_PAGE_ACTIONS} actions: {crowded}. The main action and its place are not measured from the manifest.",
                     "Keep one main action on each page and move the others into a row menu.")
-    return _res(4, "pass", f"No page holds more than {MAX_PAGE_ACTIONS} view actions.")
+    return _res(4, "pass", f"No page lists more than {MAX_PAGE_ACTIONS} actions. "
+                "The main action and its place are not measured from the manifest.")
 
 
 def _check5(report: LayoutReport) -> CheckResult:
@@ -212,6 +216,9 @@ def _check5(report: LayoutReport) -> CheckResult:
 
 
 def _check6(report: LayoutReport) -> CheckResult:
+    unprobed = [n for n, vp in _viewports(report) if not vp.empty_states_probed]
+    if unprobed:
+        return _nm(6, f"The browser did not open the empty states at: {', '.join(unprobed)}.")
     bad = [f"{n}:{e.view_id}" for n, vp in _viewports(report) for e in vp.empty_states
            if e.sentences != EMPTY_SENTENCES or e.actions != EMPTY_ACTIONS]
     if bad:
