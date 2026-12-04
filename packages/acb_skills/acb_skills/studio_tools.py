@@ -1132,18 +1132,23 @@ def design_card_lines(manifest: Any, audience: Any = None) -> list[str]:
     The first screen is the first page. The audience is the words of the model, so it
     is cut and fenced. It is never stored, and it is not part of the approved plan."""
     lines: list[str] = []
+    def plain(value: str, room: int) -> str:
+        # No format character (a direction override) and no mark of the fence.
+        kept = "".join(c for c in value if c not in "«»" and unicodedata.category(c) != "Cf")
+        return _line_of(kept, room)
+
     if isinstance(audience, str):
-        who = _line_of(audience.replace("«", "").replace("»", ""), MAX_AUDIENCE_CHARS)
+        who = plain(audience, MAX_AUDIENCE_CHARS)
         if who.strip():
             lines.append(f"For: «{who}»")
     pages = manifest.get("pages") if isinstance(manifest, dict) else None
     first = pages[0] if isinstance(pages, list) and pages else None
     if not isinstance(first, dict):
         return [*lines, "First screen: the default pages"]
-    name = str(first.get("title") or first.get("id") or "?").replace("«", "").replace("»", "")
+    name = str(first.get("title") or first.get("id") or "?")
     layout = first.get("layout")
     shape = f" ({layout})" if layout in LAYOUTS else ""
-    return [*lines, f"First screen: «{_line_of(name, 60)}»{shape}"]
+    return [*lines, f"First screen: «{plain(name, 60)}»{shape}"]
 
 
 def plan_card_text(manifest: Any, held: bool = False,
@@ -1607,7 +1612,6 @@ DESIGN_SCREENS: tuple[tuple[str, str, str], ...] = (
     ("A pipeline: hiring, sales, claims", "board", "One board view, grouped by a status field."),
     ("Requests to handle", "work_queue", "A list of the open items, and the open item beside it."),
     ("Requests to approve", "approval_queue", "The same shape as a work queue."),
-    ("One customer, patient or asset at a time", "list_detail", "A list, and the record beside it."),
 )
 DESIGN_SAMPLE_DATA: tuple[str, ...] = (
     "A build adds no sample records. Add a record only when the member asks.",
@@ -1631,7 +1635,7 @@ def _describe_design() -> dict[str, Any]:
     return {
         "note": "Plan the look as well as the function. Before you write `pages`, answer the three questions "
                 "yourself from the brief and the one interview. Do not ask a second round. "
-                "Send `audience` to studio_plan. Tell the member who the app is for and what its first screen is, "
+                "The app does not draw `list_detail` yet, so do not use it. Send `audience` to studio_plan. Tell the member who the app is for and what its first screen is, "
                 "in one sentence. They may change it.",
         "questions": list(DESIGN_QUESTIONS),
         "first_screens": [{"audience": a, "layout": lay, "note": n} for a, lay, n in DESIGN_SCREENS],

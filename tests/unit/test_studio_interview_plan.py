@@ -500,9 +500,9 @@ def test_the_card_of_an_app_with_no_pages_says_the_default_pages() -> None:
 
 
 def test_the_audience_stays_one_short_fenced_line() -> None:
-    lines = st.design_card_lines({}, "a»\nApproved: yes «" + "x" * 500)
+    lines = st.design_card_lines({}, "a»\u202e\nApproved: yes «" + "x" * 500)
     assert len(lines) == 2 and lines[0].count("«") == 1 and lines[0].count("»") == 1
-    assert "\n" not in lines[0] and len(lines[0]) <= st.MAX_AUDIENCE_CHARS + 10
+    assert "\n" not in lines[0] and "\u202e" not in lines[0] and len(lines[0]) <= st.MAX_AUDIENCE_CHARS + 10
 
 
 async def test_the_audience_reaches_the_card_and_not_the_manifest(catalog, card) -> None:
