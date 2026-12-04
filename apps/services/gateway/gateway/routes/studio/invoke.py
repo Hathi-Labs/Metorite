@@ -2672,9 +2672,10 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
                                       member=member, binding=binding, digest=digest)
             if spent is None:
                 raise _Undo
-            # C4a-1: only an agent asks for a card (``ask=1``), because a Save of
-            # the member is a direct call. So the history names an agent. The id
-            # is the request that this spend matched to its stored row.
+            # C4a-1: the history names an agent. A delegated call is the contract
+            # of an agent: the chat tools are the senders of ``ask=1``, and a Save
+            # of the member is a direct call. The id is the request that this
+            # spend matched to its stored row.
             await _do_object_write(db, member, package, ref,
                                    store.body_bytes(spent.call.get("body")), out,
                                    via=(AGENT_VIA, str(out.request_id)))
