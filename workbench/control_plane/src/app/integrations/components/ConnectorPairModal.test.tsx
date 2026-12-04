@@ -62,6 +62,27 @@ describe("the code step", () => {
   });
 });
 
+describe("the Download button (LNK-5)", () => {
+  const code = (extra: Record<string, unknown>) =>
+    renderToStaticMarkup(
+      createElement(CodeStep, { code: "", error: null, busy: false, onCode: noop, onLookup: noop, onCancel: noop, ...extra }),
+    );
+  it("shows no Download button while the signal is off", () => {
+    expect(code({})).not.toContain("Download");
+    expect(code({ downloadHref: null })).not.toContain("Download");
+  });
+  it("shows a link to the address when the signal gives one", () => {
+    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer" });
+    expect(html).toContain("Download the program");
+    expect(html).toContain('href="https://link.example.test/connectors/download/installer"');
+  });
+  it("reads the signal from the connections read, and a failure reads as off", () => {
+    const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");
+    expect(src).toMatch(/useCachedResource\([^)]*getLinkDownloadFlag/);
+    expect(src).toMatch(/downloadHref=\{/);
+  });
+});
+
 describe("the approval step", () => {
   it("shows what the program sent", () => {
     const html = approve();

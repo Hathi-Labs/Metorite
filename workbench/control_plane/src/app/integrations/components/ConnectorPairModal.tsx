@@ -38,6 +38,7 @@ import {
   approveBody,
   countdown,
   defaultForm,
+  downloadUrl,
   editForm,
   formatCode,
   isExpired,
@@ -62,6 +63,7 @@ import { Field } from "./AddMcpModal";
 import { Picker, type PickList } from "./WhoCanUse";
 
 const ACCESS_STATE_KEY = "integrations:link-access-state";
+const DOWNLOAD_KEY = "integrations:link-download-flag";
 const GROUPS_KEY = "integrations:access-groups";
 const PEOPLE_KEY = "integrations:access-people";
 
@@ -99,6 +101,7 @@ export function CodeStep({
   busy,
   disabled = false,
   blocked = null,
+  downloadHref = null,
   onRetry,
   onCode,
   onLookup,
@@ -110,6 +113,8 @@ export function CodeStep({
   disabled?: boolean;
   /** The access read failed. The form stays shut until a read works. */
   blocked?: string | null;
+  /** LNK-5: where the installer downloads. Null draws no button (the signal is off). */
+  downloadHref?: string | null;
   onRetry?: () => void;
   onCode: (next: string) => void;
   onLookup: () => void;
@@ -137,6 +142,16 @@ export function CodeStep({
           disabled={disabled || Boolean(blocked)}
         />
       </Field>
+      {downloadHref ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
+          <p className="min-w-0 text-xs text-muted-foreground">
+            The program is not on the customer&apos;s machine yet? Install it first. It then shows the code.
+          </p>
+          <Button variant="secondary" size="sm" icon="Download" href={downloadHref} target="_blank" rel="noopener noreferrer">
+            Download the program
+          </Button>
+        </div>
+      ) : null}
       {blocked ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <span className="min-w-0 break-words">{blocked}</span>
@@ -437,6 +452,9 @@ export default function ConnectorPairModal({
   // `admin:access:manage`. A failed read is neither: the form stays shut.
   const rules = useCachedResource(ACCESS_STATE_KEY, api.getIntegrationAccessState);
   const access: AccessState | null = rules.data ?? null;
+  // LNK-5: the server says whether LINK_DOWNLOAD_ON is on. A failed read is off.
+  const downloadFlag = useCachedResource(DOWNLOAD_KEY, api.getLinkDownloadFlag);
+  const downloadHref = downloadFlag.data === true ? downloadUrl() : null;
   const teamsRead = useCachedResource(GROUPS_KEY, api.getAccessGroups);
   const peopleRead = useCachedResource(PEOPLE_KEY, api.getAccessPeople);
 
@@ -581,6 +599,7 @@ export default function ConnectorPairModal({
           busy={busy}
           disabled={off || rules.loading}
           blocked={blocked}
+          downloadHref={downloadHref}
           onRetry={rules.refresh}
           onCode={setCode}
           onLookup={runLookup}

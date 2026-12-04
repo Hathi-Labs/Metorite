@@ -2108,6 +2108,21 @@ class Settings(FlagRegistry):
     agent_edge_signing_key_previous: str = ""
     agent_edge_gateway_url: str = "http://127.0.0.1:8080"
 
+    # WS-LNK LNK-5 (integrations_console.md §3.8.13): the download of the
+    # program on the customer's machine. `link_download_on` is ONE plain on/off
+    # flag, default OFF. While it is off, the three public routes of the agent
+    # edge (`/connectors/download/*`) answer 404, and the console shows no
+    # Download button. `connector_dist_dir` is the one folder that holds the
+    # update file, its signature and the installer. It is empty by default, and
+    # then each route answers 404. No request sets either one.
+    # `acb_auth.connector_download` is the one reader of both. The edge reads
+    # its own env file, so a box needs the same value in the gateway env and
+    # the edge env. 🔴 A flip on a box is gate `enforcement-flip`, and the place
+    # that serves the files is the owner's choice (LNK-Q4).
+    # Fence: tests/unit/test_connector_download.py.
+    link_download_on: bool = False
+    connector_dist_dir: str = ""
+
     # STU-B2c-1, the direct proof of a Studio write (`ai_studio.md` §20.4).
     # The workbench BFF signs the direct-proof header under this key, and the action
     # door checks it. `acb_auth.direct_proof` is the one reader. The key is in
