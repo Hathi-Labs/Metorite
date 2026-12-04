@@ -482,6 +482,21 @@ def test_who_decides_a_term_in_order() -> None:
     assert terms.rule_pick([two], "IP billing", cands) is None
 
 
+@pytest.mark.parametrize("term", ["IP billing %", "IP billing अग्रिम", "अग्रिम IP billing",
+                                  "IP billing 1.5"])
+def test_a_rule_decides_no_word_that_it_cannot_read(term: str) -> None:
+    """Task 4281: a rule reads ASCII words only, so it decides no term that
+    holds more than those words."""
+    from gateway.crm_sync import terms
+
+    cands = terms.candidates(_fields(), _fills(), "IP billing")
+    rule = "IP billing 1 5 means IPF charges"
+    assert terms.rule_pick([rule], "IP billing", cands) == "IPF_Charges"
+    assert terms.rule_pick([rule], " IP billing ", cands) == "IPF_Charges"
+    assert terms.rule_pick([rule], term, cands) is None
+    assert terms.decide(cands, rules=[rule], term=term).by is None
+
+
 def test_the_close_rule_and_its_number() -> None:
     from gateway.crm_sync import terms
 
