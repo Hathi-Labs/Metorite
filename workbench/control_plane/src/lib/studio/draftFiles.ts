@@ -165,6 +165,33 @@ export async function loadFiles(pkg: string, fetchImpl: typeof fetch = fetch): P
   return { kind: "ok", loaded: readLoaded(await res.json().catch(() => ({}))) };
 }
 
+/** The answer of one check PUT. The page shows none of them (G16c-2). */
+export type CheckSendResult = "stored" | "refused" | "stale" | "invalid" | "failed" | "off";
+
+/**
+ * Send the compile result of one draft screen (G16c-2, `ai_studio_rows/G16.md`
+ * acceptance 13). The body comes from `checkBody` of `draftScreens.ts`. The caller
+ * sends each body once per entry and draft hash, and never sends it again: a 403
+ * (`code_off`, `code_paused`) and a 409 (`draft_changed`) end it. The body holds
+ * no file text, only the error lines of the compile.
+ */
+export async function sendScreenCheck(pkg: string, body: unknown, fetchImpl: typeof fetch = fetch): Promise<CheckSendResult> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/files/check`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch {
+    return "failed";
+  }
+  if (res.ok) return "stored";
+  if (res.status === 404) return "off";
+  if (res.status === 403) return "refused";
+  if (res.status === 409) return "stale";
+  if (res.status === 422 || res.status === 413) return "invalid";
+  return "failed";
+}
+
 export type SaveFilesResult =
   | { kind: "saved"; loaded: LoadedFiles }
   | { kind: "refused"; code: CodeRefusal; message: string }

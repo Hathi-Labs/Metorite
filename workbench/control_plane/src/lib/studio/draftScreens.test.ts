@@ -11,13 +11,26 @@
  *   - return `state` unchanged in `checksForRead` -> "a read with a new hash drops each old result".
  *   - drop the hash check of `keepCheck` -> "a result of another read is dropped".
  *   - drop the slice of 20 or the cut at 300 -> "holds at most 20 errors".
+ *
+ * G16c-2 (task 5162): the body of the check PUT, its gate and the poll.
+ *   - drop the strip of `cleanCheckLine` -> "no error line holds a character that the gateway refuses".
+ *   - drop the byte loop of `checkBody` -> "fits in 16 KiB".
+ *   - send a `timeout` result -> "a failure that is no fact of the source sends nothing".
+ *   - drop `loaded.writable` or the refusal check of `mayStoreChecks` -> "code_off and a viewer store nothing".
+ *   - drop the visibility or the busy check of `startDraftPoll` -> "reads only while the tab shows".
+ *   - drop the clear of the stop function -> "leaves no timer".
+ *   - return `next` always in `keptRead` -> "a failed timed read keeps the good read".
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import * as esbuild from "esbuild";
 import { describe, expect, it } from "vitest";
 
 import {
-  CHECK_ERROR_CHARS, MAX_CHECK_ERRORS, NO_CHECKS, checksForRead, compileMap, draftScreenPaths, isUnderModules,
-  keepCheck, screenCheck, screenName,
+  CHECK_ERROR_CHARS, DRAFT_POLL_MS, MAX_CHECK_BODY_BYTES, MAX_CHECK_ERRORS, NO_CHECKS, checkBody, checkBodyBytes, checksForRead,
+  cleanCheckLine, compileMap, draftScreenPaths, isUnderModules, keepCheck, keptRead, mayStoreChecks, screenCheck, screenName, sentKey,
+  startDraftPoll,
 } from "./draftScreens";
 import { COMPILER_VERSION, codeError, compileWithEsbuild, type ScreenCompileOutcome } from "./screenCompile";
 
@@ -114,5 +127,149 @@ describe("each result holds the hash of its read", () => {
     expect(keepCheck(s, "screens/Visits.tsx", screenCheck("h1", outcome()))).toBe(s);
     const kept = keepCheck(s, "screens/Visits.tsx", screenCheck("h2", outcome()));
     expect(kept.results["screens/Visits.tsx"].based_on).toBe("h2");
+  });
+});
+
+// ─── G16c-2: the check channel ─────────────────────────────────────────────
+
+const SHA = "a".repeat(64);
+const CASES = JSON.parse(
+  readFileSync(path.resolve(__dirname, "../../../../../tests/fixtures/hidden_text_cases.json"), "utf8"),
+) as { kept: { text: string }[]; refused: { id: string; text: string; hits: [number, string][] }[] };
+const failed = (text: string) => outcome({ error: codeError("compile_failed", [{ file: "screens/Visits.tsx", line: 3, column: 9, text }]) });
+
+describe("the body of the check PUT (G16c-2)", () => {
+  it("has the six keys of the gateway, and nothing else", () => {
+    const b = checkBody("screens/Visits.tsx", SHA, outcome());
+    expect(b).toEqual({ based_on: SHA, entry: "screens/Visits.tsx", compiler: COMPILER_VERSION, runtime: "rt1", ok: true, errors: [] });
+    expect(Object.keys(b ?? {}).sort()).toEqual(["based_on", "compiler", "entry", "errors", "ok", "runtime"]);
+    expect(checkBody("screens/Visits.tsx", SHA, failed("No."))).toMatchObject({ ok: false, errors: ["screens/Visits.tsx:3:9 No."] });
+    expect(sentKey(b!)).toBe(`${SHA}\nscreens/Visits.tsx`);
+  });
+
+  it("sends nothing for a hash, an entry or a compiler that the gateway refuses", () => {
+    expect(checkBody("screens/Visits.tsx", null, outcome())).toBeNull();
+    expect(checkBody("screens/Visits.tsx", "h1", outcome())).toBeNull();
+    expect(checkBody("screens/Visits.tsx", "A".repeat(64), outcome())).toBeNull();
+    expect(checkBody("screens/nested/Deep.tsx", SHA, outcome())).toBeNull();
+    expect(checkBody("index.tsx", SHA, outcome())).toBeNull();
+    expect(checkBody("screens/Visits.tsx", SHA, outcome({ compiler: "esbuild wasm" }))).toBeNull();
+    expect(checkBody("screens/Visits.tsx", SHA, outcome({ compiler: "x".repeat(65) }))).toBeNull();
+    // A runtime that is no version token goes as null, the value of a runtime that did not load.
+    expect(checkBody("screens/Visits.tsx", SHA, outcome({ runtime: "rt 1" }))?.runtime).toBeNull();
+    expect(checkBody("screens/Visits.tsx", SHA, outcome({ runtime: null }))?.runtime).toBeNull();
+  });
+
+  it("a failure that is no fact of the source sends nothing", () => {
+    for (const code of ["timeout", "runtime_busy", "compiler_slow", "compiler_unavailable", "frame_left"] as const) {
+      expect(checkBody("screens/Visits.tsx", SHA, outcome({ error: codeError(code) })), code).toBeNull();
+    }
+    expect(checkBody("screens/Visits.tsx", SHA, outcome({ error: codeError("limit_exceeded") }))?.ok).toBe(false);
+  });
+
+  it("no error line holds a character that the gateway refuses (the strict rule)", () => {
+    for (const c of CASES.refused) {
+      const line = cleanCheckLine(c.text);
+      const points = Array.from(line).map((ch) => `U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`);
+      for (const [, code] of c.hits) expect(points, c.id).not.toContain(code);
+    }
+    // A joiner beside ASCII is refused in strict mode, and each joiner goes.
+    expect(cleanCheckLine("a‍b‌c⁠d﻿e")).toBe("abcde");
+    // A new line, a tab and a carriage return stay. A lone surrogate goes.
+    expect(cleanCheckLine("a\nb\tc\rd\ud800e")).toBe("a\nb\tc\rde");
+    const b = checkBody("screens/Visits.tsx", SHA, failed("x‮y\u{e0041}z"));
+    expect(b?.errors).toEqual(["screens/Visits.tsx:3:9 xyz"]);
+  });
+
+  it("cuts each line at 300 code points, and never leaves half a pair", () => {
+    const line = cleanCheckLine("\u{1F600}".repeat(400));
+    expect(Array.from(line)).toHaveLength(CHECK_ERROR_CHARS);
+    expect(line.length).toBe(CHECK_ERROR_CHARS * 2);
+    // screenCheck cuts at 300 UTF-16 units, so a pair can split there. The body drops the half.
+    const b = checkBody("screens/Visits.tsx", SHA, failed("\u{1F600}".repeat(400)))!;
+    expect(b.errors[0]).not.toMatch(/[\ud800-\udbff]$/);
+  });
+
+  it("fits in 16 KiB, with at least one error", () => {
+    const problems = Array.from({ length: 20 }, (_, i) => ({ file: "screens/Visits.tsx", line: i + 1, column: 1, text: "\u4e00".repeat(400) }));
+    const b = checkBody("screens/Visits.tsx", SHA, outcome({ error: codeError("compile_failed", problems) }))!;
+    expect(checkBodyBytes(b)).toBeLessThanOrEqual(MAX_CHECK_BODY_BYTES);
+    expect(MAX_CHECK_BODY_BYTES).toBe(16 * 1024);
+    expect(b.errors.length).toBeGreaterThan(0);
+    expect(b.errors.length).toBeLessThan(20);
+  });
+
+  it("a failure whose lines strip to nothing still names the entry", () => {
+    const b = checkBody("screens/Visits.tsx", SHA, outcome({ error: { code: "compile_failed", message: "x", problems: [] } }));
+    expect(b?.ok).toBe(false);
+    expect(b?.errors.length).toBe(1);
+  });
+});
+
+describe("code_off and a viewer store nothing (G16c-2)", () => {
+  const loaded = (writable: boolean, refusal: "code_off" | "code_paused" | null, sha: string | null = SHA) => ({ files: {}, sha, writable, refusal });
+  it("stores only a writable read with no refusal and a hash", () => {
+    expect(mayStoreChecks(loaded(true, null))).toBe(true);
+    expect(mayStoreChecks(loaded(false, "code_off"))).toBe(false);
+    expect(mayStoreChecks(loaded(true, "code_off"))).toBe(false);
+    expect(mayStoreChecks(loaded(false, null))).toBe(false);
+    expect(mayStoreChecks(loaded(true, null, null))).toBe(false);
+    expect(mayStoreChecks(null)).toBe(false);
+  });
+});
+
+describe("the read each 10 s (G16c-2 decision B)", () => {
+  function parts(visible = "visible", busy = false) {
+    const timers = new Map<number, () => void>();
+    let next = 1;
+    const state = { visible, busy, reads: 0, ms: 0 };
+    const p = {
+      read: () => { state.reads += 1; },
+      busy: () => state.busy,
+      doc: { get visibilityState() { return state.visible; } },
+      setIntervalFn: (fn: () => void, ms: number) => { state.ms = ms; timers.set(next, fn); return next++ as unknown as ReturnType<typeof setInterval>; },
+      clearIntervalFn: (h: ReturnType<typeof setInterval>) => { timers.delete(h as unknown as number); },
+    };
+    const tick = () => { for (const fn of timers.values()) fn(); };
+    return { p, state, timers, tick };
+  }
+
+  it("reads only while the tab shows, each 10 s, and never over a read in flight", () => {
+    const { p, state, tick } = parts();
+    startDraftPoll(p);
+    expect(state.ms).toBe(DRAFT_POLL_MS);
+    expect(DRAFT_POLL_MS).toBe(10_000);
+    expect(state.reads).toBe(0);
+    tick();
+    expect(state.reads).toBe(1);
+    state.visible = "hidden";
+    tick();
+    expect(state.reads).toBe(1);
+    state.visible = "visible";
+    state.busy = true;
+    tick();
+    expect(state.reads).toBe(1);
+    state.busy = false;
+    tick();
+    expect(state.reads).toBe(2);
+  });
+
+  it("a failed timed read keeps the good read, and a 404 or a new read wins", () => {
+    const good = { kind: "ok" as const, loaded: { files: {}, sha: SHA, writable: true, refusal: null } };
+    const lost = { kind: "failed" as const, message: "x" };
+    expect(keptRead(good, lost)).toBe(good);
+    expect(keptRead(undefined, lost)).toBe(lost);
+    expect(keptRead(lost, lost)).toBe(lost);
+    expect(keptRead(good, { kind: "off" })).toEqual({ kind: "off" });
+    const next = { kind: "ok" as const, loaded: { files: {}, sha: "b".repeat(64), writable: true, refusal: null } };
+    expect(keptRead(good, next)).toBe(next);
+  });
+
+  it("leaves no timer after the stop", () => {
+    const { p, timers } = parts();
+    const stop = startDraftPoll(p);
+    expect(timers.size).toBe(1);
+    stop();
+    expect(timers.size).toBe(0);
   });
 });

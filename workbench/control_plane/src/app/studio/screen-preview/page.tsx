@@ -20,13 +20,19 @@
  * real door of the package, as the member. No fixture and no repo screen draws.
  * Only the owner gets a screen: a viewer runs an approved version only (L1b), so
  * a viewer reads no file. `code_paused` stops the compile. Each compile gives
- * one result for its read hash, and this page sends it nowhere (G16c sends it).
+ * one result for its read hash.
+ *
+ * G16c-2 (task 5162): when the read says `writable` with no refusal, the page
+ * PUTs each result to `/files/check` once per entry and draft hash
+ * (`sendScreenCheck`). A 403 or a 409 shows nothing and is not sent again. The
+ * page reads the files again each 10 s while the tab shows (`startDraftPoll`). A
+ * read with the same hash keeps the held files, so nothing compiles again.
  *
  * It is no pane, so `nav.ts` does not list it, and the access gate of `/studio`
  * covers it (`page.test.ts` holds both).
  */
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
@@ -34,9 +40,10 @@ import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScre
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import { StudioStat } from "@/components/studio/StudioStat";
 import Badge from "@/components/ui/Badge";
-import { loadFiles } from "@/lib/studio/draftFiles";
+import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
-  type DraftPackageRead, NO_CHECKS, checksForRead, compileMap, draftPageState, keepCheck, mayReadDraftFiles, screenCheck, screenName,
+  type DraftPackageRead, NO_CHECKS, checkBody, checksForRead, compileMap, draftPageState, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks,
+  screenCheck, screenName, sentKey, startDraftPoll,
 } from "@/lib/studio/draftScreens";
 import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
@@ -157,7 +164,9 @@ function DraftPreview({ pkg }: { pkg: string }) {
   const detail = useCachedResource(`studio:screen-preview:pkg:${pkg}`, () => getPackage(pkg));
   const pkgRead: DraftPackageRead = { access: detail.data?.access, failed: !!detail.error };
   // A viewer reads no file (acceptance 4): the key stays null until the page knows the owner.
-  const read = useCachedResource(mayReadDraftFiles(pkgRead) ? `studio:screen-preview:files:${pkg}` : null, () => loadFiles(pkg));
+  // G16c-2: a failed read after a good one keeps the good one (`keptRead`), so the read each 10 s never flickers.
+  const lastRead = useRef<LoadResult | undefined>(undefined);
+  const read = useCachedResource(mayReadDraftFiles(pkgRead) ? `studio:screen-preview:files:${pkg}` : null, () => loadFiles(pkg).then((r) => keptRead(lastRead.current, r)));
   const [keeper] = useState(() => createDoorKeeper());
   const navigate = useCallback((href: string) => router.push(href), [router]);
   const state = draftPageState(pkgRead, read.data);
@@ -171,9 +180,40 @@ function DraftPreview({ pkg }: { pkg: string }) {
   // A result names the hash of the read that it compiled. The page shows only the results of the held read.
   const [checks, setChecks] = useState(NO_CHECKS);
   const shown = checksForRead(checks, held?.sha ?? null);
+  // G16c-2: the read of now, for the send gate. An effect sets it, so a result of an old read sends nothing.
+  const latest = useRef<LoadedFiles | null>(null);
+  const sent = useRef(new Set<string>());
   const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome) => {
     setChecks((s) => keepCheck(checksForRead(s, basedOn), outcome.entry, screenCheck(basedOn, outcome)));
-  }, []);
+    const now = latest.current;
+    if (!now || now.sha !== basedOn || !mayStoreChecks(now)) return;
+    const body = checkBody(outcome.entry, basedOn, outcome);
+    if (!body || sent.current.has(sentKey(body))) return;
+    // Once per entry and draft hash. A refusal (403, 409) is not sent again, and the page shows nothing.
+    sent.current.add(sentKey(body));
+    void sendScreenCheck(pkg, body);
+  }, [pkg]);
+
+  // G16c-2 decision B: read the files again each 10 s while the tab shows. A 404 ends it.
+  const polling = mayReadDraftFiles(pkgRead) && read.data?.kind !== "off";
+  const refreshFiles = useRef(read.refresh);
+  const reading = useRef(false);
+  useEffect(() => {
+    latest.current = loaded;
+    lastRead.current = read.data;
+    refreshFiles.current = read.refresh;
+    reading.current = read.loading || read.refreshing;
+  });
+  useEffect(() => {
+    if (!polling) return;
+    return startDraftPoll({
+      read: () => refreshFiles.current(),
+      busy: () => reading.current,
+      doc: document,
+      setIntervalFn: (fn, ms) => setInterval(fn, ms),
+      clearIntervalFn: (h) => clearInterval(h),
+    });
+  }, [polling]);
 
   let body: React.ReactNode;
   switch (state.kind) {
