@@ -247,6 +247,33 @@ export function barTarget<V extends { id: string; block: string }>(
 }
 
 /**
+ * The lens of the bar for its target view, as the app frame builds it (STU-AF4). `layout` is what the
+ * switch shows. `lens.layout` is the member's choice, and null when the member has not chosen and the
+ * view draws its own block. So a table view with `emphasis: "card"` draws cards by default, and the
+ * table only when the member picks it (STU-LOOK-2c). A layout that the page does not offer falls back
+ * to the table, and the lens then names it. Fence: `viewBlocks.test.ts`, the card list cases.
+ */
+export function barLens(
+  view: { id: string; block: string },
+  fields: readonly BarField[],
+  layouts: readonly Layout[],
+  state: PageState,
+  queue: boolean,
+): { layout: Layout; value: BarState; lens: { view: string; layout: Layout | null; group: string | null; args: ListArgs } } {
+  const own: Layout = view.block === "board" ? "board" : "table";
+  const picked = state.layout && layouts.includes(state.layout) ? state.layout : null;
+  const layout: Layout = picked ?? (layouts.includes(own) ? own : "table");
+  const value = barOf(state);
+  return {
+    layout, value,
+    lens: {
+      view: view.id, layout: picked ?? (layout === own ? null : layout), group: queue ? null : state.group ?? null,
+      args: toListArgs(fields, value),
+    },
+  };
+}
+
+/**
  * Does the list show the "No match" line? Only when the bar holds a filter and the read gave no rows.
  * With no filter the block keeps its own "No <Object> yet".
  */

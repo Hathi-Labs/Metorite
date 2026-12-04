@@ -415,6 +415,35 @@ def test_check_external_ip_needs_a_404() -> None:
     assert '404) echo "PASS' in text
 
 
+_CURL_STUB = """#!/bin/bash
+# Stub curl for check.sh: print STUB_BODY, then a newline and STUB_CODE, as -w does.
+printf '%s\\n%s' "${STUB_BODY:-}" "${STUB_CODE:-404}"
+"""
+
+
+@pytest.mark.parametrize(
+    ("code", "body", "verdict"),
+    [
+        ("404", "", "PASS no external IP"),
+        ("200", "", "PASS no external IP"),
+        ("200", "34.93.1.2", "FAIL the box has an external IP"),
+        ("000", "", "FAIL the metadata server gave '000'"),
+    ],
+    ids=["404", "200-empty", "200-address", "no-answer"],
+)
+def test_check_external_ip_reads_the_body(tmp_path: Path, code: str, body: str, verdict: str) -> None:
+    """Only the external-IP block of check.sh runs, against a stub curl (task 5057)."""
+    text = _read(BOX / "check.sh")
+    start = text.index("md=\"$(curl")
+    block = "fail=0\n" + text[start : text.index("esac\n", start) + 5]
+    stub = tmp_path / "curl"
+    stub.write_text(_CURL_STUB, encoding="utf-8")
+    stub.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.environ.get('PATH', '')}", "STUB_CODE": code, "STUB_BODY": body}
+    res = _run(["bash", "-c", block], env=env)
+    assert verdict in res.stdout + res.stderr
+
+
 def test_tls_apply_replaces_the_old_source_before_any_docker_change() -> None:
     body = _read(BOX / "docker_tls.sh").split("apply() {", 1)[1]
     assert body.index("drop_ufw_rules") < body.index("ufw allow from") < body.index("daemon_config.py")
