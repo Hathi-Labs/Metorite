@@ -3923,6 +3923,126 @@ aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
   color: var(--primary-foreground);
 }
 
+/* ── DESIGN REFRESH, stage 8c: the Calendar page (AROH-8, task 4947) ──────
+   `calendar/page.tsx` sets `data-design-refresh="calendar"` on its page root.
+   `CalendarView.tsx` marks the date in the bar and the view switch.
+   `TimeGrid.tsx` marks each day head, the hour gutter, each day column, each
+   hour line and each task block. `UnscheduledRail.tsx` and
+   `RemindersPanel.tsx` mark the rail and its title. All of them only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1. Every rule below starts with
+   `html[data-refresh]` and the Calendar page mark. The rail cards are the
+   shared `TaskCardShell`, so Projects and Tasks keep their look.
+   Fence: calendar/designRefresh.test.ts.
+
+   The grid keeps its geometry. JS sets the hour height and the top and the
+   height of each block, so no rule here changes a size that JS measures. A
+   block keeps its fill, its type and its state bar. An external event keeps its look.
+   The now line keeps the accent. */
+html[data-refresh] [data-design-refresh="calendar"] {
+  background: var(--rf-canvas);
+}
+
+/* The bar: the app's name and the date are bold, in the ink. */
+html[data-refresh] [data-design-refresh="calendar"] [data-app-bar] h1 {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-date] {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+
+/* The view switch: a calm sage track. The picked view is a warm card. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-modes] {
+  background: color-mix(in srgb, var(--rf-card-line) 45%, transparent);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode] {
+  font-size: 0.8125rem;
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-mode="on"] {
+  --tw-shadow: var(--rf-card-shadow);
+  background: var(--rf-card);
+  color: var(--rf-ink);
+}
+
+/* The week head: the day name is the quiet ink. The date is 16 px bold ink.
+   Today keeps the accent. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] {
+  border-left-color: var(--rf-card-line);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] > div:first-child {
+  font-size: 0.6875rem;
+  letter-spacing: 0.04em;
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day] > div:last-child {
+  font-size: 1rem;
+  font-weight: 700;
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-day]:not([data-rf-cal-day="today"]) > div:last-child {
+  color: var(--rf-ink);
+}
+
+/* The grid: 12 px hour labels in the quiet ink, and soft sage hour lines.
+   Each hour row keeps the height that JS gives it. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-hours] > div {
+  font-size: 0.75rem;
+  color: var(--rf-ink-3);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-col] {
+  border-left-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-hour] {
+  border-bottom-color: color-mix(in srgb, var(--rf-card-line) 70%, transparent);
+}
+
+/* A task block: the title takes the heading ink, and a block ahead lifts
+   with the warm card shadow. The fill, the state bar, the hover and the
+   focus ring keep their look. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-event] {
+  --foreground: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-event="rest"]:not(:hover),
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-event="past"]:not(:hover) {
+  border-color: var(--rf-card-line);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-event="rest"]:not(:hover) {
+  --tw-shadow: var(--rf-card-shadow);
+}
+
+/* The rail: the warm card with a sage line. The title is 15 px bold ink,
+   and the lines under it are 13 px. A line in a status colour keeps it. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail] {
+  border-color: var(--rf-card-line);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-title] {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] > div:first-child .text-\[11px\] {
+  font-size: 0.8125rem;
+}
+/* A rail card: the Projects card. The 8b radius, a 1 px sage line, the warm
+   shadow, and a 15 px ink title. The hover lift keeps its look. */
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [role="button"] {
+  border-radius: calc(var(--radius) * 2);
+  background-color: var(--rf-card);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [role="button"]:not(:hover) {
+  --tw-shadow: var(--rf-card-shadow);
+  border-color: var(--rf-card-line);
+}
+html[data-refresh] [data-design-refresh="calendar"] [data-rf-cal-rail="tasks"] [role="button"] .text-\[13px\].font-medium {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  color: var(--rf-ink);
+}
+
 /* ── DESIGN REFRESH, stage 8c: the Chat page (AROH-8, task 4947) ──────────
    `chat/page.tsx` sets `data-design-refresh="chat"` on its page root and
    `data-chat-sessions` on its list of conversations. `AgentChat.tsx` and

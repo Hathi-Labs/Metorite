@@ -94,6 +94,7 @@ import { ShellJob } from "@/lib/shell/doJob";
 import { browserTimeZone } from "@/app/tasks/lib/utils";
 import { dueDays } from "@/lib/taskCard";
 import { zoneToSave } from "@/lib/shell/saveZone";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 export function CalendarView() {
   const { isMobile } = useViewMode();
@@ -715,12 +716,13 @@ export function CalendarView() {
       >
         <Icon name="Settings2" className="h-4 w-4" />
       </button>
-      <div className="ml-auto flex rounded-lg bg-secondary p-0.5 text-xs sm:ml-0">
+      <div className="ml-auto flex rounded-lg bg-secondary p-0.5 text-xs sm:ml-0" {...(DESIGN_REFRESH ? { "data-rf-cal-modes": "" } : {})}>
         {(["day", "week", "month"] as Mode[]).map((m) => (
           <button
             key={m}
             type="button"
             onClick={() => pickMode(m)}
+            {...(DESIGN_REFRESH ? { "data-rf-cal-mode": mode === m ? "on" : "" } : {})}
             className={[
               "tech-transition rounded-md px-2.5 py-1 font-medium capitalize",
               mode === m
@@ -781,7 +783,7 @@ export function CalendarView() {
           actions={
             <>
               {dayNav}
-              <span className="whitespace-nowrap text-xs font-medium text-foreground">{title}</span>
+              <span className="whitespace-nowrap text-xs font-medium text-foreground" {...(DESIGN_REFRESH ? { "data-rf-cal-date": "" } : {})}>{title}</span>
             </>
           }
           tools={<div className="relative flex flex-wrap items-center justify-end gap-2">{dayTools}</div>}

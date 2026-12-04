@@ -58,6 +58,7 @@ import {
 import { STRIP_SHARE_DAY, STRIP_SHARE_WEEK, allDayRow, laneSegments, segmentsForDay, splitByTasks, taskInset, type ExternalView } from "../lib/externalEntries";
 import { ExternalAllDayRow } from "./ExternalAllDayRow";
 import { externalLook } from "./externalLook";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 
 // ── the card ─────────────────────────────────────────────────────────────────
@@ -410,6 +411,7 @@ export function TimeGrid({
             return (
               <div
                 key={d.toISOString()}
+                {...(DESIGN_REFRESH ? { "data-rf-cal-day": today ? "today" : "" } : {})}
                 style={{ minWidth: 96 }}
                 className="flex-1 border-l border-border px-2 py-1.5 text-center"
               >
@@ -441,7 +443,7 @@ export function TimeGrid({
             lockstep with the day-column hour lines and the now-line (a per-row
             negative margin here used to compound, drifting the labels ~3h up by
             late evening). The label is centred on the hour line at the row top. */}
-        <div className="relative w-14 shrink-0">
+        <div className="relative w-14 shrink-0" {...(DESIGN_REFRESH ? { "data-rf-cal-hours": "" } : {})}>
           {hours.map((h) => (
             <div
               key={h}
@@ -513,6 +515,7 @@ export function TimeGrid({
             <div
               key={dayKey}
               ref={di === 0 ? measureCol : undefined}
+              {...(DESIGN_REFRESH ? { "data-rf-cal-col": "" } : {})}
               onDragOver={(e) => {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = "move";
@@ -547,6 +550,7 @@ export function TimeGrid({
               {hours.map((h) => (
                 <div
                   key={h}
+                  {...(DESIGN_REFRESH ? { "data-rf-cal-hour": "" } : {})}
                   style={{ height: HOUR_PX }}
                   className="border-b border-border/60"
                 />
@@ -948,6 +952,7 @@ export function TimeGrid({
                 return (
                   <div
                     key={b.item.id}
+                    {...(DESIGN_REFRESH ? { "data-rf-cal-event": isDone ? "done" : isPast ? "past" : isNow ? "now" : "rest" } : {})}
                     draggable
                     onDragStart={(e) => onBlockDragStart(e, b)}
                     onClick={(e) => {
