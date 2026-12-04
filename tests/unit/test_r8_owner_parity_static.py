@@ -138,6 +138,8 @@ _FROZEN = frozenset({
     "test_background_ai_member.py",
     "test_billing_purchase_capability.py",
     "test_console_bootstrap.py",
+    "test_crm_upsert_from_source.py",
+    "test_dev_up_prod_r8.py",
     "test_email_account_unique_per_tenant.py",
     "test_email_auto_draft_defaults.py",
     "test_email_from_nul_r8.py",
@@ -219,14 +221,10 @@ _SAFE_WITHOUT_PARITY: dict[str, str] = {
         "runs statement shapes in a rolled-back transaction that matches no row",
     "test_credential_tenant_threading.py":
         "seeds through provision_organization, which binds; provider_keys has no RLS",
-    "test_crm_upsert_from_source.py":
-        "sets app.tenant_id before each crm_* statement it runs",
     "test_deployment_resolve_cache.py":
         "touches only organization, user_identity and org_membership, which have no RLS",
     "test_dev_up.py":
         "reads the dev_up shell script text only, with no database connection",
-    "test_dev_up_prod_r8.py":
-        "its owner is the superuser of its own Docker database; acb_app reads bind",
     "test_gtd_backfill.py":
         "reads SQL text and the catalog only, after a ladder replay",
     "test_integrations_env_hardening.py":
