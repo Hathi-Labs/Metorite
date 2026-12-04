@@ -91,7 +91,7 @@ def test_the_page_opens_with_the_key(tmp_path):
     with c:
         r = c.get(f"/setup?k={KEY}")
     assert r.status_code == 200
-    assert "Tally bridge setup" in r.text
+    assert "Tally Connector" in r.text
     assert r.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert r.headers["referrer-policy"] == "no-referrer"
