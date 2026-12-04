@@ -13,8 +13,12 @@ task marks the thread Done; the thread going Done then finds the task already
 DONE and stops — one hop each way, no oscillation.
 
 These run best-effort (a failure to propagate never fails the originating
-action) and are called from the task patch/sync paths and the email resolve
-path. Kept in the tasks package because the linkage lives on the task's
+action). Only the tick calls the first one: ``complete_for_member`` in
+``routes/projects/personal.py``, behind ``POST /projects/tasks/{id}/complete``.
+A status move through ``PATCH /projects/tasks/{id}`` (a board drag, the MCP
+tool ``set_task_status``) does NOT mark the thread Done. The owner chose that
+on 2026-11-11 (MCP task 1095, option A). The email resolve path calls the
+second one. Kept in the tasks package because the linkage lives on the task's
 ``origin``, whichever store holds it (``item_source``, WS-39 S6d); the email
 side imports lazily to avoid a package cycle.
 """
@@ -67,11 +71,32 @@ async def _closer_owns_mailbox(db: Any, account_id: str, closer_email: str) -> b
     return row is not None
 
 
+async def linked_email_of(
+    db: Any, origin: Any, viewer_email: str,
+) -> dict[str, str] | None:
+    """``{account_id, thread_id}`` of the email thread that a task links to, or
+    None. IDS ONLY: no subject, no text, no address (MCP task 1095).
+
+    The link shows only to the member who owns the mailbox. That is the same
+    guard as :func:`propagate_task_done_to_thread` (D-EM-4). A member who does
+    not own the account gets None, so the id of a mailbox does not leak to a
+    reader of a shared task. The ids come from the task row, never from the
+    request."""
+    link = _thread_from_origin(origin)
+    if link is None or not await _closer_owns_mailbox(db, link[0], viewer_email):
+        return None
+    return {"account_id": link[0], "thread_id": link[1]}
+
+
 async def propagate_task_done_to_thread(
     db: Any, item_row: Any, *, closer_email: str,
-) -> None:
+) -> tuple[str, str] | None:
     """A task just closed — if it links back to an email thread, mark that thread
     Done (Reply Zero DONE) and collapse its conversation labels to "Done".
+
+    Returns ``(account_id, thread_id)`` when this call marked the thread Done,
+    and None when it changed nothing. The tick writes its timeline line from
+    that answer (MCP task 1095), so a no-op writes no line.
 
     Guarded: no-op if the thread is already DONE, so the reverse propagation
     (thread Done → close tasks) that may follow finds nothing to do. Best-effort;
@@ -86,7 +111,7 @@ async def propagate_task_done_to_thread(
     ``tests/unit/test_email_chat_context_owner.py`` (R8)."""
     link = _thread_from_origin(getattr(item_row, "origin", None))
     if link is None:
-        return
+        return None
     account_id, thread_id = link
 
     if not await _closer_owns_mailbox(db, account_id, closer_email):
@@ -94,7 +119,7 @@ async def propagate_task_done_to_thread(
             "tasks.email_link.not_owner",
             account_id=account_id, task_id=str(getattr(item_row, "id", "") or ""),
         )
-        return
+        return None
 
     # Already Done? Nothing to do — and critically, don't re-fire the label
     # reconciliation (that's what would ping-pong with the reverse direction).
@@ -103,7 +128,7 @@ async def propagate_task_done_to_thread(
         "WHERE account_id = :aid AND thread_id = :tid"
     ), {"aid": account_id, "tid": thread_id})).fetchone()
     if cur is not None and cur.status == "DONE":
-        return
+        return None
 
     if cur is not None:
         await db.execute(text(
@@ -137,6 +162,7 @@ async def propagate_task_done_to_thread(
         await _reconcile_labels_bg(account_id, thread_id, "Done")
     except Exception:  # noqa: BLE001
         pass
+    return account_id, thread_id
 
 
 async def propagate_thread_done_to_tasks(

@@ -48,6 +48,7 @@ from gateway.calendar_sync.flags import invites_allowed, rsvp_allowed
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
+    ACTOR_VIA,
     CLOSING_CATEGORIES,
     ListResponse,
     Page,
@@ -2900,6 +2901,28 @@ async def member_contexts(
 
 # ── Completion, from the personal side ──────────────────────────────────────
 
+#: MCP task 1095. ``meta.kind`` of the timeline line that the tick writes when
+#: it marks the linked email thread Done.
+EMAIL_THREAD_DONE_KIND = "email_thread_done"
+
+
+async def _record_thread_done(
+    db: Any, task: Any, email: str, account_id: str, thread_id: str,
+) -> None:
+    """One ``system`` line on the task: the tick marked its email thread Done.
+
+    The body names the change and the client (``ACTOR_VIA``), and ``meta``
+    holds the two ids. ``record_activity`` adds ``meta.via``. No subject and
+    no text of the mail goes in. The one timeline writer is
+    ``record_activity``, so this adds no second one."""
+    via = ACTOR_VIA.get("")
+    body = "Marked the linked email thread Done" + (f" (client {via})" if via else "")
+    await record_activity(
+        db, activity_type="system", created_by=email, task_id=str(task.id),
+        body=body, meta={"kind": EMAIL_THREAD_DONE_KIND,
+                         "account_id": account_id, "thread_id": thread_id})
+
+
 async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     """Move a task into its done lane, and mark it DONE on MY overlay.
 
@@ -2913,9 +2936,13 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     Three more effects ride on it, so no caller can forget one: the
     `pm.task.status_changed` event the workflow engine binds triggers to
     (`routes/workflows/catalog.py`), and, for a task captured from an email,
-    the thread is marked Done through `propagate_task_done_to_thread`, the
-    same hop `PATCH /tasks/items/{id}` makes on the retiring store. That hop
-    is best-effort: the close stands if the mailbox is unreachable.
+    the thread is marked Done through `propagate_task_done_to_thread`. This
+    function is the only caller of that hop. The hop is best-effort: the
+    close stands if the mailbox is unreachable. When the hop marks the
+    thread Done, the task timeline gets one `system` line
+    (`_record_thread_done`, MCP task 1095). ⚠️ `PATCH /projects/tasks/{id}`
+    does not call the hop, so a status move leaves the thread alone (owner
+    choice A, 2026-11-11).
 
     `task` is any row carrying `id`, `project_id`, `status_id` and, when it
     has one, `origin`.
@@ -2943,10 +2970,14 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     if getattr(task, "origin", None):
         # projects -> tasks is the allowed import direction. Function-local so
         # the leaf this package imports at load gains no edge.
-        from gateway.routes.tasks.email_link import propagate_task_done_to_thread
+        from gateway.routes.tasks import email_link
 
+        marked = None
         with contextlib.suppress(Exception):
-            await propagate_task_done_to_thread(db, task, closer_email=email)
+            marked = await email_link.propagate_task_done_to_thread(
+                db, task, closer_email=email)
+        if marked is not None:
+            await _record_thread_done(db, task, email, *marked)
     await emit("pm.task.status_changed", {
         "task_id": str(task.id), "from": moved["from"].name,
         "to": moved["to"].name, "to_category": moved["to"].category,
