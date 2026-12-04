@@ -20,7 +20,7 @@ import { shareAction } from "@/components/ViewChips";
 import type { BarField } from "@/lib/studio/filterBarModel";
 import type { PageState } from "@/lib/studio/pageState";
 import {
-  SHARE_NOTE, autoViewId, unshownNote, unshownParts, updateRefusal, type StudioSavedView,
+  SHARE_NOTE, autoViewId, defaultListState, unshownNote, unshownParts, updateRefusal, withSavedView, type StudioSavedView,
 } from "@/lib/studio/savedViewRows";
 import {
   SAVE_UNREACHABLE, createStudioView, listFailed, listStudioViewsOrFailed,
@@ -145,5 +145,31 @@ describe("F7: a failed list and a save that answers 404", () => {
   it("names the app on a 404 of a save", async () => {
     await expect(createStudioView("p", { object: "orders", name: "N", shared: false, spec: {} }, fake(404, {})))
       .rejects.toMatchObject({ message: SAVE_UNREACHABLE });
+  });
+});
+
+/**
+ * STU-LY-7c: a list that a dashboard tile opened holds the tile filter, which no chip shows.
+ * Mutation: pass `allActive` as true. "All is not active" turns red.
+ * Mutation: leave the tile keys in `defaultListState`. "a click on All clears the tile" turns red.
+ */
+describe("STU-LY-7c: a list that a tile opened", () => {
+  const TILE = { tile: "open", tpage: "home", tperiod: "7d" as const };
+  const pressed = (html: string, label: string) => new RegExp(`aria-pressed="true"[^>]*>(?:(?!</button>).)*${label}`).test(html);
+  it("All is not active, and a view that matches the bar is not active either", () => {
+    expect(pressed(draw(), "All orders")).toBe(true);
+    expect(pressed(draw({ state: S(TILE) }), "All orders")).toBe(false);
+    const views = [V({ id: "ok", name: "Open ones", spec: OPEN })];
+    expect(pressed(draw({ views, state: S({ filters: { status: "open" } }) }), "Open ones")).toBe(true);
+    expect(pressed(draw({ views, state: S({ ...TILE, filters: { status: "open" } }) }), "Open ones")).toBe(false);
+  });
+  it("a click on All clears the tile, and so does a pick of a saved view", () => {
+    const all = defaultListState(S({ ...TILE, page: "list", q: "x", hide: "cost" }));
+    expect(all).toEqual(S({ page: "list", hide: "cost" }));
+    const picked = withSavedView(S({ ...TILE, page: "list" }), OPEN, FIELDS);
+    expect(picked.tile).toBeUndefined();
+    expect(picked.tpage).toBeUndefined();
+    expect(picked.tperiod).toBeUndefined();
+    expect(picked.filters).toEqual({ status: "open" });
   });
 });

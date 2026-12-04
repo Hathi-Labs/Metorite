@@ -996,14 +996,19 @@ class TestTheAnswerChangeAtTheEdge:
         assert "answer" in schema["properties"]
         assert "answer" not in schema["required"]
         assert "answer" not in tools.RUN_KEYS
-        for ok in (None, {"id": "a1", "seq": 4, "changeable": True}):
-            assert tools.agent_run({**_run_row(), "answer": ok})["answer"] == ok
+        # SW-121d (task 5040): who answered, and steers. Null when the
+        # gateway sends none of them.
+        who = {"by": None, "answered_as": None, "on_behalf_of": None, "steers": None}
+        assert tools.agent_run({**_run_row(), "answer": None})["answer"] is None
+        ok = {"id": "a1", "seq": 4, "changeable": True}
+        assert tools.agent_run({**_run_row(), "answer": ok})["answer"] == {**ok, **who}
 
     def test_agent_run_emits_answer_only_when_the_gateway_sends_it(self):
         assert "answer" not in tools.agent_run(_run_row())
         assert tuple(tools.agent_run(_run_row())) == tools.RUN_KEYS
         sent = tools.agent_run(_run_row(answer={"id": "a1", "seq": 4, "changeable": False}))
-        assert sent["answer"] == {"id": "a1", "seq": 4, "changeable": False}
+        assert sent["answer"] == {"id": "a1", "seq": 4, "changeable": False, "by": None,
+                                  "answered_as": None, "on_behalf_of": None, "steers": None}
 
 
 # ═══════════════════════════════════════════════════════════════════════════

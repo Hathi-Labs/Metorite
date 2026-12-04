@@ -25,7 +25,10 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
                                          viewer, or clear it (200)
 ``POST /packages/{id}/install/run-as/``  the named member consents (200)
 ``consent``
-``DELETE .../install/run-as/consent``    the named member withdraws it (200)
+``DELETE .../install/run-as/consent``    the named member withdraws it, or
+                                         declines (200)
+``GET /run-as/consent``                  the installs that name the session
+                                         member in ``run_as`` (STU-B6c-3b)
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
@@ -259,6 +262,12 @@ and no install at the scope. A consent also misses for a member who does not
 see the install. A withdraw does not. One
 ``app_audit`` row (op ``package.run_as_consent``) commits with the stamp. The
 routes never write ``run_as`` or ``run_as_set_by``.
+
+**The list of the named member (STU-B6c-3b).** ``GET /run-as/consent``
+answers the active org and group installs of the bound org that name the
+session member in ``run_as`` (``host_store.runs_named``), with the setter
+and the consent. It takes the two switches and no right past the router
+gate. The J6 screen and the Studio needs row read it.
 
 **Keep and Restore (WS-PKG PKG-10d, ``package_host.md`` §6.2).**
 ``POST /packages/{id}/keep`` clears the end date of the private install of
@@ -1966,10 +1975,24 @@ async def set_install_run_as(
                     "install_id": found.id, "run_as": member, "was": was})
     _log.info("studio.packages.run_as", package_id=pid, scope_kind=kind,
               cleared=member is None)
+    # STU-B6c-3b review R3: a new name adds a needs row of the member.
+    await _bump_my_day(user)
     return {"install": _install_out(found), "run_as": member}
 
 
 # ── The consent of the member of a run with no viewer (WS-STU B6c-2) ────────
+
+
+async def _bump_my_day(user: UserContext) -> None:
+    """Move the My Day cache after a run-as write commits (STU-B6c-3b review
+    R3), as ``routes/studio/connections._bump`` does. The org version covers
+    the named member of a PUT, and the member version covers the session
+    member. Both wait a short time at most and never raise, so the write
+    stands. Imported here, so the Studio routes do not load the shell routes."""
+    from gateway.routes.shell import cache as feed_cache
+
+    await feed_cache.bump_org_safe(user.organization_id)
+    await feed_cache.bump_member_safe(user.organization_id, user.email)
 
 
 def _run_as_consent_refused() -> HTTPException:
@@ -2038,6 +2061,8 @@ async def _run_as_consent(package_id: str, request: Request, user: UserContext, 
                     "install_id": found.id, "run_as": member, "consent": consent})
     _log.info("studio.packages.run_as_consent", package_id=pid, scope_kind=kind,
               consent=consent)
+    # STU-B6c-3b review R3: a consent, a withdraw or a decline clears the row.
+    await _bump_my_day(user)
     return {"install": _install_out(found), "run_as": member, "consented": consent}
 
 
@@ -2065,7 +2090,9 @@ async def withdraw_run_as_consent(
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The member that the org or group install of a package runs as
-    withdraws the consent (``ai_studio_rows/B6c-2.md``, D248.3). A run with
+    withdraws the consent, or declines before a consent (``ai_studio_rows/B6c-2.md``,
+    D248.3). STU-B6c-3b: both stamp ``run_as_declined_at``, so the needs row
+    of the member goes. A run with
     no viewer then fails closed with ``run_as_unconsented``.
 
     The body is that of :func:`consent_run_as`. A withdraw only removes a
@@ -2076,6 +2103,66 @@ async def withdraw_run_as_consent(
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return await _run_as_consent(package_id, request, user, consent=False)
+
+
+@router.get("/run-as/consent")
+async def list_run_as_consent(
+    package: str | None = Query(default=None, max_length=64),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The active org and group installs that name the session member in
+    ``run_as`` (``ai_studio_rows/B6c-3.md``, STU-B6c-3b, D248.3).
+
+    The member comes from the session only (R5). Three switches gate it:
+    ``STUDIO_ORGS``, ``PACKAGE_HOST_ORGS`` and ``STUDIO_RUN_AS_CONSENT_ORGS``.
+    Each one off answers 404. The route reads no right past the router gate: a member who does not hold ``studio:publish`` is
+    still the one who consents. Each item holds ``package_id``, ``scope``
+    (``org`` or ``group:<slug>``), ``run_as``, ``set_by``, ``set_at``,
+    ``consented`` and ``declined``. ``truncated`` is True only when more than
+    ``RUN_AS_NAMED_LIMIT`` installs name the member. The optional ``package``
+    query keeps the installs of one app, before the cap (STU-B6c-3c). The
+    Studio needs row (``routes/shell/needs.py``) calls this function. A
+    read: no audit row."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    # A direct call (the needs source, a test) leaves the default, which is a Query object.
+    return await read_run_as_named(user, package=package if isinstance(package, str) else None)
+
+
+async def read_run_as_named(user: UserContext, *, pending_only: bool = False,
+                            package: str | None = None) -> dict[str, Any]:
+    """The body of :func:`list_run_as_consent`, with its three switches.
+
+    The Studio needs source calls it with *pending_only* True, so a consented
+    or declined install never takes a place under the cap (review item a).
+    Only the installs that the member sees now show (review R2): the ids come
+    from ``resolve.reaching_installs``, the rule of ``install_seen_by``. A
+    member who left the group of an install gets no row. That member needs
+    none, because the run refuses a member who does not see the install
+    (``invoke.run_as_read``)."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if not flags.run_as_consent_allowed(user.organization_id):
+        raise _not_found()
+    try:
+        member = host_store.run_as_member(user.email)
+    except host_store.InstallError:
+        return {"items": [], "truncated": False}
+    cap = host_store.RUN_AS_NAMED_LIMIT
+    async with _tenant_session() as db:
+        seen, _groups = await host_resolve.reaching_installs(db, viewer=member)
+        # One row more than the cap, so `truncated` is True only when more exist.
+        rows = await host_store.runs_named(db, member=member, seen=[i.id for i in seen],
+                                           limit=cap + 1, pending_only=pending_only,
+                                           app_id=package)
+    return {"items": [{"package_id": r.app_id, "scope": r.scope, "run_as": r.run_as,
+                       "set_by": r.set_by,
+                       "set_at": None if r.set_at is None else r.set_at.isoformat(),
+                       "consented": r.consented, "declined": r.declined}
+                      for r in rows[:cap]],
+            "truncated": len(rows) > cap}
 
 
 # ── The share with people (WS-STU J2b-2) ───────────────────────────────────

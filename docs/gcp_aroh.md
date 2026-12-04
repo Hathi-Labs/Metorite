@@ -223,6 +223,55 @@ To check it: `gcloud compute routers nats describe aroh-nat --router=aroh-router
 --region=asia-south1 --project=metorite-513907`. The subnet list must hold
 `aroh-sandbox` and nothing else.
 
+### Make the box ready (task 5057)
+
+`scripts/sandbox_box/` holds every change to this box. Each script has the
+modes `--print` (the default), `--check` and `--apply`. Run a step from a dev
+machine with `push.sh`. It sends the scripts and the image context of the
+current commit to a new run dir on the box. It sends no key, no `.env` file
+and no token.
+
+A push never changes the files that the firewall drop-in runs.
+Only the gated firewall step copies them to `/opt/metorite-sandbox-box/firewall`.
+
+```bash
+bash scripts/sandbox_box/push.sh check                 # read-only, every item
+bash scripts/sandbox_box/push.sh prune --apply         # no gate
+SANDBOX_BOX_GATE_OK=WS43-G2 bash scripts/sandbox_box/push.sh build_image --apply
+```
+
+| Step | Script | What it does | Gate |
+|---|---|---|---|
+| Egress firewall | `egress_firewall.sh` | It adds the host rule of `host_firewall.sh` (WS-43g1) and the chain `METORITE-SBX` in `DOCKER-USER`. An egress bridge forwards to no other interface. From `docker0`, the proxy reaches DNS on the metadata server, the door upstream and public addresses. It reaches no private range, and no port 22, 2375 or 2376 of the box. A `docker.service` drop-in applies the rules before dockerd starts and again after. If the rules fail, Docker does not start | WS43-G1, WS43-G4 |
+| Image | `build_image.sh` | It builds `Dockerfile.coding-sandbox` as `metorite-sandbox:<commit12>`. A smoke test runs the image under `runsc` with no network. The image id goes to `/etc/metorite-sandbox/image.env` | WS43-G2 |
+| Runtime | `docker_daemon.sh` | It sets live-restore, `icc` off and no-new-privileges, and bounds the logs. A smoke test proves that a `runsc` container starts under gVisor. The default runtime stays `runc`, and the broker gives every member container `--runtime runsc` (see below). A probe tests `runsc` under `metorite-sandbox.slice`. Only when the probe passes does every container run under the slice, which caps the sum at 1.8 CPU, 6 GB and 4096 tasks | WS43-G5 |
+| Prune | `prune.sh` | An hourly timer removes stopped containers and unused networks after one hour. It also removes unused anonymous volumes and dangling images | none |
+| Docker TLS | `docker_tls.sh` | dockerd listens on the unix socket and on `10.40.32.2:2376` only, with `tlsverify`. The script makes the CA and the certs on the box, with mode 0600, and never prints them. `ufw` allows one private source | WS43-G1, SBX-G10 |
+
+**The gate guard.** A gated step refuses with exit 3 unless
+`SANDBOX_BOX_GATE_OK` names its gate. Set the value only after the owner says
+yes to that gate on the task. No grant line opens these gates. Fence:
+`tests/unit/test_sandbox_box_scripts.py` (SBX-F34).
+
+**Why the default runtime stays `runc`.** The broker starts one container
+without `--runtime`: the egress proxy, which runs our own `egress_proxy.py`
+and no member code. The broker joins it to each egress network with
+`docker network connect` while it runs. Nobody has proved that gVisor
+supports this. The broker gives each member container `--runtime runsc`
+(`sandbox_runtime=runsc`), and on `docker-remote` it refuses `runc` outside
+dev (SBX-F21, SBX-F26). **Not proven yet, and proven on the box at apply:**
+`runsc` under the slice with the systemd cgroup driver.
+
+**The caps of one container** are broker settings, not box settings:
+`sandbox_cpus`, `sandbox_memory` and `sandbox_pids_limit`. The `compute`
+target has fixed limits in code (1 CPU, 1 GB, 64 pids).
+
+**What these scripts do not do.** The route from production, the VPC
+firewall rule for port 2376 and the copy of the client certs to the broker
+are SBX-G10 and SBX-G11. The client set waits in
+`/root/metorite-sandbox-client` until the owner says how it goes through
+`docs/secrets_drop.md`.
+
 ## 4b. The Cloud SQL test instance `aroh-sql-test` (task 4238)
 
 **Why it is here.** H-448 asks where the production database runs. Before

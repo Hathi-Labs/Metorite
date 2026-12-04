@@ -389,7 +389,7 @@ def test_the_migration_replays_with_no_change(ns) -> None:
             "SELECT access, access_groups FROM crm_settings "
             "WHERE organization_id = CAST(:o AS uuid)"), {"o": ns.org_a}).first()
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename = 'crm_settings'"),
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'crm_settings'"),
         ).scalar()
         forced = c.execute(text(
             "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "

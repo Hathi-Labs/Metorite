@@ -88,6 +88,7 @@ import httpx
 from acb_common import studio_expr, studio_fields, studio_rules
 from acb_common.app_manifests import door_op
 from acb_common.card_body import (
+    CARD_CLIP,
     CUT_MARK,
     LONG_TEXT_KEYS,
     CardBody,
@@ -1028,6 +1029,14 @@ MAX_PIECE_LINE_CHARS = 100
 MAX_PIECE_CARD_CHARS = 800
 PIECE_SOURCES = ("prebuilt", "custom")
 PIECE_KINDS = ("screen", "module", "app")
+#: G16b decision D: the kinds of a custom piece that open a file save. A
+#: plan record must hold one of them before ``studio_file_save`` writes.
+CODE_PIECE_KINDS = frozenset({"screen", "module"})
+#: G16b decision B: the most file rows and characters of the Files section of
+#: a plan card. The section names each file, so it never cuts: files that do
+#: not fit refuse the plan, and nothing is approved.
+MAX_PLAN_FILE_ROWS = 20
+MAX_PLAN_FILES_CHARS = 1_400
 
 
 def _piece_errors(item: Any, i: int) -> list[dict[str, str]]:
@@ -1119,10 +1128,44 @@ def pieces_card_lines(pieces: Any) -> list[str]:
     return ["Pieces:", *shown]
 
 
+def custom_kinds(pieces: Any) -> tuple[str, ...]:
+    """The kinds of the custom pieces of a valid *pieces* list, sorted, each
+    once (G16b decision A). The approval record keeps them."""
+    if not isinstance(pieces, list):
+        return ()
+    return tuple(sorted({str(p.get("kind")) for p in pieces if isinstance(p, dict)
+                         and p.get("source") == "custom" and p.get("kind") in PIECE_KINDS}))
+
+
+def files_card_lines(files: dict[str, str], digest: str) -> list[str] | None:
+    """The Files section of a plan card for the draft files *files* with the
+    hash *digest* (G16b decision B), or None when it does not fit.
+
+    The first line holds the count, the total lines and the short hash. Then
+    one line for each path, in path order, with its line count
+    (:func:`_lines`) and its character count. Each path is
+    inside « » (:func:`_shown`). The section never cuts, because an approval
+    covers each file: more than :data:`MAX_PLAN_FILE_ROWS` files, or more
+    than :data:`MAX_PLAN_FILES_CHARS` characters, give None."""
+    if not files:
+        return []
+    rows = [f"- {_shown(path)}: {_plural(_lines(text), 'line')}, "
+            f"{_plural(len(text), 'character')}"
+            for path, text in sorted(files.items())]
+    total = sum(_lines(text) for text in files.values())
+    head = (f"Files: {_plural(len(files), 'code file')}, {_plural(total, 'line')}, hash "
+            f"{digest[:12]}. They publish with this app.")
+    if len(rows) > MAX_PLAN_FILE_ROWS or len(head) + sum(len(r) + 1 for r in rows) > (
+            MAX_PLAN_FILES_CHARS):
+        return None
+    return [head, *rows]
+
+
 def plan_card_text(manifest: Any, held: bool = False,
                    added: list[dict[str, str]] | None = None,
                    skipped: list[str] | None = None,
-                   pieces: list[dict[str, Any]] | None = None) -> str:
+                   pieces: list[dict[str, Any]] | None = None,
+                   files: list[str] | None = None) -> str:
     """The text of the plan card: the outline, the count of parts, the line of
     the tables, the cost line, and what approval does.
 
@@ -1131,7 +1174,8 @@ def plan_card_text(manifest: Any, held: bool = False,
     text fits the context limit of the card (4,000 characters). It holds no
     price and no turn count: no number stands next to "credit". With *held*
     (a chat that read outside mail), the last line says that a save and a
-    publish each show one more card."""
+    publish each show one more card. *files* is the Files section
+    (:func:`files_card_lines`) of a plan with a package (G16b)."""
     note = added_actions_line(added or [], skipped)
     return "\n".join([
         outline_text(manifest, fence=True),
@@ -1139,6 +1183,7 @@ def plan_card_text(manifest: Any, held: bool = False,
         structure_line(manifest),
         runtime_line(manifest),
         *pieces_card_lines(pieces),
+        *(files or []),
         *([note] if note else []),
         COST_LINE,
         PLAN_APPROVE_HELD if held else PLAN_APPROVE_CLEAR,
@@ -1147,7 +1192,8 @@ def plan_card_text(manifest: Any, held: bool = False,
 
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_plan(manifest: dict[str, Any],
-                      pieces: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                      pieces: list[dict[str, Any]] | None = None,
+                      package_id: str = "") -> dict[str, Any]:
     """Check an app manifest, then show the member ONE plan card and wait.
 
     The card lists the objects, views, workflows, skill, connections and
@@ -1163,8 +1209,12 @@ async def studio_plan(manifest: dict[str, Any],
     find a ready-made piece. Send pieces as a list of {need, source, id} for a
     prebuilt piece, or {need, source, kind, gap} for a custom piece. Send a
     custom piece only with its gap: one sentence on what no ready-made piece
-    does. A custom piece with no gap shows no card. Pieces never change what
-    publishes.
+    does. A custom piece with no gap shows no card. A file save needs an
+    approved plan with a custom screen or module.
+
+    With package_id (your package of this manifest id), the card also names
+    the code files of its draft, and the approval covers them. Plan again
+    after files change, before you publish.
     """
     doc, bad = _as_doc(manifest)
     if bad is not None:
@@ -1172,16 +1222,26 @@ async def studio_plan(manifest: dict[str, Any],
     piece_errors = check_pieces(pieces)
     if piece_errors:
         return _result(False, piece_errors, [])  # no card for a bad pieces list
+    pid = None if package_id in (None, "") else _skill_path(package_id)
+    if pid is None and package_id not in (None, ""):
+        return _refusal(_PKG_NO_ID)
     checked = await _checked(doc, [])
     if not checked["ok"]:
         return _result(False, checked["errors"], [])  # no card for an invalid manifest
     doc = checked["manifest"]  # with the record actions that the check added
     added = checked.get("added_actions", [])
     skipped = checked.get("record_actions_skipped", [])
+    found = await _plan_files(pid, doc)
+    if isinstance(found, dict):
+        return found  # no card, and nothing is recorded
+    lines, files_hash = found
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
     context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped,
-                             pieces=pieces)
+                             pieces=pieces, files=lines)
+    if lines and len(context) > CARD_CLIP:
+        # G16b decision B: a card that the channel cuts could hide a file.
+        return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
     from acb_skills import ask_tools
 
     # The run's own member may answer, and no other (PZ-32). The member is the
@@ -1194,7 +1254,7 @@ async def studio_plan(manifest: dict[str, Any],
         decision = "approved"
         # STU-G1c: the proof that studio_publish reads. Only this branch writes
         # it, so revised, stopped and no_card leave no record.
-        if not await _record_plan(doc):
+        if not await _record_plan(doc, pid=pid, files=files_hash, custom=custom_kinds(pieces)):
             extra["note"] = _PLAN_NOT_KEPT
     elif answer is ask_tools.REVISED:
         decision = "revised"
@@ -1208,6 +1268,8 @@ async def studio_plan(manifest: dict[str, Any],
         # The member turned this plan down. An older approval of the same app
         # must not publish it (review round 1).
         extra["note"] = _PLAN_WITHDRAWN if await _withdraw_plan(doc) else _PLAN_NOT_WITHDRAWN
+    if pid is not None:
+        extra["package_id"] = pid
     extra.update(_record_extra(added, skipped))
     if added:
         extra["note"] = (str(extra.get("note", "")) + " " + _PLAN_ADDED_SAVE).strip()
@@ -3609,10 +3671,16 @@ _PKG_RACED_PUBLISH = ("The stored draft changed after its plan was checked, so n
                       "the stored draft, call studio_save with your manifest and no package_id. "
                       "Save with it, show the plan card, then publish.")
 #: The answer to the 409 ``draft_changed`` with the reason ``files_unnamed``:
-#: the draft holds code files, and the chat publish names none (G16a, task
-#: 4887). It is not a race, so it names no save, no plan and no retry.
-_PKG_FILES_UNNAMED = ("This draft holds code files, and a chat cannot publish them yet. "
-                      "Publish it in Studio.")
+#: the draft holds code files, and no approved plan card named them (G16b
+#: decision C). The step is a new plan card with the package id.
+_PKG_FILES_UNNAMED = ("This draft holds code files, and no approved plan card names them, so "
+                      "nothing was published. Call studio_plan with the manifest and the "
+                      "package_id, and publish after the member approves it.")
+#: The answer when the code files differ from the files of the approved plan
+#: card (G16b decision C): a file save after the plan, or a race.
+_PKG_FILES_MOVED = ("The draft or its code files changed after the plan card, so nothing was "
+                    "published. Call studio_plan with the manifest and the package_id, and "
+                    "publish after the member approves it.")
 _PKG_MOVED = "The stored draft changed while the card was open. Nothing was {act}. Ask again."
 _PKG_EXISTS = ("You have a package with this manifest id. To save to it, call studio_save with "
                "its package_id and based_on.")
@@ -3639,6 +3707,12 @@ _PLAN_NOT_KEPT = ("The approval could not be kept, so a publish of this manifest
                   "plan again.")
 _PLAN_WITHDRAWN = ("Any earlier approval of this app is withdrawn. A publish needs a new plan "
                    "card that the member approves.")
+#: G16b decision B: the answers of a plan with a package id. Each shows no card.
+_PLAN_OTHER_APP = ("The package_id names a package with another manifest id. No card was "
+                   "shown. Send the package_id of this app, or no package_id.")
+_PLAN_FILES_WONT_FIT = (f"The code files of this draft do not fit on one plan card (at most "
+                        f"{MAX_PLAN_FILE_ROWS} files), so no card was shown and nothing was "
+                        "approved. Remove files or shorten their paths, then plan again.")
 _PLAN_NOT_WITHDRAWN = ("An earlier approval of this app could not be withdrawn, and it can last "
                        "2 hours. Do not publish this app until the member approves a new plan "
                        "card.")
@@ -3739,19 +3813,42 @@ def _clock() -> float:
     return time.time()
 
 
-async def _record_plan(manifest: Any) -> bool:
+@dataclass(frozen=True)
+class _Plan:
+    """One approval record of a plan (STU-G1c, G16b decision A).
+
+    ``hash`` is the hash of the manifest and ``at`` the time of the approval.
+    ``pid`` is the package that the plan read, ``files`` the
+    ``draft_files_sha256`` that its card showed, and ``custom`` the kinds of
+    its custom pieces. A value from before G16b has none of the three, so it
+    reads as "no files approved"."""
+
+    hash: str
+    at: float
+    pid: str | None = None
+    files: str | None = None
+    custom: tuple[str, ...] = ()
+
+    def value(self) -> str:
+        return json.dumps({"hash": self.hash, "at": self.at, "pid": self.pid,
+                           "files": self.files, "custom": list(self.custom)})
+
+
+async def _record_plan(manifest: Any, *, pid: str | None = None, files: str | None = None,
+                       custom: tuple[str, ...] = ()) -> bool:
     """Write the approval record of the plan of *manifest*, for the member of
     the run, in the org of the run, for :data:`PLAN_TTL_SECONDS`.
 
     The key names the member and the app (the manifest id). The value holds
-    the hash of the manifest and the time of the approval. So the newest
-    approval of an app replaces an older one, and a publish needs the hash of
-    its stored draft. True when it is written. A fault writes nothing and is
-    False."""
+    the hash of the manifest, the time of the approval, and (G16b) the
+    package, the hash of the draft files that the card showed and the kinds
+    of the custom pieces. So the newest approval of an app replaces an older
+    one, and a publish needs the hash of its stored draft. True when it is
+    written. A fault writes nothing and is False."""
     org, member, app = _run_org(), _member_part(), _app_part(manifest)
     if not (org and member and app):
         return False
-    value = json.dumps({"hash": manifest_hash(manifest), "at": _clock()})
+    value = _Plan(manifest_hash(manifest), _clock(), pid, files, tuple(custom)).value()
     try:
         from acb_common.tenant_redis import key, organization_scope
 
@@ -3763,9 +3860,14 @@ async def _record_plan(manifest: Any) -> bool:
     return True
 
 
-def _approval(raw: Any) -> tuple[str, float] | None:
-    """The hash and the time of a stored approval, or None for a value that
-    this code did not write."""
+def _approval(raw: Any) -> _Plan | None:
+    """The stored approval, or None for a value that this code did not write.
+
+    A value with no ``pid``, ``files`` or ``custom`` (before G16b) still
+    parses. A ``files`` that is not 64 hex digits reads as null, and a
+    ``custom`` kind that is not known is left out, so a bad value approves
+    no files and opens no file save. A ``pid`` that is not a UUID makes the
+    whole value None."""
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", "replace")
     try:
@@ -3777,7 +3879,15 @@ def _approval(raw: Any) -> tuple[str, float] | None:
     digest, at = found.get("hash"), found.get("at")
     if not isinstance(digest, str) or isinstance(at, bool) or not isinstance(at, int | float):
         return None
-    return digest, float(at)
+    pid = found.get("pid")
+    if pid is not None and (not isinstance(pid, str) or _skill_path(pid) != pid):
+        return None
+    files = found.get("files")
+    if not (isinstance(files, str) and re.fullmatch(_FILES_HASH, files, re.ASCII)):
+        files = None
+    kinds = found.get("custom")
+    custom = tuple(k for k in kinds if k in PIECE_KINDS) if isinstance(kinds, list) else ()
+    return _Plan(digest, float(at), pid, files, custom)
 
 
 def _stamp(raw: Any) -> float | None:
@@ -3801,16 +3911,23 @@ def _failed_withdraw(org: str, member: str) -> float | None:
 
 async def _approved_hash(manifest: Any) -> str:
     """The hash that the member of the run approved for the app of
-    *manifest*, or "". One read takes the record and the withdraw stamp of
+    *manifest*, or "" (:func:`_approved_plan`)."""
+    found = await _approved_plan(manifest)
+    return found.hash if found is not None else ""
+
+
+async def _approved_plan(manifest: Any) -> _Plan | None:
+    """The approval that the member of the run gave for the app of
+    *manifest*, or None. One read takes the record and the withdraw stamp of
     the member together. A record from before the stamp, or from before a
-    withdraw of this process whose stamp write failed, gives "". A fault, or
-    a run with no org or member, raises :class:`_Refused`: the gate fails
+    withdraw of this process whose stamp write failed, gives None. A fault,
+    or a run with no org or member, raises :class:`_Refused`: the gate fails
     closed."""
     org, member, app = _run_org(), _member_part(), _app_part(manifest)
     if not (org and member):
         raise _Refused(_PLAN_UNREAD)
     if not app:
-        return ""
+        return None
     try:
         from acb_common.tenant_redis import key, organization_scope
 
@@ -3822,20 +3939,24 @@ async def _approved_hash(manifest: Any) -> str:
         raise _Refused(_PLAN_UNREAD) from None
     found = _approval(raw)
     if found is None:
-        return ""
-    digest, at = found
+        return None
     for later in (_stamp(stamp), _failed_withdraw(org, member)):
-        if later is not None and later >= at:
-            return ""
-    return digest
+        if later is not None and later >= found.at:
+            return None
+    return found
 
 
-async def _plan_on_record(stored: Any) -> bool:
-    """True when the member of the run approved the plan of the stored draft
-    *stored*, by its hash, in the last :data:`PLAN_TTL_SECONDS`, and withdrew
-    no approval after it."""
-    approved = await _approved_hash(stored)
-    return bool(approved) and approved == manifest_hash(stored)
+async def _plan_on_record(stored: Any, pid: str | None = None) -> _Plan | None:
+    """The approval of the plan of the stored draft *stored*, or None. The
+    member of the run approved it by its hash in the last
+    :data:`PLAN_TTL_SECONDS`, and withdrew no approval after it. A record that
+    names a package (G16b) must name *pid*."""
+    found = await _approved_plan(stored)
+    if found is None or not found.hash or found.hash != manifest_hash(stored):
+        return None
+    if found.pid is not None and pid is not None and found.pid != pid:
+        return None
+    return found
 
 
 async def _delete_record(manifest: Any) -> bool:
@@ -3905,6 +4026,44 @@ async def _withdraw_plan(manifest: Any) -> bool:
 async def _pkg_get(path: str) -> _Reply:
     """A read of a package route as the member."""
     return await _send("GET", path, None, miss=_PKG_UNREAD)
+
+
+async def _plan_files(pid: str | None, doc: dict[str, Any]
+                      ) -> tuple[list[str], str | None] | dict[str, Any]:
+    """The Files section of the plan of *doc* and the hash that it shows, or
+    the answer of a refusal (G16b decision B). A plan with no package id
+    gives no section and no hash."""
+    if pid is None:
+        return [], None
+    try:
+        return await _read_plan_files(pid, doc)
+    except _Refused as exc:
+        return _refusal(str(exc))
+
+
+async def _read_plan_files(pid: str, doc: dict[str, Any]
+                           ) -> tuple[list[str], str | None] | dict[str, Any]:
+    """:func:`_plan_files` for the package *pid*. It must be a package of the
+    member (the route answers 404 for any other), and its manifest id must be
+    the id of *doc*. A draft with no files gives no section and no hash.
+    Raise :class:`_Refused` when the network fails."""
+    reply = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+    if not reply.ok:
+        return _package_fail(reply, "shown")
+    stored = _package_of(reply).get("manifest")
+    if not isinstance(stored, dict):
+        return _refusal(_PKG_SHAPE)
+    if stored.get("id") != doc.get("id"):
+        return _refusal(_PLAN_OTHER_APP, package_id=pid)
+    draft = await _read_draft(pid)
+    if isinstance(draft, dict):
+        return draft
+    if not draft.files:
+        return [], None
+    lines = files_card_lines(draft.files, draft.based_on)
+    if lines is None:
+        return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
+    return lines, draft.based_on
 
 
 def _package_of(reply: _Reply) -> dict[str, Any]:
@@ -4326,14 +4485,15 @@ async def _move_plan(original: dict[str, Any], doc: dict[str, Any]) -> bool:
             raw, stamp = await client.mget([old, key(PLAN_NAMESPACE, member, WITHDRAWN_PART)])
             left = await client.ttl(old)
             found = _approval(raw)
-            if found is None or found[0] != manifest_hash(original):
+            if found is None or found.hash != manifest_hash(original):
                 return False
-            _digest, at = found
+            at = found.at
             if any(t is not None and t >= at for t in (_stamp(stamp), _failed_withdraw(org, member))):
                 return False
             if isinstance(left, bool) or not isinstance(left, int | float) or left <= 0:
                 return False
-            value = json.dumps({"hash": manifest_hash(doc), "at": at})
+            # G16b: the package, the files and the kinds of the plan move too.
+            value = _Plan(manifest_hash(doc), at, found.pid, found.files, found.custom).value()
             await client.setex(key(PLAN_NAMESPACE, member, new_app),
                                min(int(left), PLAN_TTL_SECONDS), value)
             await client.delete(old)
@@ -4446,8 +4606,8 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
 
     Save the manifest with studio_save first. The publish needs an approved
     plan card (studio_plan) of this exact manifest from the last 2 hours.
-    With no approved plan, or a draft that changed after it, nothing is
-    published. A refusal lists each problem with a fix. In a chat that read
+    With no approved plan, or a draft or code files that changed after it,
+    nothing is published. A refusal lists each problem with a fix. In a chat that read
     outside mail, it shows one card first and waits (decision: approved,
     revised, stopped or no_card).
     """
@@ -4464,20 +4624,25 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
         if not isinstance(stored, dict):
             return _refusal(_PKG_SHAPE)
         digest = manifest_hash(stored)
-        if not await _plan_on_record(stored):
+        plan = await _plan_on_record(stored, pid)
+        if plan is None:
             return _refusal(_NO_PLAN, package_id=pid)
         if await _must_ask():
-            held = await _held_publish(pid, current, stored, digest, notes)
+            held = await _held_publish(pid, current, stored, digest, notes, plan)
             if held is not None:
                 return held
         # The route publishes the draft that is stored when the POST arrives,
         # and the tool calls of one response run at once. So the POST names
         # the hash that the plan approved, and the store compares it under its
         # row lock (review round 1, P1).
+        body: dict[str, Any] = {"notes": notes, "based_on": digest, "origin": PUBLISH_ORIGIN}
+        if plan.files is not None:
+            # G16b decision C: the hash of the files that the plan card showed,
+            # never a hash of a new read. With none, a draft with files gets
+            # the 409 ``files_unnamed`` of the store.
+            body["files_based_on"] = plan.files
         # The path is a literal, so the chat-parity fence reads the route (STU-G5).
-        reply = await _send("POST", f"/studio/packages/{pid}/versions",
-                            {"notes": notes, "based_on": digest,
-                             "origin": PUBLISH_ORIGIN}, "publish",
+        reply = await _send("POST", f"/studio/packages/{pid}/versions", body, "publish",
                             _PKG_MAYBE_PUBLISHED)
     except _Refused as exc:
         return _refusal(str(exc))
@@ -4485,6 +4650,8 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
         if _reason(reply) == _FILES_UNNAMED:
             return _refusal(_PKG_FILES_UNNAMED, status=409, code=_DRAFT_CHANGED,
                             reason=_FILES_UNNAMED, package_id=pid)
+        if plan.files is not None:
+            return _refusal(_PKG_FILES_MOVED, status=409, code=_DRAFT_CHANGED, package_id=pid)
         return _refusal(_PKG_RACED_PUBLISH, status=409, code=_DRAFT_CHANGED, package_id=pid)
     if reply.status == 409 and _code(reply) == _OUT_OF_SYNC:
         return _problems(reply, stored)
@@ -4495,12 +4662,16 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
 
 
 async def _held_publish(
-    pid: str, current: _Reply, stored: dict[str, Any], digest: str, notes: str,
+    pid: str, current: _Reply, stored: dict[str, Any], digest: str, notes: str, plan: _Plan,
 ) -> dict[str, Any] | None:
     """The card of a publish in a chat that read outside mail. Return None to
     go on and publish, or the answer. The checks of the route come first, so
     no card shows for a publish that the route refuses. The draft is read
-    again after ``approved``, and a draft that moved gets no publish."""
+    again after ``approved``, and a draft that moved gets no publish.
+
+    G16b decision C: the card names each code file of the draft. The hash of
+    the files must be the hash of the plan record, or no card shows. The POST
+    then sends the recorded hash, and the store compares it under its lock."""
     problem = _notes_problem(notes)
     if problem:
         return problem
@@ -4508,9 +4679,22 @@ async def _held_publish(
     problem = _structure_problem(stored, classes, stored=stored)
     if problem:
         return problem
+    draft = await _read_draft(pid)
+    if isinstance(draft, dict):
+        return draft
+    files_hash = None if draft.based_on == EMPTY_DRAFT else draft.based_on
+    if files_hash != plan.files:
+        if plan.files is None:
+            return _refusal(_PKG_FILES_UNNAMED, status=409, code=_DRAFT_CHANGED,
+                            reason=_FILES_UNNAMED, package_id=pid)
+        return _refusal(_PKG_FILES_MOVED, status=409, code=_DRAFT_CHANGED, package_id=pid)
+    file_lines = files_card_lines(draft.files, draft.based_on)
+    if file_lines is None:
+        return _refusal(_PKG_WONT_FIT)
     live = _package_of(current).get("live_version")
     number = (live if isinstance(live, int) else 0) + 1
     rows = _package_rows(stored, digest, [("version", f"Version: {number}")])
+    rows += [("files", line) for line in file_lines]
     if notes.strip():
         rows.append(("notes", f"Notes: {_shown(notes)}"))
     context = await _card(_PKG_PUBLISH_NOTE, rows, _PKG_WONT_FIT)
@@ -10283,6 +10467,11 @@ _FILES_SAME = "The changes give the files that the draft holds already. Nothing 
 _FILES_HIDDEN = ("A file holds a character that no person sees, such as a bidi control, a "
                  "zero-width space or a tag character. Nothing was saved. Remove it.")
 _FILES_MAYBE = "The save may have worked. Read the files before you try again."
+#: G16b decision D: a file save needs a live approved plan of the app with a
+#: custom screen or module.
+_FILES_NO_PLAN = ("No approved plan card of this app holds a custom screen or module, so "
+                  "nothing was saved. Call studio_plan with the manifest, the package_id and "
+                  "a custom piece with its gap. Save files after the member approves it.")
 _FILES_TOO_BIG = ("The files are too large to save in one request, so nothing was saved. "
                   "Remove a file or make the files smaller.")
 _FILES_BUSY = "The draft is busy, so nothing was saved. Try again."
@@ -10304,8 +10493,11 @@ MAX_CARD_WRITE_LINES = 12
 
 
 def _lines(text: str) -> int:
-    """The count of lines of *text*. A last line with no newline counts."""
-    return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+    """The count of lines of *text*, by ``str.splitlines``, as the code rows
+    of a save card split it (G16b review). A last line with no newline
+    counts, and a lone carriage return or U+2028 ends a line too, so a file
+    cannot hide lines from a count."""
+    return len(text.splitlines())
 
 
 def _files_path(raw: Any) -> str | None:
@@ -10385,17 +10577,36 @@ def _draft_of(reply: _Reply) -> _Draft | None:
                   code=None if writable else (code or "code_off"))
 
 
-async def _app_line(pid: str) -> str:
-    """The card row of the app: its name and its id (R1 of the G16a review).
-    A read that the route refuses shows the id alone, because the id still
-    names the app."""
-    reply = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
-    found = _package_of(reply) if reply.ok else {}
+def _app_line(pid: str, found: dict[str, Any]) -> str:
+    """The card row of the app of the package read *found*: its name and its
+    id (R1 of the G16a review). With no name, the id alone, because the id
+    still names the app."""
     manifest = found.get("manifest") if isinstance(found.get("manifest"), dict) else {}
     name = found.get("name") or manifest.get("name")
     if not isinstance(name, str) or not name.strip():
         return f"Package: {pid}"
     return f"App: {_shown(_clip(name, 120))} ({pid})"
+
+
+async def _code_plan(pid: str) -> str | dict[str, Any]:
+    """The card row of the app (:func:`_app_line`) when a file save of the
+    package *pid* may go on, or the answer of a refusal (G16b decision D).
+
+    The save needs a live approval record of the app of the stored manifest,
+    by its hash (:func:`_plan_on_record`), with a custom piece of a kind of
+    :data:`CODE_PIECE_KINDS`. A publish drops the record, so the next save
+    needs a new plan. Raise :class:`_Refused` when a read fails."""
+    reply = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+    if not reply.ok:
+        return _files_fail(reply, package_id=pid)
+    found = _package_of(reply)
+    manifest = found.get("manifest")
+    if not isinstance(manifest, dict):
+        return _refusal(_FILES_SHAPE, package_id=pid)
+    plan = await _plan_on_record(manifest, pid)
+    if plan is None or not CODE_PIECE_KINDS.intersection(plan.custom):
+        return _refusal(_FILES_NO_PLAN, package_id=pid)
+    return _app_line(pid, found)
 
 
 async def _read_draft(pid: str) -> _Draft | dict[str, Any]:
@@ -10643,9 +10854,10 @@ async def studio_file_save(package_id: str, based_on: str, changes: list[dict[st
     based_on is the value that studio_files gave. changes is a list of up to 20
     objects, each with a path and an op: write (with text, the whole file),
     patch (with find and replace: the find text must occur exactly once) or
-    delete. The result gives the new based_on, the changed paths and a short
-    diff, never a whole file. In a chat that read outside mail, it shows one
-    card first and waits (decision: approved, revised, stopped or no_card).
+    delete. It needs an approved plan card with a custom screen or module.
+    The result gives the new based_on, the changed paths and a short
+    diff, never a whole file. It always shows one card first and waits
+    (decision: approved, revised, stopped or no_card).
     """
     pid = _files_path(package_id)
     if pid is None:
@@ -10674,17 +10886,21 @@ def _changes_hide_text(changes: list[dict[str, Any]]) -> bool:
     """True when a text of a change holds a character that no person sees (R2
     of the G16a review): a bidi control, a zero-width character or a TAG
     character. The ONE rule is ``hidden_text`` (:func:`hidden_problem`), the
-    rule of the store too. Each chat refuses it, a clear chat too, before any
-    read, any card and any call."""
-    return any(hidden_problem(item.get(key), "text") is not None
+    rule of the store too, in its strict mode for code (G16b decision F). Each
+    chat refuses it, a clear chat too, before any read, any card and any call."""
+    return any(hidden_problem(item.get(key), "text", strict=True) is not None
                for item in changes if isinstance(item, dict)
                for key in ("text", "find", "replace"))
 
 
 async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
-    """Read the files, compare the hash, apply the changes, show the card
-    where the chat must, then send the PUT with the hash of the read. Raise
-    :class:`_Refused` when the network fails."""
+    """Read the files, compare the hash, apply the changes, show the card,
+    then send the PUT with the hash of the read. Raise
+    :class:`_Refused` when the network fails. The plan check (G16b decision
+    D) comes before the read of the files."""
+    app = await _code_plan(pid)
+    if isinstance(app, dict):
+        return app
     draft = await _read_draft(pid)
     if isinstance(draft, dict):
         return draft
@@ -10703,15 +10919,18 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
                        note=_FILES_SAME)
     if _holds_key(after, [r["path"] for r in rows]):
         return _refusal(_FILES_SECRET, status=422, package_id=pid)
-    decision = ""
-    if await _must_ask():
-        card = [("package", await _app_line(pid)), *_card_code(draft.files, after, rows)]
-        context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
-        decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
-                                 "It changes the code files of the draft. Nothing goes live.",
-                                 context)
-        if decision != "approved":
-            return _files_not_done(decision, context, card)
+    # G16b decision E (review R3, fix 1): a card for each save, in every chat,
+    # as ``studio_workflow_module`` does. The session mark misses many reads
+    # of text that other people wrote, and a file can go live at a publish.
+    # The owner answer is fix 1: answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494 on task
+    # 4901, 2026-12-04 15:43 UTC.
+    card = [("package", app), *_card_code(draft.files, after, rows)]
+    context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
+    decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
+                             "It changes the code files of the draft. Nothing goes live.",
+                             context)
+    if decision != "approved":
+        return _files_not_done(decision, context, card)
     # The store compares the hash of this read under its row lock, so a save
     # that lands after the read gives 409 and nothing is lost. Each path starts
     # with a literal, so the chat-parity reader can read the route.
@@ -10721,7 +10940,7 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]]) -> dic
     else:
         reply = await _send("PUT", f"/studio/packages/{pid}/files?based_on={draft.based_on}",
                             after, "save", _FILES_MAYBE)
-    extra = {"decision": decision} if decision else {}
+    extra = {"decision": decision}
     if not reply.ok:
         return _files_fail(reply, package_id=pid, **extra)
     data = reply.data if isinstance(reply.data, dict) else {}

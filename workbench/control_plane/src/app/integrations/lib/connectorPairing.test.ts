@@ -14,6 +14,8 @@ import {
   accessChoices,
   accessStateOf,
   linkFlagOf,
+  linkDownloadOf,
+  downloadUrl,
   approveBlock,
   countdown,
   editForm,
@@ -320,6 +322,29 @@ describe("the two server signals", () => {
     expect(linkFlagOf({ connections: [], link_connectors: "true" })).toBe(false);
     expect(linkFlagOf({ connections: [] })).toBe(false);
     expect(linkFlagOf(null)).toBe(false);
+  });
+});
+
+describe("the download signal and address (LNK-5)", () => {
+  it("reads the signal only when it is the boolean true", () => {
+    expect(linkDownloadOf({ connections: [], link_download: true })).toBe(true);
+    expect(linkDownloadOf({ connections: [], link_download: false })).toBe(false);
+    expect(linkDownloadOf({ connections: [], link_download: "true" })).toBe(false);
+    expect(linkDownloadOf({ connections: [] })).toBe(false);
+    expect(linkDownloadOf(null)).toBe(false);
+  });
+  it("builds the address on the public host of the link door", () => {
+    const b = { key: "metorite", mcp_host: "mcp.example.test" } as Parameters<typeof downloadUrl>[0];
+    expect(downloadUrl(b)).toBe("https://mcp.example.test/connectors/download/installer");
+  });
+  it("gives no address when the brand has no public host", () => {
+    const b = { key: "aroh", mcp_host: "" } as Parameters<typeof downloadUrl>[0];
+    expect(downloadUrl(b)).toBeNull();
+  });
+  it("keeps the product name out of the code of the lib", () => {
+    const text = readFileSync(join(__dirname, "connectorPairing.ts"), "utf-8");
+    const code = text.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+    expect(code).not.toMatch(/https?:\/\/[a-z.]*metorite/i);
   });
 });
 

@@ -314,6 +314,10 @@ export interface ViewDef {
   icon?: NavIcon | null;
   // STU-LOOK-2b: a target for a stat tile (above 0). The tile draws the share of it as a bar. A stat view only.
   target?: number | null;
+  // STU-LOOK-2c: a table view draws its rows as cards, through the Gallery block (D19a). A table view only.
+  emphasis?: "card" | null;
+  // STU-LOOK-2c: the file field of the view's object that gives the image at the top of a card. With `emphasis` only.
+  cover?: string | null;
   // STU task 4848: the own inputs and the lines group of a form whose `submit` is a logic action.
   inputs?: FormInputDef[];
   lines?: LinesDef | null;
@@ -380,6 +384,9 @@ export const PRESET_REGIONS: Record<LayoutName, Record<string, RegionRule>> = {
 
 export const REGION_NAMES = ["list", "main", "detail", "kpis", "charts", "worklist", "recent"] as const;
 
+// STU-LY-2b: the most actions of the bulk bar of a table workspace (`MAX_BULK_ACTIONS` of `studio_manifest.py`).
+export const MAX_BULK_ACTIONS = 3;
+
 // STU-AF7: the count of a page header. It counts the records of one object.
 export interface HeaderCount {
   object: string;
@@ -411,6 +418,8 @@ export interface PageDef {
   side?: SideDef | null;
   layout?: LayoutName | null;
   regions?: Record<string, string[]>;
+  // STU-LY-2b: the ids of the actions of the bulk bar of a table workspace.
+  bulk?: string[];
 }
 
 export interface NavRow {

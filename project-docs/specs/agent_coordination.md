@@ -1609,7 +1609,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 **The rules.**
 
 1. **One channel (SW-77).** The state travels in the body of `report_box_health`. No new tool, table, route or write path.
-2. **Two kinds.** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
+2. **Two kinds, and D252 adds a third (`signed_out`, below).** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
 3. **No secret leaves the machine.** The state holds the kind, the times, the lane names and a masked account such as `a***@example.com`. It holds no raw address, no token and no error text.
 4. **A paused run is derived.** A read computes it from the machine record. The owner brief asks for the stranded reason `usage_limit` or `credits_out`, and the wire field `paused_limit` carries that reason. It is never a row in `pm_agent_run_strands`, which keeps its one writer and its two reasons. So a recovery clears it at the next report.
 5. **The match** is rule 4 of §3.12.19. The organization and the member are the same. `agent_host` equals `host_label` after a trim and a case fold. The `agent_label` equals one of the lanes of the limit after the same trim and fold. Only open runs (`in_progress`, `awaiting`) match.
@@ -1623,6 +1623,20 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
    - The skip never goes past the start + 8 days. After that, the normal `agent_quiet` path runs.
    - The `paused_limit` display does not change.
 9. **Dark.** `AGENT_LIMIT_ALERTS_ORGS` (default empty) gates the limit state, the paused field, the sweep skip and the notification. `AGENT_BOX_HEALTH_ORGS` still gates the whole route. The flag goes in `flag_registry.py` with the flag fences.
+
+**Amendment, 2026-12-04 (D252, FLEET-3, task 5083): the `signed_out` kind. Status: SPEC, nothing built.**
+
+- A third kind, `signed_out`, joins `subscription` and `api_credits` (rule 2). It covers two causes: the Claude login of the machine expired, or the Metorite MCP sign-in of a lane broke.
+- The wire word of a paused run is `signed_out`. The map and the board read "Needs a sign-in", and the run counts in "Needs you".
+- It has no reset time. A person signs in, and Metorite never does that.
+- **The bounds change.** The CHECK of `580_agent_box_health_limits.sql` and the two schemas hold at most 2 items. FLEET-3 raises each to 3, with an expand-only migration (R6).
+- The audit of FLEET-3 decides whether `signed_out` sets `quota_state` to `limited`.
+- A report that no longer holds the kind clears it, as rule 4 says. A wake alone is never a recovery.
+- Rule 3 stays: no token, no raw address and no error text leaves the machine.
+- A lane with a broken MCP sign-in cannot report for itself. The machine reporter holds its own box token, so it reports for the lane. `lane_keeper.py` already names a `signout` cause, with `MCP_SIGNOUT_RE` for Metorite. The audit of FLEET-3 starts from it.
+- **The task card chip (FLEET-4, task 5084).** The card and the page of a task show why the agent stopped: "Resumes at <time>", "Needs a sign-in" or "Needs credits". The time shows in the local time of the viewer, as LIMIT-1c does. The chip reads the paused field of the run (rule 4), and it adds no store.
+
+Fences: `tests/unit/test_agent_box_health_r8.py` gains the third kind (planned, FLEET-3). The chip test is planned with FLEET-4. Until each slice lands, its rule is advisory (R7).
 
 **LIMIT-1a: detect (task 4702, box side).**
 
@@ -1641,7 +1655,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 - `scripts/machine_health_report.py` reads the state file (`MACHINE_LIMIT_STATE`, default `~/lanes/limit-state.json`). It adds `limits` to the report. A file that is absent, damaged or older than 30 minutes adds no field. An open limit also sets `quota_state` to `limited`, which MCAP-4 reads. The limit flag does not mask `quota_state`, because it is a true MCAP value. The script sends the lane names, so "What leaves the machine" of MCAP-1 adds them. The host label is `MACHINE_LABEL`, else `METORITE_HOST` of `machine.env`, else the MCAP-1 fallback.
 - The edge schema of `report_box_health` and `BoxHealthIn` take `limits`, with these bounds. Any other key or value gets 422.
-  - At most 2 items, each with a distinct kind.
+  - At most 2 items, each with a distinct kind. FLEET-3 raises this to 3.
   - At most 32 lanes of at most 40 characters. Each lane follows the character rule of `host_label`.
   - `since` and `resets_at` are times, and `resets_at` can be null.
   - `account_masked` is one character, then `***@`, then a domain, or null.
@@ -1894,6 +1908,62 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 **Not verified.** We did not install or run it. The star count (about 4.2k) and its test claims come from its README.
 
 **Fence.** Advisory (R7). The slices above name their own fences.
+
+---
+
+### 3.14 Machines, accounts and the outside orchestrator (FLEET, epic 5078, D252)
+
+**Status: SPEC, 2026-12-04 (FLEET-0, task 5079). The rows of this section are not built.** §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
+
+**The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
+
+**The nouns.**
+
+- A **machine** is the machine record of §3.12.19. It adds no second table.
+- An **account** is one provider login that a machine holds. Metorite knows it only by a masked name.
+- The **outside orchestrator** is a coding agent that a person runs, such as Claude Code or Antigravity. It holds the reach to each machine.
+
+**The rules (D252).**
+
+| # | Rule | Fence |
+|---|---|---|
+| F1 | The outside orchestrator holds the reach to each machine. It does the connection, the handshake and the logging. Metorite gives tools and skills (D237.5, D186.6) | Advisory (R7) |
+| F2 | Metorite holds no SSH key and no provider login. It switches nothing by itself, and it opens no connection to a machine | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8) for the record. The rest is advisory |
+| F3 | A login token never leaves its machine | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8) |
+| F4 | For an account, Metorite stores only five things: the masked name, the provider, the plan, the use and the reset time. The record has no token field | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8): it fails on any other account field |
+| F5 | Signing in stays the job of a person. A switch goes only to an account that is already signed in on that machine | A test in the switch repository (planned, FLEET-7). Advisory here |
+| F6 | A switch is proven by a test call before a lane wakes. Auto-switch is off by default, and a machine gets it only after each switch runs the test call | Tests in the switch repository (planned, FLEET-7 and FLEET-14). Advisory here |
+| F7 | A switch leaves a record on the run of the orchestrator (`report_job`, kind `account_switch`). The record holds masked names only | Planned with FLEET-9. Advisory until then |
+| F8 | A customer who gets the switcher gets the switch core only. The CloudCLI application is under the AGPL, so it does not ship to a customer. No customer gets it before the terms check of FLEET-20 | Advisory (R7) |
+
+**The order.** Each rung ends in a demo that the owner sees (D211). Rung 1 shows a stall (the rollout of §3.12.19 and §3.12.20). Rung 2 shows each cause on the board. Rung 3 switches one machine from the orchestrator. Rung 4 is the view of all machines. Rung 5 adds other providers. Rung 6 runs a team topology through the MCP. Demo tasks: 5082, 5085, 5092, 5097, 5101 and 5105.
+
+**The skill.** `orchestration_playbook.md` §6f holds its text.
+
+**The slices.** Each task holds the acceptance. A flag flip, a key on a machine and a redeploy stay owner acts unless a dated grant covers them.
+
+| Slice | Task | Rung | Tier | What | Repository |
+|---|---|---|---|---|---|
+| FLEET-1 | 5080 | 1 | STANDARD | Install the lane keeper of `main` on each box, so each box writes `limit-state.json` | boxes |
+| FLEET-2 | 5081 | 3 | HIGH | Reach: one key on the orchestrator box that the other box accepts only for the `hub` and wake commands | boxes |
+| FLEET-3 | 5083 | 2 | HIGH | The `signed_out` kind (§3.12.20) | Metorite |
+| FLEET-4 | 5084 | 2 | STANDARD | The task card and the task page show why the agent stopped | Metorite |
+| FLEET-5 | 5086 | 3 | HIGH | Port the switch fixes into the account module, set auto-switch off by default, merge and redeploy | claude-hub |
+| FLEET-6 | 5087 | 3 | STANDARD | Keep the account core a separate package with no CloudCLI code | claude-hub |
+| FLEET-7 | 5088 | 3 | HIGH | `hub status --json`, `hub switch` and `hub verify`, only for accounts already signed in on the box | claude-hub |
+| FLEET-8 | 5089 | 3 | HIGH | The box heartbeat carries each account on the machine record, with no token field | Metorite |
+| FLEET-9 | 5090 | 3 | STANDARD | A switch leaves a record: `report_job` kind `account_switch` | Metorite |
+| FLEET-10 | 5091 | 3 | STANDARD | The fleet skill v1, as an MCP prompt, a playbook page and a kit skill file | Metorite, coding-agent-setup |
+| FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use | Metorite |
+| FLEET-12 | 5094 | 4 | STANDARD | An allow list of account hashes on each box | claude-hub, boxes |
+| FLEET-13 | 5095 | 4 | STANDARD | The limit alarm of the Hub becomes the LIMIT notification | claude-hub, Metorite |
+| FLEET-14 | 5096 | 4 | HIGH | Auto-switch on, one box at a time, only after `hub verify` and a report | claude-hub, boxes |
+| FLEET-15 | 5098 | 5 | HIGH | Codex logins in `hub switch` | claude-hub |
+| FLEET-16 | 5099 | 5 | HIGH | An API key as a switch target, in a file on the box | claude-hub |
+| FLEET-17 | 5100 | 5 | LOW | Spike: where Gemini CLI and Antigravity keep their logins | research |
+| FLEET-18 | 5102 | 6 | STANDARD | Topology recipes for each harness in the fleet skill | Metorite |
+| FLEET-19 | 5103 | 6 | STANDARD | `AGENT_DISPATCH_RECORD_ORGS` for the first organization | flag |
+| FLEET-20 | 5104 | Later | LOW | Check the terms of each provider before a customer gets the switch core | research |
 
 ---
 
@@ -3987,7 +4057,9 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **Status.** Specified on 2026-12-04, task 4821. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
 
-**SW-121 is BUILT and dark, 2026-12-04 (task 4825), not merged.** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a to SW-121f are open.
+**SW-121 is BUILT and dark. It merged on 2026-12-04 as `e61bb395bf` (task 4825).** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a to SW-121f are open.
+
+**SW-121d is BUILT, 2026-12-04 (task 5040), not merged.** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
 
 **The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
 
@@ -4190,7 +4262,7 @@ Two functions hold the rule. No other code compares `member_email` or `actor` to
 **The watcher and the lanes.**
 
 - `scripts/home_server/answer_watcher.py` `make_vet` passes a run when `steers` of its newest answer is true. With `steers` null, it passes a prompt of the run's member or of the person in `for`. That is the text of SW-120, and it repairs FM 4. Its wake note names `member` and `on_behalf_of`.
-- The lane rule "accept only member == vjvarada" gets one line more: when `steers` is not null, it decides. Read `on_behalf_of` for a stand-in.
+- The lane rule "accept only member == vjvarada" gets one line more. When `steers` is false, the lane does not act on the answer. When `steers` is true, the member rule of the start note still holds. The answer passes it when its `member` or its `on_behalf_of` is the person that the rule names. When `steers` is null, the member rule holds as before. `steers` never replaces the member rule, because an agent can name any person in `for`.
 - `scripts/home_server/lanes/lane-rules.md` and `.claude/commands/next-ticket.md` take that text in SW-121d.
 - **D243.5 (Q24g).** D243.5 lets Ishaan give the Approve of a HIGH or seam pull request of the owner's fleet, as an assignee. A lane that asks with `for` set to the owner gets 403 for him when the flag is on. A stand-in record cannot replace D243.5: it needs an admin role, and it covers each addressed question. The recommended answer to Q24g is a second named person, `content.also_for` (SW-121f). The lane then names the owner and Ishaan on that Approve, and the server keeps the rule. The flag does not flip before the owner answers Q24g.
 
@@ -4234,11 +4306,19 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
   - **Done when.** The member asks the chat to let an admin answer. One card shows. Approve writes one record with `via` `chat`. Decline writes nothing. A run with no person present writes nothing.
   - **Fence.** `tests/unit/test_answer_stand_in_tools.py` (new). `test_projects_chat_coverage.py`, `test_held_card_writes.py`, `test_no_person_present.py`, `test_chat_placement_classes.py` and `test_mcp_edge_coverage.py` stay green.
   - **Risk.** HIGH: a chat tool makes an identity write. **Gate.** AGENT-SAFE, dark. **Depends on.** SW-121a.
-- **SW-121d · The edge keys, the agent rule and the matrix (task 5040).**
+- **SW-121d · The edge keys, the agent rule and the matrix (task 5040). BUILT, dark where it applies, 2026-12-04, not merged.**
   - **Scope.** The keys of "What the agent reads" on the edge. The text of the agent rule. The watcher vet and its wake note. The lane texts. The matrix.
   - **Done when.** The matrix has a new actor, `stand_in`, and a second mode with the flag on. In that mode: `member × answer` is False, `member × state` is `awaiting`, and `member × wake` is False. `admin × state` is `awaiting`. `stand_in × answer` and `stand_in × wake` are True. `addressee × wake` is True in both modes, and its xfail mark is gone. The two `analytics_on_whom` marks are gone. With the flag off, each other cell holds its value of `main`. The reader cells For me, Waiting on me and the bell do not change here (SW-121e). A test pins that the agent text names `steers` and no stamp value.
   - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_edge_projection_fence.py`, `tests/unit/test_mcp_edge_prompts.py` (`TestTheAnswerRule`) and `tests/unit/test_answer_watcher.py`.
   - **Risk.** HIGH: it changes which prompt may steer an agent. **Gate.** AGENT-SAFE. The agent text is not behind the flag, and `steers` is. **Depends on.** SW-121. The `stand_in` cells need SW-121a.
+  - **Notes of the build (2026-12-04).**
+    - The edge passes `steers`, `answered_as` and `on_behalf_of` on an activity, and `by`, `answered_as`, `on_behalf_of` and `steers` on the run `answer`. Only a boolean passes as `steers`, and only a known stamp passes as `answered_as`. `on_behalf_of` reads null until SW-121a writes it.
+    - A `my_work` row with the reason `run_answered` carries `answered_by` and `on_behalf_of`. The edge takes them from the run `answer`. The gateway sends `answer` only while `agent_answer_change_enabled` is on, so with it off both keys read null.
+    - `prompts.STEERS_RULE` follows the act clause in `ANSWER_BODY_ON` and `ANSWER_BODY_OFF`. The watcher exception reads `steers` too. When `steers` is null, the text keeps the test of today: the member of the run (item 3).
+    - The watcher vet passes a prompt of the person in `for` when `steers` is null (FM 4). The hand-off session then follows the agent text, which keeps the member test for a null `steers`. So with the flag off, the vet wakes a session for the answer of the addressee, and that session does not act on it. The wake note tells that session to call `ask_on_task` for the member of the run and to name the answer id. So the answer is not lost when the activity of the session takes the run out of `needs_agent`.
+    - The vet reads `steers` of the newest person prompt, not of the newest answer. A newer prompt that is not an answer has `steers` null, so the member test then decides. This fails closed, and it is the same as on `main`.
+    - The matrix has the mode `on`. The member, the viewer and the admin get 403 `answer_addressee_only` there, so they have no `author` cell. In the mode `off`, the two `analytics_on_whom` cells hold the value that `main` reads, with no gap mark. The flip changes them, not a slice.
+    - Deferred: the actor `stand_in` and its cells (SW-121a, Q24a, Q24b, Q24c and Q24h).
 - **SW-121e · The narrowed lists and the gone addressee (task 5041).**
   - **Scope.** `person_may_answer_sql` and `answer_reason_sql` read `answer_right`, so For me, Waiting on me and the bell follow the rule. `waits_on_sql` and `question_audience` move onto `answerer_sql`. `why` `stand_in`. The section "The gone addressee".
   - **Done when.** With the flag on, the matrix reads `member × for_me`, `member × waiting_on_me` and `member × bell` as False. The same three cells of `stand_in` are True. R8: a gone addressee gives `addressee_gone` on the question and `needs_agent: addressee_gone` on the run. A new question with a new `for` clears both. With the flag off, each cell holds its value of `main`.

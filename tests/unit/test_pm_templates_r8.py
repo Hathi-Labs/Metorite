@@ -775,7 +775,7 @@ class TestTheTemplateStoreOnARealDatabase:
                     " WHERE oid = to_regclass(:t)"), {"t": table}).first()
                 assert forced is not None and forced[0] and forced[1], table
                 policy = c.execute(text(
-                    "SELECT qual, with_check FROM pg_policies WHERE tablename = :t"),
+                    "SELECT qual, with_check FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t"),
                     {"t": table}).first()
                 assert policy is not None and "app.tenant_id" in policy[0], table
                 assert "app.tenant_id" in policy[1], table

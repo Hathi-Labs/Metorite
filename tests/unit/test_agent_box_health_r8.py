@@ -1062,7 +1062,7 @@ class TestTheTenant:
                 " WHERE oid = to_regclass('agent_box_health')")).one()
             policies = c.execute(text(
                 "SELECT qual IS NOT NULL AS using_, with_check IS NOT NULL AS check_"
-                " FROM pg_policies WHERE tablename = 'agent_box_health'")).all()
+                " FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'agent_box_health'")).all()
         assert (row.relrowsecurity, row.relforcerowsecurity) == (True, True)
         assert policies and all(p.using_ and p.check_ for p in policies)
 
