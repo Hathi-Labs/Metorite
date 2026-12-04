@@ -72,7 +72,9 @@ stamp a ``system:`` actor, because the operator door purges with no member.
 stamps ``run_as_consented_at`` with now() when the setter names self, and
 sets NULL for each other write. :func:`set_run_as_consent` writes only that
 column, for the named member, under the org lock. ``read_run_as`` answers
-it, and the run fails closed with no consent.
+it, and the run fails closed with no consent. :func:`runs_named`
+(STU-B6c-3b) lists the active installs that name one member, with the
+setter and the consent, for the consent screen and the Studio needs row.
 
 **The disposal.** Each of the three takes the org lock of :func:`install`
 and its two guards, and finds the install in the bound org only. An id of
@@ -1603,6 +1605,54 @@ async def read_run_as(db: Any, *, install_id: str) -> RunAs | None:
     return RunAs(install_id=install, app_id=str(row[0]),
                  run_as=None if row[1] is None else str(row[1]), state=str(row[2]),
                  set_by=None if row[3] is None else str(row[3]), consented_at=row[4])
+
+
+#: STU-B6c-3b. The most installs that one read of :func:`runs_named` gives.
+RUN_AS_NAMED_LIMIT = 50
+
+#: STU-B6c-3b. The active org and group installs of the bound org whose
+#: ``run_as`` is ``:member``, newest first. A plain read: no lock and no write.
+_RUN_AS_NAMED_SQL = (
+    "SELECT CAST(app_id AS text), scope_subject, run_as, run_as_set_by, run_as_set_at, "
+    "run_as_consented_at IS NOT NULL FROM package_install "
+    f"WHERE organization_id = {_BOUND_ORG} AND run_as = :member AND state = 'active' "
+    "AND scope_kind IN ('org', 'group') "
+    "ORDER BY run_as_set_at DESC NULLS LAST, id LIMIT :limit"
+)
+
+
+@dataclass(frozen=True)
+class RunAsNamed:
+    """One install that names a member in ``run_as`` (STU-B6c-3b). ``scope``
+    is ``org`` or ``group:<slug>``. ``consented`` is True when
+    ``run_as_consented_at`` holds a time."""
+
+    app_id: str
+    scope: str
+    run_as: str
+    set_by: str | None
+    set_at: datetime | None
+    consented: bool
+
+
+async def runs_named(db: Any, *, member: str,
+                     limit: int = RUN_AS_NAMED_LIMIT) -> list[RunAsNamed]:
+    """The active org and group installs of the bound org whose ``run_as``
+    is *member*, newest first, at most *limit* (STU-B6c-3b).
+
+    *db* is a session that the caller opened with ``tenant_session(org)``.
+    *member* is the session member, never a body value (R5). The function
+    checks the address before the first statement. A plain read: no lock and
+    no write. An install of another org never shows, because the statement
+    names the bound org beside RLS. A paused or archived install does not
+    show, and neither does a private install."""
+    who = run_as_member(member)
+    size = max(1, min(int(limit), RUN_AS_NAMED_LIMIT))
+    rows = (await db.execute(text(_RUN_AS_NAMED_SQL), {"member": who, "limit": size})).all()
+    return [RunAsNamed(app_id=str(r[0]), scope=str(r[1]), run_as=str(r[2]),
+                       set_by=None if r[3] is None else str(r[3]), set_at=r[4],
+                       consented=bool(r[5]))
+            for r in rows]
 
 
 def notice_times(ends_at: datetime | None,

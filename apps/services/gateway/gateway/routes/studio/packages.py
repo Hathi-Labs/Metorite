@@ -26,6 +26,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/install/run-as/``  the named member consents (200)
 ``consent``
 ``DELETE .../install/run-as/consent``    the named member withdraws it (200)
+``GET /run-as/consent``                  the installs that name the session
+                                         member in ``run_as`` (STU-B6c-3b)
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
@@ -257,6 +259,12 @@ and no install at the scope. A consent also misses for a member who does not
 see the install. A withdraw does not. One
 ``app_audit`` row (op ``package.run_as_consent``) commits with the stamp. The
 routes never write ``run_as`` or ``run_as_set_by``.
+
+**The list of the named member (STU-B6c-3b).** ``GET /run-as/consent``
+answers the active org and group installs of the bound org that name the
+session member in ``run_as`` (``host_store.runs_named``), with the setter
+and the consent. It takes the two switches and no right past the router
+gate. The J6 screen and the Studio needs row read it.
 
 **Keep and Restore (WS-PKG PKG-10d, ``package_host.md`` §6.2).**
 ``POST /packages/{id}/keep`` clears the end date of the private install of
@@ -2052,6 +2060,37 @@ async def withdraw_run_as_consent(
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return await _run_as_consent(package_id, request, user, consent=False)
+
+
+@router.get("/run-as/consent")
+async def list_run_as_consent(
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The active org and group installs that name the session member in
+    ``run_as`` (``ai_studio_rows/B6c-3.md``, STU-B6c-3b, D248.3).
+
+    The member comes from the session only (R5). The route reads no right
+    past the router gate: a member who does not hold ``studio:publish`` is
+    still the one who consents. Each item holds ``package_id``, ``scope``
+    (``org`` or ``group:<slug>``), ``run_as``, ``set_by``, ``set_at`` and
+    ``consented``. ``truncated`` is True when the read reached its cap. The
+    Studio needs row (``routes/shell/needs.py``) calls this function. A
+    read: no audit row."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    try:
+        member = host_store.run_as_member(user.email)
+    except host_store.InstallError:
+        return {"items": [], "truncated": False}
+    async with _tenant_session() as db:
+        rows = await host_store.runs_named(db, member=member)
+    return {"items": [{"package_id": r.app_id, "scope": r.scope, "run_as": r.run_as,
+                       "set_by": r.set_by,
+                       "set_at": None if r.set_at is None else r.set_at.isoformat(),
+                       "consented": r.consented} for r in rows],
+            "truncated": len(rows) >= host_store.RUN_AS_NAMED_LIMIT}
 
 
 # ── The share with people (WS-STU J2b-2) ───────────────────────────────────

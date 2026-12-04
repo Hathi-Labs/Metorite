@@ -77,6 +77,14 @@ describe("/studio/package-preview", () => {
     expect(frame).toContain("owner: controls.owner");
   });
 
+  // STU-B6c-3b. Mutation: drop `onDone={rereadNeeds}` from a mount, or the invalidate of the
+  // needs key, and this turns red. The needs row names a group scope with `&scope=`.
+  it("tells the shell to read the needs list again after a consent or a withdraw", () => {
+    expect(page.match(/<RunAsConsent pkg=\{pkg\} scope=\{scope\} onDone=\{rereadNeeds\} \/>/g)).toHaveLength(2);
+    expect(page).toContain("invalidate(NEEDS_CACHE);");
+    expect(page).toContain('params.get("scope")?.startsWith("group:")');
+  });
+
   it("mounts no shell part of its own", () => {
     expect(page).not.toMatch(/NotificationBell|<AgentChat|keydown|CommandPalette/);
   });

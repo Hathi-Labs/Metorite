@@ -1183,10 +1183,12 @@ class TestTheStudioApprovalSource:
 
     def _on(self, monkeypatch, rows: list[dict], *, studio: bool = True,
             host: bool = True, truncated: bool = False,
-            skills: list[dict] | None = None, skills_truncated: bool = False) -> list:
-        """The two route lists as fakes. *calls* records each read: the app
+            skills: list[dict] | None = None, skills_truncated: bool = False,
+            run_as: list[dict] | None = None, run_as_truncated: bool = False) -> list:
+        """The three route lists as fakes. *calls* records each read: the app
         list as ``(email, state)``, the skill list (J2d) as ``("skills",
-        email, state)``."""
+        email, state)``, the run-as list (STU-B6c-3b) as ``("run_as",
+        email)``."""
         from gateway.package_host import flags as host_flags
         from gateway.routes.studio import flags as studio_flags
         from gateway.routes.studio import packages
@@ -1203,10 +1205,15 @@ class TestTheStudioApprovalSource:
             return {"state": "pending", "shares": list(skills or []),
                     "truncated": skills_truncated}
 
+        async def list_run_as_consent(user):
+            calls.append(("run_as", user.email))
+            return {"items": list(run_as or []), "truncated": run_as_truncated}
+
         monkeypatch.setattr(studio_flags, "studio_allowed", lambda org: studio)
         monkeypatch.setattr(host_flags, "package_host_allowed", lambda org: host)
         monkeypatch.setattr(packages, "list_approvals", list_approvals)
         monkeypatch.setattr(skill_routes, "list_skill_shares", list_skill_shares)
+        monkeypatch.setattr(packages, "list_run_as_consent", list_run_as_consent)
         return calls
 
     @staticmethod
@@ -1240,14 +1247,26 @@ class TestTheStudioApprovalSource:
         assert row["detail"] == "App p1, version 3. Asked by priya."
         assert "SECRET-MANIFEST" not in repr(row) and "manifest" not in row
 
-    def test_a_member_without_the_right_gets_none_and_the_route_never_runs(
+    def test_a_member_without_the_right_gets_no_approval_and_the_lists_never_run(
         self, fakes, monkeypatch,
     ):
-        calls = self._on(monkeypatch, [self._row("p1", 1)])
+        """STU-B6c-3b: the source runs for each member of Studio, for the
+        run-as rows. The app and skill lists still need ``studio:publish``.
+        Mutation: drop the ``publisher`` check -> the app list runs -> red."""
+        calls = self._on(monkeypatch, [self._row("p1", 1)], skills=[self._skill("s1", 1)])
         user = member("studio")
         answer = run(user)
-        assert answer["sources"]["studio"] == "absent"
+        assert answer["sources"]["studio"] == "ok"
         assert not self._mine(answer)
+        assert calls == [("run_as", ME)]
+
+    def test_with_no_right_and_the_host_off_the_source_is_absent(self, fakes, monkeypatch):
+        """STU-B6c-3b: no row of the source can reach this member, so the
+        answer is the answer of before. Mutation: drop the ``SourceAbsent``
+        of that case -> the source reads ``ok`` -> red."""
+        calls = self._on(monkeypatch, [self._row("p1", 1)], host=False)
+        answer = run(member("studio"))
+        assert answer["sources"]["studio"] == "absent"
         assert calls == []
 
     def test_with_studio_off_the_source_is_absent_and_no_route_runs(
@@ -1343,13 +1362,67 @@ class TestTheStudioApprovalSource:
     def test_a_member_without_the_right_reads_no_skill_list(self, fakes, monkeypatch):
         calls = self._on(monkeypatch, [], skills=[self._skill("s1", 1)])
         answer = run(member("studio"))
-        assert answer["sources"]["studio"] == "absent"
-        assert calls == []
+        assert not self._mine(answer)
+        assert ("skills", ME, None) not in calls
+
+    # -- STU-B6c-3b: an install that another person named the member to run as --
+
+    @staticmethod
+    def _wait(pid: str, scope: str = "org", *, set_by: str | None = OTHER,
+              run_as: str = ME, consented: bool = False) -> dict:
+        return {"package_id": pid, "scope": scope, "run_as": run_as, "set_by": set_by,
+                "set_at": NOW.isoformat(), "consented": consented}
+
+    def test_a_plain_member_gets_one_row_for_each_wait_of_another_person(
+        self, fakes, monkeypatch,
+    ):
+        """STU-B6c-3b. A member with no ``studio:publish`` gets the row. It
+        links to the package preview, with the scope of a group install.
+        Mutation: put ``permission=STUDIO_APPROVAL_RIGHT`` back on the
+        registry -> the source reads ``absent`` -> red."""
+        self._on(monkeypatch, [], run_as=[
+            self._wait("p1"), self._wait("p2", "group:ops", set_by="priya@customer.example")])
+        answer = run(member("studio"))
+        rows = sorted(self._mine(answer), key=lambda r: r["id"])
+        assert [(r["id"], r["kind"], r["href"], r["act"]) for r in rows] == [
+            ("studio-run-as:p1:org", "approval", "/studio/package-preview?pkg=p1", None),
+            ("studio-run-as:p2:group:ops", "approval",
+             "/studio/package-preview?pkg=p2&scope=group%3Aops", None)]
+        assert rows[0]["title"] == "An app waits for your consent to run as you"
+        assert rows[1]["detail"] == "Named by priya."
+        assert answer["totals"]["studio"] == 2
+
+    def test_a_self_named_or_consented_install_gives_no_row(self, fakes, monkeypatch):
+        """STU-B6c-3b. Mutation: drop the ``_same_person`` check -> the
+        self-named row shows -> red. Drop the ``consented`` check -> the
+        consented row shows -> red."""
+        self._on(monkeypatch, [], run_as=[
+            self._wait("self", set_by=f" {ME.upper()} "),
+            self._wait("done", consented=True),
+            self._wait("none", set_by=None),
+            self._wait("wait")])
+        rows = self._mine(run(member("studio")))
+        assert [r["id"] for r in rows] == ["studio-run-as:wait:org"]
+
+    def test_with_the_host_off_a_holder_reads_no_run_as_list(self, fakes, monkeypatch):
+        """STU-B6c-3b: ``PACKAGE_HOST_ORGS`` gates the run-as rows, as it
+        gates the route. Mutation: read the run-as list with the host off
+        -> red."""
+        calls = self._on(monkeypatch, [], host=False, run_as=[self._wait("p1")])
+        answer = run(self._holder())
+        assert ("run_as", ME) not in calls
+        assert not self._mine(answer)
+
+    def test_a_cut_run_as_list_marks_the_source_capped(self, fakes, monkeypatch):
+        self._on(monkeypatch, [], run_as=[self._wait("p1")], run_as_truncated=True)
+        assert "studio" in run(member("studio"))["capped"]
 
     def test_the_source_registers_before_the_reminders_and_approvals_stays_last(self):
         provider = shell.REGISTRY["studio"]
         assert (provider.needs, provider.gated, provider.admin) == (True, False, False)
-        assert provider.permission == self.RIGHT and provider.kinds == {"approval"}
+        # STU-B6c-3b: the right chooses rows inside the run, and gates no source.
+        assert provider.permission is None and provider.hash_permission == self.RIGHT
+        assert provider.kinds == {"approval"}
         order = [p.source for p in shell.needs_providers()]
         assert order[-1] == "approvals"
         assert order.index("studio") < order.index("reminders")

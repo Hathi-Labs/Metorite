@@ -57,6 +57,9 @@ import {
   READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { invalidate } from "@/lib/dataCache";
+import { FEED_CACHE } from "@/lib/shell/feed";
+import { NEEDS_CACHE } from "@/lib/shell/needs";
 
 const PAGE_LIMIT = 100;
 /** STU-AF1: the app frame draws the manifest pages. Off, the page draws the object preview below. */
@@ -86,7 +89,16 @@ function Off() {
   );
 }
 
-function Records({ pkg, objectName }: { pkg: string; objectName: string | null }) {
+/**
+ * STU-B6c-3b: a consent or a withdraw changes what needs the member. Drop the needs key and the
+ * feed key, and each shell reader that watches them reads again (`dataCache.invalidate`).
+ */
+const rereadNeeds = (): void => {
+  invalidate(NEEDS_CACHE);
+  invalidate(FEED_CACHE);
+};
+
+function Records({ pkg, objectName, scope }: { pkg: string; objectName: string | null; scope: string }) {
   const router = useRouter();
   const detail = useCachedResource(`studio:package-preview:pkg:${pkg}`, () => getPackage(pkg));
   // One door while the actions stay the same: a focus read of the package gives a new object,
@@ -150,7 +162,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
       <Shell title={detail.data.name} actions={ownerBar}>
         {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
         {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
-        <RunAsConsent pkg={pkg} scope="org" />
+        <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         <EmptyState icon="PackageOpen" message={controls.owner
           ? "This app has no object yet. Ask Mira to add one, then publish it." : VIEWER_NO_OBJECT} />
       </Shell>
@@ -176,7 +188,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
       {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
       <PackageLifetimeBar pkg={pkg} />
       {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
-      <RunAsConsent pkg={pkg} scope="org" />
+      <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
       {!canList ? (
         <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>
       ) : (
@@ -297,10 +309,12 @@ function PreviewBody() {
   const params = useSearchParams();
   const pkg = params.get("pkg");
   const objectName = params.get("object");
+  // STU-B6c-3b: the Studio needs row of a group install names its scope. Each other link is the org.
+  const scope = params.get("scope")?.startsWith("group:") ? (params.get("scope") as string) : "org";
   const packages = useCachedResource("studio:package-preview:packages", () => listPackages());
   // The switch is off for this org: the list answers 404 and the page says so.
   if (packages.error === STUDIO_OFF) return <Off />;
-  return pkg ? <Records pkg={pkg} objectName={objectName} /> : <Picker />;
+  return pkg ? <Records pkg={pkg} objectName={objectName} scope={scope} /> : <Picker />;
 }
 
 export default function PackagePreviewPage() {

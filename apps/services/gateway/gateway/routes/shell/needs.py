@@ -1214,7 +1214,8 @@ async def _decisions(user: UserContext) -> Found:
 
 # ── Studio: a share that waits for the member's approval (WS-STU J2b-4a) ────
 #
-# ai_studio.md §14 J2b-4. ONE needs source, for a holder of `studio:publish`.
+# ai_studio.md §14 J2b-4. ONE needs source. Its app and skill rows go to a
+# holder of `studio:publish` only (the run-as rows of STU-B6c-3b do not).
 # It reuses the kind `approval` with app `studio` (owner answer 29514d69,
 # 2026-11-13), so KIND_ORDER and the frontend do not change. The provider
 # calls the route's OWN list (`packages.list_approvals`), so it writes no SQL.
@@ -1300,6 +1301,55 @@ async def _studio_skill_rows(user: UserContext) -> tuple[list[Item], bool]:
     return out, bool(answer.get("truncated"))
 
 
+# STU-B6c-3b (``ai_studio_rows/B6c-3.md``, D248.3): the same source gives one
+# row for each install that another person named the member to run as, while
+# the member has not consented. The provider calls the route's own list
+# (``packages.list_run_as_consent``), so it writes no SQL. The member is the
+# session member. A member who named self, or who consented, gets no row.
+# ``PACKAGE_HOST_ORGS`` gates these rows, as it gates the route. They need NO
+# ``studio:publish``: the named member consents, and that member need not
+# publish. So ``studio:publish`` is a ``hash_permission`` of the source, and
+# the provider reads it inside to choose the app and skill rows. The row reuses
+# the kind ``approval``, so ``KIND_ORDER`` does not change. It opens the
+# package preview page, which holds the Consent and Withdraw actions.
+
+#: The page of the consent line (``app/studio/package-preview/page.tsx``).
+RUN_AS_HREF = "/studio/package-preview"
+#: The id prefix of a run-as row. The client reads it (``myDay.ts``).
+RUN_AS_ROW = "studio-run-as"
+
+
+def run_as_href(package_id: str, scope: str) -> str:
+    """The link of a run-as row: the package preview of the app, and the
+    scope when it is a group."""
+    query = {"pkg": package_id}
+    if scope != "org":
+        query["scope"] = scope
+    return f"{RUN_AS_HREF}?{urlencode(query)}"
+
+
+async def _studio_run_as_rows(user: UserContext) -> tuple[list[Item], bool]:
+    """The run-as rows of STU-B6c-3b, and whether the route cut its list."""
+    from gateway.routes.studio import packages
+
+    answer = await packages.list_run_as_consent(user=user)
+    out = []
+    for row in answer.get("items") or []:
+        set_by = row.get("set_by")
+        if row.get("consented") or not set_by or _same_person(set_by, row.get("run_as")):
+            continue
+        pid, scope = str(row.get("package_id") or ""), str(row.get("scope") or "")
+        if not pid or not scope:
+            continue
+        out.append(_item(
+            id=f"{RUN_AS_ROW}:{pid}:{scope}", app="studio", kind="approval",
+            title="An app waits for your consent to run as you",
+            detail=f"Named by {_who(set_by)}.",
+            href=run_as_href(pid, scope), at=row.get("set_at"),
+        ))
+    return out, bool(answer.get("truncated"))
+
+
 async def _studio_approvals(user: UserContext) -> Found:
     from gateway.package_host import flags as host_flags
     from gateway.routes.studio import flags as studio_flags
@@ -1307,15 +1357,25 @@ async def _studio_approvals(user: UserContext) -> Found:
     org = getattr(user, "organization_id", None)
     if not studio_flags.studio_allowed(org):
         raise SourceAbsent("STUDIO_ORGS does not hold the org")
+    host = host_flags.package_host_allowed(org)
+    publisher = user.has_permission(STUDIO_APPROVAL_RIGHT)
+    if not publisher and not host:
+        # No row of the source can reach this member (STU-B6c-3b).
+        raise SourceAbsent("no studio:publish, and PACKAGE_HOST_ORGS does not hold the org")
     out: list[Item] = []
-    cut = False
-    if host_flags.package_host_allowed(org):
-        rows, cut = await _studio_app_rows(user)
+    cut = skills_cut = run_as_cut = False
+    if publisher:
+        if host:
+            rows, cut = await _studio_app_rows(user)
+            out += rows
+        rows, skills_cut = await _studio_skill_rows(user)
         out += rows
-    rows, skills_cut = await _studio_skill_rows(user)
-    out += rows
+    if host:
+        rows, run_as_cut = await _studio_run_as_rows(user)
+        out += rows
     shown = _sort(out)[:PER_APP]
-    return Found(shown, len(shown), capped=cut or skills_cut or len(out) > PER_APP)
+    return Found(shown, len(shown),
+                 capped=cut or skills_cut or run_as_cut or len(out) > PER_APP)
 
 
 # ── Integrations: a member asks an admin to connect (WS-STU I8b-1b) ────────
@@ -1409,9 +1469,11 @@ register(Provider("email", ("email",), _email, frozenset({"needs_reply"}),
 register(Provider("integrations", ("integrations",), _connection_asks, CONNECTION_ASK_KINDS,
                   permission=CONNECT_RIGHT))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
-# right `studio:publish` gates it (`permission`), and the flags live inside.
+# flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
+# skill rows inside the run (`hash_permission`), so a member with no right
+# still gets the run-as rows.
 register(Provider("studio", ("studio",), _studio_approvals, frozenset({"approval"}),
-                  permission=STUDIO_APPROVAL_RIGHT, app="studio"))
+                  hash_permission=STUDIO_APPROVAL_RIGHT, app="studio"))
 # AO-2: the AI vendor alerts of the operator org, for its admins only. It
 # registers before the reminders, so approvals stays last and the reminders
 # stay beside it. The gate is `feature:chat`: the alert says the chat fell

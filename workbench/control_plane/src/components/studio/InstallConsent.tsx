@@ -193,12 +193,19 @@ export function RunAsConsentView({ view, onConsent, onWithdraw }: {
 
 const RUN_AS_ON = runAsConsentOn(process.env.NEXT_PUBLIC_STUDIO_RUN_AS_CONSENT);
 
-export function RunAsConsent({ pkg, scope, on = RUN_AS_ON }: { pkg: string; scope: string; on?: boolean }) {
+export function RunAsConsent({ pkg, scope, on = RUN_AS_ON, onDone }: {
+  pkg: string; scope: string; on?: boolean;
+  /** A write succeeded. The page tells the shell to read the needs list again (STU-B6c-3b). */
+  onDone?: () => void;
+}) {
   const [view, setView] = useState<RunAsView>(INITIAL_RUN_AS_VIEW);
   const flow = useRef<RunAsFlow | null>(null);
+  // The latest callback, so a new function from the page does not start a new flow.
+  const done = useRef(onDone);
+  useEffect(() => { done.current = onDone; }, [onDone]);
   useEffect(() => {
     if (!on) return;
-    const f = createRunAsFlow(pkg, scope, { onChange: setView });
+    const f = createRunAsFlow(pkg, scope, { onChange: setView, onDone: () => done.current?.() });
     flow.current = f;
     setView(INITIAL_RUN_AS_VIEW);
     void f.load();
