@@ -1,5 +1,5 @@
 -- ============================================================================
--- 610_crm_forms.sql — the form store of CRM-M10 (CRM-FORMS slice S2, task
+-- 612_crm_forms.sql — the form store of CRM-M10 (CRM-FORMS slice S2, task
 -- 4936): the forms, their submissions and the source `form` on four CRM tables.
 --
 -- What:

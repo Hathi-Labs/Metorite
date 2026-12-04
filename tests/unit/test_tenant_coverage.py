@@ -547,7 +547,7 @@ def test_the_public_doors_table_is_tenant_scoped() -> None:
 @pytest.mark.parametrize("table", ["crm_forms", "crm_form_submissions"])
 def test_the_crm_forms_tables_are_tenant_scoped(table: str) -> None:
     """CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10, migration
-    610). A web form and its submissions hold the data of one organization,
+    612). A web form and its submissions hold the data of one organization,
     and a submission holds what an outside person typed. Neither may be
     exempt, and the committed policy phase must carry each (R5)."""
     gen = _generator()

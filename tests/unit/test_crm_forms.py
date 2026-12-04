@@ -19,7 +19,7 @@ This file pins the shapes that need no database:
   mapping rules (FX-2) and the required rule of publish (FX-1).
 * The registry of form targets: ``lead`` is ready to publish and ``deal`` is
   not, a second target of one id raises, and a bad id raises.
-* Migration 610 (found by content): FORCE RLS on both tables, ``lock_timeout``,
+* Migration 612 (found by content): FORCE RLS on both tables, ``lock_timeout``,
   the NOT VALID and VALIDATE steps, and no DROP of a table.
 * ``core.SOURCES`` holds ``form``, and the start over keeps the two tables.
 """
