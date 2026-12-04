@@ -370,6 +370,10 @@ through that install. The order:
 1. The org of the caller is present, and both switches hold it
    (``STUDIO_ORGS`` and ``PACKAGE_HOST_ORGS``).
 2. The install is an install of that org with a member (``no_run_as`` else).
+   WS-STU B6c-2 (D248.3): the member consented (``run_as_unconsented``
+   else). A member who named self has the stamp. A member that another
+   person named consents through ``POST .../install/run-as/consent``. The
+   session of step 4 reads the consent again, so a withdraw stops the run.
 3. The member holds ``feature:studio`` and is an active member of the org
    (:func:`may_run_as`). Each call checks it again, so a run stops at its next
    call when the member leaves (``run_as_lost``).
@@ -2879,6 +2883,9 @@ RUN_AS_NONE = "no_run_as"
 RUN_AS_LOST = "run_as_lost"
 #: The member of the install changed during the run.
 RUN_AS_CHANGED = "run_as_changed"
+#: WS-STU B6c-2 (D248.3). Another person named the member, and the member
+#: has not consented, or withdrew the consent. It fails closed.
+RUN_AS_UNCONSENTED = "run_as_unconsented"
 #: A class B or C action. A run with no viewer reads only.
 RUN_AS_READS_ONLY = "reads_only"
 
@@ -2931,6 +2938,10 @@ async def _run_as_session(db: Any, *, member: str, install_id: str, action: str,
     again = await host_store.read_run_as(db, install_id=install_id)
     if again is None or again.run_as != member:
         out.refusal = RUN_AS_CHANGED
+        return
+    if not again.consented:
+        # B6c-2: the member withdrew the consent during the run.
+        out.refusal = RUN_AS_UNCONSENTED
         return
     row = await _resolve.install_seen_by(db, viewer=member, install_id=install_id)
     # The pinned version of THIS install, never the draft of the owner.
@@ -3028,6 +3039,10 @@ async def run_as_read(*, organization_id: str, install_id: str, action: str, bod
         member = first.run_as
         if member is None:
             out.refusal = RUN_AS_NONE
+        elif not first.consented:
+            # B6c-2 (D248.3): another person named the member, who has not
+            # consented. A member who named self has the stamp.
+            out.refusal = RUN_AS_UNCONSENTED
         elif not await may_run_as(member, org):
             out.refusal = RUN_AS_LOST
         if out.refusal is not None:
