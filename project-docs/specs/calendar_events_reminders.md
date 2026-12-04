@@ -1937,6 +1937,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - A title keeps the escape and the right-to-left override characters. CE-16d must clean them before the screen draws them.
 - CE-16c must send a folder name in the list above. `outbox`, `junkemail`, `deleteditems` and `bin` are not in that list.
 - The mail poll is 300 seconds, so an invite can miss the 2 minutes of the demo.
+- A first import or "Load older" can mark more than 1,000 mails. The read takes the oldest first, so a new invite can wait some hours. Read new mail before import mail, before the flip.
 - A mail purge that reads a mailbox again marks its mails again. The writer answers `unchanged`, and the entry can then name a mail row that is gone.
 
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.

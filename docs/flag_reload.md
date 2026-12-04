@@ -173,8 +173,8 @@ flip stays OWNER-GATE (`enforcement-flip`).
 `CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
 (`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
 mailed invite shows, and one event with one iCalendar UID shows once. The
-Gmail sync reads the invite of a mail that arrives while the flag is on, and no
-older mail (CE-16b). `*` lists
+Gmail sync reads the invite of each mail that it stores while the flag is on.
+That includes the mails of a first import and of "Load older" (CE-16b). `*` lists
 every org, and the default is empty. Empty shows no mailed invite and runs no
 match. Its one reader is `gateway.calendar_sync.flags.invites_allowed`. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
