@@ -1722,6 +1722,12 @@ def test_every_run_as_column_is_cleared_by_the_purge() -> None:
     assert "clear_run_as_of(" in inspect.getsource(members.purge_package_run_as)
     assert "record_app_audit_in(" in inspect.getsource(members.purge_package_run_as)
     assert "set_run_as(" in inspect.getsource(store.clear_run_as_of)
+    # STU-B6c-2: the consent of the member is a column of the same row. The
+    # clear of set_run_as sets it NULL, so a purge never keeps a consent.
+    assert "run_as_consented_at" in columns_of("package_install")
+    assert ("run_as_consented_at = CASE WHEN CAST(:consented AS boolean) THEN now() "
+            "ELSE NULL END") in store._SET_RUN_AS_SQL
+    assert "member is not None and member == by" in inspect.getsource(store.set_run_as)
 
 
 async def test_the_purge_reads_the_run_as_installs_after_invariant_1(db: _FakeDB) -> None:

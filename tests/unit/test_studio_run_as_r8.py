@@ -82,6 +82,29 @@ u. The PUT holds the org lock with its change not committed. The purge of
    Mia waits for the lock (``pg_locks``), then clears the value. ``run_as``
    ends NULL, with one ``member_purged`` row.
 
+**Acceptance (STU-B6c-2, task 5024, D248.3).** ``_set`` lets the named
+member consent after a PUT that names another member, so the cases above
+run as before. The cases below pass ``consent=False``.
+
+v. Owen names Mia. Each run is ``run_as_unconsented`` until Mia consents
+   through ``POST .../install/run-as/consent``. Then the run reads.
+w. Owen names himself. The run reads at once, with no consent call.
+x. A change of member, a second set of the same member by Owen, a clear and
+   a purge each drop the consent.
+y. Bound to org B, the app role cannot read or write the stamp of org A.
+z. Another admin, a member not named, the named member who does not see the
+   install, and the member of an install that names nobody each get the
+   same 422, with no stamp and no audit row.
+aa. A withdraw clears the stamp and writes its row. ``run_as`` stays.
+ab. A consent that waits for the lock of a PUT that names Ned gets 422.
+ac. migration 611 (at build): the CHECK refuses a stamp with no member.
+ad. Review P2: Mia consents, then leaves ``ops``, loses ``feature:studio``
+    or is suspended. Her withdraw still clears the stamp and writes its row.
+    Her access comes back, and the run stays ``run_as_unconsented``.
+ae. A withdraw by Owen, by Ned, or on an install that names nobody gets the
+    same 422, and the stamp stays.
+af. A withdraw that waits for the lock of a PUT that names Ned gets 422.
+
 **J2b-1 (path A).** An org install needs an approved live version, so
 ``_install`` asks and approves it first, with Amy as the approver
 (``_studio_approval.approve_live``).
@@ -128,6 +151,26 @@ private ladder database.
   each of the twin and of ``test_admin_member_purge.py`` (4 failed of 203).
 * M9. ``packages.set_install_run_as``: drop the check of the member under
   the lock. Case s goes red, and 4 tests of the twin (5 failed of 203).
+
+Cases v to ac (STU-B6c-2) ran their mutations on 2026-12-04, on this file,
+its hermetic twin and ``test_admin_member_purge.py`` (246 tests), on a
+scratch slot of ``r8run``.
+
+* C1. ``store._SET_RUN_AS_SQL``: drop the write of ``run_as_consented_at``,
+  so a change or a clear keeps the stamp. Cases w and x go red, 4 old cases
+  go red on the CHECK of 611, and 5 tests of the twin and the purge file
+  (11 failed of 246).
+* C2. ``store._SET_RUN_AS_CONSENT_SQL``: drop ``AND run_as = :member``, the
+  compare of the consent route. Case z (Owen, Ned, nobody named) and case
+  ab go red, and 2 tests of the twin (6 failed of 246). The member who does
+  not see the install stays refused by ``install_seen_by``.
+* C3. ``invoke.run_as_read`` and ``_run_as_session``: drop the refusal
+  ``run_as_unconsented``. Cases v, x and aa go red, and 2 tests of the twin
+  (5 failed of 246).
+* C4 (review P2, 2026-12-04). ``packages._run_as_consent``: put
+  ``may_run_as``, ``_member_in_org`` and ``install_seen_by`` back on the
+  withdraw. The 3 tests of case ad go red, and 4 tests of the twin (7
+  failed of 253).
 """
 
 from __future__ import annotations
@@ -233,7 +276,7 @@ async def _call(route: str, org: str, email: str, pid: str | None = None,
     if pid is not None:
         kwargs["package_id"] = pid
     if route in ("create_package", "save_draft", "publish", "install_package",
-                 "set_install_run_as"):
+                 "set_install_run_as", "consent_run_as", "withdraw_run_as_consent"):
         kwargs["request"] = _Request(payload)
     response = Response()
     response.status_code = None  # type: ignore[assignment]
@@ -252,10 +295,28 @@ async def _call(route: str, org: str, email: str, pid: str | None = None,
 
 async def _set(w: Any, scope: str, run_as: Any, *, email: str = OWEN,
                grants: tuple[str, ...] = PUBLISHER, extra: dict[str, Any] | None = None,
-               pid: str | None = None) -> tuple[int, Any]:
-    """The route of B6a, as *email* in org A."""
+               pid: str | None = None, consent: bool = True) -> tuple[int, Any]:
+    """The route of B6a, as *email* in org A.
+
+    B6c-2 (D248.3): when the PUT names another member and *consent* holds,
+    that member then consents through the route of B6c-2, so each case of
+    B6a and B6b runs as before. The cases of B6c-2 pass ``consent=False``."""
     body = {"scope": scope, "run_as": run_as, **(extra or {})}
-    return await _call("set_install_run_as", w.a, email, pid or w.pid, payload=body,
+    got = await _call("set_install_run_as", w.a, email, pid or w.pid, payload=body,
+                      grants=grants)
+    if (consent and got[0] == 200 and isinstance(run_as, str)
+            and run_as.lower() != email.lower()):
+        agreed = await _consent(w, scope, run_as, pid=pid)
+        assert agreed[0] == 200, agreed
+    return got
+
+
+async def _consent(w: Any, scope: str, email: str, *, pid: str | None = None,
+                   withdraw: bool = False, org: str | None = None,
+                   grants: tuple[str, ...] = STUDIO) -> tuple[int, Any]:
+    """The consent route of B6c-2 (or its withdraw), as *email*."""
+    route = "withdraw_run_as_consent" if withdraw else "consent_run_as"
+    return await _call(route, org or w.a, email, pid or w.pid, payload={"scope": scope},
                        grants=grants)
 
 
@@ -383,6 +444,14 @@ def _run_as_of(world: Any, install: str) -> tuple[Any, Any, Any]:
             "SELECT run_as, run_as_set_by, run_as_set_at FROM package_install "
             "WHERE id = CAST(:i AS uuid)"), {"i": install}).one()
     return row[0], row[1], row[2]
+
+
+def _stamp(world: Any, install: str) -> Any:
+    """``run_as_consented_at`` of *install* (B6c-2), read as the superuser."""
+    with world.p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT run_as_consented_at FROM package_install WHERE id = CAST(:i AS uuid)"),
+            {"i": install}).scalar_one()
 
 
 def _audits(world: Any, pid: str, email: str) -> list[dict[str, Any]]:
@@ -875,9 +944,12 @@ def test_r8_the_migration_adds_three_nullable_columns_with_no_default(world) -> 
             "SELECT conname, convalidated FROM pg_constraint "
             "WHERE conname LIKE 'package_install_run_as_%'")).all()}
     assert cols == {"run_as": ("YES", None), "run_as_set_by": ("YES", None),
-                    "run_as_set_at": ("YES", None)}
+                    "run_as_set_at": ("YES", None),
+                    # B6c-2: the consent, with no default and no backfill.
+                    "run_as_consented_at": ("YES", None)}
     assert valid == {"package_install_run_as_member": True,
-                     "package_install_run_as_stamp": True}
+                     "package_install_run_as_stamp": True,
+                     "package_install_run_as_consent": True}
 
 
 @pytest.mark.parametrize(("run_as", "set_by"), [
@@ -1221,7 +1293,8 @@ def test_r8_u_a_put_that_commits_first_is_cleared_by_a_purge_that_waits(
             return int(c.execute(text(_WAITING_SQL), {"key": key}).scalar_one())
 
     async def go() -> tuple[Any, Any, int]:
-        put = asyncio.create_task(_set(world, "org", MIA))
+        # B6c-2: no consent call, so the race stays the PUT and the purge.
+        put = asyncio.create_task(_set(world, "org", MIA, consent=False))
         await asyncio.wait_for(holding.wait(), 30)
         gone = asyncio.create_task(_purge_in_org(world, MIA, OWEN))
         waiters = 0
@@ -1244,3 +1317,359 @@ def test_r8_u_a_put_that_commits_first_is_cleared_by_a_purge_that_waits(
     assert [(r["install_id"], r["was"], r["run_as"]) for r in rows] == [
         (world.org_install, MIA_LOW, None)]
     assert _named_in_org(world, world.a, MIA_LOW) == 0
+
+
+# ── v to ab. WS-STU B6c-2 (D248.3): the named member consents ──────────────
+
+
+def _consent_rows(world: Any, email: str, pid: str | None = None) -> list[dict[str, Any]]:
+    """The ``package.run_as_consent`` rows that *email* wrote for app P."""
+    return [r for r in _audits(world, pid or world.pid, email)
+            if r.get("op") == packages.RUN_AS_CONSENT_OP]
+
+
+_CONSENT_REFUSED = (422, {"code": packages.RUN_AS_REFUSED,
+                          "message": packages.NO_RUN_AS_CONSENT})
+
+
+def test_r8_v_an_admin_who_names_a_member_waits_for_the_consent(world) -> None:
+    """B6c-2 (a). Owen names Mia. Each run is ``run_as_unconsented`` and
+    reads nothing, with its row, until Mia consents. Then the run reads, and
+    one ``package.run_as_consent`` row names Mia (mutation C3)."""
+    async def go() -> list[Any]:
+        named = await _set(world, OPS, MIA, consent=False)
+        first = await _read(world.a, world.ops, "find", {}, run_id="run-v1")
+        again = await _read(world.a, world.ops, "find", {}, run_id="run-v2")
+        agreed = await _consent(world, OPS, MIA)
+        ran = await _read(world.a, world.ops, "find", {}, run_id="run-v3")
+        return [named, first, again, agreed, ran]
+
+    named, first, again, agreed, ran = _run(world, go)
+    assert named[0] == 200, named
+    for got in (first, again):
+        assert got == {"ok": False, "outcome": "refused", "code": invoke.RUN_AS_UNCONSENTED,
+                       "result": None}, got
+    assert agreed[0] == 200, agreed
+    assert agreed[1] == {"install": agreed[1]["install"], "run_as": MIA_LOW, "consented": True}
+    assert ran["ok"] is True, ran
+    assert _stamp(world, world.ops) is not None
+    assert _run_as_of(world, world.ops)[:2] == (MIA_LOW, OWEN)
+    rows = _runs(world)
+    assert [(r["outcome"], r.get("reason"), r["run_as"]) for r in rows] == [
+        ("refused", invoke.RUN_AS_UNCONSENTED, MIA_LOW),
+        ("refused", invoke.RUN_AS_UNCONSENTED, MIA_LOW), ("ran", None, MIA_LOW)]
+    (row,) = _consent_rows(world, MIA)
+    assert (row["org"], row["install_id"], row["run_as"], row["consent"]) == (
+        world.a, world.ops, MIA_LOW, True)
+
+
+def test_r8_w_a_member_who_names_self_runs_at_once(world) -> None:
+    """B6c-2 (b). Owen names himself for the org install. The write stamps
+    the consent, so the run reads with no consent call and no consent row."""
+    status, got = _run(world, lambda: _set(world, "org", OWEN, consent=False))
+    assert status == 200, got
+    assert _stamp(world, world.org_install) is not None
+    ran = _run(world, lambda: _read(world.a, world.org_install, "find", {}))
+    assert ran["ok"] is True, ran
+    assert _consent_rows(world, OWEN) == []
+
+
+def test_r8_x_a_change_a_clear_and_a_purge_each_drop_the_consent(world, purge) -> None:
+    """B6c-2 (c). Mia consents to the org install. A change to Ned drops the
+    consent, and so does a second set of Mia by Owen. A clear drops it. A
+    purge of Mia drops it with ``run_as`` (mutation C1)."""
+    _owner(world, OWEN)
+
+    def consented_mia() -> None:
+        status, got = _run(world, lambda: _set(world, "org", MIA))
+        assert status == 200, got
+        assert _stamp(world, world.org_install) is not None
+
+    def unconsented() -> dict[str, Any]:
+        return _run(world, lambda: _read(world.a, world.org_install, "find", {}))
+
+    consented_mia()
+    status, got = _run(world, lambda: _set(world, "org", NED, consent=False))
+    assert status == 200, got
+    assert _stamp(world, world.org_install) is None
+    assert unconsented()["code"] == invoke.RUN_AS_UNCONSENTED
+
+    consented_mia()
+    status, got = _run(world, lambda: _set(world, "org", MIA, consent=False))
+    assert status == 200, got
+    assert _stamp(world, world.org_install) is None
+    assert unconsented()["code"] == invoke.RUN_AS_UNCONSENTED
+
+    consented_mia()
+    status, got = _run(world, lambda: _set(world, "org", None))
+    assert status == 200, got
+    assert (_run_as_of(world, world.org_install)[0], _stamp(world, world.org_install)) == (
+        None, None)
+
+    consented_mia()
+    purge(MIA, OWEN)
+    assert (_run_as_of(world, world.org_install)[0], _stamp(world, world.org_install)) == (
+        None, None)
+    assert unconsented()["code"] == invoke.RUN_AS_NONE
+
+
+def test_r8_y_org_b_cannot_read_or_write_the_stamp_of_org_a(world) -> None:
+    """B6c-2 (d). As the app role bound to org B, the install of org A has
+    no row: the read finds nothing, the store write answers False, and a raw
+    UPDATE changes no row. Zed of org B gets the same 422 on app P."""
+    from gateway.package_host import store as host_store
+
+    status, got = _run(world, lambda: _set(world, OPS, MIA))
+    assert status == 200, got
+    before = _stamp(world, world.ops)
+    assert before is not None
+
+    async def from_b() -> tuple[Any, ...]:
+        async with tenant_session(world.b) as db:
+            seen = await host_store.read_run_as(db, install_id=world.ops)
+            wrote = await host_store.set_run_as_consent(
+                db, install_id=world.ops, member=MIA_LOW, consent=False)
+            raw = await db.execute(text(
+                "UPDATE package_install SET run_as_consented_at = NULL "
+                "WHERE id = CAST(:i AS uuid)"), {"i": world.ops})
+            peek = (await db.execute(text(
+                "SELECT run_as_consented_at FROM package_install WHERE id = CAST(:i AS uuid)"),
+                {"i": world.ops})).all()
+        zed = await _consent(world, OPS, ZED, org=world.b)
+        return seen, wrote, raw.rowcount, peek, zed
+
+    seen, wrote, changed, peek, zed = _run(world, from_b)
+    assert (seen, wrote, changed, peek) == (None, False, 0, [])
+    assert zed == _CONSENT_REFUSED
+    assert _stamp(world, world.ops) == before
+    assert _consent_rows(world, ZED) == []
+
+
+@pytest.mark.parametrize("who", ["owen", "ned", "mia-unseen", "nobody-named"])
+def test_r8_z_only_the_named_member_consents(world, who: str) -> None:
+    """B6c-2 (e). Another admin, a member not named, the named member who
+    does not see the install, and the member of an install that names nobody
+    each get the same 422, with no stamp and no audit row (mutation C2)."""
+    install = world.org_install if who in ("owen", "ned", "nobody-named") else world.ops
+    scope = "org" if install == world.org_install else OPS
+    if who != "nobody-named":
+        status, got = _run(world, lambda: _set(world, scope, MIA, consent=False))
+        assert status == 200, got
+    if who == "mia-unseen":
+        _admin(world, "DELETE FROM org_group_member WHERE user_id = CAST(:u AS uuid)",
+               u=world.users[MIA])
+    email, grants = {"owen": (OWEN, PUBLISHER), "ned": (NED, STUDIO),
+                     "mia-unseen": (MIA, STUDIO), "nobody-named": (MIA, STUDIO)}[who]
+    # Review P2: a withdraw of the named member skips the sight check, so
+    # Mia's withdraw is case ad. The consent stays refused.
+    for withdraw in (False,) if who == "mia-unseen" else (False, True):
+        got = _run(world, lambda w=withdraw: _consent(world, scope, email, grants=grants,
+                                                      withdraw=w))
+        assert got == _CONSENT_REFUSED, (who, withdraw, got)
+    assert _stamp(world, install) is None
+    assert _consent_rows(world, email) == []
+
+
+def test_r8_aa_a_withdraw_clears_the_stamp_and_writes_its_row(world) -> None:
+    """B6c-2 (f). Mia consents, then withdraws. The stamp is NULL, the run is
+    ``run_as_unconsented``, and two rows name the consent and the withdraw.
+    ``run_as`` and its stamp stay as Owen set them."""
+    status, got = _run(world, lambda: _set(world, OPS, MIA))
+    assert status == 200, got
+    before = _run_as_of(world, world.ops)
+    gone = _run(world, lambda: _consent(world, OPS, MIA, withdraw=True))
+    assert gone[0] == 200 and gone[1]["consented"] is False, gone
+    assert _stamp(world, world.ops) is None
+    assert _run_as_of(world, world.ops) == before
+    got = _run(world, lambda: _read(world.a, world.ops, "find", {}))
+    assert (got["ok"], got["code"]) == (False, invoke.RUN_AS_UNCONSENTED), got
+    assert [r["consent"] for r in _consent_rows(world, MIA)] == [True, False]
+
+
+def test_r8_ab_a_consent_after_a_change_of_member_is_refused(world, monkeypatch) -> None:
+    """B6c-2 (g). Owen names Mia, then a PUT that names Ned holds the org
+    lock with its change not committed. Mia's consent waits for that lock
+    (``pg_locks``). The PUT commits, and the consent reads ``run_as`` again
+    under the lock: Ned, so the same 422 and no stamp (mutation C2)."""
+    status, got = _run(world, lambda: _set(world, "org", MIA, consent=False))
+    assert status == 200, got
+    key = f"package_install:{world.a}"
+    real_audit = packages.record_app_audit_in
+    hold = asyncio.Event()
+    holding = asyncio.Event()
+
+    async def held_audit(db: Any, **kw: Any) -> Any:
+        if kw.get("detail", {}).get("op") == "package.run_as":
+            holding.set()
+            await hold.wait()
+        return await real_audit(db, **kw)
+
+    monkeypatch.setattr(packages, "record_app_audit_in", held_audit)
+
+    def waiting() -> int:
+        with world.p.admin_engine.connect() as c:
+            return int(c.execute(text(_WAITING_SQL), {"key": key}).scalar_one())
+
+    async def go() -> tuple[Any, Any, int]:
+        put = asyncio.create_task(_set(world, "org", NED, consent=False))
+        await asyncio.wait_for(holding.wait(), 30)
+        late = asyncio.create_task(_consent(world, "org", MIA))
+        waiters = 0
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            waiters = waiting()
+            if waiters or late.done():
+                break
+        hold.set()
+        return (await asyncio.wait_for(put, 30), await asyncio.wait_for(late, 30), waiters)
+
+    put, late, waiters = _run(world, go)
+    assert put[0] == 200, put
+    assert waiters == 1
+    assert late == _CONSENT_REFUSED
+    assert _run_as_of(world, world.org_install)[0] == NED
+    assert _stamp(world, world.org_install) is None
+    assert _consent_rows(world, MIA) == []
+
+
+def test_r8_ac_the_check_refuses_a_stamp_with_no_member(world) -> None:
+    """B6c-2. migration 611 (at build): ``package_install_run_as_consent``
+    refuses a consent on an install that names nobody."""
+    with pytest.raises(IntegrityError):
+        _admin(world, "UPDATE package_install SET run_as_consented_at = now() "
+               "WHERE id = CAST(:i AS uuid)", i=world.ops)
+    assert _stamp(world, world.ops) is None
+    found = [p for p in (_ROOT / "infra" / "postgres").glob("[0-9]*_*.sql")
+             if "ADD CONSTRAINT package_install_run_as_consent" in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    body = found[0].read_text(encoding="utf-8")
+    assert "SET lock_timeout" in body and "NOT VALID" in body and "VALIDATE CONSTRAINT" in body
+    code = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("--"))
+    assert "ADD COLUMN IF NOT EXISTS run_as_consented_at TIMESTAMPTZ NULL;" in code
+    assert "DEFAULT" not in code.upper() and "UPDATE PACKAGE_INSTALL" not in code.upper()
+
+
+# ── ad to af. B6c-2 review P2: a withdraw skips the access gates ───────────
+
+
+def _deny_studio(world: Any, email: str, effect: str) -> None:
+    _admin(world, "UPDATE user_permission_override SET effect = :e "
+           "WHERE permission = 'feature:studio' AND user_id = CAST(:u AS uuid)",
+           e=effect, u=world.users[email])
+
+
+def _ops_member(world: Any, email: str, keep: bool) -> None:
+    if keep:
+        _admin(world, "INSERT INTO org_group_member (group_id, user_id, organization_id) "
+               "SELECT id, CAST(:u AS uuid), organization_id FROM org_group WHERE slug = :s",
+               u=world.users[email], s=OPS.removeprefix("group:"))
+    else:
+        _admin(world, "DELETE FROM org_group_member WHERE user_id = CAST(:u AS uuid)",
+               u=world.users[email])
+
+
+def _suspend(world: Any, email: str, status: str) -> None:
+    _admin(world, "UPDATE app_user SET status = :s WHERE id = CAST(:u AS uuid)",
+           s=status, u=world.users[email])
+
+
+#: How Mia loses access, and how she gets it back.
+_LOSS: dict[str, tuple[Callable[[Any], None], Callable[[Any], None]]] = {
+    "left-group": (lambda w: _ops_member(w, MIA, False), lambda w: _ops_member(w, MIA, True)),
+    "feature-denied": (lambda w: _deny_studio(w, MIA, "deny"),
+                       lambda w: _deny_studio(w, MIA, "allow")),
+    "suspended": (lambda w: _suspend(w, MIA, "suspended"),
+                  lambda w: _suspend(w, MIA, "active")),
+}
+
+
+@pytest.mark.parametrize("loss", sorted(_LOSS))
+def test_r8_ad_a_member_who_lost_access_still_withdraws(world, loss: str) -> None:
+    """Review P2 (1) and (2). Mia consents, then loses access. Her withdraw
+    still clears the stamp and writes its row, and ``run_as`` stays. When
+    her access comes back, the run stays ``run_as_unconsented`` (mutation
+    C4 puts the gates back on the withdraw). The handler runs with no router
+    gate here: over HTTP, ``require_feature_router("studio")`` still answers
+    403 to a member with no ``feature:studio``."""
+    lose, regain = _LOSS[loss]
+    status, got = _run(world, lambda: _set(world, OPS, MIA))
+    assert status == 200, got
+    assert _stamp(world, world.ops) is not None
+    before = _run_as_of(world, world.ops)
+    lose(world)
+    gone = _run(world, lambda: _consent(world, OPS, MIA, withdraw=True))
+    assert gone[0] == 200, gone
+    assert gone[1]["consented"] is False and gone[1]["run_as"] == MIA_LOW
+    assert _stamp(world, world.ops) is None
+    assert _run_as_of(world, world.ops) == before
+    assert [r["consent"] for r in _consent_rows(world, MIA)] == [True, False]
+    regain(world)
+    got = _run(world, lambda: _read(world.a, world.ops, "find", {}))
+    assert (got["ok"], got["code"]) == (False, invoke.RUN_AS_UNCONSENTED), got
+
+
+@pytest.mark.parametrize("who", ["owen", "ned", "nobody-named"])
+def test_r8_ae_a_withdraw_by_another_caller_is_the_same_422(world, who: str) -> None:
+    """Review P2 (3). Mia consents to the org install. A withdraw by Owen,
+    who named her, or by Ned, or by Mia on an install that names nobody,
+    gets the same 422. The stamp stays, and no row is written."""
+    status, got = _run(world, lambda: _set(world, "org", MIA))
+    assert status == 200, got
+    if who == "nobody-named":
+        install, scope, email, grants = world.ops, OPS, MIA, STUDIO
+    else:
+        install, scope = world.org_install, "org"
+        email, grants = {"owen": (OWEN, PUBLISHER), "ned": (NED, STUDIO)}[who]
+    before = _stamp(world, install)
+    rows = len(_consent_rows(world, email))
+    got = _run(world, lambda: _consent(world, scope, email, grants=grants, withdraw=True))
+    assert got == _CONSENT_REFUSED, got
+    assert _stamp(world, install) == before
+    assert _stamp(world, world.org_install) is not None
+    assert len(_consent_rows(world, email)) == rows
+
+
+def test_r8_af_a_withdraw_after_a_change_of_member_is_refused(world, monkeypatch) -> None:
+    """Review P2 (4). Mia consents to the org install. A PUT that names Ned
+    holds the org lock with its change not committed. Mia's withdraw waits
+    for that lock, then finds Ned in ``run_as``: the same 422, no error and
+    no row. The change already set the stamp NULL."""
+    status, got = _run(world, lambda: _set(world, "org", MIA))
+    assert status == 200, got
+    key = f"package_install:{world.a}"
+    real_audit = packages.record_app_audit_in
+    hold = asyncio.Event()
+    holding = asyncio.Event()
+
+    async def held_audit(db: Any, **kw: Any) -> Any:
+        if kw.get("detail", {}).get("op") == "package.run_as":
+            holding.set()
+            await hold.wait()
+        return await real_audit(db, **kw)
+
+    monkeypatch.setattr(packages, "record_app_audit_in", held_audit)
+
+    def waiting() -> int:
+        with world.p.admin_engine.connect() as c:
+            return int(c.execute(text(_WAITING_SQL), {"key": key}).scalar_one())
+
+    async def go() -> tuple[Any, Any, int]:
+        put = asyncio.create_task(_set(world, "org", NED, consent=False))
+        await asyncio.wait_for(holding.wait(), 30)
+        late = asyncio.create_task(_consent(world, "org", MIA, withdraw=True))
+        waiters = 0
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            waiters = waiting()
+            if waiters or late.done():
+                break
+        hold.set()
+        return (await asyncio.wait_for(put, 30), await asyncio.wait_for(late, 30), waiters)
+
+    put, late, waiters = _run(world, go)
+    assert put[0] == 200, put
+    assert waiters == 1
+    assert late == _CONSENT_REFUSED
+    assert _run_as_of(world, world.org_install)[0] == NED
+    assert _stamp(world, world.org_install) is None
+    assert [r["consent"] for r in _consent_rows(world, MIA)] == [True]

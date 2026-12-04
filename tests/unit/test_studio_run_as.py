@@ -96,10 +96,12 @@ class _FakeDb:
     """Records each statement. Answers the bound org and the isolation level,
     and the row of the install when *found*."""
 
-    def __init__(self, found: bool = True, old: str | None = None) -> None:
+    def __init__(self, found: bool = True, old: str | None = None,
+                 consented_at: datetime | None = None) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.found = found
         self.old = old
+        self.consented_at = consented_at
 
     async def execute(self, stmt: Any, params: Any = None) -> _Result:
         sql = str(stmt)
@@ -109,7 +111,8 @@ class _FakeDb:
         if sql.startswith("SELECT run_as FROM package_install"):
             return _Result((self.old,) if self.found else None)
         if sql.startswith("SELECT CAST(app_id AS text), run_as, state"):
-            return _Result((PID, self.old, "active") if self.found else None)
+            return _Result((PID, self.old, "active", OWEN, self.consented_at)
+                           if self.found else None)
         return _Result(None)
 
 
@@ -153,7 +156,8 @@ def test_set_run_as_locks_the_org_then_the_row_then_writes() -> None:
     assert db.calls[1][1] == {"key": f"package_install:{ORG}"}
     assert sqls[2] == host_store._RUN_AS_LOCK_SQL and "FOR UPDATE" in sqls[2]
     assert sqls[3] == host_store._SET_RUN_AS_SQL
-    assert db.calls[3][1] == {"install": INSTALL, "run_as": MIA, "by": OWEN}
+    assert db.calls[3][1] == {"install": INSTALL, "run_as": MIA, "by": OWEN,
+                              "consented": False}
     for sql in sqls[2:]:
         assert host_store._BOUND_ORG in sql, sql
 
@@ -162,7 +166,8 @@ def test_a_clear_writes_null_and_stamps_the_member() -> None:
     db = _FakeDb(old=MIA)
     assert _run(host_store.set_run_as(db, install_id=INSTALL, run_as=None,
                                       set_by=OWEN)) == MIA
-    assert db.calls[-1][1] == {"install": INSTALL, "run_as": None, "by": OWEN}
+    assert db.calls[-1][1] == {"install": INSTALL, "run_as": None, "by": OWEN,
+                               "consented": False}
 
 
 def test_set_run_as_of_an_unknown_install_writes_nothing() -> None:
@@ -176,7 +181,9 @@ def test_set_run_as_of_an_unknown_install_writes_nothing() -> None:
 def test_read_run_as_names_the_bound_org_and_takes_no_lock() -> None:
     db = _FakeDb(old=MIA)
     got = _run(host_store.read_run_as(db, install_id=INSTALL))
-    assert got == host_store.RunAs(install_id=INSTALL, app_id=PID, run_as=MIA, state="active")
+    assert got == host_store.RunAs(install_id=INSTALL, app_id=PID, run_as=MIA, state="active",
+                                   set_by=OWEN, consented_at=None)
+    assert got.consented is False
     assert len(db.calls) == 1
     sql = db.calls[0][0]
     assert host_store._BOUND_ORG in sql and "FOR UPDATE" not in sql
@@ -189,7 +196,8 @@ def test_a_clear_may_stamp_a_system_actor_and_a_set_may_not() -> None:
     db = _FakeDb(old=MIA)
     assert _run(host_store.set_run_as(db, install_id=INSTALL, run_as=None,
                                       set_by="system:operator")) == MIA
-    assert db.calls[-1][1] == {"install": INSTALL, "run_as": None, "by": "system:operator"}
+    assert db.calls[-1][1] == {"install": INSTALL, "run_as": None, "by": "system:operator",
+                               "consented": False}
     for by in ("system:operator", "System:Operator", "system:", "system:a b"):
         db = _FakeDb()
         with pytest.raises(ScopeRefused):
@@ -244,6 +252,90 @@ def test_a_purge_clear_with_nothing_to_clear_still_takes_the_org_lock() -> None:
     assert nothing.calls == []
 
 
+# ── 1b. The consent of the member (WS-STU B6c-2, D248.3) ───────────────────
+
+
+@pytest.mark.parametrize(("run_as", "set_by", "consented"), [
+    ("Mia@B6a.test", "mia@b6a.test", True),
+    (MIA, OWEN, False),
+    (None, MIA, False),
+    (None, "system:operator", False)],
+    ids=["self", "another-person", "clear-by-the-member", "purge-clear"])
+def test_set_run_as_stamps_the_consent_only_when_the_member_names_self(
+        run_as: str | None, set_by: str, consented: bool) -> None:
+    """D248.3: a person who names self needs no consent. Each other write
+    sets the consent NULL: a set by another person, a change and a clear.
+    Mutation C1 (drop the NULL on a change or a clear) turns this red."""
+    db = _FakeDb(old="ned@b6a.test")
+    _run(host_store.set_run_as(db, install_id=INSTALL, run_as=run_as, set_by=set_by))
+    assert db.calls[-1][0] == host_store._SET_RUN_AS_SQL
+    assert db.calls[-1][1]["consented"] is consented
+    assert ("run_as_consented_at = CASE WHEN CAST(:consented AS boolean) THEN now() "
+            "ELSE NULL END") in host_store._SET_RUN_AS_SQL
+
+
+def test_the_consent_write_refuses_a_bad_member_before_the_first_statement() -> None:
+    for member in ("org", "group:ops", "system:operator", "no-at-sign", ""):
+        db = _FakeDb()
+        with pytest.raises(ScopeRefused):
+            _run(host_store.set_run_as_consent(db, install_id=INSTALL, member=member,
+                                               consent=True))
+        assert db.calls == []
+    with pytest.raises(InstallError):
+        _run(host_store.set_run_as_consent(_FakeDb(), install_id="nope", member=MIA,
+                                           consent=True))
+
+
+class _ConsentDb(_FakeDb):
+    """Answers the UPDATE of the consent with one row when *named*."""
+
+    def __init__(self, named: bool) -> None:
+        super().__init__()
+        self.named = named
+
+    async def execute(self, stmt: Any, params: Any = None) -> _Result:
+        sql = str(stmt)
+        if sql == host_store._SET_RUN_AS_CONSENT_SQL:
+            self.calls.append((sql, params))
+            return _Result((1,) if self.named else None)
+        return await super().execute(stmt, params)
+
+
+@pytest.mark.parametrize("consent", [True, False])
+def test_the_consent_write_takes_the_org_lock_then_writes_one_column(consent: bool) -> None:
+    """B6c-2. The org lock, then ONE UPDATE that names the bound org and the
+    member in ``run_as``. It never writes ``run_as`` or ``run_as_set_by``."""
+    db = _ConsentDb(named=True)
+    assert _run(host_store.set_run_as_consent(db, install_id=INSTALL, member="Mia@B6a.Test",
+                                              consent=consent)) is True
+    sqls = [s for s, _ in db.calls]
+    assert sqls[0].startswith("SELECT CAST(CAST(NULLIF")
+    assert db.calls[1] == (host_store._LOCK_SQL, {"key": f"package_install:{ORG}"})
+    assert db.calls[2:] == [(host_store._SET_RUN_AS_CONSENT_SQL,
+                             {"install": INSTALL, "member": MIA, "consent": consent})]
+    sql = host_store._SET_RUN_AS_CONSENT_SQL
+    assert host_store._BOUND_ORG in sql and "AND run_as = :member" in sql
+    assert sql.startswith("UPDATE package_install SET run_as_consented_at = ")
+    assert "run_as_set_by" not in sql and "run_as = :run_as" not in sql
+    assert "run_as_set_at" not in sql
+
+
+def test_the_consent_write_of_a_member_not_named_answers_false() -> None:
+    assert _run(host_store.set_run_as_consent(_ConsentDb(named=False), install_id=INSTALL,
+                                              member=MIA, consent=True)) is False
+
+
+@pytest.mark.parametrize(("run_as", "stamp", "want"), [
+    (MIA, datetime.now(UTC), True), (MIA, None, False), (None, None, False)])
+def test_a_run_as_row_is_consented_only_with_its_stamp(run_as: str | None, stamp: Any,
+                                                       want: bool) -> None:
+    """A row set before migration 611 (at build) has no stamp, so it fails
+    closed, also when its setter is the member."""
+    row = host_store.RunAs(install_id=INSTALL, app_id=PID, run_as=run_as, state="active",
+                           set_by=run_as, consented_at=stamp)
+    assert row.consented is want
+
+
 # ── 2. The route ───────────────────────────────────────────────────────────
 
 
@@ -257,6 +349,8 @@ class _World:
         self.seen = True
         #: STU-B6c-1: the member is still an active member of the org.
         self.in_org = True
+        #: B6c-2: the install names the caller in run_as.
+        self.named = True
         self.audits: list[dict[str, Any]] = []
 
 
@@ -302,6 +396,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.calls.append("audit")
         w.audits.append(kw)
 
+    async def set_run_as_consent(db: Any, **kw: Any) -> bool:
+        w.calls.append(f"consent:{kw['member']}:{kw['consent']}")
+        return w.named
+
+    monkeypatch.setattr(host_store, "set_run_as_consent", set_run_as_consent)
     monkeypatch.setattr(packages, "_tenant_session", session)
     monkeypatch.setattr(packages, "record_app_audit_in", audit_in)
     monkeypatch.setattr(packages_store, "get_package", get_package)
@@ -436,6 +535,103 @@ def test_a_clear_asks_no_member_check(world: _World) -> None:
     assert world.audits[0]["detail"]["run_as"] is None
 
 
+# ── 2b. The consent routes (WS-STU B6c-2, D248.3) ──────────────────────────
+
+
+def _consent(method: str, body: Any, email: str = MIA, grants: list[str] | None = None,
+             pid: str = PID) -> Any:
+    app = FastAPI()
+    app.include_router(actions.router)
+    app.dependency_overrides[get_current_user] = lambda: UserContext(
+        email=email, role=UserRole.EMPLOYEE, organization_id=ORG,
+        access=build_access(grants or STUDIO))
+    return TestClient(app).request(method, f"/studio/packages/{pid}/install/run-as/consent",
+                                   json=body)
+
+
+_CONSENT_REFUSED = {"code": packages.RUN_AS_REFUSED, "message": packages.NO_RUN_AS_CONSENT}
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+@pytest.mark.parametrize("flag", ["studio_orgs", "package_host_orgs"])
+def test_each_consent_switch_answers_404_with_no_session(world: _World, monkeypatch,
+                                                         flag: str, method: str) -> None:
+    monkeypatch.setattr(get_settings(), flag, "")
+    r = _consent(method, {"scope": "org"})
+    assert r.status_code == 404
+    assert (world.calls, world.sessions) == ([], 0)
+
+
+@pytest.mark.parametrize(("method", "consent"), [("POST", True), ("DELETE", False)])
+def test_the_named_member_consents_and_withdraws_in_one_session(
+        world: _World, method: str, consent: bool) -> None:
+    """The member is not the owner, so no owner read runs. A consent runs the
+    checks of B6c-1 under the org lock, then the one store write, then one
+    audit row. A withdraw skips the three access checks (review P2). A body
+    value names no member and no org (R5)."""
+    r = _consent(method, {"scope": "GROUP:Ops", "organization_id": OTHER_ORG,
+                          "run_as": OWEN, "member": OWEN}, email="Mia@B6a.Test")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"install": {"id": INSTALL, "app_id": PID, "version": 3,
+                                    "scope_kind": "group", "scope_subject": "group:ops"},
+                        "run_as": MIA, "consented": consent}
+    if consent:
+        assert world.calls == [f"may:{MIA}:{ORG}", "find:group:group:ops", f"org:{MIA}",
+                               f"seen:{MIA}:{INSTALL}", f"consent:{MIA}:{consent}", "audit"]
+    else:
+        assert world.calls == ["find:group:group:ops", f"consent:{MIA}:{consent}", "audit"]
+    assert world.sessions == 1
+    (row,) = world.audits
+    assert (row["app_id"], row["user_email"], row["kind"], row["app_version"]) == (
+        PID, "Mia@B6a.Test", "action", 3)
+    assert row["detail"] == {"op": "package.run_as_consent", "scope_kind": "group",
+                             "scope": "group:ops", "install_id": INSTALL, "run_as": MIA,
+                             "consent": consent}
+    assert not any(c.startswith("set:") for c in world.calls)
+
+
+@pytest.mark.parametrize(("method", "miss"), [
+    ("POST", "may"), ("POST", "found"), ("POST", "in_org"), ("POST", "seen"),
+    ("POST", "named"), ("DELETE", "found"), ("DELETE", "named")])
+def test_each_consent_miss_is_the_same_422_with_no_write(world: _World, method: str,
+                                                         miss: str) -> None:
+    """Another person, a member not named, no member named, a member who does
+    not see the install, a member who left and no install at the scope: one
+    422 with one text, no audit row (mutation C2 drops the compare)."""
+    setattr(world, miss, False)
+    r = _consent(method, {"scope": "org"})
+    assert (r.status_code, r.json()["detail"]) == (422, _CONSENT_REFUSED)
+    assert world.audits == []
+    if miss != "named":
+        assert not any(c.startswith("consent:") for c in world.calls)
+
+
+@pytest.mark.parametrize("lost", ["may", "in_org", "seen"])
+def test_a_member_who_lost_access_can_still_withdraw(world: _World, lost: str) -> None:
+    """Review P2. A withdraw only removes a right, so it asks no access
+    check. The store still writes only when ``run_as`` is the member."""
+    setattr(world, lost, False)
+    r = _consent("DELETE", {"scope": "org"})
+    assert r.status_code == 200, r.text
+    assert r.json()["consented"] is False
+    assert world.calls == ["find:org:org", f"consent:{MIA}:False", "audit"]
+    assert world.audits[0]["detail"]["consent"] is False
+
+
+def test_a_bad_consent_scope_is_422_and_opens_no_session(world: _World) -> None:
+    r = _consent("POST", {"scope": "nonsense"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_scope"
+    assert (world.calls, world.sessions) == ([], 0)
+
+
+def test_the_consent_routes_read_the_one_member_rule() -> None:
+    named = _names(packages._run_as_consent)
+    assert {"may_run_as", "install_at_scope", "_member_in_org", "install_seen_by",
+            "set_run_as_consent", "record_app_audit_in"} <= named
+    assert "set_run_as" not in named and "SHARE_RIGHT" not in named
+    assert "_require_owned" not in named
+
+
 # ── 3. The run ─────────────────────────────────────────────────────────────
 
 
@@ -464,6 +660,9 @@ class _Run:
         self.calls: list[str] = []
         self.member: str | None = MIA
         self.again: str | None = MIA
+        #: B6c-2: the stamp of the consent at the first read and at the second.
+        self.consented: datetime | None = datetime.now(UTC)
+        self.consented_again: datetime | None = self.consented
         self.may = True
         self.row: resolve.InstallRow | None = _row(_PINNED)
         self.audits: list[dict[str, Any]] = []
@@ -487,8 +686,10 @@ def run(monkeypatch: pytest.MonkeyPatch) -> _Run:
         first = next(reads) == 0
         r.calls.append("read_run_as")
         member = r.member if first else r.again
+        stamp = r.consented if first else r.consented_again
         return host_store.RunAs(install_id=install_id, app_id=PID, run_as=member,
-                                state="active")
+                                state="active", set_by=OWEN,
+                                consented_at=None if member is None else stamp)
 
     async def may_run_as(member: str, org: str) -> bool:
         r.calls.append(f"may:{member}:{org}")
@@ -634,6 +835,41 @@ def test_a_member_that_changed_during_the_run_is_refused(run: _Run) -> None:
     got = _read()
     assert got["code"] == invoke.RUN_AS_CHANGED
     assert not any(c.startswith("seen:") for c in run.calls)
+
+
+def test_a_member_who_did_not_consent_is_refused_with_a_row(run: _Run) -> None:
+    """B6c-2 (D248.3). Another person named Mia, and Mia has not consented.
+    The run reads nothing, asks no access, and writes its row like its
+    sibling refusals (mutation C3 drops the refusal)."""
+    run.consented = None
+    got = _read()
+    assert (got["ok"], got["outcome"], got["code"]) == (False, "refused",
+                                                         invoke.RUN_AS_UNCONSENTED)
+    assert run.calls == [f"session:{ORG}", "read_run_as", f"session:{ORG}", "audit"]
+    (row,) = run.audits
+    assert row["user_email"] == f"system:package:{PID}"
+    assert (row["detail"]["reason"], row["detail"]["run_as"]) == (invoke.RUN_AS_UNCONSENTED, MIA)
+    assert invoke.RUN_AS_UNCONSENTED == "run_as_unconsented"
+
+
+def test_a_consent_withdrawn_during_the_run_is_refused(run: _Run) -> None:
+    run.consented_again = None
+    got = _read()
+    assert got["code"] == invoke.RUN_AS_UNCONSENTED
+    assert not any(c.startswith(("seen:", "list:", "get:")) for c in run.calls)
+    assert run.calls[-1] == "audit"
+
+
+def test_the_consent_hash_holds_no_run_as() -> None:
+    """J6b-1: ``consent_hash`` stays free of ``run_as``, so a consent of the
+    member never changes the hash that an install took."""
+    from acb_common import studio_consent
+
+    assert "run_as" not in inspect.signature(studio_consent.consent_hash).parameters
+    named = studio_consent.consent(_PINNED, run_as=MIA)
+    assert named["run_as"] == MIA
+    named.pop("run_as")
+    assert studio_consent.consent_hash(_PINNED) == studio_consent.manifest_hash(named)
 
 
 @pytest.mark.parametrize(("action", "code", "cls"), [
