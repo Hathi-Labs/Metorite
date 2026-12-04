@@ -5692,9 +5692,9 @@ answer) and SBX-21 (§12.11).
   hours. That needs 65536 marked runs in one process in one day.
 - **ONE seam, fail closed (repair round 2).** The first two rounds marked
   the run route by route, and each verify found more routes. So no route
-  marks the run now. `_tool_injection._apply_run_mark` runs last in
-  `_inject_agent_tools`, on each run path (stream, batch and sub-run). It
-  puts `egress.MarkRunOnToolCall` first in the `middleware` list of a
+  marks the run now. `_tool_injection._apply_run_mark` runs in
+  `_inject_agent_tools` after the dry-run step, on each run path (stream,
+  batch and sub-run). It puts `egress.MarkRunOnToolCall` first in the `middleware` list of a
   per-run copy of each native agent. Each tool call of the run passes it.
   It marks the run before the call runs, unless `egress.run_clear_call` is
   true. That is true only when all three hold:

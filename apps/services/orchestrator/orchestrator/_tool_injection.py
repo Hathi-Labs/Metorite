@@ -3478,6 +3478,10 @@ def _inject_agent_tools(
         _apply_chat_hold(agents, agent_name)
     # WS-STU F4b: a skill test puts its hold first on each agent of the run.
     _apply_dry_run(agents)
+    # SBX-20c (agent_sandbox.md §12.8): AFTER the dry run, so its middleware
+    # is the first of each agent and sees each tool call before any other.
+    # Agent middleware runs outside each provider middleware of a later step.
+    _apply_run_mark(agents)
     # Task 2494: a member's steer reaches each native agent as a user turn.
     _apply_steer_turns(agents)
     # HRD-14b: a paste is framed as data, in a copy of each model request.
@@ -3500,9 +3504,6 @@ def _inject_agent_tools(
     # CRM-Q29: a native MAF agent that holds a CRM tool gets the number
     # check, as a per-run view, after the H-236 step.
     _apply_answer_check(agents, agent_name)
-    # SBX-20c (agent_sandbox.md §12.8): LAST, so its middleware is the first
-    # of each agent and sees each tool call before any other middleware.
-    _apply_run_mark(agents)
     return _with_source_reads(_run_tool_names, agents)
 
 
