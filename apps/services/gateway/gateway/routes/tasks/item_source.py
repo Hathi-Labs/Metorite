@@ -130,18 +130,27 @@ class ItemSource:
     async def items_by_origin(
         self, db: Any, uid: str, key: str, value: str, *,
         commitment: bool = False, exclude_email_id: str | None = None,
-        limit: int | None = None,
+        limit: int | None = None, account_id: str | None = None,
     ) -> list[Any]:
-        """My OPEN items whose origin carries ``key = value``."""
+        """My OPEN items whose origin carries ``key = value``.
+
+        ``account_id`` (task 5144) keeps only the items whose
+        ``origin.account_id`` is that mailbox. Case does not count. My items
+        include the tasks that are only assigned to me, so a lookup by a
+        thread id must name the mailbox that the caller owns. None adds no
+        condition."""
         raise NotImplementedError
 
     async def find_by_origin(
         self, db: Any, uid: str, key: str, value: str, *,
-        commitment: bool = False,
+        commitment: bool = False, account_id: str | None = None,
     ) -> Any | None:
         """The first of ``items_by_origin``, or None. The idempotency read."""
+        # Only a mailbox lookup passes the condition, so each other call of
+        # the seam keeps its exact arguments.
+        extra = {} if account_id is None else {"account_id": account_id}
         rows = await self.items_by_origin(
-            db, uid, key, value, commitment=commitment, limit=1)
+            db, uid, key, value, commitment=commitment, limit=1, **extra)
         return rows[0] if rows else None
 
     async def hard_dated_items(
