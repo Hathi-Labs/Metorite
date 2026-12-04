@@ -236,8 +236,16 @@ version: a publish refuses TS files on a stored tool, and
 :func:`runnable_tool_files` hides a version that is not a tool version.
 :func:`approve_version` refuses a version with TS files until a reader shows
 them to the approver (decision 5). Only :func:`get_draft_files`,
-:func:`save_draft_files`, :func:`publish_version` and :func:`rollback` name
-the gate.
+``_write_draft_files``, :func:`publish_version`, :func:`rollback` and
+:func:`revert_to_revision` name the gate.
+
+**A module (CE-3a, task 4957).** ``ai_studio_rows/CE-3.md`` section CE-3a.
+The path rule takes ``modules/<name>/<file>`` (:func:`is_module_path`).
+:func:`merge_module_files` is the one writer of a module: it merges the five
+files into the draft under ``based_on``, as a ``mira`` revision. A member
+save must keep each module file byte-equal (:class:`ModuleReadOnly`).
+Publish copies a module into the version as inert source, and
+:func:`runnable_tool_files` runs none.
 
 **The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decisions
 7 and 11).** :func:`lock_for_install` also reads the review state of the
@@ -301,8 +309,24 @@ MAX_FILES_BYTES = 262144
 MAX_FILE_PATH_CHARS = 200
 #: G8a. The most segments in the path of one draft file.
 MAX_FILE_PATH_DEPTH = 8
-#: G8a. The extensions of a draft file. CE-3 widens the list in its own slice.
+#: G8a. The extensions of a draft file. A module file of CE-3a has no
+#: extension rule: :func:`is_module_path` names its shape.
 FILE_EXTENSIONS = (".ts", ".tsx")
+#: CE-3a. The first folder of a module path: ``modules/<name>/<file>``.
+MODULES_DIR = "modules"
+#: CE-3a. The five files of one module. They are a copy of ``PACKAGE_FILES``
+#: in ``acb_skills/user_tool_build.py``, because the gateway store does not
+#: import that module. Fence:
+#: ``test_studio_module_merge.py::test_the_module_files_are_the_package_files``.
+MODULE_FILES = ("SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json")
+#: CE-3a. The name of one module: the second part of a module path.
+MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
+#: CE-3a. The refusal of a path under ``modules/`` that is not a module file,
+#: and of a bad module name. ``filePaths.ts`` gives the same sentence.
+MODULE_PATH_TEXT = ("Each path under modules/ is a module file, modules/<name>/<file>. The name "
+                    "starts with a to z, and has only a to z, 0 to 9 and _, up to 40 "
+                    "characters. The name is not a Windows name, such as con. The file is "
+                    "SKILL.md, tool.json, main.py, requirements.lock or smoke.json.")
 #: G8a. The reserved names of a Windows disk. A path segment whose stem (the
 #: text before its first ``.``) is one of these, in any case, is refused.
 WINDOWS_RESERVED = frozenset({"CON", "PRN", "AUX", "NUL",
@@ -798,13 +822,18 @@ class ToolPublishRefused(Exception):
     A copy of the live files would let a manifest change go out with no smoke
     test and no package check, so the store refuses. TS draft files on a
     stored tool are refused too. A new version of a stored tool comes from a
-    build only. The route answers 409 ``sandbox_tool_publish_refused``."""
+    build only. The route answers 409 ``sandbox_tool_publish_refused``.
+
+    CE-3a: :func:`merge_module_files` raises it too, with
+    :data:`TOOL_MODULE_REFUSED_TEXT`, so a build adds no module to a stored
+    tool."""
 
 
 #: G8b decision 3. The one file that marks a tool version. A tool version
-#: holds exactly ``PACKAGE_FILES`` of ``acb_skills.user_tool_build``, and a
-#: draft path ends in ``.ts`` or ``.tsx`` (:func:`check_file_paths`), so no
-#: version of TS files holds it.
+#: holds exactly ``PACKAGE_FILES`` of ``acb_skills.user_tool_build``. A
+#: draft path ends in ``.ts`` or ``.tsx``, or is a module file under
+#: ``modules/<name>/`` (:func:`check_file_paths`, CE-3a). So no version of
+#: draft files holds it at the top level, and a module is never a tool.
 TOOL_MARKER = "tool.json"
 
 
@@ -822,7 +851,8 @@ def is_tool_version(paths: object) -> bool:
 
 def holds_screen_files(paths: object) -> bool:
     """True when *paths* hold files and are not a tool version: the TS and
-    TSX files of a screen (G8b)."""
+    TSX files of a screen (G8b). CE-3a: a module under ``modules/`` counts as
+    a screen file, so approve and request fail closed for it."""
     if paths is None or isinstance(paths, str | bytes):
         return False
     try:
@@ -1597,6 +1627,22 @@ class CodeRefused(Exception):
         self.code = code
 
 
+#: CE-3a. The code of :class:`ModuleReadOnly`. The route answers 409 with it.
+MODULE_READ_ONLY = "module_read_only"
+#: CE-3a. The refusal of a member save that changes a module.
+MODULE_READ_ONLY_TEXT = ("A save must keep each file under modules/<name>/ as it is. Only a "
+                         "build writes a module, after its smoke test. Nothing was saved.")
+
+
+class ModuleReadOnly(Exception):
+    """A member save changed, added or dropped a module file
+    (:func:`is_module_path`). Nothing was written (CE-3a decision 4). So no
+    module skips its smoke test (D245.8). Only :func:`merge_module_files`
+    writes a module. The route answers 409 :data:`MODULE_READ_ONLY`."""
+
+    code = MODULE_READ_ONLY
+
+
 @dataclass(frozen=True)
 class DraftFiles:
     """The draft files of one package (G8a). ``sha256`` is None when the
@@ -1629,6 +1675,32 @@ def _check_path_segment(segment: str) -> None:
                         "COM1. Rename it.")
 
 
+def is_module_path(path: object) -> bool:
+    """True when *path* is ``modules/<name>/<file>`` at depth 3 exactly (CE-3a).
+    ``<name>`` matches :data:`MODULE_NAME`, and ``<file>`` is one of
+    :data:`MODULE_FILES`. ``<name>`` is no Windows name either. The ONE
+    predicate of a module file: the path rule,
+    the member save and the merge all read it."""
+    if not isinstance(path, str):
+        return False
+    parts = path.split("/")
+    return (len(parts) == 3 and parts[0] == MODULES_DIR and _good_module_name(parts[1])
+            and parts[2] in MODULE_FILES)
+
+
+def _good_module_name(name: object) -> bool:
+    """True when *name* matches :data:`MODULE_NAME` and is not a reserved
+    Windows name (:data:`WINDOWS_RESERVED`). The name holds no ``.``, so the
+    whole name is its stem."""
+    return (isinstance(name, str) and MODULE_NAME.fullmatch(name) is not None
+            and name.upper() not in WINDOWS_RESERVED)
+
+
+def module_entries(files: Mapping[Any, Any]) -> dict[Any, Any]:
+    """The entries of *files* whose path is a module file (CE-3a)."""
+    return {k: v for k, v in files.items() if is_module_path(k)}
+
+
 def check_file_paths(files: object) -> None:
     """Refuse a draft file path that is not safe (G8a). Raises
     :class:`PackageStoreError` at ``$.files``. The refusal names the rule,
@@ -1645,7 +1717,13 @@ def check_file_paths(files: object) -> None:
     has the stem of a reserved Windows name (:data:`WINDOWS_RESERVED`, in any
     case, with any extension). Two paths that differ only in case are
     refused. A file and a folder of one name are refused, and so are two
-    folders whose names differ only in case."""
+    folders whose names differ only in case.
+
+    CE-3a adds one shape: a module file (:func:`is_module_path`) needs no
+    extension. Each other path under ``modules/``, a TS file too, gets
+    :data:`MODULE_PATH_TEXT`, after the depth rule and before the segment
+    rules. So only module files live under ``modules/``. A ``tool.json`` at
+    the top level stays refused, with the G8a sentence."""
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     folded_files: set[str] = set()
@@ -1662,11 +1740,13 @@ def check_file_paths(files: object) -> None:
         segments = path.split("/")
         if len(segments) > MAX_FILE_PATH_DEPTH:
             raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
+        if segments[0] == MODULES_DIR and not is_module_path(path):
+            raise _bad_path(MODULE_PATH_TEXT)
         for segment in segments:
             _check_path_segment(segment)
         name = segments[-1]
         ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
-        if ext is None or len(name) == len(ext):
+        if (ext is None or len(name) == len(ext)) and not is_module_path(path):
             raise _bad_path("Each file is a .ts or a .tsx file with a name.")
         key = path.lower()  # ASCII only after the segment rule
         if key in folded_files:
@@ -1767,7 +1847,29 @@ async def save_draft_files(db: Any, member: str, package_id: str, files: object,
     draft revision that holds the manifest and the new files, under the same
     row lock (:func:`_record_save`). A clear writes one too. A save that
     changes nothing appends no revision. :data:`NO_HISTORY` writes no
-    revision."""
+    revision.
+
+    **A module (CE-3a decision 4).** After the hash check and before the
+    gate, the save compares the module files (:func:`module_entries`) of the
+    stored draft and of *files*. They must be byte-equal. A change, an add or
+    a drop of one raises :class:`ModuleReadOnly`, and nothing is written. So
+    an empty map does not clear a draft that holds a module. Only
+    :func:`merge_module_files` writes a module."""
+    return await _write_draft_files(db, member, package_id, files, author=author,
+                                    expected_hash=expected_hash, studio_held=studio_held,
+                                    modules=False)
+
+
+async def _write_draft_files(db: Any, member: str, package_id: str, files: object, *,
+                             author: Author | _NoHistory,
+                             expected_hash: str | None,
+                             studio_held: bool | None,
+                             modules: bool) -> DraftFiles | None:
+    """The one write of ``draft_files`` from a caller (G8a, CE-3a). The steps
+    are those of :func:`save_draft_files`. *modules* False keeps each module
+    file byte-equal (:class:`ModuleReadOnly`). Only :func:`merge_module_files`
+    passes True. Fence:
+    ``test_studio_code_right.py::test_only_the_merge_writes_a_module``."""
     m = _member(member)
     pid = _package_id(package_id)
     who = _author(author)
@@ -1777,6 +1879,10 @@ async def save_draft_files(db: Any, member: str, package_id: str, files: object,
     stored = None if row[0] is None else str(row[0])
     if expected_hash != stored:
         raise DraftChanged(DRAFT_CHANGED_TEXT)
+    if not modules and isinstance(files, Mapping):
+        kept = module_entries(_draft_snap(row[2], stored).doc)
+        if module_entries(files) != kept:
+            raise ModuleReadOnly(MODULE_READ_ONLY_TEXT)
     clear = isinstance(files, Mapping) and not files
     if not clear:
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
@@ -1799,6 +1905,80 @@ async def save_draft_files(db: Any, member: str, package_id: str, files: object,
                            FILES_SAVED_TEXT if files else FILES_CLEARED_TEXT,
                            stored_files=_draft_snap(row[2], stored), files=after)
     return DraftFiles(files=dict(files), sha256=params["sha"], refusal=None)
+
+
+#: CE-3a. The refusal of a merge into a package whose live version is a tool
+#: version (:func:`is_tool_version`). It rides :class:`ToolPublishRefused`.
+TOOL_MODULE_REFUSED_TEXT = (
+    "This package is a stored tool, so a build cannot add a module to its draft. Nothing "
+    "was written.")
+
+
+def _module_name(module: object) -> str:
+    """The name of a module, or :class:`PackageStoreError` (CE-3a)."""
+    if not isinstance(module, str) or not _good_module_name(module):
+        raise _bad_path(MODULE_PATH_TEXT)
+    return module
+
+
+def _module_doc(files: object) -> dict[str, str]:
+    """The five files of one module as a map of file name to text, or
+    :class:`PackageStoreError` (CE-3a). The map holds each name of
+    :data:`MODULE_FILES` once, and no other name."""
+    if (not isinstance(files, Mapping) or set(files) != set(MODULE_FILES)
+            or len(files) != len(MODULE_FILES)
+            or not all(isinstance(body, str) for body in files.values())):
+        raise _bad_path(MODULE_PATH_TEXT)
+    return {str(k): str(v) for k, v in files.items()}
+
+
+async def merge_module_files(db: Any, member: str, package_id: str, module: str,
+                             files: object, *, based_on: str | None,
+                             studio_held: bool | None) -> DraftFiles | None:
+    """Write the five files of the module *module* into the draft of the
+    package *package_id* of *member*, under ``modules/<module>/`` (CE-3a
+    decision 2). The ONE writer of a module file.
+
+    *files* maps each name of :data:`MODULE_FILES` to its text, and holds no
+    other name. A bad name or a bad map raises :class:`PackageStoreError`
+    before any statement. *db* is ONE session that the caller opened with
+    ``tenant_session(org)``, so the org comes from the seam (R5). *member*
+    comes from the caller, never from a tool argument. *studio_held* is the
+    answer of ``members_holding_studio`` that the caller asked BEFORE it
+    opened *db*, as ``_persist`` of ``user_tool_build`` does.
+
+    Under the package row lock, a package whose live version is a tool version
+    raises :class:`ToolPublishRefused` with :data:`TOOL_MODULE_REFUSED_TEXT`.
+    Then the call reads the draft files and merges. Each entry stays
+    byte-equal, except the files of a module of the same name, which the new
+    five replace. The path rule lets only module files live under
+    ``modules/``, so that prefix holds those five files only. Then :func:`_write_draft_files` writes the merged
+    map, with ``author`` :data:`MIRA_AUTHOR`, so a G17b revision holds it.
+    *based_on* is ``draft_files_sha256`` of the read, and None stands for a
+    draft with no files. A stale value raises :class:`DraftChanged`. The
+    code-right gate, the path rules, the limits (:data:`MAX_FILES_BYTES` on
+    the whole merged draft) and the key shapes apply as for a save. Each
+    refusal writes nothing. Answers None, and writes nothing, when the bound
+    org holds no such package of *member*. No route calls it (CE-3b does)."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    name = _module_name(module)
+    built = _module_doc(files)
+    current = await get_package(db, m, pid, for_update=True)
+    if current is None:
+        return None
+    if current.live_version is not None:
+        live = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
+            "m": m, "id": pid, "v": current.live_version})).first()
+        if live is not None and is_tool_version(live[0]):
+            raise ToolPublishRefused(TOOL_MODULE_REFUSED_TEXT)
+    prefix = f"{MODULES_DIR}/{name}/"
+    draft = await _draft_files_now(db, m, pid)
+    merged = {k: v for k, v in draft.doc.items() if not k.startswith(prefix)}
+    merged.update({prefix + f: body for f, body in built.items()})
+    return await _write_draft_files(db, m, pid, merged, author=MIRA_AUTHOR,
+                                    expected_hash=based_on, studio_held=studio_held,
+                                    modules=True)
 
 
 async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *,
