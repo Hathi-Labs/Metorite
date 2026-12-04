@@ -289,6 +289,27 @@ class TestTheQueueWritesUnderRls:
         finally:
             _cleanup(p, [agent], (f"run:{run}",))
 
+    async def test_a_commit_with_a_newer_commit_on_top_gets_no_card(self, wired, tmp_path):
+        """Round 2, finding 2. With a newer pending commit of the agent on top,
+        the route resets nothing, so the tool refuses before the card."""
+        p, card, install = wired
+        agent = f"p10b2b-{uuid.uuid4().hex[:8]}"
+        old, new = _sha(), _sha()
+        try:
+            clone = _clone(tmp_path / "c")
+            failed = _seed_commit(p, p.org_b, agent, old, "eval_failed", clone,
+                                  at="2026-12-03 09:00:00")
+            _seed_commit(p, p.org_b, agent, new, "pending", clone, at="2026-12-03 10:00:00")
+            install(RealRoutes(p.org_b, [agent]))
+            for tool in (ar.agent_registry_remutate, ar.agent_registry_reject_mutation):
+                with _run():
+                    out = await tool(commit=old)
+                assert out == {"ok": False, "error": ar._NOT_NEWEST}, out
+            assert card.cards == []
+            assert _commit_row(p, failed)["status"] == "eval_failed"
+        finally:
+            _cleanup(p, [agent])
+
     async def test_a_sha_of_another_org_gets_no_card(self, wired, tmp_path):
         """Org B cannot see the row of org A, so the tool finds no row."""
         p, card, install = wired

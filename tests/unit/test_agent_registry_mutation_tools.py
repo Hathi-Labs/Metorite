@@ -549,6 +549,176 @@ async def test_a_run_id_that_a_path_cannot_carry_gets_no_card(gw: MutGateway,
     assert card.cards == [] and gw.writes() == []
 
 
+# ── Round 2 (task 4835): the path, the clone and the cut read ────────────────
+
+
+def test_httpx_removes_a_dot_segment() -> None:
+    """The fact behind the run id rule: a run id ``..`` sends the dismiss to
+    ``/agent/mutations``, and ``DELETE /agent/{name}`` takes that path."""
+    assert httpx.URL(f"http://g/agent/mutations/audit/{ar._q('..')}").path == \
+        "/agent/mutations"
+    assert httpx.URL(f"http://g/agent/mutations/pending/{ar._q('.')}").path == \
+        "/agent/mutations/pending"
+
+
+BAD_SEGMENTS = [".", "..", "%2e%2e", ".%2E", "a/b", "../x", "a\\b", "a%2Fb", "a%5cb", "x?y",
+                "x#y", "a\tb", "a\nb"]
+
+
+@pytest.mark.parametrize("run", [*BAD_SEGMENTS, "-x", ":x", "_x", "a b", "a" * 129])
+async def test_a_run_id_that_can_leave_its_route_gets_no_card(gw: MutGateway, card: wt.Card,
+                                                              run: str) -> None:
+    """Round 2, finding 1. Each value that httpx or the gateway reads as another
+    path, or that does not start as a run id starts, gets no card and sends
+    nothing. Mutation: let ``_RUN_ID`` take a dot first, or drop
+    ``unsafe_segment`` -> red."""
+    for row in gw.queue:
+        if row["type"] == "audit_event":
+            row["run_id"] = run
+    with _run():
+        out = await _call("agent_registry_dismiss_mutation")
+    assert out == {"ok": False, "error": ar._BAD_RUN}
+    assert card.cards == [] and gw.writes() == []
+
+
+async def test_an_empty_run_id_gets_no_card(gw: MutGateway, card: wt.Card) -> None:
+    for row in gw.queue:
+        if row["type"] == "audit_event":
+            row["run_id"] = ""
+    with _run():
+        out = await _call("agent_registry_dismiss_mutation")
+    assert out == {"ok": False, "error": ar._NONE_TO_DISMISS}
+    assert card.cards == [] and gw.writes() == []
+
+
+@pytest.mark.parametrize("tool", TOOLS[:3])
+@pytest.mark.parametrize("cid", ["", *BAD_SEGMENTS, f"{ID_NEW}/../x",
+                                 "ABCDEF01-1111-4111-8111-111111111111"])
+async def test_a_row_id_that_can_leave_its_route_gets_no_card(
+        gw: MutGateway, card: wt.Card, tool: str, cid: str) -> None:
+    """Round 2, finding 1. Mutation: drop the id checks of ``_commit_plan`` -> red."""
+    key = CASES[tool][2]
+    for row in gw.queue:
+        if row.get("id") == key:
+            row["id"] = cid
+    with _run():
+        out = await _call(tool, commit=SHAS[tool])
+    assert out["ok"] is False and out["error"] in (ar._BAD_SEGMENT, ar._SHAPE), out
+    assert card.cards == [] and gw.writes() == []
+
+
+@pytest.mark.parametrize("value", ["", *BAD_SEGMENTS])
+def test_the_segment_rule_mirrors_the_bff(value: str) -> None:
+    """``unsafe_segment`` is ``unsafeGatewayPath`` of the BFF: the same dot
+    rule and the same six reasons. Mutation: drop a reason -> red."""
+    ts = (REPO / "workbench/control_plane/src/lib/gatewayPath.ts").read_text(encoding="utf-8")
+    assert "const DOT_SEGMENT = /^(?:\\.|%2e){1,2}$/i;" in ts
+    why = ar.unsafe_segment(value)
+    assert why is not None, value
+    assert f'return "{why}"' in ts, why
+
+
+def test_the_four_paths_carry_one_checked_segment() -> None:
+    """Round 2, finding 1. The agent and the commit key are never in a path.
+    Each path of the four carries ONE value: the row id or the run id that the
+    plan checked. Mutation: put the agent in a path -> red."""
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    for name in TOOLS:
+        fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+        sends = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", "") == "_send"]
+        assert len(sends) == 1, name
+        path = sends[0].args[1]
+        assert isinstance(path, ast.JoinedStr), name
+        values = [v.value for v in path.values if isinstance(v, ast.FormattedValue)]
+        assert len(values) == 1 and ast.unparse(values[0]) in ("_q(cid)", "_q(run)"), name
+
+
+def _on_top(g: MutGateway, agent: str, status: str) -> None:
+    g.queue.insert(0, _commit("55555555-5555-4555-8555-555555555555", agent,
+                              "eeeeeeee" + "5" * 32, status, "2026-12-03T11:00:00"))
+
+
+@pytest.mark.parametrize(("tool", "sha", "agent", "status"), [
+    ("agent_registry_reject_mutation", SHA_FAILED, "triage", "pending"),
+    ("agent_registry_reject_mutation", SHA_FAILED, "triage", "eval_failed"),
+    ("agent_registry_reject_mutation", SHA_FAILED, "triage", "approved"),
+    ("agent_registry_reject_mutation", SHA_NEW, "sales", "eval_failed"),
+    ("agent_registry_remutate", SHA_FAILED, "triage", "pending"),
+    ("agent_registry_remutate", SHA_FAILED, "triage", "eval_failed"),
+    ("agent_registry_remutate", SHA_FAILED, "triage", "pr_open"),
+])
+async def test_a_commit_with_a_newer_commit_on_top_gets_no_card(
+        gw: MutGateway, card: wt.Card, tool: str, sha: str, agent: str, status: str) -> None:
+    """Round 2, finding 2. The route resets the clone only when its last commit
+    is the commit of the row. With a newer commit of the agent on top, it only
+    marks the row, and a later approve of the newer commit pushes the old one
+    too. So the tool refuses, before the card. Mutation: drop
+    ``_newer_on_top`` from a rule -> red."""
+    _on_top(gw, agent, status)
+    with _run():
+        out = await _call(tool, commit=sha[:8])
+    assert out == {"ok": False, "error": ar._NOT_NEWEST}
+    assert card.cards == [] and gw.writes() == []
+
+
+@pytest.mark.parametrize("tool", ["agent_registry_reject_mutation", "agent_registry_remutate"])
+async def test_a_newer_rejected_commit_is_not_on_top(gw: MutGateway, card: wt.Card,
+                                                     tool: str) -> None:
+    """A rejected commit left the clone, or never reached the last place."""
+    _on_top(gw, "triage", "rejected")
+    _on_top(gw, "sales", "rejected")
+    with _run():
+        out = await _call(tool, commit=SHA_FAILED[:8])
+    assert out["ok"] is True, out
+
+
+@pytest.mark.parametrize("tool", ["agent_registry_reject_mutation", "agent_registry_remutate"])
+async def test_the_card_says_when_the_commit_leaves_the_clone(gw: MutGateway, card: wt.Card,
+                                                              tool: str) -> None:
+    """Round 2, finding 2. Mutation: say that the commit always leaves -> red."""
+    with _run():
+        await _call(tool)
+    assert "leaves the clone of the agent when it is the last commit there" in \
+        card.cards[0]["detail"]
+
+
+def _cut(g: MutGateway, keep: int) -> None:
+    """Newer rows of another agent on top, so the read holds 200 rows and only
+    the first *keep* rows of the old queue."""
+    g.queue = [_commit(f"{i:08d}-0000-4000-8000-000000000000", "other", "f" * 40, "approved",
+                       "2026-12-04") for i in range(ar.MUTATIONS_CAP - keep)] + g.queue
+
+
+@pytest.mark.parametrize(("tool", "words", "keep"), [
+    ("agent_registry_reject_mutation", {"commit": SHA_OLD}, 0),
+    ("agent_registry_delete_mutation", {"commit": SHA_DONE}, 5),
+    ("agent_registry_remutate", {"agent": "sales"}, 3),
+    ("agent_registry_delete_mutation", {"agent": "sales"}, 3),
+    ("agent_registry_reject_mutation", {"agent": "triage"}, 2),
+    ("agent_registry_dismiss_mutation", {"agent": "triage"}, 1),
+])
+async def test_a_cut_read_never_says_that_no_row_fits(
+        gw: MutGateway, card: wt.Card, tool: str, words: dict[str, str], keep: int) -> None:
+    """Round 2, finding 4. The read holds the 200 newest rows only, so "no
+    commit of that agent" can be false. Mutation: answer ``_NO_COMMIT`` or a
+    "none" text on a cut read -> red."""
+    _cut(gw, keep)
+    with _run():
+        out = await _call(tool, **words)
+    assert out == {"ok": False, "error": ar._QUEUE_CUT}
+    assert card.cards == [] and gw.writes() == []
+
+
+async def test_a_cut_read_still_gives_the_reason_of_the_one_named_row(
+        gw: MutGateway, card: wt.Card) -> None:
+    """A SHA names ONE row of the read, and its own reason is true."""
+    _cut(gw, 1)
+    with _run():
+        out = await _call("agent_registry_delete_mutation", commit=SHA_NEW[:8])
+    assert out == {"ok": False, "error": ar._NOT_DELETABLE.format(status="waits for review")}
+
+
 async def test_a_cut_queue_read_gets_no_dismiss_card(gw: MutGateway, card: wt.Card) -> None:
     """The route deletes each row of the run, also a row past the read. So the
     card cannot count a cut read. Mutation: drop the check -> red."""
@@ -772,7 +942,10 @@ async def test_a_500_fault_with_no_change_asks_the_operator(
         out = await _call(tool)
     assert out == {"ok": False, "error": ar._QUEUE_FAULT, "status": status,
                    "decision": "approved"}
-    assert "nothing changed" not in out["error"].lower()
+    # The route can have acted, so the answer never says that it did not.
+    # Mutation: add "Nothing was done." to _QUEUE_FAULT -> red.
+    for words in ("try again", "nothing was done", "nothing changed"):
+        assert words not in out["error"].lower()
 
 
 @pytest.mark.parametrize("tool", TOOLS)

@@ -2095,7 +2095,15 @@ _SHA_KEY = re.compile(r"\A[0-9a-f]{7,40}\Z")
 #: The id of a row of ``pending_commit``.
 _ROW_ID = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 #: A run id that one path segment carries whole, and that a card shows whole.
-_RUN_ID = re.compile(r"\A[A-Za-z0-9._:-]{1,128}\Z")
+#: Its first character is a letter or a digit, as in a ``uuid4`` run id. So no
+#: dot segment passes: httpx removes ``.`` and ``..`` from a path, and the
+#: dismiss of the run ``..`` becomes ``DELETE /agent/mutations``, which the
+#: gateway routes to the remove of an agent for every org.
+_RUN_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+#: A dot segment, plain or percent-encoded, in any case (``gatewayPath.ts``).
+_DOT_SEGMENT = re.compile(r"\A(?:\.|%2e){1,2}\Z", re.I)
+#: A C0 control character or DEL.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 #: The longest commit message and test summary that a card shows.
 CARD_TEXT_CHARS = 160
 #: The reviewer that the re-mutate route writes (``remutate_pending_commit``).
@@ -2109,10 +2117,14 @@ _QUEUE_NOT_DONE = "The commit stays in the self-mutation queue."
 _DISMISS_NOT_DONE = "The events stay in the self-mutation queue."
 
 #: The fixed lines of each card (owner answer e9ef8df1 on task 4818).
-REJECT_EFFECT = ("The commit leaves the clone of the agent, and nobody can approve it after. "
-                 "There is no undo.")
-REMUTATE_EFFECT = ("The commit leaves the clone of the agent, and its row reads rejected. The "
-                   "next run of the agent can try a new fix. There is no undo.")
+#: The routes reset the clone only when its last commit is the commit of the row
+#: (``reject_pending_commit``, ``remutate_pending_commit``). The rules refuse a
+#: commit with a newer commit of the agent on top, and the card says the rest.
+REJECT_EFFECT = ("The commit leaves the clone of the agent when it is the last commit there. "
+                 "Nobody can approve it after. There is no undo.")
+REMUTATE_EFFECT = ("The commit leaves the clone of the agent when it is the last commit there, "
+                   "and its row reads rejected. The next run of the agent can try a new fix. "
+                   "There is no undo.")
 DELETE_EFFECT = ("The row leaves the queue for good. An audit line records the delete. There "
                  "is no undo.")
 DISMISS_EFFECT = ("The rows leave the queue for good. An audit line records the dismiss. There "
@@ -2156,6 +2168,12 @@ _BAD_RUN = ("The run of these events has an id that the dismiss cannot send whol
 _QUEUE_FULL = ("The self-mutation queue holds more rows than one read gives, so the count of "
                "the rows that the dismiss deletes is not known. Use the Agents page. Nothing "
                "changed.")
+_NOT_NEWEST = ("A newer commit of the agent is on top of this one in its clone. Decide the "
+               "newer commit first, on the Agents page. Nothing changed.")
+_QUEUE_CUT = ("The self-mutation queue holds more rows than one read gives. No row of the "
+              "read fits, but an older row can. Use the Agents page. Nothing changed.")
+_BAD_SEGMENT = ("The row has an id that the route cannot take as one part of its path. Use "
+                "the Agents page. Nothing changed.")
 _QUEUE_ROW_CHANGED = ("The row changed after the card showed, so nothing was sent. Ask again "
                       "to see the new card.")
 _QUEUE_ROW_GONE = "The row is not in the self-mutation queue now, so nothing was sent."
@@ -2267,26 +2285,65 @@ def _row_by_id(rows: list[dict[str, Any]], cid: str) -> dict[str, Any] | None:
                 None)
 
 
+def unsafe_segment(value: str) -> str | None:
+    """Why *value* cannot be ONE segment of a gateway path, or None. The rule of
+    ``unsafeGatewayPath`` in ``workbench/control_plane/src/lib/gatewayPath.ts``.
+    httpx removes a dot segment, and the gateway decodes ``%2F`` back to ``/``,
+    so each of these can move a write to another route."""
+    if not value:
+        return "an empty segment"
+    if _CONTROL.search(value):
+        return "a control character"
+    if _DOT_SEGMENT.match(value):
+        return "a dot segment"
+    if "/" in value or "\\" in value:
+        return "a slash inside a segment"
+    if re.search(r"%2f|%5c", value, re.I):
+        return "an encoded slash inside a segment"
+    if "?" in value or "#" in value:
+        return "a query or fragment mark inside a segment"
+    return None
+
+
+def _newer_on_top(row: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """True when a newer commit row of the same agent that is not rejected
+    comes before *row* in the queue (newest first). Its commit is on top of
+    the commit of *row* in the clone, so the route of the reject or the
+    re-mutate only marks *row* and resets nothing. A later approve of the
+    newer commit then pushes the commit of *row* too, as its parent."""
+    for r in rows:
+        if r is row or (r.get("type") == "pending_commit" and r.get("id") == row.get("id")):
+            return False
+        if (r.get("type") == "pending_commit" and r.get("agent") == row.get("agent")
+                and r.get("status") != "rejected"):
+            return True
+    return False
+
+
 def _reject_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
-    """None when the Agents page offers Reject on *row*, else the refusal. It
-    offers it on a commit that failed its tests, and on the LATEST pending
-    commit of its agent. The approve of the latest one takes the earlier ones."""
+    """None when the Agents page offers Reject on *row* and the route can take
+    the commit out of the clone, else the refusal. The page offers it on a
+    commit that failed its tests, and on the LATEST pending commit of its
+    agent. The approve of the latest one takes the earlier ones. The tool also
+    refuses a commit with a newer commit of the agent on top (:func:`_newer_on_top`)."""
     status = str(row.get("status") or "")
-    if status == "eval_failed":
-        return None
+    if status not in WAITING:
+        return _NOT_REJECTABLE.format(status=_status_words(row))
     if status == "pending":
         latest = next((r for r in rows if r.get("type") == "pending_commit"
                        and r.get("agent") == row.get("agent") and r.get("status") == "pending"),
                       None)
-        return None if latest is not None and latest.get("id") == row.get("id") else _EARLIER
-    return _NOT_REJECTABLE.format(status=_status_words(row))
+        if latest is None or latest.get("id") != row.get("id"):
+            return _EARLIER
+    return _NOT_NEWEST if _newer_on_top(row, rows) else None
 
 
-def _remutate_rule(row: dict[str, Any], _rows: list[dict[str, Any]]) -> str | None:
-    """None when the Agents page offers Re-mutate on *row*: a failed test only."""
-    if row.get("status") == "eval_failed":
-        return None
-    return _NOT_REMUTABLE.format(status=_status_words(row))
+def _remutate_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """None when the Agents page offers Re-mutate on *row* (a failed test only),
+    and no newer commit of the agent is on top of it."""
+    if row.get("status") != "eval_failed":
+        return _NOT_REMUTABLE.format(status=_status_words(row))
+    return _NOT_NEWEST if _newer_on_top(row, rows) else None
 
 
 def _delete_rule(row: dict[str, Any], _rows: list[dict[str, Any]]) -> str | None:
@@ -2334,22 +2391,29 @@ async def _commit_plan(member: str, agent: Any, commit: Any, rule: RowRule,
     A SHA or an id names ONE row: when it fits two rows, nothing shows. An
     agent alone names the rows of that agent that *rule* allows, and two of
     them refuse too."""
-    slug, key, rows, _whole, bad = await _queue_named(member, agent, commit)
+    slug, key, rows, whole, bad = await _queue_named(member, agent, commit)
     if rows is None:
         return None, [], bad or _refusal(_NO_ANSWER)
     hits = _hits(rows, "pending_commit", slug, key)
     if not hits:
-        return None, [], _refusal(_NO_COMMIT)
+        # A cut read cannot say that no row fits: an older row can.
+        return None, [], _refusal(_NO_COMMIT if whole else _QUEUE_CUT)
     if key and len(hits) > 1:
         return None, [], _refusal(_TWO_COMMITS)
     allowed = [r for r in hits if rule(r, rows) is None]
     if len(allowed) > 1:
         return None, [], _refusal(_TWO_COMMITS)
     if not allowed:
-        why = rule(hits[0], rows) if len(hits) == 1 else none_left
-        return None, [], _refusal(why or none_left)
+        if key:
+            return None, [], _refusal(rule(hits[0], rows) or none_left)
+        # The agent alone: say "none" only when the read holds every row.
+        why = rule(hits[0], rows) if len(hits) == 1 and whole else None
+        return None, [], _refusal(why or (none_left if whole else _QUEUE_CUT))
     row = allowed[0]
-    if not _ROW_ID.match(str(row.get("id") or "")):
+    cid = str(row.get("id") or "")
+    if unsafe_segment(cid) is not None:
+        return None, [], _refusal(_BAD_SEGMENT)
+    if not _ROW_ID.match(cid):
         return None, [], _refusal(_SHAPE)
     return row, rows, None
 
@@ -2601,13 +2665,14 @@ async def _dismiss_plan(member: str, agent: Any, commit: Any) -> tuple[str, list
         return "", [], bad or _refusal(_NO_ANSWER)
     hits = _hits(rows, "audit_event", slug, key)
     if not hits:
-        return "", [], _refusal(_NO_COMMIT)
+        return "", [], _refusal(_NO_COMMIT if whole else _QUEUE_CUT)
     runs = sorted({str(r["run_id"]) for r in hits if not _empty(r.get("run_id"))})
     if not runs:
         return "", [], _refusal(_NONE_TO_DISMISS)
     if len(runs) > 1:
         return "", [], _refusal(_TWO_RUNS)
-    if not _RUN_ID.match(runs[0]):
+    # Two checks: the shape of a run id, and the path rule of the BFF.
+    if unsafe_segment(runs[0]) is not None or not _RUN_ID.match(runs[0]):
         return "", [], _refusal(_BAD_RUN)
     # The route deletes each row of the run, also a row that a cut read does
     # not show. So only a whole read can count them for the card.

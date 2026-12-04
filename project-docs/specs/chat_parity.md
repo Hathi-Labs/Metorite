@@ -2282,6 +2282,26 @@ After the approve, the row changes on the Agents page.
   - The re-mutate takes a commit that failed its tests ("Re-mutate").
   - The delete takes a decided commit, the X of a history row.
   - The dismiss takes the event rows of one run, the X of an event row.
+- **The clone (round 2 of the review).** The reject and the re-mutate reset
+  the clone only when its last commit is the commit of the row. A newer commit
+  of the agent on top makes the route only mark the row. A later approve of the
+  newer commit then pushes the old commit too, as its parent. So the reject and
+  the re-mutate refuse a commit with a newer commit of the agent on top, unless
+  that newer commit was rejected. This is stricter than the page, which offers
+  Re-mutate on each failed commit. The card says that the commit leaves the
+  clone when it is the last commit there.
+- **The path.** The agent and the commit key never go into a path. Each path
+  carries one row id or one run id. `unsafe_segment` copies the BFF rule
+  `unsafeGatewayPath`.
+  It refuses an empty segment, a control character, a dot segment, a slash, an
+  encoded slash, and a query or fragment mark. A run id must also
+  start with a letter or a digit. The HTTP client removes a dot segment. So the
+  dismiss of a run id of two dots goes to `DELETE /agent/mutations`. The
+  gateway sends that
+  path to the remove of an agent for every org. Each refusal comes before the
+  card.
+- **A cut read.** The queue read holds the 200 newest rows. When the read is
+  cut, no answer says that no row fits, because an older row can fit.
 - **The card.** Each tool reads `agents:manage` in `GET /auth/me` first, and
   the read fails closed. Then it reads `GET /agent/mutations`, which has the
   gate of the routes. So a 403 of the reviewer gate comes before any card.
@@ -2328,8 +2348,9 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   reads the id back from the card, and it equals the id of the send.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "card_row or card_says"`
 - **M3.** Each rule copies the button of the page. An earlier pending commit
-  cannot be rejected, and a commit that waits cannot be deleted.
-  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "rule or earlier or waits"`
+  cannot be rejected, and a commit that waits cannot be deleted. The reject and
+  the re-mutate refuse a commit with a newer commit of the agent on top.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "rule or earlier or waits or on_top or leaves_the_clone"`
 - **M4.** A SHA or an id that fits two rows gets no card. An agent with two
   allowed rows, or two runs, gets no card. A display name finds one agent.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "two or display_name"`
@@ -2348,14 +2369,19 @@ Run each command in the worktree, after `export UV_PYTHON=3.12`.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "lost or fault or proves"`
 - **M9.** `tests/unit/test_agent_registry_mutation_tools_r8.py` (R8) runs each
   tool through the real routes on a real database with two orgs. The row of
-  the card is the row that changed, and the rows of org B with the same SHA and
-  run stay the same.
+  the card is the row that changed, and the rows of org A with the same SHA and
+  run stay the same. A commit with a newer commit on top gets no card.
   `cd <worktree> && ~/lanes/r8run timeout 540 uv run pytest tests/unit/test_agent_registry_mutation_tools_r8.py -q -rs`
 - **M10.** The four say `destructive=True` and `open_world=False`, and none is
   a held card write. With `HELD_CARD_WRITES_ORGS` on, a held chat drops them, and
   a direct write in a clear chat shows its card and writes. No text that the
   four return names a tool.
   `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "annotations or held or switch or names_a_tool"`
+- **M12.** A row id or a run id that can leave its route gets no card, and
+  nothing goes out. `unsafe_segment` copies the BFF rule.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "leave_its_route or segment or httpx or empty_run"`
+- **M13.** A cut read never says that no row fits.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "cut"`
 - **M11.** `test_chat_parity.py` passes. Three rows move from DEBT to COVERED,
   the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 6 to 2.
   `timeout 600 uv run pytest tests/unit/test_chat_parity.py -q`
