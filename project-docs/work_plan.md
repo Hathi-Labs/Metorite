@@ -6981,11 +6981,9 @@ Owner answer, 2026-12-02, in Metorite (answer `03dcf196`), on task 1413 (STU-B6)
 - (c) What a yes does to a delete. D248.1 says both that class C always parks and that a delete never runs unattended. The row of B6c-6 refuses a delete by default.
 - (d) The column or manifest key of the cap per install, its default and the answer at the cap. Any spend enforcement is OWNER-GATE (`work_plan.md` §6.0 A1 and A2, CLAUDE.md §3a rule 3).
 
-Each flag flip of these slices stays an owner act (D218 step 4).
-
 **Revisit.** Only the owner confirms or reopens this.
 
-Fence: each row of B6c-2 to B6c-8 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D248 entries exist. Ishaan's fleet merges these slices (D243.1). **Re-check this number at merge.** On 2026-12-04, main held D247, and no open pull request named D248.
+Fence: each row of B6c-2 to B6c-8 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D248 entries exist. Each flag flip of these slices stays an owner act. This is the rule of D218 step 4, and it is not part of the owner answer. **Re-check this number at merge.** On 2026-12-04, main held D247, and no open pull request named D248.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
