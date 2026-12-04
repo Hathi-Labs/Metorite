@@ -7,7 +7,7 @@
  * It reuses the board of the product: `Board`, `BoardColumn`, `StageChip`
  * (through the lane header) and `TaskCardShell`. The drag is native HTML5, as
  * on the Projects, My Tasks and CRM boards. The words of a card come from
- * `displayValue`, and a select or a person draws through `ValueElement`, as
+ * `displayValue`, and a select or a person draws through `ValueChip`, as
  * the Table and the Detail do.
  *
  * A drop moves the card and runs the update action once (`boardMove.ts`).
@@ -20,13 +20,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 
-import { ValueElement } from "@/components/CardFieldValue";
 import { Board } from "@/components/board/Board";
 import { BoardColumn } from "@/components/board/BoardColumn";
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import Tabs from "@/components/Tabs";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import Button from "@/components/ui/Button";
+import ValueChip from "@/components/ValueChip";
 import { statusAccent } from "@/lib/statusAccent";
 import { type RelationNames, displayValue, labelOf } from "@/lib/studio/blocks";
 import { buildLanes, keyStep, optionOf, parseBoard, recordsOf, rowId, type BoardConfig, type Lane } from "@/lib/studio/boardModel";
@@ -45,7 +45,7 @@ export function CardValue({ field, value, names }: { field: FieldSpec; value: un
   return (
     <span title={labelOf(field)} className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 text-xs text-muted-foreground">
       {kind
-        ? items.map((v, i) => <ValueElement key={i} item={{ text: String(v), named: true }} kind={kind} />)
+        ? items.map((v, i) => <ValueChip key={i} item={{ text: String(v), named: true }} kind={kind} />)
         : <span className="min-w-0 break-words">{text}</span>}
     </span>
   );

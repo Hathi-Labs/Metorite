@@ -17,6 +17,8 @@
  * Mutation 10: let `bulkStoreFor` keep each store. "a return after a run starts with no selection" turns red.
  * Mutation 11: drop `inFlight.set` in `confirm`. "takes the store of the run back" turns red.
  * Mutation 12: drop the `inFlight.has` test of `confirm`. "a second store of the table" turns red.
+ * Mutation 13: drop `door.scope` from `tableKey`. "a run holds its own app only" turns red.
+ * Mutation 14: drop `table` from `tableKey`. "a run holds its own table only" turns red.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -350,6 +352,33 @@ describe("one store for each page and view", () => {
     release({ ok: true });
     await next;
     expect(door.run).toHaveBeenCalledTimes(2);
+  });
+
+  const running = async (table: string) => {
+    let release: (r: ActionResult) => void = () => {};
+    const door = fakeDoor(() => new Promise((r) => { release = r; }));
+    const store = bulkStoreFor(door, table);
+    store.toggle("a");
+    store.ask(DONE, ROWS);
+    const run = store.confirm();
+    await tick();
+    // The run must end in each test, because the map of runs is module state.
+    const end = async () => { release({ ok: true }); await run; };
+    return { door, store, end };
+  };
+
+  it("a run holds its own table only", async () => {
+    const { door, store, end } = await running("p:all");
+    const others = [bulkStoreFor(door, "q:all"), bulkStoreFor(door, "p:open")];
+    await end();
+    for (const s of others) expect(s).not.toBe(store);
+  });
+
+  it("a run holds its own app only", async () => {
+    const { door, store, end } = await running("p:all");
+    const other = bulkStoreFor({ ...door, scope: "other:live" }, "p:all");
+    await end();
+    expect(other).not.toBe(store);
   });
 
   it("knows whether a view listens", () => {

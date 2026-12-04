@@ -1602,6 +1602,8 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 **Status: LIMIT-1a and LIMIT-1b are MERGED and dark (2026-12-01, migration 580), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1c is BUILT and waits for its merge. No machine runs the new keeper or reporter yet.** MCAP-1 (PR 3192, task 4489) is merged. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
 
+**Status of FLEET-3 and FLEET-4.** FLEET-3 (task 5083) is BUILT, merged (PR 3657, migration 615) and dark. FLEET-4 (task 5084) is BUILT, dark, and not merged.
+
 **The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
 
 > "when we hit session limits, on any of the agents or any of the boxes online, is it possible to have Metorite's agent graph show up an error or something like that (which will intimate me and give me clarity about which VPS or which PC has run out of API credits or run out of coding subscription)? So that I can then look into it and fix it."
@@ -1624,19 +1626,19 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
    - The `paused_limit` display does not change.
 9. **Dark.** `AGENT_LIMIT_ALERTS_ORGS` (default empty) gates the limit state, the paused field, the sweep skip and the notification. `AGENT_BOX_HEALTH_ORGS` still gates the whole route. The flag goes in `flag_registry.py` with the flag fences.
 
-**Amendment, 2026-12-04 (D252, FLEET-3, task 5083): the `signed_out` kind. Status: SPEC, nothing built.**
+**Amendment, 2026-12-04 (D252, FLEET-3, task 5083): the `signed_out` kind. Status: BUILT, merged (PR 3657, migration 615), dark.**
 
 - A third kind, `signed_out`, joins `subscription` and `api_credits` (rule 2). It covers two causes: the Claude login of the machine expired, or the Metorite MCP sign-in of a lane broke.
-- The wire word of a paused run is `signed_out`. The map and the board read "Needs a sign-in", and the run counts in "Needs you".
+- The wire word of a paused run is `signed_out`. The map reads "Paused: needs a sign-in", and a task card reads "Needs a sign-in" (FLEET-4). For its own member only, the session counts in "Needs you".
 - It has no reset time. A person signs in, and Metorite never does that.
-- **The bounds change.** The CHECK of `580_agent_box_health_limits.sql` and the two schemas hold at most 2 items. FLEET-3 raises each to 3, with an expand-only migration (R6).
-- The audit of FLEET-3 decides whether `signed_out` sets `quota_state` to `limited`.
+- **The bounds change.** The CHECK of `580_agent_box_health_limits.sql` held at most 2 items. FLEET-3 raised the CHECK and the two schemas to 3, with the expand-only migration `615_agent_box_health_limits_three.sql` (R6).
+- A `signed_out` item does not set `quota_state` to `limited`. A Claude sign-in that is gone sets `sign_in_state` to `signed_out`.
 - A report that no longer holds the kind clears it, as rule 4 says. A wake alone is never a recovery.
 - Rule 3 stays: no token, no raw address and no error text leaves the machine.
-- A lane with a broken MCP sign-in cannot report for itself. The machine reporter holds its own box token, so it reports for the lane. `lane_keeper.py` already names a `signout` cause, with `MCP_SIGNOUT_RE` for Metorite. The audit of FLEET-3 starts from it.
+- A lane with a broken MCP sign-in cannot report for itself. The machine reporter holds its own box token, so it reports for the lane. `lane_keeper.py` already names a `signout` cause, with `MCP_SIGNOUT_RE` for Metorite.
 - **The task card chip (FLEET-4, task 5084).** The card and the page of a task show why the agent stopped: "Resumes at <time>", "Needs a sign-in" or "Needs credits". The time shows in the local time of the viewer, as LIMIT-1c does. The chip reads the paused field of the run (rule 4), and it adds no store.
 
-Fences: `tests/unit/test_agent_box_health_r8.py` gains the third kind (planned, FLEET-3). The chip test is planned with FLEET-4. Until each slice lands, its rule is advisory (R7).
+Fences: `tests/unit/test_agent_box_health_r8.py` and `tests/unit/test_agent_limit_alerts_r8.py` hold the third kind. `pausedTaskChip.test.ts` holds the chip of FLEET-4.
 
 **LIMIT-1a: detect (task 4702, box side).**
 
@@ -1655,7 +1657,7 @@ Fences: `tests/unit/test_agent_box_health_r8.py` gains the third kind (planned, 
 
 - `scripts/machine_health_report.py` reads the state file (`MACHINE_LIMIT_STATE`, default `~/lanes/limit-state.json`). It adds `limits` to the report. A file that is absent, damaged or older than 30 minutes adds no field. An open limit also sets `quota_state` to `limited`, which MCAP-4 reads. The limit flag does not mask `quota_state`, because it is a true MCAP value. The script sends the lane names, so "What leaves the machine" of MCAP-1 adds them. The host label is `MACHINE_LABEL`, else `METORITE_HOST` of `machine.env`, else the MCAP-1 fallback.
 - The edge schema of `report_box_health` and `BoxHealthIn` take `limits`, with these bounds. Any other key or value gets 422.
-  - At most 2 items, each with a distinct kind. FLEET-3 raises this to 3.
+  - At most 3 items, each with a distinct kind. FLEET-3 raised this from 2.
   - At most 32 lanes of at most 40 characters. Each lane follows the character rule of `host_label`.
   - `since` and `resets_at` are times, and `resets_at` can be null.
   - `account_masked` is one character, then `***@`, then a domain, or null.
@@ -1706,6 +1708,16 @@ Fences: `tests/unit/test_agent_box_health_r8.py` gains the third kind (planned, 
 - The SW-103 map reads the machines only when a session has the `paused_limit` key. With the flag off, the page sends no extra request.
 - **Accepted.** Two members with one host label share one node of the SW-103 map, and its badge can name both accounts.
 - The summary, tree and session reads of the map send `paused_limit` (the LIMIT-1b fix of 2026-12-01), so the lens map shows the chip too.
+
+**FLEET-4: the chip on the task (task 5084, UI and two read keys).** Dark behind `AGENT_LIMIT_ALERTS_ORGS`.
+
+- The chip is `PausedLimitChip` with `onTask`. It stands beside the agent pill on the board card and the list row, also in My tasks. On the task page it stands in the run panel.
+- The words are "Resumes at <time>" (`usage_limit`), "Needs credits" (`credits_out`) and "Needs a sign-in" (`signed_out`).
+- The time is on the local clock of the viewer, by `resetClock` of LIMIT-1c. A reset of another day names the day too. With no future reset time, a `usage_limit` chip reads "Paused: limit".
+- The map, the outline and the dock keep the words of LIMIT-1c.
+- A task row and a run of the runs wire carry `paused_limit` and `paused_resets_at`, only while the flag holds the org. A task row takes them from the open run of its pill. One query serves the page (`limit_pause.paused_marks`).
+- The chip clears at the next read of the task after the box report drops the limit. The board reads again on focus and on reload, as it does for the pill. The open task card reads each poll.
+- Fences: `tests/unit/test_agent_limit_alerts_r8.py` (`test_the_task_rows_carry_the_chip_facts`) and `pausedTaskChip.test.ts`.
 
 **Done when.** On a local stack on aroh-dev-1, a test lane with a fixture usage error shows the badge and the "Paused: limit" run within 10 minutes. The owner gets exactly one notification. A recovery clears the badge and the chip, and sends one "back".
 
