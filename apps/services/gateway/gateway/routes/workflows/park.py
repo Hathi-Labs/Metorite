@@ -206,14 +206,17 @@ def park_write_question(workflow_name: str, plan: Any) -> str:
     write that runs. Stored fields and the package read only.
 
     WFC-4a-2b-2: an update names its record by the title that the plan read
-    as the owner at the park. A hidden title shows :data:`HIDDEN`."""
+    as the owner at the park. A hidden title shows :data:`HIDDEN`. The title
+    gets the room that the other parts leave, up to :data:`_VALUE_MAX`, so
+    the whole question fits :data:`QUESTION_MAX` and ends with "?"."""
     from gateway.routes.studio.invoke import WORKFLOW_VERBS
 
     name = _clip(workflow_name, 32) or "a workflow"
     verb = WORKFLOW_VERBS.get(plan.op, plan.op)
     obj = _clip(plan.object, _OBJECT_MAX)
     package = _clip(plan.package_name, _PACKAGE_MAX) or "a Studio app"
-    title = _title_of(plan, _VALUE_MAX)
+    frame = f'Let "{name}" {verb} "" in {obj} of "{package}"?'
+    title = _title_of(plan, max(1, min(_VALUE_MAX, QUESTION_MAX - len(frame))))
     if title is not None:
         shown = title if title == HIDDEN else f'"{title}"'
         return f'Let "{name}" {verb} {shown} in {obj} of "{package}"?'[:QUESTION_MAX]
@@ -373,13 +376,18 @@ async def park_with_decision(
     if block is not None:
         # STU-B2c-2d fix round 1: the gate clears a Studio write, so the
         # question names it, and the decision binds its digest.
-        from gateway.routes.studio.invoke import plan_workflow_write
+        from gateway.routes.studio.invoke import WorkflowPlanRefused, plan_workflow_write
 
         config = block.get("config") if isinstance(block.get("config"), dict) else {}
-        plan = await plan_workflow_write(
-            db, member=who, package_id=config.get("package_id"),
-            action=config.get("action"), data=config.get("data"),
-            record_id=config.get("record_id"))
+        try:
+            plan = await plan_workflow_write(
+                db, member=who, package_id=config.get("package_id"),
+                action=config.get("action"), data=config.get("data"),
+                record_id=config.get("record_id"))
+        except WorkflowPlanRefused as refused:
+            # WFC-4a-2b-2 fix round: a delete, or a verb and a record id
+            # that disagree. The gate fails the run with its own words.
+            raise ParkRefused(refused.reason) from refused
         if plan is None:
             raise ParkRefused(WRITE_UNRESOLVED)
         if plan.record_gone:

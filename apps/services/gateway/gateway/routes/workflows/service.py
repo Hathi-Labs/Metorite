@@ -1662,6 +1662,29 @@ _WRITE_UNRESOLVED_ERROR = (
 _RECORD_GONE_ERROR = (
     "The record that this step changes is gone. Nothing was written (record_gone)."
 )
+#: WFC-4a-2b-2 fix round. The errors of a run whose node the plan refuses.
+#: The keys are ``invoke.WORKFLOW_NO_DELETE`` and ``invoke.WORKFLOW_VERB_MISMATCH``.
+_DELETE_REFUSED_ERROR = (
+    "This step deletes a record, and a workflow cannot delete. Nothing was written "
+    "(workflow_delete_refused)."
+)
+_VERB_MISMATCH_ERROR = (
+    "This step's action and its record do not match. Nothing was written "
+    "(write_verb_mismatch)."
+)
+
+
+def _gate_fail_words(reason: str) -> str | None:
+    """The error of a park refusal that fails the run with no card, or None
+    for a refusal that takes the broker door (fix round 2, WFC-4a-2b-2)."""
+    from gateway.routes.studio.invoke import WORKFLOW_NO_DELETE, WORKFLOW_VERB_MISMATCH
+
+    return {
+        park.WRITE_UNRESOLVED: _WRITE_UNRESOLVED_ERROR,
+        park.RECORD_GONE: _RECORD_GONE_ERROR,
+        WORKFLOW_NO_DELETE: _DELETE_REFUSED_ERROR,
+        WORKFLOW_VERB_MISMATCH: _VERB_MISMATCH_ERROR,
+    }.get(reason)
 
 
 async def _fail_unresolved_write(
@@ -1669,7 +1692,7 @@ async def _fail_unresolved_write(
 ) -> None:
     """End a paused run as ``failed`` before any pause row or card exists
     (fix round 2). The guard on ``paused`` changes no other state. *error*
-    is :data:`_WRITE_UNRESOLVED_ERROR` or :data:`_RECORD_GONE_ERROR`."""
+    comes from :func:`_gate_fail_words`."""
     try:
         async with _run_session(organization_id) as db:
             await db.execute(
@@ -1807,15 +1830,14 @@ async def _park_with_decision(
             run_id=run_id,
             reason=str(getattr(exc, "reason", "") or type(exc).__name__)[:80],
         )
-        reason = getattr(exc, "reason", "")
-        if reason in (park.WRITE_UNRESOLVED, park.RECORD_GONE):
+        words = _gate_fail_words(str(getattr(exc, "reason", "") or ""))
+        if words is not None:
             # STU-B2c-2d fix round 2: the gate clears a Studio write that the
             # owner cannot run. A broker card could only end in a failed
             # write, so the run fails here and files no card. WFC-4a-2b-2: a
-            # gone record takes the same branch, with its own words.
-            await _fail_unresolved_write(
-                run_id, organization_id,
-                _RECORD_GONE_ERROR if reason == park.RECORD_GONE else _WRITE_UNRESOLVED_ERROR)
+            # gone record, a delete and a verb mismatch take the same branch,
+            # each with its own words.
+            await _fail_unresolved_write(run_id, organization_id, words)
             return True
         return False
     _log.info("workflows.parked", run_id=run_id, decision_id=parked["decision_id"])

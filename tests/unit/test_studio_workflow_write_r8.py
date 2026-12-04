@@ -344,7 +344,8 @@ def test_the_digest_binds_each_part_of_the_write() -> None:
 # ── WFC-4a-2b-2: the card names the record, and the verb fits the id ───────
 
 
-def _fake_plan(monkeypatch, uses: str, title: tuple[str | None, bool] = ("Plant 4", False)):
+def _fake_plan(monkeypatch, uses: str,
+               title: tuple[str | None, bool, bool] = ("Plant 4", False, False)):
     """``plan_workflow_write`` past ``_check``: a package of the member that
     declares *uses*, and a title read that answers *title*."""
     from acb_common.studio_manifest import parse_uses
@@ -370,20 +371,82 @@ def _fake_plan(monkeypatch, uses: str, title: tuple[str | None, bool] = ("Plant 
     return plan, reads
 
 
-@pytest.mark.parametrize(("uses", "record_id"), [
-    ("object:visit.create", CLOSE_REC),
-    ("object:visit.update", None),
-    ("object:visit.update", ""),
-    ("object:visit.update", "not-a-uuid"),
-    ("object:visit.update", 7),
-    ("object:visit.delete", CLOSE_REC),
-    ("object:visit.delete", None),
+_MISMATCH, _NO_DELETE = "write_verb_mismatch", "workflow_delete_refused"
+
+
+@pytest.mark.parametrize(("uses", "record_id", "reason"), [
+    ("object:visit.create", CLOSE_REC, _MISMATCH),
+    ("object:visit.update", None, _MISMATCH),
+    ("object:visit.update", "", _MISMATCH),
+    ("object:visit.update", "not-a-uuid", _MISMATCH),
+    ("object:visit.update", 7, _MISMATCH),
+    ("object:visit.delete", CLOSE_REC, _NO_DELETE),
+    ("object:visit.delete", None, _NO_DELETE),
 ], ids=["create-with-id", "update-no-id", "update-empty-id", "update-bad-id",
         "update-int-id", "delete-with-id", "delete-no-id"])
-def test_a_plan_whose_verb_and_record_id_disagree_is_none(monkeypatch, uses, record_id) -> None:
+def test_a_plan_whose_verb_and_record_id_disagree_is_refused_with_its_reason(
+        monkeypatch, uses, record_id, reason) -> None:
+    """Fix round P2-3. Each refusal names its own reason, never
+    write_unresolved, so the run names what is wrong."""
     plan, reads = _fake_plan(monkeypatch, uses)
-    assert plan(record_id) is None
+    with pytest.raises(invoke.WorkflowPlanRefused) as refused:
+        plan(record_id)
+    assert refused.value.reason == reason
+    assert (invoke.WORKFLOW_VERB_MISMATCH, invoke.WORKFLOW_NO_DELETE) == (_MISMATCH, _NO_DELETE)
     assert reads == [], "a refused plan reads no title"
+
+
+def test_each_plan_refusal_fails_the_run_with_its_own_words() -> None:
+    """Fix round P2-3. The gate fails the run with no card, in plain words."""
+    assert service._gate_fail_words(_NO_DELETE) == service._DELETE_REFUSED_ERROR
+    assert service._gate_fail_words(_MISMATCH) == service._VERB_MISMATCH_ERROR
+    assert service._gate_fail_words(park.RECORD_GONE) == service._RECORD_GONE_ERROR
+    assert service._gate_fail_words(park.WRITE_UNRESOLVED) == service._WRITE_UNRESOLVED_ERROR
+    assert service._gate_fail_words("no_owner") is None
+    assert f"({_NO_DELETE})" in service._DELETE_REFUSED_ERROR
+    assert f"({_MISMATCH})" in service._VERB_MISMATCH_ERROR
+
+
+def test_a_title_that_the_view_hides_keeps_the_card_and_a_gone_record_does_not(
+        monkeypatch) -> None:
+    """Fix round P2-1. ``record_titles`` gives None both for a gone record and
+    for a title field that the member's view hides. ``get_record`` with the
+    same viewer tells them apart: a record it reads keeps the card with the
+    title hidden, and only a record it does not read is gone."""
+    from gateway.studio import objects_store
+
+    fields = (SimpleNamespace(key="site", type="text", many=False),)
+    target = SimpleNamespace(id=str(uuid.UUID(int=1)), name="visit", fields=fields)
+    found: dict[str, Any] = {"record": SimpleNamespace(id=CLOSE_REC)}
+    viewers: list[Any] = []
+
+    async def _object(db, name, *, package_id):
+        return target
+
+    async def _titles(db, oid, ids, *, package_id, viewer, only_keys=None):
+        viewers.append(viewer)
+        return dict.fromkeys(ids)
+
+    async def _get(db, oid, rid, *, package_id, viewer, budget_s=None):
+        viewers.append(viewer)
+        return found["record"]
+
+    monkeypatch.setattr(objects_store, "get_object_by_name", _object)
+    monkeypatch.setattr(objects_store, "record_titles", _titles)
+    monkeypatch.setattr(objects_store, "get_record", _get)
+    package = SimpleNamespace(id=PKG, name="Visits")
+
+    def read() -> Any:
+        return asyncio.run(invoke._plan_title(None, "o@a.test", package, "visit", CLOSE_REC))
+
+    assert read() == (None, True, False)
+    assert {v.email for v in viewers} == {"o@a.test"}
+    plan = SimpleNamespace(package_name="Visits", object="visit", op="update",
+                           uses="object:visit.update", title=None, title_hidden=True)
+    assert park.park_write_question("Weekly check", plan) == (
+        'Let "Weekly check" change (hidden) in visit of "Visits"?')
+    found["record"] = None
+    assert read() == (None, False, True)
 
 
 def test_a_plan_of_an_update_reads_the_title_and_a_create_reads_none(monkeypatch) -> None:
@@ -391,8 +454,11 @@ def test_a_plan_of_an_update_reads_the_title_and_a_create_reads_none(monkeypatch
     got = plan(CLOSE_REC)
     assert (got.title, got.title_hidden, got.record_gone) == ("Plant 4", False, False)
     assert reads == [CLOSE_REC]
-    plan, reads = _fake_plan(monkeypatch, "object:visit.update", (None, False))
+    plan, reads = _fake_plan(monkeypatch, "object:visit.update", (None, False, True))
     assert plan(CLOSE_REC).record_gone is True
+    plan, reads = _fake_plan(monkeypatch, "object:visit.update", (None, True, False))
+    got = plan(CLOSE_REC)
+    assert (got.title, got.title_hidden, got.record_gone) == (None, True, False)
     plan, reads = _fake_plan(monkeypatch, "object:visit.create")
     got = plan(None, action="add")
     assert (got.title, got.record_gone) == (None, False) and reads == []
@@ -401,7 +467,8 @@ def test_a_plan_of_an_update_reads_the_title_and_a_create_reads_none(monkeypatch
 def test_the_digest_is_the_same_with_and_without_a_title(monkeypatch) -> None:
     """Decision 1. The title never enters the digest."""
     digests = set()
-    for title in (("Plant 4", False), ("T" * 300, False), ("x", True), (None, False)):
+    for title in (("Plant 4", False, False), ("T" * 300, False, False), ("x", True, False),
+                  (None, True, False), (None, False, True)):
         plan, _reads = _fake_plan(monkeypatch, "object:visit.update", title)
         digests.add(plan(CLOSE_REC).digest)
     assert digests == {invoke.workflow_write_digest(
@@ -429,6 +496,22 @@ def test_a_hidden_title_shows_hidden_and_keeps_the_id() -> None:
     detail = park.park_write_detail(plan, CLOSE_REC, None)
     assert f"Record: (hidden) ({CLOSE_REC})" in detail and "s3cr3t" not in detail
     assert park.secret_key("api_token") and not park.secret_key("site")
+
+
+def test_the_title_gets_the_room_that_is_left_and_the_question_ends_whole() -> None:
+    """Fix round P2-2. Name 32, title 40, object 24, package 32: the
+    question fits, ends with "?", and keeps the package name whole."""
+    plan = SimpleNamespace(package_name="P" * 32, object="o" * 24, op="update",
+                           uses="object:o.update", title="T" * 40, title_hidden=False)
+    question = park.park_write_question("N" * 32, plan)
+    assert len(question) <= park.QUESTION_MAX
+    assert question.endswith(f' of "{"P" * 32}"?'), question
+    assert '"' + "T" * 10 in question and "…" in question
+    for title in ("T" * 300, "short"):
+        long = park.park_write_question("N" * 200, SimpleNamespace(
+            package_name="P" * 200, object="o" * 200, op="update", uses="x",
+            title=title, title_hidden=False))
+        assert len(long) <= park.QUESTION_MAX and long.endswith('"?')
 
 
 def test_a_long_title_stays_within_the_clips() -> None:
@@ -974,6 +1057,26 @@ class TestTheStudioWriteOfAWorkflowNodeOnARealDatabase:
         assert _records(w, w.obj_a) == 0 and w.events == []
         assert [a["outcome"] for a in _audit(w)] == ["not_found"]
 
+    def test_a_delete_step_fails_the_run_at_the_park_with_its_words(self, w):
+        """Fix round P2-3. A delete never parks: the run fails with plain
+        words that name the delete, and no card is filed."""
+        named = _seed_record(w, w.org_a, OWNER_A, w.pkg_a, w.obj_a, "Plant 4")
+        run_id = _start(w, _update_wf(w, "Wipe in A", named, action="wipe", data={}))
+        assert _run(w, run_id).status == "failed"
+        assert _error_of(w, run_id) == service._DELETE_REFUSED_ERROR
+        assert _decisions_of(w, run_id) == [] and _pauses(w, run_id) == 0
+        assert w.proposals == [] and _cards(w) == 0 and _site(w, named) == "Plant 4"
+
+    def test_a_create_with_a_record_id_fails_the_run_at_the_park_with_its_words(self, w):
+        """Fix round P2-3. A create that names a record fails the run with the
+        mismatch words, and no card is filed."""
+        run_id = _start(w, _update_wf(w, "Add with an id", str(uuid.uuid4()), action="add",
+                                      data={"site": "Plant 6", "status": "planned"}))
+        assert _run(w, run_id).status == "failed"
+        assert _error_of(w, run_id) == service._VERB_MISMATCH_ERROR
+        assert _decisions_of(w, run_id) == [] and _pauses(w, run_id) == 0
+        assert w.proposals == [] and _cards(w) == 0 and _records(w, w.obj_a) == 0
+
     def test_the_engine_refuses_a_delete_that_an_older_park_approved(self, w):
         """Decision 8. A delete never parks now. A delete digest from an older
         build still reaches the door, and the door refuses it, visibly."""
@@ -986,9 +1089,12 @@ class TestTheStudioWriteOfAWorkflowNodeOnARealDatabase:
             from gateway.db import tenant_session
 
             async with tenant_session(w.org_a) as db:
-                plan = await invoke.plan_workflow_write(
-                    db, member=OWNER_A, package_id=w.pkg_a, action="wipe", data=None,
-                    record_id=named)
+                try:
+                    plan = await invoke.plan_workflow_write(
+                        db, member=OWNER_A, package_id=w.pkg_a, action="wipe", data=None,
+                        record_id=named)
+                except invoke.WorkflowPlanRefused as refused:
+                    plan = refused.reason
             wrote = await invoke.run_workflow_write(
                 organization_id=w.org_a, member=OWNER_A, package_id=w.pkg_a, action="wipe",
                 data=None, record_id=named, run_id=str(uuid.uuid4()), node_id="write",
@@ -996,7 +1102,7 @@ class TestTheStudioWriteOfAWorkflowNodeOnARealDatabase:
             return plan, wrote
 
         plan, wrote = _on_app_role(w, body)
-        assert plan is None
+        assert plan == invoke.WORKFLOW_NO_DELETE
         assert (wrote["ok"], wrote["outcome"], wrote["code"]) == (
             False, "refused", invoke.WORKFLOW_NO_DELETE)
         assert _site(w, named) == "Plant 4"
