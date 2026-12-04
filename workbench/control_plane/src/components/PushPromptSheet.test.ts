@@ -7,7 +7,16 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { PushPromptPanel, closeAndNotify, mayCheck, saveChoice, type PushPromptPanelProps } from "./PushPromptSheet";
+import {
+  PushPromptPanel,
+  checkDesk,
+  closeAndNotify,
+  mayCheck,
+  saveChoice,
+  type DeskCheck,
+  type PushPromptPanelProps,
+} from "./PushPromptSheet";
+import { deskAskKey, localDay } from "@/lib/pushPrompt";
 
 type El = ReactElement<Record<string, unknown>>;
 
@@ -128,5 +137,118 @@ describe("the close callback", () => {
     closeAndNotify(() => order.push("hide"), () => order.push("closed"));
     expect(order).toEqual(["hide", "closed"]);
     expect(() => closeAndNotify(() => undefined)).not.toThrow();
+  });
+});
+
+// ── PUSH-ASK (task 4960): the desktop card ─────────────────────────────────
+
+describe("the desktop card", () => {
+  it("is a labelled region with ONE button, Turn on, and the close button", () => {
+    const { tree, buttons, byLabel, html, fns } = setup({ kind: "desk" });
+    expect(tree.props["aria-label"]).toBe("Get notified on this computer");
+    expect(html).toContain("questions and decisions that need you reach this computer");
+    expect(byLabel("Turn on")).toBeDefined();
+    expect(byLabel("Remind me later")).toBeUndefined();
+    expect(byLabel("Don't ask again")).toBeUndefined();
+    expect(byLabel("Got it")).toBeUndefined();
+    // Turn on and the close button, nothing more.
+    expect(buttons).toHaveLength(2);
+    (byLabel("Turn on")!.props.onClick as () => void)();
+    expect(fns.onTurnOn).toHaveBeenCalledTimes(1);
+  });
+
+  it("never names the model or a tool", () => {
+    expect(setup({ kind: "desk" }).html).not.toMatch(/claude|gpt|openai|anthropic|\btool\b/i);
+  });
+});
+
+const NOW = new Date(2026, 11, 2, 10, 0);
+const KEY_ON = { kind: "key" as const, key: "k", prompt: false, interrupts: true };
+
+function deskFakes(over: Partial<DeskCheck> = {}) {
+  const m = new Map<string, string>();
+  const store = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+  const c: DeskCheck = {
+    email: "asha@example.com",
+    ownChat: true,
+    messageCount: 2,
+    support: "supported",
+    store,
+    permission: () => "default",
+    fetchKey: vi.fn(async () => KEY_ON),
+    loadState: vi.fn(async () => ({})),
+    endpoint: vi.fn(async () => null),
+    registered: vi.fn(async () => false),
+    now: () => NOW,
+    ...over,
+  };
+  return { c, m };
+}
+
+describe("checkDesk", () => {
+  it("shows the card with the flag on and push off for this account", async () => {
+    expect(await checkDesk(deskFakes().c)).toBe("show");
+  });
+
+  it("hides the card when the flag is off", async () => {
+    const { c } = deskFakes({ fetchKey: vi.fn(async () => ({ ...KEY_ON, interrupts: false })) });
+    expect(await checkDesk(c)).toBe("hide");
+    for (const off of [{ kind: "off" as const }, { kind: "not-configured" as const }, { kind: "error" as const }]) {
+      expect(await checkDesk(deskFakes({ fetchKey: vi.fn(async () => off) }).c)).toBe("hide");
+    }
+  });
+
+  it("the phone flag alone does not open the desktop card", async () => {
+    const { c } = deskFakes({ fetchKey: vi.fn(async () => ({ ...KEY_ON, prompt: true, interrupts: false })) });
+    expect(await checkDesk(c)).toBe("hide");
+  });
+
+  it("hides the card when this browser already gets this account's pushes", async () => {
+    const { c } = deskFakes({
+      permission: () => "granted",
+      endpoint: vi.fn(async () => "https://push.example/1"),
+      registered: vi.fn(async () => true),
+    });
+    expect(await checkDesk(c)).toBe("hide");
+    expect(c.registered).toHaveBeenCalledWith("https://push.example/1");
+  });
+
+  it("shows the card when the browser allows push but this account has no row here", async () => {
+    const { c } = deskFakes({
+      permission: () => "granted",
+      endpoint: vi.fn(async () => "https://push.example/1"),
+      registered: vi.fn(async () => false),
+    });
+    expect(await checkDesk(c)).toBe("show");
+  });
+
+  it("an ask today makes no request and hides the card", async () => {
+    const { c, m } = deskFakes();
+    m.set(deskAskKey("asha@example.com"), localDay(NOW));
+    expect(await checkDesk(c)).toBe("hide");
+    expect(c.fetchKey).not.toHaveBeenCalled();
+  });
+
+  it("an ask today for another account leaves this account free", async () => {
+    const { c, m } = deskFakes();
+    m.set(deskAskKey("ravi@example.com"), localDay(NOW));
+    expect(await checkDesk(c)).toBe("show");
+  });
+
+  it("a refused permission makes no request", async () => {
+    const { c } = deskFakes({ permission: () => "denied" });
+    expect(await checkDesk(c)).toBe("hide");
+    expect(c.fetchKey).not.toHaveBeenCalled();
+  });
+
+  it("Don't ask again on the phone sheet holds the card back too", async () => {
+    expect(await checkDesk(deskFakes({ loadState: vi.fn(async () => ({ never: true })) }).c)).toBe("hide");
+  });
+
+  it("waits while the session loads, and when the state read fails", async () => {
+    const loading = deskFakes({ email: null });
+    expect(await checkDesk(loading.c)).toBe("wait");
+    expect(loading.c.fetchKey).not.toHaveBeenCalled();
+    expect(await checkDesk(deskFakes({ loadState: vi.fn(async () => null) }).c)).toBe("wait");
   });
 });

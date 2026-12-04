@@ -17,10 +17,18 @@
  * refuses a permission request that no tap started, and any `await` before the
  * call can end the tap's standing (`lib/push.ts` module note).
  *
+ * **The desktop card** (PUSH-ASK, task 4960, §10.5). On a desktop, the same
+ * mount draws a small card (`kind: "desk"`) with ONE button, Turn on, and the
+ * close button. `shouldShowDeskCard` is its one rule: the server's
+ * `interrupts` flag, push off for THIS account on THIS browser, and no ask yet
+ * in this local day for this account on this browser (`markDeskAsked`). The
+ * tap runs the same `onTurnOn` as the phone sheet.
+ *
  * Fence: `PushPromptSheet.test.ts` and `lib/pushPrompt.test.ts`.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSession } from "next-auth/react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -34,15 +42,23 @@ import {
   pushSupport,
   registeredHere,
   thisDeviceEndpoint,
+  type KeyAnswer,
+  type PushSupport,
 } from "@/lib/push";
 import {
+  DESK_BODY,
+  DESK_TITLE,
   PROMPT_BODY,
   PROMPT_TITLE,
   SETTINGS_PATH,
+  deskAskedOn,
+  markDeskAsked,
   mergePromptState,
   promptStateOf,
+  shouldShowDeskCard,
   shouldShowPushPrompt,
   snoozeUntil,
+  type DeskStore,
   type PromptKind,
   type PromptState,
 } from "@/lib/pushPrompt";
@@ -52,7 +68,8 @@ import { productName } from "@/lib/brand";
 /** How long "Notifications are on" stays before the sheet closes. */
 export const ON_SHOWN_MS = 2500;
 
-export type SheetKind = Exclude<PromptKind, "none">;
+/** `desk` is the desktop card of PUSH-ASK: one button, Turn on. */
+export type SheetKind = Exclude<PromptKind, "none"> | "desk";
 export type SheetPhase = "ask" | "working" | "on";
 
 export interface PushPromptPanelProps {
@@ -74,10 +91,12 @@ export const DENIED_STEPS: readonly string[] = [
 ];
 
 export function PushPromptPanel({ kind, phase, note, onTurnOn, onLater, onNever, onClose }: PushPromptPanelProps) {
+  const desk = kind === "desk";
+  const title = desk ? DESK_TITLE : PROMPT_TITLE;
   return (
     <section
       role="region"
-      aria-label={PROMPT_TITLE}
+      aria-label={title}
       data-push-prompt={kind}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
@@ -97,8 +116,8 @@ export function PushPromptPanel({ kind, phase, note, onTurnOn, onLater, onNever,
           <div className="flex items-start gap-2">
             <Icon name="BellRing" size={14} className="mt-0.5 shrink-0 text-primary" />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-foreground">{PROMPT_TITLE}</p>
-              <p className="mt-0.5 text-muted-foreground">{PROMPT_BODY}</p>
+              <p className="text-sm font-medium text-foreground">{title}</p>
+              <p className="mt-0.5 text-muted-foreground">{desk ? DESK_BODY : PROMPT_BODY}</p>
             </div>
             <Button
               type="button"
@@ -132,12 +151,12 @@ export function PushPromptPanel({ kind, phase, note, onTurnOn, onLater, onNever,
           )}
 
           <div className="mt-3 flex flex-wrap items-center gap-2 pl-6">
-            {kind === "turn-on" && (
+            {(kind === "turn-on" || desk) && (
               <Button type="button" size="sm" onClick={onTurnOn} loading={phase === "working"}>
                 Turn on
               </Button>
             )}
-            {kind === "denied" ? (
+            {desk ? null : kind === "denied" ? (
               <Button type="button" size="sm" variant="secondary" onClick={onClose}>
                 Got it
               </Button>
@@ -182,6 +201,60 @@ export function closeAndNotify(hide: () => void, onClosed?: () => void): void {
   onClosed?.();
 }
 
+/** The reads of `checkDesk`. The sheet passes the real ones, and a test passes fakes. */
+export interface DeskCheck {
+  /** The signed-in address, or null while the session loads. */
+  email: string | null;
+  ownChat: boolean;
+  messageCount: number;
+  support: PushSupport;
+  store: DeskStore | null;
+  permission: () => NotificationPermission | "unsupported";
+  fetchKey: () => Promise<KeyAnswer>;
+  /** The member's `push_prompt` state, or null when the read failed. */
+  loadState: () => Promise<PromptState | null>;
+  endpoint: () => Promise<string | null>;
+  registered: (endpoint: string) => Promise<boolean>;
+  now: () => Date;
+}
+
+/** `show` the card, `hide` it for this mount, or `wait` and check again later. */
+export type DeskVerdict = "show" | "hide" | "wait";
+
+/**
+ * The desktop card's check (PUSH-ASK, §10.5 item 2). The local reads come
+ * first, so a browser that asked today, or that refused the permission,
+ * makes no request. Then the flag (`interrupts`), the stored state and the
+ * row of THIS account on THIS browser. `shouldShowDeskCard` decides.
+ */
+export async function checkDesk(c: DeskCheck): Promise<DeskVerdict> {
+  if (!c.email) return "wait";
+  const base = {
+    flag: true, phone: false, ownChat: c.ownChat, support: c.support, messageCount: c.messageCount,
+    streaming: false,
+  };
+  const early = shouldShowDeskCard(
+    { ...base, permission: c.permission(), registered: false, never: false, askedOn: deskAskedOn(c.store, c.email) },
+    c.now(),
+  );
+  if (!early) return "hide";
+  const key = await c.fetchKey();
+  if (key.kind !== "key" || !key.interrupts) return "hide";
+  const state = await c.loadState();
+  if (!state) return "wait";
+  const permission = c.permission();
+  let registered = false;
+  if (permission === "granted") {
+    const endpoint = await c.endpoint();
+    registered = endpoint ? await c.registered(endpoint) : false;
+  }
+  const show = shouldShowDeskCard(
+    { ...base, permission, registered, never: state.never === true, askedOn: deskAskedOn(c.store, c.email) },
+    c.now(),
+  );
+  return show ? "show" : "hide";
+}
+
 export interface PushPromptSheetProps {
   /** The member's own assistant: `isOrchestrator && !isRoom`. */
   ownChat: boolean;
@@ -199,7 +272,10 @@ export const SAVE_FAILED = "Could not save your choice. Try again.";
 
 export default function PushPromptSheet({ ownChat, messageCount, streaming, visible = true, onClosed }: PushPromptSheetProps) {
   const toast = useToast();
-  const [kind, setKind] = useState<PromptKind>("none");
+  const [kind, setKind] = useState<SheetKind | "none">("none");
+  // PUSH-ASK: the desktop card asks once a day for EACH account of this
+  // browser, so it needs the signed-in address.
+  const email = useSession().data?.user?.email ?? null;
   const [phase, setPhase] = useState<SheetPhase>("ask");
   const [note, setNote] = useState<string | null>(null);
   // The check ran to its end. Without it, a re-render would check again.
@@ -227,10 +303,35 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
     if (!mayCheck({ ownChat, visible, hasMessages, streaming, decided: decided.current })) return;
     let cancelled = false;
     void (async () => {
-      // The cheap local reads come first, so a desktop makes no request.
+      // The cheap local reads come first, so an unsupported browser makes no
+      // request.
       const support = pushSupport();
-      if (!isPhoneNow() || support === "unsupported") {
+      if (support === "unsupported") {
         decided.current = true;
+        return;
+      }
+      if (!isPhoneNow()) {
+        // PUSH-ASK: the desktop card. `checkDesk` holds every step.
+        const store = typeof localStorage === "undefined" ? null : localStorage;
+        const verdict = await checkDesk({
+          email, ownChat, messageCount, support, store,
+          permission: permissionState,
+          fetchKey: fetchPublicKey,
+          loadState: async () => {
+            const prefs = await loadFeedPrefs();
+            return prefs ? promptStateOf(prefs) : null;
+          },
+          endpoint: () => thisDeviceEndpoint(),
+          registered: registeredHere,
+          now: () => new Date(),
+        });
+        // "wait": the session or the prefs did not answer. The next run asks again.
+        if (cancelled || verdict === "wait") return;
+        decided.current = true;
+        if (verdict === "show" && email) {
+          markDeskAsked(store, email, new Date());
+          setKind("desk");
+        }
         return;
       }
       const key = await fetchPublicKey();
@@ -270,7 +371,7 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
     };
     // `messageCount` is read when the effect runs. Only the edges re-run it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ownChat, visible, hasMessages, streaming, write]);
+  }, [ownChat, visible, hasMessages, streaming, write, email]);
 
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
@@ -291,7 +392,10 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
           return;
         }
         setPhase("ask");
-        if (res.reason === "denied") {
+        if (res.reason === "denied" && kind === "desk") {
+          // A desktop has no phone steps: the message names the site settings.
+          setNote(res.message);
+        } else if (res.reason === "denied") {
           setKind("denied");
           void write({ denied_seen_at: new Date().toISOString() });
         } else if (res.reason !== "dismissed") {

@@ -193,7 +193,7 @@ describe("no permission prompt without a tap", () => {
     await thisDeviceEndpoint();
     await loadPushView();
     pushView({
-      support: "supported", key: { kind: "key", key: KEY, prompt: false },
+      support: "supported", key: { kind: "key", key: KEY, prompt: false, interrupts: false },
       permission: "default", subscribed: false, registered: false,
     });
     await disablePush();
@@ -542,7 +542,7 @@ describe("iOS and the other browsers", () => {
   });
 
   it("the section draws the steps on iOS, a toggle elsewhere, and nothing when dark", () => {
-    const key = { kind: "key" as const, key: KEY, prompt: false };
+    const key = { kind: "key" as const, key: KEY, prompt: false, interrupts: false };
     const v = (over: Partial<Parameters<typeof pushView>[0]>) =>
       pushView({
         support: "supported", key, permission: "default",
@@ -830,6 +830,13 @@ describe("isPhone", () => {
 describe("fetchPublicKey carries prompt", () => {
   it.each([[true, true], [false, false], [undefined, false], ["yes", false]])("prompt %s reads %s", async (sent, want) => {
     fakeBrowser({ fetchImpl: async () => Response.json({ public_key: KEY, prompt: sent }) });
-    expect(await fetchPublicKey()).toEqual({ kind: "key", key: KEY, prompt: want });
+    expect(await fetchPublicKey()).toEqual({ kind: "key", key: KEY, prompt: want, interrupts: false });
+  });
+});
+
+describe("fetchPublicKey carries interrupts (PUSH-ASK)", () => {
+  it.each([[true, true], [false, false], [undefined, false], ["yes", false]])("interrupts %s reads %s", async (sent, want) => {
+    fakeBrowser({ fetchImpl: async () => Response.json({ public_key: KEY, interrupts: sent }) });
+    expect(await fetchPublicKey()).toEqual({ kind: "key", key: KEY, prompt: false, interrupts: want });
   });
 });
