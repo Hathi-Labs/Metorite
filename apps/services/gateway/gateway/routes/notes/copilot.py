@@ -33,6 +33,7 @@ import os
 import time
 from collections import deque
 from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, Any
 
 from acb_auth import UserContext, get_current_user
 from acb_llm.voice import voice_prompt
@@ -53,7 +54,11 @@ from gateway.routes.notes.core import (
 )
 from sqlalchemy import text
 
-_RING = 100          # recent copilot events kept per session for late viewers
+if TYPE_CHECKING:
+    from gateway.routes.notes.copilot_context import ContextPack
+    from gateway.routes.notes.settings import NotesSettings
+
+_RING = 100         # recent copilot events kept per session for late viewers
 _QUEUE_MAX = 200
 
 
@@ -278,27 +283,81 @@ def _tokens_used(resp: object) -> int:
 _RUNNING: dict[str, asyncio.Task] = {}
 
 
-async def _deep_context(meeting_id: str) -> bool:
+async def _deep_context(meeting_id: str, db: Any) -> bool:
     """Whether this session may fan out to the business agents at session
     start. ON for new sessions (migration 129) — the whole point of a briefed
-    copilot — and still a per-session toggle for anyone who wants it quiet."""
+    copilot — and still a per-session toggle for anyone who wants it quiet.
+
+    ``db`` is the tenant-bound session of ``_read_start`` (task 4778 slice
+    C). An unbound session reads no row under FORCE RLS."""
     try:
-        # H4: background consumer — called only from the `_run` orchestrator
-        # task; derive the tenant from the meeting/live_session row.
-        async with await _get_db() as db:
-            row = (
-                await db.execute(
-                    text(
-                        "SELECT deep_context FROM live_session "
-                        "WHERE meeting_id = CAST(:m AS UUID) AND status = 'live' "
-                        "ORDER BY started_at DESC LIMIT 1"
-                    ),
-                    {"m": meeting_id},
-                )
-            ).fetchone()
+        row = (
+            await db.execute(
+                text(
+                    "SELECT deep_context FROM live_session "
+                    "WHERE meeting_id = CAST(:m AS UUID) AND status = 'live' "
+                    "ORDER BY started_at DESC LIMIT 1"
+                ),
+                {"m": meeting_id},
+            )
+        ).fetchone()
         return bool(row.deep_context) if row is not None else False
     except Exception:
         return False
+
+
+async def _read_start(
+    meeting_id: str,
+) -> tuple[ContextPack, list[dict], NotesSettings, str | None]:
+    """The reads of the copilot before the first window (task 4778 slice C).
+
+    Returns the context pack, the agenda, the settings of the owner and the
+    template key. The task runs fire-and-forget, so it takes the org of the
+    meeting from ``live.job_meeting_org`` (the SECURITY DEFINER
+    ``notes_meeting_org``), never from request input. It binds that org,
+    reads in ONE ``_tenant_session()``, closes the session and releases the
+    tenant before it returns. So no session stays open across the live loop.
+
+    A meeting that does not resolve, an ambient tenant of another org, or a
+    failed read gives the defaults, no agenda and an empty pack. That was the
+    behaviour before this slice, so it adds no new fail-open. The resolver
+    logs its own warning. A failed read logs one warning. Never raises.
+    Fence: ``tests/unit/test_notes_copilot_bound_r8.py``.
+    """
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.notes import copilot_agenda, copilot_context, live
+    from gateway.routes.notes import settings as notes_settings
+
+    def _empty() -> tuple[ContextPack, list[dict], NotesSettings, str | None]:
+        return copilot_context.ContextPack(), [], notes_settings.NotesSettings(), None
+
+    org = await live.job_meeting_org(meeting_id, "copilot")
+    if org is None:
+        return _empty()
+    token = bind_tenant(org)
+    try:
+        async with _tenant_session() as db:
+            deep = await _deep_context(meeting_id, db)
+            # Standing instructions PLUS whatever applies to this meeting
+            # type — a 1:1 and a sales call want very different things flagged.
+            cfg, template_key = await notes_settings.load_for_meeting(
+                meeting_id, db)
+            # The agenda is what the copilot measures the conversation against.
+            agenda = await copilot_agenda.get_agenda(meeting_id, db)
+            pack = await copilot_context.get(meeting_id, db=db)
+        # The agent fan-out takes seconds, so it runs after the session
+        # closes. The tenant stays bound, so the agents run in the org of
+        # the meeting.
+        if deep and not pack.systems:
+            pack.systems = await copilot_context._system_context(pack.attendees)
+        return pack, agenda, cfg, template_key
+    except Exception as exc:
+        _log.warning("notes.copilot_start_read_failed",
+                     meeting_id=str(meeting_id)[:64],
+                     error=f"{type(exc).__name__}: {exc}"[:200])
+        return _empty()
+    finally:
+        release_tenant(token)
 
 
 async def _run(meeting_id: str) -> None:
@@ -307,20 +366,15 @@ async def _run(meeting_id: str) -> None:
     Never raises: this task is spawned fire-and-forget, and the meeting must be
     unaffected by anything that happens in here."""
     from gateway.routes.notes import copilot_agenda, copilot_context
+    from gateway.routes.notes import settings as notes_settings
     from gateway.routes.notes.live_transcript import subscribe
 
     # Context is assembled ONCE, before the conversation — an agent lookup takes
     # seconds and a meeting moves faster than that. From here it rides along as
-    # compact background rather than being re-fetched per suggestion.
-    pack = await copilot_context.get(meeting_id, deep=await _deep_context(meeting_id))
-    # The agenda is what the copilot measures the conversation against, and the
-    # standing instructions are how this user wants it to behave.
-    agenda = await copilot_agenda.get_agenda(meeting_id)
-    # Standing instructions PLUS whatever applies to this meeting type — a 1:1
-    # and a sales call want very different things flagged.
-    from gateway.routes.notes import settings as notes_settings
-
-    cfg, template_key = await notes_settings.load_for_meeting(meeting_id)
+    # compact background rather than being re-fetched per suggestion. Task
+    # 4778 slice C: the reads run in the tenant of the meeting, and the
+    # tenant is released before the loop starts.
+    pack, agenda, cfg, template_key = await _read_start(meeting_id)
     instructions = notes_settings.effective_instructions(cfg, template_key)
     min_gap, max_per_meeting = notes_settings.SENSITIVITY_LEVELS.get(
         cfg.copilot_sensitivity, notes_settings.SENSITIVITY_LEVELS["normal"]

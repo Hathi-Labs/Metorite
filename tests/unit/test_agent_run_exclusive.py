@@ -307,6 +307,27 @@ class TestOneConnectionOneOwner:
                 db, run.task_id, ALICE, via=VIA, connection=str(uuid.uuid4()),
                 session=None)
 
+    async def test_a_caller_of_a_dead_connection_takes_nothing_over(
+            self, monkeypatch) -> None:
+        """Task 4996, hermetic half. The holder is free, but the caller's own
+        connection is dead too: 401 and no takeover. The R8 half is
+        ``test_mcp_edge_claim.py::TestAClaimOfADeadConnection``."""
+        taken: list[Any] = []
+
+        async def take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
+            taken.append(holder)
+            return True
+
+        monkeypatch.setattr(agent_runs, "_take_over", take_over)
+        run = _FakeRun(str(uuid.uuid4()), gone=True)
+        db = _FakeGateDb(run, own_gone=True)
+        with pytest.raises(HTTPException) as refused:
+            await agent_runs._gate_task(
+                db, run.task_id, ALICE, via=VIA, connection=str(uuid.uuid4()),
+                session=None)
+        assert refused.value.status_code == 401
+        assert taken == []
+
 
 class TestTheOwnRunOfAnotherConnection:
     """SW-13c fix round 1 (P2-a, P2-b, P3), hermetic."""
@@ -448,10 +469,13 @@ class _FakeRun(SimpleNamespace):
 class _FakeGateDb:
     """Answers the reads of ``_gate_task`` as the SQL would: the own-run read
     by member, stamp and (when bound) connection and session key, the holder
-    read with the one open run, and the adoption of SW-7."""
+    read with the one open run, and the adoption of SW-7. Task 4996: the
+    check of the caller's own connection reads *own_gone*, and the caller's
+    connection is live by default."""
 
-    def __init__(self, run: _FakeRun) -> None:
+    def __init__(self, run: _FakeRun, *, own_gone: bool = False) -> None:
         self.run = run
+        self.own_gone = own_gone
 
     async def execute(self, statement: Any, params: dict[str, Any]) -> Any:
         sql, run = str(statement), self.run
@@ -467,6 +491,8 @@ class _FakeGateDb:
             return SimpleNamespace(fetchone=lambda: None)
         if sql == agent_runs._HOLDER_SQL:
             return SimpleNamespace(fetchone=lambda: run)
+        if sql == agent_runs._OWN_CONNECTION_GONE_SQL:
+            return SimpleNamespace(scalar=lambda: self.own_gone)
         raise AssertionError(sql)
 
 

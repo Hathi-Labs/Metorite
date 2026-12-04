@@ -552,8 +552,11 @@ class _RunMarks:
         self._items[key] = now
         while len(self._items) > self._bound:
             _old, when = self._items.popitem(last=False)
-            if now - when < self._ttl_s:
-                self._closed_until = max(self._closed_until, when + self._ttl_s)
+            if now - when < self._ttl_s and when + self._ttl_s > self._closed_until:
+                self._closed_until = when + self._ttl_s
+                # P3: the inline path of this process is closed until then.
+                _log.warning("egress.run_mark_store_closed", bound=self._bound,
+                             closed_for_s=int(self._closed_until - now))
 
     def holds(self, key: tuple[str, str], now: float) -> bool:
         return key in self._items or now < self._closed_until

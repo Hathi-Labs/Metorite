@@ -666,7 +666,10 @@ def test_an_eviction_of_a_live_run_mark_fails_closed() -> None:
     until that mark would have aged out. A mark older than the TTL drops
     with no such effect, because its run ended.
 
-    Mutation: drop the closed window in ``_RunMarks.add`` -> red."""
+    P3: each move of the window logs ``egress.run_mark_store_closed``.
+
+    Mutation: drop the closed window in ``_RunMarks.add``, or its log -> red."""
+    import structlog.testing
     from acb_skills import egress
 
     old = egress._RunMarks(2, ttl_s=100)
@@ -675,9 +678,12 @@ def test_an_eviction_of_a_live_run_mark_fails_closed() -> None:
     old.add(("o", "r2"), now=201.0)
     assert len(old) == 2 and not old.holds(("o", "r0"), 202.0), "an old mark drops clean"
     young = egress._RunMarks(2, ttl_s=100)
-    for i in range(3):
-        young.add(("o", f"r{i}"), now=float(i))
+    with structlog.testing.capture_logs() as logs:
+        for i in range(3):
+            young.add(("o", f"r{i}"), now=float(i))
     assert len(young) == 2
+    [closed] = [e for e in logs if e["event"] == "egress.run_mark_store_closed"]
+    assert closed["closed_for_s"] == 98 and closed["bound"] == 2
     assert young.holds(("o", "r0"), 50.0), "the evicted live run reads marked"
     assert young.holds(("o", "never"), 50.0), "each unknown run reads marked"
     assert not young.holds(("o", "never"), 101.0), "the window ends with the TTL"
@@ -736,6 +742,22 @@ def _mark_reads(mark: ast.AST | None) -> set[str]:
     return reads
 
 
+def _studio_starts(fn: ast.AsyncFunctionDef) -> set[int]:
+    """The ids of each ``start_build`` call in the body of ``if
+    _studio_form(...):`` of *fn*, when that body also shows the card
+    (CE-3b-1, decision a). A start anywhere else is not a Studio start."""
+    found: set[int] = set()
+    for node in ast.walk(fn):
+        if not (isinstance(node, ast.If) and isinstance(node.test, ast.Call)
+                and getattr(node.test.func, "id", "") == "_studio_form"):
+            continue
+        body = ast.Module(body=node.body, type_ignores=[])
+        calls = [n for n in ast.walk(body) if isinstance(n, ast.Call)]
+        if any(getattr(c.func, "id", "") == "request_confirmation" for c in calls):
+            found |= {id(c) for c in calls if getattr(c.func, "id", "") == "start_build"}
+    return found
+
+
 def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
     """The findings of the scan of the inline gate, or []."""
     found: list[str] = []
@@ -756,9 +778,16 @@ def _inline_rule_findings(fn: ast.AsyncFunctionDef) -> list[str]:
                      "await egress.session_is_marked()`")
     starts = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
               and getattr(n.func, "id", "") == "start_build"]
+    studio = _studio_starts(fn)
     for call in starts:
         kw = {k.arg: k.value for k in call.keywords}
-        if getattr(kw.get("image_only"), "id", "") != "inline":
+        if id(call) in studio:
+            # CE-3b-1: the Studio form is never inline. Its card is not in
+            # the inline gate, so its start names the package and no
+            # image_only.
+            if "image_only" in kw or "app_id" not in kw:
+                found.append("the Studio start_build takes image_only, or no app_id")
+        elif getattr(kw.get("image_only"), "id", "") != "inline":
             found.append("start_build does not take image_only=inline")
     for node in ast.walk(fn):
         if isinstance(node, ast.If) and getattr(node.test, "id", "") == "inline":
@@ -783,13 +812,28 @@ def test_only_an_unmarked_inline_build_skips_the_card() -> None:
     PyPI grant. ``test_user_tool_build.py`` keeps its scan of the card path.
 
     Mutations: drop ``not marked``, drop either mark read, or start with
-    ``image_only=False``, or move the card out of the else -> red."""
+    ``image_only=False``, or move the card out of the else -> red.
+
+    CE-3b-1: the one ``start_build`` in the body of ``if _studio_form(...):``
+    that also holds the card is the Studio start. It takes ``app_id`` and no
+    ``image_only``. A start with ``app_id`` outside that body, or a Studio
+    start with ``image_only``, is red."""
     assert _inline_rule_findings(_build_tool_tree()) == []
     for drop in ("marked = await egress.session_is_marked()\n",
                  "marked = egress.run_read_outside_text()\n"):
         one = ast.parse("async def build_tool():\n    " + drop).body[0]
         assert isinstance(one, ast.AsyncFunctionDef)
         assert any("marked is not" in f for f in _inline_rule_findings(one)), drop
+    studio = ast.parse(
+        "async def build_tool():\n"
+        "    if _studio_form(g):\n"
+        "        ok = await request_confirmation(t)\n"
+        "        start_build(s, app_id=p, image_only=True)\n"
+        "    start_build(s, app_id=p)\n").body[0]
+    assert isinstance(studio, ast.AsyncFunctionDef)
+    found = _inline_rule_findings(studio)
+    assert "the Studio start_build takes image_only, or no app_id" in found, found
+    assert "start_build does not take image_only=inline" in found, found
     bad = ast.parse(
         "async def build_tool():\n"
         "    marked = await egress.session_is_marked()\n"

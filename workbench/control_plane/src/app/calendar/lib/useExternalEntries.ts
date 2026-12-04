@@ -6,14 +6,14 @@
  * The key differs from the one `useTodayItems` uses for the same route,
  * because the cached value has another shape.
  */
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { projectsKey } from "@/app/projects/lib/api";
 import { lensFetchCalendar } from "@/app/tasks/lib/lens";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { calendarEventsOn } from "@/lib/shell/calendarEventsFlag";
 
-import { externalReadNote, externalViews, type ExternalView } from "./externalEntries";
+import { declinedWords, externalReadNote, externalViews, shownViews, type ExternalView } from "./externalEntries";
 
 const NONE: ExternalView[] = [];
 
@@ -23,11 +23,17 @@ export function visibleWindow(first: Date, afterLast: Date): { start: string; en
   return { start: at(first), end: at(afterLast) };
 }
 
-/** The drawable events, and the line to show when the last read failed. */
+/**
+ * The drawable events, the line to show when the last read failed, and the
+ * "Show declined" toggle (CE-18). `declined` is null when nothing is declined.
+ */
 export function useExternalEntries(window: { start: string; end: string }): {
   views: ExternalView[];
   note: string | null;
+  declined: { label: string; toggle: () => void } | null;
+  refresh: () => void;
 } {
+  const [showDeclined, setShowDeclined] = useState(false);
   const on = calendarEventsOn();
   const res = useCachedResource<{ tasks: unknown; entries: unknown[] }>(
     on ? projectsKey("my/calendar/with-entries", window) : null,
@@ -39,5 +45,13 @@ export function useExternalEntries(window: { start: string; end: string }): {
   const last = useRef<ExternalView[]>(NONE);
   if (!on) last.current = NONE;
   else if (fresh) last.current = fresh;
-  return { views: on ? last.current : NONE, note: on ? externalReadNote(res.error) : null };
+  const all = on ? last.current : NONE;
+  const views = useMemo(() => shownViews(all, showDeclined), [all, showDeclined]);
+  const label = declinedWords(all, showDeclined);
+  return {
+    views,
+    note: on ? externalReadNote(res.error) : null,
+    declined: label ? { label, toggle: () => setShowDeclined((v) => !v) } : null,
+    refresh: res.refresh,
+  };
 }

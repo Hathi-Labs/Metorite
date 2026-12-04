@@ -9,6 +9,13 @@
  * replaces the whole value of one key, so a write reads, merges, then
  * writes (`mergePromptState`).
  *
+ * **The desktop card** (PUSH-ASK, task 4960, §10.5). `shouldShowDeskCard` is
+ * the ONE show rule of the small card that a desktop chat shows when push is
+ * off for THIS account on THIS browser. The flag is `interrupts` of
+ * `GET /push/public-key`. The card asks once in a local day, for each account
+ * and each browser: a key of this browser's `localStorage`, named by the
+ * account (`deskAskKey`), holds the local date of the last ask.
+ *
  * Fence: `pushPrompt.test.ts`.
  */
 
@@ -110,3 +117,73 @@ export const SETTINGS_PATH = "My Profile → Notifications";
 export const PROMPT_TITLE = "Get notified on this phone";
 export const PROMPT_BODY =
   `Turn on notifications so reminders, your morning brief and replies that need you reach this phone, even when ${productName()} is closed.`;
+
+// ── The desktop card (PUSH-ASK) ─────────────────────────────────────────────
+
+export interface DeskInput {
+  /** `GET /push/public-key` answered `interrupts: true`. */
+  flag: boolean;
+  /** `isPhoneNow()`. A phone gets the sheet above, never this card. */
+  phone: boolean;
+  /** The chat is the member's own assistant: `isOrchestrator && !isRoom`. */
+  ownChat: boolean;
+  support: PushSupport;
+  permission: NotificationPermission | "unsupported";
+  /** This browser holds a row for this account (`registeredHere`). */
+  registered: boolean;
+  messageCount: number;
+  /** A run streams now. */
+  streaming: boolean;
+  /** The member chose "Don't ask again" on the phone sheet. */
+  never: boolean;
+  /** The local date of the last ask on this browser, for this account. */
+  askedOn: string | null;
+}
+
+/** The local date of `now`, `YYYY-MM-DD`, in the zone of this browser. */
+export function localDay(now: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
+/** Show the desktop card now. Every rule of §10.5 item 2. */
+export function shouldShowDeskCard(input: DeskInput, now: Date): boolean {
+  if (!input.flag || input.phone || !input.ownChat) return false;
+  if (input.support !== "supported") return false;
+  if (input.messageCount < 1 || input.streaming) return false;
+  if (input.never) return false;
+  // A refused permission allows no second request, and "unsupported" has none.
+  if (input.permission === "denied" || input.permission === "unsupported") return false;
+  if (input.permission === "granted" && input.registered) return false;
+  return input.askedOn !== localDay(now);
+}
+
+/** The `localStorage` key of the last ask, for one account of this browser. */
+export function deskAskKey(email: string): string {
+  return `cc-push-desk-ask:${email.trim().toLowerCase()}`;
+}
+
+/** The parts of `Storage` that the card reads and writes. */
+export type DeskStore = Pick<Storage, "getItem" | "setItem">;
+
+/** The local date of the last ask, or null. A storage fault reads null. */
+export function deskAskedOn(store: DeskStore | null, email: string): string | null {
+  try {
+    return store?.getItem(deskAskKey(email)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Record that the card asked today. A storage fault records nothing. */
+export function markDeskAsked(store: DeskStore | null, email: string, now: Date): void {
+  try {
+    store?.setItem(deskAskKey(email), localDay(now));
+  } catch {
+    /* storage unavailable: the card may ask again */
+  }
+}
+
+export const DESK_TITLE = "Get notified on this computer";
+export const DESK_BODY =
+  `Turn on notifications so questions and decisions that need you reach this computer, even when ${productName()} is in the background.`;

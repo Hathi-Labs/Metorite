@@ -1126,25 +1126,53 @@ def _start_build_sites(tree: Any, entry: str = "start_build") -> list[str]:
 
 
 def _starts_after_the_card(fn: Any) -> bool:
-    """True when each ``start_build`` of *fn* comes after a
-    ``request_confirmation`` call, and an ``if <answer> is not True:`` with a
-    ``return`` sits between them."""
+    """True when each ``start_build`` of *fn* has its OWN card: the nearest
+    ``<answer> = await request_confirmation(...)`` before it. And an ``if
+    <answer> is not True:`` with a ``return``, on that same answer, sits
+    between that card and the start.
+
+    CE-3b-1 review: ``build_tool`` holds two cards, the Studio card and the
+    chat card. The scan pairs each start with its nearest card, so the stop
+    of one card never covers the start of the other. A stop of another
+    shape (``is False``, ``is None``, ``not approved``) does not count,
+    because a card that timed out answers None."""
     import ast
 
-    cards = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
-             and isinstance(n.func, ast.Name) and n.func.id == "request_confirmation"]
+    cards: list[tuple[int, str | None]] = []
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Assign | ast.AnnAssign):
+            continue
+        value = node.value.value if isinstance(node.value, ast.Await) else node.value
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == "request_confirmation"):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        name = targets[0].id if len(targets) == 1 and isinstance(targets[0], ast.Name) else None
+        cards.append((value.lineno, name))
+    bare = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name) and n.func.id == "request_confirmation"]
+    # A card whose answer no name holds can have no stop.
+    cards += [(line, None) for line in bare if line not in {c[0] for c in cards}]
     starts = [n.lineno for n in ast.walk(fn)
               if isinstance(n, ast.Name) and n.id == "start_build"]
-    stops = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.If)
-             and isinstance(n.test, ast.Compare)
-             and any(isinstance(op, ast.IsNot) for op in n.test.ops)
-             and any(isinstance(c, ast.Constant) and c.value is True
-                     for c in n.test.comparators)
+    stops = [(n.lineno, n.test.left.id) for n in ast.walk(fn) if isinstance(n, ast.If)
+             and isinstance(n.test, ast.Compare) and isinstance(n.test.left, ast.Name)
+             and len(n.test.ops) == 1 and isinstance(n.test.ops[0], ast.IsNot)
+             and isinstance(n.test.comparators[0], ast.Constant)
+             and n.test.comparators[0].value is True
              and any(isinstance(b, ast.Return) for b in n.body)]
     if not cards or not starts:
         return False
-    first_card = min(cards)
-    return all(any(first_card < stop < start for stop in stops) for start in starts)
+
+    def own_card_stops(start: int) -> bool:
+        before = [c for c in cards if c[0] < start]
+        if not before:
+            return False
+        line, name = max(before)
+        return name is not None and any(
+            line < stop < start and who == name for stop, who in stops)
+
+    return all(own_card_stops(start) for start in starts)
 
 
 def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
@@ -1255,6 +1283,71 @@ def test_the_engine_scan_turns_red(tmp_path: Path) -> None:
         "    if approved is not True:\n        return 'no'\n"
         "    async with start_build(r):\n        pass\n", encoding="utf-8")
     assert _scan_engine(good) == []
+
+
+#: Two cards in one ``build_tool``, as CE-3b-1 shapes it: the Studio card
+#: first, then the chat card. Each stop guards its own start.
+_TWO_CARDS = (
+    "async def build_tool(g, p):\n"
+    "    if _studio_form(g, p):\n"
+    "        approved = await request_confirmation('studio')\n"
+    "        if approved is not True:\n"
+    "            return 'no'\n"
+    "        return await go(lambda: start_build(s, app_id=p))\n"
+    "    approved = await request_confirmation('chat')\n"
+    "    if approved is not True:\n"
+    "        return 'no'\n"
+    "    return await go(lambda: start_build(s))\n")
+
+
+@pytest.mark.parametrize("mutation", ["none", "chat_stop_removed", "chat_stop_is_false",
+                                      "studio_stop_removed", "chat_card_unnamed"])
+def test_each_start_needs_the_stop_of_its_own_card(mutation: str) -> None:
+    """CE-3b-1 review (the blocker). The stop of the Studio card must not
+    cover the chat start, and the other way round. Mutations: drop the chat
+    stop, change it to ``is False``, drop the Studio stop, or keep the chat
+    answer in no name -> red."""
+    import ast
+
+    chat_stop = "    if approved is not True:\n        return 'no'\n    return await go(lambda: start_build(s))"
+    studio_stop = ("        if approved is not True:\n            return 'no'\n"
+                   "        return await go(lambda: start_build(s, app_id=p))")
+    assert _TWO_CARDS.count(chat_stop) == 1 and _TWO_CARDS.count(studio_stop) == 1
+    src = {
+        "none": _TWO_CARDS,
+        "chat_stop_removed": _TWO_CARDS.replace(
+            chat_stop, "    return await go(lambda: start_build(s))"),
+        "chat_stop_is_false": _TWO_CARDS.replace(
+            chat_stop, chat_stop.replace("is not True", "is False")),
+        "studio_stop_removed": _TWO_CARDS.replace(
+            studio_stop, "        return await go(lambda: start_build(s, app_id=p))"),
+        "chat_card_unnamed": _TWO_CARDS.replace(
+            "    approved = await request_confirmation('chat')",
+            "    await request_confirmation('chat')"),
+    }[mutation]
+    fn = ast.parse(src).body[0]
+    assert _starts_after_the_card(fn) is (mutation == "none"), mutation
+
+
+def test_the_real_chat_stop_mutated_turns_the_scan_red() -> None:
+    """The real ``build_tool``: the chat stop changed to ``is False``, or
+    the Studio stop changed, each gives the finding."""
+    import ast
+
+    src = (REPO_ROOT / ENGINE).read_text(encoding="utf-8")
+    stop = "            if approved is not True:\n"
+    studio = "        if approved is not True:\n"
+    assert src.count(stop) == 1 and src.count(studio) == 2  # the chat line holds it too
+    for mutated in (src.replace(stop, "            if approved is False:\n", 1),
+                    src.replace(studio, "        if approved is False:\n", 1)):
+        assert mutated != src
+        tree = ast.parse(mutated)
+        [fn] = [n for n in ast.walk(tree)
+                if isinstance(n, ast.AsyncFunctionDef) and n.name == "build_tool"]
+        assert not _starts_after_the_card(fn)
+    [fn] = [n for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "build_tool"]
+    assert _starts_after_the_card(fn)
 
 
 def test_the_install_command_is_fixed() -> None:

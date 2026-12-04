@@ -690,7 +690,9 @@ class ToolBuild:
     deadline: float
     gap_id: str | None = None
     #: The package and the version of a stored run (SBX-5b4). None for a
-    #: build, as §7.3 says for a build that did not persist.
+    #: build, as §7.3 says for a build that did not persist. A Studio build
+    #: of a module (CE-3b-1) sets ``app_id`` to its target package, with no
+    #: version, so each of its rows names the package.
     app_id: str | None = None
     version: int | None = None
     backend: str = "docker-runc"
@@ -1316,6 +1318,7 @@ async def _reset_package(build: ToolBuild) -> None:
 @contextlib.asynccontextmanager
 async def start_build(
     approved_scopes: Iterable[str], *, gap_id: str | None = None, image_only: bool = False,
+    app_id: str | None = None,
 ) -> AsyncIterator[ToolBuild]:
     """Start one build of a user tool in the bound run (decisions 1 to 8).
 
@@ -1334,6 +1337,10 @@ async def start_build(
     *image_only* is the inline build of SBX-20b (§12.8 decision 4). The
     package check refuses a lock with a line, so the install hosts are never
     granted, and the start does not check them.
+
+    *app_id* is the Studio package of a module build (CE-3b-1). It goes into
+    each ``user_tool_runs`` row of the build, and nothing else reads it. The
+    caller takes it from the store read of the member's own package (R5).
     """
     from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
     from orchestrator import sandbox_broker as sb
@@ -1359,7 +1366,7 @@ async def start_build(
         handle=handle, org=binding.org, member=member, thread=binding.thread,
         run_id=_run_id(binding.thread), approved=approved,
         deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
-        image_only=bool(image_only),
+        image_only=bool(image_only), app_id=app_id,
     )
     outcome: str = "failed"
     error_class: str | None = NO_PASS
@@ -1890,29 +1897,45 @@ async def _persist_or_close(build: ToolBuild, *, org: str, member: str, gap: str
         raise
 
 
-async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
-                     inputs: dict[str, Any]) -> str:
+async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = None,
+                     brief: str = "", inputs: dict[str, Any] | None = None, *,
+                     package_id: str | None = None, based_on: str | None = None,
+                     module: str | None = None) -> str:
     """Build a new tool for a need that no tool covers, run it once for this
-    request, and save it when it works. Call it only after find_tools
-    answered with a gap id. The member approves the build on a card first.
-    The build and the run happen in a sandbox.
+    request, and save it when it works. Or build a module into the draft of
+    your own AI Studio app. The member approves each build on a card first.
+    The build and the run happen in a sandbox. Set exactly one of gap_id and
+    package_id.
+
+    A tool build: call it only after find_tools answered with a gap id. Set
+    gap_id, read_scopes, brief and inputs.
+
+    A Studio build: set package_id, module, based_on, read_scopes and brief.
+    First call studio_files with no path, and send its based_on value
+    as it is, also "empty". After its smoke test passes, the module goes
+    into the draft under modules/<module>/. It does not run, and nothing
+    goes live.
 
     Args:
-        gap_id: The gap id from the answer of find_tools.
+        gap_id: The gap id from the answer of find_tools. A tool build only.
         read_scopes: The read scopes the tool needs, for example ["crm:read"].
         brief: What the tool must do, for the build session. Name the keys
             of inputs here too. The card does not show it.
         inputs: The input of this request for the first run, a JSON object
             of at most 16384 bytes. It must match the input_schema of the
-            tool.
+            tool. A tool build only.
+        package_id: The id of your AI Studio app. A Studio build only.
+        based_on: The based_on value that studio_files gave for the draft.
+            A Studio build only.
+        module: The name of the module: a to z, 0 to 9 and _, with a letter
+            first, at most 40 characters. A Studio build only.
 
     Returns:
         Whether the tool passed, ran and was saved, and the result of its
-        first run.
+        first run. For a Studio build, whether the module passed its smoke
+        test and is in the draft, with the new based_on.
     """
     import uuid as _uuid
-
-    from orchestrator import sandbox_broker as sb
 
     from acb_skills import egress, progress_notice
     from acb_skills.ask_tools import last_card_outcome, request_confirmation
@@ -1922,6 +1945,22 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
     if turn is None or not build_tool_open(turn[0]):
         return REFUSED_OFF
     org, member, thread, run = turn
+    if _studio_form(gap_id, package_id, based_on, module):
+        # CE-3b-1: the Studio form. The checks before the card read the
+        # store (R5). The card always shows, and the build never runs inline.
+        # The engine starts only after a yes, through the factory below.
+        target = await _studio_target(turn, gap_id, read_scopes, brief, package_id,
+                                      based_on, module)
+        if isinstance(target, str):
+            return target
+        approved = await request_confirmation(
+            *_studio_card(target, await egress.session_is_marked()),
+            non_interactive_default="deny", fenced=True, request_id=_uuid.uuid4().hex,
+            responder=member, timeout_s=get_settings().sandbox_approval_timeout_seconds)
+        if approved is not True:
+            return _studio_declined(target, str(last_card_outcome() or "no answer"), started)
+        return await _studio_build(
+            target, lambda: start_build(target.scopes, app_id=target.package_id), started)
     scopes, gap, refused = _call_refusal(gap_id, read_scopes, brief, inputs)
     if refused is not None or scopes is None or gap is None:
         return refused or REFUSED_OFF
@@ -1998,42 +2037,57 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
         quiet: contextlib.AbstractAsyncContextManager[None] = (
             progress_notice.quiet_step() if inline else contextlib.nullcontext())
         async with quiet, progress_notice.hold_alive(_beat_ceiling(build=True)):
-            # Only the entry of the engine can refuse with "not started". A fault
-            # after the entry ends as build_failed, because the engine wrote its
-            # build row (fix round P3-1).
             stack = contextlib.AsyncExitStack()
-            try:
-                build = await stack.enter_async_context(
-                    start_build(scopes, gap_id=gap, image_only=inline))
-            except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
-                await stack.aclose()
-                # The build did not start, so no build row holds the gap, and
-                # an inline run keeps its one build (decision 10).
-                _log_build(org, run, gap,
-                           f"not_started_{type(exc).__name__}" if inline else "not_started",
-                           int((time.monotonic() - started) * 1000), 0)
-                if inline:
-                    _INLINE_RUNS.pop((org, run), None)
-                    # Only a busy box is "full". A refusal comes back each time,
-                    # so the model must not tell the member to try again later.
-                    return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
-                return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
-            except BuildStartFault:
-                # A fault after acquire_tool: the build row exists, so the gap
-                # must leave no_match or has_build_row refuses every later call.
-                await stack.aclose()
-                await asyncio.shield(_set_outcome(org, gap, "build_failed"))
-                wall_ms = int((time.monotonic() - started) * 1000)
-                _log_build(org, run, gap, "build_failed", wall_ms, 0)
-                if inline:
-                    _inline_failure(SANDBOX_FAILED, member=member, run=run, thread=thread)
-                    return FAILED_INLINE
-                return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED)
+            build = await _enter_chat_build(
+                stack, lambda: start_build(scopes, gap_id=gap, image_only=inline), turn,
+                gap=gap, inline=inline, started=started)
+            if isinstance(build, str):
+                return build
             return await _build_run_persist(
                 stack, build, turn, gap=gap, need=row.need, brief=brief, scopes=scopes,
                 inputs=inputs, inline=inline, started=started)
     finally:
         _OPEN_GAPS.discard(key)
+
+
+async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
+                            turn: tuple[str, str, str, str], *, gap: str, inline: bool,
+                            started: float) -> ToolBuild | str:
+    """Enter the engine of a tool build in *stack*, or answer why it did not
+    start. *start* is the factory of :func:`build_tool`, which makes the
+    ``start_build`` context only after the card or the inline check
+    (SBX-F12). Only the entry of the engine can refuse with "not started".
+    A fault after the entry ends as build_failed, because the engine wrote
+    its build row (fix round P3-1)."""
+    from orchestrator import sandbox_broker as sb
+
+    org, member, thread, run = turn
+    try:
+        return await stack.enter_async_context(start())
+    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+        await stack.aclose()
+        # The build did not start, so no build row holds the gap, and
+        # an inline run keeps its one build (decision 10).
+        _log_build(org, run, gap,
+                   f"not_started_{type(exc).__name__}" if inline else "not_started",
+                   int((time.monotonic() - started) * 1000), 0)
+        if inline:
+            _INLINE_RUNS.pop((org, run), None)
+            # Only a busy box is "full". A refusal comes back each time,
+            # so the model must not tell the member to try again later.
+            return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
+        return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
+    except BuildStartFault:
+        # A fault after acquire_tool: the build row exists, so the gap
+        # must leave no_match or has_build_row refuses every later call.
+        await stack.aclose()
+        await asyncio.shield(_set_outcome(org, gap, "build_failed"))
+        wall_ms = int((time.monotonic() - started) * 1000)
+        _log_build(org, run, gap, "build_failed", wall_ms, 0)
+        if inline:
+            _inline_failure(SANDBOX_FAILED, member=member, run=run, thread=thread)
+            return FAILED_INLINE
+        return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED)
 
 
 async def _build_run_persist(stack: contextlib.AsyncExitStack, build: ToolBuild,
@@ -2069,6 +2123,355 @@ async def _build_run_persist(stack: contextlib.AsyncExitStack, build: ToolBuild,
         _inline_failure(error_class or NO_PASS, member=member, run=run, thread=thread)
         return FAILED_INLINE
     return FAILED.format(gap=gap, rounds=rounds, why=error_class or NO_PASS)
+
+
+# ── The Studio form (CE-3b-1, CE-3.md "CE-3b-1 decisions") ──────────────────
+#
+# A Studio build writes the five files of one module into the draft of the
+# member's own package, under ``modules/<module>/``, after a good smoke run.
+# It has no gap row, no first run and no inline path (decisions a and b).
+# The org, the member, the thread and the run come from ``_chat_turn`` and
+# the run binding (R5). The model names only the package, the module and the
+# draft hash, and the store checks each of them under its row lock.
+
+#: The fixed lines of the card of a Studio build (decision a).
+STUDIO_CARD_TITLE = "Build a module into your AI Studio app?"
+STUDIO_CARD_SANDBOX = (branded(
+    "Metorite builds and tests the module in a sandbox. The test can only read with the "
+    "scopes above. A module that passes its test is saved in the draft of the app. It does "
+    "not run, and nothing goes live."))
+#: The fixed model texts of a Studio build. Only ids and fixed codes fill
+#: them. None holds file text.
+STUDIO_NOT_YOURS = ("build_tool refused: no package of yours has this id, or AI Studio is "
+                    "not open to you. Nothing started.")
+STUDIO_STALE = ("build_tool refused: the draft changed after your read, so based_on is old. "
+                "Call studio_files with no path for a new based_on. Nothing started.")
+STUDIO_UNREADABLE = "build_tool could not read the draft of the package. Nothing started."
+STUDIO_CODE = "build_tool refused: {why} Nothing started."
+STUDIO_DECLINED = "The member did not approve the build of the module ({why}). Nothing started."
+STUDIO_NOT_STARTED = ("build_tool could not start the build of the module {module} ({why}). "
+                      "Nothing was written.")
+STUDIO_FAILED = ("The build of the module {module} failed after {rounds} smoke round(s) "
+                 "({why}). Nothing was written. Tell the member that the module was not made.")
+STUDIO_SAVED = ("The module {module} passed its smoke test in round {rounds}. It is saved in "
+                "the draft of the package {package}, under modules/{module}/. It does not run, "
+                "and nothing is live. The new based_on of the draft is {based_on}.")
+#: The answers of the store merge after a good smoke run (CE-3b-1).
+STUDIO_DRAFT_CHANGED = ("The draft changed during the build. Nothing was written. Read the "
+                        "files again for a new based_on.")
+STUDIO_GONE = ("No package of yours has this id now, so the module was not saved. Nothing "
+               "was written.")
+STUDIO_WRITE_CODE = "{why} Nothing was written."
+STUDIO_CAP = ("The module does not fit in the draft: the draft would pass its size limit, or "
+              "a file breaks a rule of the draft files. Nothing was written. Make the module "
+              "or the draft smaller.")
+STUDIO_WRITE_FAILED = "The module could not be saved in the draft. Nothing was written."
+#: The ``based_on`` of a draft with no files, as ``studio_files`` gives it
+#: (``studio_tools.EMPTY_DRAFT``). A copy, so the engine does not import the
+#: large Studio tool module at load. Fence:
+#: ``test_user_tool_build_studio.py::test_the_empty_draft_value_is_the_studio_files_value``.
+STUDIO_EMPTY_DRAFT = "empty"
+_STUDIO_HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
+
+
+@dataclass(frozen=True)
+class _StudioTarget:
+    """The checked call of a Studio build. *org*, *member*, *thread* and
+    *run* are of the run binding (R5). *package_id* is a canonical UUID, and
+    *based_on* is None for a draft with no files."""
+
+    org: str
+    member: str
+    thread: str
+    run: str
+    package_id: str
+    module: str
+    based_on: str | None
+    scopes: tuple[str, ...]
+    brief: str
+
+
+def _studio_form(gap_id: Any, package_id: Any, based_on: Any, module: Any) -> bool:
+    """True for each call that is not a plain tool build: one that names a
+    Studio argument, or no gap id. :func:`_studio_target` then refuses a
+    call that sets both ids, or neither."""
+    return gap_id is None or any(v is not None for v in (package_id, based_on, module))
+
+
+def _studio_log(target: _StudioTarget, outcome: str, started: float, rounds: int) -> None:
+    """The line of a Studio build: ids, an outcome and two counts only."""
+    _log.info(BUILD_EVENT, org=target.org, run=target.run, package=target.package_id,
+              outcome=outcome, wall_ms=int((time.monotonic() - started) * 1000),
+              rounds=rounds)
+
+
+def _studio_module_ok(module: Any) -> bool:
+    """True when *module* is a module name of the store
+    (``packages_store.is_module_path``, the ONE predicate)."""
+    from gateway.studio import packages_store
+
+    return isinstance(module, str) and packages_store.is_module_path(
+        f"{packages_store.MODULES_DIR}/{module}/main.py")
+
+
+def _studio_call_refusal(gap_id: Any, read_scopes: Any, brief: Any, package_id: Any,
+                         based_on: Any, module: Any,
+                         ) -> tuple[tuple[str, ...], str, str | None] | str:
+    """The cleaned scopes, the package id and the draft hash of a Studio
+    call, or the fixed refusal of a bad argument. It reads nothing."""
+    if gap_id is not None or package_id is None:
+        return REFUSED_INPUT.format(why="set exactly one of gap_id and package_id")
+    scopes = _clean_scopes(read_scopes)
+    if scopes is None:
+        return REFUSED_INPUT.format(why="read_scopes must name 1 to 8 read scopes of the door")
+    if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_MAX:
+        return REFUSED_INPUT.format(why=f"brief must hold 1 to {BRIEF_MAX} characters")
+    pid = package_ref(package_id)
+    if pid is None:
+        return REFUSED_INPUT.format(why="package_id must be the id of your AI Studio app")
+    if not _studio_module_ok(module):
+        return REFUSED_INPUT.format(
+            why="module must start with a letter a to z, and hold only a to z, 0 to 9 and _, "
+                "at most 40 characters")
+    if based_on is None or based_on == STUDIO_EMPTY_DRAFT:
+        return scopes, pid, None
+    if not isinstance(based_on, str) or not _STUDIO_HASH.fullmatch(based_on):
+        return REFUSED_INPUT.format(
+            why='based_on must be the value that studio_files gave: 64 hexadecimal digits, '
+                'or "empty"')
+    return scopes, pid, based_on
+
+
+async def _studio_held(org: str, member: str) -> bool | None:
+    """The answer of ``members_holding_studio`` for *member*, asked BEFORE
+    the caller opens its session (J7a). A fault reads as None, so the gate
+    of the store refuses."""
+    from gateway.studio.access import members_holding_studio
+
+    try:
+        return (await members_holding_studio([member], org)).get(member)
+    except Exception as exc:
+        _log.warning("user_tool_build.studio_held_failed", error=type(exc).__name__)
+        return None
+
+
+def _studio_code_text(code: Any) -> str:
+    """The ``ERROR_CODES`` sentence of ``code_off`` or ``code_paused``."""
+    from acb_common.studio_limits import ERROR_CODES
+
+    return str(ERROR_CODES.get(str(code)) or ERROR_CODES["code_off"])
+
+
+async def _studio_draft_refusal(target: _StudioTarget) -> str | None:
+    """None when the package is the member's, the member holds the code
+    right, and *target.based_on* is the hash of the draft now. Else the
+    fixed refusal. ONE ``tenant_session(org)`` reads the draft through
+    ``packages_store.get_draft_files`` (R5). Another member's package, a
+    package of another org and an App Workshop app all read as None.
+
+    A package whose live version is a stored tool refuses here too, with
+    ``TOOL_MODULE_REFUSED_TEXT`` (review of CE-3b-1). The owner branch of
+    ``runnable_tool_files`` gives files only for a tool version. The merge
+    keeps its own refusal under the row lock as the backstop."""
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store
+
+    held = await _studio_held(target.org, target.member)
+    try:
+        async with tenant_session(target.org) as db:
+            draft = await packages_store.get_draft_files(
+                db, target.member, target.package_id, studio_held=held)
+            live = None if draft is None else await packages_store.runnable_tool_files(
+                db, target.member, target.package_id)
+    except Exception as exc:
+        _log.warning("user_tool_build.studio_read_failed", error=type(exc).__name__)
+        return STUDIO_UNREADABLE
+    if draft is None:
+        return STUDIO_NOT_YOURS
+    if live is not None and packages_store.is_tool_version(live.files):
+        return packages_store.TOOL_MODULE_REFUSED_TEXT
+    if draft.refusal is not None:
+        return STUDIO_CODE.format(why=_studio_code_text(draft.refusal))
+    if draft.sha256 != target.based_on:
+        return STUDIO_STALE
+    return None
+
+
+async def _studio_target(turn: tuple[str, str, str, str], gap_id: Any, read_scopes: Any,
+                         brief: Any, package_id: Any, based_on: Any,
+                         module: Any) -> _StudioTarget | str:
+    """The checked target of a Studio build, or the fixed refusal. The
+    arguments first, then the member of the binding, then the draft (the
+    package, the code right and ``based_on``). Each refusal comes before the
+    card, so a stale call spares the member a card and a build of 600 s."""
+    org, member, thread, run = turn
+    checked = _studio_call_refusal(gap_id, read_scopes, brief, package_id, based_on, module)
+    if isinstance(checked, str):
+        return checked
+    scopes, pid, base = checked
+    target = _StudioTarget(org=org, member=member, thread=thread, run=run, package_id=pid,
+                           module=str(module), based_on=base, scopes=scopes, brief=str(brief))
+    why = _member_refusal(member)
+    if why is not None:
+        _studio_log(target, f"refused_{why}", time.monotonic(), 0)
+        return STUDIO_NOT_STARTED.format(module=target.module, why=why)
+    refused = await _studio_draft_refusal(target)
+    if refused is not None:
+        _studio_log(target, "refused_draft", time.monotonic(), 0)
+        return refused
+    return target
+
+
+def _studio_card(target: _StudioTarget, marked: bool) -> tuple[str, str, str]:
+    """The title, the detail and the context of the card of a Studio build
+    (decision a). The package, the module and the scopes are fenced. The
+    brief of the model is never here."""
+    from acb_common.tool_refusals import data
+
+    detail = (f"Module: {data(target.module)}. "
+              f"Read scopes: {', '.join(data(s) for s in target.scopes)}.")
+    lines = [f"The package: {data(target.package_id)}", f"The module: {data(target.module)}",
+             "Read scopes:", *(f"- {data(s)}" for s in target.scopes), CARD_PYPI,
+             STUDIO_CARD_SANDBOX]
+    if marked:
+        lines.append(CARD_MARKED)
+    return STUDIO_CARD_TITLE, detail, "\n".join(lines)
+
+
+def _studio_declined(target: _StudioTarget, why: str, started: float) -> str:
+    _studio_log(target, "declined", started, 0)
+    return STUDIO_DECLINED.format(why=why)
+
+
+async def _studio_build(target: _StudioTarget, start: Any, started: float) -> str:
+    """The build of a Studio module after the card said yes. The draft is
+    read again first, because it can change while the card waits. *start*
+    is the factory of :func:`build_tool`, the one place that names
+    ``start_build`` (SBX-F12). After a good smoke run and the end of the
+    build, :func:`_studio_merge` writes the module."""
+    from orchestrator import sandbox_broker as sb
+
+    from acb_skills import progress_notice
+
+    refused = await _studio_draft_refusal(target)
+    if refused is not None:
+        _studio_log(target, "refused_draft", started, 0)
+        return refused
+    async with progress_notice.hold_alive(_beat_ceiling(build=True)):
+        stack = contextlib.AsyncExitStack()
+        try:
+            build = await stack.enter_async_context(start())
+        except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+            await stack.aclose()
+            _studio_log(target, "not_started", started, 0)
+            return STUDIO_NOT_STARTED.format(module=target.module, why=type(exc).__name__)
+        except BuildStartFault:
+            await stack.aclose()
+            _studio_log(target, "build_failed", started, 0)
+            return STUDIO_FAILED.format(module=target.module, rounds=0, why=SANDBOX_FAILED)
+        passed, error_class = await _studio_session(stack, build, target)
+        if passed:
+            return await _studio_merge(target, build, started)
+        _studio_log(target, "build_failed", started, build.rounds)
+        return STUDIO_FAILED.format(module=target.module, rounds=build.rounds,
+                                    why=error_class or NO_PASS)
+
+
+async def _studio_session(stack: contextlib.AsyncExitStack, build: ToolBuild,
+                          target: _StudioTarget) -> tuple[bool, str | None]:
+    """The build session of a Studio module inside the build that *stack*
+    holds, with no first run (decision b). ``(True, None)`` when a smoke
+    round passed with a checked copy. The block ends the build, so each
+    grant and capability is revoked before the merge reads anything."""
+    passed, error_class = False, None
+    try:
+        async with stack:
+            await _build_session(build, need=_studio_need(target.module), brief=target.brief,
+                                 scopes=target.scopes)
+            error_class = next((r.error_class for r in reversed(build.results)
+                                if r.error_class), None)
+            passed = build.passed and build.checked is not None
+    except (SmokeRoundsExhausted, BuildBudgetExceeded) as exc:
+        return False, ROUNDS_EXHAUSTED if isinstance(exc, SmokeRoundsExhausted) else BUILD_BUDGET
+    except Exception as exc:
+        _log.warning("user_tool_build.build_fault", error=type(exc).__name__)
+        return False, SANDBOX_FAILED
+    return passed, None if passed else error_class
+
+
+def _studio_need(module: str) -> str:
+    """The need line of the session of a Studio build. It holds a module
+    name of the store rule only."""
+    return f"A module named {module} for an AI Studio app"
+
+
+async def _studio_write_refusal(build: ToolBuild, member: str) -> str | None:
+    """The gates of a Studio write after a good smoke run, or None. The
+    smoke-only twin of :func:`_persist_refusal` (decision b): the same member
+    check and the same ``refusal_marked`` read. A Studio build has no first
+    run, so no ``run_token`` exists. The smoke round that passed read its own
+    5xx count already (:meth:`ToolBuild._judge`)."""
+    from acb_auth import sandbox_capabilities
+
+    if build.member != member:
+        return MEMBER_MISMATCH
+    try:
+        if await sandbox_capabilities.refusal_marked(build.org, build.run_id):
+            return DOOR_MARKED
+    except Exception as exc:
+        _log.warning("user_tool_build.mark_unreadable", error=type(exc).__name__)
+        return DOOR_COUNTS_UNREADABLE
+    if not build.smoke_token:
+        return DOOR_COUNTS_UNREADABLE
+    return None
+
+
+async def _studio_merge(target: _StudioTarget, build: ToolBuild, started: float) -> str:
+    """Write the checked copy of *build* into the draft of the package, after
+    the build ended (CE-3b-1). The gates first: the smoke-only twin of the
+    persist gates and the host package check (decision c). Then ONE
+    ``tenant_session(org)`` calls ``packages_store.merge_module_files`` with
+    ``based_on`` of the call, so a draft that changed during the build
+    writes nothing. ``studio_held`` is asked again before the session, so a
+    member who lost the right during the build writes nothing."""
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store as store
+
+    copy = build.checked
+    rounds = build.rounds
+    refused = (await _studio_write_refusal(build, target.member) if copy is not None
+               else NO_PASS)
+    if refused is None and copy is not None:
+        _pins, refused = await _package_refusal(copy)
+    if refused is not None or copy is None:
+        _studio_log(target, "build_failed", started, rounds)
+        return STUDIO_FAILED.format(module=target.module, rounds=rounds, why=refused or NO_PASS)
+    held = await _studio_held(target.org, target.member)
+    answer, outcome = STUDIO_WRITE_FAILED, "write_failed"
+    try:
+        async with tenant_session(target.org) as db:
+            written = await store.merge_module_files(
+                db, target.member, target.package_id, target.module, copy.files,
+                based_on=target.based_on, studio_held=held)
+    except store.DraftChanged:
+        answer, outcome = STUDIO_DRAFT_CHANGED, "draft_changed"
+    except store.ToolPublishRefused:
+        answer, outcome = store.TOOL_MODULE_REFUSED_TEXT, "tool_version"
+    except store.CodeRefused as exc:
+        answer, outcome = STUDIO_WRITE_CODE.format(why=_studio_code_text(exc.code)), exc.code
+    except (store.FilesLimitExceeded, store.PackageStoreError):
+        answer, outcome = STUDIO_CAP, "too_large"
+    except Exception as exc:
+        _log.warning("user_tool_build.studio_merge_failed", error=type(exc).__name__)
+    else:
+        if written is None:
+            answer, outcome = STUDIO_GONE, "not_found"
+        else:
+            answer, outcome = STUDIO_SAVED.format(
+                module=target.module, rounds=rounds, package=target.package_id,
+                based_on=written.sha256 or STUDIO_EMPTY_DRAFT), "merged"
+    _studio_log(target, outcome, started, rounds)
+    return answer
 
 
 def _call_refusal(gap_id: Any, read_scopes: Any, brief: Any, inputs: Any,

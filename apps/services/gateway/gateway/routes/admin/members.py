@@ -1304,6 +1304,51 @@ async def purge_knowledge_member(db: Any, org_id: str, email: str) -> list[Any]:
     return await kb_sources.purge_member_sources(db, str(org_id), email)
 
 
+#: WS-STU B6b. Why the audit row of a clear of ``run_as`` by a purge exists.
+RUN_AS_PURGE_REASON = "member_purged"
+
+
+def run_as_purger(actor_email: str | None) -> str:
+    """The stamp of a clear of ``run_as`` by a purge (WS-STU B6b).
+
+    The admin door passes the address of the admin, and the stamp is that
+    address in lower case. The operator door passes ``operator``, which is no
+    address, so the stamp is ``system:operator``. The store takes a
+    ``system:`` actor for a clear only (``store._run_as_setter``)."""
+    actor = (actor_email or "").strip().lower()
+    if "@" in actor:
+        return actor
+    return f"system:{actor or 'purge'}"
+
+
+async def purge_package_run_as(db: Any, email: str, actor_email: str | None) -> int:
+    """The Studio half of a purge (WS-STU B6b). Each install of the bound org
+    whose ``run_as`` names *email* is cleared through the one writer
+    (``package_host/store.clear_run_as_of``, which calls ``set_run_as``).
+    Each clear writes one ``app_audit`` row (op ``package.run_as``) with the
+    shape of the route ``PUT /studio/packages/{id}/install/run-as``. The row
+    names the install, the old member (``was``) and the actor. The SQL runs in
+    the caller's transaction, so a refused purge clears nothing. Answers the
+    number of installs that it cleared.
+
+    The same address in another org stays, because each read names the bound
+    org. An install that names another member stays. A ``run_as_set_by`` that
+    names the leaver on such an install stays too (D63)."""
+    from gateway.package_host import store as host_store
+    from gateway.routes.apps._common import record_app_audit_in
+
+    by = run_as_purger(actor_email)
+    cleared = await host_store.clear_run_as_of(db, member=email, set_by=by)
+    for one in cleared:
+        # The audit row commits with the clear, or neither does.
+        await record_app_audit_in(
+            db, app_id=one.app_id, user_email=by, kind="action", app_version=one.version,
+            detail={"op": "package.run_as", "scope_kind": one.scope_kind,
+                    "scope": one.scope_subject, "install_id": one.install_id,
+                    "run_as": None, "was": one.was, "reason": RUN_AS_PURGE_REASON})
+    return len(cleared)
+
+
 async def purge_member_rows(
     db: Any,
     org_id: str,
@@ -1350,6 +1395,11 @@ async def purge_member_rows(
     below. A refusal after it rolls it back with the rest. This body is the
     one place that deletes an ``app_user`` row of a live org. The org purge
     (``acb_auth.offboard``) deletes the org row, and the rules go with it.
+
+    WS-STU B6b: after invariant 1, each install of the org whose ``run_as``
+    names the member is cleared (:func:`purge_package_run_as`). Its org lock
+    of ``package_install`` comes AFTER the lock of the first statement, so
+    the order of the two locks is the same in each purge.
     """
     from gateway.routes.admin.integration_access import scrub_member_rules
 
@@ -1358,6 +1408,9 @@ async def purge_member_rows(
 
     await scrub_member_rules(db, org_id, addr)
     await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
+    # WS-STU B6b: no install of this org runs as the leaver any more. It comes
+    # after the scrub, so the org rule lock stays the first lock.
+    await purge_package_run_as(db, addr, actor_email)
 
     # EM-G11f1b: the plans, then the purge rows, before any delete. The
     # cascade of `email_accounts` deletes the filter ids, and the purge row

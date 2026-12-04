@@ -951,9 +951,9 @@ Section 6 sets the order of the waves. Each wave moves its rows from
 `WAVES` lists the board tasks that build it, and a wave with no task fails.
 `P0_CEILING` keeps the debt of each app at P-0. A ceiling above its baseline
 names the task that pays it in its comment, as "Paid by task N", and N is a
-task of the wave of that app. Three ceilings are above P-0 now (calendar,
-settings, studio), and each one names its
-task. PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
+task of the wave of that app. On 2026-12-03 the calendar went one above P-0
+with the meeting answer of CE-19, and task 5000 pays it.
+PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
 so task 3678 is its task. Fence: `tests/unit/test_chat_parity.py`.
 
 P-6 (Workflows) paid its first parity rows through `ai_studio.md` rows E13a
@@ -1468,6 +1468,10 @@ J6b-2 (task 1426) raised studio from 0 to 1. The Install button of the consent s
 click of the member, and no kind of exemption fits it. The consent read is a `stream`
 exemption. PAR-9b (task 4816) paid the install row with `studio_install_package`.
 Its card shows the same terms, and the ceiling went from 1 to 0.
+
+J7-UI (task 4868) raised studio from 4 to 8: the read, the save, the pause and the
+resume of the code right. J7 says that an agent never writes that list. A chat tool
+for the writes waits for an owner decision.
 
 ### 6.3 Rungs 0 to 3, slice by slice
 

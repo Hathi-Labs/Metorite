@@ -197,6 +197,19 @@ class EntryModel(BaseModel):
     meeting_id: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+    #: CE-19. Where I answer a synced meeting: ``here`` (Outlook, from
+    #: Metorite) or ``provider`` (Google, in Google Calendar). NULL with
+    #: ``CALENDAR_RSVP_ORGS`` off, and where I have no answer to give.
+    answer: Literal["here", "provider"] | None = None
+
+
+def _answer_place(data: dict[str, Any]) -> str | None:
+    if (not data["is_mine"] or data["kind"] != "external" or data["my_rsvp"] is None
+            or data["status"] == "cancelled"):
+        return None
+    if data["source"] == "outlook":
+        return "here"
+    return "provider" if data["source"] == "google" and data["external_url"] else None
 
 
 def _wire(value: Any) -> Any:
@@ -483,8 +496,132 @@ def _bind(column: str) -> str:
     return f"CAST(:{column} AS uuid)" if column in _UUID_COLUMNS else f":{column}"
 
 
+# ── One event across sources (CE-17, §8.4 rule 3) ──────────────────────────
+#
+# A READ rule, and nothing is deleted. So a disconnect brings the mailed entry
+# back. Each EXISTS reads the whole table, never the window: a synced copy that
+# moved out of the window still wins.
+
+
+def _same_event(a: str, b: str) -> str:
+    """True when rows *a* and *b* are one event: one UID and one instance.
+
+    A row with no RECURRENCE-ID matches only another single event. An instance
+    whose original start is unknown has a series id and no RECURRENCE-ID, so it
+    matches nothing."""
+    return (
+        f"{a}.ical_uid = {b}.ical_uid "
+        f"AND {a}.recurrence_id IS NOT DISTINCT FROM {b}.recurrence_id "
+        f"AND ({a}.recurrence_id IS NOT NULL "
+        f"OR ({a}.external_series_id IS NULL AND {b}.external_series_id IS NULL))"
+    )
+
+
+def trusted_invite(invite: str) -> str:
+    """True when the organizer that *invite* claims may be believed: its sender
+    is known, or the organizer mailed it. ``writer._CANCEL_INVITE_SQL`` holds
+    the same rule."""
+    return (f"(COALESCE({invite}.invite_list, 'grid') = 'grid' "
+            f"OR {invite}.invite_sender = {invite}.organizer_email)")
+
+
+def _invite_of(invite: str, synced: str) -> str:
+    """True when the synced row *synced* is the event of the invite *invite*.
+    Both name the same organizer (CE-16a). A stranger who knows a UID can put
+    an event with it in an account, but then the organizer differs, and both
+    show. An invite of the list ``new`` matches only when its organizer mailed
+    it. So a stranger who names the real organizer never links their mail to
+    the real event.
+    An invite for a whole series (a rule and no RECURRENCE-ID) is the event of
+    every synced instance with its UID."""
+    return (
+        f"{invite}.organizer_email = {synced}.organizer_email AND "
+        f"{trusted_invite(invite)} AND "
+        f"(({invite}.recurrence IS NOT NULL AND {invite}.recurrence_id IS NULL "
+        f"AND {invite}.ical_uid = {synced}.ical_uid) "
+        f"OR (({invite}.recurrence IS NULL OR {invite}.recurrence_id IS NOT NULL) "
+        f"AND {_same_event(invite, synced)}))"
+    )
+
+
+#: A mailed invite hides when I hold a synced copy of it. A cancelled copy
+#: hides it too, because the provider holds the live state.
+_NOT_SHADOWED_INVITE = (
+    "NOT (e.kind = 'invite' AND e.owner_email = :me AND e.ical_uid IS NOT NULL "
+    "AND EXISTS (SELECT 1 FROM calendar_entries s "
+    "WHERE s.organization_id = e.organization_id AND s.owner_email = :me "
+    f"AND s.connection_id IS NOT NULL AND {_invite_of('e', 's')}))"
+)
+
+#: Google and Outlook may both hold one meeting. One copy shows: a live copy
+#: before a cancelled one, then the copy that I answered best (CE-18), then a
+#: fixed order. Two rows of ONE account are the
+#: provider's own two events, so both stay. The two copies must also start
+#: together. A stranger who knows a UID can put an event with it in one
+#: account, and one account may not hold a move yet. In each case both show.
+def _answer_rank(row: str) -> str:
+    """0 for an accept or no question, up to 3 for a decline."""
+    return (
+        "COALESCE((SELECT CASE y.rsvp WHEN 'accepted' THEN 0 WHEN 'tentative' THEN 1 "
+        "WHEN 'needs_action' THEN 2 ELSE 3 END FROM calendar_entry_attendees y "
+        f"WHERE y.organization_id = {row}.organization_id AND y.entry_id = {row}.id "
+        "AND y.member_email = :me), 0)")
+
+
+_NOT_SECOND_COPY = (
+    "NOT (e.kind = 'external' AND e.owner_email = :me AND e.ical_uid IS NOT NULL "
+    "AND EXISTS (SELECT 1 FROM calendar_entries t "
+    "WHERE t.organization_id = e.organization_id AND t.owner_email = :me "
+    f"AND t.kind = 'external' AND {_same_event('t', 'e')} "
+    "AND t.connection_id <> e.connection_id "
+    "AND t.starts_at IS NOT DISTINCT FROM e.starts_at "
+    "AND t.start_date IS NOT DISTINCT FROM e.start_date "
+    f"AND (t.status = 'cancelled', {_answer_rank('t')}, t.source, t.connection_id) "
+    f"< (e.status = 'cancelled', {_answer_rank('e')}, e.source, e.connection_id)))"
+)
+
+#: The mail of the invite, on the synced copy that took its place. Only on my
+#: own row, from my own invite.
+_LINKED_MAIL = (
+    "(SELECT i.mail_message_id FROM calendar_entries i "
+    "WHERE e.owner_email = :me AND e.connection_id IS NOT NULL "
+    "AND i.organization_id = e.organization_id AND i.owner_email = :me AND i.kind = 'invite' AND i.mail_message_id IS NOT NULL "
+    f"AND {_invite_of('i', 'e')} "
+    "ORDER BY (i.recurrence_id IS NULL), i.created_at, i.id LIMIT 1)"
+)
+
+
+#: A mailed invite of a stranger waits in "New invites", and never on the grid
+#: or in the chat (rule 8). A cancelled invite shows struck for 24 hours.
+_ON_THE_GRID = (
+    "NOT (e.kind = 'invite' AND (e.invite_list IS NOT DISTINCT FROM 'new' "
+    "OR (e.status = 'cancelled' AND e.cancelled_at < now() - interval '24 hours')))"
+)
+
+
+def _read_sql(invites: bool) -> str:
+    """The window read. With the invites flag off, no mailed entry shows and no
+    match runs."""
+    sql = _select_sql(_WINDOW)
+    if not invites:
+        return sql + " WHERE e.kind <> 'invite'" + _ORDER_SQL
+    sql = sql.replace(
+        "SELECT e.*, ", f"SELECT e.*, {_LINKED_MAIL} AS linked_mail_id, ", 1)
+    where = " AND ".join((_ON_THE_GRID, _NOT_SHADOWED_INVITE, _NOT_SECOND_COPY))
+    return sql + " WHERE " + where + _ORDER_SQL
+
+
+def _with_mail(data: dict[str, Any], row: Any) -> dict[str, Any]:
+    """*data* with ``mail_message_id``, on my own row only."""
+    if data["is_mine"]:
+        mail = row.mail_message_id or row.linked_mail_id
+        data["mail_message_id"] = None if mail is None else str(mail)
+    return data
+
+
 async def read_my_entries(
-    db: Any, me: str, start: datetime, end: datetime,
+    db: Any, me: str, start: datetime, end: datetime, *, invites: bool = False,
+    rsvp: bool = False,
 ) -> list[dict[str, Any]]:
     """The entries in ``[start, end)`` that I own or attend, on *db*.
 
@@ -500,8 +637,15 @@ async def read_my_entries(
         "start_date": _utc_day(start, -1),
         "end_date": _utc_day(end, 1),
     }
-    rows = (await db.execute(text(_select_sql(_WINDOW) + _ORDER_SQL), params)).fetchall()
-    return [_out(row, me) for row in rows]
+    rows = (await db.execute(text(_read_sql(invites)), params)).fetchall()
+    if invites:
+        found = [_with_mail(_out(row, me), row) for row in rows]
+    else:
+        found = [_out(row, me) for row in rows]
+    if rsvp:
+        for data in found:
+            data["answer"] = _answer_place(data)
+    return found
 
 
 def _utc_day(when: datetime, slack: int) -> date:

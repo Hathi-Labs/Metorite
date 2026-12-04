@@ -44,6 +44,7 @@ from zoneinfo import ZoneInfo
 from acb_auth import UserContext, get_current_user
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
+from gateway.calendar_sync.flags import invites_allowed, rsvp_allowed
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
@@ -2838,7 +2839,10 @@ async def my_calendar(
         # are the member's own, and no entry is in the reach of a task.
         if (with_entries and events_enabled() and _may_read_entries(user)
                 and not getattr(user, "run_agent", None)):
-            entries = await read_my_entries(db, email, window["start"], window["end"])
+            org = str(user.organization_id or "") or None
+            entries = await read_my_entries(
+                db, email, window["start"], window["end"],
+                invites=invites_allowed(org), rsvp=rsvp_allowed(org, email))
 
     items.sort(key=calendar_key)
     # Deliberately unpaged: a window is already the bound, and a paged calendar

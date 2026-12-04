@@ -720,9 +720,20 @@ def test_the_store_imports_the_one_groups_query_and_never_load_org_setting() -> 
 #:
 #: G17b (task 4866) widens it once more: ``revert_to_revision`` restores the
 #: files of a revision, so it asks the gate when the restored map is not empty.
+#:
+#: CE-3a (task 4957) moves the gate of a save into ONE private writer,
+#: ``_write_draft_files``. ``save_draft_files`` (the member path) and
+#: ``merge_module_files`` (the module path) are its only two callers, and the
+#: scan watches both names. No route names ``merge_module_files``.
 _GATE = frozenset({"code_right", "code_refusal"})
 _DRAFT_FILES = frozenset({"get_draft_files", "save_draft_files"})
 _PUBLISH_GATE = frozenset({"publish_version", "rollback", "revert_to_revision"})
+_FILE_WRITER = "_write_draft_files"
+_MODULE_MERGE = "merge_module_files"
+#: The names that the scan watches as a draft-files function.
+_WATCHED_FILES = _DRAFT_FILES | {_FILE_WRITER, _MODULE_MERGE}
+#: The store scopes that name the gate.
+_STORE_GATE = frozenset({"get_draft_files", _FILE_WRITER}) | _PUBLISH_GATE
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
 _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
@@ -731,12 +742,19 @@ _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
 #: the module ``code_right`` in many scopes (the admin routes read and write
 #: the setting), so for that file the scan watches ``code_refusal`` alone.
 _CODE_SETTINGS = "apps/services/gateway/gateway/routes/studio/code_settings.py"
+#: CE-3b-1 (task 4958) widens the scan by ONE file: the build engine. Its
+#: Studio form reads the draft before the card (``_studio_draft_refusal``,
+#: through ``get_draft_files``) and writes the module after a good smoke run
+#: (``_studio_merge``, through ``merge_module_files``). No other scope of it
+#: names a draft-files function, and none names the gate.
+_USER_TOOL_BUILD = "packages/acb_skills/acb_skills/user_tool_build.py"
 _SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # (the scopes that name the gate, the scopes that name a draft-files function)
     _PACKAGES: (frozenset(), _DRAFT_FILES),
-    _PACKAGES_STORE: (_DRAFT_FILES | _PUBLISH_GATE, frozenset()),
+    _PACKAGES_STORE: (_STORE_GATE, frozenset({"save_draft_files", _MODULE_MERGE})),
     _OBJECTS_STORE: (frozenset(), frozenset()),
     _CODE_SETTINGS: (frozenset({"get_my_code_right"}), frozenset()),
+    _USER_TOOL_BUILD: (frozenset(), frozenset({"_studio_draft_refusal", "_studio_merge"})),
 }
 #: The names that the scan watches as the gate, for each file. The default is
 #: :data:`_GATE`.
@@ -758,7 +776,7 @@ def _gate_imports(tree: ast.Module) -> list[tuple[str, str, str | None, bool]]:
     depth: ``(module, name, asname, at the module level)``."""
     top = {id(n) for n in tree.body}
     found: list[tuple[str, str, str | None, bool]] = []
-    watched = _GATE | _DRAFT_FILES
+    watched = _GATE | _WATCHED_FILES
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -822,9 +840,10 @@ def code_right_readers(src: str, names: frozenset[str] = _GATE) -> set[str]:
 
 
 def draft_files_callers(src: str) -> set[str]:
-    """Each scope of *src* that names ``get_draft_files`` or
-    ``save_draft_files`` (or an alias of either)."""
-    return _naming(src, _DRAFT_FILES)
+    """Each scope of *src* that names ``get_draft_files``,
+    ``save_draft_files``, ``_write_draft_files`` or ``merge_module_files``
+    (or an alias of one)."""
+    return _naming(src, _WATCHED_FILES)
 
 
 def bad_gate_imports(rel: str, src: str) -> list[tuple[str, str, str | None, bool]]:
@@ -955,7 +974,7 @@ def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -
     ``publish_version`` or ``rollback`` also changes the set, so the scan
     names that too."""
     src = _store_src()
-    assert code_right_readers(src) == set(_DRAFT_FILES | _PUBLISH_GATE)
+    assert code_right_readers(src) == set(_STORE_GATE)
     for fn, anchor in (
             ("_append_version", "    params: dict[str, Any] = {\n        \"id\": pid, \"manifest\""),
             ("persist_tool", "    m = _member(member)\n    known = _catalog(catalog)\n"),
@@ -991,6 +1010,57 @@ def test_a_manifest_save_through_get_draft_files_fails_the_scan() -> None:
                             "    return store.save_draft_files\n\n\nasync def _publish_draft(", 1)
     assert called != routes
     assert "_publish_draft_probe" in draft_files_callers(called)
+
+
+def module_writers(src: str) -> dict[str, list[object]]:
+    """Each scope of *src* that calls ``_write_draft_files``, with the value
+    of its ``modules`` keyword (a constant, or the source text)."""
+    found: dict[str, list[object]] = {}
+    for scope, node in _scopes(ast.parse(src)):
+        for sub in ast.walk(node):
+            if not (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)
+                    and sub.func.id == _FILE_WRITER):
+                continue
+            value = next((k.value for k in sub.keywords if k.arg == "modules"), None)
+            found.setdefault(scope, []).append(
+                value.value if isinstance(value, ast.Constant) else ast.unparse(value)
+                if value is not None else None)
+    return found
+
+
+def test_only_the_merge_writes_a_module() -> None:
+    """CE-3a decision 4 (R7 fence). ``save_draft_files`` calls the writer with
+    ``modules=False``, and only ``merge_module_files`` passes ``modules=True``.
+    No other store scope calls the writer. CE-3b-1 (task 4958) widens the
+    list by ONE file: the build engine ``user_tool_build.py`` is the one
+    caller of ``merge_module_files`` outside the store, and only its scope
+    ``_studio_merge`` names it (the scan of :data:`_SCAN`). No route names
+    it."""
+    src = _store_src()
+    assert module_writers(src) == {"save_draft_files": [False], _MODULE_MERGE: [True]}
+    sources = {p.relative_to(_ROOT).as_posix(): p.read_text(encoding="utf-8")
+               for p in _python_files()}
+    naming = {rel for rel, text_ in sources.items() if _MODULE_MERGE in text_}
+    assert naming == {_PACKAGES_STORE, _USER_TOOL_BUILD}
+    engine = sources[_USER_TOOL_BUILD]
+    assert _naming(engine, frozenset({_MODULE_MERGE})) == {"_studio_merge"}
+
+
+def test_a_second_module_writer_fails_the_fence() -> None:
+    """Non-vacuity: ``save_draft_files`` with ``modules=True``, or a new
+    store function that calls the writer, changes the map."""
+    src = _store_src()
+    flag = "modules=False)"
+    assert src.count(flag) == 1
+    opened = src.replace(flag, flag.replace("modules=False", "modules=True"), 1)
+    assert module_writers(opened)["save_draft_files"] == [True]
+    extra = src + ("\n\nasync def _probe(db):\n"
+                   "    return await _write_draft_files(db, 'a@b.c', 'x', {}, author=None, "
+                   "expected_hash=None, studio_held=True, modules=True)\n")
+    assert "_probe" in module_writers(extra)
+    routes = (_ROOT / _PACKAGES).read_text(encoding="utf-8")
+    probe = routes + "\n\nasync def _probe():\n    return store.merge_module_files\n"
+    assert "_probe" in draft_files_callers(probe)
 
 
 # ── Finding 1: each statement names the bound org ──────────────────────────

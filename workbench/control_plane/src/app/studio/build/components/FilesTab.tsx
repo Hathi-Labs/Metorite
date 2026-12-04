@@ -8,7 +8,8 @@
  * Delete change the map of files in the editor state, and one Save sends the whole map with the hash
  * that the read gave. A member who has no code right sees the files read only, with the plain sentence
  * of the refusal. Clear all stays on: a member without the right can still empty the draft. A 409
- * loads the newer files and says so. The tab makes no call: `useDraftFiles` holds the state and the
+ * loads the newer files and says so. CE-3a: a member who opens a file under `modules/` sees it read
+ * only, with one sentence, and Rename and Delete are off. Clear all keeps the module files. The tab makes no call: `useDraftFiles` holds the state and the
  * two calls (`draftFiles.ts`).
  */
 import { useState } from "react";
@@ -18,7 +19,8 @@ import UnsavedMark from "@/components/UnsavedMark";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
-import { filesAsk } from "@/lib/studio/draftFiles";
+import { filesAsk, moduleEntries } from "@/lib/studio/draftFiles";
+import { moduleNotice } from "@/lib/studio/draftFilesState";
 import type { DraftFiles } from "@/lib/studio/useDraftFiles";
 
 type Form = { kind: "add" | "rename"; value: string } | null;
@@ -30,8 +32,10 @@ export default function FilesTab({ draft }: { draft: DraftFiles }) {
   const [form, setForm] = useState<Form>(null);
   const [ask, setAsk] = useState<Ask>(null);
   const count = Object.keys(files).length;
+  const clearable = count - Object.keys(moduleEntries(files)).length;
+  const moduleLine = moduleNotice(state);
   const text = selected !== null && Object.prototype.hasOwnProperty.call(files, selected) ? files[selected] : null;
-  const words = ask ? filesAsk(ask, count, selected) : null;
+  const words = ask ? filesAsk(ask, ask === "clear" ? clearable : count, selected) : null;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -46,10 +50,10 @@ export default function FilesTab({ draft }: { draft: DraftFiles }) {
         {dirty ? <UnsavedMark label /> : <span className="text-xs text-muted-foreground">No unsaved changes</span>}
         <span className="flex-1" />
         <Button size="sm" variant="secondary" icon="FilePlus" disabled={locked} onClick={() => setForm({ kind: "add", value: "" })}>Add file</Button>
-        <Button size="sm" variant="secondary" icon="Pencil" disabled={locked || selected === null}
+        <Button size="sm" variant="secondary" icon="Pencil" disabled={locked || selected === null || moduleLine !== null}
           onClick={() => setForm({ kind: "rename", value: selected ?? "" })}>Rename</Button>
-        <Button size="sm" variant="secondary" icon="Trash2" disabled={locked || selected === null} onClick={() => setAsk("delete")}>Delete</Button>
-        <Button size="sm" variant="secondary" icon="Eraser" disabled={saving || (count === 0 && !dirty)} onClick={() => setAsk("clear")}>Clear all</Button>
+        <Button size="sm" variant="secondary" icon="Trash2" disabled={locked || selected === null || moduleLine !== null} onClick={() => setAsk("delete")}>Delete</Button>
+        <Button size="sm" variant="secondary" icon="Eraser" disabled={saving || (clearable === 0 && !dirty)} onClick={() => setAsk("clear")}>Clear all</Button>
         <Button size="sm" variant="secondary" icon="Undo2" disabled={!dirty || saving} onClick={() => setAsk("revert")}>Revert</Button>
         <Button size="sm" icon="Save" loading={saving} disabled={!dirty || locked} onClick={draft.save} title="Save (Ctrl+S or Cmd+S in the editor)">Save</Button>
       </div>
@@ -75,9 +79,14 @@ export default function FilesTab({ draft }: { draft: DraftFiles }) {
       {selected !== null && text !== null ? (
         <>
           <p className="truncate border-b border-border px-3 py-1 font-mono text-xs text-muted-foreground" data-file-path>{selected}</p>
+          {moduleLine ? (
+            <p role="status" data-files-module className="border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+              {moduleLine}
+            </p>
+          ) : null}
           <div className="min-h-0 flex-1" data-code-editor>
-            <CodeEditor key={`${selected}:${rev}`} path={selected} language="typescript" value={text} readOnly={locked}
-              onChange={(t) => draft.type(selected, t)} onSave={draft.save} />
+            <FileEditor key={`${selected}:${rev}`} selected={selected} text={text} draft={draft}
+              locked={locked || moduleLine !== null} />
           </div>
         </>
       ) : (
@@ -97,5 +106,16 @@ export default function FilesTab({ draft }: { draft: DraftFiles }) {
         }}
         onCancel={() => setAsk(null)} />
     </div>
+  );
+}
+
+/**
+ * The one TypeScript editor of a draft file. `locked` is the read-only state of the tab: the gate
+ * refuses, a save is in flight, or the file is part of a module (CE-3a).
+ */
+function FileEditor({ selected, text, draft, locked }: { selected: string; text: string; draft: DraftFiles; locked: boolean }) {
+  return (
+    <CodeEditor path={selected} language="typescript" value={text} readOnly={locked}
+      onChange={(t) => draft.type(selected, t)} onSave={draft.save} />
   );
 }

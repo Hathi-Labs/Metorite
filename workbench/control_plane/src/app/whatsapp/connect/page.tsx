@@ -33,6 +33,7 @@ import {
   type SignupEvent,
 } from "./signupSession";
 import { productName } from "@/lib/brand";
+import { companyName } from "@/lib/brandText";
 
 const STEPS = ["Prerequisites", "Webhook", "Credentials", "Done"];
 
@@ -621,7 +622,7 @@ function StepCredentials({
           <TextInput
             value={displayName}
             onChange={setDisplayName}
-            placeholder="e.g. Fracktal Works"
+            placeholder={`e.g. ${companyName()}`}
           />
         </Field>
         <Field label="Phone number">
