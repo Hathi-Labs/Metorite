@@ -63,7 +63,7 @@ import SaveMark, { type SaveMarkProps } from "@/components/ui/SaveMark";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import Tabs, { type TabDef } from "@/components/Tabs";
 import { useAction } from "@/lib/useAction";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   orderLanes,
   REQUIREABLE_FIELD_LABELS,
@@ -78,6 +78,7 @@ import { defaultDealName, defaultFeedWords, type PipelineKind } from "../lib/new
 import { orderedPipelines, placesOf, showPicker } from "../lib/pipelines";
 import {
   markLineClass,
+  revealFailedMark,
   hideSave,
   reasonDraftKey,
   reasonDrop,
@@ -1577,11 +1578,14 @@ export function MirrorStageForm({
 /**
  * The result of a save, on its own line under its row or its list. Idle, the
  * line takes no room (`markLineClass`). The `SaveMark` stays mounted, so a
- * screen reader hears each change of its live region.
+ * screen reader hears each change of its live region. A failure scrolls the
+ * line into view, once (`revealFailedMark`).
  */
 function MarkLine({ action, at }: { action: SaveMarkProps["action"]; at: "row" | "list" }) {
+  const line = useRef<HTMLDivElement>(null);
+  useEffect(() => revealFailedMark(action.phase, line.current), [action.phase]);
   return (
-    <div data-mark-line={at} className={markLineClass(action.phase, at)}>
+    <div ref={line} data-mark-line={at} className={markLineClass(action.phase, at)}>
       <SaveMark action={action} className="w-full" />
     </div>
   );

@@ -167,3 +167,12 @@ export function markLineClass(phase: string, at: "row" | "list"): string {
   if (phase === "idle") return "h-0 overflow-hidden";
   return at === "row" ? "flex px-4 pb-2" : "flex border-t border-border px-4 py-2";
 }
+
+/**
+ * A long list can put a failed mark off the screen, so its line scrolls into
+ * view. Only a failure scrolls. The caller runs this on a change of phase, so
+ * one failure scrolls once. "instant" never animates, for each motion setting.
+ */
+export function revealFailedMark(phase: string, line: Pick<Element, "scrollIntoView"> | null): void {
+  if (phase === "failed") line?.scrollIntoView({ block: "nearest", behavior: "instant" });
+}

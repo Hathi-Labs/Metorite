@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
   marks: [] as any[],
   nodes: [] as { type: any; props: any }[],
   stack: null as any,
+  effects: [] as { run: () => void; deps: unknown[] }[],
+  seen: [] as string[],
   toasts: [] as unknown[],
 }));
 
@@ -33,7 +35,11 @@ vi.mock("react", async (load) => {
     };
     return [h.cells[i], set];
   };
-  return { ...real, default: { ...real, useState }, useState };
+  // A static render runs no effect. Keep those of the mark lines for `commit`.
+  const useEffect = (run: () => void, deps: unknown[] = []) => {
+    if (String(run).includes("revealFailedMark")) h.effects.push({ run, deps });
+  };
+  return { ...real, default: { ...real, useState, useEffect }, useState, useEffect };
 });
 
 for (const runtime of ["react/jsx-runtime", "react/jsx-dev-runtime"]) {
@@ -162,6 +168,7 @@ function draw(): string {
   h.at = h.runnerAt = 0;
   h.marks = [];
   h.nodes = [];
+  h.effects = [];
   const store = useCrmStore.getState();
   const noop = async () => true;
   html = renderToStaticMarkup(
@@ -348,6 +355,58 @@ describe("the stage order on screen", () => {
     server.fail = null;
     await markUndo(0);
     expect(server.writes.at(-1)).toBe(ids("bac"));
+  });
+});
+
+/**
+ * The commit that a browser does: put a node in each mark line ref, then run
+ * the effects whose deps changed. Returns the scroll calls of each line.
+ */
+function commit(scrolls: unknown[][]) {
+  props((p, t) => t === "div" && typeof p["data-mark-line"] === "string").forEach((line, i) => {
+    line.ref.current = { scrollIntoView: (o: unknown) => (scrolls[i] ??= []).push(o) };
+  });
+  h.effects.forEach((effect, i) => {
+    const deps = JSON.stringify(effect.deps);
+    if (h.seen[i] !== deps) effect.run();
+    h.seen[i] = deps;
+  });
+}
+
+describe("a failed mark comes into view", () => {
+  it("scrolls on a failure only, and once for each failure", async () => {
+    await open("lost-reasons");
+    h.seen = [];
+    const scrolls: unknown[][] = [];
+    const step = async () => (await settle(), commit(scrolls));
+    commit(scrolls);
+    boxes()[0].onChange({ target: { checked: true } });
+    draw();
+    commit(scrolls); // running
+    await step(); // saved
+    expect(scrolls).toEqual([]);
+
+    server.fail = "write";
+    boxes()[1].onChange({ target: { checked: true } });
+    await step();
+    await step(); // the same failure, drawn again
+    expect(scrolls[1]).toEqual([{ block: "nearest", behavior: "instant" }]);
+    expect(Object.keys(scrolls)).toEqual(["1"]);
+  });
+
+  it("the stage list mark is not in the header", async () => {
+    await open("stages");
+    const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+    expect(header).not.toBe("");
+    expect(header).not.toContain("data-save-mark");
+  });
+
+  it("a Mirror row mark is not inside the row of controls", async () => {
+    await open("lost-reasons", { mirror: true });
+    const row = html.slice(html.indexOf("<li"), html.indexOf("</li>"));
+    const before = row.slice(0, row.indexOf('<div data-mark-line="row"'));
+    expect(before).toContain('type="checkbox"');
+    expect(before.match(/<div/g)).toHaveLength(before.match(/<\/div>/g)?.length ?? 0);
   });
 });
 
