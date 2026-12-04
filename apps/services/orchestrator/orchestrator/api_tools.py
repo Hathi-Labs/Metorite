@@ -379,6 +379,12 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     # A NEW dict and list, so an agent object that another run holds never
     # changes (a per-run view shares the dict of its agent).
     agent.default_options = {**opts, "tools": [*list(opts.get("tools") or []), *tools]}
+    if any(not c.first_party for c in usable):
+        # SBX-20c (agent_sandbox.md §12.8): the brief carries the text of a
+        # template that is not T1, and the model reads it with no tool call.
+        from acb_skills.egress import flag_outside_text
+
+        flag_outside_text(agent)
     server_brief.set_api_attached(
         [(f"api:{c.name}", server_brief.api_brief(c.label, c.name, c.summary, c.ops,
                                                   first_party=c.first_party))

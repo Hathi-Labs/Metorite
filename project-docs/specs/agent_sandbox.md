@@ -5548,9 +5548,9 @@ index on `user_tool_runs (organization_id, app_id)` waits for a measurement.
 
 ### 12.8 SBX-20 — the build in the same turn, and its liveness
 
-**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark and merged (PR 3415, `30d9cb510`, task 3981). Its done-when 20 waits for task 4230. The
-spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Both parts ship
-dark. Tier HIGH.
+**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark and merged (PR 3415, `30d9cb510`, task 3981). Its done-when 20 waits for task 4230. 20c is built dark on branch `sbx20c` (task 3981, owner call O4 answered 2026-12-02), not merged. The
+spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Each part ships
+dark at Tier HIGH.
 
 **Not in SBX-20:** repair (SBX-12), write scopes (SBX-5c2), metering (SBX-7),
 the progress line and the member copy (SBX-21), any flip, any broker or
@@ -5666,7 +5666,7 @@ defaults of §0d.
 20. The demo on the dev stack, with captures on task 3981. It waits for task
     4230 (a model key on a dev stack).
 
-**SBX-20c (not built), owner call O4.** The review of SBX-20b found a gap in
+**SBX-20c (built dark, branch `sbx20c`), owner call O4.** The review of SBX-20b found a gap in
 "keep the card for outside content" (answer `8c7fc3a3`). The session mark covers
 the answers of the email assistant, notes, people and some tools. It does not
 cover a web page (`fetch_page` frames its text) or an MCP result (`_maf_mcp`
@@ -5680,6 +5680,114 @@ and read by the inline gate beside the session mark. Do not hook
 too, and inline would turn off for most CRM turns. The flag
 `USER_TOOL_INLINE_ORGS` must not turn on before SBX-20c (or the owner's other
 answer) and SBX-21 (§12.11).
+
+**The owner answer (2026-12-02 05:31 UTC, answer `cf77359e`, `run_flag`):**
+"Mark the run when it reads outside text". SBX-20c builds that option only.
+
+- **The store.** `egress.mark_run_outside_text()` and
+  `egress.run_read_outside_text()`. The key is the bound tenant and the bound
+  `run_id` of the artifact context, never an argument (R5). The store is
+  `egress._RunMarks`, a process map of at most `RUN_MARK_MAX` (65536) runs.
+  No Redis stands behind it. A mark older than `RUN_MARK_TTL_S` (24 hours)
+  goes first, because its run ended. An eviction of a younger mark reads
+  each unknown run as marked until that mark ages out. A read fault reads as
+  marked. The risk that stays is availability, not safety. After such an
+  eviction, no inline build in that process skips the card for up to 24
+  hours. That needs 65536 marked runs in one process in one day.
+- **ONE seam, fail closed (repair round 2).** The first two rounds marked
+  the run route by route, and each verify found more routes. So no route
+  marks the run now. `_tool_injection._apply_run_mark` runs in
+  `_inject_agent_tools` after the dry-run step, on each run path (stream,
+  batch and sub-run). It puts `egress.MarkRunOnToolCall` first in the `middleware` list of a
+  per-run copy of each native agent. Each tool call of the run passes it.
+  It marks the run before the call runs, unless `egress.run_clear_call` is
+  true. That is true only when all three hold:
+  - The tool name is on the clear list below.
+  - The tool object is the platform's own (`egress._platform_owned`). So a
+    tool of another repo that borrows the name marks.
+  - The tool is no MCP tool, and the live tool list holds no MCP tool.
+  A new tool is not on the list, so its call marks the run. A fault in the
+  check marks the run.
+- **The clear tools.** Each answers with the platform's fixed text or the
+  organization's own records, and nothing else. A tool that a reviewer is
+  not sure of stays off. `test_the_clear_list_is_the_spec_list` fails when
+  `egress.RUN_CLEAR_TOOLS` and this list differ.
+  - `find_tools`: the catalog and the pack rules come from `tool_packs`.
+    The gap text is fixed. A `pkg:` line names a saved tool of the member.
+    A found MCP tool joins the live list, so the next call marks.
+  - `load_skill_tools`: the catalog and the rules of a pack, from
+    `tool_packs`. A loaded MCP tool marks the next call, as above.
+  - `build_tool`: fixed texts and the result of the new tool. The tool runs
+    with no network and reads `crm:read` and `projects:read` only.
+  - `run_tool`: the result of a saved tool of the member, with the same
+    sandbox and the same two read scopes.
+  - `load_design_system`: the file `design.md` of the platform.
+  - `load_artifact_kit`: the file `artifact_kit.json` of the platform.
+- **The text with no tool call.** The model reads an MCP server's
+  instructions and tool descriptions, and the text of an API template that
+  is not T1, in its context. `_maf_mcp.attach_mcp_tools` and
+  `api_tools.attach` call `egress.flag_outside_text`. That sets `outside` on
+  the seam of the run, so each call of that run marks. An agent that holds
+  an MCP server when the seam attaches gets `outside` too. The flag goes on
+  the seam, because the run id is not bound yet when these steps run.
+- **The reader fails closed.** `run_read_outside_text` reads True on a
+  frame that the seam did not vouch for (`egress._seam_vouched`). That is a
+  Copilot agent, an agent where the seam did not attach, or a direct call.
+  So `build_tool` there shows the card.
+- **The reader.** `build_tool` reads
+  `marked = egress.run_read_outside_text() or await egress.session_is_marked()`.
+  A marked run gets the card of decision 12.
+- **What the seam costs.** An inline build skips the card only in a run
+  whose earlier calls were all clear tools. A turn that reads the CRM, a
+  project, the web, mail or a delegated agent before `build_tool` shows the
+  card. The inline path stays open for the build flow itself: `find_tools`
+  gives the gap, then `build_tool` builds, and `run_tool` runs it later.
+  A run with an MCP server, or an API connection that is not T1, always
+  shows the card. A Copilot agent always shows the card.
+- **Limits that stay.** `call_agent_background` gives its answer to a later
+  run. A later turn is a new run, so the history of a turn that read a page
+  does not mark it. That follows the owner answer `run_flag`, which keys the
+  mark on the run. A pasted part of the member's message reaches the model
+  with no tool call, so it does not mark the run. A resumed card runs its
+  stored call outside the seam, and only a first-party write can be that call
+  (`is_card_write_tool`).
+- **The card text does not change.** The line "This request came after content
+  from outside your organization" shows for a marked session only. The run mark
+  picks card or inline, and nothing else. Done-when 30:
+  `test_the_run_mark_adds_no_line_to_the_card`.
+- **No migration, no flag, no table.** The mark is read only by the inline
+  gate, so with `USER_TOOL_INLINE_ORGS` empty no answer and no card change.
+  The seam has no flag of its own. With the flag empty it still runs on each
+  native run, and it still keeps each marked run in the process map. Each
+  move of the closed window logs `egress.run_mark_store_closed`, with the
+  bound and the seconds that the inline path stays closed.
+
+**SBX-20c done-when.** The tests are in `tests/unit/test_user_tool_inline_build.py`
+(SBX-F27) unless a file is named.
+
+21. `test_a_tool_call_marks_the_run_unless_the_tool_is_clear`: a real MAF
+    turn calls one tool, then the real `build_tool`. The routes of the
+    verify (`search_company`, `github_search`, `github_repo_search`,
+    `run_workflow`, `get_workflow_run`), `web_search`, `fetch_page`, a CRM
+    read and a new tool show the card. `find_tools` and
+    `load_design_system` do not.
+22. `test_the_run_mark_holds_for_its_own_run_only`: another run, another
+    tenant and a frame with no run leave the run clear.
+23. `test_a_member_data_frame_does_not_mark_the_run`: `UntrustedFrame.wrap`
+    is not hooked.
+24. `test_the_run_mark_read_fails_closed`,
+    `test_a_call_that_no_seam_saw_shows_the_card` and
+    `test_a_fault_in_the_clear_check_marks_the_run`. The scan
+    `test_only_an_unmarked_inline_build_skips_the_card` reads both marks.
+25. `test_a_clear_name_needs_the_platform_object`.
+26. `test_server_text_in_the_context_marks_the_run[live_mcp|flag|own_mcp]`,
+    `test_an_api_template_that_is_not_t1_flags_the_seam` and
+    `test_a_real_mcp_server_attach_flags_the_seam`.
+27. `test_the_clear_list_is_the_spec_list`.
+28. `test_user_tool_injection.py::test_the_real_run_carries_the_seam_and_its_clear_tools_are_owned`:
+    the real pack step and injection of the orchestrator put the seam first,
+    and each clear tool of the run is the platform's own object.
+29. `test_an_eviction_of_a_live_run_mark_fails_closed`.
 
 #### Files, order and seams
 
@@ -6921,6 +7029,14 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-02: SBX-20c (task 3981) built dark, with no migration and no flag.
+  The owner answered call O4 with `run_flag` (answer `cf77359e`). A run that
+  reads outside text gets a run mark (`egress.mark_run_outside_text`).
+  `build_tool` reads it beside the session mark, so such a run shows the
+  build card. Repair round 2 changes the shape to fail closed. ONE seam
+  marks the run at each tool call, unless the tool is on a short clear list.
+  An eviction fails closed too (§12.8, done-when 21 to 29).
 
 - 2026-12-02: SBX-7a (task 3806) built dark. Console migration 039 seeds the
   task `sandbox` (seconds) and the hidden tier `tier-sandbox`, and no rate
