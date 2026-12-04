@@ -5756,8 +5756,13 @@ and the owner inserts it. O-b: mint the production key with the capability
    `outcome`. The Console prices the step from the card, calls
    `store.record_usage` with `task='sandbox'` and `unit='seconds'`, and returns
    `billed_credits`. The gateway sends no credits. It compares the returned org
-   with its bound org, and refuses the step on a mismatch. Slice 7a proves that
-   the Console org id equals the tenant org id.
+   with its bound org, and refuses the step on a mismatch. ⚠️ The Console org
+   id is NOT the tenant org id. The Console `organization_id` is a UUID of the
+   Console database, and the tenant database never stores it. So the gateway
+   compares `organization_slug`, the join key of the two planes (CP-2b, tenant
+   migration 177). 🔴 The `sandbox_meter` key stays in the gateway process.
+   It must never reach a sandbox container or the broker (slice 7b). A step
+   that could read the key could admit and record its own steps.
 3. **A missing price fails closed.** With no card in effect, or a card that is
    `unpriced`, the admit answers 409 `sandbox_unpriced`. It places no hold and
    writes no row. An `absorbed` card admits the step and bills 0. A `priced`
@@ -5818,13 +5823,42 @@ say these points. The build read each one from the code.
   `organization_slug`. SBX-7b compares the slug with its bound org.
 - **The member and the proof** are the headers `X-CC-Member` and
   `X-CC-Member-Proven`, as on the Router door. One helper,
-  `auth._caller_for_member`, holds the derivation for both doors.
+  `auth._caller_for_member`, holds the derivation for the admit and the
+  Router door. The record takes the org from the hold.
 - **The Console mints `request_id`** at the admit, as `sbx-<kind>-<uuid4>`.
   The record takes only that shape back, and its `kind` must match.
 - **The hold** is the price of `budget_s` plus 60 seconds. The record keeps
   no copy of `budget_s`. It caps the bill at the hold of the same
-  `request_id`, and that is the clamp of decision 2. With no hold row, the
-  bill is the price of the seconds, up to 3,660 seconds.
+  `request_id`, and that is the clamp of decision 2. An absorbed card holds
+  zero, and the admit still writes the zero hold row (`keep_zero`), because
+  the record reads the org from it.
+- **The record bills the org of the hold** (review of 2026-12-04). It reads
+  the org from the hold row of its `request_id` (`store.sandbox_hold`). It
+  applies no lifecycle gate and no app seat gate again. So a suspend after
+  the admit cannot make the step free, and a member who moves to another org
+  cannot bill that org. The key is still `sandbox_meter`, and the member must
+  still be proven, because the member goes on the usage row.
+- **A record with no hold is refused** with 409 `sandbox_no_admit`, and it
+  writes nothing. Reason: decision 5 admits each step before its lease, so a
+  record with no hold is a fault or a forged id. It has no org to bill, and no
+  cap check stands behind it, so a bill would break D19.3.
+- **The hold lives as long as the step** (D19.3, review of 2026-12-04). The
+  sweeper frees a Router hold after 1,800 seconds. A sandbox hold (ref
+  `sbx-<kind>-`) waits `SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS`: the queue
+  limit (1,800 s), the budget limit (3,600 s), the slack (60 s) and 600 s for
+  the record's retries. 🔴 The queue limit is a contract for slice 7b:
+  `metered_step` stops the wait for a container after
+  `SANDBOX_MAX_QUEUE_S`, and records the step with 0 seconds.
+- **A late record never overdraws.** When the sweeper freed the hold before
+  the record came, the bill is no more than the balance, read under the lock
+  of the org row. The line `sandbox.meter.late_record` reports it.
+- **The log lines carry their fields in the text,** as `key=value`. The
+  Console sets no log handler, so Python prints a WARNING line as its bare
+  message. `sandbox.meter.refused`, `sandbox.meter.late_record` and
+  `sandbox.meter.unpriced_record` are WARNING and reach the journal.
+  `sandbox.meter.admit` and `sandbox.meter.record` are INFO. Under plain
+  uvicorn they reach no journal, as every INFO line of the Console. The hold
+  row and the usage row are the durable record of each admit and record.
 - **`budget_s`** is a strict integer from 1 to 3,600. `seconds` is a strict
   integer from 0 to 3,660. A value outside the range is 422.
 - **`run_id`** is optional on both doors. The record writes it to the usage
@@ -6886,6 +6920,10 @@ here, and each needs its own check before anyone acts on it.
   `sandbox_unpriced`. The admit checks the cap also with the spend gate off.
   §12.9 records the points that the build decided. The Console org id is not
   the tenant org id, so both doors return the slug.
+- 2026-12-04: SBX-7a repair after review. A sandbox hold stays until the step
+  can no longer record. A late record bills no more than the balance. The
+  record bills the org of the hold and refuses a record with no hold (409
+  `sandbox_no_admit`). The log lines carry their fields in the text.
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
   A code package is a package whose live version holds `files`. Its group

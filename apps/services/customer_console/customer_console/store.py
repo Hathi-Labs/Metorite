@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -72,6 +72,7 @@ __all__ = [
     "lock_discount_capacity",
     "lock_org_owners",
     "lock_seat_capacity",
+    "locked_balance",
     "make_owner",
     "membership_status",
     "operator_active_admin_count",
@@ -114,6 +115,7 @@ __all__ = [
     "resolve_key",
     "revoke_deployment_key",
     "run_spend",
+    "sandbox_hold",
     "save_app_connection_settings",
     "seat_rows",
     "set_deployment_app",
@@ -575,6 +577,7 @@ def place_hold(
     request_id: str,
     credits: Decimal,
     floor: Decimal = Decimal(0),
+    keep_zero: bool = False,
 ) -> bool:
     """Reserve credits before the provider is called. ATOMIC.
 
@@ -598,26 +601,24 @@ def place_hold(
     noise in the one table a customer reads during a dispute, and refusing on
     zero would take the product down.
 
+    ⚠️ **``keep_zero`` is the one exception** (SBX-7a). A sandbox step on an
+    absorbed card holds zero, and its record finds the org of the step from
+    the hold row (``sandbox_hold``). So the sandbox admit writes the zero row.
+    A zero row needs no lock and no balance check, because it reserves
+    nothing. The sweeper skips it, because it has nothing to give back.
+
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
     """
-    if credits <= 0:
+    if credits <= 0 and not keep_zero:
         return True
 
-    # The lock. Nothing reads this row's contents — taking it IS the effect.
-    conn.execute(
-        text("SELECT id FROM organization WHERE id = CAST(:org AS uuid) FOR UPDATE"),
-        {"org": org_id},
-    )
-    balance = conn.execute(
-        text(
-            "SELECT COALESCE(SUM(delta), 0) FROM credit_ledger "
-            "WHERE organization_id = CAST(:org AS uuid)"
-        ),
-        {"org": org_id},
-    ).scalar_one()
-    if Decimal(balance) - credits < -floor:
-        raise HoldRefused(credits, Decimal(balance))
+    if credits > 0:
+        balance = locked_balance(conn, org_id=org_id)
+        if balance - credits < -floor:
+            raise HoldRefused(credits, balance)
+    else:
+        credits = Decimal(0)
 
     # ⚠️ ON CONFLICT DO NOTHING, so a retried request re-reserves nothing.
     # `credit_ledger_reason_ref_unique` carries the idempotency already.
@@ -638,6 +639,71 @@ def place_hold(
         },
     )
     return True
+
+
+def locked_balance(conn: Connection, *, org_id: str) -> Decimal:
+    """The balance of one org, read under the lock of its organization row.
+
+    🔴 The lock serialises every writer that checks a balance before it draws
+    (:func:`place_hold`). Two of them that read the same balance with no lock
+    could each pass the check, and the org would go negative.
+    """
+    # The lock. Nothing reads this row's contents — taking it IS the effect.
+    conn.execute(
+        text("SELECT id FROM organization WHERE id = CAST(:org AS uuid) FOR UPDATE"),
+        {"org": org_id},
+    )
+    return Decimal(conn.execute(
+        text(
+            "SELECT COALESCE(SUM(delta), 0) FROM credit_ledger "
+            "WHERE organization_id = CAST(:org AS uuid)"
+        ),
+        {"org": org_id},
+    ).scalar_one())
+
+
+class SandboxHold(NamedTuple):
+    """The hold row of one sandbox step, and if a release closed it."""
+
+    org_id: str
+    delta: Decimal
+    released: bool
+
+
+def sandbox_hold(conn: Connection, *, request_id: str) -> SandboxHold | None:
+    """The hold that the sandbox admit placed for *request_id*, or ``None``.
+
+    SBX-7a. 🔴 **The record bills the org of the hold, and no other.** The
+    admit derived the org from the key and the proven member, then wrote this
+    row. The record reads the org back from it. So a suspend, or a member who
+    moves to another org, between the admit and the record cannot move the
+    bill or make the step free.
+
+    The id is a server-minted ``sbx-<kind>-<uuid4>``, so it names one row in
+    the whole ledger. Two rows can come only from a forged id, and the answer
+    is then ``None``: the record refuses, and bills no org.
+    """
+    rows = conn.execute(
+        text(
+            """
+            SELECT h.organization_id::text AS org_id, h.delta AS delta,
+                   EXISTS (
+                       SELECT 1 FROM credit_ledger r
+                       WHERE r.organization_id = h.organization_id
+                         AND r.ref = h.ref AND r.reason = :release
+                   ) AS released
+            FROM credit_ledger h
+            WHERE h.reason = :hold AND h.ref = :ref
+            LIMIT 2
+            """
+        ),
+        {"hold": LEDGER_REASON_HOLD, "release": LEDGER_REASON_RELEASE,
+         "ref": request_id},
+    ).all()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    return SandboxHold(str(row.org_id), Decimal(row.delta), bool(row.released))
 
 
 def release_hold(conn: Connection, *, org_id: str, request_id: str) -> Decimal:
@@ -679,8 +745,25 @@ def release_hold(conn: Connection, *, org_id: str, request_id: str) -> Decimal:
     return -Decimal(held)
 
 
-def sweep_orphan_holds(conn: Connection, *, older_than_seconds: int) -> list[dict[str, Any]]:
+#: The shape of a sandbox step's request id (SBX-7a), as a Postgres regex.
+#: The sweeper gives such a hold its own, longer age.
+SANDBOX_REF_PATTERN = "^sbx-(build|run|compute)-"
+
+
+def sweep_orphan_holds(
+    conn: Connection,
+    *,
+    older_than_seconds: int,
+    sandbox_older_than_seconds: int | None = None,
+) -> list[dict[str, Any]]:
     """Release every hold whose call never closed it. Returns what it freed.
+
+    🔴 **A sandbox hold has its own age** (SBX-7a, D19.3). A sandbox step can
+    wait for a container and then run for up to an hour, so it lives longer
+    than any Router call. A hold freed while its step runs lets the org spend
+    the same credits twice. So a hold whose ref matches
+    :data:`SANDBOX_REF_PATTERN` waits ``sandbox_older_than_seconds``. ``None``
+    means the same age as every other hold.
 
     🔴 **A crash between the hold and the settle strands credits**
     (`credit_pricing.md` §5.3 clause 6). The customer cannot spend them and
@@ -702,7 +785,11 @@ def sweep_orphan_holds(conn: Connection, *, older_than_seconds: int) -> list[dic
             FROM credit_ledger h
             WHERE h.reason = :hold
               AND h.ref IS NOT NULL
-              AND h.created_at < now() - make_interval(secs => :secs)
+              -- A zero hold (a sandbox step on an absorbed card) reserves
+              -- nothing, so it has nothing to give back.
+              AND h.delta <> 0
+              AND h.created_at < now() - make_interval(secs => CASE
+                  WHEN h.ref ~ :sbx_ref THEN :sbx_secs ELSE :secs END)
               -- Open means no partner row closed it. A settle alone is not
               -- enough: the release is what gives the reservation back.
               AND NOT EXISTS (
@@ -718,6 +805,9 @@ def sweep_orphan_holds(conn: Connection, *, older_than_seconds: int) -> list[dic
             "hold": LEDGER_REASON_HOLD,
             "release": LEDGER_REASON_RELEASE,
             "secs": older_than_seconds,
+            "sbx_ref": SANDBOX_REF_PATTERN,
+            "sbx_secs": (older_than_seconds if sandbox_older_than_seconds is None
+                         else sandbox_older_than_seconds),
         },
     ).all()
 

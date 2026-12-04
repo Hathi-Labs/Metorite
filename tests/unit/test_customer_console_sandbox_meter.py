@@ -250,11 +250,29 @@ class TestAMissingPriceFailsClosed:
         org = _org(client, credits="1000")
         with caplog.at_level(logging.INFO, logger="platform.router"):
             _admit(client, meter_key, org["owner"])
-        lines = [r for r in caplog.records if r.getMessage() == "sandbox.meter.refused"]
+        lines = [r for r in caplog.records
+                 if r.getMessage().startswith("sandbox.meter.refused ")]
         assert len(lines) == 1
         assert lines[0].sbx_reason == "sandbox_unpriced"
         assert lines[0].sbx_org == org["id"]
         assert meter_key not in caplog.text
+
+    def test_the_text_of_the_line_carries_its_fields(
+        self, client, db, meter_key, caplog
+    ):
+        """The Console sets no log handler. Python's last resort handler then
+        prints the bare message, so fields only in ``extra`` never reach the
+        journal (review P3, 2026-12-04)."""
+        org = _org(client, credits="1000")
+        with caplog.at_level(logging.INFO, logger="platform.router"):
+            _admit(client, meter_key, org["owner"])
+        [line] = [r for r in caplog.records
+                  if r.getMessage().startswith("sandbox.meter.refused ")]
+        assert line.levelno == logging.WARNING
+        text_ = line.getMessage()
+        assert f"org={org['id']}" in text_
+        assert "kind=run" in text_
+        assert "reason=sandbox_unpriced" in text_
 
 
 # ── Done-when 2: an absorbed card bills zero ────────────────────────────────
@@ -285,8 +303,9 @@ class TestAnAbsorbedCard:
         assert Decimal(row.quantity) == 12
         assert row.refusal_reason is None
         assert row.user_email == org["owner"]
-        # No credit moved: no hold, no draw and no release.
-        assert _ledger(db, org["id"]) == []
+        # No credit moved. The one row is the zero hold of the admit: the
+        # record reads the org of the step from it. No draw, no release.
+        assert _ledger(db, org["id"]) == [("hold", Decimal(0), body["request_id"])]
 
 
 # ── Done-when 3: a priced card draws once ───────────────────────────────────
@@ -510,6 +529,171 @@ class TestTheCap:
             ("run_ceiling_exceeded", run)]
 
 
+# ── Review of 2026-12-04: the cap holds for the whole life of a step ────────
+
+def _age_hold(db, org_id: str, rid: str, seconds: int) -> None:
+    with db.begin() as c:
+        c.execute(text(
+            "UPDATE credit_ledger SET created_at = now() - make_interval(secs => :s) "
+            "WHERE organization_id = CAST(:o AS uuid) AND ref = :r"),
+            {"s": seconds, "o": org_id, "r": rid})
+
+
+def _balance(db, org_id: str) -> Decimal:
+    with db.begin() as c:
+        return Decimal(c.execute(text(
+            "SELECT COALESCE(SUM(delta), 0) FROM credit_ledger "
+            "WHERE organization_id = CAST(:o AS uuid)"), {"o": org_id}).scalar_one())
+
+
+class TestTheHoldLivesAsLongAsTheStep:
+    def test_the_sweep_age_covers_the_queue_the_budget_and_the_slack(self):
+        from customer_console import main
+        from customer_console.credits import SANDBOX_RECORD_SLACK_S
+
+        life = (main.SANDBOX_MAX_QUEUE_S + main.SANDBOX_MAX_BUDGET_S
+                + SANDBOX_RECORD_SLACK_S)
+        assert life < main.SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS
+        assert main.SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS > (
+            main.HOLD_SWEEP_OLDER_THAN_SECONDS)
+
+    def test_the_sweeper_keeps_a_live_sandbox_hold(self, client, db, meter_key):
+        """A one-hour step, one hour old. The Router age would free it."""
+        from customer_console import main
+
+        _card(db, "priced", RATE)
+        org = _org(client, credits="2000")
+        rid = _admit(client, meter_key, org["owner"], budget_s=3600).json()["request_id"]
+        with db.begin() as c:
+            store.place_hold(c, org_id=org["id"], request_id=f"rtr-{rid}",
+                             credits=Decimal(10))
+        age = main.HOLD_SWEEP_OLDER_THAN_SECONDS * 2
+        assert age < main.SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS
+        _age_hold(db, org["id"], rid, age)
+        _age_hold(db, org["id"], f"rtr-{rid}", age)
+
+        freed = {f["ref"] for f in main._sweep_holds_once()}
+
+        assert f"rtr-{rid}" in freed, "the Router hold of the same age must go"
+        assert rid not in freed
+        assert ("release", Decimal("1830.0000"), rid) not in _ledger(db, org["id"])
+
+    def test_the_sweeper_frees_a_sandbox_hold_past_its_own_age(
+        self, client, db, meter_key
+    ):
+        from customer_console import main
+
+        _card(db, "priced", RATE)
+        org = _org(client, credits="100")
+        rid = _admit(client, meter_key, org["owner"]).json()["request_id"]
+        _age_hold(db, org["id"], rid, main.SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS + 60)
+        assert rid in {f["ref"] for f in main._sweep_holds_once()}
+
+    def test_the_sweeper_skips_a_zero_hold(self, client, db, meter_key):
+        from customer_console import main
+
+        _card(db, "absorbed")
+        org = _org(client, credits="10")
+        rid = _admit(client, meter_key, org["owner"]).json()["request_id"]
+        _age_hold(db, org["id"], rid, main.SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS + 60)
+        assert rid not in {f["ref"] for f in main._sweep_holds_once()}
+
+    def test_a_record_after_the_sweep_never_overdraws(self, client, db, meter_key):
+        """The reviewer's case: the hold went, the org spent it, then the step
+        recorded. It once left the balance at -1100."""
+        from customer_console import main
+
+        _card(db, "priced", RATE)
+        org = _org(client, credits="2000")
+        rid = _admit(client, meter_key, org["owner"], budget_s=3600).json()["request_id"]
+        _age_hold(db, org["id"], rid, main.SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS + 60)
+        main._sweep_holds_once()
+        # The freed credits are spent: 1900 of the 2000 go elsewhere.
+        with db.begin() as c:
+            store.record_usage(c, org_id=org["id"], request_id=f"spent-{rid}",
+                               billed_credits=Decimal(1900))
+
+        r = _record(client, meter_key, org["owner"], rid, seconds=3600)
+
+        assert r.status_code == 200, r.text
+        assert r.json()["billed_credits"] == "100.0000"
+        assert _balance(db, org["id"]) == 0
+
+
+class TestTheRecordBillsTheOrgOfTheHold:
+    def test_a_suspend_after_the_admit_does_not_make_the_step_free(
+        self, client, db, meter_key
+    ):
+        _card(db, "priced", RATE)
+        org = _org(client, credits="1000")
+        rid = _admit(client, meter_key, org["owner"]).json()["request_id"]
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'suspended' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org["id"]})
+
+        r = _record(client, meter_key, org["owner"], rid, seconds=10)
+
+        assert r.status_code == 200, r.text
+        assert r.json()["billed_credits"] == "5.0000"
+        assert r.json()["organization_id"] == org["id"]
+        assert [row.request_id for row in _usage(db, org["id"])] == [rid]
+
+    def test_a_member_who_moved_bills_the_org_of_the_admit(
+        self, client, db, meter_key
+    ):
+        _card(db, "priced", RATE)
+        a, b = _org(client, credits="1000"), _org(client, credits="1000")
+        member = a["owner"]
+        rid = _admit(client, meter_key, member).json()["request_id"]
+        # The member leaves A and joins B on the same box.
+        with db.begin() as c:
+            ident = c.execute(text(
+                "SELECT id FROM user_identity WHERE email = :e"), {"e": member},
+            ).scalar_one()
+            c.execute(text(
+                "DELETE FROM org_membership WHERE user_identity_id = :i"),
+                {"i": ident})
+            c.execute(text(
+                "INSERT INTO org_membership (organization_id, user_identity_id, "
+                " role, status) VALUES (CAST(:o AS uuid), :i, 'member', 'active')"),
+                {"o": b["id"], "i": ident})
+
+        r = _record(client, meter_key, member, rid, seconds=10)
+
+        assert r.status_code == 200, r.text
+        assert r.json()["organization_id"] == a["id"]
+        assert r.json()["organization_slug"] == a["slug"]
+        assert [row.request_id for row in _usage(db, a["id"])] == [rid]
+        assert _usage(db, b["id"]) == []
+
+    def test_a_record_with_no_admit_is_409_and_bills_nobody(
+        self, client, db, meter_key
+    ):
+        _card(db, "priced", RATE)
+        org = _org(client, credits="1000")
+        rid = f"sbx-run-{uuid.uuid4()}"
+
+        r = _record(client, meter_key, org["owner"], rid, seconds=10)
+
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == {"reason": "sandbox_no_admit"}
+        with db.begin() as c:
+            assert c.execute(text(
+                "SELECT count(*) FROM usage_event WHERE request_id = :r"),
+                {"r": rid}).scalar_one() == 0
+        assert _ledger(db, org["id"]) == []
+
+    def test_the_record_still_needs_a_proven_member(self, client, db, meter_key):
+        _card(db, "absorbed")
+        org = _org(client, credits="10")
+        rid = _admit(client, meter_key, org["owner"]).json()["request_id"]
+        h = _headers(meter_key, org["owner"], proven=False)
+        r = client.post(RECORD, headers=h, json={
+            "request_id": rid, "kind": "run", "seconds": 1, "outcome": "ok"})
+        assert r.status_code == 403, r.text
+        assert _usage(db, org["id"]) == []
+
+
 # ── Done-when 6 (half): the catalog does not flag the new task ──────────────
 
 class TestTheCatalogHealth:
@@ -520,8 +704,11 @@ class TestTheCatalogHealth:
         with db.begin() as c:
             caps = [tuple(r) for r in c.execute(
                 text("SELECT model, task FROM model_capability"))]
+            # An unbound tier is a row whose `model` is NULL (task 4433).
+            # The gap reads take bound pairs only.
             binds = [tuple(r) for r in c.execute(
-                text("SELECT model, task FROM tier_binding"))]
+                text("SELECT model, task FROM tier_binding "
+                     "WHERE model IS NOT NULL"))]
         flagged = unbound_capabilities(caps, binds) + unserved_bindings(caps, binds)
         assert [g for g in flagged if g["task"] == "sandbox"] == []
 

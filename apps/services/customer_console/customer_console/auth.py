@@ -129,6 +129,8 @@ __all__ = [
     "ProvisionCaller",
     "ResolveCaller",
     "SandboxMeterCaller",
+    "SandboxRecordCaller",
+    "SandboxRecordDoor",
     "SeatAdminCaller",
     "ServeReadCaller",
     "ServingCaller",
@@ -143,6 +145,7 @@ __all__ = [
     "require_internal",
     "require_operator",
     "sandbox_meter_caller",
+    "sandbox_record_caller",
 ]
 
 _log = logging.getLogger("platform.auth")
@@ -778,28 +781,15 @@ def organization_from_key_or_deployment(
     )
 
 
-def _caller_for_member(
-    *,
-    deployment_id: str,
-    prefix: str,
-    x_cc_member: str | None,
-    x_cc_member_proven: str | None,
-    x_cc_agent: str | None = None,
-    x_cc_module: str | None = None,
-    x_cc_run: str | None = None,
-    x_cc_run_ceiling: str | None = None,
-) -> Caller:
-    """The organization of a PROVEN member on this box, as a :class:`Caller`.
+def _proven_member(
+    x_cc_member: str | None, x_cc_member_proven: str | None, *, prefix: str
+) -> str:
+    """The member a deployment key names, only when the gateway proved it.
 
-    The member half of :func:`organization_from_key_or_deployment`, moved here
-    with no change so that two doors share it. The Router door calls it after
-    the ``serve`` check. The sandbox meter doors call it after the
-    ``sandbox_meter`` check (SBX-7a, :func:`sandbox_meter_caller`).
-
-    🔴 **One derivation, never two.** Placement ∩ membership, the app-box
-    seat rule, the 400, 403 and 409 refusals and the lifecycle gate live here
-    once. A second copy would let the two doors bill different tenants for one
-    member.
+    The two header checks of :func:`_caller_for_member`, moved here with no
+    change so that the sandbox record door (SBX-7a) applies them too. That
+    door reads the org from the hold, so it needs the member only for the
+    usage row.
     """
     member = (x_cc_member or "").strip()
     if not member:
@@ -828,6 +818,34 @@ def _caller_for_member(
                 "X-CC-Member cannot choose the organization"
             ),
         )
+
+    return member
+
+
+def _caller_for_member(
+    *,
+    deployment_id: str,
+    prefix: str,
+    x_cc_member: str | None,
+    x_cc_member_proven: str | None,
+    x_cc_agent: str | None = None,
+    x_cc_module: str | None = None,
+    x_cc_run: str | None = None,
+    x_cc_run_ceiling: str | None = None,
+) -> Caller:
+    """The organization of a PROVEN member on this box, as a :class:`Caller`.
+
+    The member half of :func:`organization_from_key_or_deployment`, moved here
+    with no change so that two doors share it. The Router door calls it after
+    the ``serve`` check. The sandbox meter doors call it after the
+    ``sandbox_meter`` check (SBX-7a, :func:`sandbox_meter_caller`).
+
+    🔴 **One derivation, never two.** Placement ∩ membership, the app-box
+    seat rule, the 400, 403 and 409 refusals and the lifecycle gate live here
+    once. A second copy would let the two doors bill different tenants for one
+    member.
+    """
+    member = _proven_member(x_cc_member, x_cc_member_proven, prefix=prefix)
 
     with get_engine().begin() as conn:
         # CP-APP: an APP box (Aroh) sees members through `org_app`, never
@@ -1258,6 +1276,46 @@ def sandbox_meter_caller(
         x_cc_member_proven=x_cc_member_proven,
     )
 
+@dataclass(frozen=True)
+class SandboxRecordCaller:
+    """Who calls the sandbox record door: a ``sandbox_meter`` key and a member.
+
+    🔴 **It carries NO organization, on purpose** (SBX-7a). The record bills
+    the org of the hold that the admit placed (``store.sandbox_hold``). So a
+    suspend, a lost app seat or a move of the member to another org between
+    the admit and the record cannot make the step free or bill a stranger.
+    The body never names an org either (R11).
+    """
+
+    deployment_id: str
+    key_prefix: str
+    member: str
+
+
+def sandbox_record_caller(
+    deployment: Annotated[
+        DeploymentCaller | None, Depends(_sandbox_meter_dependency)
+    ],
+    x_cc_member: Annotated[str | None, Header()] = None,
+    x_cc_member_proven: Annotated[str | None, Header()] = None,
+) -> SandboxRecordCaller:
+    """The record door's credential check (SBX-7a). No org, no lifecycle gate.
+
+    The key check is the admit's: a key without ``sandbox_meter`` is 403, an
+    org key or the Internal token is 401, and the operator arm is 403. The
+    member must be proven, as on the admit, because it reaches the usage row.
+    """
+    if deployment is None:
+        raise HTTPException(status_code=403, detail=_SANDBOX_OPERATOR_REFUSAL)
+    return SandboxRecordCaller(
+        deployment_id=deployment.deployment_id,
+        key_prefix=deployment.key_prefix,
+        member=_proven_member(
+            x_cc_member, x_cc_member_proven, prefix=deployment.key_prefix
+        ),
+    )
+
+
 #: ``None`` means *the operator arm*; a :class:`DeploymentCaller` means the
 #: deployment arm. The route reads the credential's identity, never the header.
 ResolveCaller = Annotated[DeploymentCaller | None, Depends(_resolve_dependency)]
@@ -1310,6 +1368,10 @@ ServeReadCaller = Annotated[
 #: from the ``sandbox_meter`` key and the proven member. Never ``None``: the
 #: dependency refuses the operator arm itself.
 SandboxMeterCaller = Annotated[Caller, Depends(sandbox_meter_caller)]
+
+#: The sandbox record door (SBX-7a). The key and the proven member, and no
+#: org: the record reads the org from the hold.
+SandboxRecordDoor = Annotated[SandboxRecordCaller, Depends(sandbox_record_caller)]
 
 #: Every dependency in this module that authenticates somebody.
 #:
