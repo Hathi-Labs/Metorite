@@ -497,6 +497,109 @@ class TestRunSpend:
             == Decimal("500")
 
 
+class TestBuildSpend:
+    """``store.build_spend`` — what the Studio build cap reads (STU-J3b-2a).
+
+    R8: a real Postgres, because the claims are an empty aggregate, a WHERE
+    clause across orgs, a partial index and a CHECK.
+
+    Mutation (R7), run by hand on 2026-12-02:
+
+    * ``build_spend`` drops ``organization_id = :org``:
+      ``test_it_never_crosses_organizations`` goes red here, and the org B
+      case of ``test_customer_console_router.py::TestTheBuildCap`` too.
+    """
+
+    A = "b-" + "a" * 32
+    B = "b-" + "b" * 32
+
+    def _row(self, conn, org, credits, build, **fields):
+        assert store.record_usage(
+            conn, org_id=org, request_id=f"req-{uuid.uuid4().hex}",
+            billed_credits=Decimal(credits), build_id=build, model="m", **fields,
+        ) is True
+
+    def test_a_build_with_no_usage_sums_to_zero_not_none(self, conn, org):
+        assert store.build_spend(conn, org_id=org, build_id=self.A) == Decimal(0)
+
+    def test_it_sums_only_that_build(self, conn, org):
+        for build, cost in ((self.A, "3"), (self.A, "4"), (self.B, "10")):
+            self._row(conn, org, cost, build)
+        self._row(conn, org, "100", None)  # a call outside a build
+
+        assert store.build_spend(conn, org_id=org, build_id=self.A) == Decimal("7")
+        assert store.build_spend(conn, org_id=org, build_id=self.B) == Decimal("10")
+
+    def test_it_never_crosses_organizations(self, conn, org):
+        other = store.ensure_organization(
+            conn, slug=f"other-{uuid.uuid4().hex[:8]}", name="Other")
+        self._row(conn, other, "500", self.A)
+
+        assert store.build_spend(conn, org_id=org, build_id=self.A) == Decimal(0)
+        assert store.build_spend(conn, org_id=other, build_id=self.A) == Decimal("500")
+
+    def test_a_refused_row_does_not_change_the_sum(self, conn, org):
+        self._row(conn, org, "7", self.A)
+        before = store.build_spend(conn, org_id=org, build_id=self.A)
+        assert store.record_usage(
+            conn, org_id=org, request_id=f"rtr-{uuid.uuid4().hex}",
+            billed_credits=Decimal(0), refusal_reason="build_cap_exceeded",
+            build_id=self.A, quantity=0, unit="tokens",
+        ) is True
+        assert store.build_spend(conn, org_id=org, build_id=self.A) == before \
+            == Decimal("7")
+
+    def test_the_column_is_nullable_and_text(self, conn):
+        row = conn.execute(text(
+            "SELECT is_nullable, data_type, column_default "
+            "FROM information_schema.columns "
+            "WHERE table_name = 'usage_event' AND column_name = 'build_id'"),
+        ).one()
+        assert tuple(row) == ("YES", "text", None)
+
+    def test_the_partial_index_is_in_pg_indexes(self, conn):
+        definition = conn.execute(text(
+            "SELECT indexdef FROM pg_indexes "
+            "WHERE tablename = 'usage_event' AND indexname = 'usage_event_build_idx'"),
+        ).scalar_one()
+        assert "(organization_id, build_id)" in definition
+        assert "build_id IS NOT NULL" in definition
+
+    def test_the_CHECK_admits_build_cap_exceeded(self, conn, org):
+        conn.execute(text(
+            "INSERT INTO usage_event (organization_id, request_id, billed_credits, "
+            " refusal_reason, build_id) VALUES (:o, :r, 0, 'build_cap_exceeded', :b)"),
+            {"o": org, "r": f"rtr-{uuid.uuid4().hex}", "b": self.A})
+
+    def test_the_CHECK_refuses_a_slug_that_it_does_not_know(self, conn, org):
+        with pytest.raises(IntegrityError):
+            with conn.begin_nested():
+                conn.execute(text(
+                    "INSERT INTO usage_event (organization_id, request_id, "
+                    " billed_credits, refusal_reason) "
+                    "VALUES (:o, :r, 0, 'build_cap_exceded')"),
+                    {"o": org, "r": f"rtr-{uuid.uuid4().hex}"})
+
+    def test_the_migration_applies_two_times_with_no_error(self, conn):
+        """R6: the ladder replays each file on each deploy. The guard of the
+        CHECK block makes the second run a no-op."""
+        from tests.unit._customer_console_ladder import ladder
+
+        path = next(p for p in ladder() if p.endswith("_usage_build.sql"))
+        with open(path, encoding="utf-8") as fh:
+            sql = fh.read()
+        before = conn.execute(text(
+            "SELECT oid FROM pg_constraint "
+            "WHERE conname = 'usage_event_refusal_reason_known'")).scalar_one()
+        conn.exec_driver_sql(sql)
+        conn.exec_driver_sql(sql)
+        after = conn.execute(text(
+            "SELECT oid FROM pg_constraint "
+            "WHERE conname = 'usage_event_refusal_reason_known'")).scalar_one()
+        # The guard skipped the drop and the add, so the CHECK kept its oid.
+        assert after == before
+
+
 class TestBalanceIsTheLedgerSumAfterAMeteredCall:
     """CP-6 acceptance clause 1, the arithmetic half: *"balance equals
     SUM(credit_ledger.delta) in a fixture"*.
@@ -1092,7 +1195,7 @@ class TestARefusalIsNotACall:
             balance, last_seen, datetime.now(UTC)) is False
         assert self._row_for(conn, org)["refusals"] == 1
 
-    def test_the_writer_and_the_CHECK_name_the_same_three_slugs(self, conn):
+    def test_the_writer_and_the_CHECK_name_the_same_slugs(self, conn):
         """R7 against DRIFT. Two lists say what a refusal may be called.
 
         `main._REFUSAL_REASONS` guards the write, and migration 020's CHECK

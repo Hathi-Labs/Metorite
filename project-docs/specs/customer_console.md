@@ -11463,22 +11463,24 @@ the Internal token of the Router only.
   `budget_s` plus 60 seconds. It answers `request_id`
   (`sbx-<kind>-<uuid4>`), `organization_id`, `organization_slug` and
   `hold_credits`.
-- **`POST /sandbox/steps/record`.** The body is `request_id`, `kind`, an
-  optional `run_id`, `seconds` (0 to 3,660) and `outcome`. The door prices
+- **`POST /sandbox/steps/record`.** The body is `request_id`, `kind`,
+  `seconds` (0 to 3,660) and `outcome`. It has no `run_id`. The door prices
   the step with `credits.sandbox_step_credits`: `floor_charge(seconds x
   rate)`. The bill is never more than the hold of the same `request_id`.
   `store.record_usage` writes the row (task `sandbox`, unit `seconds`), the
   draw and the release in one transaction. A replay draws nothing and
   answers the first figure (`store.usage_billed`).
-- **The record bills the org of the hold.** `store.sandbox_hold` reads the
-  org from the hold row of the `request_id`. The record applies no lifecycle
-  or seat gate again. The key must hold `sandbox_meter`, and the member must
-  be proven. A record with no hold answers 409 `sandbox_no_admit` and writes
-  nothing. An absorbed card writes a zero hold row for this reason.
+- **The step row decides the record.** The admit writes one `sandbox_step`
+  row (migration 039) with the org, the box, the member and the run. The
+  record reads them with `store.sandbox_step`, and applies no lifecycle or
+  seat gate again. The key must hold `sandbox_meter`, and the member must be
+  proven. With no row, a key of another box or another member, the record
+  answers 409 `sandbox_no_admit` and writes nothing.
 - **The hold lives as long as the step.** The sweeper frees a sandbox hold
   only after `SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS` (6,060 s). When the
   sweeper freed it first, the record bills no more than the balance, under
-  the lock of the org row.
+  the lock of the org row. The record releases the hold before it draws, so
+  a sweep in between cannot go unseen.
 - **The refusals.** A 402 or a 403 of the cap writes one refusal row through
   `_raise_spend_refusal`. A 409 writes only the log line.
 - **The log lines** are `sandbox.meter.admit`, `sandbox.meter.record` and
@@ -11487,7 +11489,7 @@ the Internal token of the Router only.
   `key=value`. The refusal is WARNING, so it reaches the journal. The admit
   and the record are INFO, and plain uvicorn shows no Console INFO line.
 - **The migration.** Console migration 039 seeds the task and the hidden
-  tier, and no rate row. The price is the owner's act (SBX-G6).
+  tier, and no rate row. It creates the table `sandbox_step`. The price is the owner's act (SBX-G6).
 
 **Dark by construction.** No key holds `sandbox_meter` until the owner mints
 one (O-b, §8 gate 7). **Fences.** `test_customer_console_sandbox_meter.py`

@@ -5797,7 +5797,8 @@ and the owner inserts it. O-b: mint the production key with the capability
 10. **One Console migration,** `039_sandbox_task.sql`, expand only, with
     `ON CONFLICT DO NOTHING`. It inserts the task `sandbox` (unit `seconds`) and
     the hidden tier `tier-sandbox`. It inserts no rate row, as `033_decide_task`
-    did. The next free number is taken at build time (R1). The tenant database
+    did. It also creates the table `sandbox_step`, one row for each admitted
+    step (review of 2026-12-04). The next free number is taken at build time (R1). The tenant database
     needs no migration, because `user_tool_runs.credits` exists. Slice 7a checks
     that `unbound_capabilities` and `unserved_bindings` do not flag `sandbox`.
 11. **Refusal rows.** A cap refusal writes a `usage_event` with
@@ -5830,18 +5831,22 @@ say these points. The build read each one from the code.
 - **The hold** is the price of `budget_s` plus 60 seconds. The record keeps
   no copy of `budget_s`. It caps the bill at the hold of the same
   `request_id`, and that is the clamp of decision 2. An absorbed card holds
-  zero, and the admit still writes the zero hold row (`keep_zero`), because
-  the record reads the org from it.
-- **The record bills the org of the hold** (review of 2026-12-04). It reads
-  the org from the hold row of its `request_id` (`store.sandbox_hold`). It
-  applies no lifecycle gate and no app seat gate again. So a suspend after
-  the admit cannot make the step free, and a member who moves to another org
-  cannot bill that org. The key is still `sandbox_meter`, and the member must
-  still be proven, because the member goes on the usage row.
-- **A record with no hold is refused** with 409 `sandbox_no_admit`, and it
-  writes nothing. Reason: decision 5 admits each step before its lease, so a
-  record with no hold is a fault or a forged id. It has no org to bill, and no
-  cap check stands behind it, so a bill would break D19.3.
+  zero and writes no ledger row.
+- **The step row decides the record** (review of 2026-12-04). The admit
+  writes one `sandbox_step` row in the transaction of the hold: the
+  `request_id` (the primary key), the org, the box of the key, the proven
+  member, the run, the kind and `budget_s`. The record reads the org, the run
+  and the member from that row (`store.sandbox_step`). It applies no
+  lifecycle gate and no app seat gate again. So a suspend after the admit
+  cannot make the step free. A member who moves to another org still bills
+  the org of the admit.
+- **A record is refused unless the step row matches.** With no row, with a
+  key of another box, or with a member who is not the admit's member, the
+  record answers 409 `sandbox_no_admit` and writes nothing. The three cases
+  share one answer, so it reads out nothing about another box. Reason for
+  the no-row case: decision 5 admits each step before its lease, so a record
+  with no admit is a fault or a forged id. It has no org to bill, and no cap
+  check stands behind it, so a bill would break D19.3.
 - **The hold lives as long as the step** (D19.3, review of 2026-12-04). The
   sweeper frees a Router hold after 1,800 seconds. A sandbox hold (ref
   `sbx-<kind>-`) waits `SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS`: the queue
@@ -5849,20 +5854,24 @@ say these points. The build read each one from the code.
   the record's retries. 🔴 The queue limit is a contract for slice 7b:
   `metered_step` stops the wait for a container after
   `SANDBOX_MAX_QUEUE_S`, and records the step with 0 seconds.
-- **A late record never overdraws.** When the sweeper freed the hold before
-  the record came, the bill is no more than the balance, read under the lock
-  of the org row. The line `sandbox.meter.late_record` reports it.
+- **A late record never overdraws.** The record gives the hold back itself,
+  before the draw. `store.release_hold` answers zero when an earlier release
+  closed the hold. The unique index on the release makes a concurrent sweep
+  wait or win cleanly, so the record never acts on a stale read. When the
+  sweeper won, the bill is no more than the balance, read under the lock of
+  the org row. The line `sandbox.meter.late_record` reports it.
 - **The log lines carry their fields in the text,** as `key=value`. The
   Console sets no log handler, so Python prints a WARNING line as its bare
   message. `sandbox.meter.refused`, `sandbox.meter.late_record` and
   `sandbox.meter.unpriced_record` are WARNING and reach the journal.
   `sandbox.meter.admit` and `sandbox.meter.record` are INFO. Under plain
-  uvicorn they reach no journal, as every INFO line of the Console. The hold
+  uvicorn they reach no journal, as every INFO line of the Console. The step
   row and the usage row are the durable record of each admit and record.
 - **`budget_s`** is a strict integer from 1 to 3,600. `seconds` is a strict
   integer from 0 to 3,660. A value outside the range is 422.
-- **`run_id`** is optional on both doors. The record writes it to the usage
-  row, so a step counts toward the run ceiling.
+- **`run_id`** is optional on the admit, and the record body has no
+  `run_id`. The record writes the admit's run to the usage row, so a step
+  counts toward the run ceiling of the run that the admit checked.
 - **`outcome`** is a short lower-case word. It goes to the log line only,
   because `usage_event` has no column for it.
 - **The refusal rows.** Three refusals write one refusal row each: the 402 of
@@ -6922,8 +6931,10 @@ here, and each needs its own check before anyone acts on it.
   the tenant org id, so both doors return the slug.
 - 2026-12-04: SBX-7a repair after review. A sandbox hold stays until the step
   can no longer record. A late record bills no more than the balance. The
-  record bills the org of the hold and refuses a record with no hold (409
-  `sandbox_no_admit`). The log lines carry their fields in the text.
+  record bills the org of the `sandbox_step` row that the admit wrote, for
+  its run, and only for the same box and member (else 409
+  `sandbox_no_admit`). Migration 039 now creates that table. The log lines
+  carry their fields in the text.
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
   A code package is a package whose live version holds `files`. Its group

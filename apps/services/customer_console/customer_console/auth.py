@@ -91,8 +91,11 @@ from fastapi import Depends, Header, HTTPException, Request
 from customer_console import payments, store
 from customer_console.apps import app_attribution
 from customer_console.credits import (
+    BUILD_ID_INVALID,
     RUN_CEILING_INVALID,
+    BuildIdInvalid,
     RunCeilingInvalid,
+    parse_build_id,
     parse_run_ceiling,
 )
 from customer_console.db import get_engine
@@ -128,6 +131,7 @@ __all__ = [
     "PayingCaller",
     "ProvisionCaller",
     "ResolveCaller",
+    "SandboxAdmitCaller",
     "SandboxMeterCaller",
     "SandboxRecordCaller",
     "SandboxRecordDoor",
@@ -316,6 +320,11 @@ class Caller:
     #: ``credits.run_ceiling_for``, the min of the two, and only with the spend
     #: gate on. It selects no row and authorises nothing.
     run_ceiling: Decimal | None = None
+    #: The key of one Studio build (``X-CC-Build``, STU-J3b-2a), parsed by
+    #: :func:`_build_id_of`. ``None`` means no header. The gateway derives it
+    #: on the server. ``main._spend_refusal`` sums the build for
+    #: :attr:`organization_id`, never for an org that a header names.
+    build_id: str | None = None
 
 
 #: What ``control_audit.actor`` records for the SHARED operator token.
@@ -642,6 +651,26 @@ def _run_ceiling_of(raw: str | None, run_id: str | None) -> Decimal | None:
     return ceiling
 
 
+def _build_id_of(raw: str | None) -> str | None:
+    """The parsed ``X-CC-Build`` of a call (STU-J3b-2a), or ``None``.
+
+    Both arms call it AFTER the credential checks, at the point where
+    :func:`_run_ceiling_of` parses ``X-CC-Run-Ceiling``.
+
+    🔴 **400 ``build_id_invalid``, never a drop.** A dropped value would
+    serve the call with no build cap. The 400 holds with the spend gate off
+    too, because the header is a wire contract. No meter row is written: the
+    dependency raises before the serving route runs.
+    """
+    try:
+        return parse_build_id(raw)
+    except BuildIdInvalid as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"reason": BUILD_ID_INVALID, "message": str(exc)},
+        ) from None
+
+
 def organization_from_key(
     authorization: Annotated[str | None, Header()] = None,
     x_cc_member: Annotated[str | None, Header()] = None,
@@ -649,6 +678,7 @@ def organization_from_key(
     x_cc_module: Annotated[str | None, Header()] = None,
     x_cc_run: Annotated[str | None, Header()] = None,
     x_cc_run_ceiling: Annotated[str | None, Header()] = None,
+    x_cc_build: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """Resolve the calling organization from its API key, gated on ``can_use_ai``.
 
@@ -672,6 +702,7 @@ def organization_from_key(
         module_slug=x_cc_module,
         run_id=x_cc_run,
         run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+        build_id=_build_id_of(x_cc_build),
     )
 
 
@@ -687,6 +718,8 @@ def organization_from_key_or_deployment(
     x_cc_member_proven: Annotated[str | None, Header()] = None,
     #: AUTO-8b-2b. Both arms parse it with :func:`_run_ceiling_of`.
     x_cc_run_ceiling: Annotated[str | None, Header()] = None,
+    #: STU-J3b-2a. Both arms parse it with :func:`_build_id_of`.
+    x_cc_build: Annotated[str | None, Header()] = None,
 ) -> Caller:
     """The Router's door, opened by an ORG key or a DEPLOYMENT key (H-152).
 
@@ -744,6 +777,7 @@ def organization_from_key_or_deployment(
         return organization_from_key(
             authorization, x_cc_member, x_cc_agent, x_cc_module, x_cc_run,
             x_cc_run_ceiling=x_cc_run_ceiling,
+            x_cc_build=x_cc_build,
         )
 
     prefix, secret = parsed
@@ -778,6 +812,7 @@ def organization_from_key_or_deployment(
         x_cc_module=x_cc_module,
         x_cc_run=x_cc_run,
         x_cc_run_ceiling=x_cc_run_ceiling,
+        x_cc_build=x_cc_build,
     )
 
 
@@ -832,6 +867,7 @@ def _caller_for_member(
     x_cc_module: str | None = None,
     x_cc_run: str | None = None,
     x_cc_run_ceiling: str | None = None,
+    x_cc_build: str | None = None,
 ) -> Caller:
     """The organization of a PROVEN member on this box, as a :class:`Caller`.
 
@@ -916,6 +952,7 @@ def _caller_for_member(
             module_slug=module_slug,
             run_id=x_cc_run,
             run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+            build_id=_build_id_of(x_cc_build),
         )
 
     return Caller(
@@ -930,6 +967,7 @@ def _caller_for_member(
         module_slug=x_cc_module,
         run_id=x_cc_run,
         run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run),
+        build_id=_build_id_of(x_cc_build),
     )
 
 
@@ -1249,13 +1287,25 @@ _SANDBOX_OPERATOR_REFUSAL = (
 )
 
 
+@dataclass(frozen=True)
+class SandboxAdmitCaller:
+    """The admit's caller: the derived :class:`Caller` and the key's box.
+
+    The admit writes the box on the step row, so only a key of the same box
+    can record the step (SBX-7a).
+    """
+
+    caller: Caller
+    deployment_id: str
+
+
 def sandbox_meter_caller(
     deployment: Annotated[
         DeploymentCaller | None, Depends(_sandbox_meter_dependency)
     ],
     x_cc_member: Annotated[str | None, Header()] = None,
     x_cc_member_proven: Annotated[str | None, Header()] = None,
-) -> Caller:
+) -> SandboxAdmitCaller:
     """The organization a sandbox step bills, derived and never claimed (SBX-7a).
 
     The key check is :func:`deployment_or_operator` with ``sandbox_meter``. So a
@@ -1269,11 +1319,14 @@ def sandbox_meter_caller(
     """
     if deployment is None:
         raise HTTPException(status_code=403, detail=_SANDBOX_OPERATOR_REFUSAL)
-    return _caller_for_member(
+    return SandboxAdmitCaller(
+        caller=_caller_for_member(
+            deployment_id=deployment.deployment_id,
+            prefix=deployment.key_prefix,
+            x_cc_member=x_cc_member,
+            x_cc_member_proven=x_cc_member_proven,
+        ),
         deployment_id=deployment.deployment_id,
-        prefix=deployment.key_prefix,
-        x_cc_member=x_cc_member,
-        x_cc_member_proven=x_cc_member_proven,
     )
 
 @dataclass(frozen=True)
@@ -1281,10 +1334,11 @@ class SandboxRecordCaller:
     """Who calls the sandbox record door: a ``sandbox_meter`` key and a member.
 
     🔴 **It carries NO organization, on purpose** (SBX-7a). The record bills
-    the org of the hold that the admit placed (``store.sandbox_hold``). So a
-    suspend, a lost app seat or a move of the member to another org between
-    the admit and the record cannot make the step free or bill a stranger.
-    The body never names an org either (R11).
+    the org of the step row that the admit wrote (``store.sandbox_step``),
+    and only when this box and this member are the admit's. So a suspend or
+    a lost app seat between the admit and the record cannot make the step
+    free, and a key of another box cannot bill it. The body never names an
+    org either (R11).
     """
 
     deployment_id: str
@@ -1364,10 +1418,10 @@ ServeReadCaller = Annotated[
     DeploymentCaller | None, Depends(_serve_read_dependency)
 ]
 
-#: The sandbox meter doors (SBX-7a). A :class:`Caller` whose organization comes
-#: from the ``sandbox_meter`` key and the proven member. Never ``None``: the
-#: dependency refuses the operator arm itself.
-SandboxMeterCaller = Annotated[Caller, Depends(sandbox_meter_caller)]
+#: The sandbox admit door (SBX-7a). A :class:`Caller` whose organization comes
+#: from the ``sandbox_meter`` key and the proven member, and the key's box.
+#: Never ``None``: the dependency refuses the operator arm itself.
+SandboxMeterCaller = Annotated[SandboxAdmitCaller, Depends(sandbox_meter_caller)]
 
 #: The sandbox record door (SBX-7a). The key and the proven member, and no
 #: org: the record reads the org from the hold.

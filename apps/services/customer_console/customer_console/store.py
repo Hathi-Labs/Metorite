@@ -67,6 +67,7 @@ __all__ = [
     "has_live_seat",
     "identity_id_for_email",
     "insert_deployment",
+    "insert_sandbox_step",
     "issue_deployment_key",
     "issue_discount_code",
     "lock_discount_capacity",
@@ -115,7 +116,7 @@ __all__ = [
     "resolve_key",
     "revoke_deployment_key",
     "run_spend",
-    "sandbox_hold",
+    "sandbox_step",
     "save_app_connection_settings",
     "seat_rows",
     "set_deployment_app",
@@ -461,6 +462,34 @@ def run_spend(conn: Connection, *, org_id: str, run_id: str) -> Decimal:
     return Decimal(total)
 
 
+def build_spend(conn: Connection, *, org_id: str, build_id: str) -> Decimal:
+    """Credits already drawn by one Studio build — the build cap's input.
+
+    STU-J3b-2a (``ai_studio_rows/J3b.md`` decision 6). The shape of
+    :func:`run_spend`: ``COALESCE`` so a build with no usage is **0**, and a
+    refused row adds 0 because it bills 0.
+
+    🔴 **``org_id`` is the org that the credential resolved**
+    (``Caller.organization_id``), never a header. Two orgs that send one
+    build key never read each other's spend. R7: the mutation that drops
+    ``organization_id = :org`` turns
+    ``test_customer_console_router.py::TestTheBuildCap`` red (the org B case).
+
+    Matches the partial index ``usage_event_build_idx (organization_id,
+    build_id) WHERE build_id IS NOT NULL`` of the ``usage_build`` migration.
+    """
+    total = conn.execute(
+        text(
+            """
+            SELECT COALESCE(SUM(billed_credits), 0) FROM usage_event
+            WHERE organization_id = :org AND build_id = :build
+            """
+        ),
+        {"org": org_id, "build": build_id},
+    ).scalar_one()
+    return Decimal(total)
+
+
 #: Which lot a ledger reason opens when credits arrive.
 #:
 #: 🔴 **A reason absent from this map opens NO lot, and two absences are
@@ -577,7 +606,6 @@ def place_hold(
     request_id: str,
     credits: Decimal,
     floor: Decimal = Decimal(0),
-    keep_zero: bool = False,
 ) -> bool:
     """Reserve credits before the provider is called. ATOMIC.
 
@@ -601,24 +629,15 @@ def place_hold(
     noise in the one table a customer reads during a dispute, and refusing on
     zero would take the product down.
 
-    ⚠️ **``keep_zero`` is the one exception** (SBX-7a). A sandbox step on an
-    absorbed card holds zero, and its record finds the org of the step from
-    the hold row (``sandbox_hold``). So the sandbox admit writes the zero row.
-    A zero row needs no lock and no balance check, because it reserves
-    nothing. The sweeper skips it, because it has nothing to give back.
-
     Returns True when the reservation is in place. Raises :class:`HoldRefused`
     when the balance cannot cover it.
     """
-    if credits <= 0 and not keep_zero:
+    if credits <= 0:
         return True
 
-    if credits > 0:
-        balance = locked_balance(conn, org_id=org_id)
-        if balance - credits < -floor:
-            raise HoldRefused(credits, balance)
-    else:
-        credits = Decimal(0)
+    balance = locked_balance(conn, org_id=org_id)
+    if balance - credits < -floor:
+        raise HoldRefused(credits, balance)
 
     # ⚠️ ON CONFLICT DO NOTHING, so a retried request re-reserves nothing.
     # `credit_ledger_reason_ref_unique` carries the idempotency already.
@@ -662,48 +681,64 @@ def locked_balance(conn: Connection, *, org_id: str) -> Decimal:
     ).scalar_one())
 
 
-class SandboxHold(NamedTuple):
-    """The hold row of one sandbox step, and if a release closed it."""
+class SandboxStep(NamedTuple):
+    """One admitted sandbox step, as the admit wrote it (SBX-7a, migration 039)."""
 
     org_id: str
-    delta: Decimal
-    released: bool
+    deployment_id: str
+    member: str
+    run_id: str | None
+    kind: str
 
 
-def sandbox_hold(conn: Connection, *, request_id: str) -> SandboxHold | None:
-    """The hold that the sandbox admit placed for *request_id*, or ``None``.
+def insert_sandbox_step(
+    conn: Connection,
+    *,
+    request_id: str,
+    org_id: str,
+    deployment_id: str,
+    member: str,
+    run_id: str | None,
+    kind: str,
+    budget_s: int,
+) -> None:
+    """Write the row of one admitted sandbox step, in the admit's transaction.
 
-    SBX-7a. 🔴 **The record bills the org of the hold, and no other.** The
-    admit derived the org from the key and the proven member, then wrote this
-    row. The record reads the org back from it. So a suspend, or a member who
-    moves to another org, between the admit and the record cannot move the
-    bill or make the step free.
-
-    The id is a server-minted ``sbx-<kind>-<uuid4>``, so it names one row in
-    the whole ledger. Two rows can come only from a forged id, and the answer
-    is then ``None``: the record refuses, and bills no org.
+    SBX-7a. 🔴 **The record trusts this row, and never its own caller.** The
+    admit derived the org from the key and the proven member. The record then
+    bills that org, for that run, and only for the same box and the same
+    member. A suspend or a move of the member between the two calls cannot
+    move the bill or make the step free.
     """
-    rows = conn.execute(
+    conn.execute(
         text(
             """
-            SELECT h.organization_id::text AS org_id, h.delta AS delta,
-                   EXISTS (
-                       SELECT 1 FROM credit_ledger r
-                       WHERE r.organization_id = h.organization_id
-                         AND r.ref = h.ref AND r.reason = :release
-                   ) AS released
-            FROM credit_ledger h
-            WHERE h.reason = :hold AND h.ref = :ref
-            LIMIT 2
+            INSERT INTO sandbox_step
+                (request_id, organization_id, deployment_id, member, run_id,
+                 kind, budget_s)
+            VALUES (:rid, CAST(:org AS uuid), CAST(:dep AS uuid), :member,
+                    :run, :kind, :budget)
             """
         ),
-        {"hold": LEDGER_REASON_HOLD, "release": LEDGER_REASON_RELEASE,
-         "ref": request_id},
-    ).all()
-    if len(rows) != 1:
+        {"rid": request_id, "org": org_id, "dep": deployment_id,
+         "member": member, "run": run_id, "kind": kind, "budget": budget_s},
+    )
+
+
+def sandbox_step(conn: Connection, *, request_id: str) -> SandboxStep | None:
+    """The admitted step of *request_id*, or ``None``. The id is the key."""
+    row = conn.execute(
+        text(
+            "SELECT organization_id::text AS org_id, "
+            "       deployment_id::text AS deployment_id, member, run_id, kind "
+            "FROM sandbox_step WHERE request_id = :rid"
+        ),
+        {"rid": request_id},
+    ).first()
+    if row is None:
         return None
-    row = rows[0]
-    return SandboxHold(str(row.org_id), Decimal(row.delta), bool(row.released))
+    return SandboxStep(row.org_id, row.deployment_id, str(row.member),
+                       row.run_id, row.kind)
 
 
 def release_hold(conn: Connection, *, org_id: str, request_id: str) -> Decimal:
@@ -725,13 +760,14 @@ def release_hold(conn: Connection, *, org_id: str, request_id: str) -> Decimal:
     if held is None or Decimal(held) == 0:
         return Decimal(0)
 
-    conn.execute(
+    won = conn.execute(
         text(
             """
             INSERT INTO credit_ledger (organization_id, delta, reason, ref)
             VALUES (CAST(:org AS uuid), :delta, :reason, :ref)
             ON CONFLICT (organization_id, reason, ref)
                 WHERE ref IS NOT NULL DO NOTHING
+            RETURNING id
             """
         ),
         {
@@ -741,8 +777,12 @@ def release_hold(conn: Connection, *, org_id: str, request_id: str) -> Decimal:
             "reason": LEDGER_REASON_RELEASE,
             "ref": request_id,
         },
-    )
-    return -Decimal(held)
+    ).first()
+    # ⚠️ Zero when an earlier release closed the hold (SBX-7a). The unique
+    # index makes a second release wait for the first one to commit, then do
+    # nothing. So the answer says which caller gave the credits back, and the
+    # sandbox record uses it to see a sweep that ran first.
+    return -Decimal(held) if won is not None else Decimal(0)
 
 
 #: The shape of a sandbox step's request id (SBX-7a), as a Postgres regex.
@@ -785,9 +825,6 @@ def sweep_orphan_holds(
             FROM credit_ledger h
             WHERE h.reason = :hold
               AND h.ref IS NOT NULL
-              -- A zero hold (a sandbox step on an absorbed card) reserves
-              -- nothing, so it has nothing to give back.
-              AND h.delta <> 0
               AND h.created_at < now() - make_interval(secs => CASE
                   WHEN h.ref ~ :sbx_ref THEN :sbx_secs ELSE :secs END)
               -- Open means no partner row closed it. A settle alone is not
@@ -1281,14 +1318,14 @@ def record_usage(
                  completion_tokens, cached_tokens, provider_cost_usd, run_id, client_ref,
                  task, quantity, unit, served_rank, byok_served, refusal_reason,
                  metering_fault, cache_convention, window_at_call, context_tier,
-                 cost_source)
+                 cost_source, build_id)
             VALUES
                 (:org, :request_id, :billed, :user_email, :agent, :module_slug,
                  :model, :tier, :prompt_tokens, :completion_tokens,
                  :cached_tokens, :provider_cost_usd, :run_id, :client_ref,
                  :task, :quantity, :unit, :served_rank, :byok_served,
                  :refusal_reason, :metering_fault, :cache_convention,
-                 :window_at_call, :context_tier, :cost_source)
+                 :window_at_call, :context_tier, :cost_source, :build_id)
             ON CONFLICT (organization_id, request_id) DO NOTHING
             RETURNING id
             """
@@ -1313,6 +1350,10 @@ def record_usage(
             # inherit the word 'vendor' by default.
             "cost_source": fields.get("cost_source"),
             "run_id": fields.get("run_id"),
+            # STU-J3b-2a, the `usage_build` migration. The key of one Studio
+            # build, which `build_spend` sums. NULL from a caller that sends
+            # no `X-CC-Build`, which is each call outside a Studio turn.
+            "build_id": fields.get("build_id"),
             "client_ref": fields.get("client_ref"),
             # CP-10 slice 2 columns. NULL on a row written before this
             # existed, and NULL from any caller that does not say — a

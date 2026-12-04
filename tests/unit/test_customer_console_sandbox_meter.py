@@ -303,9 +303,9 @@ class TestAnAbsorbedCard:
         assert Decimal(row.quantity) == 12
         assert row.refusal_reason is None
         assert row.user_email == org["owner"]
-        # No credit moved. The one row is the zero hold of the admit: the
-        # record reads the org of the step from it. No draw, no release.
-        assert _ledger(db, org["id"]) == [("hold", Decimal(0), body["request_id"])]
+        # No credit moved: no hold, no draw and no release. The org of the
+        # step lives in `sandbox_step`, so no zero row reaches the ledger.
+        assert _ledger(db, org["id"]) == []
 
 
 # ── Done-when 3: a priced card draws once ───────────────────────────────────
@@ -373,10 +373,20 @@ class TestAPricedCard:
         org = _org(client, credits="1000")
         run = str(uuid.uuid4())
         rid = _admit(client, meter_key, org["owner"], run_id=run).json()["request_id"]
-        _record(client, meter_key, org["owner"], rid, seconds=4, run_id=run)
+        # The record names no run. The run is the admit's (review F1).
+        r = _record(client, meter_key, org["owner"], rid, seconds=4)
+        assert r.status_code == 200, r.text
         with db.begin() as c:
             spent = store.run_spend(c, org_id=org["id"], run_id=run)
         assert spent == Decimal("2.0000")
+
+    def test_the_record_body_cannot_name_a_run(self, client, db, meter_key):
+        _card(db, "priced", RATE)
+        org = _org(client, credits="1000")
+        rid = _admit(client, meter_key, org["owner"], run_id="run-a").json()["request_id"]
+        r = _record(client, meter_key, org["owner"], rid, seconds=4, run_id="run-b")
+        assert r.status_code == 422, r.text
+        assert _usage(db, org["id"]) == []
 
 
 # ── Done-when 4: the body, the key and the member ───────────────────────────
@@ -589,15 +599,6 @@ class TestTheHoldLivesAsLongAsTheStep:
         _age_hold(db, org["id"], rid, main.SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS + 60)
         assert rid in {f["ref"] for f in main._sweep_holds_once()}
 
-    def test_the_sweeper_skips_a_zero_hold(self, client, db, meter_key):
-        from customer_console import main
-
-        _card(db, "absorbed")
-        org = _org(client, credits="10")
-        rid = _admit(client, meter_key, org["owner"]).json()["request_id"]
-        _age_hold(db, org["id"], rid, main.SANDBOX_HOLD_SWEEP_OLDER_THAN_SECONDS + 60)
-        assert rid not in {f["ref"] for f in main._sweep_holds_once()}
-
     def test_a_record_after_the_sweep_never_overdraws(self, client, db, meter_key):
         """The reviewer's case: the hold went, the org spent it, then the step
         recorded. It once left the balance at -1100."""
@@ -613,6 +614,36 @@ class TestTheHoldLivesAsLongAsTheStep:
             store.record_usage(c, org_id=org["id"], request_id=f"spent-{rid}",
                                billed_credits=Decimal(1900))
 
+        r = _record(client, meter_key, org["owner"], rid, seconds=3600)
+
+        assert r.status_code == 200, r.text
+        assert r.json()["billed_credits"] == "100.0000"
+        assert _balance(db, org["id"]) == 0
+
+
+    def test_a_sweep_during_the_record_never_overdraws(
+        self, client, db, meter_key, monkeypatch
+    ):
+        """Review F3: a sweep that lands after the record starts and before
+        its draw. A "released" flag read before the draw went stale, and the
+        balance fell to -1700."""
+        from customer_console import main
+
+        _card(db, "priced", RATE)
+        org = _org(client, credits="2000")
+        rid = _admit(client, meter_key, org["owner"], budget_s=3600).json()["request_id"]
+        real = store.sandbox_step
+
+        def step_then_sweep_and_spend(conn, *, request_id):
+            step = real(conn, request_id=request_id)
+            with db.begin() as side:
+                store.release_hold(side, org_id=org["id"], request_id=rid)
+                store.record_usage(side, org_id=org["id"],
+                                   request_id=f"spent-{rid}",
+                                   billed_credits=Decimal(1900))
+            return step
+
+        monkeypatch.setattr(main.store, "sandbox_step", step_then_sweep_and_spend)
         r = _record(client, meter_key, org["owner"], rid, seconds=3600)
 
         assert r.status_code == 200, r.text
@@ -682,6 +713,53 @@ class TestTheRecordBillsTheOrgOfTheHold:
                 "SELECT count(*) FROM usage_event WHERE request_id = :r"),
                 {"r": rid}).scalar_one() == 0
         assert _ledger(db, org["id"]) == []
+
+    def test_a_key_of_another_box_cannot_record_the_step(self, client, db, meter_key):
+        """Review F1: a second box's key with a stranger member once billed
+        another box's step (200, billed 50)."""
+        _card(db, "priced", RATE)
+        org = _org(client, credits="1000")
+        rid = _admit(client, meter_key, org["owner"]).json()["request_id"]
+        with db.begin() as c:
+            other_box = ensure_deployment(c, label="sandbox-meter-suite-box-2")
+            other_key = mint_deployment_key(
+                c, deployment_id=str(other_box), capabilities=[SANDBOX_METER_CAPABILITY])
+        for member in ("stranger@elsewhere.example", org["owner"]):
+            r = _record(client, other_key, member, rid, seconds=10)
+            assert r.status_code == 409, r.text
+            assert r.json()["detail"] == {"reason": "sandbox_no_admit"}
+        assert _usage(db, org["id"]) == []
+        assert [row[0] for row in _ledger(db, org["id"])] == ["hold"]
+
+    def test_another_member_on_the_same_box_cannot_record_the_step(
+        self, client, db, meter_key
+    ):
+        _card(db, "priced", RATE)
+        a, b = _org(client, credits="1000"), _org(client, credits="1000")
+        rid = _admit(client, meter_key, a["owner"]).json()["request_id"]
+        r = _record(client, meter_key, b["owner"], rid, seconds=10)
+        assert r.status_code == 409, r.text
+        assert _usage(db, a["id"]) == [] and _usage(db, b["id"]) == []
+
+    def test_the_member_match_ignores_case(self, client, db, meter_key):
+        _card(db, "priced", RATE)
+        org = _org(client, credits="1000")
+        rid = _admit(client, meter_key, org["owner"]).json()["request_id"]
+        r = _record(client, meter_key, org["owner"].upper(), rid, seconds=10)
+        assert r.status_code == 200, r.text
+
+    def test_one_request_id_names_one_step(self, client, db, meter_key):
+        """Review F4. The step row's key is the id, so a second row with the
+        same id cannot exist, and the record never picks between two orgs."""
+        from sqlalchemy.exc import IntegrityError
+
+        _card(db, "absorbed")
+        a, b = _org(client, credits="10"), _org(client, credits="10")
+        rid = _admit(client, meter_key, a["owner"]).json()["request_id"]
+        with pytest.raises(IntegrityError), db.begin() as c:
+            store.insert_sandbox_step(
+                c, request_id=rid, org_id=b["id"], deployment_id=_deployment_id(db),
+                member=b["owner"], run_id=None, kind="run", budget_s=30)
 
     def test_the_record_still_needs_a_proven_member(self, client, db, meter_key):
         _card(db, "absorbed")

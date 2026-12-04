@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
 __all__ = [
+    "BUILD_CAP_EXCEEDED",
+    "BUILD_ID_INVALID",
     "CREDIT_QUANTUM",
     "DEFAULT_MIN_CHARGE",
     "LEDGER_REASONS",
@@ -40,6 +42,8 @@ __all__ = [
     "SANDBOX_RECORD_SLACK_S",
     "SANDBOX_TASK",
     "SANDBOX_TIER",
+    "BuildCap",
+    "BuildIdInvalid",
     "HoldEstimate",
     "OverdraftPolicy",
     "RateCard",
@@ -50,12 +54,14 @@ __all__ = [
     "TokenUsage",
     "UnpricedModel",
     "balance_of",
+    "decide_build_cap",
     "decide_member_cap",
     "decide_run_ceiling",
     "decide_spend",
     "estimate_hold",
     "floor_charge",
     "min_charge",
+    "parse_build_id",
     "parse_run_ceiling",
     "quantize_credits",
     "rate_call",
@@ -748,6 +754,77 @@ def run_ceiling_for(
     if requested is None:
         return base
     return RunCeiling(max_credits=min(requested, base.max_credits))
+
+
+# ── STU-J3b-2a: the cap of one Studio build (`X-CC-Build`) ─────────────────
+#
+# Spec: ``project-docs/specs/ai_studio_rows/J3b.md``, "J3b-2", decisions 5 to
+# 8 (task 1201). A build is one chat session that edits one draft. The gateway
+# derives the key on the server, and the Console sums the build for the org
+# that the credential resolved. No header can raise or lower the cap.
+
+#: The refusal word of the build cap. ``main._REFUSAL_REASONS`` and the CHECK
+#: of ``usage_event.refusal_reason`` (the ``usage_build`` migration) both name it.
+BUILD_CAP_EXCEEDED = "build_cap_exceeded"
+
+#: The refusal word of a build key that does not parse. The auth arms answer
+#: it with HTTP 400 before any read, so it writes no meter row.
+BUILD_ID_INVALID = "build_id_invalid"
+
+#: The ONE grammar of the key: ``b-`` and 32 lower-case hex characters.
+#: ⚠️ ``[0-9a-f]``, never ``\d`` or ``\w``, so a full-width digit fails.
+_BUILD_ID_RE = re.compile(r"b-[0-9a-f]{32}")
+
+
+@dataclass(frozen=True)
+class BuildCap:
+    """The spend cap of one Studio build (owner decision, 2026-11-11).
+
+    A tripwire, as :class:`RunCeiling` is. Parallel calls can pass it by the
+    cost of the calls in flight, because the sum takes no lock.
+    """
+
+    #: Absolute credits, per ``(organization, build)``.
+    max_credits: Decimal = Decimal(500)
+
+
+def decide_build_cap(
+    spent_this_build: Decimal,
+    cap: BuildCap | None = None,
+) -> SpendDecision:
+    """Has this build spent its cap? It refuses at ``spent >= max_credits``.
+
+    Called with ``SUM(usage_event.billed_credits)`` for one
+    ``(organization_id, build_id)`` (``store.build_spend``). **403**, for the
+    reason :func:`decide_run_ceiling` gives: a top-up does not help.
+
+    R7: the mutation ``>=`` to ``>`` turns
+    ``test_customer_console_credits.py::TestTheBuildCap`` red at 500.
+    """
+    cap = cap or BuildCap()
+    if spent_this_build >= cap.max_credits:
+        return SpendDecision(allowed=False, status=403, reason=BUILD_CAP_EXCEEDED)
+    return SpendDecision(allowed=True)
+
+
+class BuildIdInvalid(ValueError):
+    """The value of ``X-CC-Build`` is not a build key."""
+
+
+def parse_build_id(raw: str | None) -> str | None:
+    """The build key that ``X-CC-Build`` names, or ``None`` with no header.
+
+    The rule: ``b-`` and 32 lower-case ASCII hex characters. Every other
+    value raises :class:`BuildIdInvalid`, the empty string too.
+
+    🔴 **A bad value is never dropped.** The call would then pass with no
+    build cap.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not _BUILD_ID_RE.fullmatch(raw):
+        raise BuildIdInvalid("X-CC-Build must be b- and 32 lower-case hex characters")
+    return raw
 
 
 def decide_member_cap(
