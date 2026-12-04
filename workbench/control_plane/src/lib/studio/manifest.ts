@@ -271,6 +271,29 @@ export interface LinesDef {
   max: number;
 }
 
+// STU task 4849: the caps of the row actions of a table view. studio_manifest.py holds the same numbers.
+export const MAX_ROW_ACTIONS = 3;
+export const MAX_ROW_ARGS = 8;
+export const MAX_ROW_FIXED = 4;
+export const MAX_FIXED_CHARS = 80;
+// The body names that no row action sends. The door takes the tenant and the member from the session.
+export const ROW_RESERVED_NAMES = [
+  "key", "org", "org_id", "organization_id", "tenant", "tenant_id",
+  "member", "member_email", "user", "user_id", "actor", "email",
+] as const;
+
+// STU task 4849: a button on each row of a table view. It runs the declared action `action`.
+export interface RowActionDef {
+  action: string;
+  label: string;
+  // Arg name to `row.<field>`: the value of that field of the row that the member sees.
+  args?: Record<string, string>;
+  // Constant body values, such as kind: "reversal". The bound args go over them.
+  fixed?: Record<string, string | number | boolean>;
+  // The button asks before it runs. An action that writes must set it.
+  confirm?: boolean;
+}
+
 export interface ViewDef {
   id: string;
   block: BlockName;
@@ -294,6 +317,8 @@ export interface ViewDef {
   // STU task 4848: the own inputs and the lines group of a form whose `submit` is a logic action.
   inputs?: FormInputDef[];
   lines?: LinesDef | null;
+  // STU task 4849: a button on each row of a table view. `actions` stays a list of action ids.
+  row_actions?: RowActionDef[];
 }
 
 // STU-D11a: how the views sit on a page. A view stays one block.

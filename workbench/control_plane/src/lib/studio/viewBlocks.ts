@@ -24,6 +24,7 @@ import { viewObjectName } from "./pageModel";
 import { hierarchyField, MAX_TREE_NODES } from "./treeModel";
 import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
 import { resolveMe } from "./meToken";
+import { rowActionsFor } from "./rowAction";
 import {
   NOT_DECLARED_SENTENCE, READ_ONLY_SENTENCE, verbMap, type DeclaredAction, type ObjectRow,
 } from "./realDoor";
@@ -305,10 +306,12 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   switch (block) {
     case "table": {
       const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
+      // STU task 4849: a button on each row, for a member who may run it. A viewer sees none.
+      const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key));
       return {
         kind: "node",
         node: tableBlock(tableFields(shown), list, view.title ?? object.label ?? object.name,
-          { editable: canUpdate, computed: [...computed], openBase: ctx.recordBase?.(name) ?? undefined }),
+          { editable: canUpdate, computed: [...computed], openBase: ctx.recordBase?.(name) ?? undefined, rowActions }),
       };
     }
     case "board": {

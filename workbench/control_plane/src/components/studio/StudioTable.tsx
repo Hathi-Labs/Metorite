@@ -13,16 +13,22 @@
  *
  * ⚠️ This file never calls `door.run`. Only the edit store writes, and the
  * Table reads only through `door.read` in `GenerativeUINode`.
+ *
+ * STU task 4849: a node with `data.rowActions` draws a button on each row
+ * (`StudioRowAction.tsx`). The button takes its args from the row as the door
+ * read it, never from a value that the member set and the door has not saved.
  */
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { DataGrid, type GridEdit } from "@/components/genUITemplates";
+import { DataGrid, type GridEdit, type GridRowEnd } from "@/components/genUITemplates";
 import { cellEditor } from "@/components/studio/StudioCellEditors";
+import StudioRowAction from "@/components/studio/StudioRowAction";
 import { parseFields } from "@/lib/studio/blocks";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { gridData, rowsMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { cellId, computedKeys, createEditor, type EditState } from "@/lib/studio/inlineEdit";
+import { parseRowActions } from "@/lib/studio/rowAction";
 
 const NO_UNSUBSCRIBE = () => {};
 const IDLE: EditState = { editing: null, shown: {}, pending: new Set(), alert: null, live: "" };
@@ -31,6 +37,18 @@ const IDLE: EditState = { editing: null, shown: {}, pending: new Set(), alert: n
 export function updateOf(source: StudioSource | null): string | null {
   const m = source ? /^(object:[a-z][a-z0-9_]*)\.list$/.exec(source.action) : null;
   return m ? `${m[1]}.update` : null;
+}
+
+/**
+ * The words that name a row in the question of a row action (STU task 4849): the first text
+ * field of the table with a value, else the id of the record.
+ */
+export function rowSubject(fields: readonly FieldSpec[], row: Row): string | null {
+  for (const f of fields) {
+    const v = row[f.key];
+    if (f.type === "text" && !f.many && typeof v === "string" && v.trim()) return v.trim();
+  }
+  return row.id === undefined || row.id === null ? null : String(row.id);
 }
 
 export interface StudioTableProps {
@@ -89,6 +107,23 @@ export default function StudioTable({ data, rows, door, source }: StudioTablePro
     };
   }, [editor, fields, st.editing, st.pending, byId]);
 
+  // STU task 4849: the row actions. Each one reads its args from the stored row.
+  const rowActionsKey = JSON.stringify(data.rowActions ?? null);
+  const rowActions = useMemo(() => parseRowActions(data.rowActions), [rowActionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const readById = useMemo(() => new Map(rows.map((r) => [String(r.id), r] as const)), [rows]);
+  const rowEnd = useMemo<GridRowEnd | undefined>(() => {
+    if (rowActions.length === 0) return undefined;
+    return {
+      label: "Actions",
+      render: (id) => {
+        const row = readById.get(id);
+        if (!row) return null;
+        const subject = rowSubject(fields, row);
+        return rowActions.map((a) => <StudioRowAction key={a.action + a.label} door={door} spec={a} row={row} subject={subject} />);
+      },
+    };
+  }, [rowActions, readById, door, fields]);
+
   // `shownRows` is a new list, so the names of the linked records come from the read rows.
   const grid = useMemo(() => gridData(data, shownRows, rowsMeta(rows)?.names), [data, shownRows, rows]);
 
@@ -101,7 +136,7 @@ export default function StudioTable({ data, rows, door, source }: StudioTablePro
         ) : null}
       </div>
       <p className="sr-only" aria-live="polite">{st.live}</p>
-      <DataGrid data={grid} edit={edit} />
+      <DataGrid data={grid} edit={edit} rowEnd={rowEnd} />
     </div>
   );
 }

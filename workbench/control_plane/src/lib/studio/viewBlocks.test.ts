@@ -508,3 +508,55 @@ describe("mapView: the me token and the own filter of a view (STU-AF3b)", () => 
     expect(list(mapView(mine, ctx({ objects: [person], email: "Ann@X.io" })))).not.toBeNull();
   });
 });
+
+describe("mapView: the row actions of a table (STU task 4849)", () => {
+  // Mutation: drop `if (!ctx.owner ...) return []` in `rowActionsFor`. "hides the buttons from a viewer" turns red.
+  const WITH_LOGIC: DeclaredAction[] = [...ACTIONS, { id: "close", uses: "logic:close_visit" }];
+  const table = (rowActions: ViewDef["row_actions"]) =>
+    view({ id: "v", block: "table", object: "visit", row_actions: rowActions });
+  const close = { action: "close", label: "Close", args: { visit: "row.id", note: "row.notes" }, confirm: true };
+  const rowActionsOf = (m: ReturnType<typeof mapView>) =>
+    (m as unknown as { node: { props: { data: { rowActions?: unknown } } } }).node.props.data.rowActions;
+
+  it("puts each row action of the view on the table, with its args bound to row fields", () => {
+    const m = mapView(table([close]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toEqual([{ action: "close", label: "Close", args: { visit: "id", note: "notes" }, fixed: {}, confirm: true }]);
+  });
+
+  it("carries the constants of a row action, and drops one that collides with an arg or is reserved", () => {
+    const m = mapView(table([{ ...close, fixed: { kind: "reversal" } }]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toMatchObject([{ fixed: { kind: "reversal" } }]);
+    const bad: Record<string, string>[] = [{ visit: "x" }, { key: "k" }, { tenant_id: "t" }];
+    for (const fixed of bad) {
+      expect(rowActionsOf(mapView(table([{ ...close, fixed }]), ctx({ actions: WITH_LOGIC })))).toBeUndefined();
+    }
+  });
+
+  it("hides the buttons from a viewer", () => {
+    const m = mapView(table([close]), ctx({ actions: WITH_LOGIC, owner: false }));
+    expect(rowActionsOf(m)).toBeUndefined();
+  });
+
+  it("draws no button for an action that the door of the page does not hold", () => {
+    expect(rowActionsOf(mapView(table([close]), ctx()))).toBeUndefined();
+  });
+
+  it("asks first for an action that writes, also when the manifest forgot confirm", () => {
+    const m = mapView(table([{ ...close, confirm: false }]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toMatchObject([{ action: "close", confirm: true }]);
+  });
+
+  it("drops a row action whose arg names no field of the object, or is not row.<field>", () => {
+    const bad: Record<string, string>[] = [{ visit: "row.nope" }, { visit: "id" }, { Visit: "row.id" }, {}];
+    for (const args of bad) {
+      expect(rowActionsOf(mapView(table([{ ...close, args }]), ctx({ actions: WITH_LOGIC })))).toBeUndefined();
+    }
+  });
+
+  it("keeps a table with no row actions as before", () => {
+    const m = mapView(view({ id: "v", block: "table", object: "visit", actions: ["update_visit"] }), ctx());
+    const data = (m as unknown as { node: { props: { data: Record<string, unknown> } } }).node.props.data;
+    expect("rowActions" in data).toBe(false);
+    expect(data.editable).toBe(true);
+  });
+});

@@ -211,3 +211,20 @@ def test_the_logic_form_types_and_caps_equal_the_ts_twin():
     assert schema["$defs"]["LinesDef"]["properties"]["max"]["maximum"] == sm.MAX_FORM_LINES
     assert _interface_types("ViewDef")["lines"] == "LinesDef | null"
     assert _interface_types("ViewDef")["inputs"] == "FormInputDef[]"
+
+
+def test_the_row_action_caps_equal_the_ts_twin():
+    """STU task 4849. The caps of the row actions of a table view are the same in
+    `manifest.ts`, `studio_manifest.py` and the schema file."""
+    from acb_common import studio_manifest as sm
+
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    for name in ("MAX_ROW_ACTIONS", "MAX_ROW_ARGS", "MAX_ROW_FIXED", "MAX_FIXED_CHARS"):
+        m = re.search(rf"export const {name} = (\d+);", _ts())
+        assert m and int(m.group(1)) == getattr(sm, name), name
+    assert schema["$defs"]["ViewDef"]["properties"]["row_actions"]["maxItems"] == sm.MAX_ROW_ACTIONS
+    assert schema["$defs"]["RowActionDef"]["properties"]["args"]["maxProperties"] == sm.MAX_ROW_ARGS
+    assert _interface_types("ViewDef")["row_actions"] == "RowActionDef[]"
+    assert schema["$defs"]["RowActionDef"]["properties"]["fixed"]["maxProperties"] == sm.MAX_ROW_FIXED
+    m = re.search(r"export const ROW_RESERVED_NAMES = \[(.*?)\]", _ts(), re.S)
+    assert m and set(re.findall(r'"([a-z_]+)"', m.group(1))) == set(sm.ROW_RESERVED_NAMES)
