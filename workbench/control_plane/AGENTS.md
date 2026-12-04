@@ -110,6 +110,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    for a member who chose the international system. The charts and the CRM's
    `compactMoney` use it. Do not write a second "k/M" formatter. Fence:
    `src/lib/numberFormat.test.ts`.
+   **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
+   chat templates, the report card and the App Home draw it. Do not add a
+   second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**
+   **The App Home frame is `src/components/appHome/`** (`navigation_shell.md`
+   §4.6). An app with a Home draws it, and the frame computes no number.
+   `paneOpenHref` in `lib/nav.ts` is the one rule of the href that the
+   sidebar opens. Fences: `components/appHome/appHome.test.tsx` and
+   `lib/nav.test.ts`.
    **A report section draws with its Analytics panel** (WS-27bn R2b).
    `app/projects/lib/reportPanels.ts` maps a section to the panel's props
    and computes nothing. `Stat` in `AnalyticsPanels.tsx` is the one tile.
@@ -326,6 +334,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the rules of the `dataGrid` template. A status is its chip, and the rows
    stack in a narrow box. A category column that the data names hides beside
    a status. Fence: `dataGridLayout.test.ts`.
+   The grid is `components/genui/DataGrid.tsx`, and its title row is
+   `genui/templateFrame.tsx`. The Table of a custom screen draws them too, so
+   they and `ValueChip.tsx` import no chat renderer, router or fetch. Fence:
+   `lib/studio/studioKitClosure.test.ts`.
    ⚠️ **The BOM trap binds at every hop, and "keep it a `Blob` in the client" is only
    half of it.** `Response.text()` is a UTF-8 *decode* and a UTF-8 decode strips a
    leading byte order mark, so **a BFF proxy that does `await res.text()` and rebuilds
@@ -479,6 +491,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    at `cc-sidebar-folds:<email>|<orgId>`, and a sign-out clears them. Read
    and write them through `lib/shell/sidebarFolds.ts`. Fence:
    `src/lib/shell/sidebarFolds.test.ts`.
+   **The last route of each app with a Home is per account too** (AH-1).
+   It lives at `cc-app-last-route:<email>|<orgId>`, holds paths only, and a
+   sign-out clears it. "Where I left off" opens it, and never the Home. Read
+   and write it through `lib/shell/lastRoute.ts`. Fence:
+   `src/lib/shell/lastRoute.test.ts`.
 10. **An app plugs into the shell. It never builds one.** *(D89, owner
    directive 2026-10-05.)* The owner said: "Future applications … should also
    follow the same UI/UX rules." The shell owns the top bar, the command bar,

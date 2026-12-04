@@ -13,9 +13,11 @@
  * machine ran out of. The server sends the key only while the flag holds the
  * organization, as a list or as `null`. No key and `null` both draw no badge.
  */
+import { productName } from "@/lib/brand";
 import { type StatusAccent, accentForHue } from "@/lib/statusAccent";
 
 import { ageWords } from "./agentBaton";
+import { PAUSED_LIMIT_TEXT, type PausedLimit } from "./agentRuns";
 import type { LensSession } from "./agentLenses";
 import { NO_MACHINE_WORD, type MachineTone, sessionsOfMachine } from "./agentTree";
 
@@ -25,8 +27,11 @@ export type QuotaState = "ok" | "near_limit" | "limited" | "unknown";
 /** MCAP-4: the limit that binds "room for N". */
 export type RoomLimit = "ram" | "cpu" | "disk" | "quota" | "offline" | "not_reported";
 
-/** LIMIT-1b: the two kinds of a Claude limit. */
-export type LimitKind = "subscription" | "api_credits";
+/** LIMIT-1b: the kinds of a Claude limit. FLEET-3 (task 5083) adds `signed_out`. */
+export type LimitKind = "subscription" | "api_credits" | "signed_out";
+
+/** FLEET-3: the sign-ins of a `signed_out` limit. */
+export type LimitSignIn = "claude" | "metorite";
 
 /** LIMIT-1b: one open limit of a machine. The account comes masked from the box. */
 export interface MachineLimit {
@@ -35,6 +40,8 @@ export interface MachineLimit {
   resets_at: string | null;
   account_masked: string | null;
   lanes: string[];
+  /** FLEET-3: the sign-ins that are gone, sorted. Only `signed_out` holds one. */
+  sign_in?: LimitSignIn[];
 }
 
 /**
@@ -87,8 +94,14 @@ const OS_WORDS: readonly string[] = ["linux", "windows", "macos"];
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 
-/** The order of the badges: empty API credits first, as the server ranks them. */
-const LIMIT_KINDS: readonly LimitKind[] = ["api_credits", "subscription"];
+/** The order of the badges, as the server ranks them: empty API credits, a sign-in, then the subscription. */
+const LIMIT_KINDS: readonly LimitKind[] = ["api_credits", "signed_out", "subscription"];
+const SIGN_INS: readonly LimitSignIn[] = ["claude", "metorite"];
+
+/** FLEET-3. The known sign-ins of a raw list, sorted, each once. */
+function parseSignIn(raw: unknown): LimitSignIn[] {
+  return Array.isArray(raw) ? SIGN_INS.filter((word) => raw.includes(word)) : [];
+}
 
 /** The limits of one row: the known kinds, one of each. No list reads `null`. */
 function parseLimits(raw: unknown): MachineLimit[] | null {
@@ -104,6 +117,7 @@ function parseLimits(raw: unknown): MachineLimit[] | null {
       resets_at: resets !== null && !Number.isNaN(Date.parse(resets)) ? resets : null,
       account_masked: str(r.account_masked),
       lanes: Array.isArray(r.lanes) ? r.lanes.filter((lane): lane is string => typeof lane === "string" && lane !== "") : [],
+      ...(kind === "signed_out" ? { sign_in: parseSignIn(r.sign_in) } : {}),
     });
   }
   return out;
@@ -242,6 +256,11 @@ export function sortMachines(machines: readonly AgentMachine[]): AgentMachine[] 
 
 export const LIMIT_REACHED_TEXT = "Claude limit reached";
 export const CREDITS_OUT_TEXT = "API credits out";
+/** FLEET-3 (task 5083): a sign-in of the machine is gone. It has no reset time. */
+export const NEEDS_SIGN_IN_TEXT = "Needs a sign-in";
+
+/** The word of each sign-in. The product name comes from the brand layer. */
+const signInName = (word: LimitSignIn): string => (word === "claude" ? "Claude" : productName());
 
 /**
  * "09:30": the reset time on the clock of the viewer. A reset of another day
@@ -256,16 +275,38 @@ export function resetClock(iso: string | null, nowMs: number, timeZone?: string)
   return day.format(at) === day.format(nowMs) ? clock : `${day.format(at)} ${clock}`;
 }
 
+/**
+ * FLEET-4 (task 5084). The words of the chip on a task card and on the task
+ * page: what the person must wait for or do. The time is on the viewer's own
+ * clock, by `resetClock`. A subscription limit with no known reset keeps
+ * `PAUSED_LIMIT_TEXT`.
+ */
+export function pausedTaskText(
+  limit: PausedLimit,
+  resetsAt?: string | null,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+): string {
+  if (limit === "credits_out") return "Needs credits";
+  if (limit === "signed_out") return NEEDS_SIGN_IN_TEXT;
+  const resets = resetClock(resetsAt ?? null, nowMs, timeZone);
+  return resets === null ? PAUSED_LIMIT_TEXT : `Resumes at ${resets}`;
+}
+
 /** The words of the badge of one limit. */
 export function limitWords(limit: Pick<MachineLimit, "kind" | "resets_at">, nowMs: number, timeZone?: string): string {
   if (limit.kind === "api_credits") return CREDITS_OUT_TEXT;
+  if (limit.kind === "signed_out") return NEEDS_SIGN_IN_TEXT;
   const resets = resetClock(limit.resets_at, nowMs, timeZone);
   return resets === null ? LIMIT_REACHED_TEXT : `${LIMIT_REACHED_TEXT}, resets ${resets}`;
 }
 
 /** The words and the account, for a screen reader and a tip. */
-export function limitSpoken(limit: Pick<MachineLimit, "kind" | "resets_at" | "account_masked">, nowMs: number): string {
-  const words = limitWords(limit, nowMs);
+export function limitSpoken(limit: Pick<MachineLimit, "kind" | "resets_at" | "account_masked" | "sign_in">, nowMs: number): string {
+  let words = limitWords(limit, nowMs);
+  // FLEET-3: name each sign-in that is gone.
+  const signIns = limit.kind === "signed_out" ? (limit.sign_in ?? []) : [];
+  if (signIns.length > 0) words = `${words}: ${signIns.map((w) => signInName(w)).join(" and ")}`;
   return limit.account_masked ? `${words}, account ${limit.account_masked}` : words;
 }
 
@@ -278,7 +319,7 @@ function laterReset(a: string | null, b: string | null): string | null {
 /**
  * The limits of a machine node of the map: those of each record that holds a
  * session of the node, by THE match (`sessionsOfMachine`). One badge for each
- * kind, so a node holds at most two. Two accounts share the badge of a kind,
+ * kind, so a node holds at most three. Two accounts share the badge of a kind,
  * which then names both and the later reset time.
  */
 export function limitsOfSessions(
@@ -296,6 +337,7 @@ export function limitsOfSessions(
         resets_at: own.map((l) => l.resets_at).reduce(laterReset),
         account_masked: accounts.length > 0 ? accounts.join(", ") : null,
         lanes: [...new Set(own.flatMap((l) => l.lanes))],
+        ...(kind === "signed_out" ? { sign_in: SIGN_INS.filter((w) => own.some((l) => l.sign_in?.includes(w))) } : {}),
       },
     ];
   });

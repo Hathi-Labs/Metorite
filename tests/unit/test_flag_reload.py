@@ -226,6 +226,7 @@ _READERS = {
     ),
     "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
     "API_DISCOVERY_ORGS": ("acb_common.api_connections_flag", "api_discovery_allowed"),
+    "APP_HOME_ORGS": ("gateway.app_home_flag", "app_home_allowed"),
     "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
     "ASSISTANT_PROFILE_CHAT_DELETES_ORGS": ("acb_common.assistant_profile", "chat_deletes_for"),
     "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
