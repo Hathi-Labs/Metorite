@@ -346,7 +346,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
@@ -6114,3 +6114,201 @@ def timer_print(rule: Rule) -> dict[str, Any]:
     new pause value only stops breaches, and an arm at that time would drop
     the breach of a record that was overdue in a pause and then leaves it."""
     return {"field": str(rule.field)}
+
+
+# ── The bell of a timer near its end (E9c-1) ───────────────────────────────
+#
+# ``gateway/studio/timer_bell.py`` is the one caller, for the needs source
+# ``studio_timers`` of the shell bell. It reads, and it never writes. A timer
+# joins the bell when its rule names ``warn_before`` and ``person``. The member
+# is the address in the person field of a record, so the read filters on the
+# viewer. The row rules and the ``hide`` of C8a bind each read, and each check
+# fails closed. The DB clock decides the window, never the app clock.
+
+#: The most timers that one bell read reads. Past it the answer is ``capped``.
+MAX_BELL_TIMERS = 10
+#: The deadline of one bell read, in milliseconds. It is less than the time
+#: limit of one needs provider (``needs.PROVIDER_TIMEOUT_S``), so a slow read
+#: ends in Postgres before the provider gives up on it.
+TIMER_BELL_TIMEOUT_MS = 1_000
+_BELL_TIMEOUT_MESSAGE = "The timers that end soon took too long to read."
+_UTC_ISO = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'"
+
+#: The objects of the bound org with a timer that names a person, with the
+#: package, the name, the label and the rules. One statement, so an org with
+#: no such timer costs one statement for each poll of the bell (P2). The order
+#: is the order of the timers of the read: package, then object.
+_BELL_OBJECTS_SQL = (
+    "SELECT o.id::text, o.package_id::text, o.name, o.label, o.constraints "
+    "FROM studio_objects o "
+    f"WHERE o.organization_id = {_BOUND_ORG} "
+    "AND jsonb_path_exists(o.constraints, "
+    "'$[*] ? (@.kind == \"timer\" && exists(@.person))') "
+    "ORDER BY o.package_id, o.name LIMIT :n"
+)
+
+#: The records of one timer that wait on the member ``:me``: a future due
+#: value in the hot row, the member in the person field, and no pause value.
+_BELL_MINE = (
+    f"h.{_OF_ORG} AND h.{_OF_OBJECT} AND h.field_key = CAST(:field AS text) "
+    "AND h.v_ts > now() "
+    "AND EXISTS (SELECT 1 FROM studio_record_hot pr "
+    f"WHERE pr.{_OF_ORG} AND pr.{_OF_OBJECT} AND pr.record_id = h.record_id "
+    "AND pr.field_key = CAST(:person AS text) AND pr.v_text = CAST(:me AS text)) "
+    "AND (CAST(:pfield AS text) IS NULL OR NOT EXISTS ("
+    "SELECT 1 FROM studio_record_hot p "
+    f"WHERE p.{_OF_ORG} AND p.record_id = h.record_id "
+    "AND p.field_key = CAST(:pfield AS text) "
+    "AND p.v_text = ANY(CAST(:pvalues AS text[]))))"
+)
+_BELL_WARN = "make_interval(secs => CAST(:warn AS double precision))"
+
+
+def _bell_sql(access: str) -> str:
+    """The read of one timer: the records in the window ``(now(), now() +
+    warn]``, the oldest due first, then the one record that enters the window
+    next. A row of the second part has no id, and its time is that entry time.
+    *access* is the row rule of C8a, or empty."""
+    return (
+        f"(SELECT h.record_id::text, to_char(h.v_ts AT TIME ZONE 'UTC', {_UTC_ISO}), false "
+        f"FROM studio_record_hot h WHERE {_BELL_MINE} AND h.v_ts <= now() + {_BELL_WARN}"
+        f"{access} ORDER BY h.v_ts, h.record_id LIMIT :n) "
+        "UNION ALL "
+        f"(SELECT NULL, to_char((h.v_ts - {_BELL_WARN}) AT TIME ZONE 'UTC', {_UTC_ISO}), true "
+        f"FROM studio_record_hot h WHERE {_BELL_MINE} AND h.v_ts > now() + {_BELL_WARN}"
+        f"{access} ORDER BY h.v_ts, h.record_id LIMIT 1)"
+    )
+
+
+_TIMER_SOON_SQL = _bell_sql("")
+_TIMER_SOON_SCOPED_SQL = _bell_sql(f" AND {_q_access('h.record_id')}")
+
+
+@dataclass(frozen=True)
+class TimerSoon:
+    """One record whose timer ends soon, for its member. ``due_at`` is the due
+    time as ``YYYY-MM-DDTHH:MM:SS.ffffffZ``. ``title`` is the title that the
+    viewer may read, or a sentence that names the object only."""
+
+    package_id: str
+    object_id: str
+    object_name: str
+    rule: str
+    record_id: str
+    due_at: str
+    title: str
+
+
+@dataclass(frozen=True)
+class TimersSoon:
+    """What one bell read found. ``capped`` says that the read stopped at a
+    bound, so more records may wait. ``next_edge`` is the next instant at which
+    the clock changes the answer: the earliest due time of a row, or the
+    earliest entry time of a record not yet in its window. None when neither."""
+
+    rows: tuple[TimerSoon, ...]
+    capped: bool
+    next_edge: str | None
+
+
+_NO_TIMERS = TimersSoon((), False, None)
+
+
+async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
+                      reads_package: Callable[[str], Awaitable[bool]]) -> TimersSoon:
+    """The records of the bound org whose timer ends soon and that name
+    *viewer* in the person field of the timer, the oldest due first, at most
+    *limit* (1 to :data:`MAX_TIMER_READ`). E9c-1.
+
+    One statement lists the timers with a ``person`` key. With none, the read
+    ends there (P2). It reads at most :data:`MAX_BELL_TIMERS` timers, by
+    package, object and rule, and past that it sets ``capped``. Each check
+    fails closed. A package counts only when the awaitable ``reads_package``
+    answers True for its id (``access.member_reads_package``). An object
+    counts only when the scope of *viewer* reads a record of it, and its due
+    field and its person field are not in ``maybe_hidden``. A row-bound scope
+    adds the row rule to the SQL. A record in a pause never shows. A timer
+    whose fields no longer fit is left out.
+
+    The read after the list runs under ONE :func:`_time_limit` of
+    :data:`TIMER_BELL_TIMEOUT_MS`, and the deadline starts before the list.
+    A timeout raises ``QueryError`` (``query_timeout``). The title comes from
+    :func:`record_titles` with the same viewer. A record with no title that
+    the viewer may read is "A record of <object label>". No other field value
+    leaves the read."""
+    who = _check_viewer(viewer)
+    if type(limit) is not int or not 1 <= limit <= MAX_TIMER_READ:
+        raise ObjectStoreError(f"limit is 1 to {MAX_TIMER_READ}")
+    deadline = _clock() + TIMER_BELL_TIMEOUT_MS / 1000
+    listed = (await db.execute(text(_BELL_OBJECTS_SQL), {"n": MAX_BELL_TIMERS + 1})).all()
+    if not listed:
+        return _NO_TIMERS
+    timers: list[tuple[str, str, str, str, Rule]] = []
+    for row in listed:
+        label = str(row[3] or "").strip() or str(row[2])
+        for rule in stored_rules(_json(row[4])):
+            if rule.kind == TIMER and rule.person is not None and rule.warn_before is not None:
+                timers.append((str(row[1]), str(row[2]), str(row[0]), label, rule))
+    timers.sort(key=lambda t: (t[0], t[1], t[4].name))
+    capped = len(timers) > MAX_BELL_TIMERS
+    found: list[tuple[str, str, str, str, Rule, str, str]] = []
+    edges: list[str] = []
+    packages: dict[str, bool] = {}
+    async with _time_limit(db, deadline, _BELL_TIMEOUT_MESSAGE) as timed:
+        for pid, name, oid, label, rule in timers[:MAX_BELL_TIMERS]:
+            if pid not in packages:
+                packages[pid] = await reads_package(pid) is True
+            if not packages[pid]:
+                continue
+            view = await _view(timed, oid, pid, who)
+            if view is None or not view.scope.reads:
+                continue
+            hidden = view.maybe_hidden()
+            if str(rule.field) in hidden or str(rule.person) in hidden:
+                continue
+            try:
+                check_rules_fit([rule], await _fields(timed, oid), object_name=name)
+            except ConstraintError:
+                continue
+            pause = rule.pause
+            binds: dict[str, Any] = {
+                "oid": oid, "field": str(rule.field), "person": str(rule.person),
+                "me": who.email, "warn": rule.warn_before, "n": limit + 1,
+                "pfield": None if pause is None else pause.field,
+                "pvalues": [] if pause is None else list(pause.value),
+            }
+            sql = _scoped(_TIMER_SOON_SQL, _TIMER_SOON_SCOPED_SQL, view.scope, binds)
+            rows = (await timed.execute(text(sql), binds)).all()
+            soon = [r for r in rows if not r[2]]
+            capped = capped or len(soon) > limit
+            for r in rows:
+                edges.append(str(r[1]))
+            for r in soon[:limit]:
+                found.append((pid, name, oid, label, rule, str(r[0]), str(r[1])))
+        titles = await _bell_titles(db, found, who, deadline)
+    found.sort(key=lambda f: (f[6], f[5]))
+    capped = capped or len(found) > limit
+    out = tuple(
+        TimerSoon(package_id=pid, object_id=oid, object_name=name, rule=rule.name,
+                  record_id=rid, due_at=due,
+                  title=titles.get((oid, rid)) or f"A record of {label}")
+        for pid, name, oid, label, rule, rid, due in found[:limit])
+    return TimersSoon(out, capped, min(edges) if edges else None)
+
+
+async def _bell_titles(db: Any, found: Sequence[tuple[Any, ...]], who: Viewer,
+                       deadline: float) -> dict[tuple[str, str], str]:
+    """The title of each found record, by ``(object id, record id)``, through
+    :func:`record_titles` with *who*, inside what is left of *deadline*. A
+    title that is only the record id counts as no title."""
+    by_object: dict[tuple[str, str], list[str]] = {}
+    for pid, _name, oid, _label, _rule, rid, _due in found:
+        by_object.setdefault((pid, oid), []).append(rid)
+    out: dict[tuple[str, str], str] = {}
+    for (pid, oid), ids in by_object.items():
+        named = await record_titles(db, oid, ids, package_id=pid, viewer=who,
+                                    budget_s=deadline - _clock())
+        for rid, title in named.items():
+            if title and title != rid:
+                out[(oid, rid)] = title
+    return out

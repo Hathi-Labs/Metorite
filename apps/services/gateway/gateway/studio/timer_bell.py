@@ -1,0 +1,53 @@
+"""The bell of a Studio timer near its end (STU-E9c-1, ``ai_studio_rows/E9c.md``).
+
+The needs source ``studio_timers`` of ``routes/shell/needs.py`` calls
+:func:`bell_rows`. The shell bell then names each record whose timer ends
+soon to the member in the person field of the timer (D89, R9: the app builds
+no bell of its own).
+
+* **One session, from the seam.** :func:`bell_rows` opens ONE
+  ``tenant_session`` for the org of the session (R5). The org and the member
+  come from :class:`~acb_auth.UserContext`, never from request input.
+  ``needs.py`` writes no SQL.
+* **The viewer is the member.** ``Viewer(user.email)``, as the routes build it
+  (``routes/studio/invoke._row_viewer``). So the row rules and the ``hide`` of
+  C8a bind the read as they bind that member.
+* **The package check.** ``access.member_reads_package`` decides each package,
+  in the same session. The provider runs only for a member who holds
+  ``feature:studio`` (the ``features`` of its registry entry), so the call
+  passes ``studio_held=True``, as the HTTP door does.
+* **The read.** ``objects_store.timers_soon`` holds the SQL and each
+  visibility check, and it fails closed.
+
+Fences: ``tests/unit/test_shell_needs.py`` and ``tests/unit/test_shell_needs_r8.py`` (R8).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from acb_common.studio_access import Viewer
+
+from gateway.db import tenant_session
+from gateway.studio import access, objects_store
+
+
+async def bell_rows(user: Any, *, limit: int) -> objects_store.TimersSoon:
+    """The records whose timer ends soon for *user*, at most *limit*.
+
+    A session with no org or no member address reads nothing and sends no
+    statement."""
+    org = str(getattr(user, "organization_id", None) or "")
+    member = str(getattr(user, "email", "") or "").strip().lower()
+    if not org or "@" not in member:
+        return objects_store.TimersSoon((), False, None)
+    viewer = Viewer(member)
+    async with tenant_session(org) as db:
+
+        async def reads_package(package_id: str) -> bool:
+            return await access.member_reads_package(
+                db, member=viewer.email, package_id=package_id, organization_id=org,
+                studio_held=True)
+
+        return await objects_store.timers_soon(db, viewer, limit=limit,
+                                               reads_package=reads_package)

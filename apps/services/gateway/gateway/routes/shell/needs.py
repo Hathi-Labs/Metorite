@@ -212,15 +212,20 @@ KIND_ORDER = {
     # The source gives one row for each vendor at most, so it cannot fill the
     # cut. Only the admins of the operator org ever get it.
     "provider_alert": 2,
-    "overdue": 3, "approval": 4,
+    "overdue": 3,
+    # STU-E9c-1 (ai_studio_rows/E9c.md): a Studio record whose timer ends soon,
+    # for the member that its person field names. It comes right after an
+    # overdue task, the oldest due first, and it is not a yielding kind.
+    "timer_soon": 4,
+    "approval": 5,
     # WS-STU I8b-1b (ai_studio.md §8.2): a member asks an admin to connect a
     # provider. It sits beside the approvals, the other admin queue.
-    "connection_ask": 5,
-    "due_today": 6, "notification": 7,
-    "needs_reply": 8,
+    "connection_ask": 6,
+    "due_today": 7, "notification": 8,
+    "needs_reply": 9,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6): a reminder that Metorite
     # stopped checking is the last of the needs kinds.
-    "reminder_unconfirmed": 9}
+    "reminder_unconfirmed": 10}
 #: The kinds that take only the room the member's own rows leave inside the
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
@@ -230,7 +235,7 @@ NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "notification": True, "needs_reply": False,
                 "reminder_due": False, "reminder_check": False,
                 "reminder_unconfirmed": False, "provider_alert": True,
-                "connection_ask": False}
+                "connection_ask": False, "timer_soon": False}
 
 Item = dict[str, Any]
 Act = dict[str, Any]
@@ -1318,6 +1323,51 @@ async def _studio_approvals(user: UserContext) -> Found:
     return Found(shown, len(shown), capped=cut or skills_cut or len(out) > PER_APP)
 
 
+# ── Studio: a record whose timer ends soon (STU-E9c-1) ──────────────────────
+#
+# ai_studio_rows/E9c.md. ONE needs source, `studio_timers`, with the kind
+# `timer_soon` and the app `studio`. A timer joins it when its rule names
+# `warn_before` and `person`, and the row goes to the member in that person
+# field while the due time is at most `warn_before` ahead, by the DB clock.
+# The provider writes no SQL: `studio.timer_bell.bell_rows` opens the tenant
+# session and calls `objects_store.timers_soon`, which holds every visibility
+# check and fails closed. `STUDIO_TIMER_BELL_ORGS` (and `STUDIO_ORGS`) gate it
+# inside, so with the flag off it reads `absent` and sends no SQL, and the
+# badge counts nothing for it. The row holds no field value but the title
+# that the member may read. Its `at` is the due time, for the order. It has
+# no act and no feed signal. `next_edge` is the next entry or exit time.
+# Fences: `TestTheTimerBell` in `tests/unit/test_shell_needs.py`, and
+# `TestTheTimerBell` in `tests/unit/test_shell_needs_r8.py` (R8).
+
+TIMER_KINDS = frozenset({"timer_soon"})
+#: The Studio screen that shows one record of a package.
+TIMER_HREF = "/studio/package-preview"
+
+
+def timer_href(package_id: str, object_name: str, record_id: str) -> str:
+    """The link of a timer row: the record, on the preview of its package."""
+    return f"{TIMER_HREF}?{urlencode({'pkg': package_id, 'ro': object_name, 'rec': record_id})}"
+
+
+async def _studio_timers(user: UserContext) -> Found:
+    from gateway.routes.studio import flags as studio_flags
+    from gateway.studio import timer_bell
+
+    org = getattr(user, "organization_id", None)
+    if not studio_flags.timer_bell_allowed(org):
+        raise SourceAbsent("STUDIO_TIMER_BELL_ORGS or STUDIO_ORGS does not hold the org")
+    found = await timer_bell.bell_rows(user, limit=PER_APP)
+    items = [
+        _item(id=f"studio-timer:{row.package_id}:{row.object_name}:{row.rule}:{row.record_id}",
+              app="studio", kind="timer_soon", title=row.title, detail="Its timer ends soon.",
+              href=timer_href(row.package_id, row.object_name, row.record_id), at=row.due_at)
+        for row in found.rows
+    ]
+    shown = _sort(items)[:PER_APP]
+    return Found(shown, len(items), capped=found.capped or len(items) > PER_APP,
+                 next_edge=found.next_edge)
+
+
 # ── Integrations: a member asks an admin to connect (WS-STU I8b-1b) ────────
 #
 # ai_studio.md §8.2. A member who may not connect an org connection asks an
@@ -1412,6 +1462,10 @@ register(Provider("integrations", ("integrations",), _connection_asks, CONNECTIO
 # right `studio:publish` gates it (`permission`), and the flags live inside.
 register(Provider("studio", ("studio",), _studio_approvals, frozenset({"approval"}),
                   permission=STUDIO_APPROVAL_RIGHT, app="studio"))
+# STU-E9c-1: the timers that end soon register right after `studio` and before
+# `providers`. The gate is `feature:studio`, and the flags live inside
+# (SourceAbsent). It has no permission, because the person field names the member.
+register(Provider("studio_timers", ("studio",), _studio_timers, TIMER_KINDS, app="studio"))
 # AO-2: the AI vendor alerts of the operator org, for its admins only. It
 # registers before the reminders, so approvals stays last and the reminders
 # stay beside it. The gate is `feature:chat`: the alert says the chat fell

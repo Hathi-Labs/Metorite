@@ -126,6 +126,7 @@ export function emptyNeedsLine(partial: boolean): string {
 /** The small plain label over each group, by kind. */
 export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   overdue: "Overdue",
+  timer_soon: "Timer ends soon",
   approval: "Waiting for your approval",
   connection_ask: "Asked to connect",
   due_today: "Due today",
@@ -253,6 +254,8 @@ export const APP_NAMES: Readonly<Record<NeedsApp, string>> = {
   email: "Email",
   calendar: "Calendar",
   integrations: "Integrations",
+  // STU-E9c-1: a Studio record whose timer ends soon.
+  studio: "Studio",
 };
 
 const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
@@ -262,6 +265,7 @@ const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
   email: "/email",
   calendar: "/calendar",
   integrations: "/integrations",
+  studio: "/studio",
 };
 
 /** A row's icon: its app's own icon from the manifest, never a second list. */
