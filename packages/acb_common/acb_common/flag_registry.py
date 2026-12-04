@@ -157,6 +157,8 @@ class FlagRegistry(BaseSettings):
     # `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads
     # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
     # (`enforcement-flip`). Fence: tests/unit/test_agent_limit_alerts_r8.py.
+    # FLEET-3 (task 5083) adds the kind `signed_out` under the same flag: a
+    # lost Claude or Metorite sign-in of a lane, and the wire word `signed_out`.
     agent_limit_alerts_orgs: str = ""
 
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
