@@ -191,6 +191,9 @@ class ConnectionsOut(BaseModel):
     #: LNK-4: ``LINK_CONNECTOR_ORGS`` holds the org of the session. The console
     #: shows "Pair a local connector" only when this is true.
     link_connectors: bool = False
+    #: LNK-5: ``LINK_DOWNLOAD_ON`` is on. The pairing dialog shows its Download
+    #: button only when this is true.
+    link_download: bool = False
 
 
 class McpTestOut(BaseModel):
@@ -548,11 +551,12 @@ async def list_connections(
     No credential, no message and no free text from a provider.
     """
     rows, unavailable = await build_rows(_org(user), user)
-    from acb_auth import connector_pairing
+    from acb_auth import connector_download, connector_pairing
 
     return ConnectionsOut(
         connections=rows, unavailable=unavailable,
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
+        link_download=connector_download.download_on(),
     )
 
 

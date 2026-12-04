@@ -889,7 +889,7 @@ describe("selects and file pickers go through the primitives", () => {
     // a redirect with no markup at all. RE-KEYED, not lowered: the debt is the
     // same two selects in the same JSX, and dropping the entry would let the
     // next edit add a third without CI noticing.
-    "app/settings/organization/OrganizationAdmin.tsx": 2,
+    "app/settings/organization/OrganizationAdmin.tsx": 1,
     "app/tasks/components/EngageView.tsx": 2,
     "app/tasks/components/TaskSettingsModal.tsx": 1,
     "app/calendar/components/CalendarSettings.tsx": 3,
@@ -897,6 +897,8 @@ describe("selects and file pickers go through the primitives", () => {
     "app/whatsapp/calls/page.tsx": 1,
     "app/whatsapp/settings/categories/page.tsx": 1,
     "app/workflows/components/NodeInspector.tsx": 5, // WFC-2 took the agent select
+    // OB-1c (task 1343): the invite role select moved here from OrganizationAdmin.tsx. Net debt does not grow.
+    "components/InviteForm.tsx": 1,
     "components/genUITemplates.tsx": 1,
     "components/room/ShareSheet.tsx": 1,
     // Added 2026-09-20, when SELECT_TAG widened to catch `<Select>`. These

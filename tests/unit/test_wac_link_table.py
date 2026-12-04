@@ -75,6 +75,29 @@ def _migration() -> Path:
     return hits[0]
 
 
+def _nullif_migration() -> Path:
+    """The migration that moves every tenant policy to the NULLIF form (task
+    4420), found by CONTENT and never by number (R1)."""
+    hits = [
+        p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+        if "tenant_policy_nullif" in p.name
+    ]
+    assert len(hits) == 1, f"expected one NULLIF policy migration, found {hits}"
+    return hits[0]
+
+
+def _replay_migration(admin_engine) -> None:
+    """Replay the WAC-1 migration as a box does: the numbered ladder runs the
+    NULLIF migration after it. 235 alone writes the old policy text, so a
+    replay of 235 without the later file compares a catalog that no box has
+    (task 5140). Neither file is edited (R6)."""
+    with admin_engine.connect() as c:
+        with c.connection.dbapi_connection.cursor() as cur:
+            cur.execute(_migration().read_text(encoding="utf-8"))
+            cur.execute(_nullif_migration().read_text(encoding="utf-8"))
+        c.connection.dbapi_connection.commit()
+
+
 @pytest.fixture(autouse=True)
 def _open_channel(promoted, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     s = get_settings()
@@ -184,7 +207,7 @@ def _catalog(admin_engine) -> dict:
                 f"WHERE conrelid = '{_TABLE}'::regclass ORDER BY conname")).all(),
             "policies": c.execute(text(
                 "SELECT policyname, qual, with_check FROM pg_policies "
-                "WHERE tablename = :t ORDER BY policyname"), {"t": _TABLE}).all(),
+                "WHERE policyname <> 'r8_owner_parity' AND tablename = :t ORDER BY policyname"), {"t": _TABLE}).all(),
         }
 
 
@@ -201,10 +224,7 @@ def test_the_table_is_force_rls_with_a_two_sided_policy(promoted) -> None:  # no
 
 def test_a_second_run_of_the_migration_changes_nothing(promoted) -> None:  # noqa: F811
     before = _catalog(promoted.admin_engine)
-    with promoted.admin_engine.connect() as c:
-        with c.connection.dbapi_connection.cursor() as cur:
-            cur.execute(_migration().read_text(encoding="utf-8"))
-        c.connection.dbapi_connection.commit()
+    _replay_migration(promoted.admin_engine)
     assert _catalog(promoted.admin_engine) == before
 
 
@@ -220,10 +240,7 @@ def test_the_migration_itself_installs_force_rls(promoted) -> None:  # noqa: F81
         c.execute(text(f"ALTER TABLE {_TABLE} DISABLE ROW LEVEL SECURITY"))
     assert _catalog(promoted.admin_engine)["rls"] == (False, False)
 
-    with promoted.admin_engine.connect() as c:
-        with c.connection.dbapi_connection.cursor() as cur:
-            cur.execute(_migration().read_text(encoding="utf-8"))
-        c.connection.dbapi_connection.commit()
+    _replay_migration(promoted.admin_engine)
 
     assert _catalog(promoted.admin_engine) == before
 

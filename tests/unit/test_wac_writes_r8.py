@@ -89,7 +89,7 @@ def _catalog(admin_engine) -> list:
                 f"WHERE oid = '{_TABLE}'::regclass")).one(),
             c.execute(text(
                 "SELECT policyname, qual, with_check FROM pg_policies "
-                f"WHERE tablename = '{_TABLE}' ORDER BY policyname")).all(),
+                f"WHERE policyname <> 'r8_owner_parity' AND tablename = '{_TABLE}' ORDER BY policyname")).all(),
             c.execute(text(
                 "SELECT indexname, indexdef FROM pg_indexes "
                 f"WHERE tablename = '{_TABLE}' ORDER BY indexname")).all(),

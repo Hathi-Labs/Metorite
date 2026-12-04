@@ -14,6 +14,7 @@
  * delete, because that field is the member's data model to change.
  * What happens at publish is in `publishEffect`.
  */
+import { mainViewOf, pruneBulk } from "./bulkEdit";
 import { PRESET_REGIONS, type FieldType, type LayoutName } from "./manifest";
 
 /** Every string inside a rule, for a scan. */
@@ -221,12 +222,22 @@ function dropViews(m: Obj, ids: ReadonlySet<string>): Obj {
   return out;
 }
 
-/** The references to a set of actions: view `actions`, `submit` and `source.action`, and the skill. */
+/** The references to a set of actions: view `actions`, `submit` and `source.action`, page `bulk`, and the skill. */
 function dropActions(m: Obj, gone: ReadonlySet<string>, object?: string): Obj {
   // A skill names an action by its id, or by its `uses` (such as `object:visit.create`).
   const isGone = (a: unknown) => gone.has(str(a)) || (object !== undefined && usesObject(a, object));
   if (gone.size === 0 && object === undefined) return m;
   const out: Obj = { ...m };
+  // STU-LY-2b: the bulk bar of a page names action ids. An empty list goes with its key.
+  if (Array.isArray(m.pages)) {
+    out.pages = m.pages.map((p) => {
+      if (!isObj(p) || !Array.isArray(p.bulk) || !p.bulk.some((a) => gone.has(str(a)))) return p;
+      const { bulk: _b, ...rest } = p;
+      void _b;
+      const left = p.bulk.filter((a) => !gone.has(str(a)));
+      return left.length > 0 ? { ...rest, bulk: left } : rest;
+    });
+  }
   if (Array.isArray(m.views)) {
     out.views = m.views.map((v) => {
       if (!isObj(v)) return v;
@@ -381,6 +392,8 @@ export function removeField(m: unknown, object: string, key: string): unknown {
     fields: (Array.isArray(o.fields) ? o.fields : []).filter((f) => !(isObj(f) && str(f.key) === key)),
   })) as Obj;
   // An action of this object may name the field in its `set`. The check refuses a key that is no field.
+  // STU-LY-2b: an action that loses its whole `set` can no longer run from the bulk bar.
+  const emptied = new Set<string>();
   const cleaned: Obj = Array.isArray(removed.actions)
     ? {
         ...removed,
@@ -388,12 +401,16 @@ export function removeField(m: unknown, object: string, key: string): unknown {
           if (!isObj(a) || !usesObject(a.uses, object) || !isObj(a.set) || !(key in a.set)) return a;
           const set = { ...a.set };
           delete set[key];
-          return Object.keys(set).length > 0 ? { ...a, set } : withoutKey(a, "set");
+          if (Object.keys(set).length > 0) return { ...a, set };
+          emptied.add(str(a.id));
+          return withoutKey(a, "set");
         }),
       }
     : removed;
-  if (!Array.isArray(cleaned.views)) return cleaned;
-  return {
+  const fit = (next: Obj): unknown => (emptied.size === 0 ? next
+    : pruneBulk(next, (p) => Array.isArray(p.bulk) && p.bulk.some((a) => emptied.has(str(a)))));
+  if (!Array.isArray(cleaned.views)) return fit(cleaned);
+  return fit({
     ...cleaned,
     views: cleaned.views.map((v) => {
       if (!isObj(v) || viewObject(v) !== object) return v;
@@ -408,7 +425,7 @@ export function removeField(m: unknown, object: string, key: string): unknown {
       }
       return next;
     }),
-  };
+  });
 }
 
 // ── Views ───────────────────────────────────────────────────────────────────
@@ -447,10 +464,14 @@ export function addView(m: unknown, block: ViewBlock, object: string, title: str
   return { manifest: { ...m, views: [...(Array.isArray(m.views) ? m.views : []), view] }, id };
 }
 
-/** Change the title or the object of a view. A new object resets the fields that name the old one. */
+/**
+ * Change the title or the object of a view. A new object resets the fields that name the old one, and
+ * a page that shows the view as its `main` table drops each `bulk` id that no longer fits (STU-LY-2b).
+ */
 export function updateView(m: unknown, id: string, patch: { title?: string; object?: string }): unknown {
   if (!isObj(m) || !Array.isArray(m.views)) return m;
-  return {
+  let moved = false;
+  const next = {
     ...m,
     views: m.views.map((v) => {
       if (!isObj(v) || str(v.id) !== id) return v;
@@ -462,10 +483,12 @@ export function updateView(m: unknown, id: string, patch: { title?: string; obje
       }
       if (patch.object !== undefined && patch.object !== viewObject(v) && objectsFor(m, str(v.block)).includes(patch.object)) {
         next = viewShape(m, str(v.block), patch.object, next);
+        moved = true;
       }
       return next;
     }),
   };
+  return moved ? pruneBulk(next, (p) => mainViewOf(p) === id) : next;
 }
 
 /** Delete a view, and the page cells that show it. */

@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Row } from "@/lib/studio/dataDoor";
+import { type Row, withRecordMeta } from "@/lib/studio/dataDoor";
 import { sampleStepRows, makeSampleStepDoor, CHECK_STEP } from "@/lib/studio/sampleSteps";
 import {
   CHECK_FIRST, doneLine, gate, metaOfAnswer, orderSteps, photoSrc, progressLine, refusalText, resumeAt,
@@ -146,5 +146,35 @@ describe("the files of D14a", () => {
     const src = read("./stepPlayerModel.ts");
     const body = src.slice(src.indexOf("export function signArgs"), src.indexOf("/** The update action"));
     expect(body).not.toMatch(/updated_(?:by|at)|signed_(?:by|at)/);
+  });
+});
+
+describe("STU-D14b-1: the sign-off line reads the record meta", () => {
+  const AT = "2026-11-15T10:20:00Z";
+
+  it("prints the line for a live-shaped row, from the meta", () => {
+    const row = withRecordMeta({ id: "s1", done: true }, { updated_by: "Asha Rao", updated_at: AT });
+    expect(signedLine(row)).toBe("Signed by Asha Rao at 2026-11-15 10:20 UTC");
+  });
+
+  it("a data key of the same name never wins over the meta", () => {
+    const spoof = { id: "s1", done: true, updated_by: "Mallory", updated_at: AT };
+    expect(signedLine(withRecordMeta({ ...spoof }, { updated_by: "Asha Rao", updated_at: AT })))
+      .toBe("Signed by Asha Rao at 2026-11-15 10:20 UTC");
+    expect(signedLine(withRecordMeta({ ...spoof }, { updated_by: null, updated_at: null }))).toBeNull();
+  });
+
+  it("metaOfAnswer reads the record of a gateway update answer", () => {
+    expect(metaOfAnswer({ record: { id: "s1", data: { done: true }, updated_by: "Asha Rao", updated_at: AT } }))
+      .toEqual({ updated_by: "Asha Rao", updated_at: AT });
+    // A key inside the data of the record is a data key, so it is not the meta.
+    expect(metaOfAnswer({ record: { id: "s1", data: { updated_by: "Mallory", updated_at: AT } } })).toBeNull();
+    expect(metaOfAnswer({ record: { updated_by: "Asha Rao" } })).toBeNull();
+  });
+
+  it("signOff gives the meta of a gateway update answer", async () => {
+    const run = vi.fn(async () => ({ ok: true, data: { record: { id: "s1", data: { done: true }, updated_by: "Asha Rao", updated_at: AT } } }));
+    const out = await signOff({ run }, updateAction("step"), { id: "s1", done: false }, true);
+    expect(out).toEqual({ ok: true, message: "Signed", meta: { updated_by: "Asha Rao", updated_at: AT } });
   });
 });

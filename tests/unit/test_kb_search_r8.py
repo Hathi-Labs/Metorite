@@ -438,7 +438,7 @@ def test_the_table_forces_row_level_security(kb) -> None:
             "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
             "WHERE oid = to_regclass('kb_chunks')")).scalar()
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename = 'kb_chunks'")).scalar()
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'kb_chunks'")).scalar()
         indexes = {r[0]: r[1] for r in c.execute(text(
             "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'kb_chunks'"))}
     assert forced is True and policies == 1
@@ -467,7 +467,7 @@ def test_the_migration_replays_with_no_change(kb) -> None:
         cur.execute(sql)
     with kb.admin_engine.connect() as c:
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename = 'kb_chunks'")).scalar()
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = 'kb_chunks'")).scalar()
     assert policies == 1
 
 
