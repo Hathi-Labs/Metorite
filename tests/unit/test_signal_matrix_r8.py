@@ -49,14 +49,30 @@ This file adds one epic over the task, for the roll-up. No second fixture set.
 * analytics "on whom": FM 7. It must agree with the roll-up, so the matrix
   reads the roll-up's key ``person`` on both panels (:func:`_on_whom`).
 
+**Two modes (SW-121d, task 5040, spec §5.13.8).** ``off`` is ``main``:
+``AGENT_ANSWER_ADDRESSEE_ORGS`` names no org. ``on`` names the org in it and
+in ``AGENT_QUESTIONS_ORGS``. With the flag on, only the addressee answers an
+addressed question (Q24, D249). The route refuses the member and the admin
+(403 ``answer_addressee_only``), so the run stays ``awaiting``, and neither has
+an ``author`` cell. Analytics waiting names the addressee (FM 7). With the
+flag off it names the run's member, as on ``main``, and the two cells hold
+that value with no gap mark: the flip changes them, not a slice. The reader
+cells For me, Waiting on me and the bell do not change with the flag here
+(SW-121e, Q24d). ``addressee x wake`` is True in both modes: the vet reads
+``steers`` (true with the flag on), else the person in ``for`` (SW-120).
+
+**Deferred.** The actor ``stand_in`` and its cells wait for SW-121a (the
+stand-in record, Q24a, Q24b, Q24c and Q24h). SW-121e adds the narrowed reader
+cells of ``member`` and ``stand_in`` (Q24d, Q24e).
+
 **Open points that the cells record, with today's value.**
 
-* ``member x answer``, ``wake``, ``state`` and ``needs_agent``: Q24 (task 4821)
-  may refuse the member's answer to an addressed question. SW-121 then changes
-  these four cells.
-* ``admin x state`` and ``needs_agent``: the route takes the admin's prompt
-  (D-EA-14), so the run reads ``answered``, while ``answer`` is empty. SW-121
-  decides whether the route or the reads change.
+* ``member x answer``, ``wake``, ``state`` and ``needs_agent`` (mode ``off``):
+  the member answers an addressed question, as on ``main``. Mode ``on`` holds
+  the rule of Q24.
+* ``admin x state`` and ``needs_agent`` (mode ``off``): the route takes the
+  admin's prompt (D-EA-14), so the run reads ``answered``, while ``answer`` is
+  empty. Mode ``on`` refuses it, so the run reads ``awaiting``.
 * ``admin x for_me`` and ``waiting_on_me``: For me and Waiting on me leave the
   role out (``person_may_answer_sql``). An admin reads the Everyone tab.
   SW-126 (task 4828) reads "the bell, For me and the ask_on_task text read one
@@ -169,11 +185,15 @@ SW121 = ("SW-121", 4825)
 SW123 = ("SW-123", 4826)
 SW126 = ("SW-126", 4828)
 
+#: The two modes of ``AGENT_ANSWER_ADDRESSEE_ORGS`` (SW-121d).
+MODES = ("off", "on")
+
 
 def _cell(actor: str, read: str, expected: Any, gap: tuple[str, int] | None = None,
-          why: str = "") -> Any:
+          why: str = "", *, mode: str = "off") -> Any:
     marks = [_gap(gap[0], gap[1], why)] if gap else []
-    return pytest.param(actor, read, expected, marks=marks, id=f"{actor}-{read}")
+    return pytest.param(mode, actor, read, expected, marks=marks,
+                        id=f"{mode}-{actor}-{read}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -200,11 +220,13 @@ READER_CELLS = [
     # For me, so a watcher gets none, and a role holder gets none unless named.
     _cell("viewer", "bell", False),
     _cell("admin", "bell", False),
-    # Analytics waiting "on whom" (analytics_waiting.questions_sql).
-    _cell("member", "analytics_on_whom", False, SW121,
-          "analytics waiting names the run's member, not the addressee (FM 7)"),
-    _cell("addressee", "analytics_on_whom", True, SW121,
-          "analytics waiting names the run's member, not the addressee (FM 7)"),
+    # Analytics waiting "on whom" (analytics_waiting.questions_sql). SW-121
+    # fixed FM 7 behind AGENT_ANSWER_ADDRESSEE_ORGS, so mode "on" holds the
+    # fix (_ON_READERS). With the flag off the row names the run's member, as
+    # on main. The flip, not a slice, changes these two cells, so they carry
+    # no gap mark (SW-121d).
+    _cell("member", "analytics_on_whom", True),
+    _cell("addressee", "analytics_on_whom", False),
     _cell("viewer", "analytics_on_whom", False),
     _cell("admin", "analytics_on_whom", False),
     # The roll-up `person` (rollup._waits).
@@ -212,6 +234,19 @@ READER_CELLS = [
     _cell("addressee", "rollup_person", True),
     _cell("viewer", "rollup_person", False),
     _cell("admin", "rollup_person", False),
+]
+
+#: SW-121d. The reader cells with the flag on. For me, Waiting on me and the
+#: bell read as in mode "off" until SW-121e (Q24d). Analytics waiting names the
+#: addressee, as the roll-up does (FM 7), so its two marks are gone.
+_ON_READERS: dict[tuple[str, str], Any] = {
+    ("member", "analytics_on_whom"): False,
+    ("addressee", "analytics_on_whom"): True,
+}
+READER_CELLS += [
+    _cell(p.values[1], p.values[2],
+          _ON_READERS.get((p.values[1], p.values[2]), p.values[3]), mode="on")
+    for p in list(READER_CELLS)
 ]
 
 #: Answerer cells: the actor answers the open question, or the server writes
@@ -232,8 +267,9 @@ ANSWER_CELLS = [
     _cell("addressee", "answer", True),  # SW-120 (task 4819) fixed FM 1.
     _cell("addressee", "state", "answered"),
     _cell("addressee", "needs_agent", "answered"),
-    _cell("addressee", "wake", True, SW121,
-          "the watcher vet passes a prompt by the run's member only (FM 4)"),
+    # SW-121d (task 5040) fixed FM 4: with steers null, the vet passes the
+    # person in `for` too (SW-120).
+    _cell("addressee", "wake", True),
     _cell("addressee", "author", "person"),
 
     # The route refuses the watcher (403), so nothing moves.
@@ -258,6 +294,44 @@ ANSWER_CELLS = [
     # this matrix, so the strict xfail turned main red. The cell passes now.
     _cell("server", "author", "system"),
 ]
+
+#: SW-121d. The answerer cells with the flag on (Q24, D249). The route refuses
+#: the member, the viewer and the admin (403), so the run stays ``awaiting``,
+#: and none of the three has an ``author`` cell. Only the addressee answers.
+ANSWER_CELLS += [
+    _cell("member", "answer", False, mode="on"),
+    _cell("member", "state", "awaiting", mode="on"),
+    _cell("member", "needs_agent", None, mode="on"),
+    _cell("member", "wake", False, mode="on"),
+
+    _cell("addressee", "answer", True, mode="on"),
+    _cell("addressee", "state", "answered", mode="on"),
+    _cell("addressee", "needs_agent", "answered", mode="on"),
+    _cell("addressee", "wake", True, mode="on"),
+    _cell("addressee", "author", "person", mode="on"),
+
+    _cell("viewer", "answer", False, mode="on"),
+    _cell("viewer", "state", "awaiting", mode="on"),
+    _cell("viewer", "needs_agent", None, mode="on"),
+    _cell("viewer", "wake", False, mode="on"),
+
+    _cell("admin", "answer", False, mode="on"),
+    _cell("admin", "state", "awaiting", mode="on"),
+    _cell("admin", "needs_agent", None, mode="on"),
+    _cell("admin", "wake", False, mode="on"),
+
+    _cell("server", "answer", False, mode="on"),
+    _cell("server", "state", "working", mode="on"),
+    _cell("server", "needs_agent", None, mode="on"),
+    _cell("server", "wake", False, mode="on"),
+    _cell("server", "author", "system", mode="on"),
+]
+
+#: SW-121d. The actors that the route refuses (403), by mode.
+REFUSED: dict[str, frozenset[str]] = {
+    "off": frozenset({"viewer"}),
+    "on": frozenset({"member", "viewer", "admin"}),
+}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -292,6 +366,22 @@ def _answer_flag(monkeypatch):
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "agent_answer_change_enabled", True)
+
+
+def _mode(w: Any, monkeypatch: Any, mode: str) -> None:
+    """SW-121d. Mode "on" names the org in ``AGENT_ANSWER_ADDRESSEE_ORGS`` and
+    in ``AGENT_QUESTIONS_ORGS``. Mode "off" leaves the flag empty, as on
+    ``main``, and the world keeps ``AGENT_QUESTIONS_ORGS`` at ``*``."""
+    from acb_common import get_settings
+    from gateway.routes.projects import filters
+
+    settings = get_settings()
+    if mode == "on":
+        monkeypatch.setattr(settings, "agent_questions_orgs", str(w.org))
+        monkeypatch.setattr(settings, "agent_answer_addressee_orgs", str(w.org))
+    else:
+        monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "")
+    _need(filters.answer_addressee_only(str(w.org)) is (mode == "on"), mode)
 
 
 def _user(w: Any, actor: str) -> Any:
@@ -331,9 +421,10 @@ async def _bell(w: Any, call: Any, actor: str, run: str) -> bool:
 
 def _on_whom(row: dict[str, Any]) -> str | None:
     """The person that an analytics question row waits on. FM 7: the two
-    panels must agree, so the key is the roll-up's ``person``. Today the row has
-    no ``person``, and it names only the run's ``member`` (§6.8 E2, the member
-    that the agent works for), which a reader takes as "on whom"."""
+    panels must agree, so the key is the roll-up's ``person``. With the flag
+    off the row has no ``person``, and it names only the run's ``member`` (§6.8
+    E2, the member that the agent works for), which a reader takes as "on
+    whom". SW-121 adds ``person`` with the flag on."""
     return row["person"] if "person" in row else row.get("member")
 
 
@@ -427,8 +518,10 @@ def _wake(listed: list[dict[str, Any]], body: dict[str, Any], monkeypatch: Any) 
 
 
 @_DB_GATE
-@pytest.mark.parametrize(("actor", "read", "expected"), READER_CELLS)
-async def test_reader_cell(m, actor: str, read: str, expected: Any) -> None:
+@pytest.mark.parametrize(("mode", "actor", "read", "expected"), READER_CELLS)
+async def test_reader_cell(m, monkeypatch, mode: str, actor: str, read: str,
+                           expected: Any) -> None:
+    _mode(m, monkeypatch, mode)
     async with _session(m.p) as call:
         run, _question = await _ask(m, call)
         got = await READERS[read](m, call, actor, run)
@@ -436,8 +529,10 @@ async def test_reader_cell(m, actor: str, read: str, expected: Any) -> None:
 
 
 @_DB_GATE
-@pytest.mark.parametrize(("actor", "read", "expected"), ANSWER_CELLS)
-async def test_answer_cell(m, monkeypatch, actor: str, read: str, expected: Any) -> None:
+@pytest.mark.parametrize(("mode", "actor", "read", "expected"), ANSWER_CELLS)
+async def test_answer_cell(m, monkeypatch, mode: str, actor: str, read: str,
+                           expected: Any) -> None:
+    _mode(m, monkeypatch, mode)
     async with _session(m.p) as call:
         if actor == "server":
             run = await _server_line(m, call)
@@ -445,7 +540,13 @@ async def test_answer_cell(m, monkeypatch, actor: str, read: str, expected: Any)
         else:
             run, _question = await _ask(m, call)
             sent = await _act(call, _user(m, actor), run, type="prompt", selected=["pg"])
-            _need(sent.status_code == (403 if actor == "viewer" else 201), sent.text)
+            refused = actor in REFUSED[mode]
+            _need(sent.status_code == (403 if refused else 201), sent.text)
+            if refused and mode == "on":
+                # The 403 of the rule table (rule 5), never another refusal.
+                detail = sent.json().get("detail")
+                _need(isinstance(detail, dict)
+                      and detail.get("error") == "answer_addressee_only", sent.text)
             mine = sent.json()["activity"]["id"] if sent.status_code == 201 else None
         body = await _run_read(m, call, run)
         listed = await _needs_agent_ids(m, call)
@@ -473,17 +574,49 @@ async def test_answer_cell(m, monkeypatch, actor: str, read: str, expected: Any)
 
 
 def test_every_actor_has_a_row_for_every_read() -> None:
-    """A new actor or a new read must get its cells. The server line reads
-    nothing, so it has no reader cells. The viewer writes nothing (403), so it
-    has no author cell."""
-    def cells(table: list[Any]) -> set[tuple[str, str]]:
-        return {(p.values[0], p.values[1]) for p in table}
+    """A new actor or a new read must get its cells, in each mode. The server
+    line reads nothing, so it has no reader cells. An actor that the route
+    refuses (403) writes nothing, so it has no author cell."""
+    def cells(table: list[Any], mode: str) -> list[tuple[str, str]]:
+        return [(p.values[1], p.values[2]) for p in table if p.values[0] == mode]
 
+    assert {p.values[0] for p in READER_CELLS + ANSWER_CELLS} == set(MODES)
     readers = {(a, r) for a in ACTORS if a != "server" for r in READERS}
-    assert cells(READER_CELLS) == readers
     reads = ("answer", "state", "needs_agent", "wake", "author")
-    answers = {(a, r) for a in ACTORS for r in reads} - {("viewer", "author")}
-    assert cells(ANSWER_CELLS) == answers
+    for mode in MODES:
+        got = cells(READER_CELLS, mode)
+        assert len(got) == len(set(got)) and set(got) == readers, mode
+        answers = {(a, r) for a in ACTORS for r in reads} - {
+            (a, "author") for a in REFUSED[mode]}
+        got = cells(ANSWER_CELLS, mode)
+        assert len(got) == len(set(got)) and set(got) == answers, mode
+
+
+def test_the_flag_on_mode_holds_the_rule_of_q24() -> None:
+    """SW-121d. The cells that the spec names for mode "on", and the gaps
+    that it closes. A cell that keeps a mark in mode "on" fails here."""
+    on = {(p.values[1], p.values[2]): p for p in READER_CELLS + ANSWER_CELLS
+          if p.values[0] == "on"}
+    want = {("member", "answer"): False, ("member", "state"): "awaiting",
+            ("member", "wake"): False, ("admin", "state"): "awaiting",
+            ("addressee", "wake"): True, ("member", "analytics_on_whom"): False,
+            ("addressee", "analytics_on_whom"): True}
+    for key, value in want.items():
+        assert on[key].values[3] == value, key
+    assert not [k for k, p in on.items() if p.marks], "mode on holds no gap"
+    off = {(p.values[1], p.values[2]): p for p in READER_CELLS + ANSWER_CELLS
+           if p.values[0] == "off"}
+    assert off[("addressee", "wake")].values[3] is True and not off[("addressee", "wake")].marks
+    # The two analytics marks are gone in both modes. Mode "off" reads main.
+    for actor in ("member", "addressee"):
+        assert not off[(actor, "analytics_on_whom")].marks
+    assert off[("member", "analytics_on_whom")].values[3] is True
+    # SW-121e: For me, Waiting on me and the bell read as in mode "off".
+    readers_off = {(p.values[1], p.values[2]): p.values[3] for p in READER_CELLS
+                   if p.values[0] == "off"}
+    for key, value in readers_off.items():
+        if key[1] in ("for_me", "waiting_on_me", "bell"):
+            assert on[key].values[3] == value, key
 
 
 def test_every_gap_names_a_slice_and_a_task() -> None:
