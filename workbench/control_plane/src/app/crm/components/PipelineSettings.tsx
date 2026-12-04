@@ -1660,7 +1660,7 @@ function MirrorReasonRow({ reason, saving }: { reason: LostReason; saving: boole
     <li className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 last:border-b-0">
       <span className="min-w-24 flex-1 truncate text-sm text-foreground">{reason.label}</span>
       <HideBox checked={checked} disabled={busy} onChange={hide} />
-      <SaveMark action={action} className="ml-auto w-32" />
+      <SaveMark action={action} className="-my-0.5 ml-auto w-32" />
     </li>
   );
 }
