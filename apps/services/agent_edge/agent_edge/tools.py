@@ -4491,7 +4491,9 @@ def linked_email_of(row: Mapping[str, Any]) -> dict[str, str] | None:
     if not isinstance(raw, dict):
         return None
     account, thread = _id(raw.get("account_id")), raw.get("thread_id")
-    if account is None or not isinstance(thread, str) or not _THREAD_ID_RE.match(thread):
+    # fullmatch: with ``match``, the ``$`` of the pattern lets a trailing
+    # newline through.
+    if account is None or not isinstance(thread, str) or not _THREAD_ID_RE.fullmatch(thread):
         return None
     return {"account_id": account, "thread_id": thread}
 

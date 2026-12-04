@@ -32,8 +32,18 @@ Mutations (R7). Each one turns the named test red.
   ``test_the_tick_writes_one_line_that_names_the_thread_and_the_client``.
 * M8. ``propagate_task_done_to_thread`` returns the link when it changed
   nothing. ``test_the_hop_returns_none_when_the_thread_is_already_done``.
-* M9. ``routes/projects/tasks.py`` calls the Done hop.
-  ``test_the_patch_route_does_not_reach_the_done_hop``.
+* M9. A gateway module other than ``email_link.py``, ``personal.py`` and
+  ``item_lens.py`` names the Done hop or ``complete_for_member``.
+  ``test_only_the_tick_modules_reach_the_done_hop``.
+* M10. The line puts ``account_id`` or ``thread_id`` in ``meta``. Every member
+  who sees the task reads ``meta`` on the timeline.
+  ``test_the_tick_writes_one_line_that_names_the_change_and_the_client``.
+* M11. The line is written with no savepoint and no suppress.
+  ``test_a_failed_line_does_not_fail_the_tick``.
+* M12. ``email_link`` sends an account id that is not a UUID to Postgres.
+  ``test_an_account_id_that_is_not_a_uuid_reads_none_and_asks_nothing``.
+* M13. ``tools.linked_email_of`` matches with ``$``, so a trailing newline
+  passes. ``test_only_two_plain_ids_pass``.
 """
 from __future__ import annotations
 
@@ -67,7 +77,7 @@ from tests.unit.test_mcp_edge_writes import (  # noqa: F401 — fixtures
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-TASKS_PY = ROOT / "apps/services/gateway/gateway/routes/projects/tasks.py"
+GATEWAY = ROOT / "apps/services/gateway/gateway"
 
 ACCOUNT = "11111111-2222-4333-8444-555555555555"
 THREAD = "18f3a9c0de12ab34"
@@ -122,6 +132,7 @@ class TestTheEdgeReturnsTheLink:
         {"account_id": ACCOUNT},
         {"account_id": 1, "thread_id": THREAD},
         {"account_id": "", "thread_id": THREAD},
+        {"account_id": ACCOUNT, "thread_id": THREAD + "\n"},
         "text", [], None,
     ])
     def test_only_two_plain_ids_pass(self, bad):
@@ -200,6 +211,15 @@ class TestTheGatewayShowsTheLinkToTheOwner:
         assert await email_link.linked_email_of(db, {"kind": "whatsapp"}, OWNER) is None
         assert db.sql == []
 
+    async def test_an_account_id_that_is_not_a_uuid_reads_none_and_asks_nothing(self):
+        """Postgres refuses a bad UUID, and the error then fails the task read
+        for every reader. So the id is parsed first, and no SQL runs."""
+        db = _Db()
+        for bad in ("not-a-uuid", "1; DROP TABLE x", ACCOUNT + "0"):
+            origin = {**ORIGIN, "account_id": bad}
+            assert await email_link.linked_email_of(db, origin, OWNER) is None, bad
+        assert db.sql == []
+
 
 class TestTheDoneHopSaysWhatItChanged:
 
@@ -262,7 +282,7 @@ class TestTheTickWritesTheTimelineLine:
         monkeypatch.setattr(email_link, "propagate_task_done_to_thread", _hop)
         return SimpleNamespace(lines=lines, hop=hop)
 
-    async def test_the_tick_writes_one_line_that_names_the_thread_and_the_client(
+    async def test_the_tick_writes_one_line_that_names_the_change_and_the_client(
             self, tick):
         task = SimpleNamespace(id="task-1", project_id="p-1", origin=ORIGIN)
         token = pm_core.ACTOR_VIA.set("chat:projects-assistant")
@@ -276,10 +296,12 @@ class TestTheTickWritesTheTimelineLine:
         assert line["task_id"] == "task-1" and line["created_by"] == OWNER
         assert line["body"] == (
             "Marked the linked email thread Done (client chat:projects-assistant)")
-        assert line["meta"] == {"kind": pm_personal.EMAIL_THREAD_DONE_KIND,
-                                "account_id": ACCOUNT, "thread_id": THREAD}
-        # Ids and the client stamp only. The subject of the mail never lands.
-        assert "Secret" not in repr(line)
+        # The kind only. ``record_activity`` adds ``via``. Every member who sees
+        # the task reads ``meta`` on the timeline, so no mailbox id goes in,
+        # and no subject of the mail.
+        assert line["meta"] == {"kind": pm_personal.EMAIL_THREAD_DONE_KIND}
+        for secret in (ACCOUNT, THREAD, "Secret"):
+            assert secret not in repr(line), secret
 
     async def test_a_tick_with_no_client_names_no_client(self, tick):
         task = SimpleNamespace(id="task-1", project_id="p-1", origin=ORIGIN)
@@ -298,17 +320,67 @@ class TestTheTickWritesTheTimelineLine:
         await pm_personal.complete_for_member(object(), task, OWNER)
         assert tick.hop["calls"] == [] and tick.lines == []
 
+    async def test_a_failed_line_does_not_fail_the_tick(self, tick, monkeypatch):
+        """The hop already told the provider Done. A line that fails must not
+        roll the tick back, so the line runs in a savepoint and is suppressed."""
+        async def _boom(_db, **_kw):
+            raise RuntimeError("no timeline today")
+
+        monkeypatch.setattr(pm_personal, "record_activity", _boom)
+        savepoints: list[str] = []
+
+        class _Nested:
+            async def __aenter__(self):
+                savepoints.append("in")
+
+            async def __aexit__(self, *exc):
+                savepoints.append("out")
+                return False
+
+        db = SimpleNamespace(begin_nested=_Nested)
+        task = SimpleNamespace(id="task-1", project_id="p-1", origin=ORIGIN)
+        moved = await pm_personal.complete_for_member(db, task, OWNER)
+        assert moved["to"].category == "done"
+        assert savepoints == ["in", "out"]
+
+
+#: The gateway modules that may name the Done hop or the tick helper.
+#: ``email_link.py`` holds the hop. ``personal.py`` holds the tick
+#: (``complete_for_member``), behind the complete route and organize do-now.
+#: ``item_lens.py`` closes the tasks of a thread that is already Done.
+TICK_MODULES: frozenset[str] = frozenset({
+    "routes/tasks/email_link.py",
+    "routes/projects/personal.py",
+    "routes/projects/item_lens.py",
+})
+_TICK_NAMES = ("propagate_task_done_to_thread", "complete_for_member")
+
+
+def _names_in(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    names |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    names |= {a.name for n in ast.walk(tree)
+              if isinstance(n, ast.ImportFrom) for a in n.names}
+    names |= {n.name for n in ast.walk(tree)
+              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    return names
+
 
 class TestThePatchRouteLeavesTheThreadAlone:
     """Option A (owner, 2026-11-11). A status move through PATCH never marks
     the thread Done. The R8 file proves the behaviour. This scan stops a
-    later change that wires the hop into the PATCH module by accident."""
+    later change that wires the hop into another module by accident. It sees
+    a name in code, not a name in a string (advisory for ``getattr``)."""
 
-    def test_the_patch_route_does_not_reach_the_done_hop(self):
-        tree = ast.parse(TASKS_PY.read_text(encoding="utf-8"))
-        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-        names |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-        names |= {a.name for n in ast.walk(tree)
-                  if isinstance(n, ast.ImportFrom) for a in n.names}
-        assert "propagate_task_done_to_thread" not in names
-        assert "complete_for_member" not in names
+    def test_only_the_tick_modules_reach_the_done_hop(self):
+        found = {
+            path.relative_to(GATEWAY).as_posix(): sorted(
+                set(_TICK_NAMES) & _names_in(path))
+            for path in sorted(GATEWAY.rglob("*.py"))
+        }
+        callers = {rel: hit for rel, hit in found.items() if hit}
+        assert set(callers) <= TICK_MODULES, {
+            rel: hit for rel, hit in callers.items() if rel not in TICK_MODULES}
+        # The scan sees the three modules, so it is not blind.
+        assert set(callers) == TICK_MODULES, callers

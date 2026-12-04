@@ -37,11 +37,14 @@ so no request can be made to read or write somebody else's practice.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException
 from gateway.calendar_sync.flags import invites_allowed, rsvp_allowed
@@ -121,6 +124,8 @@ from gateway.routes.tasks.entries import events_enabled, read_my_entries
 from gateway.routes.tasks.priority import important_from_importance
 from pydantic import BaseModel
 from sqlalchemy import text
+
+_log = get_logger("gateway.projects.personal")
 
 #: Migration 48's vocabulary, unchanged — WS-27h had to move every old task row
 #: onto these and a renamed disposition would make that a translation.
@@ -2906,21 +2911,41 @@ async def member_contexts(
 EMAIL_THREAD_DONE_KIND = "email_thread_done"
 
 
-async def _record_thread_done(
-    db: Any, task: Any, email: str, account_id: str, thread_id: str,
-) -> None:
+async def _record_thread_done(db: Any, task: Any, email: str) -> None:
     """One ``system`` line on the task: the tick marked its email thread Done.
 
-    The body names the change and the client (``ACTOR_VIA``), and ``meta``
-    holds the two ids. ``record_activity`` adds ``meta.via``. No subject and
-    no text of the mail goes in. The one timeline writer is
-    ``record_activity``, so this adds no second one."""
+    The body names the change and the client (``ACTOR_VIA``). ``meta`` holds
+    ``kind``, and ``record_activity`` adds ``via``. ⚠️ No mailbox id goes in:
+    ``GET /projects/tasks/{id}/timeline`` returns ``meta`` to every member who
+    sees the task, and only the mailbox owner may read the ids (D-EM-4). No
+    subject and no text of the mail goes in either.
+
+    The hop already told the provider Done, so a failed line must not roll the
+    tick back. The write runs in a savepoint, and an error is logged and
+    dropped. The one timeline writer is ``record_activity``."""
     via = ACTOR_VIA.get("")
     body = "Marked the linked email thread Done" + (f" (client {via})" if via else "")
-    await record_activity(
-        db, activity_type="system", created_by=email, task_id=str(task.id),
-        body=body, meta={"kind": EMAIL_THREAD_DONE_KIND,
-                         "account_id": account_id, "thread_id": thread_id})
+    try:
+        async with _savepoint(db):
+            await record_activity(
+                db, activity_type="system", created_by=email, task_id=str(task.id),
+                body=body, meta={"kind": EMAIL_THREAD_DONE_KIND})
+    except Exception:  # the line is a record, never a gate
+        _log.warning("projects.email_thread_line_failed", task_id=str(task.id),
+                     exc_info=True)
+
+
+@contextlib.asynccontextmanager
+async def _savepoint(db: Any) -> AsyncIterator[None]:
+    """A ``SAVEPOINT`` around one write, so its error leaves the transaction
+    usable. A test fake with no nested transaction passes through (the idiom
+    of ``agent_runs._savepoint``)."""
+    begin_nested = getattr(db, "begin_nested", None)
+    if begin_nested is None:
+        yield
+        return
+    async with begin_nested():
+        yield
 
 
 async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
@@ -2937,18 +2962,19 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     `pm.task.status_changed` event the workflow engine binds triggers to
     (`routes/workflows/catalog.py`), and, for a task captured from an email,
     the thread is marked Done through `propagate_task_done_to_thread`. This
-    function is the only caller of that hop. The hop is best-effort: the
-    close stands if the mailbox is unreachable. When the hop marks the
-    thread Done, the task timeline gets one `system` line
-    (`_record_thread_done`, MCP task 1095). ⚠️ `PATCH /projects/tasks/{id}`
-    does not call the hop, so a status move leaves the thread alone (owner
-    choice A, 2026-11-11).
+    function is the only caller of that hop. Three paths reach it: the tick
+    (`POST /projects/tasks/{id}/complete`), organize do-now
+    (`organize_my_task`, kind `do-now`), and `item_lens._PmLens.mark_done_by_thread`
+    when a thread is already Done. The hop is best-effort: the close stands
+    if the mailbox is unreachable. When the hop marks the thread Done, the
+    task timeline gets one `system` line (`_record_thread_done`, MCP task
+    1095). ⚠️ `PATCH /projects/tasks/{id}` does not call the hop, so a status
+    move leaves the thread alone (owner choice A, 2026-11-11). Fence:
+    `test_task_linked_email.py` `test_only_the_tick_modules_reach_the_done_hop`.
 
     `task` is any row carrying `id`, `project_id`, `status_id` and, when it
     has one, `origin`.
     """
-    import contextlib
-
     from gateway.routes.projects.core import apply_status_transition
 
     # The FIRST Done status by position (D79). There is no "chosen" Done
@@ -2977,7 +3003,7 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
             marked = await email_link.propagate_task_done_to_thread(
                 db, task, closer_email=email)
         if marked is not None:
-            await _record_thread_done(db, task, email, *marked)
+            await _record_thread_done(db, task, email)
     await emit("pm.task.status_changed", {
         "task_id": str(task.id), "from": moved["from"].name,
         "to": moved["to"].name, "to_category": moved["to"].category,

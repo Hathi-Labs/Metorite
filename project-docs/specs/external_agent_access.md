@@ -4344,7 +4344,9 @@ Why the existing task tools do not serve the first job.
 **BUILT 2026-12-04 and not merged (branch `t1095-linked-email`, Metorite task 1095).**
 - `get_task`, `get_task_context` and `set_task_status` return `linked_email: {account_id, thread_id}` for a task with an email origin. The value is ids only, with no mail text. It is null for any other task. `GET /projects/tasks/{id}` gives the ids to the mailbox owner only (`email_link.linked_email_of`), so another member reads null (D-EM-4). The edge passes a UUID account and a thread id of visible ASCII only (`tools.linked_email_of`).
 - The text of `set_task_status` says that a status move does not mark the email thread Done. It says that `linked_email` names the thread, so the agent can act on the mail itself (`tools.TEXT_STATUS_EMAIL_LINK`).
-- When the tick marks the thread Done, `complete_for_member` writes one `system` line on the task through `record_activity`. The body names the change and the client stamp. `meta` holds `kind` (`email_thread_done`), `account_id`, `thread_id` and `via`. A tick that changes no thread writes no line.
+- When the tick marks the thread Done, `complete_for_member` writes one `system` line on the task through `record_activity`. The body names the change and the client stamp. `meta` holds `kind` (`email_thread_done`) and `via` only. The timeline route returns `meta` to every member who sees the task, so no mailbox id goes in (D-EM-4). The line runs in a savepoint, and a failed line does not fail the tick. A tick that changes no thread writes no line.
+- Three paths reach the hop, all through `complete_for_member`: the tick, organize do-now (`organize_my_task`), and `item_lens._PmLens.mark_done_by_thread`. A scan of the gateway refuses any other module that names the hop or the helper.
+- `email_link` parses `account_id` as a UUID before any SQL. An origin with another value reads null, so a bad origin cannot fail the task read.
 - Fences: `tests/unit/test_task_linked_email.py` and `tests/unit/test_task_linked_email_r8.py`. The R8 file proves that a PATCH to a done status leaves the thread NEEDS_REPLY.
 
 #### 19.10a.5 What stays off, and why

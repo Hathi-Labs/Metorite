@@ -13,18 +13,23 @@ task marks the thread Done; the thread going Done then finds the task already
 DONE and stops — one hop each way, no oscillation.
 
 These run best-effort (a failure to propagate never fails the originating
-action). Only the tick calls the first one: ``complete_for_member`` in
-``routes/projects/personal.py``, behind ``POST /projects/tasks/{id}/complete``.
-A status move through ``PATCH /projects/tasks/{id}`` (a board drag, the MCP
-tool ``set_task_status``) does NOT mark the thread Done. The owner chose that
-on 2026-11-11 (MCP task 1095, option A). The email resolve path calls the
-second one. Kept in the tasks package because the linkage lives on the task's
+action). Only ``complete_for_member`` in ``routes/projects/personal.py``
+calls the first one. Three paths reach that helper: the tick
+(``POST /projects/tasks/{id}/complete``), organize do-now
+(``organize_my_task``, kind ``do-now``), and
+``item_lens._PmLens.mark_done_by_thread``, which closes the tasks of a thread
+that is already Done. A status move through ``PATCH /projects/tasks/{id}`` (a
+board drag, the MCP tool ``set_task_status``) does NOT mark the thread Done.
+The owner chose that on 2026-11-11 (MCP task 1095, option A). The email
+resolve path calls the second one. Fence: ``test_task_linked_email.py``
+``test_only_the_tick_modules_reach_the_done_hop``. Kept in the tasks package because the linkage lives on the task's
 ``origin``, whichever store holds it (``item_source``, WS-39 S6d); the email
 side imports lazily to avoid a package cycle.
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from acb_common import get_logger
@@ -36,7 +41,12 @@ _log = get_logger("gateway.tasks.email_link")
 def _thread_from_origin(origin: Any) -> tuple[str, str] | None:
     """(account_id, thread_id) from a task's origin, or None if it isn't an
     email-linked item with a usable thread. ``origin`` may be a dict (asyncpg
-    JSONB) or a JSON string depending on the driver path."""
+    JSONB) or a JSON string depending on the driver path.
+
+    ``account_id`` must parse as a UUID, and the canonical form comes back.
+    ``email_accounts.id`` is a UUID column, so Postgres refuses any other
+    string. That error would fail the task read for every reader, and it
+    would leave the transaction of a tick unusable (MCP task 1095)."""
     if not origin:
         return None
     if isinstance(origin, str):
@@ -50,6 +60,10 @@ def _thread_from_origin(origin: Any) -> tuple[str, str] | None:
     account_id = str(origin.get("account_id") or "").strip()
     thread_id = str(origin.get("thread_id") or "").strip()
     if not account_id or not thread_id:
+        return None
+    try:
+        account_id = str(uuid.UUID(account_id))
+    except ValueError:
         return None
     return account_id, thread_id
 

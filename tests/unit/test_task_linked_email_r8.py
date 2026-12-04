@@ -14,14 +14,19 @@ R7 fences named here:
 * ``linked-email-patch-stays-out``: ``PATCH /projects/tasks/{id}`` to a done
   status leaves the thread NEEDS_REPLY and writes no thread line.
 * ``linked-email-tick-line``: ``POST /projects/tasks/{id}/complete`` marks the
-  thread DONE and writes one ``system`` line with the ids and the client.
+  thread DONE and writes one ``system`` line that names the client. Its
+  ``meta`` holds ``kind`` and ``via`` only.
+* ``linked-email-timeline-no-ids``: after the owner ticks, the timeline that
+  another member reads holds no account id and no thread id.
 
 Mutations. M1: ``email_link.linked_email_of`` skips the owner check, so
 ``test_the_owner_reads_the_link_and_another_member_reads_null`` goes red. M2:
 ``patch_task`` calls the Done hop for a move into done, so
 ``test_a_patch_to_done_leaves_the_thread_alone`` goes red. M3:
 ``complete_for_member`` writes no line, so
-``test_the_tick_marks_the_thread_and_writes_one_line`` goes red.
+``test_the_tick_marks_the_thread_and_writes_one_line`` goes red. M4: the line
+puts ``account_id`` or ``thread_id`` in ``meta``, so
+``test_another_member_reads_no_mailbox_id_on_the_timeline`` goes red.
 
 Run (real Postgres)::
 
@@ -164,9 +169,27 @@ class TestTheLinkedEmail:
         assert line.type == "system"
         assert line.created_by == w["owner_email"].lower()
         assert line.body == f"Marked the linked email thread Done (client {CLIENT})"
-        assert line.meta == {"kind": KIND, "account_id": w["acc"],
-                             "thread_id": w["thread"], "via": CLIENT}
+        assert line.meta == {"kind": KIND, "via": CLIENT}
         assert "hello" not in json.dumps(line.meta) + line.body
+
+    async def test_another_member_reads_no_mailbox_id_on_the_timeline(self, world):
+        """The timeline route returns ``meta`` to every member who sees the
+        task. So after the owner ticks, the other member reads the line, and
+        no id of the owner's mailbox."""
+        w = world
+        async with board._session(w["p"]) as call:
+            ticked = await _as(call, w["owner"], "POST",
+                               f"/projects/tasks/{w['tid']}/complete", via=CLIENT)
+            read = await _as(call, w["other"], "GET",
+                             f"/projects/tasks/{w['tid']}/timeline")
+        assert ticked.status_code == 200, ticked.text
+        assert read.status_code == 200, read.text
+        rows = read.json()["rows"]
+        assert [r for r in rows if (r.get("meta") or {}).get("kind") == KIND], (
+            "the other member does not see the line, so this test proves nothing")
+        for row in rows:
+            seen = json.dumps(row.get("meta")) + str(row.get("body"))
+            assert w["acc"] not in seen and w["thread"] not in seen, row
 
     async def test_a_non_owner_tick_leaves_the_thread_and_writes_no_line(self, world):
         w = world
