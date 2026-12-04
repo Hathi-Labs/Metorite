@@ -20,6 +20,7 @@ import contextlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import tempfile
 from collections.abc import Callable
@@ -101,9 +102,13 @@ class FileState:
     def _load(self) -> UpdateState:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            return UpdateState(float(data.get("last_check", 0.0)), str(data.get("floor", "")))
-        except (OSError, ValueError, AttributeError):
+            last = float(data.get("last_check", 0.0))
+            floor = str(data.get("floor", ""))
+        except (OSError, ValueError, AttributeError, TypeError):
             return UpdateState()
+        last = last if math.isfinite(last) else 0.0
+        floor = floor if floor and verify._VERSION.fullmatch(floor) else ""
+        return UpdateState(last, floor)
 
     def save(self) -> None:
         tmp = self.path.with_name(self.path.name + ".tmp")
@@ -206,7 +211,7 @@ class UpdateChecker:
             return CheckResult("disabled")
         now = self.clock()
         last = self.state.state.last_check
-        if (last and 0 <= now - last < CHECK_EVERY_S) or now < last:
+        if last and 0 <= now - last < CHECK_EVERY_S:
             return CheckResult("not_due")
         self.state.state.last_check = now
         self.state.save()

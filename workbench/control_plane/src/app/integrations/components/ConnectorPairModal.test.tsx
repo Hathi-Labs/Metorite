@@ -76,10 +76,13 @@ describe("the Download button (LNK-5)", () => {
     expect(html).toContain("Download the program");
     expect(html).toContain('href="https://link.example.test/connectors/download/installer"');
   });
-  it("reads the signal from the connections read, and a failure reads as off", () => {
+  it("takes the signal from the page, so the box never appears after the dialog opens", () => {
     const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");
-    expect(src).toMatch(/useCachedResource\([^)]*getLinkDownloadFlag/);
-    expect(src).toMatch(/downloadHref=\{/);
+    expect(src).not.toMatch(/getLinkDownloadFlag/);
+    expect(src).toMatch(/download\?: boolean/);
+    const page = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+    expect(page).toMatch(/useCachedResource\([^)]*getLinkDownloadFlag/);
+    expect(page).toMatch(/<ConnectorPairModal[\s\S]*?download=\{/);
   });
 });
 

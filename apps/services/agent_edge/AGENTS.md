@@ -39,6 +39,7 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - `connector_download.py` holds three public routes, all `GET`: `/connectors/download/manifest` (the update file), `/connectors/download/manifest.sig` (its detached Ed25519 signature, 64 raw bytes) and `/connectors/download/installer`. `EdgeGate` answers first, so they also need `agent_access_enabled`.
 - Each route serves ONE fixed file name of the folder that `CONNECTOR_DIST_DIR` names. No route has a path parameter, and the code reads no query. A link, a directory or a file over its cap is not served.
 - Each route answers 404 while `LINK_DOWNLOAD_ON` is off, while the folder is unset, or when the file is missing. `acb_auth.connector_download` is the one reader of the flag and the folder. The module names no organization, because the files are the same for everyone.
+- The gateway and the edge read the flag from their own env. The runbook step before the flip is a `curl -I` on the installer path of the edge. Advice for the Windows job: hash the installer again from the handle that it executes, or write it to a folder that only SYSTEM can write.
 - The edge is not a trust boundary here. The program checks the signature with its pinned key. The paths equal `update/check.py` of the program. Fence: `tests/unit/test_connector_download.py`.
 
 ## The MCP endpoint (EA-3b-1 and EA-3b-2)

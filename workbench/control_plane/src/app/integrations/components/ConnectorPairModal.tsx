@@ -63,7 +63,6 @@ import { Field } from "./AddMcpModal";
 import { Picker, type PickList } from "./WhoCanUse";
 
 const ACCESS_STATE_KEY = "integrations:link-access-state";
-const DOWNLOAD_KEY = "integrations:link-download-flag";
 const GROUPS_KEY = "integrations:access-groups";
 const PEOPLE_KEY = "integrations:access-people";
 
@@ -438,11 +437,14 @@ export function DoneStep({ machine, onClose }: { machine: string; onClose: () =>
 
 export default function ConnectorPairModal({
   rows,
+  download = false,
   onClose,
   onPaired,
 }: {
   /** The connection rows, so a name that exists shows before the request. Null: the read failed. */
   rows: readonly Connection[] | null;
+  /** LNK-5: `LINK_DOWNLOAD_ON` is on, as the page read it. */
+  download?: boolean;
   onClose: () => void;
   /** The connection list reads again after an approval. */
   onPaired: () => void;
@@ -452,9 +454,9 @@ export default function ConnectorPairModal({
   // `admin:access:manage`. A failed read is neither: the form stays shut.
   const rules = useCachedResource(ACCESS_STATE_KEY, api.getIntegrationAccessState);
   const access: AccessState | null = rules.data ?? null;
-  // LNK-5: the server says whether LINK_DOWNLOAD_ON is on. A failed read is off.
-  const downloadFlag = useCachedResource(DOWNLOAD_KEY, api.getLinkDownloadFlag);
-  const downloadHref = downloadFlag.data === true ? downloadUrl() : null;
+  // LNK-5: the page read the signal before it opened this dialog, so the box
+  // never appears after the dialog draws and the buttons never move.
+  const downloadHref = download ? downloadUrl() : null;
   const teamsRead = useCachedResource(GROUPS_KEY, api.getAccessGroups);
   const peopleRead = useCachedResource(PEOPLE_KEY, api.getAccessPeople);
 

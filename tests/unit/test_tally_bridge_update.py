@@ -326,12 +326,43 @@ def test_the_check_runs_once_a_day(tmp_path: Path) -> None:
     assert len(fetcher.calls) == 2 * n
 
 
-def test_a_clock_that_runs_backward_counts_as_not_due(tmp_path: Path) -> None:
+def test_a_clock_that_runs_backward_counts_as_due(tmp_path: Path) -> None:
     fetcher, pub = _signed_fetcher("0.1.0")
     checker, _ = _checker(fetcher, pub, tmp_path=tmp_path)
     checker.run_once()
     checker.clock_cell[0] -= 5 * DAY
-    assert checker.run_once().status == "not_due"
+    assert checker.run_once().status == "up_to_date"
+
+
+def test_a_clock_from_2027_back_to_2026_still_checks(tmp_path: Path) -> None:
+    fetcher, pub = _signed_fetcher("0.1.0")
+    y2027, y2026 = 1798761600.0, 1767225600.0
+    checker, _ = _checker(fetcher, pub, tmp_path=tmp_path, now=y2027)
+    assert checker.run_once().status == "up_to_date"
+    checker.clock_cell[0] = y2026
+    assert checker.run_once().status == "up_to_date"
+
+
+@pytest.mark.parametrize("raw", ['{"last_check": Infinity}', '{"last_check": NaN}',
+                                 '{"last_check": -Infinity}'])
+def test_a_saved_last_check_that_is_not_finite_is_dropped(tmp_path: Path, raw: str) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(raw, encoding="utf-8")
+    assert chk.FileState(path).state.last_check == 0.0
+
+
+@pytest.mark.parametrize("floor", ["1.2", "x", "1.2.3.4", "v1.2.3", "01.2.3"])
+def test_a_saved_floor_that_is_not_a_version_is_dropped(tmp_path: Path, floor: str) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"last_check": 5.0, "floor": floor}), encoding="utf-8")
+    state = chk.FileState(path).state
+    assert state.floor == "" and state.last_check == 5.0
+
+
+def test_a_saved_good_floor_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"last_check": 5.0, "floor": "1.2.3"}), encoding="utf-8")
+    assert chk.FileState(path).state.floor == "1.2.3"
 
 
 def test_a_fetch_failure_is_a_status_and_is_not_retried_the_same_day(tmp_path: Path) -> None:
