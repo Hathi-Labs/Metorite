@@ -72,6 +72,20 @@ It needs a box token with the scope `box:runner` alone, in
 the script writes one journal line and sends nothing. The owner mints the
 token (SW-77a) and writes the file.
 
+**One sender for each box (MCAP-5b, task 5123).** The route of
+`report_box_health` sets every column from the newest report. A second sender
+on the same box nulls the fields of the first each minute. So one script sends.
+`scripts/machine_health_report.py` sends the capacity, the limits, `quota_state`
+and the idle counts, with the token in `~/.config/metorite/machine-health.env`.
+
+It reads `~/lanes/idle-work.tsv` as `box_health.sh` does, and sends no
+`idle_counts` when the file is absent or older than 2.5 hours.
+
+When `machine-health.env` exists, `box_health.sh` still writes its TSV line,
+but it sends nothing. With no such file, `box_health.sh` sends as before.
+Do not mint a second token for one box, because the Agents map then shows two
+machines. The fence is `test_one_box_sends_one_report_when_machine_health_env_exists`.
+
 - **The weights compare only inside `user@1001.service`.** Lanes that run in
   a login session's scope (a claude daemon that a shell started) are not in
   the lanes slice. A daemon that a wrapped lane start spawns is. To move the

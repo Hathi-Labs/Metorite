@@ -108,6 +108,7 @@ def _no_machine_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     machine: the host name is unset, and the state file is absent."""
     monkeypatch.setattr(mhr, "read_machine_host", lambda environ=None: None)
     monkeypatch.setenv(mhr.LIMIT_STATE_ENV, str(tmp_path / "no-limit-state.json"))
+    monkeypatch.setenv(mhr.IDLE_REPORT_ENV, str(tmp_path / "no-idle-work.tsv"))
     monkeypatch.delenv("METORITE_HOST", raising=False)
 
 
@@ -1534,10 +1535,12 @@ class TestTheLimits:
         payload = mhr.collect(_reading(), {}, now=NOW, label="VJ PC", limits=limits)
         assert payload["limits"] == limits and payload["quota_state"] == "limited"
 
-    def test_no_limit_sends_an_empty_list_and_no_quota(self) -> None:
+    def test_no_limit_sends_an_empty_list_and_quota_ok(self) -> None:
+        # MCAP-5b: the route sets quota_state from each report, so a fresh
+        # file with no open limit must say "ok", not leave the default.
         limits = mhr.clean_limits(_state(), NOW)
         payload = mhr.collect(_reading(), {}, now=NOW, label="VJ PC", limits=limits)
-        assert payload["limits"] == [] and "quota_state" not in payload
+        assert payload["limits"] == [] and payload["quota_state"] == "ok"
 
     @pytest.mark.parametrize(
         "state",
@@ -1732,3 +1735,81 @@ class TestTheDeclaredHost:
         (folder / "machine.env").write_text("METORITE_HOST=metorite-home\n", encoding="utf-8")
         assert _READ_MACHINE_HOST({"HOME": str(tmp_path)}) == "metorite-home"
         assert _READ_MACHINE_HOST({"HOME": str(tmp_path / "none")}) is None
+
+
+def _idle_line(stamp: str, state: str, leaf: str = "would", target: str = "/t") -> str:
+    return f"{stamp}\tmetorite-home\t{state}\t{leaf}\t{target}\tmt-0000\treason"
+
+
+def _stamp(ago_s: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago_s))
+
+
+class TestTheIdleCounts:
+    """MCAP-5b (task 5123): the one report carries the idle counts."""
+
+    def test_the_keys_are_the_keys_of_agent_oauth(self) -> None:
+        from acb_auth import agent_oauth
+
+        assert tuple(mhr.IDLE_KEYS) == agent_oauth.BOX_IDLE_KEYS
+
+    def test_no_file_adds_no_idle_counts_and_no_error(self, tmp_path: Path) -> None:
+        assert mhr.read_idle_counts(tmp_path / "none.tsv", NOW) is None
+        assert "idle_counts" not in mhr.collect(_reading(), {}, now=NOW, label="VJ PC")
+
+    def test_the_newest_run_counts_and_a_stale_run_does_not(self, tmp_path: Path) -> None:
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 60))
+        old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 4000))
+        path = tmp_path / "idle.tsv"
+        path.write_text("\n".join([
+            _idle_line(old, "S1"),
+            _idle_line(stamp, "S2"), _idle_line(stamp, "S2", "did"),
+            _idle_line(stamp, "RESCUE"), _idle_line(stamp, "S3", target="-"),
+        ]) + "\n", encoding="utf-8")
+        counts = mhr.read_idle_counts(path, now)
+        assert counts["S2"] == {"did": 1, "would": 1}
+        assert counts["S1"] == {"did": 0, "would": 0} and counts["S3"] == {"did": 0, "would": 0}
+        assert sorted(counts) == sorted(mhr.IDLE_KEYS)
+        assert mhr.read_idle_counts(path, now + 20000) is None
+
+    def test_the_counts_equal_those_of_box_health_sh(self, tmp_path: Path) -> None:
+        """One rule, two copies: box_health.sh sends only without
+        machine-health.env, and the counts must equal."""
+        import subprocess
+
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 30))
+        path = tmp_path / "idle.tsv"
+        path.write_text("\n".join(
+            [_idle_line(stamp, s, leaf) for s in ("S1", "S4", "S4", "UNKNOWN", "REAPER")
+             for leaf in ("would", "did")] + [_idle_line(stamp, "S5", target="-")]) + "\n",
+            encoding="utf-8")
+        sh = (_REPO / "scripts" / "home_server" / "box_health.sh").read_text(encoding="utf-8")
+        body = re.search(r"python3 - \"\$IDLE_REPORT\" \"\$BOX_IDLE_KEYS\" \"\$@\" <<'PY'\n(.*?)\nPY\n",
+                         sh, re.S)
+        assert body, "box_health.sh record_body moved"
+        out = subprocess.run(
+            [sys.executable, "-c", body.group(1), str(path), " ".join(mhr.IDLE_KEYS),
+             "100", "0.5", "2", "ok"],
+            capture_output=True, text=True, check=True, timeout=30).stdout
+        theirs = json.loads(out)["params"]["arguments"]["idle_counts"]
+        assert theirs == mhr.read_idle_counts(path, now)
+
+    def test_a_run_sends_idle_counts_with_the_capacity(self, tmp_path: Path) -> None:
+        stamp = _stamp(60)
+        idle = tmp_path / "idle.tsv"
+        idle.write_text(_idle_line(stamp, "S2") + "\n", encoding="utf-8")
+        sent: list[Any] = []
+        env = _env_file(tmp_path / "cfg", extra=f"{mhr.IDLE_REPORT_ENV}={idle}\n")
+        code = mhr.run(
+            word="linux", env=env, state_file=tmp_path / "state" / "s.json",
+            clock=time.time, reader=lambda word: _reading(),
+            env_reader=lambda path, word: mhr.read_env(path, word, mode=0o600),
+            sender=lambda url, token, payload: sent.append(payload) or "now",
+            host_reader=lambda: None,
+        )
+        assert code == mhr.EXIT_OK
+        (payload,) = sent
+        assert payload["idle_counts"]["S2"] == {"did": 0, "would": 1}
+        assert payload["mem_free_mb"] is not None

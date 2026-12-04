@@ -51,6 +51,16 @@ minutes adds no field, and the server then keeps what it has. An open limit
 also sets ``quota_state`` to ``limited``. An item that the server bounds
 would refuse drops out, so one bad item never fails the whole report.
 
+**The idle counts (MCAP-5b, task 5123).** The script reads
+``~/lanes/idle-work.tsv`` (``MACHINE_IDLE_REPORT`` names another place), the
+newest run of ``scripts/idle_work.py``, and adds ``idle_counts``: for each
+state S1 to S7 and UNKNOWN, how many lines `would` or `did`. A file that is
+absent, damaged or older than 2.5 hours adds no field. The rule equals the one
+of ``scripts/home_server/box_health.sh`` (a test holds them equal). The route
+sets every column from the newest report, so ONE script sends for a box.
+``box_health.sh`` sends nothing when ``machine-health.env`` exists. A fresh
+limit file also sets ``quota_state`` to ``ok`` when no limit is open.
+
 **Sessions.** The count of the processes named ``claude`` or ``claude.exe``.
 The Claude desktop app does not count: a process under its install folder,
 a process named ``Claude`` (macOS) and an Electron child (``--type=``) are
@@ -200,6 +210,7 @@ ENV_KEYS: tuple[str, ...] = (
     "METORITE_BOX_TOKEN",
     "MACHINE_LABEL",
     "MACHINE_LIMIT_STATE",
+    "MACHINE_IDLE_REPORT",
 )
 #: Hosts where a plain ``http`` address is allowed: the local dev stack only.
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
@@ -705,6 +716,52 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
     return out[:LIMITS_MAX]
 
 
+#: A copy of agent_oauth.BOX_IDLE_KEYS (test_machine_health_report.py holds them equal).
+IDLE_KEYS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "UNKNOWN")
+#: idle_work.py runs every 2 hours. An older run is stale.
+IDLE_MAX_AGE_S = 9000
+IDLE_REPORT_ENV = "MACHINE_IDLE_REPORT"
+
+
+def idle_report_path(settings: Mapping[str, str], environ: Mapping[str, str] = os.environ) -> Path:
+    """The idle report: ``MACHINE_IDLE_REPORT``, else ``~/lanes/idle-work.tsv``."""
+    named = settings.get(IDLE_REPORT_ENV) or environ.get(IDLE_REPORT_ENV)
+    return Path(named) if named else Path.home() / "lanes" / "idle-work.tsv"
+
+
+def read_idle_counts(path: Path, now: float) -> dict[str, dict[str, int]] | None:
+    """The ``idle_counts`` of the newest run in *path*, or ``None`` when the
+    file is absent, damaged or stale. Counts only: no item leaves the box.
+    The same rule as ``record_body`` in ``box_health.sh``."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - (1 << 20)))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    if size > (1 << 20):
+        lines = lines[1:]
+    rows = [ln.split("\t") for ln in lines if ln.count("\t") >= 3]
+    if not rows:
+        return None
+    stamp = rows[-1][0]
+    try:
+        when = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.UTC).timestamp()
+    except ValueError:
+        return None
+    if not -300 <= now - when <= IDLE_MAX_AGE_S:
+        return None
+    counts = {k: {"did": 0, "would": 0} for k in IDLE_KEYS}
+    for row in rows:
+        if (row[0] == stamp and row[2] in counts and row[3] in ("did", "would")
+                and len(row) > 4 and row[4] != "-"):
+            counts[row[2]][row[3]] = min(counts[row[2]][row[3]] + 1, 1_000_000)
+    return counts
+
+
 def limit_state_path(settings: Mapping[str, str], environ: Mapping[str, str] = os.environ) -> Path:
     """The state file of the lane keeper: ``MACHINE_LIMIT_STATE`` of the env
     file or of the environment, else ``~/lanes/limit-state.json``."""
@@ -904,6 +961,7 @@ def collect(
     now: float,
     label: str,
     limits: list[dict[str, Any]] | None = None,
+    idle_counts: dict[str, dict[str, int]] | None = None,
 ) -> dict[str, Any]:
     """The arguments of ``report_box_health``: the ONE dict that leaves the
     machine. Pure: no I/O and no clock. Each value is a number in its server
@@ -939,8 +997,9 @@ def collect(
     }
     if limits is not None:
         payload["limits"] = limits
-        if limits:
-            payload["quota_state"] = "limited"
+        payload["quota_state"] = "limited" if limits else "ok"
+    if idle_counts is not None:
+        payload["idle_counts"] = idle_counts
     return payload
 
 
@@ -1444,7 +1503,8 @@ def run(
         declared=(host_reader or read_machine_host)(),
     )
     limits = read_limits(limit_state_path(settings), now)
-    payload = collect(reading, state, now=now, label=label, limits=limits)
+    idle = read_idle_counts(idle_report_path(settings), now)
+    payload = collect(reading, state, now=now, label=label, limits=limits, idle_counts=idle)
     if dry_run:
         print(json.dumps(rpc_body(payload)["params"]["arguments"], indent=2, sort_keys=True))
         return EXIT_OK

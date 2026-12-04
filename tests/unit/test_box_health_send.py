@@ -25,6 +25,9 @@ Mutations that turn this file red (R7):
 5. A send with no token file, or a nonzero exit then:
    ``test_no_token_file_skips_quietly``.
 6. A send past a refusal of the helper: ``test_a_loose_mode_sends_nothing``.
+8. Both senders on one box (the route sets every column from the newest
+   report, so each send nulls the other's fields):
+   ``test_one_box_sends_one_report_when_machine_health_env_exists``.
 7. A temp folder that stays after the send (a ``local tmp`` that the EXIT
    trap cannot read): ``test_the_record_goes_to_the_edge_with_the_bearer_from_the_file``.
 """
@@ -256,3 +259,23 @@ def test_a_loose_mode_sends_nothing(box) -> None:
     assert "refused the runner token file" in r.stdout and "mode 0600" in r.stdout
     assert tok not in r.stdout and tok not in r.stderr
     assert not (cap / "argv").exists()
+
+
+def test_one_box_sends_one_report_when_machine_health_env_exists(box) -> None:
+    """MCAP-5b (task 5123). machine_health_report.py sends the one report
+    when ~/.config/metorite/machine-health.env exists, so box_health.sh must
+    send nothing, though its own token file is good. The TSV line stays."""
+    tmp_path, home, cap, env = box
+    _write_token(home)
+    (home / ".config" / "metorite" / "machine-health.env").write_text(
+        "METORITE_BOX_TOKEN=x\n", encoding="utf-8")
+    (tmp_path / "idle-work.tsv").write_text(
+        _line(_stamp(60), "S2") + "\n", encoding="utf-8")
+    out = _run(env)
+    assert out.returncode == 0, out.stderr
+    assert not (cap / "argv").exists(), "box_health.sh sent while machine-health.env exists"
+    assert (tmp_path / "health.tsv").read_text(encoding="utf-8").count("\n") == 1
+    # Without that file the same box sends (the control).
+    (home / ".config" / "metorite" / "machine-health.env").unlink()
+    assert _run(env).returncode == 0
+    assert (cap / "argv").exists()

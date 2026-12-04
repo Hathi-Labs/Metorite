@@ -31,7 +31,9 @@
 # The header helper of box_connect.sh (~/.local/bin/metorite-box-headers,
 # scripts/metorite_box_headers.sh) reads it, with the same checks as box.env.
 # With no such file, it writes one log line that names the path and sends
-# nothing. A failed send writes one log line, and the TSV line still stands.
+# nothing. With ~/.config/metorite/machine-health.env, it sends nothing at all
+# (MCAP-5b, task 5123): machine_health_report.py sends the one report.
+# A failed send writes one log line, and the TSV line still stands.
 #
 # It never names an account. The token goes to builtins and to the stdin of
 # curl (-H @-), never to argv, a log, the TSV or a file. Fence:
@@ -53,6 +55,9 @@ CURL="${BOX_HEALTH_CURL:-curl}"
 MCP_URL="${METORITE_MCP_URL:-https://mcp.metorite.com/mcp}"
 # The runner token file. On purpose, no environment variable moves it.
 RUNNER_ENV="$HOME/.config/metorite/box-runner.env"
+# MCAP-5b: the token file of machine_health_report.py. If it exists, that
+# script sends the one report, and this script sends nothing.
+MACHINE_ENV="$HOME/.config/metorite/machine-health.env"
 # A copy of agent_oauth.BOX_IDLE_KEYS. test_box_health_send.py holds the two equal.
 BOX_IDLE_KEYS="S1 S2 S3 S4 S5 S6 S7 UNKNOWN"
 
@@ -162,6 +167,12 @@ PY
 
 send_record() { # <memavail_mb> <load1> <lanes_live> <quota>
   umask 077
+  # MCAP-5b (task 5123): ONE script sends for a box. The route sets every
+  # column from the newest report, so a second sender nulls the fields of the
+  # first. machine_health_report.py sends the idle counts when this file exists.
+  if [ -e "$MACHINE_ENV" ] || [ -L "$MACHINE_ENV" ]; then
+    return 0
+  fi
   if [ ! -e "$RUNNER_ENV" ] && [ ! -L "$RUNNER_ENV" ]; then
     log "no runner token file at $RUNNER_ENV. The machine record is not sent."
     return 0
