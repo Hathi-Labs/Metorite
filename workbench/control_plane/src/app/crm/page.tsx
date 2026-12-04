@@ -34,6 +34,7 @@ import { CARD_PAGE_ATTR } from "@/components/CardPanel";
 import SidePanelMotion from "@/components/ui/SidePanelMotion";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useAccess } from "@/components/AccessProvider";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { ShellJob } from "@/lib/shell/doJob";
 import { focusPageFilter } from "@/lib/shell/pageFilter";
 import { NEW_DEAL_MIRROR, NEW_LEAD_MIRROR, refusalOf } from "./lib/access";
@@ -996,6 +997,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     <div
       {...{ [CARD_PAGE_ATTR]: "" }}
       className="flex h-full w-full flex-col overflow-hidden bg-background"
+      {...(DESIGN_REFRESH ? { "data-design-refresh": "crm" } : {})}
     >
       {/* ═══ The app's title bar (AGENTS.md rule 11, CRM-U1) ═══
           The rail toggle, the name and the scope, the New verb, then the
@@ -1025,7 +1027,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         tools={tools}
       />
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 overflow-hidden" {...(DESIGN_REFRESH ? { "data-rf-crm-body": "" } : {})}>
         {/* The rail of views. It folds below `lg` and the toggle in the bar
             opens it (`useRailFold`, the My Tasks rule). A phone has no
             column: the views live in the drawer the title opens. */}
@@ -1042,6 +1044,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }
             }}
             className={`w-56 shrink-0 overflow-y-auto border-r border-border bg-card p-2 ${railClass(rail.settled)}`}
+            {...(DESIGN_REFRESH ? { "data-rf-crm-rail": "" } : {})}
           >
             <CrmRail
               tab={view.tab}
