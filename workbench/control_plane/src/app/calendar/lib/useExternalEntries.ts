@@ -31,6 +31,7 @@ export function useExternalEntries(window: { start: string; end: string }): {
   views: ExternalView[];
   note: string | null;
   declined: { label: string; toggle: () => void } | null;
+  refresh: () => void;
 } {
   const [showDeclined, setShowDeclined] = useState(false);
   const on = calendarEventsOn();
@@ -51,5 +52,6 @@ export function useExternalEntries(window: { start: string; end: string }): {
     views,
     note: on ? externalReadNote(res.error) : null,
     declined: label ? { label, toggle: () => setShowDeclined((v) => !v) } : null,
+    refresh: res.refresh,
   };
 }

@@ -179,6 +179,14 @@ every org, and the default is empty. Empty shows no mailed invite and runs no
 match. Its one reader is `gateway.calendar_sync.flags.invites_allowed`. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_RSVP_ORGS` lets a member Accept, Maybe or Decline a synced Outlook
+meeting from Metorite (`calendar_events_reminders.md` §8.4 rule 7, CE-19).
+Microsoft then sends the reply to the organizer, a real person. The org also
+needs `CALENDAR_SYNC_READ`. `*` lists every org, and the default is empty. Empty
+shows no answer button, and the route answers 404. Its one reader is
+`gateway.calendar_sync.flags.rsvp_allowed`. A reload applies a change. The flip
+is OWNER-GATE (`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task

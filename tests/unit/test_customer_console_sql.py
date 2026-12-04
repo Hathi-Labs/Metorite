@@ -212,6 +212,51 @@ class TestSchema:
         )
 
 
+class TestTheSandboxTask:
+    """SBX-7a (`agent_sandbox.md` §12.9 decision 10, done-when 6).
+
+    The ladder seeds the task `sandbox` in seconds and the hidden tier
+    `tier-sandbox`, and NO rate row. The price is the owner's act (SBX-G6),
+    so with the ladder alone the admit door answers 409 `sandbox_unpriced`.
+    The test reads the applied ladder, never a file by number (R1).
+    """
+
+    def test_the_task_is_seeded_in_seconds(self, conn):
+        assert conn.execute(text(
+            "SELECT natural_unit FROM task_catalog WHERE slug = 'sandbox'"
+        )).scalar_one() == "seconds"
+
+    def test_the_tier_is_hidden_and_prices_the_sandbox_task(self, conn):
+        row = conn.execute(text(
+            "SELECT task, customer_visible FROM tier_catalog "
+            "WHERE slug = 'tier-sandbox'")).one()
+        assert (row.task, row.customer_visible) == ("sandbox", False)
+
+    def test_the_ladder_seeds_no_sandbox_rate_row(self, engine):
+        """No row at all, `absorbed` and zero included. A fresh connection
+        reads what is committed, so a test that leaked a card shows here."""
+        with engine.connect() as c:
+            assert c.execute(text(
+                "SELECT count(*) FROM tier_rate_card "
+                "WHERE tier = 'tier-sandbox' OR task = 'sandbox'"
+            )).scalar_one() == 0
+
+    def test_no_model_serves_and_no_tier_binds_the_task(self, conn):
+        for table in ("model_capability", "tier_binding"):
+            assert conn.execute(text(
+                f"SELECT count(*) FROM {table} WHERE task = 'sandbox'"  # fixed names
+            )).scalar_one() == 0, table
+
+    def test_a_replay_seeds_one_task_and_one_tier(self, engine):
+        with engine.begin() as c:
+            apply_ladder(c)
+            counts = c.execute(text(
+                "SELECT (SELECT count(*) FROM task_catalog WHERE slug = 'sandbox'), "
+                "       (SELECT count(*) FROM tier_catalog WHERE slug = 'tier-sandbox')"
+            )).one()
+        assert tuple(counts) == (1, 1)
+
+
 # ── Registry ────────────────────────────────────────────────────────────────
 
 class TestRegistry:

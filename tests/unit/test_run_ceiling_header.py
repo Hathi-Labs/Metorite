@@ -381,6 +381,10 @@ def test_both_arms_read_the_header() -> None:
         assert "x_cc_run_ceiling" in inspect.signature(arm).parameters, arm.__name__
     src = inspect.getsource(auth.organization_from_key_or_deployment)
     # The org-key shape passes the header on, and each `Caller` of the
-    # deployment arm parses it.
-    assert "x_cc_run_ceiling=x_cc_run_ceiling" in src
-    assert src.count("run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run)") == 2
+    # deployment arm parses it. SBX-7a moved the member half of the
+    # deployment arm into `_caller_for_member`, so the two `Caller`s live there.
+    # Twice: the org-key shape and the call into the member half (SBX-7a).
+    assert src.count("x_cc_run_ceiling=x_cc_run_ceiling") == 2
+    member_half = inspect.getsource(auth._caller_for_member)
+    assert member_half.count(
+        "run_ceiling=_run_ceiling_of(x_cc_run_ceiling, x_cc_run)") == 2

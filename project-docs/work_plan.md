@@ -6960,6 +6960,31 @@ Owner directive, 2026-12-03, in chat. It came after a comparison with HelixDB he
 
 Fence: each row of `semantic_model.md` §15.8 names its test. Until a row lands, its rule is advisory (R7). The SAFETY fence `test_semantic_shape_only.py` keeps the old rule until SEM-V5 changes it, in the pull request that changes the code. `tests/unit/test_decision_ids.py` fails when two D247 entries exist. **Re-check this number at merge.** On 2026-12-03, main held D246, and no open pull request named D247.
 
+### D248 — A run with no viewer writes only by a parked decision that the `run_as` member answers (DECIDED, owner answer, 2026-12-02)
+
+Owner answer, 2026-12-02, in Metorite (answer `03dcf196`), on task 1413 (STU-B6). The audit of B6 asked five questions and gave a recommendation for each. Owning spec: **`specs/ai_studio.md` §19.2**. Rows: `specs/ai_studio_rows/B6.md`, B6c-2 to B6c-8 (epic task 1413, slice task 5022). It builds on D131, D180.3 and AUTO-7b.
+
+```text
+"Accept all five recommendations"
+```
+
+1. **D248.1: the classes a run with no viewer may write.** The run writes nothing directly. A class B write of the install's own objects parks one AUTO-7b decision (D131.2, level 2). A class C write and the five acts of D131.7 always park. A delete never runs unattended. Class X stays refused.
+2. **D248.2: who approves a parked write.** The `run_as` member approves it. If nobody answers, the decision expires and the run writes nothing.
+3. **D248.3: the member consents.** A named member must consent when another person names that member. A person who names self needs no consent. This adds one nullable column to `package_install` (B6c-2).
+4. **D248.4: door ops as `run_as`.** A run may now use class A catalog reads and reads through org connections. Reads through personal connections wait for D248.3. Logic modules wait for D248.1.
+5. **D248.5: credits.** A model call with no viewer spends the org pool. The cap of each install limits it.
+
+**Not decided here.** Four points stay open. The rows of B6c-4, B6c-6 and B6c-8 name them.
+
+- (a) How a run with no request proves its `run_as` member to a door op. Which fence stops a request from forging that proof?
+- (b) Which path settles a parked write for a caller that is not a workflow? Who decides when the workflow author is not the `run_as` member?
+- (c) What a yes does to a delete. D248.1 says both that class C always parks and that a delete never runs unattended. The row of B6c-6 refuses a delete by default.
+- (d) The column or manifest key of the cap per install, its default and the answer at the cap. Any spend enforcement is OWNER-GATE (`work_plan.md` §6.0 A1 and A2, CLAUDE.md §3a rule 3).
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each row of B6c-2 to B6c-8 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D248 entries exist. Each flag flip of these slices stays an owner act. This is the rule of D218 step 4, and it is not part of the owner answer. **Re-check this number at merge.** On 2026-12-04, main held D247, and no open pull request named D248.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
