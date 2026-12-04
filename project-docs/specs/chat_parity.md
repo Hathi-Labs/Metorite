@@ -1469,6 +1469,10 @@ click of the member, and no kind of exemption fits it. The consent read is a `st
 exemption. PAR-9b (task 4816) paid the install row with `studio_install_package`.
 Its card shows the same terms, and the ceiling went from 1 to 0.
 
+J7-UI (task 4868) raised studio from 4 to 8: the read, the save, the pause and the
+resume of the code right. J7 says that an agent never writes that list. A chat tool
+for the writes waits for an owner decision.
+
 ### 6.3 Rungs 0 to 3, slice by slice
 
 Take the slices of the lowest open rung first. Inside a rung, take them in the

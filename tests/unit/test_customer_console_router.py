@@ -132,6 +132,10 @@ def org_key(client, db, monkeypatch):
     token = client.post("/keys", headers=OP, json={"org_slug": slug}).json()["token"]
 
     with db.begin() as c:
+        # Other suites leave their own platform key in this shared database.
+        # ON CONFLICT DO NOTHING would keep it, so remove it first.
+        c.execute(text("DELETE FROM provider_credential "
+                       "WHERE provider = 'deepseek' AND label = 'platform'"))
         c.execute(
             text("INSERT INTO provider_credential (provider, secret_enc, label) "
                  "VALUES ('deepseek', :s, 'platform') "
