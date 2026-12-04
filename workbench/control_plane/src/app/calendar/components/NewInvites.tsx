@@ -46,7 +46,14 @@ export function NewInvites({ zone }: { zone: string }) {
   const res = useCachedResource<unknown>(on ? "calendar/invites/new" : null, () => fetchNewInvites());
   const invites = useMemo(() => (on ? readNewInvites(res.data) : []), [on, res.data]);
   const label = newInvitesWords(invites.length);
-  if (!label) return null;
+  if (!label) {
+    // A failed read must not look like "no invites".
+    return on && res.error && res.data === undefined ? (
+      <p className="px-3 pt-1 text-right text-xs text-muted-foreground">
+        Could not read your new invites. Try again in a minute.
+      </p>
+    ) : null;
+  }
   return (
     <>
       <div className="flex justify-end px-3 pt-1">

@@ -1966,6 +1966,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - What a disconnect of the mailbox does to its invites.
 - The actions of the "New invites" list. The list is read only until the owner answers on task 4993.
 - The chat does not read the "New invites" list yet (CE-16e, task 5050).
+- The list holds 50 invites at most, by start time. Many invites of strangers can push a later one off it.
 - A repeating invite shows only its first start until CE-8.
 - No index serves `upper(folder)` in the known-address read. So each invite from a stranger can read all the mail of the owner.
 - A title keeps the escape and the right-to-left override characters in the database. CE-16d cleans them on the screen.

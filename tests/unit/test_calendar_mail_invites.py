@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -394,6 +395,22 @@ async def test_r8_the_new_invites_list_holds_only_my_waiting_strangers(mail) -> 
     await _apply(mail, ics(uid="a@x.test", method="CANCEL", seq=2, host=STRANGER, **when),
                  sender=STRANGER)
     assert await listed(ANA) == []
+
+
+@pytest.mark.asyncio
+async def test_the_new_invites_route_reads_nothing_with_the_flag_off_or_in_a_run(
+    monkeypatch,
+) -> None:
+    from gateway.routes.tasks import entries
+
+    def refuse() -> Any:
+        raise AssertionError("the route opened a session")
+
+    monkeypatch.setattr(entries, "_tenant_session", refuse)
+    for allowed, run_agent in ((False, None), (True, "agent")):
+        monkeypatch.setattr(entries, "invites_allowed", lambda org, a=allowed: a)
+        user = SimpleNamespace(email="ana@x.test", organization_id="o", run_agent=run_agent)
+        assert await entries.list_new_invites(user=user) == {"invites": []}
 
 
 @pytest.mark.asyncio
