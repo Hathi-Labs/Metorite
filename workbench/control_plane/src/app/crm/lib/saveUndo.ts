@@ -1,5 +1,5 @@
 /**
- * The saves and the Undo of two CRM settings cards (CRM-U17b-2a,
+ * The saves and the Undo of the CRM settings cards (CRM-U17b-2a and U17b-3,
  * `crm_platform.md` §20.21). Pure, so a test with no DOM drives each rule.
  *
  * A settings control saves a whole value, such as the access rule or the map
@@ -18,7 +18,9 @@ import type { ActionSpec } from "@/lib/useAction";
 import type { UndoEntry } from "@/lib/undo";
 
 import type { CrmAccess } from "./access";
+import { CrmError } from "./api";
 import { labelsBody, rowsOf, type NameRows } from "./recordNames";
+import { ruleError, type BusinessRule, type RuleScope } from "./rules";
 import type { SourceLabels } from "./views";
 
 export function putBack<T>(
@@ -98,5 +100,77 @@ export function namesSaveSpec(opts: {
     write: () => put(after),
     undo: putBack(put, before, after, "the record names"),
     failure: "The record names did not save. Try again.",
+  };
+}
+
+// ── Business rules (CRM-U17b-3) ────────────────────────────────────────────
+
+export const REMOVE_FAILED = "That rule was not removed. Try again.";
+export const RESTORE_FAILED = "The rule did not come back. Try again.";
+
+export type RuleWrites = {
+  addRule: (body: string, scope: RuleScope) => Promise<{ id: string }>;
+  removeRule: (id: string) => Promise<unknown>;
+};
+
+/** A thrown failure with the words of `ruleError`, for the mark and the toast. */
+async function worded<T>(work: () => Promise<T>, fallback: string): Promise<T> {
+  try {
+    return await work();
+  } catch (err) {
+    throw new Error(ruleError(err, fallback));
+  }
+}
+
+/**
+ * Remove one rule, with an Undo that writes it again.
+ *
+ * The create route takes the words and the scope only, so the rule that comes
+ * back has a NEW id. `live` holds the id of the rule that stands now, or null
+ * while it is removed. Each step reads it first, so a second Undo creates
+ * nothing, and a redo removes the new id and never the old one. The steps run
+ * in turn, so two calls at once also create one rule. A failed step leaves
+ * `live` as it was, so the words stay for the next try.
+ */
+export function removeRuleSpec(opts: {
+  api: RuleWrites;
+  rule: Pick<BusinessRule, "id" | "body" | "scope">;
+}): ActionSpec<void> {
+  const { api, rule } = opts;
+  const { body, scope } = rule;
+  let live: string | null = rule.id;
+  let queue: Promise<unknown> = Promise.resolve();
+  const inTurn = (step: () => Promise<void>): Promise<void> => {
+    const next = queue.then(step);
+    queue = next.catch(() => {});
+    return next;
+  };
+
+  const remove = () =>
+    inTurn(async () => {
+      if (live === null) return;
+      const id = live;
+      await worded(async () => {
+        try {
+          await api.removeRule(id);
+        } catch (err) {
+          // Someone removed the new copy already, so the redo has its result.
+          const gone = id !== rule.id && err instanceof CrmError && err.code === "no_rule";
+          if (!gone) throw err;
+        }
+      }, REMOVE_FAILED);
+      live = null;
+    });
+
+  const restore = () =>
+    inTurn(async () => {
+      if (live !== null) return;
+      live = (await worded(() => api.addRule(body, scope), RESTORE_FAILED)).id;
+    });
+
+  return {
+    write: remove,
+    undo: { label: `removed the rule "${body}"`, undo: restore, redo: remove },
+    failure: REMOVE_FAILED,
   };
 }
