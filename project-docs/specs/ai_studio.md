@@ -1252,6 +1252,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D29** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D29.md) |
 | **D30** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D30.md) |
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
+| **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
 
 ### Group AF — The app frame (D219, §5.5)
 
