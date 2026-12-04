@@ -26,12 +26,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from acb_common.studio_manifest import parse_uses
+from acb_common.studio_manifest import FORM_KEY, parse_uses
 
+# FORM_KEY is the body key of the client key of a logic form (STU task 4848).
+# The manifest validator owns it, so the door and the validator read one value.
 __all__ = ["FORM_KEY", "press_refused"]
-
-#: The body key of the client key of a logic form (STU task 4848).
-FORM_KEY = "key"
 
 
 def _mapping(value: Any) -> Mapping[str, Any] | None:

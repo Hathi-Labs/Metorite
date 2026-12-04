@@ -491,7 +491,7 @@ async def _refuse_foreign_studio_trigger(
     if wanted - old:
         raise HTTPException(
             status_code=403,
-            detail="Only the author of this workflow can add or change a Studio record trigger.",
+            detail="Only the author of this workflow can add or change a Studio trigger.",
         )
 
 

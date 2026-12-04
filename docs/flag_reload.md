@@ -1197,13 +1197,16 @@ it. The query honours it for an org only after the backfill of migration 433 end
 A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_PRESS_ORGS` opens the view check and the form event of the Studio
-action door (`ai_studio_rows/E3.md` E3-2a). For each listed org, a form submit
-with a `v2` direct proof is checked against its view, and a submit that commits
+action door (`ai_studio_rows/E3.md` E3-2a). For each listed org, the door checks
+a form submit with a `v2` direct proof against its view. A submit that commits
 emits `studio.form.submitted`. `*` lists every org, and the default is empty.
 Empty means the door ignores the view id, and the call stays a direct call as
-before. Its one reader is `gateway.routes.studio.flags.press_allowed`, and each
-request asks it. The door also needs `STUDIO_ORGS`, and a workflow run also
-needs `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
+before.
+
+The one reader of `STUDIO_PRESS_ORGS` is
+`gateway.routes.studio.flags.press_allowed`, and each request asks it. The door
+also needs `STUDIO_ORGS`, and a workflow run also needs
+`WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search

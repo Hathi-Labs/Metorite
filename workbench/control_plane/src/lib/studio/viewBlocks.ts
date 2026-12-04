@@ -67,7 +67,10 @@ export interface ViewNode {
 export interface ViewForm {
   kind: "form";
   fields: FieldSpec[];
-  /** The typed action of the submit: `object:<name>.create`, or the id of a declared logic action. */
+  /**
+   * The action of the submit. It is the declared `submit` id when the view names one, a create
+   * action or a logic action. Else it is the typed verb `object:<name>.create`.
+   */
   action: string;
   /** STU-E3-2a. The id of the form view. The submit sends it, and the gateway checks it. */
   view: string;
@@ -347,12 +350,15 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     }
     case "form": {
       if (!ctx.owner) return problem(READ_ONLY_SENTENCE);
-      const submit = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
+      const uses = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
       // A declared submit that is not a create needs a chosen record. It is not built yet, so the
       // member sees the "not built yet" card and no door text.
-      if (!submit || !WRITE_CREATE.test(submit)) return null;
+      if (!uses || !WRITE_CREATE.test(uses)) return null;
+      // STU-E3-2a fix: a declared submit sends its own action id. The verb map picks the first
+      // plain action of a verb and skips an action with a `set`, so it can name another action.
+      // The gateway checks that the action of a form view is its `submit`.
       return {
-        kind: "form", fields: formFields(shown, computed), action: submit, view: view.id,
+        kind: "form", fields: formFields(shown, computed), action: view.submit ?? uses, view: view.id,
         title: view.title ?? `New ${object.label ?? object.name}`,
       };
     }

@@ -41,14 +41,21 @@ import {
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
+  type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
 import { canRetryRead, rowsMeta, sourceKey } from "./dataDoor";
 import { readRefusal } from "./formModel";
+import { mapView } from "./viewBlocks";
 
 beforeEach(() => clearAll());
 
 const PKG = "123e4567-e89b-12d3-a456-426614174000";
+/** One object with one text field, for the form view of a test. */
+const VISIT_OBJECT = {
+  name: "visit", label: "Visit",
+  fields: [{ key: "site", type: "text", label: "Site", required: true, many: false, options: null, to: null }],
+} as unknown as ObjectRow;
 const ACTIONS = [
   { id: "find", uses: "object:visit.list" },
   { id: "peek", uses: "object:visit.get" },
@@ -272,6 +279,25 @@ describe("a write", () => {
     for (const bad of ["New", "a b", "", "a".repeat(49)]) {
       await door.run("object:visit.create", { data: {} }, { view: bad });
       expect(spy.mock.calls.at(-1)?.[1]?.headers).toEqual({ "Content-Type": "application/json" });
+    }
+  });
+  // STU-E3-2a fix. A form view with a declared submit posts THAT id. The verb map would pick the
+  // first plain create (`add`) and skip an action with a `set`. Mutation: map the form action back
+  // through the verb (`uses`) in `mapView`, and both cases post to `add` and turn red.
+  it("posts the declared submit of a form view, not the first create of its verb", async () => {
+    const actions = [
+      ...ACTIONS,
+      { id: "quick_add", uses: "object:visit.create" },
+      { id: "open_add", uses: "object:visit.create", set: { status: "open" } },
+    ];
+    for (const submit of ["quick_add", "open_add"]) {
+      const { impl, calls, spy } = fakeFetch(200, { record: { id: "a", data: {} } });
+      const door = createRealDoor({ packageId: PKG, actions, fetchImpl: impl });
+      const form = mapView({ id: "new_visit", block: "form", object: "visit", submit }, { actions, objects: [VISIT_OBJECT], owner: true });
+      if (form?.kind !== "form") throw new Error("expected a form");
+      expect((await door.run(form.action, { data: { site: "A" } }, { view: form.view })).ok).toBe(true);
+      expect(calls).toEqual([{ url: `/api/studio/apps/${PKG}/actions/${submit}`, body: { data: { site: "A" } } }]);
+      expect(spy.mock.calls[0][1]?.headers).toEqual({ "Content-Type": "application/json", "X-Studio-View": "new_visit" });
     }
   });
   it("sends no view id for a row action, a board move or a dialog", async () => {
