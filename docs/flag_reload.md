@@ -958,6 +958,14 @@ source ask it on each call, so a reload applies at the next 15-minute bucket.
 It needs `JOB_QUEUE` on, and the deployment key needs `serve`. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`PUBLIC_DOOR_ORGS` opens the one public door of an org (`crm_conversational.md`
+CRM-M10, `ai_studio_rows/O1.md`, STU-O1): `GET /f/{token}` and
+`POST /f/{token}/submit`. `*` lists every org, and the default is empty. The
+door reads the list after the token resolves. An org off the list gets the same
+flat 404 as a forged token. Its one reader is `gateway.public_door.door_allowed`,
+and it reads the settings on each request, so a reload applies a change. The
+flip is owner-only, because it opens a surface with no sign-in to the internet.
+
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
 list and `API_CONNECTIONS_ORGS` hold the org. `*` lists every org, and the

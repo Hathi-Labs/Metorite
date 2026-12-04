@@ -231,9 +231,9 @@ async def load_for_meeting(
                 await db.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})
             ).fetchone()
         else:
-            # H4: consumed by the copilot orchestrator task and the
-            # meeting-bot worker's `/live/wanted` (service identity) — no
-            # ambient tenant; derive it from the meeting row.
+            # H4: the unbound session, for a caller with no session. Since
+            # slice C of task 4778 the copilot task passes its bound session,
+            # so it does not come here.
             async with await _get_db() as unbound:
                 row = (
                     await unbound.execute(text(_MEETING_CFG_SQL), {"id": meeting_id})

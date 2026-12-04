@@ -154,6 +154,17 @@ class _Rows:
         return next(iter(self._rows[0].values()))
 
 
+class _TupleRows:
+    """A result whose first row is a tuple, the way ``package_host/store``
+    reads the bound org and the isolation level (``bound[0], bound[1]``)."""
+
+    def __init__(self, row: tuple[Any, ...]) -> None:
+        self._row = row
+
+    def first(self) -> tuple[Any, ...]:
+        return self._row
+
+
 class _FakeDB:
     """In-memory ``app_user`` / ``org_role`` / ``user_role`` / ``access_request``.
 
@@ -289,6 +300,12 @@ class _FakeDB:
         #: WS-63 PZ-33a: the clears of the chat summaries by a purge, with
         #: the address each one names.
         self.summary_clears: list[tuple[str, str]] = []
+        #: WS-STU B6b: the reads of the installs that run as the leaver, with
+        #: the address each one names.
+        self.run_as_reads: list[tuple[str, str]] = []
+        #: STU-B6c-1: the keys of the org lock of ``package_install`` that a
+        #: purge took, in order.
+        self.install_locks: list[str] = []
         #: Audit calls, in order, as ``(action, target)``. Ordered because the
         #: purge must record BEFORE it commits, and a set cannot show that.
         self.audit: list[tuple[str, str]] = []
@@ -957,6 +974,22 @@ class _FakeDB:
         if s.startswith("UPDATE chat_session AS s SET member_summary"):
             self.summary_clears.append((s, str(p.get("member") or "")))
             return _Rows([], rowcount=0)
+
+        # STU-B6c-1: the clear takes the org lock of `package_install` before
+        # its first read, also when no install names the member. The fake
+        # answers the bound org (`ORG`) at read committed, and records the key.
+        if s.startswith("SELECT CAST(CAST(NULLIF(current_setting('app.tenant_id'"):
+            return _TupleRows((ORG, "read committed"))  # type: ignore[return-value]
+        if s.startswith("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"):
+            self.install_locks.append(str(p.get("key") or ""))
+            return _Rows([])
+        # WS-STU B6b: a purge reads the installs whose `run_as` names the
+        # member. The fake records the read and answers no install, so no
+        # clear runs here. The clear, its lock and its audit rows are proven
+        # on a real Postgres in `test_studio_run_as_r8.py` (R8).
+        if "FROM package_install" in s and "run_as = :member" in s:
+            self.run_as_reads.append((s, str(p.get("member") or "")))
+            return _Rows([])
 
         raise AssertionError(f"unhandled SQL in fake: {s}")
 

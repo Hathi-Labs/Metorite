@@ -6892,6 +6892,10 @@ Owner directive, 2026-12-02, in chat. Board: task 4933 (CRM-FORMS). Owning spec:
 2. **D246.2: the target is a Lead or a Deal.** A Lead is the default. A Deal finds or makes the contact and the company, then makes the deal in a chosen pipeline and stage.
 3. **D246.3: a form with no campaign closes by its own `closes_at`, or when a CRM admin closes it.** This amends D175.1.
 4. **D246.4: the embed is a hosted page on a cookie-free host.** It has four ways to place it: a script, an iframe, a link and a QR code. The token in a snippet is public. The limits are the guard.
+5. **D246.5: a module registers each form target.** One submit pipeline serves all targets (2026-12-02, metorite-78).
+6. **D246.6: the confirmation mail moves to rung 2, built dark.** The owner flips the send switch.
+7. **D246.7: a Studio app can declare a form target, after the Deal target.**
+8. **D246.8: each submission raises the workflow event `crm.form.submitted`.**
 
 **Not decided here.** The flag flip, the DNS record, the live forms host and the first real submission are owner acts. The lawyer reads the consent wording first (D175.4).
 
