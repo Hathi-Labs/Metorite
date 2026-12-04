@@ -3987,7 +3987,7 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **Status.** Specified on 2026-12-04, task 4821. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
 
-**SW-121 is BUILT and dark, 2026-12-04 (task 4825), not merged.** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a to SW-121f are open.
+**SW-121 is BUILT and dark. It merged on 2026-12-04 as `e61bb395bf` (task 4825).** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a to SW-121f are open.
 
 **SW-121d is BUILT, 2026-12-04 (task 5040), not merged.** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
 
@@ -4192,7 +4192,7 @@ Two functions hold the rule. No other code compares `member_email` or `actor` to
 **The watcher and the lanes.**
 
 - `scripts/home_server/answer_watcher.py` `make_vet` passes a run when `steers` of its newest answer is true. With `steers` null, it passes a prompt of the run's member or of the person in `for`. That is the text of SW-120, and it repairs FM 4. Its wake note names `member` and `on_behalf_of`.
-- The lane rule "accept only member == vjvarada" gets one line more: when `steers` is not null, it decides. Read `on_behalf_of` for a stand-in.
+- The lane rule "accept only member == vjvarada" gets one line more. When `steers` is false, the lane does not act on the answer. When `steers` is true, the member rule of the start note still holds. The answer passes it when its `member` or its `on_behalf_of` is the person that the rule names. When `steers` is null, the member rule holds as before. `steers` never replaces the member rule, because an agent can name any person in `for`.
 - `scripts/home_server/lanes/lane-rules.md` and `.claude/commands/next-ticket.md` take that text in SW-121d.
 - **D243.5 (Q24g).** D243.5 lets Ishaan give the Approve of a HIGH or seam pull request of the owner's fleet, as an assignee. A lane that asks with `for` set to the owner gets 403 for him when the flag is on. A stand-in record cannot replace D243.5: it needs an admin role, and it covers each addressed question. The recommended answer to Q24g is a second named person, `content.also_for` (SW-121f). The lane then names the owner and Ishaan on that Approve, and the server keeps the rule. The flag does not flip before the owner answers Q24g.
 
@@ -4245,7 +4245,8 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
     - The edge passes `steers`, `answered_as` and `on_behalf_of` on an activity, and `by`, `answered_as`, `on_behalf_of` and `steers` on the run `answer`. Only a boolean passes as `steers`, and only a known stamp passes as `answered_as`. `on_behalf_of` reads null until SW-121a writes it.
     - A `my_work` row with the reason `run_answered` carries `answered_by` and `on_behalf_of`. The edge takes them from the run `answer`. The gateway sends `answer` only while `agent_answer_change_enabled` is on, so with it off both keys read null.
     - `prompts.STEERS_RULE` follows the act clause in `ANSWER_BODY_ON` and `ANSWER_BODY_OFF`. The watcher exception reads `steers` too. When `steers` is null, the text keeps the test of today: the member of the run (item 3).
-    - The watcher vet passes a prompt of the person in `for` when `steers` is null (FM 4). The hand-off session then follows the agent text, which keeps the member test for a null `steers`. So with the flag off, the vet wakes a session for the answer of the addressee, and that session does not act on it.
+    - The watcher vet passes a prompt of the person in `for` when `steers` is null (FM 4). The hand-off session then follows the agent text, which keeps the member test for a null `steers`. So with the flag off, the vet wakes a session for the answer of the addressee, and that session does not act on it. The wake note tells that session to call `ask_on_task` for the member of the run and to name the answer id. So the answer is not lost when the activity of the session takes the run out of `needs_agent`.
+    - The vet reads `steers` of the newest person prompt, not of the newest answer. A newer prompt that is not an answer has `steers` null, so the member test then decides. This fails closed, and it is the same as on `main`.
     - The matrix has the mode `on`. The member, the viewer and the admin get 403 `answer_addressee_only` there, so they have no `author` cell. In the mode `off`, the two `analytics_on_whom` cells hold the value that `main` reads, with no gap mark. The flip changes them, not a slice.
     - Deferred: the actor `stand_in` and its cells (SW-121a, Q24a, Q24b, Q24c and Q24h).
 - **SW-121e · The narrowed lists and the gone addressee (task 5041).**

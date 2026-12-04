@@ -184,10 +184,11 @@ behaviour.
   call `ask_on_task`, so that he can answer. The first answer binds. A flag
   flip and the Approve of a new screen stay the owner's.
 - **Who answered (SW-121d).** Before you act on an answer, read its
-  `steers`. When `steers` is not null, it decides. Act on the answer only
-  when `steers` is true. When `steers` is null, the member rule of your start
-  note holds, such as "accept only `member` == `vjvarada`". Read
-  `on_behalf_of` for a stand-in (`agent_coordination.md` §5.13.8).
+  `steers`. When `steers` is false, do not act on the answer. When `steers`
+  is true, the member rule of your start note still holds, such as "accept
+  only `member` == `vjvarada`". The answer passes it when its `member` or its
+  `on_behalf_of` is the person that the rule names. When `steers` is null, the
+  member rule holds as before. `agent_coordination.md` §5.13.8 holds the rule.
 - `engineering_practice.md` §1.3 owns this step.
 
 **5 — Verify.** Dispatch `ws-verifier`. It checks each behaviour criterion on
