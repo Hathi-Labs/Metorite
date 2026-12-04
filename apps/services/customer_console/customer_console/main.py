@@ -6291,6 +6291,9 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     "org_app",
     "org_placement",
     "provisioning_run",
+    # Migration 039 (SBX-7a). The admitted sandbox steps. A row holds the
+    # member's address, and the bill is in the kept `usage_event`.
+    "sandbox_step",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
