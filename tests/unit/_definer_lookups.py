@@ -52,7 +52,16 @@ LATER_LOOKUPS: dict[str, tuple[str, ...]] = {
     # WS-WB WB-1b (task 4634): the verified org numbers of a WhatsApp
     # Business Account, for an account event of the webhook.
     "wa_org_accounts_for_waba_id(text)": ("wa_accounts",),
+    # STU-O1 (task 1506): the live public door of a token hash, for the
+    # public door of the gateway. Its table is new, so its file adds the
+    # policy too (LATER_POLICY_TABLES).
+    "public_door_for_token(text)": ("public_doors",),
 }
+
+#: The tables whose ``<table>_definer_read`` policy and ``SELECT`` grant a
+#: LATER lookup file adds, in the shape of 550 step 4 and step 5. A table of
+#: 550 never joins this list.
+LATER_POLICY_TABLES: tuple[str, ...] = ("public_doors",)
 
 #: Every lookup that ``acb_definer`` owns.
 ALL_LOOKUPS: dict[str, tuple[str, ...]] = {**LOOKUPS, **LATER_LOOKUPS}
@@ -63,6 +72,13 @@ POLICY_TABLES: tuple[str, ...] = tuple(sorted({t for ts in LOOKUPS.values() for 
 #: The tables that acb_definer may SELECT: the policy tables, and
 #: failure_config, which failure_org_band reads and which has no RLS.
 SELECT_TABLES: tuple[str, ...] = (*POLICY_TABLES, "failure_config")
+
+#: Every table with a ``<table>_definer_read`` policy in the catalog: those of
+#: 550 and those of a later file.
+ALL_POLICY_TABLES: tuple[str, ...] = tuple(sorted({*POLICY_TABLES, *LATER_POLICY_TABLES}))
+
+#: Every table that acb_definer may SELECT in the catalog.
+ALL_SELECT_TABLES: tuple[str, ...] = (*SELECT_TABLES, *LATER_POLICY_TABLES)
 
 
 def is_definer_migration(path: Path) -> bool:

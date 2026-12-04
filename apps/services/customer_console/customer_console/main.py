@@ -127,16 +127,19 @@ from customer_console.auth import (
     StaffIdentity,
 )
 from customer_console.credits import (
+    BUILD_CAP_EXCEEDED,
     CREDIT_QUANTUM,
     LEDGER_REASON_GRANT,
     LEDGER_REASON_MANUAL,
     LEDGER_REASON_PURCHASE,
     LEDGER_REASONS,
+    BuildCap,
     OverdraftPolicy,
     TokenUsage,
     UnpricedModel,
     UsagePartitionError,
     balance_of,
+    decide_build_cap,
     decide_run_ceiling,
     decide_spend,
     estimate_hold,
@@ -1172,6 +1175,9 @@ class UsageRequest(BaseModel):
     #: the run id a completion cannot be rolled up per agent run, which is the
     #: unit an operator actually debugs.
     run_id: str | None = None
+    #: STU-J3b-2a: the key of one Studio build, which ``store.build_spend``
+    #: sums. The same grammar as ``X-CC-Build`` (``credits.parse_build_id``).
+    build_id: str | None = Field(default=None, pattern=r"^b-[0-9a-f]{32}$")
     prompt_tokens: int = Field(default=0, ge=0)
     completion_tokens: int = Field(default=0, ge=0)
     cached_tokens: int = Field(default=0, ge=0)
@@ -1693,6 +1699,31 @@ def _spend_refusal(conn, caller: Caller) -> HTTPException | None:
                     "run_id": caller.run_id,
                     "spent_credits": str(spent),
                     "ceiling_credits": str(ceiling.max_credits),
+                },
+            )
+
+    # STU-J3b-2a: the cap of one Studio build, asked third (after the
+    # balance and the run ceiling). The gateway derived the key on the
+    # server, and the auth arms refused a bad value with 400. 🔴 The sum keys
+    # on the org of the CREDENTIAL, so org B with the same key reads none of
+    # org A's spend. No header can raise or lower the cap.
+    if caller.build_id:
+        spent = store.build_spend(
+            conn, org_id=caller.organization_id, build_id=caller.build_id)
+        cap = BuildCap()
+        if not decide_build_cap(spent, cap).allowed:
+            _log.warning(
+                "router.build_cap_tripped",
+                extra={"cc_build_id": caller.build_id,
+                       "cc_cap_credits": str(cap.max_credits)},
+            )
+            return HTTPException(
+                status_code=403,
+                detail={
+                    "reason": BUILD_CAP_EXCEEDED,
+                    "build_id": caller.build_id,
+                    "spent_credits": str(spent),
+                    "cap_credits": str(cap.max_credits),
                 },
             )
     return None
@@ -9821,6 +9852,8 @@ def _record_completion(
                 agent=caller.agent,
                 module_slug=caller.module_slug,
                 run_id=caller.run_id,
+                # STU-J3b-2a: the build key, which `build_spend` sums.
+                build_id=getattr(caller, "build_id", None),
                 model=resolved.model,
                 tier=resolved.tier,
                 # The task the caller DECLARED, which is the served one for
@@ -9973,6 +10006,8 @@ _REFUSAL_REASONS = frozenset(
         "insufficient_credits",
         "run_ceiling_exceeded",
         REFUSAL_TIER_UNKNOWN,
+        # STU-J3b-2a. The `usage_build` migration widens the CHECK to it.
+        BUILD_CAP_EXCEEDED,
     }
 )
 
@@ -10058,6 +10093,10 @@ def _record_refusal(
                 # A `run_ceiling_exceeded` row without its run is not
                 # actionable, and the breaker reads the same field.
                 run_id=caller.run_id,
+                # STU-J3b-2a: a `build_cap_exceeded` row without its build is
+                # not actionable either. A refusal bills 0, so the row does
+                # not move `build_spend`.
+                build_id=getattr(caller, "build_id", None),
                 # 📌 The customer's own correlation id, exactly as the served
                 # path carries it. Support finds a refused call the same way
                 # they find a served one, and without it the customer's "my
@@ -14874,6 +14913,7 @@ def record_usage(req: UsageRequest, _: Internal) -> dict[str, Any]:
             model=req.model,
             tier=req.tier,
             run_id=req.run_id,
+            build_id=req.build_id,
             prompt_tokens=req.prompt_tokens,
             completion_tokens=req.completion_tokens,
             cached_tokens=req.cached_tokens,
