@@ -105,7 +105,7 @@ describe("TriggerPanel", () => {
   });
 
   it("shows the refusal of a save in full", () => {
-    const msg = "Only the author of this workflow can add or change a Studio record trigger.";
+    const msg = "Only the author of this workflow can add or change a Studio trigger.";
     expect(html([studio], msg)).toContain(msg);
   });
 });

@@ -1709,7 +1709,8 @@ def test_r8_the_table_is_forced_scoped_and_keyed_to_the_chat(graph_as_app) -> No
                                "WHERE relname = 'maf_agent_session'")
     assert [tuple(r) for r in rel] == [(True, True)]
     pol = _admin(graph_as_app, "SELECT polname FROM pg_policy "
-                               "WHERE polrelid = 'maf_agent_session'::regclass")
+                               "WHERE polrelid = 'maf_agent_session'::regclass "
+                               "AND polname <> 'r8_owner_parity'")
     assert [r[0] for r in pol] == ["maf_agent_session_tenant_isolation"]
     fks = _admin(graph_as_app, """
         SELECT confrelid::regclass::text, confdeltype FROM pg_constraint

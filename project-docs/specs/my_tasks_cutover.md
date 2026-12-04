@@ -1194,6 +1194,10 @@ Tool names and signatures do not change. S9 renames them, and
    back to the member who owns the mailbox. `routes/tasks/email_origin.py`
    owns the rule. Fences: `test_my_task_email_origin.py`,
    `test_my_task_email_origin_r8.py` (R8).
+   Task 5144: `/tasks/capture/from-reply/detect` and `/create` match an
+   existing commitment only on the mailbox of the request. Each task that they
+   return goes through the same rule. Fences:
+   `test_capture_from_reply_origin.py`, `test_capture_from_reply_origin_r8.py`.
 7. After a committed organize or delegate, the tool reports a lane-name
    miss with the valid names. It never raises over the committed writes.
 8. `gtd_list_schedule` asks for done blocks (`include_done=true`) and marks

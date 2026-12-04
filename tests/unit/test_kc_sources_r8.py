@@ -714,7 +714,7 @@ def test_the_migration_replays(kc) -> None:
     definer_mig.reapply(kc.admin_engine)
     with kc.admin_engine.connect() as c:
         policies = c.execute(text(
-            "SELECT count(*) FROM pg_policies WHERE tablename IN "
+            "SELECT count(*) FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename IN "
             "('kb_sources', 'kb_source_nodes')")).scalar()
     assert policies == 2
 

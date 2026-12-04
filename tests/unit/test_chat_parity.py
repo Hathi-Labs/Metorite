@@ -462,6 +462,22 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     assert 4816 in cp.WAVES["P-9"][2]
 
 
+def test_par14_the_profile_deletes_are_covered_by_profile_delete() -> None:
+    """PAR-14 (task 5117, owner answer cda8cbf1): the five DELETE rows of the
+    assistant profile name ``profile_delete``, whose source sends each route.
+    Mutation: drop one DELETE of ``profile_delete``, or put a row back in DEBT
+    -> red."""
+    acts, _ = _read()
+    for tail in ("", "/interview", "/interview/{}", "/summaries", "/summaries/{}"):
+        key = f"DELETE /api/auth/me/assistant-profile{tail}"
+        gateway = f"/auth/me/assistant-profile{tail}"
+        assert key in acts, key
+        assert cp.COVERED[key] == ("profile_delete", f"DELETE {gateway}"), key
+        assert key not in cp.DEBT, key
+        assert r.reaches("profile_delete", "DELETE", gateway), key
+    assert cp.DEBT_CEILING["settings"] == 0
+
+
 def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
     """STU-I8b-2 (task 3298): Ask an admin and Withdraw on the connect line
     name ``studio_connection_ask``, whose source sends each verb on the ask
@@ -622,7 +638,8 @@ def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch)
         assert cp.EXEMPT[key][0] == "member-only" and key not in cp.DEBT, key
         assert key not in cp.COVERED, key
         assert cp.app_of(key.split(" ", 1)[1]) == app, key
-    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (5, 5)
+    # PAR-14 (task 5117) then paid the five profile deletes, so settings is 0.
+    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (0, 5)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "member-only"}
     monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
     assert bad_exemptions(_tables()) == [

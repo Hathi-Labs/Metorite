@@ -1609,7 +1609,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 **The rules.**
 
 1. **One channel (SW-77).** The state travels in the body of `report_box_health`. No new tool, table, route or write path.
-2. **Two kinds.** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
+2. **Two kinds, and D252 adds a third (`signed_out`, below).** `subscription` is a usage or rate limit of the coding subscription. `api_credits` is an empty API credit balance, or a reached API spend limit. The wire words of a paused run are `usage_limit` and `credits_out`.
 3. **No secret leaves the machine.** The state holds the kind, the times, the lane names and a masked account such as `a***@example.com`. It holds no raw address, no token and no error text.
 4. **A paused run is derived.** A read computes it from the machine record. The owner brief asks for the stranded reason `usage_limit` or `credits_out`, and the wire field `paused_limit` carries that reason. It is never a row in `pm_agent_run_strands`, which keeps its one writer and its two reasons. So a recovery clears it at the next report.
 5. **The match** is rule 4 of §3.12.19. The organization and the member are the same. `agent_host` equals `host_label` after a trim and a case fold. The `agent_label` equals one of the lanes of the limit after the same trim and fold. Only open runs (`in_progress`, `awaiting`) match.
@@ -1623,6 +1623,20 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
    - The skip never goes past the start + 8 days. After that, the normal `agent_quiet` path runs.
    - The `paused_limit` display does not change.
 9. **Dark.** `AGENT_LIMIT_ALERTS_ORGS` (default empty) gates the limit state, the paused field, the sweep skip and the notification. `AGENT_BOX_HEALTH_ORGS` still gates the whole route. The flag goes in `flag_registry.py` with the flag fences.
+
+**Amendment, 2026-12-04 (D252, FLEET-3, task 5083): the `signed_out` kind. Status: SPEC, nothing built.**
+
+- A third kind, `signed_out`, joins `subscription` and `api_credits` (rule 2). It covers two causes: the Claude login of the machine expired, or the Metorite MCP sign-in of a lane broke.
+- The wire word of a paused run is `signed_out`. The map and the board read "Needs a sign-in", and the run counts in "Needs you".
+- It has no reset time. A person signs in, and Metorite never does that.
+- **The bounds change.** The CHECK of `580_agent_box_health_limits.sql` and the two schemas hold at most 2 items. FLEET-3 raises each to 3, with an expand-only migration (R6).
+- The audit of FLEET-3 decides whether `signed_out` sets `quota_state` to `limited`.
+- A report that no longer holds the kind clears it, as rule 4 says. A wake alone is never a recovery.
+- Rule 3 stays: no token, no raw address and no error text leaves the machine.
+- A lane with a broken MCP sign-in cannot report for itself. The machine reporter holds its own box token, so it reports for the lane. `lane_keeper.py` already names a `signout` cause, with `MCP_SIGNOUT_RE` for Metorite. The audit of FLEET-3 starts from it.
+- **The task card chip (FLEET-4, task 5084).** The card and the page of a task show why the agent stopped: "Resumes at <time>", "Needs a sign-in" or "Needs credits". The time shows in the local time of the viewer, as LIMIT-1c does. The chip reads the paused field of the run (rule 4), and it adds no store.
+
+Fences: `tests/unit/test_agent_box_health_r8.py` gains the third kind (planned, FLEET-3). The chip test is planned with FLEET-4. Until each slice lands, its rule is advisory (R7).
 
 **LIMIT-1a: detect (task 4702, box side).**
 
@@ -1641,7 +1655,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 - `scripts/machine_health_report.py` reads the state file (`MACHINE_LIMIT_STATE`, default `~/lanes/limit-state.json`). It adds `limits` to the report. A file that is absent, damaged or older than 30 minutes adds no field. An open limit also sets `quota_state` to `limited`, which MCAP-4 reads. The limit flag does not mask `quota_state`, because it is a true MCAP value. The script sends the lane names, so "What leaves the machine" of MCAP-1 adds them. The host label is `MACHINE_LABEL`, else `METORITE_HOST` of `machine.env`, else the MCAP-1 fallback.
 - The edge schema of `report_box_health` and `BoxHealthIn` take `limits`, with these bounds. Any other key or value gets 422.
-  - At most 2 items, each with a distinct kind.
+  - At most 2 items, each with a distinct kind. FLEET-3 raises this to 3.
   - At most 32 lanes of at most 40 characters. Each lane follows the character rule of `host_label`.
   - `since` and `resets_at` are times, and `resets_at` can be null.
   - `account_masked` is one character, then `***@`, then a domain, or null.
@@ -1894,6 +1908,62 @@ AMR-21b (task 4744) sets three limits for a pick under List.
 **Not verified.** We did not install or run it. The star count (about 4.2k) and its test claims come from its README.
 
 **Fence.** Advisory (R7). The slices above name their own fences.
+
+---
+
+### 3.14 Machines, accounts and the outside orchestrator (FLEET, epic 5078, D252)
+
+**Status: SPEC, 2026-12-04 (FLEET-0, task 5079). The rows of this section are not built.** §3.12.19 and §3.12.20 hold the machine record and the limit state that it extends.
+
+**The ask.** The owner asked on 2026-12-04 for four things. Orchestrate agents on outside machines. Switch the account of a machine through a Metorite skill. Show each stall on the map and the task card. Run any topology through the MCP.
+
+**The nouns.**
+
+- A **machine** is the machine record of §3.12.19. It adds no second table.
+- An **account** is one provider login that a machine holds. Metorite knows it only by a masked name.
+- The **outside orchestrator** is a coding agent that a person runs, such as Claude Code or Antigravity. It holds the reach to each machine.
+
+**The rules (D252).**
+
+| # | Rule | Fence |
+|---|---|---|
+| F1 | The outside orchestrator holds the reach to each machine. It does the connection, the handshake and the logging. Metorite gives tools and skills (D237.5, D186.6) | Advisory (R7) |
+| F2 | Metorite holds no SSH key and no provider login. It switches nothing by itself, and it opens no connection to a machine | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8) for the record. The rest is advisory |
+| F3 | A login token never leaves its machine | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8) |
+| F4 | For an account, Metorite stores only five things: the masked name, the provider, the plan, the use and the reset time. The record has no token field | `tests/unit/test_agent_box_health_no_secret.py` (planned, FLEET-8): it fails on any other account field |
+| F5 | Signing in stays the job of a person. A switch goes only to an account that is already signed in on that machine | A test in the switch repository (planned, FLEET-7). Advisory here |
+| F6 | A switch is proven by a test call before a lane wakes. Auto-switch is off by default, and a machine gets it only after each switch runs the test call | Tests in the switch repository (planned, FLEET-7 and FLEET-14). Advisory here |
+| F7 | A switch leaves a record on the run of the orchestrator (`report_job`, kind `account_switch`). The record holds masked names only | Planned with FLEET-9. Advisory until then |
+| F8 | A customer who gets the switcher gets the switch core only. The CloudCLI application is under the AGPL, so it does not ship to a customer. No customer gets it before the terms check of FLEET-20 | Advisory (R7) |
+
+**The order.** Each rung ends in a demo that the owner sees (D211). Rung 1 shows a stall (the rollout of §3.12.19 and §3.12.20). Rung 2 shows each cause on the board. Rung 3 switches one machine from the orchestrator. Rung 4 is the view of all machines. Rung 5 adds other providers. Rung 6 runs a team topology through the MCP. Demo tasks: 5082, 5085, 5092, 5097, 5101 and 5105.
+
+**The skill.** `orchestration_playbook.md` §6f holds its text.
+
+**The slices.** Each task holds the acceptance. A flag flip, a key on a machine and a redeploy stay owner acts unless a dated grant covers them.
+
+| Slice | Task | Rung | Tier | What | Repository |
+|---|---|---|---|---|---|
+| FLEET-1 | 5080 | 1 | STANDARD | Install the lane keeper of `main` on each box, so each box writes `limit-state.json` | boxes |
+| FLEET-2 | 5081 | 3 | HIGH | Reach: one key on the orchestrator box that the other box accepts only for the `hub` and wake commands | boxes |
+| FLEET-3 | 5083 | 2 | HIGH | The `signed_out` kind (§3.12.20) | Metorite |
+| FLEET-4 | 5084 | 2 | STANDARD | The task card and the task page show why the agent stopped | Metorite |
+| FLEET-5 | 5086 | 3 | HIGH | Port the switch fixes into the account module, set auto-switch off by default, merge and redeploy | claude-hub |
+| FLEET-6 | 5087 | 3 | STANDARD | Keep the account core a separate package with no CloudCLI code | claude-hub |
+| FLEET-7 | 5088 | 3 | HIGH | `hub status --json`, `hub switch` and `hub verify`, only for accounts already signed in on the box | claude-hub |
+| FLEET-8 | 5089 | 3 | HIGH | The box heartbeat carries each account on the machine record, with no token field | Metorite |
+| FLEET-9 | 5090 | 3 | STANDARD | A switch leaves a record: `report_job` kind `account_switch` | Metorite |
+| FLEET-10 | 5091 | 3 | STANDARD | The fleet skill v1, as an MCP prompt, a playbook page and a kit skill file | Metorite, coding-agent-setup |
+| FLEET-11 | 5093 | 4 | STANDARD | The Machines panel shows account, use, reset time, room and a double use | Metorite |
+| FLEET-12 | 5094 | 4 | STANDARD | An allow list of account hashes on each box | claude-hub, boxes |
+| FLEET-13 | 5095 | 4 | STANDARD | The limit alarm of the Hub becomes the LIMIT notification | claude-hub, Metorite |
+| FLEET-14 | 5096 | 4 | HIGH | Auto-switch on, one box at a time, only after `hub verify` and a report | claude-hub, boxes |
+| FLEET-15 | 5098 | 5 | HIGH | Codex logins in `hub switch` | claude-hub |
+| FLEET-16 | 5099 | 5 | HIGH | An API key as a switch target, in a file on the box | claude-hub |
+| FLEET-17 | 5100 | 5 | LOW | Spike: where Gemini CLI and Antigravity keep their logins | research |
+| FLEET-18 | 5102 | 6 | STANDARD | Topology recipes for each harness in the fleet skill | Metorite |
+| FLEET-19 | 5103 | 6 | STANDARD | `AGENT_DISPATCH_RECORD_ORGS` for the first organization | flag |
+| FLEET-20 | 5104 | Later | LOW | Check the terms of each provider before a customer gets the switch core | research |
 
 ---
 

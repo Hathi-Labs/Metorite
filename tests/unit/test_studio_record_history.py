@@ -18,7 +18,9 @@ Spec: ``project-docs/specs/ai_studio.md`` §14 C4a-1. Code:
 * H4. ``objects_store._apply_write``: write the history row before the record
   statement. ``test_the_history_row_follows_the_write_statement`` goes red.
 * H5. ``routes/studio/invoke.py``: pass ``via`` from ``_check`` or from a
-  direct write. ``test_only_the_workflow_write_sets_via`` goes red.
+  direct write. ``test_only_the_spend_and_the_workflow_write_set_via`` goes red.
+* H6. ``routes/studio/invoke.py``: drop ``via`` from ``_run_spend``. The same
+  test goes red.
 """
 
 from __future__ import annotations
@@ -229,9 +231,10 @@ def test_one_function_writes_the_history() -> None:
     assert callers == ["_apply_write"]
 
 
-def test_only_the_workflow_write_sets_via() -> None:
-    """The kind and the id come from the arguments of ``run_workflow_write``,
-    which its caller binds from the run row. No other call names ``via``."""
+def test_only_the_spend_and_the_workflow_write_set_via() -> None:
+    """A workflow write names its run, from the arguments that its caller binds
+    from the run row. A spend names an agent and the request that it spent. A
+    direct write names no ``via``."""
     funcs = _functions(_INVOKE)
 
     def _sets_via(f: ast.AST, callee: str) -> bool:
@@ -239,7 +242,9 @@ def test_only_the_workflow_write_sets_via() -> None:
                    and any(k.arg == "via" for k in x.keywords) for x in ast.walk(f))
 
     assert sorted(n for n, f in funcs.items() if _sets_via(f, "_do_object_write")) == [
-        "run_workflow_write"]
+        "_run_spend", "run_workflow_write"]
+    spend = ast.unparse(funcs["_run_spend"])
+    assert "via=(AGENT_VIA, str(out.request_id))" in spend
     do_write = ast.unparse(funcs["_do_object_write"])
     assert "{} if via is None else {'via': via}" in do_write
     assert "viewer=viewer, **how)" in do_write
