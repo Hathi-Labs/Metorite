@@ -116,6 +116,7 @@ from gateway.routes.projects.tasks import (
     move_task_in,
 )
 from gateway.routes.projects.text_links import Saved, link_from_text
+from gateway.routes.tasks.email_origin import public_origin, reveal_owned_origins
 from gateway.routes.tasks.entries import events_enabled, read_my_entries
 from gateway.routes.tasks.priority import important_from_importance
 from pydantic import BaseModel
@@ -1646,7 +1647,12 @@ def _project_task(row: Any) -> tuple[dict[str, Any], str]:
     # capture names its sender. `TaskModel` has no such field, so the column
     # rode in `t.*` and fell on the floor. One projection here serves the
     # inbox, the calendar and the single read alike (S8a).
-    task["origin"] = from_jsonb(getattr(row, "origin", None))
+    # ⚠️ Task 5134 (D-EM-4): an email origin leaves here as {"kind": "email"}
+    # only, so a member who does not own the mailbox reads no mail detail.
+    # A route that shows the owner the full origin calls
+    # `reveal_owned_origins` on its page. Fences:
+    # tests/unit/test_my_task_email_origin_r8.py, test_my_task_email_origin.py.
+    task["origin"] = public_origin(getattr(row, "origin", None))
     _apply_overlay(task, row)
     if effective != "WAITING":
         # A task I no longer wait on names nobody, even when the overlay
@@ -1919,6 +1925,7 @@ async def my_inbox(
         await attach_my_parents(db, params, items, vis=run_vis)
         if untriaged:
             await _attach_assigned_by(db, email, items)
+        await reveal_owned_origins(db, email, items)  # task 5134
 
     total = len(items)
     window = items[page.offset : page.offset + page.limit]
@@ -2494,6 +2501,7 @@ async def led_projects_for(
         mine.append(task)
     await attach_assignees(db, mine)
     await attach_my_parents(db, params, mine, vis=vis)
+    await reveal_owned_origins(db, who, mine)  # task 5134
     for task in mine:
         led[str(task["project_id"])]["my_tasks"].append(task)
     return list(led.values())
@@ -2688,6 +2696,7 @@ async def _read_my_task(
     task, _ = _project_task(row)
     await attach_assignees(db, [task])
     await attach_my_parents(db, binds, [task], vis=run_vis)
+    await reveal_owned_origins(db, email, [task])  # task 5134
     return task
 
 
@@ -2833,6 +2842,7 @@ async def my_calendar(
             items.append(task)
         await attach_assignees(db, items)
         await attach_my_parents(db, params, items, vis=run_vis)
+        await reveal_owned_origins(db, email, items)  # task 5134
         # CE-4: the entries, in the same session. The flag is read first, so
         # with it off nothing else here runs.
         # H-444 gap 4: a dispatched run reads no calendar entry. The entries
