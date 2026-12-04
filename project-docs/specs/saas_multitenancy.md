@@ -2252,7 +2252,7 @@ constructed without one **refuses to run** rather than defaulting.
 > **`cancel_run` with the run check of task 4831.** One `organization_id` keyword has two
 > jobs. Task 4831 (`projects_ai_chat.md` §21.19) uses it as the caller's org of the run
 > check. Its default `_ORG_UNCHECKED` runs no run check and writes no Stop mark. No
-> production caller passes it. Every
+> production caller passes it. The default is gone since slice 2b-2a (task 5003). Every
 > other value runs the check, `None` too, and the check refuses a `foreign` run. A refused run
 > gets no Stop mark, no cancel and no terminal event.
 >
@@ -2456,10 +2456,15 @@ constructed without one **refuses to run** rather than defaulting.
 >    No production caller used it, so it goes before the cutover. Each Stop runs the run check.
 > 4. **The holder read fails closed.** A Redis fault on the holder read of design G refuses the
 >    start with `RunHolderFault`, a subclass of `SupersedeRefused`. The start writes no key,
->    sets no task, and never runs its generator.
-> 5. **A failed holder write fails the start.** `run_liveness.claim_run` raises
+>    sets no task, and never runs its generator. The stream door, the continuation and
+>    `/copilot/chat` catch it before `SupersedeRefused`. They answer `run_state_unavailable`:
+>    "The run state cannot be read now. Try again in a moment." The continuation answers 503.
+> 5. **A failed holder write fails a detached start.** `run_liveness.claim_run` raises
 >    `RunHolderFault` when the holder SET fails. `start_detached` then removes the flags that
->    `mark_active` wrote, and refuses. A run with no holder is invisible to another process.
+>    `mark_active` wrote, and refuses. This holds for each start through `start_detached`. A
+>    `/agent/run` run with no `start_detached` still runs when its holder SET fails, as on main
+>    (N11). The executor marks the same run again (`keep_run_facts`) and ignores a fault. A
+>    failed SET there keeps the thread in `_LOCAL_RUNS`, so the run stays live.
 > 6. **The holder decides first.** With a holder present, `run_control_verdict` answers from
 >    the org of the holder's record before any other read. With no holder, it keeps the
 >    live-run index rule until slice 2b-2b.
@@ -2484,6 +2489,26 @@ constructed without one **refuses to run** rather than defaulting.
 > | The sweep and `interrupt_run` | the `"org"` of the dead process record |
 > | `start_detached` and its drain | the run's server argument |
 > | The evals | a fixed eval org (`_CTL_ORG`, `TRAJ_ORG`) |
+>
+> **Risks and costs that slice 2b-2a leaves open.**
+>
+> - A Redis outage now refuses a detached start with `run_state_unavailable`. Before, the
+>   stream door and `/copilot/chat` fell back to the direct stream. That path is gone for a
+>   start with a thread id.
+> - N1. A holder with no record org keeps the live-run index fallback of main in the verdict.
+>   The index entry of org A can outlive its run. In that window, a second process can read
+>   `own` for a start of org B. Production runs one process on the Hostinger box. Slice 2b-2b
+>   must close this.
+> - N2. A claim can fail after the start began. A `keep_stream` continuation has then deleted
+>   the parked end (XDEL) and dropped the entry of 24 hours. A supersede of the same org has
+>   then cancelled the old local task. In both cases main started the run.
+> - N3. The cleanup `mark_inactive` calls `release_run`. It deletes `cc:runowner` with no
+>   compare. When only the SET failed, a holder of the same org in another process goes too.
+> - N4. `stream_relay.no_org` logs one line for each call, with no rate limit.
+>   `wait_out_recovery` polls each 0.2 s for up to 15 s. So one request with no org can log
+>   about 75 lines.
+> - N11. A `/agent/run` run with no `start_detached` still runs when its only holder SET
+>   fails, as on main. Scope item 5 holds only for a start through `start_detached`.
 >
 > **Non-goals of slice 2b-2a.** No key moves, and the ratchet stays at 107. The control
 > channel stays `cc:control:<thread>`, and the wire field `_org` stays. The stale-holder rule
@@ -2513,7 +2538,22 @@ constructed without one **refuses to run** rather than defaulting.
 >    `tests/unit/test_redis_key_sites.py`.
 > 7. The holder EXPIRE goes out at most once a minute. Fence: `test_run_org_guard.py`
 >    (`test_the_holder_expire_goes_out_at_most_once_a_minute`).
-> 8. Each suite in this list passes:
+> 8. A failed holder SET on the executor re-claim keeps the run live. Fence:
+>    `test_run_org_guard_design_g.py`
+>    (`test_a_failed_holder_write_on_the_executor_re_claim_keeps_the_run_live`).
+> 9. Each production call of a gateway or `send_once` helper names `organization_id=`, and
+>    no call passes `**kwargs`. Fence: `test_run_org_guard.py`
+>    (`test_row1_each_helper_call_names_the_org`).
+> 10. A holder fault answers `run_state_unavailable` at each door, never the direct stream.
+>     Fences: `test_run_org_guard.py`
+>     (`test_the_run_route_answers_run_state_unavailable_on_a_holder_fault`,
+>     `test_a_holder_fault_has_its_own_answer_before_the_refusal_in_the_run_route`,
+>     `test_row1_copilot_chat_answers_a_refusal_and_not_the_direct_stream`).
+> 11. `interrupt_run` gives each call ONE org: the record org, else the caller's org. The
+>     drain tees and ends a run under the run's org. Fences: `test_chat_deploy_recovery.py`
+>     (`test_interrupt_run_names_the_record_org_at_each_call`),
+>     `test_run_org_guard_design_g.py` (`test_the_drain_tee_and_its_end_name_the_run_org`).
+> 12. Each suite in this list passes:
 >    - `test_chat_deploy_recovery`, `test_concurrent_run_guard`, `test_active_sessions_tenant`
 >    - `test_run_control_tenant`, `test_run_control_tenant_r8` (R8)
 >    - `test_reconnect_waterline`, `test_reconnect_waterline_r8` (R8)
@@ -2534,7 +2574,7 @@ constructed without one **refuses to run** rather than defaulting.
 > 2. `uv run pytest tests/unit/test_run_org_guard.py tests/unit/test_run_org_guard_design_g.py tests/unit/test_run_control_tenant.py -q`
 > 3. R8: `cd <worktree> && ~/lanes/r8run uv run pytest <one R8 file> -q`, one file at a time.
 >    Exit 75 means that all slots were busy. That is not a pass. Wait, then run it again.
-> 4. The suites of row 8, one at a time. Never the whole of `tests/unit`.
+> 4. The suites of row 12, one at a time. Never the whole of `tests/unit`.
 > 5. `uv run ruff check . --select F821,F601,F602,F502,F7,B006`
 >
 > **Gates of slice 2b-2a.** HIGH, tenancy. No flag, no migration, no deploy write, no owner
@@ -2602,7 +2642,12 @@ constructed without one **refuses to run** rather than defaulting.
 >   the same org on that thread passes (C6). Fence: `test_chat_deploy_recovery.py`.
 > - B7. After a full iteration of `subscribe_events`, the caller's bound org is unchanged.
 >   Fence: a new `test_subscribe_events_leaves_the_callers_binding`.
-> - B8. The suites of row 8 of slice 2b-2a pass.
+> - B8. The suites of row 12 of slice 2b-2a pass.
+> - B9. Each fake of a run-key function asserts the org that it gets. The verifier of slice
+>   2b-2a counted 96 fakes that take `**kw`, 42 that take the keyword and never read it, and
+>   10 that read it. A wrong org then turns a test red, not only a missing org.
+> - B10. `tests/integration/test_stream_relay.py` uses `_ORG = "org-integration"`. That is
+>   not a UUID, so `_validated_org` refuses it after the cutover. Give it a UUID.
 >
 > **Gates of slice 2b-2b.** HIGH, tenancy. No flag, no migration, no deploy write. The
 > release is the cutover.
