@@ -423,16 +423,18 @@ def test_roster_reads_no_dynamic_agent_of_another_org(world, graph_as_app, tmp_p
 @_DB_GATE
 def test_a_failed_save_with_a_tenant_never_writes_the_shared_file(
         world, graph_as_app, tmp_path):  # noqa: F811
-    """A DB error under a tenant answers 503 and leaves ``agents.json`` alone."""
+    """A name that org B holds answers 409 to org A, says no org, and leaves
+    ``agents.json`` and the row of org B alone."""
     from fastapi import HTTPException
     from gateway.routes import agent as agent_routes
 
     a, b = world
-    # The name of org B is taken. Under row security the upsert of org A fails.
+    # The name of org B is taken. A retry can never work, so it is not a 503.
     with _bound(a.org), pytest.raises(HTTPException) as err:
         agent_routes._save_dynamic_agents(
             [{"name": b.dyn_agent, "description": "org A takes the name of B"}])
-    assert err.value.status_code == 503
+    assert err.value.status_code == 409
+    assert b.org not in str(err.value.detail)
     assert not (tmp_path / "agents.json").exists()
     assert b.dyn_agent not in _agent_names(a, _roster)
     with graph_as_app.admin_engine.connect() as c:

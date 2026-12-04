@@ -534,7 +534,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
      - The author must OWN the package (`studio.access.member_owns_package`), because the scan reads past the row rules. A true no disarms, and a fault keeps the arm (`members_studio_state`, the resolver in strict mode). A task node refuses. The payload holds ids and names, and no field value, because each member who reads the runs reads it. The due time is in the delivery key only. Each step holds one session, and no session is open at a start.
      - Fences: `test_workflows_timer_scan.py`, `test_workflows_timer_r8.py` (R8), `test_workflows_start_run_org_fence.py`.
    - Fences: `test_workflows_tool_contract.py`, `evals/trajectories/test_workflow_engine_trajectory.py`, `test_workflow_fixtures.py`.
-16. agents.json -- **The dynamic agent registry**, beside `pyproject.toml`.
+16. agents.json -- **The deployment agent file**, beside `pyproject.toml`. A read with no tenant gets it. Only the one org of `AGENT_REGISTRY_ORGS` imports it into its rows (task 2956).
 17. routes/signin.py + routes/signup.py + routes/seats.py + routes/admin/members.py -- **The Customer Console seam.** `acb_auth.console_resolve` is the ONE Console client, and the only reader of `CUSTOMER_CONSOLE_URL` and `CUSTOMER_CONSOLE_DEPLOYMENT_KEY`. The browser never holds the key.
    - The actor is the session email, never the body (R11). The routes are not in `PUBLIC_ROUTES`, and they ship dark. Unwired, they refuse and never succeed silently. The invite mirror runs after the commit, best effort.
    - ⚠️ **Exactly FOUR importers of `console_resolve` are allowed.** Fence: `test_console_dependency_boundary.py`.
@@ -1062,7 +1062,7 @@ Every AI call names its job (task 1128). Pass `job="structured"`, `"writing"` or
 ### Agent registration
 1. POST /agent with repo_url or local_path
 2. Auto-fetches config.json to populate metadata
-3. Persisted to agents.json at project root
+3. Saved in the `dynamic_agents` rows of the bound tenant, never in `agents.json` (task 2956). A name that another org holds answers 409. Fence: `test_observability_two_org_r8.py`
 4. agent_runtime auto-detected: repo_url -> github-copilot, local_path -> maf
 
 ## Verification

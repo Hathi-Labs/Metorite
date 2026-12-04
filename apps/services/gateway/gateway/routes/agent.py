@@ -1162,6 +1162,21 @@ def _agents_file_owner(organization_id: str | None) -> bool:
 
 
 _FILE_NOT_SERVED_LOGGED = False
+_REGISTRY_GENERATION = 0
+
+
+def registry_generation() -> int:
+    """A counter that each registry write in this process moves (task 2956).
+
+    The orchestrator keys its registry-block caches on it, so a save or a
+    delete reaches the next prompt of that tenant at once.
+    """
+    return _REGISTRY_GENERATION
+
+
+def _bump_registry_generation() -> None:
+    global _REGISTRY_GENERATION
+    _REGISTRY_GENERATION += 1
 
 
 def _note_file_not_served() -> None:
@@ -1342,14 +1357,19 @@ def _get_agents_file() -> Path:
     return Path.cwd() / "agents.json"
 
 
+class _NameHeldElsewhere(Exception):
+    """A ``dynamic_agents`` name that a row of another org holds."""
+
+
 def _save_dynamic_agents(agents: list[dict]) -> None:
     """Upsert *agents* into the ``dynamic_agents`` rows of the bound tenant.
 
     Task 2956. With a tenant bound, it writes through ``tenant_session``
-    only. On a DB error it raises 503 and never writes ``agents.json``, so
-    the data of one org never reaches the shared file. A name that another
-    org holds fails the upsert under row security, and the save fails too.
-    With no tenant bound, it writes the deployment file, as before.
+    only, and it never writes ``agents.json``, so the data of one org never
+    reaches the shared file. The name is the primary key of the whole table.
+    A name that a row of another org holds answers 409, and the answer does
+    not say which org. Any other DB error answers 503. With no tenant bound,
+    it writes the deployment file, as before.
     """
     org = _registry_tenant()
     if not org:
@@ -1360,6 +1380,7 @@ def _save_dynamic_agents(agents: list[dict]) -> None:
             )
         except Exception as exc:
             _log.warning("agent.file_save_failed", error=str(exc)[:200])
+        _bump_registry_generation()
         return
     try:
         from acb_graph import tenant_session  # noqa: PLC0415
@@ -1367,29 +1388,40 @@ def _save_dynamic_agents(agents: list[dict]) -> None:
 
         with tenant_session(org) as s:
             for a in agents:
-                s.execute(
+                params = _agent_params(a, org)
+                # Insert, else update the row of THIS org. Neither touches
+                # a row of another org, and neither raises under row security.
+                done = s.execute(
+                    text(_INSERT_DYNAMIC_AGENT
+                         + "ON CONFLICT (name) DO NOTHING RETURNING name"),
+                    params,
+                ).first() or s.execute(
                     text(
-                        _INSERT_DYNAMIC_AGENT
-                        + "ON CONFLICT (name) DO UPDATE SET "
-                        "description=EXCLUDED.description, "
-                        "tags=EXCLUDED.tags, "
-                        "status=EXCLUDED.status, "
-                        "agent_runtime=EXCLUDED.agent_runtime, "
-                        "repo_url=EXCLUDED.repo_url, "
-                        "repo_name=EXCLUDED.repo_name, "
-                        "local_path=EXCLUDED.local_path, "
-                        "integrations=EXCLUDED.integrations, "
-                        "optional_integrations=EXCLUDED.optional_integrations, "
-                        "updated_at=now()"
+                        "UPDATE dynamic_agents SET description=:d, "
+                        "tags=CAST(:t AS jsonb), status=:s, agent_runtime=:r, "
+                        "repo_url=:ru, repo_name=:rn, local_path=:lp, "
+                        "integrations=CAST(:i AS jsonb), "
+                        "optional_integrations=CAST(:oi AS jsonb), "
+                        "updated_at=now() WHERE name = :n "
+                        "AND organization_id = CAST(:org AS uuid) RETURNING name"
                     ),
-                    _agent_params(a, org),
-                )
+                    params,
+                ).first()
+                if not done:
+                    raise _NameHeldElsewhere(a["name"])
+    except _NameHeldElsewhere as exc:
+        _log.info("agent.save_name_taken", name=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"The agent name {str(exc)!r} is not available. Choose another name.",
+        ) from exc
     except Exception as exc:
         _log.warning("agent.save_failed", error=str(exc)[:200])
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The agent registry could not save. Try again later.",
         ) from exc
+    _bump_registry_generation()
 
 
 def _drop_from_agents_file(name: str) -> None:
@@ -2707,6 +2739,7 @@ async def remove_agent(
             )
         if _agents_file_owner(org):
             _drop_from_agents_file(name)
+        _bump_registry_generation()
 
     _save_dynamic_agents(new_dynamic)
 
