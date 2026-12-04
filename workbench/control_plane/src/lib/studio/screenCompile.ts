@@ -33,7 +33,11 @@ import { SCREEN_ERRORS, SOURCE_FACT_ERRORS, type ScreenErrorCode } from "./scree
 /** A screen: each path, relative and posix, to its source. */
 export type ScreenFiles = Readonly<Record<string, string>>;
 
-/** The file whose default export is the screen. */
+/**
+ * The file whose default export is the screen, when the caller names none. The
+ * fixture of the repo keeps it. A draft screen names its own entry, such as
+ * `screens/Visits.tsx` (G16b-2, task 5072).
+ */
 export const SCREEN_ENTRY = "index.tsx";
 
 /** The global of the frame runtime. The bundle of a screen reads its imports from it. */
@@ -73,6 +77,18 @@ export interface ScreenCodeError {
 
 export type CompileResult = { ok: true; js: string } | { ok: false; error: ScreenCodeError };
 
+/**
+ * What one compile of a code block gives its page (G16b-2): the entry, the
+ * compiler, the runtime version, and the verdict. The runtime is null when its
+ * asset did not load. It holds no output text.
+ */
+export interface ScreenCompileOutcome {
+  entry: string;
+  compiler: string;
+  runtime: string | null;
+  error: ScreenCodeError | null;
+}
+
 export function codeError(code: ScreenErrorCode, problems?: CompileProblem[]): ScreenCodeError {
   return problems && problems.length ? { code, message: SCREEN_ERRORS[code], problems } : { code, message: SCREEN_ERRORS[code] };
 }
@@ -107,7 +123,7 @@ export function sourceBytes(files: ScreenFiles): number {
  * files is `limit_exceeded`. A path that is not relative and posix, or a map with
  * no entry file, is `compile_failed` with the file.
  */
-export function sourceRefusal(files: ScreenFiles): ScreenCodeError | null {
+export function sourceRefusal(files: ScreenFiles, entry: string = SCREEN_ENTRY): ScreenCodeError | null {
   const paths = Object.keys(files);
   const lim = STUDIO_LIMITS.browser;
   if (paths.length > lim.source_files || sourceBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
@@ -119,8 +135,8 @@ export function sourceRefusal(files: ScreenFiles): ScreenCodeError | null {
       return codeError("compile_failed", [{ file: p, line: 1, column: 1, text: "A file of a screen holds text." }]);
     }
   }
-  if (!Object.hasOwn(files, SCREEN_ENTRY)) {
-    return codeError("compile_failed", [{ file: SCREEN_ENTRY, line: 1, column: 1, text: `A screen has the file ${SCREEN_ENTRY}, and its default export is the screen.` }]);
+  if (!Object.hasOwn(files, entry)) {
+    return codeError("compile_failed", [{ file: entry, line: 1, column: 1, text: `A screen has the file ${entry}, and its default export is the screen.` }]);
   }
   return null;
 }
@@ -153,6 +169,10 @@ export function resolveScreenImport(spec: string, importer: string, files: Scree
       for (const ext of EXTENSIONS) {
         const p = base + ext;
         if (p && Object.hasOwn(files, p)) return { kind: "file", path: p };
+      }
+      // G16b-2: a module file runs on the server, so no compile map holds it.
+      if (base.split("/")[0].toLowerCase() === "modules") {
+        return { kind: "refused", why: `A screen may not import "${spec}". A file under modules/ runs on the server, and a screen runs in the browser.` };
       }
     }
     return { kind: "refused", why: `The file "${spec}" is not a file of this screen.` };
@@ -194,12 +214,13 @@ function loaderOf(p: string): "tsx" | "ts" | "jsx" | "js" {
  * The plugin of the compile. Every path resolves here, so esbuild never reads a
  * disk or a network. The four runtime imports become a read of the frame global.
  */
-export function screenImportPlugin(files: ScreenFiles): Plugin {
+export function screenImportPlugin(files: ScreenFiles, entry: string = SCREEN_ENTRY): Plugin {
   return {
     name: "cc-screen-imports",
     setup(b: PluginBuild) {
       b.onResolve({ filter: /.*/ }, (args) => {
         if (args.kind === "entry-point") return { path: "entry", namespace: ENTRY_NS };
+        // The entry stub sits at the root of the map, so its import names the path from the root.
         const importer = args.namespace === FILE_NS ? args.importer : SCREEN_ENTRY;
         const to = resolveScreenImport(args.path, importer, files);
         if (to.kind === "file") return { path: to.path, namespace: FILE_NS };
@@ -208,7 +229,7 @@ export function screenImportPlugin(files: ScreenFiles): Plugin {
       });
       b.onLoad({ filter: /.*/, namespace: ENTRY_NS }, () => ({
         contents:
-          `import Screen from "./${SCREEN_ENTRY}";\n` +
+          `import Screen from ${JSON.stringify(`./${entry}`)};\n` +
           `globalThis.${SCREEN_RUNTIME_GLOBAL}.mount(Screen);\n`,
         loader: "js",
         resolveDir: NO_DISK_DIR,
@@ -236,9 +257,9 @@ function isComputedImport(m: Message): boolean {
   return (COMPUTED_IMPORT_LOG_IDS as readonly string[]).includes(m.id) || /^Could not resolve (?:import|require)\("[^"]*\*/.test(m.text);
 }
 
-function problemOf(m: Message): CompileProblem {
+function problemOf(m: Message, entry: string): CompileProblem {
   const loc = m.location;
-  const file = (loc?.file ?? SCREEN_ENTRY).replace(new RegExp(`^(?:${FILE_NS}|${ENTRY_NS}):`), "");
+  const file = (loc?.file ?? entry).replace(new RegExp(`^(?:${FILE_NS}|${ENTRY_NS}):`), "");
   return { file, line: loc?.line ?? 1, column: (loc?.column ?? 0) + 1, text: isComputedImport(m) ? COMPUTED_IMPORT_TEXT : m.text };
 }
 
@@ -246,8 +267,8 @@ function problemOf(m: Message): CompileProblem {
  * Compile a screen to one IIFE that mounts its default export through the frame
  * global. The output imports nothing: the runtime gives React and the kit.
  */
-export async function compileWithEsbuild(esbuild: EsbuildApi, files: ScreenFiles): Promise<CompileResult> {
-  const refused = sourceRefusal(files);
+export async function compileWithEsbuild(esbuild: EsbuildApi, files: ScreenFiles, entry: string = SCREEN_ENTRY): Promise<CompileResult> {
+  const refused = sourceRefusal(files, entry);
   if (refused) return { ok: false, error: refused };
   try {
     const out = await esbuild.build({
@@ -266,14 +287,14 @@ export async function compileWithEsbuild(esbuild: EsbuildApi, files: ScreenFiles
       // Keep each import that has no `type` mark, so an unused import outside the
       // standard set is refused too, and is never left out without a word.
       tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
-      plugins: [screenImportPlugin(files)],
+      plugins: [screenImportPlugin(files, entry)],
     });
     return { ok: true, js: out.outputFiles?.[0]?.text ?? "" };
   } catch (err) {
     const errors = (err as Partial<BuildFailure> | null)?.errors;
     const problems = Array.isArray(errors) && errors.length
-      ? errors.map(problemOf)
-      : [{ file: SCREEN_ENTRY, line: 1, column: 1, text: err instanceof Error ? err.message : String(err) }];
+      ? errors.map((m) => problemOf(m, entry))
+      : [{ file: entry, line: 1, column: 1, text: err instanceof Error ? err.message : String(err) }];
     return { ok: false, error: codeError("compile_failed", problems) };
   }
 }
@@ -285,9 +306,13 @@ export function canonicalFiles(files: ScreenFiles): string {
   return JSON.stringify(Object.keys(files).sort().map((p) => [p, files[p]]));
 }
 
-/** The cache key (D1): SHA-256 of the canonical files, the compiler and the runtime version. */
-export async function compileKey(files: ScreenFiles, runtimeVersion: string): Promise<string> {
-  const text = `${canonicalFiles(files)}\u0000${COMPILER_VERSION}\u0000${runtimeVersion}`;
+/**
+ * The cache key (D1): SHA-256 of the canonical files, the compiler, the runtime
+ * version and the entry. Two screens of one draft share the files, so the entry
+ * keeps their outputs apart (G16b-2).
+ */
+export async function compileKey(files: ScreenFiles, runtimeVersion: string, entry: string = SCREEN_ENTRY): Promise<string> {
+  const text = `${canonicalFiles(files)}\u0000${COMPILER_VERSION}\u0000${runtimeVersion}\u0000${entry}`;
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -333,6 +358,8 @@ export interface WorkerLike {
 export interface WorkerRequest {
   id: number;
   files: ScreenFiles;
+  /** The file whose default export is the screen. */
+  entry: string;
 }
 export type WorkerAnswer = { id: number } & CompileResult;
 /** The worker posts this once, when the compiler has loaded and started. */
@@ -350,7 +377,8 @@ export interface ScreenCompilerOptions {
 }
 
 export interface ScreenCompiler {
-  compile(files: ScreenFiles, runtimeVersion: string): Promise<CompileResult>;
+  /** `entry` is the file whose default export is the screen. Default: {@link SCREEN_ENTRY}. */
+  compile(files: ScreenFiles, runtimeVersion: string, entry?: string): Promise<CompileResult>;
   /** The jobs that went to a worker, and the hits of the cache. */
   stats(): { jobs: number; hits: number };
   /** Stop the worker. The next compile starts a new one. */
@@ -361,7 +389,7 @@ function defaultWorker(): WorkerLike {
   return new Worker(`${SCREEN_ASSET_BASE}/compile-worker.js`, { name: "cc-screen-compile" }) as unknown as WorkerLike;
 }
 
-const problemAtEntry = (text: string): CompileProblem[] => [{ file: SCREEN_ENTRY, line: 1, column: 1, text }];
+const problemAtEntry = (text: string, entry: string = SCREEN_ENTRY): CompileProblem[] => [{ file: entry, line: 1, column: 1, text }];
 
 /**
  * A compiler with its own cache and one worker. A compile of files that are in
@@ -441,7 +469,7 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
     ready = false;
     return w;
   };
-  const run = (files: ScreenFiles): Promise<CompileResult> =>
+  const run = (files: ScreenFiles, entry: string): Promise<CompileResult> =>
     new Promise((resolve) => {
       const id = ++seq;
       pending.set(id, { resolve, timer: null });
@@ -449,27 +477,27 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
       const w = ensureWorker();
       if (ready) armCompile(id);
       else armStart();
-      w.postMessage({ id, files } satisfies WorkerRequest);
+      w.postMessage({ id, files, entry } satisfies WorkerRequest);
     });
 
   return {
-    async compile(files, runtimeVersion) {
-      const refused = sourceRefusal(files);
+    async compile(files, runtimeVersion, entry = SCREEN_ENTRY) {
+      const refused = sourceRefusal(files, entry);
       if (refused) return { ok: false, error: refused };
       // The browser gives SHA-256 only on a secure origin: https, or localhost in development.
       if (!globalThis.crypto?.subtle) {
         return {
           ok: false,
-          error: codeError("compile_failed", problemAtEntry("This page is not on a secure origin, so the screen cannot compile. Open the app over https.")),
+          error: codeError("compile_failed", problemAtEntry("This page is not on a secure origin, so the screen cannot compile. Open the app over https.", entry)),
         };
       }
-      const key = await compileKey(files, runtimeVersion);
+      const key = await compileKey(files, runtimeVersion, entry);
       const known = cache.get(key);
       if (known) {
         hits += 1;
         return known;
       }
-      const job = run(files);
+      const job = run(files, entry);
       cache.set(key, job);
       const r = await job;
       // Keep only a fact of the source. A failure of the time or the network is not kept.
