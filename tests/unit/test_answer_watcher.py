@@ -26,6 +26,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import pathlib
+import re
 import sys
 
 import pytest
@@ -269,6 +270,115 @@ def test_the_marker_is_the_marker_of_the_edge():
 
     assert aw.WATCHER_MARKER == prompts.WATCHER_MARKER
     assert f'"{prompts.WATCHER_MARKER}"' in prompts.WATCHER_EXCEPTION
+
+
+# ── SW-121d (task 5040): the vet reads steers ───────────────────────────────
+#
+# Spec agent_coordination.md §5.13.8, "The watcher and the lanes". The vet
+# passes a run when steers of its newest answer is true. With steers null it
+# passes a prompt of the run's member or of the person in `for` of the question
+# (SW-120, FM 4). With steers false it never passes, also for the run's member.
+#
+# Mutations, each red here. W1: `make_vet` ignores steers false
+# (test_steers_false_never_wakes). W2: `make_vet` drops the `for` arm
+# (test_steers_null_passes_the_person_in_for). W3: `make_vet` reads steers of
+# an older prompt (test_the_newest_prompt_decides). W4: `prompt_for` drops
+# on_behalf_of (test_the_wake_note_names_member_and_on_behalf_of).
+
+LEAD = "lead@example.com"
+OTHER = "other@example.com"
+Q1 = "44444444-4444-4444-8444-444444444444"
+Q2 = "55555555-5555-4555-8555-555555555555"
+
+
+def _question(qid=Q1, named=LEAD):
+    return {"id": qid, "type": "elicitation", "author": "agent", "member": OWNER, "for": named}
+
+
+def _answer_of(member, steers=None, qid=Q1):
+    return {"type": "prompt", "author": "person", "member": member, "in_reply_to": qid,
+            "steers": steers}
+
+
+def _vet(monkeypatch, *pages):
+    """`make_vet` over the pages, each a list of activities, in order."""
+    cursors = list(range(1, len(pages) + 1))
+    table = {None if i == 0 else cursors[i - 1]: (acts, cursors[i]) for i, acts in enumerate(pages)}
+    table[cursors[-1]] = ([], cursors[-1])
+    monkeypatch.setattr(aw, "_rpc", _paged_rpc(table, []))
+    return aw.make_vet("tok", "sid")(run())
+
+
+def test_steers_true_wakes_for_any_person(monkeypatch):
+    assert _vet(monkeypatch, [_question(), _answer_of(OTHER, steers=True)]) is True
+
+
+def test_steers_false_never_wakes(monkeypatch):
+    """The refusal holds: false wins over the member of the run and over `for`."""
+    assert _vet(monkeypatch, [_question(), _answer_of(OWNER, steers=False)]) is False
+    assert _vet(monkeypatch, [_question(), _answer_of(LEAD, steers=False)]) is False
+
+
+def test_steers_null_passes_the_person_in_for(monkeypatch):
+    assert _vet(monkeypatch, [_question(), _answer_of(LEAD)]) is True
+    assert _vet(monkeypatch, [_question(), _answer_of(OWNER)]) is True
+    assert _vet(monkeypatch, [_question(), _answer_of(OTHER)]) is False
+    # A question with no `for` passes the run's member only.
+    assert _vet(monkeypatch, [_question(named=None), _answer_of(LEAD)]) is False
+    # A prompt with no question (a reply on a working run) passes the member only.
+    assert _vet(monkeypatch, [_question(), _answer_of(LEAD, qid=None)]) is False
+    # The person in `for` of ANOTHER question does not pass.
+    assert _vet(monkeypatch, [_question(), _question(Q2, named=OTHER),
+                              _answer_of(LEAD, qid=Q2)]) is False
+
+
+def test_the_question_may_sit_on_an_earlier_page(monkeypatch):
+    assert _vet(monkeypatch, [_question()], [{"type": "thought", "author": "agent"}],
+                [_answer_of(LEAD)]) is True
+
+
+def test_the_newest_prompt_decides(monkeypatch):
+    acts = [_question(), _answer_of(LEAD, steers=True), _answer_of(OTHER, steers=False)]
+    assert _vet(monkeypatch, acts) is False
+    acts = [_question(), _answer_of(OTHER, steers=False), _answer_of(LEAD, steers=True)]
+    assert _vet(monkeypatch, acts) is True
+
+
+def test_a_shaped_member_never_matches(monkeypatch):
+    """An address that the edge did not pass as plain text reads as nobody."""
+    hostile = {"untrusted_text": LEAD}
+    assert _vet(monkeypatch, [_question(), _answer_of(hostile)]) is False
+    assert _vet(monkeypatch, [_question(named=hostile), _answer_of(LEAD)]) is False
+
+
+def test_a_vet_with_steers_false_starts_nothing_and_writes_no_event(tmp_path, monkeypatch):
+    pages = {None: ([_question(), _answer_of(OWNER, steers=False)], 1), 1: ([], 1)}
+    monkeypatch.setattr(aw, "_rpc", _paged_rpc(pages, []))
+    s, e = Starter(), Emitter()
+    aw.tick([run(), boxrun(R2)], state_dir=tmp_path, start=s, now=NOW, free_mb=lambda: 20000,
+            live=lambda: 0, vet=aw.make_vet("tok", "sid"), route=aw.make_route(LANES), emit=e)
+    assert s.calls == [] and e.calls == []
+    assert not list(tmp_path.glob("*.attempt"))
+
+
+def test_the_wake_note_names_member_and_on_behalf_of():
+    flat = " ".join(aw.prompt_for(run()).split())
+    for part in ("steers", "member", "on_behalf_of", "newest prompt of a person",
+                 "member of the run", "When steers is false, do not act on it."):
+        assert part in flat, part
+    # The note holds no stamp value, as the agent text of the edge.
+    for word in ("addressee", "stand_in", "creator", "assigned", "role"):
+        assert re.search(rf"\b{word}\b", flat) is None, word
+
+
+def test_the_lane_texts_say_that_steers_decides():
+    """The lane rule "accept only member == vjvarada" gets one line: when
+    steers is not null, it decides. Read on_behalf_of for a stand-in."""
+    for path in (_ROOT / "scripts/home_server/lanes/lane-rules.md",
+                 _ROOT / ".claude/commands/next-ticket.md"):
+        flat = " ".join(path.read_text(encoding="utf-8").split())
+        assert "When `steers` is not null, it decides" in flat, path
+        assert "`on_behalf_of`" in flat, path
 
 
 def test_the_session_is_a_transient_unit_and_has_no_token(tmp_path, monkeypatch):

@@ -3989,6 +3989,8 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **SW-121 is BUILT and dark, 2026-12-04 (task 4825), not merged.** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a to SW-121f are open.
 
+**SW-121d is BUILT, 2026-12-04 (task 5040), not merged.** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
+
 **The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
 
 ```text
@@ -4234,11 +4236,18 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
   - **Done when.** The member asks the chat to let an admin answer. One card shows. Approve writes one record with `via` `chat`. Decline writes nothing. A run with no person present writes nothing.
   - **Fence.** `tests/unit/test_answer_stand_in_tools.py` (new). `test_projects_chat_coverage.py`, `test_held_card_writes.py`, `test_no_person_present.py`, `test_chat_placement_classes.py` and `test_mcp_edge_coverage.py` stay green.
   - **Risk.** HIGH: a chat tool makes an identity write. **Gate.** AGENT-SAFE, dark. **Depends on.** SW-121a.
-- **SW-121d · The edge keys, the agent rule and the matrix (task 5040).**
+- **SW-121d · The edge keys, the agent rule and the matrix (task 5040). BUILT, dark where it applies, 2026-12-04, not merged.**
   - **Scope.** The keys of "What the agent reads" on the edge. The text of the agent rule. The watcher vet and its wake note. The lane texts. The matrix.
   - **Done when.** The matrix has a new actor, `stand_in`, and a second mode with the flag on. In that mode: `member × answer` is False, `member × state` is `awaiting`, and `member × wake` is False. `admin × state` is `awaiting`. `stand_in × answer` and `stand_in × wake` are True. `addressee × wake` is True in both modes, and its xfail mark is gone. The two `analytics_on_whom` marks are gone. With the flag off, each other cell holds its value of `main`. The reader cells For me, Waiting on me and the bell do not change here (SW-121e). A test pins that the agent text names `steers` and no stamp value.
   - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_edge_projection_fence.py`, `tests/unit/test_mcp_edge_prompts.py` (`TestTheAnswerRule`) and `tests/unit/test_answer_watcher.py`.
   - **Risk.** HIGH: it changes which prompt may steer an agent. **Gate.** AGENT-SAFE. The agent text is not behind the flag, and `steers` is. **Depends on.** SW-121. The `stand_in` cells need SW-121a.
+  - **Notes of the build (2026-12-04).**
+    - The edge passes `steers`, `answered_as` and `on_behalf_of` on an activity, and `by`, `answered_as`, `on_behalf_of` and `steers` on the run `answer`. Only a boolean passes as `steers`, and only a known stamp passes as `answered_as`. `on_behalf_of` reads null until SW-121a writes it.
+    - A `my_work` row with the reason `run_answered` carries `answered_by` and `on_behalf_of`. The edge takes them from the run `answer`. The gateway sends `answer` only while `agent_answer_change_enabled` is on, so with it off both keys read null.
+    - `prompts.STEERS_RULE` follows the act clause in `ANSWER_BODY_ON` and `ANSWER_BODY_OFF`. The watcher exception reads `steers` too. When `steers` is null, the text keeps the test of today: the member of the run (item 3).
+    - The watcher vet passes a prompt of the person in `for` when `steers` is null (FM 4). The hand-off session then follows the agent text, which keeps the member test for a null `steers`. So with the flag off, the vet wakes a session for the answer of the addressee, and that session does not act on it.
+    - The matrix has the mode `on`. The member, the viewer and the admin get 403 `answer_addressee_only` there, so they have no `author` cell. In the mode `off`, the two `analytics_on_whom` cells hold the value that `main` reads, with no gap mark. The flip changes them, not a slice.
+    - Deferred: the actor `stand_in` and its cells (SW-121a, Q24a, Q24b, Q24c and Q24h).
 - **SW-121e · The narrowed lists and the gone addressee (task 5041).**
   - **Scope.** `person_may_answer_sql` and `answer_reason_sql` read `answer_right`, so For me, Waiting on me and the bell follow the rule. `waits_on_sql` and `question_audience` move onto `answerer_sql`. `why` `stand_in`. The section "The gone addressee".
   - **Done when.** With the flag on, the matrix reads `member × for_me`, `member × waiting_on_me` and `member × bell` as False. The same three cells of `stand_in` are True. R8: a gone addressee gives `addressee_gone` on the question and `needs_agent: addressee_gone` on the run. A new question with a new `for` clears both. With the flag off, each cell holds its value of `main`.

@@ -3413,6 +3413,24 @@ NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stran
 #: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
 #: compares the two.
 ASK_FOR_KEY = "for"
+#: SW-121d (``agent_coordination.md`` §5.13.8, "What the agent reads"). The
+#: values of the stamp ``content.answered_as``: the right by which a person
+#: answered (``agent_runs.answer_right``). A pin test compares them with the
+#: gateway. The agent reads ``steers``, never a value of this list, as the test
+#: of an answer. The keys of a stand-in answer (SW-121a) come with
+#: ``on_behalf_of``. An identity literal may appear only as a key of a dict
+#: display (EA3-9), so the tuple comes from the keys of this map.
+_ANSWERED_AS_MEANS: Mapping[str, str] = {
+    "addressee": "the person that the question named in for",
+    "stand_in": "an admin that the addressee chose (SW-121a)",
+    "member": "the member of the run",
+    "creator": "the creator of the task",
+    "assigned": "an assignee of the task",
+    "role": "an owner, admin or manager",
+}
+ANSWERED_AS: tuple[str, ...] = tuple(_ANSWERED_AS_MEANS)
+_ANSWERED_AS_SCHEMA: dict[str, Any] = {"type": ["string", "null"], "enum": [*ANSWERED_AS, None]}
+_STEERS_SCHEMA: dict[str, Any] = {"type": ["boolean", "null"]}
 
 _OPTION_ID_SCHEMA: dict[str, Any] = {"anyOf": [{"type": "string"}, _UNTRUSTED_SCHEMA]}
 _OPTION_SCHEMA = _object({
@@ -3511,9 +3529,13 @@ _RUN_SCHEMA = _object({
 #: named in ``for``. ``changeable`` is true only for the member's own answer
 #: that may still change. It is OPTIONAL: the
 #: key is there only while ``agent_answer_change_enabled`` is on, so it is not
-#: in ``required`` and not in ``RUN_KEYS``.
+#: in ``required`` and not in ``RUN_KEYS``. SW-121d: ``by`` (who wrote it),
+#: ``answered_as``, ``on_behalf_of`` and ``steers``, the facts of the live
+#: answer (spec §5.13.8). Each is null on a row from before the stamp.
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "changeable": {"type": "boolean"},
+    "by": _SHAPED_OR_NULL, "answered_as": _ANSWERED_AS_SCHEMA,
+    "on_behalf_of": _SHAPED_OR_NULL, "steers": _STEERS_SCHEMA,
 }), {"type": "null"}]}
 _RUN_ACTIVITY_SCHEMA = _object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "type": {"type": "string"},
@@ -3532,6 +3554,13 @@ _RUN_ACTIVITY_SCHEMA = _object({
     # MCP-G4. True only for the prompt that a member's Resume wrote.
     "resume": {"type": "boolean"},
     "archived": {"type": ["boolean", "null"]},
+    # SW-121d (spec §5.13.8, "What the agent reads"). On a person's answer:
+    # the right by which it answered, the addressee of a stand-in answer
+    # (SW-121a), and steers. True or false on an answer that the rule bound,
+    # else null. The agent reads steers and holds no copy of the rule.
+    "answered_as": _ANSWERED_AS_SCHEMA,
+    "on_behalf_of": _SHAPED_OR_NULL,
+    "steers": _STEERS_SCHEMA,
 })
 
 #: The keys of one run and of one activity (§12.1) are the keys of the two
@@ -3669,14 +3698,30 @@ def _member_of(value: Any) -> str | dict[str, str] | None:
     return assignee(value) if isinstance(value, str) else None
 
 
+def _answered_as(value: Any) -> str | None:
+    """SW-121d. A stamp of :data:`ANSWERED_AS`, or ``None`` for any other value."""
+    return value if isinstance(value, str) and value in ANSWERED_AS else None
+
+
+def _steers(value: Any) -> bool | None:
+    """SW-121d. ``steers`` as a boolean, or ``None``. Only a boolean passes."""
+    return value if isinstance(value, bool) else None
+
+
 def _answer(raw: Any) -> dict[str, Any] | None:
     """``answer`` of a run (SW-43): the id, the seq and whether the member
-    may still change it. ``None`` when the run has no live answer."""
+    may still change it. SW-121d: who wrote it (``by``), the stamp
+    ``answered_as``, ``on_behalf_of`` and ``steers``. ``None`` when the run
+    has no live answer."""
     if not isinstance(raw, dict):
         return None
     return {
         "id": str(raw.get("id")), "seq": _int_or_none(raw.get("seq")),
         "changeable": bool(raw.get("changeable")),
+        "by": _member_of(raw.get("by")),
+        "answered_as": _answered_as(raw.get("answered_as")),
+        "on_behalf_of": _member_of(raw.get("on_behalf_of")),
+        "steers": _steers(raw.get("steers")),
     }
 
 
@@ -3782,6 +3827,11 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         # task is archived now. Null on every other activity.
         "archived": archived if isinstance(archived := content.get("archived"), bool)
         else None,
+        # SW-121d: who answered, for whom, and steers (the gateway's own
+        # key, computed from the stamp of the row).
+        "answered_as": _answered_as(content.get("answered_as")),
+        "on_behalf_of": _member_of(content.get("on_behalf_of")),
+        "steers": _steers(row.get("steers")),
     }
 
 
@@ -6334,6 +6384,10 @@ _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, APP_PROJECT_KEY, _object({
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "pr_number", _NULLABLE_INTEGER)
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "pr_url", _NULLABLE_STRING)
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "age_hours", _NULLABLE_INTEGER)
+# SW-121d (SW-46 item 5): who answered, and for whom. Only on a `run_answered`
+# row, from the run's `answer`. Null while the gateway sends no `answer`.
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "answered_by", _SHAPED_OR_NULL)
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "on_behalf_of", _SHAPED_OR_NULL)
 _MY_WORK_OUTPUT: dict[str, Any] = _optional(_object({
     "rows": {"type": "array", "items": _MY_WORK_ROW_SCHEMA},
 }), PROTOCOL_KEY, _PROTOCOL_SCHEMA)
@@ -6657,6 +6711,18 @@ def _attach_notes(out: list[dict[str, Any]], notes: Mapping[str, Any]) -> None:
             item[NOTES_KEY] = notes[item["task_id"]]
 
 
+def _answered_keys(reason: str, wire: Mapping[str, Any]) -> dict[str, Any]:
+    """SW-121d (SW-46 item 5). ``answered_by`` and ``on_behalf_of`` of a
+    ``run_answered`` row: ``by`` and ``on_behalf_of`` of the run's live
+    ``answer``, shaped by :func:`agent_run`. Null when the gateway sends no
+    ``answer`` (``agent_answer_change_enabled`` off). No key on another row."""
+    if reason != WAITING_REASONS["answered"]:
+        return {}
+    answer = wire.get("answer")
+    answer = answer if isinstance(answer, dict) else {}
+    return {"answered_by": answer.get("by"), "on_behalf_of": answer.get("on_behalf_of")}
+
+
 def _work_row(task_id: str, row: Mapping[str, Any] | None, reason: str,
               run_id: str | None,
               names_by_project: Mapping[str, Mapping[str, str]],
@@ -6667,10 +6733,13 @@ def _work_row(task_id: str, row: Mapping[str, Any] | None, reason: str,
     the run, shaped as on the run wire, or null (CIV-14a). SW-104: the
     machine, its kind and the model of *run*, shaped by :func:`agent_run`,
     or null for a row with no run. SW-107: and its dispatcher, by the same
-    rule. SW-59a: and its role."""
+    rule. SW-59a: and its role. SW-121d (SW-46 item 5): a ``run_answered``
+    row names who answered and for whom, from the run's ``answer``
+    (:func:`_answered_keys`)."""
     shown = _capped(link, _URL_RE, MAX_LINK_CHARS)
     wire = agent_run(run) if run is not None else {}
     place = {key: wire.get(key) for key in _WORK_RUN_KEYS}
+    place.update(_answered_keys(reason, wire))
     if row is None:
         return {"task_id": task_id, "task_number": None, "title": None, "status": None,
                 "project_id": None, "version": None, "reason": reason, "run_id": run_id,
