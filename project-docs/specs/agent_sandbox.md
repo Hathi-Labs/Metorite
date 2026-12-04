@@ -7096,7 +7096,7 @@ here, and each needs its own check before anyone acts on it.
 
 ## 16. Changelog
 
-- 2026-12-05: task 5057, the route of SBX-G10 (owner answer `bc0016e4`):
+- 2026-12-04: task 5057, the route of SBX-G10 (owner answer `bc0016e4`):
   WireGuard from the Hostinger gateway to `aroh-sandbox-1`. The box dials out
   through Cloud NAT. `scripts/sandbox_box/wireguard.sh` is the box end, and
   `deploy/hostinger/sandbox_wireguard.sh` is the gateway end. Docker TLS on

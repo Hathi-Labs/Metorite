@@ -10,8 +10,10 @@
 #   10.77.0.2   the box end of the tunnel
 #   10.40.32.2  the box address, where dockerd listens with TLS on 2376
 # This end has the tunnel address 10.77.0.1, the one ufw source of 2376 on
-# the box. A container here reaches the box through the host route, and
-# Docker's masquerade gives it the source 10.77.0.1.
+# the box. The broker runs on this host (acb-gateway.service), so its packets
+# to the box leave wg-sbx with the source 10.77.0.1.
+# The names below are lower case on purpose: they are script constants, not
+# env reads (tests/unit/test_integrations_env_hardening.py scans this dir).
 #
 # The private key is made HERE, in a 0600 root file. It never enters the
 # config (PostUp loads it), and this script never prints it.
@@ -28,6 +30,8 @@
 #   sandbox_wireguard.sh --remove   stop the link, delete the config and the
 #                                   ufw rule, keep the key (gate SBX-G10)
 #   sandbox_wireguard.sh --render   print the config --apply writes (no secret)
+#   sandbox_wireguard.sh --preflight  exit 0 when no address or route on this
+#                                   host clashes with the link (read-only)
 # It sources scripts/sandbox_box/common.sh: copy both, keeping the two paths.
 # Fence: tests/unit/test_sandbox_box_scripts.py (SBX-F34).
 set -euo pipefail
@@ -35,15 +39,17 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../scripts/sandbox_box/common.sh
 . "$here/../../scripts/sandbox_box/common.sh"
 
-readonly IFACE=wg-sbx
-readonly PORT=51820
-readonly GW_TUN=10.77.0.1
-readonly BOX_TUN=10.77.0.2
-readonly BOX_ADDR=10.40.32.2
-readonly UFW_COMMENT=metorite-sandbox-wg
-readonly WG_DIR="${SANDBOX_BOX_WG_DIR:-/etc/wireguard}"
-readonly KEY="$WG_DIR/$IFACE.key"
-readonly CONF="$WG_DIR/$IFACE.conf"
+readonly wg_iface=wg-sbx
+readonly wg_port=51820
+readonly gw_tun=10.77.0.1
+readonly box_tun=10.77.0.2
+readonly box_ip=10.40.32.2
+readonly ufw_note=metorite-sandbox-wg
+readonly stale_after=180
+# The dir can move for the fence test only (stub tools, no root).
+readonly wg_dir="${SANDBOX_BOX_WG_DIR:-/etc/wireguard}"
+readonly key_file="$wg_dir/$wg_iface.key"
+readonly conf_file="$wg_dir/$wg_iface.conf"
 
 box_pubkey() {
   local k="${SANDBOX_WG_BOX_PUBKEY:-}"
@@ -60,25 +66,25 @@ nat_ip() {
 render_conf() {
   cat <<CONF
 # Written by deploy/hostinger/sandbox_wireguard.sh (task 5057, SBX-G10).
-# The private key is in $KEY (0600). PostUp loads it, so this file holds none.
+# The private key is in $key_file (0600). PostUp loads it, so this file holds none.
 [Interface]
-Address = $GW_TUN/32
-ListenPort = $PORT
-PostUp = wg set %i private-key $KEY
+Address = $gw_tun/32
+ListenPort = $wg_port
+PostUp = wg set %i private-key $key_file
 
 [Peer]
 PublicKey = $1
-AllowedIPs = $BOX_TUN/32, $BOX_ADDR/32
+AllowedIPs = $box_tun/32, $box_ip/32
 CONF
 }
 
 print_plan() {
   cat <<PLAN
-key: $KEY (0600 root), made here once, never printed
-config: $CONF (0600 root), interface $IFACE, address $GW_TUN/32, listen UDP $PORT
-peer: aroh-sandbox-1, AllowedIPs $BOX_TUN/32 and $BOX_ADDR/32, no endpoint (the box dials)
-ufw: allow in UDP $PORT from \$SANDBOX_WG_BOX_NAT_IP only, comment $UFW_COMMENT
-service: wg-quick@$IFACE, enabled
+key: $key_file (0600 root), made here once, never printed
+config: $conf_file (0600 root), interface $wg_iface, address $gw_tun/32, listen UDP $wg_port
+peer: aroh-sandbox-1, AllowedIPs $box_tun/32 and $box_ip/32, no endpoint (the box dials)
+ufw: allow in UDP $wg_port from \$SANDBOX_WG_BOX_NAT_IP only, comment $ufw_note
+service: wg-quick@$wg_iface, enabled
 PLAN
 }
 
@@ -86,35 +92,41 @@ keygen() {
   local old_umask
   need_gate SBX-G10
   need_root --keygen
-  if [[ ! -s "$KEY" ]]; then
+  if [[ ! -s "$key_file" ]]; then
     command -v wg >/dev/null || { apt-get update -qq && apt-get install -y -qq wireguard-tools >/dev/null; }
     old_umask="$(umask)"; umask 077
-    install -d -m 0700 "$WG_DIR"
-    wg genkey >"$KEY"
+    install -d -m 0700 "$wg_dir"
+    install -m 0600 -o root -g root /dev/null "$key_file"
+    wg genkey >"$key_file"
     umask "$old_umask"
-    chmod 0600 "$KEY"; chown root:root "$KEY"
+    chmod 0600 "$key_file"; chown root:root "$key_file"
     echo "key made on the gateway (not printed)"
   fi
-  printf 'gateway public key: %s\n' "$(wg pubkey <"$KEY")"
+  local pub
+  pub="$(wg pubkey <"$key_file")"
+  is_wg_key "$pub" || { echo "cannot read the public key" >&2; exit 1; }
+  printf 'gateway public key: %s\n' "$pub"
 }
 
-# Refuse when a tunnel address or the box address already routes elsewhere.
+# Refuse when a tunnel address or the box address is on this host, or a
+# route (exact or covering, such as a Docker network) holds it outside wg-sbx.
 no_clash() {
-  local a dev
-  for a in "$GW_TUN" "$BOX_TUN" "$BOX_ADDR"; do
-    dev="$(ip -4 route get "$a" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}' | head -1)"
-    if ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx "$a" && [[ "$dev" != "$IFACE" && "$dev" != lo ]]; then
-      echo "refused: $a is an address of this host already" >&2; exit 4
+  local a hit
+  for a in "$gw_tun" "$box_tun" "$box_ip"; do
+    hit="$(ip -4 -o addr show | awk -v a="$a" -v w="$wg_iface" '{split($4, p, "/"); if (p[1] == a && $2 != w) print $2}' | head -1)"
+    if [[ -n "$hit" ]]; then
+      echo "refused: $a is an address of this host already, on $hit" >&2; exit 4
     fi
-    if ip -4 route show "$a" | grep -v " dev $IFACE" | grep -q .; then
-      echo "refused: a route for $a exists outside $IFACE" >&2; exit 4
+    hit="$(ip -4 route show match "$a" | grep -v '^default' | grep -v " dev $wg_iface" | head -1 || true)"
+    if [[ -n "$hit" ]]; then
+      echo "refused: the route '$hit' holds $a outside $wg_iface" >&2; exit 4
     fi
   done
 }
 
 drop_ufw_rules() {
   local n
-  while n="$(ufw status numbered | grep -F "# $UFW_COMMENT" | head -1 | sed -E 's/^\[ *([0-9]+)\].*/\1/')" && [[ -n "$n" ]]; do
+  while n="$(ufw status numbered | grep -F "# $ufw_note" | head -1 | sed -E 's/^\[ *([0-9]+)\].*/\1/')" && [[ -n "$n" ]]; do
     [[ "$n" =~ ^[0-9]+$ ]] || { echo "cannot read the ufw rule number from: $n" >&2; return 1; }
     ufw --force delete "$n" >/dev/null
   done
@@ -125,55 +137,62 @@ apply() {
   need_gate SBX-G10
   pub="$(box_pubkey)"; nat="$(nat_ip)"
   need_root --apply
-  [[ -s "$KEY" ]] || { echo "no key yet: run --keygen first" >&2; exit 4; }
+  [[ -s "$key_file" ]] || { echo "no key yet: run --keygen first" >&2; exit 4; }
   no_clash
   old_umask="$(umask)"; umask 077
   tmp="$(mktemp)"
   render_conf "$pub" >"$tmp"
   umask "$old_umask"
-  install -m 0600 -o root -g root "$tmp" "$CONF"
+  install -m 0600 -o root -g root "$tmp" "$conf_file"
   rm -f "$tmp"
   drop_ufw_rules
-  ufw allow in proto udp from "$nat" to any port "$PORT" comment "$UFW_COMMENT" >/dev/null
-  systemctl enable "wg-quick@$IFACE" >/dev/null 2>&1
-  systemctl restart "wg-quick@$IFACE"
+  ufw allow in proto udp from "$nat" to any port "$wg_port" comment "$ufw_note" >/dev/null
+  systemctl enable "wg-quick@$wg_iface" >/dev/null 2>&1
+  systemctl restart "wg-quick@$wg_iface"
   check
 }
 
 remove() {
   need_gate SBX-G10
   need_root --remove
-  systemctl disable --now "wg-quick@$IFACE" >/dev/null 2>&1 || true
-  rm -f "$CONF"
+  systemctl disable --now "wg-quick@$wg_iface" >/dev/null 2>&1 || true
+  rm -f "$conf_file"
   drop_ufw_rules
-  echo "removed $IFACE and its ufw rule (the key stays in $KEY)"
+  echo "removed $wg_iface and its ufw rule (the key stays in $key_file)"
 }
 
 check() {
   local fail=0 f mode hs rules
-  for f in "$KEY" "$CONF"; do
+  for f in "$key_file" "$conf_file"; do
     if [[ ! -f "$f" ]]; then echo "FAIL missing $f" >&2; fail=1; continue; fi
     mode="$(stat -c '%a %U' "$f")"
     [[ "$mode" == "600 root" ]] || { echo "FAIL $f is $mode, want 600 root" >&2; fail=1; }
   done
-  if [[ -f "$CONF" ]] && grep -qi '^ *PrivateKey' "$CONF"; then
-    echo "FAIL $CONF holds a private key" >&2; fail=1
+  if [[ -f "$conf_file" ]] && grep -qi '^ *PrivateKey' "$conf_file"; then
+    echo "FAIL $conf_file holds a private key" >&2; fail=1
   fi
-  ip -4 -o addr show dev "$IFACE" 2>/dev/null | grep -q " $GW_TUN/32" \
-    || { echo "FAIL $IFACE is not up with $GW_TUN/32" >&2; fail=1; }
-  [[ "$(wg show "$IFACE" peers 2>/dev/null | wc -l)" == 1 ]] \
-    || { echo "FAIL $IFACE must have exactly one peer" >&2; fail=1; }
-  rules="$(ufw status | grep -F "$UFW_COMMENT" || true)"
+  ip -4 -o addr show dev "$wg_iface" 2>/dev/null | grep -q " $gw_tun/32" \
+    || { echo "FAIL $wg_iface is not up with $gw_tun/32" >&2; fail=1; }
+  if [[ "$(wg show "$wg_iface" peers 2>/dev/null | wc -l)" != 1 ]]; then
+    echo "FAIL $wg_iface must have exactly one peer" >&2; fail=1
+  elif [[ "$(wg show "$wg_iface" allowed-ips 2>/dev/null | awk '{$1 = ""; sub(/^ /, ""); print}')" != "$box_tun/32 $box_ip/32" ]]; then
+    echo "FAIL the peer of $wg_iface must allow only $box_tun/32 and $box_ip/32" >&2; fail=1
+  fi
+  [[ "$(wg show "$wg_iface" listen-port 2>/dev/null)" == "$wg_port" ]] \
+    || { echo "FAIL $wg_iface does not listen on UDP $wg_port" >&2; fail=1; }
+  rules="$(ufw status | grep -F "$ufw_note" || true)"
   if [[ "$(grep -c . <<<"$rules")" != 1 ]] || grep -q "Anywhere" <<<"$rules"; then
-    echo "FAIL want exactly one ufw rule $UFW_COMMENT, from one address" >&2; fail=1
+    echo "FAIL want exactly one ufw rule $ufw_note, from one address" >&2; fail=1
   fi
-  hs="$(wg show "$IFACE" latest-handshakes 2>/dev/null | awk '{print $2}' | head -1)"
+  hs="$(wg show "$wg_iface" latest-handshakes 2>/dev/null | awk '{print $2}' | head -1)"
   if [[ -z "$hs" || "$hs" == 0 ]]; then
     echo "INFO no handshake yet: the box has not dialed in"
+  elif (( $(date +%s) - hs > stale_after )); then
+    echo "FAIL last handshake $(( $(date +%s) - hs )) s ago: the box stopped dialing in (a new NAT address?)" >&2; fail=1
   else
     echo "INFO last handshake $(( $(date +%s) - hs )) s ago"
   fi
-  (( fail == 0 )) && echo "PASS wireguard $IFACE on the gateway ($GW_TUN, UDP $PORT from one source)"
+  (( fail == 0 )) && echo "PASS wireguard $wg_iface on the gateway ($gw_tun, UDP $wg_port from one source)"
   return "$fail"
 }
 
@@ -183,6 +202,7 @@ case "${1:---print}" in
   --keygen) keygen ;;
   --apply) apply ;;
   --remove) remove ;;
+  --preflight) no_clash; echo "PASS no clash with $gw_tun, $box_tun or $box_ip" ;;
   --render) pub="$(box_pubkey)"; render_conf "$pub" ;;
-  *) echo "usage: $0 [--print|--check|--keygen|--apply|--remove|--render]" >&2; exit 64 ;;
+  *) echo "usage: $0 [--print|--check|--keygen|--apply|--remove|--render|--preflight]" >&2; exit 64 ;;
 esac

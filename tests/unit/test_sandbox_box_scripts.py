@@ -30,6 +30,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -710,7 +711,7 @@ def test_box_apply_checks_the_peer_before_root() -> None:
 
 def test_gateway_opens_its_port_to_one_source_only() -> None:
     text = _read(GATEWAY)
-    assert 'ufw allow in proto udp from "$nat" to any port "$PORT"' in text
+    assert 'ufw allow in proto udp from "$nat" to any port "$wg_port"' in text
     assert "ufw allow 51820" not in text and "from any" not in text
 
 
@@ -718,37 +719,58 @@ def test_gateway_opens_its_port_to_one_source_only() -> None:
 def test_wireguard_never_prints_a_private_key(path: Path) -> None:
     text = _read(path)
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    assert 'wg genkey >"$KEY"' in code
-    assert "umask 077" in code and 'chmod 0600 "$KEY"' in code
-    assert 'cat "$KEY"' not in code and "wg showconf" not in code and "wg show all private" not in code
+    k = "$KEY" if path.name == "wireguard.sh" else "$key_file"
+    assert f'wg genkey >"{k}"' in code
+    assert "umask 077" in code and f'chmod 0600 "{k}"' in code
+    assert f'cat "{k}"' not in code and "wg showconf" not in code and "wg show all private" not in code
     assert "PrivateKey =" not in code
     # The only reads of the key file feed wg pubkey or wg set.
     for line in code.splitlines():
-        if "$KEY" in line and "wg pubkey" not in line and "private-key" not in line:
-            assert any(w in line for w in ("genkey", "chmod", "-s \"$KEY\"", "readonly KEY", "for f in", "key: $KEY",
-                                           "key stays", "private key is in", "PostUp")), line
+        if k in line and "wg pubkey" not in line and "private-key" not in line:
+            assert any(w in line for w in ("genkey", "chmod", f'-s "{k}"', "readonly", "for f in", f"key: {k}",
+                                           "key stays", "private key is in", "PostUp", "/dev/null")), line
 
 
 _WG_STUB = """#!/bin/bash
 name="$(basename "$0")"
 case "$name" in
   stat) echo "${STUB_MODE_BITS:-600} root" ;;
-  ip) echo "9: wg-sbx    inet ${STUB_TUN:-10.77.0.2}/32 scope global wg-sbx" ;;
+  ip)
+    case "$*" in
+      # Like ip: only "route show match" lists a covering route; an exact
+      # "route show <addr>" does not.
+      *"route show match"*) [[ -n "${STUB_ROUTE:-}" ]] && echo "$STUB_ROUTE" ;;
+      *route*) ;;
+      *"addr show dev"*) echo "9: wg-sbx    inet ${STUB_TUN}/32 scope global wg-sbx" ;;
+      *addr*) echo "2: eth0    inet ${STUB_HOST_ADDR:-10.40.32.9}/24 brd x scope global eth0" ;;
+    esac ;;
   wg)
     case "$3" in
       peers) printf '%s\\n' ${STUB_PEERS:-xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=} | tr ' ' '\\n' ;;
-      allowed-ips) echo "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg= ${STUB_ALLOWED:-10.77.0.1/32}" ;;
+      allowed-ips) echo "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg= ${STUB_ALLOWED}" ;;
       latest-handshakes) echo "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg= ${STUB_HS:-0}" ;;
+      listen-port) echo "${STUB_PORT:-51820}" ;;
     esac ;;
+  ufw)
+    echo "Status: active"
+    echo "51820/udp ALLOW IN ${STUB_UFW_SRC:-8.234.108.2} # metorite-sandbox-wg" ;;
 esac
 exit 0
 """
 
 
-def _wg_env(tmp_path: Path, private_line: bool = False, **over: str) -> dict[str, str]:
+_BOX_STUB = {"STUB_TUN": "10.77.0.2", "STUB_ALLOWED": "10.77.0.1/32"}
+_GW_STUB = {"STUB_TUN": "10.77.0.1", "STUB_ALLOWED": "10.77.0.2/32 10.40.32.2/32", "STUB_HOST_ADDR": "187.127.172.200"}
+
+
+def _now_minus(seconds: int) -> str:
+    return str(int(time.time()) - seconds)
+
+
+def _wg_env(tmp_path: Path, private_line: bool = False, gateway: bool = False, **over: str) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    for name in ("stat", "ip", "wg"):
+    for name in ("stat", "ip", "wg", "ufw"):
         f = bin_dir / name
         f.write_text(_WG_STUB, encoding="utf-8")
         f.chmod(0o755)
@@ -757,6 +779,7 @@ def _wg_env(tmp_path: Path, private_line: bool = False, **over: str) -> dict[str
     (wg / "wg-sbx.key").write_text("x", encoding="utf-8")
     (wg / "wg-sbx.conf").write_text("[Interface]\n" + ("PrivateKey = x\n" if private_line else ""), encoding="utf-8")
     env = {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "SANDBOX_BOX_WG_DIR": str(wg)}
+    env.update(_GW_STUB if gateway else _BOX_STUB)
     env.update(over)
     return env
 
@@ -776,10 +799,14 @@ def test_wireguard_check_passes_a_whole_box(tmp_path: Path) -> None:
         ({"STUB_TUN": "10.77.0.9"}, False),
         ({"STUB_ALLOWED": "0.0.0.0/0"}, False),
         ({"STUB_PEERS": "a b"}, False),
+        ({"STUB_ALLOWED": "10.77.0.1/32 0.0.0.0/0"}, False),
+        ({"STUB_HS": "STALE"}, False),
     ],
-    ids=["key-644", "private-key-in-conf", "wrong-address", "wide-allowed-ips", "two-peers"],
+    ids=["key-644", "private-key-in-conf", "wrong-address", "wide-allowed-ips", "two-peers", "wide-after-the-32", "stale"],
 )
 def test_wireguard_check_fails_a_wrong_box(tmp_path: Path, over: dict[str, str], private_line: bool) -> None:
+    if over.get("STUB_HS") == "STALE":
+        over = {"STUB_HS": _now_minus(600)}
     res = _sh("wireguard.sh", "--check", env=_wg_env(tmp_path, private_line=private_line, **over))
     assert res.returncode != 0
     assert "PASS wireguard" not in res.stdout
@@ -790,3 +817,107 @@ def test_push_knows_the_wireguard_step_and_gcloud() -> None:
     assert "docker_tls|wireguard|check)" in text
     assert "--tunnel-through-iap" in text
     assert "compute ssh dev@aroh-sandbox-1 --project metorite-513907" in text
+
+
+def test_wireguard_check_passes_a_fresh_handshake(tmp_path: Path) -> None:
+    res = _sh("wireguard.sh", "--check", env=_wg_env(tmp_path, STUB_HS=_now_minus(20)))
+    assert res.returncode == 0, res.stderr
+    assert "INFO last handshake" in res.stdout
+
+
+def _gw(mode: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    return _run(["bash", str(GATEWAY), mode], env=env)
+
+
+def test_gateway_check_passes_a_whole_gateway(tmp_path: Path) -> None:
+    res = _gw("--check", _wg_env(tmp_path, gateway=True, STUB_HS=_now_minus(20)))
+    assert res.returncode == 0, res.stderr
+    assert "PASS wireguard wg-sbx on the gateway" in res.stdout
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"STUB_ALLOWED": "10.77.0.2/32 10.40.0.0/16"},
+        {"STUB_ALLOWED": "10.77.0.2/32"},
+        {"STUB_PORT": "51821"},
+        {"STUB_UFW_SRC": "Anywhere"},
+        {"STUB_TUN": "10.77.0.9"},
+        {"STUB_HS": "STALE"},
+    ],
+    ids=["wide-allowed-ips", "no-box-address", "wrong-port", "ufw-anywhere", "wrong-address", "stale"],
+)
+def test_gateway_check_fails_a_wrong_gateway(tmp_path: Path, over: dict[str, str]) -> None:
+    if over.get("STUB_HS") == "STALE":
+        over = {"STUB_HS": _now_minus(600)}
+    res = _gw("--check", _wg_env(tmp_path, gateway=True, **over))
+    assert res.returncode != 0
+    assert "PASS wireguard" not in res.stdout
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"STUB_ROUTE": "10.40.0.0/16 dev br-abc123 proto kernel scope link src 10.40.0.1"},
+        {"STUB_ROUTE": "10.77.0.0/24 dev docker0 proto kernel scope link"},
+        {"STUB_HOST_ADDR": "10.77.0.1"},
+        {"STUB_HOST_ADDR": "10.40.32.2"},
+    ],
+    ids=["covering-docker-net", "covering-tunnel-net", "tunnel-address-on-eth0", "box-address-on-eth0"],
+)
+def test_gateway_preflight_refuses_a_clash(tmp_path: Path, over: dict[str, str]) -> None:
+    res = _gw("--preflight", _wg_env(tmp_path, gateway=True, **over))
+    assert res.returncode == 4, (res.stdout, res.stderr)
+
+
+def test_gateway_preflight_passes_a_clean_host(tmp_path: Path) -> None:
+    res = _gw("--preflight", _wg_env(tmp_path, gateway=True))
+    assert res.returncode == 0, res.stderr
+
+
+def test_gateway_apply_runs_the_clash_guard_before_any_change() -> None:
+    body = _read(GATEWAY).split("\napply() {", 1)[1].split("\n}", 1)[0]
+    assert body.index("no_clash") < body.index('install -m 0600 -o root -g root "$tmp" "$conf_file"')
+    assert body.index("no_clash") < body.index("drop_ufw_rules")
+
+
+@pytest.mark.parametrize(
+    ("over", "rc"),
+    [({}, 0), ({"STUB_ROUTE": "10.77.0.0/16 dev br-x scope link"}, 4), ({"STUB_HOST_ADDR": "10.77.0.2"}, 4)],
+    ids=["clean", "covering-net", "address-on-eth0"],
+)
+def test_box_preflight(tmp_path: Path, over: dict[str, str], rc: int) -> None:
+    assert _sh("wireguard.sh", "--preflight", env=_wg_env(tmp_path, **over)).returncode == rc
+
+
+def test_tls_refuses_a_tunnel_source_with_no_interface(tmp_path: Path) -> None:
+    env = {**TLS_ENV, "SANDBOX_DOCKER_CLIENT_CIDR": "10.77.0.1", "SANDBOX_BOX_TLS_ENV": str(tmp_path / "none.env")}
+    assert _sh("docker_tls.sh", "--print", env=env).returncode == 4
+
+
+def test_tls_check_reads_the_recorded_interface(tmp_path: Path) -> None:
+    rec = tmp_path / "docker_tls.env"
+    rec.write_text("SANDBOX_DOCKER_CLIENT_IFACE=wg-sbx\n", encoding="utf-8")
+    unbound = _tls_env(tmp_path, SANDBOX_BOX_TLS_ENV=str(rec), STUB_UFW_SRC="10.77.0.1")
+    res = _sh("docker_tls.sh", "--check", env=unbound)
+    assert res.returncode != 0 and "not bound to wg-sbx" in res.stderr
+    bound = _tls_env(tmp_path, SANDBOX_BOX_TLS_ENV=str(rec), STUB_UFW_SRC="10.77.0.1", STUB_UFW_ON="wg-sbx")
+    assert _sh("docker_tls.sh", "--check", env=bound).returncode == 0
+
+
+def test_tls_records_the_interface_as_data() -> None:
+    text = _read(BOX / "docker_tls.sh")
+    assert "sed -n 's/^SANDBOX_DOCKER_CLIENT_IFACE=//p' \"$TLS_ENV\"" in text
+    assert '. "$TLS_ENV"' not in text and 'source "$TLS_ENV"' not in text
+
+
+def test_check_runs_the_tunnel_check() -> None:
+    assert 'run bash "$here/wireguard.sh" --check' in _read(BOX / "check.sh")
+
+
+@pytest.mark.parametrize("path", [BOX / "wireguard.sh", GATEWAY], ids=["box", "gateway"])
+def test_keygen_makes_the_file_0600_before_the_key(path: Path) -> None:
+    text = _read(path)
+    k = "$KEY" if path.name == "wireguard.sh" else "$key_file"
+    assert text.index(f'install -m 0600 -o root -g root /dev/null "{k}"') < text.index(f'wg genkey >"{k}"')
+    assert 'pub="$(wg pubkey <' in text

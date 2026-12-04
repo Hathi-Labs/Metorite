@@ -4,7 +4,9 @@
 #
 # aroh-sandbox-1 has no external IP. So the BOX dials out, through Cloud NAT,
 # to the peer on the Hostinger gateway, and PersistentKeepalive keeps the NAT
-# mapping open. Nothing on the box listens for WireGuard. The tunnel carries
+# mapping open. The box has no fixed WireGuard port, and no ufw rule opens
+# one (wg-quick binds a random UDP port, behind ufw default deny and with no
+# external IP). The tunnel carries
 # exactly two addresses:
 #   10.77.0.1  the gateway end (the one source of Docker TLS on 2376)
 #   10.77.0.2  the box end
@@ -32,6 +34,8 @@
 #                           (root, gate SBX-G10)
 #   wireguard.sh --render   print the config that --apply writes (it holds no
 #                           secret), for a review and the fence test
+#   wireguard.sh --preflight  exit 0 when no address or route clashes with the
+#                           tunnel (read-only, --apply runs it too)
 # Fence: tests/unit/test_sandbox_box_scripts.py (SBX-F34).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,6 +46,7 @@ readonly IFACE=wg-sbx
 readonly BOX_TUN=10.77.0.2
 readonly PEER_TUN=10.77.0.1
 readonly KEEPALIVE=25
+readonly STALE_AFTER=180
 # The dirs can move for the fence test only (stub tools, no root).
 readonly WG_DIR="${SANDBOX_BOX_WG_DIR:-/etc/wireguard}"
 readonly KEY="$WG_DIR/$IFACE.key"
@@ -104,6 +109,7 @@ keygen() {
     command -v wg >/dev/null || { apt-get update -qq && apt-get install -y -qq wireguard-tools >/dev/null; }
     old_umask="$(umask)"; umask 077
     install -d -m 0700 "$WG_DIR"
+    install -m 0600 -o root -g root /dev/null "$KEY"
     wg genkey >"$KEY"
     umask "$old_umask"
     chmod 0600 "$KEY"; chown root:root "$KEY"
@@ -115,18 +121,26 @@ keygen() {
 pubkey() {
   need_root --pubkey
   [[ -s "$KEY" ]] || { echo "no key yet: run --keygen" >&2; exit 4; }
-  printf 'box public key: %s\n' "$(wg pubkey <"$KEY")"
+  local pub
+  pub="$(wg pubkey <"$KEY")"
+  is_wg_key "$pub" || { echo "cannot read the public key" >&2; exit 1; }
+  printf 'box public key: %s\n' "$pub"
 }
 
-# Refuse when the tunnel net is in use on another interface: the route to the
-# peer would go the wrong way.
+# Refuse when a tunnel address is on another interface, or a route (exact or
+# covering, such as a Docker network) holds it outside wg-sbx.
 no_clash() {
-  local dev
-  dev="$(ip -4 -o addr show | awk -v a="$BOX_TUN" -v b="$PEER_TUN" '$4 ~ "^(" a "|" b ")/" {print $2}' | grep -vx "$IFACE" | head -1 || true)"
-  if [[ -n "$dev" ]]; then
-    echo "refused: $BOX_TUN or $PEER_TUN is already on $dev" >&2
-    exit 4
-  fi
+  local a hit
+  for a in "$BOX_TUN" "$PEER_TUN"; do
+    hit="$(ip -4 -o addr show | awk -v a="$a" -v w="$IFACE" '{split($4, p, "/"); if (p[1] == a && $2 != w) print $2}' | head -1)"
+    if [[ -n "$hit" ]]; then
+      echo "refused: $a is already on $hit" >&2; exit 4
+    fi
+    hit="$(ip -4 route show match "$a" | grep -v '^default' | grep -v " dev $IFACE" | head -1 || true)"
+    if [[ -n "$hit" ]]; then
+      echo "refused: the route '$hit' holds $a outside $IFACE" >&2; exit 4
+    fi
+  done
 }
 
 apply() {
@@ -170,12 +184,14 @@ check() {
   fi
   if [[ "$(wg show "$IFACE" peers 2>/dev/null | wc -l)" != 1 ]]; then
     echo "FAIL $IFACE must have exactly one peer" >&2; fail=1
-  elif [[ "$(wg show "$IFACE" allowed-ips 2>/dev/null | awk '{print $2}')" != "$PEER_TUN/32" ]]; then
+  elif [[ "$(wg show "$IFACE" allowed-ips 2>/dev/null | awk '{$1 = ""; sub(/^ /, ""); print}')" != "$PEER_TUN/32" ]]; then
     echo "FAIL the peer of $IFACE must allow only $PEER_TUN/32" >&2; fail=1
   fi
   hs="$(wg show "$IFACE" latest-handshakes 2>/dev/null | awk '{print $2}' | head -1)"
   if [[ -z "$hs" || "$hs" == 0 ]]; then
     echo "INFO no handshake yet: the gateway side is not up, or UDP is blocked"
+  elif (( $(date +%s) - hs > STALE_AFTER )); then
+    echo "FAIL last handshake $(( $(date +%s) - hs )) s ago: the gateway does not answer (a new NAT address?)" >&2; fail=1
   else
     echo "INFO last handshake $(( $(date +%s) - hs )) s ago"
   fi
@@ -190,9 +206,10 @@ case "${1:---print}" in
   --pubkey) pubkey ;;
   --apply) apply ;;
   --remove) remove ;;
+  --preflight) no_clash; echo "PASS no clash with $BOX_TUN or $PEER_TUN" ;;
   --render)
     # Assign first: a refusal inside $(...) would only end the subshell.
     pub="$(peer_pubkey)"; endpoint="$(peer_endpoint)"
     render_conf "$pub" "$endpoint" ;;
-  *) echo "usage: $0 [--print|--check|--keygen|--pubkey|--apply|--remove|--render]" >&2; exit 64 ;;
+  *) echo "usage: $0 [--print|--check|--keygen|--pubkey|--apply|--remove|--render|--preflight]" >&2; exit 64 ;;
 esac

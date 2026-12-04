@@ -279,14 +279,20 @@ keeps the NAT mapping open. No GCP firewall rule is needed.
 | Gateway | `deploy/hostinger/sandbox_wireguard.sh` | `10.77.0.1` | `10.77.0.2/32` and `10.40.32.2/32` |
 
 The gateway listens on UDP 51820 and allows it from one source: the NAT
-address of the box (`8.234.108.2`, read 2026-12-05). That address is
+address of the box (`8.234.108.2`, read 2026-12-04 UTC). That address is
 `AUTO_ONLY`, so Google can change it. Then the link stops, and it does not
 open. Each end makes its own key in a 0600 file, and `PostUp` loads it, so
 no config holds a private key. Only the public keys cross between the ends.
 
 The broker reaches `tcp://10.40.32.2:2376`. On the box, `ufw` allows 2376
-only in on `wg-sbx` from `10.77.0.1`. Docker on the gateway masquerades a
-container's traffic to the tunnel address, so the one source holds.
+only in on `wg-sbx` from `10.77.0.1`. The broker runs on the gateway host,
+so its source is the tunnel address. The TLS step records the interface in
+`/etc/metorite-sandbox/docker_tls.env`, so a later run keeps the binding. A
+tunnel source with no interface refuses.
+
+Each `--check` fails when the last handshake is older than 180 s. With a
+keepalive of 25 s, a live link never gets there. `push.sh check` runs the
+tunnel check too.
 
 ```bash
 # 1 box: make the key, read the public key
