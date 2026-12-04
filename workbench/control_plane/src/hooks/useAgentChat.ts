@@ -884,7 +884,10 @@ export function useAgentChat({
                 // the boolean `on` is read, and the event is never kept.
                 if (evtName === QUIET_STEP_EVENT) {
                   const on = quietStepOf(evt.value ?? evt.data);
-                  if (on !== null) dispatchRun(threadId, { type: "quiet", at: Date.now(), word: on ? QUIET_STEP_WORDS : null });
+                  if (on !== null) {
+                    dispatchRun(threadId, { type: "quiet", at: Date.now(), word: on ? QUIET_STEP_WORDS : null });
+                    upd((m) => (!!m.quietStep === on ? m : { ...m, quietStep: on }));
+                  }
                   break;
                 }
                 // HRD-6: the line of a slow step shows under that step. Live
@@ -1309,6 +1312,8 @@ export function useAgentChat({
         firstLine: undefined,
         // CS-3b: nor a phase. A joined run has none until a new one arrives.
         phaseWord: undefined,
+        // SBX-21c: nor a quiet step. The replay sets it again, in order.
+        quietStep: undefined,
         streaming: true,
       } : null;
       const hasBody = (m: ChatMessage | null | undefined) =>
@@ -1444,7 +1449,10 @@ export function useAgentChat({
                 // so the row ends in the true state. Never kept on the message.
                 if (evtName === QUIET_STEP_EVENT) {
                   const on = quietStepOf(evt.value ?? evt.data);
-                  if (on !== null) dispatchRun(threadId, { type: "quiet", at: Date.now(), word: on ? QUIET_STEP_WORDS : null });
+                  if (on !== null) {
+                    dispatchRun(threadId, { type: "quiet", at: Date.now(), word: on ? QUIET_STEP_WORDS : null });
+                    updLast((m) => (!!m.quietStep === on ? m : { ...m, quietStep: on }));
+                  }
                   break;
                 }
                 // A replayed `navigate` moves no page (WS-62 CF-3 done-when 6),

@@ -6298,6 +6298,14 @@ that is on seamless and off inline (STL-7 owns those).
    client ignores each other key and never draws a server string. **Member
    copy:** "Working on your request. This can take a few minutes." An open card
    shows `WAITING_LABEL` first, and a terminal event or a Stop clears the line.
+   **No second line in the trail (SBX-21c verify, 2026-12-04).** While a
+   quiet step runs, the header of the thinking trail says only "Thinking…".
+   It shows no step label, no reasoning tail and no phase words. The flag is
+   `ChatMessage.quietStep`, live only and never saved. The trail starts
+   closed, so the member sees no body without a click. With no quiet step,
+   the header does not change. The status row keeps the spec words. At
+   390 px it cuts them, with the full words in its `title`. A wrap would
+   change the shared row, so this slice leaves it.
 4. **No second line.** Inside `quiet_step`, the §4.11 timer of the call stops,
    as `member_wait` does. The quiet call takes the "showing" slot and sends no
    event, so a parallel slow call gets its line only after "off". The PR writes
@@ -6381,7 +6389,9 @@ for task 4230 (a model key on a dev stack).
 `chat_run_continuity.md` §4.11 and the new test file (21a). `executor.py`,
 `test_seamless_tools.py` (21b). `lib/runStep.ts`, `lib/runStatus.ts`,
 `hooks/useAgentChat.ts`, `lib/chatStream.ts`, `app/api/agent/chat/route.ts`,
-`lib/toolSteps.ts` and `src/lib/quietStep.test.ts` (21c). `sandbox_batch.py` and
+`lib/toolSteps.ts`, `lib/chatStore.ts`, `components/ThinkingContainer.tsx`,
+`components/MarkdownMessage.tsx`, `components/MessageBubble.tsx` and
+`src/lib/quietStep.test.ts` (21c). `sandbox_batch.py` and
 `test_sandbox_held_card.py` (21d).
 
 ```bash

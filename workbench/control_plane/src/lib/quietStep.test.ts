@@ -19,8 +19,16 @@
 // Mutation 5: drop the `QUIET_STEP_EVENT` line from `withCustomEvent`. `quiet-not-kept` turns red.
 // Mutation 6: remove the `build_tool` row of `NAMED`. `quiet-labels` turns red.
 // Mutation 7: remove the quiet branch from one hook loop. `quiet-wired` turns red.
+// Mutation 8: drop `isActive && quietStep ?` from the header title. `quiet-header` turns red.
+// Mutation 9: drop the `quietStep` term from `sameRun`. `quiet-same-run` turns red.
+//
+//   * `quiet-header` (F1 of the verify, 2026-12-04): while a quiet step runs, the closed trail
+//     header shows no step, no reasoning tail and no phase. With no quiet step it is as before.
+//   * `quiet-same-run`: a server row that changes only the quiet step is a change.
 
 import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +37,8 @@ import type { ChatMessage } from "@/lib/chatStore";
 import { FIRST_STEP, IDLE_RUN, WAITING_LABEL, reduceRun, runView, type RunEvent, type RunStatus } from "@/lib/runStatus";
 import { QUIET_STEP_WORDS } from "@/lib/runStep";
 import { describeToolStep } from "@/lib/toolSteps";
+import type { ToolEvent } from "@/components/MarkdownMessage";
+import ThinkingContainer, { QUIET_HEADER } from "@/components/ThinkingContainer";
 
 const STEP = "Reading the project tree";
 
@@ -173,6 +183,67 @@ describe("quiet step (SBX-21c)", () => {
     expect(label(s, 10)).toBe(FIRST_STEP);
     expect(label(reduceRun(s, { type: "event", at: 100, step: STEP }), 200)).toBe(STEP);
     expect(label(reduceRun(s, { type: "event", at: 100, step: null }), 200)).toBe("Working");
+  });
+});
+
+/** The text of the closed trail header, as the member sees it without a click. */
+function header(props: { quietStep?: boolean; isActive?: boolean; phaseWord?: string }): { text: string; body: boolean } {
+  const tools = [
+    { id: "t1", name: "projects_tree", args: {}, status: "done", result: "ok" },
+    { id: "t2", name: "build_tool", args: { brief: "the sandbox brief", gap_id: "g1" }, status: "running" },
+  ] as unknown as ToolEvent[];
+  const html = renderToStaticMarkup(
+    createElement(ThinkingContainer, {
+      toolEvents: tools, progressLines: ["build_tool"], isActive: props.isActive ?? true,
+      reasoningBlocks: ["I will call build_tool with the gap_id g1 in the sandbox now"],
+      phaseWord: props.phaseWord, quietStep: props.quietStep, answerStarted: false,
+    }),
+  );
+  const head = (html.match(/<button[^>]*>([\s\S]*?)<\/button>/)?.[1] ?? html).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return { text: head, body: /data-trail-body/.test(html) };
+}
+
+describe("quiet step, the trail header (SBX-21c, F1)", () => {
+  it("quiet-header: a quiet step shows only the header's idle word, and no tool, tail or phase", () => {
+    const quiet = header({ quietStep: true, phaseWord: "Asking the model" });
+    expect(quiet.text).toBe(QUIET_HEADER);
+    expect(quiet.text).not.toMatch(/sandbox|build_tool|gap_id|steps for your request|Read the project tree|Asking the model/i);
+    // The trail starts closed: the member sees no body without a click.
+    expect(quiet.body).toBe(false);
+    // The header word is not a second copy of the row's sentence.
+    expect(QUIET_HEADER).not.toBe(QUIET_STEP_WORDS);
+  });
+
+  it("quiet-header: with no quiet step, the header is as before", () => {
+    const loud = header({});
+    expect(loud.text).toContain("Building the steps for your request");
+    expect(header({ quietStep: false }).text).toBe(loud.text);
+    // A trail that has ended shows its summary, as before.
+    expect(header({ quietStep: true, isActive: false }).text).toBe(header({ isActive: false }).text);
+  });
+
+  it("quiet-header: the bubble passes the flag through, and both loops set it", () => {
+    const hook = read("../hooks/useAgentChat.ts");
+    expect(hook).toMatch(/\bupd\(\(m\) => \(!!m\.quietStep === on \? m : \{ \.\.\.m, quietStep: on \}\)\)/);
+    expect(hook).toMatch(/updLast\(\(m\) => \(!!m\.quietStep === on \? m : \{ \.\.\.m, quietStep: on \}\)\)/);
+    expect(hook).toContain("quietStep: undefined,");
+    expect(read("../components/MessageBubble.tsx")).toContain("quietStep={message.quietStep}");
+    expect(read("../components/MarkdownMessage.tsx")).toContain("quietStep={quietStep}");
+  });
+});
+
+describe("quiet step, sameRun (SBX-21c)", () => {
+  it("quiet-same-run: a server row that clears only the quiet step is a change", () => {
+    // The run goes on after its park (RESUME-3b, case A), and the stream reads it. The row clears
+    // the quiet step, and each field that sameRun compares stays the same.
+    const startedAt = "2026-12-04T10:00:00.000Z";
+    const s: RunStatus = {
+      ...IDLE_RUN, phase: "working", runKey: "id:r1", parkedRunKey: "id:r1", afterPark: true,
+      startedAt: Date.parse(startedAt), serverSeenAt: 9_000, changedAt: 1, quietStep: QUIET_STEP_WORDS,
+    };
+    const next = reduceRun(s, { type: "server", at: 5_000, run: { state: "running", runId: "r1", startedAt }, streamOpen: true });
+    expect(next).not.toBe(s);
+    expect(next.quietStep).toBeNull();
   });
 });
 
