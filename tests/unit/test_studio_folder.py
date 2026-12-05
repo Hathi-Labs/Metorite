@@ -334,7 +334,7 @@ def test_complete_runs_before_the_validator() -> None:
     def complete(m: dict[str, Any]) -> dict[str, Any]:
         return {**m, "actions": [*m["actions"], added]}
 
-    joined, _, problems = join_folder(folder, complete=complete)
+    joined, _, problems = join_folder(folder, finish=complete)
     assert problems == [] and joined["actions"][-1] == added
 
 
@@ -364,6 +364,15 @@ _LAYOUT_KEYS = re.compile(r"""["'`](?:app\.json|data/[^"'`\n]*)["'`]""")
 #: TypeScript files that may name the layout, each with its reason. Empty on
 #: 2026-12-05: no file of workbench/ names it. A new entry needs a reason here.
 _TS_ALLOWED: dict[str, str] = {}
+#: Python modules that may name the layout, each with its reason. A new entry
+#: needs a reason here.
+_PY_ALLOWED: dict[str, str] = {
+    "packages/acb_playbook/acb_playbook/kit_zip.py": (
+        "ONE-6 (task 5278) writes the outside kit: it maps each JSON schema to "
+        "the layout path that it describes, and it names skill/SKILL.md in a "
+        "doc string. It reads no folder and joins nothing."
+    ),
+}
 
 
 #: The skill file names, which only a reader of the folder needs. A file that
@@ -422,10 +431,14 @@ def test_no_second_join_of_the_folder_exists() -> None:
         if path == _ONE_JOIN:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if _DEF.search(text) or (path.suffix == ".py" and _LAYOUT.search(text)):
+        rel = path.relative_to(_ROOT).as_posix()
+        if _DEF.search(text) or (
+            path.suffix == ".py" and rel not in _PY_ALLOWED and _LAYOUT.search(text)
+        ):
             found.append(str(path.relative_to(_ROOT)))
     assert found == [], "the folder has ONE join: acb_common/studio_folder.py"
     assert _DEF.search(_ONE_JOIN.read_text(encoding="utf-8"))
+    assert all((_ROOT / p).is_file() for p in _PY_ALLOWED), "a stale _PY_ALLOWED entry"
     assert _LAYOUT.search(_ONE_JOIN.read_text(encoding="utf-8"))
 
 
@@ -564,7 +577,7 @@ def test_a_malformed_folder_gives_problems_and_never_raises(seed: int) -> None:
     folder = _mutate(rng, split_folder(_manifest(rng), _files(rng)))
     for complete in (None, lambda m: complete_record_actions(m)[0]):
         try:
-            manifest, _, problems = join_folder(folder, complete=complete)
+            manifest, _, problems = join_folder(folder, finish=complete)
         except FolderRefused as exc:
             # The 409 body of the route encodes too (review round 2).
             json.dumps(_encodable({"message": str(exc), "path": exc.path}),
