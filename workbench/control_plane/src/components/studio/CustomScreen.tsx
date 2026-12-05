@@ -68,7 +68,7 @@ import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
 import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
-import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint } from "@/lib/studio/screenErrors";
+import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint, screenViewerWords } from "@/lib/studio/screenErrors";
 
 export interface CustomScreenProps {
   /** The id of the screen. The broker answers only a message that names it. */
@@ -112,6 +112,9 @@ interface ScreenJob {
 export function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
   // A second try helps only for a fact of the time or the network, never of the source.
   const retryable = RETRYABLE_SCREEN_ERRORS.has(error.code);
+  // L1d D2: the tile says what happened and who can act, in the words of the code. The golden
+  // sentence stays for the author, under the tile.
+  const words = screenViewerWords(error.code);
   return (
     <div data-screen-state="failed" data-screen-code={error.code} className="flex flex-col gap-2">
       <StudioBlockState
@@ -124,6 +127,7 @@ export function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeErr
         filtersActive={false}
         retryable={retryable}
         refusedHint={screenFailureHint(author)}
+        errorWords={words ? { message: words.message, hint: words.hint } : undefined}
         onRetry={retryable ? onRetry : undefined}
       />
       {author ? (
