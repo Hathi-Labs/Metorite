@@ -2027,6 +2027,7 @@ if _HAS_MAF:
                     run_detached,
                 )
                 from orchestrator.stream_relay import (
+                    RunHolderFault,
                     RunOrgMissing,
                     SupersedeRefused,
                 )
@@ -2060,6 +2061,21 @@ if _HAS_MAF:
                         "message": (
                             "This session has no organization, so the "
                             "assistant cannot run here."
+                        ),
+                    }) + "\n\n"
+                    return
+                except RunHolderFault:
+                    # Task 4348 slice 2b-2a (review F3): the run holder could
+                    # not be read or written. A refusal that blames nobody,
+                    # never the direct stream below. Before SupersedeRefused,
+                    # its parent class.
+                    _log.warning("copilot_chat.run_state_unavailable")
+                    yield "data: " + _json.dumps({
+                        "type": "RUN_ERROR",
+                        "code": "run_state_unavailable",
+                        "message": (
+                            "The run state cannot be read now. Try again in "
+                            "a moment."
                         ),
                     }) + "\n\n"
                     return
