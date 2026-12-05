@@ -433,7 +433,7 @@ class _World(SimpleNamespace):
         self.log.append("audit_in")
         self.audits_in.append(kw)
 
-    async def emit(self, event_type: str, payload: Any) -> None:
+    async def emit(self, event_type: str, payload: Any, **_link: Any) -> None:
         self.events.append((event_type, payload))
 
     async def read_body(self, request: Any) -> bytes:

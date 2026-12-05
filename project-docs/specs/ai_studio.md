@@ -1240,7 +1240,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D19c** | open | STD | see row | [row](ai_studio_rows/D19c.md) |
 | **D20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D20.md) |
 | **D21** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D21.md) |
-| **D22** | 🔨 PART BUILT, dark (2026-11-15, task 3086): D22a only | STD | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
+| **D22** | 🔨 PART BUILT, dark: D22a (2026-11-15, task 3086) and D22c-1 (2026-12-04, task 2366) | STD, D22c-1 HIGH | AGENT-SAFE | [row](ai_studio_rows/D22.md) |
 | **D23a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a.md) |
 | **D23a-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D23a-2.md) |
 | **D23b** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/D23b.md) |
