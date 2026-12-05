@@ -272,6 +272,61 @@ async def test_an_update_with_no_change_shows_no_card(monkeypatch) -> None:
     assert "has those values already" in out
 
 
+@pytest.mark.parametrize("changes", [{"token": "x"}, {"token": None}, {"version": 99}])
+async def test_a_key_that_is_no_key_of_a_form_never_shows_the_token(
+    changes: dict, monkeypatch,
+) -> None:
+    """The read row of a live form holds the live token. A key that is no
+    key of a form is dropped before the card, so no stored value of it is
+    shown. Mutation: keep each key that differs from the read -> red."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _M.crm_update_form(FORM_ID, changes)
+    assert TOKEN not in out
+    assert all(TOKEN not in _card_text(c) for c in cards)
+    assert cards == [] and writes(calls) == []
+    assert out.startswith("Nothing was changed.")
+
+
+async def test_an_unknown_key_beside_a_form_key_is_not_sent_or_shown(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _M.crm_update_form(FORM_ID, {"name": "Demo requests", "token": "x"})
+    shown = _card_text(cards[0])
+    assert TOKEN not in shown and TOKEN not in out and "token" not in shown
+    assert writes(calls)[0]["json"] == {"name": "Demo requests", "version": 3}
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+async def test_a_required_value_that_is_no_bool_is_refused_in_words(
+    value: Any, monkeypatch,
+) -> None:
+    """The route reads ``required`` as a lax bool, so "false" saves as
+    optional. The tool refuses it before the card, so a card never says
+    required for a field the route keeps optional. Mutation: drop the
+    refusal -> a card -> red."""
+    fields = [{**_FIELDS[0], "required": value}]
+    for call in (lambda: _M.crm_create_form("Webinar sign-up", fields),
+                 lambda: _M.crm_update_form(FORM_ID, {"fields": fields})):
+        cards = approve(monkeypatch)
+        calls = _gateway(monkeypatch)
+        out = await call()
+        assert cards == [] and writes(calls) == [], value
+        assert out.startswith("Nothing was changed. The required value"), out
+
+
+async def test_the_card_says_required_only_for_true(monkeypatch) -> None:
+    """A field with no ``required`` saves as optional (the route's default),
+    and the card says so. Mutation: the card reads a truthy value -> red."""
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch)
+    optional = {k: v for k, v in _FIELDS[0].items() if k != "required"}
+    await _M.crm_create_form("Webinar sign-up", [optional, {**_FIELDS[0], "key": "e2",
+                                                            "required": False}])
+    shown = _card_text(cards[0])
+    assert ", required," not in shown and shown.count(", optional,") == 2
+
+
 # ── 2. A held chat ──────────────────────────────────────────────────────────
 
 

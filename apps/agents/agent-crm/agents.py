@@ -9476,7 +9476,7 @@ def _form_field_card(field: Any) -> str:
     if not isinstance(field, dict):
         return _form_value(field)
     bits = [f"type {data(field.get('type'))}",
-            "required" if field.get("required") else "optional"]
+            "required" if field.get("required") is True else "optional"]
     if field.get("placeholder"):
         bits.append(f"placeholder {data(field.get('placeholder'))}")
     options = field.get("options")
@@ -9492,6 +9492,22 @@ def _form_field_card(field: Any) -> str:
     if extra:
         bits.append("other keys " + ", ".join(data(k) for k in extra))
     return f"{data(field.get('label'))} (key {data(field.get('key'))}, {', '.join(bits)})"
+
+
+def _form_required_refusal(fields: Any) -> str:
+    """The words that refuse a list of fields before its card, or "". The
+    route reads ``required`` as a lax bool, so the text "false" saves as
+    optional. A card can then disagree with the write. So a value that is not
+    true or false is refused, and the card shows only what the route keeps."""
+    if not isinstance(fields, list):
+        return ""
+    bad = [f for f in fields if isinstance(f, dict) and "required" in f
+           and not isinstance(f.get("required"), bool)]
+    if not bad:
+        return ""
+    names = ", ".join(data(f.get("key") or f.get("label")) for f in bad)
+    return (f"Nothing was changed. The required value of each field must be true or "
+            f"false. Repair it for: {names}.")
 
 
 def _form_key_card(key: str, value: Any) -> str:
@@ -9596,7 +9612,7 @@ async def crm_create_form(
     A publish needs ``privacy_contact``, the email that takes privacy
     requests. ``closes_at`` is an ISO time. The CRM checks each value and
     names what it refuses."""
-    refusal = await _forms_write_gate()
+    refusal = await _forms_write_gate() or _form_required_refusal(fields)
     if refusal:
         return refusal
     body: dict[str, Any] = {"name": name, "target": target, "fields": fields,
@@ -9651,20 +9667,25 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     if row is None:
         return refusal
     title = str(row.get("name") or form)
-    # The version is the one of this read, never one of the model.
+    # Only a key of a form goes on. The version is the one of this read, and
+    # a key such as the token is never read back onto a card.
     asked = {k: v for k, v in (changes if isinstance(changes, dict) else {}).items()
-             if k != "version"}
+             if k in _FORM_KEY_WORDS}
+    if not asked:
+        return (f"Nothing was changed. Give a key of a form to change the form "
+                f"{data(title)}: " + ", ".join(_FORM_KEY_WORDS) + ".")
     sent = {k: v for k, v in asked.items() if k not in row or row.get(k) != v}
     if not sent:
         return f"The form {data(title)} has those values already. Nothing was changed."
+    refusal = _form_required_refusal(sent.get("fields"))
+    if refusal:
+        return refusal
     card: dict[str, Any] = {"name": data(title)}
     for key, value in sent.items():
-        line = f"{_form_key_card(key, row.get(key))} → {_form_key_card(key, value)}"
-        card_key = _form_card_key(key)
-        card[card_key] = (f"{card[card_key]}; {data(key)}: {line}" if card_key in card
-                          else (line if key in _FORM_KEY_WORDS else f"{data(key)}: {line}"))
+        card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
+                                     f"{_form_key_card(key, value)}")
     card["what changes"] = "Only the values above."
-    changed = ", ".join(_FORM_KEY_WORDS.get(k, "another key").lower() for k in sent)
+    changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
