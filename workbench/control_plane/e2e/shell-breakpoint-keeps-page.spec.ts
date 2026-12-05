@@ -111,6 +111,32 @@ test("the box token stays on screen, and the page is not mounted again, across t
   expect(await cardKeptMark(page)).toBe(true);
 });
 
+test("full frame with chat on: the box token stays on screen, and the page is not mounted again, across the phone width", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const k of ["cc-shell-bar", "cc-shell-nav", "cc-shell-chat"]) localStorage.setItem(k, "1");
+  });
+  await page.setViewportSize(DESKTOP);
+  await setup(page);
+  await page.goto("/integrations?view=agents");
+  await expect(page.getByTestId("agents-connect-card")).toBeVisible();
+
+  await page.getByRole("button", { name: "Connect a box" }).click();
+  await page.getByPlaceholder("build-server").fill("build-server");
+  await page.getByTestId("box-form").evaluate((form) => (form as HTMLFormElement).requestSubmit());
+  await expect(page.getByTestId("box-token-value")).toHaveValue(TOKEN);
+  await markCard(page);
+
+  await toPhone(page);
+  await expect(page.getByTestId("box-token-panel")).toBeVisible();
+  await expect(page.getByTestId("box-token-value")).toHaveValue(TOKEN);
+  expect(await cardKeptMark(page)).toBe(true);
+
+  await toDesktop(page);
+  await expect(page.getByTestId("box-token-panel")).toBeVisible();
+  await expect(page.getByTestId("box-token-value")).toHaveValue(TOKEN);
+  expect(await cardKeptMark(page)).toBe(true);
+});
+
 test("the page sits in the shell's one page host, in both layouts", async ({ page }) => {
   await page.setViewportSize(DESKTOP);
   await setup(page);

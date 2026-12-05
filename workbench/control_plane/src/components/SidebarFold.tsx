@@ -151,8 +151,10 @@ export function SidebarFoldProvider({
         toggle();
       }
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    // `window` in the capture phase, as the ShellFrame keys do. The page draws
+    // in a portal host, so a page handler that stops a key must not hide it.
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [off, toggle]);
 
   // The pulse runs three times (`.sidebar-beacon`, about 3.7s), then ends.
