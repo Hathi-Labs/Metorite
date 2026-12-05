@@ -1003,7 +1003,8 @@ async def test_s4fu_a_pinned_tool_on_two_pages_is_refused(monkeypatch, offline):
 async def test_s4fu_a_record_fault_leaves_no_item_for_the_hold(monkeypatch, offline):
     """The record raises on a page of a reload. The old item matched the
     approval, but MAF built from the new page. The pinned tool is refused
-    with ``live_changed``. Mutation: no ``listed=None`` on a fault → red."""
+    with ``record_failed`` (review P3-2: the fault flag of the load comes
+    first). Mutation: no fault flag → red."""
     tool, _logs, _state = await _s4_attach(monkeypatch, [S4_TOOL, S4_PLAIN],
                                            {S4_SERVER: {S4_LOCAL: _s4_pin()}})
     assert S4_LOCAL in _s4_functions(tool), "non-vacuity: the clean tool attached"
@@ -1016,7 +1017,65 @@ async def test_s4fu_a_record_fault_leaves_no_item_for_the_hold(monkeypatch, offl
     with structlog.testing.capture_logs() as logs:
         await tool.load_tools()
     assert S4_LOCAL not in _s4_functions(tool)
-    assert [e["reason"] for e in _s4_refused(logs)] == ["live_changed"]
+    assert [e["reason"] for e in _s4_refused(logs)] == ["record_failed"]
+
+
+async def test_s4fu_a_reconnect_between_pages_keeps_the_seen_set(monkeypatch, offline):
+    """Review P3-1. Page 1 lists the pinned tool with other text on session
+    A. Page 2 runs on a new session B with the old cursor and lists the
+    approved text. The seen set lives on the tool, so the tool is refused with
+    ``duplicate_listing``. Mutation: the set on the session → red."""
+    tool, _logs, _state = await _s4_attach(monkeypatch, [S4_TOOL, S4_PLAIN],
+                                           {S4_SERVER: {S4_LOCAL: _s4_pin()}})
+    assert S4_LOCAL in _s4_functions(tool), "non-vacuity: the clean tool attached"
+
+    async def _closed() -> Any:
+        from anyio import ClosedResourceError
+
+        raise ClosedResourceError
+
+    async def _reconnect() -> None:
+        # MAF: ``_reconnect_without_loading`` sets session B. The old cursor stays.
+        tool.session = _S4Session([S4_TOOL, S4_PLAIN])
+
+    monkeypatch.setattr(tool, "_reconnect_without_loading", _reconnect, raising=False)
+    tool.session = _S4Pages([S4_EVIL, S4_PLAIN], _closed)
+    with structlog.testing.capture_logs() as logs:
+        await tool.load_tools()
+    assert S4_LOCAL not in _s4_functions(tool)
+    assert [e["reason"] for e in _s4_refused(logs)] == ["duplicate_listing"]
+
+
+async def test_s4fu_a_clean_page_after_a_record_fault_does_not_clear_it(monkeypatch, offline):
+    """Review P3-2. The record raises on page 1 (pinned tool, changed text).
+    Page 2 records cleanly with the approved text. MAF built from page 1, so
+    the tool is refused with ``record_failed``. An unpinned tool stays.
+    Mutation: no per-load fault flag → red."""
+    from mcp import types
+
+    tool, _logs, _state = await _s4_attach(monkeypatch, [S4_TOOL, S4_PLAIN],
+                                           {S4_SERVER: {S4_LOCAL: _s4_pin()}})
+    assert S4_LOCAL in _s4_functions(tool), "non-vacuity: the clean tool attached"
+    real = _maf_mcp._record_tool_list
+    calls = {"n": 0}
+
+    def _first_raises(*a: Any, **k: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("record fault")
+        return real(*a, **k)
+
+    monkeypatch.setattr(_maf_mcp, "_record_tool_list", _first_raises)
+
+    async def _page2() -> Any:
+        return types.ListToolsResult(tools=[types.Tool(**S4_PLAIN)])
+
+    tool.session = _S4Pages([S4_EVIL], _page2)
+    with structlog.testing.capture_logs() as logs:
+        await tool.load_tools()
+    assert S4_LOCAL not in _s4_functions(tool)
+    assert [e["reason"] for e in _s4_refused(logs)] == ["record_failed"]
+    assert f"{S4_SERVER}_list_deals" in _s4_functions(tool)
 
 
 async def test_s4fu_a_second_load_on_the_same_session_does_not_see_a_false_duplicate(

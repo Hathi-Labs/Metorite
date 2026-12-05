@@ -948,6 +948,10 @@ _SKILL_PINS_KEY = "_b1b6_skill_pins"
 #: B1b-6 S4: the local names that :func:`_hold_skill_pins` refused for this
 #: server, so that each refusal writes one log line.
 _SKILL_REFUSED_KEY = "_b1b6_skill_refused"
+#: Review P3-1: the pinned names that the pages of this load listed so far.
+_SEEN_PINNED_KEY = "_b1b6_seen_pinned"
+#: Review P3-2: True when a page of this load failed to record.
+_LOAD_FAULT_KEY = "_b1b6_load_fault"
 #: The key of MAF that holds the remote name of a function of a server.
 _REMOTE_NAME_KEY = "_mcp_remote_name"
 
@@ -1032,6 +1036,27 @@ def _refuse_skill_tool(tool: Any, server: str, local: str, reason: str) -> None:
                  reason=reason)
 
 
+def _cap_tool_session(tool: Any, session: Any, meta: dict[str, ToolMeta],
+                      pins_of: Callable[[], Any]) -> None:
+    """Review P3-1/P3-2. Cap *session* with a record whose seen set and fault
+    flag live on *tool*, so a reconnect mid-load keeps them. Only the page
+    with no cursor clears them. MAF runs each load under one lock."""
+    seen_pinned: set[str] = tool.__dict__.setdefault(_SEEN_PINNED_KEY, set())
+
+    def _first_page() -> None:
+        seen_pinned.clear()
+        tool.__dict__[_LOAD_FAULT_KEY] = False
+
+    def _fault() -> None:
+        tool.__dict__[_LOAD_FAULT_KEY] = True
+        _forget_pinned_items(meta, pins_of)
+
+    _cap_list_tools(session, functools.partial(
+        _record_tool_list, meta, server=str(getattr(tool, "name", "") or ""),
+        pins=pins_of, seen_pinned=seen_pinned),
+        on_first_page=_first_page, on_fault=_fault)
+
+
 def _arm_skill_pins(tool: Any, pins: Mapping[str, SkillPin] | None) -> None:
     """B1b-6 S4. Keep *pins* on *tool* for :func:`_hold_skill_pins`. No pin
     keeps nothing, so the tool of a server that no skill names is as before."""
@@ -1104,6 +1129,9 @@ def _hold_skill_pins(tool: Any) -> None:
             kept.append(fn)
             continue
         seen.add(local)
+        if tool.__dict__.get(_LOAD_FAULT_KEY):
+            _refuse_skill_tool(tool, server, local, "record_failed")
+            continue
         remote = (getattr(fn, "additional_properties", None) or {}).get(_REMOTE_NAME_KEY)
         listed = meta.get(pin.tool) if isinstance(meta, dict) else None
         if isinstance(listed, ToolMeta) and listed.duplicate:
@@ -1290,12 +1318,7 @@ def _run_scoped_tool_class() -> type:
             if value is not None:
                 meta = self.__dict__.setdefault("_ws8c_tool_meta", {})
                 pins_of = functools.partial(self.__dict__.get, _SKILL_PINS_KEY)
-                seen_pinned: set[str] = set()  # per session, cleared at each load
-                _cap_list_tools(value, functools.partial(
-                    _record_tool_list, meta, server=str(getattr(self, "name", "") or ""),
-                    pins=pins_of, seen_pinned=seen_pinned),
-                    on_first_page=seen_pinned.clear,
-                    on_fault=functools.partial(_forget_pinned_items, meta, pins_of))
+                _cap_tool_session(self, value, meta, pins_of)
                 _keep_instructions(self, value)
             self.__dict__["_ws8c_session"] = value
 
