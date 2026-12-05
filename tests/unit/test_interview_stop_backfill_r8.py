@@ -46,7 +46,7 @@ from typing import Any
 
 import pytest
 
-from tests.unit.r8_roles import alter_role
+from tests.unit.r8_roles import alter_role, member_of
 
 pytest.importorskip("sqlalchemy")
 
@@ -62,7 +62,10 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 pytestmark = _DB_GATE
 
 #: Owns ``user_settings`` and is NOT a superuser, as the production runner.
-_OWNER_ROLE = "acb_owner_pz32stop"
+#: The name is new for each run, and the module drops the role at the end
+#: (task 5231). On Cloud SQL a role is cluster-wide, so a fixed name stayed
+#: behind and two runs at once could collide on it.
+_OWNER_ROLE = f"acb_owner_pz32stop_{uuid.uuid4().hex[:8]}"
 _OWNER_PW = "pz32stop_owner_pw"
 
 #: Found by content, never by number (R1): a renumber at merge must not read
@@ -113,27 +116,60 @@ def world(promoted):
     """The promoted catalog, with ``user_settings`` owned by a role that RLS
     binds. The rows of this module go at the end."""
     db = promoted.admin_engine.url.database
-    with create_engine(promoted.admin_engine.url, isolation_level="AUTOCOMMIT").connect() as c:
-        c.execute(text(
-            f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_OWNER_ROLE}')"
-            f" THEN CREATE ROLE {_OWNER_ROLE} LOGIN; END IF; END $$;"))
-        alter_role(c, f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
-        c.execute(text(f'GRANT CONNECT ON DATABASE "{db}" TO {_OWNER_ROLE}'))
-        c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_OWNER_ROLE}"))
-        c.execute(text(f"GRANT SELECT ON organization TO {_OWNER_ROLE}"))
-        owner = c.execute(text("SELECT tableowner FROM pg_tables "
-                               "WHERE tablename = 'user_settings'")).scalar_one()
-        c.execute(text(f"ALTER TABLE user_settings OWNER TO {_OWNER_ROLE}"))
-    promoted.owner_url = promoted.admin_engine.url.set(username=_OWNER_ROLE,
-                                                       password=_OWNER_PW)
-    promoted.pz32_made = []
-    yield promoted
-    with promoted.admin_engine.begin() as c:
-        for org, email in promoted.pz32_made:
-            c.execute(text("DELETE FROM user_settings WHERE organization_id = CAST(:o AS uuid)"
-                           " AND user_id = :u"), {"o": org, "u": email})
-        c.execute(text(f'ALTER TABLE user_settings OWNER TO "{owner}"'))
+    # The outer try starts before the CREATE ROLE, so a failed setup still
+    # drops the role (task 5231).
+    try:
+        with create_engine(promoted.admin_engine.url, isolation_level="AUTOCOMMIT").connect() as c:
+            c.execute(text(
+                f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_OWNER_ROLE}')"
+                f" THEN CREATE ROLE {_OWNER_ROLE} LOGIN; END IF; END $$;"))
+            alter_role(c, f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
+                           "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
+            c.execute(text(f'GRANT CONNECT ON DATABASE "{db}" TO {_OWNER_ROLE}'))
+            c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_OWNER_ROLE}"))
+            c.execute(text(f"GRANT SELECT ON organization TO {_OWNER_ROLE}"))
+            owner = c.execute(text("SELECT tableowner FROM pg_tables "
+                                   "WHERE tablename = 'user_settings'")).scalar_one()
+        # AROH-1i 2c-f (task 5227): on Cloud SQL the admin is not a superuser.
+        # After the hand-over it reads and writes user_settings, and at the end it
+        # takes the table back. Both need the rights of the owner role, so
+        # ``member_of`` joins the admin to it for the module. The new owner needs
+        # CREATE on the schema for the move only, as in task 5059. Advisory (R7):
+        # CI runs as a superuser, so only the aroh-sql-test run
+        # (``scripts/aroh/sql_test.sh r8``) proves this path.
+        with member_of(promoted.admin_engine, _OWNER_ROLE):
+            with promoted.admin_engine.begin() as c:
+                c.execute(text(f"GRANT CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
+                c.execute(text(f"ALTER TABLE user_settings OWNER TO {_OWNER_ROLE}"))
+                c.execute(text(f"REVOKE CREATE ON SCHEMA public FROM {_OWNER_ROLE}"))
+            promoted.owner_url = promoted.admin_engine.url.set(
+                username=_OWNER_ROLE, password=_OWNER_PW)
+            promoted.pz32_made = []
+            try:
+                yield promoted
+            finally:
+                with promoted.admin_engine.begin() as c:
+                    for org, email in promoted.pz32_made:
+                        c.execute(text("DELETE FROM user_settings"
+                                       " WHERE organization_id = CAST(:o AS uuid)"
+                                       " AND user_id = :u"), {"o": org, "u": email})
+                    c.execute(text(f'ALTER TABLE user_settings OWNER TO "{owner}"'))
+                    # The admin is a member here, so it may drop the grants of
+                    # the role (the database, the schema, organization).
+                    c.execute(text(f"DROP OWNED BY {_OWNER_ROLE}"))
+    finally:
+        # After ``member_of`` has revoked the membership (task 5231). A setup
+        # that failed may leave the grants of the admin, so revoke them first.
+        # Each REVOKE is a no-op after ``DROP OWNED``.
+        with create_engine(promoted.admin_engine.url,
+                           isolation_level="AUTOCOMMIT").connect() as c:
+            c.execute(text(
+                f"DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{_OWNER_ROLE}') THEN"
+                f' REVOKE ALL ON DATABASE "{db}" FROM {_OWNER_ROLE};'
+                f" REVOKE ALL ON SCHEMA public FROM {_OWNER_ROLE};"
+                f" REVOKE ALL ON organization FROM {_OWNER_ROLE};"
+                f" DROP ROLE {_OWNER_ROLE};"
+                " END IF; END $$;"))
 
 
 def _put(world, org: str, profile: dict[str, Any]) -> str:

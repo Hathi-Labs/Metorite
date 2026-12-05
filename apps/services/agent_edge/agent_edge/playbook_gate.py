@@ -22,6 +22,8 @@ from acb_playbook import Topic, load_all
 #: ``{slug: the reader of its second flag}``.
 GATED: dict[str, Callable[[object], bool]] = {
     "fleet": agent_oauth.fleet_playbook_allowed,
+    # FLEET-18 (task 5102): the recipes of each topology for each harness.
+    "fleet/recipes": agent_oauth.fleet_playbook_allowed,
 }
 
 

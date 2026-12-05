@@ -1555,10 +1555,74 @@ class TestTheFleetGate:
         from acb_playbook import CLIENTS, load_topic
         from acb_playbook.kit_zip import build_files
 
-        marker = load_topic("fleet").title.encode()
-        for client in CLIENTS:
-            files = build_files(client, "https://mcp.example.test/mcp")
-            assert not any(marker in data for data in files.values()), client
+        for slug in ("fleet", "fleet/recipes"):
+            marker = load_topic(slug).title.encode()
+            for client in CLIENTS:
+                files = build_files(client, "https://mcp.example.test/mcp")
+                assert not any(marker in data for data in files.values()), (slug, client)
+
+    # ── FLEET-18 (task 5102): the recipes page and the pointer of choose_topology.
+    # Mutations (R7): the gate drops ``fleet/recipes``, ``get`` adds the pointer
+    # with no gate check, or the pointer moves into ``topics``.
+
+    async def _choose_text(self) -> str:
+        r = await _send(_get({}, name="choose_topology"), READ_ONLY)
+        return r.json()["result"]["messages"][0]["content"]["text"]
+
+    async def test_read_playbook_does_not_serve_the_recipes(self, dark):
+        r = await _call_playbook({"topic": "fleet/recipes"})
+        assert "Run a team in your coding tool" not in r.text
+        for arguments in ({}, {"topic": "index"}):
+            assert "fleet/recipes" not in (await _call_playbook(arguments)).text
+
+    async def test_the_pointer_needs_both_flags(self, dark):
+        from agent_edge import playbook_prompts as pp
+        if "choose_topology" not in [p["name"] for p in await _listed(READ_ONLY)]:
+            return  # the playbook flag is closed, so the prompt itself is dark.
+        text = await self._choose_text()
+        assert text == pp.text(pp.PROMPTS["choose_topology"], None)
+        assert "fleet/recipes" not in text
+
+    async def test_the_closed_gate_text_is_the_text_of_today(self, armed, monkeypatch):
+        """With the fleet flag closed, choose_topology is listed and its message is
+        exactly ``text``, which FLEET-18 does not change."""
+        from agent_edge import playbook_prompts as pp
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "")
+        assert "choose_topology" in [p["name"] for p in await _listed(READ_ONLY)]
+        assert await self._choose_text() == pp.text(pp.PROMPTS["choose_topology"], None)
+        r = await _send(_get({"task": "42"}, name="choose_topology"), READ_ONLY)
+        body = r.json()["result"]["messages"][0]["content"]["text"]
+        assert body == pp.text(pp.PROMPTS["choose_topology"], "#42")
+
+    async def test_both_flags_add_the_pointer_and_serve_the_recipes(self, armed, monkeypatch):
+        from agent_edge import playbook_prompts as pp
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
+        topic, pointer = pp.POINTERS["choose_topology"]
+        assert topic == "fleet/recipes"
+        assert await self._choose_text() == (
+            pp.text(pp.PROMPTS["choose_topology"], None) + "\n\n" + pointer)
+        page = (await _call_playbook({"topic": "fleet/recipes"})).json()["result"]["structuredContent"]
+        assert page["topic"]["slug"] == "fleet/recipes"
+        index = (await _call_playbook({"topic": "index"})).json()["result"]["structuredContent"]
+        assert "- `fleet/recipes`" in index["topic"]["body"]["untrusted_text"]
+
+    def test_the_pointer_is_fixed_neutral_text_that_names_real_tools(self):
+        """The pointer names no harness and no write tool. The recipes topic stays
+        out of ``topics``, so a refused organization still sees the prompt."""
+        from agent_edge import playbook_gate
+        from agent_edge import playbook_prompts as pp
+
+        from tests.unit.test_playbook_org_neutral import hits
+        assert "fleet/recipes" not in pp.PROMPTS["choose_topology"].topics
+        for name, (slug, sentence) in pp.POINTERS.items():
+            assert name in pp.PROMPTS and slug in playbook_gate.GATED
+            assert hits(sentence) == []
+            named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", sentence))
+            assert named <= set(tools.TOOLS) - WRITE_TOOLS, named
+            for harness in ("Claude", "Codex", "Antigravity"):
+                assert harness not in sentence
 
     def test_each_edge_module_reads_topics_through_the_gate(self):
         """A new door that calls the loader directly would skip the second flag.
