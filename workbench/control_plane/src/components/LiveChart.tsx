@@ -190,7 +190,7 @@ export default function LiveChart({ spec, bare = false, maxHeight, label, onPick
           const n = Array.isArray(spec0.labels) ? spec0.labels.length : 0;
           const column = (x: number, y: number): number | null => {
             if (!c.containPixel({ gridIndex: 0 }, [x, y])) return null;
-            const at = c.convertFromPixel({ xAxisIndex: 0 }, [x, y]) as unknown;
+            const at = c.convertFromPixel({ gridIndex: 0 }, [x, y]) as unknown;
             const i = Math.round(Number(Array.isArray(at) ? at[0] : at));
             return Number.isInteger(i) && i >= 0 && i < n ? i : null;
           };

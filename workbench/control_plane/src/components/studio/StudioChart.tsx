@@ -55,9 +55,10 @@ export function StudioChart({ data, rows }: { data: unknown; rows: Row[] }) {
       <LiveChart spec={built.spec} label={title ?? "Chart"} onPick={onPick} />
       {built.note && <p data-chart-note="" className="text-xs text-muted-foreground">{built.note}</p>}
       {pick && options.length > 0 ? (
-        <div className="flex justify-end" data-chart-groups="">
+        // The filter box takes the focus when the list opens, so Tab reaches each group and Enter opens it.
+        <div className="flex justify-center" data-chart-groups="">
           <SelectButton label={`Open the list of one group: ${pick.title}`} prompt="Open a group" value="" widthClass="w-48"
-            align="end" filterAbove={8} options={options} onChange={(v) => v && pick.open(v)} />
+            filterAbove={0} options={options} onChange={(v) => v && pick.open(v)} />
         </div>
       ) : null}
     </div>
