@@ -75,6 +75,13 @@ read. :func:`code_approval_allowed` is its one reader. The route passes the
 answer to the store, and the store reads no flag. A flip in production is
 the gate ``enforcement-flip``.
 
+``STUDIO_CODE_SCREENS_ORGS`` (L1b) has the same grammar and the same
+default. It opens the viewer read of the screen files of an approved
+installed version, and the screen half of the approve: a version of screen
+and module files then approves with ``STUDIO_CODE_APPROVAL_ORGS`` too.
+:func:`code_screens_allowed` is its one reader. A flip in production is the
+gate ``enforcement-flip``.
+
 ``STUDIO_MODULE_ACTIONS_ORGS`` (CE-4b) has the same grammar and the same
 default. It opens ``GET /studio/actions?modules=true``: one row for each
 module of an approved version that reaches the member. With the org off the
@@ -331,6 +338,19 @@ def code_approval_allowed(organization_id: str | None) -> bool:
     if not organization_id:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_code_approval_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def code_screens_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CODE_SCREENS_ORGS`` holds the org, or holds ``*``
+    (L1b). Default OFF. The one reader of the setting. With it on, a viewer
+    reads the screen files of an approved installed version, and, with
+    :func:`code_approval_allowed` too, a version of screen and module files
+    may be approved. The org comes from the session, never from request
+    input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_code_screens_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

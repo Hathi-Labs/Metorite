@@ -30,6 +30,8 @@ saved views of an app. It is the one tool of the pack ``studio-views``.
 The two code tools (WS-STU G16a, task 4787) read and change the TS and TSX
 files of the draft of an app. They are the pack ``studio-code``, and only a
 member with the code right gets them.
+The look tool (WS-STU LOOK-4c-1, task 5074) checks the look of the first page
+of the draft of an app. It is the one tool of the pack ``studio-look``.
 
 It never runs as an agent. The name "studio-builder" is in no agent list: not
 the registry, the picker, a specialist tool or the registry block. Only the
@@ -51,6 +53,7 @@ from acb_skills.custom_app_tools import CUSTOM_APP_TOOLS
 from acb_skills.studio_tools import (
     STUDIO_APPROVAL_TOOLS,
     STUDIO_CODE_TOOLS,
+    STUDIO_LOOK_TOOLS,
     STUDIO_PACKAGE_TOOLS,
     STUDIO_RECORD_TOOLS,
     STUDIO_REPAIR_TOOLS,
@@ -74,7 +77,7 @@ _TOOLS = [*STUDIO_TOOLS, *STUDIO_SKILL_TOOLS, *STUDIO_PACKAGE_TOOLS, *STUDIO_REC
           *STUDIO_WORKFLOW_TOOLS, *STUDIO_WORKFLOW_WRITE_TOOLS, *STUDIO_WORKFLOW_ACT_TOOLS,
           *STUDIO_SHARE_TOOLS,
           *STUDIO_REPAIR_TOOLS, *CUSTOM_APP_TOOLS, *STUDIO_APPROVAL_TOOLS, *STUDIO_VIEW_TOOLS,
-          *STUDIO_CODE_TOOLS]
+          *STUDIO_CODE_TOOLS, *STUDIO_LOOK_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:
@@ -136,7 +139,8 @@ def build_agents() -> list[Any]:
                 "or a group. One ask tool asks an admin to connect what an app needs, or "
                 "withdraws that ask. One view tool lists, saves, changes, shares and "
                 "deletes the saved views of an app. Two code tools read and change the "
-                "code files of the draft of an app."
+                "code files of the draft of an app. One look tool checks the look of the "
+                "first page of the draft of an app."
             ),
             tools=_agent_tools(),
         )

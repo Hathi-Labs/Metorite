@@ -144,6 +144,9 @@ JOB_STAGE: dict[str, str | None] = {
     "ci_local": "ci",
     "merge_queue": "merge",
     "release": None,
+    # FLEET-9: the switch of the account of a machine is not a stage of a
+    # task, so it reads no stage.
+    "account_switch": None,
 }
 
 #: The words in a sub-agent name that make it a verifier or a reviewer. Each

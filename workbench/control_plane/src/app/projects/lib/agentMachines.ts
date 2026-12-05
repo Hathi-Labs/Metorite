@@ -17,6 +17,7 @@ import { productName } from "@/lib/brand";
 import { type StatusAccent, accentForHue } from "@/lib/statusAccent";
 
 import { ageWords } from "./agentBaton";
+import { PAUSED_LIMIT_TEXT, type PausedLimit } from "./agentRuns";
 import type { LensSession } from "./agentLenses";
 import { NO_MACHINE_WORD, type MachineTone, sessionsOfMachine } from "./agentTree";
 
@@ -41,6 +42,22 @@ export interface MachineLimit {
   lanes: string[];
   /** FLEET-3: the sign-ins that are gone, sorted. Only `signed_out` holds one. */
   sign_in?: LimitSignIn[];
+}
+
+/** FLEET-9: the word of the test call of a switch. */
+export type SwitchTest = "passed" | "failed" | "not_run";
+
+/**
+ * FLEET-9b (task 5157, §3.14 rule F7): the newest account switch of a machine.
+ * The server masks `from` and `to`. The page shows them as they come.
+ */
+export interface LastSwitch {
+  at: string | null;
+  from: string | null;
+  to: string;
+  /** `null`: a word that this page does not know. */
+  test: SwitchTest | null;
+  state: "passed" | "failed" | null;
 }
 
 /**
@@ -78,6 +95,8 @@ export interface AgentMachine {
   room_limit?: RoomLimit | null;
   // LIMIT-1b. Absent: the flag is off. `null`: none to show. An empty list: no limit.
   limits?: MachineLimit[] | null;
+  // FLEET-9. Absent or `null`: no switch to show.
+  last_switch?: LastSwitch | null;
 }
 
 export interface AgentMachines {
@@ -120,6 +139,25 @@ function parseLimits(raw: unknown): MachineLimit[] | null {
     });
   }
   return out;
+}
+
+const SWITCH_TESTS: readonly string[] = ["passed", "failed", "not_run"];
+
+/** FLEET-9. The switch record of one row. A record with no `to` reads `null`. */
+function parseLastSwitch(raw: unknown): LastSwitch | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const to = str(r.to);
+  if (to === null) return null;
+  const at = str(r.at);
+  const test = str(r.test);
+  return {
+    at: at !== null && !Number.isNaN(Date.parse(at)) ? at : null,
+    from: str(r.from),
+    to,
+    test: test !== null && SWITCH_TESTS.includes(test) ? (test as SwitchTest) : null,
+    state: r.state === "passed" || r.state === "failed" ? r.state : null,
+  };
 }
 
 function parseMachine(raw: unknown): AgentMachine | null {
@@ -167,6 +205,7 @@ function parseMachine(raw: unknown): AgentMachine | null {
     room_limit: limit && ROOM_LIMITS.includes(limit) ? (limit as RoomLimit) : null,
     // The key stays distinct: the reread of the hook starts only when it is there.
     ...("limits" in r ? { limits: parseLimits(r.limits) } : {}),
+    last_switch: parseLastSwitch(r.last_switch),
   };
 }
 
@@ -251,6 +290,40 @@ export function sortMachines(machines: readonly AgentMachine[]): AgentMachine[] 
   });
 }
 
+/* ── The last switch (FLEET-9b) ──────────────────────────────────────────── */
+
+/** "Last switch at 09:30". Another day names the day too, by `resetClock`. */
+export function switchTimeWords(s: Pick<LastSwitch, "at">, nowMs: number, timeZone?: string): string {
+  const at = resetClock(s.at, nowMs, timeZone);
+  return at === null ? "Last switch, time not reported" : `Last switch at ${at}`;
+}
+
+/** The two account names, as the server masked them. */
+export function switchAccountWords(s: Pick<LastSwitch, "from" | "to">): string {
+  return `From ${s.from ?? "an account not reported"} to ${s.to}`;
+}
+
+/** The words of the test call. */
+export function switchTestWords(test: SwitchTest | null): string {
+  if (test === "passed") return "Test call passed";
+  if (test === "failed") return "Test call failed";
+  if (test === "not_run") return "Test call not run";
+  return "Test result unknown";
+}
+
+/**
+ * The badge of the switch. A failed switch can hold a passed test call, so the
+ * state decides the words. The success tone needs both to pass.
+ */
+export function switchStateBadge(s: Pick<LastSwitch, "state" | "test">): {
+  text: string;
+  tone: "success" | "destructive" | "neutral";
+} {
+  if (s.state === "failed") return { text: "Switch failed", tone: "destructive" };
+  if (s.state === "passed") return { text: "Switch passed", tone: s.test === "passed" ? "success" : "neutral" };
+  return { text: "Switch state unknown", tone: "neutral" };
+}
+
 /* ── The Claude limit (LIMIT-1c) ─────────────────────────────────────────── */
 
 export const LIMIT_REACHED_TEXT = "Claude limit reached";
@@ -272,6 +345,24 @@ export function resetClock(iso: string | null, nowMs: number, timeZone?: string)
   const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone }).format(at);
   const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
   return day.format(at) === day.format(nowMs) ? clock : `${day.format(at)} ${clock}`;
+}
+
+/**
+ * FLEET-4 (task 5084). The words of the chip on a task card and on the task
+ * page: what the person must wait for or do. The time is on the viewer's own
+ * clock, by `resetClock`. A subscription limit with no known reset keeps
+ * `PAUSED_LIMIT_TEXT`.
+ */
+export function pausedTaskText(
+  limit: PausedLimit,
+  resetsAt?: string | null,
+  nowMs: number = Date.now(),
+  timeZone?: string,
+): string {
+  if (limit === "credits_out") return "Needs credits";
+  if (limit === "signed_out") return NEEDS_SIGN_IN_TEXT;
+  const resets = resetClock(resetsAt ?? null, nowMs, timeZone);
+  return resets === null ? PAUSED_LIMIT_TEXT : `Resumes at ${resets}`;
 }
 
 /** The words of the badge of one limit. */

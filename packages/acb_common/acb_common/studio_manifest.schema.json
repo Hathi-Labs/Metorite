@@ -993,6 +993,21 @@
           "title": "Confirm",
           "type": "boolean"
         },
+        "confirm_text": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirm Text"
+        },
         "fixed": {
           "additionalProperties": {
             "anyOf": [
@@ -1021,6 +1036,18 @@
           "pattern": "\\S",
           "title": "Label",
           "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
         }
       },
       "required": [
@@ -1307,6 +1334,31 @@
       "title": "Source",
       "type": "object"
     },
+    "StepDef": {
+      "additionalProperties": false,
+      "description": "STU-LY-5a. One step of a form view: a title and the fields that it asks for.\n`_check_form_steps` holds the rules.",
+      "properties": {
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 60,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "fields"
+      ],
+      "title": "StepDef",
+      "type": "object"
+    },
     "TabDef": {
       "additionalProperties": false,
       "properties": {
@@ -1408,7 +1460,8 @@
             "map",
             "markdown",
             "tree",
-            "recordPdf"
+            "recordPdf",
+            "code"
           ],
           "title": "Block",
           "type": "string"
@@ -1587,6 +1640,19 @@
           "title": "Row Actions",
           "type": "array"
         },
+        "screen": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Screen"
+        },
         "sort": {
           "anyOf": [
             {
@@ -1621,6 +1687,23 @@
           ],
           "default": null,
           "title": "Start"
+        },
+        "steps": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/StepDef"
+              },
+              "maxItems": 10,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Steps"
         },
         "submit": {
           "anyOf": [

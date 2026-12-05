@@ -105,11 +105,32 @@ function scrollFlags(root: LNode, m: Measure): { x: boolean; outside: boolean } 
   return { x: true, outside };
 }
 
-/** The first thing a person reads: the first text run, the first number or a table. */
+/** A control, or a part of one. The label of a button is no content. */
+function inAction(n: LNode): boolean {
+  for (let p: LNode | null = n; p; p = p.parent) if (isAction(p)) return true;
+  return false;
+}
+
+/** A title is a short run with no end mark. It is no sentence. */
+const isShortLabel = (text: string): boolean => text.split(/\s+/).length < 3 && !/[.!?]$/.test(text);
+
+/** True when a table sits in the block of this run. The short run then titles the table. */
+function titlesTable(n: LNode, root: LNode): boolean {
+  for (let p = n.parent; p && p !== root; p = p.parent) if (descendants(p).some(isTable)) return true;
+  return false;
+}
+
+/**
+ * The first thing a person reads: the first text run, the first number or a table. A control label
+ * and the title of a table block are not content (LOOK-4b-2). Else a table in a titled card never
+ * came first, and check 2 could never fail on it.
+ */
 function firstElement(root: LNode): FirstElement {
   for (const el of [root, ...descendants(root)]) {
     if (isTable(el)) return { kind: "table", text: null };
-    if (el.ownText === "") continue;
+    if (el.ownText === "" || inAction(el)) continue;
+    if (!("data-stat-value" in el.attrs) && !NUMBER_RE.test(el.ownText)
+      && isShortLabel(el.ownText) && titlesTable(el, root)) continue;
     const num = "data-stat-value" in el.attrs || NUMBER_RE.test(el.ownText);
     return { kind: num ? "number" : "text", text: el.ownText };
   }
@@ -147,6 +168,35 @@ export function buildViewportReport(root: LNode, m: Measure, emptyStates: EmptyP
     empty_states_probed: emptyStates !== null,
     empty_states: (emptyStates ?? []).map(emptyState),
   };
+}
+
+/** The mark of one view in the empty pass (LOOK-4b-3). The app frame sets it only in that pass. */
+export const VIEW_ATTR = "data-probe-view";
+/** The mark of the shared empty box (`components/EmptyState.tsx`). */
+export const EMPTY_ATTR = "data-empty-state";
+
+/** True when any element carries the view mark. A frame with none opened no view. */
+export function hasViewMark(root: LNode): boolean {
+  return [root, ...descendants(root)].some((n) => VIEW_ATTR in n.attrs);
+}
+
+/**
+ * The empty states of a page that the empty pass drew (LOOK-4b-3). Each marked view gives the
+ * first empty box inside it. A view that draws no empty box, such as a form, gives no row. A view
+ * id that the page draws twice gives one row.
+ */
+export function emptyProbes(root: LNode): EmptyProbe[] {
+  const out: EmptyProbe[] = [];
+  const seen = new Set<string>();
+  for (const v of [root, ...descendants(root)]) {
+    const id = v.attrs[VIEW_ATTR];
+    if (id === undefined || seen.has(id)) continue;
+    const box = descendants(v).find((n) => EMPTY_ATTR in n.attrs);
+    if (!box) continue;
+    seen.add(id);
+    out.push({ viewId: id, node: box });
+  }
+  return out;
 }
 
 export function buildLayoutReport(mobile: ViewportReport, desktop: ViewportReport): LayoutReport {

@@ -8,6 +8,14 @@
  * Mutation 5: draw Approve on for a null manifest. "a missing manifest turns Approve off" turns red.
  * Mutation 6: drop `dir="ltr"` or the bidi isolate of the block. "isolates bidi" turns red.
  * Mutation 7: put `truncate` back on the dialog subject. "the dialog wraps a long name" turns red.
+ *
+ * SBX-6d (`agent_sandbox.md` §12.7 done-when 19), each run once on 2026-12-04:
+ * Mutation 8: drop `<ToolCode>` from the detail. "shows the files, the scopes, the packages and the last runs" turns red.
+ * Mutation 9: drop `?? toolBlock(tool)` from the block. "Approve waits for the code" and "a failed read" turn red.
+ * Mutation 10: draw a file through `MarkdownBody`. "draws markup in a file as text" turns red.
+ * Mutation 11: draw `<ToolCode>` with no `holdsCode` check. "a version with no files draws no code" turns red.
+ * Mutation 12: drop the "Try again" button beside the alert. "a failed read offers Try again" turns red.
+ * Mutation 13: drop `toolRetry(tool) &&` from the button. "Try again shows only after a failed read" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -17,8 +25,13 @@ import { describe, expect, it } from "vitest";
 import {
   CUT_BLOCKS_APPROVE,
   MAX_MANIFEST_CHARS,
+  NO_RUNS,
   SHAPE_BLOCKS_APPROVE,
+  TOOL_ERROR_BLOCKS_APPROVE,
+  TOOL_LOADING_BLOCKS_APPROVE,
   type PendingApproval,
+  type ToolLoad,
+  type ToolReview,
 } from "@/lib/studio/approvalsModel";
 
 import { ApprovalDetail } from "./ApprovalDetail";
@@ -28,7 +41,15 @@ const row = (over: Partial<PendingApproval> = {}): PendingApproval => ({
   published_by: "pia@x.io", published_at: null, requested_by: "owen@x.io", requested_at: null,
   manifest: {}, ...over,
 });
-const draw = (r: PendingApproval) => renderToStaticMarkup(createElement(ApprovalDetail, { row: r, me: "ada@x.io", onAct: () => {} }));
+const review = (over: Partial<ToolReview> = {}): ToolReview => ({
+  package_id: "0b7e4d2a-1c3f-4a5b-8c9d-0e1f2a3b4c5d", name: "Orders", owner_email: "owen@x.io", version: 2,
+  published_by: "pia@x.io", published_at: null, files: {}, files_sha256: null,
+  scopes: { read: null, write: null }, packages: {}, runs: [], ...over,
+});
+const NO_CODE: ToolLoad = { kind: "ready", review: review() };
+const draw = (r: PendingApproval, tool: ToolLoad = NO_CODE) =>
+  renderToStaticMarkup(createElement(ApprovalDetail, { row: r, me: "ada@x.io", onAct: () => {}, tool, onRetryTool: () => {} }));
+const retryTag = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Try again<\/button>/)?.[0] ?? "";
 const approveTag = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Approve<\/button>/)?.[0] ?? "";
 
 describe("ApprovalDetail", () => {
@@ -84,5 +105,72 @@ describe("ApprovalDetail", () => {
     // A subject of 2,000 characters scrolls in its own box, so Confirm stays on screen.
     expect(subject).toContain("max-h-24");
     expect(subject).toContain("overflow-y-auto");
+  });
+});
+
+describe("ApprovalDetail, the code of a tool version (SBX-6d)", () => {
+  const TOOL = review({
+    files: {
+      "main.py": "print('count')\n",
+      "tool.json": '{"read_scopes": ["crm.read"], "write_scopes": []}',
+      "SKILL.md": "Count the deals.\n",
+      "requirements.lock": "requests==2.32.3\n",
+      "smoke.json": '{"input": {}}',
+    },
+    files_sha256: "a".repeat(64),
+    scopes: { read: ["crm.read"], write: [] },
+    packages: { requests: "2.32.3" },
+    runs: [{
+      phase: "run", outcome: "succeeded", version: 1, exit_code: 0, wall_ms: 812, api_reads: 2,
+      writes_held: 0, writes_approved: 0, writes_refused: 0, error_class: null,
+      started_at: null, ended_at: null,
+    }],
+  });
+
+  it("shows the files, the scopes, the packages and the last runs", () => {
+    const html = draw(row(), { kind: "ready", review: TOOL });
+    expect(html).toContain('aria-label="Code of this version"');
+    for (const path of ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json"]) {
+      expect(html).toContain(`<span>${path}</span>`);
+    }
+    expect(html).toContain("print(&#x27;count&#x27;)");
+    expect(html).toContain("crm.read");
+    expect(html).toContain("requests 2.32.3");
+    expect(html).toContain("run: succeeded. Version 1. 812 ms. 2 reads.");
+    expect(approveTag(html)).not.toContain(' disabled=""');
+  });
+  it("draws markup in a file as text", () => {
+    const html = draw(row(), { kind: "ready", review: review({ files: { "main.py": "<img src=x onerror=alert(1)>" } }) });
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;img src=x");
+  });
+  it("says so when the package has no run yet", () => {
+    expect(draw(row(), { kind: "ready", review: review({ files: { "main.py": "x" } }) })).toContain(NO_RUNS);
+  });
+  it("a version with no files draws no code", () => {
+    expect(draw(row())).not.toContain("Code of this version");
+  });
+  it("Approve waits for the code of the version, and says why", () => {
+    const html = draw(row(), { kind: "loading" });
+    expect(approveTag(html)).toContain(' disabled=""');
+    expect(html).toContain(TOOL_LOADING_BLOCKS_APPROVE);
+  });
+  it("a failed read turns Approve off, says why, and shows the server sentence", () => {
+    const html = draw(row(), { kind: "error", detail: "The server said no." });
+    expect(approveTag(html)).toContain(' disabled=""');
+    expect(html).toContain(TOOL_ERROR_BLOCKS_APPROVE);
+    expect(html).toContain("The server said no.");
+  });
+  it("a failed read offers Try again beside the alert, and the button is on", () => {
+    const html = draw(row(), { kind: "error", detail: "The server said no." });
+    const tag = retryTag(html);
+    expect(tag).not.toBe("");
+    expect(tag).not.toContain(' disabled=""');
+    expect(html.indexOf("The server said no.")).toBeLessThan(html.indexOf(tag));
+  });
+  it("Try again shows only after a failed read", () => {
+    expect(retryTag(draw(row(), { kind: "loading" }))).toBe("");
+    expect(retryTag(draw(row()))).toBe("");
+    expect(retryTag(draw(row(), { kind: "ready", review: TOOL }))).toBe("");
   });
 });

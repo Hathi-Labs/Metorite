@@ -734,7 +734,10 @@ _MODULE_MERGE = "merge_module_files"
 #: The names that the scan watches as a draft-files function.
 _WATCHED_FILES = _DRAFT_FILES | {_FILE_WRITER, _MODULE_MERGE}
 #: The store scopes that name the gate.
-_STORE_GATE = frozenset({"get_draft_files", _FILE_WRITER}) | _PUBLISH_GATE
+#: L1b (task 4877) widens the store gate by ONE scope: ``screen_paused``, the
+#: pause read of the viewer screen route. It reads ``read_setting`` only and
+#: never ``code_refusal``, and no draft save or publish calls it.
+_STORE_GATE = frozenset({"get_draft_files", _FILE_WRITER, "screen_paused"}) | _PUBLISH_GATE
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
 _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
@@ -749,9 +752,13 @@ _CODE_SETTINGS = "apps/services/gateway/gateway/routes/studio/code_settings.py"
 #: (``_studio_merge``, through ``merge_module_files``). No other scope of it
 #: names a draft-files function, and none names the gate.
 _USER_TOOL_BUILD = "packages/acb_skills/acb_skills/user_tool_build.py"
+#: G16c-1 (task 4902) widens the routes by ONE scope: ``_checked_draft``, the
+#: read of the draft of the two check routes. It reads the answer of the gate
+#: through ``get_draft_files`` and names no gate itself.
+_CHECK_READ = "_checked_draft"
 _SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # (the scopes that name the gate, the scopes that name a draft-files function)
-    _PACKAGES: (frozenset(), _DRAFT_FILES),
+    _PACKAGES: (frozenset(), _DRAFT_FILES | {_CHECK_READ}),
     _PACKAGES_STORE: (_STORE_GATE, frozenset({"save_draft_files", _MODULE_MERGE})),
     _OBJECTS_STORE: (frozenset(), frozenset()),
     _CODE_SETTINGS: (frozenset({"get_my_code_right"}), frozenset()),

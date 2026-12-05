@@ -1007,7 +1007,7 @@ def _handlers(tree: ast.Module) -> list[ast.AsyncFunctionDef]:
     return out
 
 
-def test_there_are_thirty_handlers():
+def test_there_are_thirty_three_handlers():
     """A5 holds six, A5c-1 adds the delete preview and the delete, WS-PKG PKG-8b
     adds the org and group install, and G5 adds one version read. STU-K1a adds the
     template list and the one-step create from a template. WS-PKG PKG-10d adds Keep
@@ -1019,18 +1019,25 @@ def test_there_are_thirty_handlers():
     G8a adds the read and the save of the draft files. SBX-6c adds the
     approver's read of one pending version. WS-STU B6c-2 adds the consent of
     the member of a run with no viewer, and its withdraw. STU-B6c-3b adds the
-    list of the installs that name the session member."""
+    list of the installs that name the session member. WS-STU I9b-2 adds the
+    approval of the org account. WS-STU G16c-1 adds the save and the read of
+    the compile results of the draft screens. STU-L1b adds the viewer read of
+    the screen files (``get_screen_files``). WS-STU LOOK-4c-1 adds the save
+    and the read of the layout report."""
     names = sorted(h.name for h in _handlers(_tree()))
-    assert names == ["approve_approval", "consent_run_as", "create_from_template",
+    assert names == ["approve_account_approval", "approve_approval", "consent_run_as", "create_from_template",
                      "create_package",
-                     "delete_package", "delete_preview", "get_draft_files", "get_package",
-                     "get_version",
+                     "delete_package", "delete_preview", "get_draft_files",
+                     "get_layout_report", "get_package",
+                     "get_screen_checks", "get_screen_files", "get_version",
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
                      "list_approvals", "list_packages", "list_run_as_consent", "list_versions",
                      "package_lifetime", "publish", "read_approval", "reject_approval",
                      "request_approval",
-                     "restore_package", "save_draft", "save_draft_files", "set_install_run_as",
+                     "restore_package", "save_draft", "save_draft_files", "save_layout_report",
+                     "save_screen_check",
+                     "set_install_run_as",
                      "share_package", "uninstall_package", "unshare_package",
                      "withdraw_run_as_consent"]
 

@@ -607,13 +607,17 @@ def test_the_migration_keeps_a_hash_and_forces_rls() -> None:
     assert "REVOKE ALL ON FUNCTION public.public_door_for_token(text) FROM PUBLIC" in sql
 
 
-def test_the_routes_are_the_two_public_templates() -> None:
+def test_the_routes_are_the_three_public_templates() -> None:
+    """The page, the post, and the embed script of CRM-FORMS S6 (task 4939)."""
     import gateway.main as main
 
     from tests.unit._routes import served_routes
 
-    assert {"/f/{token}", "/f/{token}/submit"} == routes.PUBLIC_ROUTES
+    assert {"/f/{token}", "/f/{token}/submit", "/f/embed.js"} == routes.PUBLIC_ROUTES
     assert routes.PUBLIC_ROUTES <= main.PUBLIC_ROUTES
     served = {(m, r.path) for r in served_routes(main.app.routes)
               if getattr(r, "path", "") in routes.PUBLIC_ROUTES for m in r.methods}
-    assert served == {("GET", "/f/{token}"), ("POST", "/f/{token}/submit")}
+    assert served == {("GET", "/f/{token}"), ("POST", "/f/{token}/submit"),
+                      ("GET", "/f/embed.js"), ("HEAD", "/f/embed.js")}
+    paths = [getattr(r, "path", "") for r in served_routes(main.app.routes)]
+    assert paths.index("/f/embed.js") < paths.index("/f/{token}")

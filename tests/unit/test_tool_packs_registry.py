@@ -108,7 +108,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "projects-reminders", "projects-reports", "projects-authority", "projects-waiting",
         "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
-        "studio-views", "studio-code", "studio-share", "org-admin", "people",
+        "studio-views", "studio-code", "studio-look", "studio-share", "org-admin", "people",
         "calendar-connections", "notes",
         "chat-threads", "chat-files", "agent-registry",
     )
@@ -572,7 +572,9 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
         # has its own floor. The mutation (the rules block alone) prices 0 more.
         # TOF-3a F12c: studio-repair holds two short tools, so it has that floor too.
         # P-1c (task 3923): calendar-connections holds one tool, so it has that floor too.
-        floor = 300 if slug in ("studio-share", "studio-repair", "calendar-connections") else 1000
+        # WS-STU LOOK-4c-1: studio-look holds one tool, so it has that floor too.
+        floor = 300 if slug in ("studio-share", "studio-repair", "calendar-connections",
+                                "studio-look") else 1000
         assert by_slug[slug]["token_cost"] > len(tp.rules_for(slug)) + floor, slug
 
 
@@ -754,11 +756,14 @@ APPS_TOOLS = ("custom_app_read", "custom_app_save", "custom_app_files", "custom_
               "custom_app_share", "custom_app_data")
 #: The one tool of the pack of the saved views (STU-AF10b-3, task 3292).
 VIEW_TOOLS = ("studio_view_manage",)
-#: The two tools of the pack of the code files (WS-STU G16a, task 4787).
-CODE_TOOLS = ("studio_files", "studio_file_save")
+#: The three tools of the pack of the code files (WS-STU G16a, task 4787, and the
+#: check of G16c-1, task 4902).
+CODE_TOOLS = ("studio_files", "studio_file_save", "studio_check_screen")
+#: The one tool of the pack of the look check (WS-STU LOOK-4c-1, task 5074).
+LOOK_TOOLS = ("studio_check_look",)
 #: Each pack of the Studio owner, in the order of ``PACKS``.
 STUDIO_PACKS = ("studio", "studio-more", "studio-approvals", "studio-workflows", "studio-repair",
-                "studio-apps", "studio-views", "studio-code", "studio-share")
+                "studio-apps", "studio-views", "studio-code", "studio-look", "studio-share")
 
 
 def _studio_scope() -> set[str]:
@@ -779,13 +784,15 @@ def test_the_studio_family_equals_the_owners_own_tool_scope_and_fits_the_cap() -
     # STU-J2b-3a: the approval pack joins the owner's scope. STU-AF10b-3: the view pack too.
     assert (set(family["tools"]) | set(more["tools"]) | set(APPROVAL_TOOLS)
             | set(WORKFLOW_WRITES) | set(SHARE_TOOLS) | set(REPAIR_TOOLS)
-            | set(APPS_TOOLS) | set(VIEW_TOOLS) | set(CODE_TOOLS)) == _studio_scope()
+            | set(APPS_TOOLS) | set(VIEW_TOOLS) | set(CODE_TOOLS)
+            | set(LOOK_TOOLS)) == _studio_scope()
     assert tuple(sf.SKILL_FAMILIES["studio-workflows"]["tools"]) == WORKFLOW_WRITES
     assert tuple(sf.SKILL_FAMILIES["studio-share"]["tools"]) == SHARE_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-repair"]["tools"]) == REPAIR_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-apps"]["tools"]) == APPS_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-views"]["tools"]) == VIEW_TOOLS
     assert tuple(sf.SKILL_FAMILIES["studio-code"]["tools"]) == CODE_TOOLS  # G16a
+    assert tuple(sf.SKILL_FAMILIES["studio-look"]["tools"]) == LOOK_TOOLS  # LOOK-4c-1
     # STU-K1d added two ready-app tools (20 to 22), and STB-6a one workflow read (22 to 23).
     # WS-67 TS-1b split the 23 into a core of 10 and studio-more of 13, with no tool in both.
     assert len(family["tools"]) == 10 and len(more["tools"]) == 13
@@ -865,6 +872,10 @@ def test_the_built_studio_packs_are_the_tools_as_coroutines() -> None:
     # WS-STU G16a: the pack of the code files, from the same module.
     code = tp.owner_tools("studio-code", load_agent_module(STUDIO_DIR))
     assert tuple(tool_name(fn) for fn in code) == CODE_TOOLS
+    # WS-STU LOOK-4c-1: the pack of the look check, from the same module.
+    look = tp.owner_tools("studio-look", load_agent_module(STUDIO_DIR))
+    assert tuple(tool_name(fn) for fn in look) == LOOK_TOOLS
+    assert all(inspect.iscoroutinefunction(fn) for fn in look)
     assert all(inspect.iscoroutinefunction(fn) for fn in code)
     assert all(inspect.iscoroutinefunction(fn) for fn in views)
 
@@ -886,8 +897,10 @@ _NOT_TOOLS = {"no_card", "based_on", "request_id"}
     ("studio-apps", APPS_TOOLS, frozenset()),
     # STU-AF10b-3: the view pack names its one tool only.
     ("studio-views", VIEW_TOOLS, frozenset()),
-    # WS-STU G16a: the code pack names its two tools only.
+    # WS-STU G16a: the code pack names its own tools only (three since G16c-1).
     ("studio-code", CODE_TOOLS, frozenset()),
+    # WS-STU LOOK-4c-1: the look pack names its one tool only.
+    ("studio-look", LOOK_TOOLS, frozenset({"fix_allowed", "not_measured"})),
 ])
 def test_the_studio_rules_name_only_tools_of_the_pack(
     slug: str, own: tuple[str, ...], extra: frozenset[str],
@@ -1029,7 +1042,8 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     # STU-J2b-3a: studio-approvals sits between studio-more and studio-workflows.
     # STU-AF10b-3: the dark studio-views sits before the share pack.
     # WS-STU G16a: the dark studio-code sits after it, before the share pack.
-    assert list(tp.PACKS)[-16:-7] == list(STUDIO_PACKS)
+    # WS-STU LOOK-4c-1: the dark studio-look sits after studio-code, before the share pack.
+    assert list(tp.PACKS)[-17:-7] == list(STUDIO_PACKS)
     assert list(tp.PACKS)[-7:] == ["org-admin", "people", "calendar-connections", "notes",
                                    "chat-threads", "chat-files", "agent-registry"]
     assert "studio-share" not in tp.FOLLOWS
@@ -1037,6 +1051,7 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     assert "studio-apps" not in tp.FOLLOWS
     assert "studio-views" not in tp.FOLLOWS  # STU-AF10b-3. Mutation: add it -> red.
     assert "studio-code" not in tp.FOLLOWS  # WS-STU G16a. Mutation: add it -> red.
+    assert "studio-look" not in tp.FOLLOWS  # WS-STU LOOK-4c-1. Mutation: add it -> red.
 
 
 def test_the_studio_pack_is_filtered_by_the_owner_key() -> None:
@@ -1284,6 +1299,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert ("studio-workflows" in plan.offered) is offered, who
     assert ("studio-views" in plan.offered) is offered, who  # STU-AF10b-3
     assert ("studio-code" in plan.offered) is offered, who  # WS-STU G16a
+    assert ("studio-look" in plan.offered) is offered, who  # WS-STU LOOK-4c-1
     assert (STUDIO in plan.via_loader) is offered, who
     # The list of a box that names ``studio``: its follower comes in, and the
     # dark ``studio-workflows`` does not. STU-J2b-3a: nor does the dark
@@ -1297,6 +1313,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert "studio-approvals" not in alone.offered, who
     assert "studio-views" not in alone.offered, who  # STU-AF10b-3: dark too
     assert "studio-code" not in alone.offered, who  # WS-STU G16a: dark too
+    assert "studio-look" not in alone.offered, who  # WS-STU LOOK-4c-1: dark too
     assert STUDIO not in alone.via_loader, "the dark pack keeps the owner unreached"
     # A run that holds the core still offers studio-more (WS-67 TS-1b). Only a
     # member who holds Studio can hold the core, so only that row asks it.
@@ -1558,6 +1575,7 @@ async def test_the_loader_offers_the_studio_pack_only_where_studio_orgs_holds_th
     assert ("studio-approvals" in plan.offered) is open_
     assert ("studio-views" in plan.offered) is open_  # STU-AF10b-3
     assert ("studio-code" in plan.offered) is open_  # WS-STU G16a
+    assert ("studio-look" in plan.offered) is open_  # WS-STU LOOK-4c-1
     assert ("studio-workflows" in plan.offered) is open_
     assert (STUDIO in plan.via_loader) is open_
 

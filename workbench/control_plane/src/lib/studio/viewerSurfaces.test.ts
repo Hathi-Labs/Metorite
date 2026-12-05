@@ -84,9 +84,13 @@ function packagePaths(): Map<string, string[]> {
  * `install/consent` and `install` (J6b-2) need `_require_owned` and `studio:publish`. `InstallConsent`
  * draws only under `controls.owner`, so a viewer sees no consent screen. `files` (G8c) holds the draft
  * files. Only the owner reads them (G8a): each other caller gets the one 404, and the Files branch is
- * part of the IDE, which a viewer never opens.
+ * part of the IDE, which a viewer never opens. `files/check` (G16c-1) keeps the compile result of a
+ * draft screen. The PUT and the GET read the draft through `_checked_draft` of
+ * `routes/studio/packages.py`: the owner only, and each other caller gets the one 404 of
+ * `get_draft_files`. The screen preview sends it only for a files read with `writable: true`, which a
+ * viewer never gets, because a viewer reads no file (G16c-2).
  */
-const OWNER_ROUTES = /^\/(draft\?|files$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
+const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the
@@ -98,8 +102,11 @@ const OWNER_ROUTES = /^\/(draft\?|files$|versions|versions\/\$\{[^}]+\}|delete-p
  * gives a viewer its "Open PDF" link to that route.
  * The run_as consent (STU-B6c-2) answers the member that another person named, and that member is
  * often a viewer of the app. `install/run-as/consent` carries no owner gate on purpose (STU-B6c-3).
+ * `screen` (L1b D4) answers only the screen files of the APPROVED installed version that the caller
+ * sees, behind `STUDIO_CODE_SCREENS_ORGS`. `screenFiles.ts` reads it only for a viewer answer, and
+ * reads the owner route `files` for the owner.
  */
-const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$)/;
+const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$)/;
 
 describe("each workbench caller of a package path", () => {
   it("each reader of the route reads packageAccess", () => {
@@ -118,9 +125,9 @@ describe("each workbench caller of a package path", () => {
       for (const tail of tails.filter((t) => t !== "" && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
     }
   });
-  it("only the views door, the file link of the recordPdf block and the run_as consent send a route that a viewer reaches", () => {
+  it("only the views door, the file link of the recordPdf block, the run_as consent and the screen read send a route that a viewer reaches", () => {
     const users = [...packagePaths()].filter(([, tails]) => tails.some((t) => VIEWER_ROUTES.test(t))).map(([f]) => f);
-    expect(users.sort()).toEqual(["lib/studio/installConsent.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts"]);
+    expect(users.sort()).toEqual(["lib/studio/installConsent.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
   });
   it("only the app page mounts the app delete, behind the owner guard", () => {
     const users = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("<DeletePackageButton"))

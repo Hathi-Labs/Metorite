@@ -1,5 +1,9 @@
 """STU-E12a: a core app emits its events on the one bus (``people.person.updated``).
 
+CRM-FORMS S3b (task 5009) adds ``crm.form.submitted``. Its emit function is
+pinned at the end of this file, and its door path in
+``test_crm_public_form.py`` and ``test_crm_public_form_r8.py``.
+
 Spec: ``project-docs/specs/ai_studio.md`` §14 E12a.
 
 Hermetic: the fake DB of ``test_people_write.py`` and a recording sink on the
@@ -97,7 +101,7 @@ def test_each_catalog_event_has_an_emit_site_and_each_site_a_catalog_entry():
     non_pm = {t["event_type"]: t["source"] for t in catalog.EVENT_TOPICS
               if t["source"] != "projects"}
     assert set(non_pm) == set(core_events.EMIT_SITES)
-    assert non_pm == {"people.person.updated": "people"}
+    assert non_pm == {"people.person.updated": "people", "crm.form.submitted": "crm"}
     for event_type, site in core_events.EMIT_SITES.items():
         assert callable(site), event_type
     for topic in catalog.EVENT_TOPICS:
@@ -106,6 +110,9 @@ def test_each_catalog_event_has_an_emit_site_and_each_site_a_catalog_entry():
     assert core_events.PEOPLE_SOURCE == "people"
     assert [t for t in catalog.EVENT_TOPICS if t["event_type"] == "people.person.updated"] == [
         {"source": "people", "event_type": "people.person.updated", "label": "Person updated"}]
+    assert core_events.CRM_SOURCE == "crm"
+    assert [t for t in catalog.EVENT_TOPICS if t["event_type"] == "crm.form.submitted"] == [
+        {"source": "crm", "event_type": "crm.form.submitted", "label": "Form submitted"}]
 
 
 def test_the_one_list_keeps_the_served_shape_of_the_pm_events():
@@ -281,3 +288,100 @@ def test_each_door_calls_the_emit_once_on_a_real_change(door, db, on, monkeypatc
     monkeypatch.setattr(core_events, "emit_person_updated", _spy)
     _patch(door, title="Lead")
     assert calls == [(PERSON.id, ADMIN.email, ["title"])]
+
+
+# ── crm.form.submitted (CRM-FORMS S3b, task 5009) ───────────────────────────
+
+FORM = "22222222-bbbb-4bbb-8bbb-222222222222"
+LEAD = "33333333-cccc-4ccc-8ccc-333333333333"
+
+
+def _emit_form(outcome: str = "created", tag: str | None = "stall"):
+    return run(core_events.emit_form_submitted(ORG, FORM, "lead", "lead", LEAD, outcome, tag))
+
+
+def test_the_form_payload_has_exactly_the_seven_keys(monkeypatch, seen):
+    _flag(monkeypatch, ORG)
+    assert _emit_form() is True
+    ((source, event_type, payload),) = seen
+    assert (source, event_type) == ("crm", "crm.form.submitted")
+    assert payload == {"form_id": FORM, "target": "lead", "record_kind": "lead",
+                       "record_id": LEAD, "outcome": "created", "tag": "stall",
+                       "organization_id": ORG}
+    assert "actor" not in payload
+
+
+@pytest.mark.parametrize("outcome", ["created", "linked", "needs_fix"])
+def test_each_outcome_of_a_record_emits(outcome, monkeypatch, seen):
+    _flag(monkeypatch, "*")
+    assert _emit_form(outcome) is True
+    assert [p["outcome"] for _, _, p in seen] == [outcome]
+
+
+@pytest.mark.parametrize("outcome", ["duplicate", "failed", "", "honeypot"])
+def test_any_other_outcome_emits_nothing(outcome, monkeypatch, seen):
+    _flag(monkeypatch, "*")
+    assert _emit_form(outcome) is False
+    assert seen == []
+
+
+def test_the_flag_off_emits_no_form_event(monkeypatch, seen):
+    for value in ("", "someone-else"):
+        _flag(monkeypatch, value)
+        assert _emit_form() is False
+    assert seen == []
+
+
+def test_the_emit_binds_the_door_org_and_releases_it(monkeypatch):
+    """The task runs after the door released the tenant. It binds the org of
+    the door row for the sinks, and releases it after, also on a failure."""
+    from acb_common.db import current_tenant
+
+    _flag(monkeypatch, ORG)
+    bound: list[Any] = []
+
+    async def _sink(source: str, event_type: str, payload: dict[str, Any]) -> None:
+        bound.append(current_tenant())
+
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(_sink)
+    try:
+        assert current_tenant() is None
+        assert _emit_form() is True
+        assert bound == [ORG]
+        assert current_tenant() is None
+
+        async def _boom(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("bus down")
+
+        monkeypatch.setattr(event_hooks, "emit_event", _boom)
+        assert _emit_form() is False
+        assert current_tenant() is None
+    finally:
+        event_hooks.clear_event_sinks()
+
+
+def test_a_failed_form_emit_never_raises_and_logs_the_class_only(monkeypatch):
+    _flag(monkeypatch, ORG)
+    logged: list[tuple[str, dict[str, Any]]] = []
+
+    async def _boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("secret visitor text")
+
+    monkeypatch.setattr(event_hooks, "emit_event", _boom)
+    monkeypatch.setattr(core_events._log, "warning",
+                        lambda name, **kw: logged.append((name, kw)))
+    assert _emit_form() is False
+    assert logged == [("core_events.form_submitted_failed", {"error": "RuntimeError"})]
+
+
+def test_the_form_emit_takes_no_org_from_a_bound_tenant(monkeypatch, seen):
+    """The org is the argument, the org of the door row. A tenant that some
+    caller left bound never replaces it."""
+    _flag(monkeypatch, "*")
+    token = bind_tenant("44444444-dddd-4ddd-8ddd-444444444444")
+    try:
+        assert _emit_form() is True
+    finally:
+        release_tenant(token)
+    assert seen[0][2]["organization_id"] == ORG

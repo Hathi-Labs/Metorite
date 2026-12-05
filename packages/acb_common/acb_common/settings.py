@@ -249,6 +249,11 @@ class Settings(FlagRegistry):
     #: (breaking HMAC) and drops non-JSON payloads. Empty = the UI shows the
     #: path and says the origin is unconfigured rather than inventing one.
     public_api_base_url: str = ""
+    #: CRM-M10 S5 (task 4938): the public origin of the hosted forms, e.g.
+    #: "http://localhost:8400" on the local stack. Empty = the forms host of
+    #: the brand. The one reader is ``acb_common.brand.forms_base_url``. It is
+    #: not ``public_api_base_url``: the forms host is a host of its own.
+    forms_public_base_url: str = ""
 
     #: STU-O1 (task 1506): the proxies that may set ``X-Real-IP`` for the
     #: public door, as a comma list of addresses or networks. A loopback peer
@@ -2086,6 +2091,16 @@ class Settings(FlagRegistry):
     agent_write_cap: int = 120
     agent_write_row_cap: int = 5000
     agent_write_window_s: int = 600
+    # MCP-G28e (task 4124): when on, branch 0 counts the rows of a bulk move
+    # from its body. `POST /projects/tasks/move` costs one row for each
+    # distinct id of `task_ids` (the carried subtasks are not counted), and one
+    # call for each further `WRITE_ROWS_PER_CALL` rows. The preview
+    # `POST /projects/tasks/move/preview` costs its call and no row. Off: each
+    # costs one call and one row, as before. `acb_auth.agent_oauth.
+    # move_rows_enabled` is the one reader. It is not a `*_ORGS` or `*_MODES`
+    # key, so restart `acb-gateway` to apply it. 🔴 It tightens a live cap: a
+    # flip on a box is gate `enforcement-flip`.
+    agent_write_move_rows: bool = False
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
     # MCP-G17f (external_agent_access.md §5.5, task 4032, owner directive

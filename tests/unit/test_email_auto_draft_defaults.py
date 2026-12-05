@@ -741,9 +741,13 @@ def upgraded():
                 "VALUES (:a, false)"), {"a": stored_off})
         before_224 = _settings(eng)
 
+        # 224 and the rest of the ladder meet the bound view, as in production.
+        # The drop commits first: for a bound login exec_ladder_files runs each
+        # file on a new connection, which cannot see an uncommitted drop and
+        # waits on its locks.
         with eng.begin() as conn:
-            # 224 and the rest of the ladder meet the bound view, as in production.
             owner_parity(conn, drop=True)
+        with eng.begin() as conn:
             exec_ladder_files(conn, after)
         with eng.begin() as conn:
             owner_parity(conn)  # cover the tables that the rest of the ladder added
