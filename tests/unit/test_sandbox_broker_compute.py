@@ -365,6 +365,64 @@ async def test_a_truncated_output_stream_gives_no_file(
     assert result.files == {}
 
 
+# ── task 5376: the stdout reaches the model scrubbed ────────────────────────
+
+
+async def test_the_stdout_of_a_compute_run_holds_no_secret_path_or_host(
+    broker: sb.SandboxBroker, docker: ComputeDocker, env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 5376. The stdout goes to the chat model, so it gets the one model
+    scrub, as the stderr does. A fail before the fix: the stdout was raw."""
+    from pathlib import PurePosixPath
+
+    monkeypatch.setattr(sb.Path, "home", classmethod(lambda cls: PurePosixPath("/home/acb")))
+    env["settings"].sandbox_docker_host = "ssh://sandbox@10.20.30.40:2222"
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    docker.python_result = sb.CollectResult(
+        0,
+        (f"total 42\nkey {token}\nAuthorization: Bearer abcdef0123456789abcd\n"
+         "open /home/acb/.ssh/sandbox_key\nhost 10.20.30.40\n").encode(),
+        b"", False, False,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    for leak in (token, "abcdef0123456789abcd", "/home/acb", "10.20.30.40"):
+        assert leak not in result.stdout, f"{leak!r} reached the model: {result.stdout}"
+    assert "total 42" in result.stdout, "the member's own output stays readable"
+    assert "(secret)" in result.stdout and "(host path)/.ssh/sandbox_key" in result.stdout
+    assert "(sandbox box)" in result.stdout
+
+
+async def test_a_cut_stdout_keeps_no_part_of_the_token_at_its_edge(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5376. The cap cuts the stdout inside a token. The kept prefix is
+    too short for its shape, so the scrub alone misses it. The broker drops
+    the token-like run at the cut. A fail before the fix: the prefix stayed."""
+    prefix = b"ghp_AbCdEfGh"  # the shape needs 20 characters after "ghp_"
+    pad = b"row ok\n" * ((sb.COMPUTE_STREAM_CAP - len(prefix)) // 7)
+    pad += b" " * (sb.COMPUTE_STREAM_CAP - len(prefix) - len(pad))
+    head = pad + prefix
+    assert len(head) == sb.COMPUTE_STREAM_CAP
+    docker.python_result = sb.CollectResult(0, head, b"", False, True)
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert "ghp_" not in result.stdout and "AbCdEfGh" not in result.stdout
+    assert result.stdout.startswith("row ok\n")
+
+
+async def test_an_uncut_stdout_keeps_its_last_token(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5376. Only a cut stream drops its edge. A short stdout that ends
+    in a word keeps that word."""
+    docker.python_result = sb.CollectResult(0, b"answer forty_two", b"", False, False)
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert result.stdout == "answer forty_two"
+
+
 # ── the run: exit, timeout, cleanup ──────────────────────────────────────────
 
 

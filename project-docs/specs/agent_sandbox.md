@@ -6767,9 +6767,10 @@ section again there.
      `smoke_revoke_failed`, or the run step with `run_revoke_failed`. The
      next round refuses, and the build ends with that class.
 
-   One limit stays open: the compute run gives its stdout with no scrub
-   (`sandbox_broker.py:6142`, `run_compute`). The broker scrubs only its
-   stderr.
+   Task 5376 closed the last limit. `run_compute_bound` now gives the
+   compute stdout through `scrub_for_model`, on the local and the remote
+   broker. A stdout or a stderr that the cap cut first drops the token-like
+   run at its edge (`_drop_cut_edge`).
 5. **A repair keeps the contract.** Only `main.py` and `SKILL.md` may
    change. `tool.json`, `smoke.json` and `requirements.lock` stay equal to
    version N, byte for byte. A change to one of them refuses version N+1,
@@ -7182,6 +7183,11 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-05: task 5376. The compute stdout gets the model scrub in
+  `run_compute_bound`, so the remote broker unit gets it too. A stream that
+  the cap cut drops the token-like run at its edge before the scrub. This
+  closes the open limit of §12.12 decision 4.
 
 - 2026-12-05: task 5354. `CappedOutput.text` drops the token-like run on
   each side of the cut, and the marker counts it. `_smoke` puts `pkg/` back
