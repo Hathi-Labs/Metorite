@@ -640,19 +640,25 @@ r8_leak_check() {
     [ "$leak" -eq 0 ] || die "the password reached an R8 log or junit file. Find the leak before the next run."
 }
 
-# Stop the given shard PIDs: SIGINT, then up to 60 s for pytest to write its
-# junit file, then SIGTERM to any shard that still runs.
+# Stop the given shard PIDs: SIGINT first, so pytest writes its junit file and
+# its -rfE reasons. A shard that still runs after AROH_SQL_STOP_GRACE seconds
+# (60) gets SIGTERM. `wait` returns as soon as every shard has ended, so a
+# fast stop is fast. A poll with kill -0 can also see a shard that bash has
+# not reaped yet. The CI runner waited the whole grace once (task 5200).
 stop_shards() {
-    local pid i live
-    kill -INT "$@" 2>/dev/null
-    for i in $(seq 1 60); do
-        live=0
-        for pid in "$@"; do kill -0 "$pid" 2>/dev/null && live=1; done
-        [ "$live" -eq 1 ] || break
-        sleep 1
-    done
-    kill -TERM "$@" 2>/dev/null
-    wait "$@" 2>/dev/null
+    local grace="${AROH_SQL_STOP_GRACE:-60}" killer
+    kill -INT "$@" 2>/dev/null || true
+    (
+        s=""
+        trap 'kill "$s" 2>/dev/null; exit 0' TERM
+        sleep "$grace" & s=$!
+        wait "$s"
+        kill -TERM "$@" 2>/dev/null || true
+    ) &
+    killer=$!
+    wait "$@" 2>/dev/null || true
+    kill -TERM "$killer" 2>/dev/null || true
+    wait "$killer" 2>/dev/null || true
 }
 
 # Count the junit files. A skip count near the total means the run did not

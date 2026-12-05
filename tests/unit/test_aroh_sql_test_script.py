@@ -650,6 +650,41 @@ def test_a_stopped_r8_run_sends_sigint_so_pytest_writes_its_junit(box, tmp_path)
     assert sigs == ["INT", "INT"], f"the shards got {sigs}, not SIGINT"
 
 
+def test_a_shard_that_ignores_sigint_still_stops_after_the_grace(box, tmp_path):
+    """A shard that ignores SIGINT gets SIGTERM after AROH_SQL_STOP_GRACE
+    (task 5200). Mutation: drop the kill -TERM of the killer in stop_shards."""
+    import signal
+    import time
+
+    _created(box)
+    _exe(tmp_path / "bin" / "uv",
+         '#!/usr/bin/env bash\n'
+         "trap '' INT\n"
+         'echo $$ >> "$FAKE_STATE/uv.pids"\n'
+         'sleep 60 & wait $!\n')
+    env = dict(box.env, AROH_SQL_STOP_GRACE="2")
+    p = subprocess.Popen(["bash", str(SCRIPT), "r8"], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    pids_file = box.state / "uv.pids"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if pids_file.exists() and len(pids_file.read_text().split()) == 2:
+            break
+        time.sleep(0.2)
+    shard_pids = [int(x) for x in pids_file.read_text().split()]
+    assert len(shard_pids) == 2, "the two shards did not start"
+    started = time.monotonic()
+    p.send_signal(signal.SIGTERM)
+    p.communicate(timeout=20)
+    assert time.monotonic() - started < 15, "the stop waited past the grace"
+    deadline = time.monotonic() + 10
+    alive = shard_pids
+    while alive and time.monotonic() < deadline:
+        alive = [pid for pid in shard_pids if _running(pid)]
+        time.sleep(0.2)
+    assert not alive, f"the shards {alive} still run after the grace"
+
+
 def test_the_r8_shards_log_a_reason_for_each_failure():
     """-rfEs puts one reason line per failure and error in the shard log
     (task 5191), and the shard deadline sends SIGINT."""
