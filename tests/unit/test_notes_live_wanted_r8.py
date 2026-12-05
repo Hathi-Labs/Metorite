@@ -52,7 +52,7 @@ from sqlalchemy import create_engine, text
 from tests.unit import _definer_lookups as definer_mig
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
-from tests.unit.r8_roles import replay_as_owners
+from tests.unit.r8_roles import member_of, replay_as_owners, session_is_superuser
 
 # ``promoted`` is a fixture used by name, so the import is load-bearing even
 # though ruff reads it as unused.
@@ -256,7 +256,10 @@ def test_r8_3a_a_role_with_no_grant_is_denied(world) -> None:
     assert volatile == "s", "the resolver is not STABLE"
     assert lang == "plpgsql"
     for r in roles:
-        with p.admin_engine.connect() as c:
+        # On Cloud SQL the admin is not a superuser, and it may SET ROLE only
+        # to a role it is a member of (task 5247). Advisory (R7): CI runs as a
+        # superuser, so only the aroh-sql-test run proves this path.
+        with member_of(p.admin_engine, r), p.admin_engine.connect() as c:
             tx = c.begin()
             try:
                 c.execute(text(f"SET LOCAL ROLE {r}"))
@@ -303,6 +306,12 @@ async def test_r8_3b_a_blind_owner_returns_no_row_and_the_route_answers_unknown(
 ) -> None:
     p = world.p
     with p.admin_engine.connect() as c:
+        if not session_is_superuser(c):
+            # acb_definer owns the resolver (migration 550), and the admin
+            # holds it WITH INHERIT FALSE, so only a superuser may move it, as
+            # in test_kc_sources_r8 (task 5247).
+            pytest.skip("notes_meeting_org belongs to acb_definer (migration 550); "
+                        "only a superuser may move its owner")
         prior = c.execute(text(
             "SELECT pg_get_userbyid(proowner) FROM pg_proc "
             "WHERE oid = CAST(:f AS regprocedure)"), {"f": _FN}).scalar_one()
