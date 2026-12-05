@@ -585,6 +585,103 @@ def test_a_token_on_argv_is_refused_and_not_echoed(box: Box) -> None:
     assert not box.env_file.exists()
 
 
+# ── Task 4832: no message echoes a token-shaped argument ────────────────────
+#
+# Each case gives the token as the value of one option, and the script stops on
+# an error path that prints that value or a path made from it. Mutation: drop
+# ``redact`` from ``die`` or ``say``, and these cases print the token.
+
+def test_a_token_as_the_project_value_is_not_echoed(box: Box) -> None:
+    tok = _token()
+    run = box.run(_token() + "\n", "--project", tok)
+    out = run.stdout + run.stderr
+    assert run.returncode == 2, out
+    assert "is not a folder" in out and "mbt_[redacted]" in out
+    _assert_no_token(out, tok)
+    assert box.calls() == []
+
+
+def test_a_token_in_an_existing_project_path_is_not_echoed(box: Box) -> None:
+    """The folder exists, so ``say "project folder: ..."`` and each later
+    message that names ``verify_dir`` run. A derived value is masked too."""
+    tok = _token()
+    folder = box.home.parent / tok
+    folder.mkdir()
+    run = box.run(_token() + "\n", "--project", str(folder))
+    out = run.stdout + run.stderr
+    assert run.returncode == 0, out
+    assert "project folder:" in out
+    _assert_no_token(out, tok)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_token_as_the_url_value_is_not_echoed(box: Box, inside: bool) -> None:
+    tok = _token()
+    url = f"https://mcp.example.com/{tok}" if inside else tok
+    run = box.run(_token() + "\n", "--url", url, "--no-verify")
+    out = run.stdout + run.stderr
+    assert run.returncode == (0 if inside else 2), out
+    _assert_no_token(out, tok)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_token_as_the_home_value_is_not_echoed(box: Box, inside: bool) -> None:
+    """A bare token is not an absolute path, so the HOME rule stops it. A
+    token inside an absolute HOME goes on, and each path under it is masked."""
+    tok = _token()
+    home = box.home.parent / tok if inside else Path(tok)
+    if inside:
+        home.mkdir()
+    run = box.run(_token() + "\n", "--home", str(home), "--no-verify")
+    out = run.stdout + run.stderr
+    assert run.returncode == (0 if inside else 2), out
+    if inside:
+        assert "wrote " in out
+    _assert_no_token(out, tok)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_token_as_the_config_dir_value_is_not_echoed(box: Box, inside: bool) -> None:
+    """The config folder holds a .claude.json that is not JSON, so the script
+    stops with a message that names the file."""
+    tok = _token()
+    cfg = box.home.parent / tok if inside else box.home / tok
+    cfg.mkdir()
+    (cfg / ".claude.json").write_text("{not json", encoding="utf-8")
+    value = str(cfg) if inside else tok
+    run = box.run(_token() + "\n", "--config-dir", value)
+    out = run.stdout + run.stderr
+    assert run.returncode == 6, out
+    assert "is not valid JSON" in out
+    _assert_no_token(out, tok)
+    assert not box.env_file.exists()
+
+
+def test_a_token_as_an_unknown_argument_is_not_echoed(box: Box) -> None:
+    tok = _token()
+    run = box.run("", "--unknown", tok)
+    out = run.stdout + run.stderr
+    assert run.returncode == 2, out
+    assert "unknown argument" in out
+    _assert_no_token(out, tok)
+
+
+def test_a_token_in_the_config_dir_is_masked_in_the_close_route_line(box: Box) -> None:
+    """The printed close-route command names the settings file under
+    --config-dir. That line is masked too."""
+    tok = _token()
+    cfg = box.home.parent / tok
+    cfg.mkdir()
+    proj = box.project(approved=True)
+    (cfg / "settings.json").write_text(
+        (box.cfg / "settings.json").read_text(encoding="utf-8"), encoding="utf-8")
+    run = box.run(_token() + "\n", "--config-dir", str(cfg), "--project", str(proj))
+    out = run.stdout + run.stderr
+    assert run.returncode == 7, out
+    assert "python3 -I -c" in out
+    _assert_no_token(out, tok)
+
+
 def test_a_failed_claude_never_prints_the_token(box: Box) -> None:
     tok = _token()
     run = box.run(tok + "\n", mode="fail-add")
