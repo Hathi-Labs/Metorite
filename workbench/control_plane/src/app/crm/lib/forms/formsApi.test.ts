@@ -25,10 +25,12 @@ describe("the forms client", () => {
     const first = await api.list();
     expect(first.items).toHaveLength(2);
     await api.list(first.next_cursor);
-    const made = await api.create(await input());
+    // Publish needs a privacy contact (S4 build notes, B4).
+    const ready = { ...(await input()), privacy_contact: "privacy@example.com" };
+    const made = await api.create(ready);
     expect(made).toMatchObject({ status: "draft", version: 1, token: null });
     await api.get(made.id);
-    const saved = await api.update(made.id, await input(), 1);
+    const saved = await api.update(made.id, ready, 1);
     expect(saved.version).toBe(2);
     expect((await api.publish(made.id)).status).toBe("live");
     expect((await api.pause(made.id)).status).toBe("paused");

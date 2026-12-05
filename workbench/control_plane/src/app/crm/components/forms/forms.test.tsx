@@ -2,11 +2,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { OWNERS, PIPELINES, seedForms, TARGETS } from "../../lib/forms/__fixtures__/formsStub";
+import { OWNERS, PIPELINES, seedForms, TARGETS, wordingOf } from "../../lib/forms/__fixtures__/formsStub";
 import type { FormStatus, FormSummary, FormsLists } from "../../lib/forms/types";
+import { BOX_NEEDS_EMAIL, BOX_OFF, NO_NOTICE_YET } from "./ConsentWordingView";
+import { FORM_ERROR_WORDS } from "../../lib/forms/formsErrors";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab, { CLOSED_LINE, NO_CODE_YET } from "./EmbedTab";
-import FormEditor, { CLOSED_NOTE } from "./FormEditor";
+import FormEditor, { CLOSED_NOTE, PRIVACY_HINT } from "./FormEditor";
 import FormPreview, { LOCAL_PREVIEW_NOTE } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
 import FormsSection, { GATE_LINES } from "./FormsSection";
@@ -117,9 +119,46 @@ describe("FormEditor", () => {
   });
 });
 
+describe("the privacy contact and the consent wording (task 5201)", () => {
+  const draw = (patch: object, extra: object = {}) => {
+    const form = { ...of("live"), consent_wording: wordingOf("privacy@example.com"), ...patch };
+    return html(createElement(FormEditor, { ...editor, ...extra, form }));
+  };
+  it("says that publish needs the contact", () => {
+    expect(draw({})).toContain(PRIVACY_HINT);
+    expect(draw({})).not.toContain(FORM_ERROR_WORDS.privacy_contact_required);
+  });
+  it("marks the field after a refused publish from the list", () => {
+    const out = draw({ privacy_contact: null }, { contactRefused: true });
+    expect(out).toContain(FORM_ERROR_WORDS.privacy_contact_required);
+    expect(out).toMatch(/type="email"[^>]*aria-invalid="true"/);
+  });
+  it("shows the version, the note, the notice and the box of the server", () => {
+    const out = draw({});
+    for (const w of ["Consent wording v1", "Not read by a lawyer", "write to privacy@example.com", "Send me news and offers from"]) {
+      expect(out).toContain(w);
+    }
+  });
+  it("respects the marketing box switch and the Email field", () => {
+    const off = draw({ show_marketing_box: false });
+    expect(off).toContain(BOX_OFF);
+    expect(off).not.toContain("Send me news and offers from");
+    const noEmail = draw({ fields: of("live").fields.filter((f) => f.type !== "email") });
+    expect(noEmail).toContain(BOX_NEEDS_EMAIL);
+    expect(noEmail).not.toContain("Send me news and offers from");
+  });
+  it("says why there is no notice, and shows no wording when the server sends none", () => {
+    expect(draw({ privacy_contact: null, consent_wording: wordingOf(null) })).toContain(NO_NOTICE_YET);
+    expect(draw({ consent_wording: undefined })).not.toContain("Consent wording");
+  });
+});
+
 describe("FormPreview", () => {
   it("draws each type, the box, the notice and Send, and never submits", () => {
-    const a = html(createElement(FormPreview, { form: of("draft") }));
+    const email = { key: "f9", label: "Email", type: "email" as const, required: true, maps_to: null };
+    const a = html(createElement(FormPreview, { form: { ...of("draft"), fields: [...of("draft").fields, email] } }));
+    // No Email field, no box (S4 build notes, B5).
+    expect(html(createElement(FormPreview, { form: of("draft") }))).not.toContain("marketing opt-in");
     for (const w of ["Demo request", "Contact name", "Choose one", "Send", "privacy notice", "marketing opt-in", LOCAL_PREVIEW_NOTE]) {
       expect(a).toContain(w);
     }

@@ -21,7 +21,14 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   bad_origin: "A website address is not valid. Use an https:// address with no path and no *.",
   bad_redirect: "The web page after sending is not valid. Use an https:// address.",
   owner_not_member: "An owner is no longer a member. Pick another owner.",
+  privacy_contact_required:
+    "This form needs a privacy contact email. Enter one in Privacy contact email, under Consent and limits, and save.",
+  bad_status: "The list cannot show that status. Reload the page.",
+  bad_cursor: "The next page of the list did not load. Reload the page.",
 };
+
+/** The 422 that points the editor to the privacy contact field (S4 build notes, B4). */
+export const PRIVACY_CODE = "privacy_contact_required";
 
 export const FORM_GONE = "This form does not exist any more.";
 
