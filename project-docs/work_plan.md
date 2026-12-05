@@ -7113,6 +7113,19 @@ Owner ask in chat, 2026-12-05, and an accepted recommendation, recorded on epic 
 
 Fence: §6.7 of the spec names the test of each slice. Until a slice builds its fence, its rule is advisory (R7). The pause stays advisory, and the board order holds it. **Re-check this number at merge.**
 
+### D256 — A connection has one lifecycle: one state, one act, and the same words on each surface (DECIDED, owner request, 2026-12-05)
+
+Epic task 5236, FLOW-0 task 5239. Owning spec: **`specs/integrations_console.md` §3.11** and §7.6. The connect rules are in `specs/api_connections.md` §2.2a, §2.2b and §2.11.
+
+1. **One field.** The gateway sends `attention` (`none`, `finishing`, `reconnect`, `more_access`, `disconnected`), with `reasons` and `missing`. No client computes a state.
+2. **One act.** Each surface shows one act for one state. A member who is not an admin reads "ask an admin".
+3. **Granted scopes.** A row stores the scopes that the provider granted, when the token answer names them.
+4. **Soft re-approval.** A new class A operation that the granted scopes cover asks nothing. A new write refuses only itself. The org templates follow the same rule, which **changes D-API-10** for them. Salesforce stays strict.
+5. **Reconnect.** It updates the same row, keeps the settings and the grant, and picks the same Zoho organization.
+6. **One link and one bell.** A deep link opens the connect dialog. The admin bell holds one item until the state changes.
+
+Out of scope: a mailbox reconnect, new providers and writes (API-9). Fence: §7.6 of the spec names the test of each slice. Until a slice builds its fence, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D256 entries exist. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

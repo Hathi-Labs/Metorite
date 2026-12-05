@@ -233,6 +233,14 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
 #: and why its read is scoped. A key that ends in ``/`` is a package. Paths
 #: are relative to the repository root.
 OUTSIDE_EMAIL_READERS: dict[str, str] = {
+    "apps/services/gateway/gateway/mail_health.py": (
+        "The hourly mail health check (DIG-2, D254), behind MAIL_HEALTH_ORGS. "
+        "A system job with no member: it reads every mailbox of ONE org on "
+        "purpose, inside tenant_session(org), so RLS binds each statement. "
+        "It reads counts, ids and the folder name only, and no mail field "
+        "leaves it: the task text holds the class, the provider, the count "
+        "and a hash ref. Fence: test_mail_health_r8.py."
+    ),
     "apps/services/gateway/gateway/calendar_sync/invites.py": (
         "The mail invite writer (CE-16a), behind CALENDAR_INVITES_ORGS. It "
         "asks only whether the sender of one invite is known to the OWNER of "

@@ -52,6 +52,13 @@ Task 5185 adds the join side. An ``UPDATE ... FROM``, a ``DELETE ... USING`` or
 a ``MERGE ... USING`` that reads an RLS table beside its own target finds 0 rows
 on aroh, even when the target has no RLS (183 has one). The same ways out
 apply, and ``_JOINS_BEFORE_THE_FENCE`` may only shrink.
+
+Task 5207 adds the seed side. An unbound ``INSERT ... SELECT`` into an RLS
+table fails on aroh with "new row violates row-level security policy", even
+when the source has no RLS. ``org_role`` into ``org_role_permission`` has this
+shape. The way out is the per-org loop with the bind (owner 2026-12-05, answer
+a372dadf). ``_INSERTS_BEFORE_THE_FENCE`` may only shrink. The check does not
+count an ``INSERT ... VALUES``, because a literal row names its own org.
 """
 from __future__ import annotations
 
@@ -173,6 +180,22 @@ def _joins(code: str) -> list[str]:
     return out
 
 
+_INSERT_TARGET = re.compile(
+    r"\bINSERT\s+INTO\s+(?:ONLY\s+)?(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?"
+    r"\s*(?:AS\s+[a-z_][a-z0-9_]*\s*)?(?:\([^()]*\)\s*)?(?:OVERRIDING\s+\w+\s+VALUE\s+)?"
+    r"\(*\s*(?:SELECT|WITH|TABLE)\b",
+    re.IGNORECASE)
+
+
+def _inserts(code: str) -> list[str]:
+    """The tables that an INSERT ... SELECT writes into, one entry per statement
+    and table (task 5207). An INSERT ... VALUES is not counted."""
+    out = []
+    for stmt in code.split(";"):
+        out.extend(dict.fromkeys(m.group(1).lower() for m in _INSERT_TARGET.finditer(stmt)))
+    return out
+
+
 def _writes(code: str) -> list[str]:
     out = []
     for m in _WRITE.finditer(code):
@@ -235,6 +258,26 @@ def unbound_joins(sql: str, rls: frozenset[str]) -> list[str]:
     """The RLS tables that an UPDATE, DELETE or MERGE reads beside its target
     at migration time with no tenant bound (task 5185)."""
     return _unbound(sql, rls, _joins)
+
+
+def unbound_inserts(sql: str, rls: frozenset[str]) -> list[str]:
+    """The RLS tables that an INSERT ... SELECT writes into at migration time
+    with no tenant bound (task 5207). The source may be exempt, as org_role is."""
+    return _unbound(sql, rls, _inserts)
+
+
+@functools.cache
+def _scan_inserts() -> dict[str, list[str]]:
+    rls = _rls_tables()
+    out: dict[str, list[str]] = {}
+    for path in _migrations():
+        sql = path.read_text(encoding="utf-8-sig")
+        if _marker_reason(sql) is not None:
+            continue
+        hits = unbound_inserts(sql, rls)
+        if hits:
+            out[path.name] = hits
+    return out
 
 
 @functools.cache
@@ -346,6 +389,31 @@ _JOINS_BEFORE_THE_FENCE: frozenset[str] = frozenset({
 })
 
 
+#: The files with an unbound INSERT ... SELECT into an RLS table when the seed
+#: check came (task 5207). May only shrink.
+_INSERTS_BEFORE_THE_FENCE: frozenset[str] = frozenset({
+    "130_org_access_control.sql",
+    "131_integration_memory_permissions.sql",
+    "138_groups_and_session_participants.sql",
+    "139_room_authorship_and_agents.sql",
+    "156_projects_tags.sql",
+    "165_projects_watchers.sql",
+    "196_projects_status_sets.sql",
+    "207_every_app_by_default.sql",
+    "272_knowledge_pages.sql",
+    "289_agent_run_exclusive_claim.sql",
+    "296_email_shared_mailbox.sql",
+})
+
+_PER_ORG_LOOP = """
+  DO $$ DECLARE o uuid; BEGIN FOR o IN SELECT id FROM organization LOOP
+    PERFORM set_config('app.tenant_id', o::text, true);
+    INSERT INTO ... SELECT ... WHERE organization_id = o;
+  END LOOP;
+  PERFORM set_config('app.tenant_id', '', true);  -- the last org must not stay bound
+  END $$;"""
+
+
 def test_the_scan_reads_the_tree() -> None:
     assert len(_migrations()) > 300, "the scan found too few migrations"
     rls = _rls_tables()
@@ -396,6 +464,21 @@ def test_no_new_migration_joins_an_rls_table_unbound() -> None:
 def test_the_join_list_before_the_fence_has_no_stale_entry() -> None:
     stale = sorted(_JOINS_BEFORE_THE_FENCE - set(_scan_joins()))
     assert stale == [], f"remove these from _JOINS_BEFORE_THE_FENCE: {stale}"
+
+
+def test_no_new_migration_seeds_an_rls_table_unbound() -> None:
+    new = {f: t for f, t in _scan_inserts().items() if f not in _INSERTS_BEFORE_THE_FENCE}
+    assert new == {}, (
+        "these migrations run an INSERT ... SELECT into an RLS table at migration "
+        "time with no tenant bound. On Cloud SQL the owner is bound by RLS, so the "
+        "WITH CHECK refuses each row, and a '-- rls-backfill-ok' marker does not "
+        "change that. Seed one org at a time in a per-org loop (owner 2026-12-05, "
+        f"task 5207, answer a372dadf):{_PER_ORG_LOOP}\n{new}")
+
+
+def test_the_insert_list_before_the_fence_has_no_stale_entry() -> None:
+    stale = sorted(_INSERTS_BEFORE_THE_FENCE - set(_scan_inserts()))
+    assert stale == [], f"remove these from _INSERTS_BEFORE_THE_FENCE, they bind now or are gone: {stale}"
 
 
 def test_each_marker_gives_a_reason() -> None:
@@ -540,3 +623,30 @@ def test_on_conflict_do_update_is_not_a_join() -> None:
     sql = "INSERT INTO a (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET x = 1;"
     assert unbound_joins(sql, _RLS) == []
     assert unbound_writes(sql, _RLS) == []
+
+
+def test_an_unbound_seed_into_an_rls_table_is_caught() -> None:
+    sql = "INSERT INTO pm_tasks (role_id, x) SELECT r.id, 'p' FROM org_role r ON CONFLICT DO NOTHING;"
+    assert unbound_inserts(sql, _RLS) == ["pm_tasks"]
+    assert unbound_copies(sql, _RLS) == []
+    assert unbound_inserts("DO $$ BEGIN INSERT INTO pm_tasks SELECT 1; END $$;", _RLS) == ["pm_tasks"]
+
+
+def test_a_seed_in_a_bound_per_org_loop_passes() -> None:
+    sql = """DO $$ DECLARE o uuid; BEGIN FOR o IN SELECT id FROM organization LOOP
+      PERFORM set_config('app.tenant_id', o::text, true);
+      INSERT INTO pm_tasks (role_id, x) SELECT r.id, 'p' FROM org_role r
+       WHERE r.organization_id = o; END LOOP; END $$;"""
+    assert unbound_inserts(sql, _RLS) == []
+
+
+def test_a_seed_into_an_exempt_table_and_a_values_row_pass() -> None:
+    assert unbound_inserts("INSERT INTO org_role (id) SELECT id FROM organization;", _RLS) == []
+    assert unbound_inserts("INSERT INTO pm_tasks (x) VALUES (1) ON CONFLICT DO NOTHING;", _RLS) == []
+    assert unbound_inserts("INSERT INTO pm_tasks VALUES ((SELECT 1));", _RLS) == []
+
+
+def test_a_cte_seed_into_an_rls_table_is_caught() -> None:
+    sql = "WITH r AS (SELECT id FROM org_role) INSERT INTO public.pm_tasks (x) SELECT id FROM r;"
+    assert unbound_inserts(sql, _RLS) == ["pm_tasks"]
+    assert unbound_inserts("INSERT INTO pm_tasks (x) (SELECT 1);", _RLS) == ["pm_tasks"]

@@ -12,6 +12,7 @@ from gateway.routes.email.transport import (
     contacts,
     folders,
     forward,
+    import_estimate,
     inline_images,
     messages,
     metorite_files,
@@ -24,6 +25,8 @@ from gateway.routes.email.transport import (
 
 # H-392: imported for its route only. Its names stay in its own module.
 _ = metorite_files
+# WS-17 HIST-1: the same, for the estimate route.
+_ = import_estimate
 
 for _mod in (accounts, attachments, contacts, folders, forward, inline_images,
              messages, oauth, search, send, storage, sync):

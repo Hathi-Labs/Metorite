@@ -37,6 +37,7 @@ from acb_auth import (
 )
 from acb_common import env_guard, get_logger, get_settings
 from acb_common.brand import branded, product_name
+from acb_common.url_mask import mask_server_url
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
@@ -2387,11 +2388,14 @@ def mcp_out(server: Any) -> dict[str, Any]:
 
     The shape stays as it was before IN-4, so the console needs no change.
     No stdio server is stored (D85), so ``command`` is ``None`` and no env
-    var name is listed.
+    var name is listed. A URL can hold a key (a Zoho path key, a query key, a
+    user and a password), so ``url`` is the display mask of the stored URL
+    (task 5154, ``acb_common.url_mask``). A save that sends the mask back keeps
+    the stored URL (``gateway.connections.mcp.save``).
     """
     return {
         "name": server.name, "label": server.label, "description": server.description,
-        "transport": server.transport, "command": None, "url": server.url,
+        "transport": server.transport, "command": None, "url": mask_server_url(server.url),
         "env_var_names": [], "header_names": list(server.header_names),
         "agent_scope": list(server.agent_scope), "enabled": server.enabled,
         "always_confirm": bool(server.always_confirm),
@@ -2541,6 +2545,15 @@ async def register_mcp_server(
             detail="A local connector uses this name, and a local connector has no URL. "
                    "Use a different name, or remove the connector first.",
         ) from None
+    except mcp_registry.MaskedUrlRefused:
+        # Task 5154 (G6): the URL holds the display mask, and it is not the
+        # mask of the stored URL. The mask is never stored as a URL, so the
+        # row stays as it was.
+        _log.info("mcp.register_masked_url", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The address shows a hidden key. Paste the full address.",
+        ) from None
     except mcp_registry.McpNameTaken:
         # Task 5186: an add with ``create_only`` named a server that the org
         # has. The row stays as it was. The console reads the code and asks
@@ -2680,7 +2693,7 @@ async def remove_mcp_server(
     try:
         from gateway.connections import mcp as mcp_registry  # noqa: PLC0415
 
-        removed = await mcp_registry.remove(org, name)
+        removed = await mcp_registry.remove(org, name, actor=user.email)
     except Exception as exc:
         # The class of the error only: a DB message can echo a bound value.
         _log.warning("mcp.remove_failed", error=type(exc).__name__)
@@ -2728,7 +2741,8 @@ async def test_mcp_server(
                         f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
         except httpx.ConnectError:
-            return {"ok": False, "detail": f"Could not connect to {req.url}."}
+            # Task 5154: the URL can hold a key, so the answer names its mask.
+            return {"ok": False, "detail": f"Could not connect to {mask_server_url(req.url)}."}
         except Exception as exc:  # task 4625: the class only, never the message
             _log.warning("mcp.test_failed", error=type(exc).__name__)
             return {"ok": False, "detail": "The test failed. Check the address."}

@@ -113,7 +113,8 @@ def _one_instant(monkeypatch):
 #: WS-66 RM-2b: `reminders` is a needs source, absent while the flag is off.
 SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals": "absent",
            "projects": "ok", "email": "ok", "providers": "absent",
-           "integrations": "absent", "studio_timers": "absent"}
+           "integrations": "absent", "studio_timers": "absent",
+           "studio_connections": "absent"}
 
 
 def _member(email: str, *extra: str, is_admin: bool = False) -> UserContext:
@@ -918,6 +919,132 @@ class TestTheConnectionAskSource:
             event.remove(Engine, "before_cursor_execute", record)
         assert b["sources"]["integrations"] == "ok"
         assert [s for s in seen if cask.TABLE in s]
+
+
+# ── Studio: an org connection that an app needs broke (WS-STU I10a-2b) ─────
+#
+# The source adds no SQL. `attention.open_breaks` reads the `broken` rows, and
+# `attention.break_audience` reads `store.broken_by` and
+# `resolve.owners_naming`, each under its own `tenant_session(org)`. This
+# writes a registry row with a `connected_by`, a live org install through the
+# helper of `test_studio_connection_break_r8.py`, and breaks the row through
+# the real `store.set_status`, so the real hook of I10a-1 writes the `broken`
+# row. It runs as the app role with FORCE RLS, in two orgs, on `ask_world`.
+
+from tests.unit import test_studio_connection_break_r8 as cbrk  # noqa: E402
+
+_BRK = iter(range(10_000))
+#: A member of org A who neither connected the row nor owns an app.
+IVY = f"ivy.{cask.TAG}@i8b.test"
+
+
+class TestTheConnectionBrokenSource:
+    @staticmethod
+    def _go(w, fn):
+        return cask._run(w, fn)
+
+    @staticmethod
+    async def _needs(org: str, email: str) -> dict:
+        user = UserContext(email=email, role=UserRole.EMPLOYEE,
+                           access=build_access(["feature:studio"]), organization_id=org)
+        token = bind_tenant(org)
+        try:
+            return await shell.shell_needs(limit=50, user=user)
+        finally:
+            release_tenant(token)
+
+    def _rows(self, w, org: str, email: str) -> list[dict]:
+        answer = self._go(w, lambda: self._needs(org, email))
+        assert answer["sources"]["studio_connections"] == "ok", answer["sources"]
+        return [i for i in answer["items"]
+                if i["kind"] == "connection_broken" and cask.TAG in i["id"]]
+
+    @staticmethod
+    def _name() -> str:
+        return f"mcp:brkn{next(_BRK)}-{cask.TAG}"
+
+    @staticmethod
+    def _row(w, provider: str, org: str, by: str, *, member: str | None = None) -> str:
+        """One ``connected`` registry row with a ``connected_by``, as the
+        superuser. No blob."""
+        with w.p.admin_engine.begin() as c:
+            return str(c.execute(text(
+                "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+                "scope_kind, member_email, status, connected_by) VALUES (CAST(:o AS uuid), "
+                ":p, :a, :k, :m, 'connected', :by) RETURNING id"),
+                {"o": org, "p": provider, "a": cask.APP, "k": "member" if member else "org",
+                 "m": member.lower() if member else None, "by": by}).scalar_one())
+
+    def _status(self, w, org: str, row_id: str, status: str) -> None:
+        async def go() -> None:
+            async with tenant_session(org) as db:
+                await conn_store.set_status(db, org, row_id, status,
+                                            None if status == "connected" else "revoked")
+        self._go(w, go)
+
+    def _world(self, w) -> tuple[str, str]:
+        """Owen owns a live org install of org A that names a provider. Ben
+        connected the org row of it, and the row breaks. Zed owns a live org
+        install of org B that names the same provider, and org B has no break."""
+        name = self._name()
+        cbrk._install(w, w.a, cask.OWEN, [name])
+        cbrk._install(w, w.b, cask.ZED, [name])
+        rid = self._row(w, name, w.a, cask.BEN)
+        self._status(w, w.a, rid, "disconnected")
+        return name, rid
+
+    def test_the_owner_and_the_app_owner_get_one_row_and_no_one_else(self, ask_world):
+        w = ask_world
+        name, _rid = self._world(w)
+        for email in (cask.BEN, cask.OWEN):
+            rows = self._rows(w, w.a, email)
+            assert [r["id"] for r in rows] == [f"studio_connections:broken:{name}"], email
+            [row] = rows
+            assert row["app"] == "integrations" and row["act"] is None
+            assert row["title"].startswith("Reconnect the MCP server brkn")
+            assert row["detail"] == "An app needs this connection, and it stopped working."
+            assert "@" not in repr(row)
+        assert self._rows(w, w.a, IVY) == []
+
+    def test_a_break_of_org_a_gives_no_row_to_a_member_of_org_b(self, ask_world):
+        w = ask_world
+        self._world(w)
+        # Zed owns a live org install of org B that names the provider, and
+        # org B has no break.
+        assert self._rows(w, w.b, cask.ZED) == []
+        assert self._rows(w, w.b, cask.BEN) == []
+
+    def test_a_reconnect_removes_the_row(self, ask_world):
+        w = ask_world
+        _name, rid = self._world(w)
+        assert len(self._rows(w, w.a, cask.BEN)) == 1
+        self._status(w, w.a, rid, "connected")
+        assert self._rows(w, w.a, cask.BEN) == []
+        assert self._rows(w, w.a, cask.OWEN) == []
+
+    def test_after_a_delete_only_the_app_owner_gets_the_row(self, ask_world):
+        w = ask_world
+        name, _rid = self._world(w)
+
+        async def remove() -> None:
+            async with tenant_session(w.a) as db:
+                assert await conn_store.delete(db, w.a, name, cask.APP) is True
+        self._go(w, remove)
+        assert self._rows(w, w.a, cask.BEN) == []
+        assert len(self._rows(w, w.a, cask.OWEN)) == 1
+
+    def test_a_member_row_gives_its_member_no_row(self, ask_world):
+        w = ask_world
+        name = self._name()
+        cbrk._install(w, w.a, cask.OWEN, [name])
+        # Owen connected the org row, and it breaks. Ben holds a member row of
+        # the provider that also broke.
+        org_row = self._row(w, name, w.a, cask.OWEN)
+        mine = self._row(w, name, w.a, cask.BEN, member=cask.BEN)
+        self._status(w, w.a, mine, "needs_reconnect")
+        self._status(w, w.a, org_row, "disconnected")
+        assert len(self._rows(w, w.a, cask.OWEN)) == 1
+        assert self._rows(w, w.a, cask.BEN) == []
 
 
 # ── Studio: a record whose timer ends soon (STU-E9c-1) ──────────────────────

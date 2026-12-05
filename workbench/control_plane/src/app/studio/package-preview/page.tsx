@@ -161,7 +161,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // STU-B6c-3b review R1: the needs row links here, so the frame shows the consent line too.
   if (APP_FRAME) {
     return <>
-      <LayoutProbe />
+      <LayoutProbe draftHash={detail.data.draftHash} />
       <AppFrame pkg={pkg} detail={detail.data} door={door} controls={controls} onDeleted={onDeleted}
         above={controls.owner || RUN_AS_LINE ? <>
           {controls.owner ? <AppConnectCard pkg={pkg} /> : null}

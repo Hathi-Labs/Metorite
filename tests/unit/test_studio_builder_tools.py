@@ -88,7 +88,8 @@ def _with_action(uses: str) -> list[dict]:
 
 async def test_draft_is_a_valid_skeleton_with_the_four_keys() -> None:
     out = await st.studio_draft("Track customer orders")
-    assert set(out) == {"ok", "errors", "diff", "manifest"}
+    assert set(out) == {"ok", "errors", "diff", "manifest", "note"}
+    assert 'part "frame"' in out["note"]  # STU-LOOK-3: the design step is reached from a first build
     assert out["ok"] and out["errors"] == []
     m = out["manifest"]
     assert m["studio"] == 1 and m["id"] == "track-customer-orders"
