@@ -114,7 +114,7 @@ async def _approve_real(p: Any, servers: dict[str, list[str]], tools: Any) -> No
             for name, url in names:
                 for t in tools(url):
                     await mcp_approvals.upsert(db, server=name, tool=t["name"],
-                                               text_hash=mcp_actions.tool_text_hash(t),
+                                               text_hash=mcp_actions.tool_text_hash_v2(t),
                                                member="r8-seed@example.test")
 
 

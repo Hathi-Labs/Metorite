@@ -135,7 +135,7 @@ def mcp_env(monkeypatch: pytest.MonkeyPatch, *, tools: list[dict[str, Any]] | No
         assert session is db, "the read runs in the session of the turn"
         if approvals_fault:
             raise RuntimeError("relation studio_mcp_tool_approvals: s3cr3t")
-        return {(server, tool["name"]): mcp_actions.tool_text_hash(tool)} if approved else {}
+        return {(server, tool["name"]): mcp_actions.tool_text_hash_v2(tool)} if approved else {}
 
     monkeypatch.setattr(mcp_approvals, "approved_hashes", _hashes)
 

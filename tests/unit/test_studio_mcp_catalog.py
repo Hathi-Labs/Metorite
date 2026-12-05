@@ -89,7 +89,7 @@ def _tool(name: str, annotations: Any = None, description: Any = "") -> dict[str
 def _rows(servers: list[Any], tools: Any) -> list[dict[str, Any]]:
     """``mcp_rows`` with each listed tool approved (B1b-3), so the class rule of
     B1b-1 shows. ``test_studio_mcp_approvals.py`` fences the changed tools."""
-    approved = {(s.name, t["name"]): mcp_actions.tool_text_hash(t)
+    approved = {(s.name, t["name"]): mcp_actions.tool_text_hash_v2(t)
                 for s in servers for t in tools.get(s.name, ())
                 if isinstance(t, dict) and isinstance(t.get("name"), str)}
     return mcp_actions.mcp_rows(servers, tools, approved=approved)
@@ -425,9 +425,10 @@ def test_the_mcp_module_reaches_no_store_and_no_network():
         elif isinstance(node, ast.Import):
             names.update(a.name for a in node.names)
     # B1b-3: ``hashlib``, ``json`` and ``hidden_text`` make the pure text hash.
+    # B1b-6 S2: ``math`` refuses a schema number that is not finite.
     assert names <= {"__future__", "collections.abc", "typing", "acb_common.studio_manifest",
                      "acb_skills.permission_policy", "acb_skills.skill_packs",
-                     "acb_skills.hidden_text", "hashlib", "json"}, names
+                     "acb_skills.hidden_text", "hashlib", "json", "math"}, names
 
 
 # ── The door ───────────────────────────────────────────────────────────────

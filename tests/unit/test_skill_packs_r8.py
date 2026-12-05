@@ -357,7 +357,7 @@ def test_r8_an_approval_of_org_b_never_serves_org_a(world, monkeypatch) -> None:
     server = f"r8-{TAG}"
     tool = {"name": "lookup_deal", "description": "Find one deal.",
             "annotations": {"readOnlyHint": True}}
-    good = mcp_actions.tool_text_hash(tool)
+    good = mcp_actions.tool_text_hash_v2(tool)
     mcp_id = f"mcp:{server}.lookup_deal"
 
     async def seed() -> str:
