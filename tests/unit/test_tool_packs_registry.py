@@ -1684,8 +1684,10 @@ def test_the_org_admin_pack_stays_dark_and_names_only_its_tools() -> None:
 
 # -- 10b. The people pack (P-5b-1, chat_parity.md section 6.4, task 3114) ------
 
-#: The four reads of the people pack, in the order of the family.
-PEOPLE_READS = ("people_directory", "people_me", "people_work", "reach_preview")
+#: The five reads of the people pack, in the order of the family. ACC-3c (task
+#: 5235) added the member's own access to each integration.
+PEOPLE_READS = ("people_directory", "people_me", "people_work", "reach_preview",
+                "people_my_integrations")
 #: The five self writes of P-5b-2 (task 3943), in the order of the family.
 PEOPLE_WRITES = ("update_my_profile", "set_my_skills", "set_my_credentials",
                  "add_my_absence", "remove_my_absence")
@@ -1782,7 +1784,7 @@ def test_no_people_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("people", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(PEOPLE_TOOLS) == 11
+    assert len(tools) == len(PEOPLE_TOOLS) == 12  # ACC-3c (task 5235) added one read
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

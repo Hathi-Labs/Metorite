@@ -704,8 +704,8 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-14** (task 3744) | 3 | **BUILT dark (2026-12-03).** The model's summary is one input of `server_brief`, with its own header and cap, stable for a version. The 300 characters are 180 for the admin's accepted parts and 120 for the notes. It reads the measure names, the admin's rules and the entity labels only. The caller is SEM-14b (task 4983, built). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `acb_skills/server_brief.py` | HIGH (untrusted text) · AGENT-SAFE dark | `CONNECTED_SYSTEMS_ORGS` | `test_server_brief.py` (extended). **Review Q1:** this PR moves the pin test of CSY §3.1 and the figure in CSY §5 to 1,300 characters (the WS-CSY planner agrees to that edit) | CSY-1 (task 3400), D-CSY-1 |
 | **SEM-14b** (task 4983) | 3 | **BUILT dark (2026-12-03).** The attach step passes the approved model of each attached server to `server_brief` (`_mcp_models`). Only a server that attached is read, so the grant check of the attach has passed. The read is `read_approved` in `tenant_session` of the run org. A slow read ends at a limit of 2 seconds. A database that stops answering can hold the call longer. A failed read loses the model of its server only. A model of an untrusted origin gives nothing, as in SEM-15a (SEM-17 owns that case) | `orchestrator/_tool_injection.py` | HIGH (tenancy, untrusted text) · dark | `CONNECTED_SYSTEMS_ORGS`, `CONNECTION_MODEL_ORGS` | `test_connected_systems_block.py` (extended), `test_connection_semantic_model_r8.py` case 16 (the savepoint) | SEM-14 |
 | **SEM-15** | 3 | Split in two by §10.11: SEM-15a BUILT dark (task 3745), SEM-15b open (task 4984). An `org_facts` provider for connections. The `org_facts` tool loads with an approved model. **Review gap 3:** the provider runs the same grant check as the attach (`is_authorized`), and returns nothing in a run that holds an untrusted pack (CSY §3.6: a member never learns of a server they cannot use). It leaves out each key of `catalogue.FIGURE_KEYS` (§10.9) | `gateway/org_facts.py`, a provider module, `_tool_injection.py` | HIGH (grant) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_org_facts.py`, `test_org_facts_r8.py` (extended). Two fence cases: a member without the grant reads nothing, and a run with the email pack reads nothing | SEM-12 |
-| **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again" | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409), the repair of `records` (task 4573, §10.9) |
-| **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550), the repair of `records` (task 4573, §10.9) |
+| **SEM-16** | 3 | The panel: the draft as a diff, accept per part, "Read it again" | `ConnectionSheet.tsx` | STANDARD UI · captures before merge | `CONNECTION_MODEL_ORGS` | Vitest of `ConnectionSheet.tsx` (extended) | SEM-13, CSY-9 (task 3409), the repair of `records` (task 4573, §10.9, built 2026-12-05) |
+| **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550), the repair of `records` (task 4573, §10.9, built 2026-12-05) |
 | **SEM-18** (task 4184) | 3 | **BUILT, dark (2026-12-01).** **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists, `FIGURE_KEYS` and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
 | **SEM-18a** (task 4571) | 3 | The design of SEM-18, docs only: §10.9. From the audit of SEM-18 (task 4184, 2026-11-30). The owner chose option A of task 4184 on 2026-11-30, and the design holds under it | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-18a that says GO | SEM-13b |
 | **SEM-18b** | 3 | The profile of an API connection. A template row can mark itself a shape read (`api_connections.md` §2.1, "Operations"). Today the profiler refuses an API connection, because `_server_of` takes only an `mcp:` row. This row profiles the shape reads of an API template with no member, with the shape of §10.5 and the figures of §10.9. **Not ready: it needs a design section first**: the no-member entry for an API op, its caps and its approvals | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-18, and the API op read of `api_connections.md` §2.3 |
@@ -767,7 +767,7 @@ in the wrong section, and refuses a key that is not in the table.
 
 | Section | Part (§3.2) | Body key | Keys of one item | Header (§3.3 point 6) |
 |---|---|---|---|---|
-| `code` | Entity | `entities` | `key`, `label`, `records`, `first_date`, `last_date`, and `sample` of SEM-18 (§10.9) | "Metorite's notes" |
+| `code` | Entity | `entities` | `key`, `label`, `records` (an old draft only, task 4573), `first_date`, `last_date`, and `sample` of SEM-18 (§10.9) | "Metorite's notes" |
 | `code` | Field, dimension, options, value lookup, tax mark (evidence) | `fields` | `entity`, `key`, `label`, `type`, `fill`, `grain`, `options`, `lookup`, `tax`, and `distinct`, `len_min`, `len_max` and `patterns` of SEM-18 (§10.9) | "Metorite's notes" |
 | `code` | Join | `joins` | the keys of `_JOIN_KEYS` in `crm_sync/catalogue.py` | "Metorite's notes" |
 | `ai` | Purpose of an entity, meaning and unit of a field, tax mark | `entities`, `fields` | `entity`, `key`, one closed word for each choice, and `text` that code built from those words | "Metorite's notes" |
@@ -1893,7 +1893,7 @@ the one new public function in `catalogue.py`. It returns
 
 | Case | What the draft holds |
 |---|---|
-| The entity has fewer than 5 distinct records | No `sample` on the entity, and no figure on any of its fields. `records`, `first_date` and `last_date` stay as today |
+| The entity has fewer than 5 distinct records | No `sample` on the entity, and no figure on any of its fields. `first_date` and `last_date` stay as today |
 | The entity has 5 or more. The field has fewer than 5 values that are not null | `sample` on the entity, and `fill` only on the field |
 | The field has 5 or more values that are not null | `fill` and `patterns`, and `distinct` when the count of distinct values is 5 or more |
 | The field also has 5 or more text values that give a length, and 5 or more distinct values among them | `len_min` and `len_max` over those values too |
@@ -1917,14 +1917,30 @@ from several reads. A tool `invoices` and a keyed read with the key
 `invoices` give one entity. So do `list-invoices` and `list_invoices`, and a
 wrapper and its tool (§10.5). The figures merge over all of those records:
 
-- The run keeps, for each entity, a set of the SHA-256 of the canonical JSON
-  of each record (sorted keys, the separators `,` and `:`). A record whose
-  hash is already in the set adds nothing. So a record that two reads return
-  counts once, and `sample` counts distinct records.
+- The identity of a record is its `id` (task 4573). Only the exact key `id`
+  counts. `Id`, `ID` and `_id` do not count, so a source that uses one of
+  them fails safe: an entity of several reads gets no figure.
+- The value of `id` is a text, an integer or a finite number that is not
+  null. The run makes it canonical text first. An integer gives its digits,
+  and a number with no fraction gives the same digits. So `1`, `"1"` and
+  `1.0` are one id.
+- A text counts after `str.strip()`. Another number gives its Python
+  `repr`, so `1.5` and `"1.5"` are one id. NaN and infinity give no id.
+- The run keeps, for each entity, a set of the SHA-256 of each identity. A
+  record whose hash is already in the set adds nothing.
+- So the first form of an id wins, and a later form adds nothing. A field
+  that is only in a later form gets a lower `fill`. That `fill` is a lower
+  bound, as for `MAX_KEYS` below.
+- A record with no `id` takes the SHA-256 of its canonical JSON as its
+  identity (sorted keys, the separators `,` and `:`). An entity of one read
+  keeps this rule.
+- Two or more reads can give records to one entity. When a record of them
+  holds no `id`, the entity gets no `sample` and no figure. The run cannot
+  tell one record in two forms from two records, so it fails safe.
 - A table row counts as the object from each column name to its cell. Only
   a column whose name is a `str` is part of that object. A column with
   another name adds nothing to the hash. A column that `_table` leaves out
-  (a type with a figure) stays part of the hash. So two rows that differ only
+  (a type with a figure) stays part of the hash. So two rows with no `id` that differ only
   in that column count as two records. It gets no figure, because it is no
   field. This is a choice of this design.
 - The run keeps, for each field, a set of the SHA-256 of the canonical JSON
@@ -1934,14 +1950,26 @@ wrapper and its tool (§10.5). The figures merge over all of those records:
   distinct records. Then the run computes each share once, at the end.
 
 The hashes and the counts live in memory for one run only. The run writes
-none of them, and it logs none of them. So the figures do not depend on the
-order of the reads.
+none of them, and it logs none of them. The order of the reads decides only
+which form of an id counts.
 
-**The known fault of `records` (task 4573).** `_Shape._records` and
-`_Shape._table` set `ent.records = max(...)`. So `records` is the largest list
-of one read, never above 50, and never the count of the source. SEM-18 does
-not use `records` for a figure or for the floor. It counts `sample` itself.
-Task 4573 repairs `records`, before SEM-16 shows it or SEM-17 reads Tally.
+**`records` is no longer written (task 4573, repaired 2026-12-05).** The
+old profiler wrote the largest list of one read as `records`. That number
+was never above 50, and never the count of the source. Now the profiler
+writes no `records`. `shape_only` still accepts the key, so an old draft
+still passes `approve`. A later slice removes the key after SEM-16.
+
+A run with the same shape writes no new row, because `shape_hash` leaves
+out the figures. So a draft written before task 4573 keeps its `records`.
+It also keeps its `sample` and its `fill`, which can count one record twice.
+
+Before SEM-16 shows `fill`, a holder of the deploy grant counts the rows of
+`connection_semantic_models` in production that a run wrote before task
+4573. If the count is not zero, a forward-only data migration cleans those
+rows. It removes `records` and each key of `FIGURE_KEYS`, with `sample`,
+from those drafts. A stored body does not tell which entity had several
+reads. A later run writes new figures only with a new row. That migration
+is not part of task 4573.
 
 **Why no figure can give back a value.** Each figure is a count, a share, a
 length or a closed word, and code computes it. This design checks these cases:
@@ -1997,9 +2025,6 @@ source, so such a `fill` reads low. This is a known limit.
 **Known limits of the build (2026-12-01).** None of them changes a rule
 above.
 
-- A record that two reads return in two forms counts twice. So `sample` can
-  pass the floor of 5 on fewer real records. Task 4573 owns the record
-  count, and it must repair this before SEM-16 shows `fill`.
 - `_SECRET_WORDS` does not hold `api_key`, `private_key`, `pwd`, `otp`,
   `pin`, `ssn`, `card_number`, `cvv` or `auth`. A field with such a key gets
   a length and patterns.

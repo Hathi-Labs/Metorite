@@ -836,6 +836,76 @@ async def my_overdue_followup_count(
     return int(getattr(row, "total", 0) or 0) if row is not None else 0
 
 
+#: My open form tasks, one row for each lead, contact or deal, the newest
+#: task first (CRM-FORMS S8, ``crm_conversational.md`` "S8 build notes"). A
+#: web form post writes the task with ``meta.source = 'form'``
+#: (``form_lead.add_activity``). "My" is ``lower(created_by)``, the owner of
+#: the post. The record must be in the same tenant: each join names the
+#: organization, and a row whose record does not join is left out.
+#:
+#: ⚠️ ``label`` and ``subject`` hold visitor text. The bell shows them as
+#: plain text, and the assistant reads them in an untrusted frame (FX-62).
+_MY_FORM_RECORDS_SQL = (
+    "SELECT record_kind, record_id, label, subject, created_at FROM ("
+    " SELECT DISTINCT ON (record_kind, record_id)"
+    "  record_kind, record_id, label, subject, created_at, activity_id FROM ("
+    "  SELECT"
+    "   CASE WHEN a.deal_id IS NOT NULL THEN 'deal'"
+    "        WHEN a.lead_id IS NOT NULL THEN 'lead'"
+    "        ELSE 'contact' END AS record_kind,"
+    "   COALESCE(a.deal_id, a.lead_id, a.contact_id) AS record_id,"
+    "   CASE WHEN a.deal_id IS NOT NULL THEN d.name"
+    "        WHEN a.lead_id IS NOT NULL THEN l.lead_name"
+    "        ELSE concat_ws(' ', c.first_name, c.last_name) END AS label,"
+    "   a.subject, a.created_at, a.id AS activity_id"
+    "  FROM crm_activities a"
+    "  LEFT JOIN crm_deals d ON d.id = a.deal_id"
+    "   AND d.organization_id = a.organization_id"
+    "  LEFT JOIN crm_leads l ON l.id = a.lead_id"
+    "   AND l.organization_id = a.organization_id"
+    "  LEFT JOIN crm_contacts c ON c.id = a.contact_id"
+    "   AND c.organization_id = a.organization_id"
+    "  WHERE a.organization_id = CAST(:org AS uuid)"
+    "   AND lower(a.created_by) = :member"
+    "   AND a.completed_at IS NULL"
+    "   AND a.type = 'task'"
+    "   AND a.meta->>'source' = 'form'"
+    "   AND CASE WHEN a.deal_id IS NOT NULL THEN d.id"
+    "            WHEN a.lead_id IS NOT NULL THEN l.id"
+    "            ELSE c.id END IS NOT NULL"
+    " ) mine"
+    " ORDER BY record_kind, record_id, created_at DESC, activity_id DESC"
+    ") firsts ORDER BY created_at DESC, record_kind, record_id LIMIT :limit"
+)
+
+
+async def my_form_records(user: UserContext, *, limit: int) -> list[dict[str, Any]]:
+    """The records that hold an open form task of mine, the newest task first
+    (CRM-FORMS S8). The needs source ``crm_forms`` calls it, and it is the
+    only reader. It opens ONE tenant session, and the tenant is the bound
+    one (``current_tenant``), never a request value. The caller has applied
+    the forms flag and the CRM access rule before it calls this.
+
+    Each row is ``{record_kind, record_id, label, subject, created_at}``.
+    ``record_kind`` is ``lead``, ``contact`` or ``deal``. ``limit`` bounds
+    the read. A caller asks for one row more than it shows, to know the cap.
+    """
+    member = (getattr(user, "email", None) or "").strip().lower()
+    if not member:
+        return []
+    async with _tenant_session() as db:
+        org = current_tenant()
+        if not org:
+            return []
+        rows = (await db.execute(text(_MY_FORM_RECORDS_SQL), {
+            "org": str(org), "member": member, "limit": max(1, int(limit)),
+        })).fetchall()
+    return [{
+        "record_kind": str(r.record_kind), "record_id": str(r.record_id),
+        "label": r.label, "subject": r.subject, "created_at": r.created_at,
+    } for r in rows]
+
+
 __all__ = [
     "ACTIVITY_PARENT_COLUMNS",
     "ACTIVITY_TYPES",
@@ -848,5 +918,6 @@ __all__ = [
     "TimelineResponse",
     "activity_entries_by",
     "my_due_activities",
+    "my_form_records",
     "my_overdue_followup_count",
 ]

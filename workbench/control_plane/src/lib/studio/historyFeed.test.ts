@@ -10,13 +10,18 @@
  * Mutation 5: let "Load more" read the stream with the LATEST last time. "Load more moves the stream
  *   that sets the frontier" turns red.
  * Mutation 6: word a breach as a change. "words a breach run with a sentence of its own" turns red.
+ * Mutation 7 (STU-D22b-2): keep a comment whose `on` names another record, or compare `on` with
+ *   case. "keeps only the comments of this record" turns red.
+ * Mutation 8: page the comments by the count of kept rows. "pages by the rows of the answer" turns red.
+ * Mutation 9: leave the comments out of the frontier. "the comments take part in the frontier" turns red.
  */
 import { describe, expect, it } from "vitest";
 
 import type { FieldSpec } from "./fieldCheck";
 import {
-  EMPTY_VALUE, MAX_NAME_CHARS, MAX_VALUE_CHARS, TRIGGER_WORDS, changeLines, historySource, itemTime, joinPages,
-  joinRunPages, mergeFeed, parseHistory, parseRuns, runsSource, valueWords, whoWords,
+  EMPTY_VALUE, MAX_NAME_CHARS, MAX_VALUE_CHARS, NOTES_LIMIT, NOTES_MAX_OFFSET, TRIGGER_WORDS, changeLines,
+  historySource, itemTime, joinNotePages, joinPages, joinRunPages, mergeFeed, noteCreateArgs, notesSource, parseHistory,
+  parseNotes, parseRuns, runsSource, sameRecordId, valueWords, whoWords,
 } from "./historyFeed";
 
 const FIELDS: FieldSpec[] = [
@@ -249,5 +254,74 @@ describe("mergeFeed: the two streams and the frontier (STU-D22c-2)", () => {
     expect(itemTime("not a time")).toBe(Number.POSITIVE_INFINITY);
     const feed = mergeFeed(changes([[1, "2026-11-15T10:00:00Z"]], null), runs([["a", ""]], null));
     expect(feed.items.map((i) => i.key)).toEqual(["change:1", "run:a"]);
+  });
+});
+
+describe("the comments of a record (STU-D22b-2)", () => {
+  const RID = "0b6f0f7e-5a8a-4c1e-9a52-2f8f1d1b9c01";
+  const note = (over: Record<string, unknown> = {}) => ({
+    id: "n1", on: { id: RID }, body: "Looks good", author: "ann@acme.test", at: "2026-11-15T10:00:00Z", ...over,
+  });
+
+  it("keeps only the comments of this record, and compares the id without case", () => {
+    expect(sameRecordId(RID.toUpperCase(), RID)).toBe(true);
+    const page = parseNotes([
+      note({ id: "a", on: { id: RID.toUpperCase() } }),
+      note({ id: "b", on: RID }),
+      note({ id: "c", on: { id: "another" } }),
+      note({ id: "d", on: null }),
+      { on: { id: RID } },
+    ], RID, 0)!;
+    expect(page.entries.map((e) => e.id)).toEqual(["a", "b"]);
+  });
+  it("reads the author, the body as it is, and the time", () => {
+    const [e] = parseNotes([note({ body: "line 1\n<i>line 2</i>", author: " " })], RID, 0)!.entries;
+    expect(e).toMatchObject({ author: "Someone", body: "line 1\n<i>line 2</i>", at: "2026-11-15T10:00:00Z" });
+    expect(e.atText).not.toBe("");
+  });
+  it("pages by the rows of the answer, with the total of the store or a full page", () => {
+    const rows = Array.from({ length: NOTES_LIMIT }, (_, i) => note({ id: `n${i}`, on: { id: i === 0 ? "other" : RID } }));
+    expect(parseNotes(rows, RID, 0)!.next).toBe(NOTES_LIMIT);
+    expect(parseNotes(rows, RID, 20, 40)!.next).toBeNull();
+    expect(parseNotes(rows, RID, 20, 41)!.next).toBe(40);
+    expect(parseNotes(rows.slice(0, 3), RID, 0)!.next).toBeNull();
+    expect(parseNotes(rows, RID, NOTES_MAX_OFFSET)!.next).toBeNull();
+    expect(parseNotes({ records: [] }, RID, 0)).toBeNull();
+  });
+  it("joins the pages, and a repeated id adds nothing", () => {
+    const one = parseNotes([note({ id: "a" })], RID, 0, 2)!;
+    const two = parseNotes([note({ id: "a" }), note({ id: "b" })], RID, 1, 2)!;
+    expect(joinNotePages(one, [two])).toMatchObject({ next: null });
+    expect(joinNotePages(one, [two]).entries.map((e) => e.id)).toEqual(["a", "b"]);
+  });
+  it("reads the list of the notes object with the filter on the record and the sort on at", () => {
+    expect(notesSource("comment", RID, 0)).toEqual({
+      action: "object:comment.list",
+      args: { filter: [{ field: "on", op: "eq", value: RID }], sort: { field: "at", dir: "asc" }, limit: NOTES_LIMIT },
+    });
+    expect(notesSource("comment", RID, 40).args.offset).toBe(40);
+  });
+  it("posts on and body only", () => {
+    expect(noteCreateArgs(RID, "Hi")).toEqual({ data: { on: { id: RID }, body: "Hi" } });
+    expect(Object.keys(noteCreateArgs(RID, "Hi").data).sort()).toEqual(["body", "on"]);
+  });
+  it("the comments take part in the frontier, as a third stream", () => {
+    const changes = parseHistory({ history: [row({ id: 1, at: "2026-11-15T10:00:00Z" }), row({ id: 2, at: "2026-11-15T13:00:00Z" })], next: null }, FIELDS)!;
+    const runs = parseRuns({ runs: [run({ id: "a", started_at: "2026-11-15T11:00:00Z" })], next: null })!;
+    // The comments have a next page that starts after 11:30, so the change at 13:00 waits.
+    const notes = parseNotes([note({ id: "x", at: "2026-11-15T10:30:00Z" }), note({ id: "y", at: "2026-11-15T11:30:00Z" })], RID, 0, 5)!;
+    const feed = mergeFeed(changes, runs, notes);
+    expect(feed.items.map((i) => i.key)).toEqual(["change:1", "note:x", "run:a", "note:y"]);
+    expect(feed).toMatchObject({ more: "notes", waiting: 1 });
+    // With every page read, each item shows, and a comment comes last in a tie of time.
+    const done = mergeFeed(changes, runs, parseNotes([note({ id: "z", at: "2026-11-15T13:00:00Z" })], RID, 0)!);
+    expect(done.items.map((i) => i.key)).toEqual(["change:1", "run:a", "change:2", "note:z"]);
+    expect(done.more).toBeNull();
+  });
+  it("Load more moves the comments when they set the earliest last time", () => {
+    const changes = parseHistory({ history: [row({ id: 1, at: "2026-11-15T12:00:00Z" })], next: 1 }, FIELDS)!;
+    const notes = parseNotes([note({ id: "x", at: "2026-11-15T09:00:00Z" })], RID, 0, 3)!;
+    expect(mergeFeed(changes, null, notes)).toMatchObject({ more: "notes", waiting: 1 });
+    expect(mergeFeed(null, null, notes).items.map((i) => i.key)).toEqual(["note:x"]);
   });
 });
