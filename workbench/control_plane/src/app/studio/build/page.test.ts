@@ -295,6 +295,17 @@ describe("/studio/build", () => {
     expect(sender.match(/fetchImpl\(/g)).toHaveLength(1);
     expect(sender).toContain("body: JSON.stringify(body)");
     // The one caller is the screen preview, and it sends only a body that `checkBody` made.
+    // The sweep reads every source file, so a caller in a new file turns this red. It counts the name,
+    // not the call, so an import under a second name turns it red too.
+    const src = new URL("../../../", here);
+    const users = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .map((f) => f.replaceAll("\\", "/"))
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && f !== "lib/studio/draftFiles.ts")
+      .filter((f) => {
+        const code = readFileSync(new URL(f, src), "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+        return /\bsendScreenCheck\b/.test(code);
+      });
+    expect(users).toEqual(["app/studio/screen-preview/page.tsx"]);
     const preview = readFileSync(new URL("../screen-preview/page.tsx", here), "utf8");
     expect(preview.match(/sendScreenCheck\(/g)).toHaveLength(1);
     expect(preview).toMatch(/const body = checkBody\(outcome\.entry, basedOn, outcome\);/);
