@@ -340,7 +340,7 @@ The switch steps are advisory (R7). A reader with no switch command skips the sw
 
 **FLEET-18 (task 5102), built, dark, 2026-12-05.** The topic `fleet/recipes` holds a recipe for each of the eight topologies in Claude Code, Codex and Antigravity. The gate of `fleet` covers it, so it needs `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. Each recipe says how to start the team, how each member reports and how the verifier stays independent.
 
-**The verifier and the claim.** One AI session holds a task, so a verifier in its own session cannot claim the task of the builder. It works as a sub-agent under the run of the builder, or it claims its own check task.
+**The verifier and the claim.** One AI session may hold a task, so a verifier never claims the task of the builder. The claim does not always refuse it: two terminals on one connection can share one name. It works as a sub-agent under the run of the builder, or it claims its own check task.
 
 **Sources.** The page claims a sub-agent form only where it has a vendor source and a date. Until a source exists, Codex and Antigravity use one session for each member, and a person starts each session.
 

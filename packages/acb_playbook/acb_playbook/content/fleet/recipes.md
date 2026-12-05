@@ -48,7 +48,7 @@ This table holds only facts with a source. "Not checked" does not mean "no". It 
 - Each session that holds a task sends `role` with `claim_task`. The values are `orchestrator`, `builder`, `verifier`, `reviewer` and `merger`.
 - A member session that gets a hand-off sends `dispatched_by` with `claim_task`. The value is the run id of the coordinator.
 - Only a coordinator sends `topology`, with `set_run_plan`.
-- The coordinator calls `report_subagent` when each sub-agent starts and when it stops. A hook of the coordinator session can make the call.
+- The coordinator calls `report_subagent` when each sub-agent starts and when it stops. A hook of the coordinator session can make the call. Where the call answers not found, go on without it.
 - A sub-agent never posts. The coordinator posts for it, at least once a minute while it works.
 - A member session posts on its own run. It ends with one disposition.
 
@@ -62,7 +62,7 @@ This table holds only facts with a source. "Not checked" does not mean "no". It 
 
 ### A verifier in its own session
 
-Only one AI session holds a task. A second session that calls `claim_task` on the task of the builder gets a 409 answer. It must not try again. Use one of these two ways.
+Only one AI session may hold a task. A second session that calls `claim_task` on the task of the builder can get a 409 answer, and it must not try again. Do not count on that refusal. Two terminals on one connection can share one name, and then the claim returns the run of the builder. So a verifier never claims the task of the builder. Use one of these two ways.
 
 1. **A sub-agent under the run of the builder.** The verifier holds no claim. The builder reports it with `report_subagent`, and posts its verdict.
 2. **A session with its own check task.** The builder or the coordinator makes a check task with `create_task` and `parent_task_id`. The verifier session claims that task with `role` set to `verifier`. It writes its verdict on the check task, and ends with one disposition.

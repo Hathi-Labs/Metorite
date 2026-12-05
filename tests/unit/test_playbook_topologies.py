@@ -120,12 +120,13 @@ def test_the_shared_steps_name_the_report_and_the_independent_verifier():
 
 
 def test_a_verifier_session_does_not_claim_the_task_of_the_builder():
-    """One AI session holds a task (the claim gives 409). The page gives the two
-    ways that work: a sub-agent under the run, or a session with a check task."""
+    """The claim does not always refuse a second session (one connection, one
+    name), so the page tells the verifier never to claim, and gives two ways."""
     from agent_edge import tools
     assert "Only one AI session may hold a task." in tools.CLAIM_TASK.description
     body = _body("fleet/recipes")
-    assert "gets a 409 answer" in body
+    assert "Do not count on that refusal." in body
+    assert "a verifier never claims the task of the builder" in body
     assert "A sub-agent under the run of the builder." in body
     assert "A session with its own check task." in body
     assert "parent_task_id" in tools.CREATE_TASK.input_schema["properties"]
