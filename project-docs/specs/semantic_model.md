@@ -2835,13 +2835,13 @@ pair.
 | 1 | `n` is more than `p` (a repeat in the parent) | `refuted` | Nothing |
 | 2 | Both fields hold 5 or more values, their top 3 pattern words share no word, and `m` is 0 | `refuted` | Nothing |
 | 3 | `k` is under 5, or `p` is under 5 | `question` | The item, with no `matched` and no `checked` |
-| 4 | `m` is 5 or more, and `m / k` is 0.9 or more. The pair is no kept direction of signal B (§10.12.1). When the top pattern word of both fields is `number`, the pair also came from signal A | `confirmed` | The item, with `matched` and `checked` |
+| 4 | `m` is 5 or more, and `m / k` is 0.9 or more. The pair came from signal A, so it is no kept direction of signal B (§10.12.1) | `confirmed` | The item, with `matched` and `checked` |
 | 5 | Each other case, `m` of 0 included | `question` | The item, with `matched` and `checked` |
 
-Rule 4 asks for signal A on number keys because of point 2 above. Two id
-columns of small integers match by chance, so only the parent's name can
-point to the parent. A pair of signal B with number keys stays a
-`question`.
+Rule 4 asks for signal A because of point 2 above. Two id columns of
+small integers match by chance, so only the parent's name can point to the
+parent. So each pair of signal B stays a `question`, with number keys or
+with other keys.
 
 A known limit of rule 4: signal A can still confirm small integers that
 match by chance. For example, child ids 1 to 10 and parent ids 1 to 50
@@ -3072,20 +3072,25 @@ profiler is the job of SEM-13e-3, which `CONNECTION_MODEL_ORGS` and
 12 records of `customers` hold the `id` values `CUST-01` to `CUST-12`.
 `invoices` holds 10 records, `payments` 8 and `regions` 6. The fields are
 `customers.id`, `invoices.customer_id`, `invoices.region_code`,
-`payments.customer_id` and `regions.code`. The table holds each pair that
-the run makes.
+`payments.customer_id`, `regions.code` and `regions.name`. The table holds
+each pair that the run makes.
+
+The 6 records of `regions` are distinct, because each has its own `name`:
+`North`, `Delta`, `Hills`, `South`, `East` and `West`. Their `code` values
+are `n1`, `n1`, `n2`, `s1`, `e1` and `w1`. The 10 records of `invoices` hold
+the `region_code` values `n1`, `n2`, `s1`, `e1` and `w1`, each twice.
 
 | Pair | Values | Expected |
 |---|---|---|
 | `invoices.customer_id` to `customers.id` | `CUST-01` to `CUST-10`, one in each invoice | `confirmed`, `matched` 1.0, `checked` 10 |
 | `payments.customer_id` to `customers.id` | 8 distinct values. 6 are among `CUST-01` to `CUST-12`, and 2 are `CUST-40` and `CUST-41` | `question`, `matched` 0.75, `checked` 8 |
-| `invoices.region_code` to `regions.code` | `regions.code` holds `n1` twice in 6 records | refuted, no item |
+| `invoices.region_code` to `regions.code` | `regions.code` holds `n1` in two distinct records | Refuted by rule 1 (`n` 6, `p` 5), no item |
 | `invoices.customer_id` and `payments.customer_id` | The same form, but both pair by signal A with `customers` | No pair: the sibling rule |
 
 #### 10.12.7 Owner questions
 
 None. Each choice above has a stated default. The defaults are the floor 5,
-the share 0.9, the cap of 20 pairs, no self-join and the number rule. The
+the share 0.9, the cap of 20 pairs, no self-join and the signal A rule. The
 run also drops a `refuted` pair. A
 choice that the owner wants changed is one constant in `catalogue.py`.
 
@@ -3662,8 +3667,8 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
     0, and the case fails.
   - The siblings: `test_sibling_child_fields_make_no_signal_b_pair`. The
     fixture of §10.12.6 gives no pair between `invoices.customer_id` and
-    `payments.customer_id`. **Mutation:** drop the sibling rule, and two
-    more items appear, so the case fails.
+    `payments.customer_id`. **Mutation:** drop the sibling rule, and one
+    more item appears, so the case fails.
   - One direction: `test_signal_b_keeps_one_direction_as_a_question`. A 1:1
     sample of two fields of the same form, neither named after the other
     entity, gives one item, `question`, whose parent is the first entity
@@ -3681,10 +3686,10 @@ The SEM-13c eval stays green, and the slice does not edit `evals/`.
     same. **Mutation:** set the floor to 4, or write the figures under it,
     and the case fails. Drop the `p` check of rule 3, and the second row
     fails.
-  - The number rule: `test_number_keys_need_the_name_of_the_parent`. Ids 1 to
-    10 on both sides give `question` by signal B and `confirmed` by signal A.
-    **Mutation:** drop the number rule of rule 4, and the row of signal B
-    fails.
+  - The signal A rule: `test_number_keys_need_the_name_of_the_parent`. Ids 1
+    to 10 on both sides give `question` by signal B and `confirmed` by
+    signal A. **Mutation:** drop the signal B exclusion of rule 4, and the
+    row of signal B fails.
   - The signals: `test_each_name_signal_gives_its_pairs`. One row for each
     stem rule, each suffix and signal B in both directions. A self-join and
     a `boolean` field give no pair. **Mutation:** drop the `ies` stem, or
