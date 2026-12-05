@@ -11,6 +11,7 @@
  *   - drop `committed` from `onExpire` -> "the 300 s end while the spend runs" fails.
  *   - decline in `onGone` for a committed ask -> "gone after the approve" fails.
  *   - end the ask on a failed decline -> "a Decline that does not land keeps the card" fails.
+ *   Fix round 2: make `nextCard` ignore the request id -> "the late end of an old ask" fails.
  */
 import { describe, expect, it } from "vitest";
 
@@ -21,7 +22,7 @@ import { APPROVAL_SENTENCE } from "@/lib/studio/realDoor";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 import {
-  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, STALE_SENTENCE, askRefusalSentence, runScreenAsk,
+  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
 } from "./screenAskModel";
 
 const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
@@ -326,5 +327,44 @@ describe("Approve commits the ask (STU-L1c fix round P2)", () => {
     w.card()!.decide("decline");
     expect(await refusal(p)).toEqual({ code: "door_refused", reason: DECLINED_SENTENCE });
     expect(w.log.filter((l) => l.startsWith("decide decline"))).toEqual([`decide decline ${RID} k2`, `decide decline ${RID} k2`]);
+  });
+});
+
+describe("one cell, two frames (STU-L1c fix round 2)", () => {
+  it("the late end of an old committed ask leaves the card of a newer ask", async () => {
+    const RID2 = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    // One view state, as `useScreenAsk` keeps it, for both asks of the cell.
+    let view: OpenAskCard | null = null;
+    const show = (c: OpenAskCard | null, id?: string) => { view = nextCard(view, c, id); };
+    let land: () => void = () => undefined;
+    const old = world({
+      spend: () => new Promise<DoorAnswer>((resolve) => { land = () => resolve({ ok: true, status: 200 }); }),
+    });
+    const gone = new AbortController();
+    const first = runScreenAsk({ ...old.deps, show }, "object:visit.create", {}, gone.signal);
+    await tick();
+    view!.decide("approve");
+    await tick();
+    // The frame goes, a new frame mounts, and its ask draws a card.
+    gone.abort(new BridgeCallError("runtime_busy"));
+    const fresh = world({ ask: { state: "awaiting", requestId: RID2, expiresAt: null } });
+    const second = runScreenAsk({ ...fresh.deps, show }, "object:visit.create", {}, new AbortController().signal);
+    await tick();
+    expect(view!.request.request_id).toBe(RID2);
+    land();
+    await first;
+    expect(view).not.toBeNull();
+    expect(view!.request.request_id).toBe(RID2);
+    view!.decide("decline");
+    await refusal(second);
+    expect(view).toBeNull();
+  });
+
+  it("nextCard: a card replaces, and a removal of another request keeps the card", () => {
+    const a = { request: request(RID), busy: null, error: null, decide: () => undefined };
+    expect(nextCard(null, a)).toBe(a);
+    expect(nextCard(a, null, "other")).toBe(a);
+    expect(nextCard(a, null, RID)).toBeNull();
+    expect(nextCard(a, null)).toBeNull();
   });
 });

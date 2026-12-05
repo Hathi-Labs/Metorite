@@ -17,7 +17,7 @@ import type { ScreenAskHandler } from "@/app/build/apps/lib/ccBridge";
 import { decideRequest, readRequest } from "@/app/integrations/lib/appRequests";
 import AppRequestCard from "@/components/AppRequestCard";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
-import { type OpenAskCard, runScreenAsk } from "./screenAskModel";
+import { type OpenAskCard, nextCard, runScreenAsk } from "./screenAskModel";
 
 export interface ScreenAsk {
   /** The ask handler for `CustomScreen`. Its identity stays the same for the life of the cell. */
@@ -32,13 +32,17 @@ export function useScreenAsk(door: StudioDataDoor): ScreenAsk {
   useEffect(() => {
     doorRef.current = door;
   });
+  // A removal names its request, so a late end of an old ask never clears a newer card (fix round 2).
+  const show = useCallback((card: OpenAskCard | null, requestId?: string) => {
+    setOpen((prev) => nextCard(prev, card, requestId));
+  }, []);
   const onAsk = useCallback<ScreenAskHandler>(
     (action, args, gone) =>
       runScreenAsk(
-        { door: doorRef.current, readRequest, decideRequest, newKey: () => crypto.randomUUID(), show: setOpen },
+        { door: doorRef.current, readRequest, decideRequest, newKey: () => crypto.randomUUID(), show },
         action, args, gone,
       ),
-    [],
+    [show],
   );
   const card = open ? (
     <div data-screen-ask="" className="mt-2">

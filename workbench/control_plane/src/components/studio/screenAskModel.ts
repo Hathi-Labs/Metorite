@@ -61,14 +61,28 @@ export interface OpenAskCard {
   decide: (decision: AppRequestDecision) => void;
 }
 
+/**
+ * The card that the view keeps after one `show` (fix round 2). A card replaces the card. A
+ * removal that names a request removes only that card, so a committed ask of a gone frame that
+ * ends late never clears the card of a newer ask in the same cell.
+ */
+export function nextCard(prev: OpenAskCard | null, card: OpenAskCard | null, requestId?: string): OpenAskCard | null {
+  if (card !== null) return card;
+  if (prev && requestId !== undefined && prev.request.request_id !== requestId) return prev;
+  return null;
+}
+
 export interface ScreenAskDeps {
   door: StudioDataDoor;
   readRequest: (requestId: string) => Promise<AppRequest | null>;
   decideRequest: (requestId: string, decision: AppRequestDecision, key: string) => Promise<{ state: AppRequestState }>;
   /** One idempotency key for each decision, so a retry of a press decides once. */
   newKey: () => string;
-  /** Draw the card, or remove it with null. */
-  show: (card: OpenAskCard | null) => void;
+  /**
+   * Draw the card, or remove it with null. A removal names its request, so the view removes only
+   * that card, never the card of a later ask in the same cell (fix round 2).
+   */
+  show: (card: OpenAskCard | null, requestId?: string) => void;
   /** For a test. Default: `call_seconds` of `SCREEN_CALL_LIMITS`, in ms. */
   callMs?: number;
   /** For a test. Default: `approval_seconds` of `SCREEN_CALL_LIMITS`, in ms. */
@@ -157,7 +171,7 @@ export async function runScreenAsk(
         settled = true;
         gone.removeEventListener("abort", onGone);
         onExpire = null;
-        deps.show(null);
+        deps.show(null, requestId);
         end();
       };
       // D6 and D5, for an ask that is not committed: remove the card, spend nothing, decline once.
@@ -166,7 +180,7 @@ export async function runScreenAsk(
         reject(reason);
       });
       const onGone = () => {
-        if (committed) deps.show(null);
+        if (committed) deps.show(null, requestId);
         else end(gone.reason);
       };
       onExpire = () => {
