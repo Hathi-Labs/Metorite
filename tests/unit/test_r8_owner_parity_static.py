@@ -223,6 +223,8 @@ _SAFE_WITHOUT_PARITY: dict[str, str] = {
         "uses a fake database plus SQL and source text only",
     "test_provider_key_r8.py":
         "seeds through provision_organization, which binds; provider_keys has no RLS",
+    "test_r8_shared_base_replay.py":
+        "calls the ladder helpers on a fake connection, with no database",
     "test_signup_reconciler.py":
         "touches organization, org_membership and user_identity only, through the binding provisioner",
     "test_studio_autonumber.py":
