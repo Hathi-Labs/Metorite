@@ -13,17 +13,26 @@
  */
 import { chatKey } from "@/lib/sessions";
 
+import { partKey, partOfKey, type FormPart, type FormSide } from "./fileForms";
+
 /** The id of the App tab. A file tab id is `file:<path>`, so no file path can take this id. */
 export const APP_TAB = "app";
 /** The id of the Files tab: the file actions with no file open. No file tab can take this id. */
 export const FILES_VIEW = "files";
 const FILE_PREFIX = "file:";
+/** ONE-4: a form tab id is `form:<kind>:<name>`, such as `form:object:stations`. */
+const FORM_PREFIX = "form:";
 
-/** The open tabs: the Files tab when open, the files in the order of opening, and the tab in front. */
+/**
+ * The open tabs: the Files tab when open, the files in the order of opening, and the tab in front.
+ * ONE-4: `forms` are the keys of the open form tabs, and `code` the keys of those that show their code.
+ */
 export interface IdeTabs {
   files: string[];
   active: string;
   filesView?: boolean;
+  forms?: string[];
+  code?: string[];
 }
 
 export interface IdeTabDef {
@@ -41,6 +50,45 @@ export function tabFile(id: string): string | null {
   return id.startsWith(FILE_PREFIX) ? id.slice(FILE_PREFIX.length) : null;
 }
 
+export const formTabId = (p: FormPart): string => `${FORM_PREFIX}${partKey(p)}`;
+
+/** The part of a form tab id, or null for each other tab. A file tab is never a form, so a TSX file opens in code only. */
+export function tabForm(id: string): FormPart | null {
+  return id.startsWith(FORM_PREFIX) ? partOfKey(id.slice(FORM_PREFIX.length)) : null;
+}
+
+/** Open a part as a form tab, or bring its tab to the front. A new tab shows the form (Visual). */
+export function openForm(s: IdeTabs, p: FormPart): IdeTabs {
+  const key = partKey(p);
+  const forms = s.forms ?? [];
+  return { ...s, forms: forms.includes(key) ? forms : [...forms, key], active: formTabId(p) };
+}
+
+/** The side of the switch that a form tab shows. */
+export const formSide = (s: IdeTabs, p: FormPart): FormSide => ((s.code ?? []).includes(partKey(p)) ? "code" : "visual");
+
+/** Set the side of the switch of one form tab. */
+export function setFormSide(s: IdeTabs, p: FormPart, side: FormSide): IdeTabs {
+  const key = partKey(p);
+  const code = (s.code ?? []).filter((k) => k !== key);
+  return { ...s, code: side === "code" ? [...code, key] : code };
+}
+
+/** The tabs with no Files branch: the file tabs and the Files tab go, and the form tabs stay. */
+export function dropFiles(s: IdeTabs): IdeTabs {
+  if (s.files.length === 0 && !s.filesView && (s.active === APP_TAB || tabForm(s.active) !== null)) return s;
+  return { ...s, files: [], filesView: false, active: tabForm(s.active) !== null ? s.active : APP_TAB };
+}
+
+/** Close the form tabs of the parts that the draft no longer holds, such as after a delete or a reload. */
+export function keepForms(s: IdeTabs, existing: readonly string[]): IdeTabs {
+  const forms = (s.forms ?? []).filter((k) => existing.includes(k));
+  if (forms.length === (s.forms ?? []).length) return s;
+  const f = tabForm(s.active);
+  const code = (s.code ?? []).filter((k) => forms.includes(k));
+  return { ...s, forms, code, active: f !== null && !forms.includes(partKey(f)) ? APP_TAB : s.active };
+}
+
 /** Open a file: a new tab at the end, or the tab that is open already. It comes to the front. */
 export function openFile(s: IdeTabs, path: string): IdeTabs {
   const files = s.files.includes(path) ? s.files : [...s.files, path];
@@ -55,6 +103,11 @@ export function openFilesView(s: IdeTabs): IdeTabs {
 /** Close a tab: the Files tab or a file tab. The App comes to the front when the closed tab was in front. */
 export function closeTab(s: IdeTabs, id: string): IdeTabs {
   if (id === FILES_VIEW) return { ...s, filesView: false, active: s.active === FILES_VIEW ? APP_TAB : s.active };
+  const part = tabForm(id);
+  if (part !== null) {
+    const key = partKey(part);
+    return { ...s, forms: (s.forms ?? []).filter((k) => k !== key), code: (s.code ?? []).filter((k) => k !== key), active: s.active === id ? APP_TAB : s.active };
+  }
   const f = tabFile(id);
   return f === null ? s : closeFile(s, f);
 }
@@ -68,7 +121,9 @@ export function closeFile(s: IdeTabs, path: string): IdeTabs {
 /** Bring a tab to the front. An unknown id gives the App. */
 export function showTab(s: IdeTabs, id: string): IdeTabs {
   const f = tabFile(id);
-  const known = id === APP_TAB || (id === FILES_VIEW && s.filesView === true) || (f !== null && s.files.includes(f));
+  const part = tabForm(id);
+  const known = id === APP_TAB || (id === FILES_VIEW && s.filesView === true) || (f !== null && s.files.includes(f))
+    || (part !== null && (s.forms ?? []).includes(partKey(part)));
   return { ...s, active: known ? id : APP_TAB };
 }
 
@@ -97,11 +152,20 @@ export function keepFiles(s: IdeTabs, existing: readonly string[]): IdeTabs {
   return { ...s, files, active: f !== null && !files.includes(f) ? APP_TAB : s.active };
 }
 
-/** The tab bar: App first, then the Files tab when open, then one tab for each open file, named by its last segment. */
+const FORM_ICON: Record<string, string> = { object: "Table", view: "LayoutGrid", page: "FileText" };
+
+/**
+ * The tab bar: App first, then the Files tab when open, then one tab for each open form, named by its
+ * part, then one tab for each open file, named by its last segment.
+ */
 export function tabList(s: IdeTabs): IdeTabDef[] {
   return [
     { id: APP_TAB, label: "App", icon: "Eye" },
     ...(s.filesView ? [{ id: FILES_VIEW, label: "Files", icon: "FolderOpen" }] : []),
+    ...(s.forms ?? []).flatMap((k) => {
+      const p = partOfKey(k);
+      return p ? [{ id: formTabId(p), label: p.name, icon: FORM_ICON[p.kind] }] : [];
+    }),
     ...s.files.map((f) => ({ id: fileTabId(f), label: f.split("/").pop() || f, icon: "FileCode" })),
   ];
 }
