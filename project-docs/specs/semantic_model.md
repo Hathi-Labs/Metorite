@@ -1917,10 +1917,17 @@ from several reads. A tool `invoices` and a keyed read with the key
 `invoices` give one entity. So do `list-invoices` and `list_invoices`, and a
 wrapper and its tool (§10.5). The figures merge over all of those records:
 
-- The identity of a record is its `id` (task 4573). The `id` is the field
-  whose raw name normalises to `id`, with a text, an integer or a number
-  that is not null. The run keeps, for each entity, a set of the SHA-256 of
-  each identity. A record whose hash is already in the set adds nothing.
+- The identity of a record is its `id` (task 4573). Only the exact key `id`
+  counts. `Id`, `ID` and `_id` do not count, so a source that uses one of
+  them fails safe: an entity of several reads gets no figure.
+- The value of `id` is a text, an integer or a finite number that is not
+  null. The run makes it canonical text first. An integer gives its digits,
+  and a number with no fraction gives the same digits. So `1`, `"1"` and
+  `1.0` are one id.
+- A text counts after `str.strip()`. Another number gives its Python
+  `repr`, so `1.5` and `"1.5"` are one id. NaN and infinity give no id.
+- The run keeps, for each entity, a set of the SHA-256 of each identity. A
+  record whose hash is already in the set adds nothing.
 - So the first form of an id wins, and a later form adds nothing. A field
   that is only in a later form gets a lower `fill`. That `fill` is a lower
   bound, as for `MAX_KEYS` below.
@@ -1952,10 +1959,17 @@ was never above 50, and never the count of the source. Now the profiler
 writes no `records`. `shape_only` still accepts the key, so an old draft
 still passes `approve`. A later slice removes the key after SEM-16.
 
+A run with the same shape writes no new row, because `shape_hash` leaves
+out the figures. So a draft written before task 4573 keeps its `records`.
+It also keeps its `sample` and its `fill`, which can count one record twice.
+
 Before SEM-16 shows `fill`, a holder of the deploy grant counts the rows of
-`connection_semantic_models` in production. If the count is not zero, a
-forward-only data migration cleans those rows. That migration is not part
-of task 4573.
+`connection_semantic_models` in production that a run wrote before task
+4573. If the count is not zero, a forward-only data migration cleans those
+rows. It removes `records` and each key of `FIGURE_KEYS`, with `sample`,
+from those drafts. A stored body does not tell which entity had several
+reads. A later run writes new figures only with a new row. That migration
+is not part of task 4573.
 
 **Why no figure can give back a value.** Each figure is a count, a share, a
 length or a closed word, and code computes it. This design checks these cases:

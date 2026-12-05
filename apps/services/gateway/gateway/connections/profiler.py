@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
 from collections.abc import Iterable, Mapping
@@ -383,15 +384,26 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _record_id(obj: Mapping[str, Any]) -> str | int | float | None:
-    """The value of the ``id`` field of one record, else ``None``. The raw
-    name must normalise to ``id``, and the value must be a text, an integer
-    or a number that is not null (task 4573, §10.9). It lives in memory for
-    one run only."""
-    for name, value in obj.items():
-        if (normalise_key(name) == "id" and not isinstance(value, bool)
-                and isinstance(value, str | int | float) and not _is_null(value)):
-            return value.strip() if isinstance(value, str) else value
+def _record_id(obj: Mapping[str, Any]) -> str | None:
+    """The ``id`` of one record as canonical text, else ``None``.
+
+    Only the exact raw name ``id`` counts. The value must be a text, an
+    integer or a finite number that is not null (task 4573, §10.9). So
+    ``1``, ``"1"`` and ``1.0`` give the same text ``1``. A text counts
+    after ``str.strip()``. Another finite number gives ``repr``, so ``1.5``
+    and ``"1.5"`` match. NaN and infinity give no id. The text lives in
+    memory for one run only."""
+    value = obj.get("id")
+    if value is None or isinstance(value, bool) or _is_null(value):
+        return None
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return str(int(value)) if value.is_integer() else repr(value)
     return None
 
 

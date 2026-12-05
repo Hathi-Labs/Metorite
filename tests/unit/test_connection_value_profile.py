@@ -37,7 +37,8 @@ turned its named test red, except where the line says so.
 * Drop the set of record hashes: ``test_one_record_from_two_reads_counts_once``
   and ``test_the_figures_merge_over_the_reads_of_one_entity``.
 * Task 4573 (2026-12-05). Hash the whole record and not its ``id``: both
-  rows of ``test_one_id_in_two_forms_counts_once``. Drop the fail-safe of
+  rows of ``test_one_id_in_two_forms_counts_once``. Keep the JSON type of
+  the id: ``test_one_id_in_two_json_types_counts_once``. Drop the fail-safe of
   ``_Entity.sample``: ``test_two_reads_with_no_id_give_no_figure``. Write
   ``records`` again: ``test_a_source_over_fifty_records_shows_no_count``.
 * Keep a fourth word, or keep a share unrounded:
@@ -414,6 +415,32 @@ def test_one_id_in_two_forms_counts_once(ids: int) -> None:
         # A field that only the later form holds reads low: a lower bound.
         assert fields["amount"]["fill"] == 0.0
     assert "records" not in entity
+
+
+@pytest.mark.parametrize("ids", [3, 6])
+@pytest.mark.parametrize("other", [str, float], ids=["int_and_text", "int_and_float"])
+def test_one_id_in_two_json_types_counts_once(ids: int, other: Any) -> None:
+    """Task 4573: read A gives the ids as integers, and read B gives the
+    same ids as text or as an integral float. Each id counts once."""
+    names = ["Ana", "Bo", "Cara", "Dev", "Eli", "Fay"]
+    short = [{"id": i, "name": names[i]} for i in range(ids)]
+    long = [{"id": other(i), "name": names[i], "amount": 10 * i + 1} for i in range(ids)]
+    entity, fields = _items(_shape(("invoices", short), ("invoices", long)))
+    if ids == 3:
+        assert "sample" not in entity
+        assert all(_figures(f) == {} for f in fields.values())
+    else:
+        assert entity["sample"] == 6
+
+
+def test_the_id_text_is_canonical() -> None:
+    rid = profiler._record_id
+    assert rid({"id": 7}) == rid({"id": "7"}) == rid({"id": 7.0}) == rid({"id": " 7 "}) == "7"
+    assert rid({"id": 1.5}) == rid({"id": "1.5"}) == "1.5"
+    assert rid({"id": float("nan")}) is None and rid({"id": float("inf")}) is None
+    assert rid({"id": True}) is None and rid({"id": None}) is None and rid({"id": " "}) is None
+    # Only the exact key ``id`` counts.
+    assert rid({"ID": 7}) is None and rid({"Id": 7}) is None and rid({"_id": 7}) is None
 
 
 def test_two_reads_with_no_id_give_no_figure() -> None:
