@@ -161,6 +161,7 @@
       "tests/unit/test_psycopg_seam.py",
       "tests/unit/test_pull_retries_failed_apply.py",
       "tests/unit/test_r8_files_build_their_schema.py",
+      "tests/unit/test_r8_replay_as_owners.py",
       "tests/unit/test_r8_roles_nonsuper.py",
       "tests/unit/test_release_freeze.py",
       "tests/unit/test_sandbox_broker_seam.py",
