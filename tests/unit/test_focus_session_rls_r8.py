@@ -55,6 +55,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit.r8_roles import member_of
 from tests.unit.test_focus_sessions_r8 import (
     ALICE,
     BASE,
@@ -174,20 +175,36 @@ async def test_force_holds_the_table_owner_to_the_policy(world) -> None:  # noqa
         conn.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{_OWNER_ROLE}') "
             f"THEN CREATE ROLE {_OWNER_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; END IF; END $$"))
-        conn.execute(text(f"ALTER TABLE focus_sessions OWNER TO {_OWNER_ROLE}"))
     try:
-        fresh = create_engine(eng.url, poolclass=NullPool)
-        try:
-            with fresh.begin() as conn:
-                conn.execute(text(f"SET LOCAL ROLE {_OWNER_ROLE}"))
-                unbound = conn.execute(text("SELECT count(*) FROM focus_sessions")).scalar()
-                _bound(conn, world.org)
-                bound = conn.execute(text("SELECT count(*) FROM focus_sessions")).scalar()
-        finally:
-            fresh.dispose()
+        # AROH-1i 2c-f (task 5227): on Cloud SQL the admin is not a superuser.
+        # PG16 lets it give the table away, take it back and SET ROLE only as
+        # a member of the new owner, so ``member_of`` joins it for the block.
+        # The new owner also needs CREATE on the schema for the move only.
+        # Advisory (R7): CI runs as a superuser, so only the aroh-sql-test run
+        # (``scripts/aroh/sql_test.sh r8``) proves this path.
+        with member_of(eng, _OWNER_ROLE):
+            with eng.begin() as conn:
+                conn.execute(text(f"GRANT CREATE ON SCHEMA public TO {_OWNER_ROLE}"))
+                conn.execute(text(f"ALTER TABLE focus_sessions OWNER TO {_OWNER_ROLE}"))
+                conn.execute(text(f"REVOKE CREATE ON SCHEMA public FROM {_OWNER_ROLE}"))
+            try:
+                fresh = create_engine(eng.url, poolclass=NullPool)
+                try:
+                    with fresh.begin() as conn:
+                        conn.execute(text(f"SET LOCAL ROLE {_OWNER_ROLE}"))
+                        unbound = conn.execute(text(
+                            "SELECT count(*) FROM focus_sessions")).scalar()
+                        _bound(conn, world.org)
+                        bound = conn.execute(text(
+                            "SELECT count(*) FROM focus_sessions")).scalar()
+                finally:
+                    fresh.dispose()
+            finally:
+                with eng.begin() as conn:
+                    conn.execute(text(f'ALTER TABLE focus_sessions OWNER TO "{prior}"'))
     finally:
+        # The membership is gone first, so the DROP finds no member row left.
         with eng.begin() as conn:
-            conn.execute(text(f'ALTER TABLE focus_sessions OWNER TO "{prior}"'))
             conn.execute(text(f"DROP ROLE IF EXISTS {_OWNER_ROLE}"))
     assert unbound == 0
     assert bound >= 1
