@@ -111,7 +111,12 @@ from sqlalchemy.engine import make_url
 
 from tests.unit import test_mcp_edge_task_writes as tw
 from tests.unit import test_mcp_edge_writes as w
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    apply_ladder,
+    create_scratch_db,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 _DB_GATE = w._DB_GATE
 KEY = w.KEY
@@ -286,7 +291,7 @@ def world():
     dedicated = f"{admin_url.database}_boxroutes"
     w._drop_database(admin_url, dedicated)
     with create_engine(admin_url, isolation_level="AUTOCOMMIT").connect() as c:
-        c.execute(text(f'CREATE DATABASE "{dedicated}"'))
+        create_scratch_db(c, dedicated)
     ded_admin_url = admin_url.set(database=dedicated)
     eng = create_engine(ded_admin_url, future=True)
     with eng.begin() as conn:
@@ -296,6 +301,8 @@ def world():
         with eng.begin() as conn, open(os.path.join(w._GENERATED, phase),
                                        encoding="utf-8") as fh:
             w._exec_sql_file(conn, fh.read())
+    with eng.begin() as conn:
+        owner_parity(conn)  # the login seeds below with no tenant bound
     with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
