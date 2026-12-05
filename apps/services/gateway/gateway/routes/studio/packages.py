@@ -413,9 +413,12 @@ caller gets the one 404 body. The cursor ``before`` and ``seq`` are whole
 numbers from 1, else 422. A revert needs ``?based_on`` (422
 ``based_on_required`` without it, 409 ``draft_changed`` when stale). The
 optional ``?files_based_on`` is the ``draft_files_sha256`` of the read, and a
-stale value is 409 ``draft_changed`` (task 5361). It takes the author from ``_draft_author``, and asks ``members_holding_studio``
-before its session (``studio_held``). A revert that would remove a published
-record type or field is 409 ``revert_drops_live``. A revert that passes writes
+stale value is 409 ``draft_changed`` (task 5361). A read of no files gives
+null, so the client sends ``store.EMPTY_FILES_SHA`` (the SHA-256 of ``{}``).
+It takes the author from ``_draft_author``, and asks
+``members_holding_studio`` before its session (``studio_held``). A revert
+that would remove a published record type or field is 409
+``revert_drops_live``. A revert that passes writes
 one ``app_audit`` row (op ``package.revert``) through
 ``record_app_audit_bound``.
 
@@ -1861,7 +1864,10 @@ async def revert_draft_revision(
     of the draft that the caller read, and it is required (422
     ``based_on_required``). A stale hash is 409 ``draft_changed``. The
     optional ``?files_based_on=`` is the ``draft_files_sha256`` of the read
-    (task 5361). A stale value is 409 ``draft_changed`` too. A revision
+    (task 5361). A stale value is 409 ``draft_changed`` too. GET ``/files``
+    gives null for a draft with no files. The client then sends
+    ``store.EMPTY_FILES_SHA``, the SHA-256 of ``{}``, so a save of files
+    after its read is seen. A revision
     with files asks the code-right gate (403). A revert that would remove a
     published record type or field is 409 ``revert_drops_live``. Each refusal
     writes nothing."""

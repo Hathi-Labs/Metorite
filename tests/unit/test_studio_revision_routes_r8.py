@@ -42,6 +42,9 @@ i. A revert that removes a published record type with records gives 409
    type that the draft lacks passes (the rule of the G5 undo).
 j. A stale ``files_based_on`` after a save of the files only gives 409
    ``draft_changed`` and writes nothing. A fresh one passes (task 5361).
+l. ``files_based_on`` = ``EMPTY_FILES_SHA`` on a draft with no files
+   passes. After a save of files, the same value gives 409 ``draft_changed``
+   and writes nothing (task 5361).
 k. A revert that newly removes a published FIELD with records gives 409
    ``revert_drops_live`` and writes nothing (task 5361).
 
@@ -548,6 +551,36 @@ def test_r8_j_a_stale_files_based_on_after_a_files_save_writes_nothing(world) ->
     assert not isinstance(fresh, HTTPException), fresh.detail
     assert fresh["revision"]["restores"] == target
     assert files["draft_files_sha256"] == first["draft_files_sha256"]
+
+
+# ── l. A read of no files (task 5361) ─────────────────────────────────────
+
+
+def test_r8_l_empty_files_sha_passes_with_no_files_and_is_stale_after_a_save(world) -> None:
+    from gateway.studio import packages_store as store
+
+    ana = _user("ana", world.a)
+    app = {"screens/App.tsx": "export default function App() { return null }\n"}
+
+    async def go() -> Any:
+        pid, mid = await _create(ana)
+        await _save(ana, pid, _manifest(mid, "Visits two"))
+        read = await _call(ana, packages.get_draft_files, package_id=pid)
+        assert read["draft_files_sha256"] is None
+        ok = await _revert(ana, pid, 1, await _hash(ana, pid), store.EMPTY_FILES_SHA)
+        # Tab B saves files. Tab A still holds a read of no files.
+        saved = await _call(ana, packages.save_draft_files, package_id=pid,
+                            request=_Request(app), based_on=None)
+        assert not isinstance(saved, HTTPException), saved.detail
+        before = _state(world, pid)
+        stale = await _revert(ana, pid, 2, await _hash(ana, pid), store.EMPTY_FILES_SHA)
+        return ok, before, stale, _state(world, pid)
+
+    ok, before, stale, after = _run(world, go)
+    assert not isinstance(ok, HTTPException), ok.detail
+    assert ok["revision"]["restores"] == 1
+    _refused(stale, 409, "draft_changed")
+    assert after == before
 
 
 # ── k. A published field ──────────────────────────────────────────────────

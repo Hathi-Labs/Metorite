@@ -414,6 +414,57 @@ def test_a_files_based_on_for_a_draft_with_no_files_is_stale(monkeypatch) -> Non
     assert db.sql == []
 
 
+def _store_revert_empty(monkeypatch: pytest.MonkeyPatch, now: Any, back_sha: str | None) -> Any:
+    """The real ``revert_to_revision`` with ``files_based_on`` =
+    ``EMPTY_FILES_SHA``: the client read a draft with no files (task 5361)."""
+    manifest = {"studio": 1, "id": "visits", "name": "Visits", "purpose": "Track visits."}
+
+    async def _get_package(*_a: Any, **_k: Any) -> Any:
+        return _package()
+
+    async def _get_revision(*_a: Any, **_k: Any) -> Any:
+        return _revision(1, manifest=manifest, files=None, files_sha256=back_sha)
+
+    async def _files_now(*_a: Any) -> Any:
+        return now
+
+    monkeypatch.setattr(store, "get_package", _get_package)
+    monkeypatch.setattr(store, "get_revision", _get_revision)
+    monkeypatch.setattr(store, "_draft_files_now", _files_now)
+    db = _Db()
+
+    async def go() -> Any:
+        try:
+            return await store.revert_to_revision(
+                db, ANA, PID, 1, author=store.member_author(ANA), expected_hash=None,
+                files_expected_hash=store.EMPTY_FILES_SHA)
+        except (store.DraftChanged, store.PackageStoreError) as exc:
+            return exc
+    return asyncio.run(go()), db
+
+
+def test_empty_files_sha_passes_on_a_draft_with_no_files(monkeypatch) -> None:
+    """A draft with no files reads as ``EMPTY_FILES_SHA`` (``_draft_snap``), so
+    the check passes and the revert stops at ``REVERT_SAME``."""
+    got, db = _store_revert_empty(monkeypatch, store._NO_FILES, None)
+    assert isinstance(got, store.PackageStoreError) and str(got) == store.REVERT_SAME
+    assert db.sql == []
+
+
+def test_empty_files_sha_after_a_files_save_is_draft_changed(monkeypatch) -> None:
+    """Tab A read no files. Tab B saved files. Tab A's revert to a revision
+    with no files must not clear them."""
+    now = store._Files({"screens/App.tsx": "x"}, '{"screens/App.tsx": "x"}', FILES_HASH)
+    got, db = _store_revert_empty(monkeypatch, now, store.EMPTY_FILES_SHA)
+    assert type(got) is store.DraftChanged
+    assert db.sql == []
+
+
+def test_empty_files_sha_is_the_hash_of_an_empty_map() -> None:
+    assert store.EMPTY_FILES_SHA == (
+        "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a")
+
+
 @pytest.mark.parametrize("files_expected", [FILES_HASH, None])
 def test_a_fresh_or_absent_files_based_on_passes_the_check(monkeypatch, files_expected) -> None:
     """The draft equals revision 1, so a revert that passes the files check

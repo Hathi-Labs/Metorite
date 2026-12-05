@@ -3800,7 +3800,8 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     *expected_hash*. With *files_expected_hash*, ``draft_files_sha256`` must
     equal it under the same row lock, or :class:`DraftChanged` raises, as for
     :func:`publish_version` (task 5361). So a save of the files only is seen.
-    A draft with no files has the hash None. Each refusal writes nothing. The route
+    A draft with no files has the hash :data:`EMPTY_FILES_SHA` here
+    (:func:`_draft_snap`), never None. Each refusal writes nothing. The route
     ``POST /studio/packages/{id}/revisions/{seq}/revert`` calls this function.
     """
     m = _member(member)
