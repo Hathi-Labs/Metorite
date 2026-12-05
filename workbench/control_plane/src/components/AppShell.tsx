@@ -321,7 +321,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // (`GuideHost`). They draw as fixed layers or in a portal, so they need no
   // frame to sit in. Both layouts get this one list, and it comes BEFORE the
   // chrome, so a drawer and the "Mobile view" pill still paint over a dock of
-  // the same layer, as they did. The phone's one difference is a prop:
+  // the same layer, as they did. One order changed on purpose: the page sits in
+  // the chrome, so a page overlay of the same layer (a modal scrim at z-60, 70
+  // or 80) now paints over a dock or the focus room, where it painted under
+  // them before. The scrim then dims the dock behind it. The phone's one difference is a prop:
   // `GuideHost` takes `phone`. The docks place themselves with responsive
   // classes and `--phone-bar-h`. Before, each frame mounted its own copy, and
   // a turn of a tablet stopped the timer and dropped the recording. Fences:
