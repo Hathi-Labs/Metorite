@@ -66,6 +66,25 @@ export interface AppRequest {
 /** The mark over each value that the agent wrote (D8 rule 2). */
 export const AGENT_TEXT_MARK = "Text from the agent. Check it.";
 
+/**
+ * Who asks, as the host of the card knows it (STU-L1d D3, task 4879). The data of a
+ * request cannot tell a screen from an agent: every Studio request has the stamp
+ * `studio:door`. So the host says it. Only the cell of a screen (`CodeScreenCell`,
+ * through `useScreenAsk`) passes `app`. Each other host passes nothing and keeps `agent`.
+ */
+export type RequestAsker = "agent" | "app";
+
+/** The mark over each value that the screen of an app wrote (STU-L1d D3). */
+export const APP_TEXT_MARK = "Text from the app. Check it.";
+
+/** The icon beside the mark: the Bot for an agent, the Studio app icon (`nav.ts`) for an app. */
+export const ASKER_ICON: Readonly<Record<RequestAsker, string>> = Object.freeze({ agent: "Bot", app: "Hammer" });
+
+/** The mark over the values, by who asks. */
+export function askerMark(asker: RequestAsker = "agent"): string {
+  return asker === "app" ? APP_TEXT_MARK : AGENT_TEXT_MARK;
+}
+
 /** The title row of the card. The same word as the chat's approval card. */
 export const REQUEST_TITLE = "Approval";
 
@@ -152,9 +171,10 @@ export function askerText(request: Pick<AppRequest, "card" | "client_via">): str
   return host && host !== label.toLowerCase() ? `${label} · ${host}` : label;
 }
 
-/** The line under the title: who asks to change which app. */
-export function askLine(request: Pick<AppRequest, "card" | "client_via" | "app">): string {
-  return `${askerText(request)} asks to change ${request.card.app_name || request.app}.`;
+/** The line under the title: who asks to change which app. A screen reads "This app asks to change …" (STU-L1d D3). */
+export function askLine(request: Pick<AppRequest, "card" | "client_via" | "app">, asker: RequestAsker = "agent"): string {
+  const who = asker === "app" ? "This app" : askerText(request);
+  return `${who} asks to change ${request.card.app_name || request.app}.`;
 }
 
 const STATE_WORDS: Record<AppRequestState, string> = {

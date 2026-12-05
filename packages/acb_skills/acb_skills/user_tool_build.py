@@ -725,6 +725,10 @@ class ToolBuild:
     #: then waits in ``_held_rows`` until the record answers the credits,
     #: after the release (§12.9 decision 6). False keeps each row as before.
     hold_rows: bool = False
+    #: CE-4c-2: False for a module run of :func:`run_module`. Then no held-card
+    #: watcher starts, so each held write expires at the batch deadline and
+    #: nothing writes. True keeps the watcher of a run with a write scope.
+    show_cards: bool = True
     _held_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
     _round_copy: CheckedCopy | None = field(default=None, repr=False)
     _round_token: str | None = field(default=None, repr=False)
@@ -1184,7 +1188,9 @@ class ToolBuild:
                 )
                 minted = True
                 self.run_token = agent_tokens.hash_token(capability.token)
-                if writes:
+                # CE-4c-2: a module run shows no card, so no watcher decides
+                # a held row. The row expires at the batch deadline.
+                if writes and self.show_cards:
                     watcher = asyncio.create_task(self._watch(stop, report))
                 ran = await broker.exec(
                     self.handle, RUN_COMMAND, float(RUN_COMMAND_S),
@@ -1471,10 +1477,13 @@ def _build_lease_s(step_s: int) -> int:
 
 
 @contextlib.asynccontextmanager
-async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
+async def start_run(*, app_id: str, version: int,
+                    show_cards: bool = True) -> AsyncIterator[ToolBuild]:
     """Start one run of a stored tool in the bound run (SBX-5b4, §12.6
     decisions 5 and 6). The one entry of a run with no build. Only
-    :func:`run_tool` calls it, after the store read and the hash check.
+    :func:`run_tool` and :func:`run_module` call it, after the store read and
+    the hash check. :func:`run_module` (CE-4c-2) sets *show_cards* to False,
+    and the :class:`ToolBuild` then starts no held-card watcher.
 
     The org, the member, the thread and the run come from the run binding
     only (R5). Before any start it refuses a run with no member, egress off,
@@ -1511,6 +1520,7 @@ async def start_run(*, app_id: str, version: int) -> AsyncIterator[ToolBuild]:
                 run_id=_run_id(binding.thread), approved=frozenset(),
                 deadline=time.monotonic() + RUN_BUDGET_S, backend=_backend_name(),
                 app_id=app_id, version=version, hold_rows=bool(step.metered),
+                show_cards=bool(show_cards),
             )
             try:
                 try:
@@ -2849,6 +2859,188 @@ def _cards_stopped_line(report: Any) -> str:
 
 
 run_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
+
+
+# ── The run of a module (CE-4c-2, ``ai_studio_rows/CE-4.md``) ───────────────
+
+#: The line of a module run: org, run, package, module, version, backend,
+#: outcome and wall ms. No input, no output and no token.
+MODULE_EVENT = "sandbox.module.run"
+#: The fixed answers of :func:`run_module`. Only ids and fixed codes fill
+#: them, and the result goes in as fenced data.
+MODULE_REFUSED_OFF = "run_module refused: module runs are not on for this org. Nothing ran."
+MODULE_REFUSED_INPUT = "run_module refused: {why}. Nothing ran."
+MODULE_REFUSED = ("run_module refused: the module {module} of the package {package} cannot "
+                  "run ({why}). Nothing ran.")
+MODULE_NOT_STARTED = ("run_module could not start the module {module} of the package "
+                      "{package} ({why}).")
+MODULE_FAILED = ("The run of the module {module} of version {version} of the package "
+                 "{package} failed ({why}).")
+MODULE_RAN = ("The module {module} of version {version} of the package {package} ran. Its "
+              "result follows as data: {result}")
+
+#: The shape of a module name (``packages_store.MODULE_NAME``). The store
+#: checks the reserved names again.
+_MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
+
+
+def _module_run_open(org: str) -> bool:
+    """The gate of a module run (CE-4c-2 decision 5) for *org*, the bound
+    tenant: ``STUDIO_MODULE_ACTIONS_ORGS`` and :func:`build_tool_open`. A
+    fault reads as off."""
+    try:
+        from gateway.routes.studio.flags import module_actions_allowed
+
+        return bool(module_actions_allowed(org)) and build_tool_open(org)
+    except Exception:
+        return False
+
+
+def _module_copy(files: Any, sha256: Any, name: str) -> dict[str, str]:
+    """The five files of the module *name*, after the hash check of the WHOLE
+    version (CE-4c-2 decision 2). ``modules/<name>/<file>`` becomes
+    ``<file>``. A hash that differs, or a value that is not text, raises
+    :class:`FilesHashMismatch`. A module with a missing file raises
+    :class:`PackageRefused`."""
+    ok = (isinstance(files, dict) and isinstance(sha256, str)
+          and all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()))
+    if not ok or files_sha256(dict(files)) != sha256:
+        _log.warning("user_tool.files_hash_mismatch")
+        raise FilesHashMismatch("The stored files do not match their hash.")
+    prefix = f"modules/{name}/"
+    picked = {k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)}
+    if set(picked) != set(PACKAGE_FILES):
+        raise PackageRefused(MISSING_FILE)
+    return picked
+
+
+async def _stored_module(org: str, member: str, package_id: str,
+                         name: str) -> tuple[CheckedCopy | None, int | None, str | None]:
+    """The checked files of the module *name* that *member* runs, with the
+    version, or ``(None, None, code)`` (CE-4c-2).
+
+    ONE ``tenant_session(org)`` reads the row through
+    ``packages_store.runnable_module_files``, with the org and the member of
+    the run binding (R5), as :func:`_stored_tool` does. Then the hash check
+    of the whole version, and the rules of :func:`check_package` on the five
+    module files, with the read and the write scopes of the door."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store
+
+    try:
+        async with tenant_session(org) as db:
+            found = await packages_store.runnable_module_files(db, member, package_id, name)
+    except Exception as exc:
+        _log.warning("user_tool_build.module_read_failed", error=type(exc).__name__)
+        return None, None, PKG_UNREADABLE
+    if found is None:
+        return None, None, PKG_NOT_FOUND
+    if found.refusal is not None:
+        return None, found.version, str(found.refusal)
+    try:
+        files = _module_copy(found.files, found.files_sha256, name)
+        package = _check_files({n: files[n].encode("utf-8") for n in PACKAGE_FILES},
+                               SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES)
+    except FilesHashMismatch:
+        return None, found.version, PKG_FILES_HASH
+    except PackageRefused as refused:
+        return None, found.version, refused.code
+    return CheckedCopy(package=package, files=files, sha256=files_sha256(files)), \
+        found.version, None
+
+
+def _log_module(org: str, run: str, package: str, module: str, version: int | None,
+                backend: str | None, outcome: str, wall_ms: int) -> None:
+    """The line of a module run: ids, an outcome and the time only."""
+    _log.info(MODULE_EVENT, org=org, run=run, tool=package, module=module, version=version,
+              backend=backend, outcome=outcome, wall_ms=wall_ms)
+
+
+def _module_call(package_id: Any, name: Any,
+                 inputs: Any) -> tuple[str, str, str, str, str, str] | str:
+    """``(org, member, run, package, module, inputs text)`` of a call of
+    :func:`run_module`, or its fixed refusal. The org, the member and the
+    thread come from the run binding only (R5). The binding org must be the
+    bound tenant."""
+    from acb_common.db import current_tenant
+    from orchestrator import sandbox_broker as sb
+
+    try:
+        binding = sb.read_tool_binding()
+    except sb.SandboxError:
+        return MODULE_REFUSED_OFF
+    org = str(binding.org or "").strip().lower()
+    if not org or org != str(current_tenant() or "").strip().lower():
+        return MODULE_REFUSED_OFF
+    if not _module_run_open(org):
+        return MODULE_REFUSED_OFF
+    pid = package_ref(package_id)
+    if pid is None:
+        return MODULE_REFUSED_INPUT.format(why="package_id must be a package id")
+    if not isinstance(name, str) or not _MODULE_NAME.fullmatch(name):
+        return MODULE_REFUSED_INPUT.format(why="name must be the name of a module")
+    text = inputs_text(inputs)
+    if text is None:
+        return MODULE_REFUSED_INPUT.format(
+            why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
+    member = str(binding.member or "").strip().lower()
+    if not member:
+        return MODULE_NOT_STARTED.format(module=name, package=pid, why=NO_RUN_BOUND)
+    return org, member, _run_id(binding.thread), pid, name, text
+
+
+async def run_module(package_id: str, name: str, inputs: dict[str, Any]) -> str:
+    """Run the module *name* of an approved version of *package_id* as the
+    viewer, with no chat turn and no card (CE-4c-2).
+
+    The viewer is the member of the run binding, never an argument (R5,
+    §19.10 rule 8). The run takes its container only through
+    :func:`start_run`, so one lease sits inside the ``run`` meter step, and
+    the run row takes the billed credits. With ``show_cards`` False no
+    held-card watcher starts. So each held write expires at the batch
+    deadline, and nothing writes. In CE-4c-2 only a test calls it."""
+    from orchestrator import sandbox_broker as sb
+
+    started = time.monotonic()
+    call = _module_call(package_id, name, inputs)
+    if isinstance(call, str):
+        return call
+    org, member, run, pid, module, text = call
+    copy, version, why = await _stored_module(org, member, pid, module)
+    if why is not None or copy is None:
+        _log_module(org, run, pid, module, version, None, f"refused_{why}", 0)
+        return MODULE_REFUSED.format(module=module, package=pid, why=why)
+    if not _valid(copy.package.input_schema, inputs):
+        _log_module(org, run, pid, module, version, None, f"refused_{RUN_INPUT_SCHEMA}", 0)
+        return MODULE_REFUSED_INPUT.format(why="inputs do not match the input_schema")
+    backend: str | None = None
+    try:
+        async with start_run(app_id=pid, version=int(version or 0),
+                             show_cards=False) as module_run:
+            backend = module_run.backend
+            result = await module_run.stored_run(copy, text)
+    except sandbox_meter.MeterRefused as exc:
+        _log_module(org, run, pid, module, version, backend, "not_started",
+                    int((time.monotonic() - started) * 1000))
+        return exc.text
+    except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+        _log_module(org, run, pid, module, version, backend, "not_started",
+                    int((time.monotonic() - started) * 1000))
+        return MODULE_NOT_STARTED.format(module=module, package=pid, why=type(exc).__name__)
+    except BuildStartFault:
+        _log_module(org, run, pid, module, version, backend, "failed",
+                    int((time.monotonic() - started) * 1000))
+        return MODULE_FAILED.format(module=module, version=version, package=pid,
+                                    why=SANDBOX_FAILED)
+    wall_ms = int((time.monotonic() - started) * 1000)
+    _log_module(org, run, pid, module, version, backend,
+                "succeeded" if result.passed else result.outcome, wall_ms)
+    if result.passed:
+        return MODULE_RAN.format(module=module, version=version, package=pid,
+                                 result=_result_text(result.value))
+    return MODULE_FAILED.format(module=module, version=version, package=pid,
+                                why=result.error_class or RUN_FAULT)
 
 
 # ── The build session (SBX-4b2, §12.4 decision 13) ──────────────────────────

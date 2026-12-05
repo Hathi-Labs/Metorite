@@ -114,6 +114,13 @@ the numbers in each write tool. Set both units to the same values. Then
 restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_WRITE_MOVE_ROWS` (MCP-G28e, task 4124, default off) makes the row
+counter of that cap bind on a bulk move. On, `POST /projects/tasks/move` costs
+one row for each distinct task of its body, and its preview costs no row. It is
+not a `*_ORGS` or `*_MODES` key, so a reload does NOT apply it. Restart
+`acb-gateway`. It tightens a live cap, so a flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `AI_TURN_KIND_NOWAIT_ORGS` stops the turn-kind wait of a delegated run
 (`ai_tier_routing.md` §4.3, task 3592). For each listed org, a delegated run
 asks no turn-kind question. It starts at once on the `chat` kind, and it does
@@ -778,6 +785,13 @@ Its one reader is `gateway.retrieval.find.find_allowed`, and each search
 asks it. A reload applies a change. The flip is AGENT-SAFE under the
 `enforcement-flip` grant, after the FIND-1 eval.
 
+`FLEET_PLAYBOOK_ORGS` is the second flag of the fleet page and of the prompt
+`run_my_fleet` (`orchestration_playbook.md` §6f, FLEET-10a). Both need
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.fleet_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge.
+The flip is owner-only.
+
 `FOCUS_LOG_ORGS` opens the focus-session log of My Day for an org
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A
@@ -1014,6 +1028,9 @@ door reads the list after the token resolves. An org off the list gets the same
 flat 404 as a forged token. Its one reader is `gateway.public_door.door_allowed`,
 and it reads the settings on each request, so a reload applies a change. The
 flip is owner-only, because it opens a surface with no sign-in to the internet.
+
+`GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
+binds no org.
 
 `SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
 (`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this

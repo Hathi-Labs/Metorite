@@ -48,7 +48,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway import form_targets, public_door
 from gateway.routes import public_door as door_routes
-from gateway.routes.crm import form_page, forms, public_form
+from gateway.routes.crm import form_consent, form_page, forms, public_form
 
 from tests.unit.test_public_door import _FakeRedis
 
@@ -56,6 +56,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 ORG = str(uuid.uuid4())
 SECRET = "a-real-secret-for-the-form-tests-0123456789"
 NOW = 1_800_000_030.0
+ORG_NAME = "Shop Ltd"
 XSS = '</script><script>alert(1)</script>"\'><img src=x onerror=alert(2)>&\u2028'
 
 
@@ -89,7 +90,7 @@ def _form(**over: Any) -> SimpleNamespace:
         ],
         "owner_rule": {"kind": "member", "email": "rep@shop.test"}, "rr_cursor": 0,
         "allowed_origins": [], "thank_you": {"kind": "message", "text": "Thanks, we will call."},
-        "source_tags": ["stall"], "daily_cap": 500, "privacy_contact": "hello@shop.test",
+        "show_marketing_box": True, "source_tags": ["stall"], "daily_cap": 500, "privacy_contact": "hello@shop.test",
         "closes_at": None, "status": "live", "door_id": None, "created_by": "rep@shop.test",
         "deleted_at": None,
     }
@@ -101,6 +102,7 @@ def _form(**over: Any) -> SimpleNamespace:
 def world(monkeypatch):
     rows: dict[str, SimpleNamespace] = {}
     forms_by_door: dict[str, SimpleNamespace] = {}
+    forms_by_token: dict[str, SimpleNamespace] = {}
     stored: list[dict[str, Any]] = []
     state = {"open": True}
 
@@ -118,9 +120,12 @@ def world(monkeypatch):
     async def open_org(db: Any, org: str) -> bool:
         return state["open"]
 
-    async def store(req, form, fields, answers, body):
-        stored.append({"answers": answers, "body": body})
+    async def store(req, form, fields, answers, body, wording):
+        stored.append({"answers": answers, "body": body, "wording": wording})
         return public_form._thanks(form)
+
+    async def org_name(db: Any, org: str) -> str:
+        return ORG_NAME
 
     monkeypatch.setattr(public_door, "_door_for_token", door_for_token)
     monkeypatch.setattr(public_door, "tenant_session", tenant_session)
@@ -131,6 +136,7 @@ def world(monkeypatch):
     monkeypatch.setattr(public_form, "load_form", load_form)
     monkeypatch.setattr(public_form, "_open_org", open_org)
     monkeypatch.setattr(public_form, "_store", store)
+    monkeypatch.setattr(form_consent, "org_name", org_name)
     monkeypatch.setattr(public_form, "_now", lambda: NOW)
     monkeypatch.setitem(public_door._SURFACES, forms.DOOR_KIND, public_form.SURFACE)
 
@@ -142,13 +148,14 @@ def world(monkeypatch):
             allowed_origins=list(origins), status="live")
         form.door_id = door_id
         forms_by_door[door_id] = form
+        forms_by_token[token] = form
         return token
 
     app = FastAPI()
     app.include_router(door_routes.router)
     client = TestClient(app, client=("127.0.0.1", 50000))
     return SimpleNamespace(client=client, add=add, stored=stored, state=state,
-                           forms_by_door=forms_by_door)
+                           forms_by_door=forms_by_door, forms_by_token=forms_by_token)
 
 
 def _ft(world, token: str, age: float = 10.0) -> str:
@@ -161,9 +168,16 @@ def _post(world, token: str, body: dict[str, Any], **headers: str):
                              headers={"content-type": "application/json", **headers})
 
 
+def _version(world, token: str) -> str:
+    """The consent version of the page of *token* (S4)."""
+    form = world.forms_by_token[token]
+    return form_consent.render(ORG_NAME, form.privacy_contact or "").notice_version
+
+
 def _good(world, token: str, **over: Any) -> dict[str, Any]:
     body = {"fields": {"first_name": "Asha", "email": "Asha@Shop.test"}, "tag": "stall",
-            "hp": "", "ft": _ft(world, token), "context": {"page_url": "https://shop.test/a"}}
+            "hp": "", "ft": _ft(world, token), "context": {"page_url": "https://shop.test/a"},
+            "consent": {"marketing": False, "notice_version": _version(world, token)}}
     body.update(over)
     return body
 
@@ -344,10 +358,9 @@ def test_a_post_under_2_seconds_is_a_fast_fill(world) -> None:
     assert world.stored == []
 
 
-def test_a_fast_fill_with_no_contact_leaves_that_part_out(world) -> None:
-    token = world.add(_form(privacy_contact=None))
-    res = _post(world, token, _good(world, token, ft=None))
-    assert res.json()["message"] == "We could not send this. Please try again in a minute."
+def test_a_fast_fill_with_no_contact_leaves_that_part_out() -> None:
+    assert public_form.contact_line(None) == "We could not send this. Please try again in a minute."
+    assert public_form.contact_line("  ") == "We could not send this. Please try again in a minute."
 
 
 def test_a_page_older_than_a_day_asks_for_a_reload(world) -> None:
@@ -422,13 +435,13 @@ def test_a_body_that_is_not_an_object_or_holds_nul_is_400(world, body) -> None:
     {"fields": {"first_name": "a\ud800"}},
     {"fields": {"first_name": "Asha", "old_\udfff": "a"}},
     {"fields": {"first_name": "Asha", "note": "\udfff"}},
-    {"context": {"page_url": "https://shop.test/\ud83d"}},
-    {"context": {"utm": {"utm_source": "\udc00"}}},
     {"tag": "\ud800", "fields": {"first_name": "Asha"}},
 ])
 def test_a_lone_surrogate_anywhere_is_400(world, over) -> None:
     """A lone UTF-16 surrogate passes JSON and every value check, and then no
-    UTF-8 write takes it: each retry would be 503. It is 400, as a NUL is."""
+    UTF-8 write takes it: each retry would be 503. It is 400, as a NUL is.
+    The ``context`` is the exception: ``_context`` drops a bad value in it, so
+    it never blocks a submit (CRM-FORMS S6, B5, ``test_crm_form_embed.py``)."""
     token = world.add(_form())
     res = _post(world, token, _good(world, token, **over))
     assert (res.status_code, res.json()) == (400, {"error": "invalid", "fields": {}})
@@ -511,6 +524,146 @@ def test_the_publish_rule_needs_a_name_email_or_phone() -> None:
     assert forms.names_the_person(lead, [field("first_name", True, "first_name")])
     assert not forms.names_the_person(lead, [field("first_name", False, "first_name")])
     assert not forms.names_the_person(lead, [field("company", True, "organization_name")])
+
+
+# ── S3b: the "form submitted" event (task 5009) ────────────────────────────
+
+LEAD_ID = str(uuid.uuid4())
+
+
+@pytest.fixture
+def events(monkeypatch):
+    """A recording sink on the real bus, the flag on for the org, and the
+    tenant that each event saw."""
+    from acb_common.db import current_tenant
+    from gateway import core_events
+    from ingestion import event_hooks
+
+    got: list[tuple[str, str, dict[str, Any], Any]] = []
+
+    async def _sink(source: str, event_type: str, payload: dict[str, Any]) -> None:
+        got.append((source, event_type, payload, current_tenant()))
+
+    monkeypatch.setattr(core_events, "get_settings",
+                        lambda: SimpleNamespace(core_events_orgs=ORG))
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(_sink)
+    yield got
+    event_hooks.clear_event_sinks()
+
+
+def _store_as(monkeypatch, outcome: str, record_id: str | None = LEAD_ID) -> None:
+    """The store answers as the real one does for *outcome*: the thank-you,
+    through ``with_event``."""
+    async def store(req, form, fields, answers, body, wording):
+        made = form_targets.Made(outcome, "lead" if record_id else None, record_id)
+        return public_form.with_event(public_form._thanks(form), req.door.organization_id,
+                                      form, made, public_form._tag(body.get("tag"), form))
+
+    monkeypatch.setattr(public_form, "_store", store)
+
+
+@pytest.mark.parametrize("outcome", ["created", "linked", "needs_fix"])
+def test_a_stored_post_emits_one_event_after_the_answer(world, events, monkeypatch, outcome) -> None:
+    _store_as(monkeypatch, outcome)
+    form = _form()
+    token = world.add(form)
+    res = _post(world, token, _good(world, token, org="someone-else",
+                                    organization_id="someone-else"))
+    assert res.status_code == 200
+    ((source, event_type, payload, bound),) = events
+    assert (source, event_type) == ("crm", "crm.form.submitted")
+    assert payload == {"form_id": form.id, "target": "lead", "record_kind": "lead",
+                       "record_id": LEAD_ID, "outcome": outcome, "tag": "stall",
+                       "organization_id": ORG}
+    assert bound == ORG, "the task binds the org of the door row"
+    assert "Asha" not in repr(payload) and "shop.test" not in repr(payload)
+
+
+@pytest.mark.parametrize("outcome", ["duplicate", "failed"])
+def test_a_duplicate_or_failed_post_emits_nothing(world, events, monkeypatch, outcome) -> None:
+    _store_as(monkeypatch, outcome, None if outcome == "failed" else LEAD_ID)
+    token = world.add(_form())
+    assert _post(world, token, _good(world, token)).status_code == 200
+    assert events == []
+
+
+def test_the_answer_bytes_do_not_change_with_the_event(world, events, monkeypatch) -> None:
+    token = world.add(_form())
+    answers = []
+    for outcome in ("created", "duplicate", "linked", "failed", "needs_fix"):
+        _store_as(monkeypatch, outcome)
+        res = _post(world, token, _good(world, token))
+        answers.append((res.status_code, res.content, dict(res.headers)))
+    assert all(a == answers[0] for a in answers)
+    assert len(events) == 3
+
+
+def test_an_unchecked_tag_is_null_in_the_event(world, events, monkeypatch) -> None:
+    _store_as(monkeypatch, "created")
+    token = world.add(_form())
+    _post(world, token, _good(world, token, tag="<script>visitor text</script>"))
+    assert events[0][2]["tag"] is None
+
+
+def test_a_refusal_or_a_honeypot_hit_emits_nothing(world, events, monkeypatch) -> None:
+    _store_as(monkeypatch, "created")
+    token = world.add(_form())
+    _post(world, token, _good(world, token, hp="http://spam.example"))
+    _post(world, token, _good(world, token, ft=""))
+    _post(world, token, _good(world, token, fields={"email": "not-an-email"}))
+    _post(world, token, _good(world, token, consent={"notice_version": "v1:stale"}))
+    world.client.get(f"/f/{token}")
+    assert events == []
+
+
+def test_a_failed_commit_gives_the_flat_404_and_no_event(world, events, monkeypatch) -> None:
+    """B1: the door commits when its session closes. A commit that fails
+    sends the flat 404, which carries no task, so no event goes out."""
+    _store_as(monkeypatch, "created")
+
+    @asynccontextmanager
+    async def failing_session(org: str):
+        yield SimpleNamespace(org=org)
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(public_door, "tenant_session", failing_session)
+    token = world.add(_form())
+    res = _post(world, token, _good(world, token))
+    assert (res.status_code, res.content) == (404, b'{"error":"not_found"}')
+    assert events == []
+
+
+def test_the_flag_off_emits_nothing_and_thanks_the_same(world, events, monkeypatch) -> None:
+    from gateway import core_events
+
+    _store_as(monkeypatch, "created")
+    token = world.add(_form())
+    on = _post(world, token, _good(world, token))
+    monkeypatch.setattr(core_events, "get_settings", lambda: SimpleNamespace(core_events_orgs=""))
+    off = _post(world, token, _good(world, token))
+    assert (on.status_code, on.content) == (off.status_code, off.content)
+    assert len(events) == 1
+
+
+def test_finish_keeps_the_background_task() -> None:
+    from starlette.background import BackgroundTask
+
+    async def _noop() -> None:
+        return None
+
+    resp = public_form._thanks(_form())
+    resp.background = BackgroundTask(_noop)
+    assert public_door.finish(resp).background is resp.background
+
+
+def test_the_real_store_puts_the_event_on_the_thank_you() -> None:
+    """The one return of a stored post goes through ``with_event``."""
+    import inspect
+
+    src = inspect.getsource(public_form._store)
+    assert src.count("return with_event(_thanks(form), org, form, made, tag)") == 1
+    assert src.count("return _thanks(form)") == 0
 
 
 # ── Static ──────────────────────────────────────────────────────────────────

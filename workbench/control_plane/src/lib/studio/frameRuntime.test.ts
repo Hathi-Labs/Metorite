@@ -25,11 +25,13 @@ import * as AppIcon from "@/components/Icon";
 import * as AppTabs from "@/components/Tabs";
 import * as AppBlockState from "@/components/studio/StudioBlockState";
 import * as AppDetail from "@/components/studio/StudioDetail";
+import * as AppForm from "@/components/studio/StudioForm";
 import * as AppStat from "@/components/studio/StudioStat";
 import * as AppButton from "@/components/ui/Button";
 import * as AppCheckbox from "@/components/ui/Checkbox";
 import * as AppInput from "@/components/ui/Input";
 import * as AppToast from "@/components/ui/Toast";
+import { arrowFor } from "@/components/ui/SelectButton";
 import { ENTITY_ICONS } from "@/components/ui/EntityPill";
 
 import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
@@ -44,6 +46,7 @@ import {
   KIT_ICON_SHIM,
   KIT_LINK_SHIM,
   KIT_MARKDOWN_SHIM,
+  KIT_PICKER_SHIM,
   frameAliasCss,
   frameMarkup,
   refusedIn,
@@ -125,6 +128,7 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.StudioStat).toBe(AppStat.StudioStat);
     expect(blocks.StudioBlockState).toBe(AppBlockState.default);
     expect(blocks.StudioDetail).toBe(AppDetail.default);
+    expect(blocks.StudioForm).toBe(AppForm.default);
     expect(blocks.Tabs).toBe(AppTabs.default);
     expect(blocks.Button).toBe(AppButton.default);
     expect(blocks.Icon).toBe(AppIcon.default);
@@ -133,8 +137,8 @@ describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
     expect(blocks.Checkbox).toBe(AppCheckbox.default);
     expect(blocks.useToast).toBe(AppToast.useToast);
     expect(Object.keys(blocks).sort()).toEqual([
-      "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioDetail", "StudioStat", "Tabs", "Textarea",
-      "useToast",
+      "Button", "Checkbox", "Icon", "Input", "StudioBlockState", "StudioDetail", "StudioForm", "StudioStat", "Tabs",
+      "Textarea", "useToast",
     ]);
   });
 });
@@ -147,6 +151,8 @@ describe("2. the kit closure stays inside the frame", () => {
       "src/components/studio/StudioStat.tsx",
       "src/components/studio/StudioBlockState.tsx",
       "src/components/studio/StudioDetail.tsx",
+      "src/components/studio/StudioForm.tsx",
+      KIT_PICKER_SHIM,
       "src/components/Tabs.tsx",
       "src/components/ui/Button.tsx",
       "src/components/ui/Input.tsx",
@@ -232,6 +238,7 @@ describe("6. tsc emits declaration files for the entry", () => {
       "StudioStat", "StudioBlockState", "Tabs", "Button", "Icon", "StudioDataDoor",
       "Input", "Textarea", "Checkbox", "useToast", "ToastApi",
       "StudioDetail", "StudioDetailProps", "FieldSpec",
+      "StudioForm", "StudioFormProps",
     ]) {
       expect(dts?.[1]).toContain(name);
     }
@@ -380,6 +387,8 @@ describe("the runtime asset of a screen (L1a D3)", () => {
     expect(inputs).toContain(KIT_LINK_SHIM);
     expect(inputs).toContain(KIT_MARKDOWN_SHIM);
     expect(inputs).toContain("src/components/studio/StudioDetail.tsx");
+    expect(inputs).toContain("src/components/studio/StudioForm.tsx");
+    expect(inputs).toContain(KIT_PICKER_SHIM);
     expect(inputs).toContain("src/lib/studio/screenRuntime.ts");
     expect(inputs.some((p) => p.includes("lucide-react"))).toBe(false);
     expect(inputs).not.toContain("src/lib/icons.tsx");
@@ -409,7 +418,9 @@ describe("the runtime asset of a screen (L1a D3)", () => {
     // `StudioDetail` draws tag and person pills. `EntityPill` names their icons in
     // a table by kind, which the scan does not read. An agent is a kind of person.
     const pills = [ENTITY_ICONS.tag, ENTITY_ICONS.agent] as string[];
-    expect([...new Set([...literal, ...pills])].sort()).toEqual([...KIT_ICON_NAMES].sort());
+    // A select of `StudioForm` picks its arrow with `arrowFor`, which the scan does not read.
+    const arrows = [arrowFor("", ""), arrowFor("a", "")];
+    expect([...new Set([...literal, ...pills, ...arrows])].sort()).toEqual([...KIT_ICON_NAMES].sort());
   }, 60_000);
 });
 
@@ -431,6 +442,32 @@ describe("a kit link never moves the frame", () => {
     } finally {
       g.window = before;
     }
+  });
+});
+
+// STU-L1c D2 (done-when 2). The door of the frame writes through `cc.door.run` only, and the
+// frame names no request id. Mutation: let `run` refuse again (the L1a READS_ONLY) -> this case fails.
+describe("the door of the frame writes through cc.door.run (STU-L1c D2)", () => {
+  it("maps run to cc.door.run with the action and the args, and a refusal to its reason", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const runs: unknown[][] = [];
+    let answer: () => Promise<unknown> = async () => ({ ok: true, data: { record: { id: "r1" } }, status: 200, extra: 1 });
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { cc: { door: { read: async () => [], run: (...a: unknown[]) => { runs.push(a); return answer(); } } } };
+    try {
+      const door = frameDoor();
+      expect(await door.run("object:visit.create", { data: { site: "A" } })).toEqual({ ok: true, data: { record: { id: "r1" } } });
+      expect(runs).toEqual([["object:visit.create", { data: { site: "A" } }]]);
+      answer = async () => { throw Object.assign(new Error("The door refused the call."), { code: "door_refused", reason: "The member declined this change." }); };
+      expect(await door.run("object:visit.delete", { id: "a" })).toEqual({ ok: false, message: "The member declined this change." });
+      answer = async () => { throw Object.assign(new Error("Try again in a few seconds."), { code: "runtime_busy" }); };
+      expect(await door.run("object:visit.delete", { id: "a" })).toEqual({ ok: false, message: "Try again in a few seconds." });
+    } finally {
+      g.window = before;
+    }
+    const src = readFileSync(path.join(__dirname, "screenRuntime.ts"), "utf8");
+    expect(src).not.toMatch(/request_id|ask=1/);
   });
 });
 

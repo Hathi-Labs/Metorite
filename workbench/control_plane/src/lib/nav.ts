@@ -47,6 +47,14 @@ const PROJECTS_HOME: PaneHome = {
   regions: {},
 };
 
+/** AH-5 (task 5136, navigation_shell.md §4.6.9a): the CRM Home, by the same rule. */
+const CRM_HOME_HREF = "/crm/home";
+const CRM_HOME: PaneHome = {
+  href: CRM_HOME_HREF,
+  // No card component yet: `app/crm/home/page.tsx` draws each region.
+  regions: {},
+};
+
 /**
  * Whether a pane is part of what we sell today.
  *
@@ -461,6 +469,10 @@ export const NAV_SECTIONS: NavSection[] = [
         // assistant counts on the CRM, not on Chat. The shell's assistant
         // dock (NS-6 slice 6b) is not built, so nothing docks it yet.
         agent: "crm-assistant",
+        // AH-5 (task 5136, navigation_shell.md §4.6.9a): the CRM Home. The
+        // sidebar opens it only while APP_HOME_ORGS holds the org
+        // (`paneOpenHref`). `/crm` keeps its route (R6).
+        home: CRM_HOME,
       },
       {
         href: "/people",
