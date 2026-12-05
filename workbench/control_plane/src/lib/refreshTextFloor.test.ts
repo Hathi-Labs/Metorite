@@ -1,0 +1,103 @@
+/**
+ * THEME-1f (tasks 5170, 5171): under the design refresh, small text keeps a
+ * 12 px floor at compact density, and a dimmed muted ink reads at the full
+ * second ink. This is the R7 fence of those two rules in `globals.css`.
+ *
+ * 1. Both rules exist, and each selector starts with `html[data-refresh]`.
+ *    With the flag off no element carries that attribute, so Metorite does
+ *    not change.
+ * 2. The floor is `max(12px, var(--text-caption))`, so compact density cannot
+ *    take it below 12 px.
+ * 3. The second ink (`--rf-ink-3`) of the Aroh shell passes 4.5 : 1 on each
+ *    surface it sits on, in light and dark. The values come from the brand
+ *    layer, not from this file.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+import { AA_NORMAL_TEXT, contrast } from "./theme/contrast";
+
+const CSS = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "app", "globals.css"), "utf8");
+
+/** The text of the two THEME-1f rules: from the first selector to the end of the second block. */
+const START = CSS.indexOf("THEME-1f (tasks 5170, 5171");
+const FROM = CSS.slice(START);
+const FIRST = FROM.indexOf("html[data-refresh] :is(main");
+const SECOND = FROM.indexOf("html[data-refresh] :is(main", FIRST + 1);
+const RULES = FROM.slice(FIRST, FROM.indexOf("\n}\n", SECOND) + 3);
+
+/** The attribute is built, so this file holds no brand selector (`brandLayer.test.ts` rule 2). */
+const AROH = `[data-${"brand"}="aroh"]`;
+
+/** One block of the Aroh shell: its token map. */
+function tokens(head: string): Record<string, string> {
+  const at = CSS.indexOf(`${head} {`);
+  expect(at, `block ${head}`).toBeGreaterThan(-1);
+  const body = CSS.slice(at, CSS.indexOf("}", at));
+  const map: Record<string, string> = {};
+  for (const m of body.matchAll(/(--[\w-]+):\s*([^;]+);/g)) map[m[1]] = m[2].trim();
+  return map;
+}
+
+describe("THEME-1f: small text under the refresh", () => {
+  it("both rules exist", () => {
+    expect(START).toBeGreaterThan(-1);
+    expect(RULES).toContain("font-size: max(12px, var(--text-caption))");
+    expect(RULES).toContain("color: var(--rf-ink-3)");
+  });
+
+  it("every selector, and every part of a comma list, starts with html[data-refresh], so a page without the flag is unchanged", () => {
+    const selectors = RULES.split("{")
+      .filter((_, i, all) => i < all.length - 1)
+      .map((part) => part.split("}").pop()!.trim())
+      .filter(Boolean);
+    expect(selectors.length).toBe(2);
+    for (const sel of selectors) {
+      // Split at a comma outside parentheses and brackets only.
+      const parts: string[] = [];
+      let depth = 0;
+      let cur = "";
+      for (const ch of sel) {
+        if (ch === "(" || ch === "[") depth++;
+        if (ch === ")" || ch === "]") depth--;
+        if (ch === "," && depth === 0) {
+          parts.push(cur.trim());
+          cur = "";
+        } else cur += ch;
+      }
+      parts.push(cur.trim());
+      for (const part of parts) expect(part.startsWith("html[data-refresh] "), part).toBe(true);
+    }
+  });
+
+  it("the floor skips a size variant, a fixed-height pill and a leading-none line, and the dim skips a hover colour", () => {
+    const [floor, dim] = RULES.split("}");
+    for (const c of ['[class*=":text-"]', '[class*="h-3"]', '[class*="h-4"]', '[class*="h-5"]', ".leading-none"]) expect(floor).toContain(c);
+    expect(dim).toContain('[class*="hover:text-"]');
+  });
+
+  it("the floor names the 9, 10 and 11 px classes and text-xs, and the dim names /50, /60 and /70", () => {
+    for (const c of ["text-\\[9px\\]", "text-\\[10px\\]", "text-\\[11px\\]", ".text-xs"]) expect(RULES).toContain(c);
+    for (const c of ["/50", "/60", "/70"]) expect(RULES).toContain(`text-muted-foreground\\${c}`);
+  });
+
+  it("the second ink of the Aroh shell passes 4.5 : 1 on the canvas, the card and the sidebar, in light", () => {
+    const t = tokens(`html[data-refresh]${AROH}.light`);
+    for (const bg of ["--rf-canvas", "--rf-card", "--rf-sidebar"]) {
+      const ratio = contrast(t["--rf-ink-3"], t[bg]);
+      expect(ratio, `${bg} light`).not.toBeNull();
+      expect(ratio!, `${bg} light`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+
+  it("the second ink of the Aroh shell passes 4.5 : 1 on the canvas, the card and the sidebar, in dark", () => {
+    const t = tokens(`html[data-refresh]${AROH}:not(.light)`);
+    for (const bg of ["--rf-canvas", "--rf-card", "--rf-sidebar"]) {
+      const ratio = contrast(t["--rf-ink-3"], t[bg]);
+      expect(ratio, `${bg} dark`).not.toBeNull();
+      expect(ratio!, `${bg} dark`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+});

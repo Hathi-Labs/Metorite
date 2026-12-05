@@ -22,10 +22,13 @@ The route takes no parameter, so no request input names a member or an org
 
 **The answer.** ``{"services": [...], "source": "integration-rule"}``. Each
 row is exactly ``{"service", "kind", "name", "allowed", "reason"}``, sorted by
-service. The list starts as ``integration_access.closed_list``, unchanged,
-so a stored rule of a service that left the list does not show.
+service. The list is ``integration_access.closed_list`` with
+``connected_only=True``, so a stored rule of a service that left the list does
+not show.
 
-* An MCP row is each MCP server of the list. ``allowed`` is
+* An MCP row is each MCP server of the list whose status is ``connected``
+  (ACC-3b). The chat attaches no other row, so a disabled server shows no
+  answer. The console list keeps it, because an admin may set a rule there. ``allowed`` is
   ``user.access.has(integrations:use:<service>)``: the same resolver and the
   same cache that the chat's ``_integration_authorizer`` reads.
 * An API row shows only when ``API_CONNECTIONS_ORGS`` holds the org, and the
@@ -217,7 +220,8 @@ async def get_my_integrations(
         if member is None:
             raise HTTPException(status_code=403, detail="Sign in to read your integrations")
         try:
-            services = await _rules_routes.closed_list(db, org_id)
+            # ACC-3b: only a connected MCP server, as the chat attaches it.
+            services = await _rules_routes.closed_list(db, org_id, connected_only=True)
             api_rows = await _api_rows(db, org_id, services)
         except Exception as exc:
             _log.warning("my_integrations_list_failed", error=type(exc).__name__)
