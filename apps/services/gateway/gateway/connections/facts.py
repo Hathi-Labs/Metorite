@@ -116,7 +116,11 @@ async def connection_facts(db: Any, user: Any) -> list[org_facts.Fact]:
     if not org or not semantic_model.connection_model_allowed(str(org)):
         return []
     try:
-        servers = await mcp_registry.enabled_meta(str(org))
+        # LNK-4b part b: "flag" (the flag only), not "fresh" (the flag and
+        # the 60 s health). The facts make no call through the link, so the
+        # chat keeps the approved facts while the machine is off. The owner
+        # has not yet confirmed this choice. For the full filter, write "fresh".
+        servers = await mcp_registry.enabled_meta(str(org), link_filter="flag")
     except Exception as exc:
         _log.warning("connection_facts.registry_failed", error=type(exc).__name__)
         return []

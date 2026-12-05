@@ -248,7 +248,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         w.registry_reads.append(("servers_for_org", org))
         return [s for s in w.servers.get(org, []) if oauth_wanted is None or oauth_wanted(s)]
 
-    async def _enabled_meta(org: str) -> list[Any]:
+    async def _enabled_meta(org: str, **_k: Any) -> list[Any]:
         w.registry_reads.append(("enabled_meta", org))
         return [SimpleNamespace(**{**vars(s), "headers": {}}) for s in w.servers.get(org, [])]
 

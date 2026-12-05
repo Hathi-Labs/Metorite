@@ -836,7 +836,11 @@ async def approve_tool(org: str, server: str, tool: str, *, member: str,
        the member. A Redis or database fault reaches the caller."""
     if not _server_key(server) or not isinstance(tool, str) or not _TOOL_NAME.fullmatch(tool):
         raise ServerNotFound(server)
-    meta = next((s for s in await mcp_registry.enabled_meta(org)
+    # LNK-4b part b: "flag" (the flag only), not "fresh" (the flag and the
+    # 60 s health). The approval makes no call through the link, so an admin
+    # can approve a tool while the machine is off. The owner has not yet
+    # confirmed this choice. To take the full filter, write "fresh" here.
+    meta = next((s for s in await mcp_registry.enabled_meta(org, link_filter="flag")
                  if s.name == server and s.enabled is True), None)
     if meta is None:
         raise ServerNotFound(server)
