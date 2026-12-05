@@ -7,6 +7,7 @@
  * Mutation 3: drop `page.dispose()` from a finally block. "disposes each page" turns red.
  * Mutation 4: drop the delete in frameUrl. "the frame URL has no probe key" turns red.
  * Mutation 5: drop `framed &&` in emptyProbeOn. "a page at the top ignores the key" turns red.
+ * Mutation 7: return the found list even with no marked view. "an empty frame with no marked view" turns red.
  * Mutation 6: let emptyDoor read through the real door. "the empty door reads no rows" turns red.
  */
 import { describe, expect, it } from "vitest";
@@ -68,10 +69,12 @@ describe("runLayoutReport", () => {
     expect(r.desktop.first_element.kind).toBe("table");
   });
 
-  it("an empty pass with no marked view is probed, with no row", async () => {
+  it("an empty frame with no marked view is not probed (check 6 stays not_measured)", async () => {
     const r = await runLayoutReport(async () => ({ root: root(), dispose: () => {} }), WIDE);
-    expect(r.mobile_390.empty_states_probed).toBe(true);
-    expect(r.mobile_390.empty_states).toEqual([]);
+    for (const v of [r.mobile_390, r.desktop]) {
+      expect(v.empty_states_probed).toBe(false);
+      expect(v.empty_states).toEqual([]);
+    }
   });
 
   it("a failed empty pass: empty_states_probed is false and the list is empty", async () => {

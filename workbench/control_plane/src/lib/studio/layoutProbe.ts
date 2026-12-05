@@ -15,7 +15,7 @@
  */
 import type { StudioDataDoor } from "./dataDoor";
 import {
-  browserMeasure, buildLayoutReport, buildViewportReport, emptyProbes, fromDom,
+  browserMeasure, buildLayoutReport, buildViewportReport, emptyProbes, fromDom, hasViewMark,
   type EmptyProbe, type LayoutReport, type Measure,
 } from "./layoutReport";
 
@@ -45,7 +45,9 @@ export async function runLayoutReport(
       return null;
     }
     try {
-      return emptyProbes(fromDom(page.root));
+      const tree = fromDom(page.root);
+      // A frame with no marked view opened no empty state. Null keeps check 6 at not_measured.
+      return hasViewMark(tree) ? emptyProbes(tree) : null;
     } catch {
       return null;
     } finally {

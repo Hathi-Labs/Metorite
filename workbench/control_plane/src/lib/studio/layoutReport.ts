@@ -175,6 +175,11 @@ export const VIEW_ATTR = "data-probe-view";
 /** The mark of the shared empty box (`components/EmptyState.tsx`). */
 export const EMPTY_ATTR = "data-empty-state";
 
+/** True when any element carries the view mark. A frame with none opened no view. */
+export function hasViewMark(root: LNode): boolean {
+  return [root, ...descendants(root)].some((n) => VIEW_ATTR in n.attrs);
+}
+
 /**
  * The empty states of a page that the empty pass drew (LOOK-4b-3). Each marked view gives the
  * first empty box inside it. A view that draws no empty box, such as a form, gives no row. A view
