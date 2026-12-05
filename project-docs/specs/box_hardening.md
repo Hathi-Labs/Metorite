@@ -2428,19 +2428,22 @@ a sudo user. Steps 2 to 4 read no secret into the chat.
      The file on the `Server accepts key` line is the sandbox key.
    - Check it. `ssh-keygen -lf <that file>.pub` must print the same
      fingerprint as its line in `authorized_keys` on the sandbox box.
-   - Find the GitHub key the same way:
-     `sudo -u acb ssh -v -T git@github.com 2>&1 | grep 'Server accepts key'`.
-     If it names the same file as the sandbox key, do NOT delete it.
+   - Find the GitHub key through the real remote, because the remote can
+     use an ssh alias:
+     `sudo -u acb env GIT_SSH_COMMAND='ssh -v' git -C /opt/acb/app fetch --dry-run origin 2>&1 | grep 'Server accepts key'`.
+     If it names the same file as the sandbox key, do NOT move it.
      Stop and ask, because the box then has one key for both jobs.
-   - Remove the line of the sandbox key from `authorized_keys` on the
-     sandbox box. Then delete only that file and its `.pub`.
-   - For `tcp://`, delete the old cert dir of the gateway. It is the old
-     value of `SANDBOX_DOCKER_CERT_PATH` in `.env`.
-   - `sudo -u acb ssh -o BatchMode=yes <user>@<sandbox box> true` must fail.
+   - Move the sandbox key aside. Do not delete it yet:
+     `sudo -u acb mv <that file> <that file>.bh3c-old`, and the same for
+     its `.pub`.
    - The release pull must still work.
      `sudo -u acb git -C /opt/acb/app fetch --dry-run origin` must pass.
-     If it fails, the deploy key is gone, and each release ships nothing.
-     Put the key back before you go on.
+     If it fails, move the two files back, and stop.
+   - `sudo -u acb ssh -o BatchMode=yes <user>@<sandbox box> true` must fail.
+   - Remove the line of the sandbox key from `authorized_keys` on the
+     sandbox box. Then delete the two `.bh3c-old` files.
+   - For `tcp://`, delete the old cert dir of the gateway. It is the old
+     value of `SANDBOX_DOCKER_CERT_PATH` in `.env`.
 9. Run the acceptance checks below:
    - Acceptance 1:
      `ps -o user,supgid -p $(systemctl show -p MainPID --value acb-gateway)`
