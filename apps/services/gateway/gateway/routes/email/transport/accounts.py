@@ -1156,7 +1156,9 @@ async def _extend_if_on(
         return lock, False
     from gateway.routes.email.transport.import_history import extend_window
 
-    await extend_window(account_id, owner, user.organization_id, months=months)
+    await extend_window(account_id, owner, user.organization_id,
+                        owned=mailbox_predicate(uid="uid", level="manage"),
+                        months=months)
     return nullcontext(), True
 
 

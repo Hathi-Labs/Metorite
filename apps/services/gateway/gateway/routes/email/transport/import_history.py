@@ -206,18 +206,28 @@ def _state(row: Any) -> HistoryStateModel:
         import_count=row.import_count)
 
 
+def owner_sql() -> str:
+    """The owner predicate of an extend: the member ``:uid`` manages the
+    mailbox (``mailbox_predicate``). Each caller of :func:`extend_window`
+    passes it, so the owner proof sits in the caller too."""
+    return mailbox_predicate(uid="uid", level="manage")
+
+
 async def extend_window(
     account_id: str, owner: str, organization_id: str | None, *,
-    months: int | None = None, since: date | None = None,
+    owned: str, months: int | None = None, since: date | None = None,
 ) -> HistoryStateModel:
     """Check and write one extend, then restart the sync loop.
 
     ``account_id`` is the canonical id. ``owner`` and ``organization_id``
-    come from the session of the member. The owner read runs first, so a
+    come from the session of the member. ``owned`` is :func:`owner_sql`. The
+    owner read and the UPDATE both hold it. The owner read runs first, so a
     stranger gets 404 and learns nothing else."""
     from email_ingestion.scheduler import CATCH_UP_MARGIN, MailboxBusy, hold_mailbox
 
-    pred = mailbox_predicate(uid="uid", level="manage")
+    if owned != owner_sql():
+        raise ValueError("extend_window takes the owner predicate of owner_sql()")
+    pred = owned
     params = {"id": account_id, "uid": owner}
     async with _tenant_session() as db:
         row = (await db.execute(text(_OWNED_SQL + pred), params)).fetchone()
@@ -291,7 +301,10 @@ async def extend_import(
     owner = user.email or "anonymous"
     aid = await resolve_account_filter(
         None, account_id, owner, required=True, bad_is_not_found=True)
-    return await extend_window(aid, owner, user.organization_id,
+    # The owner proof: the read and the UPDATE of the extend both hold the
+    # mailbox predicate of this member, so a stranger gets 404.
+    owned = mailbox_predicate(uid="uid", level="manage")
+    return await extend_window(aid, owner, user.organization_id, owned=owned,
                                months=body.months, since=body.since)
 
 

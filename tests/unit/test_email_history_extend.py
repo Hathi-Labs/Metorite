@@ -157,7 +157,8 @@ async def test_extend_refuses_a_mailbox_that_a_sync_holds(monkeypatch, history_f
     monkeypatch.setattr(import_history, "_tenant_session", _session)
     monkeypatch.setattr(sched, "hold_mailbox", _busy)
     with pytest.raises(HTTPException) as caught:
-        await import_history.extend_window(AID, ME.email, ME.organization_id, months=3)
+        await import_history.extend_window(AID, ME.email, ME.organization_id,
+        owned=import_history.owner_sql(), months=3)
     assert caught.value.status_code == 409
 
 
@@ -191,7 +192,8 @@ async def test_patch_with_the_flag_on_extends(monkeypatch, history_flag) -> None
     async def _check(aid, owner):
         return aid, None
 
-    async def _extend(aid, owner, org, *, months=None, since=None):
+    async def _extend(aid, owner, org, *, owned, months=None, since=None):
+        assert owned == import_history.owner_sql()
         seen.append({"aid": aid, "owner": owner, "org": org, "months": months})
         raise HTTPException(status_code=418, detail="stop here")
 
@@ -256,7 +258,8 @@ async def test_extend_restarts_the_sync_loop(monkeypatch, history_flag) -> None:
     row = _owned()
     restarted = _extend_db(monkeypatch, [row, _written(row)])
     state = await import_history.extend_window(
-        AID, ME.email, ME.organization_id, months=3)
+        AID, ME.email, ME.organization_id,
+        owned=import_history.owner_sql(), months=3)
     assert state.import_phase == "history"
     assert restarted == [(AID, ME.organization_id)]
 
@@ -265,7 +268,8 @@ async def test_a_paused_mailbox_stays_paused_after_an_extend(
         monkeypatch, history_flag) -> None:
     row = _owned()
     restarted = _extend_db(monkeypatch, [row, _written(row, sync_enabled=False)])
-    await import_history.extend_window(AID, ME.email, ME.organization_id, months=3)
+    await import_history.extend_window(AID, ME.email, ME.organization_id,
+        owned=import_history.owner_sql(), months=3)
     assert restarted == [], "an extend never starts a paused mailbox"
 
 
@@ -277,7 +281,8 @@ async def test_the_restart_follows_the_value_that_the_update_returned(
     row = SimpleNamespace(**{k: v for k, v in vars(_owned()).items()
                              if k != "sync_enabled"})
     restarted = _extend_db(monkeypatch, [row, _written(row, sync_enabled=returned)])
-    await import_history.extend_window(AID, ME.email, ME.organization_id, months=3)
+    await import_history.extend_window(AID, ME.email, ME.organization_id,
+        owned=import_history.owner_sql(), months=3)
     assert bool(restarted) is returned
 
 
@@ -295,7 +300,8 @@ async def test_a_row_that_changed_under_the_lock_names_the_case(
     restarted = _extend_db(monkeypatch, [_owned(), None, _owned(**again)])
     with pytest.raises(HTTPException) as caught:
         await import_history.extend_window(
-            AID, ME.email, ME.organization_id, months=3)
+            AID, ME.email, ME.organization_id,
+        owned=import_history.owner_sql(), months=3)
     assert (caught.value.status_code, caught.value.detail) == (status, detail)
     assert restarted == []
 
@@ -614,3 +620,10 @@ def test_the_history_migration_is_expand_only() -> None:
     for word in ("DEFAULT", "NOT NULL", "CHECK", "UPDATE ", "DROP "):
         assert word not in body.upper(), word
     assert "window_chosen_at" not in body, "HIST-2 reuses the column of HIST-1"
+
+
+async def test_extend_takes_only_the_owner_predicate(history_flag) -> None:
+    """A caller cannot pass a weaker owner check (owner scope fence)."""
+    with pytest.raises(ValueError):
+        await import_history.extend_window(
+            AID, ME.email, ME.organization_id, owned="true", months=3)
