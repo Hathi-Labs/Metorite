@@ -20,6 +20,7 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 | CSY-7, description half | 3407 | 2026-11-16 | `496518c6d` | none |
 | CSY-8 | 3408 | 2026-11-21 | `cdedfb514` | none |
 | CSY-10 | 3410 | 2026-11-16 | `f19ed4135` | none |
+| CSY-14 | 5297 | 2026-12-05 | this change | none |
 
 **CSY-3 (task 3402) is BUILT, 2026-11-27.** It is the scripted set `mcp` of
 `evals/one_assistant_measure`. It reads the block of §3.2. It has no live arm,
@@ -551,6 +552,18 @@ header and refreshes no token. The `unreachable` and `reconnect` reasons need
 `attach_mcp_tools` to return the servers that failed, and their reason.
 Today it returns the names of the servers that attached, and nothing more.
 
+**A cancel from inside a server is a connect fault (CSY-14, task 5297).** MAF
+connects each server on its own lifecycle task. The task group of the server
+can cancel that task after the handshake. MAF then gives a `CancelledError`
+to the attach, but the run's own task has no cancel request. The attach
+treats that cancel as `unreachable`. It logs `mcp.unreachable`, leaves the
+server out, and the run goes on.
+
+Only a cancel request on the run's own task is a Stop (`_maf_mcp._is_stop`).
+Before this rule, the cancel ended the run
+with no final event, and the member saw no reply (run e9f5c7c1,
+2026-12-04). Fence: `test_maf_mcp_lifecycle.py`.
+
 ### 3.7 The console
 
 `integrations_console.md` owns the console. CSY-7 to CSY-9 add to its MCP
@@ -667,6 +680,7 @@ model, so they ship with no flag.
 | **CSY-8** | 3408 | 3 | The daily use counter (§3.7), and its read for the panel | Each call adds one to its org and server. A key holds the tenant prefix. The read gives 7 days | `test_mcp_use_counter.py`, new | STANDARD · AGENT-SAFE | CSY-2 · **BUILT 2026-11-20.** Keys: `mcp-use:<server>:<date>`, `mcp-use-last:<server>`, `mcp-left-out:<server>:<reason>:<date>`. Read: `GET /integrations/mcp/{name}/use` |
 | **CSY-9** | 3409 | 3 | The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
+| **CSY-14** | 5297 | 0 | BUILT, 2026-12-05. A cancel that the task group of a server raises inside MAF is a connect fault, not a Stop (§3.6) | The server is left out with `mcp.unreachable`. The chat run ends with exactly one final event, the answer. A Stop of the run still ends it | `test_maf_mcp_lifecycle.py`, extended: `test_a_cancel_from_inside_the_server_leaves_it_out`, `test_a_stop_after_an_inner_cancel_still_reaches_the_run`, `test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer` | STANDARD · AGENT-SAFE | none |
 
 **The order.** CSY-R0 first, because it needs no code. Then CSY-2 and CSY-1
 in parallel, as soon as PR 2369 merges, then CSY-3 and demo 3396. In rung 2,

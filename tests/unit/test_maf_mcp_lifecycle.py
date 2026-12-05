@@ -18,6 +18,12 @@ in-process ``httpx.MockTransport`` under the REAL pinned client and the REAL
   marked inactive BEFORE the close starts (the executor ``finally``).
 * **A late owner.** When the MAF task ends after the wait of ``_stop_owner``,
   its own cancel fails the close. That is a failed close, not a Stop.
+* **A cancel from inside the server** (CSY-14, task 5297). The task group of
+  the server cancels the MAF lifecycle task after the handshake. MAF gives
+  that ``CancelledError`` to the attach, whose own task has no cancel
+  request. The server is left out with ``mcp.unreachable``, and the chat run
+  ends with its answer. Before the fix the cancel ended the run with no final
+  event (run e9f5c7c1, 2026-12-04).
 
 **No fence here reads a wall clock against a budget.** CI run 38301866619
 failed ``took < 2.5`` at 3.04 s on a stalled runner: the same test call took
@@ -74,7 +80,9 @@ class _Server:
     def __init__(self, *, hang_init: bool = False, endless: bool = False,
                  tools_per_page: int = 1, slow_delete: float = 0.0,
                  events: list[str] | None = None,
-                 on_init: Callable[[], None] | None = None) -> None:
+                 on_init: Callable[[], None] | None = None,
+                 inner_cancel: bool = False) -> None:
+        self.inner_cancel = inner_cancel
         self.hang_init = hang_init
         self.endless = endless
         self.tools_per_page = tools_per_page
@@ -110,6 +118,14 @@ class _Server:
                 "jsonrpc": "2.0", "id": rid, "result": _init_result(body)})
         if rid is None:
             return httpx.Response(202, headers=sid)
+        if method == "tools/list" and self.inner_cancel:
+            # CSY-14: what the anyio task group of the MCP client does when a
+            # task in it fails. It cancels the task that owns the group, the
+            # MAF lifecycle task, and the group then closes with the fault.
+            for task in asyncio.all_tasks():
+                if task.get_name().startswith("mcp-lifecycle") and not task.done():
+                    task.cancel()
+            raise RuntimeError("a fault inside the task group of the server")
         if method == "tools/list":
             self.pages += 1
             tools = [{"name": f"t{self.pages}_{i}", "inputSchema": {"type": "object"}}
@@ -568,3 +584,73 @@ def test_a_second_cancel_in_the_finally_still_closes_the_mcp_tools(monkeypatch):
             ScriptedModel([text_turn("done")]), thread_id="thread-ws8c-second-cancel",
         )
     assert closed == [1], "the second cancel skipped the MCP close"
+
+
+# ── CSY-14: a cancel from inside the server is a connect fault ──────────────
+
+
+@pytest.mark.usefixtures("fast_budgets")
+async def test_a_cancel_from_inside_the_server_leaves_it_out(monkeypatch):
+    """The handshake ends, then the server's task group cancels the MAF task.
+
+    The attach gets a ``CancelledError`` while its own task has no cancel
+    request. That is a fault of the server, not a Stop: the attach returns,
+    the server is left out, and ``mcp.unreachable`` names it."""
+    _Server(inner_cancel=True).install(monkeypatch)
+    agent, opened = native_agent(), []
+    failures: dict[str, str] = {}
+    with structlog.testing.capture_logs() as logs:
+        names = await _maf_mcp.attach_mcp_tools(
+            agent, _server_spec(), opened, failures=failures)
+    assert names == [] and opened == [] and agent.mcp_tools == []
+    down = [e for e in logs if e["event"] == "mcp.unreachable"]
+    assert [e["name"] for e in down] == ["probe"], logs
+    assert failures == {"probe": "unreachable"}
+    assert not [e for e in logs if e["event"] == "mcp.attached"]
+    assert _live_owner_tasks() == [], "the lifecycle task of MAF outlived the attach"
+
+
+async def test_a_stop_after_an_inner_cancel_still_reaches_the_run() -> None:
+    """A cancel request on the caller's own task stays a Stop (CSY-14)."""
+    before = _maf_mcp._cancel_count()
+    inner = asyncio.CancelledError()
+    assert not _maf_mcp._is_stop(inner, before)
+    assert not _maf_mcp._is_stop(RuntimeError("x"), before)
+
+    seen: list[bool] = []
+
+    async def _held() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as exc:
+            seen.append(_maf_mcp._is_stop(exc, before))
+            raise
+
+    task = asyncio.create_task(_held())
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert seen == [True]
+
+
+@pytest.mark.usefixtures("_a_tenant", "fast_budgets")
+def test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer(monkeypatch):
+    """The REAL run (CSY-14, run e9f5c7c1): the chat run ends with exactly one
+    final event, the answer. The server that failed is left out."""
+    _Server(inner_cancel=True).install(monkeypatch)
+    set_flag(monkeypatch, "*")
+    RegistrySpy([row("probe-srv", org="org-native-maf-probe", url=URL)]).install(monkeypatch)
+    model = ScriptedModel([text_turn("done")])
+    with structlog.testing.capture_logs() as logs:
+        events, _built = drive_native(
+            "apis-config", "apps/agents/agent-apis-config", monkeypatch, model,
+            thread_id="thread-csy14-inner-cancel",
+        )
+    final = [e for e in events if e.get("type") in ("RUN_FINISHED", "RUN_ERROR")]
+    assert [e["type"] for e in final] == ["RUN_FINISHED"], events
+    text = "".join(str(e.get("delta") or "") for e in events
+                   if e.get("type") == "TEXT_MESSAGE_CONTENT")
+    assert "done" in text, events
+    down = [e for e in logs if e["event"] == "mcp.unreachable"]
+    assert [e["name"] for e in down] == ["probe-srv"], logs
