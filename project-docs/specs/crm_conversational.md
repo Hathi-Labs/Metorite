@@ -1118,7 +1118,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). MERGED 2026-12-05 (PR #3680), migration 622 |
 | S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
-| S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline |
+| S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
 | S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it |
 | S10. Chat tools | 4943 | 3 | STANDARD | One tool for each route. It clears the chat debt in `test_chat_parity.py` |
@@ -1374,7 +1374,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
 | FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | GAP (CRM-M10-UX-1) |
-| FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | PLANNED (S7) |
+| FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | BUILT (S7, B10: a failed full write makes a minimal contact and deal) |
 | FX-59 | The same person sends the form twice | One person, two submissions. Row 2 shows "Linked to existing" | Dedupes by email and phone. Adds a note and a task. Makes no second lead | `test_crm_public_form_r8.py` | BUILT (S3). The row text is a GAP |
 | FX-60 | A bot burst of 500 posts | Owner notice once: "Spam burst blocked on {form}." | The limiter counts by form and by address. The daily cap stops the rest | `test_public_door_r8.py` | PLANNED (S1). The notice is a GAP |
 | FX-61 | A visitor types an email of a member of the org | Nothing different | The answer is the same byte for byte as for a new person | `test_crm_public_form.py` | BUILT (S3) |

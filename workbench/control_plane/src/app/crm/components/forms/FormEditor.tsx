@@ -33,6 +33,7 @@ import {
   commonField,
   COMMON_FIELDS,
   dealPlace,
+  openStages,
   DEFAULT_THANKS,
   canSave,
   isDirty,
@@ -225,7 +226,7 @@ export default function FormEditor({
   const title = saved?.name || model.name.trim() || "New form";
   const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
-  const stages = [...(pipelines.find((p) => p.id === model.deal_pipeline_id)?.stages ?? [])].sort((a, b) => a.position - b.position);
+  const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
 
   const settings = (
     <div className="space-y-4">

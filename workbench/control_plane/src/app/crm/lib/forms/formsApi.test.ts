@@ -107,11 +107,19 @@ describe("each refusal has plain words", () => {
   });
   it("the S2 refusals of publish and save", async () => {
     const { api } = setup();
-    expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS.target_not_ready);
-    for (const code of ["duplicate_mapping", "required_unmapped"]) {
+    for (const code of ["duplicate_mapping", "required_unmapped", "target_not_ready"]) {
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ detail: { code } }), { status: 422 }));
       expect(await words(() => api.publish("form-draft"))).toBe(FORM_ERROR_WORDS[code]);
     }
+  });
+  it("publishes a Deal form with an open stage, and refuses a won stage (S7)", async () => {
+    const { api, stub } = setup();
+    const live = await api.publish("form-draft");
+    expect(live.status).toBe("live");
+    const closed = stub.forms.find((x) => x.id === "form-paused");
+    Object.assign(closed!, { target: "deal", deal_pipeline_id: "pl-sales", deal_stage_id: "st-won" });
+    expect(await words(() => api.publish("form-paused"))).toBe(FORM_ERROR_WORDS.stage_closed);
+    expect(FORM_ERROR_WORDS.stage_closed).toMatch(/open stage/);
   });
   it("409 mirror_mode_create", async () => {
     const { api } = setup({ mirror: true });
