@@ -25,23 +25,37 @@
 --   leakproof. The expression key serves the order only, and no filter.
 --   Fence: tests/unit/test_agent_switch_index_r8.py.
 --
+-- The decision this file follows (owner, board answer 2026-11-23, SW-107b of
+--   agent_coordination.md, for this table and this fence): a plain partial
+--   index in a migration, with a lock_timeout. Not CONCURRENTLY. The task
+--   text of 5160 asked for CONCURRENTLY. This file follows the recorded
+--   decision, as 498 does.
+--
+-- Why a plain build is safe here: the table holds some thousands of rows, so
+--   the build reads it in milliseconds. A plain build takes a SHARE lock:
+--   reads pass, and run writes wait only for that short build. A plain build
+--   that fails leaves no index, so the next run of the file builds it again.
+--   A failed CONCURRENTLY build leaves an INVALID index that IF NOT EXISTS
+--   then keeps. A long lock_timeout for CONCURRENTLY, times the retries of
+--   the runner, can also overrun the time limit of the deploy.
+--
 -- The index grants nothing. No authorization check, visibility rule, run
 --   slot, merge gate or session key reads it. The label fence takes this one
---   statement, word for word (tests/unit/test_agent_label_fence.py).
+--   statement, word for word (tests/unit/test_agent_label_fence.py). That
+--   exemption waits for the owner's answer on task 5160 (asked 2026-12-05).
 --
 -- R6, expand only: the file adds one index and changes no column, no CHECK
 --   and no row. Old code does not know the index, and the planner uses it
---   for old code too.
---
--- The index builds with CONCURRENTLY, so it blocks no run write. The runner
---   (scripts/apply_migrations.sh) pipes this file to psql with no single
---   transaction, so this file has NO BEGIN. A failed CONCURRENTLY build leaves
---   an INVALID index, and IF NOT EXISTS would then skip it. The DO block drops
---   such an index first, so a second run builds it again. Idempotent.
+--   for old code too. Idempotent: the build uses IF NOT EXISTS, so a second
+--   run changes nothing.
 --
 -- Tenancy (R5): `pm_agent_runs` is tenant-scoped, with FORCE RLS and the
 --   generated policies. An index changes no policy. No new table and no
 --   `gen_tenant_migration.EXEMPT` row.
+--
+-- Never wait for the lock: the build takes SHARE, and each run write takes
+--   this table. So the file sets `lock_timeout` first, as 498 does. On a lock
+--   timeout the runner tries the whole file again.
 --
 -- Depends on: 617_agent_run_account_switch.sql (the column `switch_box`).
 -- Pinned by: tests/unit/test_agent_switch_index_r8.py and
@@ -49,28 +63,9 @@
 --   never by number (R1).
 -- ============================================================================
 
--- Drop the leftover of a failed CONCURRENTLY build.
-DO $do$
-DECLARE
-    leftover text;
-BEGIN
-    FOR leftover IN
-        SELECT c.relname FROM pg_index i
-        JOIN pg_class c ON c.oid = i.indexrelid
-        WHERE c.relname = 'pm_agent_runs_switch_box'
-          AND c.relnamespace = current_schema()::regnamespace
-          AND NOT i.indisvalid
-    LOOP
-        EXECUTE format('DROP INDEX %I', leftover);
-    END LOOP;
-END
-$do$;
+SET lock_timeout = '5s';
 
--- CONCURRENTLY waits for each older transaction in the database, and that
--- wait obeys lock_timeout. The runner sets 5s, so a long open transaction
--- could fail the release. Raise it to 10 minutes for this statement only. It
--- stays finite, so an idle session cannot stall a release forever. psql runs
--- with no transaction, so SET holds for the session.
-SET lock_timeout = '10min';
-CREATE INDEX CONCURRENTLY IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs (organization_id, member_email, lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC) WHERE switch_box IS NOT NULL;
-RESET lock_timeout;
+CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box
+    ON pm_agent_runs (organization_id, member_email, lower(btrim(switch_box)),
+                      ended_at DESC NULLS LAST, id DESC)
+    WHERE switch_box IS NOT NULL;

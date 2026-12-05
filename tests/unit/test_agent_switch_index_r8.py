@@ -34,9 +34,11 @@ Mutations (R7). ``M`` is the migration
 * I3. ``M``: drop ``organization_id`` from the keys.
   ``test_the_index_is_a_valid_partial_index`` and
   ``test_the_machine_read_uses_the_index``.
-* I4. ``M``: drop the DO block. ``test_the_file_replaces_an_invalid_leftover``.
+* I4. ``M``: build with ``CONCURRENTLY``, or drop the lock_timeout.
+  ``test_the_file_sets_the_lock_timeout_and_builds_one_plain_index``. The
+  owner decided a plain build for this table (SW-107b, 2026-11-23).
 * I5. ``M``: a statement that fails on a second run (no ``IF NOT EXISTS``).
-  ``test_the_file_replaces_an_invalid_leftover``.
+  ``test_the_file_runs_twice``.
 """
 
 from __future__ import annotations
@@ -79,7 +81,7 @@ DEFINITION = (
 def _migration() -> Any:
     """The FLEET-9c file, found by CONTENT, never by number (R1)."""
     found = [p for p in (_ROOT / "infra" / "postgres").glob("[0-9]*_*.sql")
-             if f"INDEX CONCURRENTLY IF NOT EXISTS {INDEX} " in p.read_text(encoding="utf-8")]
+             if f"INDEX IF NOT EXISTS {INDEX}\n" in p.read_text(encoding="utf-8")]
     assert len(found) == 1, found
     return found[0]
 
@@ -281,21 +283,9 @@ def _index_row(p: Any) -> Any:
     return found[0]
 
 
-def _invalid_leftover(p: Any) -> None:
-    """Make the leftover of a failed CONCURRENTLY build: a UNIQUE build with
-    the same name over rows that collide fails, and leaves an INVALID
-    index."""
-    with p.admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-        c.execute(text(f"DROP INDEX IF EXISTS {INDEX}"))
-        with pytest.raises(Exception, match="could not create unique index"):
-            c.execute(text(
-                f"CREATE UNIQUE INDEX CONCURRENTLY {INDEX} ON pm_agent_runs"
-                " (organization_id) WHERE switch_box IS NOT NULL"))
-
-
 def _run_file(p: Any) -> None:
     """Run the file as the runner does: psql with no single transaction, so
-    each statement commits by itself and CONCURRENTLY stays."""
+    each statement commits by itself."""
     with p.admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
         cur = c.connection.dbapi_connection.cursor()
         for statement in _statements(_migration().read_text(encoding="utf-8")):
@@ -305,19 +295,19 @@ def _run_file(p: Any) -> None:
 class TestTheFile:
     """The shape of the file. No database."""
 
-    def test_the_file_holds_the_drop_then_one_concurrent_build(self) -> None:
-        statements = _statements(_migration().read_text(encoding="utf-8"))
-        assert len(statements) == 4, statements
-        drop, before, build, after = statements
-        assert drop.startswith("DO $do$") and "NOT i.indisvalid" in drop
-        assert f"c.relname = '{INDEX}'" in drop
-        assert before == "SET lock_timeout = '10min';"
-        assert build == (
-            f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {INDEX} ON pm_agent_runs"
+    def test_the_file_sets_the_lock_timeout_and_builds_one_plain_index(self) -> None:
+        """The owner's decision for this table (SW-107b, 2026-11-23): a plain
+        partial index with a lock_timeout, never CONCURRENTLY."""
+        statements = [" ".join(s.split()) for s in
+                      _statements(_migration().read_text(encoding="utf-8"))]
+        assert statements == [
+            "SET lock_timeout = '5s';",
+            f"CREATE INDEX IF NOT EXISTS {INDEX} ON pm_agent_runs"
             " (organization_id, member_email, lower(btrim(switch_box)),"
-            " ended_at DESC NULLS LAST, id DESC) WHERE switch_box IS NOT NULL;")
-        assert after == "RESET lock_timeout;"
-        assert not [s for s in statements if re.match(r"(?i)BEGIN\b", s)]
+            " ended_at DESC NULLS LAST, id DESC) WHERE switch_box IS NOT NULL;"], statements
+        code = "\n".join(line for line in _migration().read_text(encoding="utf-8").splitlines()
+                         if not line.lstrip().startswith("--"))
+        assert "CONCURRENTLY" not in code
 
     def test_the_splitter_keeps_a_dollar_quote_whole(self) -> None:
         sql = "DO $x$\nBEGIN\n  PERFORM 1;\nEND\n$x$;\n-- note;\nSELECT 2;\n"
@@ -397,23 +387,18 @@ class TestTheIndexOnARealDatabase:
     def test_the_generic_plan_uses_the_index(self, world, app_engine, everyone):  # noqa: F811
         _assert_uses_the_index(_generic_plan(app_engine, world.org, everyone))
 
-    def test_the_file_replaces_an_invalid_leftover(self, world, app_engine):  # noqa: F811
-        """A failed CONCURRENTLY build leaves an INVALID index. A bare
-        ``IF NOT EXISTS`` skips it, so the DO block drops it first. The file
-        then builds a valid index, and a second run changes nothing."""
+    def test_the_file_runs_twice(self, world, app_engine):  # noqa: F811
+        """Idempotent (R6): the runner tries a whole file again on a lock
+        timeout. The file builds the index from nothing, then a second run
+        changes nothing. The read still uses the index."""
         p = world.p
-        _invalid_leftover(p)
-        assert _index_row(p).indisvalid is False
         with p.admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-            c.execute(text(
-                f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {INDEX} ON pm_agent_runs"
-                " (organization_id) WHERE switch_box IS NOT NULL"))
-        assert _index_row(p).indisvalid is False, "IF NOT EXISTS alone skips the leftover"
+            c.execute(text(f"DROP INDEX IF EXISTS {INDEX}"))
         for _ in range(2):
             _run_file(p)
             row = _index_row(p)
             assert (row.indisvalid, row.indisready, row.indisunique) == (True, True, False)
             assert row.definition == DEFINITION
-        with p.admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-            c.execute(text("ANALYZE pm_agent_runs"))
+        [count] = _rows(p, "SELECT count(*) AS n FROM pg_indexes WHERE indexname = :n", n=INDEX)
+        assert count.n == 1
         _assert_uses_the_index(_generic_plan(app_engine, world.org, False))

@@ -222,9 +222,11 @@ owner's answer on task 5160 (asked 2026-12-05). The R8 half is
 
 * L50. A migration: a second index that names a switch column.
   ``test_no_index_names_the_switch_record``.
-* L51. The migration: change the name, a key, the predicate, or add UNIQUE
-  or INCLUDE. ``test_no_index_names_the_switch_record`` and
-  ``test_the_switch_exemption_takes_only_its_exact_text``.
+* L51. The migration: change the name, a key, the predicate, or add UNIQUE,
+  INCLUDE or ``CONCURRENTLY``. ``test_no_index_names_the_switch_record`` and
+  ``test_the_switch_exemption_takes_only_its_exact_text``. The build is plain,
+  as the owner decided for SW-107b (2026-11-23): a plain partial index with a
+  lock_timeout, not CONCURRENTLY.
 """
 
 from __future__ import annotations
@@ -1355,9 +1357,10 @@ _SWITCH_COLUMNS = re.compile(r"\bswitch_(?:box|from|to|test)\b")
 #: of each machine by ``switch_box IS NOT NULL``, and without this index each
 #: read scans the run table. The index serves only that read, so it grants
 #: nothing. The fence takes it only with this exact text: this name, these
-#: keys and this predicate, with no UNIQUE and no INCLUDE.
+#: keys and this predicate, with no UNIQUE, no INCLUDE and no CONCURRENTLY.
+#: A plain build follows the owner's decision for SW-107b (2026-11-23).
 _SWITCH_INDEX = (
-    "CREATE INDEX CONCURRENTLY IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
+    "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
     " (organization_id, member_email, lower(btrim(switch_box)),"
     " ended_at DESC NULLS LAST, id DESC) WHERE switch_box IS NOT NULL;")
 
@@ -1454,14 +1457,15 @@ class TestTheSwitchRecordGrantsNothing:
         assert len(exempt) <= 1, f"FLEET-9c: the switch index exists once: {exempt}"
 
     def test_the_switch_exemption_takes_only_its_exact_text(self) -> None:
-        """FLEET-9c. A change of the name, a key, the predicate, UNIQUE or
-        INCLUDE is a new statement, and the fence above refuses it."""
+        """FLEET-9c. A change of the name, a key, the predicate, UNIQUE,
+        INCLUDE or CONCURRENTLY is a new statement, and the fence above
+        refuses it."""
         assert _squash(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS pm_agent_runs_switch_box\n"
+            "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box\n"
             "    ON pm_agent_runs (organization_id, member_email,\n"
             "    lower(btrim(switch_box)), ended_at DESC NULLS LAST, id DESC)\n"
             "    WHERE switch_box IS NOT NULL;") == _SWITCH_INDEX
-        head = "CREATE INDEX CONCURRENTLY IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
+        head = "CREATE INDEX IF NOT EXISTS pm_agent_runs_switch_box ON pm_agent_runs"
         keys = (" (organization_id, member_email, lower(btrim(switch_box)),"
                 " ended_at DESC NULLS LAST, id DESC)")
         where = " WHERE switch_box IS NOT NULL;"
@@ -1478,8 +1482,9 @@ class TestTheSwitchRecordGrantsNothing:
             # UNIQUE and INCLUDE.
             head.replace("CREATE INDEX", "CREATE UNIQUE INDEX") + keys + where,
             head + keys + " INCLUDE (switch_to)" + where,
-            # A plain build of the same index is a new statement too.
-            head.replace(" CONCURRENTLY", "") + keys + where,
+            # A CONCURRENTLY build of the same index is a new statement too.
+            # The owner decided a plain build for this table (SW-107b).
+            head.replace("CREATE INDEX", "CREATE INDEX CONCURRENTLY") + keys + where,
         ):
             [found] = _RUNS_INDEX.finditer(other)
             assert _SWITCH.search(found.group(0)), other
@@ -1495,12 +1500,13 @@ class TestTheSwitchRecordGrantsNothing:
                   if "ADD COLUMN IF NOT EXISTS switch_box TEXT NULL" in _read(_MIGRATIONS / n)]
         index = [n for n in found if _SWITCH_INDEX in _squash(_read(_MIGRATIONS / n))]
         assert len(record) == 1 and len(index) == 1 and record != index, found
-        # The index file names a switch column only in its comments, its
-        # leftover drop and the one exempt statement.
+        # The index file names a switch column only in its comments and
+        # the one exempt statement, and it has no CONCURRENTLY build.
         code = "\n".join(line for line in _read(_MIGRATIONS / index[0]).splitlines()
                          if not line.lstrip().startswith("--"))
         rest = _squash(code).replace(_SWITCH_INDEX, "")
         assert not _SWITCH_COLUMNS.search(rest.replace("pm_agent_runs_switch_box", "")), rest
+        assert rest.strip() == "SET lock_timeout = '5s';", rest
 
 
 class TestTheJobMigration:
