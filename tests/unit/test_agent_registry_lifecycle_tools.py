@@ -275,7 +275,7 @@ def test_the_three_rows_are_covered() -> None:
     for row, tool in rows.items():
         assert cp.COVERED[row] == tool
         assert row not in cp.DEBT and row not in cp.EXEMPT
-    assert cp.DEBT_CEILING["agents"] == 6
+    assert cp.DEBT_CEILING["agents"] == 5
     assert 4834 in cp.WAVES["P-6"][2]
 
 
