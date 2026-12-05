@@ -451,6 +451,7 @@
       "tests/unit/test_kg_connection_nodes_r8.py",
       "tests/unit/test_kg_entity_visibility_r8.py",
       "tests/unit/test_kg_link_confirm_r8.py",
+      "tests/unit/test_kg_match_probabilistic_r8.py",
       "tests/unit/test_kg_node_kinds_r8.py",
       "tests/unit/test_kg_resolve_r8.py",
       "tests/unit/test_late_approve_twin_r8.py",
