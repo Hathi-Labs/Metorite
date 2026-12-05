@@ -285,6 +285,8 @@ async def test_a_transport_fault_gets_one_retry(monkeypatch):
         assert names == ["flaky"]
         assert fleet.inits == {"flaky": 2}
         assert [e["outcome"] for e in _retries(logs)] == ["connected"]
+        # The fault watch ends with the connect, so no call of the run is watched.
+        assert "send" not in vars(opened[0][1])
     finally:
         await _maf_mcp.close_mcp_tools(opened)
 
@@ -483,6 +485,27 @@ def test_a_refusal_and_an_error_status_are_never_retryable():
 # ── R5: a Stop ──────────────────────────────────────────────────────────────
 
 
+def _count_clients(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """``open`` for each pinned client made, and ``closed`` for each close."""
+    clients: list[str] = []
+    real_client = outbound_guard.mcp_client
+
+    async def _client(url: str, **kw: Any) -> Any:
+        client = await real_client(url, **kw)
+        clients.append("open")
+        real_aclose = client.aclose
+
+        async def _aclose() -> None:
+            await real_aclose()
+            clients.append("closed")
+
+        client.aclose = _aclose
+        return client
+
+    monkeypatch.setattr(outbound_guard, "mcp_client", _client)
+    return clients
+
+
 @pytest.mark.usefixtures("long_closes")
 async def test_a_stop_during_the_connects_closes_every_client(monkeypatch):
     """Server ``done`` connected. Server ``held`` still holds its ``initialize``.
@@ -503,22 +526,7 @@ async def test_a_stop_during_the_connects_closes_every_client(monkeypatch):
         return out
 
     monkeypatch.setattr(_maf_mcp, "_connect_server", _connect)
-    clients: list[str] = []
-    real_client = outbound_guard.mcp_client
-
-    async def _client(url: str, **kw: Any) -> Any:
-        client = await real_client(url, **kw)
-        clients.append("open")
-        real_aclose = client.aclose
-
-        async def _aclose() -> None:
-            await real_aclose()
-            clients.append("closed")
-
-        client.aclose = _aclose
-        return client
-
-    monkeypatch.setattr(outbound_guard, "mcp_client", _client)
+    clients = _count_clients(monkeypatch)
     agent, opened = native_agent(), []
     task = asyncio.create_task(_maf_mcp.attach_mcp_tools(
         agent, _servers("done", "held"), opened, organization_id=ORG))
@@ -568,3 +576,34 @@ async def test_no_org_is_the_flag_off(monkeypatch):
                    on_hang=lambda _h: clock.fire(HELD_S)).install(monkeypatch)
     names = await _maf_mcp.attach_mcp_tools(native_agent(), _servers("alpha"), [])
     assert names == [] and fleet.inits == {"alpha": 1}
+
+
+@pytest.mark.usefixtures("long_closes")
+async def test_a_stop_after_the_connects_closes_each_server_not_yet_taken(monkeypatch):
+    """The connects ended. The Stop arrives while the loop in name order waits
+    on the 401 mark of ``alpha``. Server ``bravo`` connected, and the loop has
+    not taken it yet, so the attach closes it before the Stop reaches the run."""
+    monkeypatch.setattr(_maf_mcp, "CONNECT_BUDGET_S", LONG_S)
+    _retry_on(monkeypatch)
+    _Fleet({"alpha": ["401"], "bravo": ["ok"]}).install(monkeypatch)
+    clients = _count_clients(monkeypatch)
+    marking = asyncio.Event()
+
+    async def _mark(_server: Any) -> None:
+        marking.set()
+        await asyncio.Event().wait()  # the mark never ends
+
+    agent, opened = native_agent(), []
+    task = asyncio.create_task(_maf_mcp.attach_mcp_tools(
+        agent, [*_servers("alpha", oauth=True, headers={"Authorization": "Bearer k"}),
+                *_servers("bravo")], opened,
+        on_unauthorized=_mark, organization_id=ORG))
+    # alpha is an OAuth row, so its 401 calls the mark.
+    await asyncio.wait_for(marking.wait(), LONG_S)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert clients.count("open") == 2
+    assert clients.count("closed") >= 2, clients
+    assert opened == [] and agent.mcp_tools == []
+    assert _live("mcp-lifecycle") == []

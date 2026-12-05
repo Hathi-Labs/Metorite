@@ -1558,10 +1558,13 @@ class _Connect:
 async def _connect_server(
     server: McpServer, budget: float, *, tool_cls: type, guard: Any,
     quiet: type[Warning], skill_pins: Mapping[str, Mapping[str, SkillPin]] | None,
+    watch_faults: bool = False,
 ) -> _Connect:
     """Open the client of *server*, build its tool, and connect it within *budget*.
 
-    Raises nothing but a Stop. A Stop first closes what this server opened."""
+    Raises nothing but a Stop. A Stop first closes what this server opened.
+    *watch_faults* (CSY-11) keeps each request fault of the connect in
+    ``faults``, for the retry check. The watch ends with the connect."""
     # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
     # ``link`` row the link transport with the fixed link URL (§3.8.3).
     url = guard.url_for(server)
@@ -1575,7 +1578,8 @@ async def _connect_server(
     # row acts on it below. Each row logs it, because MAF wraps the HTTP
     # error and drops it from the chain (2026-11-20, Shaurrya's Zoho Books).
     out.codes = _watch_status(out.client)
-    out.faults = _watch_faults(out.client)
+    if watch_faults:
+        out.faults = _watch_faults(out.client)
     try:
         # WS-8c item 30: progressive disclosure is experimental in MAF, and
         # its constructor raises ExperimentalWarning. Only that class is
@@ -1614,6 +1618,10 @@ async def _connect_server(
         raise
     except Exception as exc:
         out.error = exc
+    finally:
+        if watch_faults:  # the class method again: no call of the run is watched
+            with contextlib.suppress(Exception):
+                vars(out.client).pop("send", None)
     return out
 
 
@@ -1791,12 +1799,20 @@ async def _connect_all(
             for index, server in enumerate(servers):
                 group.create_task(_one(index, server), name=f"mcp-connect:{server.name}")
     except BaseException:
-        await asyncio.gather(
-            *(_close_one(c.tool, c.client, client_first=True) for c in done if c is not None),
-            return_exceptions=True,
-        )
+        await _close_connects(done, stop=True)
         raise
     return done
+
+
+async def _close_connects(connects: Iterable[_Connect | None], *, stop: bool = False) -> None:
+    """Close each open connect of *connects* at the same time (CSY-11).
+
+    A failed connect closes its client first (:func:`_close_one`). So does
+    each connect on a *stop*, as the Stop path of a single server does.
+    Raises nothing but a cancel."""
+    await asyncio.gather(*(
+        _close_one(c.tool, c.client, client_first=stop or c.error is not None)
+        for c in connects if c is not None), return_exceptions=True)
 
 
 async def attach_mcp_tools(
@@ -1881,35 +1897,42 @@ async def attach_mcp_tools(
     servers = sorted(servers, key=lambda s: s.name)
     held = _names_held(agent)
     tools: list[Any] = []
-    connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
-                                quiet=ExperimentalWarning, skill_pins=skill_pins)
     # CSY-11: with the flag on, every server connects at the same time, and
     # the cap and the clash check read the results in name order. With the
     # flag off, each server connects in turn, as before.
-    done = (await _connect_all(servers, connect)
-            if connect_retry_org_allowed(organization_id) else None)
-    for index, server in enumerate(servers):
-        if len(tools) >= MAX_SERVERS:
-            _log.warning("mcp.server_cap", cap=MAX_SERVERS,
-                         left_out=[s.name for s in servers[index:]])
-            if done is not None:  # CSY-11: the rest connected, so they close
-                await asyncio.gather(*(
-                    _close_one(c.tool, c.client, client_first=c.error is not None)
-                    for c in done[index:] if c is not None), return_exceptions=True)
-            break
-        if done is None:
-            c = await connect(server, CONNECT_BUDGET_S)
-        elif (c := done[index]) is None:
-            # CSY-11: a cancel from inside the server ended its connect task,
-            # and the run has no Stop. The task closed what it opened.
-            _log.warning("mcp.unreachable", name=server.name,
-                         host=_host(outbound_guard.url_for(server)), reason="CancelledError")
-            if failures is not None:
-                failures[server.name] = "unreachable"
-            continue
-        await _take_connect(c, held=held, tools=tools, opened=opened, guard=outbound_guard,
-                            failures=failures, on_unauthorized=on_unauthorized,
-                            on_needs_signin=on_needs_signin)
+    retry = connect_retry_org_allowed(organization_id)
+    connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
+                                quiet=ExperimentalWarning, skill_pins=skill_pins,
+                                watch_faults=retry)
+    done = await _connect_all(servers, connect) if retry else None
+    try:
+        for index, server in enumerate(servers):
+            if len(tools) >= MAX_SERVERS:
+                _log.warning("mcp.server_cap", cap=MAX_SERVERS,
+                             left_out=[s.name for s in servers[index:]])
+                if done is not None:  # CSY-11: the rest connected, so they close
+                    rest, done[index:] = done[index:], [None] * (len(done) - index)
+                    await _close_connects(rest)
+                break
+            if done is None:
+                c = await connect(server, CONNECT_BUDGET_S)
+            elif (c := done[index]) is None:
+                # CSY-11: a cancel from inside the server ended its connect
+                # task, and the run has no Stop. The task closed what it opened.
+                _log.warning("mcp.unreachable", name=server.name,
+                             host=_host(outbound_guard.url_for(server)), reason="CancelledError")
+                if failures is not None:
+                    failures[server.name] = "unreachable"
+                continue
+            else:
+                done[index] = None  # taken: from here, the run or this loop closes it
+            await _take_connect(c, held=held, tools=tools, opened=opened, guard=outbound_guard,
+                                failures=failures, on_unauthorized=on_unauthorized,
+                                on_needs_signin=on_needs_signin)
+    except BaseException:
+        if done is not None:  # CSY-11: a Stop closes each connect not yet taken
+            await _close_connects(done, stop=True)
+        raise
 
     if not tools:
         return []
