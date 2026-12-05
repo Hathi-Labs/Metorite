@@ -237,6 +237,7 @@ def box(tmp_path):
     ("AROH_SQL_SHARDS", "12", "1 to 8"),
     ("AROH_SQL_R8_FILES", "../../etc/passwd", "tests/unit/<name>.py"),
     ("AROH_SQL_R8_FILES", "tests/unit/test_no_such_file_5228.py", "does not exist"),
+    ("AROH_SQL_R8_FILES", "tests/unit/test_*.py", "glob character"),
     ("AROH_PROJECT", "other-project-1", "metorite-513907 only"),
 ])
 def test_a_value_outside_the_fences_stops_before_any_google_call(box, var, value, needle):

@@ -94,6 +94,11 @@ guard_config() {
         || die "the range is '$RANGE'. docs/gcp_aroh.md §3 keeps 10.41.0.0/16 for Cloud SQL." 2
     case "$SHARDS" in [1-8]) ;; *) die "AROH_SQL_SHARDS must be 1 to 8, not '$SHARDS'." 2 ;; esac
     local f
+    # No glob: each file is named in full, so the list is exactly what the
+    # caller wrote, whatever the current directory holds.
+    case "$R8_FILES" in
+        *[\*\?\[]*) die "AROH_SQL_R8_FILES holds a glob character. Name each file tests/unit/<name>.py in full." 2 ;;
+    esac
     for f in $R8_FILES; do
         [[ "$f" =~ ^tests/unit/[A-Za-z0-9_]+\.py$ ]] \
             || die "AROH_SQL_R8_FILES holds '$f'. Each entry is a file tests/unit/<name>.py." 2
