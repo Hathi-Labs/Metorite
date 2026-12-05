@@ -101,22 +101,55 @@ export function chartScrollProps(
   return { tabIndex: 0, role: "region", "aria-label": `${title.trim() || "Chart"}. Scroll for more rows.` };
 }
 
+/** What an ECharts click event says, as `pickedIndex` reads it. */
+export interface PickEvent { componentType?: string; dataIndex?: number; value?: unknown }
+
+/**
+ * The index of the mark that a click picked, in the order of the main list of the spec: `labels`, `days` of a
+ * calendar, or `rows` of a gantt (STU-LY-7c-2). `null` for a click that picked no mark. A calendar draws only its
+ * days above zero, so its index comes from the day, and a gantt row carries its own index.
+ */
+export function pickedIndex(spec: Spec, e: PickEvent): number | null {
+  if (e.componentType !== "series") return null;
+  const kind = typeof spec.type === "string" ? spec.type.trim().toLowerCase() : "";
+  const first = Array.isArray(e.value) ? e.value[0] : undefined;
+  if (kind === "calendar") {
+    const days = Array.isArray(spec.days) ? spec.days : [];
+    const i = days.findIndex((d) => Array.isArray(d) && d[0] === first);
+    return i >= 0 ? i : null;
+  }
+  if (kind === "gantt") return typeof first === "number" && Number.isInteger(first) ? first : null;
+  return typeof e.dataIndex === "number" && Number.isInteger(e.dataIndex) ? e.dataIndex : null;
+}
+
+/** The line and the area draw no mark to click, so a click on the plot picks the nearest column. */
+const AXIS_PICK = new Set(["line", "area"]);
+
 /**
  * `bare`: no frame of its own. The chart sits in a chat card's frame, under
  * the card's header (`ChartCard` in `genUITemplates.tsx`), and a second
  * border there drew a card in a card.
  */
-export default function LiveChart({ spec, bare = false, maxHeight, label }: {
+export default function LiveChart({ spec, bare = false, maxHeight, label, onPick }: {
   spec: Spec;
   bare?: boolean;
   maxHeight?: number;
   /** The chart's name for a screen reader, when its spec has no title. */
   label?: string;
+  /**
+   * A click on a mark (STU-LY-7c-2): the index of the mark, as `pickedIndex` gives it. Absent in chat, so a chat
+   * chart takes no click. The caller also gives a keyboard path, because a mark is not a Tab stop.
+   */
+  onPick?: (index: number) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const mode = useMode();
   const numbering = useNumberSystem();
   const [width, setWidth] = useState(0);
+  // The newest pick, read at the click, so a new callback never draws the chart again.
+  const pick = useRef(onPick);
+  useEffect(() => { pick.current = onPick; }, [onPick]);
+  const picks = onPick !== undefined;
 
   useEffect(() => {
     const el = box.current;
@@ -147,13 +180,35 @@ export default function LiveChart({ spec, bare = false, maxHeight, label }: {
       // dark fill, which read as a well inside the raised card (owner, 2026-10-31).
       const glass = document.documentElement.getAttribute("data-look") === "glass";
       c.setOption((glass ? { ...(built.option as object), backgroundColor: "transparent" } : built.option) as never);
+      if (picks) {
+        const spec0 = JSON.parse(specKey) as Spec;
+        c.on("click", (e) => {
+          const i = pickedIndex(spec0, e as PickEvent);
+          if (i !== null) pick.current?.(i);
+        });
+        if (AXIS_PICK.has(String(spec0.type))) {
+          const n = Array.isArray(spec0.labels) ? spec0.labels.length : 0;
+          const column = (x: number, y: number): number | null => {
+            if (!c.containPixel({ gridIndex: 0 }, [x, y])) return null;
+            const at = c.convertFromPixel({ xAxisIndex: 0 }, [x, y]) as unknown;
+            const i = Math.round(Number(Array.isArray(at) ? at[0] : at));
+            return Number.isInteger(i) && i >= 0 && i < n ? i : null;
+          };
+          const zr = c.getZr();
+          zr.on("click", (e) => {
+            const i = column(e.offsetX, e.offsetY);
+            if (i !== null) pick.current?.(i);
+          });
+          zr.on("mousemove", (e) => { if (column(e.offsetX, e.offsetY) !== null) zr.setCursorStyle("pointer"); });
+        }
+      }
       chart = c;
     });
     return () => {
       alive = false;
       chart?.dispose();
     };
-  }, [built, width]);
+  }, [built, width, picks, specKey]);
 
   // Under a card's cap a chart that grows by its rows keeps its height, so
   // the box scrolls it. A chart that fits is no taller than the cap anyway.
