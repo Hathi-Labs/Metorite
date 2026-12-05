@@ -122,6 +122,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `app/projects/lib/projectsHome.ts` holds each rule of its figures, and the
    page computes nothing. Fences: `projectsHome.test.ts` and
    `home/page.test.tsx`.
+   **The CRM Home is `app/crm/home/page.tsx`** (AH-5). `app/crm/lib/crmHome.ts`
+   holds each rule, and the page computes nothing. `homeGate` in
+   `components/appHome/model.ts` is the one gate of each Home. Fences:
+   `crmHome.test.ts` and `app/crm/home/page.test.tsx`.
    **A report section draws with its Analytics panel** (WS-27bn R2b).
    `app/projects/lib/reportPanels.ts` maps a section to the panel's props
    and computes nothing. `Stat` in `AnalyticsPanels.tsx` is the one tile.
