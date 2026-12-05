@@ -47,6 +47,7 @@ from email_ingestion.import_window import (
 )
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import Depends, HTTPException, Query
+from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
     _decrypt_credentials,
     _instantiate_provider,
@@ -57,7 +58,6 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
-from gateway.routes.email.transport.attachments import _canonical_uuid
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -282,9 +282,12 @@ async def import_estimate(
     preset windows."""
     if not window_policy.choice_on():
         raise HTTPException(status_code=404, detail="Not found")
-    aid = _canonical_uuid(account_id)
-    if aid is None:
-        raise HTTPException(status_code=404, detail="Account not found")
+    owner = user.email or "anonymous"
+    # The one reader of `account_id` (account_ref). An id of no shape is 404
+    # with no session, and "all" is 422. An address opens its own short
+    # session for the one read, and the owner read below checks it again.
+    aid = await resolve_account_filter(
+        None, account_id, owner, required=True, bad_is_not_found=True)
     now = datetime.now(UTC)
     bound = window_policy.window_max_days(None)
     custom = _custom_start(since, now, bound)
@@ -294,7 +297,7 @@ async def import_estimate(
     async with _tenant_session() as db:
         row = (await db.execute(
             text(_ACCOUNT_SQL + mailbox_predicate("ea", uid="uid")),
-            {"id": aid, "uid": user.email or "anonymous"},
+            {"id": aid, "uid": owner},
         )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Account not found")
@@ -320,7 +323,7 @@ async def import_estimate(
         # Close a connection that a count left open, also after a timeout,
         # with no wait (IMAP logs out on a thread of its own).
         try:
-            await provider.release()
+            await provider.close_open_connection()
         except Exception as exc:  # never fail the estimate on it
             _log.warning("email.import_estimate.release_failed",
                          account_id=aid, error=type(exc).__name__)

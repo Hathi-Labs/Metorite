@@ -292,7 +292,8 @@ class IMAPProvider(BaseEmailProvider):
         super().__init__(credentials)
         self._imap: imaplib.IMAP4 | None = None
         # A count of the estimate holds it on its worker thread, so
-        # :meth:`release` logs out only after that count ends (WS-17 HIST-1).
+        # :meth:`close_open_connection` logs out only after that count ends
+        # (WS-17 HIST-1).
         self._estimate_lock = threading.Lock()
 
     # -- IMAP connection management ------------------------------------------
@@ -1016,8 +1017,8 @@ class IMAPProvider(BaseEmailProvider):
         raises.
 
         The count holds ``_estimate_lock`` on its worker thread. A timeout of
-        the route does not stop that thread, so :meth:`release` waits for the
-        lock before its LOGOUT."""
+        the route does not stop that thread, so
+        :meth:`close_open_connection` waits for the lock before its LOGOUT."""
         imap = await self._get_imap()
         start = _aware(since)
         top = None if until is None else _aware(until)
@@ -1028,7 +1029,7 @@ class IMAPProvider(BaseEmailProvider):
 
         return await asyncio.to_thread(_step)
 
-    async def release(self) -> None:
+    async def close_open_connection(self) -> None:
         """Log out of the open connection, with no wait (WS-17 HIST-1).
 
         A daemon thread takes ``_estimate_lock`` first, so the LOGOUT never

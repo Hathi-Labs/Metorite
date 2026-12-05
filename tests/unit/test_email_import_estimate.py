@@ -303,8 +303,8 @@ class _Harness:
             def export_credentials(self) -> dict[str, str]:
                 return {"access_token": "new"}
 
-            async def release(self) -> None:
-                assert not h.session_open, "a session is open across release"
+            async def close_open_connection(self) -> None:
+                assert not h.session_open, "a session is open across the close"
                 h.released += 1
 
         class _Store:
@@ -512,7 +512,7 @@ async def test_a_second_call_within_ten_minutes_makes_no_provider_call(monkeypat
     [(_op, name)] = [c for c in h.redis.calls if c[0] == "setex"]
     assert name == (f"cc:{ORG_A}:email-import-estimate:{ACCOUNT}:"
                     f"{MAX_WINDOW_DAYS}:-:no-insights")
-    assert h.released == 1, "the route releases the provider after its counts"
+    assert h.released == 1, "the route closes the provider after its counts"
     # The bound is in the key: an answer of a wider bound never serves a
     # request after hot_only() became false.
     _flags(monkeypatch, hot=False)
@@ -629,7 +629,7 @@ async def test_imap_logs_out_after_a_count_that_timed_out_or_failed(
     assert await _wait_for(lambda: server.logouts == 1), "no LOGOUT after the count"
 
 
-async def test_imap_release_does_not_wait_for_a_running_count() -> None:
+async def test_imap_close_does_not_wait_for_a_running_count() -> None:
     from email_ingestion.providers.imap import IMAPProvider
 
     server = _CountingImap("hang")
@@ -639,8 +639,8 @@ async def test_imap_release_does_not_wait_for_a_running_count() -> None:
     assert await _wait_for(lambda: server.searching)
     loop = asyncio.get_running_loop()
     began = loop.time()
-    await provider.release()
-    assert loop.time() - began < 0.5, "release waited for the count"
+    await provider.close_open_connection()
+    assert loop.time() - began < 0.5, "the close waited for the count"
     assert server.logouts == 0, "LOGOUT ran during the count"
     server.go.set()
     await count

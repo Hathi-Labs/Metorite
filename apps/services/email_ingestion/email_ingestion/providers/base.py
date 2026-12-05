@@ -1316,7 +1316,7 @@ class BaseEmailProvider(ABC):
         """
         return None
 
-    async def release(self) -> None:
+    async def close_open_connection(self) -> None:
         """Close a connection that this provider holds open, with no wait.
 
         The estimate route calls it in a ``finally``, after a count that
