@@ -54,6 +54,8 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 /** L1a: the code block draws in this preview only. Off, the page says so and draws nothing. */
 const CODE_SCREENS = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1";
+/** A load that failed on this page is not a refused data read (task 5197). */
+const RELOAD_HINT = "Your data is safe. Reload the page.";
 const PANEL = "rounded-xl border border-border bg-card p-3 sm:p-4";
 const PKG_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -122,6 +124,7 @@ function FixturePreview() {
               rows={0}
               filtersActive={false}
               retryable={false}
+              refusedHint={RELOAD_HINT}
             />
           )}
         </Cell>
@@ -242,7 +245,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
       break;
     case "package_failed":
       body = (
-        <StudioBlockState shape="tile" noun="screen" loading={false} error="The package did not load." forbidden={false} rows={0} filtersActive={false} retryable={false} />
+        <StudioBlockState shape="tile" noun="screen" loading={false} error="The package did not load." forbidden={false} rows={0} filtersActive={false} retryable={false} refusedHint={RELOAD_HINT} />
       );
       break;
     case "viewer":

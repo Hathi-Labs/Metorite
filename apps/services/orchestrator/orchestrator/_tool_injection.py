@@ -5200,6 +5200,10 @@ class PackApply:
     #: WS-STU F10b-3: each app of this turn is an install viewer app
     #: (:func:`_turn_is_viewer_only`).
     app_viewer: bool = False
+    #: B1b-6 S4: the pin of each MCP tool that the skill map of this turn
+    #: served, by local name (``_maf_mcp.SkillPin``). :func:`skill_mcp_pins`
+    #: reads it for the attach.
+    skill_mcp_pins: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
     def context(self) -> dict[str, Any]:
         """The keys that the executor derives into the run binding, after
@@ -5571,6 +5575,9 @@ async def _apply_tool_packs(
     # WS-STU F10b-1: the read adds each app that the words name, also one that
     # its build refuses (:data:`_APPS_NAMED`).
     facts_token = _SKILL_FACTS.set({})
+    # B1b-6 S4: the skill map of the turn adds the pin of each served tool.
+    mcp_pins: dict[str, Any] = {}
+    pins_token = _SKILL_MCP_PINS.set(mcp_pins)
     apps_named: list[str] = []
     named_token = _APPS_NAMED.set(apps_named)
     # F10b-3: the read adds each named install viewer app here too.
@@ -5583,6 +5590,7 @@ async def _apply_tool_packs(
         facts = _SKILL_FACTS.get() or {}
     finally:
         _SKILL_FACTS.reset(facts_token)
+        _SKILL_MCP_PINS.reset(pins_token)
         _APPS_NAMED.reset(named_token)
         _VIEWER_APPS_NAMED.reset(viewers_token)
     # CSY-4 (chat_connected_systems.md §3.4): the words of the servers that may
@@ -5797,6 +5805,7 @@ async def _apply_tool_packs(
     _note_dry_run_loaded(skill_slugs)  # WS-STU F4b
     applied = PackApply(builds=tuple(builds), record=record, run_key=run_key,
                         skills=tuple(skills), app_records=app_records, app_viewer=app_viewer,
+                        skill_mcp_pins=dict(mcp_pins),
                         skill_notes=_skill_run_notes(
                             facts, skills, run_ctx, run_key,
                             words=str(getattr(turn, "words", "") or ""),
@@ -6300,7 +6309,60 @@ async def _skill_mcp_map(
         _log.info("executor.skill_mcp_refused", server=name, reason="mcp_name_reserved")
     for name in sorted({_mcp_server_of(i) for i in unapproved}):
         _log.info("executor.skill_mcp_refused", server=name, reason="mcp_not_approved")
+    _note_skill_mcp_pins(served, lists, approved)  # B1b-6 S4
     return served, unapproved, reserved
+
+
+def _note_skill_mcp_pins(served: Mapping[str, str],
+                         lists: Mapping[str, Sequence[Mapping[str, Any]]],
+                         approved: Mapping[tuple[str, str], str]) -> None:
+    """B1b-6 S4. Add one ``_maf_mcp.SkillPin`` to :data:`_SKILL_MCP_PINS` for
+    each id of *served*: its approved version 2 hash and its cleaned cached
+    item. Outside an apply it notes nothing. The attach checks the LIVE item
+    against the pin (``_maf_mcp._hold_skill_pins``)."""
+    holder = _SKILL_MCP_PINS.get()
+    if holder is None:
+        return
+    from acb_common.studio_manifest import parse_uses
+    from gateway.studio import mcp_actions
+
+    from orchestrator._maf_mcp import SkillPin
+
+    for uses, local in served.items():
+        ref = parse_uses(uses)
+        if ref is None or not ref.server or not ref.tool:
+            continue
+        server, tool = str(ref.server), str(ref.tool)
+        item = next((t for t in mcp_actions.unique_tools(lists.get(server) or ())
+                     if t.get("name") == tool), None)
+        holder[local] = SkillPin(server=server, local=local, tool=tool,
+                                 approved=approved.get((server, tool)),
+                                 item=dict(item) if item is not None else None)
+
+
+def skill_mcp_pins(applied: Any) -> dict[str, dict[str, Any]]:
+    """B1b-6 S4. The pins of the attach, ``{server: {local name: SkillPin}}``.
+
+    One pin for each MCP tool of each skill that the run kept
+    (``applied.skills``, ``SkillPack.mcp_tools``). The pin comes from
+    ``applied.skill_mcp_pins``. A kept tool with no pin there gets a pin with
+    no approval, so the attach drops it (fail closed). A tool that no kept
+    skill brings gets no pin, so it attaches as before. With no apply, or no
+    skill with an MCP tool, it gives an empty map."""
+    from orchestrator._maf_mcp import SkillPin
+
+    noted = getattr(applied, "skill_mcp_pins", None) or {}
+    out: dict[str, dict[str, Any]] = {}
+    for skill in getattr(applied, "skills", ()) or ():
+        for server, local in tuple(getattr(skill, "mcp_tools", ()) or ()):
+            pin = noted.get(local)
+            if not isinstance(pin, SkillPin) or pin.server != server:
+                tool = local[len(server) + 1:] if local.startswith(f"{server}_") else ""
+                pin = SkillPin(server=server, local=local, tool=tool, approved=None)
+            out.setdefault(server, {})[local] = pin
+    return out
+
+
 
 
 def _mcp_server_of(action_id: str) -> str:
@@ -6356,6 +6418,13 @@ UNOBSERVED = "unobserved"
 #: object.
 _SKILL_FACTS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "acb_skill_run_facts", default=None)
+
+#: B1b-6 S4. The pin of each MCP tool that :func:`_skill_mcp_map` served this
+#: turn, by local name. :func:`_apply_tool_packs` binds an empty dict around
+#: ``_turn_with_skills``, so a call from any other place keeps no pin. The
+#: default is None, never a mutable object.
+_SKILL_MCP_PINS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "acb_skill_mcp_pins", default=None)
 
 #: The live tasks of :func:`schedule_skill_runs`, so that no task is lost
 #: before it ends.
@@ -7393,6 +7462,7 @@ async def _inject_mcp_servers(
     is_authorized: Any = None,
     opened: list[Any] | None = None,
     member_present: bool = False,
+    skill_pins: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
     """Give *agent* the enabled MCP servers of the run's organization.
 
@@ -7435,6 +7505,12 @@ async def _inject_mcp_servers(
     the read, whatever ``ACB_GRAPH_TENANT_BIND`` says. It decrypts the
     headers, and they go to the MCP client as an argument only. An old
     ``mcp_servers`` row of the org moves into the registry on that read.
+
+    **A skill tool** (B1b-6 S4). *skill_pins* is :func:`skill_mcp_pins` of
+    the apply of the turn. The attach runs each pinned tool only when its
+    LIVE item hashes to the approval, with the cleaned cached text. A tool
+    with no pin, which is each tool of the general chat path, attaches as
+    before.
 
     Best-effort: a registry fault or a server fault never blocks the run.
     Fences: ``tests/unit/test_maf_mcp_injection.py``,
@@ -7502,6 +7578,7 @@ async def _inject_mcp_servers(
                 failures=failures,
                 # Task 3924, review P2: a first-party name never autoloads a server tool.
                 reserved=reserved,
+                skill_pins=skill_pins,  # B1b-6 S4
             )
             # CSY-10: only a server that attached (after the grant check and
             # the connect) gets a label, so a refused one never shows.
