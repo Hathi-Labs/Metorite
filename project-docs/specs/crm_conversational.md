@@ -19,6 +19,8 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 **Task 1439 (CRM-FORMS slice S4) merged (2026-12-05, PR #3680, migration 622, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** It builds the consent record and the table `crm_consents`. Wording v1 is in `routes/crm/form_consent.py`, with the note "Not read by a lawyer". The page shows the notice and the box, and a form needs a `privacy_contact` to go live. It builds items 1, 2 and 6 of CRM-M11. No real person submits a form before the lawyer reads v1 (D175.4).
 
+**Task 5009 (CRM-FORMS slice S3b) is built (2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS`).** A stored post that makes or links a record emits `crm.form.submitted` after the commit, on the one workflow bus. The Trigger panel offers "CRM forms" when the org takes forms. See "S3b build notes".
+
 The door gives one static HTML 404 page to a page read. The CRM agent fences the text of a form record, a note and a task (FX-62). Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
 
 **Task 4938 (CRM-FORMS slice S5 part A) is built (2026-12-04, in review, no migration, no flag).** It adds `forms_host` to the brand table, the setting `FORMS_PUBLIC_BASE_URL` and the one reader `brand.forms_base_url()`. The local stack serves the forms on its gateway port with a local session secret. Part B, the Caddy sites, waits for the owner's `CADDY-AUTH-APPROVED` line. See "S5 build notes".
@@ -984,7 +986,7 @@ These rules split slice S5 into two pull requests. They win over the text above 
 | S1. The public door (O1) | 1506 | 1 | HIGH | Token table, definer lookup, shared limiter, Origin check, 16 KiB cap, flat 404, no cookie |
 | S2. Form store and member routes | 4936 | 1 | HIGH | `crm_forms`, `crm_form_submissions`, the widened source CHECK, the target registry, the member routes (see S2 build notes). BUILT 2026-12-04, in review, migration 612 |
 | S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits (see S3 build notes). MERGED 2026-12-04 (PR #3609), no migration |
-| S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine (see S3b build notes). PLANNED |
+| S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine (see S3b build notes). BUILT 2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS` |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). MERGED 2026-12-05 (PR #3680), migration 622 |
 | S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG |

@@ -413,6 +413,10 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
      - `form_lead.create_lead` takes `pg_advisory_xact_lock` on the email key, then the phone key. It writes through `core.insert_row` with `source='form'`, and never calls `create_record`. A match gets a note and a task, and no field of it changes. When the full write fails, it makes a minimal lead with the outcome `needs_fix`.
      - The CRM agent fences the values of a form record, a note and a task (`tool_refusals.data`, FX-62).
      - Fences: `test_crm_public_form.py`, `test_crm_public_form_r8.py` (R8).
+   - **CRM-FORMS S3b, the "form submitted" event** (task 5009, no migration). `public_form.with_event` puts `core_events.emit_form_submitted` on the thank-you as a `BackgroundTask`. `public_door.finish` keeps it, so it runs after the door commits.
+     - 🔴 The task binds `req.door.organization_id`, emits and releases it. Never take the org from the body. A failed commit sends the flat 404 with no task.
+     - Only `created`, `linked` and `needs_fix` emit, behind `CORE_EVENTS_ORGS`. The payload has exactly seven keys and no visitor text. `tag` comes only from `_tag()`. The emit never raises and never tries again.
+     - The type `crm.form.submitted` is in `core_events.EMIT_SITES` and `catalog.EVENT_TOPICS`. Fences: `test_core_app_events.py`, `test_crm_public_form.py`, `test_crm_public_form_r8.py` (R8).
    - **CRM-FORMS S4, the consent record** (`form_consent.py`, task 1439, migration 622). `form_consent.py` is the one home of the wording. Each version is word for word, and a test pins its hash. Add a version, and never change a word in place.
      - 🔴 `crm_consents` is append only. Only `public_form.py` inserts a row, in the savepoint of the submission. No code updates or deletes one. The start over keeps it (`core.RESET_KEEPS`), and the member purge never names it.
      - The page sends `consent.notice_version`. A missing or stale version is 422 `reload`. The server stores its own text and version, never a value of the client.

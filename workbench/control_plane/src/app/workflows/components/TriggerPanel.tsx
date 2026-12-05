@@ -12,14 +12,18 @@ import Checkbox from "@/components/ui/Checkbox";
 import Input from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import { useMemo, useState } from "react";
+import { useModeRead } from "@/app/crm/lib/useCrmMode";
+import { formsOn } from "@/app/crm/lib/forms/formsFlag";
 import {
-  EVENT_SOURCES,
-  KNOWN_EVENT_SOURCES,
+  CRM_EVENT_TYPES,
+  CRM_FORM_SUBMITTED,
   STUDIO_EVENT_TYPES,
   STUDIO_OPS,
   addEvent,
   eventIndexes,
+  eventSourceOptions,
   filterOf,
+  isCrm,
   isStudio,
   patchAt,
   removeAt,
@@ -55,6 +59,7 @@ export default function TriggerPanel({
   onClose,
   error,
   phone = false,
+  crmForms,
 }: {
   triggers: TriggerSpec[];
   /** Absolute gateway URL from the server; "" when the origin is unset. */
@@ -70,6 +75,12 @@ export default function TriggerPanel({
    * panel opens below them. A desktop keeps its class, byte for byte.
    */
   phone?: boolean;
+  /**
+   * CRM-FORMS S3b: true when the org takes CRM web forms. Left out, the panel
+   * reads `forms` of `GET /crm/mode` through the one CRM mode read. A failed
+   * read, such as the 404 of an org with no CRM, reads as false.
+   */
+  crmForms?: boolean;
 }) {
   const webhook = useMemo(
     () => triggers.find((t) => t.kind === "webhook"),
@@ -80,6 +91,8 @@ export default function TriggerPanel({
     [triggers],
   );
   const eventRows = useMemo(() => eventIndexes(triggers), [triggers]);
+  const modeRead = useModeRead(crmForms === undefined);
+  const formsOnNow = crmForms ?? formsOn(modeRead.body);
   const [copied, setCopied] = useState(false);
 
   // The gateway names its own public URL (PUBLIC_API_BASE_URL). We do NOT
@@ -280,6 +293,7 @@ export default function TriggerPanel({
             const row = triggers[index];
             const source = sourceOf(row);
             const studio = isStudio(row);
+            const crm = isCrm(row);
             const filter = filterOf(row);
             return (
               <div
@@ -319,14 +333,27 @@ export default function TriggerPanel({
                   label="Event source"
                   value={source}
                   defaultValue="zoho"
-                  options={
-                    KNOWN_EVENT_SOURCES.includes(source)
-                      ? EVENT_SOURCES
-                      : [...EVENT_SOURCES, { value: source, label: `(retired) ${source}` }]
-                  }
+                  options={eventSourceOptions(source, formsOnNow)}
                   onChange={(v) => onChange(setSource(triggers, index, v))}
                 />
-                {studio ? (
+                {crm ? (
+                  <>
+                    <SelectButton
+                      label="CRM event"
+                      value={String(row.config.event_type || CRM_FORM_SUBMITTED)}
+                      defaultValue={CRM_FORM_SUBMITTED}
+                      options={CRM_EVENT_TYPES}
+                      onChange={(v) => onChange(setEventType(triggers, index, v))}
+                    />
+                    <p className="text-[10px] text-muted-foreground">
+                      Starts the workflow when a visitor sends a CRM web form
+                      that makes or links a record. The form, the record and
+                      the tag arrive as <code>{"{{trigger.form_id}}"}</code>,{" "}
+                      <code>{"{{trigger.record_id}}"}</code> and{" "}
+                      <code>{"{{trigger.tag}}"}</code>.
+                    </p>
+                  </>
+                ) : studio ? (
                   <>
                     <SelectButton
                       label="Studio event"
