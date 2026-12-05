@@ -113,7 +113,8 @@ import { claimHello, opensHello, requestHello, takeBeforeHello } from "./buddyHe
 import GuideOffer from "./GuideOffer";
 import { offerGuide, startGuide, useGuideAllowed } from "./guide";
 import { chatFirstOn } from "./chatFlag";
-import { sheetBackLabel, sheetBackTap } from "./sheetBack";
+import { sheetBackLabel } from "./sheetBack";
+import SheetBackRow from "./SheetBackRow";
 import { sheetBackOn } from "./sheetBackFlag";
 import {
   REMINDER_HOLD_MS,
@@ -953,8 +954,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   );
   const here = paneAt(pathname, sections);
   const facts = useCurrentFacts();
-  // ONE-1d: "← <page name>" over the phone sheet. Null draws nothing new.
-  const backLabel = sheetBackLabel({ on: sheetBack, open: st.open, phone, chatFirst, form, facts });
+  // ONE-1d: "← <app name>" over the phone sheet. Null draws nothing new.
+  const backLabel = sheetBackLabel({ on: sheetBack, open: st.open, phone, chatFirst, form, here, facts });
   const { data: authSession } = useSession();
   const userId = authSession?.user?.email ?? null;
   const { memories: memoryObjs } = useChatMemories(userId);
@@ -1310,24 +1311,10 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       >
       {phone && chatFirst ? <SheetHandle onPeek={toPeek} /> : null}
       {backLabel ? (
-        // ONE-1d (owner, 2026-12-05): the way back to the page under the
-        // sheet. It drops the sheet to the strip, and never closes the chat.
-        <div data-sheet-back="" className="flex shrink-0 items-center px-2 pb-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="ArrowLeft"
-            aria-label={`Back to ${backLabel}`}
-            title={`Back to ${backLabel}`}
-            className={`min-w-0 max-w-full ${phoneTapTall}`}
-            onClick={() => {
-              setPickerOpen(false);
-              sheetBackTap();
-            }}
-          >
-            <span className="truncate">{backLabel}</span>
-          </Button>
-        </div>
+        // ONE-1d (owner, 2026-12-05): the way back to the app under the
+        // sheet. It drops the sheet to the strip through toPeek, the same
+        // drop as the handle, and never closes the chat.
+        <SheetBackRow label={backLabel} onBack={toPeek} className={phoneTapTall} />
       ) : null}
       {/* The header says what each control does (owner, 2026-11-01): the
           title switches chats, "New" starts one, Files shows this chat's
