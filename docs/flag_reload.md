@@ -1250,6 +1250,15 @@ org, and the default is empty. Its one reader is
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_FOLDER_ORGS` opens the draft of a Studio app as a folder
+(`ai_studio.md` §6.5, ONE-3). For each listed org, the owner of a draft reads it
+with `GET /studio/packages/{id}/tree` and saves it with `PUT` on the same path.
+The server splits and joins the folder in `acb_common.studio_folder`. `*` lists
+every org, and the default is empty. Empty means both routes answer 404. Its one
+reader is `gateway.routes.studio.flags.folder_allowed`, and each request asks
+it. The routes also need `STUDIO_ORGS`. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a
 `preview=1` call of an `mcp:<server>.<tool>` action calls that tool of the
@@ -1300,6 +1309,17 @@ The one reader of `STUDIO_PRESS_ORGS` is
 `gateway.routes.studio.flags.press_allowed`, and each request asks it. The door
 also needs `STUDIO_ORGS`, and a workflow run also needs
 `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_REVISIONS_ORGS` opens the save history of a Studio draft
+(`ai_studio_rows/G17.md`, task 5293). For each listed org, the owner of a draft
+reads its revisions, reads one revision, and reverts to a revision. `*` lists
+every org, and the default is empty. Empty means each of the three routes
+answers 404.
+
+The one reader of `STUDIO_REVISIONS_ORGS` is
+`gateway.routes.studio.flags.revisions_allowed`, and each request asks it. It
+also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_RUN_AS_CONSENT_ORGS` opens the consent of a named member

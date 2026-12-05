@@ -405,12 +405,12 @@ CRM = App(
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
         # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its
         # chat tool. The S2 build notes record the raise of the ceiling.
-        Route("GET", "/crm/forms", "", "A", planned="CRM-M10 S10", off_door=_DOOR_READ),
-        Route("GET", "/crm/forms/targets", "", "A", planned="CRM-M10 S10",
-              off_door=_DOOR_READ),
+        # S10a (task 4943) gives the five reads their tools. No answer shows the
+        # token of a form. The writes wait for S10b.
+        Route("GET", "/crm/forms", "crm_list_forms", "A", off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/targets", "crm_form_targets", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/forms", "", "B", planned="CRM-M10 S10", off_door=_DOOR_WRITE),
-        Route("GET", "/crm/forms/{form_id}", "", "A", planned="CRM-M10 S10",
-              off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}", "crm_get_form", "A", off_door=_DOOR_READ),
         Route("PATCH", "/crm/forms/{form_id}", "", "B", planned="CRM-M10 S10",
               off_door=_DOOR_WRITE),
         Route("POST", "/crm/forms/{form_id}/publish", "", "C", planned="CRM-M10 S10",
@@ -423,7 +423,7 @@ CRM = App(
               off_door=_DOOR_WRITE),
         Route("DELETE", "/crm/forms/{form_id}", "", "C", planned="CRM-M10 S10",
               off_door=_DOOR_WRITE),
-        Route("GET", "/crm/forms/{form_id}/submissions", "", "A", planned="CRM-M10 S10",
+        Route("GET", "/crm/forms/{form_id}/submissions", "crm_form_submissions", "A",
               off_door=_DOOR_READ),
         # CRM-FORMS S3 (task 4937): the preview page of a form, from the renderer
         # of the hosted page. S10 gives it its chat tool. The ceiling rises by one.
@@ -431,8 +431,7 @@ CRM = App(
               off_door=_DOOR_READ),
         # CRM-FORMS S6 (task 4939): the codes, the links and the QR image of a
         # form. S10 gives each its chat tool. The ceiling rises by two.
-        Route("GET", "/crm/forms/{form_id}/embed", "", "A", planned="CRM-M10 S10",
-              off_door=_DOOR_READ),
+        Route("GET", "/crm/forms/{form_id}/embed", "crm_form_embed", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/{form_id}/qr.svg", "", "A", planned="CRM-M10 S10",
               off_door=_DOOR_READ),
         # ── source-profile ──

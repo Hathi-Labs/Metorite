@@ -995,6 +995,17 @@ class Settings(FlagRegistry):
     tool_failure_run_as: str = ""
     tool_failure_tasks: bool = False
 
+    # DIG-2 (task 5253, email_app_master_plan.md §24.3, D254). The operator org
+    # and its project that take one triage task for each mail health finding.
+    # With either one empty, or not a UUID, the job files no task and logs
+    # `mail_health.no_target`. There is no fallback to another org. The one
+    # reader of both is `gateway.mail_health.target`. A change needs a restart.
+    # `env_guard` refuses the prefix `MAIL_` on each Integrations write.
+    # 🔴 OWNER-GATE on a box (`env-write`), after DIG-Q1 (§24.10).
+    # Fence: tests/unit/test_mail_health_r8.py.
+    mail_health_org_id: str = ""
+    mail_health_project_id: str = ""
+
     # `web_reader_remote` is `jina` or empty. With `jina`, an org of
     # `web_research_orgs` asks Jina Reader last, and only when the local text
     # is under 200 characters. Any other value means no remote reader.
@@ -1865,6 +1876,22 @@ class Settings(FlagRegistry):
     # tests/unit/test_email_html_tier.py.
     email_html_from_provider: bool = False
     email_html_hot_only: bool = False
+
+    # ── The sync window of a mailbox (WS-17 HIST-1, D-EM-54, D-EM-56) ───────
+    #
+    # `email_sync_window_choice` lets a mailbox with a chosen window sync past
+    # 180 days, up to 730 days, and opens
+    # `GET /email/accounts/{id}/import/estimate`. With it false, each mailbox
+    # keeps the floor of 180 days and the route answers 404. A window past
+    # 180 days also needs `html_tier.hot_only()`. The one reader is
+    # `email_ingestion.window_policy`.
+    #
+    # 🔴 The value `true` on a box is OWNER ONLY (Flip C, work_plan.md §6 row
+    # D4), because a longer window costs AI compute. Spec:
+    # email_app_master_plan.md §14.4.5 and §14.6.6. Fences:
+    # tests/unit/test_email_import_floor.py,
+    # tests/unit/test_email_import_estimate.py.
+    email_sync_window_choice: bool = False
 
     # ── The shared mailbox (WS-65 SM-2, 2026-10-23) ─────────────────────────
     #

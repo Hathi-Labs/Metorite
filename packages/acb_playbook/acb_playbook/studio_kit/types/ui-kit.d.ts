@@ -231,6 +231,7 @@ export interface StudioBoardProps {
 export interface StudioDataDoor {
     scope: string;
     read(source: StudioSource): Promise<Row[]>;
+    sample?: boolean;
     fileAddress?: FileAddress;
     run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
     ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
