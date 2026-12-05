@@ -17,6 +17,7 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { OPS_CHANGED_CODE, apiDisconnectCopy, newReadsLine } from "./apiConnect";
+import { ROLE_REFUSAL } from "./honest";
 import {
   USERS_UNREAD_LINE,
   disconnectUsersText,
@@ -646,17 +647,35 @@ export interface ConfirmCopy {
   confirmLabel: string;
 }
 
+/** Task 5189: the line of the confirm when the server has a rule of who can use it. */
+export const RULE_GOES_TOO =
+  "This also deletes its rule of who can use it. A new server with this name starts open to everyone.";
+
+/** Task 5189: the line when the console cannot read the rules (no right, flag off, unreadable). */
+export const RULE_MAY_GO =
+  "If a rule limits who can use it, that rule is deleted too. A new server with this name starts open to everyone.";
+
+/**
+ * What the console knows of the rule of a server (task 5189). `ruled`: a rule
+ * that is not Everyone. `none`: the rules are read and hold none for it.
+ * `unknown`: the rules are not readable here, but the remove still deletes one.
+ */
+export type RuleKnown = "ruled" | "none" | "unknown";
+
 /**
  * What Disconnect does, as it really happens. The caller shows these words.
  * IN-10a: `users` is the answer of the used-by route. When something uses the
  * connection, the body ends with the count and the names, so the one dialog
  * names them. `null` or absent (the route is dark, or nothing uses it) keeps
  * the words of each kind as they were.
+ * Task 5189: `opts.rule` adds the line that the remove of an MCP server
+ * deletes its access rule too. It comes before the users text.
  */
 export function disconnectCopy(
   row: Connection,
   users?: ConnectionUsers | null,
   status?: UsersStatus,
+  opts: { rule?: RuleKnown } = {},
 ): ConfirmCopy {
   // The read is loading or failed: an API row says so and never claims "nothing stops".
   const extra = usersUnknown(row, status)
@@ -666,23 +685,26 @@ export function disconnectCopy(
       : null;
   // API-5 (IN-10): an API connection names what uses it in its own words, and asks once.
   if (row.provider.startsWith("api:") && row.kind !== "mcp") return apiDisconnectCopy(row, extra);
-  const base = baseDisconnectCopy(row);
+  const base = baseDisconnectCopy(row, opts.rule);
   return extra ? { ...base, body: `${base.body} ${extra}` } : base;
 }
 
-function baseDisconnectCopy(row: Connection): ConfirmCopy {
+function baseDisconnectCopy(row: Connection, known?: RuleKnown): ConfirmCopy {
+  // Task 5189: the remove of an MCP server deletes its access rule too.
+  const line = known === "ruled" ? RULE_GOES_TOO : known === "unknown" ? RULE_MAY_GO : "";
+  const rule = row.kind === "mcp" && line ? ` ${line}` : "";
   // LNK-4: a local connector ends its link. The machine must pair again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
       title: "Disconnect this connector?",
-      body: "The program stops getting calls. Pair the machine again to add it back.",
+      body: `The program stops getting calls. Pair the machine again to add it back.${rule}`,
       confirmLabel: "Disconnect",
     };
   }
   if (row.kind === "mcp") {
     return {
       title: "Remove this MCP server?",
-      body: "Agents stop using it.",
+      body: `Agents stop using it.${rule}`,
       confirmLabel: "Remove",
     };
   }
@@ -989,6 +1011,36 @@ export function mcpBody(f: McpForm): Record<string, unknown> {
     // key turns it off.
     read_only_key: f.readOnlyKey,
   };
+}
+
+/**
+ * Task 5189: the words of a permission refusal. An admin can change a grant
+ * while this page is open. The page then reads the member's access again, so
+ * each control shows what the member can do now.
+ */
+export const GRANT_CHANGED = "You no longer have permission to do this. The page now shows what you can do.";
+
+/**
+ * The words that every permission refusal carries (task 5189). A path that
+ * does not read the access again shows only these, so it makes no promise.
+ * A path that reads it again shows `GRANT_CHANGED` (`useGrantRefusal`).
+ */
+export const GRANT_REFUSED = "You no longer have permission to do this.";
+
+/** The code that a permission refusal gets in the console (task 5189). */
+export const GRANT_CHANGED_CODE = "grant_changed";
+
+/**
+ * True for a 403 of a permission check (task 5189). The gateway's checks say
+ * "Forbidden: missing permission ...", or match `ROLE_REFUSAL`. A 403 with no
+ * words is one too. A 403 with its own words, such as a locked platform key,
+ * keeps them.
+ */
+export function isGrantRefusal(body: unknown, status: number): boolean {
+  if (status !== 403) return false;
+  const b = (body ?? {}) as { detail?: unknown; error?: unknown };
+  if (b.detail === undefined || b.detail === null || b.detail === "") return !b.error;
+  return typeof b.detail === "string" && (/^Forbidden\b/.test(b.detail) || ROLE_REFUSAL.test(b.detail));
 }
 
 /** The server's own words for a refusal, or a status line. */

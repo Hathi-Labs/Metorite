@@ -69,14 +69,11 @@ from gateway.routes.admin._common import _PROVISION_MEMBER_SQL
 from sqlalchemy import create_engine, text
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._projects_clone import clone_url, module_clone
+from tests.unit._tenant_ladder import tenant_engine_scope
 
-_SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
-_URL = (
-    _SNAPSHOT
-    if _SNAPSHOT is not None
-    else os.environ.get("TENANT_LADDER_DATABASE_URL", "")
-).strip()
+_URL = clone_url("h6_shadow")
+_h6_shadow_clone = module_clone("h6_shadow")
 
 _DB_GATE = pytest.mark.skipif(
     not _URL,
@@ -699,13 +696,9 @@ class TestTheReadCutoverFlag:
 
 @pytest.fixture(scope="module")
 def replayed():
-    """Build the tenant schema from ``infra/postgres/`` (incl. the catch-up
-    migration), then replay it — twice, to prove replay-safety like the deploy."""
+    """The engine on this suite's H3-template clone. The clone holds the ladder,
+    including the catch-up migration."""
     eng = create_engine(_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 
@@ -1580,17 +1573,19 @@ def _seed_member_with_role(engine, *, org_slug: str, email: str,
                  "is_system, rank) VALUES (CAST(:o AS uuid), :r, :r, false, 100) "
                  "RETURNING id"), {"o": org, "r": role_slug}).scalar_one())
         conn.execute(
-            text("INSERT INTO org_role_permission (role_id, permission) "
-                 "VALUES (CAST(:r AS uuid), 'feature:chat')"), {"r": role_id})
+            text("INSERT INTO org_role_permission (role_id, permission, "
+                 "organization_id) VALUES (CAST(:r AS uuid), 'feature:chat', "
+                 "CAST(:o AS uuid))"), {"r": role_id, "o": org})
         uid = str(conn.execute(
             text("INSERT INTO app_user (email, display_name, role, status, "
                  "organization_id, joined_at) VALUES (:e, :e, 'employee', "
                  "'active', CAST(:o AS uuid), now()) RETURNING id"),
             {"e": email, "o": org}).scalar_one())
         conn.execute(
-            text("INSERT INTO user_role (user_id, role_id, assigned_by) "
-                 "VALUES (CAST(:u AS uuid), CAST(:r AS uuid), 'h6a-test')"),
-            {"u": uid, "r": role_id})
+            text("INSERT INTO user_role (user_id, role_id, assigned_by, "
+                 "organization_id) VALUES (CAST(:u AS uuid), CAST(:r AS uuid), "
+                 "'h6a-test', CAST(:o AS uuid))"),
+            {"u": uid, "r": role_id, "o": org})
     return org
 
 
