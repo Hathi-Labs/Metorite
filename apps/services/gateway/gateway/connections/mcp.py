@@ -1559,7 +1559,7 @@ async def record_test(
     return True
 
 
-async def remove(org: str, name: str) -> bool:
+async def remove(org: str, name: str, *, actor: str | None = None) -> bool:
     """Delete the server of *org*, and its old ``mcp_servers`` row.
 
     ``True`` when either existed. The old row goes too, or the next read
@@ -1583,16 +1583,30 @@ async def remove(org: str, name: str) -> bool:
     (``connector_pairing.lock_org``), as the approval and a claiming poll
     do. Without it, a poll that holds a pairing record and waits for the key
     share of this row deadlocks with the cascade that waits for that record.
+
+    Task 5189: the access rule of the server goes in the same transaction.
+    The rule is keyed by the name (``mcp-<name>``), so a rule that stayed
+    would apply to a new server of the same name. The org row lock of the
+    rules comes next after the pairing lock, as in the approval. So the org
+    row is the first ROW lock (``_common.ORG_RULE_LOCKS``). After the commit,
+    the access cache clears, and the admin audit log records the removal of
+    the rule with *actor*, the member who removed the server. The audit
+    payload holds the service name only, never a header or a URL.
     """
-    from acb_auth import connector_pairing
+    from acb_auth import connector_pairing, invalidate_access
+
+    from gateway.connections.mcp_tools import mcp_service
+    from gateway.routes.admin import integration_access
 
     if not NAME_RE.match(name or ""):
         return False
     org = _org(org)
     removed = False
     credential = None
+    rule_gone = False
     async with tenant_session(org) as db:
         await connector_pairing.lock_org(db, org)
+        await integration_access.lock_rules(db, org)
         try:
             async with db.begin_nested():
                 result = await db.execute(
@@ -1611,6 +1625,12 @@ async def remove(org: str, name: str) -> bool:
             removed = True
         else:
             link_id = None
+        if removed:
+            rule_gone = await integration_access.forget_rule(db, org, mcp_service(name))
+    if rule_gone:
+        invalidate_access()
+        integration_access.record_rule_forgotten(actor, org, mcp_service(name))
+        _log.info("mcp.access_rule_removed", name=name)
     if removed and credential is not None:
         await _revoke_after_delete(name, credential)
     if link_id is not None:

@@ -2680,7 +2680,7 @@ async def remove_mcp_server(
     try:
         from gateway.connections import mcp as mcp_registry  # noqa: PLC0415
 
-        removed = await mcp_registry.remove(org, name)
+        removed = await mcp_registry.remove(org, name, actor=user.email)
     except Exception as exc:
         # The class of the error only: a DB message can echo a bound value.
         _log.warning("mcp.remove_failed", error=type(exc).__name__)
