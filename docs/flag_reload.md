@@ -778,6 +778,13 @@ Its one reader is `gateway.retrieval.find.find_allowed`, and each search
 asks it. A reload applies a change. The flip is AGENT-SAFE under the
 `enforcement-flip` grant, after the FIND-1 eval.
 
+`FLEET_PLAYBOOK_ORGS` is the second flag of the fleet page and of the prompt
+`run_my_fleet` (`orchestration_playbook.md` §6f, FLEET-10a). Both need
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.fleet_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge.
+The flip is owner-only.
+
 `FOCUS_LOG_ORGS` opens the focus-session log of My Day for an org
 (`my_day_command_centre.md` §9.3). With the org off the list, each
 `/projects/my/focus-sessions` route answers 404 before any database work. A
@@ -1146,6 +1153,18 @@ modules keeps the 409 of today. Its one reader is
 `gateway.routes.studio.flags.code_approval_allowed`, and each request asks it.
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_CODE_SCREENS_ORGS` opens the custom screens of a viewer
+(`ai_studio_rows/L1.md`, L1b). For each listed org, a viewer reads the screen
+files of an approved installed version through
+`GET /studio/packages/{id}/screen`. With `STUDIO_CODE_APPROVAL_ORGS` too, the
+owner may ask for the approval of a version of screen and module files.
+Another holder of `studio:publish` approves it with its `files_sha256`. The client cell also needs `NEXT_PUBLIC_STUDIO_CODE_SCREENS`.
+
+`*` lists every org, and the default is empty. Empty means the route answers
+404, and a version with a screen file keeps 409 `SCREEN_REVIEW_WAITS`. Its one
+reader is `gateway.routes.studio.flags.code_screens_allowed`. A reload applies
+a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the

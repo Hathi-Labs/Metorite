@@ -264,6 +264,8 @@ export interface AgentRun {
    * it through `pausedLimitOf`.
    */
   paused_limit?: PausedLimit | null;
+  /** FLEET-4: the future reset of a subscription limit, an ISO time, or null. */
+  paused_resets_at?: string | null;
   /**
    * SW-32 (task 1049). The checklist that the agent keeps on its run, or
    * null. Each `set_run_plan` call replaces the whole list. The text of a
@@ -428,6 +430,7 @@ export function pausedLimitText(limit: PausedLimit): string {
 export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   const next = { ...held, ...fresh };
   if (!("paused_limit" in fresh)) delete next.paused_limit;
+  if (!("paused_resets_at" in fresh)) delete next.paused_resets_at;
   return next;
 }
 

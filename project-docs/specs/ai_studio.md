@@ -953,7 +953,7 @@ The WS-PKG research of 2026-10-31 read `github.com/deepseek-ai/deepseek-harness`
 | Each registration returns a disposer, so a removed plugin leaves nothing | WS-PKG PKG-9 | Each trigger (E3), schedule, skill pack (F3) and job (H2) of a package registers as a contribution of its install. The removal of the install stops each one |
 | A plugin with an unmet need waits in `PENDING` | WS-PKG `needs_setup`, Studio I1 | A package with a missing connection installs and runs no action |
 | The model reads the live config schema before it writes (`tool-cordis`) | Studio G1b | Mira reads the manifest schema, the field types and the block catalog before she drafts |
-| Replay tests: a recorded turn replays with a stubbed model | WS-WEB WEB-12 | G6 runs its regression cases on the WEB-12 harness, with no model and no cost. The live eval is the quality gate only |
+| Replay tests: a recorded turn replays with a stubbed model | WS-WEB WEB-12 | G6 replays its recorded turns on the WEB-12 harness, with no model and no cost. Scripted regression cases may use `evals/trajectories`. The live eval is the quality gate only |
 | A goal record: a round cap, a block code, and a stale update refused | WS-WEB WEB-10 | A build session (G3, G4) and a long workflow run each keep one goal record |
 | Model-visible means logged | WS-CHAT | Each skill that F3 loads, and each builder result that Mira reads, is a session event |
 | Each plugin states its token effect and its prompt-cache effect | Studio F3 | Each skill pack states its token cost and whether it changes the prompt prefix. Packs load in a fixed order |
@@ -1089,6 +1089,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **B1b-3** | 🔨 BUILT (2026-11-15, task 3280) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-3.md) |
 | **B1b-4** | 🔨 BUILT (2026-11-15, task 3374) | STD | UI D145 | [row](ai_studio_rows/B1b-4.md) |
 | **B1b-5** | 🔨 BUILT (2026-12-04, task 3380) | STD | AGENT-SAFE | [row](ai_studio_rows/B1b-5.md) |
+| **B1b-6** | open (task 4269, S1 built) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B1b-6.md) |
 | **B2a** | 🔨 BUILT, dark (2026-11-01) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2a.md) |
 | **B2b-1** | 🔨 BUILT, dark (2026-11-02) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-1.md) |
 | **B2b-2** | 🔨 BUILT, dark (2026-11-11) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B2b-2.md) |
@@ -1178,8 +1179,8 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C21** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C21.md) |
 | **C22** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C22.md) |
 | **C23a** | 🔨 BUILT, dark (2026-11-14, task 2354) | STD | AGENT-SAFE | [row](ai_studio_rows/C23a.md) |
-| **C23b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23b.md) |
-| **C23c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23c.md) |
+| **C23b** | 🔨 C23b-1 BUILT, dark (2026-12-04, task 3348) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23b.md) |
+| **C23c** | 🔨 BUILT, dark (2026-12-04, task 3349) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C23c.md) |
 | **C23d** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C23d.md) |
 | **C24a** | 🔨 BUILT, dark (2026-11-14) | STD | AGENT-SAFE | [row](ai_studio_rows/C24a.md) |
 | **C24b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/C24b.md) |
@@ -1422,7 +1423,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1.md) |
 | **I1a** | 🔨 BUILT, dark (2026-11-14), task 1197 | STD | AGENT-SAFE | [row](ai_studio_rows/I1a.md) |
 | **I1b** | 🔨 BUILT, dark (2026-12-02), task 3204 | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
-| **I1c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
+| **I1c** | 🔨 BUILT, dark (2026-12-04), task 3205. Known limit: `/studio/skills/match` can match a gated skill | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
 | **I2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I2.md) |
 | **I3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I3.md) |
 | **I4** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/I4.md) |
@@ -1441,7 +1442,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I8f** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8f.md) |
 | **I9** | 🔨 I9a BUILT, dark (2026-11-14, task 3169) | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9.md) |
 | **I9b-1** | 🔨 BUILT, dark (2026-11-15), task 3169 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-1.md) |
-| **I9b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
+| **I9b-2** | 🔨 BUILT, dark (2026-12-04), task 3357 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I9b-2.md) |
 | **I10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I10.md) |
 | **I10a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10a.md) |
 | **I10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I10b.md) |
@@ -1518,10 +1519,10 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | 🔨 L1a BUILT, dark (2026-12-02, task 4785). L1b to L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a and L1b BUILT, dark. L1c and L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
-| **L4** | 🔨 L4a BUILT, dark (2026-12-02, task 4784). L4b to L4d open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
+| **L4** | 🔨 L4a, L4b, L4c-1, L4d-1 BUILT, dark (4784, 4882, 4883, 4884). L4b-2, L4c-2, L4d-2 open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
 | **L5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L5.md) |
 | **L6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L6.md) |
 | **L7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L7.md) |
@@ -1765,6 +1766,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
 | A connection name has the grammar of I1a, and a field key names no secret. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, an install with a missing connection is `needs_setup`, and the door refuses each action of it. In any other org, nothing changes | New with I1a: `tests/unit/test_studio_manifest.py`, `tests/unit/test_package_host_resolve.py`, `tests/unit/test_studio_action_door.py`, and the R8 suites `test_package_host_resolve_r8.py`, `test_studio_action_door_r8.py` and `test_studio_run_as_r8.py` |
 | A workflow names its connections in the config of its trigger, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a publish, a rollback and an enable refuse a trigger with a missing `member` connection. An `org` connection fails closed until I9b-2, even with a connected org row | New with I1b: `tests/unit/test_workflows_connections.py` and `tests/unit/test_workflows_connections_r8.py` (R8) |
+| A skill names its connections in its body, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a skill with a missing connection of the member of the turn does not load. An `org` connection fails closed until I9b-2 | New with I1c: `tests/unit/test_studio_skills_routes.py` and `tests/unit/test_skill_packs_r8.py` (R8) |
 | Studio copies no connect flow. It sends the browser to the server's `setup_href`, and a return goes only to a path of this site under `/studio/` | New with I8a: `src/components/studio/ConnectSheet.test.ts`, `src/lib/studio/connect.test.ts`, `src/app/integrations/components/mcpConnect.test.ts` and `tests/unit/test_studio_connect_in_place.py`. R8: `tests/unit/test_studio_connect_in_place_r8.py` |
 | One module runs SQL on `integration_attention`, and it names no credential column. Each of the six registry writers clears the asks of a provider only for a `connected` org row, in a savepoint, and only while the gate holds the org. An ask of org A never reaches org B | New with I8b-1a: `tests/unit/test_studio_connection_ask.py` and `tests/unit/test_studio_connection_ask_r8.py` (R8) |
 | A package reaches data only through a declared catalog action | New with B2a: `tests/unit/test_studio_action_door_r8.py` (R8) and `tests/unit/test_studio_action_door.py` |

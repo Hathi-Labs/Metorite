@@ -183,6 +183,15 @@ export interface RunStatus {
    */
   phaseWord: string | null;
   /**
+   * SBX-21c (`agent_sandbox.md` §12.11 decision 3): the fixed words of a quiet
+   * step (`QUIET_STEP_WORDS` in `runStep.ts`), or null. While it is set, a
+   * working run shows these words in place of its step. A card shows
+   * `WAITING_LABEL` first, and the words come back when the card closes. A
+   * send, a re-attach, a terminal event and a Stop clear it. Never saved,
+   * and never a server string.
+   */
+  quietStep: string | null;
+  /**
    * RESUME-3a: the chat rests after a park (`parked`, or the quiet rest that
    * follows it). A run that the server lists next is a continuation, never
    * the parked run, so it never replays into the parked reply.
@@ -242,6 +251,7 @@ export const IDLE_RUN: RunStatus = Object.freeze({
   writesDone: [],
   restBlind: false,
   phaseWord: null,
+  quietStep: null,
   afterPark: false,
   resumedAt: 0,
   withheldKey: null,
@@ -327,6 +337,9 @@ export type RunEvent =
   /** CS-3b: the server's phase of the run, as fixed words (`phaseWordOf`). It moves no phase of the
    *  run: only the words of the row change, and only before the first real event. */
   | { type: "phase"; at: number; word: string }
+  /** SBX-21c: a quiet step began (`word` is `QUIET_STEP_WORDS`) or ended
+   *  (`word` is null). It moves no phase of the run. */
+  | { type: "quiet"; at: number; word: string | null }
   /** Time passes. */
   | { type: "tick"; at: number; streamOpen: boolean };
 
@@ -338,6 +351,8 @@ function to(s: RunStatus, phase: RunPhase, at: number, extra: Partial<RunStatus>
   if (phase !== "finishing" && next.checking) next.checking = false;
   // The phase words last only while the run starts or works (CS-3b).
   if (phase !== "starting" && phase !== "working") next.phaseWord = null;
+  // A quiet step lasts through a card, and ends with the run (SBX-21c).
+  if (phase !== "starting" && phase !== "working" && phase !== "waiting_for_you") next.quietStep = null;
   return next;
 }
 
@@ -413,6 +428,9 @@ export function reduceRun(s: RunStatus, e: RunEvent): RunStatus {
         staleTail: false,
         // CS-3b: a joined run has no phase until a new one arrives.
         phaseWord: null,
+        // SBX-21c: the replay brings each quiet "on" and "off" again, in
+        // order, so the attach starts from none and ends in the true state.
+        quietStep: null,
         afterPark: false,
       });
     }
@@ -437,7 +455,7 @@ export function reduceRun(s: RunStatus, e: RunEvent): RunStatus {
         return to(s, "working", e.at, {
           messageId: target,
           doneMessageId: target && s.doneMessageId !== target ? s.doneMessageId : null,
-          step: null, seq: 0, terminalAt: 0, cardOpen: false, phaseWord: null,
+          step: null, seq: 0, terminalAt: 0, cardOpen: false, phaseWord: null, quietStep: null,
           writesAsked: [], writesDone: [],
           startedAt: e.at,
           lastEventAt: e.at,
@@ -456,7 +474,7 @@ export function reduceRun(s: RunStatus, e: RunEvent): RunStatus {
       return to(s, "working", e.at, {
         messageId: e.messageId || null,
         doneMessageId: s.messageId ?? s.doneMessageId,
-        step: null, seq: 0, terminalAt: 0, cardOpen: false, phaseWord: null,
+        step: null, seq: 0, terminalAt: 0, cardOpen: false, phaseWord: null, quietStep: null,
         writesAsked: [], writesDone: [],
         startedAt: e.at,
         lastEventAt: e.at,
@@ -477,6 +495,12 @@ export function reduceRun(s: RunStatus, e: RunEvent): RunStatus {
       if (s.phase !== "starting" && s.phase !== "working") return s;
       if (s.seq > 0 || s.step) return s;
       return s.phaseWord === e.word ? s : { ...s, phaseWord: e.word };
+    }
+
+    case "quiet": {
+      // A quiet step starts only on a live run, and an end always clears it.
+      if (e.word !== null && s.phase !== "starting" && s.phase !== "working" && s.phase !== "waiting_for_you") return s;
+      return s.quietStep === e.word ? s : { ...s, quietStep: e.word };
     }
 
     case "event": {
@@ -650,7 +674,7 @@ function reduceServer(
     const isNew = other || (resting && !same) || afterPark;
     const fresh: Partial<RunStatus> = isNew
       ? {
-        messageId: null, step: null, seq: 0, terminalAt: 0, cardOpen: false, phaseWord: null,
+        messageId: null, step: null, seq: 0, terminalAt: 0, cardOpen: false, phaseWord: null, quietStep: null,
         writesAsked: [], writesDone: [],
         startedAt: parseTime(run.startedAt) ?? at,
         // The old run's streaming reply, if any, is not this run's. After a
@@ -670,7 +694,7 @@ function reduceServer(
     const continued = same && !parkedRow && (s.phase === "parked" || s.afterPark);
     const goOn: Partial<RunStatus> = continued
       ? {
-        step: null, seq: 0, terminalAt: 0, cardOpen: false, phaseWord: null,
+        step: null, seq: 0, terminalAt: 0, cardOpen: false, phaseWord: null, quietStep: null,
         writesAsked: [], writesDone: [],
         startedAt: parseTime(run.startedAt) ?? at,
         staleTail: false,
@@ -759,7 +783,8 @@ function sameRun(a: RunStatus, b: RunStatus): boolean {
     a.attach === b.attach && a.seq === b.seq && a.terminalAt === b.terminalAt &&
     a.messageId === b.messageId && a.cardOpen === b.cardOpen &&
     a.runKey === b.runKey && a.staleTail === b.staleTail && a.checking === b.checking &&
-    a.parkedRunKey === b.parkedRunKey && a.listedReplyId === b.listedReplyId
+    a.parkedRunKey === b.parkedRunKey && a.listedReplyId === b.listedReplyId &&
+    a.quietStep === b.quietStep
   );
 }
 
@@ -816,9 +841,10 @@ export function runView(s: RunStatus, now: number): RunView | null {
   const elapsed = s.startedAt !== null ? formatElapsed(now - s.startedAt) : null;
   switch (s.phase) {
     case "starting":
-      return { tone: "working", label: s.phaseWord || FIRST_STEP, elapsed };
+      return { tone: "working", label: s.quietStep || s.phaseWord || FIRST_STEP, elapsed };
     case "working":
-      return { tone: "working", label: s.step || s.phaseWord || "Working", elapsed };
+      // SBX-21c: a quiet step shows its fixed words, never the step of a tool.
+      return { tone: "working", label: s.quietStep || s.step || s.phaseWord || "Working", elapsed };
     case "waiting_for_you":
       return { tone: "waiting", label: WAITING_LABEL, elapsed };
     case "parked":

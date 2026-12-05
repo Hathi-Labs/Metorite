@@ -99,6 +99,10 @@ KEPT = ("crm_settings", "crm_views", "crm_sync_runs", "crm_auto_lead_cursors",
         "crm_change_log",
         # CRM-FORMS S2: a web form and its submissions are the capture of the
         # business, not of the old account.
+        # CRM-FORMS S4: a consent record is the record of what a person
+        # agreed to. It goes first in the clean-up, because it names its
+        # submission and its form.
+        "crm_consents",
         # The submissions go first in the clean-up, because each names its form.
         "crm_form_submissions", "crm_forms")
 ALL = EMPTIED + KEPT
@@ -378,9 +382,14 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "'{\"kind\": \"member\", \"email\": \"admin@crm-t5-r8.test\"}'::jsonb, "
             "'{\"kind\": \"message\", \"text\": \"Thanks\"}'::jsonb, "
             "'admin@crm-t5-r8.test') RETURNING id"), {**o, "n": f"{tag} form"}).scalar()
-        c.execute(text(
+        sub = c.execute(text(
             "INSERT INTO crm_form_submissions (organization_id, form_id, outcome) "
-            "VALUES (CAST(:o AS uuid), :f, 'created')"), {**o, "f": form})
+            "VALUES (CAST(:o AS uuid), :f, 'created') RETURNING id"), {**o, "f": form}).scalar()
+        # CRM-FORMS S4: the consent row of the submission. The start over keeps it.
+        c.execute(text(
+            "INSERT INTO crm_consents (organization_id, form_id, submission_id, purpose, "
+            "wording_version, wording_text) VALUES (CAST(:o AS uuid), :f, :s, "
+            "'enquiry_notice', 'v1', 'The notice')"), {**o, "f": form, "s": sub})
         c.execute(text(
             "INSERT INTO crm_field_rules (organization_id, ext_source, entity, "
             "field_api_name, field_type, profile_version, target_column, status, "

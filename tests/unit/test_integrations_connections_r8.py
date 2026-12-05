@@ -282,7 +282,9 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
     keys = {"id", "kind", "provider", "label", "owning_app", "scope", "owner", "status",
             "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
             # IN-8c (D98): the admin an OAuth MCP row acts as, and the offer.
-            "acts_as", "can_connect"}
+            "acts_as", "can_connect",
+            # WS-STU I9b-2: the id and the consent of an org row of the registry.
+            "connection_id", "consent_id"}
     assert all(set(r) == keys for r in rows)
     assert [(r["owning_app"], r["label"].lower()) for r in rows] == sorted(
         (r["owning_app"], r["label"].lower()) for r in rows)
@@ -292,12 +294,16 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
         "oauth", "crm", "org", "connected")
     assert zoho["owner"] == "admin-a@in1-r8.test" and zoho["setup_href"] == "/crm"
     assert zoho["detail"] == {"location": "in", "scopes": "1"} and zoho["can_disconnect"]
+    # WS-STU I9b-2: an org row of the registry carries its id and its consent.
+    assert zoho["connection_id"] == str(a.zoho_id)
+    assert len(str(uuid.UUID(zoho["consent_id"]))) == 36
     mail = by_id[f"mailbox:{a.mailbox_id}"]
     assert (mail["kind"], mail["provider"], mail["scope"], mail["owner"]) == (
         "mailbox", "outlook", "member", a.member)
     assert (mail["status"], mail["last_error"], mail["setup_href"]) == (
         "needs_reconnect", "auth_failed", "/email")
     assert mail["label"] == a.mailbox and not mail["can_disconnect"]
+    assert mail["connection_id"] is None and mail["consent_id"] is None
     wa = by_id[f"whatsapp:{a.wa_id}"]
     # D241.18 (QW-4): the number is of another member, so the admin gets no
     # link. No row sends a member into the WhatsApp app.
@@ -315,6 +321,7 @@ async def test_the_rows_carry_the_contract_fields_and_sort(ns, app_engine) -> No
     assert mcp["detail"] == {
         "name": a.mcp, "transport": "http-sse", "agent_scope": "*", "host": "mcp.example.com",
         "always_confirm": "false", "read_only_key": "false"}
+    assert mcp["connection_id"] and uuid.UUID(mcp["consent_id"])     # I9b-2
     key = by_id["key:apollo"]
     assert (key["kind"], key["status"], key["scope"]) == ("api_key", "configured", "org")
 

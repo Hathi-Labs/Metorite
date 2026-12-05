@@ -164,8 +164,21 @@ export interface ViewRecordPdf {
   owner: boolean;
 }
 
+/**
+ * The code block (L1b D1). The view names its screen, the folder `screens/<name>/` of the files of the
+ * version. `CodeScreenCell` reads the files and draws them through `CustomScreen`. It reads no object.
+ */
+export interface ViewCode {
+  kind: "code";
+  title: string;
+  screen: string;
+}
+
 export type ViewModel =
-  | ViewNode | ViewForm | ViewDetail | ViewCalendar | ViewProblem | ViewLoading | ViewTree | ViewRecordPdf;
+  | ViewNode | ViewForm | ViewDetail | ViewCalendar | ViewProblem | ViewLoading | ViewTree | ViewRecordPdf | ViewCode;
+
+/** What a code view says when it names no screen (L1b D1). The server refuses such a manifest. */
+export const CODE_SCREEN_SENTENCE = "This code view names no screen.";
 
 /** What a tree view says when its object has no hierarchy rule. */
 export const TREE_RULE_SENTENCE = "This tree needs an object with a hierarchy rule.";
@@ -266,8 +279,12 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   // The layout switch moves the same rows between a table and a board.
   const block = lens?.layout ?? view.block;
   const label = view.title?.trim() || view.id;
-  const kinds = ["table", "board", "chart", "stat", "form", "detail", "calendar", "tree", "recordPdf"];
+  const kinds = ["table", "board", "chart", "stat", "form", "detail", "calendar", "tree", "recordPdf", "code"];
   if (!kinds.includes(view.block)) return null;
+  // L1b D1: a code view reads no object and declares no source. The screen reads through the door itself.
+  if (view.block === "code") {
+    return view.screen ? { kind: "code", title: label, screen: view.screen } : problem(CODE_SCREEN_SENTENCE);
+  }
 
   // The door guard: a source that names an undeclared action is refused, and no read is made.
   const sourceAction = view.source?.action;
@@ -353,8 +370,9 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   switch (block) {
     case "table": {
       // STU-LOOK-2c: a card list draws the Gallery block (D19a). A member who picks the table layout in the
-      // list bar gets the table.
-      if (view.emphasis === "card" && lens?.layout !== "table") {
+      // list bar gets the table. So does the main table of a `bulk` page (task 5156): a card list has no ticks.
+      // The test reads `ctx.bulk` and not the eligible actions, so a viewer and a writer see the same table.
+      if (view.emphasis === "card" && lens?.layout !== "table" && ctx.bulk?.view !== view.id) {
         return { kind: "node", node: cardListBlock(view, specs, shown, list, view.title ?? object.label ?? object.name, ctx.recordBase?.(name) ?? undefined) };
       }
       const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;

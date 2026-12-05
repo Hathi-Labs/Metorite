@@ -1,6 +1,6 @@
 # Orchestration playbook — the know-how that Metorite ships to every organization that connects
 
-**Status: ACTIVE (PB-0, 2026-11-06). Built so far: PB-1, PB-2, PB-3a, PB-3b, PB-4, PB-5, KIT-0, KIT-1, KIT-2b, KIT-2c, KIT-2d, KIT-8, the KIT-6 tooling, KIT-4a and the UI half KIT-4b, with no live client run. The rest is not.** The decision is **D186** in `work_plan.md` §3, and task 1906 (SW-P10) planned this spec. Its slices are PB-1 to PB-10, and the kit slices KIT-0 to KIT-9 (§6a, epic 2547). Each has a task on the board.
+**Status: ACTIVE (PB-0, 2026-11-06). Built so far: PB-1, PB-2, PB-3a, PB-3b, PB-4, PB-5, KIT-0, KIT-1, KIT-2b, KIT-2c, KIT-2d, KIT-8, the KIT-6 tooling, KIT-4a and the UI half KIT-4b, with no live client run. KIT-SUB (task 5139), with no live client run. The rest is not.** The decision is **D186** in `work_plan.md` §3, and task 1906 (SW-P10) planned this spec. Its slices are PB-1 to PB-10, and the kit slices KIT-0 to KIT-9 (§6a, epic 2547). Each has a task on the board.
 
 **Board row:** **WS-MCP** in `work_plan.md` §2.1. **Owner direction (2026-11-06):** Metorite "not only becomes a place we use for orchestrating multiple agents". It "also contains the know-how and understanding in the system prompt to help set up multi-org orchestration systems for whoever connects the Metorite MCP." **Price:** part of the flat seat (`launch_surface.md` §4). No SKU and no add-on (D186.3).
 
@@ -80,7 +80,7 @@ Guidance comes in layers (D140.6, SW-31). P10 adds one at the bottom. The neares
 
 | # | Place | What it holds | Mechanism |
 |---|---|---|---|
-| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`, `factory_protocol` (`software_factory.md` §5.4), and the session commands of SW-82 | `prompts/list` (EA3-39) |
+| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`, `factory_protocol` (`software_factory.md` §5.4), `run_my_fleet` (§6f), and the session commands of SW-82 | `prompts/list` (EA3-39) |
 | 2 | **MCP resources** | One resource for each topic: `metorite://playbook/{slug}`, such as `metorite://playbook/brief-contract` and `metorite://playbook/patterns/one-agent-first`. The slug is the path of the topic in `acb_playbook`. Each has a version | SW-34a, PB-3b |
 | 3 | **Tips in results** | At most 2 short lines in the result of `claim_task`, `my_work` and `delegate_task`. Example on `claim_task`: "Write a brief before you delegate." Each line names a playbook topic and shows once for each run | SW-56 |
 | 4 | **Guidance layers** | The Metorite default, then the organization, the space and the project | SW-31 |
@@ -127,6 +127,8 @@ The kit is the static part of the playbook. It is a set of files that a member p
 | GitHub Copilot | `.github/copilot-instructions.md` for the repository. `AGENTS.md` anywhere in the repository (the nearest file wins). Path files `.github/instructions/NAME.instructions.md`. Source: `https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions` | VS Code: `.vscode/mcp.json` with a top-level `servers` key, and an entry with `"type": "http"` and `url`. A secret goes through `inputs`, never in the file. Source: `https://code.visualstudio.com/docs/agents/reference/mcp-configuration`. Coding agent on GitHub.com: the repository setting Copilot, MCP servers, holds one JSON with a top-level `mcpServers` key. Each server needs `type` and `tools`, and a remote one needs `url`. A secret name must start with `COPILOT_MCP_`. The agent reads `.github/copilot-instructions.md`. The docs imply `AGENTS.md` and do not name the coding agent, so the pack also ships `.github/copilot-instructions.md`. Source: `https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/extend-coding-agent-with-mcp` |
 | Gemini CLI | `GEMINI.md` in `~/.gemini` and in the workspace. The setting `context.fileName` adds `AGENTS.md` to the list of names. Source: `https://geminicli.com/docs/cli/gemini-md/` | The object `mcpServers` in `settings.json` (`~/.gemini/settings.json` or `.gemini/settings.json`). A remote entry uses `httpUrl` or `url`, with an optional `oauth` object. Source: `https://geminicli.com/docs/tools/mcp-server/` |
 | Google Antigravity | `AGENTS.md` or `GEMINI.md` in the workspace (no frontmatter). `~/.gemini/AGENTS.md` for the global level. Rule files in `.agents/rules/*.md` need a `trigger` frontmatter, or Antigravity drops them without a notice, so the kit uses none. Skills in `.agents/skills/<name>/SKILL.md`. Source: `https://antigravity.google/docs/rules` | `.agents/mcp_config.json` in a workspace, or `~/.gemini/config/mcp_config.json`. A remote entry is `{"mcpServers": {NAME: {"serverUrl": URL}}}` over Streamable HTTP. It does not take `httpUrl`, which Gemini CLI uses. Source: `https://antigravity.google/docs/mcp` |
+
+**KIT-SUB (task 5139, 2026-12-04), kit version 3.** The Claude zip also holds `.claude/settings.json.example`, with the `mcp_tool` hooks that call `report_subagent` on `SubagentStart` and `SubagentStop`. The core and the skill tell each client to send `set_run_plan`, and to report each sub-agent when it has no such event. The plugin of the plugin guide does not exist yet. Fence: `tests/unit/test_kit_zip.py` for the hooks. A live run on a fresh repository and on Codex is not done.
 
 **Three layers.** The kit is static, neutral and versioned. The MCP holds the live text: prompts, `read_playbook` and resources. Company guidance (SW-31) holds the rules of one organization. The kit never copies the MCP text (PB-10).
 
@@ -301,15 +303,21 @@ The cost column is a rough multiple, and only the figures for a chat and for a r
 
 ## 6f. The fleet skill: machines and accounts (FLEET-10, task 5091)
 
-**Status: TEXT ONLY, 2026-12-04.** FLEET-10 puts this text in `packages/acb_playbook/` and serves it as a prompt, a page and a kit skill file. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
+**Status: FLEET-10a built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`, 2026-12-04.** The page is the topic `fleet` of `packages/acb_playbook/`, and the prompt is `run_my_fleet`. The kit skill file is not built. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
 
-These steps are advisory (R7) until FLEET-10 ships them. A reader with no switch command skips the switch steps. FLEET-10 decides which organizations get those steps (`agent_coordination.md` §3.14, F8).
+The switch steps are advisory (R7). A reader with no switch command skips the switch steps. It ships no switcher, so F8 of `agent_coordination.md` §3.14 does not change.
+
+**Two flags.** The page and the prompt need `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS` (empty by default, owner-only). `PLAYBOOK_ORGS` can already be open on production (`software_factory.md`, SF-0). So it alone does not keep a new text dark. To an organization off the second flag the page does not exist, and the index does not name it. A customer cannot get the health reporter or the lane keeper, so the page does not tell a reader to install them.
+
+**What waits.** The prompt reads the machine record as it is today. The account list on that record waits for FLEET-8. FLEET-9 is built, dark. The page does not name its switch record yet, so it says only to record the switch on the run. The `hub` commands wait for FLEET-7.
+
+**Fence.** `tests/unit/test_mcp_edge_prompts.py` fails if the page or the prompt names a tool that the edge does not hold. `TestTheFleetGate` there and `test_mcp_edge_resources.py` fail if one flag alone serves the page.
 
 **Connect a machine.**
 
 1. A person installs the coding agent on the machine and signs in there.
-2. A person mints a machine token in Metorite, and puts it on that machine only.
-3. Install the health reporter and the lane keeper. Check that the machine shows in Metorite.
+2. A person mints a box token in Metorite, and puts it on that machine only.
+3. If the machine already reports its health, check that it shows in Metorite.
 4. Give the orchestrator a key that the machine accepts for the status, switch and wake commands only.
 
 **Start and wake the lanes.**
@@ -564,6 +572,7 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 | KIT-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_download_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
 | KIT-5 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_version.py tests/unit/test_agent_doctor_r8.py` (new file first) |
 | §6e (task 4138) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_topologies.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
+| FLEET-10 (task 5091) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_content.py tests/unit/test_playbook_org_neutral.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
 | SF-11 (task 4319) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_factory_protocol.py tests/unit/test_kit_conformance.py tests/unit/test_mcp_edge_prompts.py` |
 | PB-0 (this file) | `node .claude/hooks/ste-lint.mjs project-docs/specs/orchestration_playbook.md` and `uv run pytest -q -p no:cacheprovider tests/unit/test_doc_names_resolve.py tests/unit/test_index_completeness.py` |
 

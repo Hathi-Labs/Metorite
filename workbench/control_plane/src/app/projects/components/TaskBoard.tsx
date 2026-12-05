@@ -45,6 +45,8 @@ import { AvatarStack, TaskMeta } from "@/components/TaskMeta";
 import { agentCardLook, splitPlanProgress } from "../lib/agentCardLook";
 import { holderLine } from "../lib/agentHolder";
 import { AgentPill } from "./AgentPill";
+import { PausedLimitChip } from "./AgentSessionCard";
+import { pausedLimitOf } from "../lib/agentRuns";
 import { DropGap } from "@/components/DropGap";
 import { EmptyState } from "@/components/EmptyState";
 import Icon, { themedIcon } from "@/components/Icon";
@@ -1091,7 +1093,7 @@ export function TaskBoard({
             colour their registry gives them, instead of a bare count. */}
         {/* WS-55 EA-12c — the agent run's state. Nothing without a run. */}
         {task.agent_state ? (
-          <div className="mt-1 flex">
+          <div className="mt-1 flex flex-wrap items-center gap-1">
             <AgentPill
               state={task.agent_state}
               clientVia={task.agent_client_via}
@@ -1101,6 +1103,8 @@ export function TaskBoard({
               viewerEmail={me}
               labels={personLabels}
             />
+            {/* FLEET-4: the run waits on a limit. No key draws nothing. */}
+            <PausedLimitChip limit={pausedLimitOf(task.paused_limit)} onTask resetsAt={task.paused_resets_at} />
           </div>
         ) : null}
         {agentLook.line ? (

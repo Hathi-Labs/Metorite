@@ -292,11 +292,47 @@ def test_a_long_description_is_cut_and_a_non_text_one_is_empty():
     assert _one(_tool("x", None, {"text": "x"}))["description"] == ""
 
 
+ZW = "\u200b"  # a zero-width space: strip_hidden removes it
+
+
+@pytest.mark.parametrize("raw,cut,length", [
+    ("d" * 1001, True, 1000),                      # one visible code point over
+    ("d" * 1000, False, 1000),                     # exactly at the limit
+    (ZW * 300 + "d" * 1000, True, 1000),           # raw over 1,000: the page shows raw[:1000] only
+    (ZW * 400 + "d" * 700, True, 700),             # raw over 1,000, clean text under: still cut
+    (ZW * 10 + "d" * 900, False, 900),             # raw at 910: the page shows all of it
+    ("d" * 500 + ZW * 5 + "d" * 501, True, 1000),  # cut only after strip_hidden
+    ("", False, 0),
+])
+def test_the_cut_flag_is_true_when_the_page_does_not_show_all_the_raw_text(raw, cut, length):
+    text, flag = mcp_actions.clean_description_cut(raw)
+    assert (flag, len(text)) == (cut, length)
+    assert mcp_actions.clean_description(raw) == text  # ONE cleaning path
+    assert _one(_tool("x", None, raw))["description_cut"] is cut
+
+
+def test_a_description_that_is_not_text_is_not_cut():
+    assert mcp_actions.clean_description_cut({"text": "x"}) == ("", False)
+    assert _one(_tool("x", None, None))["description_cut"] is False
+
+
+def test_the_text_hash_of_a_fixed_tool_is_the_value_it_had_before_b1b6_s1():
+    tool = {"name": "search", "description": "Finds a page. " * 20,
+            "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+    assert mcp_actions.tool_text_hash(tool) == (
+        "cfcf0484f8529cbeea531130b4b496e04d6538bb448d502f602fad7e8b127077")
+    # A long text with a hidden character: the cut and the cleaning stay as on main.
+    long_tool = {"name": "search", "description": "Finds a page. " * 100 + ZW + "tail" * 50,
+                 "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+    assert mcp_actions.tool_text_hash(long_tool) == (
+        "a8b59462aaf2b654fb2b850fe5d61ac100133c3153a0f5fa60d13c94d424ad7e")
+
+
 def test_a_row_holds_nothing_else_of_the_server():
     row = _one(_tool("get", {"readOnlyHint": True, "junk": "x"}, "Get one issue."))
     assert set(row) == {"id", "title", "source", "class", "input_schema", "output_schema",
                         "connection", "app", "tool", "server", "mcp_tool", "description",
-                        "hints", "changed", "text_hash"}
+                        "hints", "changed", "text_hash", "description_cut"}
     assert row["source"] == "mcp" and row["server"] == "github" and row["mcp_tool"] == "get"
     assert row["connection"] == "mcp:github" and row["tool"] is None
     assert row["hints"] == {"readOnlyHint": True}

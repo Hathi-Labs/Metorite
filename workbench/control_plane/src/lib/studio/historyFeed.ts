@@ -61,7 +61,7 @@ export interface HistoryEntry {
   op: string;
   /** "Created", "Changed" or "Deleted". Another op shows its own word. */
   opWord: string;
-  /** Who wrote: an address, or "a workflow run", or "an agent", or "Someone". */
+  /** Who wrote: an address, with its origin when an agent or a run wrote for the member. */
   who: string;
   /** The `at` of the door, for the `time` element. */
   at: string;
@@ -99,11 +99,16 @@ export function valueWords(field: FieldSpec | undefined, v: unknown): string {
   return "a value";
 }
 
-/** Who wrote: the address when the door gives one, else the `via` of the change, else "Someone". */
+/**
+ * Who wrote. With an address and a `via`, both show: "ann@x, through an agent" (task 5155). With
+ * one of the two, that one shows. With neither, "Someone". The door gives a viewer of an install
+ * neither, so this function adds nothing for a viewer.
+ */
 export function whoWords(actor: unknown, viaKind: unknown): string {
-  if (typeof actor === "string" && actor.trim()) return actor.trim();
-  if (typeof viaKind === "string" && viaKind in VIA_WORDS) return VIA_WORDS[viaKind];
-  return "Someone";
+  const who = typeof actor === "string" ? actor.trim() : "";
+  const via = typeof viaKind === "string" && Object.hasOwn(VIA_WORDS, viaKind) ? VIA_WORDS[viaKind] : "";
+  if (who && via) return `${who}, through ${via}`;
+  return who || via || "Someone";
 }
 
 /** The words of a time, in the local time of the viewer. An `at` that is not a time stays as it is. */
