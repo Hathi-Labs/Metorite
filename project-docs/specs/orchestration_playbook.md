@@ -336,7 +336,17 @@ The switch steps are advisory (R7). A reader with no switch command skips the sw
 6. Wake the lanes, and record the switch on your run with masked names only.
 7. Never copy a token, a key or a login file off the machine. Never print one.
 
-**Topology recipes.** §6e holds the catalog and the pick rule. The default of §6e stays one agent. When code needs a check, use `creator_critic`, also named maker-checker. The agent that verifies is never the agent that built. FLEET-18 writes the recipe for each harness.
+**Topology recipes.** §6e holds the catalog and the pick rule. The default of §6e stays one agent. When code needs a check, use `creator_critic`, also named maker-checker. The agent that verifies is never the agent that built.
+
+**FLEET-18 (task 5102), built, dark, 2026-12-05.** The topic `fleet/recipes` holds a recipe for each of the eight topologies in Claude Code, Codex and Antigravity. The gate of `fleet` covers it, so it needs `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. Each recipe says how to start the team, how each member reports and how the verifier stays independent.
+
+**The verifier and the claim.** One AI session holds a task, so a verifier in its own session cannot claim the task of the builder. It works as a sub-agent under the run of the builder, or it claims its own check task.
+
+**Sources.** The page claims a sub-agent form only where it has a vendor source and a date. Until a source exists, Codex and Antigravity use one session for each member, and a person starts each session.
+
+**The pointer.** When the gate is open, the prompt `choose_topology` ends with one fixed sentence that sends the agent to the page. `get` adds the sentence, and the topic stays out of `topics`. With the gate closed, the text of `choose_topology` does not change.
+
+**Fence.** The FLEET-18 tests of `tests/unit/test_playbook_topologies.py`, `TestTheFleetGate` in `tests/unit/test_mcp_edge_prompts.py`, and `tests/unit/test_mcp_edge_resources.py`.
 
 ---
 
@@ -573,6 +583,7 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 | KIT-5 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_version.py tests/unit/test_agent_doctor_r8.py` (new file first) |
 | §6e (task 4138) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_topologies.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
 | FLEET-10 (task 5091) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_content.py tests/unit/test_playbook_org_neutral.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
+| FLEET-18 (task 5102) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_topologies.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py tests/unit/test_playbook_org_neutral.py` |
 | SF-11 (task 4319) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_factory_protocol.py tests/unit/test_kit_conformance.py tests/unit/test_mcp_edge_prompts.py` |
 | PB-0 (this file) | `node .claude/hooks/ste-lint.mjs project-docs/specs/orchestration_playbook.md` and `uv run pytest -q -p no:cacheprovider tests/unit/test_doc_names_resolve.py tests/unit/test_index_completeness.py` |
 
@@ -593,3 +604,4 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 - **2026-11-09.** Replan (task 2518). Adds §6a, the agent kit, and the slices KIT-0 to KIT-9 (epic 2547). Section 6a lists the sources of the vendor facts.
 - **2026-11-11.** KIT-0 (task 2548). The five open cells of the file map in §6a are settled from official docs, with a source for each.
 - **2026-11-28.** Task 4138. Adds §6e, the catalog of eight topologies with a pick rule, the kit page `patterns/topologies` and the prompt `choose_topology`. The research is in `research/multi_agent_topologies_2026-11.md`.
+- **2026-12-05.** FLEET-18 (task 5102). Adds the topic `fleet/recipes` behind the fleet gate, and the pointer of `choose_topology` (§6f).
