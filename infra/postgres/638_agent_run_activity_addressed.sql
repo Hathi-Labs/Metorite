@@ -1,5 +1,5 @@
 -- ============================================================================
--- 634_agent_run_activity_addressed.sql — a person takes an agent question
+-- 638_agent_run_activity_addressed.sql — a person takes an agent question
 -- that names nobody (task 5284, AP-16 "Send to me", waiting_on_me.md).
 --
 -- What: the CHECK of `pm_agent_run_activities.type` (267) also takes
@@ -22,16 +22,19 @@
 -- VALIDATE of a valid CHECK changes nothing on a second run.
 -- Lock: the ALTER TABLE statements take the ACCESS EXCLUSIVE lock of the
 -- table, and the file holds it until COMMIT, because it is one transaction.
--- So VALIDATE reads the rows under that lock too. The table holds one row for
--- each agent activity, and the cap of 20 ephemeral rows of each run keeps it
--- small, so the scan is short. The file sets lock_timeout first, as 342 does,
--- and the runner tries the whole file again on a lock timeout.
+-- So VALIDATE reads every row of the table under that lock too. The table
+-- holds one row for each agent activity. Its size on production is not known
+-- here: the cap of 20 rows binds only the ephemeral rows, and the other rows
+-- stay. The file sets lock_timeout to 5s first, as 342 does, so a busy table
+-- makes the file fail fast and not wait. The runner then tries the whole file
+-- again.
 --
 -- Tenant-scoped (R5): no new table. RLS and the policies of 267 cover the
 -- table, and the generated phases already carry it.
 --
--- The number is taken at build time (R1). On 2026-12-05 origin/main held 632,
--- and open pull requests held 630, 631 and 633. Check it again at merge.
+-- The number is taken at build time (R1). On 2026-12-05 origin/main held 634,
+-- and the open pull requests held 631 (#3825) and 637 (#3874). Check it again
+-- at merge.
 -- Pinned by tests/unit/test_question_send_to_me_r8.py, which finds this file
 -- by CONTENT, never by number (R1), and by
 -- tests/unit/test_question_send_to_me.py (the mirror of the kinds).

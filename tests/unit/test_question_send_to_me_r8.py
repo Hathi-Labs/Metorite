@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/waiting_on_me.md`` (AP-16, the "Send to me"
 paragraph) and ``external_agent_access.md`` §12.8. The owner's answers on task
 5284: 9be4c03b (a person activity of the new kind ``addressed``) and d645ffb5
-(migration 634 widens the CHECK of ``pm_agent_run_activities.type``).
+(migration 638 widens the CHECK of ``pm_agent_run_activities.type``).
 
 The rule. ``POST /projects/agent-runs/{run}/questions/{question}/take`` writes
 one ``addressed`` row with ``for`` = the session member. The question row does
@@ -29,7 +29,7 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py`` and ``F`` is
   ``test_send_to_me_puts_the_question_in_for_me``.
 * M5. ``G`` ``take_key``: a key that changes on each call.
   ``test_a_repeat_writes_one_row``.
-* M6. Migration 634 removed. ``test_the_check_takes_addressed``.
+* M6. Migration 638 removed. ``test_the_check_takes_addressed``.
 """
 
 from __future__ import annotations
