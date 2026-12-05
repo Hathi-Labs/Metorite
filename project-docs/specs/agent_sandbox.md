@@ -5338,8 +5338,10 @@ It adds no migration and no flag.
 SBX-6d (task 4802) is built dark on a branch (2026-12-04, read at
 `14090d3c24`). `/studio/approvals` reads the code of the selected version
 through the SBX-6c route. It shows the files, the scopes, the packages and
-the last runs, and Approve waits for that read. The approve sends the
-`files_sha256` of the files on screen (CE-4a). The share and the unshare
+the last runs, and Approve waits for that read. The files of a (package,
+version) row never change, so the approver approves the files on screen. The
+approve also sends their `files_sha256`. The store compares it for a version
+of screen or module files only (CE-4a). The share and the unshare
 audit rows now name the live version, so each act of done-when 20 writes the
 version. SBX-F14 binds (`test_user_tool_audit.py`). `docs/agent_sandbox.md`
 holds the runbook. It adds no migration and no flag. The chat parity debt of

@@ -39,6 +39,8 @@ import {
   summarizeManifest,
   toolBlock,
   toolFiles,
+  toolRetry,
+  TOOL_RETRY_LABEL,
   type ConnectionLine,
   type PendingApproval,
   type ToolLoad,
@@ -117,12 +119,14 @@ function ToolCode({ review }: { review: ToolReview }) {
   );
 }
 
-export function ApprovalDetail({ row, me, onAct, tool }: {
+export function ApprovalDetail({ row, me, onAct, tool, onRetryTool }: {
   row: PendingApproval;
   me: string | null;
   onAct: (move: "approve" | "reject") => void;
   /** The review read of this version (SBX-6d). */
   tool: ToolLoad;
+  /** Reads the code of this version again, after a failed read. */
+  onRetryTool?: () => void;
 }) {
   const sum = summarizeManifest(row.manifest);
   const raw = manifestText(row.manifest);
@@ -146,6 +150,9 @@ export function ApprovalDetail({ row, me, onAct, tool }: {
       {!who.act ? <p className="text-xs text-muted-foreground">{who.reason}</p> : null}
       {who.act && block ? <p role="note" className="text-xs text-muted-foreground">{block}</p> : null}
       {tool.kind === "error" ? <p role="alert" className="text-xs text-destructive">{tool.detail}</p> : null}
+      {toolRetry(tool) && onRetryTool ? (
+        <div><Button variant="secondary" size="sm" icon="RotateCw" onClick={onRetryTool}>{TOOL_RETRY_LABEL}</Button></div>
+      ) : null}
       <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs sm:grid-cols-2">
         <div><dt className="text-muted-foreground">Owner</dt><dd className="break-words text-foreground">{clipSummary(row.owner_email)}</dd></div>
         <div><dt className="text-muted-foreground">Published by</dt><dd className="break-words text-foreground">{clipSummary(row.published_by) || "unknown"}</dd></div>

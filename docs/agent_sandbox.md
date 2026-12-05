@@ -51,7 +51,8 @@ What happens for a listed organization:
    sudo journalctl -u acb-gateway -n 50 -o cat | grep flags.reload
    ```
 
-   `flags.reloaded applied=[...]` must name `user_tool_disabled_orgs`.
+   `flags.reloaded applied=[...]` must name `USER_TOOL_DISABLED_ORGS`. The
+   line names each key in upper case, as the env file does.
 4. Check the result. The next `build_tool` of a member of that organization
    answers "tool builds are not on for this chat". No new
    `sandbox.tool.build` line shows for the organization.
@@ -137,8 +138,13 @@ real database (R8).
 A holder of `studio:publish` opens `/studio/approvals`. A version that holds
 files shows its files, the scopes of `tool.json`, the pinned packages and the
 last 5 runs of the package. Approve stays off until the page has read them.
-The approve then sends the `files_sha256` of the files on screen, so a file
-that changed after the read refuses the approve.
+When the read fails, "Try again" beside the reason reads them again.
+
+The files of a version cannot change. No statement updates the files of an
+`app_versions` row, so the files on screen are the files that the approve
+approves. The approve also sends the `files_sha256` of the files on screen.
+The store compares that hash only for a version of screen or module files
+(CE-4a). It ignores the hash for a tool version.
 
 The page sits behind the Studio feature, `STUDIO_ORGS` and
 `PACKAGE_HOST_ORGS`. The list and the read answer 403 to a member with no

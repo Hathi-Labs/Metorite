@@ -15,7 +15,9 @@
  * selected version (`readToolVersion`, the SBX-6c route). A code version shows
  * its files, scopes, packages and last runs, and its approve sends the
  * `files_sha256` of the files on screen (`approveHash`). A 404 of that read
- * means that the version is decided, so the list loads again once.
+ * means that the version is decided, so the list loads again once. Any other
+ * failure shows "Try again", which moves `seq`: the list and the code read
+ * load again, and Approve waits for the new read.
  *
  * ⚠️ The manifest and the files are untrusted text. They draw as plain text in
  * a `<pre>` and `<span>`. They never go through HTML or markdown.
@@ -192,7 +194,7 @@ function Approvals() {
             </ul>
             <div ref={detailRef} className="scroll-mt-2 lg:col-span-2">
               {row ? (
-                <ApprovalDetail row={row} me={me} tool={toolLoad} onAct={(m) => { setRefusal(null); setDone(null); setAsking(m); }} />
+                <ApprovalDetail row={row} me={me} tool={toolLoad} onRetryTool={() => setSeq((n) => n + 1)} onAct={(m) => { setRefusal(null); setDone(null); setAsking(m); }} />
               ) : (
                 <EmptyState
                   icon="MousePointerClick"

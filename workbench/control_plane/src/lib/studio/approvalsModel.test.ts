@@ -52,6 +52,7 @@ import {
   TOOL_LOADING_BLOCKS_APPROVE,
   toolBlock,
   toolFiles,
+  toolRetry,
   type PendingApproval,
   type ToolReview,
   type ToolRun,
@@ -351,6 +352,7 @@ describe("a cut in the summary", () => {
 //  - `scopeWords` answers "None." for a null list  -> "tells a missing list from an empty one" fails.
 //  - `toolBlock` answers null while loading        -> "Approve waits for the read" fails.
 //  - `approveHash` sends a hash of no files        -> "sends the hash only for code on screen" fails.
+//  - `toolRetry` answers false for an error        -> "offers Try again only after a failed read" fails.
 describe("the code of a tool version", () => {
   const review = (over: Partial<ToolReview> = {}): ToolReview => ({
     package_id: ID, name: "Orders", owner_email: "owen@x.io", version: 2, published_by: "pia@x.io",
@@ -394,6 +396,12 @@ describe("the code of a tool version", () => {
     expect(toolBlock({ kind: "loading" })).toBe(TOOL_LOADING_BLOCKS_APPROVE);
     expect(toolBlock({ kind: "error", detail: "x" })).toBe(TOOL_ERROR_BLOCKS_APPROVE);
     expect(toolBlock({ kind: "ready", review: review() })).toBeNull();
+  });
+  it("offers Try again only after a failed read, and says so in the block", () => {
+    expect(toolRetry({ kind: "error", detail: "x" })).toBe(true);
+    expect(toolRetry({ kind: "loading" })).toBe(false);
+    expect(toolRetry({ kind: "ready", review: review() })).toBe(false);
+    expect(TOOL_ERROR_BLOCKS_APPROVE.endsWith("Try again.")).toBe(true);
   });
   it("sends the hash only for code on screen", () => {
     const code = review({ files: { "main.py": "x" }, files_sha256: "a".repeat(64) });

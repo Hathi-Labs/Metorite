@@ -9,8 +9,10 @@
  *
  * A reject takes no body, so it sends no reason. An approve sends a body only
  * for a code version: `{files_sha256}` of the files that the page showed
- * (CE-4a). The store compares it under its row lock, so a file that changed
- * after the read refuses the approve. It sends no identity
+ * (CE-4a). The store compares it only for a version of screen or module
+ * files, and ignores it for a tool version. A tool version needs no compare:
+ * no statement updates the files of an `app_versions` row, so the files of
+ * a (package, version) pair never change. It sends no identity
  * and no org. The proxy and the gateway take those from the session. Every
  * call answers a value and never throws. The detail is the server's own
  * sentence, unchanged.

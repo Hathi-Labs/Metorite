@@ -14,6 +14,8 @@
  * Mutation 9: drop `?? toolBlock(tool)` from the block. "Approve waits for the code" and "a failed read" turn red.
  * Mutation 10: draw a file through `MarkdownBody`. "draws markup in a file as text" turns red.
  * Mutation 11: draw `<ToolCode>` with no `holdsCode` check. "a version with no files draws no code" turns red.
+ * Mutation 12: drop the "Try again" button beside the alert. "a failed read offers Try again" turns red.
+ * Mutation 13: drop `toolRetry(tool) &&` from the button. "Try again shows only after a failed read" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -46,7 +48,8 @@ const review = (over: Partial<ToolReview> = {}): ToolReview => ({
 });
 const NO_CODE: ToolLoad = { kind: "ready", review: review() };
 const draw = (r: PendingApproval, tool: ToolLoad = NO_CODE) =>
-  renderToStaticMarkup(createElement(ApprovalDetail, { row: r, me: "ada@x.io", onAct: () => {}, tool }));
+  renderToStaticMarkup(createElement(ApprovalDetail, { row: r, me: "ada@x.io", onAct: () => {}, tool, onRetryTool: () => {} }));
+const retryTag = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Try again<\/button>/)?.[0] ?? "";
 const approveTag = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Approve<\/button>/)?.[0] ?? "";
 
 describe("ApprovalDetail", () => {
@@ -157,5 +160,17 @@ describe("ApprovalDetail, the code of a tool version (SBX-6d)", () => {
     expect(approveTag(html)).toContain(' disabled=""');
     expect(html).toContain(TOOL_ERROR_BLOCKS_APPROVE);
     expect(html).toContain("The server said no.");
+  });
+  it("a failed read offers Try again beside the alert, and the button is on", () => {
+    const html = draw(row(), { kind: "error", detail: "The server said no." });
+    const tag = retryTag(html);
+    expect(tag).not.toBe("");
+    expect(tag).not.toContain(' disabled=""');
+    expect(html.indexOf("The server said no.")).toBeLessThan(html.indexOf(tag));
+  });
+  it("Try again shows only after a failed read", () => {
+    expect(retryTag(draw(row(), { kind: "loading" }))).toBe("");
+    expect(retryTag(draw(row()))).toBe("");
+    expect(retryTag(draw(row(), { kind: "ready", review: TOOL }))).toBe("");
   });
 });

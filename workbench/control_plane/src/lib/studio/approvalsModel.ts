@@ -381,7 +381,9 @@ export const TOOL_FILE_ORDER = ["SKILL.md", "tool.json", "main.py", "requirement
 export const TOOL_LOADING_BLOCKS_APPROVE =
   "You cannot approve this version yet, because the page still reads its files.";
 export const TOOL_ERROR_BLOCKS_APPROVE =
-  "You cannot approve this version here, because the page could not read its files.";
+  "You cannot approve this version here, because the page could not read its files. Try again.";
+/** The label of the control that reads the files again after a failed read. */
+export const TOOL_RETRY_LABEL = "Try again";
 export const NO_SCOPES_DECLARED = "tool.json declares none.";
 export const NO_RUNS = "No run of this package yet.";
 
@@ -442,6 +444,14 @@ export function toolBlock(load: ToolLoad): string | null {
   if (load.kind === "loading") return TOOL_LOADING_BLOCKS_APPROVE;
   if (load.kind === "error") return TOOL_ERROR_BLOCKS_APPROVE;
   return null;
+}
+
+/**
+ * True when the page offers "Try again" for the review read: the read failed,
+ * so Approve is off and the approver needs a next step (§10, §12 beat 4).
+ */
+export function toolRetry(load: ToolLoad): boolean {
+  return load.kind === "error";
 }
 
 /** The `files_sha256` that the approve sends: the hash of the files on screen, or none. */
