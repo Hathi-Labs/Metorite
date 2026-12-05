@@ -3453,7 +3453,8 @@ _IDEMPOTENCY_PATTERN = "^[A-Za-z0-9._:-]{1,128}$"
 _RUNS_CURSOR_PATTERN = "^[0-9]{1,9}$"
 _RUNS_CURSOR_RE = re.compile(r"[0-9]{1,9}")
 
-#: The authors of an activity. A person writes a ``prompt`` only. SW-123
+#: The authors of an activity. A person writes a ``prompt``, or an
+#: ``addressed`` row when they take a question (task 5284). SW-123
 #: (``agent_coordination.md`` §5.13, FM 9): the server writes a line of its
 #: own, such as "Taken over by", with ``content.system``. It reads
 #: ``system``, never ``person``, so no agent takes it as a member's prompt.
