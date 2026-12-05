@@ -9543,15 +9543,22 @@ async def _form_for_write(form: str) -> tuple[dict[str, Any] | None, str, str]:
     return (got if isinstance(got, dict) else {}), record, ""
 
 
-async def _form_card(title: str, detail: str, card: dict[str, Any]) -> Any:
-    """One card of a form write. No ``non_interactive_default``: a run with
-    no card writes nothing."""
-    from acb_skills.ask_tools import request_confirmation
+async def _form_card(title: str, detail: str, card: dict[str, Any]) -> dict[str, Any]:
+    """The keywords of ``request_confirmation`` for one form card. A tool
+    passes no ``non_interactive_default``, so a run with no card writes
+    nothing."""
+    return {"close_on_steer": True, "title": title, "detail": detail,
+            "context": await _held_fields_block(card, note=_FORM_CARD_NOTE)}
 
-    return await request_confirmation(
-        close_on_steer=True, title=title, detail=detail,
-        context=await _held_fields_block(card, note=_FORM_CARD_NOTE),
-    )
+
+async def _form_status_card(row: dict[str, Any], form: str, act: str,
+                            effect: str) -> dict[str, Any]:
+    """The card of a status move, a new link or a delete: the name, the
+    status now, and the effect in plain words."""
+    title = str(row.get("name") or form)
+    return await _form_card(
+        f"{act} the form {data(title)}?", f"{data(title)} · {act.lower()}",
+        {"name": data(title), "status": str(row.get("status") or ""), "what changes": effect})
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
@@ -9611,7 +9618,10 @@ async def crm_create_form(
         card[_form_card_key("owner_rule")] = "you"
     card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
                             "CRM admin publishes it.")
-    answer = await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card)
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        **await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card))
     if not answer:
         return _not_written(answer, unchanged="No form was made.")
     try:
@@ -9655,8 +9665,11 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
                           else (line if key in _FORM_KEY_WORDS else f"{data(key)}: {line}"))
     card["what changes"] = "Only the values above."
     changed = ", ".join(_FORM_KEY_WORDS.get(k, "another key").lower() for k in sent)
-    answer = await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
-                              card)
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
+                           card))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
@@ -9666,30 +9679,6 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     return _form_done(done, record, f"Changed the form {data(title)}: {changed}.")
 
 
-async def _form_move(form: str, act: str, path_end: str, effect: str,
-                     done_words: str) -> str:
-    """One status move of a form (publish, pause, close): read, one card, then
-    ``POST /crm/forms/{id}/<path_end>``. The route is the one gate."""
-    row, record, refusal = await _form_for_write(form)
-    if row is None:
-        return refusal
-    title = str(row.get("name") or form)
-    answer = await _form_card(
-        f"{act} the form {data(title)}?", f"{data(title)} · {act.lower()}",
-        {"name": data(title), "status": str(row.get("status") or ""), "what changes": effect})
-    if not answer:
-        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
-    # Each path is spelled out, so a /crm path holds only a checked id.
-    path = {"publish": f"/crm/forms/{record}/publish",
-            "pause": f"/crm/forms/{record}/pause",
-            "close": f"/crm/forms/{record}/close"}[path_end]
-    try:
-        done = await _post(path)
-    except GatewayRefusal as refused:
-        return _form_write_refusal(refused)
-    return _form_done(done, record, done_words.format(name=data(title)))
-
-
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
 async def crm_publish_form(form: str) -> str:
     """Publish a web form: a draft goes live, and a paused form takes posts
@@ -9697,9 +9686,21 @@ async def crm_publish_form(form: str) -> str:
     first, each time. A held chat does not offer this tool.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form."""
-    return await _form_move(form, "Publish", "publish",
-                            "The public link takes posts from now on.",
-                            "The form {name} is live. Its public link takes posts.")
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(**await _form_status_card(
+        row, form, "Publish", "The public link takes posts from now on."))
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+    try:
+        done = await _post(f"/crm/forms/{record}/publish")
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    return _form_done(done, record, f"The form {data(title)} is live. Its public link takes posts.")
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
@@ -9709,9 +9710,21 @@ async def crm_pause_form(form: str) -> str:
     first. A held chat does not offer this tool.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form."""
-    return await _form_move(form, "Pause", "pause",
-                            "The form takes no post until a CRM admin publishes it again.",
-                            "Paused the form {name}. It takes no post now.")
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(**await _form_status_card(
+        row, form, "Pause", "The form takes no post until a CRM admin publishes it again."))
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+    try:
+        done = await _post(f"/crm/forms/{record}/pause")
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    return _form_done(done, record, f"Paused the form {data(title)}. It takes no post now.")
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
@@ -9721,9 +9734,21 @@ async def crm_close_form(form: str) -> str:
     does not offer this tool.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form."""
-    return await _form_move(form, "Close", "close",
-                            "Visitors see 'This form is closed'. It cannot open again.",
-                            "Closed the form {name}. It cannot open again.")
+    row, record, refusal = await _form_for_write(form)
+    if row is None:
+        return refusal
+    title = str(row.get("name") or form)
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(**await _form_status_card(
+        row, form, "Close", "Visitors see 'This form is closed'. It cannot open again."))
+    if not answer:
+        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+    try:
+        done = await _post(f"/crm/forms/{record}/close")
+    except GatewayRefusal as refused:
+        return _form_write_refusal(refused)
+    return _form_done(done, record, f"Closed the form {data(title)}. It cannot open again.")
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
@@ -9739,10 +9764,12 @@ async def crm_new_form_link(form: str) -> str:
     if row is None:
         return refusal
     title = str(row.get("name") or form)
-    answer = await _form_card(
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(**await _form_card(
         f"Give the form {data(title)} a new link?", f"{data(title)} · new link",
         {"name": data(title), "status": str(row.get("status") or ""),
-         "what changes": "Each pasted code and each printed QR stops at once."})
+         "what changes": "Each pasted code and each printed QR stops at once."}))
     if not answer:
         return _not_written(answer, unchanged=f"The link of the form {data(title)} did not change.")
     try:
@@ -9766,11 +9793,10 @@ async def crm_delete_form(form: str) -> str:
     if row is None:
         return refusal
     title = str(row.get("name") or form)
-    answer = await _form_card(
-        f"Delete the form {data(title)}?", f"{data(title)} · delete",
-        {"name": data(title), "status": str(row.get("status") or ""),
-         "what changes": ("The submissions stay. Old links show 'This form is not "
-                          "available'.")})
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(**await _form_status_card(
+        row, form, "Delete", "The submissions stay. Old links show 'This form is not available'."))
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} stays.")
     try:
