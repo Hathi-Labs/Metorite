@@ -180,11 +180,14 @@ describe("the result card (IN-9)", () => {
 });
 
 describe("the one switch, chat_reads (API-5 review, P1-B)", () => {
-  it("makes the dialog say that the chat cannot read Zoho Books yet", () => {
+  it("says the later-release line only for a row that the chat does not read", () => {
+    // Task 5230: the chat reads Zoho Books since API_CHAT_ORGS=* (2026-12-05).
     const books = connector(BOOKS_PROVIDER)!;
-    expect(books.chat_reads).toBe(false);
-    expect(chatLaterLine(books)).toBe("The chat cannot read Zoho Books yet. That comes in a later release.");
-    expect(books.unlocks).not.toMatch(/chat/i);
+    expect(books.chat_reads).toBe(true);
+    expect(chatLaterLine(books)).toBe("");
+    const salesforce = connector("api:salesforce")!;
+    expect(salesforce.chat_reads).toBe(false);
+    expect(chatLaterLine(salesforce)).toBe("The chat cannot read Salesforce yet. That comes in a later release.");
     expect(chatLaterLine({ label: "GitHub" })).toBe("");
   });
 });

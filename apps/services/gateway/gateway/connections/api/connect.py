@@ -68,7 +68,7 @@ STATE_MARK = "zb."
 #: asks for all of them (API-10b, task 5217). A token then holds the scope of
 #: each later read op. A new op still changes ``ops_hash``, so each connected
 #: org answers ``operations_changed`` until an admin connects again, until
-#: API-10c (task 5219) changes that rule. Zoho refuses a whole consent for one unknown
+#: a later slice changes that rule (task 5219). Zoho refuses a whole consent for one unknown
 #: scope, so each name is copied from that page, and
 #: ``test_each_op_has_its_scope`` maps each op of the template to one of them.
 #: Reads only: a write scope waits for API-9 (D-API-4).
