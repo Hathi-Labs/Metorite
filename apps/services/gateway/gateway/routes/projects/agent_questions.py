@@ -43,6 +43,7 @@ from gateway.routes.projects.agent_runs import (
     _OPEN_ELICITATIONS_SQL,
     _member,
     _parse_uuid,
+    addressee_of,
     archive_request_of,
     holds_answer_role,
     listed_question_sql,
@@ -114,9 +115,13 @@ def questions_sql(scope_sql: str, vis: Any) -> str:
     ``agent_runs.waits_on_sql``. ``waiting_on`` of the runs list reads the same
     text, so the two reads cannot drift. For each row that the list keeps,
     ``why`` is the reason of ``question_reason_sql``, as before.
+
+    Task 3911. ``member_email`` is a plain column. The name of the member is
+    read later, for the rows of one page only (:func:`question_rows`), so the
+    60 s badge count reads no name.
     """
     return (
-        f"SELECT r.id AS run_id, r.client_via, r.agent_label,"
+        f"SELECT r.id AS run_id, r.client_via, r.agent_label, r.member_email,"
         f"       COALESCE(r.started_at, r.created_at) AS run_started_at,"
         f"       t.id AS task_id, t.task_number, t.title AS task_title, t.project_id,"
         f"       (CASE WHEN {waits_on_sql('r')}"
@@ -163,8 +168,20 @@ async def read_questions(
     return found
 
 
+def _lower(email: Any) -> str:
+    return str(email or "").strip().lower()
+
+
+def _person(name: Any, is_you: bool) -> dict[str, Any]:
+    """Task 3911. A person of a row, as the card names them. The wire carries
+    the name only, never the address. ``name`` is None when the directory holds
+    no name, and the client then says "a member"."""
+    return {"name": name or None, "is_you": bool(is_you)}
+
+
 def question_row(
     run: Any, question: Any, path: list[dict[str, str]], *, review: bool,
+    me: str = "", names: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """The wire shape of one row. *question* is the whole activity row. *review*
     is the role test, folded into ``can_answer`` here and nowhere else. So a
@@ -178,6 +195,7 @@ def question_row(
     # CIV-14b (spec §12.9): the images of the question, with the url of the
     # cookie serve route, as the run read gives them. Absent with none.
     images = content.get("attachments") if isinstance(content, dict) else None
+    named = addressee_of(question)
     return {
         "run_id": str(run.run_id),
         "activity_id": str(question.id),
@@ -191,6 +209,17 @@ def question_row(
         # (`agent_runs.clean_agent_label`). The client draws it as text.
         "agent_label": getattr(run, "agent_label", None),
         "client_via": via,
+        # Task 3911. The member that the run acts for, and the member that the
+        # question names in `for` (AP-16), or None with no `for`. Names only:
+        # the reader sees no address that the row did not show before.
+        "run_member": _person(
+            (names or {}).get(_lower(getattr(run, "member_email", None))),
+            bool(me) and _lower(getattr(run, "member_email", None)) == _lower(me),
+        ),
+        "addressee": (
+            None if named is None
+            else _person((names or {}).get(named), bool(me) and named == _lower(me))
+        ),
         "asked_at": wire(question.created_at),
         "run_started_at": wire(run.run_started_at),
         "project_path": path,
@@ -210,10 +239,19 @@ def question_row(
 
 
 async def question_rows(
-    db: Any, vis: Any, page: list[tuple[Any, Any]], *, review: bool,
+    db: Any, vis: Any, page: list[tuple[Any, Any]], *, review: bool, me: str = "",
 ) -> list[dict[str, Any]]:
     """The rows of one page: the whole question and the project path of each.
-    A question answered between the two reads leaves the page."""
+    A question answered between the two reads leaves the page. *me* is the
+    reader's address in lower case, for ``is_you`` of each person.
+
+    Task 3911. The names of the run's member and of the addressee come from
+    ``people.core.names_of``, the one query of a name. ``/people/names`` reads
+    it too, and that route gives the "Answered by" name of the card. It runs in
+    this tenant session, so RLS binds the org. It reads the page rows only."""
+    # Imported here, as ``assignees`` does, for the cycle with ``routes.people``.
+    from gateway.routes.people.core import names_of
+
     if not page:
         return []
     whole = {
@@ -223,9 +261,12 @@ async def question_rows(
         )).fetchall()
     }
     paths = await visible_project_paths(db, vis, [run.project_id for run, _ in page])
+    wanted = {a for a in map(addressee_of, whole.values()) if a}
+    wanted |= {_lower(run.member_email) for run, _ in page if getattr(run, "member_email", None)}
+    names = await names_of(db, wanted)
     return [
         question_row(run, whole[str(run.run_id)], paths.get(str(run.project_id), []),
-                     review=review)
+                     review=review, me=me, names=names)
         for run, _ in page if str(run.run_id) in whole
     ]
 
@@ -252,7 +293,7 @@ async def read_mine(
             )
             mine = [pair for pair in every if pair[0].why is not None]
         rows = await question_rows(
-            db, vis, mine[:limit], review=holds_answer_role(user),
+            db, vis, mine[:limit], review=holds_answer_role(user), me=_member(user),
         )
     newest = wire(mine[-1][1].created_at) if mine else None
     return rows, len(mine), newest
@@ -293,7 +334,7 @@ async def list_agent_questions(
         chosen = every if scope == "everyone" else mine
         ordered = list(reversed(chosen)) if sort == "newest" else chosen
         page = ordered[offset:offset + limit]
-        rows = await question_rows(db, vis, page, review=review)
+        rows = await question_rows(db, vis, page, review=review, me=_member(user))
     return {
         "rows": rows,
         "counts": {"mine": len(mine), "everyone": len(every) if review else None},

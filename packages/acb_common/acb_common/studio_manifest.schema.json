@@ -178,6 +178,22 @@
           "default": null,
           "title": "Critical"
         },
+        "fill": {
+          "anyOf": [
+            {
+              "enum": [
+                "author",
+                "created"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fill"
+        },
         "format": {
           "anyOf": [
             {
@@ -786,6 +802,19 @@
           "pattern": "^[a-z][a-z0-9_]{0,47}$",
           "title": "Name",
           "type": "string"
+        },
+        "notes_of": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes Of"
         },
         "record": {
           "anyOf": [

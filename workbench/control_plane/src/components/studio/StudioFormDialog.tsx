@@ -9,6 +9,7 @@
 import { useSyncExternalStore } from "react";
 
 import Modal from "@/components/ui/Modal";
+import { useScopedNarrow } from "@/components/ViewModeProvider";
 import StudioForm, { type StudioFormProps } from "@/components/studio/StudioForm";
 
 const PHONE = "(max-width: 639.98px)";
@@ -33,7 +34,8 @@ export interface StudioFormDialogProps extends Omit<StudioFormProps, "title" | "
 }
 
 export default function StudioFormDialog({ open, onClose, title, onSaved, ...form }: StudioFormDialogProps) {
-  const phone = useBelowSm();
+  // ONE-2: inside the phone frame of the Studio IDE the dialog is a sheet too.
+  const phone = useScopedNarrow(useBelowSm());
   return (
     <Modal open={open} onClose={onClose} title={title} placement={phone ? "sheet" : "center"} size="md">
       <div className="overflow-y-auto p-4">

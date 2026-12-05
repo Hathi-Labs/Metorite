@@ -927,7 +927,7 @@ async def disconnect_connection(
         # IN-4: the registry row and any old ``mcp_servers`` row of the org.
         from gateway.connections import mcp as mcp_registry
 
-        if not await mcp_registry.remove(org, key):
+        if not await mcp_registry.remove(org, key, actor=user.email):
             raise _not_found()
         result: Any = {"removed": True}
     elif provider == "key":

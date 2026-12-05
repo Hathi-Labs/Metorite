@@ -21,15 +21,16 @@ seeds UNIQUE rows and deletes them in ``finally``.
 """
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._projects_clone import clone_url, module_clone
+from tests.unit._tenant_ladder import tenant_engine_scope
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "")
+_URL = clone_url("invited_promo")
+_invited_promo_clone = module_clone("invited_promo")
 
 pytestmark = pytest.mark.skipif(
     not _URL,
@@ -43,8 +44,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     yield engine
     engine.dispose()
 
@@ -77,8 +76,9 @@ def _seed(conn, *, slug: str, email: str, om_status: str, au_status: str):
         {"o": org, "u": uid, "st": om_status},
     )
     conn.execute(
-        text("INSERT INTO app_user (email, status) VALUES (:e, :st)"),
-        {"e": email, "st": au_status},
+        text("INSERT INTO app_user (email, status, organization_id) "
+             "VALUES (:e, :st, CAST(:o AS uuid))"),
+        {"e": email, "st": au_status, "o": org},
     )
     return org, uid
 

@@ -54,9 +54,10 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_TENANT_URL = clone_url("auth_sql")
+_auth_sql_clone = module_clone("auth_sql")
 
 pytestmark = pytest.mark.skipif(
     not _TENANT_URL,
@@ -85,16 +86,8 @@ def _async_url() -> str:
 
 @pytest.fixture(scope="module")
 def built():
-    """The tenant schema, replayed twice like the deploy does.
-
-    Synchronous on purpose: `apply_ladder` takes a DBAPI cursor, and building
-    the schema is not what this suite is testing.
-    """
+    """A sync engine on this suite's H3-template clone (the schema is already built)."""
     eng = create_engine(_TENANT_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    with eng.begin() as conn:
-        apply_ladder(conn)
     yield eng
     eng.dispose()
 
@@ -392,6 +385,15 @@ async def test_the_statement_runs_on_asyncpg(async_engine, name, sql, params):
             if ORG in params.values() or UID in params.values():
                 seeded = await _seed(conn)
                 params = {k: seeded.get(v, v) for k, v in params.items()}
+            if name == "access._ACCESS_REQUEST_UPSERT_SQL":
+                # The H3 template makes access_request.organization_id NOT NULL
+                # and fills it from the bound tenant. Bind one organization in
+                # this transaction, so the statement writes a whole row.
+                org = (await conn.execute(
+                    _SEED_ORG, {"s": f"asyncpg-fence-req-{os.getpid()}"}
+                )).scalar_one()
+                await conn.execute(
+                    text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
             await conn.execute(text(sql), params)
         finally:
             await trans.rollback()

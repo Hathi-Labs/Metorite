@@ -449,6 +449,43 @@
     "modules/console/main.py"
    ],
    "message": null
+  },
+  {
+   "name": "AGENTS.md at the top level (ONE-3)",
+   "paths": [
+    "AGENTS.md"
+   ],
+   "message": null
+  },
+  {
+   "name": "AGENTS.md beside the code (ONE-3)",
+   "paths": [
+    "AGENTS.md",
+    "screens/App.tsx",
+    "modules/scan/main.py"
+   ],
+   "message": null
+  },
+  {
+   "name": "agents.md in lower case (ONE-3)",
+   "paths": [
+    "agents.md"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "AGENTS.md in a folder (ONE-3)",
+   "paths": [
+    "docs/AGENTS.md"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "another markdown file at the top level (ONE-3)",
+   "paths": [
+    "README.md"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
   }
  ]
 }
