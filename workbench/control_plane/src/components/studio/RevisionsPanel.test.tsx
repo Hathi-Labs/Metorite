@@ -19,7 +19,7 @@ describe("RevisionsPanel", () => {
   });
   it("reads the list again when the draft hash moves, and keeps the Current badge in the kit", () => {
     expect(SRC).toContain("listIsStale(");
-    expect(SRC).toMatch(/\[draft\.manifestHash, load\]/);
+    expect(SRC).toMatch(/\[draft\.manifestHash, busy, load\]/);
     expect(SRC).toContain('<Badge tone="success" size="xs">Current</Badge>');
   });
   it("drops an answer that is not the newest, and holds `seen` while busy", () => {
