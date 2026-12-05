@@ -28,7 +28,7 @@
 6. **It finds and forecasts.** A pack declares patterns that follow links across areas. One late supplier gives ONE finding to the owner of each affected customer order. Forecasts come last, and only with a measured hit rate.
 7. **It keeps up.** A weekly re-read, company events and conflicts between people and data give short questions to the right holder. Each certify makes a new version, with a change log in plain words.
 
-**The order (D257.7).** CI rungs 1, 2 and 4 go first. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
+**The order (D257.7).** CI rungs 1, 2 and 4 go first. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only, with their own blockers: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
 
 ---
 
@@ -62,7 +62,7 @@ The full review is the plan of task 5296. "Dark" means built behind a flag that 
 
 | Part of an ontology | Its home today | State | The gap that this spec closes |
 |---|---|---|---|
-| Entity types | `knowledge_graph.md` §3.1a: a closed list of 10 object types | In the spec. No code list exists | No item, supplier, purchase order, BOM, work order, machine or warranty. A company cannot add a type. SEM-20 leaves a table that fits none of the 10 unmapped |
+| Entity types | `knowledge_graph.md` §3.1a: a closed list of 10 object types | In the spec. No code list found (a search of `*.py` and `*.ts` on 2026-12-05). `crm_sync/catalogue.py` `SLOT_PURPOSES` is a CRM purpose map, not this list | No item, supplier, purchase order, BOM, work order, machine or warranty. A company cannot add a type. SEM-20 leaves a table that fits none of the 10 unmapped |
 | Attributes | WS-SEM source models (SEM-12, SEM-13, SEM-18) | Built, dark | Meaning lives per source. Nothing joins "credit terms" of the CRM and of Books as one attribute of one type |
 | Links | `kb_links` with the closed `RELATIONS` of `edge_vocabulary.py` | Built for CRM, mail, tasks | Edges are record codes. No link between types, with a meaning and a count. No supply-side edges |
 | Identity | `kb_entities`, KG-20 to KG-23 | In part, dark | Covers customers only |
@@ -197,7 +197,9 @@ The draft shows at once, as the result and not as a form. The admin says which a
 
 ### 4.3 The role interview (ONT-2b)
 
-A new interview kind on the interview seam of `personalization.md` (PZ-32). It is not a new engine.
+It reuses the interview seam of `personalization.md` (PZ-26, PZ-32): the sitting, stop and resume, and the one confirm card. It is not a new engine.
+
+**A design check comes first (ONT-2b).** That seam stores member facts in the member profile (`assistant_profile.AREAS`, `user_settings.assistant_profile.interview`). A company-model session writes org proposals. The check decides whether the seam takes an org kind, or whether the session reuses only its card and its stop-and-resume rules.
 
 **The method** comes from the research of task 5296 (OntoChat, competency questions, elicitation techniques):
 
@@ -380,12 +382,20 @@ Each rung ends in its demo on production, on the Fracktal pilot (D211). Each sli
 | ONT-1f | 5317 | The model view v1 in AI Studio, the Map tab and the turn-on screen | STANDARD UI · owner preview before the nav entry | `COMPANY_MODEL_ORGS` | a Vitest of the page (new), the UI conformance suite | ONT-1e |
 | ONT-1g | 5318 | Areas and holders, the waiting kind, the review and the certify (§4.2, §4.6) | HIGH (fact writes, permission) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_certify_r8.py` (new), `test_shell_feed.py` | ONT-1e, ONT-1f, SEM-21 |
 
+**Rows of other specs inside ONT Rung 1.** SEM-16 (task 3746), SEM-20 (task 4186) and SEM-21 (task 4187) keep their rows in `semantic_model.md` and their tasks. Their own blockers come with them, and the board links each one:
+
+- SEM-20 waits on SEM-19 (task 4185), which needs a design section first, and on ONT-1a (task 5312) for the type list.
+- SEM-16 waits on SEM-13 (task 3743), CSY-9 (task 3409) and the repair task 4573.
+- SEM-21 waits on SEM-16 and SEM-20, and it blocks ONT-1g.
+
+So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source store (SEM-12) are built today, and both are dark.
+
 ### 9.2 ONT Rung 2: teach Mira your area (demo task 5306)
 
 | Row | Task | Outcome | Tier · gate | Flag | Fence (R7) | Depends on |
 |---|---|---|---|---|---|---|
 | ONT-2a | 5319 | Role questions with coverage, and the Questions tab | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_coverage.py` (new) | ONT-1g |
-| ONT-2b | 5320 | The role interview (§4.3) | HIGH (model calls, fact writes) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_interview_r8.py` (new) | ONT-2a, SEM-9b |
+| ONT-2b | 5320 | The role interview (§4.3). It starts with the design check of §4.3 | HIGH (model calls, fact writes) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_interview_r8.py` (new) | ONT-2a, SEM-9b |
 | ONT-2c | 5321 | The question card, and the value rule under D247 (§4.4) | HIGH (values) · AGENT-SAFE dark | `COMPANY_MODEL_VALUES_ORGS` | `test_company_model_card_r8.py` (new) | ONT-2b, SEM-23 |
 | ONT-2d | 5322 | Routing and the budget (§4.5) | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_question_budget_r8.py` (new), `test_nudge_route_r8.py` | ONT-2b, LOOP-30 |
 | ONT-2e | 5323 | The session summary and the claim-against-data row | STANDARD · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_conflict.py` (new) | ONT-2b, ONT-2c |
