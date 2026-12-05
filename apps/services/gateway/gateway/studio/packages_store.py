@@ -3917,9 +3917,9 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
             raise ModuleReadOnly(MODULE_READ_ONLY_TEXT)
         after = _NO_FILES
         if files:
-            refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
-            if refusal is not None:
-                raise CodeRefused(refusal)
+            refused = await code_right.code_refusal(db, m, studio_held=studio_held)
+            if refused is not None:
+                raise CodeRefused(refused)
             files_encoded, files_sha = check_draft_files(files)
             after = _Files(dict(files), files_encoded, files_sha)
     manifest_changed = manifest_hash(manifest) != manifest_hash(current.manifest)
