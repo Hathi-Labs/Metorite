@@ -71,7 +71,7 @@ describe("Studio copies no connect flow", () => {
     // Review P1 #1: the error of the read reaches the panel, on the desktop and on the phone.
     expect(page).toContain("connectPanel(conns.data, conns.error, pkg)");
     const passes = /connections=\{panel\.lines\} missing=\{panel\.missing\} failure=\{panel\.failure\} onRetry=\{refreshConns\}/g;
-    expect(page.match(passes)).toHaveLength(3);
+    expect(page.match(passes)).toHaveLength(2);
     expect(page).toMatch(/phoneProblemsCount\(problems\.length, conns\.data\)/);
     const panel = read("app/studio/build/components/ProblemsPanel.tsx");
     expect(panel).toContain("<ConnectLines lines={connections} failure={failure} onRetry={onRetry} retrying={retrying} />");
@@ -125,7 +125,7 @@ describe("the lines", () => {
     expect(out).toContain("animate-spin");
     const page = read("app/studio/build/page.tsx");
     expect(page).toContain("const retrying = conns.loading || conns.refreshing;");
-    expect(page.match(/onRetry=\{refreshConns\} retrying=\{retrying\}/g)).toHaveLength(3);
+    expect(page.match(/onRetry=\{refreshConns\} retrying=\{retrying\}/g)).toHaveLength(2);
     expect(read("app/studio/build/components/ProblemsPanel.tsx")).toContain("retrying={retrying}");
   });
 

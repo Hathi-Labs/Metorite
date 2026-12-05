@@ -16,7 +16,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  APP_TAB, closeFile, followSheet, initialPhone, phoneAppTabs, phonePick, PHONE_VIEWS, setPhoneView, closeTab, FILES_VIEW, fileTabId, followSelected, initialTabs, isFoldKey, keepFiles, openFile,
+  APP_TAB, closeFile, followSheet, initialPhone, phoneAppTabs, phonePick, phoneStart, PHONE_VIEWS, setPhoneView, closeTab, FILES_VIEW, fileTabId, followSelected, initialTabs, isFoldKey, keepFiles, openFile,
   openFilesView, problemsLineShown, problemsLineText, readFilesOpen, showTab, tabFile, tabList, writeFilesOpen,
 } from "./oneIdeLayout";
 import { foldKeyLabel, installFoldKey } from "./useIdeFoldKey";
@@ -241,6 +241,11 @@ describe("phone view (ONE-1b)", () => {
   it("first view is Chat, and the switch has two views", () => {
     expect(initialPhone().view).toBe("chat");
     expect(PHONE_VIEWS.map((v) => v.id)).toEqual(["chat", "app"]);
+  });
+  it("the first view follows the sheet (ONE-1b fix)", () => {
+    expect(phoneStart({ open: true, mode: "peek" }).view).toBe("app");
+    expect(phoneStart({ open: false, mode: "full" }).view).toBe("chat");
+    expect(phoneStart({ open: true, mode: "full" }).view).toBe("chat");
   });
   it("the switch toggles", () => {
     const app = setPhoneView(initialPhone(), "app");

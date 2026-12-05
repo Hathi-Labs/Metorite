@@ -126,6 +126,13 @@ export interface PhoneIde {
 /** The first view is Chat, as in the Workshop. */
 export const initialPhone = (): PhoneIde => ({ view: "chat", sheetSeen: false });
 
+/**
+ * The first view from the sheet of that moment. A sheet on the strip gives the App. A closed sheet
+ * opens in full, so it gives Chat, and so does a sheet that is full already.
+ */
+export const phoneStart = (sheet: { open: boolean; mode: string }): PhoneIde =>
+  sheet.open && sheet.mode !== "full" ? { view: "app", sheetSeen: false } : initialPhone();
+
 export const PHONE_VIEWS = [
   { id: "chat", label: "Chat", icon: "MessageSquare" },
   { id: "app", label: "App", icon: "PanelsTopLeft" },

@@ -717,6 +717,14 @@ export function useAssistant(): AssistantState {
   return useSyncExternalStore(subscribe, getState, getServerState);
 }
 
+const getSheetFull = (): boolean => _state.open && _state.mode === "full";
+const getServerSheetFull = (): boolean => false;
+
+/** True while the sheet is open in its full form. It re-renders only when that boolean changes. */
+export function useSheetFull(): boolean {
+  return useSyncExternalStore(subscribe, getSheetFull, getServerSheetFull);
+}
+
 /** Read once, for a key handler that must not subscribe. */
 export function assistantState(): AssistantState {
   return _state;

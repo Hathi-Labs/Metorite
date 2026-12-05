@@ -50,8 +50,9 @@ import Tabs from "@/components/Tabs";
 import { useOptionalSidebarFold } from "@/components/SidebarFold";
 import { autoFoldEnabled } from "@/lib/sidebarFold";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { shellChatOn } from "@/lib/shell/chatFlag";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, setAssistantMode, useAssistant, useAssistantFacts } from "@/lib/shell/assistant";
+import { DOCK_MIN_VIEWPORT, assistantState, dockFoldsNav, currentAssistantFacts, openAssistant, setAssistantMode, useAssistantFacts, useSheetFull } from "@/lib/shell/assistant";
 import { sendHeldBrief } from "@/lib/studio/buildHandoff";
 import { buildOutline, type OutlineTab } from "@/lib/studio/buildOutline";
 import { connectPanel, connectionsKey, getConnections, phoneProblemsCount, type ConnectionRow } from "@/lib/studio/connect";
@@ -68,7 +69,7 @@ import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
 import { ideFacts } from "@/lib/studio/ideFacts";
 import { clearFoldMark, foldMarked, foldOnOpen, markFolded, restoreOnLeave } from "@/lib/studio/ideFold";
-import { APP_TAB, closeTab, FILES_VIEW, followSelected, followSheet, initialPhone, initialTabs, keepFiles, openFile, openFilesView, phoneAppTabs, phonePick, PHONE_VIEWS, problemsLineShown, problemsLineText, readFilesOpen, setPhoneView, showTab, tabFile, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
+import { APP_TAB, closeTab, FILES_VIEW, followSelected, followSheet, initialTabs, keepFiles, openFile, openFilesView, phoneAppTabs, phonePick, phoneStart, PHONE_VIEWS, problemsLineShown, problemsLineText, readFilesOpen, setPhoneView, showTab, tabFile, tabList, writeFilesOpen } from "@/lib/studio/oneIdeLayout";
 import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
 import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import { buildHref, draftHash, type PackageDraft } from "@/lib/studio/packageDraft";
@@ -166,10 +167,11 @@ function Ide({ pkg }: { pkg: string }) {
   const reportPending = useCallback((d: 1 | -1) => setPendingText((n) => Math.max(0, n + d)), []);
   const [phoneTab, setPhoneTab] = useState<string>("editor");
   // ONE-1b: the phone switch, Chat or App. Chat is the shell sheet, so the IDE mounts no panel for it.
-  const sheet = useAssistant();
-  const [phone, setPhone] = useState(initialPhone);
-  const sheetShown = sheet.open && sheet.mode === "full";
-  const nextPhone = ONE_IDE && isMobile ? followSheet(phone, sheetShown) : phone;
+  // The flag-on phone page needs the shell sheet, so with the shell chat off the flag-off page shows.
+  const onePhone = ONE_IDE && isMobile && shellChatOn();
+  const sheetShown = useSheetFull();
+  const [phone, setPhone] = useState(() => phoneStart(assistantState()));
+  const nextPhone = onePhone ? followSheet(phone, sheetShown) : phone;
   if (nextPhone !== phone) setPhone(nextPhone);
   const [explorerOpen, setExplorerOpen] = useState(true);
   // ONE-1a: the fold of the member, read from the browser until the member presses the key or the rail.
@@ -223,8 +225,9 @@ function Ide({ pkg }: { pkg: string }) {
 
   // ONE-1b: on a phone the Chat view opens first. The shell's full sheet is the chat, as in the Workshop.
   useEffect(() => {
-    if (ONE_IDE && isMobile) openAssistant({ mode: "full" });
-  }, [isMobile]);
+    // A sheet that the member dropped to the strip stays on the strip: nothing raises it without a tap.
+    if (onePhone && !assistantState().open) openAssistant({ mode: "full" });
+  }, [onePhone]);
 
   // The tabs, the Explorer and the Problems draw what the member edits. The facts below keep the STORED draft.
   const manifest = editor.shown;
@@ -396,7 +399,12 @@ function Ide({ pkg }: { pkg: string }) {
     </div>
   );
 
-  if (isMobile && ONE_IDE) {
+  const problemsPanel = (
+    <ProblemsPanel problems={problems} open={phoneProblemsOpen} onToggle={() => setPhoneProblemsOpen((o) => !o)} fill
+      connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} />
+  );
+
+  if (onePhone) {
     // ONE-1b: Chat opens the shell sheet and mounts no panel. App drops the sheet to the strip.
     const count = phoneProblemsCount(problems.length, conns.data);
     const sub = phoneAppTabs(PHONE_TABS.map((t) => (t.id === "problems" && count !== undefined ? { ...t, count } : t)), problemCount);
@@ -415,8 +423,7 @@ function Ide({ pkg }: { pkg: string }) {
             <div className="flex min-h-0 flex-1 flex-col">
               {subActive === "explorer" ? <div className="min-h-0 flex-1 overflow-y-auto">{explorer}</div> : null}
               {subActive === "editor" ? editorPane : null}
-              {subActive === "problems" ? <ProblemsPanel problems={problems} open={phoneProblemsOpen} onToggle={() => setPhoneProblemsOpen((o) => !o)} fill
-                connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} /> : null}
+              {subActive === "problems" ? problemsPanel : null}
             </div>
           </>
         ) : null}
@@ -435,8 +442,7 @@ function Ide({ pkg }: { pkg: string }) {
         <div className="flex min-h-0 flex-1 flex-col">
           {phoneTab === "explorer" ? <div className="min-h-0 flex-1 overflow-y-auto">{explorer}</div> : null}
           {phoneTab === "editor" ? editorPane : null}
-          {phoneTab === "problems" ? <ProblemsPanel problems={problems} open={phoneProblemsOpen} onToggle={() => setPhoneProblemsOpen((o) => !o)} fill
-            connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} /> : null}
+          {phoneTab === "problems" ? problemsPanel : null}
         </div>
         {dialog}
       </Frame>

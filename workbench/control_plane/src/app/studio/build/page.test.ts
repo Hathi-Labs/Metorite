@@ -358,8 +358,8 @@ describe("/studio/build", () => {
   it("shows the Problems line only through the layout rule (ONE-1a)", () => {
     expect(page).toContain("const panelShown = !ONE_IDE || (problemsLineShown(problemCount) && problemsOpen);");
     expect(page).toContain("const oneLine = !ONE_IDE || !problemsLineShown(problemCount) || problemsOpen ? null");
-    // One ProblemsPanel on the desktop, one on the flag-off phone and one on the flag-on phone (ONE-1b).
-    expect(page.match(/<ProblemsPanel /g)).toHaveLength(3);
+    // One ProblemsPanel on the desktop and one shared by both phone branches (ONE-1b).
+    expect(page.match(/<ProblemsPanel /g)).toHaveLength(2);
   });
   it("the tabs follow the file actions, and the Files branch opens the Files tab (ONE-1a)", () => {
     expect(page).toContain("if (ONE_IDE && picked !== seenPick) {");
@@ -376,18 +376,29 @@ describe("/studio/build", () => {
   });
   // ── ONE-1b: the phone switch, Chat and App ──
   it("the phone switch opens the shell sheet and mounts no chat (ONE-1b)", () => {
-    expect(page).toContain('if (ONE_IDE && isMobile) openAssistant({ mode: "full" });');
+    expect(page).toContain('if (onePhone && !assistantState().open) openAssistant({ mode: "full" });');
+    expect(page).toContain("const problemsPanel = (");
+    expect(page.match(/\? problemsPanel : null/g)).toHaveLength(2);
     expect(page).toContain('if (id === "chat") openAssistant({ mode: "full" });');
     expect(page).toContain('else if (assistantState().open) setAssistantMode("peek");');
     expect(page).not.toMatch(/AgentChat/);
     expect(page).toContain("<Tabs tabs={PHONE_VIEWS}");
   });
   it("flag off keeps the phone page as before (ONE-1b)", () => {
-    expect(page).toContain("if (isMobile && ONE_IDE) {");
+    expect(page).toContain("const onePhone = ONE_IDE && isMobile && shellChatOn();");
+    expect(page).toContain("if (onePhone) {");
+    expect(page).not.toContain("if (isMobile && ONE_IDE) {");
     const off = page.slice(page.indexOf("  if (isMobile) {\n    // The Problems tab"), page.indexOf("  return (\n    <Frame title={draft.name} actions={actions}\n      rail="));
     expect(off).toContain("<Tabs tabs={phoneTabs} activeTab={phoneTab} onTabChange={setPhoneTab} variant=\"segmented\"");
     expect(off).not.toMatch(/PHONE_VIEWS|phone\.view|openAssistant/);
-    expect(page).toContain("const nextPhone = ONE_IDE && isMobile ? followSheet(phone, sheetShown) : phone;");
+    expect(page).toContain("const nextPhone = onePhone ? followSheet(phone, sheetShown) : phone;");
+  });
+  it("the Ide does not subscribe to the whole assistant (ONE-1b)", () => {
+    expect(page).not.toContain("useAssistant(");
+    expect(page).toContain("useSheetFull()");
+    expect(page).toContain("useState(() => phoneStart(assistantState()))");
+    const hook = read("../../../lib/shell/assistant.ts");
+    expect(hook).toContain("useSyncExternalStore(subscribe, getSheetFull, getServerSheetFull)");
   });
   it("a pick shows the App on the phone (ONE-1b)", () => {
     expect(page).toContain('if (isMobile) { setPhoneTab("editor"); setPhone(phonePick); }');
