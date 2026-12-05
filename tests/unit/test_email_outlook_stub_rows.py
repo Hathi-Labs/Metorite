@@ -43,9 +43,6 @@ from email_ingestion.providers.outlook import OutlookProvider, partial_item_reas
 
 _ROOT = Path(__file__).resolve().parents[2]
 _MIGRATION = _ROOT / "infra" / "postgres" / "627_email_outlook_stub_rows_repair.sql"
-_GENERATED = _ROOT / "infra" / "postgres" / "generated"
-_PHASES = ("01_add_columns.sql", "02_backfill.sql", "03_constraints.sql",
-           "04_policies.sql")
 
 _REST_ID = "AAMkAGI2-THIS_is-REST_id="
 _EWS_ID = "AAMkAGI2/THIS+is/REST+id="  # translate(_EWS_ID, '/+', '-_') == _REST_ID
@@ -259,26 +256,20 @@ _DB_GATE = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def private_db():
+    """A copy of the H3 template: the whole ladder and the four tenancy
+    phases, so `organization_id` and FORCE RLS are there as on production.
+    The template build calls `owner_parity`, and the copy gets `mark_scratch`.
+    The copy is dropped at the end."""
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import make_url
 
-    from tests.unit._tenant_ladder import apply_ladder
+    from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
 
     admin_url = make_url(_URL)
     name = f"{admin_url.database}_stub5248_{uuid.uuid4().hex[:8]}"
-    maint = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    with maint.connect() as c:
-        c.execute(text(f'CREATE DATABASE "{name}"'))
-    maint.dispose()
+    _clone_promoted_database(admin_url, name)
     eng = create_engine(admin_url.set(database=name), future=True)
     try:
-        with eng.begin() as conn:
-            apply_ladder(conn)
-            # The tenancy phases add `organization_id` and FORCE RLS, as on
-            # production (the same steps as test_h3_rls_promotion_rehearsal).
-            with conn.connection.dbapi_connection.cursor() as cur:
-                for phase in _PHASES:
-                    cur.execute((_GENERATED / phase).read_text(encoding="utf-8"))
         yield SimpleNamespace(engine=eng)
     finally:
         eng.dispose()
@@ -450,8 +441,9 @@ _FILL = {"uuid": "gen_random_uuid()", "text": "'x'", "character varying": "'x'",
 
 def _insert_min(conn, table: str, given: dict[str, Any]) -> None:
     """Insert one row in *table* with *given*, and a plain value for each
-    other NOT NULL column with no default. It runs with the replica role, so
-    no foreign key and no trigger fires: the test needs only the link."""
+    other NOT NULL column with no default. ``triggers_off`` skips the
+    triggers of *table*, and on a superuser the foreign key checks too: the
+    test needs only the link."""
     from sqlalchemy import text
 
     cols = conn.execute(text(
@@ -468,10 +460,12 @@ def _insert_min(conn, table: str, given: dict[str, Any]) -> None:
         if col not in given:
             names.append(col)
             values.append(_FILL.get(typ, "'x'"))
-    conn.execute(text("SET LOCAL session_replication_role = replica"))
-    conn.execute(text(
-        f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join(values)})"),
-        params)
+    from tests.unit._tenant_ladder import triggers_off
+
+    with triggers_off(conn, table):
+        conn.execute(text(
+            f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join(values)})"),
+            params)
 
 
 @_DB_GATE
