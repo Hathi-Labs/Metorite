@@ -119,6 +119,27 @@ class Errors:
         return {"too_many_connections": self.too_many, "other_errors": dict(self.other)}
 
 
+class Lag:
+    """The lag of the event loop of one process: a 100 ms sleep that wakes
+    late means that the process had no CPU, or that a task held the loop."""
+
+    def __init__(self) -> None:
+        self.most = 0.0
+        self.over_1_s = 0
+
+    async def watch(self) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            at = loop.time()
+            await asyncio.sleep(0.1)
+            late = loop.time() - at - 0.1
+            self.most = max(self.most, late)
+            self.over_1_s += int(late > 1.0)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"loop_lag_max_s": round(self.most, 3), "loop_lag_over_1_s": self.over_1_s}
+
+
 async def _write_stats(path: Path, stats: Any) -> None:
     while True:
         path.write_text(json.dumps(stats()), encoding="utf-8")
@@ -153,13 +174,20 @@ def run_edge(args: argparse.Namespace) -> int:
                                            log_level="warning", access_log=False,
                                            timeout_keep_alive=60))
 
+    lag = Lag()
+
+    def _stats() -> dict[str, Any]:
+        return {**errors.as_dict(), **lag.as_dict()}
+
     async def _main() -> None:
-        stats = asyncio.create_task(_write_stats(Path(args.stats), errors.as_dict))
+        stats = asyncio.create_task(_write_stats(Path(args.stats), _stats))
+        watch = asyncio.create_task(lag.watch())
         try:
             await server.serve()
         finally:
             stats.cancel()
-            Path(args.stats).write_text(json.dumps(errors.as_dict()), encoding="utf-8")
+            watch.cancel()
+            Path(args.stats).write_text(json.dumps(_stats()), encoding="utf-8")
 
     asyncio.run(_main())
     return 0
@@ -209,7 +237,15 @@ def run_programs(args: argparse.Namespace) -> int:
         except Exception as exc:  # a measure counts, it never stops
             _count("errors", type(exc).__name__)
 
-    async def _program(client: httpx.AsyncClient, index: int) -> None:
+    ages: list[float] = []
+
+    async def _program(index: int) -> None:
+        # Each program has its own client, as each real program does.
+        async with httpx.AsyncClient(base_url=args.edge_url,
+                                     timeout=httpx.Timeout(60.0)) as client:
+            await _polls(client, index)
+
+    async def _polls(client: httpx.AsyncClient, index: int) -> None:
         auth = {"authorization": f"Bearer {credential(index)}"}
         await asyncio.sleep(random.uniform(0, args.spread_s))
         while True:
@@ -229,15 +265,23 @@ def run_programs(args: argparse.Namespace) -> int:
                 stats["answered_polls"] += 1
                 stats["items"] += len(items)
             for item in items:
+                ages.append(30.0 - float(item.get("deadline_s", 30.0)))
                 asyncio.create_task(_reply(client, auth, item))
 
+    def _all() -> dict[str, Any]:
+        # The age of an item when the door handed it out: the wait in the queue.
+        return {**stats, **lag.as_dict(), "item_age_p50_s": _pct(ages, 0.50),
+                "item_age_p95_s": _pct(ages, 0.95),
+                "item_age_max_s": round(max(ages), 3) if ages else None}
+
+    lag = Lag()
+
     async def _main() -> None:
-        limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
-        async with httpx.AsyncClient(base_url=args.edge_url, limits=limits,
-                                     timeout=httpx.Timeout(60.0)) as client:
-            writer = asyncio.create_task(_write_stats(Path(args.stats), lambda: stats))
-            await asyncio.gather(*(_program(client, i) for i in range(args.connectors)))
-            writer.cancel()
+        watch = asyncio.create_task(lag.watch())
+        writer = asyncio.create_task(_write_stats(Path(args.stats), _all))
+        await asyncio.gather(*(_program(i) for i in range(args.connectors)))
+        writer.cancel()
+        watch.cancel()
 
     asyncio.run(_main())
     return 0
@@ -333,6 +377,7 @@ async def _measure(args: argparse.Namespace, org: str) -> dict[str, Any]:
 
     connects: list[float] = []
     connect_failed = 0
+    steps: dict[str, list[float]] = {"initialize": [], "notice": [], "tools_list": []}
 
     async def _connect(index: int) -> None:
         nonlocal connect_failed
@@ -340,8 +385,13 @@ async def _measure(args: argparse.Namespace, org: str) -> dict[str, Any]:
         started = time.monotonic()
         try:
             first = await _post(client, LINK_URL, 1, "initialize")
+            steps["initialize"].append(time.monotonic() - started)
+            at = time.monotonic()
             notice = await _post(client, LINK_URL, None, "notifications/initialized")
+            steps["notice"].append(time.monotonic() - at)
+            at = time.monotonic()
             tools = await _post(client, LINK_URL, 2, "tools/list")
+            steps["tools_list"].append(time.monotonic() - at)
             if (first.status_code, tools.status_code) != (200, 200) or notice.status_code >= 300:
                 connect_failed += 1
             connects.append(time.monotonic() - started)
@@ -360,7 +410,8 @@ async def _measure(args: argparse.Namespace, org: str) -> dict[str, Any]:
                   "mean_s": round(statistics.fmean(calls), 3) if calls else None},
         "connects": {"count": len(picked), "failed": connect_failed,
                      "p50_s": _pct(connects, 0.50), "p95_s": _pct(connects, 0.95),
-                     "over_10_s": sum(1 for c in connects if c > CONNECT_LIMIT_S)},
+                     "over_10_s": sum(1 for c in connects if c > CONNECT_LIMIT_S),
+                     "step_p50_s": {k: _pct(v, 0.50) for k, v in steps.items()}},
     }
 
 
@@ -424,6 +475,8 @@ def run_main(args: argparse.Namespace) -> int:
                                       "caller": errors.too_many}
     result["other_redis_errors"] = {"edge": edge.get("other_errors"),
                                     "caller": dict(errors.other)}
+    result["edge_loop_lag"] = {k: edge.get(k) for k in ("loop_lag_max_s", "loop_lag_over_1_s")}
+    result["box_load_at_end"] = os.getloadavg()[0]
     result["programs"] = programs
     print(json.dumps(result, indent=2))
     return 1 if "failed" in result else 0
