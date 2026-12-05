@@ -19,6 +19,8 @@ after each:
   ``_KEYS`` rule -> an extra key stores -> red.
 * ``test_a_hidden_character_is_422_and_stores_nothing``. Mutation: drop
   ``_hidden`` -> red.
+* ``test_a_deeply_nested_body_is_refused_not_a_crash``. Mutation: make
+  ``_strings`` recursive again -> red.
 * ``test_only_the_owner_stores_or_reads``. Mutation: skip the ``package is
   None`` test of ``_owned_draft_hash`` -> red.
 * ``test_a_stale_based_on_is_409_and_stores_nothing``. Mutation: drop the
@@ -188,6 +190,14 @@ def test_a_body_past_16_kib_is_413_and_stores_nothing(api: SimpleNamespace) -> N
     assert resp.status_code == 413
     assert api.redis.data == {} and api.state["sessions"] == 0
     assert api.client().put(_url(), content=raw).status_code == 200
+
+
+def test_a_deeply_nested_body_is_refused_not_a_crash() -> None:
+    deep: Any = []
+    for _ in range(5000):
+        deep = [deep]
+    with pytest.raises(layout_reports.ReportRefused):
+        layout_reports.parse_report({"x": deep})
 
 
 @pytest.mark.parametrize("over", [

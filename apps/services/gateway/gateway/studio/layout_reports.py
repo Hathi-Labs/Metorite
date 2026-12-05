@@ -90,18 +90,20 @@ class StoredReport:
 
 
 def _strings(value: Any) -> list[str]:
-    """Each key and each string value of *value*, at any depth."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, Mapping):
-        out: list[str] = []
-        for k, v in value.items():
-            out.extend(_strings(k))
-            out.extend(_strings(v))
-        return out
-    if isinstance(value, list):
-        return [s for item in value for s in _strings(item)]
-    return []
+    """Each key and each string value of *value*, at any depth. The walk is
+    iterative, so no depth of the body can overflow the stack."""
+    out: list[str] = []
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, Mapping):
+            for k, v in item.items():
+                stack.extend((k, v))
+        elif isinstance(item, list):
+            stack.extend(item)
+    return out
 
 
 def _hidden(body: Mapping[str, Any]) -> bool:
