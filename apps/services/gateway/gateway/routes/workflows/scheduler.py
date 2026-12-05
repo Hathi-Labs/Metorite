@@ -214,6 +214,10 @@ async def _scan_org(org: str, now: datetime) -> int:
     A workflow that holds a node of ``service._member_blind_write_nodes`` does
     not start. A schedule has no member to check, so the claimed tick leaves a
     ``cancelled`` row with ``_MEMBER_BLIND_REASON``.
+
+    WS-STU I10b-1: a trigger that ``publish.trigger_pause`` pauses keeps its
+    claimed tick, starts no run and writes no run row. A fault of the check
+    leaves one ``cancelled`` row with ``publish.PAUSE_CHECK_SKIPPED``.
     """
     fired = 0
     async with _tenant_session(org) as db:
@@ -285,11 +289,21 @@ async def _scan_org(org: str, now: datetime) -> int:
         # every path out of this block must leave a trace. A schedule that
         # quietly does nothing is the worst failure this app can have: the
         # maker sees a gap in run history and no reason for it.
+        from gateway.routes.workflows import publish  # late: publish imports service
+
         async with _tenant_session(row_org) as db:
             serialized = await load_version_serialized(
                 db,
                 str(row.workflow_id),
                 int(row.latest_version),
+            )
+            # WS-STU I10b: the facts of the pause, in this same session.
+            facts = (
+                await publish.pause_facts(
+                    db, row_org, str(row.workflow_id), int(row.latest_version)
+                )
+                if serialized is not None
+                else None
             )
         if serialized is None:
             await record_skipped_run(
@@ -304,6 +318,25 @@ async def _scan_org(org: str, now: datetime) -> int:
                 ),
                 organization_id=row_org,
             )
+            continue
+        # WS-STU I10b: the check runs with no session open. A paused trigger
+        # keeps its claimed tick and writes no run row. A fault fails closed
+        # with one `cancelled` row.
+        try:
+            paused = await publish.trigger_pause(row_org, facts)
+        except publish.PauseUnchecked:
+            await record_skipped_run(
+                workflow_id=str(row.workflow_id),
+                workflow_name=row.name,
+                version=int(row.latest_version),
+                trigger_kind="schedule",
+                trigger_payload={"scheduled_at": due.isoformat()},
+                reason=publish.PAUSE_CHECK_SKIPPED,
+                organization_id=row_org,
+            )
+            continue
+        if paused is not None:
+            _warn_timer(row, "workflows.trigger_paused", str(row.workflow_id))
             continue
         if _member_blind_write_nodes(serialized):
             # A task node writes `pm_tasks` with no member check, and a
@@ -549,6 +582,37 @@ async def _timer_rows(org: str) -> list[tuple[Any, tuple[str, str, str]]]:
     return rows
 
 
+async def _timer_paused(org: str, row: Any) -> bool:
+    """True when the trigger of *row* is paused, or its check could not run
+    (WS-STU I10b, decision 10). It runs before :func:`_timer_breaches`.
+
+    A paused trigger is disarmed (``_disarm(..., "paused")``). So when the
+    connection is back, the next pass arms it at the DB clock, and a breach
+    that fell due during the pause starts no run. A fault keeps the arm and
+    starts nothing in this pass, as a fault of the owner read does. With the
+    org off the flag, it opens no session and sends no SQL.
+    """
+    from gateway.routes.workflows import publish  # late: publish imports service
+
+    if not publish.pause_gate_on(org):
+        return False
+    workflow_id = str(row.workflow_id)
+    async with _tenant_session(org) as db:
+        facts = await publish.pause_facts(db, org, workflow_id, int(row.latest_version))
+    try:
+        paused = await publish.trigger_pause(org, facts)
+    except publish.PauseUnchecked:
+        _warn_timer(row, "workflows.timer_pause_check_failed", workflow_id)
+        return True
+    if paused is None:
+        return False
+    _warn_timer(row, "workflows.trigger_paused", workflow_id)
+    if row.last_fired_at is not None:
+        async with _tenant_session(org) as db:
+            await _disarm(db, row, workflow_id, "paused")
+    return True
+
+
 async def scan_due_timers(org: str) -> int:
     """Start one run for each record of ONE org that passed a Studio timer
     (STU-E9a). Returns the number of runs started.
@@ -580,6 +644,8 @@ async def scan_due_timers(org: str) -> int:
     * A pass reads at most ``TIMER_TRIGGERS_PER_PASS`` triggers and
       ``TIMER_BREACHES_PER_TRIGGER`` breaches of each one, oldest due first.
     * Each step holds one session, and no session is open at ``start_run``.
+    * WS-STU I10b-1: a trigger that ``publish.trigger_pause`` pauses is
+      disarmed before :func:`_timer_breaches` (:func:`_timer_paused`).
 
     The payload holds ids and names, never a field value. Each member who
     reads the runs of the workflow reads it, past the row rules and ``hide``,
@@ -599,6 +665,8 @@ async def scan_due_timers(org: str) -> int:
     for row, timer_ref in armed:
         workflow_id = str(row.workflow_id)
         try:
+            if await _timer_paused(org, row):
+                continue
             found = await _timer_breaches(org, row, timer_ref, studio_state)
         except asyncio.CancelledError:
             raise
