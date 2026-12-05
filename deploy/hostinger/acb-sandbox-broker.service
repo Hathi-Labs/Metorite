@@ -1,0 +1,114 @@
+[Unit]
+Description=Metorite sandbox broker (BH-3, the broker socket)
+# Spec: project-docs/specs/box_hardening.md §5 BH-3, slice BH-3c (task 5068).
+#
+# The broker unit runs the sandbox for the gateway. The gateway sends verbs
+# to the socket /run/acb-sandbox/broker.sock, and only this unit runs
+# `docker`. The docker-remote key and its env lines live in this unit, never
+# in acb-gateway (agent_sandbox.md §4.6).
+#
+# ⚠️ THE DEPLOY INSTALLS THIS FILE AND STARTS NOTHING. The BO-23 loop of
+# scripts/vps_apply.sh copies each *.service file and enables timers only.
+# No unit has Wants= or Requires= on this one. To enable it is the owner act
+# of the BH-3c runbook (box_hardening.md §5 BH-3), after the user, the key
+# and the env file below exist.
+#
+# ⚠️ INERT WITH NO ENV FILE. A start with no /etc/acb/sandbox-broker.env
+# skips the unit: it stays inactive, not failed, and it does not restart.
+# That file holds the docker-remote lines, so no key means no broker.
+ConditionPathExists=/etc/acb/sandbox-broker.env
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# ── The identity ──────────────────────────────────────────────────────────
+# A system user of its own. deploy/hostinger/sysusers.d/acb-sandbox.conf
+# makes it, with the home /var/lib/acb-sandbox and no login shell. It is in
+# no supplementary group: not docker and not sudo. Owner decision
+# 2026-12-05 (task 5068): the broker runs on docker-remote only, so it
+# needs no local Docker daemon.
+User=acb-sandbox
+# The primary group is acb, so the socket and the run-data dirs that the
+# broker makes belong to group acb. The gateway (User=acb) connects to the
+# socket through that group. UMask=0007 lets the gateway delete a run-data
+# dir after a rollback to the in-process broker. Other users get no bit.
+Group=acb
+UMask=0007
+# ── The socket ────────────────────────────────────────────────────────────
+# /run/acb-sandbox is acb-sandbox:acb 0750. The server makes the socket 0660
+# (SOCKET_MODE). So only acb-sandbox and group acb can connect, and the
+# server then takes only a uid of SANDBOX_BROKER_PEER_UIDS (SO_PEERCRED).
+RuntimeDirectory=acb-sandbox
+RuntimeDirectoryMode=0750
+# ── The state ─────────────────────────────────────────────────────────────
+# /var/lib/acb-sandbox is the home of acb-sandbox, mode 0700. It holds the
+# ssh key and known_hosts of an ssh:// daemon (.ssh), the cert dir of a
+# tcp:// daemon, and the broker state dir (SANDBOX_STATE_DIR). acb cannot
+# read it, so the gateway never holds the key.
+StateDirectory=acb-sandbox
+StateDirectoryMode=0700
+# Settings reads env_file=".env" from the working dir. The runtime dir holds
+# no .env, so Settings reads the process env that systemd fills below.
+WorkingDirectory=/run/acb-sandbox
+Environment=VIRTUAL_ENV=/opt/acb/app/.venv
+# The state root of the gateway. Without this line, the home of acb-sandbox
+# gives the wrong root.
+Environment=AGENTS_CLONE_DIR=/home/acb/.acb/agents
+Environment=SANDBOX_STATE_DIR=/var/lib/acb-sandbox/state
+# ── The env ───────────────────────────────────────────────────────────────
+# ⚠️ ONE env file, and it is root:root 0600. The broker NEVER loads
+# /opt/acb/app/.env. The gateway writes that file at run time
+# (gateway/routes/settings.py), and a line of an EnvironmentFile wins over
+# Environment=. So a gateway that loads it could set LD_PRELOAD,
+# PYTHONPATH or SANDBOX_DOCKER_HOST for the holder of the docker-remote
+# key (box_hardening.md §0, P3). The owner writes each name that the broker
+# reads into this file, in the BH-3c runbook. BH-2 hides /etc/acb from the
+# gateway, so the gateway can neither read nor write it.
+# Fence: test_no_broker_unit_loads_the_gateway_env (test_unit_hardening.py).
+EnvironmentFile=/etc/acb/sandbox-broker.env
+# systemd removes these names last, after the env file. So a line that the
+# owner copies by mistake cannot load other code into the broker.
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONUSERBASE
+# The venv binary, not `uv run`: `uv run` syncs the venv, and the sandbox
+# below makes the venv read-only. The socket path is in the runtime dir.
+# /usr/bin/env sets PATH on the command line, so no env file can change it.
+# The broker finds `docker` and `ssh` through this PATH (DockerCLI._spawn).
+ExecStart=/usr/bin/env PATH=/opt/acb/app/.venv/bin:/usr/local/bin:/usr/bin:/bin /opt/acb/app/.venv/bin/python -m orchestrator.sandbox_broker_server --socket /run/acb-sandbox/broker.sock
+# A broker that is down stops every covered run (spec BH-3 risks).
+Restart=always
+RestartSec=5
+# ── The sandbox: the BH-2 set of acb-gateway ──────────────────────────────
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+# /home is an empty read-only tmpfs. Two binds put back what the broker
+# needs from the state root of the gateway: a read of the root, for the
+# checks of a working dir and the free space, and a write of .run-data,
+# where the broker makes, measures and deletes <tool-data>. No other file
+# of /home/acb is in the namespace of the broker.
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/acb/.acb/agents/state
+BindPaths=/home/acb/.acb/agents/state/.run-data
+# The process never opens the root .env, and systemd never loads it.
+InaccessiblePaths=/opt/acb/app/.env
+InaccessiblePaths=-/opt/acb/app/workbench -/opt/acb/app/data -/opt/acb/app/.git
+InaccessiblePaths=-/var/lib/acb-gateway -/var/cache/acb-gateway -/opt/acb/backups -/opt/acb/data
+# The broker talks to the remote daemon only, so the local Docker socket is
+# hidden too. This is defense in depth: the user is in no docker group.
+InaccessiblePaths=-/run/user -/run/docker.sock -/var/run/docker.sock -/etc/acb -/etc/sudoers.d
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target
