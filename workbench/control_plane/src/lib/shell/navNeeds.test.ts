@@ -95,6 +95,8 @@ describe("the one map from a source to its app's row", () => {
       calendar: "/calendar",
       integrations: "/integrations",
       studio: "/studio",
+      // CRM-FORMS S8: a form row counts on the CRM row.
+      crm: "/crm",
     });
   });
 
@@ -175,6 +177,25 @@ describe("the count per app", () => {
     const f = feed({ sources: { approvals: "ok" }, totals: { approvals: 4 } });
     expect(countsByApp(f, [], false)).toEqual({});
     expect(countsByApp(f, [], true)).toEqual({ approvals: 4 });
+  });
+
+  // CRM-FORMS S8. Mutation: take `crm_forms` out of `NEEDS_SOURCE_APP`, and the CRM row shows no count.
+  it("counts the form records on the CRM row, and a floor as a floor", () => {
+    const forms = [row("crm_forms:lead:l-1", "crm"), row("crm_forms:deal:d-1", "crm")].map((r) => ({
+      ...r,
+      kind: "form_record" as const,
+    }));
+    const f = feed({
+      items: forms,
+      sources: { crm_forms: "ok" },
+      totals: { crm_forms: 15 },
+      capped: ["crm_forms"],
+    });
+    const counts = countsByApp(f, f.items, false);
+    expect(counts).toEqual({ crm: 15 });
+    expect(needsByHref(counts)).toEqual({ "/crm": 15 });
+    expect([...floorHrefs(floorApps(f, false))]).toEqual(["/crm"]);
+    expect(needsByHref(countsByApp(feed({ items: forms, sources: { crm_forms: "failed" } }), forms, false))).toEqual({});
   });
 
   it("puts a count on the app's row, and none on an app the member cannot open", () => {

@@ -26,6 +26,7 @@ import StudioSection from "@/components/studio/StudioSection";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import { useScopedNarrow } from "@/components/ViewModeProvider";
 import LayoutBody from "@/components/studio/layouts/LayoutBody";
 import type { ViewDef } from "@/lib/studio/manifest";
 import { buildPage, type CellModel, type HeaderModel, type PageManifest } from "@/lib/studio/pageModel";
@@ -160,7 +161,8 @@ export default function StudioPage({
 }: StudioPageProps) {
   const built = buildPage(manifest, pageId, state.tab);
   const { page, cells } = built;
-  const narrow = useBelowLg();
+  // ONE-2: inside the phone frame of the Studio IDE the page is narrow too.
+  const narrow = useScopedNarrow(useBelowLg());
   const sideView = page.side && state.selected && !record ? page.side : null;
   const side = sideView ? renderView(sideView) : null;
   const scroller = useRef<HTMLDivElement>(null);

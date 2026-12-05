@@ -130,8 +130,10 @@ export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   timer_soon: "Timer ends soon",
   approval: "Waiting for your approval",
   connection_ask: "Asked to connect",
+  connection_broken: "Connection broken",
   due_today: "Due today",
   notification: "From your projects",
+  form_record: "New from a form",
   needs_reply: "Waiting for your reply",
   reminder_due: "Reminder due",
   reminder_check: "Reminder still open",
@@ -269,6 +271,8 @@ export const APP_NAMES: Readonly<Record<NeedsApp, string>> = {
   integrations: "Integrations",
   // STU-E9c-1: a Studio record whose timer ends soon.
   studio: "Studio",
+  // CRM-FORMS S8: a record that holds an open form task.
+  crm: "CRM",
 };
 
 const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
@@ -279,6 +283,7 @@ const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
   calendar: "/calendar",
   integrations: "/integrations",
   studio: "/studio",
+  crm: "/crm",
 };
 
 /** A row's icon: its app's own icon from the manifest, never a second list. */
@@ -306,6 +311,7 @@ const MISSING: Readonly<Record<FailedSource, string>> = {
   calendar: "time blocks",
   providers: "AI vendor alerts",
   integrations: "connection asks",
+  crm_forms: "form records",
 };
 
 /** True when the key is a source this card knows how to word. */

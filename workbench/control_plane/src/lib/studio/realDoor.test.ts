@@ -422,6 +422,12 @@ describe("the package routes", () => {
     const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects: [] }).impl);
     expect(got.objectAccess).toEqual({ pay: access, note: null });
   });
+  it("getPackage puts the notes_of of the manifest on the row of the notes object (STU-D22b-2)", async () => {
+    const manifest = { actions: ACTIONS, objects: [{ name: "ticket" }, { name: "comment", notes_of: "ticket" }, { name: "odd", notes_of: 3 }] };
+    const rows = ["ticket", "comment", "odd"].map((name) => ({ id: name, name, label: null, fields: [], rules: [] }));
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Desk", manifest }, objects: rows }).impl);
+    expect(got.objects.map((o) => o.notes_of ?? null)).toEqual([null, "ticket", null]);
+  });
   it("getPackage names ALL the objects of the manifest, not the published rows (REL-R4c-3)", async () => {
     // The twin of `_declared_objects` in invoke.py: each object entry of the manifest with a text name.
     // A `task` with no list verb still counts, and a published row that the manifest dropped does not.

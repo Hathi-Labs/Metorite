@@ -133,9 +133,11 @@ helper_src="$script_dir/metorite_box_headers.sh"
 [ -f "$helper_src" ] || die "$helper_src is missing. Run the script from a full checkout." 4
 TOKEN_RE=""
 REFUSED_BEARER=""
-# shellcheck source=/dev/null  # it only sets TOKEN_RE and REFUSED_BEARER, then returns.
+# BOX-ON-2. Empty first, so a variable of the caller never runs as the proof.
+BOX_WHOAMI_PY=""
+# shellcheck source=/dev/null  # it only sets TOKEN_RE, REFUSED_BEARER and BOX_WHOAMI_PY, then returns.
 . "$helper_src"
-if [ -z "$TOKEN_RE" ] || [ -z "$REFUSED_BEARER" ]; then die "$helper_src does not define TOKEN_RE and REFUSED_BEARER." 4; fi
+if [ -z "$TOKEN_RE" ] || [ -z "$REFUSED_BEARER" ] || [ -z "$BOX_WHOAMI_PY" ]; then die "$helper_src does not define TOKEN_RE, REFUSED_BEARER and BOX_WHOAMI_PY." 4; fi
 
 : "${HOME:?HOME is not set}"
 if ! [[ "$HOME" =~ ^/[A-Za-z0-9_./-]*$ ]] || [[ "$HOME" == *..* ]]; then
@@ -468,90 +470,20 @@ if [ "$n_live" -gt 0 ]; then
 fi
 
 # Calls initialize, then tools/call whoami, with the header that the helper
-# prints for <box.env>. Prints "<email>\t<organization id>". The header stays
-# in this child. A failure prints one short reason on stderr, never a header.
-WHOAMI_PY="$(cat <<'PY'
-import json, re, subprocess, sys, urllib.error, urllib.request
-url, helper, box_env, refused = sys.argv[1:5]
-
-def fail(msg):
-    print(f"switch-org: the identity proof failed: {msg}", file=sys.stderr)
-    sys.exit(1)
-
-try:
-    run = subprocess.run([helper, box_env], capture_output=True, text=True, timeout=30, check=False)
-    auth = json.loads(run.stdout).get("Authorization", "")
-except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
-    fail("the header helper gave no header.")
-if not isinstance(auth, str) or not auth or refused in auth:
-    fail("the header helper refused box.env.")
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):  # never send the header to another address
-        return None
-
-opener = urllib.request.build_opener(NoRedirect)
-version = "2025-06-18"
-session = None
-
-def call(n, method, params):
-    headers = {"Content-Type": "application/json",
-               "Accept": "application/json, text/event-stream",
-               "Authorization": auth}
-    if method != "initialize":
-        headers["MCP-Protocol-Version"] = version
-        if session:
-            headers["Mcp-Session-Id"] = session
-    body = json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}).encode()
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    try:
-        with opener.open(req, timeout=20) as resp:
-            sid = resp.headers.get("Mcp-Session-Id")
-            text = resp.read(1 << 20).decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        fail(f"{method} answered HTTP {exc.code}.")
-    except (urllib.error.URLError, OSError) as exc:
-        fail(f"{method} did not reach the server ({type(exc).__name__}).")
-    if text.lstrip().startswith(("event:", "data:")):
-        datas = [ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:")]
-        text = datas[-1] if datas else ""
-    try:
-        msg = json.loads(text)
-    except ValueError:
-        fail(f"{method} did not answer JSON.")
-    if not isinstance(msg, dict) or "result" not in msg:
-        fail(f"{method} answered an error.")
-    return msg["result"], sid
-
-result, sid = call(1, "initialize", {
-    "protocolVersion": version, "capabilities": {},
-    "clientInfo": {"name": "metorite-switch-org", "version": "1"}})
-if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
-    version = result["protocolVersion"]
-session = sid
-result, _ = call(2, "tools/call", {"name": "whoami", "arguments": {}})
-if not isinstance(result, dict) or result.get("isError"):
-    fail("whoami answered a tool error.")
-who = result.get("structuredContent")
-if not isinstance(who, dict):
-    try:
-        who = json.loads(result["content"][0]["text"])
-    except (KeyError, IndexError, TypeError, ValueError):
-        who = {}
-clean = lambda v: re.sub(r"[^A-Za-z0-9_.@+:-]", "", str(v or ""))[:120]
-email, org = clean(who.get("email")), clean(who.get("organization_id"))
-if not email or not org:
-    fail("whoami gave no email or no organization id.")
-print(f"{email}\t{org}")
-PY
-)"
+# prints for <box.env>. Prints "<email>\t<organization id>\t<box name>". The
+# header stays in this child. A failure prints one short reason on stderr,
+# never a header. BOX-ON-2: the one copy is BOX_WHOAMI_PY of the helper, and
+# box_connect.sh runs it too. The two arguments after REFUSED_BEARER are the
+# label of a failure and the client name.
+WHOAMI_PY="$BOX_WHOAMI_PY"
+WHOAMI_LABEL="switch-org: the identity proof failed"
 
 # The old identity, for the record. A failure is not fatal: the old token can
 # be revoked already.
 old_org="?"
 if [ -e "$env_file" ]; then
-  old_who="$(python3 -I -c "$WHOAMI_PY" "$url" "$helper_path" "$env_file" "$REFUSED_BEARER" 2>/dev/null </dev/null {lock_fd}>&-)" \
-    && old_org="${old_who#*$'\t'}" || true
+  old_who="$(python3 -I -c "$WHOAMI_PY" "$url" "$helper_path" "$env_file" "$REFUSED_BEARER" "$WHOAMI_LABEL" metorite-switch-org 2>/dev/null </dev/null {lock_fd}>&-)" \
+    && old_org="${old_who#*$'\t'}" && old_org="${old_org%%$'\t'*}" || true
 fi
 
 # 6. box.env.prev, then box.env. Read the org file with builtins. Never source it.
@@ -602,7 +534,7 @@ say "wrote the token of '$label' into $env_file (mode 0600). The old file is $pr
 # 7. Prove the new identity. The proof runs in the background, so a signal
 # stops the wait at once. On a failure, put the old box.env back.
 who_out="$(mktemp "$env_dir/.switch-org-who.XXXXXX")" || { restore_box_env; die "could not make a temp file in $env_dir. box.env is put back." 10; }
-python3 -I -c "$WHOAMI_PY" "$url" "$helper_path" "$env_file" "$REFUSED_BEARER" >"$who_out" </dev/null {lock_fd}>&- &
+python3 -I -c "$WHOAMI_PY" "$url" "$helper_path" "$env_file" "$REFUSED_BEARER" "$WHOAMI_LABEL" metorite-switch-org >"$who_out" </dev/null {lock_fd}>&- &
 proof_pid=$!
 proof_rc=0
 wait "$proof_pid" || proof_rc=$?
@@ -618,6 +550,7 @@ fi
 proved=1
 email="${new_who%%$'\t'*}"
 new_org="${new_who#*$'\t'}"
+new_org="${new_org%%$'\t'*}"
 say "the new identity: $email, organization $new_org."
 
 # 8. active-org, the sessions that started during the switch, the NOTE line

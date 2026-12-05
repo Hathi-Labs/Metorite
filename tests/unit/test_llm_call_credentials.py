@@ -1051,6 +1051,10 @@ _ENV_WRITE_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1, "MIR-4 dev seed: sets the DATABASE_URL of the local dev stack for "
            "its own process, before it opens the one DB engine. It copies no "
            "stored key and no provider key."),
+    ("scripts/link_load.py", "run_main"): (
+        1, "LNK-4a load script: sets REDIS_URL of a private local Redis, the "
+           "two link flags and ACB_ENV=dev for its own process, before the "
+           "edge app loads. It copies no stored key and no provider key."),
     ("scripts/pytest_only_selected.py", "pytest_configure"): (
         1, "PYTHONPATH of a test runner."),
 }

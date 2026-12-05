@@ -46,6 +46,7 @@ import { EmptyState } from "@/components/EmptyState";
 import CardMenu from "@/components/studio/CardMenu";
 import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import RecordsStatus from "@/components/studio/RecordsStatus";
+import RevisionsPanel from "@/components/studio/RevisionsPanel";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Tabs from "@/components/Tabs";
@@ -65,6 +66,7 @@ import { useDraftEditor } from "@/lib/studio/useDraftEditor";
 import { useDraftFiles } from "@/lib/studio/useDraftFiles";
 import { sortedPaths } from "@/lib/studio/draftFiles";
 import type { LiveObject } from "@/lib/studio/draftEdit";
+import { applyRestored } from "@/lib/studio/revisions";
 import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
 import { publishBlock } from "@/lib/studio/publish";
@@ -75,6 +77,7 @@ import { useFoldKeyLabel, useIdeFoldKey } from "@/lib/studio/useIdeFoldKey";
 import { monacoLanguage } from "@/lib/code/monacoLanguage";
 import { buildHref, draftHash, type PackageDraft } from "@/lib/studio/packageDraft";
 import { previewHref } from "@/lib/studio/packagePreview";
+import { OUTSIDE_KIT_HREF, OUTSIDE_KIT_LABEL, OUTSIDE_KIT_TITLE, outsideKitFileName } from "@/lib/studio/outsideKit/download";
 
 import CodeTab from "./components/CodeTab";
 import DataTab from "./components/DataTab";
@@ -319,13 +322,24 @@ function Ide({ pkg }: { pkg: string }) {
       <Button variant="secondary" size="sm" icon="ExternalLink" href={previewHref(pkg, object ?? undefined)}>
         Open app
       </Button>
+      {/* ONE-6: the outside kit, for a coding agent such as Claude Code. */}
+      <Button variant="ghost" size={isMobile ? "icon" : "sm"} icon="Download" href={OUTSIDE_KIT_HREF}
+        download={outsideKitFileName()} aria-label={OUTSIDE_KIT_LABEL} title={OUTSIDE_KIT_TITLE}>
+        {isMobile ? null : OUTSIDE_KIT_LABEL}
+      </Button>
       <CardMenu name={draft.name} busy={remove.reading} items={[
         { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
       ]} />
     </>
   );
 
-  const explorer = <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />;
+  const explorer = (
+    <>
+      <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />
+      {ONE_IDE ? <RevisionsPanel pkg={pkg} draft={draft} dirty={editor.dirty || files.dirty}
+        onRestored={(next) => applyRestored(next, { adopt: watch.adopt, reloadEditor: editor.reload, reloadFiles: files.reload })} /> : null}
+    </>
+  );
   const stale = (
     <>
       {watch.stale ? <p role="status" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{watch.stale}</p> : null}

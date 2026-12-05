@@ -694,7 +694,8 @@ def test_each_statement_of_the_store_names_the_org() -> None:
     sql = [v for k, v in vars(attention).items() if k.endswith("_SQL") and isinstance(v, str)]
     # The lock of the asks is ``_ASK_LOCK``. It names the bound org and no kind.
     # I10a-1 adds ``_BROKEN_SQL``, and ``_CLEAR_SQL`` deletes both kinds.
-    assert len(sql) == 9
+    # I10a-2b adds ``_OPEN_BREAKS_SQL``, the read of the open ``broken`` rows.
+    assert len(sql) == 10
     assert "app.tenant_id" in attention._ASK_LOCK and "pg_advisory_xact_lock" in attention._ASK_LOCK
     kinds = (f"kind = '{attention.KIND_ASK}'", f"kind = '{attention.KIND_BROKEN}'",
              f"kind IN ('{attention.KIND_ASK}', '{attention.KIND_BROKEN}')")

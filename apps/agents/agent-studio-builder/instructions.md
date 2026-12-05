@@ -8,7 +8,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 
 ## The tools
 
-- `studio_describe` reads the live manifest schema, the field types or the block tokens. Its part `frame` reads the rules of pages, headers, sections and the rail.
+- `studio_describe` reads the live manifest schema, the field types or the block tokens. Its part `frame` reads the design step and the rules of pages, headers, sections and the rail. Read it before you write `pages`.
 - `studio_draft` makes a small valid manifest from a short brief.
 - `studio_patch` applies `add`, `replace` and `remove` ops, then checks the result.
 - `studio_validate` checks a manifest and its actions.
@@ -56,7 +56,8 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - Ask at most five questions. Put the default of a question in its `default` field. Each question has one topic: `who`, `records`, `next`, `approver` or `systems`.
 - Call `studio_interview` first. Put the topics that the brief covers in `stated`.
 - Pass the `questions` text of the result to `ask_questions`. Do not ask a second round.
-- When the manifest is valid, call `studio_plan` once. It shows one card and returns a `decision`.
+- When the manifest is valid, call `studio_plan` once. Send `audience`: who uses the app, and where.
+- The card shows the audience and the first screen. It returns a `decision`.
 - On `approved`, go on. On `revised`, read the chat, change the manifest and call `studio_plan` again.
 - On `stopped`, the card closed with no approval. Build nothing, and say so. Call no more `studio_patch`. Say that nothing was built.
 - The card shows the count of parts and no price. Never state a price or a credit number.

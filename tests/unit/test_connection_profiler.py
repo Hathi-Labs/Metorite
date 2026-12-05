@@ -214,7 +214,7 @@ def pw(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(profiler, "_clock", _clock)
 
-    async def _enabled_meta(org: str) -> list[Any]:
+    async def _enabled_meta(org: str, **_k: Any) -> list[Any]:
         return [w.server] if org == ORG else []
 
     async def _servers_for_org(org: str, *, oauth_wanted: Any = None) -> list[Any]:
@@ -474,6 +474,26 @@ async def test_the_entry_refuses_an_unapproved_tool(pw) -> None:
     with pytest.raises(mcp_tools.LiveRefused) as no:
         await _entry_call(pw, "read_it")
     assert no.value.reason == mcp_tools.LIVE_TOOL_CHANGED and pw.calls == []
+
+
+@pytest.mark.parametrize("transport", ["link", "stdio", ""])
+async def test_the_entry_refuses_a_server_that_is_not_http(pw, transport) -> None:
+    """Rule c (task 5195): a run with no member gets no ``link`` tool. The
+    entry itself refuses a ``link`` row, so a caller with no check of its own
+    reaches no network step."""
+    from dataclasses import replace
+
+    pw.server = replace(pw.server, transport=transport)
+    pw.tools = [_tool("read_it")]
+    with pytest.raises(mcp_tools.LiveRefused) as no:
+        async with mcp_tools.org_read_run(ORG, SERVER, lister=pw.lister,
+                                          caller=pw.caller) as run:
+            await run.tool_list()
+    assert no.value.reason == mcp_tools.LIVE_NO_SERVER
+    # The proof: no list and no call ran, so no network step happened. The
+    # entry refuses before the run takes a slot, so no slot stays held.
+    assert pw.lists == [] and pw.calls == []
+    assert mcp_tools._LIVE_IN_FLIGHT == {}
 
 
 async def test_the_entry_frees_its_slot_and_writes_no_answer_cache(pw) -> None:
