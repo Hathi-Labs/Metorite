@@ -12,6 +12,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages/{id}``                   one package, its manifest and objects;
                                          a viewer reads the installed version
 ``PUT /packages/{id}/draft``             replace the draft manifest
+``GET /packages/{id}/tree``              the draft as a folder (ONE-3)
+``PUT /packages/{id}/tree``              save changed files of the folder
 ``POST /packages/{id}/versions``         publish the draft, project its objects
 ``GET /packages/{id}/versions``          a page of 100 versions, no manifest
 ``GET /packages/{id}/versions/{n}``      one version, its manifest and hash
@@ -487,6 +489,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.studio_consent import consent, consent_hash, widens
+from acb_common.studio_folder import FolderRefused, file_sha, join_folder, place_errors
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import manifest_hash
 from acb_skills.studio_tools import complete_record_actions
@@ -755,6 +758,9 @@ def _store_errors() -> Iterator[None]:
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
+    except FolderRefused as exc:  # ONE-3 rule 4: a path that no round trip keeps
+        raise HTTPException(status_code=409, detail=_encodable({
+            "code": exc.code, "message": str(exc), "path": exc.path})) from None
     except store.ModuleReadOnly as exc:  # CE-3a: a member save keeps each module
         raise HTTPException(status_code=409, detail={
             "code": exc.code, "message": str(exc)}) from None
@@ -1301,6 +1307,155 @@ async def save_draft_files(
         if found is None:
             raise _not_found()
     return _draft_files_out(found)
+
+
+# --- ONE-3, the draft as a folder (ai_studio.md §6.5) --------------------------
+
+#: ONE-3. The cap of the body of a folder save: the files of the draft and the
+#: parts of the manifest, with room for a client that escapes each character.
+MAX_TREE_BODY_BYTES = 4 * store.MAX_FILES_BYTES
+#: ONE-3. The refusal of a folder save body that is not ``{base, files}``.
+BAD_TREE_BODY = ("The body is {\"base\": the tree_sha that you read, \"files\": {path: text or "
+                 "null}}. null deletes a file. Send only the files that changed.")
+BAD_TREE_BASE = ("base is the tree_sha of the folder that you read: 64 hexadecimal digits. "
+                 "Read the folder again, then send it.")
+FOLDER_NOT_VALID = "The folder is not valid. Nothing was saved."
+NOT_UTF8 = "A file or a path holds text that is not valid UTF-8."
+
+
+def _tree_out(found: store.DraftTree) -> dict[str, Any]:
+    files = [{"path": p, "text": t, "sha": file_sha(t)} for p, t in sorted(found.folder.items())]
+    return {"files": files, "tree_sha": found.tree_sha}
+
+
+def _tree_body(payload: dict[str, Any]) -> tuple[str, dict[str, str | None]]:
+    """The base and the changed files of a folder save. Each other shape is 422."""
+    base, files = payload.get("base"), payload.get("files")
+    if not isinstance(base, str) or not _HASH.fullmatch(base.strip().lower()):
+        raise _unprocessable(BAD_TREE_BASE, [{"path": "$.base", "message": BAD_TREE_BASE}])
+    if (not isinstance(files, dict) or set(payload) - {"base", "files"}
+            or not all(isinstance(k, str) and (v is None or isinstance(v, str))
+                       for k, v in files.items())):
+        raise _unprocessable(BAD_TREE_BODY, [{"path": "$.files", "message": BAD_TREE_BODY}])
+    if not all(_is_utf8(k) and (v is None or _is_utf8(v)) for k, v in files.items()):
+        # A lone surrogate. The answer names no path and no text, so it never echoes one.
+        raise _folder_refused([{"file": None, "line": None, "path": "$.files",
+                                "message": NOT_UTF8}])
+    return base.strip().lower(), files
+
+
+def _is_utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _encodable(value: Any) -> Any:
+    """*value* with each text that UTF-8 cannot hold written with backslash
+    escapes, so the JSON answer always encodes. A text of a problem or of a
+    409 may echo a name of the member's folder, such as a lone surrogate
+    that a JSON escape made (ONE-3 review round 2)."""
+    if isinstance(value, str):
+        return value if _is_utf8(value) else value.encode("utf-8", "backslashreplace").decode(
+            "utf-8")
+    if isinstance(value, dict):
+        return {_encodable(k): _encodable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_encodable(v) for v in value]
+    return value
+
+
+def _folder_refused(problems: list[dict[str, Any]]) -> HTTPException:
+    return HTTPException(status_code=422, detail=_encodable({
+        "message": FOLDER_NOT_VALID, "errors": problems[:MAX_PROBLEMS]}))
+
+
+@router.get("/packages/{package_id}/tree")
+async def get_draft_tree(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The draft of a package of the caller as a folder (ONE-3, §6.5):
+    ``files``, a list of ``{path, text, sha}``, and ``tree_sha``, the base of
+    a save. Only the owner reads it, and each other caller gets the one 404
+    body. ``STUDIO_FOLDER_ORGS`` opens it. A stored path that the folder
+    cannot show is 409 ``path_collision``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.folder_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        with _store_errors():
+            found = await store.get_draft_tree(db, user.email, pid)
+    if found is None:
+        raise _not_found()
+    return _tree_out(found)
+
+
+@router.put("/packages/{package_id}/tree", dependencies=[Depends(capture_actor_via)])
+async def save_draft_tree(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Save the changed files of the folder of a draft of the caller (ONE-3,
+    §6.5). The body is ``{"base": tree_sha, "files": {path: text or null}}``,
+    and null deletes a file. The server joins the folder with
+    ``studio_folder.join_folder``, the one join, and runs the record actions
+    of ``PUT /draft``. The store saves the manifest and the files under one
+    row lock, with one revision (``store.save_draft_tree``).
+
+    A stale base is 409 ``draft_changed``. A folder that does not join or
+    does not pass the validator is 422, with problems of the shape ``{file,
+    line, path, message}``. A changed file under ``logic/`` is 409
+    ``module_read_only``. A path that no round trip keeps is 409
+    ``path_collision``. The code-right gate runs only when the file set
+    changed (403). Each refusal writes nothing. Only the owner saves, and
+    each other caller gets the one 404 body. Answers the new ``tree_sha``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.folder_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
+    record: dict[str, Any] = {"added": [], "skipped": []}
+
+    def complete(manifest: dict[str, Any]) -> dict[str, Any]:
+        # The record actions of each object (STU-BETA-2), as ``PUT /draft`` adds them.
+        done, added, skipped = complete_record_actions(manifest)
+        record.update(added=[a["id"] for a in added], skipped=skipped)
+        return done
+
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            current = await store.get_draft_tree(db, user.email, pid)
+            if current is None:
+                raise _not_found()
+            base, changes = _tree_body(_parse_json(raw))
+            if base != current.tree_sha:
+                raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
+            folder = dict(current.folder)
+            for path, body in changes.items():
+                if body is None:
+                    folder.pop(path, None)
+                else:
+                    folder[path] = body
+            manifest, files, problems = join_folder(folder, complete=complete)
+            if problems or manifest is None:
+                raise _folder_refused(problems)
+            try:
+                saved = await store.save_draft_tree(
+                    db, user.email, pid, manifest, files, base=base,
+                    author=_draft_author(user), studio_held=held)
+            except store.PackageStoreError as exc:
+                raise _folder_refused(place_errors(folder, exc.errors, manifest)) from None
+        if saved is None:
+            raise _not_found()
+    return {"tree_sha": saved.tree_sha, "record_actions": record}
 
 
 async def _checked_draft(user: UserContext, pid: str) -> store.DraftFiles:

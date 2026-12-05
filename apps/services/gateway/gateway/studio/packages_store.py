@@ -301,6 +301,7 @@ from acb_common.secret_shapes import (
     PRIVATE_KEY_SHAPE,
     looks_like_secret,
 )
+from acb_common.studio_folder import split_folder, tree_sha
 from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
     SCREEN_NAME,
@@ -343,6 +344,9 @@ MODULE_FILES = ("SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.
 MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
 #: L1b D3. The first folder of a screen path: ``screens/<name>/<path>``.
 SCREENS_DIR = "screens"
+#: ONE-3 (``ai_studio.md`` §6.5). The one file of the draft that is not code: the
+#: rules for a coding agent, at the top level of the folder, in this exact case.
+AGENTS_FILE = "AGENTS.md"
 #: L1b D1. The name of one screen: the second part of a screen path, and the
 #: ``screen`` of a ``code`` view. ``acb_common.studio_manifest`` owns the grammar.
 SCREEN_NAME_RE = re.compile(SCREEN_NAME, re.ASCII)
@@ -1810,7 +1814,11 @@ def check_file_paths(files: object) -> None:
     CE-3c: the first segment matches ``modules`` in any case. The check does
     not normalise the path, and :func:`is_module_path` keeps
     :data:`MODULES_DIR` exact. So ``Modules/x.ts`` and ``Modules/x/main.py``
-    get :data:`MODULE_PATH_TEXT`."""
+    get :data:`MODULE_PATH_TEXT`.
+
+    ONE-3 adds one more shape: :data:`AGENTS_FILE` at the top level needs no
+    ``.ts`` or ``.tsx`` extension. ``agents.md`` and ``docs/AGENTS.md`` stay
+    refused, with the G8a sentence."""
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     folded_files: set[str] = set()
@@ -1833,7 +1841,8 @@ def check_file_paths(files: object) -> None:
             _check_path_segment(segment)
         name = segments[-1]
         ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
-        if (ext is None or len(name) == len(ext)) and not is_module_path(path):
+        if ((ext is None or len(name) == len(ext)) and not is_module_path(path)
+                and path != AGENTS_FILE):
             raise _bad_path("Each file is a .ts or a .tsx file with a name.")
         key = path.lower()  # ASCII only after the segment rule
         if key in folded_files:
@@ -3838,6 +3847,133 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     if revision is None:  # pragma: no cover - REVERT_SAME refused an equal draft
         raise PackageStoreError(REVERT_SAME)
     return _package(row), revision
+
+
+# --- the draft as a folder (WS-STU ONE-3, ai_studio.md §6.5) ----------------
+
+#: ONE-3. The draft of ONE package of the member in ONE statement: the
+#: manifest, the files and their stored hash. So the folder and its base
+#: (``tree_sha``) always read the same draft.
+_DRAFT_TREE_SQL = (
+    "SELECT manifest, draft_files, draft_files_sha256 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :m AND id = CAST(:id AS uuid)"
+)
+
+#: ONE-3. The ONE row lock of a folder save. It reads the package, the
+#: files and their stored hash, as :data:`_DRAFT_FILES_LOCK_SQL` does, so the
+#: base check, the checks and the one revision read one draft.
+_DRAFT_TREE_LOCK_SQL = (
+    f"SELECT {_PACKAGE_COLUMNS}, draft_files, draft_files_sha256 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :m AND id = CAST(:id AS uuid) FOR UPDATE"
+)
+
+
+@dataclass(frozen=True)
+class DraftTree:
+    """The draft of one package as a folder (ONE-3). ``folder`` maps each
+    folder path to its text (``studio_folder.split_folder``). ``tree_sha`` is
+    the base that a save names (``studio_folder.tree_sha``)."""
+
+    folder: dict[str, str]
+    tree_sha: str
+    manifest_hash: str
+    files_sha256: str | None
+
+
+def _draft_tree(manifest: dict[str, Any], files: Mapping[str, str],
+                files_sha: str | None, *, split: bool = True) -> DraftTree:
+    found = manifest_hash(manifest)
+    folder = split_folder(manifest, files) if split else {}
+    return DraftTree(folder=folder, tree_sha=tree_sha(found, files_sha), manifest_hash=found,
+                     files_sha256=files_sha)
+
+
+async def get_draft_tree(db: Any, member: str, package_id: str) -> DraftTree | None:
+    """The draft of the package *package_id* of *member* as a folder, or None
+    (ONE-3). Only the owner reads it: a package of another member or of
+    another org answers None. A stored path that the folder cannot show
+    raises ``studio_folder.FolderRefused``."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    row = (await db.execute(text(_DRAFT_TREE_SQL), {"m": m, "id": pid})).first()
+    if row is None:
+        return None
+    sha = None if row[2] is None else str(row[2])
+    return _draft_tree(_json_doc(row[0]), _draft_snap(row[1], sha).doc, sha)
+
+
+async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[str, Any],
+                          files: Mapping[str, str], *, base: str,
+                          author: Author | _NoHistory,
+                          studio_held: bool | None) -> DraftTree | None:
+    """Save a joined folder as the draft of the package *package_id* of
+    *member*: the manifest and the files, under ONE row lock, with ONE
+    revision (ONE-3, ``ai_studio.md`` §6.5 rule 5).
+
+    *manifest* and *files* come from ``studio_folder.join_folder``. *base* is
+    the ``tree_sha`` that the caller read. The order is fixed, and each
+    refusal writes nothing:
+
+    1. :func:`check_manifest`, before the database, with the held targets of
+       *manifest* (as :func:`update_manifest`).
+    2. The row lock (:data:`_DRAFT_TREE_LOCK_SQL`). A stored draft whose
+       ``tree_sha`` is not *base* raises :class:`DraftChanged`.
+    3. The id rule (:data:`ID_FIXED`) and the held targets (:func:`_check_held`).
+    4. Only when the file map changed: the module files must stay byte-equal
+       (:class:`ModuleReadOnly`), the code-right gate runs for a map that is
+       not empty (:class:`CodeRefused`), and :func:`check_draft_files` runs. So
+       a member without the code right can still save ``app.json``.
+    5. The write of each part that changed, and :func:`_record_save` once.
+
+    Answers the new :class:`DraftTree` with no folder (the caller holds it),
+    or None when the member owns no such package. A save that changes nothing
+    writes nothing and appends no revision."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    who = _author(author)
+    asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
+    encoded = check_manifest(manifest, held=asked)
+    if not isinstance(files, Mapping):
+        raise _bad_path("The files are a JSON object of path to text.")
+    row = (await db.execute(text(_DRAFT_TREE_LOCK_SQL), {"m": m, "id": pid})).first()
+    if row is None:
+        return None
+    current = _package(row)
+    stored_sha = None if row[14] is None else str(row[14])
+    stored = _draft_snap(row[13], stored_sha)
+    if _draft_tree(current.manifest, stored.doc, stored_sha, split=False).tree_sha != base:
+        raise DraftChanged(DRAFT_CHANGED_TEXT)
+    if current.manifest.get("id") != manifest["id"]:
+        raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
+    if asked:
+        await _check_held(db, m, current, manifest, asked)
+    after = stored
+    files_changed = dict(files) != stored.doc
+    if files_changed:
+        if module_entries(files) != module_entries(stored.doc):
+            raise ModuleReadOnly(MODULE_READ_ONLY_TEXT)
+        after = _NO_FILES
+        if files:
+            refused = await code_right.code_refusal(db, m, studio_held=studio_held)
+            if refused is not None:
+                raise CodeRefused(refused)
+            files_encoded, files_sha = check_draft_files(files)
+            after = _Files(dict(files), files_encoded, files_sha)
+    manifest_changed = manifest_hash(manifest) != manifest_hash(current.manifest)
+    if manifest_changed:
+        await db.execute(text(_UPDATE_SQL), {
+            "m": m, "id": pid, "manifest": encoded, "name": manifest["name"],
+            "desc": manifest["purpose"]})
+    if files_changed:
+        await db.execute(text(_DRAFT_FILES_UPDATE_SQL), {
+            "m": m, "id": pid, "files": after.encoded if after.doc else None,
+            "sha": after.sha if after.doc else None})
+    if who is not None and (manifest_changed or files_changed):
+        await _record_save(db, m, pid, current.manifest, manifest, encoded, who, SAVED_TEXT,
+                           stored_files=stored, files=after)
+    return _draft_tree(manifest, after.doc, after.sha if after.doc else None, split=False)
 
 
 # --- the lock of an install (WS-PKG PKG-8b) ---------------------------------

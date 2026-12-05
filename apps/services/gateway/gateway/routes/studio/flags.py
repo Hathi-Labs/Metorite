@@ -121,6 +121,13 @@ list, the door ignores the view id, and the call stays a direct call as before.
 run of a workflow also needs ``WORKFLOW_UNATTENDED_ORGS``. A flip in
 production is the gate ``enforcement-flip``.
 
+``STUDIO_FOLDER_ORGS`` (ONE-3, ``ai_studio.md`` §6.5) has the same grammar and
+the same default. It opens ``GET`` and ``PUT /studio/packages/{id}/tree``: the
+draft as a folder, split and joined by ``acb_common.studio_folder``. With the
+org off the list, both routes answer 404 and open no session.
+:func:`folder_allowed` is its one reader, and it also needs ``STUDIO_ORGS``. A
+flip in production is the gate ``enforcement-flip``.
+
 ``STUDIO_REVISIONS_ORGS`` (G17 routes, task 5293, ``ai_studio_rows/G17.md``)
 has the same grammar and the same default. It opens the three routes of the
 save history of a draft: the list, the read of one revision and the revert.
@@ -289,6 +296,16 @@ def press_allowed(organization_id: str | None) -> bool:
     if not organization_id or not studio_allowed(organization_id):
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_press_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def folder_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_FOLDER_ORGS`` holds the org, or holds ``*``, and
+    ``STUDIO_ORGS`` holds it too (ONE-3). Default OFF. The one reader of the
+    setting. The org comes from the session, never from request input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_folder_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 

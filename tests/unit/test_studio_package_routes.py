@@ -1023,12 +1023,14 @@ def test_there_are_thirty_three_handlers():
     approval of the org account. WS-STU G16c-1 adds the save and the read of
     the compile results of the draft screens. STU-L1b adds the viewer read of
     the screen files (``get_screen_files``). WS-STU LOOK-4c-1 adds the save
-    and the read of the layout report. The G17 routes (task 5293) add the
-    revisions list, the read of one revision and the revert."""
+    and the read of the layout report. WS-STU ONE-3 adds the read and the save
+    of the draft as a folder. The G17 routes (task 5293) add the revisions
+    list, the read of one revision and the revert."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_account_approval", "approve_approval", "consent_run_as", "create_from_template",
                      "create_package",
                      "delete_package", "delete_preview", "get_draft_files", "get_draft_revision",
+                     "get_draft_tree",
                      "get_layout_report", "get_package",
                      "get_screen_checks", "get_screen_files", "get_version",
                      "install_consent", "install_package", "keep_package",
@@ -1038,7 +1040,8 @@ def test_there_are_thirty_three_handlers():
                      "package_lifetime", "publish", "read_approval", "reject_approval",
                      "request_approval",
                      "restore_package", "revert_draft_revision",
-                     "save_draft", "save_draft_files", "save_layout_report",
+                     "save_draft", "save_draft_files", "save_draft_tree",
+                     "save_layout_report",
                      "save_screen_check",
                      "set_install_run_as",
                      "share_package", "uninstall_package", "unshare_package",
