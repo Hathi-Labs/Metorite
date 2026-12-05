@@ -158,6 +158,21 @@ class TestPreviewSwitches:
         assert "PUSH_PROMPT_ORGS" not in gw
         assert gw["DATABASE_URL"].startswith("postgresql+psycopg://acb_app:")
 
+    def test_a_mail_switch_is_held(self):
+        """CRM-FORMS S13a (task 5348). ``CRM_FORMS_MAIL_ORGS`` sends mail to a
+        real person, and its name holds no EMAIL. MAIL in the pattern holds
+        it. Mutation: drop MAIL from both copies. This test fails."""
+        held = re.compile(_held(BODY))
+        assert held.search("CRM_FORMS_MAIL_ORGS")
+        assert not held.search("CRM_FORMS_ORGS")
+
+    @needs_bash
+    def test_dev_up_orgs_on_skips_the_forms_mail_switch(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DEV_UP_ORGS_ON", "CRM_FORMS_MAIL_ORGS CRM_FORMS_ORGS")
+        gw = _print_env(tmp_path)["gateway"]
+        assert "CRM_FORMS_MAIL_ORGS" not in gw
+        assert gw["CRM_FORMS_ORGS"] == "*"
+
 
 class TestToolBuildSwitch:
     DEMO = "0c0c0c0c-0000-4000-8000-0000000004b2"
