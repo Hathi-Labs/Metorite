@@ -55,6 +55,8 @@ D-CSY-3 and D-CSY-4 stay open. The owner answered D-CSY-1 with yes on
 **D235 (2026-11-28):** SEM-18 to SEM-21 and SEM-9b are the rows of company
 intelligence rung 3 (task 4166).
 
+**D257 (2026-12-05, epic task 5304):** SEM-16, SEM-20 and SEM-21 are built inside ONT-1 of `company_model.md`. SEM-20 maps a source to the company types of `company_model.md` §3.3 (core, pack and company types), not to the closed list alone. Their tasks stay 3746, 4186 and 4187, and they block ONT slices.
+
 **D247 (2026-12-03, owner directive, task 4967):** rule 6 (`shape_only`),
 D-SEM-5 and "never a value" of SEM-18 yield to a measured gain in accuracy.
 §15 holds the design and the rows SEM-V0 to SEM-V9, SEM-VM, KG-V1 and KG-V2.
