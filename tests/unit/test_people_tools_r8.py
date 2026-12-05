@@ -202,6 +202,10 @@ def world(promoted, monkeypatch):  # noqa: F811
     monkeypatch.setattr(pt.httpx, "AsyncClient",
                         lambda **kw: _REAL_CLIENT(transport=transport, **kw))
     monkeypatch.setattr(pt, "_current_user_email", lambda: w.member)
+    # Task 5249: people_me reads as the VERIFIED member of a solo chat. The
+    # world's member is the verified one, in the member's own chat.
+    monkeypatch.setattr(pt, "_run_member", lambda: w.member)
+    monkeypatch.setattr(pt, "_solo", lambda: True)
     yield w
     with promoted.admin_engine.begin() as c:
         c.execute(text("DELETE FROM people WHERE lower(email) LIKE :t"),

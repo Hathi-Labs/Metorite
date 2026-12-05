@@ -43,6 +43,8 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
+import CardMenu from "@/components/studio/CardMenu";
+import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -135,6 +137,8 @@ function Off() {
 
 function Ide({ pkg }: { pkg: string }) {
   const router = useRouter();
+  // The same delete as the app page. A deleted app returns to the library.
+  const remove = usePackageDelete(pkg, () => router.replace("/studio"));
   const params = useSearchParams();
   const { isMobile } = useViewMode();
   const rawWatch = useDraftWatch(pkg);
@@ -315,13 +319,19 @@ function Ide({ pkg }: { pkg: string }) {
       <Button variant="secondary" size="sm" icon="ExternalLink" href={previewHref(pkg, object ?? undefined)}>
         Open app
       </Button>
+      <CardMenu name={draft.name} busy={remove.reading} items={[
+        { label: "Delete app", icon: "Trash2", onSelect: () => void remove.ask(), danger: true },
+      ]} />
     </>
   );
 
   const explorer = <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} fullNames={ONE_IDE} />;
-  const stale = watch.stale ? (
-    <p role="status" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{watch.stale}</p>
-  ) : null;
+  const stale = (
+    <>
+      {watch.stale ? <p role="status" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{watch.stale}</p> : null}
+      {remove.readProblem ? <p role="alert" className="border-b border-border px-3 py-1 text-xs text-destructive">{remove.readProblem}</p> : null}
+    </>
+  );
   const locked = editor.locked || change.undoing;
   const lockedLine = editor.state.fault !== null && tab !== "code" && tab !== "files" ? (
     <p role="status" className="border-b border-border px-3 py-1 text-xs text-warning">
@@ -399,6 +409,7 @@ function Ide({ pkg }: { pkg: string }) {
             connections={panel.lines} missing={panel.missing} failure={panel.failure} onRetry={refreshConns} retrying={retrying} /> : null}
         </div>
         {dialog}
+        {remove.dialog}
       </Frame>
     );
   }
@@ -424,6 +435,7 @@ function Ide({ pkg }: { pkg: string }) {
         </div>
       </div>
       {dialog}
+      {remove.dialog}
     </Frame>
   );
 }

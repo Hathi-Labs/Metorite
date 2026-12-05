@@ -17,6 +17,23 @@ Credentials JSON shape for generic IMAP accounts:
     "smtp_password": "...",
     "smtp_use_starttls": true
   }
+
+The import by date (task 5225, ``email_app_master_plan.md`` §10.4.18):
+
+* ``import_batches`` searches INBOX and Sent with ``UID SEARCH SINCE`` on the
+  floor of ``import_window.sync_floor``, orders the mails of both by their
+  internal date, and reads them newest first in batches. A resume passes the
+  date that it reached. A change of UIDVALIDITY plans the rest again, by date.
+  A mail of Sent gets the id ``<mailbox>:<uid>`` (task 4100). It reads no
+  Drafts.
+* ``sync_messages`` reads each new UID of INBOX after the cursor. With no
+  cursor it reads the newest mails, and the mail since the catch-up watermark.
+  It reads no Sent.
+* ``list_messages`` pages older mail for "Load older", down to the ceiling.
+
+``SINCE`` and ``BEFORE`` compare the date of the internal date and not its
+time or zone. So each search takes one day of margin on each side, and the
+exact test runs on the internal date.
 """
 
 from __future__ import annotations
@@ -31,16 +48,18 @@ import smtplib
 import socket
 import ssl
 import threading
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from email.header import decode_header
 from email.mime.text import MIMEText
 from email.utils import getaddresses, parsedate_to_datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_common.brand import product_name
 from acb_common.public_address import PublicAddressRefused, pinned_public_address
 
+from .. import import_window
 from ..addresses import (
     first_raw_header,
     parse_address_list,
@@ -52,9 +71,11 @@ from .base import (
     BaseEmailProvider,
     EmailFolder,
     EmailMessage,
+    EstimateCallback,
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
+    received_key,
     sign_in_fault,
 )
 
@@ -62,6 +83,25 @@ from .base import (
 _SIGN_IN_NAME = "IMAP"
 
 _log = logging.getLogger(__name__)
+
+
+#: The most new mails that one recurring sweep reads (task 5225). The cursor
+#: stops at the last UID that it read, so the next sweep reads the rest.
+SWEEP_MAX_MAILS = 500
+
+#: The UIDs of one date FETCH of the import plan.
+_PLAN_CHUNK = 500
+
+#: A change of UIDVALIDITY plans an import again at most this often in one run.
+#: After that the run fails, and the next cycle resumes it by date.
+IMPORT_REPLANS = 3
+
+#: The month names of an IMAP date. ``strftime('%b')`` follows the locale.
+_IMAP_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+#: The items of a full read. ``BODY.PEEK`` leaves the mail unread.
+_FULL_ITEMS = "(UID FLAGS INTERNALDATE BODY.PEEK[])"
 
 
 #: The wait of one IMAP socket step, in seconds. A stored ``imap_timeout`` is
@@ -236,6 +276,10 @@ SMTP_TOTAL_S = 60.0
 class IMAPProvider(BaseEmailProvider):
     """IMAP + SMTP email provider for generic email accounts."""
 
+    #: The mails that a first import reads before the cycle pauses, so the
+    #: recurring sweep gets its turn. The next cycle resumes by date.
+    IMPORT_CYCLE_MAILS = 500
+
     def __init__(self, credentials: dict[str, Any]):
         super().__init__(credentials)
         self._imap: imaplib.IMAP4 | None = None
@@ -361,18 +405,11 @@ class IMAPProvider(BaseEmailProvider):
             for line in data:
                 if not line:
                     continue
-                decoded = (
-                    line.decode("utf-8", errors="replace")
-                    if isinstance(line, bytes)
-                    else str(line)
-                )
-                parts = decoded.split('"')
-                if len(parts) >= 4:
-                    name = parts[3]
-                elif len(parts) >= 2:
-                    name = parts[-2].strip()
-                else:
-                    continue
+                # Task 5225: a server can send a name with no quotes (Dovecot
+                # sends ``Sent``). ``_list_entry`` reads each form, so "Load
+                # older" opens the real mailbox.
+                entry = _list_entry(line)
+                name = entry[1] if entry else ""
 
                 if not name:
                     continue
@@ -420,46 +457,54 @@ class IMAPProvider(BaseEmailProvider):
         page_token: str | None = None,
         canonical_override: str | None = None,
     ) -> tuple[list[EmailMessage], str | None]:
+        """One page of a folder, newest first, down to the ceiling.
+
+        "Load older" calls it (task 5225). ``page_token`` is None for the
+        newest page, ``u:<uidvalidity>:<uid>`` for the mails below the lowest
+        UID of the last page, or ``d:<date>`` from ``older_than_token``. The
+        answer gives the next token, or None when no older mail is left
+        above the ceiling of 180 days (D-EM-10). A token from another
+        UIDVALIDITY starts again at the newest page, because its UID names
+        nothing now."""
         imap = await self._get_imap()
 
         # IMAP per-message folder is inferred from flags (INBOX/DRAFTS/TRASH);
         # for any other mailbox we stamp the canonical key of the selected folder
         # so the message is filed under the folder the user actually opened.
         canon = canonical_override or canonical_folder(folder)
+        floor = import_window.sync_floor(since=None, import_since=None)
+        size = max(max_results, 1)
 
         def _list() -> tuple[list[EmailMessage], str | None]:
-            s, _ = imap.select(f'"{folder}"', readonly=True)
+            s, _ = imap.select(_imap_quote(folder), readonly=True)
             if s != "OK":
                 return [], None
+            _next, validity = _mailbox_status(imap, folder)
+            below, before = _read_page_token(page_token, validity)
+            if below is not None and below <= 1:
+                return [], None
 
-            search_criteria = "ALL"
+            criteria = _date_criteria(floor, before)
             if query:
                 if query in ("is:unread", "is:unread in:inbox"):
-                    search_criteria = "UNSEEN"
+                    criteria.append("UNSEEN")
                 elif query != "is:read":
-                    search_criteria = f'TEXT "{query}"'
+                    criteria.append(f'TEXT "{query}"')
+            if below is not None:
+                criteria += ["UID", f"1:{below - 1}"]
+            if canon in _IMPORT_CANONS:
+                criteria.append("UNDELETED")
 
-            s, data = imap.uid("SEARCH", None, search_criteria)
-            if s != "OK" or not data or not data[0]:
+            uids = _search_uids(imap, *criteria)
+            if below is not None:
+                uids = [u for u in uids if u < below]
+            page = uids[-size:]
+            if not page:
                 return [], None
 
-            uids = data[0].split()[-max_results:]
-            if not uids:
-                return [], None
-
-            uid_range = ",".join(
-                uid.decode() if isinstance(uid, bytes) else str(uid) for uid in uids
-            )
-            s, msg_data = imap.uid(
-                "FETCH",
-                uid_range,
-                "(FLAGS BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.500> INTERNALDATE UID)",
-            )
-            if s != "OK" or not msg_data:
-                return [], None
-
-            messages = _parse_imap_fetch(msg_data)
-            messages.reverse()
+            messages = [m for m in _fetch_full(imap, page)
+                        if _in_range(m.received_at, floor, before)]
+            messages.sort(key=received_key, reverse=True)
             # Stamp the canonical folder for non-INBOX mailboxes so Sent/Drafts/
             # user folders file correctly (the flag-based default is INBOX).
             # Task 4100: a UID is unique in one folder only, and the upsert
@@ -471,9 +516,16 @@ class IMAPProvider(BaseEmailProvider):
                     m.folder = canon
                     m.provider_message_id = imap_message_id(
                         folder, m.provider_message_id)
-            return messages, None
+            older = len(uids) > len(page)
+            return messages, f"u:{validity}:{page[0]}" if older else None
 
         return await asyncio.to_thread(_list)
+
+    @staticmethod
+    def older_than_token(when: datetime) -> str:
+        """The page token that starts "Load older" at ``when``, the oldest
+        mail that is stored. Pass it as ``page_token`` to ``list_messages``."""
+        return f"d:{_aware(when).isoformat()}"
 
     async def get_message(self, provider_message_id: str) -> EmailMessage:
         imap = await self._get_imap()
@@ -806,32 +858,29 @@ class IMAPProvider(BaseEmailProvider):
         *,
         delta_shadow: bool = False,
     ) -> SyncResult:
-        """Incremental sync using IMAP UIDNEXT/UIDVALIDITY.
+        """The recurring sweep of INBOX, by UID.
 
-        history_id format: "last_uid:uidvalidity".  ``deep``/``since``/
-        ``catch_up``/``delta_shadow`` are accepted for interface parity but
-        unused (IMAP is UID-incremental only).
+        history_id format: "last_uid:uidvalidity".
+
+        With a cursor, it reads each UID after ``last_uid``, the oldest first,
+        up to ``SWEEP_MAX_MAILS``. The cursor then stops at the last UID that
+        it read, so the next sweep reads the rest. With no cursor, or after a
+        change of UIDVALIDITY, it reads the newest ``max_results`` mails, and
+        the mail since ``catch_up`` (D-EM-13) down to ``since``.
+
+        ``deep=True`` reads the import of ``import_batches`` back to
+        ``since``. ``delta_shadow`` is for interface parity and unused.
         """
         imap = await self._get_imap()
 
-        def _sync() -> SyncResult:
+        def _sync(read_mail: bool) -> SyncResult:
             s, _ = imap.select("INBOX", readonly=True)
             if s != "OK":
                 return SyncResult(errors=["Cannot select INBOX"])
-
-            s, data = imap.status("INBOX", "(UIDNEXT UIDVALIDITY)")
-            if s != "OK" or not data or not data[0]:
+            try:
+                uidnext, uidvalidity = _mailbox_status(imap, "INBOX")
+            except RuntimeError:
                 return SyncResult(errors=["Cannot get mailbox status"])
-
-            status_str = (
-                data[0].decode("utf-8", errors="replace")
-                if isinstance(data[0], bytes)
-                else str(data[0])
-            )
-            uidnext_m = re.search(r"UIDNEXT\s+(\d+)", status_str)
-            uidvalidity_m = re.search(r"UIDVALIDITY\s+(\d+)", status_str)
-            uidnext = int(uidnext_m.group(1)) if uidnext_m else 0
-            uidvalidity = int(uidvalidity_m.group(1)) if uidvalidity_m else 0
 
             last_uid = 0
             stored_validity = None
@@ -839,45 +888,109 @@ class IMAPProvider(BaseEmailProvider):
                 parts = history_id.split(":", 1)
                 last_uid = int(parts[0]) if parts[0].isdigit() else 0
                 stored_validity = int(parts[1]) if parts[1].isdigit() else None
-
-            new_history_id = f"{max(uidnext - 1, last_uid)}:{uidvalidity}"
-
             if stored_validity is not None and stored_validity != uidvalidity:
                 last_uid = 0  # force full resync
 
-            range_str = f"{last_uid + 1}:*" if last_uid > 0 else "1:*"
-            s, search_data = imap.uid("SEARCH", None, range_str)
-            if s != "OK" or not search_data or not search_data[0]:
+            new_history_id = f"{max(uidnext - 1, last_uid)}:{uidvalidity}"
+            if not read_mail:
                 return SyncResult(new_history_id=new_history_id)
 
-            uids = search_data[0].split()[-max_results:]
-            if not uids:
-                return SyncResult(new_history_id=new_history_id)
+            if last_uid > 0:
+                # ``UID <set>`` searches by UID. A bare set names message
+                # sequence numbers. ``n:*`` also gives the highest UID when it
+                # is below n, so the filter drops it.
+                new = [u for u in _search_uids(imap, "UID", f"{last_uid + 1}:*")
+                       if u > last_uid]
+                limit = max(max_results, SWEEP_MAX_MAILS)
+                uids = new[:limit]
+                if len(new) > limit:
+                    new_history_id = f"{uids[-1]}:{uidvalidity}"
+            else:
+                uids = _search_uids(imap, "ALL")[-max(max_results, 1):]
+                if catch_up is not None:
+                    floor = import_window.sync_floor(since=since, import_since=None)
+                    back = _search_uids(
+                        imap, *_date_criteria(max(_aware(catch_up), floor), None))
+                    uids = sorted(set(uids) | set(back[-SWEEP_MAX_MAILS:]))
 
-            uid_range = ",".join(
-                uid.decode() if isinstance(uid, bytes) else str(uid) for uid in uids
-            )
-            s, msg_data = imap.uid(
-                "FETCH", uid_range, "(FLAGS BODY[] INTERNALDATE UID)"
-            )
-            if s != "OK" or not msg_data:
-                return SyncResult(errors=["FETCH failed"], new_history_id=new_history_id)
-
-            messages = _parse_imap_fetch_full(msg_data)
+            messages = _fetch_full(imap, uids) if uids else []
             return SyncResult(
                 messages_synced=len(messages),
                 messages=messages,
                 new_history_id=new_history_id,
             )
 
-        # NOTE: IMAP sync is INBOX-only.  IMAP UIDs are unique only *within* a
-        # mailbox (they restart per folder), but email_messages enforces a global
-        # UNIQUE(account_id, provider_message_id) and get_message/apply_flags/
-        # move all treat the id as a bare INBOX UID.  Syncing other mailboxes
-        # would let e.g. a Sent UID collide with an Inbox UID and clobber it.
-        # Multi-folder IMAP needs folder-namespaced ids end-to-end first (see the
-        # email review notes); until then user folders stay empty for IMAP.
-        return await asyncio.to_thread(_sync)
+        # NOTE: the sweep reads INBOX only, because its cursor holds one
+        # UIDVALIDITY and one UID. The import also reads Sent, with
+        # the ids ``<mailbox>:<uid>`` of task 4100 (task 5225).
+        result = await asyncio.to_thread(_sync, not deep)
+        if deep and not result.errors:
+            result.messages = [
+                m async for batch in self.import_batches(since) for m in batch]
+            result.messages_synced = len(result.messages)
+        return result
+
+    async def import_batches(
+        self,
+        since: datetime | None,
+        until: datetime | None = None,
+        size: int = 100,
+        *,
+        on_estimate: EstimateCallback | None = None,
+    ) -> AsyncIterator[list[EmailMessage]]:
+        """The import of INBOX and Sent by date, newest first (task
+        5225).
+
+        It plans first. For each folder, ``UID SEARCH SINCE`` gives the UIDs
+        of the range, and a FETCH of ``INTERNALDATE`` gives their dates. A
+        client can move old mail into a folder, so a high UID can hold an old
+        date. The plan orders the mails of both folders by date. Then it
+        reads them in batches of ``size`` mails. Each batch is newest first,
+        and no batch holds a mail older than one before it. So the scheduler
+        can resume at the oldest date that it wrote (``until``), and the one
+        resume point serves each folder.
+
+        It reads no mail older than the ceiling, whatever ``since`` says
+        (``import_window.sync_floor``, D-EM-10).
+
+        A change of UIDVALIDITY makes each planned UID of that folder
+        worthless. The batch that saw it is dropped, and the rest is planned
+        again from the oldest date that was given. After ``IMPORT_REPLANS``
+        plans, it raises."""
+        floor = import_window.sync_floor(since=since, import_since=None)
+        top = None if until is None else _aware(until)
+        size = max(size, 1)
+
+        pending = await self._in_imap(_plan_import, floor, top)
+        if on_estimate is not None:
+            await on_estimate(len(pending))
+
+        reached = top
+        replans = 0
+        while pending:
+            messages = await self._in_imap(_fetch_planned, pending[:size])
+            if messages is None:
+                replans += 1
+                if replans > IMPORT_REPLANS:
+                    raise RuntimeError("IMAP UIDVALIDITY keeps changing")
+                _log.warning("imap.import_uidvalidity_changed replans=%d", replans)
+                pending = await self._in_imap(_plan_import, floor, reached)
+                continue
+            pending = pending[size:]
+            messages = [m for m in messages
+                        if _in_range(m.received_at, floor, top)]
+            messages.sort(key=received_key, reverse=True)
+            if messages:
+                dated = [_aware(m.received_at) for m in messages if m.received_at]
+                if dated:
+                    reached = min(dated)
+                yield messages
+
+    async def _in_imap(self, step: Callable[..., Any], *args: Any) -> Any:
+        """Run ``step(imap, *args)`` on a worker thread. ``_get_imap``
+        connects again when the server dropped the connection."""
+        imap = await self._get_imap()
+        return await asyncio.to_thread(step, imap, *args)
 
     async def get_attachment(
         self, provider_message_id: str, provider_attachment_id: str
@@ -903,6 +1016,199 @@ class IMAPProvider(BaseEmailProvider):
             raise ValueError("No attachment data in response")
 
         return await asyncio.to_thread(_get_att)
+
+
+# -- The search and the read by date (task 5225) --------------------------------
+
+
+def _aware(value: datetime) -> datetime:
+    """``value`` in UTC. A naive value is read as UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _in_range(
+    received_at: datetime | None, floor: datetime, top: datetime | None,
+) -> bool:
+    """True for a mail from ``floor`` to ``top``, both ends included. A mail
+    with no date counts, as ``import_window.below_floor`` keeps it."""
+    if received_at is None:
+        return True
+    if import_window.below_floor(received_at, floor):
+        return False
+    return top is None or _aware(received_at) <= top
+
+
+def _imap_date(value: datetime) -> str:
+    """The date of an IMAP search key, as ``05-Dec-2026``."""
+    day = _aware(value)
+    return f"{day.day:02d}-{_IMAP_MONTHS[day.month - 1]}-{day.year}"
+
+
+def _date_criteria(since: datetime, until: datetime | None) -> list[str]:
+    """The search keys of the mails from ``since`` to ``until``.
+
+    A server compares the date of the internal date in its own zone, and
+    ``BEFORE`` leaves out its day. So each end takes one day of margin, and
+    ``_in_range`` then tests the exact time."""
+    keys = ["SINCE", _imap_date(since - timedelta(days=1))]
+    if until is not None:
+        keys += ["BEFORE", _imap_date(until + timedelta(days=2))]
+    return keys
+
+
+def _search_uids(imap: Any, *criteria: str) -> list[int]:
+    """The UIDs of the selected mailbox that match, ascending."""
+    status, data = imap.uid("SEARCH", None, *criteria)
+    if status != "OK":
+        raise RuntimeError(f"IMAP UID SEARCH answered {status}")
+    found = b" ".join(d for d in (data or []) if isinstance(d, bytes))
+    return sorted(int(u) for u in found.split() if u.isdigit())
+
+
+def _mailbox_status(imap: Any, mailbox: str) -> tuple[int, int]:
+    """``(uidnext, uidvalidity)`` of ``mailbox``."""
+    name = "INBOX" if mailbox.upper() == "INBOX" else _imap_quote(mailbox)
+    status, data = imap.status(name, "(UIDNEXT UIDVALIDITY)")
+    if status != "OK" or not data or not data[0]:
+        raise RuntimeError(f"IMAP STATUS answered {status}")
+    line = (data[0].decode("utf-8", errors="replace")
+            if isinstance(data[0], bytes) else str(data[0]))
+    nxt = re.search(r"UIDNEXT\s+(\d+)", line)
+    validity = re.search(r"UIDVALIDITY\s+(\d+)", line)
+    return (int(nxt.group(1)) if nxt else 0,
+            int(validity.group(1)) if validity else 0)
+
+
+def _uid_dates(imap: Any, uids: list[int]) -> dict[int, datetime | None]:
+    """The internal date of each UID that the server still has."""
+    dates: dict[int, datetime | None] = {}
+    for start in range(0, len(uids), _PLAN_CHUNK):
+        chunk = ",".join(str(u) for u in uids[start:start + _PLAN_CHUNK])
+        status, data = imap.uid("FETCH", chunk, "(UID INTERNALDATE)")
+        if status != "OK":
+            raise RuntimeError(f"IMAP UID FETCH answered {status}")
+        for item in data or []:
+            head = item[0] if isinstance(item, tuple) else item
+            if not isinstance(head, bytes):
+                continue
+            line = head.decode("ascii", errors="replace")
+            uid = re.search(r"\bUID\s+(\d+)", line)
+            if uid:
+                dates[int(uid.group(1))] = _parse_imap_internaldate(
+                    _internaldate_text(line))
+    return dates
+
+
+class _Planned(NamedTuple):
+    """One mail of an import plan."""
+
+    mailbox: str
+    canon: str
+    validity: int
+    uid: int
+    when: datetime | None
+
+
+def _select_for_import(imap: Any, mailbox: str, canon: str) -> bool:
+    """Select ``mailbox`` for a read. False when the server refuses a folder
+    other than INBOX. A refusal of INBOX raises."""
+    inbox = canon == "inbox"
+    status, _ = imap.select(
+        "INBOX" if inbox else _imap_quote(mailbox), readonly=True)
+    if status == "OK":
+        return True
+    if inbox:
+        raise RuntimeError("Cannot select INBOX")
+    return False
+
+
+def _plan_import(
+    imap: Any, floor: datetime, top: datetime | None,
+) -> list[_Planned]:
+    """The mails of INBOX and Sent from ``floor`` to ``top``, newest
+    first by internal date. A folder that the server will not open is skipped,
+    with a warning, so INBOX still imports. A mail of Sent that a
+    client flagged ``\\Deleted`` stays out."""
+    planned: list[_Planned] = []
+    for mailbox, canon in _import_folders(imap):
+        if not _select_for_import(imap, mailbox, canon):
+            _log.warning("imap.import_folder_skipped folder=%s", canon)
+            continue
+        _next, validity = _mailbox_status(imap, mailbox)
+        criteria = _date_criteria(floor, top)
+        if canon != "inbox":
+            criteria.append("UNDELETED")
+        uids = _search_uids(imap, *criteria)
+        dates = _uid_dates(imap, uids)
+        planned += [
+            _Planned(mailbox, canon, validity, u, dates[u])
+            for u in uids if u in dates and _in_range(dates[u], floor, top)]
+    last = datetime.max.replace(tzinfo=UTC)
+    planned.sort(key=lambda p: (p.when or last, p.uid), reverse=True)
+    return planned
+
+
+def _fetch_planned(
+    imap: Any, batch: list[_Planned],
+) -> list[EmailMessage] | None:
+    """The mails of one planned batch, or None when the UIDVALIDITY of a
+    folder changed, so a UID can name another mail. It reads the value before
+    and after each folder.
+
+    A mail outside INBOX takes the canonical folder and the id
+    ``<mailbox>:<uid>`` of task 4100, as "Load older" gives it. So the two
+    never make two rows for one mail."""
+    folders: dict[tuple[str, str, int], list[int]] = {}
+    for item in batch:
+        folders.setdefault(
+            (item.mailbox, item.canon, item.validity), []).append(item.uid)
+    messages: list[EmailMessage] = []
+    for (mailbox, canon, validity), uids in folders.items():
+        if not _select_for_import(imap, mailbox, canon):
+            raise RuntimeError(f"Cannot select the {canon} folder")
+        if _mailbox_status(imap, mailbox)[1] != validity:
+            return None
+        found = _fetch_full(imap, uids)
+        if _mailbox_status(imap, mailbox)[1] != validity:
+            return None
+        if canon != "inbox":
+            for m in found:
+                m.folder = canon
+                m.provider_message_id = imap_message_id(
+                    mailbox, m.provider_message_id)
+        messages += found
+    return messages
+
+
+def _fetch_full(imap: Any, uids: list[int]) -> list[EmailMessage]:
+    """The full mails of ``uids`` in the selected mailbox, unread as before.
+
+    A UID that the server no longer holds gives no mail, and no error."""
+    status, data = imap.uid(
+        "FETCH", ",".join(str(u) for u in uids), _FULL_ITEMS)
+    if status != "OK":
+        raise RuntimeError(f"IMAP UID FETCH answered {status}")
+    return _parse_imap_fetch_full(data or [])
+
+
+def _read_page_token(
+    token: str | None, validity: int,
+) -> tuple[int | None, datetime | None]:
+    """``(below_uid, before)`` of a page token of ``list_messages``.
+
+    A token of another UIDVALIDITY, or a token that does not parse, gives the
+    newest page."""
+    kind, _, rest = (token or "").partition(":")
+    if kind == "u":
+        stored, _, uid = rest.partition(":")
+        if stored == str(validity) and uid.isdigit():
+            return int(uid), None
+    if kind == "d":
+        with contextlib.suppress(ValueError):
+            return None, _aware(datetime.fromisoformat(rest))
+    return None, None
 
 
 # -- The trash of one INBOX message (task 4025) --------------------------------
@@ -979,21 +1285,52 @@ def _list_entry(item: Any) -> tuple[set[str], str] | None:
     return flags, raw
 
 
-def _find_trash_folder(imap: Any) -> str | None:
-    """The Trash folder of the account, read from LIST, or None.
+#: Task 5225: the folders that the import reads besides INBOX, as (canonical
+#: key, SPECIAL-USE flag of RFC 6154, names for a server with no flag). Drafts
+#: is deferred (§10.4.18), so it is not here.
+IMPORT_FOLDERS = (
+    ("sent", "\\sent", (
+        "Sent", "Sent Items", "Sent Messages", "Sent Mail", "INBOX.Sent",
+        "INBOX/Sent", "[Gmail]/Sent Mail")),
+)
+_IMPORT_CANONS = tuple(canon for canon, _flag, _names in IMPORT_FOLDERS)
+
+
+def _open_folders(imap: Any) -> list[tuple[set[str], str]]:
+    """The flags and the name of each folder of LIST that can be opened.
 
     LIST selects no folder, so it cannot move the selected folder."""
     typ, data = imap.list()
     if typ != "OK":
         raise RuntimeError(f"IMAP LIST answered {typ}")
+    entries = (_list_entry(item) for item in data or [])
+    return [
+        (flags, name) for flags, name in filter(None, entries)
+        if "\\noselect" not in flags and "\\nonexistent" not in flags]
+
+
+def _import_folders(imap: Any) -> list[tuple[str, str]]:
+    """``(mailbox, canonical)`` of each folder of the import, INBOX first.
+
+    The SPECIAL-USE flag wins over each name. A server with neither has no
+    such folder, and the import reads the others."""
+    listed = _open_folders(imap)
+    by_name = {name.lower(): name for _flags, name in listed}
+    folders = [("INBOX", "inbox")]
+    for canon, flag, names in IMPORT_FOLDERS:
+        found = next((name for flags, name in listed if flag in flags), None)
+        if found is None:
+            found = next((by_name[n.lower()] for n in names
+                          if n.lower() in by_name), None)
+        if found is not None and found.upper() != "INBOX":
+            folders.append((found, canon))
+    return folders
+
+
+def _find_trash_folder(imap: Any) -> str | None:
+    """The Trash folder of the account, read from LIST, or None."""
     names: list[str] = []
-    for item in data or []:
-        entry = _list_entry(item)
-        if entry is None:
-            continue
-        flags, name = entry
-        if "\\noselect" in flags or "\\nonexistent" in flags:
-            continue
+    for flags, name in _open_folders(imap):
         if "\\trash" in flags:
             return name
         names.append(name)
@@ -1156,69 +1493,39 @@ def _parse_imap_internaldate(raw_date: str) -> datetime | None:
         return None
 
 
-def _parse_imap_fetch(msg_data: list) -> list[EmailMessage]:
-    """Parse IMAP FETCH response (headers + text preview + flags + internaldate).
-
-    Used by list_messages() for fast listing without full body.
-    """
-    messages: list[EmailMessage] = []
-    current: dict[str, Any] = {}
-
-    for item in msg_data:
-        if item is None:
-            continue
-        if isinstance(item, bytes):
-            continue
-        if isinstance(item, tuple):
-            # Extract UID from the fetch response
-            response_str = item[0].decode("utf-8", errors="replace") if isinstance(item[0], bytes) else str(item[0])
-            uid_match = re.search(r"UID\s+(\d+)", response_str)
-            uid = uid_match.group(1) if uid_match else ""
-
-            flags_match = re.search(r"FLAGS\s+\(([^)]*)\)", response_str)
-            flags = flags_match.group(1).split() if flags_match else []
-
-            internaldate_match = response_str.split("INTERNALDATE ")[1].split(")")[0].strip().strip('"') if "INTERNALDATE " in response_str else ""
-            internaldate_match = internaldate_match.split(" UID")[0] if " UID" in internaldate_match else internaldate_match
-
-            if isinstance(item[1], bytes):
-                raw_body = item[1].decode("utf-8", errors="replace")
-            else:
-                raw_body = str(item[1]) if item[1] else ""
-
-            msg = _parse_one_imap_message(raw_body, uid, flags, internaldate_match)
-            if msg:
-                messages.append(msg)
-
-    return messages
+def _internaldate_text(line: str) -> str:
+    """The quoted value of ``INTERNALDATE`` in one FETCH line, or ""."""
+    found = re.search(r'INTERNALDATE\s+"([^"]*)"', line)
+    return found.group(1) if found else ""
 
 
 def _parse_imap_fetch_full(msg_data: list) -> list[EmailMessage]:
     """Parse IMAP FETCH response with full BODY[].
 
-    Used by sync_messages() and get_message() for complete message data.
+    Used by the sync, the import, "Load older" and get_message. A server can
+    name an attribute before the literal or after it, so each mail reads the
+    line of its literal and the line that follows it.
     """
     messages: list[EmailMessage] = []
+    parts = list(msg_data)
 
-    for item in msg_data:
+    for i, item in enumerate(parts):
         if item is None or not isinstance(item, tuple):
             continue
 
-        response_str = item[0].decode("utf-8", errors="replace") if isinstance(item[0], bytes) else str(item[0])
-        uid_match = re.search(r"UID\s+(\d+)", response_str)
+        line = item[0].decode("utf-8", errors="replace") if isinstance(item[0], bytes) else str(item[0])
+        after = parts[i + 1] if i + 1 < len(parts) else b""
+        if isinstance(after, bytes):
+            line += " " + after.decode("utf-8", errors="replace")
+        uid_match = re.search(r"UID\s+(\d+)", line)
         uid = uid_match.group(1) if uid_match else ""
 
-        flags_match = re.search(r"FLAGS\s+\(([^)]*)\)", response_str)
+        flags_match = re.search(r"FLAGS\s+\(([^)]*)\)", line)
         flags = flags_match.group(1).split() if flags_match else []
-
-        internaldate_match = ""
-        if "INTERNALDATE " in response_str:
-            internaldate_match = response_str.split("INTERNALDATE ")[1].split(")")[0].strip().strip('"')
-            internaldate_match = internaldate_match.split(" UID")[0] if " UID" in internaldate_match else internaldate_match
 
         raw_body = item[1].decode("utf-8", errors="replace") if isinstance(item[1], bytes) else str(item[1])
 
-        msg = _parse_one_imap_message(raw_body, uid, flags, internaldate_match)
+        msg = _parse_one_imap_message(raw_body, uid, flags, _internaldate_text(line))
         if msg:
             messages.append(msg)
 
