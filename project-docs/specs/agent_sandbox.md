@@ -1443,10 +1443,14 @@ the session file store gives bytes that the model wrote.
 
 (Task 5354) The command can `chmod 555` the package dir. So the restore first
 gives the owner `rwx` on `pkg/` and each dir below it, through
-`safe_open.make_tree_writable`, and follows no link. A restore that still
-fails closes the build. The round fails with `smoke_restore_failed`, the
-session file store refuses each read, and the next round refuses and ends
-the build.
+`safe_open.make_tree_writable`, and follows no link. The engine sets the
+flag `restore_failed` before the restore, and clears it only when the
+restore ends with success. So a restore that fails, or a cancel during it,
+closes the build.
+
+(Task 5354) A closed build fails the round with `smoke_restore_failed`. The session
+file store refuses each read, list and check of a name. The next round
+refuses and ends the build.
 
 (Task 5354) A `revoke_step` that fails gets one more try. A second fault
 fails the round with `smoke_revoke_failed`, and the next round refuses and

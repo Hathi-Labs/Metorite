@@ -1039,13 +1039,17 @@ class ToolBuild:
                 await asyncio.shield(self._revoke(minted))
             finally:
                 if snapshot is not None:
+                    # Fail closed: pkg/ may hold bytes of the command. The
+                    # flag clears only when the restore ends with success, so
+                    # a cancel or a timeout of this await leaves it set.
+                    self.restore_failed = True
                     try:
                         await asyncio.shield(self._restore_pkg(snapshot))
                     except Exception as exc:
-                        # Fail closed: pkg/ may hold bytes of the command.
                         _log.warning("user_tool_build.restore_failed",
                                      error=type(exc).__name__)
-                        self.restore_failed = True
+                    else:
+                        self.restore_failed = False
         if self.revoke_failed:
             return RoundResult(False, "failed", REVOKE_FAILED, getattr(ran, "exit_code", None))
         if self.restore_failed:
@@ -3295,13 +3299,17 @@ class PackageFileStore:
         async with _broker().host_files(self._build.handle):
             yield self._build.tool_data
 
+    def _refuse_if_unsafe(self) -> None:
+        """Task 5354: after a failed restore, ``pkg/`` may hold bytes or names
+        that a command with the token wrote. Each read of the store refuses."""
+        if self._build.restore_failed:
+            raise ValueError("The package could not be put back after the smoke test, "
+                             "so no file of it is read.")
+
     async def read(self, path: str) -> str | None:
         from acb_skills import safe_open
 
-        if self._build.restore_failed:
-            # Task 5354: pkg/ may hold bytes of a command with the token.
-            raise ValueError("The package could not be put back after the smoke test, "
-                             "so no file of it is read.")
+        self._refuse_if_unsafe()
         rel = f"{PKG_DIR}/{self._name(path)}"
         async with self._held() as root:
             raw = await asyncio.to_thread(safe_open.read_bytes, root, rel,
@@ -3332,6 +3340,7 @@ class PackageFileStore:
     async def file_exists(self, path: str) -> bool:
         from acb_skills import safe_open
 
+        self._refuse_if_unsafe()
         rel = f"{PKG_DIR}/{self._name(path)}"
         async with self._held() as root:
             return bool(await asyncio.to_thread(safe_open.is_file, root, rel))
@@ -3341,6 +3350,7 @@ class PackageFileStore:
 
         from acb_skills import safe_open
 
+        self._refuse_if_unsafe()
         if str(directory or "").strip() not in ("", ".", "/"):
             return []
         async with self._held() as root:

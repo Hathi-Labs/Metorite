@@ -922,7 +922,8 @@ async def test_a_failed_restore_ends_the_build(
     round refuses and runs nothing, and the build row ends with that class.
 
     Mutations: let the restore fault go up as a round fault, or drop the
-    flag check of ``_run_smoke``, or drop the read refusal -> red."""
+    flag check of ``_run_smoke``, or drop the refusal of ``read``,
+    ``file_exists`` or ``list_children`` -> red."""
     from acb_skills import safe_open
 
     ute = engine.ute
@@ -937,8 +938,13 @@ async def test_a_failed_restore_ends_the_build(
             write_package(engine.tool_data / "pkg", package_files())
             first = await build.run_smoke()
             assert (first.passed, first.error_class) == (False, ute.RESTORE_FAILED)
+            store = ute.PackageFileStore(build)
             with pytest.raises(ValueError):
-                await ute.PackageFileStore(build).read("main.py")
+                await store.read("main.py")
+            with pytest.raises(ValueError):
+                await store.file_exists("main.py")
+            with pytest.raises(ValueError):
+                await store.list_children("")
             execs = len(engine.broker.execs())
             mints = len(engine.stores.mints)
             try:
@@ -950,6 +956,74 @@ async def test_a_failed_restore_ends_the_build(
     rows = [(r["phase"], r["outcome"], r["error_class"]) for r in engine.stores.rows]
     assert rows == [("smoke", "failed", "smoke_restore_failed"),
                     ("build", "failed", "smoke_restore_failed")]
+
+
+async def test_a_restore_fault_with_no_later_round_ends_the_build(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5354, the ``closed_class`` branch of :func:`start_build`. The
+    restore fails, and the block then ends with no exception, as the Studio
+    session does. The build row still reads ``smoke_restore_failed``.
+
+    Mutation: drop the ``closed_class`` branch -> the row reads
+    ``build_no_pass`` -> red."""
+    from acb_skills import safe_open
+
+    ute = engine.ute
+    passing(engine.broker)
+
+    def locked(root: Any, rel: str, **kw: Any) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(safe_open, "make_tree_writable", locked)
+    async with ute.start_build({"crm:read"}) as build:
+        write_package(engine.tool_data / "pkg", package_files())
+        first = await build.run_smoke()
+    assert first.error_class == ute.RESTORE_FAILED
+    rows = [(r["phase"], r["outcome"], r["error_class"]) for r in engine.stores.rows]
+    assert rows == [("smoke", "failed", "smoke_restore_failed"),
+                    ("build", "failed", "smoke_restore_failed")]
+
+
+async def test_a_cancel_during_the_restore_leaves_the_build_closed(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 5354. A cancel reaches the round while the shielded restore runs,
+    and the restore then fails. The flag is set before the restore, so the
+    build stays closed.
+
+    Mutation: set the flag only in the ``except`` of the restore -> red."""
+    import threading
+
+    from acb_skills import safe_open
+
+    ute = engine.ute
+    passing(engine.broker)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_then_fail(root: Any, rel: str, **kw: Any) -> None:
+        entered.set()
+        release.wait(10)
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(safe_open, "make_tree_writable", slow_then_fail)
+    held: dict[str, Any] = {}
+
+    async def one_round() -> None:
+        async with ute.start_build({"crm:read"}) as build:
+            held["build"] = build
+            write_package(engine.tool_data / "pkg", package_files())
+            await build.run_smoke()
+
+    task = asyncio.create_task(one_round())
+    try:
+        assert await asyncio.to_thread(entered.wait, 10), "the restore did not start"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert held["build"].restore_failed, "a cancel left the build open"
+    finally:
+        release.set()
+        await asyncio.sleep(0.2)
+    assert held["build"].restore_failed
 
 
 def _failing_revoke(engine: Any, monkeypatch: pytest.MonkeyPatch, *, phase: str,
