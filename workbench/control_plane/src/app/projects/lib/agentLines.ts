@@ -436,7 +436,8 @@ function routeLevel(
       const at = level ? a.y : a.x;
       const lo = level ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
       const hi = level ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
-      for (const r of list) if (Math.abs(r.at - at) < lane - 0.01 && Math.min(hi, r.hi) - Math.max(lo, r.lo) > 1) n++;
+      // AMR-25: a run ON another line (closer than 2) reads as one line with it. It weighs half a card.
+      for (const r of list) if (Math.abs(r.at - at) < lane - 0.01 && Math.min(hi, r.hi) - Math.max(lo, r.lo) > 1) n += Math.abs(r.at - at) < 2 ? 25 : 1;
     }
     return n;
   };
@@ -533,6 +534,15 @@ function routeLevel(
   // AMR-24: only when no clear route came of the old set: a level just above or below the end, so the last run
   // does not lie at the slot beside another line's run. A map that the old set routed clear keeps its routes.
   if (!clearNow()) stage([], [ey - o, ey + o]);
+  // AMR-25: only when each route so far goes through a node: the shortest stub, for a card with another node
+  // close in front of the side. A route through that node is worse than a short turn.
+  const xr = sx + dS * r;
+  if (best && (best as { key: Key }).key[0] >= 1000 && startOk(xr) && !x1s.includes(xr)) {
+    x1s.push(xr);
+    for (const y of tried.ys)
+      for (const x2 of x2s)
+        consider([start.at, { x: xr, y: sy }, { x: xr, y }, { x: x2, y }, { x: x2, y: ey }, end.at], opts.below ? (y >= lowest ? 0 : 2) : 1);
+  }
   // Last, the channels of the best route so far, each moved by up to three lanes, so a run can stand beside another line.
   if (!clearNow() && best) {
     const shifts = [0, -3, -2, -1, 1, 2, 3].map((k) => k * lane);
@@ -687,6 +697,11 @@ export interface BranchInput {
   cards: readonly Box[];
   /** The runs of the other lines and trunks. */
   runs: readonly Run[];
+  /**
+   * A lone line, not a branch: the way leaves `trunk` once, to this side, and
+   * `span` does not count. It may then turn on the column of `trunk`.
+   */
+  out?: Side;
 }
 
 /** The step of the direction codes: right, down, left, up. */
@@ -720,7 +735,7 @@ function axis(fixed: readonly number[], more: readonly number[], lo: number, hi:
  * trunk. `null`: the grid holds no way.
  */
 export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
-  const { trunk, span, end, side, endRun, clear, lane, solid, cards, runs } = input;
+  const { trunk, span, end, side, endRun, clear, lane, solid, cards, runs, out } = input;
   const into = INTO[side];
   const goal = { x: end.x - DIRS[into][0] * endRun, y: end.y - DIRS[into][1] * endRun };
   const x0 = Math.min(trunk.x, goal.x) - margin;
@@ -778,8 +793,11 @@ export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
     block(margins, 2e4);
     for (const r of flat ? level : upright)
       for (let j = 0; j < across.length; j++) {
-        if (Math.abs(r.at - across[j]) >= lane - 0.01) continue;
-        for (let i = 0; i + 1 < along.length; i++) if (Math.min(along[i + 1], r.hi) - Math.max(along[i], r.lo) > 1) put(i, j, 4e3);
+        const gap = Math.abs(r.at - across[j]);
+        if (gap >= lane - 0.01) continue;
+        // A run ON another line costs as much as a way through a box: the two lines would read as one.
+        const cost = gap < 2 ? 1e6 : 4e3;
+        for (let i = 0; i + 1 < along.length; i++) if (Math.min(along[i + 1], r.hi) - Math.max(along[i], r.lo) > 1) put(i, j, cost);
       }
     // A crossing counts at the step that passes it.
     for (const r of flat ? upright : level) {
@@ -831,8 +849,17 @@ export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
     from[state] = prev;
     push(cost, state);
   };
+  const OUT: Record<Side, number> = { right: 0, bottom: 1, left: 2, top: 3 };
+  const ty = ys.indexOf(trunk.y);
+  if (out) {
+    // A lone line leaves its card once, straight out of the side.
+    const dir = OUT[out];
+    const jx = tx + DIRS[dir][0];
+    const jy = ty + DIRS[dir][1];
+    if (jx >= 0 && jx < nx && jy >= 0 && jy < ny) relax(step(tx, ty, dir), jx, jy, dir, -2 - ty);
+  }
   // The branch leaves the trunk level, to the right or to the left. At the stub, the left would turn back.
-  for (let iy = 0; iy < ny; iy++) {
+  for (let iy = 0; iy < ny && !out; iy++) {
     const y = ys[iy];
     if (y < span.lo - 0.01 || y > span.hi + 0.01) continue;
     const reach = Math.abs(y - trunk.y) * 0.5;
@@ -867,7 +894,7 @@ export function branchRoute(input: BranchInput, margin: number): Pt[] | null {
       const jx = ix + DIRS[next][0];
       const jy = iy + DIRS[next][1];
       // A branch never runs along its own trunk.
-      if (jx < 0 || jx >= nx || jy < 0 || jy >= ny || (jx === tx && ix === tx)) continue;
+      if (jx < 0 || jx >= nx || jy < 0 || jy >= ny || (!out && jx === tx && ix === tx)) continue;
       relax(cost + (next === dir ? 0 : 30) + step(ix, iy, next), jx, jy, next, state);
     }
   }
@@ -893,6 +920,8 @@ export interface HitLine {
   points?: readonly Pt[] | null;
   /** Where the branch leaves the trunk. */
   dot?: Pt | null;
+  /** A line that lights nothing, such as a tree line. It still wins when it is the nearest, so no line under it lights. */
+  inert?: boolean;
 }
 
 const distance = (p: Pt, a: Pt, b: Pt) =>
@@ -919,7 +948,8 @@ function parts(line: HitLine): { shared: Array<[Pt, Pt]>; branch: Array<[Pt, Pt]
 
 /**
  * AMR-25. The lines that a pointer at `p` stands on, within `tol`. On a stub or
- * a trunk: every line of that trunk. On a branch: its one line. Else none. It
+ * a trunk: every line of that trunk. On a branch or a lone line: its one line.
+ * On an inert line, or on nothing: none. It
  * reads the points, so no edge takes pointer events and a drag still pans.
  */
 export function linesAt(lines: readonly HitLine[], p: Pt, tol: number): string[] {
@@ -932,7 +962,7 @@ export function linesAt(lines: readonly HitLine[], p: Pt, tol: number): string[]
     const whole = Boolean(line.dot) && trunk <= own;
     // The nearest line wins. At the same distance, a trunk wins over a branch.
     if (gap > tol || (on && (gap > on.gap || (gap === on.gap && !whole)))) continue;
-    on = { gap, ids: whole ? lines.filter((l) => l.fan === line.fan).map((l) => l.id) : [line.id] };
+    on = { gap, ids: line.inert ? [] : whole ? lines.filter((l) => l.fan === line.fan).map((l) => l.id) : [line.id] };
   }
   return on?.ids ?? [];
 }

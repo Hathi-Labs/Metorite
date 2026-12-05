@@ -1440,7 +1440,7 @@ function routeCards(graph: Graph, u: number): void {
       if (!l.fan) continue;
       // The trunk leaves the right side. A branch enters the side of its bearing,
       // when no node and no frame head stands in the way there. Else the next side.
-      l.to = ([sidesOf(bearingOf(l.s, l.t)).to, "left", "top", "bottom", "right"] as Side[]).find((side) => clearBeside(l.t, side)) ?? "left";
+      l.to = (["left", sidesOf(bearingOf(l.s, l.t)).to, "top", "bottom", "right"] as Side[]).find((side) => clearBeside(l.t, side)) ?? "left";
       l.from = "right";
       l.looped = false;
     }
@@ -1668,19 +1668,23 @@ function routeCards(graph: Graph, u: number): void {
     const shape = (l: Line, x: number): Pt[] => cleanPoints([l.start, { x, y: l.start.y }, { x, y: l.end.y }, l.end]);
     /** A level branch: the target lies right of the trunk, with room for the head. */
     const level = (l: Line, x: number) => l.to === "left" && l.end.x - x >= END_RUN - 0.01;
+    const others = (l: Line, k: Box) => !same(k, l.s) && !same(k, l.t);
+    /** True when a level branch is clear of every node and card. */
+    const open = (l: Line, points: readonly Pt[]) => {
+      const xs = points.map((p) => p.x);
+      const ys = points.map((p) => p.y);
+      const box = { x: Math.min(...xs) - clear, y: Math.min(...ys) - clear, w: Math.max(...xs) - Math.min(...xs) + 2 * clear, h: Math.max(...ys) - Math.min(...ys) + 2 * clear };
+      return (
+        routeHits(points, solid.filter((k) => hits(k, box))) === 0 &&
+        nearBoxes(points, cards.filter((k) => others(l, k) && hits(k, box)), clear).length === 0
+      );
+    };
+    // Pass 1: each trunk takes its lane, and holds its stub and its whole height, before any branch routes.
+    // So no branch of one trunk runs along another trunk, and no trunk takes a lane that a branch holds.
+    type Plan = { key: string; list: Line[]; x: number; sy: number; span: { lo: number; hi: number }; held: Run[] };
+    const plans: Plan[] = [];
     for (const [key, list] of [...fans].sort((a, b) => a[1][0].start.x - b[1][0].start.x || a[0].localeCompare(b[0]))) {
       const { x: sx, y: sy } = list[0].start;
-      const others = (l: Line, k: Box) => !same(k, l.s) && !same(k, l.t);
-      /** True when a level branch is clear of every node and card, and beside no other line. */
-      const open = (l: Line, points: readonly Pt[]) => {
-        const xs = points.map((p) => p.x);
-        const ys = points.map((p) => p.y);
-        const box = { x: Math.min(...xs) - clear, y: Math.min(...ys) - clear, w: Math.max(...xs) - Math.min(...xs) + 2 * clear, h: Math.max(...ys) - Math.min(...ys) + 2 * clear };
-        return (
-          routeHits(points, solid.filter((k) => hits(k, box))) === 0 &&
-          nearBoxes(points, cards.filter((k) => others(l, k) && hits(k, box)), clear).length === 0
-        );
-      };
       // The trunk stands between the dispatcher and the nearest target on its right.
       const ahead = list.filter((l) => l.to === "left" && l.end.x - sx >= o).map((l) => l.end.x - END_RUN);
       const nearest = ahead.length > 0 ? Math.min(...ahead) : sx + 3 * o;
@@ -1715,10 +1719,20 @@ function routeCards(graph: Graph, u: number): void {
         if (k.y + k.h <= sy) span.lo = Math.max(span.lo, k.y + k.h + 1);
         else if (k.y >= sy) span.hi = Math.min(span.hi, k.y - 1);
       }
+      const ys = [sy, ...list.map((l) => Math.min(span.hi, Math.max(span.lo, l.end.y)))];
+      const held = [
+        ...routeRuns([list[0].start, { x: best, y: sy }], key),
+        ...routeRuns([{ x: best, y: Math.min(...ys) }, { x: best, y: Math.max(...ys) }], key),
+      ];
+      plans.push({ key, list, x: best, sy, span, held });
+    }
+    // Pass 2: the branches. A branch sees the routes of the trunks before it, and the held lanes of the trunks after it.
+    plans.forEach(({ key, list, x: best, sy, span }, at) => {
+      const later = plans.slice(at + 1).flatMap((q) => q.held);
       // The level branches first, near ones first. The others then keep off them.
       const order = [...list].sort((a, b) => Number(!level(a, best)) - Number(!level(b, best)) || Math.abs(a.end.y - sy) - Math.abs(b.end.y - sy));
       for (const l of order) {
-        const foreign = runs.filter((r) => r.group !== key);
+        const foreign = [...runs.filter((r) => r.group !== key), ...later];
         let points: Pt[] | null = null;
         let leave = l.end.y;
         if (level(l, best) && l.end.y >= span.lo && l.end.y <= span.hi) {
@@ -1750,7 +1764,7 @@ function routeCards(graph: Graph, u: number): void {
         l.edge.route = { from: l.from, to: l.to, points, fan: key, dot: l.dot };
         runs.push(...routeRuns(points, key));
       }
-    }
+    });
     trunkMemo.set(
       memoKey,
       members.map((l) => ({ route: l.edge.route!, runs: routeRuns(l.edge.route!.points, l.fan) })),
@@ -1786,6 +1800,36 @@ function routeCards(graph: Graph, u: number): void {
         near = seen;
         points = route(near);
       }
+      // AMR-25: a route ON another line, or through a node, asks the grid search of the trunks for a way.
+      // It may turn as often as it needs, so it finds the way round that the few shapes of routeLine miss.
+      {
+        const foreign = opts.runs.filter((r) => r.group !== group);
+        const solidOf = (p: readonly Pt[]) => routeHits(p, blocks.filter((k) => k.weight >= 10 && !(k.x === l.s.x && k.y === l.s.y) && !(k.x === l.t.x && k.y === l.t.y)));
+        const badness = (p: readonly Pt[]) => solidOf(p) * 1000 + closeRuns(p, foreign, group, 2) * 100;
+        const was = badness(points);
+        if (was > 0) {
+          const input = {
+            trunk: l.start,
+            span: { lo: -1e9, hi: 1e9 },
+            end: l.joined ? join : e,
+            side: l.to,
+            endRun: l.joined ? ROUTE.radius * u : END_RUN,
+            clear: CLEAR * u,
+            lane: LANE * u,
+            solid: blocks,
+            cards: blocks.filter((k) => k.card && !(k.x === l.s.x && k.y === l.s.y) && !(k.x === l.t.x && k.y === l.t.y)),
+            runs: foreign,
+            out: l.from,
+          };
+          const o = ROUTE.offset * u;
+          let grid = branchRoute(input, 4 * o);
+          if (!grid || badness(grid) > 0) grid = branchRoute(input, 16 * o) ?? grid;
+          if (grid) {
+            const next = cleanPoints(l.joined ? [...grid, e] : grid);
+            if (badness(next) < was) points = next;
+          }
+        }
+      }
       l.edge.route = { from: l.from, to: l.to, points, ...(l.fan ? { fan: l.fan } : {}) };
       runs.push(...routeRuns(points, group));
       // A line of one column that crosses a card goes through the gap at the left.
@@ -1796,7 +1840,9 @@ function routeCards(graph: Graph, u: number): void {
     }
     const all = lines.flatMap((l) => routeRuns(l.edge.route!.points, groupOf(l)));
     const bad = lines.filter((l) => faultsOf(l, runsNear(l, all).filter((r) => r.group !== groupOf(l))) > 0);
-    return { faults: bad.length, bad };
+    // AMR-25: a line through a node is worse than any count of near faults. The try with the fewest such lines wins.
+    const solidHits = lines.filter((l) => routeHits(l.edge.route!.points, nearBlocks(l.s, l.t).filter((k) => k.weight >= 10 && !(k.x === l.s.x && k.y === l.s.y) && !(k.x === l.t.x && k.y === l.t.y))) > 0).length;
+    return { faults: bad.length + 1000 * solidHits, bad };
   };
   if (solve()) {
     wasLooped = new Set(lines.filter((l) => l.looped));

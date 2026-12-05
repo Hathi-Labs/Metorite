@@ -90,7 +90,7 @@ import {
   layoutGraph,
   relatedNodes,
 } from "../lib/agentGraph";
-import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
+import { type HitLine, type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
 import { limitSpoken } from "../lib/agentMachines";
 import { pausedLimitText } from "../lib/agentRuns";
 import {
@@ -1021,6 +1021,17 @@ function routeHandles(edge: GraphEdge, route: NonNullable<GraphEdge["route"]>): 
 }
 
 /**
+ * AMR-25: every routed line the pointer can stand on. A trunk line and a lone
+ * dispatch line light their pair. A tree line is inert: it lights nothing, and
+ * a line beside it does not light through it.
+ */
+export function hitLines(graph: Pick<Graph, "edges">): HitLine[] {
+  return graph.edges.flatMap((e) =>
+    e.route ? { id: e.id, fan: e.route.fan ?? e.id, points: e.route.points, dot: e.route.dot ?? null, inert: e.kind !== "dispatch" } : [],
+  );
+}
+
+/**
  * The lines of the map, as React Flow takes them. `lit`: the nodes that a
  * hover lights, or `null`. AMR-25: `only` names the lines under the pointer,
  * and then no other line is lit. AMR-12: every head is the one head of
@@ -1695,10 +1706,7 @@ export function AgentGraphLens({
     () => flowEdges(graph, litForLines(graph, hoverLines, lit, selectedId), hoverLines),
     [graph, hoverLines, lit, selectedId],
   );
-  const trunkLines = useMemo(
-    () => graph.edges.flatMap((e) => (e.route?.fan ? { id: e.id, fan: e.route.fan, points: e.route.points, dot: e.route.dot } : [])),
-    [graph],
-  );
+  const trunkLines = useMemo(() => hitLines(graph), [graph]);
   return (
     <div
       ref={box}

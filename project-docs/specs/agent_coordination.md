@@ -1359,9 +1359,9 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
    - **The group.** Two or more dispatch lines of one dispatcher and one kind share one exit point, in every layout. It is on the right side of the card, below mid-height. A line that waits on its dispatcher keeps a group of its own.
    - **The trunk.** One short stub goes to one upright lane. The lane covers every point where a branch of the group leaves it.
    - **The branch.** Where the way is clear, one level run goes from the trunk to the agent. In a team row, a ring or a loop, the branch turns on right angles to a free side of the agent. A small dot marks where it leaves the trunk. The head is at the agent only.
-   - **Between dispatchers.** AMR-24 holds. Two groups never share a lane, and no line runs through a card or the head of a frame.
+   - **Between dispatchers.** AMR-24 holds. Two groups never share a lane, and no line runs through a card or the head of a frame. No branch and no lone line runs on the trunk or a line of another group for more than 2px. Each trunk holds its lane and its stub before a branch routes. A lone line that runs on another line, or through a node, takes the grid search of the branches.
    - **One line of a kind.** A dispatcher with one line of a kind keeps its AMR-24 route for that line.
-   - **Light.** A pointer on the stub or the trunk lights every line of the group. A pointer on a branch or on an agent lights its pair. The rest dims. A pick of an agent does the same.
+   - **Light.** A pointer on the stub or the trunk lights every line of the group. A pointer on a branch, a lone line or an agent lights its pair. A pointer on a tree line lights no line. The rest dims. A pick of an agent does the same.
    - **Pan.** No line takes pointer events, so a drag that starts on a line pans the map. The page finds the line under the pointer from the points of the route (`linesAt`).
    - **The SW-106 map.** The same rule holds. With "Group by machine" on, the lanes stand left of the sessions, so the group leaves the left side of the card.
 
@@ -3774,6 +3774,7 @@ They keep their own gates.
 - **Fence.** `lib/agentGraphLines.test.ts`, `lib/agentMapRoutes.test.ts` and `lib/agentLines.test.ts`.
 - **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. D200 captures on the task. **Depends on.** AMR-23, AMR-24.
 - **Built, 2026-12-04.** Built, client only, with the team rows, the rings and the loops. The owner review is open.
+- **Round 3, 2026-12-05.** A test reads the probe fixtures of the verifier, with "Group by machine" on and off. It fails on a run that two groups share for more than 2px, and on a line through a node. On these fixtures, no cell of the line crossings is above `origin/main`.
 
 #### SW-39 · Child runs
 

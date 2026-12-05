@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { flowEdges, litForLines } from "../components/AgentGraphLens";
+import { flowEdges, hitLines, litForLines } from "../components/AgentGraphLens";
 import { linesAt } from "./agentLines";
 import { lineLabel } from "./agentTeams";
 import { type Graph, type GraphEdge, type GraphNode, type GraphOptions, layoutGraph } from "./agentGraph";
@@ -319,6 +319,80 @@ describe.each([true, false])("one trunk for each dispatcher and kind (AMR-25), b
   });
 });
 
+/**
+ * The probe fixtures of the AMR-25 verifier, in the shape of `/agents/overview`:
+ * a dispatcher of 10 agents (`kinds`: four kinds of line), and the AMR-24 fleet of
+ * `agentMapRoutes.test.ts` with `n` sessions.
+ */
+function rawMap(list: Array<{ id: string; name: string; role?: string; host?: string; person?: string }>, lines: unknown[]): AgentMap {
+  const sessions = list.map((x, i) =>
+    session(x.id, { name: x.name, person: x.person ?? PEOPLE[i % 3], host: x.host ?? HOSTS[i % 3], host_kind: "server", host_source: "checked", model: "Sonnet 5.5", role: x.role ?? "builder" }),
+  );
+  const runs = sessions.map((x) => run(`r-${x.id}`, x.id as string));
+  return parseAgentMap({ sessions, runs, lines, count: runs.length, truncated: false, viewer: "admin" }) as AgentMap;
+}
+function tenOf(kinds: boolean): AgentMap {
+  const list = [{ id: "o", name: "Orchestrator", role: "orchestrator", host: HOSTS[0], person: PEOPLE[0] }];
+  const lines: unknown[] = [];
+  for (let i = 0; i < 10; i++) {
+    const k = kinds ? (i < 4 ? "dispatched_by" : i < 6 ? "hands_off_to" : i < 8 ? "verifies" : "reviews") : "dispatched_by";
+    list.push({ id: `a${i}`, name: `Agent ${i}`, host: HOSTS[i % 3], person: PEOPLE[0], role: k === "verifies" ? "verifier" : k === "reviews" ? "reviewer" : "builder" });
+    lines.push({ from: "o", to: `a${i}`, kind: k });
+  }
+  return rawMap(list, lines);
+}
+function rigFleet(n: number): AgentMap {
+  const list = Array.from({ length: n }, (_, i) => ({ id: `s${i}`, name: `Lane ${i}`, role: i === 0 ? "orchestrator" : "builder" }));
+  const link = (a: number, b: number) => (a < n && b < n ? [{ from: `s${a}`, to: `s${b}`, kind: "dispatched_by" }] : []);
+  const lines = [
+    ...Array.from({ length: 8 }, (_, i) => link(0, i + 1)).flat(),
+    ...link(1, 9),
+    ...link(9, 10),
+    ...link(10, 11),
+    ...link(2, 10),
+    ...link(3, 9),
+    ...Array.from({ length: Math.max(0, n - 12) }, (_, i) => link(Math.floor((i + 12) / 3), i + 12)).flat(),
+  ];
+  return rawMap(list, lines);
+}
+
+/**
+ * AMR-25 rule 9: the runs where two lines of two groups lie on one another, for
+ * more than 2px. A branch or a lone line never runs along another trunk or line.
+ */
+export function sharedRuns(graph: Graph): string[] {
+  const segs = graph.edges.filter((e) => e.route).flatMap(segmentsOf);
+  const out: string[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    for (let j = i + 1; j < segs.length; j++) {
+      const [p, q] = [segs[i], segs[j]];
+      if (p.edge === q.edge || sameGroup(p.edge, q.edge)) continue;
+      const m = parallel(p, q);
+      if (m && m.gap < 2 && m.run > 2) out.push(`${p.edge.id} on ${q.edge.id}, ${m.run.toFixed(0)}px`);
+    }
+  }
+  return out;
+}
+
+const FIXTURES: Array<[string, () => AgentMap]> = [
+  ...[12, 24, 36, 48, 52].map((n) => [`fleetOf(${n})`, () => fleetOf(n)] as [string, () => AgentMap]),
+  ...[12, 24, 25, 36, 48, 52].map((n) => [`rigFleet(${n})`, () => rigFleet(n)] as [string, () => AgentMap]),
+  ["ten(false)", () => tenOf(false)],
+  ["ten(true)", () => tenOf(true)],
+];
+
+describe.each([true, false])("no shared run and no line through a node, on every fixture (AMR-25), byMachine %s", (byMachine) => {
+  it.each(FIXTURES)("%s", (_name, make) => {
+    const graph = layoutGraph(buildLensModel(make(), new Map(), { email: "ana@x.test" }), options(byMachine));
+    expect(graph.edges.filter((e) => e.kind === "dispatch").every((e) => e.route)).toBe(true);
+    expectTrunks(graph);
+    const shared = sharedRuns(graph);
+    expect(shared.length, shared.slice(0, 4).join("; ")).toBe(0);
+    const m = measure(graph);
+    expect(m.hits, m.hitList.slice(0, 4).join("; ")).toBe(0);
+  });
+});
+
 describe("what a branch and a pick light (AMR-25)", () => {
   const graph = layoutGraph(buildLensModel(fleetOf(12), new Map(), { email: "ana@x.test" }), options(true));
   const branch = graph.edges.find((e) => e.route?.fan)!;
@@ -349,6 +423,25 @@ describe("what a branch and a pick light (AMR-25)", () => {
     const lit = litForLines(graph, fan.map((e) => e.id), null, null);
     const drawn = flowEdges(graph, lit, fan.map((e) => e.id));
     for (const d of drawn) expect(d.style!.opacity, d.id).toBe(fan.some((e) => e.id === d.id) ? 1 : 0.2);
+  });
+  it("hits a lone line as itself, so a branch near it does not light", () => {
+    const hit = hitLines(graph);
+    const lone = graph.edges.filter((e) => e.kind === "dispatch" && e.route && !e.route.fan);
+    expect(lone.length).toBeGreaterThan(0);
+    expect(hit.map((h) => h.id)).toEqual(expect.arrayContaining(lone.map((e) => e.id)));
+    // On the last run of every dispatch line, the pointer lights that line alone.
+    const ends = graph.edges.filter((e) => e.kind === "dispatch" && e.route).map((e) => e.route!.points[e.route!.points.length - 1]);
+    for (const e of graph.edges.filter((x) => x.kind === "dispatch" && x.route)) {
+      const p = e.route!.points;
+      const [a, b] = [p[p.length - 2], p[p.length - 1]];
+      // Lines that join into one head share their last run.
+      if (ends.filter((q) => q.x === b.x && q.y === b.y).length > 1) continue;
+      expect(linesAt(hit, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 6), e.id).toEqual([e.id]);
+    }
+    // A tree line lights nothing.
+    const tree = graph.edges.find((e) => e.kind === "tree" && e.route)!;
+    const t = tree.route!.points;
+    expect(linesAt(hit, { x: (t[0].x + t[1].x) / 2, y: (t[0].y + t[1].y) / 2 }, 0.5), tree.id).toEqual([]);
   });
   it("ignores a line that left the graph, so the pick keeps its light", () => {
     expect(litForLines(graph, ["gone"], null, branch.to)!.has(branch.from)).toBe(true);
