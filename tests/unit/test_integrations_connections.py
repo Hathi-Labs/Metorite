@@ -159,9 +159,13 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
         "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
         # IN-8c (D98): an admin email and a flag. Neither can hold a secret.
         "acts_as", "can_connect",
+        # INT-WALK-2: the last Test, a boolean, a short code and a time, and
+        # the flag of the console as a boolean.
+        "last_test", "test_state",
         # WS-STU I9b-2: the id and the consent of an org row. Two UUIDs, never a secret.
         "connection_id", "consent_id",
     }
+    assert set(mod.LastTestOut.model_fields) == {"ok", "code", "at"}
     assert mod.Row.model_fields["connection_id"].annotation == str | None
     assert mod.Row.model_fields["consent_id"].annotation == str | None
     assert mod.Row.model_fields["detail"].annotation == dict[str, str]
@@ -377,12 +381,18 @@ def test_the_server_row_keeps_only_the_named_connector_keys() -> None:
 
 def _api_conn(row_id: str, provider: str, ops: str | None, status: str = "connected") -> Any:
     from gateway.connections import store
+    from gateway.connections.api import connect
 
     return store.Connection(
         id=row_id, organization_id="o-1", provider=provider, scope_kind="org", member_email=None,
         created_at=None, updated_at=None,
         owning_app="integrations", status=status,
-        provider_meta={} if ops is None else {"ops_hash": ops}, scopes=(),
+        # D-API-10: for Zoho Books only a change of a write asks again, so a
+        # stale row holds a stale write hash too.
+        provider_meta={} if ops is None else (
+            {"ops_hash": ops, "write_ops_hash": ops} if ops == "sha256:old"
+            else {"ops_hash": ops}),
+        scopes=connect.ZOHO_BOOKS_SCOPES if provider == "api:zoho_books" else (),
         connected_by="dana@fracktal.test", last_sync_at=None, last_error=None,
         consent_id="c-1",
     )

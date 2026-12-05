@@ -214,6 +214,13 @@ const EVIDENCE: readonly string[] = [
   "crm_cutover_status",
   "crm_settings",
   "crm_record_counts",
+  // CRM-M10 S10a (task 4943): the web forms, their targets, one form, the
+  // submissions and the codes. No answer shows the token of a form.
+  "crm_list_forms",
+  "crm_form_targets",
+  "crm_get_form",
+  "crm_form_submissions",
+  "crm_form_embed",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.

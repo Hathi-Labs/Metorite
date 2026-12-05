@@ -1,0 +1,83 @@
+"use client";
+
+/**
+ * The app pane of the Studio IDE (ONE-2, `ai_studio.md` §6.3 and §6.7), behind
+ * `NEXT_PUBLIC_STUDIO_IDE_APP`.
+ *
+ * The middle pane draws the real app frame of §5.5 (D219) with the DRAFT manifest: the rail, the app
+ * bar, the pages, the records and the dialogs. It reuses `package-preview/AppFrame.tsx` in its draft
+ * mode, so no second renderer exists. The rows are SAMPLE rows, and the door refuses every write
+ * (`makeRefusingDoor`). The page says "Sample data. Nothing is saved."
+ *
+ * The switch sets the frame to the desktop width or to 390 px. Phone gives the phone frame, not a
+ * squeezed desktop one: `ViewModeScope` tells the parts inside that they draw for a phone, and the
+ * frame keeps its sheet of pages inside itself (`contained`), so the shell's drawer never opens.
+ * A dialog of the app opens inside the phone frame (`lib/modalContainer.ts`): the frame is the
+ * containing block of its `fixed` layer. A table stacks its rows by its own width (`DataGrid`), as
+ * it does on a phone.
+ *
+ * The page, the tab and the open record live in the URL (`usePageState`). A save gives a new draft
+ * hash and so a new door, and the frame draws the new draft on the same page and record.
+ */
+import { useMemo, useState } from "react";
+
+import Tabs from "@/components/Tabs";
+import { ViewModeScope } from "@/components/ViewModeProvider";
+import { ModalContainerContext } from "@/lib/modalContainer";
+import { draftDetail, frameControls, frameDoorFields } from "@/lib/studio/draftFrame";
+import { FRAME_SAMPLE_LABEL, makeRefusingDoor } from "@/lib/studio/sampleRows";
+
+import AppFrame from "../../package-preview/AppFrame";
+
+/** The width of the phone frame, in px. */
+export const PHONE_WIDTH = 390;
+/** The height of the phone frame, in px. The pane scrolls when it is lower. */
+export const PHONE_HEIGHT = 780;
+
+export type PreviewDevice = "desktop" | "phone";
+
+const DEVICES = [
+  { id: "desktop", label: "Desktop", icon: "Monitor" },
+  { id: "phone", label: "Phone", icon: "Smartphone" },
+];
+
+/** The app frame has nothing to delete in a draft. */
+const NOTHING = () => {};
+
+export interface AppPreviewProps {
+  manifest: unknown;
+  /** The draft hash. A new hash is a new door, so the sample rows read again. */
+  hash: string;
+  pkg: string;
+}
+
+export default function AppPreview({ manifest, hash, pkg }: AppPreviewProps) {
+  const [device, setDevice] = useState<PreviewDevice>("desktop");
+  const detail = useMemo(() => draftDetail(pkg, manifest), [pkg, manifest]);
+  const controls = useMemo(() => frameControls(detail), [detail]);
+  const door = useMemo(() => makeRefusingDoor(`${pkg}:${hash}`, frameDoorFields(manifest)), [pkg, hash, manifest]);
+  const phone = device === "phone";
+  // The phone frame, once it mounts. Its dialogs draw in it.
+  const [phoneBox, setPhoneBox] = useState<HTMLDivElement | null>(null);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-app-preview={device}>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
+        <Tabs tabs={DEVICES} activeTab={device} onTabChange={(id) => setDevice(id === "phone" ? "phone" : "desktop")}
+          variant="segmented" chrome="inline" />
+        <span role="status" className="text-xs text-muted-foreground">{FRAME_SAMPLE_LABEL}</span>
+      </div>
+      <div className={`flex min-h-0 flex-1 flex-col ${phone ? "items-center overflow-y-auto bg-muted py-3" : ""}`}>
+        <div data-preview-frame={device} ref={phone ? setPhoneBox : undefined}
+          className={phone ? "flex shrink-0 flex-col overflow-hidden rounded-3xl border-4 border-border bg-background shadow-lg" : "flex min-h-0 flex-1 flex-col"}
+          style={phone ? { width: PHONE_WIDTH, maxWidth: "100%", height: PHONE_HEIGHT, contain: "layout paint" } : undefined}>
+          <ModalContainerContext.Provider value={phone ? phoneBox : null}>
+            <ViewModeScope mobile={phone}>
+              <AppFrame draft pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
+            </ViewModeScope>
+          </ModalContainerContext.Provider>
+        </div>
+      </div>
+    </div>
+  );
+}

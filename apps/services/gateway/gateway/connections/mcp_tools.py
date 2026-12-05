@@ -1729,7 +1729,8 @@ async def org_read_run(org: str, server: str, *, lister: Lister | None = None,
 
     Before any network step it refuses with :class:`LiveRefused`: a bad
     server key (:data:`LIVE_BAD_INPUT`), a server that is not a connected
-    server of *org* (:data:`LIVE_NO_SERVER`), an ``agent_scope`` with no
+    server of *org* with an HTTP transport, so never a ``link`` row
+    (:data:`LIVE_NO_SERVER`, rule c), an ``agent_scope`` with no
     ``*`` (:data:`LIVE_NO_SCOPE`), and a failed read of the approvals
     (:data:`LIVE_TOOL_CHANGED`). The slot of the run is freed when the block
     ends."""
@@ -1738,7 +1739,12 @@ async def org_read_run(org: str, server: str, *, lister: Lister | None = None,
     # LNK-4b part b: "fresh". The run calls the server through the link.
     meta = next((s for s in await mcp_registry.enabled_meta(org, link_filter="fresh")
                  if s.name == server and s.enabled is True), None)
-    if meta is None:
+    if meta is None or meta.transport not in mcp_registry._HTTP_TRANSPORTS:
+        # Rule c (integrations_console.md §3.8.7, task 5195): a run with no
+        # member gets no ``link`` tool. Only an HTTP server passes, so a
+        # ``link`` row (and any other transport) is refused here, before any
+        # network step. The profiler's ``_server_of`` checks it too, and this
+        # check holds for each new caller.
         raise LiveRefused(LIVE_NO_SERVER)
     if not _scope_open(meta):
         raise LiveRefused(LIVE_NO_SCOPE)

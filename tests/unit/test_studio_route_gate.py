@@ -130,6 +130,9 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}"),
     ("PUT", "/studio/packages/{package_id}/draft"),
+    # WS-STU ONE-3, the draft as a folder (behind STUDIO_FOLDER_ORGS).
+    ("GET", "/studio/packages/{package_id}/tree"),
+    ("PUT", "/studio/packages/{package_id}/tree"),
     # WS-STU G8a, the draft files of a package (behind the code-right gate).
     ("GET", "/studio/packages/{package_id}/files"),
     ("PUT", "/studio/packages/{package_id}/files"),
@@ -149,6 +152,10 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions/{version}"),
+    # G17 routes (task 5293), the save history of a draft.
+    ("GET", "/studio/packages/{package_id}/revisions"),
+    ("GET", "/studio/packages/{package_id}/revisions/{seq}"),
+    ("POST", "/studio/packages/{package_id}/revisions/{seq}/revert"),
     # A5c-1, the package delete.
     ("GET", "/studio/packages/{package_id}/delete-preview"),
     ("DELETE", "/studio/packages/{package_id}"),
@@ -215,6 +222,8 @@ _PARAMS = {
     "package_id": str(uuid.uuid4()),
     "app_id": str(uuid.uuid4()),
     "version": "1",
+    # G17 routes, a draft revision.
+    "seq": "1",
     "action": "peek",
     "email": "ben@example.test",
     "view_id": str(uuid.uuid4()),

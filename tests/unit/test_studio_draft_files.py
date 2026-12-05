@@ -504,17 +504,19 @@ def test_the_package_reads_do_not_select_the_draft_files() -> None:
     readers = sorted(n for n in vars(store) if n.endswith("_SQL")
                      and isinstance(getattr(store, n), str) and "draft_files" in getattr(store, n))
     # G8b: the rollback write of the draft files is the one more statement.
+    # ONE-3: the read and the row lock of the draft as a folder are two more.
     assert readers == ["_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_ROLLBACK_SQL", "_DRAFT_FILES_SQL",
-                       "_DRAFT_FILES_UPDATE_SQL"]
+                       "_DRAFT_FILES_UPDATE_SQL", "_DRAFT_TREE_LOCK_SQL", "_DRAFT_TREE_SQL"]
 
 
 def test_each_draft_files_statement_names_the_bound_org_and_the_owner() -> None:
     for name in ("_DRAFT_FILES_SQL", "_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_UPDATE_SQL",
-                 "_DRAFT_FILES_ROLLBACK_SQL"):
+                 "_DRAFT_FILES_ROLLBACK_SQL", "_DRAFT_TREE_SQL", "_DRAFT_TREE_LOCK_SQL"):
         sql = getattr(store, name)
         assert f"organization_id = {store._BOUND_ORG}" in sql, name
         assert "owner_email = :m" in sql and "format = 'manifest'" in sql, name
     assert store._DRAFT_FILES_LOCK_SQL.endswith("FOR UPDATE")
+    assert store._DRAFT_TREE_LOCK_SQL.endswith("FOR UPDATE")
 
 
 # ── The answers of the route ───────────────────────────────────────────────

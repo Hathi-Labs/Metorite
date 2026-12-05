@@ -11,6 +11,7 @@ import {
   OlderMailPreview, RemoveOlderResult,
 } from "./types";
 import {
+  isImportMonths,
   mapMailAppInfo,
   mapProviderAvailability,
   type ConnectProviderId,
@@ -532,6 +533,8 @@ export interface CreateEmailAccountParams {
   emailAddress: string;
   label?: string;
   credentials: Record<string, unknown>;
+  /** The import range, 0 to 6 months (D-EM-10, task 5225). */
+  importMonths?: number;
 }
 
 export async function createEmailAccount(
@@ -543,6 +546,7 @@ export async function createEmailAccount(
     label: params.label ?? "",
     credentials: params.credentials,
   };
+  if (isImportMonths(params.importMonths)) body.import_months = params.importMonths;
   const raw = await gatewayFetch<Record<string, unknown>>(
     "/email/accounts",
     { method: "POST", body: JSON.stringify(body) }
@@ -621,7 +625,10 @@ export async function getSentFrom(emails: string[]): Promise<Record<string, stri
 
 export async function updateEmailAccount(
   id: string,
-  updates: Partial<Pick<EmailAccount, "label" | "syncEnabled" | "onboardingDone" | "colorSlot" | "inAllInboxes">>
+  updates: Partial<Pick<EmailAccount, "label" | "syncEnabled" | "onboardingDone" | "colorSlot" | "inAllInboxes">> & {
+    /** IMAP only, 1 to 6: import older mail. It goes alone (task 5225). */
+    importMonths?: number;
+  }
 ): Promise<EmailAccount> {
   // Map camelCase → snake_case for the backend PATCH
   const body: Record<string, unknown> = {};
@@ -636,6 +643,7 @@ export async function updateEmailAccount(
   // EM-T8g-2: false keeps the mailbox separate, and true puts it back in All
   // inboxes (D-EM-28). The gateway takes a strict boolean.
   if (updates.inAllInboxes !== undefined) body.in_all_inboxes = updates.inAllInboxes;
+  if (updates.importMonths !== undefined) body.import_months = updates.importMonths;
   const raw = await gatewayFetch<Record<string, unknown>>(
     `/email/accounts/${id}`,
     { method: "PATCH", body: JSON.stringify(body) }

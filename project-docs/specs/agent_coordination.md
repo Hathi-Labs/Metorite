@@ -55,7 +55,7 @@
 
 **AMR-20 (task 4374, no machine level by default, §3.12.18) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20-mt-1690dcb3-no-machine-level`. It stacks on AMR-12 and task 4341. It amends §3.12.13 rules 2, 4, 5 and 10 by delegated decision (metorite-78). The machine state on the chip waits for SW-77b (task 4289) and SW-110 (task 3631). The captures and the owner preview are open.**
 
-**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-1 (task 4489) is built and dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-11-30: migration 572, the capacity fields and the reporter. MCAP-3 (task 4490) is built, dark behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2, MCAP-4 and MCAP-5 are not built.**
+**MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-1 (task 4489) is built and dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-11-30: migration 572, the capacity fields and the reporter. MCAP-3 (task 4490) is built, dark behind `AGENT_BOX_HEALTH_ORGS`. MCAP-4 (task 4491) is built, dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-12-05: room for N on the read, and its chat read. MCAP-2 and MCAP-5 are not built.**
 
 **AMR-21 (task 4379, one of each in the project toolbar, §3.12.22) is built, 2026-11-30, client only, on branch `amr21-mt-58816337-one-of-each`, on top of AMR-20. Under All, the desktop map gets "Map | List", dark behind `AGENT_LENSES_ORGS`, and the lens button keeps HDR-Q1. It amends §3.12.13 rule 10 by delegated decision (metorite-78). The captures and the owner preview are open.**
 
@@ -86,6 +86,8 @@
 **SW-110 (task 3631): the half for child runs is built and dark behind `AGENT_MAP_ORGS`, 2026-11-23, with no migration. The machine heartbeat card is not built, because it waits on SW-77 (task 1923).**
 
 **P10 (§3.11, §5.11, D186) was planned on 2026-11-06. The backend of SW-94 (the policy store) is built and dark, 2026-11-08. Its Settings tab is not built. No other P10 slice is built.** The know-how for other organizations is in `orchestration_playbook.md`.
+
+**SW-50 (the box on each run, task 1883): the server half is built, 2026-12-04, not merged.** The run wire and `get_agent_run` give `box`. It adds no migration and no flag. The card words wait for an AMR lane.
 
 **SW-45 (own apps in `my_work` and the claim scope, task 1878) is built and dark behind `AGENT_CLAIM_SCOPE_MODES`, 2026-11-26, branch `sw45-own-apps`. It is not merged yet.**
 
@@ -1414,7 +1416,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 #### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
 
-**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-2, MCAP-4 and MCAP-5 wait for a build.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
+**Status: MCAP-1 BUILT AND DARK (2026-11-30, migration 572), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-3 is BUILT (dark, client only). MCAP-4 is BUILT AND DARK (2026-12-05), behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2 and MCAP-5 wait for a build.** metorite-78 wrote this design under the owner delegation of 2026-11-27. It adds no D-number.
 
 **The ask.** The owner wrote in chat on 2026-11-30, at about 09:30 UTC:
 
@@ -1459,7 +1461,7 @@ One expand-only migration (R6) adds nullable columns to `agent_box_health`. The 
 
 `report_box_health` accepts the new fields with these bounds. The old fields and their bounds do not change. `GET /agent-machines` and `list_agent_machines` return the new fields.
 
-MCAP-4 adds two optional fields to the read contract: `room_for` (int or null) and `room_limit` (one of `ram`, `cpu`, `disk`, `quota`, `offline` or `not_reported`). MCAP-4 adds them to the gateway read AND to the edge schema (`_MACHINE_SCHEMA` and `machine()`), because the edge pins its keys. Until MCAP-4 lands, the read does not hold them. The `account_note` stays out of the read, as SW-77b says.
+MCAP-4 adds two optional fields to the read contract: `room_for` (int or null) and `room_limit` (one of `ram`, `cpu`, `disk`, `quota`, `offline` or `not_reported`). MCAP-4 adds them to the gateway read AND to the edge schema (`_MACHINE_SCHEMA` and `machine()`), because the edge pins its keys. MCAP-4 is built (2026-12-05), so the read holds them. The `account_note` stays out of the read, as SW-77b says.
 
 A field that the OS cannot give is sent as null, and the server accepts null for each new field. The pydantic model, the closed lists and the control-character rule live in `box_health.py` and `agent_oauth.py`, as the bounds of SW-77a do.
 
@@ -1486,8 +1488,8 @@ The record and the read:
 - The three percent columns are `NUMERIC(5, 2)`, not `REAL`. A `REAL` column reads 12.3 back as 12.300000190734863. `load_1m` is `NUMERIC` too.
 - `host_label` and `reporter_version` hold 1 or more characters. An empty label cannot match a run, because `agent_host` holds 1 to 60 characters.
 - The label and the version refuse a format character (Unicode Cf) and a control character (Cc). A bidi override such as U+202E, or a zero-width character, could make one label look like another on the map. `agent_oauth.box_text_refused` holds the rule for the route and the edge run. The edge schema pattern holds the part of the rule in the Basic Multilingual Plane. The CHECK `agent_box_health_labels` holds the whole rule too, NUL aside, which a text value cannot hold. Each source file writes these characters as escapes, never raw, so no bidi character hides in the code (Trojan Source).
-- MCAP-1 adds no `room_for` and no `room_limit`. MCAP-4 adds them to the gateway read and to the edge schema.
-- `capacity_advice.py` does not change. MCAP-4 owns it.
+- MCAP-1 adds no `room_for` and no `room_limit`. MCAP-4 adds them to the gateway read and to the edge schema. MCAP-4 is built (2026-12-05).
+- `capacity_advice.py` does not change in MCAP-1. MCAP-4 owns it, and MCAP-4 changed it (2026-12-05).
 
 The reporter:
 
@@ -1551,7 +1553,7 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 | Limit | Formula | Reason word |
 |---|---|---|
 | RAM | `floor(((mem_free_min_15m_mb, else mem_free_mb) - reserve) / lane_mb)` | `ram` |
-| CPU | `floor(cpu_count * 0.8 - load_1m)`, one core for each lane | `cpu` |
+| CPU | `floor(cpu_count * 0.8 - busy)`, one core for each lane. `busy` is `load_1m`. With no `load_1m`, `busy` is `cpu_pct / 100 * cpu_count` | `cpu` |
 | Disk | 0 when `disk_busy_pct` is 80 or more | `disk` |
 | Quota | 0 when `quota_state` is `near_limit` or `limited` | `quota` |
 | Offline | 0 when the machine is offline | `offline` |
@@ -1564,6 +1566,18 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 - **N is never below 0.**
 - **SF-12.** Rule 4 of `software_factory.md` §6.2 is "Ready work waits, and a machine is idle". It names the machine with the largest N in the AMR-18 chip (task 4301, PR 3114). The advisor still starts nothing (D237.5). The `Machine` input of the module gains the new fields. The old rule keeps its meaning.
 - **The quota words.** The code uses `near_limit` and `limited` (`BOX_QUOTA_STATES`). The words "near" and "out" in this section mean those two values.
+- **The CPU fallback.** A Windows reporter never sends `load_1m`. Then the busy cores are `cpu_pct / 100 * cpu_count`, so a Windows box gets a CPU limit too. The MCAP-1 diff review asked for this rule.
+
+**MCAP-4 as built (task 4491, 2026-12-05, dark behind `AGENT_BOX_HEALTH_ORGS`).** The build adds these points to the text above.
+
+- `machine_room()` in `capacity_advice.py` is the one function. It returns `MachineRoom(room_for, room_limit)`. `machine_of()` reads one row of the read into a `Machine`. A value out of its type reads null. An unknown session count is never 0, so rule 4 never reads it as idle.
+- The constants are `LANE_MB`, `CORES_PER_LANE`, `RESERVE_MIN_MB`, `RESERVE_SHARE`, `CPU_HEADROOM` and `DISK_BUSY_PCT_MAX`. `ROOM_LIMITS` holds the six words.
+- The disk and the quota limits give 0 only when they bind. Alone, they never give a number. So a machine that sends only `quota_state: ok` reads null and `not_reported`.
+- On a tie, the first limit in the order of the table wins: `ram`, `cpu`, `disk`, `quota`.
+- `_machine()` in `box_health.py` adds the two keys to each row. `machine()` in the edge pins them: `room_for` is a count or null, and `room_limit` is a word of `ROOM_LIMITS` or null.
+- Rule 4 of SF-12 sorts the idle machines by the largest N, then by the label. A machine with no N comes last. The advice numbers add `room_for` when N is known. The map read of AMR-18 still passes no machine, because it has no ready count. So the chip shows rule 4 only when a caller passes both.
+- The chat read is `agent_registry_machines` in the pack `agent-registry`. It sends `GET /agent-machines` as the member, so the flag and the rows of SW-77b decide. A flag-off org gets 404, and the tool reads nothing. It pays the chat parity row `GET /api/agent-machines`, and the `agents` ceiling goes from 6 to 5.
+- Fences: `tests/unit/test_capacity_advice.py`, `test_agent_box_health_r8.py` (the read and the edge), and `test_agent_registry_machines_tool.py` (the chat read).
 
 **MCAP-5: the rollout (task 4492, OWNER-GATE).**
 
@@ -1588,7 +1602,7 @@ MCAP-4 also wires it into `GET /agent-machines` and `list_agent_machines` (with 
 | MCAP-1 | 4489 | HIGH | AGENT-SAFE, dark | M4 | 4493 | SW-77a, SW-77b | The ten columns exist. The write accepts them and null. The read returns them. The reporter sends numbers only | `tests/unit/test_agent_box_health_r8.py` (extended), `tests/unit/test_machine_health_report.py` (new) |
 | MCAP-3 | 4490 | STANDARD UI | AGENT-SAFE, D145 preview | M4 | 4493 | MCAP-1 | The panel lists the machines in order. A row click lights its agents. The phone shows a bottom sheet | vitest in `AgentLenses.test.ts` and `agentTree.test.ts`, visual review |
 | MCAP-2 | 4398 | STANDARD UI | AGENT-SAFE, D145 preview | M4 | 4493 | MCAP-3 | The hover card shows the rows. A missing field reads "Not reported". The chip tone follows the rule | vitest in `AgentMapNodes.test.ts`, visual review |
-| MCAP-4 | 4491 | STANDARD | AGENT-SAFE | M4 | 4493 | MCAP-1 | N and the reason are right for each limit. The read returns `room_for` and `room_limit` | `tests/unit/test_capacity_advice.py` (extended), `test_agent_box_health_r8.py` |
+| MCAP-4 | 4491 | STANDARD | AGENT-SAFE, BUILT dark 2026-12-05 | M4 | 4493 | MCAP-1 | N and the reason are right for each limit. The read returns `room_for` and `room_limit` | `tests/unit/test_capacity_advice.py` (extended), `test_agent_box_health_r8.py`, `test_agent_registry_machines_tool.py` (new) |
 | MCAP-5 | 4492 | LOW | OWNER-GATE | M4 | 4493 | MCAP-1 | One row for each machine on production, and "offline" after 3 minutes | The evidence in a task comment |
 | MCAP-5a | 5122 | STANDARD UI | AGENT-SAFE, dark | M4 | 4493 | MCAP-1 | The dialog mints a `box:runner` token alone. It shows one copy command for each OS. The app serves five files at `/machine-health/<name>` | `box.test.ts`, `BoxConnect.test.tsx`, `machineHealthFiles.test.ts`, `proxy.test.ts`. |
 | MCAP-5b | 5123 | LOW | OWNER-GATE | M4 | 4493 | MCAP-5a | The owner runs the copy command on each machine. One machine row shows on the Agents map within 2 minutes | The evidence in a task comment. |
@@ -1600,12 +1614,12 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 - **MCAP-1.** R8 tests in `tests/unit/test_agent_box_health_r8.py`: the bounds, the own-organization rule, the round trip of the new fields, and null. A unit test of `collect()` shows that no process name and no path leave the machine. The edge tests `test_agent_box_health_r8.py::test_the_edge_refuses_the_same_values_first` and `::test_the_edge_keeps_each_value_in_its_shape` cover the edge schema. The one-channel fence is `test_one_channel_writes_the_machine_record`. The migration test finds its file by content (R1).
 - **MCAP-2 and MCAP-3.** Vitest, and a visual review at 1440, 1024 and 390 pixels, in dark and in light, with compact density and a changed accent.
-- **MCAP-4.** A pure unit test of each limit and of the reason.
+- **MCAP-4.** A pure unit test of each limit and of the reason. An R8 case of the read and a hermetic case of the edge. A hermetic test of the chat read.
 
 **Verify commands.**
 
 - **MCAP-1.** Run `bash scripts/dev_db.sh` first, because the R8 tests skip without a database. Then run `uv run pytest tests/unit/test_agent_box_health_r8.py tests/unit/test_machine_health_report.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_tenant_coverage.py tests/unit/test_agent_box_token_store.py tests/unit/test_mcp_edge_readonly.py -q`. Then run `ruff check`, `ruff format --check` and `mypy` on the touched modules, and `uv run python scripts/affected_tests.py --run`.
-- **MCAP-4.** `uv run pytest tests/unit/test_capacity_advice.py tests/unit/test_agent_box_health_r8.py -q`.
+- **MCAP-4.** `uv run pytest tests/unit/test_capacity_advice.py tests/unit/test_agent_box_health_r8.py tests/unit/test_agent_registry_machines_tool.py tests/unit/test_chat_parity.py -q`.
 - **MCAP-2 and MCAP-3.** `cd workbench/control_plane && npx tsc --noEmit`. Then run the named vitest files and `npx vitest run src/app/projects`. Then do the visual review.
 
 **The rung.** Rung M4, the rung of SW-77 and SW-110, with the demo above (D211). Build MCAP-1 first, then MCAP-3 and MCAP-4, then MCAP-2.
@@ -2867,6 +2881,8 @@ They keep their own gates.
 - **Scope.** The run wire gains `for_member` and `box`. `box` is the name of the connection when the connection is a box token, else null. Read it through `pm_agent_runs.connection_id`. Add a column only if the join is not enough. The card, the run panel, the bell, the fleet view and `get_agent_run` show "Claude Code for Ravi · on metorite-home".
 - **Done when.** A run of a box token shows the box. A run of a revoked connection shows `box` null and does not fail.
 - **Fence.** `agentCardLook.test.ts` and a route test.
+- **Server half built, 2026-12-04 (task 1883), not merged.** Each read of the task-run wire (`agent_runs._RUN_SELECT`) gives `box` live. The read joins the connection of the run, in the same organization, with `credential = 'box'`, and not gone (`filters.connection_gone_sql`). A revoked or expired box reads null, and the read answers 200. `get_agent_run` and the run shape of the edge give `box` as `untrusted_text`. It is display data only, so it has no flag.
+- **Fence of the server half.** `tests/unit/test_agent_run_box_r8.py`. Not built: `for_member`, the `my_work` rows and the words on the card, the panel, the bell and the fleet view. The card words wait for an AMR lane.
 - **Risk.** STANDARD. **Gate.** AGENT-SAFE. D145 owner preview. **Depends on.** The box token slices of task 1819 (PR 1764, task 1838), SW-7b.
 
 #### SW-51 · The fleet view
@@ -3429,7 +3445,7 @@ They keep their own gates.
 - **Done when.** R8: a claim with both values stores them, and a later claim replaces them. A control character gets 422 at the schema. A run with no value reads null. One exception (MCP-HOST, owner 2026-11-30): a new run takes the host and the kind of the newest run of the same connection within 12 hours. It takes the model only from the same session.
 - **Fence.** `tests/unit/test_agent_run_place_model_r8.py` (new), `tests/unit/test_agent_label_fence.py` (extended), `tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (a migration). **Gate.** AGENT-SAFE. **Depends on.** Q19. The map read needs SW-102.
-- **Built (task 3625), 2026-11-21.** Migration 470 adds the three columns. The map read is not built, because SW-102 is not on main. No box token wire exists yet (SW-50), so the claim and the start read the name of the box connection when they write.
+- **Built (task 3625), 2026-11-21.** Migration 470 adds the three columns. The map read is not built, because SW-102 is not on main. The claim and the start also write the name of the box connection into `agent_host` (`_box_place`). Since 2026-12-04, the run wire also reads the live name of the box as `box` (SW-50).
 
 #### SW-105 · The agent sends its name, machine and model
 
@@ -4573,7 +4589,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | SW-47 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_sweep_r8.py tests/unit/test_needs_attention_r8.py` |
 | SW-48 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_runs_r8.py tests/unit/test_agent_run_exclusive.py` |
 | SW-49 | `uv run pytest -q -p no:cacheprovider tests/unit/test_review_capacity_r8.py` (new) |
-| SW-50 | `npx vitest run src/app/projects/lib/agentCardLook.test.ts`, and the route test (new) |
+| SW-50 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_run_box_r8.py` (the server half). `npx vitest run src/app/projects/lib/agentCardLook.test.ts` for the card words |
 | SW-51 | `uv run pytest -q -p no:cacheprovider tests/unit/test_projects_agent_focus_r8.py tests/unit/test_projects_chat_coverage.py`, and the vitest of the tab (new) |
 | SW-52 | `uv run pytest -q -p no:cacheprovider tests/unit/test_conflict_radar_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_tenant_coverage.py` |
 | SW-53 | `uv run pytest -q -p no:cacheprovider tests/unit/test_github_webhook_r8.py tests/unit/test_github_reconcile_r8.py` |

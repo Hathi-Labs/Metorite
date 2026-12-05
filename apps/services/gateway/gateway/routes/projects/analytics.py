@@ -1686,10 +1686,6 @@ def history_where(scope_sql: str, vis: Any) -> str:
     )
 
 
-#: SF-9. The largest row offset that the stage times read sends.
-_MAX_OFFSET = 2**62
-
-
 @router.get("/analytics/stage-times")
 async def stage_times_of_tasks(
     project_id: str | None = None,
@@ -1720,8 +1716,9 @@ async def stage_times_of_tasks(
             project_id = str(uuid.UUID(project_id))
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="Project not found") from exc
-    # A page past the last one is empty. The cap keeps the offset in a bigint.
-    offset = min((page.page - 1) * page.page_size, _MAX_OFFSET)
+    # A page past the last one is empty. Page.offset caps it inside a bigint
+    # (core.MAX_OFFSET, the one cap of every paged route).
+    offset = page.offset
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         where = history_where(await scope_clause(db, vis, project_id, include_subtree), vis)

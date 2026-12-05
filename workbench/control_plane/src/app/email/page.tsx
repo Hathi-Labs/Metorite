@@ -28,6 +28,7 @@ import { AutomationView } from "./components/automation/AutomationView";
 import { ConnectChoices } from "./components/ConnectChoices";
 import { ConnectEmptyState } from "./components/ConnectEmptyState";
 import { DisconnectDialog } from "./components/DisconnectDialog";
+import { ImportOlderMailDialog } from "./components/ImportOlderMailDialog";
 import { MailboxAvatar, MailboxChip } from "./components/MailboxChip";
 import { MailboxEditDialog, type MailboxEdit } from "./components/MailboxEditDialog";
 import { updateEmailAccount } from "./lib/api";
@@ -91,6 +92,8 @@ export default function EmailPage() {
   const [disconnecting, setDisconnecting] = useState<EmailAccount | null>(null);
   // The mailbox whose name and colour the member edits (EM-T8b).
   const [editingMailbox, setEditingMailbox] = useState<EmailAccount | null>(null);
+  // "Import older mail" of an IMAP mailbox (task 5225).
+  const [importingOlder, setImportingOlder] = useState<EmailAccount | null>(null);
   // The id of the mailbox that "Remove older mail from Metorite" acts on
   // (EM-T6e). The notice or the step that names a mailbox sets it, never the
   // selection (D3). `null` closes the dialog.
@@ -508,6 +511,29 @@ export default function EmailPage() {
     [refreshAccounts]
   );
 
+  const handleImportOlder = useCallback(
+    (account: EmailAccount) => {
+      setImportingOlder(account);
+      closeDrawer();
+    },
+    [closeDrawer]
+  );
+
+  // The re-read shows `initialSyncDone` false, so the sync banner draws the
+  // progress and the page polls until the import ends (task 5225).
+  const importOlderMail = useCallback(
+    async (id: string, months: number): Promise<string | null> => {
+      try {
+        await updateEmailAccount(id, { importMonths: months });
+      } catch (e) {
+        return e instanceof Error && e.message ? e.message : "The import could not start. Try again.";
+      }
+      await refreshAccounts();
+      return null;
+    },
+    [refreshAccounts]
+  );
+
   // "Keep separate" and "Show in All inboxes" (EM-T8g-2 item 1). The store
   // sends the PATCH, and in All inboxes it reads the list again.
   const toggleSeparate = useCallback(
@@ -560,6 +586,7 @@ export default function EmailPage() {
       onSetDefault={setDefaultAccount}
       onDisconnect={handleDisconnectRequest}
       onEditMailbox={handleEditMailbox}
+      onImportOlder={handleImportOlder}
       onToggleSeparate={toggleSeparate}
       viewAll={viewAll}
       folderSums={allFolderCounts}
@@ -953,6 +980,7 @@ export default function EmailPage() {
               onSetDefault={setDefaultAccount}
               onDisconnect={handleDisconnectRequest}
               onEditMailbox={handleEditMailbox}
+              onImportOlder={handleImportOlder}
               onToggleSeparate={toggleSeparate}
               viewAll={viewAll}
               folderSums={allFolderCounts}
@@ -1486,6 +1514,12 @@ export default function EmailPage() {
         account={editingMailbox}
         onSave={saveMailboxEdit}
         onClose={() => setEditingMailbox(null)}
+      />
+
+      <ImportOlderMailDialog
+        account={importingOlder}
+        onImport={importOlderMail}
+        onClose={() => setImportingOlder(null)}
       />
 
       {/* "Remove older mail from Metorite" (EM-T6e). Both routes take the id

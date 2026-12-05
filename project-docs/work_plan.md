@@ -7091,6 +7091,41 @@ This decision flips no flag. `MAIL_HEALTH_ORGS` stays off, and the two settings 
 
 Fence: §24.8 names the test of each slice. Until a slice builds its fence, its rule is advisory (R7).
 
+### D255 — One Studio: an app is a folder, one three-pane IDE, the server join, the outside push (DECIDED, owner, 2026-12-05)
+
+Owner ask in chat, 2026-12-05, and an accepted recommendation, recorded on epic 5271. Owning spec: **`specs/ai_studio.md` §6.3, §6.5 and §6.7** (ONE-0, task 5272). It supersedes the IDE layout of D193 and the CLI join of D202.10.
+
+```text
+"Go ahead with all your recommended actions"
+```
+
+1. **One mode.** Studio has ONE mode for every member, with no simple mode and no complex mode. Chat is the main way to build, and the code stays one click away.
+2. **Three panes.** Files are on the left, and Ctrl+B folds them away. The running app is in the middle. Mira is open on the right. A file opens as an editor tab beside the app. The Data, Views, Pages and Code tabs go. The Problems panel shows only when a problem exists.
+3. **The real app in the middle.** The middle pane draws the app in the app frame of D219, on sample rows.
+4. **An app is a folder.** `app.json`, `data/*.json`, `pages/*.page.json` or `pages/*.tsx`, `logic/*`, `workflows/*.json`, `skill/SKILL.md` and `AGENTS.md`. The server joins the folder into the one manifest and splits it again, in `join_folder()` of `acb_common/studio_folder.py`. Studio, the MCP and the CLI use that one join.
+5. **The outside push.** Claude Code or Antigravity pushes the same folder through `studio_pull`, `studio_check` and `studio_push`, as a draft only. A push never publishes. The member previews and publishes in Studio.
+6. **The pause.** Until Demo A, a lane finishes only a Studio slice with an open PR. It takes no new Studio slice outside epic 5271. The CE slices do not pause: CE-3 (task 4792), CE-4 (task 4793) and its children 5047 and 5208 to 5211.
+7. **Kept.** Data only through the door, as the viewer (D146). Member code in the sandboxed frame, compiled in the browser, source only (D202.4). Server code on the off-box sandbox (D127.2). One UI kit (L4). Prebuilt first (D245).
+
+**Already done, 2026-12-05.** Custom screens are on for all orgs. `STUDIO_CODE_SCREENS_ORGS=*` and `STUDIO_CODE_APPROVAL_ORGS=*` are live, from a flag reload at 08:55:57 UTC. `NEXT_PUBLIC_STUDIO_CODE_SCREENS=1` and `NEXT_PUBLIC_STUDIO_FILES=1` go into the build at the 13:30 UTC release.
+
+**The ladder (D211).** Demo A (rung 1, task 5281): "I chat with Mira beside my real app, and I open its files." Demo B (rung 2, task 5282): "Claude Code on my laptop pushes an app into Studio, and I publish it."
+
+Fence: §6.7 of the spec names the test of each slice. Until a slice builds its fence, its rule is advisory (R7). The pause stays advisory, and the board order holds it. **Re-check this number at merge.**
+
+### D256 — A connection has one lifecycle: one state, one act, and the same words on each surface (DECIDED, owner request, 2026-12-05)
+
+Epic task 5236, FLOW-0 task 5239. Owning spec: **`specs/integrations_console.md` §3.11** and §7.6. The connect rules are in `specs/api_connections.md` §2.2a, §2.2b and §2.11.
+
+1. **One field.** The gateway sends `attention` (`none`, `finishing`, `reconnect`, `more_access`, `disconnected`), with `reasons` and `missing`. No client computes a state.
+2. **One act.** Each surface shows one act for one state. A member who is not an admin reads "ask an admin".
+3. **Granted scopes.** A row stores the scopes that the provider granted, when the token answer names them.
+4. **Soft re-approval.** A new class A operation that the granted scopes cover asks nothing. A new write refuses only itself. The org templates follow the same rule, which **changes D-API-10** for them. Salesforce stays strict.
+5. **Reconnect.** It updates the same row, keeps the settings and the grant, and picks the same Zoho organization.
+6. **One link and one bell.** A deep link opens the connect dialog. The admin bell holds one item until the state changes.
+
+Out of scope: a mailbox reconnect, new providers and writes (API-9). Fence: §7.6 of the spec names the test of each slice. Until a slice builds its fence, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D256 entries exist. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -7248,6 +7283,20 @@ and one thing that cannot be written until a second person exists.
 ---
 
 ### 6.1 The acts themselves
+
+> **CRM-FORMS S13 — the thank-you mail of a web form (tasks 5348 to 5351).**
+> Two acts stay the owner's in every window (CLAUDE.md §3a rule 3). The
+> `enforcement-flip` grant does not open them.
+
+> 1. A value of `CRM_FORMS_MAIL_ORGS` on any box. The flag is in
+>    `OWNER_ONLY_FLAGS`, and `scripts/flag_flip.py` refuses it without an
+>    owner answer.
+> 2. The first real send to a person outside the org.
+
+> A lawyer reads the mail footer and the opt-out words before the first real
+> send (D175.4). The opt-out door `mail_optout` is not a gate. It reads no
+> flag, so the opt-out link of a mail works at all times.
+> `specs/crm_conversational.md` "S13 build notes" owns the rest.
 
 > **WS-29 / MT-0c-2 — un-parking the WS-3 T2 container tier.** Still OWNER-GATE, and
 > **still parked** — narrowed by **D16** (2026-08-08). `saas_multitenancy.md` §0.9.3's

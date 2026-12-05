@@ -255,9 +255,11 @@ _READERS = {
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
+    "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
+    "STUDIO_REVISIONS_ORGS": ("gateway.routes.studio.flags", "revisions_allowed"),
     "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
@@ -755,6 +757,22 @@ def test_mcp_oauth_own_client_orgs_reloads_and_its_reader_follows(env, monkeypat
     assert own_client_allowed("ACME ")
     assert not own_client_allowed("globex")
     assert not own_client_allowed(None)
+
+
+def test_mcp_test_state_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """INT-WALK-2, integrations_console.md §3.5. The reload list holds the
+    key, and the one reader of the flag sees a change with no restart."""
+    from gateway.routes.integrations_connections import mcp_test_state_allowed
+
+    assert fr.reloadable("MCP_TEST_STATE_ORGS")
+    monkeypatch.setenv("MCP_TEST_STATE_ORGS", "")
+    get_settings.cache_clear()
+    assert not mcp_test_state_allowed("acme")
+    env(**{**_START, "MCP_TEST_STATE_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("MCP_TEST_STATE_ORGS",)
+    assert mcp_test_state_allowed("ACME ")
+    assert not mcp_test_state_allowed("globex")
+    assert not mcp_test_state_allowed(None)
 
 
 def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
