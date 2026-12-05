@@ -6,21 +6,22 @@ runs it with a fake icon. ``run_tray`` is the Windows entry: it imports
 tests never need them.
 
 **The click.** The setup page refuses a request with no setup key, and the
-guard stays as it is. So a click makes a new key through the command that the
-installer uses (``setup-link --url-file``), and opens the address that it
-wrote, as the person who signed in. Making a new key replaces the old one, and
-that needs write access to the secret store: the installer gives it to the
-signed-in user, which is a later, Windows-only step.
+guard stays as it is. A click makes a new key with the command that the
+installer uses (``setup-link --url-file``). That command replaces the setup
+secret in ``secrets.bin``, and only SYSTEM and the administrators may write
+that file. So the click starts the command with a Windows consent prompt
+(``runas``, UAC), and it opens the address that the command wrote. A person
+who is not an administrator sees the prompt and cannot go on, which is the
+rule: no user right on the secret store changes. The installer opens
+``status.json`` for read only, in its own folder.
 """
 
 from __future__ import annotations
 
 import logging
-import os
-import subprocess
 import tempfile
 import webbrowser
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -46,71 +47,113 @@ LABELS = {
 }
 #: Green, amber, grey. A state never rests on colour alone: the title names it.
 COLOURS = {CONNECTED: (46, 160, 67), TALLY_CLOSED: (219, 160, 0), NOT_CONNECTED: (130, 130, 130)}
-SETUP_TIMEOUT_S = 30
+SETUP_TIMEOUT_S = 60
 
 OpenSetup = Callable[[], str | None]
-
-
-#: The child gets these names only, never the whole environment. The program
-#: imports nothing of the monorepo, so it keeps its own list (the rule of
-#: ``test_child_env_seam.py``). ``PROGRAMDATA`` is where ``setup-link`` finds
-#: its stores.
-CHILD_ENV_NAMES = (
-    "SYSTEMROOT",
-    "WINDIR",
-    "PATH",
-    "PATHEXT",
-    "COMSPEC",
-    "TEMP",
-    "TMP",
-    "PROGRAMDATA",
-)
-
-
-def child_env() -> dict[str, str]:
-    upper = {k.upper(): v for k, v in os.environ.items()}
-    return {name: upper[name] for name in CHILD_ENV_NAMES if name in upper}
 
 
 def title(state: str) -> str:
     return f"{product_name()}: {LABELS[state]}"
 
 
+SETUP_FAILED = "The setup page did not start. Ask your administrator for help."
+SETUP_RETRY = "The setup page did not start. Try again in a minute."
+
+#: ``launch(url_file)`` starts ``setup-link`` with a consent prompt, waits for
+#: it, and returns its exit code. It may raise ``OSError`` or ``TimeoutError``.
+Launch = Callable[[Path], int]
+
+
+def setup_link_params(url_file: Path) -> str:
+    """The arguments of ``tally_bridge.exe`` for one setup address. Every value
+    is quoted, so a path with a space stays one argument."""
+    return f'setup-link --windows --url-file "{url_file}"'
+
+
 def open_setup_page(
-    command: Sequence[str],
-    run: Callable[..., Any] | None = None,
+    launch: Launch,
     open_url: Callable[[str], object] = webbrowser.open,
     folder: str | None = None,
 ) -> str | None:
     """Make a new setup address and open it. Returns None, or one plain
-    sentence when it failed. *command* is the ``setup-link`` command up to
-    ``--url-file``: this function adds the file name."""
+    sentence when it failed."""
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         url_file = Path(tmp) / "setup-url.txt"
-        argv = [*command, str(url_file)]
         try:
-            if run is not None:  # a test passes its own
-                done = run(argv, capture_output=True, timeout=SETUP_TIMEOUT_S, check=False)
-            else:
-                done = subprocess.run(
-                    argv,
-                    capture_output=True,
-                    timeout=SETUP_TIMEOUT_S,
-                    check=False,
-                    env=child_env(),
-                )
-        except (OSError, subprocess.TimeoutExpired):
-            return "The setup page did not start. Try again in a minute."
-        if done.returncode != 0:
-            return "The setup page did not start. Ask your administrator for help."
+            code = launch(url_file)
+        except (OSError, TimeoutError):
+            return SETUP_RETRY
+        if code != 0:
+            return SETUP_FAILED
         try:
             url = url_file.read_text(encoding="utf-8").strip()
         except OSError:
-            return "The setup page did not start. Try again in a minute."
+            return SETUP_RETRY
     if not _is_local(url):
-        return "The setup page did not start. Ask your administrator for help."
+        return SETUP_FAILED
     open_url(url)
     return None
+
+
+def elevated_launch(
+    exe: Path, wait_s: float = SETUP_TIMEOUT_S
+) -> Launch:  # pragma: no cover - Windows only
+    """A ``Launch`` that runs *exe* with the ``runas`` verb, hidden, and waits.
+    A refused prompt gives ``OSError`` (the person said no)."""
+    import ctypes
+    from ctypes import wintypes
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class Info(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", wintypes.ULONG),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIcon", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
+
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(Info)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+
+    def launch(url_file: Path) -> int:
+        info = Info()
+        info.cbSize = ctypes.sizeof(Info)
+        info.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
+        info.lpVerb = "runas"
+        info.lpFile = str(exe)
+        info.lpParameters = setup_link_params(url_file)
+        info.nShow = 0  # SW_HIDE
+        if not shell32.ShellExecuteExW(ctypes.byref(info)):
+            raise OSError("The consent prompt was refused or did not open.")
+        try:
+            if kernel.WaitForSingleObject(info.hProcess, int(wait_s * 1000)) != 0:
+                raise TimeoutError("setup-link did not finish")
+            code = wintypes.DWORD()
+            kernel.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+            return int(code.value)
+        finally:
+            kernel.CloseHandle(info.hProcess)
+
+    return launch
 
 
 def _is_local(url: str) -> bool:
@@ -168,15 +211,22 @@ def _image(state: str) -> Any:  # pragma: no cover - Windows only
     return img
 
 
-def run_tray(
-    status_path: Path, setup_command: Sequence[str]
-) -> int:  # pragma: no cover - Windows only
-    """The tray program. It runs until the person picks Quit."""
+def run_tray(status_path: Path, launch: Launch) -> int:  # pragma: no cover - Windows only
+    """The tray program. It runs until the person picks Quit. A second copy
+    exits at once (one named mutex for each sign-in session)."""
+    import ctypes
     import threading
 
     import pystray
 
-    tray = Tray(status_path, lambda: open_setup_page(setup_command))
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    mutex = kernel.CreateMutexW(None, False, "Local\\TallyBridgeTray")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        return 0
+    tray = Tray(status_path, lambda: open_setup_page(launch))
     stop = threading.Event()
     icon = pystray.Icon(
         "tally_bridge",
@@ -197,14 +247,8 @@ def run_tray(
 
     threading.Thread(target=poll, daemon=True).start()
     icon.run()
+    kernel.CloseHandle(mutex)
     return 0
 
 
-def default_status_path() -> Path:  # pragma: no cover - Windows only
-    from tally_bridge.tray.status import STATUS_FILE
-    from tally_bridge.windows.stores import data_dir
-
-    return data_dir() / STATUS_FILE
-
-
-__all__ = ["Tray", "open_setup_page", "run_tray", "title"]
+__all__ = ["Tray", "elevated_launch", "open_setup_page", "run_tray", "setup_link_params", "title"]

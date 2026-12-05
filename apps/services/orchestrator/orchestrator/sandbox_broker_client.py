@@ -1,4 +1,4 @@
-"""The client of the broker socket (BH-3a and BH-3b, ``box_hardening.md`` §5 BH-3).
+"""The client of the broker socket (BH-3a, BH-3b and BH-3b2, ``box_hardening.md`` §5 BH-3).
 
 When ``sandbox_broker_socket`` names a path, the gateway sends its sandbox
 work to the broker unit through this module. The server is
@@ -26,11 +26,20 @@ writes the host dir.
 **The tools verbs (BH-3b).** :func:`lease_tool` gives a
 :class:`SandboxHandle` with a ``lease``. Only
 :meth:`SandboxBroker.acquire_tool` calls it. :class:`SandboxBroker` sends each
-call on such a handle here: ``exec``, ``host_files``, ``release_tool``,
+call on such a handle here: ``exec``, ``host_files``, ``release_tool``, ``release``,
 ``grant_egress``, ``revoke_egress`` and the end of the run. So the step
 engine (``acb_skills/user_tool_build.py``) and the meter of SBX-7b
 (``acb_skills/sandbox_meter.py``) do not change, and the meter stays in this
 process.
+
+**The sandbox verbs (BH-3b2).** :func:`lease_sandbox` gives the handle of
+:meth:`SandboxBroker.acquire` for the ``code_task`` and ``projects`` targets,
+with a ``lease``. The verb is ``acquire``, with the six keys of the run
+binding. A command, a grant and a revoke on that handle use the lease verbs
+of the ``tools`` target, and ``release`` ends the lease. :func:`covers` asks
+the broker unit for conditions 1 and 2 of :meth:`SandboxBroker.covers`.
+Through the socket each target runs on ``docker-remote`` only, so the files
+cross the socket as streams, and the callers do not change.
 
 **No fallback.** When the socket does not answer, the client raises
 :class:`SandboxUnavailable`. It never runs the work in this process.
@@ -57,6 +66,7 @@ from acb_common import get_logger
 from orchestrator.sandbox_broker import (
     COMPUTE_MAX_TIMEOUT_S,
     REMOTE_COPY_FAILED,
+    TOOLS_TARGET,
     ComputeResult,
     EgressGrant,
     ExecResult,
@@ -71,6 +81,7 @@ from orchestrator.sandbox_broker import (
     check_exec_env,
     copy_layout,
     prepare_tool_dirs,
+    read_run_binding,
     read_tool_binding,
     run_keys,
     stray_note,
@@ -105,6 +116,11 @@ VERB_END_RUN = "end_run"
 #: BH-3b fix round 1: the gateway's start. It names the boot id, and the
 #: server releases each lease of another boot id.
 VERB_HELLO = "hello"
+#: BH-3b2: the verbs of the ``code_task`` and ``projects`` targets. The
+#: commands, the grants and the end of the run use the lease verbs above.
+VERB_ACQUIRE = "acquire"
+VERB_RELEASE = "release"
+VERB_COVERS = "covers"
 #: The boot id of this process, made once at import. Each lease carries it.
 BOOT_ID = uuid.uuid4().hex
 #: The six keys of the run binding (``sandbox_broker.run_keys``).
@@ -122,6 +138,9 @@ VERB_KEYS: dict[str, frozenset[str]] = {
     VERB_REVOKE_EGRESS: frozenset({"verb", "org", "lease"}),
     VERB_END_RUN: frozenset({"verb"}) | RUN_KEYS,
     VERB_HELLO: frozenset({"verb", "boot"}),
+    VERB_ACQUIRE: frozenset({"verb", "boot"}) | RUN_KEYS,
+    VERB_RELEASE: frozenset({"verb", "org", "lease"}),
+    VERB_COVERS: frozenset({"verb", "agent", "org"}),
 }
 
 KIND_REFUSED = "refused"
@@ -555,27 +574,95 @@ async def lease_tool(broker: SandboxBroker) -> SandboxHandle:
         await asyncio.to_thread(prepare_tool_dirs, binding)
         await asyncio.to_thread(broker._record_dir, binding.mount_root)
     except BaseException:
-        await release_tool(broker, handle)
+        await release_lease(broker, handle)
         raise
+    broker._leased[lease] = handle
     handle.ready.set()
     return handle
 
 
-async def release_tool(broker: SandboxBroker, handle: SandboxHandle) -> None:
+async def lease_sandbox(broker: SandboxBroker) -> SandboxHandle:
+    """:meth:`SandboxBroker.acquire` in the broker unit (BH-3b2).
+
+    The six keys come from the run binding alone (R5), and this process runs
+    the checks of :func:`read_run_binding` too. The broker unit checks each
+    key again, and the scope of the target, with its own settings. The
+    handle holds the lease id and this process's own binding, so the copy of
+    each command reads and writes the host dir of this process.
+    """
+    path = _socket(broker)
+    keys = run_keys()
+    binding = read_run_binding()
+    # Recorded BEFORE the start, as for lease_tool, so the end of the run
+    # reaches the broker unit even when the reply is lost.
+    broker._proxy_runs.add((binding.workspace, binding.thread))
+    request = {"verb": VERB_ACQUIRE, "boot": BOOT_ID, **keys}
+    result = await call(path, request, wait_s=_START_WAIT_S)
+    try:
+        if not isinstance(result, dict):
+            raise FrameError("The result is not an object.")
+        lease, name, remote = _text(result, "lease"), _text(result, "name"), _flag(result, "remote")
+    except FrameError:
+        raise SandboxUnavailable(BAD_REPLY) from None
+    handle = SandboxHandle(
+        binding=binding, lock=broker._lock_for(binding.mount_root), leases=1,
+        starting=False, remote=remote, lease=lease,
+    )
+    try:
+        if name != binding.name or not lease or not remote:
+            raise SandboxUnavailable(BAD_REPLY)
+        # Host git of this process must refuse the dir, as after an
+        # in-process start (§7.5 rule A).
+        await asyncio.to_thread(broker._record_dir, binding.mount_root)
+    except BaseException:
+        await release_lease(broker, handle)
+        raise
+    broker._leased[lease] = handle
+    handle.ready.set()
+    return handle
+
+
+async def covers(broker: SandboxBroker, agent: str, org: str) -> bool:
+    """The ``covers`` verb (BH-3b2): conditions 1 and 2 of
+    :meth:`SandboxBroker.covers`, with the settings of the broker unit.
+
+    A broker unit that does not answer, or a reply that is not true or
+    false, gives False. Never raises.
+    """
+    try:
+        request = {"verb": VERB_COVERS, "agent": agent, "org": org}
+        result = await call(_socket(broker), request, wait_s=_STATUS_WAIT_S)
+    except Exception as exc:  # a cover fails closed
+        _log.info("sandbox_broker_client.covers_failed", error=str(exc)[:300])
+        return False
+    return result is True
+
+
+async def release_lease(broker: SandboxBroker, handle: SandboxHandle) -> None:
     """End the lease of *handle* in the broker unit (BH-3b). Never raises.
 
-    A cancel of the caller does not stop the release.
+    A cancel of the caller does not stop the release. BH-3b2: a ``tools``
+    lease sends ``tool_release``, and each other lease sends ``release``.
     """
     handle.leases = 0
     try:
         path = _socket(broker)
-        request = {"verb": VERB_TOOL_RELEASE, "org": handle.org, "lease": handle.lease}
+        verb = VERB_TOOL_RELEASE if handle.binding.target == TOOLS_TARGET else VERB_RELEASE
+        request = {"verb": verb, "org": handle.org, "lease": handle.lease}
         await asyncio.shield(call(path, request, wait_s=_START_WAIT_S))
     except Exception as exc:  # the end of a build must never fail
         _log.warning("sandbox_broker_client.release_failed", error=str(exc)[:300])
     finally:
+        if broker._leased.get(handle.lease) is handle:
+            del broker._leased[handle.lease]
         source = handle.binding.mount_root
-        if broker._dir_locks.get(source) is handle.lock and not handle.lock.locked():
+        # BH-3b2: two leases of one working dir share its lock, as two
+        # containers on one dir do (``SandboxBroker._drop``).
+        shared = any(h.binding.mount_root == source for h in broker._leased.values())
+        if (
+            not shared and broker._dir_locks.get(source) is handle.lock
+            and not handle.lock.locked()
+        ):
             del broker._dir_locks[source]
 
 

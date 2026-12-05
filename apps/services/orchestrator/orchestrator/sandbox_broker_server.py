@@ -1,4 +1,4 @@
-"""The server of the broker socket (BH-3a and BH-3b, ``box_hardening.md`` §5 BH-3).
+"""The server of the broker socket (BH-3a, BH-3b and BH-3b2, ``box_hardening.md`` §5 BH-3).
 
 Start it with ``python -m orchestrator.sandbox_broker_server [--socket PATH]``.
 With no ``--socket`` it listens on ``sandbox_broker_socket``, the path that
@@ -30,6 +30,15 @@ starts no process of its own (fence ``tests/unit/test_sandbox_broker_seam.py``).
    settings of THIS process. Through the socket the ``tools`` target runs
    on ``docker-remote`` only, so this process mounts no host dir and the
    copies travel in the frame.
+5a. The verbs of the ``code_task`` and ``projects`` targets (BH-3b2):
+   ``acquire``, ``release`` and ``covers``. ``acquire`` carries the six keys
+   of the run binding, and :func:`sandbox_binding_for` checks them. Then
+   :func:`check_acquire_scope` checks the scope of the target with the
+   settings of THIS process, before any lock or Docker call. A command, a
+   grant and a revoke of such a lease use the lease verbs of 5. Each of them
+   checks the scope of the lease's own target again. Through the socket each
+   target runs on ``docker-remote`` only. ``covers`` answers conditions 1 and
+   2 of :meth:`SandboxBroker.covers` with the settings of THIS process.
 6. A lease id is 32 random bytes, and it is bound to the org that acquired
    it. A request with an unknown id, or with the id of another org, is
    refused before any Docker call. Three rules end a lease that the gateway
@@ -40,7 +49,8 @@ starts no process of its own (fence ``tests/unit/test_sandbox_broker_seam.py``).
    grant, it cancels that work, and the broker cleans up as it does for a
    cancel in process. Each other verb runs to its end.
 8. At most :func:`connection_limit` connections run at once. A connection
-   past the limit gets ``busy`` at once.
+   past the limit gets ``busy`` at once, and the server discards what the
+   client still sends before it closes (BH-3b2), so the client reads ``busy``.
 9. An error that is not a sandbox error gives the kind ``failed``, so the
    client keeps the accounting of the in-process path.
 
@@ -80,10 +90,13 @@ from orchestrator.sandbox_broker import (
     SandboxRefused,
     WireCopy,
     broker_socket_path,
+    check_acquire_scope,
     check_exec_env,
     compute_binding_for,
     compute_enabled,
     get_broker,
+    maf_coding_scope_allows,
+    sandbox_binding_for,
     tool_binding_for,
     tools_enabled,
 )
@@ -95,11 +108,14 @@ from orchestrator.sandbox_broker_client import (
     KIND_UNAVAILABLE,
     REPLY_MAX_BYTES,
     REQUEST_MAX_BYTES,
+    VERB_ACQUIRE,
     VERB_COMPUTE_RUN,
+    VERB_COVERS,
     VERB_END_RUN,
     VERB_GRANT_EGRESS,
     VERB_HELLO,
     VERB_KEYS,
+    VERB_RELEASE,
     VERB_REVOKE_EGRESS,
     VERB_STATUS,
     VERB_TOOL_ACQUIRE,
@@ -132,6 +148,13 @@ _REMOTE_ONLY = (
     "Through the broker socket the tools target runs on docker-remote only, so "
     "no sandbox starts."
 )
+#: BH-3b2: the ``acquire`` verb on a backend that is not ``docker-remote``.
+_SANDBOX_REMOTE_ONLY = (
+    "Through the broker socket the sandbox runs on docker-remote only, so no "
+    "sandbox starts."
+)
+_TARGET_OFF = "MAF_CODING_SCOPE does not name the target of this sandbox for this organization."
+_APPROVER_REFUSED = "The approver of this grant is not the member of the run."
 #: The connections past the two caps: status, release and the ends of runs.
 CONNECTION_MARGIN = 8
 #: The longest wait for the copy-in stream of a command.
@@ -276,6 +299,10 @@ class _Lease:
     #: The boot id of the gateway process that took the lease.
     boot: str = ""
     busy: int = 0
+    #: BH-3b2 fix round 1: the member of the acquire that took THIS lease.
+    #: A reused container keeps the binding of its first member, so a grant
+    #: compares with this value, not with ``handle.binding.member``.
+    member: str = ""
 
 
 def _int_value(value: object) -> int:
@@ -350,8 +377,11 @@ class BrokerServer:
         try:
             if self._gate.locked():
                 # Full: refuse at once, and hold no slot of the semaphore.
+                # BH-3b2: discard what the client still sends, so the close
+                # does not reset the socket before the client reads ``busy``.
                 _log.warning("sandbox_broker_server.busy")
                 await _reply_error(writer, KIND_BUSY, _BUSY)
+                await self._drop_rest(reader)
                 return
             async with self._gate:
                 await self._serve_one(reader, writer)
@@ -439,6 +469,15 @@ class BrokerServer:
 
     # ── BH-3b: the tools verbs ──────────────────────────────────────────────
 
+    def _end_handle(self, handle: SandboxHandle) -> Awaitable[None]:
+        """The release of a leased handle (BH-3b2). A ``tools`` handle frees
+        its build with :meth:`SandboxBroker.release_tool`. Each other handle
+        uses :meth:`SandboxBroker.release`, so no tools build of the thread
+        is freed by mistake."""
+        if handle.binding.target == TOOLS_TARGET:
+            return self.broker.release_tool(handle)
+        return self.broker.release(handle)
+
     def _expire_leases(self) -> None:
         """End each idle lease that no request used for the lifetime of a container."""
         now, lifetime = self.broker._clock(), lease_idle_seconds(get_settings())
@@ -447,7 +486,7 @@ class BrokerServer:
                 continue
             self._leases.pop(lease_id, None)
             _log.info("sandbox_broker_server.lease_expired", org=entry.org)
-            self.broker._spawn_background(self.broker.release_tool(entry.handle))
+            self.broker._spawn_background(self._end_handle(entry.handle))
 
     async def _release_where(self, keep: Any, why: str) -> int:
         """Release each lease for which *keep* is False. Returns the count."""
@@ -455,7 +494,7 @@ class BrokerServer:
         for lease_id, entry in gone:
             self._leases.pop(lease_id, None)
             _log.info("sandbox_broker_server.lease_released", org=entry.org, why=why)
-            await self.broker.release_tool(entry.handle)
+            await self._end_handle(entry.handle)
         return len(gone)
 
     def _resolve(self, request: dict[str, Any]) -> _Lease:
@@ -481,6 +520,32 @@ class BrokerServer:
             _log.info("sandbox_broker_server.org_refused", org=org)
             raise SandboxRefused(_TOOLS_OFF)
 
+    @classmethod
+    def _check_lease_scope(cls, entry: _Lease) -> None:
+        """The scope of the target of a lease, with the settings of THIS process
+        (BH-3b2). A ``tools`` lease checks :func:`tools_enabled`. Each other
+        lease checks ``MAF_CODING_SCOPE`` for its own target."""
+        target = entry.handle.binding.target
+        if target == TOOLS_TARGET:
+            cls._check_tools_org(entry.org)
+        elif not maf_coding_scope_allows(target, entry.org):
+            _log.info("sandbox_broker_server.org_refused", org=entry.org, target=target)
+            raise SandboxRefused(_TARGET_OFF)
+
+    @staticmethod
+    def _check_acquire_org(binding: RunBinding) -> None:
+        """The scope of an ``acquire``, with the settings of THIS process (BH-3b2).
+
+        The same check as the in-process acquire (:func:`check_acquire_scope`).
+        It runs before any lock or Docker call."""
+        try:
+            check_acquire_scope(binding)
+        except SandboxRefused:
+            _log.info(
+                "sandbox_broker_server.org_refused", org=binding.org, target=binding.target,
+            )
+            raise
+
     @staticmethod
     def _binding(request: dict[str, Any]) -> RunBinding:
         return tool_binding_for(*(request[key] for key in (
@@ -498,11 +563,15 @@ class BrokerServer:
         try:
             if verb == VERB_TOOL_ACQUIRE:
                 await self._tool_acquire(request, reader, writer)
-            elif verb == VERB_TOOL_RELEASE:
+            elif verb in (VERB_TOOL_RELEASE, VERB_RELEASE):
                 entry = self._resolve(request)
                 self._leases.pop(request["lease"], None)
-                await self.broker.release_tool(entry.handle)
+                await self._end_handle(entry.handle)
                 await _reply(writer, {"ok": True, "result": True})
+            elif verb == VERB_ACQUIRE:
+                await self._acquire(request, reader, writer)
+            elif verb == VERB_COVERS:
+                await _reply(writer, {"ok": True, "result": self._covers(request)})
             elif verb == VERB_GRANT_EGRESS:
                 await self._grant(request, reader, writer)
             elif verb == VERB_REVOKE_EGRESS:
@@ -514,13 +583,19 @@ class BrokerServer:
                     entry.busy -= 1
                 await _reply(writer, {"ok": True, "result": revoked})
             elif verb == VERB_END_RUN:
-                binding = self._binding(request)
+                # BH-3b2: the keys of any run, so a code_task thread that
+                # names no folder still ends its leases.
+                binding = sandbox_binding_for(*(request[key] for key in (
+                    "org", "agent", "thread", "instance", "workspace", "member",
+                )))
                 # A lease that the gateway lost (a cancel after the reply)
                 # still holds the container. The run's end releases it first,
-                # so end_run_for can remove the idle container.
+                # so end_run_for can remove the idle container. BH-3b2 (P3 a):
+                # the working dir must match too, as in ``end_run_for``.
                 released = await self._release_where(
                     lambda e: not (
                         e.org == binding.org and e.handle.binding.thread == binding.thread
+                        and e.handle.workspace == binding.workspace
                     ),
                     "end_run",
                 )
@@ -546,7 +621,46 @@ class BrokerServer:
         self._check_tools_org(binding.org)
         if self.broker._backend() != BACKEND_REMOTE:
             raise SandboxRefused(_REMOTE_ONLY)
-        run, left = await self._watched(self.broker.acquire_tool_bound(binding), reader)
+        await self._lease(self.broker.acquire_tool_bound(binding), binding, boot, reader, writer)
+
+    async def _acquire(
+        self, request: dict[str, Any], reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        """The ``acquire`` verb (BH-3b2): :meth:`SandboxBroker.acquire_bound`.
+
+        The keys, the boot id, the scope of the target and the backend are
+        checked before any lock or Docker call."""
+        binding = sandbox_binding_for(*(request[key] for key in (
+            "org", "agent", "thread", "instance", "workspace", "member",
+        )))
+        boot = _boot(request["boot"])
+        self._check_acquire_org(binding)
+        if self.broker._backend() != BACKEND_REMOTE:
+            raise SandboxRefused(_SANDBOX_REMOTE_ONLY)
+        await self._lease(self.broker.acquire_bound(binding), binding, boot, reader, writer)
+
+    def _covers(self, request: dict[str, Any]) -> bool:
+        """The ``covers`` verb (BH-3b2). It makes no Docker call.
+
+        Conditions 1 and 2 of :meth:`SandboxBroker.covers`, with the settings
+        of THIS process. Through the socket the sandbox runs on
+        ``docker-remote`` only, so each other backend answers False."""
+        agent = _text(request["agent"], 512, what="agent")
+        org = _text(request["org"], 128, what="organization")
+        try:
+            if self.broker._backend() != BACKEND_REMOTE:
+                return False
+        except SandboxError:
+            return False
+        return self.broker.covers_here(agent, org)
+
+    async def _lease(
+        self, work: Awaitable[SandboxHandle], binding: RunBinding, boot: str,
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+    ) -> None:
+        """Run the start *work* while the client stays, and give it a lease."""
+        run, left = await self._watched(work, reader)
         if run.cancelled():
             return
         error = run.exception()
@@ -556,11 +670,12 @@ class BrokerServer:
         handle: SandboxHandle = run.result()
         if left:
             # The client left as the start ended. No one holds this lease.
-            await self.broker.release_tool(handle)
+            await self._end_handle(handle)
             return
         lease_id = secrets.token_urlsafe(32)
         self._leases[lease_id] = _Lease(
             org=binding.org, handle=handle, seen=self.broker._clock(), boot=boot,
+            member=binding.member.strip(),
         )
         await _reply(writer, {"ok": True, "result": {
             "lease": lease_id, "name": handle.name, "remote": handle.remote,
@@ -571,11 +686,19 @@ class BrokerServer:
         writer: asyncio.StreamWriter,
     ) -> None:
         entry = self._resolve(request)
-        self._check_tools_org(entry.org)
+        self._check_lease_scope(entry)
         inputs = (
             _text(request["run"], _RUN_MAX, what="run"),
             _text(request["approver"], _APPROVER_MAX, what="approver"),
         )
+        # BH-3b2 (P3 d): in process the approver is the member of the run
+        # binding (``_grant_inputs``). Here it must be the member of the
+        # acquire that took THIS lease. A shared container keeps the binding
+        # of its first member (fix round 1). The gateway sends both values,
+        # so this proves only that its frames agree. It is not an authorization.
+        if inputs[1] != entry.member:
+            _log.warning("sandbox_broker_server.approver_refused", org=entry.org)
+            raise SandboxRefused(_APPROVER_REFUSED)
         reason = _text(request["reason"], _REASON_MAX, what="reason", empty=True)
         hosts = _hosts(request["hosts"])
         entry.busy += 1
@@ -626,7 +749,7 @@ class BrokerServer:
                 # costs no read of its archive. The client ignores the error
                 # of its write, and reads this reply.
                 entry = self._resolve(request)
-                self._check_tools_org(entry.org)
+                self._check_lease_scope(entry)
                 command = _command(request["command"])
                 seconds = _seconds(request["timeout_s"])
                 env = _env(request["env"])

@@ -4,7 +4,7 @@
  *
  * An agent card unfolds to its children: its sub-agents (SW-110) and its
  * external jobs (SW-116). A job is a GitHub Actions run, a local CI run, the
- * merge queue, a review or a release. This file holds the pure rules: the job
+ * merge queue, a review, a release or an account switch (FLEET-9). This file holds the pure rules: the job
  * words, the safe link, the cap of 8, the 1-hour fold and the job words of
  * the foot summary (`downWords` in `agentLenses.ts` joins them to the sub-agents).
  * The order of the rows is `downRows` in `agentLenses.ts`, beside `subRows`,
@@ -20,9 +20,9 @@
 // Types only: `agentLenses.ts` and `agentMap.ts` import this file, so it imports neither at run time.
 import type { LensState, SubRow } from "./agentLenses";
 
-/** SW-116: the five kinds of a job (`job_kind`). */
-export type JobKind = "github_action" | "ci_local" | "merge_queue" | "release" | "review";
-export const JOB_KINDS: readonly JobKind[] = ["github_action", "ci_local", "merge_queue", "release", "review"];
+/** SW-116: the kinds of a job (`job_kind`). FLEET-9 adds `account_switch`: a switch of the account of a machine. */
+export type JobKind = "github_action" | "ci_local" | "merge_queue" | "release" | "review" | "account_switch";
+export const JOB_KINDS: readonly JobKind[] = ["github_action", "ci_local", "merge_queue", "release", "review", "account_switch"];
 
 /**
  * SW-116: the four states of a job, and `unknown` for a job that its parent
@@ -39,6 +39,7 @@ export const JOB_KIND_WORDS: Record<JobKind, string> = {
   merge_queue: "Merge queue",
   release: "Release",
   review: "Review",
+  account_switch: "Account switch",
 };
 
 export const JOB_KIND_ICONS: Record<JobKind, string> = {
@@ -47,6 +48,7 @@ export const JOB_KIND_ICONS: Record<JobKind, string> = {
   merge_queue: "GitMerge",
   release: "Rocket",
   review: "ScanEye",
+  account_switch: "ArrowLeftRight",
 };
 
 export const JOB_STATE_WORDS: Record<JobState, string> = {
@@ -101,7 +103,7 @@ export type DownRow = SubRow | JobRow;
 
 export const isJobRow = (row: DownRow): row is JobRow => "job" in row;
 
-/** The kind of a job, or `null` for a word that is not one of the five. */
+/** The kind of a job, or `null` for a word that is not one of the six. */
 export function jobKindOf(value: string): JobKind | null {
   return (JOB_KINDS as readonly string[]).includes(value) ? (value as JobKind) : null;
 }

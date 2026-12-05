@@ -14,6 +14,9 @@ dependencies = [
     "cryptography>=42",
     # TLY-5 PR B: the Windows service. Windows only.
     "pywin32>=306; sys_platform == 'win32'",
+    # TLY-3: the tray icon. Windows only, and only the tray program imports them.
+    "pystray>=0.19,<1; sys_platform == 'win32'",
+    "pillow>=10; sys_platform == 'win32'",
 ]
 
 # TLY-5: the installer build (installer/build.ps1) runs from this locked

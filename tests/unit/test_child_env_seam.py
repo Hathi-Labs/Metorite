@@ -66,11 +66,6 @@ LOCAL_ALLOWLISTS: dict[str, tuple[str, str]] = {
         "machine. It imports nothing of the monorepo "
         "(test_tally_bridge_fences.py), so it keeps its own short allowlist",
     ),
-    "apps/connectors/tally_bridge/tally_bridge/tray/app.py": (
-        "child_env",
-        "the tray icon runs setup-link on the customer's Windows machine, "
-        "and the program imports nothing of the monorepo",
-    ),
     "apps/services/orchestrator/mutation_runner.py": (
         "child_env",
         "runs in the mutation container, whose image holds only "

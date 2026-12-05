@@ -28,6 +28,7 @@ import InstallConsent from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
+import CodeScreenCell, { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import StudioCalendar from "@/components/studio/StudioCalendar";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
@@ -608,6 +609,15 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         );
       case "tree":
         return <div className={PANEL}><StudioTree model={model} door={door} /></div>;
+      case "code":
+        // L1b: one cell, over the door of the app. The route follows the `access` of the package answer (D4).
+        // With the client flag off, `renderView` gives null and the cell is the "not built" card.
+        if (!CODE_SCREENS_ON) return null;
+        return (
+          <div className={PANEL} data-code-view={view!.id}>
+            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} />
+          </div>
+        );
       case "recordPdf":
         // The block acts on the picked record of the page, and never on the first record (STU-D13d).
         return (

@@ -212,6 +212,9 @@ EXPECTED_SCOPED = {
     # WS-STU C23b-1 (2026-12-04, task 3348): migration 616, the code lists of
     # an org and their codes, keyed at CREATE time, FORCE RLS.
     "studio_code_lists", "studio_codes",
+    # WS-STU C23c (2026-12-04, task 3349): migration 619, the favourite codes
+    # of each member for a code list, keyed at CREATE time, FORCE RLS.
+    "studio_code_favourites",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`

@@ -41,7 +41,7 @@
  *
  * L1a (task 4785, `ai_studio_rows/L1.md` D4) adds a second SDK on the SAME
  * envelope and the SAME broker: the screen SDK of a custom screen. It has only
- * `cc.door.read(source)`, `cc.nav.open(href)` and the console events, never
+ * `cc.door.read(source)` and the console events, never
  * storage, ai, tools or `user.me`. `useCcBridge` takes a dispatcher, and
  * {@link screenDispatcher} builds one from the screen methods table, with the
  * limits of §19.10 and the codes of `codeErrors.ts`. A page of the App Workshop
@@ -59,6 +59,7 @@ import { useEffect, useRef } from "react";
 import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
@@ -362,11 +363,23 @@ export function buildAppSrcDoc(
  *    frame dead at once, before the next document can load (`onFrameLeft`,
  *    {@link acceptsFrameLeft}). Without it, a page that holds its own `load`
  *    open would draw in the cell until its load ends.
+ *  - The SDK posts the event `beat` at once and then every `BEAT_EVERY_MS` (L1b D6).
+ *    A screen that calls `document.open()` erases the `pagehide` listener, but not
+ *    this timer. When the frame moves on, the timer stops with its window, and the
+ *    page kills a frame with no `beat` for `BEAT_LIMIT_MS` (`frameWatch.ts`). A
+ *    screen that clears the timer only kills its own frame.
  *
- * The click listener runs in the capture phase. It stops each click on an
- * `a[href]`, so a link never moves the frame, and it posts `nav.open` with the
- * raw href on this nonce channel. The `__cc` channel of the frame checks no
- * nonce, so a link never goes that way.
+ * The click listener runs in the capture phase. It reads the link through
+ * `Element.prototype.closest` and `getAttribute`, taken at the start as `send` is.
+ * It stops each click on an
+ * `a[href]`, so a link never moves the frame. For a click of the viewer only
+ * (`isTrusted`), it posts `nav.open` with the raw href on this nonce channel.
+ * The `__cc` channel of the frame checks no nonce, so a link never goes that way.
+ *
+ * L1b D7 (owner answer 2026-12-04, links_only): `window.cc` has no `nav`, so screen
+ * code has no callable that posts `nav.open`. A click that screen code makes
+ * (`a.click()` or `dispatchEvent`) is not trusted, so the listener stops it and
+ * posts nothing. Only a click of the viewer on a link moves the viewer.
  */
 const SCREEN_SDK = `
 <script>
@@ -376,6 +389,10 @@ const SCREEN_SDK = `
     me = null;
     var P = window.parent;
     var send = Function.prototype.bind.call(P.postMessage, P);
+    // The click listener reads the link through these two, taken now, so a screen
+    // that replaces Element.prototype later cannot point a click at its own href.
+    var closestOf = Function.prototype.bind.call(Function.prototype.call, Element.prototype.closest);
+    var attrOf = Function.prototype.bind.call(Function.prototype.call, Element.prototype.getAttribute);
     var SLUG = __SLUG__;
     var MODE = "screen";
     var NONCE = __NONCE__;
@@ -419,6 +436,12 @@ const SCREEN_SDK = `
     window.addEventListener("pagehide", function () {
       try { send({ __ccsdk: true, event: "left", slug: SLUG, mode: MODE, nonce: NONCE }, "*"); } catch (e) {}
     });
+    var every = setInterval;
+    function beat() {
+      try { send({ __ccsdk: true, event: "beat", slug: SLUG, mode: MODE, nonce: NONCE }, "*"); } catch (e) {}
+    }
+    beat();
+    every(beat, __BEAT_MS__);
     var CONSOLE_CAP = 2000;
     var lastConsoleKey = null;
     function postConsole(level, message, stack) {
@@ -453,17 +476,18 @@ const SCREEN_SDK = `
       postConsole("error", parts.join(" "), null);
     };
     document.addEventListener("click", function (e) {
-      var t = e.target;
-      var a = t && t.closest ? t.closest("a[href]") : null;
+      var a = null;
+      try { a = e.target ? closestOf(e.target, "a[href]") : null; } catch (err) { a = null; }
       if (!a) return;
       e.preventDefault();
-      var href = a.getAttribute("href") || "";
+      if (e.isTrusted !== true) return;
+      var href = "";
+      try { href = attrOf(a, "href") || ""; } catch (err) { return; }
       if (!href || href.charAt(0) === "#") return;
       call("nav.open", [href]).catch(function () {});
     }, true);
     window.cc = Object.freeze({
-      door: Object.freeze({ read: function (source) { return call("door.read", [source]); } }),
-      nav: Object.freeze({ open: function (href) { return call("nav.open", [String(href)]); } })
+      door: Object.freeze({ read: function (source) { return call("door.read", [source]); } })
     });
   })();
 </script>`;
@@ -483,6 +507,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
   return SCREEN_SDK.replace("__SLUG__", () => safeScriptJson(opts.slug))
     .replace("__NONCE__", () => safeScriptJson(opts.nonce))
     .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
+    .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
     .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
 }
 
@@ -880,6 +905,13 @@ function isCcLeftMessage(data: unknown): boolean {
   return d.__ccsdk === true && d.event === "left";
 }
 
+/** The screen SDK posts this every `BEAT_EVERY_MS`: its document still runs (L1b D6). */
+function isCcBeatMessage(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const d = data as Record<string, unknown>;
+  return d.__ccsdk === true && d.event === "beat";
+}
+
 function isCcConsoleMessage(data: unknown): data is CcConsoleMessage {
   if (!data || typeof data !== "object") return false;
   const d = data as Record<string, unknown>;
@@ -1097,6 +1129,7 @@ export interface BridgeListenerOptions {
     onConsoleEvent?: (e: CcConsoleEvent) => void;
     onToolConfirm?: (req: CcToolConfirmRequest) => Promise<CcToolConfirmDecision>;
     onFrameLeft?: () => void;
+    onFrameBeat?: () => void;
   };
 }
 
@@ -1117,6 +1150,11 @@ export function createBridgeListener(opts: BridgeListenerOptions): { onMessage: 
     const cur = opts.current();
     if (isCcLeftMessage(data)) {
       if (acceptsFrameLeft(ev, { slug, nonce, frame: getFrame() })) cur.onFrameLeft?.();
+      return;
+    }
+    // A beat counts only from the live frame, with its slug and its nonce (L1b D6).
+    if (isCcBeatMessage(data)) {
+      if (acceptsBridgeMessage(ev, { slug, nonce, frame: getFrame() })) cur.onFrameBeat?.();
       return;
     }
     if (!isCcConsoleMessage(data) && !isCcSdkRequest(data)) return;
@@ -1216,6 +1254,11 @@ export function useCcBridge(
      * the screen SDK, on `pagehide`). The page marks the frame dead.
      */
     onFrameLeft?: () => void;
+    /**
+     * Invoked at each `beat` of the live frame (L1b D6). The page kills a frame
+     * that sends none for `BEAT_LIMIT_MS`.
+     */
+    onFrameBeat?: () => void;
   }
 ): void {
   const mode = opts.mode ?? "live";
@@ -1226,11 +1269,13 @@ export function useCcBridge(
   const onToolConfirmRef = useRef(opts.onToolConfirm);
   const dispatcherRef = useRef(opts.dispatcher);
   const onFrameLeftRef = useRef(opts.onFrameLeft);
+  const onFrameBeatRef = useRef(opts.onFrameBeat);
   useEffect(() => {
     onConsoleEventRef.current = opts.onConsoleEvent;
     onToolConfirmRef.current = opts.onToolConfirm;
     dispatcherRef.current = opts.dispatcher;
     onFrameLeftRef.current = opts.onFrameLeft;
+    onFrameBeatRef.current = opts.onFrameBeat;
   });
   useEffect(() => {
     const listener = createBridgeListener({
@@ -1242,6 +1287,7 @@ export function useCcBridge(
         onConsoleEvent: onConsoleEventRef.current,
         onToolConfirm: onToolConfirmRef.current,
         onFrameLeft: onFrameLeftRef.current,
+        onFrameBeat: onFrameBeatRef.current,
       }),
     });
     window.addEventListener("message", listener.onMessage);
