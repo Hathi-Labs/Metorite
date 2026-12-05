@@ -162,7 +162,7 @@ def install(mp: Any, org: str, stack: contextlib.ExitStack) -> FakeServer:
     # The lookahead of the loader plan reads ``enabled_meta``, the same rows with no header.
     from gateway.connections import mcp as registry
 
-    async def _meta(org_id: str) -> list[Any]:
+    async def _meta(org_id: str, **_k: Any) -> list[Any]:
         return await registry.servers_for_org(org_id)
 
     mp.setattr(registry, "enabled_meta", _meta)
