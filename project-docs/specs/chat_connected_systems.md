@@ -601,6 +601,16 @@ member saw no reply (run e9f5c7c1, 2026-12-04). Fences:
 `test_maf_mcp_lifecycle.py` with the flag off and on, and
 `test_the_wall_during_a_handshake_is_a_timeout`.
 
+**A run that a cancel from inside ends still ends its stream (CSY-14).** The
+detached drain of `stream_relay` reads the cancel count of the run task. No
+Stop and no new run sent such a cancel. When the stream holds no terminal
+event, the drain ends the run with a `RUN_ERROR` of code `unknown`. The chat
+shows it with Retry.
+
+A park also raises a cancel that no caller sent. It keeps its own
+`RUN_FINISHED`, and the drain adds nothing. Fence:
+`test_stream_relay_inner_cancel.py`.
+
 ### 3.7 The console
 
 `integrations_console.md` owns the console. CSY-7 to CSY-9 add to its MCP
@@ -720,7 +730,7 @@ model, so they ship with no flag.
 | **CSY-9** | 3409 | 3 | The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
 | **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A ninth server gets no call while the first 8 can attach. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |
-| **CSY-14** | 5297 | 0 | BUILT, 2026-12-05. A cancel that the task group of a server raises inside MAF is a connect fault, not a Stop (§3.6) | The server is left out with `mcp.unreachable`. The chat run ends with exactly one final event, the answer. A Stop of the run still ends it | `test_maf_mcp_lifecycle.py`, extended: `test_a_cancel_from_inside_the_server_leaves_it_out`, `test_a_stop_after_an_inner_cancel_still_reaches_the_run`, `test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer`, each with `MCP_CONNECT_RETRY_ORGS` off and on. `test_maf_mcp_connect_retry.py`: `test_the_wall_during_a_handshake_is_a_timeout` | STANDARD · AGENT-SAFE | none |
+| **CSY-14** | 5297 | 0 | BUILT, 2026-12-05. A cancel that the task group of a server raises inside MAF is a connect fault, not a Stop (§3.6). Any other cancel from inside the run ends it with a `RUN_ERROR` | The server is left out with `mcp.unreachable`. The chat run ends with exactly one final event, the answer. A Stop of the run still ends it. A park keeps its own end | `test_maf_mcp_lifecycle.py`, extended: `test_a_cancel_from_inside_the_server_leaves_it_out`, `test_a_stop_after_an_inner_cancel_still_reaches_the_run`, `test_a_cancel_from_inside_the_server_still_ends_the_run_with_its_answer`, each with `MCP_CONNECT_RETRY_ORGS` off and on. `test_maf_mcp_connect_retry.py`: `test_the_wall_during_a_handshake_is_a_timeout`. `test_stream_relay_inner_cancel.py`, new: any other cancel from inside ends the run with a `RUN_ERROR` that offers Retry | STANDARD · AGENT-SAFE | none |
 
 **The order.** CSY-R0 first, because it needs no code. Then CSY-2 and CSY-1
 in parallel, as soon as PR 2369 merges, then CSY-3 and demo 3396. In rung 2,
