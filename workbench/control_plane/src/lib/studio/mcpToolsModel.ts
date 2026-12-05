@@ -77,16 +77,27 @@ export const WHY_TOO_LARGE =
   "This tool has more text than the page can show. You cannot approve it.";
 export const WHY_NO_INPUT_SCHEMA =
   "This tool has no input schema, so the page cannot show what it takes. You cannot approve it.";
-/** A schema box shows about this many lines. A longer schema scrolls, so a note names the count. */
-export const SCHEMA_LINES_SHOWN = 16;
-/** The note under a schema box that scrolls. Hidden scroll bars give no other cue. */
-export const scrollNote = (lines: number): string => `${lines} lines. Scroll in the box to read all of them.`;
-/** The line count of a schema text when it is over the box, else null. */
-export const schemaOverflow = (text: string | null): number | null => {
-  if (text === null) return null;
-  const n = text.split("\n").length;
-  return n > SCHEMA_LINES_SHOWN ? n : null;
-};
+/**
+ * A schema box (`max-h-64`, `text-xs`, `p-2`) shows about 15 rows. Lines that wrap use more rows.
+ * Arithmetic at 390 px: 256 px high, less 16 px of padding and 2 px of border, at 16 px a row, gives 15 rows.
+ * The box is about 340 px wide, and a mono `text-xs` character is about 7.2 px, so a row holds about 47 characters.
+ * The rule below stays under both numbers, so it may add the note to a box that does not scroll, but never omits it from one that does.
+ */
+export const SCHEMA_ROWS_SAFE = 12;
+export const SCHEMA_ROW_CHARS_SAFE = 40;
+/** The sentence that says the box scrolls. Hidden scroll bars give no other cue. */
+export const SCROLL_SENTENCE = "Scroll in the box to read all of them.";
+/** The line count of a schema text. */
+export const schemaLines = (text: string): number => text.split("\n").length;
+/** True when the box may scroll: many lines, or one line that wraps. */
+export const schemaMayScroll = (text: string): boolean =>
+  schemaLines(text) > SCHEMA_ROWS_SAFE || text.split("\n").some((l) => l.length > SCHEMA_ROW_CHARS_SAFE);
+/** The note under a schema box. It always names the count, and adds the scroll sentence when the box may scroll. */
+export const scrollNote = (lines: number, mayScroll = true): string =>
+  `${lines} lines.${mayScroll ? ` ${SCROLL_SENTENCE}` : ""}`;
+/** The note under a schema, or null when the schema is absent. */
+export const schemaNote = (text: string | null): string | null =>
+  text === null ? null : scrollNote(schemaLines(text), schemaMayScroll(text));
 export const NO_OUTPUT_SCHEMA = "The tool has no output schema.";
 export const NO_INPUT_SCHEMA = "The tool has no input schema.";
 export const NO_TITLE = "The tool has no title.";
