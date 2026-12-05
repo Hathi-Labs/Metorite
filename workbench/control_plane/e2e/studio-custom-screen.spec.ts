@@ -190,7 +190,9 @@ const HARNESS = `
 import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "next-themes";
-import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
+import CustomScreen, { ScreenCellBoundary, ScreenFailure } from "@/components/studio/CustomScreen";
+import { AppRequestCardView } from "@/components/AppRequestCard";
+import { codeError } from "@/lib/studio/screenCompile";
 import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import { StudioStat } from "@/components/studio/StudioStat";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
@@ -220,7 +222,19 @@ function Asker({ files }) {
 const cell = (id, child) => h("section", { id, className: "rounded-xl border border-border bg-card p-3" }, h(ScreenCellBoundary, null, child));
 const stat = [sampleAggregate(SAMPLE_ROWS, { measures: [{ op: "count" }] })];
 
+// STU-L1d: the failed cell of each state, as a member and as the author, and the card of a screen.
+function L1dPage() {
+  const fail = (code, author) => h("section", { id: "f-" + code + "-" + (author ? "author" : "member"), className: "rounded-xl border border-border bg-card p-3" },
+    h(ScreenFailure, { error: codeError(code, code === "compile_failed" ? [{ file: "index.tsx", line: 2, column: 22, text: 'may not import "date-fns"' }] : undefined), author, onRetry: () => undefined }));
+  return h("div", { className: "grid gap-3 p-3", style: { gridTemplateColumns: H.width < 600 ? "1fr" : "1fr 1fr" } },
+    ...["frame_left", "code_paused", "compile_failed"].flatMap((code) => [fail(code, false), fail(code, true)]),
+    h("section", { id: "f-card", className: "rounded-xl border border-border bg-card p-3" },
+      h(AppRequestCardView, { request: H.askRequest, onDecide: () => undefined, armed: true, asker: "app" })),
+  );
+}
+
 function Page() {
+  if (H.l1d) return h(L1dPage);
   return h("div", { className: "grid gap-3 p-3", style: { gridTemplateColumns: H.width < 600 ? "1fr" : "1fr 1fr" } },
     cell("c-fixture", h(CustomScreen, { screenId: "kit-fixture", files: H.fixture, door, onNavigate: navigate, author: true })),
     cell("c-again", h(CustomScreen, { screenId: "kit-again", files: { ...H.fixture }, door, onNavigate: navigate })),
@@ -280,7 +294,7 @@ interface Seen {
 
 async function open(
   page: Page, mode: "dark" | "light" = "dark", width = 1100, extra: [string, Record<string, string>][] = [],
-  beforeGo?: () => Promise<unknown>,
+  beforeGo?: () => Promise<unknown>, l1d = false,
 ): Promise<Seen[]> {
   const seen: Seen[] = [];
   page.on("request", (r: Request) => {
@@ -297,7 +311,7 @@ async function open(
   await page.route(`${ORIGIN}/**`, async (route) => {
     const u = new URL(route.request().url());
     if (u.pathname === "/") {
-      const data = JSON.stringify({ fixture: { "index.tsx": FIXTURE }, broken: BROKEN, hostile: HOSTILE, extra, mode, width, askRid: ASK_RID }).replace(/</g, "\\u003c");
+      const data = JSON.stringify({ fixture: { "index.tsx": FIXTURE }, broken: BROKEN, hostile: HOSTILE, extra, mode, width, askRid: ASK_RID, l1d, askRequest: ASK_REQUEST }).replace(/</g, "\\u003c");
       const html =
         `<!doctype html><html class="${mode === "light" ? "light" : ""}"><head><meta charset="utf-8">` +
         `<link rel="stylesheet" href="/host.css"><style>:root{color-scheme:${mode};\n${appTokenCss(THEME, mode, "  ", "classic")}\n}</style></head><body class="bg-background text-foreground"><div id="root"></div>` +
@@ -567,7 +581,7 @@ test("P1-1 b, d: a screen that moves its frame to another origin gets no bridge,
   const dead = page.locator("#c-leave [data-screen-state=failed]");
   await expect(dead).toHaveAttribute("data-screen-code", "frame_left", { timeout: 10_000 });
   // StudioBlockState words the error for a viewer (D7, L1d). A frame that left has no Retry.
-  await expect(dead.getByRole("alert")).toContainText("cannot be shown");
+  await expect(dead.getByRole("alert")).toContainText("The page stopped this screen, because it tried to leave its frame.");
   await expect(dead.getByRole("button", { name: /try again|retry/i })).toHaveCount(0);
   await expect(page.locator("#c-leave iframe")).toHaveCount(0);
 
@@ -787,6 +801,12 @@ test("L1c 8: a screen that calls cc.door.run at load draws a card in the cell, a
   expect(before).toEqual({ rows: 0, asks: [["object:visit.create", { data: { site: "At load" } }]], spends: [] });
   expect(decided).toEqual([]);
   expect(reads).toEqual([`/api/agent-access/requests/${ASK_RID}`]);
+  // STU-L1d done-when 5: the card of a screen uses the app's words, the Studio app icon and the app mark.
+  await expect(card).toContainText("This app asks to change Visits.");
+  await expect(card).toContainText("Text from the app. Check it.");
+  await expect(card).not.toContainText("Text from the agent");
+  await expect(card.locator("svg.lucide-hammer")).toHaveCount(1);
+  await expect(card.locator("svg.lucide-bot")).toHaveCount(0);
   if (SHOTS) await cell.screenshot({ path: path.join(SHOTS, "l1c-card-dark.png") });
   // A new card ignores a click for ARM_MS (400 ms), so the member sees it first.
   await page.waitForTimeout(500);
@@ -835,4 +855,44 @@ test("captures for the visual review", async ({ page }) => {
   await shot("dark-390");
   await fixture.getByRole("tab", { name: "Quotes" }).click();
   await shot("dark-390-quotes");
+});
+
+// STU-L1d done-when 6: the owner preview. Set `L1D_SHOTS=<dir>` to write the captures of the failed
+// cell (frame_left, code_paused, compile_failed, as a member and as the author) and of the card of a
+// screen, in light mode, at compact density, under a changed accent and at 390 px.
+test("L1d captures: the failed cell of each state and the card of a screen", async ({ page }) => {
+  const dir = process.env.L1D_SHOTS;
+  test.skip(!dir, "set L1D_SHOTS to write the captures");
+  fs.mkdirSync(dir as string, { recursive: true });
+  const ids = ["frame_left", "code_paused", "compile_failed"].flatMap((c) => [`f-${c}-member`, `f-${c}-author`]).concat("f-card");
+  const style = async (compact: boolean, accent: boolean) => {
+    await page.evaluate(([c, a]) => {
+      const root = document.documentElement.style;
+      if (c) root.setProperty("--ui-scale", "0.875");
+      if (a) for (const k of ["--primary", "--cc-primary", "--ring", "--cc-ring"]) root.setProperty(k, "hsl(268 70% 50%)");
+    }, [compact, accent] as const);
+    await page.waitForTimeout(300);
+  };
+  for (const [name, width, compact, accent] of [
+    ["light-1100", 1100, false, false],
+    ["light-compact-1100", 1100, true, false],
+    ["light-compact-accent-1100", 1100, true, true],
+    ["light-compact-accent-390", 390, true, true],
+  ] as const) {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    page.removeAllListeners("request");
+    await open(page, "light", width, [], undefined, true);
+    for (const id of ids) await expect(page.locator(`#${id}`)).toBeVisible({ timeout: 20_000 });
+    await style(compact, accent);
+    await page.screenshot({ path: path.join(dir as string, `l1d-${name}.png`), fullPage: true });
+    if (width === 390) {
+      for (const id of ids) await page.locator(`#${id}`).screenshot({ path: path.join(dir as string, `l1d-390-${id}.png`) });
+    }
+  }
+  // The words that the owner reads in the captures.
+  await expect(page.locator("#f-frame_left-member")).toContainText("The page stopped this screen, because it tried to leave its frame.");
+  await expect(page.locator("#f-code_paused-member")).toContainText("Ask an admin to turn them on again.");
+  await expect(page.locator("#f-compile_failed-author")).toContainText('may not import "date-fns"');
+  await expect(page.locator("#f-compile_failed-member")).not.toContainText("date-fns");
+  await expect(page.locator("#f-card")).toContainText("This app asks to change Visits.");
 });
