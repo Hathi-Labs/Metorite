@@ -1989,6 +1989,16 @@ class FlagRegistry(BaseSettings):
     # production is the gate `enforcement-flip`. Spec: ai_studio_rows/E3.md.
     studio_press_orgs: str = ""
 
+    # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
+    # stays in India. `*` opens every org. Empty opens none (no change for
+    # any org). It only adds refusals: a listed org's health app may use a
+    # store or a vendor only when `acb_common.studio_residency` records the
+    # region as India. NO CALLER READS IT YET: the guard `require_path` is not
+    # wired into any send path, so flipping it changes nothing today.
+    # Reader: `acb_common.studio_residency.residency_on`.
+    # The flip is the owner's (`enforcement-flip`). Spec: ai_studio.md J10.
+    studio_residency_orgs: str = ""
+
     # G17 routes (task 5293): STUDIO_REVISIONS_ORGS lists the org ids where
     # the owner of a Studio draft reads its save history and reverts to a
     # revision (GET .../revisions, GET .../revisions/{seq} and POST
@@ -1999,16 +2009,6 @@ class FlagRegistry(BaseSettings):
     # flip in production is the gate `enforcement-flip`. Spec:
     # ai_studio_rows/G17.md.
     studio_revisions_orgs: str = ""
-
-    # STU-J10: STUDIO_RESIDENCY_ORGS lists the org ids whose health data
-    # stays in India. `*` opens every org. Empty opens none (no change for
-    # any org). It only adds refusals: a listed org's health app may use a
-    # store or a vendor only when `acb_common.studio_residency` records the
-    # region as India. NO CALLER READS IT YET: the guard `require_path` is not
-    # wired into any send path, so flipping it changes nothing today.
-    # Reader: `acb_common.studio_residency.residency_on`.
-    # The flip is the owner's (`enforcement-flip`). Spec: ai_studio.md J10.
-    studio_residency_orgs: str = ""
 
     # STU-B6c-3b: STUDIO_RUN_AS_CONSENT_ORGS lists the org ids where a member
     # reads the installs that name them in `run_as` (GET
