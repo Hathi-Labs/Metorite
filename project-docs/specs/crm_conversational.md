@@ -866,7 +866,7 @@ These rules close the open points of slice S3b, the "form submitted" workflow tr
 
 **B10. No author check.** The dispatcher runs no author check for `crm`, because the payload holds ids only. An open question for the owner: a workflow author with no CRM access gets these ids in the run.
 
-**Done when.** A post that makes or links a record starts each published workflow of the org with a `crm.form.submitted` trigger. A post with any other outcome starts nothing. With `CORE_EVENTS_ORGS` off, nothing goes out.
+**Done when.** A post that makes or links a record starts each published workflow of the org with a `crm.form.submitted` trigger. A post with any other outcome starts nothing. With `CORE_EVENTS_ORGS` off, nothing goes out. A run also needs the org on `WORKFLOW_UNATTENDED_ORGS`. With only the first flag, the event goes out and no workflow starts.
 
 **Demo of S3b.** On the local stack, a workflow has the trigger "CRM forms" and "Form submitted". A visitor posts the live form, and one run of the workflow shows with the form id, the record id and the tag.
 
