@@ -140,8 +140,10 @@ async def test_a_name_that_the_org_does_not_hold_is_not_found(monkeypatch) -> No
 
 async def test_a_changed_template_is_refused(monkeypatch) -> None:
     rows, wire, raw = _world(monkeypatch)
+    # API-10c (D-API-10): only a change of a write asks again for Zoho Books.
     older = f.with_op(ZOHO_BOOKS, Operation(
-        name="list_bills", method="GET", path="/books/v3/bills", cls="A", title="List the bills."))
+        name="create_invoice", method="POST", path="/books/v3/invoices", cls="B",
+        title="Make an invoice.", always_confirm=True))
     rows.put(f.ORG_A, f.credential(template=older))
     with pytest.raises(api_egress.Refused) as caught:
         await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
