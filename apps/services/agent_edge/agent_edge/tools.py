@@ -3473,6 +3473,11 @@ _WAITING_SCHEMA = _object({
 #: of a session. ``agent_runs.AGENT_HOST_KINDS`` holds the same, and a pin
 #: test compares the two.
 HOST_KINDS: tuple[str, ...] = ("computer", "server", "cloud")
+#: SW-106 and task 3887. The source of the machine of a run: ``checked`` when
+#: the run's own connection is a box token, ``reported`` when the agent named
+#: it. ``filters.HOST_SOURCES`` of the gateway holds the same, and a pin test
+#: compares the two. Display data only: it grants nothing.
+HOST_SOURCES: tuple[str, ...] = ("checked", "reported")
 #: SW-59a (``agent_coordination.md`` SW-59 and §3.12.10). The roles of a
 #: session. ``agent_runs.AGENT_RUN_ROLES`` holds the same, and a pin test
 #: compares the two. Display data only: a role grants nothing.
@@ -3511,6 +3516,9 @@ _RUN_SCHEMA = _object({
     "agent_host": _UNTRUSTED_OR_NULL,
     "agent_model": _UNTRUSTED_OR_NULL,
     "agent_host_kind": {"type": ["string", "null"], "enum": [*HOST_KINDS, None]},
+    # Task 3887. Whether a box token proved the machine. A fixed word that the
+    # gateway derives, so (S). It is null when the run has no machine.
+    "host_source": {"type": ["string", "null"], "enum": [*HOST_SOURCES, None]},
     # SW-50. The box that the run runs on: the name of its box token
     # connection, from the server's own record, or null. A person named the
     # connection, so (U). Display data only.
@@ -3737,7 +3745,8 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
     The link is (S). The question and the line hold free text, so (U).
     SW-7b: ``agent_label`` is the name that an agent gave its session, so (U).
     SW-104: ``agent_host`` and ``agent_model`` are (U) for the same reason.
-    ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`. SW-59a:
+    ``agent_host_kind`` leaves only as one of :data:`HOST_KINDS`, and
+    ``host_source`` only as one of :data:`HOST_SOURCES` (task 3887). SW-59a:
     ``role`` leaves only as one of :data:`RUN_ROLES`. SW-107:
     ``dispatched_by_run_id`` leaves only in the shape of an id. SW-50:
     ``box`` is the name of the box token connection, so (U).
@@ -3764,6 +3773,8 @@ def agent_run(row: Mapping[str, Any]) -> dict[str, Any]:
         "agent_host": untrusted(host) if isinstance(host, str) else None,
         "agent_model": untrusted(model) if isinstance(model, str) else None,
         "agent_host_kind": kind if kind in HOST_KINDS else None,
+        "host_source": source if (source := row.get("host_source")) in HOST_SOURCES
+        else None,
         "box": untrusted(box) if isinstance(box, str) else None,
         "role": role if role in RUN_ROLES else None,
         "dispatched_by_run_id": _id(row.get("dispatched_by_run_id")),
@@ -6360,16 +6371,19 @@ PLAN_KEY = "plan"
 #: ``claim_task`` sends back as ``expected_version``. SW-104: the machine, its
 #: kind and the model of the row's run, as on the run wire, or null. SW-107:
 #: the run that dispatched the row's run, an id or null. SW-59a: the role of
-#: the row's run, one fixed word or null.
+#: the row's run, one fixed word or null. Task 3887: ``host_source`` of the
+#: row's run, ``checked``, ``reported`` or null.
 MY_WORK_ROW_KEYS: tuple[str, ...] = (
     "task_id", "task_number", "title", "status", "project_id", "version", "reason",
     "run_id", "held_by", "yours", "external_link",
-    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id", "role",
+    "agent_host", "agent_model", "agent_host_kind", "host_source", "dispatched_by_run_id",
+    "role",
 )
-#: SW-104, SW-107 and SW-59a. The keys of the run wire that a ``my_work`` row
-#: copies.
+#: SW-104, SW-107, SW-59a and task 3887. The keys of the run wire that a
+#: ``my_work`` row copies.
 _WORK_RUN_KEYS: tuple[str, ...] = (
-    "agent_host", "agent_model", "agent_host_kind", "dispatched_by_run_id", "role")
+    "agent_host", "agent_model", "agent_host_kind", "host_source", "dispatched_by_run_id",
+    "role")
 
 #: SW-7b (``agent_coordination.md`` §3.7 item 2). The most characters of
 #: ``agent_label``. The gateway cleans the value and caps it at the same
@@ -6415,6 +6429,7 @@ _MY_WORK_ROW_SCHEMA = _optional(_object({
     "agent_host": _RUN_SCHEMA["properties"]["agent_host"],
     "agent_model": _RUN_SCHEMA["properties"]["agent_model"],
     "agent_host_kind": _RUN_SCHEMA["properties"]["agent_host_kind"],
+    "host_source": _RUN_SCHEMA["properties"]["host_source"],
     "dispatched_by_run_id": _RUN_SCHEMA["properties"]["dispatched_by_run_id"],
     "role": _RUN_SCHEMA["properties"]["role"],
 }), GUIDANCE_REF_KEY, _GUIDANCE_REF_SCHEMA)
@@ -11133,7 +11148,7 @@ def _map_count(value: Any) -> int:
 #: The fixed words of the kind of machine and of its source (SW-104, SW-106).
 #: A copy of ``AGENT_HOST_KINDS`` of the gateway, which the edge may not import.
 _MAP_HOST_KINDS = frozenset({"computer", "server", "cloud"})
-_MAP_HOST_SOURCES = frozenset({"checked", "reported"})
+_MAP_HOST_SOURCES = frozenset(HOST_SOURCES)
 #: SW-59a. The fixed words of the role of a session (:data:`RUN_ROLES`).
 _MAP_ROLES = frozenset(RUN_ROLES)
 #: SW-116. The kinds of a job. :data:`JOB_KINDS` is defined further down, so

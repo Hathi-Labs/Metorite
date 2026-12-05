@@ -39,6 +39,7 @@ import { attachmentImageUrl } from "./inlineUploads";
 import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
 import type { RunRole } from "./agentMap";
+import type { HostSource } from "./agentPlace";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -207,6 +208,12 @@ export interface AgentRun {
   agent_host?: string | null;
   agent_host_kind?: string | null;
   agent_model?: string | null;
+  /**
+   * Task 3887. `checked` when the run's own connection is a box token of the
+   * organization, `reported` when the agent named the machine, else null. The
+   * one rule of the map read. Display data only: it grants nothing.
+   */
+  host_source?: HostSource | null;
   /** SW-59a. The role that the session declared, or null. Display data only. */
   role?: RunRole | null;
   /** EA-14a. The display name of the run's member, for the holder line ("for <name>"). */
