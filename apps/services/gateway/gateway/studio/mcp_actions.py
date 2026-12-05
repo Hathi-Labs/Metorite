@@ -146,10 +146,6 @@ def action_id(server: str, tool: str) -> str | None:
     return uses
 
 
-def _description(raw: Any) -> str:
-    return raw[:DESCRIPTION_CHARS] if isinstance(raw, str) else ""
-
-
 def clean_description_cut(raw: Any) -> tuple[str, bool]:
     """The clean, capped description, and whether the page shows all of it.
 
