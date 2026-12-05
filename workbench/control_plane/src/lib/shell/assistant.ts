@@ -717,7 +717,12 @@ export function useAssistant(): AssistantState {
   return useSyncExternalStore(subscribe, getState, getServerState);
 }
 
-const getSheetFull = (): boolean => _state.open && _state.mode === "full";
+/** True when the state shows the sheet open in its full form. The strip and the side dock are not full. */
+export function sheetIsFull(s: AssistantState): boolean {
+  return s.open && s.mode === "full";
+}
+
+const getSheetFull = (): boolean => sheetIsFull(_state);
 const getServerSheetFull = (): boolean => false;
 
 /** True while the sheet is open in its full form. It re-renders only when that boolean changes. */
