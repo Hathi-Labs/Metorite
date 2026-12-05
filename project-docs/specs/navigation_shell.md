@@ -2886,7 +2886,7 @@ the verification and the fence of each slice.
 | AH-0, the spec section | 5127 | This text |
 | AH-1, the frame, the `home` field and `APP_HOME_ORGS` | 5128 | Built dark, merged (PR 3677) |
 | AH-2, the wider `GET /projects/summary` | 5129 | Merged (PR 3668) |
-| AH-3, the Projects Home page | 5130 | Built dark on branch `ah-3-projects-home`. Owner preview next |
+| AH-3, the Projects Home page | 5130 | Built dark, merged (PR 3728). Owner preview next |
 | Rung 1 demo | 5131 | Backlog |
 
 ---
