@@ -37,3 +37,14 @@ export const RETRYABLE_SCREEN_ERRORS: ReadonlySet<ScreenErrorCode> = new Set<Scr
 
 /** The codes that are a fact of the source. Only these, and a success, stay in the compile cache. */
 export const SOURCE_FACT_ERRORS: ReadonlySet<ScreenErrorCode> = new Set<ScreenErrorCode>(["compile_failed", "limit_exceeded"]);
+
+/**
+ * The hint of a failed screen that a second try cannot help (task 5197). A failed
+ * screen is a fault of its code, never a refused data read. The author reads the
+ * code and the sentence under the box. A viewer sees neither, so tells the owner.
+ */
+export function screenFailureHint(author: boolean): string {
+  return author
+    ? "Your data is safe. The reason is below."
+    : "Your data is safe. This screen has a fault. Tell the owner of the app.";
+}
