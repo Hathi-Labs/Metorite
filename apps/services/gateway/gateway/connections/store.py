@@ -861,9 +861,11 @@ async def own_broken_providers(db: Any, org: str, member: str,
 
     An org row never counts, and a member row of another member never counts.
     An empty *member* or an empty *providers* sends no statement. It reads no
-    blob. ``orchestrator/_tool_injection._connection_gated`` is the one
-    caller, in the tenant session of the turn, and only for a skill that the
-    gate refused."""
+    blob. It has two callers. ``orchestrator/_tool_injection._connection_gated``
+    calls it in the tenant session of the turn, and only for a skill that the
+    gate refused (I10c-1). ``routes/studio/connections.package_connections``
+    calls it in the session of the read, and only for the unmet ``member``
+    needs of a draft (I10a-3)."""
     who = (member or "").strip().lower()
     wanted = sorted({str(p) for p in providers if p})
     if not who or not wanted:

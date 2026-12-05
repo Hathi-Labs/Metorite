@@ -1990,3 +1990,42 @@ class TestTheClientKnowsEachKind:
         labels = _ts_list(_CONTROL_PLANE / "lib" / "shell" / "myDay.ts",
                           "export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {")
         assert set(shell.KIND_ORDER) <= set(labels)
+
+
+def _ts_source_kinds(path: Path) -> dict[str, list[str]]:
+    """The ``NEEDS_SOURCE_KINDS`` record of ``needs.ts``: each source and its list of kinds."""
+    text = path.read_text(encoding="utf-8")
+    head = "export const NEEDS_SOURCE_KINDS: Readonly<Record<NeedsSource, readonly NeedsKind[]>> = {"
+    start = text.index(head)
+    body = re.sub(r"//[^\n]*", "", text[start + len(head):text.index("};", start)])
+    return {m.group(1): re.findall(r'"([a-z_]+)"', m.group(2))
+            for m in re.finditer(r"^\s*([a-z_]+):\s*\[([^\]]*)\]", body, re.MULTILINE)}
+
+
+class TestTheClientKindsOfEachSource:
+    """WS-STU I10a-3 (P2 of the I10a-2b review). ``countsByApp`` counts a row
+    on a source only when the row's kind is a kind of that source
+    (``NEEDS_SOURCE_KINDS``). So the client list of each source must equal the
+    ``kinds`` of its server ``Provider``. A server kind that the client does
+    not list drops out of the badge, and a kind of another source on the same
+    app joins it. Mutation: add ``connection_broken`` to the client list of
+    ``integrations``, and this fails."""
+
+    def test_each_mapped_source_lists_the_kinds_of_its_server_provider(self):
+        needs_ts = _CONTROL_PLANE / "lib" / "shell" / "needs.ts"
+        client_apps = dict(re.findall(
+            r'^\s*([a-z_]+):\s*"([a-z_]+)",',
+            re.sub(r"//[^\n]*", "", needs_ts.read_text(encoding="utf-8").split(
+                "export const NEEDS_SOURCE_APP = {", 1)[1].split("}", 1)[0]),
+            re.MULTILINE))
+        kinds = _ts_source_kinds(needs_ts)
+        assert client_apps, "the parse of NEEDS_SOURCE_APP found no source"
+        assert set(kinds) == set(client_apps)
+        for source in client_apps:
+            assert sorted(kinds[source]) == sorted(shell.REGISTRY[source].kinds), source
+
+    def test_a_broken_connection_source_stays_out_of_the_map(self):
+        """G2 of I10a-2b: ``studio_connections`` has no count of its own."""
+        kinds = _ts_source_kinds(_CONTROL_PLANE / "lib" / "shell" / "needs.ts")
+        assert "studio_connections" not in kinds
+        assert all("connection_broken" not in v for v in kinds.values())

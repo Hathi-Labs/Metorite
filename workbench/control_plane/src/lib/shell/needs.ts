@@ -66,6 +66,22 @@ export type NeedsSource = keyof typeof NEEDS_SOURCE_APP;
 
 const NEEDS_SOURCES = Object.keys(NEEDS_SOURCE_APP) as NeedsSource[];
 
+/**
+ * The kinds that each source of `NEEDS_SOURCE_APP` gives: the `kinds` of its server `Provider`
+ * (`needs.py`). `countsByApp` counts a row on a source only when the row's kind is a kind of that
+ * source. So a row of a source that is not in the map, such as `studio_connections` with its
+ * `connection_broken` rows on `integrations` (WS-STU I10a-3), joins no count. It still shows in the
+ * bell and the list. Fence: `TestTheClientKindsOfEachSource` in `test_shell_needs.py`.
+ */
+export const NEEDS_SOURCE_KINDS: Readonly<Record<NeedsSource, readonly NeedsKind[]>> = {
+  tasks: ["overdue", "due_today"],
+  approvals: ["approval"],
+  projects: ["notification"],
+  email: ["needs_reply"],
+  reminders: ["reminder_due", "reminder_check", "reminder_unconfirmed"],
+  integrations: ["connection_ask"],
+};
+
 /** One row of the feed, exactly as `GET /shell/needs` sends it. */
 export interface NeedsItem {
   id: string;
@@ -155,8 +171,10 @@ export function countsByApp(
     const app = NEEDS_SOURCE_APP[source];
     if (feed.sources?.[source] !== "ok") continue;
     if (app === "approvals" && !approvals) continue;
-    const sent = feed.items.filter((i) => i.app === app).length;
-    const still = shown.filter((i) => i.app === app).length;
+    const kinds = NEEDS_SOURCE_KINDS[source];
+    const counts = (i: NeedsItem) => i.app === app && kinds.includes(i.kind);
+    const sent = feed.items.filter(counts).length;
+    const still = shown.filter(counts).length;
     const total = feed.totals?.[source];
     const before = typeof total === "number" && Number.isFinite(total) ? Math.max(total, sent) : sent;
     out[app] = Math.max(0, before - (sent - still));
