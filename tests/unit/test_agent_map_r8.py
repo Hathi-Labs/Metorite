@@ -1122,7 +1122,7 @@ def _plain_ok(value: str) -> bool:
         or value in {"computer", "server", "cloud", "checked", "reported"}
         # SW-116: the kind of a job and the state of an abandoned job.
         or value in {"github_action", "ci_local", "merge_queue", "release", "review",
-                     "unknown"}
+                     "account_switch", "unknown"}
         # SW-59a: the role of a session is a fixed word.
         or value in {"orchestrator", "builder", "verifier", "reviewer", "merger"}
         # SW-115: the kind of a line or a child, and a topology.

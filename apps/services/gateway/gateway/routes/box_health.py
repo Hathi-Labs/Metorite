@@ -67,6 +67,13 @@ the list and sets ``limits_at``, and a report without it keeps all three.
 FLEET-3 (task 5083) adds the kind ``signed_out`` and its optional item key
 ``sign_in`` (``claude``, ``metorite``). It has its own bell and "back" texts.
 
+**The last switch (FLEET-9, ``agent_coordination.md`` §3.14 rule F7).** Each
+row of the read holds ``last_switch``: ``None``, or the newest switch record
+of a ``report_job`` of kind ``account_switch``. The record must be of the
+same organization and the same member, and its ``switch_box`` must equal the
+``host_label`` of the machine after trim and lower case. This module writes
+no switch and never writes ``agent_box_health`` for one.
+
 **One bell for each incident.** An incident is a kind with its ``since``.
 The write order holds it under two concurrent first reports: the upsert,
 then ``SELECT ... FOR UPDATE``, then the compare, then the UPDATE, and the
@@ -722,24 +729,52 @@ async def report_box_health(
 #: checks it again. ``:all`` is true only for a holder of ``data:org:read``.
 #: ``:now`` is ``NULL`` in production, so the database clock that stamped
 #: ``reported_at`` decides "offline". A test passes a fixed clock.
+#:
+#: FLEET-9 (``agent_coordination.md`` §3.14 rule F7): ``last_switch`` is the
+#: newest switch record (migration ``agent_run_account_switch``) of the same
+#: organization and the same member whose ``switch_box`` equals the label of
+#: the machine after trim and lower case. The read finds a record by
+#: ``switch_box IS NOT NULL`` and never names the job kind. A record of
+#: another member never shows on this machine.
 _MACHINES_SQL = """
-SELECT CAST(connection_id AS text) AS connection_id, member_email, reported_at,
-       reported_at < COALESCE(CAST(:now AS timestamptz), now())
-                     - CAST(:offline_s AS integer) * interval '1 second' AS offline,
-       mem_free_mb, disk_free_mb, load_1m, sessions, sign_in_state, account_state,
-       quota_state, ci_lane_busy, leases, idle_counts, mem_total_mb,
-       mem_free_min_15m_mb, cpu_count, cpu_pct, cpu_pct_peak_15m, disk_total_mb,
-       disk_busy_pct, os, host_label, reporter_version,
+WITH last_switch AS (
+  SELECT DISTINCT ON (s.member_email, lower(btrim(s.switch_box)))
+         s.member_email, lower(btrim(s.switch_box)) AS box_key,
+         s.ended_at AS switch_at, s.switch_from, s.switch_to, s.switch_test,
+         s.status AS switch_status
+    FROM pm_agent_runs s
+   WHERE s.organization_id = CAST(:org AS uuid)
+     AND s.switch_box IS NOT NULL
+     AND (CAST(:all AS boolean) OR s.member_email = :member)
+   ORDER BY s.member_email, lower(btrim(s.switch_box)),
+            s.ended_at DESC NULLS LAST, s.id DESC
+)
+SELECT CAST(h.connection_id AS text) AS connection_id, h.member_email, h.reported_at,
+       h.reported_at < COALESCE(CAST(:now AS timestamptz), now())
+                       - CAST(:offline_s AS integer) * interval '1 second' AS offline,
+       h.mem_free_mb, h.disk_free_mb, h.load_1m, h.sessions, h.sign_in_state,
+       h.account_state, h.quota_state, h.ci_lane_busy, h.leases, h.idle_counts,
+       h.mem_total_mb, h.mem_free_min_15m_mb, h.cpu_count, h.cpu_pct,
+       h.cpu_pct_peak_15m, h.disk_total_mb, h.disk_busy_pct, h.os, h.host_label,
+       h.reporter_version,
        CASE WHEN CAST(:limits_on AS boolean)
-                 AND limits_at >= COALESCE(CAST(:now AS timestamptz), now())
-                                  - CAST(:fresh_s AS integer) * interval '1 second'
-            THEN limits END AS limits
-  FROM agent_box_health
- WHERE organization_id = CAST(:org AS uuid)
-   AND (CAST(:all AS boolean) OR member_email = :member)
- ORDER BY reported_at DESC, connection_id
+                 AND h.limits_at >= COALESCE(CAST(:now AS timestamptz), now())
+                                    - CAST(:fresh_s AS integer) * interval '1 second'
+            THEN h.limits END AS limits,
+       ls.switch_at, ls.switch_from, ls.switch_to, ls.switch_test, ls.switch_status
+  FROM agent_box_health h
+  LEFT JOIN last_switch ls
+    ON ls.member_email = h.member_email
+   AND ls.box_key = lower(btrim(h.host_label))
+ WHERE h.organization_id = CAST(:org AS uuid)
+   AND (CAST(:all AS boolean) OR h.member_email = :member)
+ ORDER BY h.reported_at DESC, h.connection_id
  LIMIT :cap
 """
+
+#: FLEET-9. The run status of a final switch job, as the state of
+#: ``last_switch`` (``agent_runs.JOB_STATUS``, read back).
+_SWITCH_STATE: dict[str, str] = {"completed": "passed", "failed": "failed"}
 
 #: SW-77b. The fixed clock of a test, or ``None`` for the database clock.
 _fixed_now: datetime | None = None
@@ -759,10 +794,28 @@ def _limits_out(value: Any) -> list[dict[str, Any]] | None:
             for item in value if isinstance(item, dict)]
 
 
+def _last_switch(row: Any) -> dict[str, Any] | None:
+    """FLEET-9. The newest switch record of the machine of *row*, or
+    ``None``: the time it ended, the masked names, the test and the state.
+    Each value is display data that the orchestrator sent."""
+    to = getattr(row, "switch_to", None)
+    if to is None:
+        return None
+    at = getattr(row, "switch_at", None)
+    return {
+        "at": at.isoformat() if at is not None else None,
+        "from": getattr(row, "switch_from", None),
+        "to": to,
+        "test": getattr(row, "switch_test", None),
+        "state": _SWITCH_STATE.get(getattr(row, "switch_status", None) or ""),
+    }
+
+
 def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     """One row of the read. Each value is untrusted display data of the box.
     ``account_note`` stays out (see the module text). MCAP-1 adds the
-    capacity fields, and each is ``None`` when the box sent none. LIMIT-1b
+    capacity fields, and each is ``None`` when the box sent none. FLEET-9
+    adds ``last_switch`` (:func:`_last_switch`). LIMIT-1b
     adds ``limits`` only while ``AGENT_LIMIT_ALERTS_ORGS`` holds the org
     (*limits_on*): the fresh open limits, or ``None`` for no fresh state. An
     empty list means no limit. Off, the key is absent, so a flag-off wire is
@@ -792,6 +845,8 @@ def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
         "os": row.os,
         "host_label": row.host_label,
         "reporter_version": row.reporter_version,
+        # FLEET-9: the newest switch of this machine, or None.
+        "last_switch": _last_switch(row),
     }
     if limits_on:
         out["limits"] = _limits_out(getattr(row, "limits", None))
