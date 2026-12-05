@@ -2711,6 +2711,12 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 #: BOX-ON-2 fix round 1. The start of a box token: ``mbt_`` and 8 or more
 #: token characters, in any case. A name that holds it shows no name.
 _BOX_TOKEN_PART_RE = re.compile(r"mbt_[A-Za-z0-9_-]{8}", re.IGNORECASE)
+#: BOX-ON-2 fix round 2. A run of 24 or more token characters can be the
+#: body of a token with no ``mbt_`` before it. A name that holds one shows
+#: no name. The longest run of a real token is 43, so a token must break
+#: into runs of 23 or fewer to show, and then no run is a token.
+BOX_NAME_RUN_MAX = 23
+_BOX_TOKEN_RUN_RE = re.compile(rf"[A-Za-z0-9_-]{{{BOX_NAME_RUN_MAX + 1}}}")
 
 
 def box_connection_name(caller: Any) -> dict[str, str] | None:
@@ -2726,7 +2732,9 @@ def box_connection_name(caller: Any) -> dict[str, str] | None:
     ⚠️ The token check runs on the cleaned text BEFORE the cut to
     :data:`AGENT_PLACE_MAX`. A cut first would shorten a token past the full
     shape, and the rest of it would go out (BOX-ON-2 fix round 1). A whole
-    token, or ``mbt_`` and 8 or more token characters, gives ``None``. The
+    token, ``mbt_`` and 8 or more token characters, or a run of 24 or more
+    characters of ``[A-Za-z0-9_-]`` (fix round 2, a token body with no
+    prefix) gives ``None``. The
     clean drops a zero-width character first, so a token split by one is
     caught. A token split by a space is two words and no token. Fence:
     ``tests/unit/test_whoami_box_name.py``.
@@ -2736,7 +2744,8 @@ def box_connection_name(caller: Any) -> dict[str, str] | None:
         return None
     raw = lookup.client_name or ""
     uncut = agent_oauth.clean_agent_name(raw, max(len(raw), 1))
-    if uncut is None or _BOX_TOKEN_RE.search(uncut) or _BOX_TOKEN_PART_RE.search(uncut):
+    if (uncut is None or _BOX_TOKEN_RE.search(uncut) or _BOX_TOKEN_PART_RE.search(uncut)
+            or _BOX_TOKEN_RUN_RE.search(uncut)):
         return None
     return untrusted(agent_oauth.clean_agent_name(uncut, AGENT_PLACE_MAX))
 
@@ -2752,7 +2761,8 @@ WHOAMI = Tool(
         " under them (a pinned project under one is still in), whether it may"
         " read personal projects, and the server time in UTC. For a box token,"
         " connection_name is the name of the box. It is null for every other"
-        " connection.") + _UNTRUSTED_NOTE
+        " connection, and for a box name that holds a run of 24 or more"
+        " letters, digits, '_' or '-'.") + _UNTRUSTED_NOTE
     ),
     required_scope=None,
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},

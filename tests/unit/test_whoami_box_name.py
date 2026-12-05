@@ -28,6 +28,8 @@ Mutations that turn this file red (R7):
    ``test_the_script_shows_no_part_of_a_token_in_the_name``.
 8. A ``print`` of the last line in place of the UTF-8 bytes:
    ``test_a_cjk_name_on_an_ascii_stdout_still_proves_the_token``.
+10. No run rule of 24 at the edge or in the script: the
+    ``*_token_body*`` cases.
 9. No ``except Exception`` in ``call``: ``test_a_broken_answer_gives_one_plain_line``
    and ``test_a_bad_address_gives_one_plain_line``.
 5. The token in the argv of the proof: ``test_no_python_call_gets_the_token``.
@@ -86,11 +88,11 @@ def test_an_oauth_connection_gets_no_name() -> None:
 
 
 def test_a_dirty_name_is_cleaned_and_capped() -> None:
-    dirty = "  VJ‮ \x1b[2J\x00 laptop\n\t" + "x" * 80
+    dirty = "  VJ‮ \x1b[2J\x00 laptop\n\t" + "xyz." * 20  # no run of 24 (fix round 2)
     got = tools.box_connection_name(_caller("box", dirty))
     assert got == {"untrusted_text": agent_oauth.clean_agent_name(dirty, tools.AGENT_PLACE_MAX)}
     text = got["untrusted_text"]
-    assert text.startswith("VJ [2J laptop x")
+    assert text.startswith("VJ [2J laptop xyz.")
     assert len(text) == tools.AGENT_PLACE_MAX
     assert not any(ord(c) < 32 or c in "‮\x7f" for c in text)
 
@@ -126,6 +128,47 @@ def test_a_name_with_a_box_token_shape_is_null(case: str) -> None:
     name = _TOKEN_NAMES[case]()
     assert case != "max_100" or len(name) == 100
     assert tools.box_connection_name(_caller("box", name)) is None
+
+
+#: BOX-ON-2 fix round 2. The body of a token with no ASCII ``mbt_`` and 8
+#: token characters before it. Each holds a run of 24 or more token
+#: characters, so each shows no name.
+_SEPARATORS = {"space": " ", "dot": ".", "nbsp": "\u00a0", "line_sep": "\u2028",
+               "para_sep": "\u2029", "acute": "\u0301", "cgj": "\u034f",
+               "vs16": "\ufe0f", "hangul_filler": "\u3164"}
+_BODY_NAMES = {
+    "body_alone": lambda t: "box " + t[4:],
+    "prefix_then_space": lambda t: "mbt_ " + t[4:],
+    "full_width_prefix": lambda t: "\uff4d\uff42\uff54\uff3f" + t[4:],
+    **{f"split_{k}": (lambda sep: lambda t: t[:7] + sep + t[7:])(v)
+       for k, v in _SEPARATORS.items()},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_BODY_NAMES))
+def test_a_name_with_a_token_body_is_null(case: str) -> None:
+    tok = _token()
+    assert tools.box_connection_name(_caller("box", _BODY_NAMES[case](tok))) is None
+
+
+#: Names that a member gives a box. None holds a run of 24 or more.
+_PLAIN_NAMES = [
+    "metorite-home", "VJ laptop", "aroh-dev-1", "\u6771\u4eac box \u00e9 \U0001f680",
+    "metorite-home-lane-1.aroh-dev-box-2.vj-laptop-3.ci-runner-4",
+    "a" * 23 + " " + "b" * 23,
+]
+
+
+@pytest.mark.parametrize("name", _PLAIN_NAMES)
+def test_a_plain_name_still_shows(name: str) -> None:
+    assert tools.box_connection_name(_caller("box", name)) == {"untrusted_text": name}
+
+
+def test_a_run_of_24_shows_no_name() -> None:
+    assert len(_PLAIN_NAMES[4]) == 59
+    assert tools.BOX_NAME_RUN_MAX == 23
+    assert tools.box_connection_name(_caller("box", "a" * 24)) is None
+    assert tools.box_connection_name(_caller("box", "a" * 23)) == {"untrusted_text": "a" * 23}
 
 
 def test_a_token_split_by_a_space_is_two_words() -> None:
@@ -482,3 +525,27 @@ def test_a_bad_port_keeps_the_exit_code_of_the_script(box: Box) -> None:
     assert "Traceback" not in out
     assert "could not read the name of this box: initialize " in run.stdout
     assert _last(run.stdout) == f"box-connect: Connected. {_TAIL}"
+
+
+@pytestmark_posix
+@pytest.mark.parametrize("case", ["body_alone", "prefix_then_space", "full_width_prefix",
+                                  "split_dot", "split_acute", "split_hangul_filler"])
+def test_the_script_shows_no_token_body(box: Box, case: str) -> None:
+    """Fix round 2. The server sends the raw name. The script refuses the run."""
+    tok = _token()
+    fake = _token()
+    with _Server(tok, {"untrusted_text": _BODY_NAMES[case](fake)}) as server:
+        run = box.run(tok + "\n", "--url", server.url)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _last(run.stdout) == f"box-connect: Connected as {_MEMBER}. {_TAIL}"
+    _assert_no_token(run.stdout + run.stderr, fake)
+
+
+@pytestmark_posix
+@pytest.mark.parametrize("name", [_PLAIN_NAMES[2], _PLAIN_NAMES[3], _PLAIN_NAMES[4]])
+def test_the_script_shows_a_plain_name(box: Box, name: str) -> None:
+    tok = _token()
+    with _Server(tok, {"untrusted_text": name}) as server:
+        run = box.run(tok + "\n", "--url", server.url)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _last(run.stdout) == f"box-connect: Connected as {_MEMBER} on {name}. {_TAIL}"

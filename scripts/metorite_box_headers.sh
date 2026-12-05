@@ -73,8 +73,8 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   # prints one reason and exits 1, with no traceback. The box name is
   # untrusted text: it keeps no control or format character, and it has at
   # most 60 characters. The token check runs on the whole cleaned name
-  # BEFORE the cut: a token, or "mbt_" and 8 or more token characters, shows
-  # no name. The line leaves as UTF-8 bytes, so a latin-1 locale cannot stop
+  # BEFORE the cut: a token, "mbt_" and 8 or more token characters, or a run
+  # of 24 or more of [A-Za-z0-9_-] (a token body) shows no name. The line leaves as UTF-8 bytes, so a latin-1 locale cannot stop
   # the proof of a good token.
   # shellcheck disable=SC2034  # the scripts that source this file read it.
   BOX_WHOAMI_PY='import json, re, subprocess, sys, unicodedata, urllib.error, urllib.request
@@ -157,7 +157,8 @@ name = name.get("untrusted_text") if isinstance(name, dict) else None
 name = "".join(" " if c.isspace() else c for c in str(name or "")
                if c.isspace() or not unicodedata.category(c).startswith("C"))
 name = " ".join(name.split())
-if re.search(r"mbt_[A-Za-z0-9_-]{43}", name) or re.search(r"mbt_[A-Za-z0-9_-]{8}", name, re.I):
+if (re.search(r"mbt_[A-Za-z0-9_-]{43}", name) or re.search(r"mbt_[A-Za-z0-9_-]{8}", name, re.I)
+        or re.search(r"[A-Za-z0-9_-]{24}", name)):
     name = ""
 name = name[:60].strip()
 sys.stdout.buffer.write(f"{email}\t{org}\t{name}\n".encode("utf-8"))
