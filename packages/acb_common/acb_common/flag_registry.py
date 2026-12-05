@@ -1410,6 +1410,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_maf_mcp_injection.py.
     maf_mcp_orgs: str = ""
 
+    # ── Mail health check (DIG-2, email_app_master_plan.md §24.3, D254) ─────
+    #
+    # `MAIL_HEALTH_ORGS` lists the organization ids whose mail the hourly
+    # health check reads, with a comma between ids, or `*`. Empty: off, the
+    # default. Off, the seed enqueues nothing and no statement reads mail. A
+    # finding files one task in the operator project of `mail_health_org_id`
+    # and `mail_health_project_id` (settings.py). The one reader is
+    # `gateway.mail_health.health_orgs`. A SIGHUP reload applies a change.
+    # 🔴 The flip waits for the owner's answer to DIG-Q1 (§24.10), and a flip on
+    # a box is gate `enforcement-flip`. Fence: tests/unit/test_mail_health_r8.py.
+    mail_health_orgs: str = ""
+
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
     # the same time, 8 at a time in name order, within 15 s for the whole
@@ -2019,6 +2031,17 @@ class FlagRegistry(BaseSettings):
     # Reader: `acb_common.studio_residency.residency_on`.
     # The flip is the owner's (`enforcement-flip`). Spec: ai_studio.md J10.
     studio_residency_orgs: str = ""
+
+    # G17 routes (task 5293): STUDIO_REVISIONS_ORGS lists the org ids where
+    # the owner of a Studio draft reads its save history and reverts to a
+    # revision (GET .../revisions, GET .../revisions/{seq} and POST
+    # .../revisions/{seq}/revert). `*` opens every org. Empty opens none, and
+    # each of the three routes answers 404. Reader:
+    # `gateway.routes.studio.flags.revisions_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/G17.md.
+    studio_revisions_orgs: str = ""
 
     # STU-B6c-3b: STUDIO_RUN_AS_CONSENT_ORGS lists the org ids where a member
     # reads the installs that name them in `run_as` (GET
