@@ -117,6 +117,9 @@ REACH_CLASS: dict[str, str] = {
     # soon. The item stays in the bell: no mail and no push. A wider class
     # waits for an owner decision.
     "timer_soon": "none",
+    # WS-STU I10a-2b (ai_studio_rows/I10a.md, §8.2): an org connection that an
+    # app needs broke. The item stays in the app: no mail and no push.
+    "connection_broken": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no

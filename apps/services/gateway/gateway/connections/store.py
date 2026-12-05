@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -427,6 +427,16 @@ _MET_SQL = (
     f"WHERE organization_id = CAST(:org AS uuid) AND status = '{STATUS_CONNECTED}' "
     f"AND (scope_kind = '{SCOPE_ORG}' OR (scope_kind = '{SCOPE_MEMBER}' "
     "AND member_email = :member))"
+)
+
+#: WS-STU I10a-2b. The ``connected_by`` of each ORG row of a set of providers
+#: that is not ``connected``. A member row never counts, so a member row never
+#: tells its member that an org account exists. It reads no blob.
+_BROKEN_BY_SQL = (
+    "SELECT provider, connected_by FROM integration_connections "
+    f"WHERE organization_id = CAST(:org AS uuid) AND scope_kind = '{SCOPE_ORG}' "
+    f"AND status <> '{STATUS_CONNECTED}' "
+    "AND provider = ANY(CAST(:providers AS text[]))"
 )
 
 #: WS-STU I9b-2. One ``connected`` ORG row of one provider, by its id, for the
@@ -806,6 +816,30 @@ async def met_providers(
     return (_org_rows(org_rows),
             _by_provider([(str(r[0]), _granted(r[2])) for r in rows
                           if r[1] == SCOPE_MEMBER and who]))
+
+
+async def broken_by(db: Any, org: str, providers: Iterable[str]) -> frozenset[tuple[str, str]]:
+    """The ``(provider, member)`` pairs of *providers* in *org*: the
+    ``connected_by`` of each org row of the provider that is not ``connected``
+    (WS-STU I10a-2b).
+
+    The member is in lower case, with no space at the ends. A NULL, an empty
+    value and a value that is not an address (a sentinel such as
+    ``migrated-from-provider-keys``) give no pair. A member row never counts.
+    An empty *providers* sends no statement. It reads no blob.
+    ``attention.break_audience`` is the one caller, in a session that it opened
+    with ``tenant_session(org)``."""
+    wanted = sorted({str(p) for p in providers})
+    if not wanted:
+        return frozenset()
+    rows = (await db.execute(text(_BROKEN_BY_SQL), {
+        "org": str(uuid.UUID(str(org))), "providers": wanted})).all()
+    out: set[tuple[str, str]] = set()
+    for row in rows:
+        who = str(row[1] or "").strip().lower()
+        if "@" in who:
+            out.add((str(row[0]), who))
+    return frozenset(out)
 
 
 async def org_account(db: Any, org: str, connection_id: str, provider: str) -> OrgAccount | None:

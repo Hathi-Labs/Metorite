@@ -1,0 +1,5 @@
+[
+  {"id": "v1", "title": "Install the press", "status": "Planned", "visit_date": "2026-11-04", "done": false},
+  {"id": "v2", "title": "Calibrate the line", "status": "Closed", "visit_date": "2026-11-09", "done": true},
+  {"id": "v3", "title": "Train the night shift", "status": "On site", "visit_date": "2026-11-12", "done": false}
+]

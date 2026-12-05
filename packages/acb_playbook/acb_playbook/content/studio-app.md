@@ -1,0 +1,77 @@
+---
+slug: studio-app
+version: 2
+title: Build a Studio app outside Metorite
+summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
+audience: agent
+---
+
+# Rules for a Studio app folder
+
+This folder is one Metorite Studio app. You edit it with a coding agent, such as Claude Code or Antigravity. A member of the organization previews the app in Studio and publishes it there. You never publish.
+
+Get this kit as a zip: open the app in the Studio IDE and click **Build outside Studio**. The same text is the playbook topic `studio-app`.
+
+## Prebuilt first
+
+1. Use a ready block first: a table, a board, a form, a detail or a chart in a page file.
+2. Write a custom screen (`pages/<name>.tsx`) only where no ready block fits. Name the gap in your plan.
+3. Write logic only where no ready action fits.
+
+## The folder
+
+Studio reads only these paths. It names each other path as a warning, and it does not take it.
+
+| Path | What it holds | Schema |
+|---|---|---|
+| `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio contract (`studio`). Also each view and action that reads no single object | `schemas/app.schema.json` |
+| `data/<object>.json` | One object: its fields and its record, with the views and the actions that read only that object | `schemas/data.schema.json` |
+| `pages/<name>.page.json` | One page of ready blocks: its header, tabs, sections and cells | `schemas/page.schema.json` |
+| `pages/<name>.tsx` | One custom screen on the UI kit. It runs in the sandboxed frame of the viewer | `types/ui-kit.d.ts`, `types/cc.d.ts` |
+| `logic/*` | The logic modules. They run only in the sandbox of Metorite | None yet |
+| `workflows/<name>.json` | One workflow | `schemas/workflow.schema.json` |
+| `skill/SKILL.md` | The skill of the app, for the assistant | None |
+| `AGENTS.md` | This file | None |
+
+The schemas come from the live manifest schema of Studio, the one that the tool `studio_describe` serves. When the two differ, the live schema wins. Do not add a key that a schema does not name. Do not put sample rows in the folder. Studio makes the sample rows.
+
+## The UI kit
+
+1. A screen imports only `react`, `react/jsx-runtime`, `react-dom/client` and `@cc/ui/blocks`. The standard set will also hold three.js. Import no other package.
+2. Draw with the kit: `StudioTable`, `StudioBoard`, `StudioForm`, `StudioDetail`, `StudioStat`, `Tabs`, `Button`, `Input`, `Textarea` and `Checkbox`. Never write your own button, input, table or tab control.
+3. Take each icon through the kit `Icon`, with a Lucide name: `<Icon name="Plus" />`. Never import an icon package.
+4. A screen is the default export of its file. It gets one prop, `door`, of the type `StudioDataDoor`.
+
+## The one look
+
+1. Metorite has one look. Each app shows in it, so your screen must look like the screens around it.
+2. Take each colour from a token class, such as `bg-card`, `text-muted-foreground` or `border-border`. Never write a colour value, such as a hex value, `rgb()` or a colour in `style`.
+3. Make no palette, font or control style of your own.
+4. Look at your screen in four contexts: light mode, compact density, a changed accent colour, and beside its neighbour screen.
+
+## The door
+
+1. Data comes only through the door: `door.read(source)` and `door.run(action, args)`, or `window.cc.door`. The types are in `types/cc.d.ts`.
+2. Never call `fetch`, `XMLHttpRequest`, a WebSocket or any other network call. The frame has no network.
+3. A read names an action of the grammar `object:<name>.list` or `object:<name>.get`.
+4. A write (`object:<name>.create`, `.update` or `.delete`) waits for the viewer to approve it. Send the record in `data`: `run("object:visit.create", {data: {...}})`, `run("object:visit.update", {id, data: {...}})` and `run("object:visit.delete", {id})`.
+5. Put no token, key, password or database address in any file.
+6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. The mock door answers in memory only.
+
+## The guardrails
+
+Studio holds each app to the guardrails of the sandbox. The full table is section 19.10 of the AI Studio spec. These rules bind your code most:
+
+- **Rule 8.** Code reads and writes with the rights of the viewer, never of the author.
+- **Rule 11.** AI output on a restricted field is always a suggestion that a person accepts. It never writes to a record by itself, and it never prescribes.
+- **Rule 14.** Host functions are the only way out. A screen calls the `window.cc` bridge, and server code calls the door client. No token, key or database link enters the code.
+- **Rule 15.** The server stores the source of a screen, and never a bundle that a browser sent. Each viewer compiles the approved source. So send source only.
+- **Rule 18.** Member code runs only in the off-box sandbox (server code) or in the viewer's browser (screens).
+
+The other rules of the table bind too. Each version obeys the limits of the table: a version holds at most 256 KiB of source in at most 100 files. Each failure gives one code from a fixed set, with one sentence.
+
+## Before you hand over
+
+1. Check each JSON file against its schema.
+2. Run the unit tests of each screen on the mock door.
+3. Tell the member which files changed. The member previews the app in Studio and publishes it there.
