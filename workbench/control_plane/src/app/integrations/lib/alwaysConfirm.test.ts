@@ -24,6 +24,7 @@ import {
   ALWAYS_CONFIRM_LABEL,
   connectDialogCopy,
   EMPTY_MCP_FORM,
+  GRANT_CHANGED,
   detailRows,
   heldSwitches,
   mcpActsThroughOAuth,
@@ -506,10 +507,19 @@ describe("setMcpSwitches", () => {
   });
 
   it("throws the server's words on a refusal", async () => {
+    const said = "A server that always confirms cannot use the read-only key.";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: said }), { status: 422 })));
+    await expect(api.setMcpSwitches("x", { always_confirm: true, read_only_key: false })).rejects.toMatchObject({
+      status: 422,
+      message: said,
+    });
+  });
+
+  it("gives a 403 of a permission check plain words (task 5189)", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Forbidden" }), { status: 403 })));
     await expect(api.setMcpSwitches("x", { always_confirm: true, read_only_key: false })).rejects.toMatchObject({
       status: 403,
-      message: "Forbidden",
+      message: GRANT_CHANGED,
     });
   });
 });

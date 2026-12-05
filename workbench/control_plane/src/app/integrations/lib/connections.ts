@@ -17,6 +17,7 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { apiDisconnectCopy } from "./apiConnect";
+import { ROLE_REFUSAL } from "./honest";
 import { productName } from "@/lib/brand";
 
 export type ConnectionKind = "oauth" | "mailbox" | "whatsapp" | "mcp" | "api_key";
@@ -626,19 +627,25 @@ export interface ConfirmCopy {
 }
 
 /** What Disconnect does, as it really happens. The caller shows these words. */
-export function disconnectCopy(row: Connection): ConfirmCopy {
+/** Task 5189: the line of the confirm when the server has a rule of who can use it. */
+export const RULE_GOES_TOO =
+  "This also deletes its rule of who can use it. A new server with this name starts open to everyone.";
+
+export function disconnectCopy(row: Connection, opts: { ruled?: boolean } = {}): ConfirmCopy {
+  // Task 5189: the remove of an MCP server deletes its access rule too.
+  const rule = row.kind === "mcp" && opts.ruled ? ` ${RULE_GOES_TOO}` : "";
   // LNK-4: a local connector ends its link. The machine must pair again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
       title: "Disconnect this connector?",
-      body: "The program stops getting calls. Pair the machine again to add it back.",
+      body: `The program stops getting calls. Pair the machine again to add it back.${rule}`,
       confirmLabel: "Disconnect",
     };
   }
   if (row.kind === "mcp") {
     return {
       title: "Remove this MCP server?",
-      body: "Agents stop using it.",
+      body: `Agents stop using it.${rule}`,
       confirmLabel: "Remove",
     };
   }
@@ -947,6 +954,29 @@ export function mcpBody(f: McpForm): Record<string, unknown> {
     // key turns it off.
     read_only_key: f.readOnlyKey,
   };
+}
+
+/**
+ * Task 5189: the words of a permission refusal. An admin can change a grant
+ * while this page is open. The page then reads the member's access again, so
+ * each control shows what the member can do now.
+ */
+export const GRANT_CHANGED = "You no longer have permission to do this. The page now shows what you can do.";
+
+/** The code that a permission refusal gets in the console (task 5189). */
+export const GRANT_CHANGED_CODE = "grant_changed";
+
+/**
+ * True for a 403 of a permission check (task 5189). The gateway's checks say
+ * "Forbidden: missing permission ...", or match `ROLE_REFUSAL`. A 403 with no
+ * words is one too. A 403 with its own words, such as a locked platform key,
+ * keeps them.
+ */
+export function isGrantRefusal(body: unknown, status: number): boolean {
+  if (status !== 403) return false;
+  const b = (body ?? {}) as { detail?: unknown; error?: unknown };
+  if (b.detail === undefined || b.detail === null || b.detail === "") return !b.error;
+  return typeof b.detail === "string" && (/^Forbidden\b/.test(b.detail) || ROLE_REFUSAL.test(b.detail));
 }
 
 /** The server's own words for a refusal, or a status line. */

@@ -134,7 +134,7 @@ export default function ConnectionsView({
   const [ownForm, setOwnForm] = useState<McpOAuthClient | null>(null);
   const [ownInput, setOwnInput] = useState<OwnAppInput>({ clientId: "", secret: "" });
   const [ownOpen, setOwnOpen] = useState(false);
-  const { access } = useAccess();
+  const { access, refresh: refreshAccess } = useAccess();
   const searchParams = useSearchParams();
   const returned = useRef(false);
   const [returnCard, setReturnCard] = useState<ResultCard | null>(null);
@@ -233,6 +233,16 @@ export default function ConnectionsView({
     );
   }
 
+  /**
+   * Task 5189: a grant changed while the page was open. Read the member's
+   * access and the lists again, so each control shows what the member can do.
+   */
+  function afterRefusal(err: unknown): void {
+    if (!api.isGrantChange(err)) return;
+    void refreshAccess();
+    invalidateConnections();
+  }
+
   async function disconnect() {
     if (!open) return;
     setBusy(true);
@@ -246,6 +256,7 @@ export default function ConnectionsView({
       setConfirming(false);
       // The row stays: nothing here removes it from the list.
       const refusal = err instanceof Error ? (err as api.IntegrationsError) : null;
+      afterRefusal(err);
       const fail = disconnectFailure(refusal, open, access.email);
       const href = fail.href;
       toast.show({
@@ -277,6 +288,7 @@ export default function ConnectionsView({
       // INT-WALK-2: the row now holds the result of this Test, so read it again.
       if (r.error === "token_expired" || open.test_state === true) invalidateConnections();
     } catch (err) {
+      afterRefusal(err);
       toast.show({
         key: "integrations-test",
         variant: "error",
@@ -382,6 +394,13 @@ export default function ConnectionsView({
     }
   }
 
+  // Task 5189: the editor closes, because the member may no longer change the rule.
+  function ruleDenied(text: string, err: unknown) {
+    setRuling(null);
+    toast.show({ key: "integrations-access", variant: "error", title: text });
+    afterRefusal(err);
+  }
+
   // `lib/accessSave.ts` has already put the saved rule on screen.
   function ruleSaved(saved: AccessItem) {
     const label = ruledRow ? rowLabel(ruledRow) : saved.service;
@@ -408,13 +427,18 @@ export default function ConnectionsView({
       });
     } catch (err) {
       setClearError(err instanceof api.IntegrationsError ? err.message : SAVE_FAILED);
+      afterRefusal(err);
     } finally {
       setClearBusy(false);
     }
   }
 
   const clearWords = clearing ? clearCopy(clearing) : null;
-  const copy = open ? disconnectCopy(open) : null;
+  // Task 5189: the remove of an MCP server takes its rule, so the confirm says so.
+  const openRule = open ? rowRule(rules.data, open) : null;
+  // An unreadable stored value stays on the server, so the confirm does not name it.
+  const openRuled = openRule !== null && openRule.mode !== "everyone" && rules.data?.readable !== false;
+  const copy = open ? disconnectCopy(open, { ruled: openRuled }) : null;
   const connectMode = open ? mcpConnect(open, canManage) : null;
   const connectCopy =
     open && connectMode ? connectDialogCopy(open, access.email, connectMode) : null;
@@ -499,6 +523,7 @@ export default function ConnectionsView({
           label={ruledRow ? rowLabel(ruledRow) : ruled.service}
           onClose={() => setRuling(null)}
           onSaved={ruleSaved}
+          onDenied={ruleDenied}
         />
       )}
       {clearing && clearWords && (

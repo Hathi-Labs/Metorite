@@ -48,10 +48,12 @@ export type SaveOutcome =
 
 /**
  * Save `rule` over `seen`, the rule that the screen shows as stored. It throws
- * for a read or a write that fails, and a failed read writes nothing.
+ * for a read or a write that fails, and a failed read writes nothing. A 403
+ * of either throws `api.grantChanged()`.
  */
 export async function saveAccessRule(seen: AccessItem, rule: RuleBody): Promise<SaveOutcome> {
-  const list = await api.getIntegrationAccess();
+  // Task 5189: a 403 here throws the permission refusal, and writes nothing.
+  const list = await api.getIntegrationAccessToSave();
   const current = list?.services.find((i) => i.service === seen.service);
   if (!list || !current) return { kind: "gone" };
   if (!sameStored(seen, current)) {

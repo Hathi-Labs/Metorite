@@ -15,6 +15,9 @@ import {
   type SalesforceStatus,
 } from "./apiConnect";
 import {
+  GRANT_CHANGED,
+  GRANT_CHANGED_CODE,
+  isGrantRefusal,
   parseMcpOAuthClient,
   refusalText,
   startErrorMessage,
@@ -51,8 +54,20 @@ export class IntegrationsError extends Error {
   }
 }
 
+/** Task 5189: the refusal of a grant that changed while the page was open. */
+export function grantChanged(): IntegrationsError {
+  return new IntegrationsError(GRANT_CHANGED, 403, GRANT_CHANGED_CODE);
+}
+
+/** True when `err` is a permission refusal. The caller then reads the access again. */
+export function isGrantChange(err: unknown): boolean {
+  return err instanceof IntegrationsError && err.code === GRANT_CHANGED_CODE;
+}
+
 async function fail(res: Response): Promise<never> {
   const body = (await res.json().catch(() => ({}))) as { detail?: { code?: string; setup_href?: string } };
+  // Task 5189: a permission check gets plain words, never "Forbidden: missing permission".
+  if (isGrantRefusal(body, res.status)) throw grantChanged();
   const d = body?.detail && typeof body.detail === "object" ? body.detail : undefined;
   throw new IntegrationsError(refusalText(body, res.status), res.status, d?.code, d?.setup_href);
 }
@@ -385,13 +400,26 @@ const ACCESS_URL = "/api/admin/integration-access";
 /** The server's own words for a refusal, or `fallback`. Never a bare status. */
 async function refusal(res: Response, fallback: string): Promise<IntegrationsError> {
   const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
+  if (isGrantRefusal(body, res.status)) return grantChanged();
   const said = body?.detail ? refusalText(body, res.status) : fallback;
   return new IntegrationsError(said, res.status);
 }
 
 export async function getIntegrationAccess(): Promise<AccessList | null> {
+  return readIntegrationAccess(true);
+}
+
+/**
+ * The read before a save (task 5189). A 404 is `null`, as above. A 403 throws
+ * the permission refusal, because the member opened the editor with the right.
+ */
+export async function getIntegrationAccessToSave(): Promise<AccessList | null> {
+  return readIntegrationAccess(false);
+}
+
+async function readIntegrationAccess(forbiddenIsNull: boolean): Promise<AccessList | null> {
   const res = await fetch(ACCESS_URL, { cache: "no-store" });
-  if (res.status === 404 || res.status === 403) return null;
+  if (res.status === 404 || (forbiddenIsNull && res.status === 403)) return null;
   if (!res.ok) throw await refusal(res, LOAD_FAILED);
   return parseAccessList(await res.json().catch(() => ({})));
 }
