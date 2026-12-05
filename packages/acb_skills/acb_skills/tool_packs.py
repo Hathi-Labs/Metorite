@@ -1696,13 +1696,14 @@ _ORG_ADMIN_DELEGATION_REFUSED = (
 
 # ── The people pack (P-5b-1, chat_parity.md section 6.4, task 3114) ────────
 
-#: The rules of the ``people`` pack: the four reads of P-5b-1, the five
+#: The rules of the ``people`` pack: the four reads of P-5b-1 and the read of
+#: ACC-3c (task 5235), the five
 #: self writes of P-5b-2 (task 3943), the work schedule of P-5b-4 (task 3945)
 #: and the send of P-5b-5 (task 3946). Each tool that it names is a tool of
 #: this pack. The owner (``org-admin``) has no persona text in the
 #: orchestrator, and it never runs as an agent. The routes decide what each
 #: member sees and changes, so the rules claim no right.
-_PEOPLE_RULES = """PEOPLE TOOLS. You hold four reads of the People app and of Reach, five
+_PEOPLE_RULES = """PEOPLE TOOLS. You hold five reads of the People app and of Reach, five
 writes of the member's own record, one write of the company work schedule, and
 one send. Use them yourself. No people agent exists to hand a task to.
 - people_directory searches the directory. It gives the id of each person.
@@ -1710,6 +1711,9 @@ one send. Use them yourself. No people agent exists to hand a task to.
 - people_work reads the open tasks of a person: me for the member, or the id
   that people_directory gave.
 - reach_preview reads what Reach would send the member now. It sends nothing.
+- people_my_integrations reads whether the member may use each integration,
+  and why. It is the member's own access. A shared chat can still refuse an
+  integration that it shows as Yes, so never say that this chat can use one.
 - reach_send_brief sends the member's own brief to the member's own WhatsApp
   now. Call it only when the member asks to send the brief. It shows one card
   first, each time. When the result says that the brief may have gone, tell
@@ -1759,6 +1763,10 @@ _PEOPLE_WORDS = (
     "my absence", "my absences", "record my holiday", "remove my absence",
     # P-5b-4 (task 3945): the work schedule of the company.
     "work schedule", "working week", "working days of the company", "company hours",
+    # ACC-3c (task 5235): the member's own access to each integration, the
+    # "My access" tab of People. A bare "integrations" is out: it loads org-admin.
+    "my access", "integrations may i use", "integrations can i use",
+    "integration may i use", "my integration access",
 )
 
 #: The answer to a hand-off to the owner of the ``people`` pack while the run
@@ -2411,7 +2419,7 @@ PACKS: dict[str, Pack] = {
     "people": Pack(
         slug="people",
         when=(
-            "Load for the people directory, your row or its changes, your absences, a colleague's work, the Reach preview, or to send my brief."),
+            "Load for the people directory, your row or its changes, your absences, a colleague's work, the Reach preview, to send my brief, or which integrations you may use."),
         rules=_PEOPLE_RULES,
         words=_PEOPLE_WORDS,
         delegation_refusal=_PEOPLE_DELEGATION_REFUSED,

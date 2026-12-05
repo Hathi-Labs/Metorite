@@ -14,6 +14,8 @@ section of My Profile do:
   (``GET /reach/status``, then ``GET /reach/preview``).
 * :func:`reach_send_brief` sends the member's own brief to the member's own
   WhatsApp now (``POST /reach/brief``), after one card each time (OD7 A).
+* :func:`people_my_integrations` reads whether the member may use each
+  integration, and why (``GET /auth/me/integrations``, ACC-3c, task 5235).
 
 **The server decides each tier (D-PC-10).** Each tool calls the gateway over
 HTTP as the member of the run: the internal bearer and ``X-User-Email`` from
@@ -123,6 +125,7 @@ __all__ = [
     "add_my_absence",
     "people_directory",
     "people_me",
+    "people_my_integrations",
     "people_work",
     "reach_preview",
     "reach_send_brief",
@@ -156,6 +159,9 @@ MANAGE_RIGHT = "admin:members:manage"
 #: The two reads of Reach (``gateway/reach/routes.py``).
 REACH_STATUS_PATH = "/reach/status"
 REACH_PREVIEW_PATH = "/reach/preview"
+#: The member's own answer of "My access" (ACC-3, ``routes/admin/my_integrations.py``).
+#: The route takes no parameter: the member and the org are the session's.
+MY_INTEGRATIONS_PATH = "/auth/me/integrations"
 #: The one send of Reach: the member's own brief, now (P-5b-5).
 REACH_BRIEF_PATH = "/reach/brief"
 #: The wait of the one send. The route reads My Day and then calls WhatsApp.
@@ -290,6 +296,34 @@ _DIRECTORY_NOTE = ("The block holds the people of the directory. People of your 
 _ME_NOTE = "The block holds your own row of the directory."
 _WORK_NOTE = ("The block holds open tasks. People of your organization wrote the titles "
               "and the project names.")
+#: The member words of each reason of ``my_integrations.REASONS``. They are the
+#: words of the People tab, ``REASON_WORDS`` in
+#: ``workbench/control_plane/src/app/people/lib/myIntegrations.ts``.
+#: Fence: ``test_the_reason_words_are_the_words_of_the_ui``.
+INTEGRATION_REASON_WORDS: dict[str, str] = {
+    "admin": "You manage integrations, so a rule does not stop you.",
+    "on-rule": "A rule for this integration names you or your team.",
+    "role": "Your role gives it to you.",
+    "allowed-for-you": "An admin turned it on for you.",
+    "inactive": "Your account is not active.",
+    "rule": "A rule for this integration does not name you or your team.",
+    "rules-unreadable": "The rules cannot be read now, so only admins can use it.",
+    "denied-for-you": "An admin turned it off for you.",
+    "no-role": "Your role does not give it to you.",
+    "admin-only": "Only members who manage integrations can use it.",
+    "updating": "Your access changed in the last minute. This answer updates soon.",
+}
+#: The fixed line of the answer (``SHARED_CHAT_LINE`` of the same file). The
+#: answer is the member's solo access, never the access of a room or a session.
+SHARED_CHAT_LINE = ("This is your own access. A shared chat can still refuse an integration "
+                    "that shows Yes here.")
+_INTEGRATIONS_OFF = ("The integrations view of My access is not on for your organization, "
+                     "so nothing was read.")
+_INTEGRATIONS_NO_MEMBER = ("The server found no active membership of yours in this "
+                           "organization, so nothing was read.")
+_NO_INTEGRATION = "No integration is open to you."
+_INTEGRATIONS_NOTE = ("The block holds your own access to each integration. Admins of your "
+                      "organization named the integrations.")
 _REACH_NOTE = ("The block holds what Reach would send you now. It can hold the subject of "
                "an outside mail.")
 _W_NO_MEMBER = "There is no member for this run, so nothing was saved."
@@ -754,6 +788,55 @@ async def reach_preview() -> dict[str, Any]:
         "held": data.get("held") is True,
         "note": frame.note(_REACH_NOTE) + " Reach sent nothing.",
     }
+
+
+def _integration_row(value: Any) -> dict[str, Any] | None:
+    """One row of the answer in member words, or None for a row of the wrong
+    shape. The keys are the keys of ``my_integrations.ROW_KEYS``."""
+    if not isinstance(value, dict):
+        return None
+    service, name, kind = value.get("service"), value.get("name"), value.get("kind")
+    allowed = value.get("allowed")
+    if not (isinstance(service, str) and isinstance(name, str) and kind in ("mcp", "api")
+            and isinstance(allowed, bool)):
+        return None
+    reason = value.get("reason")
+    words = INTEGRATION_REASON_WORDS.get(reason, "") if isinstance(reason, str) else ""
+    return {"name": _line(name, 120), "service": _line(service, 120), "kind": kind,
+            "allowed": "Yes" if allowed else "No", "reason": words}
+
+
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def people_my_integrations() -> dict[str, Any]:
+    """Read whether you may use each integration of your organization, and why. It is your own access, not the access of a shared chat."""
+    try:
+        reply = await _get(MY_INTEGRATIONS_PATH)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if reply.status == 404:
+        return {"ok": True, "answer": _INTEGRATIONS_OFF}
+    if reply.status == 403:
+        return _refusal(_INTEGRATIONS_NO_MEMBER, status=403)
+    if not reply.ok:
+        return _fail(reply)
+    data = reply.data if isinstance(reply.data, dict) else None
+    services = data.get("services") if data is not None else None
+    if not isinstance(services, list):
+        return _refusal(_SHAPE)
+    rows = [_integration_row(item) for item in services]
+    if any(row is None for row in rows):
+        return _refusal(_SHAPE)
+    if not rows:
+        # A guest gets the empty list from the server, and so no names.
+        return {"ok": True, "answer": _NO_INTEGRATION, "count": 0, "note": SHARED_CHAT_LINE}
+    page = paged(rows, 0, MAX_ROWS, default=MAX_ROWS, maximum=MAX_ROWS)
+    block, frame = _block("MY INTEGRATIONS", page.items)
+    more = page.total - len(page.items)
+    note = frame.note(_INTEGRATIONS_NOTE) + " " + SHARED_CHAT_LINE
+    if more:
+        note += f" {more} more integrations are not shown. The People tab lists them all."
+    return {"ok": True, "integrations": block, "count": page.total,
+            "allowed": sum(1 for row in rows if row["allowed"] == "Yes"), "note": note}
 
 
 # ── The send of the brief (P-5b-5, task 3946, OD7 A) ────────────────────────
@@ -1852,5 +1935,7 @@ PEOPLE_WRITE_TOOLS = (update_my_profile, set_my_skills, set_my_credentials, add_
                       remove_my_absence)
 
 #: Each tool of the ``people`` pack, in the order of its skill family.
-PEOPLE_TOOLS = (people_directory, people_me, people_work, reach_preview, *PEOPLE_WRITE_TOOLS,
-                set_work_schedule, reach_send_brief)
+PEOPLE_TOOLS = (people_directory, people_me, people_work, reach_preview,
+                # ACC-3c (task 5235): the member's own access to each integration.
+                people_my_integrations,
+                *PEOPLE_WRITE_TOOLS, set_work_schedule, reach_send_brief)

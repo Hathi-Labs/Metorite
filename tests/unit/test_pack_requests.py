@@ -419,6 +419,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "people_me": ("show my person record", "what does my people profile say?"),
     "people_work": ("what is on the plate of a colleague? show the work of a colleague",),
     "reach_preview": ("show me the reach preview", "what would reach send me now?"),
+    # ACC-3c (task 5235): the member's own access to each integration.
+    "people_my_integrations": ("which integrations may I use?",
+                               "can I use the tally integration? show my access"),
     # -- people: five self writes of my own record (P-5b-2, task 3943) --
     "update_my_profile": ("set my pronouns to she/her", "change my people record",
                           "update my emergency contact"),
