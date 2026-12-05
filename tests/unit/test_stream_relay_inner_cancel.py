@@ -33,18 +33,12 @@ _TID = "t-csy14-5297"
 
 @pytest.fixture
 def relay(fake_redis, monkeypatch):  # noqa: F811
-    """The shared fake Redis, with ``XREVRANGE``, no heartbeat loop, and a
-    verdict that reads ``idle``."""
-
-    async def _xrevrange(key: str, max: str = "+", min: str = "-",
-                         count: int | None = None) -> list[Any]:
-        entries = list(reversed(fake_redis.store.get(key) or []))
-        return entries[:count] if count else entries
+    """The shared fake Redis, no heartbeat loop, and a verdict that reads
+    ``idle``."""
 
     async def _idle(_tid: str, _org: Any) -> str:
         return run_liveness.RUN_IDLE
 
-    fake_redis.xrevrange = _xrevrange
     monkeypatch.setattr(run_liveness, "ensure_heartbeat", lambda: None)
     monkeypatch.setattr(run_liveness, "run_control_verdict", _idle)
     steer._PENDING_GUIDANCE.clear()

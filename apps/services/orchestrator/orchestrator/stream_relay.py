@@ -702,14 +702,15 @@ async def parked_end_of(thread_id: str, run_id: str) -> str | None:
 async def _stream_ended(thread_id: str) -> bool:
     """True when the newest entry of *thread_id*'s stream is a terminal event.
 
-    CSY-14 (task 5297). ONE ``XREVRANGE`` of one entry. A Redis fault reads
-    True, so a fault never adds an end after a park."""
+    CSY-14 (task 5297). It reads the stream through :func:`replay_events`,
+    so it adds no Redis site (R5). Only a run that a cancel from inside ended
+    reads it, and the save of the run reads the whole stream too. A Redis
+    fault reads True, so a fault never adds an end after a park."""
     try:
-        r = await _get_client()
-        tail = await r.xrevrange(_stream_key(thread_id), count=1)
+        events = await replay_events(thread_id, drain=True)
     except Exception:
         return True
-    return bool(tail) and _event_of(tail[0][1]).get("type") in _TERMINAL_EVENTS
+    return bool(events) and events[-1].get("type") in _TERMINAL_EVENTS
 
 
 async def _end_inner_cancel(
