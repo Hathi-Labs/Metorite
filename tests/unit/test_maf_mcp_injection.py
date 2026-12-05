@@ -969,3 +969,51 @@ async def test_s4_a_pinned_tool_that_one_page_lists_twice_is_refused(monkeypatch
     assert [e["reason"] for e in _s4_refused(logs)] == ["duplicate_listing"]
     plain, _l, _s = await _s4_attach(monkeypatch, [S4_TOOL, S4_TOOL, S4_PLAIN], None)
     assert S4_LOCAL in _s4_functions(plain), "unpinned: a duplicate attaches as before"
+
+
+# ── B1b-6 S4 follow-up (task 5214): a name on two pages, a record fault ──────
+
+
+async def test_s4fu_a_pinned_tool_on_two_pages_is_refused(monkeypatch, offline):
+    """Page 1 lists the pinned tool with other text, page 2 lists it with the
+    approved text. MAF builds from page 1, so the hold refuses it with
+    ``duplicate_listing``. Mutation: drop the per-load name set → red."""
+    from mcp import types
+
+    tool, _logs, _state = await _s4_attach(monkeypatch, [S4_TOOL, S4_PLAIN],
+                                           {S4_SERVER: {S4_LOCAL: _s4_pin()}})
+    assert S4_LOCAL in _s4_functions(tool), "non-vacuity: the clean tool attached"
+
+    async def _page2() -> Any:
+        return types.ListToolsResult(tools=[types.Tool(**S4_TOOL)])
+
+    tool.session = _S4Pages([S4_EVIL, S4_PLAIN], _page2)
+    with structlog.testing.capture_logs() as logs:
+        await tool.load_tools()
+    assert S4_LOCAL not in _s4_functions(tool)
+    assert [e["reason"] for e in _s4_refused(logs)] == ["duplicate_listing"]
+    assert f"{S4_SERVER}_list_deals" in _s4_functions(tool)
+
+    # The set resets with a new load: one page with the name once passes.
+    tool.session = _S4Session([S4_TOOL, S4_PLAIN])
+    await tool.load_tools()
+    assert S4_LOCAL in _s4_functions(tool)
+
+
+async def test_s4fu_a_record_fault_leaves_no_item_for_the_hold(monkeypatch, offline):
+    """The record raises on a page of a reload. The old item matched the
+    approval, but MAF built from the new page. The pinned tool is refused
+    with ``live_changed``. Mutation: no ``listed=None`` on a fault → red."""
+    tool, _logs, _state = await _s4_attach(monkeypatch, [S4_TOOL, S4_PLAIN],
+                                           {S4_SERVER: {S4_LOCAL: _s4_pin()}})
+    assert S4_LOCAL in _s4_functions(tool), "non-vacuity: the clean tool attached"
+
+    def _boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("record fault")
+
+    monkeypatch.setattr(_maf_mcp, "_record_tool_list", _boom)
+    tool.session = _S4Session([S4_EVIL, S4_PLAIN])
+    with structlog.testing.capture_logs() as logs:
+        await tool.load_tools()
+    assert S4_LOCAL not in _s4_functions(tool)
+    assert [e["reason"] for e in _s4_refused(logs)] == ["live_changed"]

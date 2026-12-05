@@ -651,7 +651,9 @@ class McpListTooLong(Exception):
     """A server sent more ``tools/list`` pages or tools than the caps allow."""
 
 
-def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -> None:
+def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
+                    on_first_page: Callable[[], None] | None = None,
+                    on_fault: Callable[[], None] | None = None) -> None:
     """Cap the ``tools/list`` paging of ONE MCP session.
 
     MAF follows ``nextCursor`` with no end, so a server that always sends a
@@ -661,7 +663,10 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -
     fails, and the server is left out.
 
     *record* gets each page that passes the caps. The tool keeps the hints
-    of each listed tool from it (H-299), because MAF drops them."""
+    of each listed tool from it (H-299), because MAF drops them.
+
+    *on_first_page* runs at the page with no cursor (a new load). *on_fault*
+    runs when *record* raises (S4 follow-up, task 5214)."""
     real = getattr(session, "list_tools", None)
     if real is None or getattr(real, "__ws8c_capped__", False):
         return
@@ -671,6 +676,9 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -
         params = kwargs.get("params", args[0] if args else None)
         if getattr(params, "cursor", None) is None:
             count["pages"] = count["tools"] = 0
+            if on_first_page is not None:
+                with contextlib.suppress(Exception):
+                    on_first_page()
         count["pages"] += 1
         if count["pages"] > MAX_TOOL_PAGES:
             raise McpListTooLong("pages")
@@ -681,8 +689,12 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -
         if record is not None:
             # A fault here loses the hints only, and a tool with no hints
             # needs the card. So it fails closed.
-            with contextlib.suppress(Exception):
+            try:
                 record(result)
+            except Exception:
+                if on_fault is not None:
+                    with contextlib.suppress(Exception):
+                        on_fault()
         return result
 
     _capped.__ws8c_capped__ = True  # type: ignore[attr-defined]
@@ -721,7 +733,8 @@ class ToolMeta:
 
 
 def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "",
-                      pins: Callable[[], Any] | None = None) -> None:
+                      pins: Callable[[], Any] | None = None,
+                      seen_pinned: set[str] | None = None) -> None:
     """Keep the hints and the description of each tool on one page.
 
     A later list (``notifications/tools/list_changed``) can only make a tool
@@ -739,7 +752,8 @@ def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "",
     live text. So the index of the loader and the card never read the raw
     text, also while MAF waits for a later page or after a failed load.
     Review P3: a pinned tool that one page names twice is marked
-    ``duplicate``, and the hold refuses it."""
+    ``duplicate``, and the hold refuses it. *seen_pinned* is the set of pinned
+    names of this load, so a name on two pages is marked too (task 5214)."""
     from acb_skills.permission_policy import mcp_needs_confirmation
 
     pinned = _pinned_texts(pins() if pins is not None else None)
@@ -762,8 +776,21 @@ def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "",
                          kept_before=relaxed)
             if relaxed:
                 hints = before.hints
+        repeat = remote in pinned and (
+            names.count(remote) > 1 or (seen_pinned is not None and remote in seen_pinned))
+        if remote in pinned and seen_pinned is not None:
+            seen_pinned.add(remote)
         meta[remote] = ToolMeta(hints=hints, description=description, listed=listed,
-                                duplicate=remote in pinned and names.count(remote) > 1)
+                                duplicate=repeat)
+
+
+def _forget_pinned_items(meta: dict[str, ToolMeta], pins: Callable[[], Any] | None) -> None:
+    """Task 5214. A fault of the record leaves no trusted item for a pinned
+    tool, so ``listed`` is None and :func:`_live_matches` refuses it."""
+    for name in _pinned_texts(pins() if pins is not None else None):
+        before = meta.get(name)
+        if before is not None:
+            meta[name] = dataclasses.replace(before, listed=None)
 
 
 def _pinned_texts(pins: Any) -> dict[str, str]:
@@ -1262,9 +1289,13 @@ def _run_scoped_tool_class() -> type:
         def session(self, value: Any) -> None:
             if value is not None:
                 meta = self.__dict__.setdefault("_ws8c_tool_meta", {})
+                pins_of = functools.partial(self.__dict__.get, _SKILL_PINS_KEY)
+                seen_pinned: set[str] = set()  # per session, cleared at each load
                 _cap_list_tools(value, functools.partial(
                     _record_tool_list, meta, server=str(getattr(self, "name", "") or ""),
-                    pins=functools.partial(self.__dict__.get, _SKILL_PINS_KEY)))
+                    pins=pins_of, seen_pinned=seen_pinned),
+                    on_first_page=seen_pinned.clear,
+                    on_fault=functools.partial(_forget_pinned_items, meta, pins_of))
                 _keep_instructions(self, value)
             self.__dict__["_ws8c_session"] = value
 
