@@ -1,5 +1,13 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-05, the Outlook sync stores no empty stub row (task 5248, Rung 0).** Built, PR 3823. No flag. Fence: `tests/unit/test_email_outlook_stub_rows.py` (R8).
+
+> The Outlook parse marks a Graph item with no `receivedDateTime` and no `internetMessageId`, or with an id that holds `/` or `+` (`outlook.partial_item_reason`). `persist.upsert_message` inserts no marked item. It only updates the read or flag state on a row that the table already holds.
+
+> Migration 634 deletes a stub row only when a real twin is in the same folder and no row links to it. It keeps a stub with no twin. The runner applies 634 once, before the restart. So after the restart, an operator runs 634 once more by hand to clear the stubs of the gap.
+
+> The list order (task 5254) and the refusal for each provider (DIG-1, task 5252) are separate tasks.
+
 > **Dated 2026-12-05, the sync window and the estimate (HIST-1, task 5262, §14.4.5b).** Built on branch `hist-1`, not merged. Dark behind `EMAIL_SYNC_WINDOW_CHOICE` (off, Flip C is owner only). Migration 632 adds `email_accounts.window_chosen_at`. `window_policy.window_max_days` is the one owner of `max_days`, and `GET /email/accounts/{id}/import/estimate` counts each window. With the flag off, or each row at `window_chosen_at` NULL, every floor stays at 180 days.
 >
 > **Dated 2026-12-05, IMAP imports by date (task 5225, §10.4.18).** Built on branch `imap-mt-34faf4e6`, not merged. No flag and no migration. Before it, an IMAP mailbox read the newest 100 INBOX mails only, and no control loaded older mail. The import now reads INBOX and Sent. Drafts is deferred.
