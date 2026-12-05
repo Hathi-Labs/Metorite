@@ -1361,7 +1361,7 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
    - **The branch.** Where the way is clear, one level run goes from the trunk to the agent. In a team row, a ring or a loop, the branch turns on right angles to a free side of the agent. A small dot marks where it leaves the trunk. The head is at the agent only.
    - **Between dispatchers.** AMR-24 holds. Two groups never share a lane, and no line runs through a card or the head of a frame. No branch and no lone line runs on the trunk or a line of another group for more than 2px. Each trunk holds its lane and its stub before a branch routes. A lone line that runs on another line, or through a node, takes the grid search of the branches.
    - **One line of a kind.** A dispatcher with one line of a kind keeps its AMR-24 route for that line.
-   - **Light.** A pointer on the stub or the trunk lights every line of the group. A pointer on a branch, a lone line or an agent lights its pair. A pointer on a tree line lights no line. The rest dims. A pick of an agent does the same.
+   - **Light.** A pointer on the stub or the trunk lights every line of the group. A pointer on a branch, a lone line or an agent lights its pair. On a run that two branches share, both light. A pointer on a tree line lights no line. The rest dims. A pick of an agent does the same.
    - **Pan.** No line takes pointer events, so a drag that starts on a line pans the map. The page finds the line under the pointer from the points of the route (`linesAt`).
    - **The SW-106 map.** The same rule holds. With "Group by machine" on, the lanes stand left of the sessions, so the group leaves the left side of the card.
 

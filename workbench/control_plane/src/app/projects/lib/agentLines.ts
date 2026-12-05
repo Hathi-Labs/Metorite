@@ -953,16 +953,22 @@ function parts(line: HitLine): { shared: Array<[Pt, Pt]>; branch: Array<[Pt, Pt]
  * reads the points, so no edge takes pointer events and a drag still pans.
  */
 export function linesAt(lines: readonly HitLine[], p: Pt, tol: number): string[] {
-  let on: { gap: number; ids: string[] } | null = null;
+  let on: { gap: number; ids: string[]; whole: boolean; fan?: string | null; inert?: boolean } | null = null;
   for (const line of lines) {
     const { shared, branch } = parts(line);
     const trunk = Math.min(Infinity, ...shared.map(([a, b]) => distance(p, a, b)));
     const own = Math.min(Infinity, ...branch.map(([a, b]) => distance(p, a, b)));
     const gap = Math.min(trunk, own);
     const whole = Boolean(line.dot) && trunk <= own;
+    if (gap > tol) continue;
+    // Two branches of one trunk on one run: the pointer stands on both, so both light.
+    if (on && !whole && !on.whole && !line.inert && !on.inert && line.fan && line.fan === on.fan && Math.abs(gap - on.gap) < 0.01) {
+      on.ids.push(line.id);
+      continue;
+    }
     // The nearest line wins. At the same distance, a trunk wins over a branch.
-    if (gap > tol || (on && (gap > on.gap || (gap === on.gap && !whole)))) continue;
-    on = { gap, ids: line.inert ? [] : whole ? lines.filter((l) => l.fan === line.fan).map((l) => l.id) : [line.id] };
+    if (on && (gap > on.gap || (gap === on.gap && !whole))) continue;
+    on = { gap, whole, fan: line.fan, inert: line.inert, ids: line.inert ? [] : whole ? lines.filter((l) => l.fan === line.fan).map((l) => l.id) : [line.id] };
   }
   return on?.ids ?? [];
 }

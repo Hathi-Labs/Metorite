@@ -37,6 +37,7 @@ import {
   handlePoint,
   headBox,
   legsClose,
+  linesAt,
   nearBoxes,
   nodeHandles,
   roundedPath,
@@ -676,5 +677,30 @@ describe("the review fixes of AMR-12 (D1 to D5)", () => {
         expect(nearBoxes(points, others, CLEAR), `${name}: ${e.id}`).toEqual([]);
       }
     }
+  });
+});
+
+describe("linesAt (AMR-25)", () => {
+  // One trunk at x 10. Lines a and b leave it at one dot and share a run to x 40, then part.
+  const dot = { x: 10, y: 50 };
+  const stub = [{ x: 0, y: 0 }, { x: 10, y: 0 }];
+  const fan = [
+    { id: "a", fan: "f", dot, points: [...stub, dot, { x: 40, y: 50 }, { x: 40, y: 80 }, { x: 60, y: 80 }] },
+    { id: "b", fan: "f", dot, points: [...stub, dot, { x: 40, y: 50 }, { x: 40, y: 20 }, { x: 60, y: 20 }] },
+    { id: "lone", fan: "lone", points: [{ x: 100, y: 0 }, { x: 100, y: 90 }] },
+    { id: "tree", fan: "tree", inert: true, points: [{ x: 120, y: 0 }, { x: 120, y: 90 }] },
+  ];
+  it("lights the whole trunk on the stub and the trunk", () => {
+    expect(linesAt(fan, { x: 10, y: 30 }, 2).sort()).toEqual(["a", "b"]);
+  });
+  it("lights both branches on a run they share, and one branch where they part", () => {
+    expect(linesAt(fan, { x: 25, y: 50 }, 2).sort()).toEqual(["a", "b"]);
+    expect(linesAt(fan, { x: 50, y: 80 }, 2)).toEqual(["a"]);
+    expect(linesAt(fan, { x: 50, y: 20 }, 2)).toEqual(["b"]);
+  });
+  it("lights a lone line as itself, and nothing on an inert line", () => {
+    expect(linesAt(fan, { x: 101, y: 40 }, 2)).toEqual(["lone"]);
+    expect(linesAt(fan, { x: 119, y: 40 }, 2)).toEqual([]);
+    expect(linesAt(fan, { x: 300, y: 300 }, 2)).toEqual([]);
   });
 });
