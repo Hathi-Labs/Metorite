@@ -411,8 +411,9 @@ Redis. ``studio_layouts.md`` §11.7 owns it.
 no session when either is off. Only the owner reaches them, and each other
 caller gets the one 404 body. The cursor ``before`` and ``seq`` are whole
 numbers from 1, else 422. A revert needs ``?based_on`` (422
-``based_on_required`` without it, 409 ``draft_changed`` when stale). It
-takes the author from ``_draft_author``, and asks ``members_holding_studio``
+``based_on_required`` without it, 409 ``draft_changed`` when stale). The
+optional ``?files_based_on`` is the ``draft_files_sha256`` of the read, and a
+stale value is 409 ``draft_changed`` (task 5361). It takes the author from ``_draft_author``, and asks ``members_holding_studio``
 before its session (``studio_held``). A revert that would remove a published
 record type or field is 409 ``revert_drops_live``. A revert that passes writes
 one ``app_audit`` row (op ``package.revert``) through
@@ -1853,11 +1854,14 @@ async def revert_draft_revision(
     seq: str,
     user: UserContext = Depends(get_current_user),
     based_on: str | None = None,
+    files_based_on: str | None = None,
 ) -> dict[str, Any]:
     """Set the draft of a package of the caller to revision *seq*, as a NEW
     revision that ``restores`` *seq*. ``?based_on=`` is the ``manifest_hash``
     of the draft that the caller read, and it is required (422
-    ``based_on_required``). A stale hash is 409 ``draft_changed``. A revision
+    ``based_on_required``). A stale hash is 409 ``draft_changed``. The
+    optional ``?files_based_on=`` is the ``draft_files_sha256`` of the read
+    (task 5361). A stale value is 409 ``draft_changed`` too. A revision
     with files asks the code-right gate (403). A revert that would remove a
     published record type or field is 409 ``revert_drops_live``. Each refusal
     writes nothing."""
@@ -1872,13 +1876,15 @@ async def revert_draft_revision(
             "code": BASED_ON_REQUIRED, "message": NO_BASED_ON,
             "errors": [{"path": "?based_on", "message": NO_BASED_ON}]})
     expected = _based_on(based_on, "?based_on")
+    files_expected = _based_on(files_based_on, "?files_based_on")
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
             # The author comes from the session and the bound stamp (G17, R5).
             done = await store.revert_to_revision(db, user.email, pid, number,
                                                   author=_draft_author(user),
-                                                  expected_hash=expected, studio_held=held)
+                                                  expected_hash=expected, studio_held=held,
+                                                  files_expected_hash=files_expected)
         if done is None:
             raise _not_found()
     package, revision = done

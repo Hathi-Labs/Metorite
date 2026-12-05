@@ -28,6 +28,9 @@ proves:
   ``test_a_revert_with_no_based_on_is_422`` goes red.
 * M3. Drop the ``(p.object, None) not in had`` term of ``_check_keeps_live``.
   ``test_a_field_of_an_object_that_the_draft_lacks_does_not_block`` goes red.
+* M4. Drop the ``files_expected_hash`` check of ``revert_to_revision``
+  (task 5361). ``test_a_stale_files_based_on_is_draft_changed_before_any_write``
+  goes red.
 """
 
 from __future__ import annotations
@@ -285,7 +288,8 @@ def test_a_revert_passes_the_author_the_hash_and_the_code_answer(w) -> None:
     assert got["package"]["manifest_hash"]
     call = next(e for e in w.log if isinstance(e, tuple) and e[0] == "revert")
     assert call[1:4] == (ANA, PID, 1)
-    assert call[4] == {"author": store.MIRA_AUTHOR, "expected_hash": HASH, "studio_held": True}
+    assert call[4] == {"author": store.MIRA_AUTHOR, "expected_hash": HASH, "studio_held": True,
+                       "files_expected_hash": None}
     # The code answer comes before the session, and the audit row after it.
     assert w.log.index("held") < w.log.index("session")
     audit = next(e for e in w.log if isinstance(e, tuple) and e[0] == "audit")
@@ -331,6 +335,92 @@ def test_each_store_refusal_has_its_answer_and_no_audit(w, error, status, code) 
         assert got.detail["problems"] == [
             {"kind": "object_removed", "object": "trip", "field": None, "message": "gone"}]
     assert not any(isinstance(e, tuple) and e[0] == "audit" for e in w.log)
+
+
+# ── files_based_on (task 5361) ────────────────────────────────────────────
+
+FILES_HASH = "b" * 64
+
+
+def test_a_revert_passes_files_based_on_to_the_store(w) -> None:
+    w.revert = (_package(), _revision(3, restores=1))
+    _call(packages.revert_draft_revision, package_id=PID, seq="1", based_on=HASH,
+          files_based_on=FILES_HASH.upper())
+    call = next(e for e in w.log if isinstance(e, tuple) and e[0] == "revert")
+    assert call[4]["files_expected_hash"] == FILES_HASH
+
+
+def test_a_bad_files_based_on_is_422_with_no_session(w) -> None:
+    got = _call(packages.revert_draft_revision, package_id=PID, seq="1", based_on=HASH,
+                files_based_on="abc")
+    assert isinstance(got, HTTPException) and got.status_code == 422
+    assert got.detail["errors"][0]["path"] == "?files_based_on"
+    assert "session" not in w.log and "held" not in w.log
+
+
+class _Db:
+    """A fake session that logs each statement. The store must write none."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    async def execute(self, statement: Any, *_a: Any) -> Any:
+        self.sql.append(str(statement))
+        raise AssertionError(f"a statement ran: {statement}")
+
+
+def _store_revert(monkeypatch: pytest.MonkeyPatch, now_sha: str | None,
+                  files_expected: str | None) -> Any:
+    """Run the real ``revert_to_revision`` with the reads faked. The draft and
+    revision 1 hold one manifest and the files of *now_sha*."""
+    manifest = {"studio": 1, "id": "visits", "name": "Visits", "purpose": "Track visits."}
+    files = ({} if now_sha is None else {"screens/App.tsx": "x"})
+    snap = (store._NO_FILES if now_sha is None
+            else store._Files(files, '{"screens/App.tsx": "x"}', now_sha))
+
+    async def _get_package(*_a: Any, **_k: Any) -> Any:
+        return _package()
+
+    async def _get_revision(*_a: Any, **_k: Any) -> Any:
+        return _revision(1, manifest=manifest, files=files or None, files_sha256=now_sha)
+
+    async def _files_now(*_a: Any) -> Any:
+        return snap
+
+    monkeypatch.setattr(store, "get_package", _get_package)
+    monkeypatch.setattr(store, "get_revision", _get_revision)
+    monkeypatch.setattr(store, "_draft_files_now", _files_now)
+    db = _Db()
+
+    async def go() -> Any:
+        try:
+            return await store.revert_to_revision(
+                db, ANA, PID, 1, author=store.member_author(ANA), expected_hash=None,
+                files_expected_hash=files_expected)
+        except (store.DraftChanged, store.PackageStoreError) as exc:
+            return exc
+    return asyncio.run(go()), db
+
+
+def test_a_stale_files_based_on_is_draft_changed_before_any_write(monkeypatch) -> None:
+    got, db = _store_revert(monkeypatch, FILES_HASH, "c" * 64)
+    assert type(got) is store.DraftChanged
+    assert db.sql == []
+
+
+def test_a_files_based_on_for_a_draft_with_no_files_is_stale(monkeypatch) -> None:
+    got, db = _store_revert(monkeypatch, None, FILES_HASH)
+    assert type(got) is store.DraftChanged
+    assert db.sql == []
+
+
+@pytest.mark.parametrize("files_expected", [FILES_HASH, None])
+def test_a_fresh_or_absent_files_based_on_passes_the_check(monkeypatch, files_expected) -> None:
+    """The draft equals revision 1, so a revert that passes the files check
+    stops at ``REVERT_SAME``, before any write."""
+    got, db = _store_revert(monkeypatch, FILES_HASH, files_expected)
+    assert isinstance(got, store.PackageStoreError) and str(got) == store.REVERT_SAME
+    assert db.sql == []
 
 
 # ── The rule of the G5 undo ───────────────────────────────────────────────

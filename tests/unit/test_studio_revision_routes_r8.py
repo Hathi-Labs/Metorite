@@ -40,6 +40,10 @@ h. A ``seq`` of app X sent through app Y gives 404.
 i. A revert that removes a published record type with records gives 409
    ``revert_drops_live`` and writes nothing. A revert that brings back a
    type that the draft lacks passes (the rule of the G5 undo).
+j. A stale ``files_based_on`` after a save of the files only gives 409
+   ``draft_changed`` and writes nothing. A fresh one passes (task 5361).
+k. A revert that newly removes a published FIELD with records gives 409
+   ``revert_drops_live`` and writes nothing (task 5361).
 
 **The mutations (R7), run on 2026-12-05.** Each is in the hermetic half too.
 
@@ -47,6 +51,8 @@ i. A revert that removes a published record type with records gives 409
 * Make ``based_on`` optional on a revert. ``test_r8_g`` goes red.
 * Drop the ``_check_keeps_live`` call of ``revert_to_revision``.
   ``test_r8_i`` goes red. No hermetic test sees this one.
+* Drop the ``files_expected_hash`` check of ``revert_to_revision``.
+  ``test_r8_j`` goes red.
 """
 
 from __future__ import annotations
@@ -244,9 +250,10 @@ async def _read(user: UserContext, pid: str, seq: int) -> Any:
     return await _call(user, packages.get_draft_revision, package_id=pid, seq=str(seq))
 
 
-async def _revert(user: UserContext, pid: str, seq: int, based_on: str | None) -> Any:
+async def _revert(user: UserContext, pid: str, seq: int, based_on: str | None,
+                  files_based_on: str | None = None) -> Any:
     return await _call(user, packages.revert_draft_revision, package_id=pid, seq=str(seq),
-                       based_on=based_on)
+                       based_on=based_on, files_based_on=files_based_on)
 
 
 def _state(world: Any, pid: str) -> tuple[Any, ...]:
@@ -505,3 +512,72 @@ def test_r8_i_a_revert_that_drops_a_published_type_with_records_writes_nothing(w
     assert after_refusal == before
     assert not isinstance(back, HTTPException), back.detail
     assert back["revision"]["restores"] == 2
+
+
+# ── j. files_based_on (task 5361) ─────────────────────────────────────────
+
+
+def test_r8_j_a_stale_files_based_on_after_a_files_save_writes_nothing(world) -> None:
+    ana = _user("ana", world.a)
+    one = {"screens/App.tsx": "export default function App() { return null }\n"}
+    two = {"screens/App.tsx": "export default function App() { return 'two' }\n"}
+
+    async def go() -> Any:
+        pid, _mid = await _create(ana)
+        first = await _call(ana, packages.save_draft_files, package_id=pid,
+                            request=_Request(one), based_on=None)
+        assert not isinstance(first, HTTPException), first.detail
+        # A save of the files only: the manifest hash does not move.
+        second = await _call(ana, packages.save_draft_files, package_id=pid,
+                             request=_Request(two), based_on=first["draft_files_sha256"])
+        assert not isinstance(second, HTTPException), second.detail
+        page = await _list(ana, pid)
+        target = next(r["seq"] for r in page["revisions"]
+                      if r["files_sha256"] == first["draft_files_sha256"])
+        based_on = await _hash(ana, pid)
+        before = _state(world, pid)
+        stale = await _revert(ana, pid, target, based_on, first["draft_files_sha256"])
+        after = _state(world, pid)
+        fresh = await _revert(ana, pid, target, based_on, second["draft_files_sha256"])
+        files = await _call(ana, packages.get_draft_files, package_id=pid)
+        return before, stale, after, fresh, target, first, files
+
+    before, stale, after, fresh, target, first, files = _run(world, go)
+    _refused(stale, 409, "draft_changed")
+    assert after == before
+    assert not isinstance(fresh, HTTPException), fresh.detail
+    assert fresh["revision"]["restores"] == target
+    assert files["draft_files_sha256"] == first["draft_files_sha256"]
+
+
+# ── k. A published field ──────────────────────────────────────────────────
+
+
+def test_r8_k_a_revert_that_drops_a_published_field_with_records_writes_nothing(world) -> None:
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid, mid = await _create(ana)
+        wider = _manifest(mid)
+        wider["objects"][0]["fields"].append({"key": "kind", "type": "text"})
+        await _save(ana, pid, wider)
+        published = await _call(ana, packages.publish, package_id=pid,
+                                request=_Request({"notes": ""}))
+        assert not isinstance(published, HTTPException), published.detail
+        async with tenant_session(world.a) as db:
+            visit = await objects_store.get_object_by_name(db, "visit", package_id=pid)
+            assert visit is not None
+            made = await objects_store.create_record(
+                db, _email("ana"), visit.id, {"site": "Pune", "kind": "survey"},
+                package_id=pid, viewer=Viewer(_email("ana")))
+            assert made is not None
+        before = _state(world, pid)
+        refused = await _revert(ana, pid, 1, await _hash(ana, pid))
+        return before, refused, _state(world, pid)
+
+    before, refused, after = _run(world, go)
+    _refused(refused, 409, "revert_drops_live")
+    assert [(p["kind"], p["object"], p["field"]) for p in refused.detail["problems"]] == [
+        ("field_removed", "visit", "kind")]
+    # The draft and the revision count are as they were.
+    assert after == before
