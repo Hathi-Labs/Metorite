@@ -9,7 +9,9 @@
  * - A line that ends alone ends on the middle of that side. Lines that share a
  *   card spread between 20 and 80 % of the side, never at a corner.
  * - No two heads are closer than one head, and no head stands under a card.
- * - No route runs through a card.
+ * - No route runs through a card. AMR-5d (task 4651): this holds with open
+ *   heads too. A head that waits on a release, with a role chip and 21
+ *   sub-agents, and a head that needs a person, with 3, show their rows.
  * - A line from the root starts on the root card.
  * - A line into the stage column enters from the left, level.
  * - Each line comes from the right parent: the person, the machine of its own
@@ -20,8 +22,8 @@ import { describe, expect, it } from "vitest";
 import { flowEdges } from "../components/AgentGraphLens";
 import { batonBoard } from "./agentBaton";
 import { type Graph, type GraphEdge, type GraphNode, layoutGraph } from "./agentGraph";
-import { type Box, HEAD, crossedBoxes, headBox } from "./agentLines";
-import { type LensModel, type LensSession, buildLensModel } from "./agentLenses";
+import { type Box, HEAD, crossedBoxes, curvePoints, headBox } from "./agentLines";
+import { type LensModel, type LensSession, type SubRow, buildLensModel } from "./agentLenses";
 import { BATON_NOW, mapOf, run, session } from "./agentLensesFixtures";
 import { NEW_VIEW, isActive } from "./agentScale";
 import { OPEN_TREE } from "./agentTree";
@@ -39,18 +41,28 @@ const wait = (on: string, minutes: number) => ({
   waiting_until: new Date(BATON_NOW + 30 * 60_000).toISOString(),
 });
 
-/** Two people, three machines, three orchestrators with lanes on every machine, lone lanes, idle and done agents. */
-function fleet(): LensModel {
+/** The sub-agent counts of a session on the wire. */
+const subCount = (total: number, working: number) => ({ total, working, failed: 0, done: total - working, names: [] });
+
+/**
+ * Two people, three machines, three orchestrators with lanes on every machine, lone lanes, idle and done agents.
+ * AMR-5d: with `openHeads`, `oa` waits on a release with 21 sub-agents and `ob` needs a person with 3.
+ */
+function fleet(openHeads = false): LensModel {
   type Row = [id: string, person: string, host: string, state: string, over?: Record<string, unknown>, runOver?: Record<string, unknown>];
   const rows: Row[] = [
-    ["oa", ANA, H1, "working", { role: "orchestrator" }],
+    openHeads
+      ? ["oa", ANA, H1, "waiting", { role: "orchestrator", subagents: subCount(21, 3) }, { state: "waiting", waiting_on: "deploy" }]
+      : ["oa", ANA, H1, "working", { role: "orchestrator" }],
     ["a1", ANA, H1, "working"],
     ["a2", ANA, H2, "waiting", {}, wait("ci", 20)],
     ["a3", ANA, H3, "waiting", {}, wait("review", 12)],
     ["a4", ANA, H1, "waiting_on_person", {}, { state: "awaiting" }],
     ["a5", ANA, H2, "working", { subagents: { total: 2, working: 2, failed: 0, done: 0, names: [] } }],
     ["a6", ANA, H3, "failed"],
-    ["ob", ANA, H2, "waiting", { role: "orchestrator" }, wait("review", 5)],
+    openHeads
+      ? ["ob", ANA, H2, "waiting_on_person", { role: "orchestrator", subagents: subCount(3, 3) }, { state: "awaiting" }]
+      : ["ob", ANA, H2, "waiting", { role: "orchestrator" }, wait("review", 5)],
     ["b1", ANA, H2, "working"],
     ["b2", ANA, H3, "working"],
     ["b3", ANA, H1, "waiting", {}, wait("deploy", 3)],
@@ -78,10 +90,19 @@ function fleet(): LensModel {
 }
 
 const MODEL = fleet();
+/** AMR-5d (task 4651): the same fleet with two open heads, and the sub-agent rows of the tree read. */
+const OPEN_MODEL = fleet(true);
+const subRowsOf = (id: string, n: number): SubRow[] =>
+  Array.from({ length: n }, (_, i) => ({ id: `${id}-c${i}`, name: `builder ${i + 1}`, state: i < 3 ? "working" : "done", model: "sonnet", age: 120 }));
+const OPEN_ROWS = new Map<string, SubRow[]>([
+  ["oa", subRowsOf("oa", 21)],
+  ["ob", subRowsOf("ob", 3)],
+  ["a5", subRowsOf("a5", 2)],
+]);
 const live = (s: LensSession) => isActive(s);
 
 /** The graph of Active or All, as the canvas asks for it. */
-function graphOf(mode: "active" | "all", byMachine: boolean, model = MODEL): Graph {
+function graphOf(mode: "active" | "all", byMachine: boolean, model = MODEL, subs: ReadonlyMap<string, SubRow[]> = new Map()): Graph {
   const only = mode === "active" ? new Set(model.sessions.filter(live).map((s) => s.id)) : null;
   return layoutGraph(model, {
     ...NEW_VIEW,
@@ -93,7 +114,7 @@ function graphOf(mode: "active" | "all", byMachine: boolean, model = MODEL): Gra
     nameOf: (e) => e,
     only,
     rail: { board: batonBoard(model.sessions, BATON_NOW), picked: null },
-    whole: { folds: OPEN_TREE, subs: new Map(), byMachine },
+    whole: { folds: OPEN_TREE, subs, byMachine },
   });
 }
 
@@ -193,12 +214,24 @@ describe("AMR-23: one routing for every line", () => {
           }
       });
 
-      it("runs no route through a card", () => {
-        const all = g.nodes.map((n) => ({ id: n.id, ...box(n) }));
-        for (const e of g.edges) {
-          const others = all.filter((b) => b.id !== e.from && b.id !== e.to);
-          expect(crossedBoxes(e.route!.points, others), e.id).toEqual([]);
-          expect(crossedBoxes(e.route!.points, all.filter((b) => b.id === e.from || b.id === e.to)), `${e.id} through its own card`).toEqual([]);
+      it("runs no route through a card, also with open heads (AMR-5d)", () => {
+        // AMR-5d (task 4651): the open heads draw their sub-agent rows, so a line into a row and a baton pass the lane cards.
+        const open = graphOf(c.mode, c.byMachine, OPEN_MODEL, OPEN_ROWS);
+        const rowsOf = (head: string) => open.nodes.filter((n) => n.kind === "sub" && n.sessionId === head).length;
+        expect([rowsOf("oa"), rowsOf("ob")]).toEqual([8, 3]);
+        expect(open.edges.some((e) => e.kind === "baton" && e.from.startsWith("u:oa:")), "the baton of oa leaves its last row").toBe(true);
+        for (const graph of [g, open]) {
+          const all = graph.nodes.map((n) => ({ id: n.id, ...box(n) }));
+          const at = byId(graph);
+          for (const e of graph.edges) {
+            // The line that the view draws: its route, else the curve of React Flow from the right handle to the left one.
+            const s = at.get(e.from)!;
+            const t = at.get(e.to)!;
+            const points = e.route?.points ?? curvePoints({ x: s.x + s.w, y: s.y + s.h / 2 }, { x: t.x, y: t.y + t.h / 2 });
+            const others = all.filter((b) => b.id !== e.from && b.id !== e.to);
+            expect(crossedBoxes(points, others), e.id).toEqual([]);
+            expect(crossedBoxes(points, all.filter((b) => b.id === e.from || b.id === e.to)), `${e.id} through its own card`).toEqual([]);
+          }
         }
       });
 
