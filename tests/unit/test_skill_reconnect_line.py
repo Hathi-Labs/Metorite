@@ -15,6 +15,12 @@ is in ``tests/unit/test_skill_packs_r8.py``.
   read. ``test_a_need_with_no_row_gives_no_line`` goes red.
 * M3. ``executor._skill_reconnect_block``: drop the agent test.
   ``test_the_block_reads_the_run_binding_only_for_the_orchestrator`` goes red.
+* M4. ``_note_skill_reconnect``: move the label loop out of the ``try``.
+  ``test_a_fault_of_the_label_drops_no_other_skill`` goes red.
+* M5. ``executor.run_agent_stream``: drop the ``with skill_reconnect_scope()``
+  wrapper, or drop the ``_derive_ctx(**skill_reconnect_binding(...))`` line.
+  ``test_the_stream_path_binds_the_holder_and_derives_the_key`` goes red.
+  Run on 2026-12-05: M4 and both cases of M5 red as expected.
 """
 from __future__ import annotations
 
@@ -188,3 +194,98 @@ def test_the_block_reads_the_run_binding_only_for_the_orchestrator() -> None:
         bind_artifact_context()
         assert ex._skill_reconnect_block(ex._PACK_AGENT) == ""
     assert ex._without_pack_keys()[ti.SKILL_RECONNECT_KEY] is None
+
+
+def test_a_fault_of_the_label_drops_no_other_skill(gate, monkeypatch) -> None:
+    """Review P2-1: a fault of the label rule gives no line, and the gate
+    keeps each skill whose connections are met. It never reaches the handler
+    of the turn, which would drop every skill."""
+    from gateway.connections import labels
+
+    def boom(_name: str) -> str:
+        raise RuntimeError("label")
+
+    monkeypatch.setattr(labels, "provider_label", boom)
+    gate.rows = frozenset({CRM})
+    plain = (SimpleNamespace(id="id-plain", name="Quote desk"),
+             SimpleNamespace(version=1, body={"rules": "x"}))
+    kept, holder = _gated([_pair("Lead desk", "member"), plain])
+    assert kept == [plain] and holder == []
+
+
+@pytest.mark.parametrize("name", ["mcp:crm-i10c", "zoho", "github", "nope", "mcp:", ""])
+def test_the_label_rule_lives_in_one_place(name: str) -> None:
+    """Review P3: the two route helpers and the line read one rule
+    (``connections/labels.provider_label``), with the same bytes as before."""
+    from acb_common.connector_list import connector
+    from gateway.connections.labels import provider_label
+    from gateway.routes.studio import connections as connections_routes
+    from gateway.routes.studio import invoke
+
+    if name.startswith("mcp:"):
+        before = name[len("mcp:"):]
+    else:
+        row = connector(name)
+        before = str(row["label"]) if row else name
+    assert provider_label(name) == before
+    assert connections_routes._label(name) == before
+    assert invoke._provider_label(name) == before
+
+
+def test_the_preamble_holds_the_line_after_a_refused_member_need(gate) -> None:
+    """Review P2-2, the call level: the holder of the stream path, the gate,
+    the binding and ``_context_preamble_parts`` give one line in the context
+    of the turn, with no pack apply."""
+    pytest.importorskip("agent_framework", reason="MAF not installed")
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+    from orchestrator import executor as ex
+
+    gate.rows = frozenset({CRM})
+    _kept, holder = _gated([_pair("Lead desk", "member")])
+    with artifact_context_scope():
+        bind_artifact_context()
+        from acb_skills.write_artifact import derive_artifact_context
+
+        derive_artifact_context(**ti.skill_reconnect_binding(holder))
+        parts = ex._context_preamble_parts({}, {}, ex._PACK_AGENT)
+    lines = [p for p in parts if "Reconnect crm-i10c" in p]
+    assert len(lines) == 1 and '"Lead desk"' in lines[0]
+
+
+def test_the_stream_path_binds_the_holder_and_derives_the_key() -> None:
+    """Review P2-2, the static fence: in ``run_agent_stream`` the pack apply
+    runs inside ``with skill_reconnect_scope() as <holder>``, and later the
+    stream derives ``skill_reconnect_binding(<holder>)`` into the run binding.
+    Mutations: drop the wrapper, or drop the derive line. Each goes red."""
+    import ast
+    from pathlib import Path
+
+    import orchestrator.executor as ex
+
+    tree = ast.parse(Path(ex.__file__).read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.AsyncFunctionDef) and n.name == "run_agent_stream")
+
+    def _called(node: ast.AST, name: str) -> bool:
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == name)
+
+    holders = []
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.With):
+            continue
+        for item in node.items:
+            if _called(item.context_expr, "skill_reconnect_scope") and isinstance(
+                    item.optional_vars, ast.Name):
+                applies = [c for b in node.body for c in ast.walk(b)
+                           if _called(c, "_apply_pack_turn")]
+                if applies:
+                    holders.append((item.optional_vars.id, node.lineno))
+    assert len(holders) == 1, "the pack apply must run inside skill_reconnect_scope()"
+    holder, at = holders[0]
+    derives = [n for n in ast.walk(fn) if _called(n, "_derive_ctx") and any(
+        kw.arg is None and _called(kw.value, "skill_reconnect_binding")
+        and [getattr(a, "id", None) for a in kw.value.args] == [holder]
+        for kw in n.keywords)]
+    assert len(derives) == 1, "the stream must derive skill_reconnect_binding(holder)"
+    assert derives[0].lineno > at

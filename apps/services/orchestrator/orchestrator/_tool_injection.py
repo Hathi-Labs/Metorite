@@ -6047,27 +6047,25 @@ async def _note_skill_reconnect(db: Any, org: str, member: str,
     entry, because a line would tell a skill user that the org holds an
     account (I9b-1). A need with no row gives no entry either. With no holder
     or no refused pair, no statement runs. The read runs in a SAVEPOINT of the
-    tenant session *db*, so a fault leaves the session usable. A fault gives
-    no entry, and the log line names the class only."""
+    tenant session *db*, so a fault leaves the session usable. A fault of the
+    read or of the label (``connections/labels.provider_label``) gives no
+    entry and drops no other skill. The log line names the class only."""
     holder = _RECONNECT_NAMED.get()
     if holder is None or not refused:
         return
     try:
+        from gateway.connections import labels
         from gateway.connections import store as connections
 
         async with db.begin_nested():
             broken = await connections.own_broken_providers(
                 db, org, member, [provider for _s, provider in refused])
+        entries = [(str(getattr(skill, "name", "") or ""), labels.provider_label(provider))
+                   for skill, provider in refused if provider in broken]
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("executor.skill_reconnect_unread", error_type=type(exc).__name__)
         return
-    if not broken:
-        return
-    from gateway.routes.studio.invoke import _provider_label
-
-    for skill, provider in refused:
-        if provider in broken:
-            holder.append((str(getattr(skill, "name", "") or ""), _provider_label(provider)))
+    holder.extend(entries)
 
 
 #: WS-STU I10c-1. The key of the run binding that holds the

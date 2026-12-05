@@ -163,11 +163,10 @@ def _package_id(raw: str) -> str:
 
 def _label(name: str) -> str:
     """The name that a member reads for *name*: the connector list label, or
-    the MCP server name."""
-    if name.startswith(MCP_PREFIX):
-        return name[len(MCP_PREFIX):]
-    row = connector(name)
-    return str(row["label"]) if row else name
+    the MCP server name. The one rule is ``connections/labels.provider_label``."""
+    from gateway.connections.labels import provider_label
+
+    return provider_label(name)
 
 
 #: The sign-in of the list row of "Another system": the id ``mcp`` names the
