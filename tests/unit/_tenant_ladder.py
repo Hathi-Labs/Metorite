@@ -296,6 +296,46 @@ def _ledger_txn(engine):
         yield led
 
 
+def _exec_file_alone(engine, path: str) -> None:
+    """Run one file on a new connection of ``engine``, in its own transaction."""
+    with engine.begin() as file_conn:
+        with file_conn.connection.dbapi_connection.cursor() as cur:
+            cur.execute(_PER_FILE_LOCK_TIMEOUT)
+        _exec_file(file_conn, path)
+
+
+def exec_ladder_files(conn, paths, *, init_schema: bool = False) -> None:
+    """Run some files of the ladder, in the order given, as :func:`apply_ladder`
+    runs a file. It keeps no ledger. A suite that builds only part of the ladder,
+    or runs it in two parts around a seed, uses this, not its own loop.
+
+    For a superuser or BYPASSRLS login each file runs on *conn*, inside the
+    caller's transaction. When RLS binds the login, each file runs on a new
+    connection and commits on its own (:func:`_apply_per_file` gives the
+    reason: after 241 the setting reads ``''`` on one connection, and 282 then
+    fails with 22P02). ``init_schema=True`` runs ``01_schema.sql`` first.
+
+    On that bound branch the files cannot see uncommitted work on *conn*, and
+    they wait on its locks until the lock timeout. So commit each earlier
+    write on *conn* (a seed, or ``owner_parity(conn, drop=True)``) in its own
+    transaction before the call.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    files = ([INIT_SCHEMA] if init_schema else []) + [str(p) for p in paths]
+    if conn.dialect.is_async or not _rls_binds_owner(conn):
+        for path in files:
+            _exec_file(conn, path)
+        return
+    engine = create_engine(conn.engine.url, poolclass=NullPool, future=True)
+    try:
+        for path in files:
+            _exec_file_alone(engine, path)
+    finally:
+        engine.dispose()
+
+
 def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
     """Run each file on a NEW connection, in its own transaction.
 
@@ -322,10 +362,7 @@ def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
     engine = create_engine(conn.engine.url, poolclass=NullPool, future=True)
 
     def run(path: str) -> None:
-        with engine.begin() as file_conn:
-            with file_conn.connection.dbapi_connection.cursor() as cur:
-                cur.execute(_PER_FILE_LOCK_TIMEOUT)
-            _exec_file(file_conn, path)
+        _exec_file_alone(engine, path)
 
     try:
         if init_schema:
@@ -689,6 +726,26 @@ def mark_scratch(conn, database: str) -> None:
 
     conn.execute(text(
         f"COMMENT ON DATABASE {_quote_ident(database)} IS '{SCRATCH_COMMENT}'"))
+
+
+def create_scratch_db(conn, database: str, *, owner: str | None = None) -> None:
+    """CREATE DATABASE ``database`` and mark it with :func:`mark_scratch`.
+
+    ``conn`` is an AUTOCOMMIT connection to the server (the ladder base). The
+    caller builds the schema in the new database, then calls
+    :func:`owner_parity` on a connection to it before a seed or a read that RLS
+    would bind. ``owner`` (a role name, not a value from input) then gets the
+    database. The mark comes first, while the login of ``conn`` still owns the
+    database, so it does not need the INHERIT right on ``owner``. Fence 7
+    (``test_r8_owner_parity_static.py``) counts a call of this function as a
+    database of the file's own."""
+    from sqlalchemy import text
+
+    conn.execute(text(f"CREATE DATABASE {_quote_ident(database)}"))
+    mark_scratch(conn, database)
+    if owner:
+        conn.execute(text(
+            f"ALTER DATABASE {_quote_ident(database)} OWNER TO {_quote_ident(owner)}"))
 
 
 def _guard_scratch(conn, base: str) -> None:

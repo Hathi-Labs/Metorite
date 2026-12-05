@@ -327,6 +327,9 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/guidance_tools.py::_one_line::text[:cap - 1]":
         "One string, not rows: the name of a scope or a writer on a card or in a read, "
         "cut to NAME_MAX with an ellipsis. No row is behind the cut (SW-31c).",
+    "packages/acb_skills/acb_skills/integrations_admin_tools.py::_users_rows::names[:shown]":
+        "No row is lost to the model: this cut trims the names on the human disconnect card "
+        "to 1200 characters and adds 'and K more.' The tool result keeps the full framed used_by list (IN-10b).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -369,7 +372,8 @@ ALLOWED: dict[str, str] = {
 #: SW-31c added one: the name of a scope on a guidance card, cut as one string (100).
 #: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
 #: with a last line that counts the rest (101).
-ALLOWED_CEILING = 101
+#: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
+ALLOWED_CEILING = 102
 
 
 def _stringy(node: ast.AST) -> bool:
