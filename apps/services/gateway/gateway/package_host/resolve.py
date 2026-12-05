@@ -629,10 +629,12 @@ INSTALL_REACH_SQL = (
     f" WHERE {SHARE_ROW} AND lower(g.subject) = :viewer))))"
 )
 
-#: The installs that the viewer sees (§5.2 step 2). ``package_install`` has
-#: no alias, because :data:`SHARE_ROW` names it so. The resolve adds the
-#: viewer to the share rule, and keeps no copy of it.
-INSTALLS_SQL = (
+#: Each active install of the bound org, with no rule of who it reaches
+#: (WS-54 IN-10a). :data:`INSTALLS_SQL` is this text with the reach rule, so the
+#: two never differ in what an active install is. Only the "used by" read of a
+#: connection (``connections/used_by.py``) runs it alone, and it shows the name
+#: of an app only when :func:`visible_installs` of the caller holds it.
+ORG_INSTALLS_SQL = (
     "SELECT CAST(package_install.id AS text), CAST(package_install.app_id AS text),"
     " package_install.scope_kind, package_install.scope_subject,"
     " package_install.created_at,"
@@ -647,7 +649,14 @@ INSTALLS_SQL = (
     " AND package_install.state = 'active'"
     " AND (package_install.ends_at IS NULL OR package_install.ends_at > now())"
     " AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
-    " AND (package_install.version IS NOT NULL"
+)
+
+#: The installs that the viewer sees (§5.2 step 2). ``package_install`` has
+#: no alias, because :data:`SHARE_ROW` names it so. The resolve adds the
+#: viewer to the share rule, and keeps no copy of it.
+INSTALLS_SQL = (
+    ORG_INSTALLS_SQL
+    + " AND (package_install.version IS NOT NULL"
     " OR package_install.scope_subject = :viewer)"
     " AND " + INSTALL_REACH_SQL
 )
@@ -683,6 +692,12 @@ def _install_row(r: Any) -> InstallRow:
                       version=None if r[6] is None else int(r[6]),
                       review_status=None if r[7] is None else str(r[7]),
                       owner_email=None if r[8] is None else str(r[8]))
+
+
+async def org_installs(db: Any) -> list[InstallRow]:
+    """Each active install of the bound org, with no reach rule (IN-10a).
+    No caller may show one of these to a member who does not see it."""
+    return [_install_row(r) for r in (await db.execute(text(ORG_INSTALLS_SQL))).all()]
 
 
 async def read_installs(db: Any, viewer: str, groups: Sequence[str]) -> list[InstallRow]:
