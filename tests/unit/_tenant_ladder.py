@@ -124,6 +124,128 @@ def ladder() -> tuple[str, ...]:
     return tuple(path for _, path in sorted(found))
 
 
+# ── A replay on the shared base (AROH-1i 2c-i, task 5295) ───────────────────
+#
+# A file of the ladder can hold its own ``COMMIT`` (207, 272, 296 and 413 do).
+# So a caller's rollback does not undo a partial replay. On Cloud SQL the old
+# one-transaction harness replayed 179 to 281 on the shared base, and 282 then
+# failed. The COMMIT of 272 kept 200's body of ``provision_org_roles`` plus the
+# rewrite of 272. The ledger then skipped 296 and 413 for good, so a new
+# organization lost ``email:shared:manage`` and ``studio:publish``.
+#
+# Two rules stop it, and ``test_r8_shared_base_replay.py`` fences both:
+#
+# 1. :func:`exec_ladder_files` keeps no ledger, so it refuses the shared base.
+# 2. :func:`_exec_file` refuses, on the shared base, a file whose function a
+#    later file defines again or rewrites (:func:`superseded_definers`).
+#    :func:`apply_ladder` is exempt: it runs the whole ladder in order, and it
+#    follows the ledger for a login that is not a superuser.
+
+#: ``CREATE [OR REPLACE] FUNCTION [public.]name(``.
+_FUNCTION_DEF = re.compile(
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?\"?(\w+)\"?\s*\(", re.I)
+#: A text rewrite of a live body names the function in ``proname = '...'``.
+_FUNCTION_REWRITE = re.compile(r"\bproname\s*=\s*'(\w+)'", re.I)
+_SQL_LINE_COMMENT = re.compile(r"--[^\n]*")
+
+#: True while :func:`apply_ladder` or :func:`exec_ladder_files` runs files.
+_IN_LADDER_RUN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tenant_ladder_run", default=False)
+
+
+class SharedBaseReplay(RuntimeError):
+    """A test tried to replay ladder files on the shared R8 base database."""
+
+
+def _functions_of(sql: str) -> tuple[set[str], set[str]]:
+    """The functions that *sql* defines, and the ones whose body it rewrites."""
+    code = _SQL_LINE_COMMENT.sub("", sql)
+    rewrites = set(_FUNCTION_REWRITE.findall(code)) if "pg_get_functiondef" in code else set()
+    return set(_FUNCTION_DEF.findall(code)), rewrites
+
+
+_SUPERSEDED: dict[tuple[str, ...], dict[str, dict[str, str]]] = {}
+
+
+def superseded_definers() -> dict[str, dict[str, str]]:
+    """``{file: {function: the last later file that defines or rewrites it}}``.
+
+    A replay of such a file puts back an older body of the function, and no
+    ledger runs the later file again. Found by content, never by number (R1).
+    """
+    files = ladder()
+    if files not in _SUPERSEDED:
+        touched = []
+        for path in files:
+            with open(path, encoding="utf-8") as fh:
+                touched.append(_functions_of(fh.read()))
+        found: dict[str, dict[str, str]] = {}
+        for i, path in enumerate(files):
+            for name in sorted(touched[i][0]):
+                later = [os.path.basename(files[j]) for j in range(i + 1, len(files))
+                         if name in touched[j][0] or name in touched[j][1]]
+                if later:
+                    found.setdefault(os.path.basename(path), {})[name] = later[-1]
+        _SUPERSEDED.clear()
+        _SUPERSEDED[files] = found
+    return _SUPERSEDED[files]
+
+
+def _current_database(conn) -> str:
+    with conn.connection.dbapi_connection.cursor() as cur:
+        cur.execute("SELECT current_database()")
+        row = cur.fetchone()
+    return str(row[0]) if row else ""
+
+
+def _on_shared_base(conn) -> bool:
+    base = ladder_base()
+    return bool(base) and _current_database(conn) == base
+
+
+def _refuse_superseded_on_base(conn, path: str) -> None:
+    later = superseded_definers().get(os.path.basename(path))
+    if later and _on_shared_base(conn):
+        raise SharedBaseReplay(
+            f"{os.path.basename(path)} defines {sorted(later)}, and a later file "
+            f"defines or rewrites each one ({later}). A replay here puts an old "
+            "body back on the shared R8 base, and the ledger never runs the later "
+            "file again (task 5295). Replay it on a scratch database: "
+            "create_scratch_db or the promoted fixture.")
+
+
+_FUNCTION_DEFS_SQL = (
+    "SELECT pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+    "WHERE n.nspname = current_schema() AND p.prokind = 'f' "
+    "AND p.proname = ANY(%s) ORDER BY p.oid"
+)
+
+
+@contextlib.contextmanager
+def keep_function_bodies(engine, path):
+    """Put back, on exit, the live body of each function that *path* defines.
+
+    For a test that must replay an old migration on the shared base (task
+    5295). It saves ``pg_get_functiondef`` of each such function before the
+    block, and it runs each saved definition again in a ``finally``. A function
+    that the block makes and that was absent before stays.
+    """
+    with open(path, encoding="utf-8") as fh:
+        names = sorted(_functions_of(fh.read())[0])
+    with engine.connect() as c:
+        with c.connection.dbapi_connection.cursor() as cur:
+            cur.execute(_FUNCTION_DEFS_SQL, (names,))
+            saved = [str(row[0]) for row in cur.fetchall()]
+        c.rollback()
+    try:
+        yield
+    finally:
+        with engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
+            for definition in saved:
+                cur.execute(definition)
+
+
 _CONCURRENTLY = re.compile(r"(?i)\b(CREATE\s+(?:UNIQUE\s+)?INDEX)\s+CONCURRENTLY\b")
 
 
@@ -160,7 +282,12 @@ def _exec_file(conn, path: str) -> None:
 
     The cursor comes from the connection the caller already opened, so this
     still runs inside the caller's transaction.
+
+    Outside :func:`apply_ladder` and :func:`exec_ladder_files`, it refuses a
+    file of :func:`superseded_definers` on the shared base (task 5295).
     """
+    if not _IN_LADDER_RUN.get():
+        _refuse_superseded_on_base(conn, path)
     with open(path, encoding="utf-8") as fh:
         sql = _without_concurrently(fh.read())
     with conn.connection.dbapi_connection.cursor() as cur:
@@ -319,21 +446,43 @@ def exec_ladder_files(conn, paths, *, init_schema: bool = False) -> None:
     they wait on its locks until the lock timeout. So commit each earlier
     write on *conn* (a seed, or ``owner_parity(conn, drop=True)``) in its own
     transaction before the call.
+
+    It refuses the shared R8 base with :class:`SharedBaseReplay` (task 5295).
+    It keeps no ledger, and a file can COMMIT on its own, so a part of the
+    ladder there can put an old function body back for good.
     """
     from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool
 
+    if _on_shared_base(conn):
+        raise SharedBaseReplay(
+            "exec_ladder_files runs part of the ladder with no ledger. On the "
+            "shared R8 base that can put an old function body back for good, "
+            "because a file can COMMIT on its own (task 5295). Run it on a "
+            "database of create_scratch_db.")
     files = ([INIT_SCHEMA] if init_schema else []) + [str(p) for p in paths]
-    if conn.dialect.is_async or not _rls_binds_owner(conn):
-        for path in files:
-            _exec_file(conn, path)
-        return
-    engine = create_engine(conn.engine.url, poolclass=NullPool, future=True)
+    with _ladder_run():
+        if conn.dialect.is_async or not _rls_binds_owner(conn):
+            for path in files:
+                _exec_file(conn, path)
+            return
+        engine = create_engine(conn.engine.url, poolclass=NullPool, future=True)
+        try:
+            for path in files:
+                _exec_file_alone(engine, path)
+        finally:
+            engine.dispose()
+
+
+@contextlib.contextmanager
+def _ladder_run():
+    """Mark the files that run inside as a ladder run, which
+    :func:`_exec_file` does not check."""
+    token = _IN_LADDER_RUN.set(True)
     try:
-        for path in files:
-            _exec_file_alone(engine, path)
+        yield
     finally:
-        engine.dispose()
+        _IN_LADDER_RUN.reset(token)
 
 
 def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
@@ -446,20 +595,21 @@ def apply_ladder(conn, *, per_file: bool | None = None) -> None:
     ledger = ledger_applies(conn)
     if per_file is None:
         per_file = conn.dialect.is_async is False and _rls_binds_owner(conn)
-    if per_file:
-        _apply_per_file(conn, init_schema=not already_built, ledger=ledger)
-        return
-    if not already_built:
-        _exec_file(conn, INIT_SCHEMA)
-    recorded = _read_ledger(conn) if ledger else None
-    for path in ladder():
-        checksum = _checksum(path)
-        if _is_recorded(recorded, path, checksum):
-            continue
-        started = time.monotonic()
-        _exec_file(conn, path)
-        if recorded is not None:
-            _record(conn, path, checksum, started)
+    with _ladder_run():
+        if per_file:
+            _apply_per_file(conn, init_schema=not already_built, ledger=ledger)
+            return
+        if not already_built:
+            _exec_file(conn, INIT_SCHEMA)
+        recorded = _read_ledger(conn) if ledger else None
+        for path in ladder():
+            checksum = _checksum(path)
+            if _is_recorded(recorded, path, checksum):
+                continue
+            started = time.monotonic()
+            _exec_file(conn, path)
+            if recorded is not None:
+                _record(conn, path, checksum, started)
 
 
 @contextlib.asynccontextmanager

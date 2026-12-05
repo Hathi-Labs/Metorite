@@ -12,16 +12,16 @@ because the ladder owner is a superuser and sees every tenant.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 
 import pytest
 from gateway.routes.crm import core as crm_core
 from sqlalchemy import create_engine, text
 
-from tests.unit._tenant_ladder import apply_ladder
+from tests.unit._projects_clone import clone_url, module_clone
 
-_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+_URL = clone_url("crm_upsert")
+_crm_upsert_clone = module_clone("crm_upsert")
 
 pytestmark = pytest.mark.skipif(
     not _URL,
@@ -49,8 +49,6 @@ class _AsAsync:
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(_URL, future=True)
-    with engine.begin() as conn:
-        apply_ladder(conn)
     yield engine
     engine.dispose()
 
@@ -120,6 +118,9 @@ def test_two_orgs_each_hold_ext_id_123_and_read_only_their_own(eng, two_orgs):
     with eng.begin() as conn:
         conn.execute(text(f"DROP ROLE IF EXISTS {ROLE}"))
         conn.execute(text(f"CREATE ROLE {ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS"))
+        # SET ROLE needs a membership when the login is not a superuser (Cloud
+        # SQL). CREATE ROLE gives none there, so grant it to ourselves.
+        conn.execute(text(f"GRANT {ROLE} TO CURRENT_USER"))
         conn.execute(text(f"GRANT SELECT ON crm_companies TO {ROLE}"))
         try:
             for org, name in ((a, "Alpha"), (b, "Beta")):
