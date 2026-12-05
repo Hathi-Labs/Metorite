@@ -646,15 +646,18 @@ r8_leak_check() {
 # fast stop is fast. A poll with kill -0 can also see a shard that bash has
 # not reaped yet. The CI runner waited the whole grace once (task 5200).
 stop_shards() {
+    [ "$#" -gt 0 ] || return 0
     local grace="${AROH_SQL_STOP_GRACE:-60}" killer
     kill -INT "$@" 2>/dev/null || true
+    # The killer sleeps in steps of 0.1 s, so no long child of it can outlive
+    # a stop, and it holds no pipe of the run (a caller that reads to EOF
+    # would wait for it).
     (
-        s=""
-        trap 'kill "$s" 2>/dev/null; exit 0' TERM
-        sleep "$grace" & s=$!
-        wait "$s"
+        trap 'exit 0' TERM
+        n=$((grace * 10))
+        while [ "$n" -gt 0 ]; do sleep 0.1; n=$((n - 1)); done
         kill -TERM "$@" 2>/dev/null || true
-    ) &
+    ) </dev/null >/dev/null 2>&1 &
     killer=$!
     wait "$@" 2>/dev/null || true
     kill -TERM "$killer" 2>/dev/null || true
