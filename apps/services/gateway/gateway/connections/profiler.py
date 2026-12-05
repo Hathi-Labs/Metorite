@@ -758,6 +758,8 @@ async def _run(run: mcp_tools.OrgReadRun) -> Profile | tuple[dict[str, Any], str
     meta = run.meta
     if meta.always_confirm is not False:
         return Profile("refused:always_confirm")
+    # A second guard: ``mcp_tools.org_read_run`` already refuses a server that
+    # is not HTTP (rule c, task 5195), so this branch does not run today.
     if meta.transport not in mcp_registry._HTTP_TRANSPORTS:
         return Profile("refused:transport")
     if not any(server == meta.name for server, _tool in run.approved):

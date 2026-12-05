@@ -44,6 +44,7 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import { ACCESS_KEY, clearAccessRule } from "../lib/accessSave";
 import * as api from "../lib/api";
+import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   appPills,
   connectDialogCopy,
@@ -74,6 +75,7 @@ import {
   RULE_GONE,
   SAVE_FAILED,
   clearCopy,
+  ruleKnown,
   rowRule,
   savedTitle,
   unmatchedRules,
@@ -136,6 +138,7 @@ export default function ConnectionsView({
   const [ownInput, setOwnInput] = useState<OwnAppInput>({ clientId: "", secret: "" });
   const [ownOpen, setOwnOpen] = useState(false);
   const { access } = useAccess();
+  const grantRefusal = useGrantRefusal();
   const searchParams = useSearchParams();
   const returned = useRef(false);
   const [returnCard, setReturnCard] = useState<ResultCard | null>(null);
@@ -266,6 +269,15 @@ export default function ConnectionsView({
     );
   }
 
+  /**
+   * Task 5189: a grant changed while the page was open. `grantRefusal` reads
+   * the member's access and the lists again, and gives the words that say so.
+   * Any other error keeps its own words.
+   */
+  function refusedText(err: unknown, fallback = "The request failed."): string {
+    return grantRefusal(err) ?? (err instanceof Error ? err.message : fallback);
+  }
+
   async function disconnect() {
     if (!open) return;
     setBusy(true);
@@ -288,7 +300,8 @@ export default function ConnectionsView({
       setConfirming(false);
       // The row stays: nothing here removes it from the list.
       const refusal = err instanceof Error ? (err as api.IntegrationsError) : null;
-      const fail = disconnectFailure(refusal, open, access.email);
+      const denied = grantRefusal(err);
+      const fail = denied ? { title: denied, href: null } : disconnectFailure(refusal, open, access.email);
       const href = fail.href;
       toast.show({
         key: "integrations-disconnect",
@@ -322,7 +335,7 @@ export default function ConnectionsView({
       toast.show({
         key: "integrations-test",
         variant: "error",
-        title: err instanceof Error ? err.message : "The request failed.",
+        title: refusedText(err),
       });
     } finally {
       setTesting(false);
@@ -353,7 +366,7 @@ export default function ConnectionsView({
       toast.show({
         key: "integrations-always-confirm",
         variant: "error",
-        title: err instanceof Error ? err.message : "The request failed.",
+        title: refusedText(err),
       });
     } finally {
       // Both ways: read the list again, so the panel shows what is stored.
@@ -377,7 +390,7 @@ export default function ConnectionsView({
       toast.show({
         key: "integrations-description",
         variant: "error",
-        title: err instanceof Error ? err.message : "The request failed.",
+        title: refusedText(err),
       });
     } finally {
       // Both ways: read the list again, so the panel shows what is stored.
@@ -424,6 +437,12 @@ export default function ConnectionsView({
     }
   }
 
+  // Task 5189: the editor closes, because the member may no longer change the rule.
+  function ruleDenied(text: string, err: unknown) {
+    setRuling(null);
+    toast.show({ key: "integrations-access", variant: "error", title: grantRefusal(err) ?? text });
+  }
+
   // `lib/accessSave.ts` has already put the saved rule on screen.
   function ruleSaved(saved: AccessItem) {
     const label = ruledRow ? rowLabel(ruledRow) : saved.service;
@@ -449,14 +468,17 @@ export default function ConnectionsView({
         title: savedTitle(outcome.item.service, outcome.item),
       });
     } catch (err) {
-      setClearError(err instanceof api.IntegrationsError ? err.message : SAVE_FAILED);
+      setClearError(grantRefusal(err) ?? (err instanceof api.IntegrationsError ? err.message : SAVE_FAILED));
     } finally {
       setClearBusy(false);
     }
   }
 
   const clearWords = clearing ? clearCopy(clearing) : null;
-  const copy = open ? disconnectCopy(open, users.data ?? null, usersStatus(users)) : null;
+  // Task 5189: the remove of an MCP server deletes its rule, so the confirm says so.
+  const copy = open
+    ? disconnectCopy(open, users.data ?? null, usersStatus(users), { rule: ruleKnown(rules.data, open) })
+    : null;
   const connectMode = open ? mcpConnect(open, canManage) : null;
   const connectCopy =
     open && connectMode ? connectDialogCopy(open, access.email, connectMode) : null;
@@ -547,6 +569,7 @@ export default function ConnectionsView({
           label={ruledRow ? rowLabel(ruledRow) : ruled.service}
           onClose={() => setRuling(null)}
           onSaved={ruleSaved}
+          onDenied={ruleDenied}
         />
       )}
       {clearing && clearWords && (

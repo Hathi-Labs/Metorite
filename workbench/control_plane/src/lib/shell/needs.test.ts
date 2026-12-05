@@ -127,9 +127,29 @@ describe("readFeed", () => {
   });
 
   it("puts the timers that end soon, then the approvals, right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(3, 10)).toEqual([
-      "overdue", "timer_soon", "approval", "connection_ask", "due_today", "notification", "needs_reply",
+    expect(KIND_ORDER.slice(3, 11)).toEqual([
+      "overdue", "timer_soon", "approval", "connection_ask", "connection_broken", "due_today", "notification",
+      "needs_reply",
     ]);
+  });
+
+  // WS-STU I10a-2b. Mutation: take `connection_broken` out of KIND_ORDER, and `isItem` drops the row while
+  // the bell badge still counts it. The server sorts it after `connection_ask` (`needs.py`). Its source
+  // is not in NEEDS_SOURCE_APP, so it never overwrites the count of the asks on the Integrations row.
+  it("keeps a broken connection row, after the asks, and keeps its source out of the app counts", () => {
+    const broken = item({
+      id: "studio_connections:broken:zoho", app: "integrations", kind: "connection_broken",
+      title: "Reconnect Zoho CRM", detail: "An app needs this connection, and it stopped working.",
+      href: "/crm", act: null, act_ref: null,
+    });
+    const feed = readFeed({
+      count: 1, total: 1, items: [broken], sources: { studio_connections: "ok" } as NeedsFeed["sources"],
+      totals: { studio_connections: 1 } as NeedsFeed["totals"],
+    });
+    expect(feed.items).toEqual([broken]);
+    expect(KIND_ORDER.indexOf("connection_broken")).toBe(KIND_ORDER.indexOf("connection_ask") + 1);
+    expect(Object.hasOwn(NEEDS_SOURCE_APP, "studio_connections")).toBe(false);
+    expect(countsByApp(feed, feed.items, false)).toEqual({});
   });
 
   // STU-E9c-1. Mutation: take `timer_soon` out of KIND_ORDER, and `isItem` drops the row while the bell

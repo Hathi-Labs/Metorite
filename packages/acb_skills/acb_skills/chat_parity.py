@@ -1419,6 +1419,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "download",
         "Streams the zip of the agent kit for one client (KIT-4b). A zip is a file for the browser.",
     ),
+    "GET /api/agent-kit/studio-app.zip": (
+        "download",
+        "Streams the outside kit of a Studio app (ONE-6). A zip is a file for the browser. The chat"
+        " reads the same rules with read_playbook, topic studio-app.",
+    ),
     "POST /api/agent-access/authorize/approve": (
         "oauth",
         "The member's approval on the consent screen of an outside agent (MCP OAuth).",

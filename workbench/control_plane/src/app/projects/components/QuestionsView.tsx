@@ -471,9 +471,9 @@ export function QuestionsView({
                           {row.task_title}
                         </p>
                         <p className="text-xs text-muted-foreground">{askedLine(row, now)}</p>
-                        {asksLine(row.why) ? (
-                          <p className="text-[11px] text-muted-foreground" data-question-asks-you="">
-                            {asksLine(row.why)}
+                        {asksLine(row) ? (
+                          <p className="text-[11px] text-muted-foreground" data-question-to="">
+                            {asksLine(row)}
                           </p>
                         ) : null}
                         {second ? <p className="text-[11px] text-muted-foreground">{second}</p> : null}

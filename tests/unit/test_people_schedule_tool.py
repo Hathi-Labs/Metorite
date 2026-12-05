@@ -82,6 +82,8 @@ def gw(monkeypatch) -> _Gateway:
     monkeypatch.setattr(pt.httpx, "AsyncClient",
                         lambda **kw: _REAL_CLIENT(transport=transport, **kw))
     monkeypatch.setattr(pt, "_current_user_email", lambda: ADMIN)
+    # Task 5249: a write acts as the VERIFIED member of the run.
+    monkeypatch.setattr(pt, "_run_member", lambda: ADMIN)
     monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: True)
     return g
 

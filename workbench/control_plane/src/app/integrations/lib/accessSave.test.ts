@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAll, peek, put, read } from "@/lib/dataCache";
 
 import { ACCESS_KEY, clearAccessRule, keepSavedRule, saveAccessRule } from "./accessSave";
+import { GRANT_REFUSED, GRANT_CHANGED_CODE } from "./connections";
 import { ruleBody, type AccessItem, type AccessList } from "./whoCanUse";
 
 const item = (over: Partial<AccessItem> = {}): AccessItem => ({
@@ -105,8 +106,13 @@ describe("a save", () => {
       expect(await saveAccessRule(item(), ADMINS)).toEqual({ kind: "gone" });
       expect(methods(sent)).not.toContain("PUT");
     }
+    // Task 5189: a 403 is a grant that changed. It throws the plain words.
     const refused = gateway(list(), { getStatus: 403 });
-    expect(await saveAccessRule(item(), ADMINS)).toEqual({ kind: "gone" });
+    await expect(saveAccessRule(item(), ADMINS)).rejects.toMatchObject({
+      status: 403,
+      code: GRANT_CHANGED_CODE,
+      message: GRANT_REFUSED,
+    });
     expect(methods(refused)).toEqual(["GET"]);
   });
 
