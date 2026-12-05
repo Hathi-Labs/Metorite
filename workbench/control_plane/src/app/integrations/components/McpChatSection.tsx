@@ -5,7 +5,8 @@
  * the side panel of an MCP server, under its switches. An admin sees:
  *
  * - the read-only nudge, only when a tool says destructive and neither switch
- *   is on. It is words only. The tick stays the admin's act.
+ *   is on. A run with no member to approve, such as WhatsApp, refuses that
+ *   tool (MCP-NC1). It is words only. The tick stays the admin's act.
  * - what the chat reads: the text of the gateway's `server_brief`.
  * - the chat use in 7 days, and the last chat call. That call has any outcome,
  *   so no word here says that the server answered.
@@ -49,6 +50,20 @@ export interface McpChatSectionProps {
   now?: number;
 }
 
+/**
+ * A tool name with a break point after each `_` and `-`, so a long name wraps
+ * at a word join and not inside a word. The same pattern as
+ * `breakAtUnderscores` of `AppsGallery.tsx`.
+ */
+function breakAtJoins(text: string) {
+  return text.split(/(?<=[_-])/).map((part, i) => (
+    <span key={i}>
+      {part}
+      {/[_-]$/.test(part) ? <wbr /> : null}
+    </span>
+  ));
+}
+
 function Heading({ children }: { children: string }) {
   return <span className="text-xs text-muted-foreground">{children}</span>;
 }
@@ -65,7 +80,15 @@ export default function McpChatSection({ brief, use, switches, keyEditable, now 
           className="flex flex-col gap-1 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
           data-read-only-nudge=""
         >
-          <span className="break-words font-medium">Says destructive: {destructive.join(", ")}</span>
+          <span className="break-words font-medium" data-destructive-tools="">
+            Says destructive:{" "}
+            {destructive.map((t, i) => (
+              <span key={t}>
+                {breakAtJoins(t)}
+                {i < destructive.length - 1 ? ", " : null}
+              </span>
+            ))}
+          </span>
           <span>{READ_ONLY_NUDGE}</span>
         </div>
       ) : null}

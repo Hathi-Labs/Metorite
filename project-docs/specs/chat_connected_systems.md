@@ -93,8 +93,8 @@ reads `GET /integrations/mcp/{name}/use` for the chat calls, the last chat call
 and the left-out messages by reason.
 
 The nudge shows only for a cached tool with `destructiveHint` true, with both
-switches off, on a row whose read-only key the admin can tick. No word says
-that the server answered. Fences: `mcpChatPanel.test.tsx`,
+switches off, on a row whose read-only key the admin can tick. Its words follow
+MCP-NC1 (§3.7). No word says that the server answered. Fences: `mcpChatPanel.test.tsx`,
 `test_integrations_connections_r8.py`.
 
 **The seam owners.** This spec adds no second seam. It extends four owners:
@@ -676,10 +676,16 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
   left the server out, by reason. The counts come from a daily counter in
   Redis, through `acb_common.tenant_redis`, with a TTL of 8 days. No
   migration.
-- **The read-only nudge.** When a tool says destructive and neither switch is
-  on, the panel says: "Each call of this tool asks the member to approve it.
-  If this key can only read, tick This key can only read." The tick stays the
-  admin's act.
+- **The read-only nudge.** It shows when a tool says destructive and neither
+  switch is on. The tick stays the admin's act. The panel says this text:
+  "A run with no member to approve it, such as a WhatsApp run, cannot use
+  this tool. If this key can only read, tick This key can only read."
+  - **Why.** A member's own run in the web chat runs the tool with no card
+    (MCP-NC1). A run with no member who can approve refuses the tool, and
+    the read-only key lets that run use it.
+  - **An OAuth row gets no nudge.** The gateway refuses the read-only key
+    on an OAuth row, so the admin cannot tick it there.
+  - **Drift.** The text of 2026-11-15 predates MCP-NC1 (task 3603).
 
 ### 3.8 The chat names the system
 
@@ -778,7 +784,7 @@ model, so they ship with no flag.
 | **CSY-6** | 3406 | 2 | BUILT dark, 2026-11-19. The server's instructions (§3.5), kept by `RunScopedMCPTool` and carried by the brief | A fake server's instructions reach the block, capped and framed. A control character is escaped. The log holds the length only | `test_mcp_server_instructions.py`, new. `test_server_brief.py` | HIGH: third-party text · AGENT-SAFE dark | CSY-1. Read CA-1 (task 1029) first |
 | **CSY-7** | 3407 | 3 | The description half is BUILT, 2026-11-16. `words` is held by D-CSY-4. `PATCH /integrations/mcp/{name}` takes `description` and `words`. The Add form's hint (§3.7) | An admin with `integrations:manage` edits both. A member without it gets 403. Org B cannot touch org A's row | `test_integrations_connections.py`, `test_integrations_connections_r8.py`, extended | STANDARD · AGENT-SAFE | none |
 | **CSY-8** | 3408 | 3 | The daily use counter (§3.7), and its read for the panel | Each call adds one to its org and server. A key holds the tenant prefix. The read gives 7 days | `test_mcp_use_counter.py`, new | STANDARD · AGENT-SAFE | CSY-2 · **BUILT 2026-11-20.** Keys: `mcp-use:<server>:<date>`, `mcp-use-last:<server>`, `mcp-left-out:<server>:<reason>:<date>`. Read: `GET /integrations/mcp/{name}/use` |
-| **CSY-9** | 3409 | 3 | BUILT, 2026-12-05. The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
+| **CSY-9** | 3409 | 3 | BUILT, 2026-12-05. The nudge text follows MCP-NC1 (§3.7, Drift). The panel: what the chat reads, chat use, the left-out turns, the read-only nudge | Visual review in light and dark, compact density, a changed accent, and phone width. The nudge shows only for a destructive tool with no switch on | Vitest for `ConnectionSheet.tsx`, extended | STANDARD UI · the owner sees the captures before the merge | CSY-7, CSY-8 |
 | **CSY-13** | 5299 | 2 | BUILT dark, 2026-12-05. The `unreachable` line of §3.6 names the time and the last chat tool call. The shadow rule `earlier_turn_cause` | The line names the time and the last chat tool call, and says that its outcome is unknown, or that none is on record. It claims no timeout and no answer. The flag off gives the CSY-5 bytes. The scripted case `csy_timeout` names the failure and gives no cause for the earlier question | `test_mcp_failure_line.py`, new. `test_answer_claims_earlier_cause.py`, new. `test_one_assistant_measure_mcp.py` and `test_answer_claims.py`, extended | STANDARD · AGENT-SAFE dark | CSY-5, CSY-8 |
 | **CSY-10** | 3410 | 3 | BUILT, 2026-11-16. The step and the tool row keep the server's label (§3.8) | A running MCP call reads "<label>: <tool in words>". A step never holds tool output | `test_run_last_step.py`, extended. Vitest for the tool row | STANDARD · AGENT-SAFE | none |
 | **CSY-11** | 5298 | 0 | BUILT dark, 2026-12-05. The servers of a turn connect at the same time, with one retry in a 15 s step (§3.6), behind `MCP_CONNECT_RETRY_ORGS` | A server that takes 12 s on the first connect and 1 s on the second attaches. Two servers that each take 6 s cost about 6 s. A ninth server gets no call while the first 8 can attach. A 401 marks `reconnect` and makes no retry. A refused URL makes no retry. A Stop closes every client. With the flag off, the path of main | `test_maf_mcp_connect_retry.py`, new. Kept green: `test_maf_mcp_lifecycle.py` and each `test_maf_mcp_*.py` | STANDARD · AGENT-SAFE dark. The flip is `enforcement-flip` | none |

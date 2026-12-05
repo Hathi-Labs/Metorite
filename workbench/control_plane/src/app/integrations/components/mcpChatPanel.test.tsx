@@ -186,9 +186,12 @@ describe("the read-only nudge", () => {
     expect(html).toContain("data-read-only-nudge");
     expect(text(html)).toContain(READ_ONLY_NUDGE);
     expect(READ_ONLY_NUDGE).toBe(
-      "Each call of this tool asks the member to approve it. If this key can only read, tick This key can only read.",
+      "A run with no member to approve it, such as a WhatsApp run, cannot use this tool. " +
+        "If this key can only read, tick This key can only read.",
     );
-    expect(text(html)).toContain("Says destructive: delete_order");
+    expect(text(html).replace(/\s+/g, " ")).toContain("Says destructive: delete_ order");
+    // MCP-NC1: a member's own run asks no card, so no text claims that each call asks one.
+    expect(text(html)).not.toMatch(/each call of this tool asks/i);
   });
 
   it("is absent with the read-only key on", () => {
@@ -212,6 +215,15 @@ describe("the read-only nudge", () => {
     expect(readOnlyNudge(["delete_order"], { always_confirm: false, read_only_key: false }, false)).toBe(false);
     expect(readOnlyNudge(["delete_order"], null, true)).toBe(false);
     expect(readOnlyNudge(["delete_order"], { always_confirm: false, read_only_key: false }, true)).toBe(true);
+  });
+
+  it("breaks a long tool name only after a _ or a -", () => {
+    const html = sheet({ brief: ready({ ...BRIEF, destructiveTools: ["cancel_order-and_refund", "drop"] }) });
+    const tools = html.slice(html.indexOf("data-destructive-tools"), html.indexOf("</span></span></span>"));
+    expect(tools).toContain("cancel_<wbr/>");
+    expect(tools).toContain("order-<wbr/>");
+    expect(tools).toContain("and_<wbr/>");
+    expect(tools.match(/<wbr\/>/g)).toHaveLength(3);
   });
 
   it("offers no button and no tick of its own", () => {

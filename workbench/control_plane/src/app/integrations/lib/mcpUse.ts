@@ -100,9 +100,15 @@ export const LEFT_OUT_REASON: Record<string, string> = {
   asks_each_call: "Each call asked for approval, because the chat read mail",
 };
 
-/** The nudge, verbatim from the spec (§3.7). */
+/**
+ * The nudge (§3.7). MCP-NC1 (task 3603): a member's own run in the web chat
+ * runs the tool with no card. A run with no member who can approve, such as a
+ * WhatsApp run, refuses it (`_maf_mcp._card_refusal`). The read-only key lets
+ * that run use it.
+ */
 export const READ_ONLY_NUDGE =
-  "Each call of this tool asks the member to approve it. If this key can only read, tick This key can only read.";
+  "A run with no member to approve it, such as a WhatsApp run, cannot use this tool. " +
+  "If this key can only read, tick This key can only read.";
 
 /** "3 chat calls", "1 chat call". */
 export function callsLine(n: number): string {
