@@ -35,6 +35,7 @@ import {
   type RuleBody,
 } from "./whoCanUse";
 import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
+import { parseConnectionUsers, type ConnectionUsers } from "./usedBy";
 import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
@@ -97,6 +98,16 @@ export async function getLinkDownloadFlag(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * IN-10a: what uses one connection. `null` when the route is dark, the row has
+ * no list, or the read fails, so the sheet and the dialog stay as they were.
+ */
+export async function getConnectionUsers(id: string): Promise<ConnectionUsers | null> {
+  const res = await fetch(`/api/integrations/connections/${encodeURIComponent(id)}/users`);
+  if (!res.ok) return null;
+  return parseConnectionUsers(await res.json().catch(() => null));
 }
 
 export async function disconnect(id: string): Promise<void> {

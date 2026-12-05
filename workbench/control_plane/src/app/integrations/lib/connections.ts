@@ -17,6 +17,7 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { apiDisconnectCopy } from "./apiConnect";
+import { disconnectUsersText, hasUsersList, type ConnectionUsers } from "./usedBy";
 import { productName } from "@/lib/brand";
 
 export type ConnectionKind = "oauth" | "mailbox" | "whatsapp" | "mcp" | "api_key";
@@ -569,8 +570,22 @@ export interface ConfirmCopy {
   confirmLabel: string;
 }
 
-/** What Disconnect does, as it really happens. The caller shows these words. */
-export function disconnectCopy(row: Connection): ConfirmCopy {
+/**
+ * What Disconnect does, as it really happens. The caller shows these words.
+ * IN-10a: `users` is the answer of the used-by route. When something uses the
+ * connection, the body ends with the count and the names, so the one dialog
+ * names them. `null` or absent (the route is dark, or nothing uses it) keeps
+ * the words of each kind as they were.
+ */
+export function disconnectCopy(row: Connection, users?: ConnectionUsers | null): ConfirmCopy {
+  const extra = hasUsersList(row) ? disconnectUsersText(users ?? null) : null;
+  // API-5 (IN-10): an API connection names what uses it in its own words, and asks once.
+  if (row.provider.startsWith("api:") && row.kind !== "mcp") return apiDisconnectCopy(row, extra);
+  const base = baseDisconnectCopy(row);
+  return extra ? { ...base, body: `${base.body} ${extra}` } : base;
+}
+
+function baseDisconnectCopy(row: Connection): ConfirmCopy {
   // LNK-4: a local connector ends its link. The machine must pair again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
@@ -594,8 +609,6 @@ export function disconnectCopy(row: Connection): ConfirmCopy {
       confirmLabel: "Remove",
     };
   }
-  // API-5 (IN-10): an API connection names what uses it, and asks once.
-  if (row.provider.startsWith("api:")) return apiDisconnectCopy(row);
   if (row.provider === "zoho") {
     return {
       title: "Disconnect Zoho?",

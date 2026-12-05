@@ -571,16 +571,20 @@ export function UsedBySection({ usedBy }: { usedBy: UsedBy }) {
     <div className="flex flex-col gap-1" data-used-by="">
       <span className="text-xs text-muted-foreground">Used by</span>
       {usedBy.names.length > 0 ? (
-        <ul className="flex flex-col gap-0.5 text-sm text-foreground">
-          {usedBy.names.map((n) => (
-            <li key={n} className="break-words">
-              {n}
-            </li>
-          ))}
-        </ul>
+        <>
+          {usedBy.line ? <p className="text-sm text-foreground">{usedBy.line}</p> : null}
+          <ul className="flex flex-col gap-0.5 text-sm text-foreground">
+            {usedBy.names.map((n) => (
+              <li key={n} className="break-words">
+                {n}
+              </li>
+            ))}
+          </ul>
+        </>
       ) : (
         <p className="text-sm text-foreground">{usedBy.line}</p>
       )}
+      {usedBy.more ? <p className="text-xs text-muted-foreground">{usedBy.more}</p> : null}
     </div>
   );
 }
