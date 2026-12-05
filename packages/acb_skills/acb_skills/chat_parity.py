@@ -844,6 +844,9 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/integrations/agent-connections": (
         "read_agent_access", "GET /integrations/agent-connections"),
     "GET /api/integrations/connections": "read_integrations",
+    # IN-10a (task 3173): what uses one connection. The kind `used_by` sends it.
+    "GET /api/integrations/connections/{}/users": (
+        "read_integrations", "GET /integrations/connections/{}/users"),
     "GET /api/integrations/github/account": "read_integrations",
     # SF-7a (task 4380): the repository list and the opt-in of the GitHub tile.
     "GET /api/integrations/github/app/repos": (

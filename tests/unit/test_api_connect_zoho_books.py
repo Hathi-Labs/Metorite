@@ -283,6 +283,25 @@ def test_each_op_has_its_scope() -> None:
     assert connect.ZOHO_BOOKS_SCOPE_OF_MODULE["organizations"] in granted
 
 
+def test_the_inventory_reads_are_class_a_and_keep_one_word() -> None:
+    """API-10c-a (task 5219): the stock reads are GET class A ops, and a search
+    value stays one word of one key."""
+    import re
+
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    ops = {op.name: op for op in ZOHO_BOOKS.operations}
+    for name in ("list_items", "get_item", "list_locations"):
+        assert ops[name].method == "GET" and ops[name].cls == "A", name
+    shapes = dict(ops["list_items"].query)
+    for key in ("search_text", "name_contains"):
+        assert re.fullmatch(shapes[key], "Drill-500")
+        for bad in ("two words", "a&b=c", "x", "%2F"):
+            assert not re.fullmatch(shapes[key], bad), (key, bad)
+    assert dict(ops["get_item"].path_shapes)["item_id"]
+    assert ops["list_items"].paging and ops["list_items"].paging.size <= 19
+
+
 def test_the_scopes_are_the_fifteen_module_reads() -> None:
     """One consent asks for every module read, with no duplicate."""
     scopes = connect.ZOHO_BOOKS_SCOPES

@@ -47,7 +47,7 @@ from sqlalchemy.exc import DBAPIError
 
 from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
-from tests.unit.r8_roles import replay_as_owners
+from tests.unit.r8_roles import replay_as_owners, session_is_superuser
 from tests.unit.test_email_purge_wiring import recorder  # noqa: F401
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
@@ -74,6 +74,20 @@ pytestmark = _DB_GATE
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "infra" / "postgres"
 NIL = "00000000-0000-0000-0000-000000000000"
 _FORBIDDEN_KEYS = {"text", "content", "body", "body_md"}
+
+#: AROH-1i 2c-f (task 5227). Migration 550 gives both grant functions to
+#: acb_definer. On Cloud SQL the admin holds that role with INHERIT FALSE, so
+#: it is not their owner. The app role has no CREATE on the schema either.
+#: So only a superuser may move them or replace them, as 550's own rules say.
+#: Advisory (R7): CI runs as a superuser, so only the aroh-sql-test run
+#: (``scripts/aroh/sql_test.sh r8``) shows the skip.
+_DEFINER_OWNS = ("the grant functions belong to acb_definer (migration 550), which the "
+                 "admin holds with INHERIT FALSE, so only a superuser may move or replace them")
+
+
+def _admin_is_superuser(admin: Any) -> bool:
+    with admin.connect() as c:
+        return session_is_superuser(c)
 
 
 def _sources_migration() -> Path:
@@ -561,6 +575,8 @@ def test_the_grant_functions_answer_true_false_and_null(kc, app_engine) -> None:
 
 def test_a_blind_owner_answers_null_for_both(kc, app_engine) -> None:  # noqa: F811
     """Owned by a role that cannot bypass RLS, each function answers NULL."""
+    if not _admin_is_superuser(kc.admin_engine):
+        pytest.skip(_DEFINER_OWNS)
     _assert_non_priv(app_engine)
     _grant_both_to_app_role(kc.admin_engine)
     address = f"blind-{uuid.uuid4().hex[:6]}@kc1a-g.test"
