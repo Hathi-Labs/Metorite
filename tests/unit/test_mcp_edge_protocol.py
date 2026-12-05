@@ -44,6 +44,7 @@ import asyncio
 import json
 import os
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -2108,10 +2109,11 @@ def _structured(result: dict[str, Any]) -> dict[str, Any]:
 
 
 class TestWhoami:
-    """D9 for ``whoami``: exactly seven keys, each from its source (§9.1).
-    EA-17a added ``left_out_projects`` (D-EA-12)."""
+    """D9 for ``whoami``: exactly its eight keys, each from its source (§9.1).
+    EA-17a added ``left_out_projects`` (D-EA-12). BOX-ON-2 added
+    ``connection_name``, null for a connection that is not a box."""
 
-    async def test_whoami_returns_exactly_its_seven_keys(self, armed):
+    async def test_whoami_returns_exactly_its_eight_keys(self, armed):
         armed.store.tokens[GOOD] = TokenLookup(
             connection_id=CONN, organization_id=ORG, kind="access",
             client_id="https://client.example/meta.json", resource=RESOURCE,
@@ -2122,7 +2124,9 @@ class TestWhoami:
         body = _structured(await _tool("whoami"))
         assert tuple(body) == tools.WHOAMI_KEYS
         assert set(body) == {"email", "organization_id", "scopes", "pinned_projects",
-                             "left_out_projects", "include_personal", "server_time"}
+                             "left_out_projects", "include_personal", "server_time",
+                             "connection_name"}
+        assert body["connection_name"] is None, "an OAuth connection has no box name"
         assert body["email"] == "agent-member@x.test"
         assert body["organization_id"] == ORG, "from the token row, not /auth/me"
         assert body["scopes"] == ["projects:read", "projects:write"]
@@ -2132,6 +2136,19 @@ class TestWhoami:
         stamp = datetime.fromisoformat(body["server_time"].replace("Z", "+00:00"))
         assert stamp.utcoffset() == timedelta(0)
         assert abs((datetime.now(UTC) - stamp).total_seconds()) < 60
+        assert [r.path for r in armed.gateway.requests] == ["/auth/me"]
+
+    async def test_a_box_token_gets_its_cleaned_box_name(self, armed, monkeypatch):
+        """BOX-ON-2 (task 4895). The name comes from the connection row of the
+        token lookup, cleaned, as untrusted text. ``/auth/me`` stays the one
+        request. Mutation: drop the credential test of
+        ``tools.box_connection_name``, and the OAuth case above is red."""
+        monkeypatch.setattr(get_settings(), "agent_box_tokens_enabled", True)
+        armed.store.tokens[GOOD] = replace(
+            _lookup(), credential="box", client_name="  VJ‮  laptop\x1b ")
+        body = _structured(await _tool("whoami"))
+        assert tuple(body) == tools.WHOAMI_KEYS
+        assert body["connection_name"] == {"untrusted_text": "VJ laptop"}
         assert [r.path for r in armed.gateway.requests] == ["/auth/me"]
 
     async def test_whoami_never_reads_the_organization_of_auth_me(self, armed):
@@ -3310,6 +3327,7 @@ class TestTheFiveToolsOverMcp:
         assert body["pinned_projects"] == [live.p[p] for p in pins]
         assert body["left_out_projects"] == []
         assert body["include_personal"] is personal
+        assert body["connection_name"] is None, "an OAuth connection has no box name"
 
     @pytest.mark.parametrize("name", ["open", "pinned", "no_personal"])
     async def test_list_projects_matches_the_tree(self, live, name):

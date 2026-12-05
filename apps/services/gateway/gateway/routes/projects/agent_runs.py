@@ -967,14 +967,10 @@ def clean_agent_label(value: str | None) -> str | None:
 
 
 def _clean_name(value: str | None, cap: int) -> str | None:
-    """The one clean of a name that an agent sends (SW-7b, SW-104)."""
-    cleaned = _clean_body(value)
-    if cleaned is None:
-        return None
-    kept = "".join(
-        " " if ch.isspace() else ch for ch in cleaned
-        if ch.isspace() or not unicodedata.category(ch).startswith("C"))
-    return _clean_body(" ".join(kept.split())[:cap])
+    """The one clean of a name that an agent sends (SW-7b, SW-104). It lives
+    in ``agent_oauth.clean_agent_name``, so the edge cleans a box name the
+    same way (BOX-ON-2)."""
+    return agent_oauth.clean_agent_name(value, cap)
 
 
 def clean_agent_place(value: str | None) -> str | None:

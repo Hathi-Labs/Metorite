@@ -95,6 +95,7 @@ from typing import Any
 from acb_auth import agent_oauth, agent_signing
 from acb_auth import app_requests as approval_store
 from acb_common import app_manifests, get_logger, get_settings
+from acb_common._log import BOX_TOKEN_RE as _BOX_TOKEN_RE
 
 # AD-10 and §9.4. The wrap rule of an answer lives in acb_common.door_values,
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
@@ -2662,13 +2663,19 @@ _WHOAMI_PROPERTIES: dict[str, Any] = {
     "left_out_projects": {"type": "array", "items": {"type": "string"}},
     "include_personal": {"type": "boolean"},
     "server_time": {"type": "string"},
+    #: BOX-ON-2 (task 4895). The name of the box, for a box token only, as
+    #: untrusted text. Null for every other credential. Optional, so a client
+    #: of the seven keys before it keeps working.
+    "connection_name": _UNTRUSTED_OR_NULL,
 }
 WHOAMI_KEYS: tuple[str, ...] = tuple(_WHOAMI_PROPERTIES)
+#: BOX-ON-2. The keys that a client may not find. Each call still sends them.
+WHOAMI_OPTIONAL_KEYS: frozenset[str] = frozenset({"connection_name"})
 
 _WHOAMI_OUTPUT: dict[str, Any] = {
     "type": "object",
     "properties": _WHOAMI_PROPERTIES,
-    "required": list(WHOAMI_KEYS),
+    "required": [k for k in WHOAMI_KEYS if k not in WHOAMI_OPTIONAL_KEYS],
     "additionalProperties": False,
 }
 
@@ -2697,7 +2704,29 @@ async def _whoami(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         "left_out_projects": [str(p) for p in lookup.left_out_projects],
         "include_personal": bool(lookup.include_personal),
         "server_time": _server_time(),
+        "connection_name": box_connection_name(ctx.caller),
     }
+
+
+def box_connection_name(caller: Any) -> dict[str, str] | None:
+    """BOX-ON-2 (task 4895). The name of the box of *caller* (a
+    ``bearer.Caller``) as untrusted text, or ``None``.
+
+    Only a box token has one: the test is the credential of the connection
+    row, as :func:`is_box_runner` reads it. The name is the ``client_name``
+    of that row, which the token lookup read bound to the token's tenant. No
+    request value names it. ``agent_oauth.clean_agent_name`` cleans it with
+    the cap of ``host``, the one clean of ``agent_runs._box_place``. A name
+    that holds a box token shape gives ``None``. Fence:
+    ``tests/unit/test_whoami_box_name.py``.
+    """
+    lookup = caller.lookup
+    if lookup.credential != agent_oauth.BOX_CREDENTIAL:
+        return None
+    name = agent_oauth.clean_agent_name(lookup.client_name, AGENT_PLACE_MAX)
+    if name is None or _BOX_TOKEN_RE.search(name):
+        return None
+    return untrusted(name)
 
 
 WHOAMI = Tool(
@@ -2709,7 +2738,9 @@ WHOAMI = Tool(
         " use, the projects it is pinned to (an empty list means every project"
         " the member can see), the projects it leaves out with every project"
         " under them (a pinned project under one is still in), whether it may"
-        " read personal projects, and the server time in UTC.") + _UNTRUSTED_NOTE
+        " read personal projects, and the server time in UTC. For a box token,"
+        " connection_name is the name of the box. It is null for every other"
+        " connection.") + _UNTRUSTED_NOTE
     ),
     required_scope=None,
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
