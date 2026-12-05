@@ -49,24 +49,30 @@ StateDirectoryMode=0700
 # Settings reads env_file=".env" from the working dir. The runtime dir holds
 # no .env, so Settings reads the process env that systemd fills below.
 WorkingDirectory=/run/acb-sandbox
-Environment=PATH=/opt/acb/app/.venv/bin:/usr/local/bin:/usr/bin:/bin
 Environment=VIRTUAL_ENV=/opt/acb/app/.venv
 # The state root of the gateway. Without this line, the home of acb-sandbox
-# gives the wrong root. A value in .env wins over it, as in the gateway.
+# gives the wrong root.
 Environment=AGENTS_CLONE_DIR=/home/acb/.acb/agents
 Environment=SANDBOX_STATE_DIR=/var/lib/acb-sandbox/state
 # ── The env ───────────────────────────────────────────────────────────────
-# systemd reads both files as root, before it drops to acb-sandbox. The
-# first is the .env of the gateway, so the broker and the gateway read the
-# same sandbox settings (the scope, the image, the caps, the peer uids). The
-# second is the broker's own file, root:root 0600. It holds the docker-remote
-# lines and SANDBOX_STATE_DIR, and it wins over the first. BH-2 hides
-# /etc/acb from the gateway, so the gateway never reads it.
-EnvironmentFile=/opt/acb/app/.env
+# ⚠️ ONE env file, and it is root:root 0600. The broker NEVER loads
+# /opt/acb/app/.env. The gateway writes that file at run time
+# (gateway/routes/settings.py), and a line of an EnvironmentFile wins over
+# Environment=. So a gateway that loads it could set LD_PRELOAD,
+# PYTHONPATH or SANDBOX_DOCKER_HOST for the holder of the docker-remote
+# key (box_hardening.md §0, P3). The owner writes each name that the broker
+# reads into this file, in the BH-3c runbook. BH-2 hides /etc/acb from the
+# gateway, so the gateway can neither read nor write it.
+# Fence: test_no_broker_unit_loads_the_gateway_env (test_unit_hardening.py).
 EnvironmentFile=/etc/acb/sandbox-broker.env
+# systemd removes these names last, after the env file. So a line that the
+# owner copies by mistake cannot load other code into the broker.
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONUSERBASE
 # The venv binary, not `uv run`: `uv run` syncs the venv, and the sandbox
 # below makes the venv read-only. The socket path is in the runtime dir.
-ExecStart=/opt/acb/app/.venv/bin/python -m orchestrator.sandbox_broker_server --socket /run/acb-sandbox/broker.sock
+# /usr/bin/env sets PATH on the command line, so no env file can change it.
+# The broker finds `docker` and `ssh` through this PATH (DockerCLI._spawn).
+ExecStart=/usr/bin/env PATH=/opt/acb/app/.venv/bin:/usr/local/bin:/usr/bin:/bin /opt/acb/app/.venv/bin/python -m orchestrator.sandbox_broker_server --socket /run/acb-sandbox/broker.sock
 # A broker that is down stops every covered run (spec BH-3 risks).
 Restart=always
 RestartSec=5
@@ -82,7 +88,7 @@ ProtectSystem=strict
 ProtectHome=tmpfs
 BindReadOnlyPaths=/home/acb/.acb/agents/state
 BindPaths=/home/acb/.acb/agents/state/.run-data
-# systemd already read the root .env above. The process never opens it.
+# The process never opens the root .env, and systemd never loads it.
 InaccessiblePaths=/opt/acb/app/.env
 InaccessiblePaths=-/opt/acb/app/workbench -/opt/acb/app/data -/opt/acb/app/.git
 InaccessiblePaths=-/var/lib/acb-gateway -/var/cache/acb-gateway -/opt/acb/backups -/opt/acb/data

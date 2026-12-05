@@ -997,6 +997,8 @@ BROKER_ENV = "/etc/acb/sandbox-broker.env"
 BROKER_HOME = "/var/lib/acb-sandbox"
 BROKER_SOCKET = "/run/acb-sandbox/broker.sock"
 STATE_ROOT = "/home/acb/.acb/agents/state"
+BROKER_PATH = "/opt/acb/app/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+APP_ENV = "/opt/acb/app/.env"
 
 #: Each line of the BH-3c unit that the spec names. A change is a reviewed change.
 BROKER_LINES = (
@@ -1011,8 +1013,8 @@ BROKER_LINES = (
     "WorkingDirectory=/run/acb-sandbox",
     "Environment=AGENTS_CLONE_DIR=/home/acb/.acb/agents",
     f"Environment=SANDBOX_STATE_DIR={BROKER_HOME}/state",
-    "ExecStart=/opt/acb/app/.venv/bin/python -m orchestrator.sandbox_broker_server"
-    f" --socket {BROKER_SOCKET}",
+    f"ExecStart=/usr/bin/env PATH={BROKER_PATH} /opt/acb/app/.venv/bin/python"
+    f" -m orchestrator.sandbox_broker_server --socket {BROKER_SOCKET}",
     "Restart=always",
     "ProtectHome=tmpfs",
     f"BindReadOnlyPaths={STATE_ROOT}",
@@ -1055,6 +1057,51 @@ def test_the_broker_unit_holds_each_spec_line() -> None:
     assert not missing, f"acb-sandbox-broker.service lacks {missing}"
 
 
+#: The single-value keys of the broker unit, and the value that systemd must
+#: use. A later line, in the unit or in a drop-in, wins in systemd, so the
+#: fence reads the LAST value (review P2 of PR 3821).
+BROKER_LAST = {
+    "User": "acb-sandbox",
+    "Group": "acb",
+    "UMask": "0007",
+    "NoNewPrivileges": "yes",
+    "ProtectSystem": "strict",
+    "ProtectHome": "tmpfs",
+    "PrivateTmp": "yes",
+    "RestrictSUIDSGID": "yes",
+    "CapabilityBoundingSet": "",
+    "AmbientCapabilities": "",
+    "RuntimeDirectory": "acb-sandbox",
+    "RuntimeDirectoryMode": "0750",
+    "StateDirectory": "acb-sandbox",
+    "StateDirectoryMode": "0700",
+    "WorkingDirectory": "/run/acb-sandbox",
+    "ConditionPathExists": BROKER_ENV,
+    "ExecStart": (
+        f"/usr/bin/env PATH={BROKER_PATH} /opt/acb/app/.venv/bin/python"
+        f" -m orchestrator.sandbox_broker_server --socket {BROKER_SOCKET}"
+    ),
+}
+
+
+def test_the_broker_unit_last_values_are_the_spec_values() -> None:
+    """A later `User=root` or `NoNewPrivileges=no` line wins in systemd.
+    So each key above must END on its spec value, and each must be set once."""
+    wrong = {k: _last_value(BROKER_UNIT, k) for k, v in BROKER_LAST.items()
+             if _last_value(BROKER_UNIT, k) != v}
+    assert not wrong, f"the broker unit ends on other values: {wrong}"
+    twice = [k for k in BROKER_LAST if len(_values(BROKER_UNIT, k)) != 1]
+    assert not twice, f"the broker unit sets these keys more than once: {twice}"
+
+
+def test_the_broker_unit_has_no_drop_in_dir() -> None:
+    """The BH-7 step installs each `*.service.d/*.conf`, so a broker drop-in
+    could change the user or load the gateway .env. The unit file is the
+    whole unit. A drop-in dir needs its own fence first."""
+    assert not (UNITS / f"{BROKER_UNIT.name}.d").exists()
+    assert not [p for p in UNITS.rglob("acb-sandbox-broker.service.d") if p.is_dir()]
+
+
 def test_the_broker_unit_gets_the_bh2_set_but_keeps_the_docker_socket() -> None:
     """Spec BH-3: "the BH-2 set except the socket line". The broker user is in
     docker, so the unit does not hide the socket. Each other line is there."""
@@ -1091,12 +1138,41 @@ def test_the_broker_paths_agree_with_the_code() -> None:
     assert state == [BROKER_HOME.rsplit("/", 1)[1]]
 
 
-def test_the_broker_unit_loads_its_own_env_file_last() -> None:
-    """The broker env file wins over the gateway .env. The unit is skipped
-    while that file is absent, so it has no "-" and it is the condition."""
-    files = _values(BROKER_UNIT, "EnvironmentFile")
-    assert files == ["/opt/acb/app/.env", BROKER_ENV]
+def _env_files(unit: Path) -> list[str]:
+    """Each EnvironmentFile value of *unit* and of each of its drop-ins."""
+    files = [unit, *sorted((unit.parent / f"{unit.name}.d").glob("*.conf"))]
+    return [v for f in files for v in _values(f, "EnvironmentFile")]
+
+
+def test_no_broker_unit_loads_the_gateway_env() -> None:
+    """Review P0 of PR 3821. The gateway writes /opt/acb/app/.env, and an
+    EnvironmentFile line wins over Environment=. So no unit of the sandbox
+    user may load that file, in the unit or in a drop-in. The only env file
+    of the broker is its own root file. It has no "-", and it is the
+    condition, so the unit is skipped while the file is absent."""
+    def users(u: Path) -> list[str]:
+        drop_ins = sorted((u.parent / f"{u.name}.d").glob("*.conf"))
+        return [v for f in [u, *drop_ins] for v in _values(f, "User")]
+
+    sandbox_units = [u for u in sorted(UNITS.rglob("*.service")) if "acb-sandbox" in users(u)]
+    assert BROKER_UNIT in sandbox_units
+    for u in sandbox_units:
+        loaded = [v.lstrip("-") for v in _env_files(u)]
+        assert APP_ENV not in loaded, f"{u.name} loads the gateway .env: {loaded}"
+        assert not [v for v in loaded if v.startswith("/opt/acb/")], f"{u.name}: {loaded}"
+    assert _env_files(BROKER_UNIT) == [BROKER_ENV]
     assert _values(BROKER_UNIT, "ConditionPathExists") == [BROKER_ENV]
+
+
+def test_no_env_file_can_change_the_broker_path() -> None:
+    """An EnvironmentFile line wins over Environment=, so PATH comes on the
+    command line through /usr/bin/env, and the loader names go last."""
+    start = _last_value(BROKER_UNIT, "ExecStart") or ""
+    assert start.startswith(f"/usr/bin/env PATH={BROKER_PATH} /opt/acb/app/.venv/bin/python ")
+    assert not [v for v in _values(BROKER_UNIT, "Environment") if v.startswith("PATH=")]
+    unset = " ".join(_values(BROKER_UNIT, "UnsetEnvironment")).split()
+    for name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME"):
+        assert name in unset, f"the broker unit does not unset {name}"
 
 
 def test_a_release_starts_no_broker() -> None:
@@ -1116,6 +1192,27 @@ def test_a_release_starts_no_broker() -> None:
         assert "acb-sandbox-broker" not in _read(script), script.name
         assert "sysusers" not in _read(script), script.name
     assert "acb-sandbox-broker" not in _read(UNITS / "health-watchdog.sh")
+    starts = _service_glob_loops_that_start(_read(ROOT / "scripts" / "vps_apply.sh"))
+    assert not starts, f"vps_apply.sh starts each *.service of a glob: {starts}"
+
+
+def _service_glob_loops_that_start(text: str) -> list[str]:
+    """Each `for` loop over a `*.service` glob whose body enables, starts or
+    restarts a unit. The BO-23 loop only copies the files (review P2)."""
+    lines, found = text.splitlines(), []
+    head = re.compile(r"^(\s*)for\s+\w+\s+in\s+.*\*\.service(?![.\w])")
+    act = re.compile(r"systemctl\s+(--\S+\s+)*(enable|start|restart|reenable|try-restart)\b")
+    for i, ln in enumerate(lines):
+        m = head.match(ln)
+        if not m:
+            continue
+        indent = m.group(1)
+        for body in lines[i + 1:]:
+            if re.match(rf"^{indent}done\b", body):
+                break
+            if act.search(body):
+                found.append(f"{ln.strip()} -> {body.strip()}")
+    return found
 
 
 def test_no_docker_key_in_the_gateway_unit() -> None:
