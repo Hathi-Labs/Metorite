@@ -3,6 +3,9 @@
 **Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row.**
 
 **Task 4934 (2026-12-02, built, no migration, dark behind `CRM_FORMS_ORGS`).** It built the Forms section of CRM-M10 in the CRM app: a list, an editor with a live preview, and the Embed tab. It is client only. See "The builder (UI)" under CRM-M10.
+
+**Task 4939 (CRM-M10 S6, built 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`).** It serves `/f/embed.js`, the resize of the hosted page, `GET /crm/forms/{id}/embed` and `GET /crm/forms/{id}/qr.svg`. The Embed tab shows the codes again, with "Make new code". See "S6 build notes" under CRM-M10.
+
 **Task 4942 (CRM-M10 S9, built, dark behind `CRM_FORMS_ORGS`).** The builder now speaks the CRM-M10 contract. S2 (task 4936) serves its member routes. A browser walk on the local stack passed on 2026-12-04. The server preview waits for S3, and the embed code and QR code wait for S6.
 
 **Task 3953 (2026-11-25, in review, no migration, no flag).** It built the field rules of CRM-M2f and the mapping plans of CRM-M2i. The chat reads the Field map and the plan, one page at a time. It makes, approves, rejects, drafts and restores on one card.
@@ -1049,7 +1052,7 @@ The encoded context has a byte bound, so it cannot push a long form past the 16 
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine (see S3b build notes). BUILT 2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS` |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). MERGED 2026-12-05 (PR #3680), migration 622 |
 | S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
-| S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG |
+| S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44) |
 | S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it |
@@ -1119,7 +1122,9 @@ The editor keeps `lead_pipeline_id`, `campaign_id` and `closes_at` as the server
 
 **The preview rule.** Each form shows a local drawing of `lib/forms/previewModel.ts`, and a line says that it is local. "Preview the thank-you" is local and follows no address. S3 brings the server preview.
 
-**The Embed tab.** A new form cannot open it. A saved form shows its status and one line, and no code. A closed form says that it cannot open again. Each other form says that the embed code, link and QR code are not available yet. The tab has no "Make new code" action, because the person has no code to replace. S6 restores the finished Embed tab and that action from commit `aa0021d995`.
+**The Embed tab.** A new form cannot open it. A draft and a closed form show their status and one line, and no code. S6 (task 4939) restored the finished tab from commit `aa0021d995`.
+
+A live and a paused form show the script, the iframe code, and a link and a QR code for each source tag. Each comes from `GET /crm/forms/{id}/embed`. Each code has a Copy button, and each QR code has "Download SVG". "Make new code" replaces the token after a confirm. The browser builds no code.
 
 **The script.** `public/embed/form.js` is the source of `/f/embed.js` (S6 serves it). It sends `page_url`, `referrer`, `origin`, `tag` (from `data-tag`), `embed=1` and the `utm_*` keys. The iframe has a title. The script is under 3072 bytes.
 
@@ -1164,13 +1169,13 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 
 | Step | What the person does | Status | Evidence or slice |
 |---|---|---|---|
-| 2.1 | Opens the Embed tab. It shows script, iframe, link and QR | GAP | `EmbedTab.tsx` shows the status and one line. S6 adds `GET /crm/forms/{id}/embed` |
+| 2.1 | Opens the Embed tab. It shows script, iframe, link and QR | BUILT (S6) | `EmbedTab.tsx` reads `GET /crm/forms/{id}/embed` and `GET /crm/forms/{id}/qr.svg` |
 | 2.2 | Reads install steps for the site builder | GAP | CRM-M10-UX-5. The table below gives the words |
 | 2.3 | Sets the allowed websites | BUILT (UI) | `ChipsInput.tsx`. The save check is BUILT (S2). The check at the public door is PLANNED (S3) |
 | 2.4 | Sees "Connected" after the first load on a real site | GAP | CRM-M10-UX-5. It needs a load beacon in the hosted page |
 | 2.5 | Sees why the form does not load | GAP | CRM-M10-UX-5. The cases are FX-30 to FX-34 |
 | 2.6 | Sets style: light, dark, auto, accent, corners, transparent background, width, auto height | Auto height BUILT (script resize). The rest GAP | `public/embed/form.js` `form:resize`. CRM-M10-UX-6 for the rest |
-| 2.7 | Copies the code | GAP | S6 adds the Copy button |
+| 2.7 | Copies the code | BUILT (S6) | `EmbedTab.tsx`, the Copy button of each code |
 
 **Install steps for the Embed tab.** Each platform gets four short steps. Each step is one sentence. The tab shows the one for the chosen platform and a "Test it" button.
 

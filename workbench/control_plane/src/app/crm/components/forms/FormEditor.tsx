@@ -102,6 +102,7 @@ export default function FormEditor({
   onSave,
   onStatus,
   onReload,
+  onRotate,
   onBack,
 }: {
   /** Null makes a new form. */
@@ -114,6 +115,8 @@ export default function FormEditor({
   onStatus: (action: StatusAction) => Promise<Form>;
   /** Read the form again, after a version conflict. */
   onReload: () => Promise<Form>;
+  /** Replace the public token, and answer the form after it. */
+  onRotate: () => Promise<Form>;
   onBack: () => void;
 }) {
   const uid = useId();
@@ -196,7 +199,7 @@ export default function FormEditor({
     }
   }
 
-  /** Run a status change, and adopt what the server answers. */
+  /** Run a status change or a token change, and adopt what the server answers. */
   async function act(run: () => Promise<Form>, ask: "publish" | null = null) {
     setStatusError(null);
     setChanging(true);
@@ -415,7 +418,7 @@ export default function FormEditor({
             onChange={(source_tags) => set({ source_tags })}
             take={takeTags}
             placeholder="poster"
-            hint="Use one tag for each place where you will share the form."
+            hint="The Embed tab gives a link and a QR code for each tag."
           />
           <IssueLines issues={bySection("tags")} />
         </div>
@@ -571,7 +574,7 @@ export default function FormEditor({
       {tab === "embed" && saved ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <EmbedTab status={saved.status} />
+            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} />
           </div>
         </div>
       ) : (

@@ -292,6 +292,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - Fences: `test_release_events_r8.py` (R8), `test_deploy_release_record.py`, `test_work_stage.py`.
 5d1. public_door.py and routes/public_door.py -- **The one public door** (STU-O1, task 1506, `crm_conversational.md` CRM-M10, migration 607). Dark behind `PUBLIC_DOOR_ORGS`.
    - `GET /f/{token}` and `POST /f/{token}/submit` are in `PUBLIC_ROUTES`. The door token is the credential. No app builds its own public seam: a kind registers a handler with `register_surface`.
+   - `GET` and `HEAD /f/embed.js` are in `PUBLIC_ROUTES` too (CRM-FORMS S6, task 4939). The route is declared BEFORE `/f/{token}`. It serves `workbench/control_plane/public/embed/form.js` from the same checkout, and never a second copy. It reads no database, no flag and no cookie. A missing file is a plain 404. Fence: `test_crm_form_embed.py`.
    - The order of checks: the 16 KiB cap (413), the token lookup, the flag, the kind, the Origin (403) and the limit (429 with `Retry-After`).
    - A Redis fault gives 503. Then the handler runs in `tenant_session(org)`.
    - 🔴 Every failure of the token, the flag, the kind or the handler is the same flat 404. A post gets `{"error":"not_found"}`. A page read gets the static page `NOT_FOUND_PAGE` (CRM-FORMS S3). A handler that refuses returns `not_found(req.action)`, so it gives the same bytes. The org comes only from the token row of the SECURITY DEFINER `public_door_for_token`. Never take the org from the request.
@@ -413,6 +414,11 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
      - `form_lead.create_lead` takes `pg_advisory_xact_lock` on the email key, then the phone key. It writes through `core.insert_row` with `source='form'`, and never calls `create_record`. A match gets a note and a task, and no field of it changes. When the full write fails, it makes a minimal lead with the outcome `needs_fix`.
      - The CRM agent fences the values of a form record, a note and a task (`tool_refusals.data`, FX-62).
      - Fences: `test_crm_public_form.py`, `test_crm_public_form_r8.py` (R8).
+   - **CRM-FORMS S6, the codes and the QR image** (`form_embed.py`, task 4939, no migration). `GET /crm/forms/{id}/embed` and `GET /crm/forms/{id}/qr.svg` load the form through `forms._load` and run no SQL of their own.
+     - A live or paused form gives its stored token. A draft is 409 `form_not_live`, and a closed form is 409 `form_closed`. An empty forms base (`brand.forms_base_url()`) is 503 `forms_host_missing`. Never answer a relative link.
+     - The server escapes each attribute value of a code. The browser builds no code. The QR image comes from `segno`, with `nosniff` and `default-src 'none'`.
+     - 🔴 The page posts its height only inside a frame, with `embed=1`, to the origin of `public_form.resize_target`. With an allowed list, an origin that the list does not hold gets no message, and the page never posts to `*`. `_context` keeps the origin and the path of a URL, and drops a value with a NUL, a C0 control or a lone surrogate.
+     - Fences: `test_crm_form_embed.py`, `test_crm_forms_r8.py` (R8, `TestTheEmbed`).
    - **CRM-FORMS S3b, the "form submitted" event** (task 5009, no migration). `public_form.with_event` puts `core_events.emit_form_submitted` on the thank-you as a `BackgroundTask`. `public_door.finish` keeps it, so it runs after the door commits.
      - 🔴 The task binds `req.door.organization_id`, emits and releases it. Never take the org from the body. A failed commit sends the flat 404 with no task.
      - Only `created`, `linked` and `needs_fix` emit, behind `CORE_EVENTS_ORGS`. The payload has exactly seven keys and no visitor text. `tag` comes only from `_tag()`. The emit never raises and never tries again.

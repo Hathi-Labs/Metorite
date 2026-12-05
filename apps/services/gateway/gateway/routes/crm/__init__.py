@@ -169,6 +169,11 @@ submit. It registers on import and adds no ``/crm`` route. ``form_page.py``
 is the one renderer, for the page and the member preview. ``form_lead.py``
 is the ``create`` of the ``lead`` target.
 
+``form_embed.py`` is CRM-FORMS S6 (task 4939): ``GET /crm/forms/{id}/embed``
+and ``GET /crm/forms/{id}/qr.svg``, the codes, the links and the QR images
+of a live or paused form. It loads the form through ``forms._load`` and runs
+no SQL of its own.
+
 ``home.py`` is AH-4 (task 5135, ``navigation_shell.md`` §4.6.9a) — ``GET
 /crm/home``, the one read of the CRM Home. Read only. It answers 404 while
 ``APP_HOME_ORGS`` does not hold the org. It reuses the pipeline report, the
@@ -200,6 +205,7 @@ from gateway.routes.crm import export as _export  # noqa: F401
 from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
+from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401

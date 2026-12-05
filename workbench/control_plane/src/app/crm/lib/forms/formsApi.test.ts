@@ -31,6 +31,8 @@ describe("the forms client", () => {
     const saved = await api.update(made.id, await input(), 1);
     expect(saved.version).toBe(2);
     expect((await api.publish(made.id)).status).toBe("live");
+    await api.embed(made.id);
+    await api.rotateToken(made.id);
     expect((await api.pause(made.id)).status).toBe("paused");
     expect((await api.close(made.id)).status).toBe("closed");
     await api.remove(made.id);
@@ -43,6 +45,8 @@ describe("the forms client", () => {
       "GET /api/crm/forms/{id}",
       "PATCH /api/crm/forms/{id}",
       "POST /api/crm/forms/{id}/publish",
+      "GET /api/crm/forms/{id}/embed",
+      "POST /api/crm/forms/{id}/rotate-token",
       "POST /api/crm/forms/{id}/pause",
       "POST /api/crm/forms/{id}/close",
       "DELETE /api/crm/forms/{id}",
@@ -53,8 +57,10 @@ describe("the forms client", () => {
     expect(patch.version).toBe(1);
     expect(Object.keys(patch)).not.toContain("status");
   });
-  it("reads a longText target type as textarea", async () => {
+  it("reads a longText target type as textarea, and builds the QR address on the BFF", async () => {
     const { api } = setup();
+    expect(api.qrUrl("form-live", "poster")).toBe("/api/crm/forms/form-live/qr.svg?tag=poster");
+    expect(api.qrUrl("form-live", null)).toBe("/api/crm/forms/form-live/qr.svg");
     vi.stubGlobal("fetch", async (path: string) =>
       new Response(
         JSON.stringify(
@@ -83,7 +89,7 @@ describe("each refusal has plain words", () => {
   };
   it("403 not_crm_admin", async () => {
     const { api } = setup({ admin: false });
-    for (const run of [() => api.publish("form-draft"), () => api.pause("form-live"), () => api.close("form-live")]) {
+    for (const run of [() => api.publish("form-draft"), () => api.pause("form-live"), () => api.close("form-live"), () => api.rotateToken("form-live")]) {
       expect(await words(run)).toBe(FORM_ERROR_WORDS.not_crm_admin);
     }
   });
@@ -96,6 +102,8 @@ describe("each refusal has plain words", () => {
     expect(await words(() => api.publish("form-closed"))).toBe(FORM_ERROR_WORDS.form_closed);
     expect(await words(() => api.pause("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
     expect(await words(() => api.close("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
+    expect(await words(() => api.embed("form-draft"))).toBe(FORM_ERROR_WORDS.form_not_live);
+    expect(await words(() => api.embed("form-closed"))).toBe(FORM_ERROR_WORDS.form_closed);
   });
   it("the S2 refusals of publish and save", async () => {
     const { api } = setup();
