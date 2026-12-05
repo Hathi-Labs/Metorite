@@ -340,6 +340,7 @@ export default function TriggerPanel({
                   <>
                     <SelectButton
                       label="CRM event"
+                      widthClass="w-[11rem]"
                       value={String(row.config.event_type || CRM_FORM_SUBMITTED)}
                       defaultValue={CRM_FORM_SUBMITTED}
                       options={CRM_EVENT_TYPES}
