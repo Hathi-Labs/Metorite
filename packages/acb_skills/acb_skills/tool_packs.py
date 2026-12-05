@@ -2516,7 +2516,7 @@ PACKS: dict[str, Pack] = {
     # in TOOL_PACKS, or where TOOL_PACKS is "*".
     "agent-registry": Pack(
         slug="agent-registry",
-        when="Load for the agents of the Agent Registry, the mutation queue, the office roster, the AI cost, the run history, the agent machines and their room, or an agent avatar.",
+        when="Load for the Agent Registry, the mutation queue, the office roster, the AI cost, the run history, the machines or an agent avatar.",
         rules=_AGENT_REGISTRY_RULES,
         words=_AGENT_REGISTRY_WORDS,
         delegation_refusal=_AGENT_REGISTRY_DELEGATION_REFUSED,
