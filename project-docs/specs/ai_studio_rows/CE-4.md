@@ -28,7 +28,7 @@ So the row splits into five slices. Each slice is HIGH, dark and AGENT-SAFE on a
 |---|---|---|---|
 | CE-4a | 5044 | Approve with code (§19.10 rule 7). A holder of `studio:publish` approves a module version. Before that, only its author reaches it. A module still runs nowhere. Fence: `tests/unit/test_studio_code_approval_r8.py` | CE-3 (merged) |
 | CE-4b | 5045 | The catalog lists `module:<package>.<name>` for each module of an approved version, behind a new flag that is off. Nothing runs the row. R8 test | CE-4a |
-| CE-4c | 5046 | A run entry with no chat turn, beside `run_tool` and not a copy of it, with a fake broker. The run reads as the viewer (§19.10 rule 8). The writes are held. It also holds the injection guard below. Fence: `tests/unit/test_studio_module_action_r8.py` | CE-4b, a NOTE to gcp-sbx |
+| CE-4c | 5046 | A run entry with no chat turn, beside `run_tool` and not a copy of it, with a fake broker. The run reads as the viewer (§19.10 rule 8). The writes are held. It also holds the injection guard below. Fence: `tests/unit/test_studio_module_action_r8.py`. CE-4c-1 and CE-4c-2 are built, dark | CE-4b, a NOTE to gcp-sbx |
 | CE-4d | 5047 | The held writes of a module run from an app reach the member's card. An approval runs the approved rows as the member, and a decline writes nothing | CE-4c, the owner decision on the card |
 | CE-4e | 5048 | The demo on the dev stack. A button of a test app runs a module, and its writes wait on the card | CE-4d |
 
@@ -154,6 +154,8 @@ timeout 1800 uv run pytest -q -rs tests/unit/test_studio_catalog_r8.py tests/uni
 ```
 
 ### CE-4c-2, the run entry
+
+**Status.** 🔨 BUILT 2026-12-04, dark (task 5046). `run_module` and `ToolBuild.show_cards` are in `user_tool_build.py`, and `runnable_module_files` is in `packages_store.py`. No route calls it. Fence: `tests/unit/test_studio_module_action_r8.py`.
 
 1. **The entry.** `run_module(package_id, name, inputs)` sits beside `run_tool` in `user_tool_build.py`, and it is not a copy. It runs no `_chat_turn`. It reads the org, the member and the thread from `sb.read_tool_binding()`, as `start_run` does. It refuses when the binding org is not `current_tenant()` (R5). In CE-4c-2 only a test calls it. No route calls it, and `runnable` stays false until CE-4e.
 2. **The files.** A new `runnable_module_files(db, member, package_id, name)` in `packages_store.py` reuses the reach of CE-4b. `runnable_tool_files` does not change. The entry checks the hash of the whole version. Then it maps `modules/<name>/*` to the five root names and runs `_check_files`.
