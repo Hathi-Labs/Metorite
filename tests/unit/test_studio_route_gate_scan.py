@@ -118,7 +118,12 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     WS-STU J3c-2 adds one reader in `skills.py`: `set_skill_state`, with one
     `user.has_permission(SHARE_RIGHT)`. A holder of the verb pauses and
     resumes an `org` skill of another member (the answer goes to the store
-    as `can_publish`), only for an org in `WORKFLOW_STOP_ORGS`."""
+    as `can_publish`), only for an org in `WORKFLOW_STOP_ORGS`.
+
+    WS-STU I9b-2 adds one reader in `packages.py`:
+    `approve_account_approval`, the approval of the org account of one
+    version, with one `user.has_permission(SHARE_RIGHT)`. The answer goes to
+    the store as `can_publish`."""
     import ast
 
     from gateway.routes.studio import packages
@@ -183,6 +188,7 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
 
     assert verbs == [("packages.py", "<module>", "constant")], verbs
     assert sorted(names) == [("packages.py", "<module>", "Store"),
+                             ("packages.py", "approve_account_approval", "Load"),
                              ("packages.py", "approve_approval", "Load"),
                              ("packages.py", "install_consent", "Load"),
                              ("packages.py", "install_package", "Load"),
@@ -192,6 +198,8 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                              ("packages.py", "set_install_run_as", "Load"),
                              ("packages.py", "uninstall_package", "Load")], names
     assert sorted(calls) == [("packages.py", "_delete_mode", "user.has_permission(ADMIN_RIGHT)"),
+                             ("packages.py", "approve_account_approval",
+                              "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "approve_approval",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "install_consent",

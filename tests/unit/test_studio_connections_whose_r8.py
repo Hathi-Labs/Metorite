@@ -46,6 +46,8 @@ e. The publisher cannot approve their own version (J2b-1, one assertion).
 from __future__ import annotations
 
 import asyncio
+import json
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -165,6 +167,61 @@ def _connect(world: Any, org: str, *, member: str | None = None, provider: str =
              "m": member.lower() if member else None, "s": status, "sc": scopes})
 
 
+class _Body:
+    """The body stream that the account approval route reads."""
+
+    def __init__(self, payload: Any) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    async def stream(self) -> Any:
+        yield self._raw
+
+
+def _is_uuid(raw: str) -> bool:
+    try:
+        uuid.UUID(raw)
+    except ValueError:
+        return False
+    return True
+
+
+async def _approve_account(world: Any, org: str, pid: str, v: int, *, provider: str = TALLY,
+                           connection_id: str | None = None, consent_id: str | None = None,
+                           who: str = ADA,
+                           grants: tuple[str, ...] = ("feature:studio", "studio:publish"),
+                           ) -> tuple[int, Any]:
+    """WS-STU I9b-2: *who* approves the org account of version *v* through the
+    real route. With no *connection_id*, the one connected org row of
+    *provider* in *org*. With no *consent_id*, the consent of that row now,
+    as an admin reads it just before the approval."""
+    from gateway.routes.studio import packages
+
+    with world.p.admin_engine.begin() as c:
+        if connection_id is None:
+            connection_id = str(c.execute(text(
+                "SELECT id FROM integration_connections WHERE organization_id = CAST(:o AS uuid)"
+                " AND provider = :p AND scope_kind = 'org' AND status = 'connected'"),
+                {"o": org, "p": provider}).scalar_one())
+        if consent_id is None and _is_uuid(connection_id):
+            found = c.execute(text(
+                "SELECT CAST(consent_id AS text) FROM integration_connections "
+                "WHERE id = CAST(:i AS uuid)"), {"i": connection_id}).scalar()
+            consent_id = str(found or "00000000-0000-0000-0000-000000000000")
+    consent_id = consent_id or "00000000-0000-0000-0000-000000000000"
+    user = UserContext(email=who, role=UserRole.EMPLOYEE, access=build_access(list(grants)),
+                       organization_id=org)
+    token = bind_tenant(org)
+    try:
+        return 200, await packages.approve_account_approval(
+            package_id=pid, version=str(v), user=user,
+            request=_Body({"provider": provider, "connection_id": connection_id,
+                           "consent_id": consent_id}))  # type: ignore[arg-type]
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
 def _run(world: Any, fn: Any) -> Any:
     async def go() -> Any:
         async with tenant_engine_scope(world.p.app_url.render_as_string(hide_password=False)):
@@ -262,6 +319,8 @@ def test_r8_an_org_need_runs_only_on_an_approved_org_install(world) -> None:
         pid = await _installed(world.a, OWEN, [TALLY])           # a plain name is `org`
         out = [await _door(world.a, MEL, pid)]                   # no org row yet
         _connect(world, world.a)
+        out.append(await _door(world.a, MEL, pid))               # no account approval yet
+        assert (await _approve_account(world, world.a, pid, 1))[0] == 200   # I9b-2
         out.append(await _door(world.a, MEL, pid))               # row and approval: runs
         # The version goes back to pending (a widened scope asks again).
         with world.p.admin_engine.begin() as c:
@@ -272,8 +331,10 @@ def test_r8_an_org_need_runs_only_on_an_approved_org_install(world) -> None:
         out.append(await _door(world.a, MEL, pid))
         return out
 
-    none, ok, pending, again = _run(world, go)
-    assert none == (409, {**_DENIED, "provider": TALLY, "as": "org"})
+    none, unpinned, ok, pending, again = _run(world, go)
+    # I9b-2: an approved install with no approval of the account says org_approval.
+    assert none == (409, {**_WAITS, "provider": TALLY, "as": "org"})
+    assert unpinned == (409, {**_WAITS, "provider": TALLY, "as": "org"})
     assert pending == (409, {**_WAITS, "provider": TALLY, "as": "org"})
     assert ok[0] == 200 and again[0] == 200
     assert world.ran == [1, 1]
@@ -305,9 +366,10 @@ async def _sidebar(org: str, who: str) -> bool:
         async with tenant_session(org) as db:
             kept = await resolve.visible_installs(db, viewer=who)
             met = await resolve.met_connections(db, viewer=who)
+            pins = await resolve.read_install_pins(db, kept)        # I9b-2, as resolve_for
         claims = [resolve.ClaimRow(install_id=i.id, point="jobs", key="k", payload={})
                   for i in kept]
-        out = resolve.resolve({}, kept, claims, lambda _f: True, met, who)
+        out = resolve.resolve({}, kept, claims, lambda _f: True, met, who, pins)
         (entry,) = out["jobs"]
         return bool(entry["needs_setup"])
     finally:
@@ -321,6 +383,7 @@ def test_r8_the_owner_of_an_installed_app_gets_one_answer_in_door_and_sidebar(wo
     async def go() -> dict[str, Any]:
         pid = await _installed(world.a, OWEN, [TALLY])
         _connect(world, world.a)
+        assert (await _approve_account(world, world.a, pid, 1))[0] == 200   # I9b-2
         return {"owner_door": await _door(world.a, OWEN, pid),
                 "owner_side": await _sidebar(world.a, OWEN),
                 "mel_door": await _door(world.a, MEL, pid),
@@ -368,6 +431,7 @@ def test_r8_a_version_that_widens_scopes_waits_for_an_approval(world) -> None:
         wide = [{"name": TALLY, "as": "org", "scopes": ["read", "write"]}]
         pid = await _installed(world.a, OWEN, small)
         _connect(world, world.a, scopes="{read,write}")
+        assert (await _approve_account(world, world.a, pid, 1))[0] == 200   # I9b-2
         v1 = await _door(world.a, MEL, pid)
         saved = await _pkg_call("save_draft", world.a, OWEN, package_id=pid,
                                 payload=_manifest(_MIDS[pid], wide, "Wider."))
@@ -381,10 +445,13 @@ def test_r8_a_version_that_widens_scopes_waits_for_an_approval(world) -> None:
         pinned = await _door(world.a, MEL, pid)
         own = await _decide("approve", world.a, pid, 2, who=OWEN)
         approved = await _decide("approve", world.a, pid, 2)
+        # I9b-2: the approval of the account of v1 does not reach v2.
+        unpinned = await _door(world.a, MEL, pid)
+        assert (await _approve_account(world, world.a, pid, 2))[0] == 200
         after = await _door(world.a, MEL, pid)
         return {"v1": v1, "saved": saved[0], "published": published[0], "ask": ask,
                 "pinned": pinned, "own": own[0], "approved": approved[0], "after": after,
-                "states": _states(world, pid)}
+                "unpinned": unpinned, "states": _states(world, pid)}
 
     got = _run(world, go)
     assert got["v1"][0] == 200 and got["saved"] == 200 and got["published"] == 200
@@ -392,6 +459,7 @@ def test_r8_a_version_that_widens_scopes_waits_for_an_approval(world) -> None:
     assert got["pinned"] == (409, {**_WAITS, "provider": TALLY, "as": "org"})
     assert got["own"] == 403, "the publisher cannot approve their own version (J2b-1)"
     assert got["approved"] == 200 and got["after"][0] == 200
+    assert got["unpinned"] == (409, {**_WAITS, "provider": TALLY, "as": "org"})
     assert got["states"] == {1: "approved", 2: "approved"}
     assert world.ran == [1, 1]
 
